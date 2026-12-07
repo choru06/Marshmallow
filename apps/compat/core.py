@@ -61,10 +61,12 @@ class Plan:
     argv: tuple
     environment: tuple = ()
     identities: tuple = ()
+    wine_engine_dir: str = None
 
     def public(self):
         return {"engine": self.engine, "operation": self.operation,
                 "argv": list(self.argv), "environment": dict(self.environment),
+                **({"wine_engine_dir": self.wine_engine_dir} if self.wine_engine_dir else {}),
                 "verification": "not-tested",
                 "identity_snapshot": "captured" if self.identities and all(x[2] is not None for x in self.identities) else "incomplete",
                 "warning": "실행 요청은 앱 호환성 또는 보안 격리를 보장하지 않습니다."}
@@ -198,9 +200,12 @@ def make_plan(engine, target, prefix=None, lookup=shutil.which):
     if engine == "wine":
         path = checked_file(target, {".exe", ".msi"})
         env = (("WINEPREFIX", checked_prefix(prefix)),)
-        binary = command("wine", lookup)
+        from .prefixes import managed_binding
+        binding = managed_binding(env[0][1])
+        binary = binding.binary("wine") if binding else command("wine", lookup)
         argv = (binary, "msiexec", "/i", str(path)) if path.suffix.lower() == ".msi" else (binary, str(path))
-        return guarded_plan(engine, "install" if path.suffix.lower() == ".msi" else "launch", argv, env, target=path, prefix=env[0][1])
+        plan = guarded_plan(engine, "install" if path.suffix.lower() == ".msi" else "launch", argv, env, target=path, prefix=env[0][1])
+        return binding.decorate(plan) if binding else plan
     if engine == "apk":
         path = checked_file(target, {".apk"})
         return guarded_plan(engine, "install", (command("waydroid", lookup), "app", "install", str(path)), target=path)
@@ -234,10 +239,10 @@ def execute(plan):
     guard = nullcontext()
     if plan.engine == "wine":
         from .prefixes import managed_launch_guard, wine_environment
-        guard = managed_launch_guard(dict(plan.environment).get("WINEPREFIX"))
+        guard = managed_launch_guard(dict(plan.environment).get("WINEPREFIX"), plan.wine_engine_dir)
     with guard as managed:
         validate_plan_identity(plan)
-        env = wine_environment(dict(plan.environment)['WINEPREFIX']) if managed else os.environ.copy()
+        env = wine_environment(dict(plan.environment)['WINEPREFIX'], plan.wine_engine_dir) if managed else os.environ.copy()
         env.update(dict(plan.environment))
         try:
             result = subprocess.run(plan.argv, env=env, shell=False, check=False)

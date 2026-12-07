@@ -80,6 +80,551 @@ class QmlTests(unittest.TestCase):
         QTest.mouseClick(self.window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, QPoint(round(p.x()), round(p.y())))
         QTest.qWait(30)
 
+    def test_files_live_refresh_preserves_exact_selection_and_preview(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            chosen = path / "b.txt"
+            chosen.write_text("original")
+            self.load("files", files_home=path)
+            self.window.resize(640, 760)
+
+            def wait_until(predicate):
+                for _ in range(250):
+                    if predicate():
+                        return
+                    QTest.qWait(20)
+                self.assertTrue(predicate(), self.warnings)
+
+            wait_until(lambda: not self.host.busy and self.host.currentPath == tmp)
+            self.click("fileEntry0")
+            self.assertEqual(self.window.property("selectedPath"), str(chosen))
+            (path / "a.txt").write_text("new")
+            wait_until(lambda: len(self.host.rows) == 2)
+            wait_until(lambda: self.window.property("selectedPath") == str(chosen))
+            self.assertEqual(self.item("filesListing").property("currentIndex"), 1)
+            self.assertFalse(self.host.busy)
+            self.assertFalse(self.host.canBack)
+
+            self.click("filesPreview")
+            (path / "c.txt").write_text("while preview is open")
+            QTest.qWait(700)
+            self.assertEqual(len(self.host.rows), 2)
+            QTest.keyClick(self.window, Qt.Key.Key_Escape)
+            wait_until(lambda: len(self.host.rows) == 3)
+            wait_until(lambda: self.window.property("selectedPath") == str(chosen))
+
+            replacement = path / "replacement.tmp"
+            replacement.write_text("replacement")
+            replacement.replace(chosen)
+            wait_until(lambda: next(row["size"] for row in self.host.rows if row["name"] == "b.txt") == 11)
+            wait_until(lambda: self.item("filesListing").property("currentIndex") == -1)
+            self.assertFalse(self.host.canBack)
+            self.assertFalse(self.warnings, self.warnings)
+
+    def test_files_live_refresh_rebinds_replaced_directory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            folder = root / "project"
+            folder.mkdir()
+            (folder / "old.txt").write_text("old")
+            self.load("files", files_home=folder)
+
+            def until(predicate):
+                for _ in range(250):
+                    if predicate():
+                        return
+                    QTest.qWait(20)
+                self.assertTrue(predicate(), self.warnings)
+
+            path = str(folder)
+            until(lambda: not self.host.busy and self.host.currentPath == path
+                  and self.host._auto_future is None and not self.host._refresh.pending)
+            self.assertIn(path, self.host._watcher.directories())
+            old_token = self.host.mutationToken
+            # Simulate the platform dropping its directory watch after rename.
+            # Deliver the corresponding event explicitly for deterministic timing.
+            self.host._watcher.removePaths(self.host._watcher.directories())
+            folder.rename(root / "retired")
+            folder.mkdir()
+            (folder / "new.txt").write_text("new")
+            self.host._directory_changed(path)
+            until(lambda: [row["name"] for row in self.host.rows] == ["new.txt"])
+            until(lambda: path in self.host._watcher.directories()
+                  and self.host._auto_future is None and not self.host._refresh.pending)
+            self.assertNotEqual(self.host.mutationToken, old_token)
+            # The next change must arrive through the newly registered watch.
+            (folder / "added.txt").write_text("added")
+            until(lambda: [row["name"] for row in self.host.rows] == ["added.txt", "new.txt"])
+            self.assertFalse(self.host.canBack)
+            self.assertFalse(self.warnings, self.warnings)
+
+    def test_files_failed_refresh_retires_writes_until_recovery(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            folder = root / "project"
+            folder.mkdir()
+            (folder / "old.txt").write_text("old")
+            self.load("files", files_home=folder)
+
+            def until(predicate):
+                for _ in range(250):
+                    if predicate():
+                        return
+                    QTest.qWait(20)
+                self.assertTrue(predicate(), self.warnings)
+
+            path = str(folder)
+            until(lambda: not self.host.busy and self.host.currentPath == path
+                  and self.host._auto_future is None and not self.host._refresh.pending)
+            before = self.host.rows
+            token = self.host.mutationToken
+            self.assertTrue(token)
+            self.host._watcher.removePaths(self.host._watcher.directories())
+            folder.rename(root / "retired")
+            self.host._directory_changed(path)
+            until(lambda: bool(self.host.error))
+            self.assertEqual(self.host.rows, before)
+            self.assertEqual(self.host.mutationToken, "")
+            self.assertFalse(self.host.copyDestinationReady)
+            self.assertFalse(self.host.mutateEntry(token, "", "unsafe"))
+            self.assertFalse(self.host.setCopySelectionMode(True))
+            folder.mkdir()
+            (folder / "new.txt").write_text("new")
+            self.host.refreshFiles()
+            until(lambda: not self.host.busy and self.host.copyDestinationReady)
+            self.assertEqual([row["name"] for row in self.host.rows], ["new.txt"])
+            self.assertIn(path, self.host._watcher.directories())
+            self.assertNotEqual(self.host.mutationToken, token)
+            # An explicit refresh failure must also retire the new approval.
+            self.host._watcher.removePaths(self.host._watcher.directories())
+            folder.rename(root / "retired-again")
+            self.host.refreshFiles()
+            until(lambda: not self.host.busy and bool(self.host.error))
+            self.assertEqual(self.host.mutationToken, "")
+            self.assertFalse(self.host.copyDestinationReady)
+            self.assertEqual([row["name"] for row in self.host.rows], ["new.txt"])
+            self.assertFalse(self.warnings, self.warnings)
+
+    def test_files_live_refresh_defers_file_confirmations(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            chosen = root / "b.txt"
+            chosen.write_text("original")
+            self.load("files", files_home=root)
+            self.window.resize(640, 760)
+
+            def until(predicate):
+                for _ in range(250):
+                    if predicate():
+                        return
+                    QTest.qWait(20)
+                self.assertTrue(predicate(), self.warnings)
+
+            until(lambda: not self.host.busy and self.host.currentPath == tmp)
+            self.click("fileEntry0")
+            QTest.keyClick(self.window, Qt.Key.Key_F2)
+            until(lambda: self.window.property("automaticRefreshBlocked"))
+            token = self.host.mutationToken
+            (root / "a.txt").write_text("external")
+            QTest.qWait(800)
+            self.assertEqual(len(self.host.rows), 1)
+            self.assertEqual(self.host.mutationToken, token)
+            QTest.keyClick(self.window, Qt.Key.Key_Escape)
+            until(lambda: len(self.host.rows) == 2)
+            until(lambda: self.window.property("selectedPath") == str(chosen))
+            self.assertNotEqual(self.host.mutationToken, token)
+
+            dest = root / "target"
+            dest.mkdir()
+            until(lambda: len(self.host.rows) == 3)
+            self.assertTrue(self.host.cutEntry(str(chosen)))
+            self.host.openDirectory(str(dest))
+            until(lambda: not self.host.busy and self.host.currentPath == str(dest))
+            self.click("filesActionTools")
+            self.click("filesPasteFile")
+            until(lambda: self.window.property("automaticRefreshBlocked"))
+            (dest / "other.txt").write_text("external")
+            QTest.qWait(800)
+            self.assertEqual(self.host.rows, [])
+            QTest.keyClick(self.window, Qt.Key.Key_Escape)
+            until(lambda: len(self.host.rows) == 1)
+            self.assertTrue(chosen.exists())
+            self.assertFalse((dest / chosen.name).exists())
+            self.assertFalse(self.warnings, self.warnings)
+
+    def test_files_batch_and_folder_copy_selection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            folder = root / "Folder"
+            folder.mkdir()
+            (folder / "scene.blend").write_bytes(b"project")
+            (folder / "empty").mkdir()
+            dest = root / "Target"
+            dest.mkdir()
+            (root / "a.txt").write_text("a")
+            (root / "b.txt").write_text("b")
+            (dest / "b.txt").write_text("existing")
+            self.load("files", files_home=root)
+            self.window.resize(640, 760)
+
+            def settled():
+                for _ in range(200):
+                    if not self.host.busy:
+                        break
+                    QTest.qWait(20)
+                self.assertFalse(self.host.busy)
+                QTest.qWait(50)
+
+            settled()
+            self.click("filesSelectCopy")
+            self.click("filesSelectionAll")
+            self.assertEqual(self.host.copySelectionPaths, [str(root / "a.txt"), str(root / "b.txt")])
+            self.click("filesSelectionCopy")
+            self.assertFalse(self.host.copySelectionMode)
+            self.click("fileEntry1")
+            settled()
+            self.click("filesActionTools")
+            self.click("filesPasteFile")
+            settled()
+            self.assertEqual((dest / "a.txt").read_text(), "a")
+            self.assertEqual((dest / "b.txt").read_text(), "existing")
+            self.assertEqual((root / "b.txt").read_text(), "b")
+            self.assertIn("완료 1개", self.host.copyMessage)
+            self.assertIn("중단 항목 1개", self.host.copyMessage)
+            self.assertEqual(self.host.copiedName, "")
+            self.host.goUp()
+            settled()
+            self.click("filesSelectCopy")
+            self.click("fileEntry0")
+            self.assertEqual(self.host.currentPath, tmp)
+            self.assertEqual(self.host.copySelectionPaths, [str(folder)])
+            self.click("filesSelectionCopy")
+            self.click("fileEntry1")
+            settled()
+            self.click("filesActionTools")
+            self.click("filesPasteFile")
+            settled()
+            self.assertEqual((dest / "Folder/scene.blend").read_bytes(), b"project")
+            self.assertTrue((dest / "Folder/empty").is_dir())
+            self.assertTrue((folder / "scene.blend").exists())
+            self.assertFalse(self.warnings, self.warnings)
+
+    def test_files_copy_selection_exits_on_live_refresh_but_plan_survives(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            a = root / "a.txt"
+            a.write_text("a")
+            dest = root / "backup"
+            dest.mkdir()
+            self.load("files", files_home=root)
+            self.window.resize(640, 760)
+
+            def until(predicate):
+                for _ in range(250):
+                    if predicate():
+                        return
+                    QTest.qWait(20)
+                self.assertTrue(predicate(), self.warnings)
+
+            until(lambda: not self.host.busy and self.host.currentPath == tmp)
+            self.click("filesSelectCopy")
+            self.click("filesSelectionAll")
+            self.assertEqual(self.host.copySelectionPaths, [str(a)])
+            (root / "b.txt").write_text("b")
+            until(lambda: len(self.host.rows) == 3)
+            self.assertFalse(self.host.copySelectionMode)
+            self.assertEqual(self.host.copySelectionPaths, [])
+            self.click("filesSelectCopy")
+            self.click("filesSelectionAll")
+            self.click("filesSelectionCopy")
+            self.assertFalse(self.host.copySelectionMode)
+            self.assertIn("2", self.host.copiedName)
+            (root / "c.txt").write_text("c")
+            until(lambda: len(self.host.rows) == 4)
+            self.assertIn("2", self.host.copiedName)
+            self.host.openDirectory(str(dest))
+            until(lambda: not self.host.busy and self.host.currentPath == str(dest))
+            self.assertTrue(self.host.pasteEntry())
+            until(lambda: not self.host.busy)
+            self.assertEqual(sorted(p.name for p in dest.iterdir()), ["a.txt", "b.txt"])
+            self.assertEqual(self.host.copiedName, "")
+            self.assertFalse(self.warnings, self.warnings)
+
+    def test_files_cut_move_confirmation_and_progress(self):
+        from unittest.mock import patch
+        from apps.native.files_copy import CopyCancelled
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            dest = root / "Folder"
+            dest.mkdir()
+            source = root / "scene.blend"
+            source.write_bytes(b"12345678")
+            self.load("files", files_home=root)
+            self.window.resize(640, 760)
+
+            def settled():
+                for _ in range(150):
+                    if not self.host.busy:
+                        break
+                    QTest.qWait(20)
+                self.assertFalse(self.host.busy)
+                QTest.qWait(50)
+
+            settled()
+            self.click("fileEntry1")
+            self.shortcut(Qt.Key.Key_X)
+            self.assertTrue(self.host.cutMode)
+            self.click("fileEntry0")
+            settled()
+            self.click("filesActionTools")
+            self.click("filesPasteFile")
+            QTest.keyClick(self.window, Qt.Key.Key_Escape)
+            QTest.qWait(80)
+            self.assertTrue(source.exists())
+            self.assertFalse((dest / source.name).exists())
+            self.assertFalse(self.host.pasteEntry())
+            self.click("filesActionTools")
+            self.click("filesPasteFile")
+            self.click("confirmButton")
+            settled()
+            target = dest / source.name
+            self.assertEqual(target.read_bytes(), b"12345678")
+            self.assertFalse(source.exists())
+            self.assertFalse(self.host.cutMode)
+            self.assertEqual(self.host.copiedName, "")
+            self.click("fileEntry0")
+            self.shortcut(Qt.Key.Key_C)
+            self.host.goUp()
+            settled()
+
+            def paused_copy(source, expected, destination, destination_id, cancel, progress):
+                progress(4)
+                if not cancel.wait(3):
+                    raise AssertionError("cancel not requested")
+                raise CopyCancelled()
+            with patch('apps.native.files_host.copy_file', side_effect=paused_copy):
+                self.click("filesActionTools")
+                self.click("filesPasteFile")
+                QTest.qWait(100)
+                self.assertEqual(self.host.copyPercent, 50)
+                self.assertIn("50%", self.item("filesOperationStatus").property("text"))
+                self.click("filesActionTools")
+                settled()
+            self.assertIn("취소", self.host.copyMessage)
+            self.assertFalse(source.exists())
+            self.assertEqual(target.read_bytes(), b"12345678")
+            self.assertFalse(self.warnings, self.warnings)
+
+    def test_files_operations_across_cached_tabs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            source = path / "source.txt"
+            source.write_text("original")
+            dest = path / "target"
+            dest.mkdir()
+            self.load("files", files_home=path)
+            self.window.resize(640, 760)
+
+            def settled():
+                for _ in range(150):
+                    if not self.host.busy:
+                        break
+                    QTest.qWait(20)
+                self.assertFalse(self.host.busy)
+                QTest.qWait(40)
+
+            settled()
+            old_token = self.host.mutationToken
+            self.assertTrue(self.host.newTab())
+            self.assertNotEqual(old_token, self.host.mutationToken)
+            self.assertFalse(self.host.mutateEntry(old_token, "", "stale"))
+            self.assertTrue(self.host.copyEntry(str(source)))
+            self.host.openDirectory(str(dest))
+            settled()
+            self.assertTrue(self.host.pasteEntry())
+            settled()
+            self.assertEqual((dest / source.name).read_text(), "original")
+            self.assertTrue(self.host.selectTab(0))
+            self.assertEqual(self.host.currentPath, tmp)
+            self.assertFalse(self.host.copyDestinationReady)
+            self.assertFalse(self.host.mutationToken)
+            self.assertFalse(self.host.copyEntry(str(source)))
+            self.host.refreshFiles()
+            settled()
+            token = self.host.mutationToken
+            self.assertTrue(self.host.mutateEntry(token, "", "new"))
+            settled()
+            self.assertTrue((path / "new").is_dir())
+            self.assertFalse(self.host.mutateEntry(token, "", "duplicate"))
+            self.assertTrue(self.host.selectTab(1))
+            self.assertFalse(self.host.mutationToken)
+            self.assertFalse(self.warnings, self.warnings)
+
+    def test_files_auto_refresh_retains_unchanged_thumbnails(self):
+        import gzip
+        from test_files_blend_preview import fixture
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            stable, changed = root / "stable.blend", root / "changed.blend"
+            original = gzip.compress(fixture(), mtime=0)
+            stable.write_bytes(original)
+            changed.write_bytes(original)
+            self.load("files", files_home=root)
+            self.window.resize(640, 760)
+
+            def until(predicate):
+                for _ in range(250):
+                    if predicate():
+                        return
+                    QTest.qWait(20)
+                self.assertTrue(predicate(), self.warnings)
+
+            until(lambda: not self.host.busy)
+            self.host.setGridMode(True)
+            until(lambda: self.host.thumbnailSource(str(stable))
+                  and self.host.thumbnailSource(str(changed)))
+            stable_source = self.host.thumbnailSource(str(stable))
+            changed_source = self.host.thumbnailSource(str(changed))
+            publications = []
+            self.host.autoRefreshApplied.connect(lambda: publications.append((
+                self.host.thumbnailSource(str(stable)),
+                self.host.thumbnailSource(str(changed)))))
+            replacement = root / "replacement.blend"
+            replacement.write_bytes(gzip.compress(
+                fixture(pixels=bytes.fromhex("00ff00ffffffffff")), mtime=0))
+            replacement.replace(changed)
+            until(lambda: (stable_source, "") in publications)
+            until(lambda: self.host.thumbnailSource(str(changed))
+                  not in ("", changed_source))
+            self.assertEqual(self.host.thumbnailSource(str(stable)), stable_source)
+            self.assertTrue(all(a == stable_source for a, _ in publications))
+            self.host.refreshFiles()
+            self.assertEqual(self.host.thumbnailSource(str(stable)), "")
+            self.assertFalse(self.warnings, self.warnings)
+
+    def test_files_thumbnail_after_tabbed_move(self):
+        from test_files_blend_preview import fixture
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "scene.blend"
+            source.write_bytes(fixture())
+            target = root / "target"
+            target.mkdir()
+            self.load("files", files_home=root)
+            self.window.resize(640, 760)
+
+            def until(predicate):
+                for _ in range(200):
+                    if predicate():
+                        return
+                    QTest.qWait(20)
+                self.assertTrue(predicate())
+
+            until(lambda: not self.host.busy)
+            self.host.setGridMode(True)
+            until(lambda: bool(self.host.thumbnailSource(str(source))))
+            self.assertTrue(self.host.newTab())
+            self.assertEqual(self.host.thumbnailSource(str(source)), "")
+            self.assertTrue(self.host.cutEntry(str(source)))
+            self.host.openDirectory(str(target))
+            until(lambda: not self.host.busy)
+            self.host.setGridMode(True)
+            approval = self.host.prepareMove()
+            self.assertTrue(approval)
+            self.assertTrue(self.host.confirmMove(approval))
+            until(lambda: not self.host.busy)
+            moved = target / source.name
+            self.assertFalse(source.exists())
+            self.assertTrue(moved.exists())
+            until(lambda: bool(self.host.thumbnailSource(str(moved))))
+            self.assertTrue(self.host.selectTab(0))
+            self.assertEqual(self.host.thumbnailSource(str(moved)), "")
+            self.assertEqual(self.host.thumbnailSource(str(source)), "")
+            QTest.qWait(300)
+            self.assertEqual(self.host.thumbnailSource(str(source)), "")
+            self.assertFalse(self.warnings, self.warnings)
+
+    def test_files_grid_thumbnails_only_visible_and_reset(self):
+        import gzip
+        from test_files_blend_compressed import zstd
+        from test_files_blend_preview import fixture
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            for index in range(120):
+                data = fixture()
+                (path / f"{index:03}.blend").write_bytes(gzip.compress(data) if index % 2 == 0 else zstd(data))
+            self.load("files", files_home=path)
+            self.window.resize(640, 760)
+
+            def until(predicate):
+                for _ in range(200):
+                    if predicate():
+                        return
+                    QTest.qWait(20)
+                self.assertTrue(predicate())
+
+            until(lambda: not self.host.busy)
+            first = str(path / "000.blend")
+            last = str(path / "119.blend")
+            self.assertEqual(self.host.thumbnailSource(first), "")
+            self.click("filesViewMode")
+            until(lambda: bool(self.host.thumbnailSource(first)))
+            until(lambda: bool(self.item("fileThumbnail0").property("visible")))
+            self.assertEqual(self.host.thumbnailSource(last), "")
+            listing = self.item("filesListing")
+            listing.setProperty("contentY", listing.property("contentHeight") - listing.height())
+            until(lambda: bool(self.host.thumbnailSource(last)))
+            self.assertEqual(self.host.thumbnailSource(first), "")
+            self.click("filesViewMode")
+            self.assertEqual(self.host.thumbnailSource(last), "")
+            self.assertFalse(self.window.property("gridMode"))
+            self.assertFalse(self.warnings, self.warnings)
+
+    def test_files_blend_preview_cached_and_changed(self):
+        from test_files_blend_compressed import zstd
+        from test_files_blend_preview import fixture
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "scene.blend"
+            path.write_bytes(zstd(fixture()))
+            self.load("files", files_home=Path(tmp))
+            self.window.resize(640, 760)
+
+            def settled():
+                for _ in range(150):
+                    if not self.host.busy and not self.host.previewBusy:
+                        break
+                    QTest.qWait(20)
+                self.assertFalse(self.host.busy)
+                self.assertFalse(self.host.previewBusy)
+                QTest.qWait(50)
+
+            settled()
+            for _ in range(2):
+                self.click("fileEntry0")
+                self.click("filesPreview")
+                settled()
+                self.assertEqual(self.host.preview["blendVersion"], "5.0")
+                self.assertEqual(self.host.preview["blendCompression"], "zstd")
+                self.assertIn("ZSTD", self.item("filesPreviewStatus").property("text"))
+                self.assertIn("저장된 썸네일", self.item("filesPreviewStatus").property("text"))
+                for _ in range(100):
+                    if self.item("filesPreviewImage").property("previewReady"):
+                        break
+                    QTest.qWait(20)
+                self.assertTrue(self.item("filesPreviewImage").property("previewReady"))
+                QTest.keyClick(self.window, Qt.Key.Key_Escape)
+                QTest.qWait(100)
+                self.assertEqual(self.host.preview, {})
+            path.write_bytes(b"changed")
+            self.click("fileEntry0")
+            self.click("filesPreview")
+            settled()
+            self.assertEqual(self.host.preview["kind"], "error")
+            self.assertNotIn("source", self.host.preview)
+            QTest.keyClick(self.window, Qt.Key.Key_Escape)
+            QTest.qWait(100)
+            self.assertFalse(self.warnings, self.warnings)
+
     def test_files_tabs_preserve_navigation_and_filters(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
@@ -375,6 +920,48 @@ class QmlTests(unittest.TestCase):
             QTest.qWait(100)
             self.assertFalse(self.warnings, self.warnings)
 
+    def test_files_preview_rejects_replacement_after_worker_decode(self):
+        from unittest.mock import patch
+        from apps.native.files_image_preview import load_preview
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            document = root / "scene.txt"
+            document.write_text("old")
+            self.load("files", files_home=root)
+
+            def until(predicate):
+                for _ in range(250):
+                    if predicate():
+                        return
+                    QTest.qWait(20)
+                self.assertTrue(predicate(), self.warnings)
+
+            until(lambda: not self.host.busy and self.host.currentPath == tmp)
+
+            def decode_then_replace(path, expected):
+                result = load_preview(path, expected)
+                replacement = root / "replacement"
+                replacement.write_text("new")
+                replacement.replace(document)
+                return result
+
+            with patch("apps.native.files_host.load_preview", side_effect=decode_then_replace):
+                self.assertTrue(self.host.requestPreview(str(document)))
+                until(lambda: not self.host.previewBusy)
+            self.assertEqual(self.host.preview["kind"], "error")
+            self.assertNotIn("text", self.host.preview)
+            self.host.cancelPreview()
+            self.assertEqual(self.host.preview, {})
+            self.host.refreshFiles()
+            until(lambda: not self.host.busy)
+            self.assertTrue(self.host.requestPreview(str(document)))
+            until(lambda: not self.host.previewBusy)
+            self.assertEqual(self.host.preview["kind"], "text")
+            self.assertEqual(self.host.preview["text"], "new")
+            self.host.cancelPreview()
+            self.assertFalse(self.warnings, self.warnings)
+
     def test_files_open_explicit_local_url_and_stale_target(self):
         from unittest.mock import patch
         from threading import Event
@@ -437,6 +1024,47 @@ class QmlTests(unittest.TestCase):
             settled()
             self.assertEqual(opened, [str(document)] * 2)
             self.assertIn("새로고침", self.host.openMessage)
+            self.assertFalse(self.warnings, self.warnings)
+
+    def test_files_open_rejects_replacement_after_worker_validation(self):
+        from unittest.mock import patch
+        from apps.native.files_open import validate_open
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            document = root / "scene.txt"
+            document.write_text("original")
+            self.load("files", files_home=root)
+            opened = []
+            self.host._open_url = lambda url: opened.append(url.toLocalFile()) or True
+
+            def until(predicate):
+                for _ in range(250):
+                    if predicate():
+                        return
+                    QTest.qWait(20)
+                self.assertTrue(predicate(), self.warnings)
+
+            until(lambda: not self.host.busy and self.host.currentPath == tmp)
+
+            def validate_then_replace(path, expected):
+                result = validate_open(path, expected)
+                replacement = root / "replacement"
+                replacement.write_text("different document")
+                replacement.replace(document)
+                return result
+
+            with patch("apps.native.files_host.validate_open", side_effect=validate_then_replace):
+                self.assertTrue(self.host.openEntry(str(document)))
+                until(lambda: not self.host.busy)
+            self.assertEqual(opened, [])
+            self.assertIn("새로고침", self.host.openMessage)
+            self.assertEqual(document.read_text(), "different document")
+            self.host.refreshFiles()
+            until(lambda: not self.host.busy)
+            self.assertTrue(self.host.openEntry(str(document)))
+            until(lambda: not self.host.busy)
+            self.assertEqual(opened, [str(document)])
             self.assertFalse(self.warnings, self.warnings)
 
     def test_files_navigation_does_not_wait_for_cancelled_preview(self):
@@ -507,6 +1135,243 @@ class QmlTests(unittest.TestCase):
             self.assertEqual(self.host.preview["text"], "new")
             self.assertFalse(self.warnings, self.warnings)
 
+    def test_files_create_rename_collision_and_cancel(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            (path / "a.txt").write_text("original")
+            (path / "b.txt").write_text("destination")
+            self.load("files", files_home=path)
+            self.window.resize(320, 700)
+
+            def settled():
+                for _ in range(150):
+                    if not self.host.busy:
+                        break
+                    QTest.qWait(20)
+                self.assertFalse(self.host.busy)
+                QTest.qWait(50)
+
+            def enter_name(name):
+                field = self.item("filesNameField")
+                field.forceActiveFocus()
+                self.shortcut(Qt.Key.Key_A)
+                self.app.clipboard().setText(name)
+                self.shortcut(Qt.Key.Key_V)
+                self.assertEqual(field.property("text"), name)
+
+            settled()
+            self.click("filesActionTools")
+            self.click("filesNewFolder")
+            enter_name("새 폴더")
+            self.click("confirmButton")
+            settled()
+            self.assertTrue((path / "새 폴더").is_dir())
+            self.assertIn("만들었습니다", self.host.mutationMessage)
+            self.click("fileEntry1")
+            QTest.keyClick(self.window, Qt.Key.Key_F2)
+            QTest.qWait(50)
+            enter_name("b.txt")
+            self.click("confirmButton")
+            settled()
+            self.assertIn("덮어쓰지", self.host.mutationMessage)
+            self.assertEqual((path / "a.txt").read_text(), "original")
+            self.assertEqual((path / "b.txt").read_text(), "destination")
+            self.click("fileEntry1")
+            self.click("filesActionTools")
+            self.click("filesRename")
+            enter_name("renamed.txt")
+            self.click("confirmButton")
+            settled()
+            self.assertEqual((path / "renamed.txt").read_text(), "original")
+            self.assertFalse((path / "a.txt").exists())
+            self.click("filesActionTools")
+            self.click("filesNewFolder")
+            enter_name("cancelled")
+            QTest.keyClick(self.window, Qt.Key.Key_Escape)
+            QTest.qWait(50)
+            self.assertFalse((path / "cancelled").exists())
+            token = self.host.mutationToken
+            self.host.filterFiles("renamed", False)
+            self.assertFalse(self.host.mutateEntry(token, "", "stale"))
+            self.assertFalse((path / "stale").exists())
+            self.assertFalse(self.warnings, self.warnings)
+
+    def test_files_copy_paste_collision_and_cancel(self):
+        from unittest.mock import patch
+        from apps.native.files_copy import CopyCancelled
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            dest = path / "Folder"
+            dest.mkdir()
+            source = path / "한글.blend"
+            source.write_bytes(b"original")
+            self.load("files", files_home=path)
+
+            def settled():
+                for _ in range(150):
+                    if not self.host.busy:
+                        break
+                    QTest.qWait(20)
+                self.assertFalse(self.host.busy)
+                QTest.qWait(50)
+
+            settled()
+            self.click("fileEntry1")
+            self.shortcut(Qt.Key.Key_C)
+            self.assertEqual(self.host.copiedName, source.name)
+            self.click("fileEntry0")
+            settled()
+            self.assertEqual(self.host.currentPath, str(dest))
+            self.click("filesActionTools")
+            self.click("filesPasteFile")
+            settled()
+            target = dest / source.name
+            self.assertEqual(target.read_bytes(), b"original")
+            self.assertEqual(source.read_bytes(), b"original")
+            self.click("filesActionTools")
+            self.click("filesPasteFile")
+            settled()
+            self.assertIn("덮어쓰지", self.host.copyMessage)
+            self.assertEqual(target.read_bytes(), b"original")
+            target.unlink()
+            self.click("filesRefresh")
+            settled()
+            def wait_for_cancel(source, expected, destination, destination_id, cancel, progress=None):
+                if not cancel.wait(3):
+                    raise AssertionError("cancel not requested")
+                raise CopyCancelled()
+            with patch('apps.native.files_host.copy_file', side_effect=wait_for_cancel):
+                self.click("filesActionTools")
+                self.click("filesPasteFile")
+                self.assertTrue(self.host.copying)
+                self.click("filesActionTools")
+                settled()
+            self.assertIn("취소", self.host.copyMessage)
+            self.assertFalse(target.exists())
+            self.assertEqual(source.read_bytes(), b"original")
+            self.assertFalse(self.warnings, self.warnings)
+
+    def test_files_failed_operations_refresh_without_watcher(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "scene.blend"
+            source.write_bytes(b"original")
+            dest = root / "target"
+            dest.mkdir()
+            self.load("files", files_home=root)
+
+            def until(predicate):
+                for _ in range(250):
+                    if predicate():
+                        return
+                    QTest.qWait(20)
+                self.assertTrue(predicate(), self.warnings)
+
+            def names():
+                return {row["name"] for row in self.host.rows}
+
+            until(lambda: not self.host.busy and self.host.currentPath == tmp)
+            # Do not let a watcher event hide a missing explicit reconciliation.
+            self.host.setAutoRefreshBlocked(True)
+            self.assertTrue(self.host.copyEntry(str(source)))
+            self.assertTrue(self.host.newTab())
+            self.host.openDirectory(str(dest))
+            until(lambda: not self.host.busy and self.host.currentPath == str(dest))
+            self.assertEqual(names(), set())
+            old_token = self.host.mutationToken
+            target = dest / source.name
+            target.write_bytes(b"existing")
+            self.assertTrue(self.host.pasteEntry())
+            until(lambda: not self.host.busy)
+            self.assertEqual(names(), {source.name})
+            self.assertNotEqual(self.host.mutationToken, old_token)
+            self.assertIn("덮어쓰지", self.host.copyMessage)
+            self.assertEqual(self.host.copiedName, source.name)
+            self.assertEqual(target.read_bytes(), b"existing")
+            self.assertTrue(self.host.selectTab(0))
+            self.assertFalse(self.host.copyDestinationReady)
+            self.host.refreshFiles()
+            until(lambda: not self.host.busy and self.host.copyDestinationReady)
+            self.assertTrue(self.host.cutEntry(str(source)))
+            self.assertTrue(self.host.selectTab(1))
+            self.assertTrue(self.host.copyDestinationReady)
+            approval = self.host.prepareMove()
+            self.assertTrue(approval)
+            (dest / "external.txt").write_text("external")
+            self.assertTrue(self.host.confirmMove(approval))
+            until(lambda: not self.host.busy)
+            self.assertEqual(names(), {source.name, "external.txt"})
+            self.assertTrue(self.host.cutMode)
+            self.assertEqual(source.read_bytes(), b"original")
+            self.assertEqual(target.read_bytes(), b"existing")
+            token = self.host.mutationToken
+            (dest / "new").mkdir()
+            self.assertTrue(self.host.mutateEntry(token, "", "new"))
+            until(lambda: not self.host.busy)
+            self.assertEqual(names(), {source.name, "external.txt", "new"})
+            self.assertIn("덮어쓰지", self.host.mutationMessage)
+            self.assertNotEqual(self.host.mutationToken, token)
+            self.assertFalse(self.host.mutateEntry(token, "", "stale"))
+            self.assertFalse((dest / "stale").exists())
+            self.assertFalse(self.warnings, self.warnings)
+
+    def test_files_cancel_and_failed_staging_cleanup_reconcile(self):
+        import errno
+        from unittest.mock import patch
+        from apps.native.files_copy import CopyCancelled
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "scene.blend"
+            source.write_bytes(b"original")
+            dest = root / "target"
+            dest.mkdir()
+            self.load("files", files_home=root)
+
+            def until(predicate):
+                for _ in range(250):
+                    if predicate():
+                        return
+                    QTest.qWait(20)
+                self.assertTrue(predicate(), self.warnings)
+
+            until(lambda: not self.host.busy and self.host.currentPath == tmp)
+            self.host.setAutoRefreshBlocked(True)
+            self.assertTrue(self.host.copyEntry(str(source)))
+            self.host.openDirectory(str(dest))
+            until(lambda: not self.host.busy)
+            self.host.filterFiles("", True)
+
+            def cancel(*args):
+                (dest / "external.txt").write_text("external")
+                raise CopyCancelled()
+
+            with patch("apps.native.files_copy._copy_payload", side_effect=cancel):
+                self.assertTrue(self.host.pasteEntry())
+                until(lambda: not self.host.busy)
+            self.assertIn("취소", self.host.copyMessage)
+            self.assertEqual([row["name"] for row in self.host.rows], ["external.txt"])
+            self.assertLess(self.host.copyPercent, 100)
+            real_rmdir = os.rmdir
+
+            def refuse_cleanup(path, **kwargs):
+                if str(path).startswith(".mallow-copy-") and kwargs.get("dir_fd") is not None:
+                    raise OSError(errno.EIO, "staging cleanup failed")
+                return real_rmdir(path, **kwargs)
+
+            with patch("apps.native.files_copy._copy_payload", side_effect=OSError(errno.ENOSPC, "full")), \
+                    patch("apps.native.files_copy.os.rmdir", side_effect=refuse_cleanup):
+                self.assertTrue(self.host.pasteEntry())
+                until(lambda: not self.host.busy)
+            stages = list(dest.glob(".mallow-copy-*"))
+            self.assertEqual(len(stages), 1)
+            self.assertEqual({row["name"] for row in self.host.rows}, {stages[0].name, "external.txt"})
+            self.assertIn("확인", self.host.copyMessage)
+            self.assertLess(self.host.copyPercent, 100)
+            self.assertFalse((dest / source.name).exists())
+            self.assertEqual(source.read_bytes(), b"original")
+            self.assertFalse(self.warnings, self.warnings)
+
     def test_files_navigation_search_grid_and_failed_path(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
@@ -563,6 +1428,83 @@ class QmlTests(unittest.TestCase):
             self.assertGreaterEqual(self.item("fileEntry0").width(), 48)
             self.assertFalse(self.warnings, self.warnings)
 
+    def test_files_visible_row_index_tracks_filtered_sorted_tabs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            (path / "Folder").mkdir()
+            (path / "a.txt").write_text("a")
+            (path / "한글.txt").write_text("bbbb")
+            (path / ".hidden").touch()
+            self.load("files", files_home=path)
+            for _ in range(100):
+                if not self.host.busy:
+                    break
+                QTest.qWait(20)
+            self.assertFalse(self.host.busy)
+            self.assertEqual(self.host.visibleRowIndex(""), -1)
+            self.assertEqual(self.host.visibleRowIndex(str(path / ".hidden")), -1)
+            self.assertEqual(self.host.visibleRowIndex(str(path / "missing")), -1)
+            self.assertEqual(self.host.visibleRowIndex(str(path / "Folder")), 0)
+            self.assertEqual(self.host.visibleRowIndex(str(path / "한글.txt")), 2)
+            self.assertTrue(self.host.sortFiles("size"))
+            self.assertEqual(self.host.visibleRowIndex(str(path / "한글.txt")), 1)
+            self.host.filterFiles("a.txt", False)
+            self.assertEqual(self.host.visibleRowIndex(str(path / "a.txt")), 0)
+            self.assertEqual(self.host.visibleRowIndex(str(path / "한글.txt")), -1)
+            self.assertTrue(self.host.newTab())
+            self.assertEqual(self.host.visibleRowIndex(str(path / "한글.txt")), 1)
+            self.host.filterFiles("", True)
+            for i, row in enumerate(self.host.rows):
+                self.assertEqual(self.host.visibleRowIndex(row["path"]), i)
+            self.assertTrue(self.host.selectTab(0))
+            self.assertEqual(self.host.visibleRowIndex(str(path / "a.txt")), 0)
+            self.assertEqual(self.host.visibleRowIndex(str(path / ".hidden")), -1)
+            self.assertFalse(self.warnings, self.warnings)
+
+    def test_files_view_mode_preserves_visible_row_and_selection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            for index in range(240):
+                (path / f"asset-{index:03d}.txt").touch()
+            self.load("files", files_home=path)
+            self.window.resize(640, 900)
+            for _ in range(150):
+                if not self.host.busy:
+                    break
+                QTest.qWait(20)
+            self.assertFalse(self.host.busy)
+            QTest.qWait(50)
+            listing = self.item("filesListing")
+            self.assertEqual(listing.property("count"), 240)
+            self.click("fileEntry0")
+            selected = str(path / "asset-000.txt")
+            self.assertEqual(self.window.property("selectedPath"), selected)
+            # Browse well away from the selected item. A view-mode switch
+            # must not jump back to that selection or change it.
+            listing.setProperty("contentY", listing.property("originY")
+                                + 120 * listing.property("cellHeight"))
+            QTest.qWait(100)
+
+            def visible(index):
+                item = self.item("fileEntry" + str(index))
+                pos = item.mapToItem(listing, item.boundingRect().center())
+                return 0 <= pos.y() <= listing.height()
+
+            self.assertTrue(visible(120))
+            self.click("filesViewMode")
+            QTest.qWait(100)
+            self.assertTrue(self.window.property("gridMode"))
+            self.assertTrue(visible(120))
+            self.assertEqual(listing.property("currentIndex"), 0)
+            self.assertEqual(self.window.property("selectedPath"), selected)
+            self.click("filesViewMode")
+            QTest.qWait(100)
+            self.assertFalse(self.window.property("gridMode"))
+            self.assertTrue(visible(120))
+            self.assertEqual(listing.property("currentIndex"), 0)
+            self.assertEqual(self.window.property("selectedPath"), selected)
+            self.assertFalse(self.warnings, self.warnings)
+
     def test_files_sort_keeps_selected_path_and_search(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
@@ -585,24 +1527,28 @@ class QmlTests(unittest.TestCase):
             self.click("fileEntry1")
             selected = str(path / "a.txt")
             self.assertEqual(self.window.property("selectedPath"), selected)
+            self.click("filesSortTools")
             self.click("filesSortSize")
             self.assertEqual(self.host.order, "size")
             self.assertEqual([row["name"] for row in self.host.rows], ["Folder", "b.txt", "c.txt", "a.txt"])
             self.assertEqual(self.window.property("selectedPath"), selected)
             self.click("filesCopyPath")
             self.assertEqual(self.app.clipboard().text(), selected)
+            self.click("filesSortTools")
             self.click("filesSortModified")
             self.assertEqual([row["name"] for row in self.host.rows], ["Folder", "c.txt", "b.txt", "a.txt"])
             self.assertEqual(self.window.property("selectedPath"), selected)
             self.click("filesViewMode")
             self.window.resize(320, 700)
             QTest.qWait(50)
+            self.click("filesSortTools")
             self.click("filesSortName")
             self.assertEqual(self.host.order, "name")
             self.assertEqual([row["name"] for row in self.host.rows], ["Folder", "a.txt", "b.txt", "c.txt"])
             self.shortcut(Qt.Key.Key_F)
             self.app.clipboard().setText(".txt")
             self.shortcut(Qt.Key.Key_V)
+            self.click("filesSortTools")
             self.click("filesSortSize")
             self.assertEqual([row["name"] for row in self.host.rows], ["b.txt", "c.txt", "a.txt"])
             self.assertFalse(self.host.sortFiles("invalid"))
@@ -671,6 +1617,63 @@ class QmlTests(unittest.TestCase):
             self.assertTrue(finished.is_set())
         finally:
             release.set()
+
+    def test_process_action_groups_reflow_and_preserve_controls(self):
+        row = {"pid": 42, "name": "Blender", "state": "S", "rssBytes": 8192,
+               "cpuPercent": 0.0, "parentPid": 1, "threads": 4}
+        identity = dict(row, uid=1000, startTicks=1, device=1, inode=2)
+        self.load("processes", process_reader=lambda: {
+            "rows": [row], "identities": {42: identity}, "skipped": 0, "limited": False,
+            "resources": {"gpu": {"status": "ok", "devices": [
+                {"vendor": "0x10de", "card": "card0"}]}}})
+        self.window.resize(900, 900)
+        for _ in range(150):
+            if not self.host.busy:
+                break
+            QTest.qWait(20)
+        self.assertFalse(self.host.busy)
+        QTest.qWait(50)
+        live = self.item("liveRefresh")
+        refresh = self.item("refreshProcesses")
+        gpu = self.item("selectedGpuDetail")
+        nvidia = self.item("selectedNvidiaDetail")
+        stop = self.item("stopProcess")
+        listing = self.item("processList")
+        self.assertTrue(nvidia.property("visible"))
+        # Use long translated labels to force reflow even with a different font.
+        live.setProperty("text", "자동 갱신 설정 " * 3)
+        gpu.setProperty("text", "선택 프로세스 그래픽 상세 " * 2)
+        nvidia.setProperty("text", "NVIDIA 그래픽 상세 정보 " * 2)
+        QTest.qWait(50)
+        live.forceActiveFocus(Qt.FocusReason.TabFocusReason)
+        self.assertEqual(self.item("processRefreshGrid").property("columns"), 2)
+        self.assertEqual(self.item("processGpuActionsGrid").property("columns"), 2)
+        for first, second in ((live, refresh), (gpu, nvidia)):
+            self.assertAlmostEqual(first.y(), second.y(), delta=1)
+            self.assertGreater(second.x(), first.x())
+        wide_height = listing.height()
+        self.window.resize(320, 900)
+        QTest.qWait(50)
+        for grid, first, second in (
+            (self.item("processRefreshGrid"), live, refresh),
+            (self.item("processGpuActionsGrid"), gpu, nvidia),
+        ):
+            self.assertEqual(grid.property("columns"), 1)
+            self.assertGreater(second.y(), first.y())
+            for control in (first, second):
+                self.assertGreaterEqual(control.width(), 48)
+                self.assertGreaterEqual(control.height(), 48)
+                self.assertLessEqual(control.x() + control.width(), grid.width() + 1)
+        self.assertLess(listing.height(), wide_height)
+        self.assertTrue(live.property("activeFocus"))
+        self.assertIs(stop, self.item("stopProcess"))
+        self.window.resize(900, 900)
+        QTest.qWait(50)
+        self.assertEqual(self.item("processRefreshGrid").property("columns"), 2)
+        self.assertEqual(self.item("processGpuActionsGrid").property("columns"), 2)
+        self.assertTrue(live.property("activeFocus"))
+        self.assertIs(live, self.item("liveRefresh"))
+        self.assertFalse(self.warnings, self.warnings)
 
     def test_process_live_refresh_and_failure(self):
         calls = []
@@ -830,6 +1833,84 @@ class QmlTests(unittest.TestCase):
             prepare.assert_not_called()
         self.assertEqual(self.warnings, [])
 
+    def test_process_search_and_refresh_shortcuts_respect_modal(self):
+        calls = []
+        rows = [
+            {"pid": 42, "name": "Blender", "state": "S", "rssBytes": 8192,
+             "cpuPercent": 0.0, "parentPid": 1, "threads": 4},
+            {"pid": 43, "name": "Firefox", "state": "R", "rssBytes": 4096,
+             "cpuPercent": 100.0, "parentPid": 1, "threads": 2},
+        ]
+        identities = {row["pid"]: dict(row, uid=1000, startTicks=row["pid"],
+                                      device=1, inode=row["pid"]) for row in rows}
+
+        def reader():
+            calls.append(True)
+            return {"rows": rows, "identities": identities, "skipped": 0, "limited": False}
+
+        def settled():
+            for _ in range(150):
+                if not self.host.busy:
+                    break
+                QTest.qWait(20)
+            self.assertFalse(self.host.busy)
+            QTest.qWait(50)
+
+        self.load("processes", process_reader=reader)
+        self.window.resize(600, 900)
+        settled()
+        field = self.item("processSearch")
+        listing = self.item("processList")
+        field.setProperty("text", "Blender")
+        self.item("sortMemory").forceActiveFocus()
+        self.shortcut(Qt.Key.Key_F)
+        self.assertTrue(field.property("activeFocus"))
+        self.assertEqual(field.property("selectedText"), "Blender")
+        QTest.keyClick(self.window, Qt.Key.Key_Down)
+        self.assertTrue(listing.property("activeFocus"))
+        QTest.keyClick(self.window, Qt.Key.Key_Escape)
+        self.assertTrue(field.property("activeFocus"))
+        self.assertEqual(field.property("text"), "Blender")
+        QTest.keyClick(self.window, Qt.Key.Key_Escape)
+        self.assertEqual(field.property("text"), "")
+        self.assertEqual(len(self.host.rows), 2)
+        count = len(calls)
+        QTest.keyClick(self.window, Qt.Key.Key_F5)
+        settled()
+        self.assertEqual(len(calls), count + 1)
+        field.setProperty("text", "Blender")
+        self.click("openResources")
+        count = len(calls)
+        self.shortcut(Qt.Key.Key_F)
+        self.assertFalse(field.property("activeFocus"))
+        QTest.keyClick(self.window, Qt.Key.Key_F5)
+        QTest.qWait(100)
+        self.assertEqual(len(calls), count)
+        QTest.keyClick(self.window, Qt.Key.Key_Escape)
+        QTest.qWait(50)
+        self.assertEqual(field.property("text"), "Blender")
+        self.assertFalse(self.warnings, self.warnings)
+
+    def test_process_memory_units_preserve_raw_sort_order(self):
+        rows = [
+            {"pid": 42, "name": "Blender", "state": "S", "rssBytes": 2**30 + 1, "cpuPercent": 0.0},
+            {"pid": 43, "name": "Render", "state": "R", "rssBytes": 2**30 + 2, "cpuPercent": 100.0},
+            {"pid": 44, "name": "Worker", "state": "S", "rssBytes": 4096, "cpuPercent": None},
+        ]
+        self.load("processes", process_reader=lambda: {
+            "rows": rows, "skipped": 0, "limited": False})
+        self.window.resize(640, 900)
+        for _ in range(100):
+            if not self.host.busy:
+                break
+            QTest.qWait(20)
+        self.assertFalse(self.host.busy)
+        QTest.qWait(50)
+        self.assertEqual([row["pid"] for row in self.host.rows], [43, 42, 44])
+        for pid, label in ((42, "1.0 GiB"), (43, "1.0 GiB"), (44, "4.0 KiB")):
+            self.assertEqual(self.item("processRow" + str(pid)).property("memoryText"), label)
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_process_name_pid_sort_and_exact_search(self):
         rows = [
             {"pid": 42, "name": "Zulu Render", "state": "S", "rssBytes": 8192,
@@ -947,6 +2028,44 @@ class QmlTests(unittest.TestCase):
         self.assertFalse(self.item("selectedGpuDetail").property("enabled"))
         self.assertEqual(self.warnings, [])
 
+    def test_process_usage_tracks_keep_unknown_distinct_and_cpu_uncapped(self):
+        rows = [
+            {"pid": 42, "name": "Blender", "state": "R", "rssBytes": 2**29, "cpuPercent": 250.0},
+            {"pid": 43, "name": "Worker", "state": "S", "rssBytes": 0, "cpuPercent": 0.0},
+            {"pid": 44, "name": "New", "state": "S", "rssBytes": 4096, "cpuPercent": None},
+        ]
+        state = {"resources": {"memory": {"totalBytes": 2**30}}}
+
+        def reader():
+            return {"rows": rows, "skipped": 0, "limited": False, **state}
+
+        def settled():
+            for _ in range(150):
+                if not self.host.busy:
+                    break
+                QTest.qWait(20)
+            self.assertFalse(self.host.busy)
+            QTest.qWait(50)
+
+        self.load("processes", process_reader=reader)
+        self.window.resize(640, 1000)
+        settled()
+        blender = self.item("processRow42")
+        self.assertEqual(blender.property("cpuFraction"), 1)
+        self.assertEqual(blender.property("memoryFraction"), 0.5)
+        self.assertEqual(self.item("processRow43").property("cpuFraction"), 0)
+        self.assertEqual(self.item("processRow43").property("memoryFraction"), 0)
+        self.assertEqual(self.item("processRow44").property("cpuFraction"), -1)
+        self.assertEqual(self.host.rows[0]["cpuPercent"], 250.0)
+        self.click("sortCpu")
+        self.assertEqual(self.host.rows[0]["cpuPercent"], 250.0)
+        state["resources"] = {}
+        self.host.refreshProcesses()
+        settled()
+        self.assertEqual(self.item("processRow42").property("memoryFraction"), -1)
+        self.assertEqual(self.item("processRow42").property("cpuFraction"), 1)
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_process_resource_view(self):
         def reader():
             return {"rows": [], "skipped": 0, "limited": False,
@@ -970,6 +2089,7 @@ class QmlTests(unittest.TestCase):
         dialog = self.window.findChild(QObject, "resourceDialog")
         self.assertIsNotNone(dialog)
         self.assertTrue(dialog.property("visible"))
+        self.assertEqual(self.item("systemMemoryDetail").property("text"), "RAM 사용 512.0 MiB / 전체 1.0 GiB")
         QTest.keyClick(self.window, Qt.Key.Key_Escape)
         QTest.qWait(50)
         self.assertFalse(dialog.property("visible"))
@@ -1264,10 +2384,22 @@ class QmlTests(unittest.TestCase):
         self.assertEqual(field.property("text"), "1,920 × 1,080")
         QTest.keyClick(self.window, Qt.Key.Key_Return)
         QTest.qWait(30)
-        self.assertEqual(self.item("result").property("text"), "2073600")
+        self.assertEqual(self.item("result").property("text"), "2,073,600")
         self.assertEqual(self.host.calculationHistory[0]["expression"], "1,920 × 1,080")
         self.click("copy")
         self.assertEqual(self.app.clipboard().text(), "2073600")
+        self.assertEqual(self.host.calculationHistory[0]["answer"], "2073600")
+        field.setProperty("cursorPosition", len(field.property("text")))
+        self.click("key+")
+        self.assertEqual(field.property("text"), "2073600+")
+        self.assertEqual(self.item("result").property("text"), "—")
+        self.click("openCalculationHistory")
+        self.assertEqual(self.item("historyResult0").property("text"), "= 2,073,600")
+        self.click("historyCopy0")
+        self.assertEqual(self.app.clipboard().text(), "2073600")
+        self.click("historyAnswer0")
+        QTest.qWait(150)
+        self.assertEqual(field.property("text"), "2073600")
         field.setProperty("text", "1,2")
         field.forceActiveFocus()
         QTest.keyClick(self.window, Qt.Key.Key_Return)
@@ -1896,11 +3028,14 @@ class QmlTests(unittest.TestCase):
         self.assertEqual(body.property("selectionStart"), 2)
         self.assertEqual(body.property("selectedText"), "한글")
         self.assertEqual(self.item("bodySearchStatus").property("text"), "1 / 2개")
-        self.click("nextBodyMatch")
+        QTest.keyClick(self.window, Qt.Key.Key_F3)
+        QTest.qWait(30)
         self.assertEqual(body.property("selectionStart"), 7)
-        self.click("nextBodyMatch")
+        QTest.keyClick(self.window, Qt.Key.Key_F3)
+        QTest.qWait(30)
         self.assertEqual(body.property("selectionStart"), 2)
-        self.click("previousBodyMatch")
+        QTest.keyClick(self.window, Qt.Key.Key_F3, Qt.KeyboardModifier.ShiftModifier)
+        QTest.qWait(30)
         self.assertEqual(body.property("selectionStart"), 7)
         query.setProperty("text", "없는 말")
         self.assertFalse(self.item("nextBodyMatch").property("enabled"))
@@ -1927,10 +3062,19 @@ class QmlTests(unittest.TestCase):
         body = self.item("noteBody")
         body.setProperty("text", "😀old\nold old")
         self.app.clipboard().setText("unchanged")
-        self.click("openBodySearch")
-        self.item("bodySearchField").setProperty("text", "old")
-        self.click("toggleBodyReplace")
+        self.shortcut(Qt.Key.Key_H)
+        self.assertTrue(self.window.property("bodySearchOpen"))
+        self.assertTrue(self.window.property("replaceOpen"))
+        query = self.item("bodySearchField")
+        self.assertTrue(query.property("activeFocus"))
+        for key in (Qt.Key.Key_O, Qt.Key.Key_L, Qt.Key.Key_D):
+            QTest.keyClick(self.window, key)
+        QTest.qWait(30)
+        self.assertEqual(query.property("text"), "old")
+        self.shortcut(Qt.Key.Key_H)
         field = self.item("bodyReplaceField")
+        self.assertTrue(field.property("activeFocus"))
+        self.assertEqual(query.property("text"), "old")
         field.setProperty("text", "새")
         self.click("replaceBodyCurrent")
         self.assertEqual(body.property("text"), "😀새\nold old")
@@ -2489,6 +3633,90 @@ class QmlTests(unittest.TestCase):
         self.assertEqual(self.window.property("noteId"), note["id"])
         self.assertFalse(self.warnings, self.warnings)
 
+    def test_confirmation_actions_reflow_without_losing_focus(self):
+        from PySide6.QtCore import QObject
+        self.load("gallery", appearance_settings={"textScale": 1.3})
+        self.click("tabDialogs")
+        self.click("openConfirm")
+        dialog = self.window.findChild(QObject, "galleryConfirmDialog")
+        dialog.setProperty("cancelText", "저장하지 않고 이동")
+        dialog.setProperty("confirmationText", "변경 사항 저장하기")
+        QTest.qWait(50)
+        cancel = self.item("cancelButton")
+        confirm = self.item("confirmButton")
+
+        def verify_targets():
+            for button in (cancel, confirm):
+                self.assertGreaterEqual(button.width(), 48)
+                self.assertGreaterEqual(button.height(), 48)
+                self.assertGreaterEqual(button.width() + 1, button.property("implicitWidth"))
+
+        # At narrow width the full labels do not fit side by side.
+        self.assertGreater(confirm.y(), cancel.y())
+        verify_targets()
+        self.assertTrue(cancel.property("activeFocus"))
+        self.window.resize(800, 700)
+        QTest.qWait(50)
+        self.assertAlmostEqual(confirm.y(), cancel.y(), delta=1)
+        self.assertGreater(confirm.x(), cancel.x())
+        verify_targets()
+        self.assertTrue(cancel.property("activeFocus"))
+        self.window.resize(320, 700)
+        QTest.qWait(50)
+        self.assertGreater(confirm.y(), cancel.y())
+        self.assertTrue(cancel.property("activeFocus"))
+        QTest.keyClick(self.window, Qt.Key.Key_Escape)
+        QTest.qWait(50)
+        self.assertEqual(self.window.property("statusText"), "취소했습니다.")
+        self.assertTrue(self.item("openConfirm").property("activeFocus"))
+        self.assertFalse(self.warnings, self.warnings)
+
+    def test_button_checked_hover_and_keyboard_focus_are_distinct(self):
+        from PySide6.QtQml import QQmlProperty
+
+        self.load("gallery", appearance_settings={"highContrast": True})
+        button = self.item("sampleNormalButton")
+        primary = self.item("samplePrimaryButton")
+        button.setProperty("checkable", True)
+        def verify_border(control, width, role):
+            face = control.property("background")
+            self.assertEqual(QQmlProperty.read(face, "border.width"), width)
+            if width:
+                color = QQmlProperty.read(face, "border.color").name()
+                self.assertEqual(color.upper(), self.host.theme[role].upper())
+                self.assertGreaterEqual(contrast(color, face.property("color").name()), 7)
+
+        field = self.item("sampleField")
+        field.forceActiveFocus()
+        self.assertFalse(button.property("checked"))
+        verify_border(button, 0, "accent")
+        # Use actual native keyboard activation, then move focus away.
+        button.forceActiveFocus(Qt.FocusReason.TabFocusReason)
+        QTest.keyClick(self.window, Qt.Key.Key_Space)
+        self.assertTrue(button.property("checked"))
+        verify_border(button, 2, "accent")
+        field.forceActiveFocus()
+        verify_border(button, 1, "accent")
+        self.assertEqual(button.property("contentInk").name().upper(), self.host.theme["accent"].upper())
+        button.setProperty("enabled", False)
+        verify_border(button, 1, "muted")
+        self.assertTrue(button.property("checked"))
+        button.setProperty("enabled", True)
+        button.forceActiveFocus(Qt.FocusReason.TabFocusReason)
+        QTest.keyClick(self.window, Qt.Key.Key_Return)
+        self.assertFalse(button.property("checked"))
+        field.forceActiveFocus()
+        verify_border(button, 0, "accent")
+        # Primary actions previously had no hover paint at all.
+        point = primary.mapToScene(primary.boundingRect().center())
+        QTest.mouseMove(self.window, QPoint(round(point.x()), round(point.y())))
+        QTest.qWait(50)
+        self.assertTrue(primary.property("hovered"))
+        verify_border(primary, 1, "onAccent")
+        primary.forceActiveFocus(Qt.FocusReason.TabFocusReason)
+        verify_border(primary, 2, "onAccent")
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_keyboard_activation_focus_and_high_contrast_fallback(self):
         self.load("gallery", appearance_settings={"highContrast": True, "colorMode": "custom",
             "customTint": "#777777", "customAccent": "#888888"})
@@ -2519,6 +3747,53 @@ class QmlTests(unittest.TestCase):
         QTest.qWait(50)
         self.assertTrue(origin.property("activeFocus"), "Esc restores the opener")
         self.assertEqual(self.window.property("statusText"), "취소했습니다.")
+        self.assertFalse(self.warnings, self.warnings)
+
+    def assert_selection_palette(self, control):
+        theme = self.host.theme
+        minimum = 7 if theme["highContrast"] else 4.5
+        background = control.property("selectionColor").name()
+        foreground = control.property("selectedTextColor").name()
+        self.assertEqual(background.upper(), theme["accent"].upper())
+        self.assertEqual(foreground.upper(), theme["onAccent"].upper())
+        self.assertGreaterEqual(contrast(background, theme["view"]), minimum)
+        self.assertGreaterEqual(contrast(foreground, background), minimum)
+
+    def test_field_selection_visible_across_live_themes(self):
+        self.load("gallery")
+        field = self.item("sampleField")
+        field.setProperty("text", "한글 ABC")
+        field.forceActiveFocus()
+        self.shortcut(Qt.Key.Key_A)
+        for flavour in FLAVOURS:
+            for dark in (False, True):
+                self.assertTrue(self.host.selectTheme(flavour, dark, 16, True))
+                QTest.qWait(30)
+                self.assert_selection_palette(field)
+                self.assertEqual(field.property("selectedText"), "한글 ABC")
+        self.host._appearance_settings.update(highContrast=True, colorMode="custom",
+                                              customAccent="#888888", customTint="#777777")
+        self.assertTrue(self.host.selectTheme("Mint", True, 16, True))
+        QTest.qWait(30)
+        self.assertTrue(self.host.theme["highContrast"])
+        self.assert_selection_palette(field)
+        self.assertEqual(field.property("selectedText"), "한글 ABC")
+        self.assertFalse(self.warnings, self.warnings)
+
+    def test_note_body_selection_visible_in_high_contrast(self):
+        self.load("notes", appearance_settings={"highContrast": True})
+        self.click("newNote")
+        body = self.item("noteBody")
+        body.setProperty("text", "한글 메모")
+        body.forceActiveFocus()
+        self.shortcut(Qt.Key.Key_A)
+        self.assert_selection_palette(body)
+        self.assertEqual(body.property("selectedText"), "한글 메모")
+        self.assertTrue(self.host.selectTheme("Cream", True, 16, True))
+        QTest.qWait(30)
+        self.assert_selection_palette(body)
+        self.assertEqual(body.property("selectedText"), "한글 메모")
+        self.click("discardNote")
         self.assertFalse(self.warnings, self.warnings)
 
     def test_gallery(self):

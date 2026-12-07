@@ -38,3 +38,20 @@ command = ["kitty"]
 [[binding]]
 keys = "Ctrl+Alt+BackSpace"
 action = "quit"
+
+
+# Optional custom snap zones: [left, top, right, bottom] in 0..10000.
+# Values are relative to the area remaining after dock/panel reservations.
+# [snap_zones]
+# main = [0, 0, 7000, 10000]
+# tools = [7000, 0, 10000, 5000]
+# reference = [7000, 5000, 10000, 10000]
+# [[binding]]
+# keys = "Super+Alt+1"
+# action = "snap-zone-main"
+# [[binding]]
+# keys = "Super+Alt+2"
+# action = "snap-zone-tools"
+# [[binding]]
+# keys = "Super+Alt+3"
+# action = "snap-zone-reference"

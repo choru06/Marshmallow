@@ -67,6 +67,22 @@ class AppLabTests(unittest.TestCase):
         self.assertEqual(len(result.stdout.splitlines()), 1)
         return result.returncode, json.loads(result.stdout)
 
+    def test_disposable_preview_skips_sync_but_apply_keeps_durable_writes(self):
+        with patch("apps.lab.storage.os.fsync", wraps=os.fsync) as sync:
+            preview = self.preview()
+            available = [item for item in preview["previews"] if item["available"]]
+            self.assertEqual(len(available), 3)
+            sync.assert_not_called()
+            token = available[0]["token"]
+            folder = self.manager.store.cache / "previews"
+            self.assertTrue((folder / (token + ".svg")).is_file())
+            self.assertTrue((folder / (token + ".json")).is_file())
+            result = self.request("apply-icon", token=token)
+            self.assertTrue(result["ok"])
+            self.assertEqual(sync.call_count, 2)
+        self.assertTrue(self.manager.store.icon_path(token).is_file())
+        self.assertEqual(self.manager.store.read()["icons"]["paint"]["token"], token)
+
     def test_catalog_priority_localization_visibility_and_tombstones(self):
         self.write_entry("hidden", "Name=Hidden\nExec=lab-fixture", system=True)
         self.write_entry("hidden", "Hidden=true")

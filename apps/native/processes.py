@@ -14,14 +14,19 @@ def parse_stat(text, pid, page_size, *, include_cpu=False):
     end = text.rfind(") ")
     if not text.startswith(prefix) or end < len(prefix):
         raise ValueError("invalid process identity")
-    fields = text[end + 2:].split()
+    # Only fields through RSS are consumed; the remaining kernel counters
+    # are not part of this snapshot.
+    fields = text[end + 2:].split(None, 22)
     if len(fields) < 22 or fields[0] not in ("R", "S", "D", "Z", "T", "t", "X", "x", "K", "W", "P", "I"):
         raise ValueError("invalid process stat")
     rss = int(fields[21])
     if rss < 0 or rss > (2**53 - 1) // page_size or int(fields[19]) < 0:
         raise ValueError("invalid process counters")
-    name = "".join(" " if unicodedata.category(c).startswith("C") else c
-                   for c in text[len(prefix):end])[:128]
+    # Sanitization replaces one code point with one code point, so the
+    # display limit can be applied first. Printable ASCII needs no repair.
+    name = text[len(prefix):min(end, len(prefix) + 128)]
+    if not (name.isascii() and name.isprintable()):
+        name = "".join(" " if unicodedata.category(c).startswith("C") else c for c in name)
     row = {"pid": pid, "name": name, "state": fields[0], "rssBytes": rss * page_size}
     if include_cpu:
         user, system, start = (int(fields[i]) for i in (11, 12, 19))

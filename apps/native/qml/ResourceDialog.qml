@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import Marshmallow.Kit 1.0
+import "MemoryFormat.js" as MemoryFormat
 
 Dialog {
     id: panel
@@ -24,8 +25,7 @@ Dialog {
         return typeof value === "number" && isFinite(value) ? value.toFixed(1) + "%" : qsTr("미확인")
     }
     function memorySize(value) {
-        return typeof value === "number" && isFinite(value)
-                ? (value / 1073741824).toFixed(2) + " GiB" : qsTr("미확인")
+        return MemoryFormat.memoryBytes(value) || qsTr("미확인")
     }
     function vendorName(value) {
         switch (value) {

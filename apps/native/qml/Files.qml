@@ -10,7 +10,36 @@ MallowWindow {
     height: 620
     readonly property bool gridMode: host.gridMode
     property bool restoringTab: false
-    readonly property bool canChangeTabs: !host.busy && !host.previewBusy && !previewDialog.visible
+    property string refreshSelectionPath: ""
+    readonly property bool automaticRefreshBlocked: previewDialog.visible || nameDialog.visible || moveDialog.visible
+    onAutomaticRefreshBlockedChanged: host.setAutoRefreshBlocked(automaticRefreshBlocked)
+    readonly property bool thumbnailsEnabled: root.visible && listing.visible && gridMode
+        && !host.busy && !host.previewBusy && !previewDialog.visible && !nameDialog.visible && !moveDialog.visible
+    function scheduleThumbnails() {
+        if (!thumbnailTimer) return
+        if (!thumbnailsEnabled) {
+            thumbnailTimer.stop()
+            host.suspendThumbnails()
+        } else if (!thumbnailTimer.running) {
+            thumbnailTimer.start()
+        }
+    }
+    onThumbnailsEnabledChanged: scheduleThumbnails()
+    Timer {
+        id: thumbnailTimer
+        interval: 80
+        repeat: false
+        onTriggered: {
+            if (!root.thumbnailsEnabled || listing.width <= 0 || listing.height <= 0
+                    || listing.cellWidth <= 0 || listing.cellHeight <= 0) return
+            const columns = Math.max(1, Math.floor(listing.width / listing.cellWidth))
+            const top = Math.max(0, listing.contentY - listing.originY)
+            const first = Math.floor(top / listing.cellHeight) * columns
+            const last = Math.min(listing.count, Math.ceil((top + listing.height) / listing.cellHeight) * columns)
+            root.host.setThumbnailRange(first, last, !listing.moving)
+        }
+    }
+    readonly property bool canChangeTabs: !host.busy && !host.previewBusy && !previewDialog.visible && !nameDialog.visible && !moveDialog.visible
         && !pathField.inputMethodComposing && !searchField.inputMethodComposing
     function revealTab(index) {
         const tab = tabRepeater.itemAt(index)
@@ -30,6 +59,7 @@ MallowWindow {
     readonly property bool showingCompactPlaces: !widePlaces && placesOpen
     function togglePlaces() {
         if (widePlaces) return
+        closeTools()
         placesOpen = !placesOpen
         if (placesOpen) {
             host.reloadPlaces()
@@ -45,45 +75,85 @@ MallowWindow {
     onWidePlacesChanged: if (widePlaces) placesOpen = false
     property string copyStatus: ""
     readonly property string selectedPath: listing.currentItem ? listing.currentItem.modelData.path : ""
-    readonly property bool canPreview: listing.currentItem !== null && listing.currentItem !== undefined
+    readonly property bool canPreview: !host.copySelectionMode && listing.currentItem !== null && listing.currentItem !== undefined
         && !!listing.currentItem.modelData.previewKind && !host.busy && !host.previewBusy
     readonly property bool selectedFile: !!listing.currentItem
         && listing.currentItem.modelData.kind === "file"
-    readonly property bool canOpen: selectedFile && listing.currentItem.modelData.canOpen === true
-        && !host.busy && !host.previewBusy && !previewDialog.visible && !showingCompactPlaces
+    readonly property bool canOpen: !host.copySelectionMode && selectedFile && listing.currentItem.modelData.canOpen === true
+        && !host.busy && !host.previewBusy && !previewDialog.visible && !nameDialog.visible && !moveDialog.visible && !showingCompactPlaces
+    readonly property bool canMutate: !host.copySelectionMode && !host.busy && !host.previewBusy
+        && host.mutationToken.length > 0 && !previewDialog.visible && !nameDialog.visible && !moveDialog.visible && !showingCompactPlaces
+    readonly property bool canRename: canMutate && !!listing.currentItem
+        && ["file", "directory"].includes(listing.currentItem.modelData.kind)
+    function askName(rename) {
+        if (!canMutate || nameDialog.visible || (rename && !canRename)) return
+        nameDialog.targetPath = rename ? selectedPath : ""
+        nameDialog.directory = host.currentPath
+        nameDialog.token = host.mutationToken
+        nameField.text = rename ? listing.currentItem.modelData.name : ""
+        closeTools()
+        nameDialog.open()
+    }
+    readonly property bool copyActionsReady: !host.busy && !host.previewBusy
+        && !previewDialog.visible && !nameDialog.visible && !moveDialog.visible && !showingCompactPlaces
+    readonly property bool canSelectCopy: copyActionsReady && host.copyDestinationReady
+    readonly property bool canCopyFile: canSelectCopy && !host.copySelectionMode && !!listing.currentItem
+        && ["file", "directory"].includes(listing.currentItem.modelData.kind)
+    readonly property bool canCutFile: canCopyFile && selectedFile
+    readonly property bool canCopySelected: canSelectCopy && host.copySelectionMode
+        && host.copySelectionPaths.length > 0
+    readonly property bool canPasteFile: copyActionsReady && !host.copySelectionMode && host.copiedName.length > 0
+        && host.copyDestinationReady
+    function pasteSelected() {
+        if (!canPasteFile) return
+        closeTools()
+        if (!host.cutMode) { host.pasteEntry(); return }
+        const token = host.prepareMove()
+        if (!token) return
+        moveDialog.token = token
+        moveDialog.source = host.copySourcePath
+        moveDialog.destination = host.currentPath
+        moveDialog.open()
+    }
+    property string toolPanel: ""
+    property string operationMessage: ""
+    function toggleTools(panel) { toolPanel = toolPanel === panel ? "" : panel }
+    function closeTools() { toolPanel = "" }
     function showPreview() {
-        if (canPreview && !previewDialog.visible && host.requestPreview(selectedPath)) {
+        if (canPreview && !previewDialog.visible && !nameDialog.visible && !moveDialog.visible && host.requestPreview(selectedPath)) {
             previewDialog.targetPath = selectedPath
             previewDialog.open()
         }
     }
     function activateCurrent(previewFile) {
         if (!listing.currentItem || host.busy) return
+        if (host.copySelectionMode) { host.toggleCopySelection(selectedPath); return }
         if (listing.currentItem.modelData.kind === "directory")
             host.activateEntry(listing.currentItem.modelData.path)
         else if (previewFile) showPreview()
     }
-    // Preserve the exact entry path instead of a row index while refreshing.
-    // A different file can occupy the same index after an external change.
-    property string refreshSelectionPath: ""
-    property string refreshDirectoryPath: ""
-    property int refreshGeneration: 0
+    function toggleViewMode() {
+        // Anchor the visible row independently of the selected entry.
+        listing.cancelFlick()
+        const index = listing.indexAt(listing.contentX + Math.min(listing.cellWidth, listing.width) / 2,
+                                      listing.contentY + Math.min(listing.cellHeight, listing.height) / 2)
+        const previous = gridMode
+        host.setGridMode(!previous)
+        if (gridMode === previous || index < 0 || index >= listing.count) return
+        listing.forceLayout()
+        listing.positionViewAtIndex(index, GridView.Beginning)
+    }
     function restoreSelection(path) {
-        const index = path ? host.rows.findIndex(row => row.path === path) : -1
+        listing.forceLayout()
+        const index = host.visibleRowIndex(path)
         listing.currentIndex = index
         if (index >= 0) listing.positionViewAtIndex(index, GridView.Contain)
     }
-    function refreshFilesPreservingSelection() {
-        if (host.busy || previewDialog.visible) return
-        ++refreshGeneration
-        refreshSelectionPath = selectedPath
-        refreshDirectoryPath = host.currentPath
-        host.refreshFiles()
-    }
     function changeOrder(order) {
+        // A row index can refer to a different file after reordering.
+        closeTools()
         const path = selectedPath
         if (!host.sortFiles(order)) return
-        listing.forceLayout()
         restoreSelection(path)
         if (listing.currentIndex < 0) listing.positionViewAtBeginning()
     }
@@ -130,7 +200,10 @@ MallowWindow {
                 visible: text.length > 0
                 text: root.host.preview.kind === "loading" ? qsTr("미리보기를 읽는 중…")
                     : root.host.preview.kind === "error" ? root.host.preview.message
-                    : root.host.preview.kind === "image" ? qsTr("%1 × %2 px · 축소 미리보기").arg(root.host.preview.width).arg(root.host.preview.height)
+                    : root.host.preview.kind === "image" ? (root.host.preview.blendVersion
+                        ? qsTr("Blender %1 · 저장된 썸네일 · %2 × %3 px").arg(root.host.preview.blendVersion).arg(root.host.preview.width).arg(root.host.preview.height)
+                            + (root.host.preview.blendCompression ? " · " + root.host.preview.blendCompression.toUpperCase() : "")
+                        : qsTr("%1 × %2 px · 축소 미리보기").arg(root.host.preview.width).arg(root.host.preview.height))
                     : root.host.preview.truncated ? qsTr("앞부분 64 KiB만 표시합니다.") : ""
             }
             ScrollView {
@@ -165,14 +238,107 @@ MallowWindow {
             }
         }
     }
-    Component.onCompleted: host.goHome()
+    MallowConfirmDialog {
+        id: nameDialog
+        objectName: "filesNameDialog"
+        parent: Overlay.overlay
+        theme: root.theme
+        width: Math.min(480, parent.width - 32)
+        property string targetPath: ""
+        property string directory: ""
+        property string token: ""
+        title: targetPath ? qsTr("이름 변경") : qsTr("새 폴더")
+        confirmationText: targetPath ? qsTr("변경") : qsTr("만들기")
+        onAccepted: if (!nameField.inputMethodComposing)
+            root.host.mutateEntry(token, targetPath, nameField.text)
+        onClosed: {
+            token = ""
+            targetPath = ""
+            directory = ""
+            nameField.clear()
+            if (root.visible) listing.forceActiveFocus()
+        }
+        contentItem: ColumnLayout {
+            spacing: 8
+            MallowLabel {
+                theme: root.theme
+                Layout.fillWidth: true
+                text: nameDialog.targetPath || nameDialog.directory
+                wrapMode: Text.WrapAnywhere
+            }
+            MallowLabel {
+                theme: root.theme
+                Layout.fillWidth: true
+                text: qsTr("같은 이름의 항목은 덮어쓰지 않습니다.")
+            }
+            MallowField {
+                id: nameField
+                objectName: "filesNameField"
+                theme: root.theme
+                Layout.fillWidth: true
+                maximumLength: 255
+                placeholderText: qsTr("새 이름")
+                Accessible.name: qsTr("새 이름")
+            }
+        }
+    }
+    MallowConfirmDialog {
+        id: moveDialog
+        objectName: "filesMoveConfirm"
+        parent: Overlay.overlay
+        theme: root.theme
+        width: Math.min(480, parent.width - 32)
+        title: qsTr("파일 이동")
+        confirmationText: qsTr("이동")
+        property string token: ""
+        property string source: ""
+        property string destination: ""
+        onAccepted: root.host.confirmMove(token)
+        onClosed: {
+            root.host.cancelMoveApproval()
+            token = ""
+            source = ""
+            destination = ""
+            if (root.visible) listing.forceActiveFocus()
+        }
+        contentItem: ColumnLayout {
+            spacing: 8
+            MallowLabel {
+                theme: root.theme
+                Layout.fillWidth: true
+                textFormat: Text.PlainText
+                text: qsTr("원본: %1").arg(moveDialog.source)
+                wrapMode: Text.WrapAnywhere
+                maximumLineCount: 3
+                elide: Text.ElideMiddle
+            }
+            MallowLabel {
+                theme: root.theme
+                Layout.fillWidth: true
+                textFormat: Text.PlainText
+                text: qsTr("대상 폴더: %1").arg(moveDialog.destination)
+                wrapMode: Text.WrapAnywhere
+                maximumLineCount: 3
+                elide: Text.ElideMiddle
+            }
+            MallowLabel {
+                theme: root.theme
+                Layout.fillWidth: true
+                text: qsTr("같은 이름의 항목은 덮어쓰지 않습니다.")
+            }
+        }
+    }
+    Component.onCompleted: {
+        host.goHome()
+        root.scheduleThumbnails()
+    }
     onClosing: host.closeBrowser()
     Connections {
         target: root.host
+        function onMutationChanged() { if (root.host.mutationMessage) root.operationMessage = root.host.mutationMessage }
+        function onCopyChanged() { if (root.host.copyMessage) root.operationMessage = root.host.copyMessage }
         function onPathChanged() {
-            ++root.refreshGeneration
-            root.refreshSelectionPath = ""
-            root.refreshDirectoryPath = ""
+            root.closeTools()
             pathField.text = root.host.currentPath
             listing.currentIndex = -1
             listing.positionViewAtBeginning()
@@ -180,33 +346,21 @@ MallowWindow {
             root.copyStatus = ""
         }
         function onSnapshotChanged() {
-            ++root.refreshGeneration
-            // A filter can change while the scan is running. Once the
-            // selected entry is excluded, do not resurrect it on completion.
-            if (root.refreshSelectionPath && !root.host.rows.some(
-                    row => row.path === root.refreshSelectionPath))
-                root.refreshSelectionPath = ""
             listing.currentIndex = -1
+            root.scheduleThumbnails()
         }
-        function onBusyChanged() {
-            if (root.host.busy || !root.refreshDirectoryPath) return
-            const path = root.refreshSelectionPath
-            const directory = root.refreshDirectoryPath
-            const generation = root.refreshGeneration
+        function onAutoRefreshApplying() {
+            const path = root.selectedPath
+            root.refreshSelectionPath = root.host.retainsRefreshSelection(path) ? path : ""
+        }
+        function onAutoRefreshApplied() {
+            root.restoreSelection(root.refreshSelectionPath)
             root.refreshSelectionPath = ""
-            root.refreshDirectoryPath = ""
-            // The host publishes its snapshot before busyChanged.
-            Qt.callLater(() => {
-                if (root.refreshGeneration !== generation || root.host.busy
-                        || root.host.currentPath !== directory) return
-                listing.forceLayout()
-                root.restoreSelection(path)
-            })
         }
+        function onManualRefreshApplied(path) { root.restoreSelection(path) }
         function onActiveTabChanged() {
-            ++root.refreshGeneration
-            root.refreshSelectionPath = ""
-            root.refreshDirectoryPath = ""
+            root.closeTools()
+            root.operationMessage = ""
             root.restoringTab = true
             searchField.text = root.host.searchQuery
             hiddenSwitch.checked = root.host.showHidden
@@ -218,19 +372,31 @@ MallowWindow {
     }
     Shortcut {
         sequence: "Ctrl+L"
-        enabled: !previewDialog.visible
+        enabled: !previewDialog.visible && !nameDialog.visible && !moveDialog.visible
         onActivated: { root.returnToFiles(); pathField.forceActiveFocus(); pathField.selectAll() }
     }
     Shortcut {
         sequence: "Ctrl+F"
-        enabled: !previewDialog.visible
+        enabled: !previewDialog.visible && !nameDialog.visible && !moveDialog.visible
         onActivated: { root.returnToFiles(); searchField.forceActiveFocus(); searchField.selectAll() }
     }
-    Shortcut { sequence: "Alt+Left"; enabled: !previewDialog.visible && !root.host.busy && root.host.canBack; onActivated: root.host.goBack() }
-    Shortcut { sequence: "Alt+Right"; enabled: !previewDialog.visible && !root.host.busy && root.host.canForward; onActivated: root.host.goForward() }
-    Shortcut { sequence: "Alt+Up"; enabled: !previewDialog.visible && !root.host.busy && root.host.canUp; onActivated: root.host.goUp() }
+    Shortcut { sequence: "Alt+Left"; enabled: !previewDialog.visible && !nameDialog.visible && !moveDialog.visible && !root.host.busy && root.host.canBack; onActivated: root.host.goBack() }
+    Shortcut { sequence: "Alt+Right"; enabled: !previewDialog.visible && !nameDialog.visible && !moveDialog.visible && !root.host.busy && root.host.canForward; onActivated: root.host.goForward() }
+    Shortcut { sequence: "Alt+Up"; enabled: !previewDialog.visible && !nameDialog.visible && !moveDialog.visible && !root.host.busy && root.host.canUp; onActivated: root.host.goUp() }
     Shortcut { sequence: "Ctrl+O"; enabled: root.canOpen; onActivated: root.host.openEntry(root.selectedPath) }
-    Shortcut { sequence: "F5"; enabled: !previewDialog.visible && !root.host.busy; onActivated: root.refreshFilesPreservingSelection() }
+    Shortcut { sequence: "Ctrl+Shift+N"; enabled: root.canMutate && !nameDialog.visible; onActivated: root.askName(false) }
+    Shortcut { sequence: "F2"; enabled: root.canRename && !nameDialog.visible; onActivated: root.askName(true) }
+    Shortcut { sequence: "Ctrl+C"; enabled: listing.activeFocus && (root.canCopyFile || root.canCopySelected); onActivated: {
+        if (root.host.copySelectionMode) root.host.copySelected()
+        else root.host.copyEntry(root.selectedPath)
+    } }
+    Shortcut { sequence: "Ctrl+A"; enabled: listing.activeFocus && root.canSelectCopy; onActivated: {
+        root.closeTools(); root.host.selectAllCopyFiles()
+    } }
+    Shortcut { sequence: "Escape"; enabled: listing.activeFocus && root.host.copySelectionMode && root.canSelectCopy; onActivated: root.host.setCopySelectionMode(false) }
+    Shortcut { sequence: "Ctrl+X"; enabled: listing.activeFocus && root.canCutFile; onActivated: root.host.cutEntry(root.selectedPath) }
+    Shortcut { sequence: "Ctrl+V"; enabled: listing.activeFocus && root.canPasteFile; onActivated: root.pasteSelected() }
+    Shortcut { sequence: "F5"; enabled: !previewDialog.visible && !nameDialog.visible && !moveDialog.visible && !root.host.busy; onActivated: root.host.refreshFiles(root.selectedPath) }
     Shortcut { sequence: "Ctrl+T"; enabled: root.canChangeTabs && root.host.tabs.length < root.host.tabLimit && root.host.currentPath.length > 0; onActivated: root.host.newTab() }
     Shortcut { sequence: "Ctrl+W"; enabled: root.canChangeTabs && root.host.tabs.length > 1; onActivated: root.host.closeTab() }
     Shortcut { sequence: "Ctrl+Tab"; enabled: root.canChangeTabs && root.host.tabs.length > 1; onActivated: root.cycleTab(1) }
@@ -268,7 +434,7 @@ MallowWindow {
                 theme: root.theme
                 text: qsTr("새로고침")
                 enabled: !root.host.busy
-                onClicked: root.refreshFilesPreservingSelection()
+                onClicked: root.host.refreshFiles(root.selectedPath)
             }
         }
         RowLayout {
@@ -339,7 +505,7 @@ MallowWindow {
                 theme: root.theme
                 text: "←"
                 Accessible.name: qsTr("이전 폴더")
-                enabled: !previewDialog.visible && !root.host.busy && root.host.canBack
+                enabled: !previewDialog.visible && !nameDialog.visible && !moveDialog.visible && !root.host.busy && root.host.canBack
                 onClicked: root.host.goBack()
             }
             MallowButton {
@@ -347,7 +513,7 @@ MallowWindow {
                 theme: root.theme
                 text: "→"
                 Accessible.name: qsTr("다음 폴더")
-                enabled: !previewDialog.visible && !root.host.busy && root.host.canForward
+                enabled: !previewDialog.visible && !nameDialog.visible && !moveDialog.visible && !root.host.busy && root.host.canForward
                 onClicked: root.host.goForward()
             }
             MallowButton {
@@ -355,7 +521,7 @@ MallowWindow {
                 theme: root.theme
                 text: "↑"
                 Accessible.name: qsTr("상위 폴더")
-                enabled: !previewDialog.visible && !root.host.busy && root.host.canUp
+                enabled: !previewDialog.visible && !nameDialog.visible && !moveDialog.visible && !root.host.busy && root.host.canUp
                 onClicked: root.host.goUp()
             }
             MallowField {
@@ -400,7 +566,7 @@ MallowWindow {
                 theme: root.theme
                 text: root.gridMode ? qsTr("목록") : qsTr("격자")
                 Accessible.name: root.gridMode ? qsTr("목록 보기로 전환") : qsTr("격자 보기로 전환")
-                onClicked: root.host.setGridMode(!root.gridMode)
+                onClicked: root.toggleViewMode()
             }
         }
         MallowSwitch {
@@ -586,8 +752,80 @@ MallowWindow {
                         text: (root.host.limited ? qsTr("최대 5,000개 항목만 조회했습니다. ") : "")
                             + (root.host.skipped ? qsTr("%1개 항목을 표시하지 못했습니다.").arg(root.host.skipped) : "")
                     }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 4
+                        MallowButton {
+                            objectName: "filesSortTools"
+                            visible: !root.host.copySelectionMode
+                            theme: root.theme
+                            Layout.fillWidth: true
+                            text: qsTr("정렬")
+                            primary: root.toolPanel === "sort"
+                            enabled: !root.host.busy
+                            onClicked: root.toggleTools("sort")
+                        }
+                        MallowButton {
+                            objectName: "filesActionTools"
+                            visible: !root.host.copySelectionMode
+                            theme: root.theme
+                            Layout.fillWidth: true
+                            text: root.host.copying ? (root.host.moving ? qsTr("이동 취소") : qsTr("복사 취소")) : qsTr("파일 작업")
+                            primary: root.toolPanel === "actions"
+                            enabled: root.host.copying ? !root.host.copyCancelPending : !root.host.busy
+                            onClicked: {
+                                if (root.host.copying) root.host.cancelCopy()
+                                else root.toggleTools("actions")
+                            }
+                        }
+                        MallowButton {
+                            objectName: "filesSelectCopy"
+                            visible: !root.host.copySelectionMode
+                            theme: root.theme
+                            Layout.fillWidth: true
+                            text: qsTr("선택")
+                            Accessible.name: qsTr("복사할 파일 또는 폴더 선택")
+                            enabled: root.canSelectCopy
+                            onClicked: {
+                                root.closeTools()
+                                root.host.setCopySelectionMode(true)
+                                listing.forceActiveFocus()
+                            }
+                        }
+                        MallowButton {
+                            objectName: "filesSelectionAll"
+                            visible: root.host.copySelectionMode
+                            theme: root.theme
+                            Layout.fillWidth: true
+                            text: qsTr("전체 파일")
+                            Accessible.description: qsTr("표시된 일반 파일 최대 100개 선택 · Ctrl+A")
+                            enabled: root.canSelectCopy
+                            onClicked: { root.host.selectAllCopyFiles(); listing.forceActiveFocus() }
+                        }
+                        MallowButton {
+                            objectName: "filesSelectionCopy"
+                            visible: root.host.copySelectionMode
+                            theme: root.theme
+                            Layout.fillWidth: true
+                            text: qsTr("복사 (%1)").arg(root.host.copySelectionPaths.length)
+                            Accessible.description: qsTr("선택 항목 복사 · Ctrl+C")
+                            enabled: root.canCopySelected
+                            primary: true
+                            onClicked: { root.host.copySelected(); listing.forceActiveFocus() }
+                        }
+                        MallowButton {
+                            objectName: "filesSelectionExit"
+                            visible: root.host.copySelectionMode
+                            theme: root.theme
+                            text: qsTr("종료")
+                            Accessible.name: qsTr("선택 모드 종료")
+                            enabled: root.canSelectCopy
+                            onClicked: { root.host.setCopySelectionMode(false); listing.forceActiveFocus() }
+                        }
+                    }
                     GridLayout {
                         objectName: "filesSortGrid"
+                        visible: root.toolPanel === "sort"
                         Layout.fillWidth: true
                         columns: width >= Math.max(300, root.theme.body * 20) ? 3 : 2
                         columnSpacing: 4
@@ -603,7 +841,7 @@ MallowWindow {
                                 objectName: modelData.key
                                 theme: root.theme
                                 Layout.fillWidth: true
-                                enabled: !root.host.busy && !previewDialog.visible
+                                enabled: !root.host.busy && !previewDialog.visible && !nameDialog.visible && !moveDialog.visible
                                 primary: root.host.order === modelData.order
                                 text: modelData.label
                                 Accessible.name: modelData.spoken
@@ -615,6 +853,80 @@ MallowWindow {
                             }
                         }
                     }
+                    RowLayout {
+                        visible: root.toolPanel === "actions"
+                        Layout.fillWidth: true
+                        MallowButton {
+                            objectName: "filesNewFolder"
+                            theme: root.theme
+                            Layout.fillWidth: true
+                            enabled: root.canMutate
+                            text: qsTr("새 폴더")
+                            Accessible.description: qsTr("Ctrl+Shift+N")
+                            onClicked: root.askName(false)
+                        }
+                        MallowButton {
+                            objectName: "filesRename"
+                            theme: root.theme
+                            Layout.fillWidth: true
+                            enabled: root.canRename
+                            text: qsTr("이름 변경")
+                            Accessible.description: qsTr("F2")
+                            onClicked: root.askName(true)
+                        }
+                    }
+                    RowLayout {
+                        visible: root.toolPanel === "actions"
+                        Layout.fillWidth: true
+                        spacing: 4
+                        MallowButton {
+                            objectName: "filesCopyFile"
+                            theme: root.theme
+                            Layout.fillWidth: true
+                            text: qsTr("복사")
+                            Accessible.description: qsTr("목록에서 Ctrl+C")
+                            enabled: root.canCopyFile
+                            onClicked: { root.closeTools(); root.host.copyEntry(root.selectedPath) }
+                        }
+                        MallowButton {
+                            objectName: "filesCutFile"
+                            theme: root.theme
+                            Layout.fillWidth: true
+                            text: qsTr("잘라내기")
+                            Accessible.description: qsTr("목록에서 Ctrl+X")
+                            enabled: root.canCutFile
+                            onClicked: { root.closeTools(); root.host.cutEntry(root.selectedPath) }
+                        }
+                        MallowButton {
+                            objectName: "filesPasteFile"
+                            theme: root.theme
+                            Layout.fillWidth: true
+                            text: root.host.copying ? (root.host.moving ? qsTr("이동 취소") : qsTr("복사 취소")) : qsTr("붙여넣기")
+                            Accessible.description: root.host.copying ? qsTr("진행 중인 작업 취소 요청") : qsTr("목록에서 Ctrl+V")
+                            enabled: root.host.copying ? !root.host.copyCancelPending : root.canPasteFile
+                            onClicked: {
+                                if (root.host.copying) root.host.cancelCopy()
+                                else root.pasteSelected()
+                            }
+                        }
+                    }
+                    MallowLabel {
+                        theme: root.theme
+                        Layout.fillWidth: true
+                        visible: root.toolPanel === "actions" && root.host.copiedName.length > 0
+                        text: (root.host.cutMode ? qsTr("이동 대상: %1") : qsTr("복사 대상: %1")).arg(root.host.copiedName)
+                        wrapMode: Text.NoWrap
+                        elide: Text.ElideMiddle
+                    }
+                    MallowLabel {
+                        objectName: "filesOperationStatus"
+                        theme: root.theme
+                        Layout.fillWidth: true
+                        visible: root.operationMessage.length > 0
+                        text: root.operationMessage + (root.host.copying && !root.host.moving
+                            ? (root.host.copyPercent < 0 ? qsTr(" · 항목 조사 중") : qsTr(" · %1%").arg(root.host.copyPercent)) : "")
+                        Accessible.role: Accessible.AlertMessage
+                    }
                     GridView {
                         id: listing
                         objectName: "filesListing"
@@ -625,10 +937,22 @@ MallowWindow {
                         activeFocusOnTab: true
                         keyNavigationEnabled: true
                         model: root.host.rows
-                        cellWidth: root.gridMode ? width / Math.max(1, Math.floor(width / 136)) : width
-                        cellHeight: root.gridMode ? Math.max(108, root.theme.body * 4 + 48) : Math.max(64, root.theme.body * 2 + 28)
+                        cellWidth: root.gridMode ? Math.max(1, Math.floor(width / Math.max(1, Math.floor(width / 136)))) : width
+                        cellHeight: root.gridMode ? Math.max(148, root.theme.body * 3 + 106) : Math.max(64, root.theme.body * 2 + 28)
+                        onMovingChanged: {
+                            if (moving) root.host.pauseThumbnailRequests()
+                            root.scheduleThumbnails()
+                        }
+                        onContentYChanged: root.scheduleThumbnails()
+                        onOriginYChanged: root.scheduleThumbnails()
+                        onWidthChanged: root.scheduleThumbnails()
+                        onHeightChanged: root.scheduleThumbnails()
+                        onCellHeightChanged: root.scheduleThumbnails()
+                        onCountChanged: root.scheduleThumbnails()
                         Accessible.name: qsTr("파일 및 폴더")
-                        Accessible.description: qsTr("방향키로 이동하고 Enter 또는 Space로 폴더를 열거나 지원 파일을 미리 봅니다.")
+                        Accessible.description: root.host.copySelectionMode
+                            ? qsTr("방향키로 이동하고 Enter 또는 Space로 선택합니다. 일반 파일 최대 100개 또는 폴더 하나를 선택하세요.")
+                            : qsTr("방향키로 이동하고 Enter 또는 Space로 폴더를 열거나 지원 파일을 미리 봅니다.")
                         ScrollBar.vertical: ScrollBar {}
                         function handleActivationKey(event) {
                             if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space)
@@ -649,9 +973,14 @@ MallowWindow {
                             focusPolicy: Qt.NoFocus
                             Keys.onPressed: event => listing.handleActivationKey(event)
                             text: modelData.name
-                            primary: GridView.isCurrentItem
+                            readonly property bool copySelected: root.host.copySelectionMode
+                                && root.host.copySelectionPaths.indexOf(modelData.path) >= 0
+                            enabled: !root.host.copySelectionMode || root.host.copySelectionEligible(modelData.path)
+                            primary: root.host.copySelectionMode ? copySelected : GridView.isCurrentItem
                             Accessible.name: modelData.name
                             Accessible.description: metadata
+                            Accessible.checkable: root.host.copySelectionMode
+                            Accessible.checked: copySelected
                             readonly property string metadata: modelData.kind === "directory" ? qsTr("폴더")
                                 : modelData.kind === "link" ? qsTr("심볼릭 링크")
                                 : modelData.kind === "file" ? (root.host.order === "modified"
@@ -670,24 +999,46 @@ MallowWindow {
                                 columnSpacing: 10
                                 transform: Translate { y: entry.paintedY }
                                 Item {
-                                    Layout.preferredWidth: 36
-                                    Layout.preferredHeight: 32
+                                    Layout.preferredWidth: root.gridMode ? Math.min(96, Math.max(36, entry.width - 24)) : 36
+                                    Layout.preferredHeight: root.gridMode ? 76 : 32
                                     Layout.alignment: root.gridMode ? Qt.AlignHCenter : Qt.AlignVCenter
                                     Accessible.ignored: true
-                                    Rectangle {
-                                        visible: entry.modelData.kind === "directory"
-                                        x: 3; y: 2; width: 15; height: 9
-                                        radius: 3; color: entry.ink
+                                    Image {
+                                        id: thumbnail
+                                        objectName: "fileThumbnail" + entry.index
+                                        anchors.fill: parent
+                                        visible: status === Image.Ready
+                                        fillMode: Image.PreserveAspectFit
+                                        asynchronous: true
+                                        cache: false
+                                        sourceSize.width: 128
+                                        sourceSize.height: 128
+                                        source: {
+                                            // Explicit dependency: worker results change without replacing the grid model.
+                                            const revision = root.host.thumbnailEpoch
+                                            return root.thumbnailsEnabled ? root.host.thumbnailSource(entry.modelData.path) : ""
+                                        }
                                     }
-                                    Rectangle {
-                                        x: entry.modelData.kind === "directory" ? 1 : 7
-                                        y: entry.modelData.kind === "directory" ? 7 : 1
-                                        width: entry.modelData.kind === "directory" ? 34 : 22
-                                        height: entry.modelData.kind === "directory" ? 22 : 29
-                                        radius: 4
-                                        color: "transparent"
-                                        border.width: 2
-                                        border.color: entry.ink
+                                    Item {
+                                        anchors.centerIn: parent
+                                        width: 36
+                                        height: 32
+                                        visible: thumbnail.status !== Image.Ready
+                                        Rectangle {
+                                            visible: entry.modelData.kind === "directory"
+                                            x: 3; y: 2; width: 15; height: 9
+                                            radius: 3; color: entry.ink
+                                        }
+                                        Rectangle {
+                                            x: entry.modelData.kind === "directory" ? 1 : 7
+                                            y: entry.modelData.kind === "directory" ? 7 : 1
+                                            width: entry.modelData.kind === "directory" ? 34 : 22
+                                            height: entry.modelData.kind === "directory" ? 22 : 29
+                                            radius: 4
+                                            color: "transparent"
+                                            border.width: 2
+                                            border.color: entry.ink
+                                        }
                                     }
                                 }
                                 ColumnLayout {
@@ -695,7 +1046,8 @@ MallowWindow {
                                     spacing: 2
                                     Text {
                                         Layout.fillWidth: true
-                                        text: entry.modelData.name
+                                        text: root.host.copySelectionMode
+                                            ? (entry.copySelected ? "✓ " : "□ ") + entry.modelData.name : entry.modelData.name
                                         textFormat: Text.PlainText
                                         color: entry.ink
                                         font: entry.font
@@ -774,7 +1126,7 @@ MallowWindow {
                 theme: root.theme
                 text: qsTr("경로 복사")
                 Accessible.name: root.selectedPath ? qsTr("선택 항목 경로 복사") : qsTr("현재 폴더 경로 복사")
-                enabled: !root.host.busy && root.host.currentPath.length > 0
+                enabled: !root.host.copySelectionMode && !root.host.busy && root.host.currentPath.length > 0
                 onClicked: root.copyPath()
             }
         }

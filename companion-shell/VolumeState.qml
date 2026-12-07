@@ -16,6 +16,7 @@ QtObject {
     readonly property bool muted: sinkReady ? sink.audio.muted === true : ready && fallbackSound.muted === true
     readonly property var outputNodes: {
         const outputs = [];
+        if (!Pipewire.ready) return outputs;
         const nodes = (Pipewire.nodes && Pipewire.nodes.values) || [];
         for (let i = 0; i < nodes.length; ++i) {
             const node = nodes[i];
@@ -23,10 +24,11 @@ QtObject {
         }
         return outputs;
     }
-    readonly property var outputs: Pipewire.ready ? outputNodes.map(node => ({
+    readonly property bool outputSelectionAvailable: Pipewire.ready === true
+    readonly property var outputs: outputSelectionAvailable ? outputNodes.map(node => ({
         id: node.id, name: node.description || node.nickname || node.name
     })) : snapshot && Array.isArray(snapshot.sinks) ? snapshot.sinks : []
-    readonly property var defaultSink: sink ? sink.id : snapshot && snapshot.defaultSink !== undefined
+    readonly property var defaultSink: sink ? sink.id : outputSelectionAvailable ? null : snapshot && snapshot.defaultSink !== undefined
                                                          ? snapshot.defaultSink : null
     // Only non-stream audio sources are candidates. Keep their live object
     // identity: PipeWire may reuse a numeric id after a device is unplugged.
@@ -135,10 +137,59 @@ QtObject {
         return {matches:current.value === expected.level && current.muted === expected.muted,value:{sound:current}};
     }
 
+    property bool sinkSelectionBusy: false
+    property var pendingSink: null
+    property string sinkSelectionMessage: ""
+    readonly property Timer sinkSelectionDeadline: Timer {
+        interval: 5000
+        onTriggered: {
+            state.observeSinkSelection();
+            if (state.sinkSelectionBusy)
+                state.finishSinkSelection("출력 전환을 확인하지 못했어요. 다시 선택하세요.");
+        }
+    }
+    onSinkChanged: observeSinkSelection()
+    onOutputNodesChanged: observeSinkSelection()
+    onOutputSelectionAvailableChanged: observeSinkSelection()
+
+    function finishSinkSelection(message) {
+        sinkSelectionDeadline.stop();
+        pendingSink = null;
+        sinkSelectionBusy = false;
+        sinkSelectionMessage = message;
+    }
+    function observeSinkSelection() {
+        if (!sinkSelectionBusy) return;
+        if (!pendingSink || !outputSelectionAvailable || !outputNodes.includes(pendingSink)) {
+            finishSinkSelection("출력 장치가 사라졌어요. 다시 선택하세요.");
+        } else if (sink === pendingSink) {
+            finishSinkSelection("");
+        }
+    }
     function selectSink(id) {
-        const node = outputNodes.find(output => output.id === id);
-        if (!node || !Pipewire.ready) return false;
-        Pipewire.preferredDefaultAudioSink = node;
+        return selectOutputNode(outputNodes.find(output => output.id === id));
+    }
+    function selectOutputNode(node) {
+        if (sinkSelectionBusy) return false;
+        if (!node || !outputSelectionAvailable || !outputNodes.includes(node)) {
+            sinkSelectionMessage = "출력 장치를 다시 선택하세요.";
+            return false;
+        }
+        if (sink === node) {
+            sinkSelectionMessage = "";
+            return true;
+        }
+        pendingSink = node;
+        sinkSelectionBusy = true;
+        sinkSelectionMessage = "출력 전환 중…";
+        sinkSelectionDeadline.restart();
+        try {
+            Pipewire.preferredDefaultAudioSink = node;
+        } catch (_) {
+            finishSinkSelection("출력 전환에 실패했어요. 다시 선택하세요.");
+            return false;
+        }
+        observeSinkSelection();
         return true;
     }
     function setMicMuted(mute) {

@@ -70,7 +70,7 @@ def private_dir(path):
     return path
 
 
-def atomic_write(path, data):
+def atomic_write(path, data, *, durable=True):
     private_dir(path.parent)
     if path.is_symlink():
         raise LabError("storage-path", "실험실 저장 파일을 사용할 수 없습니다.")
@@ -79,7 +79,8 @@ def atomic_write(path, data):
         with os.fdopen(fd, "wb") as stream:
             stream.write(data)
             stream.flush()
-            os.fsync(stream.fileno())
+            if durable:
+                os.fsync(stream.fileno())
         os.replace(name, path)
     finally:
         if os.path.lexists(name):
