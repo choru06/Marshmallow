@@ -309,6 +309,7 @@ pub enum ViewportClip {
 }
 
 impl ViewportClip {
+    #[cfg(test)]
     pub fn for_side(usable: Rectangle<i32, Logical>, side: Option<SnapSide>) -> Self {
         Self::for_side_at_offset(usable, side, 0)
     }
@@ -558,6 +559,7 @@ pub fn auto_tile_plan(usable: Rectangle<i32, Logical>, limits: &[SizeLimits]) ->
 pub const MAX_VIEWPORT_COLUMNS: u8 = 3;
 pub const DEFAULT_VIEWPORT_COLUMNS: u8 = 2;
 
+#[cfg(test)]
 pub fn viewport_plan(usable: Rectangle<i32, Logical>, limits: &[SizeLimits], focus: usize, preferred_columns: u8) -> Option<Vec<SnapSide>> {
     viewport_weighted_plan(usable, limits, &vec![DEFAULT_VIEWPORT_WEIGHT; limits.len()], focus, preferred_columns)
 }
@@ -697,6 +699,7 @@ pub fn viewport_page_range(sides: &[SnapSide]) -> Option<(u8, u8)> {
 }
 
 /// Jump to the adjacent page, preserving the column index when possible.
+#[cfg(test)]
 pub fn viewport_page_target(sides: &[SnapSide], source: usize, next: bool) -> Option<usize> {
     viewport_page_target_at(sides, source, if next { 1 } else { -1 })
 }
