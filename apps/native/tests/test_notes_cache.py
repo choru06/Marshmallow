@@ -102,8 +102,14 @@ class SearchCacheTests(unittest.TestCase):
         for i in range(12):
             self.store.save("", 0, "기록", f"다른 메모 {i}")
         reads = []
-        self.store.db.set_trace_callback(lambda sql: reads.append(sql)
-                                         if sql.startswith("SELECT body FROM notes") else None)
+        prefix = "SELECT id,body FROM notes WHERE id IN ("
+
+        def trace(sql):
+            if sql.startswith(prefix):
+                ids = sql.removeprefix(prefix).removesuffix(")").split(",")
+                reads.extend(value.strip("'") for value in ids)
+
+        self.store.db.set_trace_callback(trace)
         self.addCleanup(self.store.db.set_trace_callback, None)
         with patch.object(notes_store, "SEARCH_CACHE_BYTES", 0):
             self.assertEqual({r["id"] for r in self.store.list("렌더")},
@@ -111,10 +117,10 @@ class SearchCacheTests(unittest.TestCase):
             self.assertEqual(len(reads), 14)
             reads.clear()
             self.assertEqual([r["id"] for r in self.store.list("렌더링 cafe\u0301")], [hit["id"]])
-            self.assertEqual(len(reads), 2)
+            self.assertCountEqual(reads, [hit["id"], partial["id"]])
             reads.clear()
             self.assertEqual(self.store.list("렌더링 CAFÉ 없는말"), [])
-            self.assertEqual(len(reads), 1)
+            self.assertEqual(reads, [hit["id"]])
             reads.clear()
             self.assertEqual(self.store.list("렌더링 CAFÉ 없는말 추가"), [])
             self.assertEqual(len(reads), 0)
