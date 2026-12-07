@@ -243,13 +243,16 @@ pub struct ViewportCell {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct WeightedSpan {
-    start: u8,
-    end: u8,
-    total: u8,
+    start: u32,
+    end: u32,
+    total: u32,
 }
 
-pub const DEFAULT_VIEWPORT_WEIGHT: u8 = 4;
-pub const MAX_VIEWPORT_WEIGHT: u8 = 8;
+// Fixed point: a keyboard step contains 65,536 internal units.
+pub const VIEWPORT_WEIGHT_STEP: u32 = 65_536;
+pub const DEFAULT_VIEWPORT_WEIGHT: u32 = 4 * VIEWPORT_WEIGHT_STEP;
+pub const MAX_VIEWPORT_WEIGHT: u32 = 8 * VIEWPORT_WEIGHT_STEP;
+const MIN_VIEWPORT_WEIGHT: u32 = VIEWPORT_WEIGHT_STEP;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ViewportWidthChange {
@@ -567,10 +570,10 @@ pub fn viewport_plan(usable: Rectangle<i32, Logical>, limits: &[SizeLimits], foc
 /// Prefer requested relative widths; if incompatible with current hints,
 /// try equal widths at that density before reducing columns. Never discard
 /// the preferences merely because an output or hint temporarily changed.
-pub fn viewport_weighted_plan(usable: Rectangle<i32, Logical>, limits: &[SizeLimits], weights: &[u8], focus: usize, preferred_columns: u8) -> Option<Vec<SnapSide>> {
+pub fn viewport_weighted_plan(usable: Rectangle<i32, Logical>, limits: &[SizeLimits], weights: &[u32], focus: usize, preferred_columns: u8) -> Option<Vec<SnapSide>> {
     if !(1..=MAX_VIEWPORT_COLUMNS).contains(&preferred_columns)
         || limits.len() != weights.len() || limits.len() > MAX_AUTO_WINDOWS
-        || weights.iter().any(|weight| !(1..=MAX_VIEWPORT_WEIGHT).contains(weight))
+        || weights.iter().any(|weight| !(MIN_VIEWPORT_WEIGHT..=MAX_VIEWPORT_WEIGHT).contains(weight))
     { return None; }
     if limits.is_empty() { return Some(Vec::new()); }
     if focus >= limits.len() { return None; }
@@ -582,11 +585,11 @@ pub fn viewport_weighted_plan(usable: Rectangle<i32, Logical>, limits: &[SizeLim
     None
 }
 
-fn viewport_exact_plan(usable: Rectangle<i32, Logical>, limits: &[SizeLimits], weights: &[u8], focus: usize, columns: u8, strict_page: Option<usize>) -> Option<Vec<SnapSide>> {
+fn viewport_exact_plan(usable: Rectangle<i32, Logical>, limits: &[SizeLimits], weights: &[u32], focus: usize, columns: u8, strict_page: Option<usize>) -> Option<Vec<SnapSide>> {
     if limits.len() != weights.len() || limits.len() > MAX_AUTO_WINDOWS
         || !(1..=MAX_VIEWPORT_COLUMNS).contains(&columns)
         || focus >= limits.len()
-        || weights.iter().any(|weight| !(1..=MAX_VIEWPORT_WEIGHT).contains(weight))
+        || weights.iter().any(|weight| !(MIN_VIEWPORT_WEIGHT..=MAX_VIEWPORT_WEIGHT).contains(weight))
     { return None; }
     let per_page = usize::from(columns);
     let mut plan = Vec::with_capacity(limits.len());
@@ -604,9 +607,9 @@ fn viewport_exact_plan(usable: Rectangle<i32, Logical>, limits: &[SizeLimits], w
     Some(plan)
 }
 
-fn viewport_page_cells(usable: Rectangle<i32, Logical>, limits: &[SizeLimits], weights: &[u8], delta: i8) -> Option<Vec<SnapSide>> {
+fn viewport_page_cells(usable: Rectangle<i32, Logical>, limits: &[SizeLimits], weights: &[u32], delta: i8) -> Option<Vec<SnapSide>> {
     let equal = weights.iter().all(|weight| *weight == weights[0]);
-    let total: u8 = weights.iter().sum();
+    let total: u32 = weights.iter().sum();
     let mut prefix = 0;
     let mut cells = Vec::with_capacity(weights.len());
     for (column, (&weight, &limit)) in weights.iter().zip(limits).enumerate() {
@@ -627,9 +630,9 @@ fn viewport_page_cells(usable: Rectangle<i32, Logical>, limits: &[SizeLimits], w
 /// the currently displayed density. Do not silently reduce columns or
 /// apply an equal-width fallback to a request to grow or shrink.
 pub fn viewport_width_change(
-    usable: Rectangle<i32, Logical>, limits: &[SizeLimits], weights: &[u8],
+    usable: Rectangle<i32, Logical>, limits: &[SizeLimits], weights: &[u32],
     sides: &[SnapSide], source: usize, change: ViewportWidthChange,
-) -> Option<(u8, Vec<SnapSide>)> {
+) -> Option<(u32, Vec<SnapSide>)> {
     if limits.len() != weights.len() || sides.len() != weights.len() || sides.len() > MAX_AUTO_WINDOWS {
         return None;
     }
@@ -642,11 +645,11 @@ pub fn viewport_width_change(
     if viewport_weighted_plan(usable, limits, weights, source, columns)?.as_slice() != sides { return None; }
     let previous = *weights.get(source)?;
     let next = match change {
-        ViewportWidthChange::Grow => previous.checked_add(1)?,
-        ViewportWidthChange::Shrink => previous.checked_sub(1)?,
+        ViewportWidthChange::Grow => previous.saturating_add(VIEWPORT_WEIGHT_STEP).min(MAX_VIEWPORT_WEIGHT),
+        ViewportWidthChange::Shrink => previous.saturating_sub(VIEWPORT_WEIGHT_STEP).max(MIN_VIEWPORT_WEIGHT),
         ViewportWidthChange::Reset => DEFAULT_VIEWPORT_WEIGHT,
     };
-    if next == previous || !(1..=MAX_VIEWPORT_WEIGHT).contains(&next) { return None; }
+    if next == previous || !(MIN_VIEWPORT_WEIGHT..=MAX_VIEWPORT_WEIGHT).contains(&next) { return None; }
     let mut proposed = weights.to_vec();
     proposed[source] = next;
     let plan = if change == ViewportWidthChange::Reset {
@@ -705,13 +708,65 @@ pub fn viewport_boundary(usable: Rectangle<i32, Logical>, sides: &[SnapSide], hi
 #[derive(Debug, Clone)]
 pub struct ViewportBoundaryChoice {
     pub x: i32,
-    pub weights: [u8; 2],
+    pub weights: [u32; 2],
     pub sides: Vec<SnapSide>,
 }
 
-/// Precompute all valid pairs for a drag, keeping the sum of the two
-/// weights constant. No third tile can change its allocated rectangle.
-pub fn viewport_boundary_choices(usable: Rectangle<i32, Logical>, limits: &[SizeLimits], weights: &[u8], sides: &[SnapSide], boundary: ViewportBoundary) -> Option<Vec<ViewportBoundaryChoice>> {
+/// Bounded resize domain computed once per grab. No per-pixel table.
+#[derive(Debug)]
+pub struct ViewportBoundaryPlan {
+    area: Rectangle<i32, Logical>,
+    limits: Vec<SizeLimits>,
+    weights: Vec<u32>,
+    columns: u8,
+    boundary: ViewportBoundary,
+    prefix: i64,
+    total: i64,
+    sum: u32,
+    low: u32,
+    high: u32,
+}
+
+impl ViewportBoundaryPlan {
+    fn x_at(&self, weight: u32) -> i32 {
+        let x = i64::from(self.area.loc.x)
+            + i64::from(self.area.size.w) * (self.prefix + i64::from(weight)) / self.total;
+        // The constructor validates the page's coordinates.
+        x as i32
+    }
+
+    fn lower_bound(&self, x: i64) -> u32 {
+        let (mut lo, mut hi) = (self.low, self.high + 1);
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            if i64::from(self.x_at(mid)) < x { lo = mid + 1; } else { hi = mid; }
+        }
+        lo
+    }
+
+    pub fn choice(&self, wanted: f64, current: i32) -> Option<ViewportBoundaryChoice> {
+        if !wanted.is_finite() { return None; }
+        let wanted = wanted.clamp(f64::from(self.x_at(self.low)), f64::from(self.x_at(self.high)));
+        let crossing = self.lower_bound(wanted.ceil() as i64);
+        let original = self.weights[self.boundary.left];
+        let a = [crossing.clamp(self.low, self.high), crossing.saturating_sub(1).clamp(self.low, self.high), original]
+            .into_iter().min_by(|a, b| {
+                let xa = self.x_at(*a);
+                let xb = self.x_at(*b);
+                (f64::from(xa) - wanted).abs().total_cmp(&(f64::from(xb) - wanted).abs())
+                    .then_with(|| (xa != current).cmp(&(xb != current)))
+                    .then_with(|| (*a != original).cmp(&(*b != original)))
+            })?;
+        let mut proposed = self.weights.clone();
+        proposed[self.boundary.left] = a;
+        proposed[self.boundary.right] = self.sum - a;
+        let sides = viewport_exact_plan(self.area, &self.limits, &proposed, self.boundary.left,
+            self.columns, Some(self.boundary.left / usize::from(self.columns)))?;
+        Some(ViewportBoundaryChoice { x: self.x_at(a), weights: [a, self.sum - a], sides })
+    }
+}
+
+pub fn viewport_boundary_plan(usable: Rectangle<i32, Logical>, limits: &[SizeLimits], weights: &[u32], sides: &[SnapSide], boundary: ViewportBoundary) -> Option<ViewportBoundaryPlan> {
     if sides.len() != limits.len() || sides.len() != weights.len() || sides.len() > MAX_AUTO_WINDOWS
         || boundary.left.checked_add(1) != Some(boundary.right) { return None; }
     let SnapSide::Viewport(left) = *sides.get(boundary.left)? else { return None; };
@@ -722,41 +777,33 @@ pub fn viewport_boundary_choices(usable: Rectangle<i32, Logical>, limits: &[Size
         Some(max.max(cell.cell.columns))
     })?;
     if columns == 0 || viewport_exact_plan(usable, limits, weights, boundary.left, columns, Some(boundary.left / usize::from(columns)))?.as_slice() != sides { return None; }
-    if snap_rect(usable, sides[boundary.right], limits[boundary.right])?.loc.x != boundary.x { return None; }
+    let l = snap_rect(usable, sides[boundary.left], limits[boundary.left])?;
+    let r = snap_rect(usable, sides[boundary.right], limits[boundary.right])?;
+    if r.loc.x != boundary.x { return None; }
+    let start = boundary.left / usize::from(columns) * usize::from(columns);
+    let end = (start + usize::from(columns)).min(weights.len());
+    let prefix = weights[start..boundary.left].iter().map(|&w| i64::from(w)).sum();
+    let total = weights[start..end].iter().map(|&w| i64::from(w)).sum();
     let sum = weights[boundary.left].checked_add(weights[boundary.right])?;
-    let mut choices = Vec::new();
-    for a in 1..=MAX_VIEWPORT_WEIGHT {
-        let Some(b) = sum.checked_sub(a) else { continue; };
-        if !(1..=MAX_VIEWPORT_WEIGHT).contains(&b) { continue; }
-        let mut proposed = weights.to_vec();
-        proposed[boundary.left] = a;
-        proposed[boundary.right] = b;
-        let Some(plan) = viewport_exact_plan(usable, limits, &proposed, boundary.left, columns, Some(boundary.left / usize::from(columns))) else { continue; };
-        if !sides.iter().zip(&plan).enumerate().all(|(index, (&old, &new))| {
-            index == boundary.left || index == boundary.right
-                || snap_rect(usable, old, limits[index]) == snap_rect(usable, new, limits[index])
-        }) { continue; }
-        let x = snap_rect(usable, plan[boundary.right], limits[boundary.right])?.loc.x;
-        if choices.iter().any(|choice: &ViewportBoundaryChoice| choice.x == x) {
-            // Keep the original weight pair for coincident rounded positions.
-            if a == weights[boundary.left] {
-                if let Some(choice) = choices.iter_mut().find(|choice| choice.x == x) {
-                    *choice = ViewportBoundaryChoice { x, weights: [a, b], sides: plan };
-                }
-            }
-        } else {
-            choices.push(ViewportBoundaryChoice { x, weights: [a, b], sides: plan });
-        }
-    }
-    (choices.len() > 1).then_some(choices)
-}
-
-pub fn nearest_viewport_boundary_choice(choices: &[ViewportBoundaryChoice], wanted: f64, current: i32) -> Option<&ViewportBoundaryChoice> {
-    if !wanted.is_finite() { return None; }
-    choices.iter().min_by(|a, b| {
-        (f64::from(a.x) - wanted).abs().total_cmp(&(f64::from(b.x) - wanted).abs())
-            .then_with(|| (a.x != current).cmp(&(b.x != current)))
-    })
+    let low = MIN_VIEWPORT_WEIGHT.max(sum.saturating_sub(MAX_VIEWPORT_WEIGHT));
+    let high = MAX_VIEWPORT_WEIGHT.min(sum.checked_sub(MIN_VIEWPORT_WEIGHT)?);
+    let mut plan = ViewportBoundaryPlan { area: usable, limits: limits.to_vec(), weights: weights.to_vec(),
+        columns, boundary, prefix, total, sum, low, high };
+    // Fixed external edges reduce both clients' constraints to one interval.
+    let l_min = i64::from(limits[boundary.left].min.w.max(1));
+    let r_min = i64::from(limits[boundary.right].min.w.max(1));
+    let l_max = i64::from(SizeLimits::clamp_axis(i32::MAX, limits[boundary.left].min.w, limits[boundary.left].max.w));
+    let r_max = i64::from(SizeLimits::clamp_axis(i32::MAX, limits[boundary.right].min.w, limits[boundary.right].max.w));
+    let left_edge = i64::from(l.loc.x);
+    let right_edge = i64::from(r.loc.x) + i64::from(r.size.w);
+    let min_x = (left_edge + l_min).max(right_edge - r_max);
+    let max_x = (left_edge + l_max).min(right_edge - r_min);
+    let lo = plan.lower_bound(min_x);
+    let hi = plan.lower_bound(max_x + 1).checked_sub(1)?;
+    if lo > hi || hi > high || lo < low { return None; }
+    plan.low = lo;
+    plan.high = hi;
+    (plan.x_at(lo) < plan.x_at(hi)).then_some(plan)
 }
 
 /// Verify a uniform page translation without any change to cell sizes or
