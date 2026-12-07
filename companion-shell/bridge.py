@@ -288,7 +288,7 @@ def network_addresses():
         devices = json.loads(raw)
         if not isinstance(devices, list) or len(devices) > 64:
             raise ValueError("invalid interface list")
-        rows, names = [], set()
+        rows, names, count = [], set(), 0
         for device in devices:
             flags = device["flags"]
             if not isinstance(flags, list) or any(not isinstance(flag, str) for flag in flags):
@@ -319,6 +319,9 @@ def network_addresses():
                 if address.is_loopback or address.is_unspecified or address.is_multicast:
                     continue
                 addresses.add((family, str(address), prefix))
+            count += len(addresses)
+            if count > 128:
+                raise ValueError("network address limit")
             rows.append({"name": name, "addresses": [
                 {"family": family, "address": address, "prefix": prefix}
                 for family, address, prefix in sorted(addresses)]})
