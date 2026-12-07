@@ -20,6 +20,7 @@ use wayland_client::{
     delegate_noop,
     protocol::{
         wl_buffer::WlBuffer,
+        wl_callback::{self, WlCallback},
         wl_compositor::WlCompositor,
         wl_keyboard::{self, WlKeyboard},
         wl_output::WlOutput,
@@ -176,6 +177,7 @@ struct Client {
     keyboard_focus: Option<WlSurface>,
     keyboard_keys: Vec<u32>,
     close_requests: Vec<XdgToplevel>,
+    frame_callbacks: Vec<u32>,
     /// Last xdg_surface configure serial not yet acknowledged.
     xdg_configure: Option<(XdgSurface, u32)>,
     toplevel_size: Option<(i32, i32)>,
@@ -224,6 +226,14 @@ fn wait_until(queue: &mut EventQueue<Client>, client: &mut Client, what: &str, d
         assert!(Instant::now() < deadline, "timed out waiting for {what}");
         queue.roundtrip(client).expect("roundtrip");
         thread::sleep(Duration::from_millis(10));
+    }
+}
+
+impl Dispatch<WlCallback, u32> for Client {
+    fn event(state: &mut Self, _: &WlCallback, event: wl_callback::Event, tag: &u32, _: &Connection, _: &QueueHandle<Self>) {
+        if matches!(event, wl_callback::Event::Done { .. }) {
+            state.frame_callbacks.push(*tag);
+        }
     }
 }
 
@@ -738,10 +748,24 @@ fn nested_overview_search_and_workspace_move() {
     wait_until(&mut queue, &mut client, "overview removes keyboard focus", |c| c.keyboard_focus.is_none());
     client.keyboard_keys.clear();
 
-    // Move the search result while browsing across workspaces. Verify the
-    // compositor's actual protocol membership, not just its pure model.
+    // Hide Krita by filtering the gallery, then wait for its two
+    // successive frame callbacks without further input or buffer damage.
+    // The second callback must not stall on the now-idle nested output.
     xdo(&["key", "ctrl+f"]);
     xdo(&["type", "--delay", "25", "blender"]);
+    thread::sleep(Duration::from_millis(250));
+    second.surface.frame(&qh, 1u32);
+    second.surface.commit();
+    wait_until(&mut queue, &mut client, "occluded first frame callback", |c| c.frame_callbacks.contains(&1));
+    second.surface.frame(&qh, 2u32);
+    second.surface.commit();
+    let callback_started = Instant::now();
+    wait_until(&mut queue, &mut client, "occluded idle frame callback", |c| c.frame_callbacks.contains(&2));
+    assert!(callback_started.elapsed() >= Duration::from_millis(500), "hidden client bypassed throttle");
+    assert!(client.keyboard_focus.is_none());
+
+    // Move the search result while browsing across workspaces. Verify the
+    // compositor's actual protocol membership, not just its pure model.
     xdo(&["key", "ctrl+shift+3"]);
     wait_until(&mut queue, &mut client, "overview move exits and restores focus", |c|
         c.keyboard_focus.as_ref() == Some(&second.surface));

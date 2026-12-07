@@ -27,12 +27,12 @@ use smithay::{
         utils::{
             send_frames_surface_tree, surface_presentation_feedback_flags_from_states,
             surface_primary_scanout_output, update_surface_primary_scanout_output,
-            with_surfaces_surface_tree, OutputPresentationFeedback,
+            with_surfaces_surface_tree, take_presentation_feedback_surface_tree, OutputPresentationFeedback,
         },
         Space, Window,
     },
     output::Output,
-    reexports::wayland_server::protocol::wl_surface::WlSurface,
+    reexports::wayland_server::{protocol::wl_surface::WlSurface, Resource},
     utils::{Logical, Physical, Point, Rectangle, Scale, Size, Transform},
     wayland::{
         fractional_scale::with_fractional_scale, session_lock::LockSurface,
@@ -840,16 +840,16 @@ where
     let scale = Scale::from(scene.output.current_scale().fractional_scale());
     let mut elements = Vec::new();
 
-    if let Some((surface, location)) = scene.cursor {
-        elements.extend(surface_tree(renderer, surface, location, scale).into_iter().map(SceneElement::Surface));
-    }
-    if let Some((surface, location)) = scene.dnd_icon {
-        elements.extend(surface_tree(renderer, surface, location, scale).into_iter().map(SceneElement::Surface));
-    }
-
     if let Some(lock_surface) = scene.lock {
-        // Nothing but the lock surface may be visible while locked.
+        // Never composite an old desktop client's cursor or drag icon over
+        // the lock screen. Only a cursor belonging to the current locker
+        // is allowed on this branch.
         if let Some(lock_surface) = lock_surface {
+            if let Some((surface, location)) = scene.cursor.filter(|(surface, _)|
+                surface.client().zip(lock_surface.wl_surface().client())
+                    .is_some_and(|(cursor, locker)| cursor.id() == locker.id())) {
+                elements.extend(surface_tree(renderer, surface, location, scale).into_iter().map(SceneElement::Surface));
+            }
             elements.extend(surface_tree(
                 renderer,
                 lock_surface.wl_surface(),
@@ -858,6 +858,13 @@ where
             ).into_iter().map(SceneElement::Surface));
         }
         return elements;
+    }
+
+    if let Some((surface, location)) = scene.cursor {
+        elements.extend(surface_tree(renderer, surface, location, scale).into_iter().map(SceneElement::Surface));
+    }
+    if let Some((surface, location)) = scene.dnd_icon {
+        elements.extend(surface_tree(renderer, surface, location, scale).into_iter().map(SceneElement::Surface));
     }
 
     if let Some((view, paint)) = scene.overview {
@@ -972,24 +979,39 @@ fn layer_visible_in_scene(scene: &Scene<'_>, layer: Layer) -> bool {
             && scene.overview_exit.map_or(true, |(exit, _)| exit.opacity() < 1.0)))
 }
 
+/// Service occluded surfaces independently of render damage. The closure
+/// deliberately returns no primary output, so an old scanout record cannot
+/// bypass the one-second Smithay per-surface throttle.
+pub fn send_occluded_frames(scene: &Scene<'_>, time: Duration) {
+    let output = scene.output;
+    let throttle = Some(Duration::from_secs(1));
+    for window in &scene.windows {
+        if !window_visible_in_scene(scene, window) {
+            window.send_frame(output, time, throttle, |_, _| None);
+        }
+    }
+    for layer in layer_map_for_output(output).layers() {
+        if !layer_visible_in_scene(scene, layer.layer()) {
+            layer.send_frame(output, time, throttle, |_, _| None);
+        }
+    }
+}
+
 /// Give hidden native windows throttled callbacks even if their old primary
 /// output is still recorded. The visible live thumbnails stay responsive.
 pub fn send_frames(scene: &Scene<'_>, time: Duration) {
     let output = scene.output;
     // Surfaces that are not primarily on this output get at most one callback a second.
     let throttle = Some(Duration::from_secs(1));
+    send_occluded_frames(scene, time);
     for window in &scene.windows {
         if window_visible_in_scene(scene, window) {
             window.send_frame(output, time, throttle, surface_primary_scanout_output);
-        } else {
-            window.send_frame(output, time, throttle, |_, _| None);
         }
     }
     for layer in layer_map_for_output(output).layers() {
         if layer_visible_in_scene(scene, layer.layer()) {
             layer.send_frame(output, time, throttle, surface_primary_scanout_output);
-        } else {
-            layer.send_frame(output, time, throttle, |_, _| None);
         }
     }
     if let Some(Some(lock_surface)) = scene.lock {
@@ -1013,7 +1035,13 @@ pub fn take_presentation_feedback(
 ) -> OutputPresentationFeedback {
     let output = scene.output;
     let mut feedback = OutputPresentationFeedback::new(output);
-    if scene.lock.is_some() { return feedback; }
+    if let Some(lock_surface) = scene.lock {
+        if let Some(lock_surface) = lock_surface {
+            take_presentation_feedback_surface_tree(lock_surface.wl_surface(), &mut feedback,
+                surface_primary_scanout_output, |surface, _| surface_presentation_feedback_flags_from_states(surface, states));
+        }
+        return feedback;
+    }
     for window in &scene.windows {
         if !window_visible_in_scene(scene, window) { continue; }
         window.take_presentation_feedback(&mut feedback, surface_primary_scanout_output, |surface, _| {

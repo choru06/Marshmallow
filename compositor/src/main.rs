@@ -113,6 +113,13 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
         None => backend::headless::register(&mut state, &handle)?,
     }
 
+    // A lightweight callback heartbeat, not a redraw timer. Smithay's
+    // per-surface throttle still controls the delivery frequency.
+    handle.insert_source(Timer::from_duration(Duration::from_millis(250)), |_, _, state| {
+        state.service_occluded_frames();
+        TimeoutAction::ToDuration(Duration::from_millis(250))
+    })?;
+
     if let Some(after) = options.exit_after {
         handle.insert_source(Timer::from_duration(after), |_, _, state| {
             info!("--exit-after elapsed");
