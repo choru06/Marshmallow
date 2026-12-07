@@ -109,7 +109,9 @@ Item {
     Component { id: sharedSpectrumFactory; Shell.SpectrumState {} }
     Component {
         id: idleIslandFactory
-        Shell.Island { theme: theme; timer: countdown; media: media }
+        // Explicit initial properties prevent the component's own theme/media
+        // properties from shadowing fixture ids during dynamic construction.
+        Shell.Island {}
     }
     Shell.Island { id: island; theme: theme; timer: countdown; media: media; x: 16; y: 16 }
     SignalSpy { id: noticeActions; target: island; signalName: "noticeActionTriggered" }
@@ -201,7 +203,8 @@ Item {
             wait(20);
         }
         function test_activity_controls_are_lazy_and_keep_measured_layout() {
-            const fresh = createTemporaryObject(idleIslandFactory, root);
+            const fresh = createTemporaryObject(idleIslandFactory, root,
+                {theme: theme, timer: countdown, media: media});
             verify(fresh !== null);
             const timerLoader = findChild(fresh, "islandTimerSection");
             const mediaLoader = findChild(fresh, "islandMediaSection");

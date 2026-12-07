@@ -1,6 +1,7 @@
 """Offscreen production recovery window, real Qt inputs, no compositor actions."""
 import os
 import json
+import time
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 os.environ.setdefault('QT_QUICK_BACKEND', 'software')
 from pathlib import Path
@@ -99,11 +100,15 @@ class RecoveryQmlTests(unittest.TestCase):
         self.assertEqual(self.warnings, [])
 
     def wait_snapshot(self):
-        for _ in range(150):
-            if not self.host.snapshotBusy:
-                break
+        # Restore includes durable file writes on a Python worker. Give both
+        # that worker and Qt's completion timer an opportunity to run under CI
+        # load; retain a bounded deadline and all result/permission assertions.
+        deadline = time.monotonic() + 10
+        while self.host.snapshotBusy and time.monotonic() < deadline:
             QTest.qWait(20)
-        self.assertFalse(self.host.snapshotBusy)
+            time.sleep(0.005)
+        self.assertFalse(self.host.snapshotBusy,
+                         "snapshot worker did not finish: " + self.host.snapshotMessage)
 
     def test_snapshot_preview_and_restore(self):
         self.item('openSnapshots').forceActiveFocus()

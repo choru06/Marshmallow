@@ -422,3 +422,24 @@ cli.py list가 사용자 요청 없이 실행되었다. ShellRoot의 공유 상�
 ```sh
 python3 -B tests/shell_components.py --require-runtime --suite remote --suite app_lab --suite app_lab_transport
 ```
+
+## 17차: 완료된 CI의 남은 회귀 검사 수정
+
+16차 head 9f37c5a의 완료된 Actions는 7개 중 5개 통과, 2개 실패였다.
+QML suite는 82개 중 80개 통과, 2개 실패였으며 Node의 창 전환기
+상태 함수 fixture에는 새 panelLoader가 없었다. 다음과 같이 수정한다.
+
+- 창 전환기 fixture에 실제 초기 active:false 상태를 추가하고 최초 호출
+  뒤 활성화 여부를 검증한다. 기존 MRU/선택/창 재사용 검증은 유지한다.
+- 아일랜드 새 인스턴스의 theme/media를 명시적 초기 속성으로 전달해
+  동일 이름의 QML 속성이 fixture id를 가리는 문제를 제거한다.
+- 네이티브 숨김/터치 테스트는 실제 morph, 크기, 내용 페이드 종료와
+  화면/스크롤 내 터치 좌표를 확인한 뒤 렌더링된 버튼을 누른다.
+  숨김 시 입력 취소 및 호출 금지 검증은 유지한다.
+- 복구 스냅샷 테스트는 restore 중 내구성 있는 디스크 쓰기가 끝날 때까지
+  최대 10초 동안 Qt 이벤트 루프와 Python worker를 번갈아 실행한다.
+  기존 3초 timeout 발생만 확인되었으며 근본 원인은 아직 확정하지 못했다.
+  실제 복원/권한/내용 검증을 약화하지 않는다.
+
+이번 커밋은 회귀 테스트 및 fixture 변경이며 새 성능 수치를 주장하지 않는다.
+실제 Qt 및 전체 CI는 새 head의 결과로 확인해야 한다.
