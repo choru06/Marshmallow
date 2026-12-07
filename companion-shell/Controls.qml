@@ -3108,6 +3108,18 @@ Item {
                                 onClicked: timerCard.timer.startBreak()
                             }
                         }
+                        ListRow {
+                            objectName: "timerCompletionSoundToggle"
+                            Layout.fillWidth: true
+                            visible: controls.stateModel.standaloneMode === true
+                            theme: controls.theme
+                            toggle: true
+                            text: "완료 효과음"
+                            note: "짧은 알림음 · 음소거와 방해 금지 존중"
+                            current: controls.theme.editingOptions?.timerCompletionSound === true
+                            enabled: controls.theme.settingsWritable !== false
+                            onClicked: controls.theme.setOption("timerCompletionSound", !current)
+                        }
                         ColumnLayout {
                             Layout.fillWidth: true
                             Layout.leftMargin: 6

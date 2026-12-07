@@ -92,6 +92,7 @@ Scope {
     property string lockProvider: "swaylock"
     property int focusMinutes: 25
     property int breakMinutes: 5
+    property bool timerCompletionSound: false
     property bool autoPowerMode: false
     property int autoLockMinutes: 0
     property bool islandEnabled: true
