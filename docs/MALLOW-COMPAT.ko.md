@@ -85,6 +85,10 @@ Waydroid status는 session/container의 보고 상태만 보여 주며 앱이 �
 
 `catalog recipe APP_ID`로 설정과 리비전을 조회하고 `catalog configure APP_ID --revision REVISION --graphics native-first --hud fps --dxvk-fps 40`으로 명시적으로 설정한다. DLL load order, Wine debug, DXVK HUD 및 최신 DXVK FPS 제한 설정을 자식 프로세스에 전달한다. 기존 v1 등록을 읽고 변경할 때만 v2로 저장하며, 실제 DXVK 사용/호환성/전력 개선은 미검증이다. [레시피 계약](MALLOW-COMPAT-RECIPES.ko.md) 참조.
 
+## 명시적 Wine 엔진 연결 (Phase 0.7)
+
+새 빈 관리 환경에 `prefix bind NAME /absolute/wine/bin`으로 설치된 Wine 번들을 연결한다. `prefix engine NAME`으로 확인하고 초기화·앱 실행·자연 종료 대기에 동일한 entrypoint를 사용한다. 실제 버전/ABI 확인이나 자동 설치·업그레이드는 아니다. [엔진 연결 계약](MALLOW-COMPAT-ENGINES.ko.md) 참조.
+
 ## 목표 구조
 
     기존 앱 보관함 / MallowKit 앱 센터
