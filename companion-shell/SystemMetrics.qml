@@ -21,12 +21,12 @@ Item {
     signal sampled(var reading, double timestamp)
     visible: false
 
-    function sample() {
+    function sample(now) {
         if (!active) return;
         cpuFile.reload();
         memoryFile.reload();
         const current = Metrics.parseCpu(cpuFile.text());
-        const at = Date.now();
+        const at = typeof now === "number" ? now : Date.now();
         const baseline = Metrics.continuousCpuBaseline(previousCpu, previousSampleAt, at, interval);
         const next = Metrics.reading(baseline, current, memoryFile.text());
         previousCpu = current;
