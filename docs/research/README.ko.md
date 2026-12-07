@@ -68,12 +68,17 @@ REA나 폐쇄 바이너리 없이 공개 소스, 공식 API, 명세 및 마시�
 | [60 DRM Lease 수명](DRM-LEASE-REVOCATION-CONTRACT.ko.md) | #460 실제 소스 정적 검토, grant/revoke/cleanup 계약 | LEASE-01–04: fake host 및 실제 장치 |
 | [61 하드웨어 인코더](HARDWARE-ENCODER-RUNTIME-PROBE.ko.md) | 실제 NVENC/QSV/VAAPI 초기화 실패 및 libvpx 성공 | ENC-H01–04: 실제 device/format/import/encode |
 | [62 파일 복사 후보](FILE-COPY-PUBLICATION-CANDIDATES.ko.md) | #461/#463 정적 비교, 실제 O_TMPFILE link 및 sparse allocation | COPY-I01–04: 한 구현 통합, 내구성 및 파일시스템 |
+| [63 희소 파일 복사 최적화](SPARSE-COPY-STRATEGY-FIXTURE.ko.md) | 실제 32MiB sparse/dense/range/reflink 및 EXDEV | COPY-S01–04: #475 통합, filesystem별 최적화 |
+| [64 클립보드 BOOTTIME timer](CLIPBOARD-BOOTTIME-TIMER-FIXTURE.ko.md) | #450 merged, 실제 timerfd absolute/periodic/disarm | CLIP-E01–04: 제품 만료/lock/suspend |
+| [65 Wine prefix flock 수명](WINE-PREFIX-FLOCK-LIFETIME.ko.md) | #452 merged, 실제 shared/exclusive/dup 및 비협력 writer | WINE-L01–04: 실제 Wine lifecycle·backup |
+| [66 Damage History](DAMAGE-HISTORY-BUFFER-AGE-FIXTURE.ko.md) | #444 age=0 검토, 2/3-buffer 100-frame pixel 모델 | DMG-01–04: 실제 Smithay/renderer correctness |
+| [67 독립 libseat 세션](NATIVE-SEAT-DEVICE-LIFETIME.ko.md) | #471 소스 정적 비교, 실제 dup/status/descriptor flag 시험 | SEAT-N01–04: native feature 및 실제 seat/VT |
 
-> **2026-12-07 연구 갱신:** #17 병합 이후 자체 Smithay 컴포지터 및 native 앱 개발이 급진전했습니다. 기존 12월 4일의 착수 순서는 역사적 기준이며, 이제 [최신 통합 기준](INTEGRATION-REFRESH-20261207.ko.md) 및 [백로그의 10~12차 섹션](NEXT-RESEARCH-BACKLOG.ko.md)을 우선합니다.
+> **2026-12-07 연구 갱신:** #17 병합 이후 자체 Smithay 컴포지터 및 native 앱 개발이 급진전했습니다. 기존 12월 4일의 착수 순서는 역사적 기준이며, 이제 [최신 통합 기준](INTEGRATION-REFRESH-20261207.ko.md) 및 [백로그의 10~13차 섹션](NEXT-RESEARCH-BACKLOG.ko.md)을 우선합니다.
 
 > **최신 반영 안내 (`2026-12-06`, `df8ca143`)**: 위 초기 연구의 여러 영역(`companion-shell/standalone/`, `compositor/` 0단계, `apps/native/`, `apps/compat/`, `mallow_agent/`)이 이후 `main`에 구현·통합되었습니다. 최신 반영 현황은 [HANDOFF.ko.md](../../HANDOFF.ko.md)와 [VERIFICATION.md](../../VERIFICATION.md)를 함께 확인하세요.
 
-**[다음 기술 연구 백로그](NEXT-RESEARCH-BACKLOG.ko.md)** — 17개 공개 연구 후보 및 이번 후속 검증 이후의 상태 및 12차 연구 후 남은 과제의 우선순위/환경/완료 증거 및 나중에 REA가 유용할 수 있는 상용 기술 후보.
+**[다음 기술 연구 백로그](NEXT-RESEARCH-BACKLOG.ko.md)** — 17개 공개 연구 후보 및 이번 후속 검증 이후의 상태 및 13차 연구 후 남은 과제의 우선순위/환경/완료 증거 및 나중에 REA가 유용할 수 있는 상용 기술 후보.
 
 ## 착수 순서
 
