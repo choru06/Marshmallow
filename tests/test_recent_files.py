@@ -91,6 +91,52 @@ class RecentFilesTests(unittest.TestCase):
             with self.assertRaises(recent.RecentError):
                 recent.resolve(self.db, key, 'file')
 
+    def test_uri_control_patterns_match_original_policy(self):
+        import random
+        import re
+        from urllib.parse import quote, unquote, urlsplit
+
+        def blocked(c):
+            return (ord(c) < 32 or 127 <= ord(c) <= 159
+                    or c in '\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069')
+
+        for value in range(0x110000):
+            char = chr(value)
+            if (bool(recent.RAW_CONTROL.search(char)) != (value < 32)
+                    or bool(recent.PATH_CONTROL.search(char)) != blocked(char)):
+                self.fail('control policy mismatch at U+%04X' % value)
+
+        def reference(uri):
+            try:
+                if not isinstance(uri, str) or len(uri) > 8192 or any(ord(c) < 32 for c in uri):
+                    return None
+                parts = urlsplit(uri)
+                if parts.scheme != 'file' or parts.netloc not in ('', 'localhost') or parts.query or parts.fragment:
+                    return None
+                if re.search(r'%(?![0-9a-fA-F]{2})', parts.path):
+                    return None
+                decoded = unquote(parts.path, errors='strict')
+                if any(map(blocked, decoded)):
+                    return None
+                path = Path(decoded)
+                if not path.is_absolute() or '..' in path.parts or decoded.startswith('//'):
+                    return None
+                return path
+            except (ValueError, UnicodeError):
+                return None
+
+        uris = [None, 42, 'file:///tmp/%ZZ', 'file:///tmp/%FF', 'file:///tmp/a%00',
+                'file:///tmp/a?b', 'file:///tmp/a#b', 'file:relative',
+                'file:///tmp/../a', 'file:////tmp/a', 'file://remote/tmp/a',
+                'file://localhost/tmp/a', 'file:///tmp/' + 'a' * 8192]
+        rng = random.Random(38)
+        for _ in range(10000):
+            name = ''.join(rng.choices('aB한글éß/.. %?#+\n\t\r\x00\x7f\u202e\u200e😀',
+                                       k=rng.randrange(50)))
+            uris.append('file:///tmp/' + (quote(name) if rng.randrange(2) else name))
+        for uri in uris:
+            self.assertEqual(recent.local_path(uri), reference(uri), repr(uri))
+
     def test_limit_and_relative_data_home(self):
         rows = [self.bookmark(self.file(f'{i}.txt').as_uri()) for i in range(35)]
         self.write(*rows)

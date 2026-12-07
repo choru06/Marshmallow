@@ -19,6 +19,12 @@ UNSAFE_SUFFIXES = {'.desktop', '.appimage', '.sh', '.bash', '.zsh', '.fish', '.r
 PRIVATE = '{http://www.freedesktop.org/standards/desktop-bookmarks}private'
 
 
+# Check raw URI controls before urlsplit can strip them. Decoded paths
+# retain the stricter existing C0/C1 and directional-formatting policy.
+RAW_CONTROL = re.compile(r'[\x00-\x1f]')
+PATH_CONTROL = re.compile(r'[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]')
+
+
 class RecentError(ValueError):
     pass
 
@@ -31,7 +37,7 @@ def database(env):
 
 def local_path(uri):
     try:
-        if not isinstance(uri, str) or len(uri) > 8192 or any(ord(c) < 32 for c in uri):
+        if not isinstance(uri, str) or len(uri) > 8192 or RAW_CONTROL.search(uri):
             return None
         parts = urlsplit(uri)
         if parts.scheme != 'file' or parts.netloc not in ('', 'localhost') or parts.query or parts.fragment:
@@ -39,7 +45,7 @@ def local_path(uri):
         if re.search(r'%(?![0-9a-fA-F]{2})', parts.path):
             return None
         decoded = unquote(parts.path, errors='strict')
-        if any(ord(c) < 32 or 127 <= ord(c) <= 159 or c in '\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069' for c in decoded):
+        if PATH_CONTROL.search(decoded):
             return None
         path = Path(decoded)
         if not path.is_absolute() or '..' in path.parts or decoded.startswith('//'):
