@@ -30,6 +30,9 @@ QtObject {
     }
     // Only the system capture boundary is fake, never a real Spectacle invocation.
     property QtObject captureTool: QtObject {
+        // Match CaptureState's completion contract without invoking system capture.
+        signal markPreviewFinished(var owner, var source, var value)
+        signal markSaved(var owner, var source, var value)
         property bool available: true
         property bool busy: false
         property bool opening: false

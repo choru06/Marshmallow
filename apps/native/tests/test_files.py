@@ -24,6 +24,32 @@ class FilesTests(unittest.TestCase):
             self.assertEqual([r['name'] for r in filter_rows(rows, '', False)], ['zFolder', 'a.txt', 'broken', 'link', 'pipe'])
             self.assertEqual([r['name'] for r in filter_rows(rows, 'A.TXT', True)], ['a.txt'])
 
+    def test_sort_snapshot(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            (path / 'zFolder').mkdir()
+            (path / 'aFolder').mkdir()
+            for name, size, mtime in [('a.txt', 1, 100), ('b.txt', 8, 200),
+                                      ('c.txt', 8, 300), ('.hidden.txt', 99, 400)]:
+                file = path / name
+                file.write_bytes(b'x' * size)
+                os.utime(file, (mtime, mtime))
+            (path / 'link').symlink_to(path / 'b.txt')
+            os.mkfifo(path / 'pipe')
+            rows = scan_directory(tmp)['rows']
+            original = list(rows)
+            def names(order, query='', hidden=False):
+                return [row['name'] for row in filter_rows(rows, query, hidden, order)]
+            self.assertEqual(names('name'), ['aFolder', 'zFolder', 'a.txt', 'b.txt', 'c.txt', 'link', 'pipe'])
+            self.assertEqual(names('size'), ['aFolder', 'zFolder', 'b.txt', 'c.txt', 'a.txt', 'link', 'pipe'])
+            self.assertEqual(names('modified'), ['aFolder', 'zFolder', 'c.txt', 'b.txt', 'a.txt', 'link', 'pipe'])
+            self.assertEqual(names('size', 'TXT', True), ['.hidden.txt', 'b.txt', 'c.txt', 'a.txt'])
+            self.assertEqual(names('modified', 'TXT'), ['c.txt', 'b.txt', 'a.txt'])
+            self.assertEqual(rows, original)
+            self.assertEqual(next(r for r in rows if r['name'] == 'c.txt')['modifiedMs'], 300000)
+            with self.assertRaises(ValueError):
+                names('invalid')
+
     def test_unicode_and_unrepresentable_names(self):
         with tempfile.TemporaryDirectory() as tmp:
             (Path(tmp) / 'Cafe\u0301 한글').touch()

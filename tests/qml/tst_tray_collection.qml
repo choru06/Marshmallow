@@ -19,8 +19,12 @@ Item {
         property bool onlyMenu: false
         property bool hasMenu: true
         property int activations: 0
+        property int secondaryCalls: 0
+        property var scrollCalls: []
         property int menus: 0
         function activate() { activations++; }
+        function secondaryActivate() { secondaryCalls++; }
+        function scroll(delta,horizontal) { scrollCalls=scrollCalls.concat([{delta:delta,horizontal:horizontal}]); }
         function display(window, x, y) { if (window === panel) menus++; }
     }
     QtObject {
@@ -63,12 +67,55 @@ Item {
         function init() {
             activeItem.status = 1;
             activeItem.activations = 0;
+            activeItem.secondaryCalls = 0;
+            activeItem.scrollCalls = [];
             activeItem.menus = 0;
             passiveItem.status = 0;
             passiveItem.menus = 0;
             extraItem.status = 1;
             extraItem.title = "Audio Player";
             extraItem.activations = 0;
+        }
+        function test_explicit_tray_secondary_and_scroll_do_not_activate_or_replay() {
+            failOnWarning(/.*/);
+            const tray=createTemporaryObject(component,root,{entries:[activeItem,extraItem]});
+            verify(tray!==null);
+            const toggle=findChild(tray,"trayDetails-active");
+            const secondary=findChild(tray,"traySecondary-active");
+            verify(toggle.visible && !secondary.visible);
+            toggle.clicked();
+            verify(secondary.visible);
+            const oldKey=tray.detailsKey;
+            secondary.clicked();
+            compare(activeItem.secondaryCalls,1);
+            compare(activeItem.activations,0);
+            compare(activeItem.menus,0);
+            // Explicit controls forward just one wheel step each.
+            verify(tray.scrollStep(oldKey,120,false));
+            verify(tray.scrollStep(oldKey,-120,true));
+            compare(activeItem.scrollCalls,[{delta:120,horizontal:false},{delta:-120,horizontal:true}]);
+            verify(!tray.scrollStep(oldKey,0,false));
+            verify(!tray.scrollStep(oldKey,120,"true"));
+            activeItem.status=2;
+            compare(tray.detailsKey,oldKey);
+            compare(findChild(tray,"trayDetails-active"),toggle);
+            secondary.forceActiveFocus(Qt.TabFocusReason);
+            const search=findChild(tray,"traySearch");
+            search.text="audio";
+            compare(tray.detailsKey,"");
+            verify(search.activeFocus);
+            verify(!tray.secondary(oldKey));
+            verify(!tray.scrollStep(oldKey,120,false));
+            search.text="";
+            const returned=findChild(tray,"trayDetails-active");
+            verify(returned!==null);
+            returned.clicked();
+            verify(tray.detailsKey!==oldKey);
+            verify(!tray.secondary(oldKey));
+            tray.entries=[extraItem];
+            compare(tray.detailsKey,"");
+            compare(activeItem.secondaryCalls,1);
+            compare(activeItem.scrollCalls.length,2);
         }
         function test_search_includes_passive_and_preserves_toggle_preference() {
             failOnWarning(/.*/);
@@ -247,11 +294,11 @@ Item {
 
             // A press held across an attention reorder still lands on the
             // pressed app, not on whatever row now sits under that slot.
-            tryVerify(() => action.width > 0 && extra.parent.y > action.parent.y);
+            tryVerify(() => action.width > 0 && extra.mapToItem(tray, 0, 0).y > action.mapToItem(tray, 0, 0).y);
             mousePress(action, action.width / 2, action.height / 2);
             verify(action.pressed);
             extraItem.status = 2;
-            tryVerify(() => action.parent.y > extra.parent.y);
+            tryVerify(() => action.mapToItem(tray, 0, 0).y > extra.mapToItem(tray, 0, 0).y);
             verify(action.pressed);
             compare(tray.shown[0], extraItem);
             compare(findChild(tray, "trayActivate-active"), action);
@@ -262,7 +309,7 @@ Item {
             // A press whose row is filtered away by search does nothing, even
             // though another app's row moves under the pointer.
             extraItem.status = 1;
-            tryVerify(() => tray.shown[0] === activeItem && extra.parent.y > action.parent.y);
+            tryVerify(() => tray.shown[0] === activeItem && extra.mapToItem(tray, 0, 0).y > action.mapToItem(tray, 0, 0).y);
             const point = action.mapToItem(root, action.width / 2, action.height / 2);
             mousePress(root, point.x, point.y);
             field.text = "audio";

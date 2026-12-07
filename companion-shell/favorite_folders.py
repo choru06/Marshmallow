@@ -331,10 +331,10 @@ def preview_result(value, path):
 
 
 def main(args):
-    if len(args) == 3 and args[0] == 'preview-result':
-        return preview_result(args[1], args[2])
     if len(args) == 4 and args[0] == 'copy-result':
         return copy_result(args[1], args[2], args[3])
+    if len(args) == 3 and args[0] == 'preview-result':
+        return preview_result(args[1], args[2])
     if len(args) >= 3 and args[0] == 'search-all':
         return search_all(args[2:], args[1])
     if len(args) == 3 and args[0] == 'search':

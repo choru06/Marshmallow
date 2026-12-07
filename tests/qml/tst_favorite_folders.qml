@@ -192,6 +192,40 @@ Item {
             tryCompare(other,"activeFocus",true);
             compare(card.searchFolder,"");
         }
+        function test_scoped_preview_keyboard_and_stale_responses() {
+            store.favoriteFolders = ["/home/user/Work"];
+            card.chooseSearch(store.favoriteFolders[0]);
+            const field = findChild(card,"favoriteSearchField");
+            field.text = "notes";
+            verify(card.submitSearch());
+            const first = {path:"/home/user/Work/notes.md",kind:"file"};
+            const second = {path:"/home/user/Work/notes.png",kind:"file"};
+            reply({ok:true,value:{rows:[first,second],limited:false,skipped:0}});
+            const button = findChild(card,"favoriteSearchPreview_0");
+            tryVerify(() => button.visible && button.enabled && button.width >= 48 && button.height >= 48);
+            button.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(worker.command.slice(-3),["preview-result",store.favoriteFolders[0],first.path]);
+            reply({ok:true,value:{path:first.path,kind:"text",text:"<b>literal</b>",truncated:false}});
+            compare(card.previewValue.text,"<b>literal</b>");
+            compare(findChild(card,"favoriteSearchPreviewText_0").text,"<b>literal</b>");
+            compare(opened,"");
+            verify(card.togglePreview(second.path));
+            reply({ok:true,value:{path:first.path,kind:"text",text:"wrong",truncated:false}});
+            compare(card.previewValue,null);
+            verify(card.previewError.length>0);
+            verify(card.togglePreview(first.path));
+            verify(card.togglePreview(first.path));
+            reply({ok:true,value:{path:first.path,kind:"text",text:"late",truncated:false}});
+            compare(card.previewValue,null);
+            compare(card.previewPath,"");
+            verify(card.togglePreview(first.path));
+            field.text="other";
+            reply({ok:true,value:{path:first.path,kind:"text",text:"late",truncated:false}});
+            compare(card.previewValue,null);
+            compare(card.previewPath,"");
+        }
+
         function test_all_search_routes_each_result_and_invalidates_on_folder_change() {
             const a="/home/user/A", b="/home/user/B";
             store.favoriteFolders=[a,b];

@@ -36,6 +36,32 @@ assert not list(Path(sys.argv[2]).iterdir())
         with tempfile.TemporaryDirectory(prefix="mm-idle-") as runtime:
             subprocess.run([sys.executable, "-B", "-c", code, str(SUPERVISOR), runtime], check=True, timeout=5)
 
+    def test_blocked_sigchld_still_observes_child_exit_without_ipc(self):
+        code = """
+import importlib.util, selectors, signal, sys
+from pathlib import Path
+from unittest.mock import patch
+spec = importlib.util.spec_from_file_location('supervisor', sys.argv[1])
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+waits = []
+class ObservedSelector(selectors.DefaultSelector):
+    def select(self, timeout=None):
+        waits.append(timeout)
+        return super().select(timeout)
+old = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGCHLD})
+try:
+    blocked = signal.pthread_sigmask(signal.SIG_BLOCK, [])
+    with patch.object(selectors, 'DefaultSelector', ObservedSelector):
+        assert m.supervise([sys.executable, '-c', 'import time; time.sleep(.3); raise SystemExit(7)'], sys.argv[2]) == 7
+    assert waits and all(timeout is not None and 0 <= timeout <= .2 for timeout in waits), waits
+    assert signal.pthread_sigmask(signal.SIG_BLOCK, []) == blocked
+    assert not list(Path(sys.argv[2]).iterdir())
+finally:
+    signal.pthread_sigmask(signal.SIG_SETMASK, old)
+"""
+        with tempfile.TemporaryDirectory(prefix="mm-blocked-") as runtime:
+            subprocess.run([sys.executable, "-B", "-c", code, str(SUPERVISOR), runtime], check=True, timeout=3)
+
     def test_idle_wait_wakes_for_stop_and_restores_signal_state(self):
         code = """
 import importlib.util, os, selectors, signal, socket, sys, threading, time
