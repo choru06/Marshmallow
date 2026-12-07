@@ -17,11 +17,24 @@ FILE_COUNT = 500
 PREFIX = 'MM-NATIVE-STARTUP '
 
 
-def worker(root, name):
-    # Start before Qt and application imports, not just engine.load(). The
-    # instrumentation imports host before the CLI; both revisions do so.
-    start = time.perf_counter_ns()
-    elapsed = lambda: (time.perf_counter_ns() - start) / 1e6
+def metrics_for(name):
+    return METRICS + ('firstRowsMs',) if name == 'processes' else METRICS
+
+
+def observe_first_rows(report, app_host, elapsed):
+    # The same public rows property exists in both revisions. A preview is
+    # data availability, not a rendered frame or an authorized action.
+    if (report['rootMs'] is not None and report['firstRowsMs'] is None
+            and not app_host.failed and app_host.rows):
+        report['firstRowsMs'] = elapsed()
+
+
+def worker(root, name, start):
+    # Linux monotonic time is shared across processes. The parent captures
+    # start immediately before spawning, including Python initialization.
+    if not 0 < start <= time.monotonic_ns():
+        raise ValueError('invalid parent start timestamp')
+    elapsed = lambda: (time.monotonic_ns() - start) / 1e6
     sys.path.insert(0, str(root))
     from PySide6.QtCore import QTimer, qVersion
     from PySide6.QtGui import QGuiApplication
@@ -29,6 +42,8 @@ def worker(root, name):
 
     report = {'app': name, 'qt': qVersion(), 'python': sys.version.split()[0],
               'rootMs': None, 'readyMs': None, 'failures': []}
+    if name == 'processes':
+        report['firstRowsMs'] = None
     create_engine = host.create_engine
     warnings = []
 
@@ -49,6 +64,8 @@ def worker(root, name):
                 ready = True
             if ready:
                 report['readyMs'] = elapsed()
+                if name == 'processes' and report['firstRowsMs'] is None:
+                    report['firstRowsMs'] = report['readyMs']
                 QGuiApplication.quit()
             else:
                 QTimer.singleShot(5, poll)
@@ -56,12 +73,16 @@ def worker(root, name):
         def created(obj, _url):
             if obj is not None and report['rootMs'] is None:
                 report['rootMs'] = elapsed()
+                if name == 'processes':
+                    observe_first_rows(report, app_host, elapsed)
                 QTimer.singleShot(0, poll)
 
         def timeout():
             report['failures'].append('readiness timeout')
             QGuiApplication.quit()
 
+        if name == 'processes':
+            app_host.snapshotChanged.connect(lambda: observe_first_rows(report, app_host, elapsed))
         engine.objectCreated.connect(created)
         engine.warnings.connect(lambda errors: warnings.extend(e.toString() for e in errors))
         QTimer.singleShot(20000, timeout)
@@ -108,21 +129,24 @@ def valid_report(report, name):
         except OverflowError:
             return False
     if (not isinstance(report, dict)
-            or set(report) != {'app', 'qt', 'python', 'rootMs', 'readyMs', 'failures'}
+            or set(report) != {'app', 'qt', 'python', 'failures', *metrics_for(name)}
             or report.get('app') != name
             or report.get('failures') != []
             or not all(isinstance(report.get(key), str) and report[key] for key in ('qt', 'python'))
-            or not all(positive(report.get(key)) for key in METRICS)
-            or report['readyMs'] < report['rootMs']):
+            or not all(positive(report.get(key)) for key in metrics_for(name))
+            or report['readyMs'] < report['rootMs']
+            or (name == 'processes' and not report['rootMs'] <= report['firstRowsMs'] <= report['readyMs'])):
         raise ValueError('invalid or incomplete native report: ' + name)
     return report
 
 
 def launch(root, name):
     with tempfile.TemporaryDirectory(prefix='mm-native-bench-') as directory:
-        result = subprocess.run([sys.executable, '-I', '-B', str(Path(__file__).resolve()),
-                                 '--worker', str(root), name], cwd=root,
-                                env=isolated_env(Path(directory), name), text=True,
+        env = isolated_env(Path(directory), name)
+        command = [sys.executable, '-I', '-B', str(Path(__file__).resolve()),
+                   '--worker', str(root), name]
+        command.append(str(time.monotonic_ns()))
+        result = subprocess.run(command, cwd=root, env=env, text=True,
                                 capture_output=True, timeout=60)
     lines = [line[len(PREFIX):] for line in result.stdout.splitlines() if line.startswith(PREFIX)]
     if result.returncode or len(lines) != 1:
@@ -150,7 +174,7 @@ def compare(reports, names, runs):
             for row in samples:
                 valid_report(row, name)
                 runtimes.add((row['qt'], row['python']))
-        for key in METRICS:
+        for key in metrics_for(name):
             summary = {}
             for side in ('baseline', 'candidate'):
                 values = [row[key] for row in reports[side][name]]
@@ -185,7 +209,7 @@ def main(argv=None):
     roots = {key: getattr(args, key).resolve() for key in ('baseline', 'candidate')}
     reports = {key: {name: [] for name in args.apps} for key in roots}
     result = {'complete': False, 'runs': args.runs, 'reports': reports,
-              'profile': 'offscreen-software-fresh-profile', 'fileCount': FILE_COUNT}
+              'profile': 'offscreen-software-fresh-profile-v2', 'fileCount': FILE_COUNT}
     try:
         result['revisions'] = {key: revision(root) for key, root in roots.items()}
         if len(set(result['revisions'].values())) != 2:
@@ -214,6 +238,6 @@ def main(argv=None):
 
 
 if __name__ == '__main__':
-    if len(sys.argv) == 4 and sys.argv[1] == '--worker' and sys.argv[3] in APPS:
-        sys.exit(worker(Path(sys.argv[2]), sys.argv[3]))
+    if len(sys.argv) == 5 and sys.argv[1] == '--worker' and sys.argv[3] in APPS:
+        sys.exit(worker(Path(sys.argv[2]), sys.argv[3], int(sys.argv[4])))
     sys.exit(main())
