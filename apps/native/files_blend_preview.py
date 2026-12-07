@@ -12,16 +12,8 @@ def _png_chunk(code, data):
             + struct.pack('>I', zlib.crc32(code + data) & 0xffffffff))
 
 
-def extract_thumbnail(read_at, size):
-    """read_at(offset, count) reads from a pinned regular file."""
-    def read(offset, count):
-        if offset < 0 or count < 0 or offset + count > min(size, MAX_PREFIX):
-            raise ValueError('thumbnail outside preview limit')
-        data = read_at(offset, count)
-        if len(data) != count:
-            raise ValueError('truncated blend file')
-        return data
-
+def parse_header(read):
+    """Read the supported 12/17-byte BLEND header via an exact bounded reader."""
     header = read(0, 12)
     if header[:7] != b'BLENDER':
         raise ValueError('compressed or unsupported blend file')
@@ -37,6 +29,20 @@ def extract_thumbnail(read_at, size):
         offset, block_size, length_offset, length_type = 12, (20 if header[7:8] == b'_' else 24), 4, 'i'
     else:
         raise ValueError('unsupported blend header')
+    return version, offset, block_size, length_offset, length_type, endian
+
+
+def extract_thumbnail(read_at, size):
+    """read_at(offset, count) reads from a pinned regular file."""
+    def read(offset, count):
+        if offset < 0 or count < 0 or offset + count > min(size, MAX_PREFIX):
+            raise ValueError('thumbnail outside preview limit')
+        data = read_at(offset, count)
+        if len(data) != count:
+            raise ValueError('truncated blend file')
+        return data
+
+    version, offset, block_size, length_offset, length_type, endian = parse_header(read)
     for _ in range(MAX_BLOCKS):
         block = read(offset, block_size)
         code = block[:4]
