@@ -25,10 +25,13 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            pkg-config libwayland-dev libxkbcommon-dev libpixman-1-dev libegl-dev xkb-data
+            pkg-config libwayland-dev libxkbcommon-dev libpixman-1-dev libegl-dev xkb-data \
+            libegl-mesa0 libgl1-mesa-dri libxkbcommon-x11-0 xvfb xdotool x11-utils wev
       - run: cargo build --locked --manifest-path compositor/Cargo.toml
       # Unit tests plus the headless protocol tests (pixman rendering, no GPU or session).
       - run: cargo test --locked --manifest-path compositor/Cargo.toml
+      - name: Verify keyboard recovery on nested focus loss
+        run: bash compositor/tests/winit-focus.sh compositor/target/debug/marshmallow-compositor
   msrv:
     runs-on: ubuntu-24.04
     timeout-minutes: 30

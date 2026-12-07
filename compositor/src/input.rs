@@ -31,33 +31,12 @@ use crate::{
 const BTN_LEFT: u32 = 0x110;
 const BTN_RIGHT: u32 = 0x111;
 
-/// Track transitions from the host (not virtual keyboards). A stale release
-/// arriving after a session reset and a duplicate press are both ignored.
-pub(crate) fn track_key<K: Copy + PartialEq>(pressed: &mut Vec<K>, key: K, down: bool) -> bool {
-    let previous = pressed.iter().position(|value| *value == key);
-    match (down, previous) {
-        (true, None) => {
-            pressed.push(key);
-            true
-        }
-        (false, Some(index)) => {
-            pressed.swap_remove(index);
-            true
-        }
-        _ => false,
-    }
-}
-
 impl State {
     pub fn process_input_event<B: InputBackend>(&mut self, event: InputEvent<B>) {
         self.idle_notifier_state.notify_activity(&self.seat);
         match event {
             InputEvent::Keyboard { event } => {
-                let key = event.key_code();
-                let state = event.state();
-                if track_key(&mut self.host_pressed_keys, key, state == KeyState::Pressed) {
-                    self.on_key(key, state, event.time_msec());
-                }
+                self.on_key(event.key_code(), event.state(), event.time_msec());
             }
             InputEvent::PointerMotionAbsolute { event } => {
                 let output = self.output_geometry();
@@ -117,18 +96,7 @@ impl State {
         }
     }
 
-    /// Winit discards synthetic key events; a host focus loss can therefore
-    /// strand pressed keys in the guest. Release exactly the host-owned keys
-    /// through the normal shortcut filter, leaving virtual input independent.
-    /// This is also the reset boundary for a future single-seat VT pause.
-    pub fn release_host_keys(&mut self) {
-        let time = std::time::Duration::from(self.clock.now()).as_millis() as u32;
-        for key in std::mem::take(&mut self.host_pressed_keys) {
-            self.on_key(key, KeyState::Released, time);
-        }
-    }
-
-    fn on_key(&mut self, keycode: smithay::input::keyboard::Keycode, key_state: KeyState, time: u32) {
+    pub(crate) fn on_key(&mut self, keycode: smithay::input::keyboard::Keycode, key_state: KeyState, time: u32) {
         let Some(keyboard) = self.seat.get_keyboard() else {
             return;
         };
@@ -370,31 +338,5 @@ impl State {
                 time,
             },
         );
-    }
-}
-
-#[cfg(test)]
-mod host_key_tests {
-    use super::track_key;
-
-    #[test]
-    fn ignores_duplicates_and_unmatched_releases() {
-        let mut pressed = Vec::new();
-        assert!(track_key(&mut pressed, 42, true));
-        assert!(!track_key(&mut pressed, 42, true));
-        assert!(track_key(&mut pressed, 29, true));
-        assert!(track_key(&mut pressed, 42, false));
-        assert!(!track_key(&mut pressed, 42, false));
-        assert_eq!(pressed, vec![29]);
-    }
-
-    #[test]
-    fn after_reset_late_release_does_not_reach_guest() {
-        let mut pressed = vec![29, 42];
-        assert_eq!(std::mem::take(&mut pressed), vec![29, 42]);
-        assert!(!track_key(&mut pressed, 29, false));
-        assert!(track_key(&mut pressed, 29, true));
-        assert!(track_key(&mut pressed, 29, false));
-        assert!(pressed.is_empty());
     }
 }
