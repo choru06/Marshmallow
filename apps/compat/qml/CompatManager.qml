@@ -14,6 +14,13 @@ MallowWindow {
     property string selectedId: ""
     property string selectedPrefix: ""
     readonly property bool prefixApproval: approval.kind === "bind" || approval.kind === "init"
+    readonly property bool selectedEmpty: {
+        const rows = host.prefixes
+        for (let i = 0; i < rows.length; ++i) {
+            if (rows[i].name === selectedPrefix && rows[i].state === "empty") return true
+        }
+        return false
+    }
     property int page: 0
 
     Component.onCompleted: {
@@ -33,7 +40,9 @@ MallowWindow {
             root.page = 0
         }
         function onPrefixCreated() { newPrefix.clear() }
+        function onPrefixBound() { engineBin.clear() }
         function onChanged() {
+            if (!root.selectedEmpty && root.selectedPrefix) root.selectedPrefix = ""
             if (!root.approval.token && launchDialog.visible)
                 launchDialog.close()
         }
@@ -327,6 +336,11 @@ MallowWindow {
                     Accessible.name: placeholderText
                     onTextEdited: root.host.cancelApproval()
                 }
+                MallowLabel {
+                    theme: root.theme
+                    Layout.fillWidth: true
+                    text: qsTr("경로를 입력했다면 먼저 연결 계획을 승인하세요. 기존 연결 또는 시스템 Wine으로 초기화하려면 경로 입력을 비우세요.")
+                }
                 GridLayout {
                     Layout.fillWidth: true
                     columns: width >= 480 ? 2 : 1
@@ -334,7 +348,7 @@ MallowWindow {
                         theme: root.theme
                         Layout.fillWidth: true
                         text: qsTr("엔진 연결 계획")
-                        enabled: !root.host.busy && !!root.selectedPrefix && engineBin.text.startsWith("/")
+                        enabled: !root.host.busy && root.selectedEmpty && engineBin.text.startsWith("/")
                                  && !engineBin.inputMethodComposing
                         onClicked: root.host.preparePrefix(root.selectedPrefix, "bind", engineBin.text)
                     }
@@ -342,7 +356,8 @@ MallowWindow {
                         theme: root.theme
                         Layout.fillWidth: true
                         text: qsTr("초기화 계획")
-                        enabled: !root.host.busy && !!root.selectedPrefix && !engineBin.inputMethodComposing
+                        enabled: !root.host.busy && root.selectedEmpty && engineBin.text.length === 0
+                                 && !engineBin.inputMethodComposing
                         onClicked: root.host.preparePrefix(root.selectedPrefix, "init", "")
                     }
                 }
