@@ -889,3 +889,22 @@ test("idle lease eligibility rejects lock, sleep and inactive managed sessions",
     assert.equal(context.idleSessionAllowed(live,false,"secure",""),false);
     assert.equal(context.idleSessionAllowed(live,false,"unlocked","lock"),false);
 });
+
+test("window cycling stops once the local successor is known", () => {
+    let reads = 0;
+    const rows = Array.from({length: 10000}, (_, i) => ({
+        id: i, get appId() { ++reads; return "a"; }, output: "x", active: i === 0
+    }));
+    assert.equal(context.chooseWindow(rows, "a", "x"), rows[1]);
+    assert.equal(reads, 2);
+});
+test("window cycling preserves fallback and wraparound", () => {
+    const rows = [
+        {appId:"a",output:"x",active:false},
+        {appId:"a",output:"y",active:false},
+        {appId:"a",output:"x",active:true}
+    ];
+    assert.equal(context.chooseWindow(rows,"a","x"),rows[0]);
+    assert.equal(context.chooseWindow(rows,"a","z"),rows[0]);
+    assert.equal(context.chooseWindow(rows,"a","y"),rows[1]);
+});

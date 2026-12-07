@@ -84,12 +84,23 @@ function decodeValue(v) {
 }
 
 function chooseWindow(windows, appId, output) {
-    const matches = windows.filter(row => row.appId === appId);
-    const local = matches.filter(row => row.output === output);
-    const rows = local.length ? local : matches;
-    if (!rows.length) return null;
-    const active = rows.findIndex(row => row.active);
-    return rows[(active + 1) % rows.length];
+    // Prefer the local output, but retain the global cycle as a fallback.
+    // Track the first match and first active match's successor in one pass.
+    let first = null, firstLocal = null;
+    let active = false, activeLocal = false;
+    let successor = null, successorLocal = null;
+    for (const row of windows) {
+        if (row.appId !== appId) continue;
+        if (!first) first = row;
+        if (active && !successor) successor = row;
+        if (row.active) active = true;
+        if (row.output !== output) continue;
+        if (!firstLocal) firstLocal = row;
+        if (activeLocal && !successorLocal) successorLocal = row;
+        if (row.active) activeLocal = true;
+        if (successorLocal) return successorLocal;
+    }
+    return firstLocal ? successorLocal || firstLocal : successor || first;
 }
 
 // Keep every other service when a known device record is malformed.
