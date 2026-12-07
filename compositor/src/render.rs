@@ -400,7 +400,7 @@ impl OverviewExit {
     }
 
     fn opacity(&self) -> f32 {
-        self.snapshot.opacity * (1.0 - self.progress as f32)
+        exit_opacity(self.snapshot.opacity, self.progress)
     }
 
     fn contains(&self, window: &Window) -> bool {
@@ -430,6 +430,10 @@ fn exit_progress(elapsed: Duration) -> f64 {
 
 fn entry_opacity(entering: bool, reveal: f64) -> f32 {
     if !entering || !reveal.is_finite() { 1.0 } else { reveal.clamp(0.0, 1.0) as f32 }
+}
+
+fn exit_opacity(initial: f32, progress: f64) -> f32 {
+    initial.clamp(0.0, 1.0) * (1.0 - entry_opacity(true, progress))
 }
 
 const BACKDROP: Color32F = Color32F::new(0.09, 0.07, 0.11, 1.0);
@@ -1128,11 +1132,55 @@ mod tests {
     }
 
     #[test]
+    fn pixman_dim_alpha_changes_damage_without_changing_identity() {
+        use smithay::{backend::renderer::{element::Element as _, pixman::PixmanRenderer},
+            reexports::pixman::Image};
+        let mut renderer = PixmanRenderer::new().unwrap();
+        let paint = OverviewPaint::default();
+        let size: Size<i32, Physical> = (64, 32).into();
+        let area = Rectangle::new((0, 0).into(), (64, 32).into());
+        let scale = Scale::from(1.0);
+        let mut target: Image<'static, 'static> = renderer.create_buffer(Fourcc::Abgr8888,
+            size.to_logical(1).to_buffer(1, Transform::Normal)).unwrap();
+        let mut tracker = OutputDamageTracker::new(size, 1.0, Transform::Normal);
+        let white = Color32F::new(1.0, 1.0, 1.0, 1.0);
+        let black = Color32F::BLACK;
+        let mut first: Vec<SceneElement<PixmanRenderer>> = Vec::new();
+        gallery_solid(&mut first, &paint.ids[42], area, scale, 0.25, black);
+        let mut second: Vec<SceneElement<PixmanRenderer>> = Vec::new();
+        gallery_solid(&mut second, &paint.ids[42], area, scale, 0.75, black);
+        let mut absent: Vec<SceneElement<PixmanRenderer>> = Vec::new();
+        gallery_solid(&mut absent, &paint.ids[42], area, scale, 0.0, black);
+        assert!(absent.is_empty());
+        assert_eq!(first.len(), 1);
+        assert_eq!(second.len(), 1);
+        assert_eq!(first[0].id(), second[0].id());
+        assert_eq!(first[0].geometry(scale), second[0].geometry(scale));
+        assert_eq!(first[0].alpha(), 0.25);
+        assert_eq!(second[0].alpha(), 0.75);
+        for (age, elements, expected) in [(0, &first, 191i32), (1, &second, 64), (1, &absent, 255)] {
+            let mut fb = renderer.bind(&mut target).unwrap();
+            let result = tracker.render_output(&mut renderer, &mut fb, age, elements, white).unwrap();
+            assert!(result.damage.is_some(), "alpha-only changes and removal must damage the output");
+            let region = Rectangle::from_size(size.to_logical(1).to_buffer(1, Transform::Normal));
+            let mapping = renderer.copy_framebuffer(&fb, region, Fourcc::Abgr8888).unwrap();
+            let pixels = renderer.map_texture(&mapping).unwrap();
+            assert!(pixels.chunks_exact(4).all(|p| {
+                p[3] == 255 && p[..3].iter().all(|&component| (i32::from(component) - expected).abs() <= 2)
+            }), "dim opacity must be applied once, not squared or omitted");
+        }
+    }
+
+    #[test]
     fn scene_opacity_has_exact_endpoints_and_premultiplied_dim() {
         assert_eq!(entry_opacity(true, 0.0), 0.0);
         assert_eq!(entry_opacity(true, 1.0), 1.0);
         assert_eq!(entry_opacity(false, 0.0), 1.0);
         assert_eq!(entry_opacity(true, f64::NAN), 1.0);
+        assert_eq!(exit_opacity(0.4, 0.0), 0.4);
+        assert_eq!(exit_opacity(0.4, 0.5), 0.2);
+        assert_eq!(exit_opacity(0.4, 1.0), 0.0);
+        assert_eq!(exit_opacity(0.4, f64::NAN), 0.0);
         for n in 0..=100 {
             let opacity = entry_opacity(true, f64::from(n) / 100.0);
             let dim = BACKDROP * (opacity * DIM_STRENGTH);
