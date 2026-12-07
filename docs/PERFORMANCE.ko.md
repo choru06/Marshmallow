@@ -496,3 +496,13 @@ python3 -B tests/shell_components.py --require-runtime --suite app_icon_refresh
 
 18차 head 1f01c43의 GitHub Actions 7개는 모두 성공했다.
 새 커밋의 실제 Qt 회귀 검사 및 전체 100배 속도 목표는 별도 검증한다.
+
+## 파일 관리자 — 탐색과 미리보기 작업 격리
+
+폴더 조회와 명시적 빠른 미리보기는 각각 최대 한 작업을 실행하는 별도 worker를 사용한다. 미리보기를 닫거나 폴더를 이동하면 기존 결과는 폐기하되, 이미 실행 중인 파일 읽기/디코딩을 강제로 중단하지 않는다. 완료 전 새 미리보기를 쌓지 않으며 탐색(뒤로/앞으로 포함)은 그 완료를 기다리지 않는다. 두 worker는 앱 종료 시 정리한다. 파일 검증과 읽기 상한은 기존 정책을 유지한다.
+
+```sh
+QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software python3 -B -m unittest apps.native.tests.test_qml.QmlTests.test_files_navigation_does_not_wait_for_cancelled_preview -v
+```
+
+회귀 검사는 테스트 대역으로 디코딩을 의도적으로 보류한 채 닫기, 폴더 이동, 뒤로/앞으로, 늦은 결과 폐기 및 새 미리보기를 확인한다. 실제 저장 장치의 지연이나 이미지 디코딩 속도 측정은 아니다. 실기기에서 큰 지원 이미지 미리보기를 닫자마자 로컬 폴더로 이동하는 동작을 비교하며, 네트워크 파일시스템 자체의 느린 조회나 앱 종료 대기는 여전히 발생할 수 있다.

@@ -101,7 +101,7 @@ fn run() -> io::Result<u8> {
             }
         }
     }
-    let (radio_sender,radio_receiver)=tokio::sync::mpsc::channel(1);
+    let (radio_sender,radio_receiver)=services::radio_channel();
     let devices=env::args().any(|arg|arg=="--devices");
     // Retain one sender so a read-only --devices process can keep subscribing.
     let radio_client=radio_sender.clone();

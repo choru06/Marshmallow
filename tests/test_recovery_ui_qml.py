@@ -7,6 +7,7 @@ os.environ.setdefault('QT_QUICK_BACKEND', 'software')
 from pathlib import Path
 import sys
 import tempfile
+import time
 import unittest
 
 from PySide6.QtCore import QPoint, Qt
@@ -100,15 +101,13 @@ class RecoveryQmlTests(unittest.TestCase):
         self.assertEqual(self.warnings, [])
 
     def wait_snapshot(self):
-        # Restore includes durable file writes on a Python worker. Give both
-        # that worker and Qt's completion timer an opportunity to run under CI
-        # load; retain a bounded deadline and all result/permission assertions.
+        # Pump Qt completion timers while explicitly yielding the GIL to the
+        # Python snapshot worker. Use a wall-clock deadline on loaded runners.
         deadline = time.monotonic() + 10
         while self.host.snapshotBusy and time.monotonic() < deadline:
-            QTest.qWait(20)
-            time.sleep(0.005)
-        self.assertFalse(self.host.snapshotBusy,
-                         "snapshot worker did not finish: " + self.host.snapshotMessage)
+            self.app.processEvents()
+            time.sleep(0.01)
+        self.assertFalse(self.host.snapshotBusy, 'snapshot worker did not complete before deadline')
 
     def test_snapshot_preview_and_restore(self):
         self.item('openSnapshots').forceActiveFocus()

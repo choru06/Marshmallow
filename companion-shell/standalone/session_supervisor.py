@@ -85,6 +85,9 @@ def supervise(command, runtime, *, stop_timeout=8):
             selector.register(server, selectors.EVENT_READ)
             selector.register(wake_reader, selectors.EVENT_READ)
             clients = {}
+            # A launcher may inherit a blocked SIGCHLD. Match the startup
+            # guard fallback without changing the mask inherited by the child.
+            poll_timeout = 0.2 if signal.SIGCHLD in signal.pthread_sigmask(signal.SIG_BLOCK, []) else None
 
             def close_client(connection):
                 clients.pop(connection)
@@ -104,9 +107,11 @@ def supervise(command, runtime, *, stop_timeout=8):
                         terminate()
                     if child.poll() is not None:
                         break
-                    # Only incomplete clients need a timer. Idle sessions
-                    # still sleep indefinitely until an FD or signal is ready.
+                    # Normally only incomplete clients need a timer. If
+                    # SIGCHLD is blocked, bound the wait to observe child exit.
                     timeout = max(0, min(deadline for deadline, _ in clients.values()) - time.monotonic()) if clients else None
+                    if poll_timeout is not None:
+                        timeout = poll_timeout if timeout is None else min(timeout, poll_timeout)
                     ready = {key.fileobj for key, _ in selector.select(timeout)}
                     if wake_reader in ready:
                         # A full buffer already guarantees a wakeup. One bounded
