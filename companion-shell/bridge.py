@@ -1117,6 +1117,7 @@ def home_storage_breakdown(home=None, *, max_entries=20000, seconds=3):
                 while len(cached) > common:
                     os.close(cached.pop()[1])
                 owned = None
+                children = []
                 try:
                     fd = root
                     for index, component in enumerate(chain):
@@ -1142,7 +1143,6 @@ def home_storage_breakdown(home=None, *, max_entries=20000, seconds=3):
                         partial = True
                         continue
                     seen_dirs.add(identity)
-                    children = []
                     with os.scandir(fd) as stream:
                         for entry in stream:
                             # Lookahead does not inspect metadata or spend budget.
@@ -1162,14 +1162,14 @@ def home_storage_breakdown(home=None, *, max_entries=20000, seconds=3):
                                     partial = True
                                     continue
                                 children.append(chain + ((entry.name, info.st_dev, info.st_ino),))
-                    # Depth-first within a group improves prefix locality;
-                    # the scheduler still rotates between groups per entry.
-                    pending.extend(reversed(children))
                 except (OSError, ValueError):
                     partial = True
                 finally:
                     if owned is not None:
                         os.close(owned)
+                # Retain children observed before an iteration error.
+                # Depth-first within each group preserves prefix locality.
+                pending.extend(reversed(children))
         finally:
             while cached:
                 os.close(cached.pop()[1])

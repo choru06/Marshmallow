@@ -1333,6 +1333,36 @@ class StorageFairnessTests(unittest.TestCase):
                          {('folder','work'): first.stat().st_blocks*512, ('files',''): direct.stat().st_blocks*512})
         self.assertEqual(self.bridge.home_storage_breakdown(self.home, seconds=0)['scanned'], 0)
 
+    def test_storage_breakdown_keeps_observed_children_after_iteration_error(self):
+        from contextlib import contextmanager
+        model = self.make('work/assets/model.blend', 65536)
+        cache = self.make('cache/texture.png', 8192)
+        ino = (self.home / 'work').stat().st_ino
+        before = len(os.listdir('/proc/self/fd'))
+        failed = []
+
+        @contextmanager
+        def interrupted(fd):
+            with self.scan(fd) as stream:
+                if os.fstat(fd).st_ino != ino:
+                    yield stream
+                    return
+                def entries():
+                    yield next(stream)
+                    failed.append(True)
+                    raise OSError('injected directory iteration error')
+                yield entries()
+
+        with patch.object(self.bridge.os, 'scandir', interrupted):
+            value = self.bridge.home_storage_breakdown(self.home)
+        self.assertEqual(failed, [True])
+        self.assertTrue(value['partial'])
+        self.assertEqual(value['scanned'], 5)
+        self.assertEqual({row['name']: row['bytes'] for row in value['rows']},
+                         {'work': model.stat().st_blocks * 512,
+                          'cache': cache.stat().st_blocks * 512})
+        self.assertEqual(len(os.listdir('/proc/self/fd')), before)
+
     def test_storage_breakdown_failed_stats_consume_budget(self):
         for index in range(4):
             self.make(f'work-{index}/data')
