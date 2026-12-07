@@ -190,6 +190,18 @@ class QmlTests(unittest.TestCase):
             settled()
             self.assertEqual(self.window.property("selectedPath"), "")
             self.assertEqual(self.item("filesListing").property("currentIndex"), -1)
+            # A subsequent refresh must not resurrect the removed selection.
+            selected.write_text("new file")
+            QTest.keyClick(self.window, Qt.Key.Key_F5)
+            settled()
+            self.assertEqual(self.window.property("selectedPath"), "")
+            self.assertEqual(self.item("filesListing").property("currentIndex"), -1)
+
+            self.click("fileEntry0")
+            self.click("filesNewTab")
+            self.assertEqual(self.window.property("selectedPath"), "")
+            self.click("filesCloseTab")
+            self.assertEqual(self.window.property("selectedPath"), "")
             self.assertFalse(self.warnings, self.warnings)
 
     def test_files_places_responsive_persistent_and_missing(self):
