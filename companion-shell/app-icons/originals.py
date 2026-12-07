@@ -25,6 +25,8 @@ def data_dirs(environment=None):
 
 ICON_INDEX_LIMIT = 512 * 1024
 DESKTOP_ENTRY_LIMIT = 128 * 1024
+ICON_FORMAT_ORDER = {'.svg': 0, '.svgz': 1, '.png': 2, '.xpm': 3}
+UNREAD_DECLARATION = object()
 
 
 def read_regular_text(path, limit):
@@ -84,10 +86,12 @@ def declared_dirs(theme):
     return sorted(ranked)
 
 
-def icon_dirs(theme, declared=None):
+def icon_dirs(theme, declared=UNREAD_DECLARATION):
     # Scalable artwork and a 64px asset are suitable for both shell sizes.
     # Prefer downscaling at high DPI. Symbolic artwork is a final fallback.
-    if declared is None:
+    # None is an explicit negative result from original_icons' shared scan.
+    # Only a caller that omitted the argument needs to read index.theme here.
+    if declared is UNREAD_DECLARATION:
         declared = declared_dirs(theme)
     if declared is not None:
         return [theme / relative for _, relative in declared]
@@ -115,24 +119,31 @@ def icon_dirs(theme, declared=None):
     return [folder for _, folder in sorted(ranked)]
 
 
+def is_icon_file(entry):
+    return entry.is_file(follow_symlinks=True)
+
+
 def collect(folder, icons):
+    # DirEntry can reuse the file type returned by directory enumeration.
+    # Symlinks and filesystems without d_type still perform a target lookup.
     try:
-        files = sorted(folder.iterdir(), key=lambda item: (
-            {".svg": 0, ".svgz": 1, ".png": 2, ".xpm": 3}.get(item.suffix.lower(), 4), item.name))
+        with os.scandir(folder) as entries:
+            candidates = []
+            for entry in entries:
+                name = Path(entry.name)
+                rank = ICON_FORMAT_ORDER.get(name.suffix.lower())
+                if rank is not None and name.stem not in icons:
+                    candidates.append((rank, entry.name, name.stem, entry))
+        candidates.sort(key=lambda item: (item[0], item[1]))
     except OSError:
         return
-    for path in files:
-        if path.suffix.lower() not in {".svg", ".svgz", ".png", ".xpm"}:
-            continue
-        # Traversal already follows theme, directory and format priority.
-        # Only a successfully indexed icon shadows lower-priority candidates.
-        key = path.stem
+    for _, name, key, entry in candidates:
         if key in icons:
             continue
         try:
-            if not path.is_file():
+            if not is_icon_file(entry):
                 continue
-            url = path.as_uri()
+            url = (folder / name).as_uri()
         except (OSError, ValueError):
             continue
         icons[key] = url
