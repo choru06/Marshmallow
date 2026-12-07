@@ -50,6 +50,7 @@ def scan_directory(path, *, limit=MAX_ENTRIES):
     rows, skipped, limited = [], 0, False
     identities = {}
     mutation_identities = {}
+    selection_identities = {}
     directory_id = directory_identity(os.lstat(directory))
     with open_directory(directory, directory_id) as fd, os.scandir(fd) as entries:
         for index, entry in enumerate(entries):
@@ -68,6 +69,7 @@ def scan_directory(path, *, limit=MAX_ENTRIES):
             kind = ('directory' if stat.S_ISDIR(mode) else 'file' if stat.S_ISREG(mode)
                     else 'link' if stat.S_ISLNK(mode) else 'other')
             entry_path = os.path.join(directory, entry.name)
+            selection_identities[entry_path] = (info.st_dev, info.st_ino, stat.S_IFMT(mode), info.st_ctime_ns)
             preview = preview_kind(entry_path) if kind == 'file' else ''
             can_open = open_candidate(entry_path, mode)
             if kind == 'file':
@@ -84,7 +86,8 @@ def scan_directory(path, *, limit=MAX_ENTRIES):
     rows.sort(key=lambda row: (row['kind'] != 'directory', *_name_key(row['name'])))
     return {'path': directory, 'parent': os.path.dirname(directory), 'rows': rows,
             'skipped': skipped, 'limited': limited, 'identities': identities,
-            'directoryIdentity': directory_id, 'mutationIdentities': mutation_identities}
+            'directoryIdentity': directory_id, 'mutationIdentities': mutation_identities,
+            'selectionIdentities': selection_identities}
 
 
 def index_names(rows):
