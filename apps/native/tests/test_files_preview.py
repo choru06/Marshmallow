@@ -62,3 +62,28 @@ class PreviewTests(unittest.TestCase):
             read_preview(str(path), file_identity(path.stat()))
         self.assertEqual(preview_kind('x.svg'), '')
         self.assertEqual(preview_kind('x.blend'), '')
+
+    def test_project_text_formats_are_literal_and_read_only(self):
+        for name, text in (
+            ('mesh.OBJ', '# 한글\nv 0 0 0\nmtllib ../materials.mtl\n'),
+            ('surface.mtl', 'newmtl cream\nmap_Kd https://example.invalid/texture.png\n'),
+            ('scene.gltf', '{"asset":{"version":"2.0"},"buffers":[{"uri":"../mesh.bin"}]}'),
+            ('scene.USDA', '#usda 1.0\ndef Xform "Scene" (references = @other.usda@) {}\n'),
+        ):
+            with self.subTest(name=name):
+                self.assertEqual(preview_kind(name), 'text')
+                self.assertEqual(self.read(name, text.encode()),
+                                 {'kind': 'text', 'text': text, 'truncated': False})
+                self.assertEqual((self.path / name).read_bytes(), text.encode())
+
+    def test_project_preview_bounds_and_binary_rejection(self):
+        for suffix in ('.obj', '.mtl', '.gltf', '.usda'):
+            with self.subTest(suffix=suffix):
+                result = self.read('large' + suffix, b'#' * (TEXT_LIMIT - 1) + '😀'.encode())
+                self.assertTrue(result['truncated'])
+                self.assertEqual(result['text'], '#' * (TEXT_LIMIT - 1))
+                for data in (b'abc\0def', b'\xff', b'\xf0\x9f'):
+                    with self.assertRaises(ValueError):
+                        self.read('binary' + suffix, data)
+        for suffix in ('.glb', '.usd', '.usdc', '.usdz', '.fbx', '.stl', '.blend'):
+            self.assertEqual(preview_kind('scene' + suffix), '')
