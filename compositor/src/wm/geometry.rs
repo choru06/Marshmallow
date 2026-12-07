@@ -289,6 +289,7 @@ pub enum ViewportClip {
 }
 
 impl ViewportClip {
+    #[cfg(test)]
     pub fn for_side(usable: Rectangle<i32, Logical>, side: Option<SnapSide>) -> Self {
         Self::for_side_at_offset(usable, side, 0)
     }
@@ -583,6 +584,7 @@ pub fn viewport_page_range(sides: &[SnapSide]) -> Option<(u8, u8)> {
 }
 
 /// Jump to the adjacent page, preserving the column index when possible.
+#[cfg(test)]
 pub fn viewport_page_target(sides: &[SnapSide], source: usize, next: bool) -> Option<usize> {
     viewport_page_target_at(sides, source, if next { 1 } else { -1 })
 }
