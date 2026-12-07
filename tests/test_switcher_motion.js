@@ -148,12 +148,13 @@ function switcherFixture(windows, recent = []) {
         monitor: {ready: true, windows: windows.slice()},
         emptyClose: {restart() {}, stop() {}},
         panelLoader: {active: false},
+        revealPose: {running: false},
         calls: [],
         activateRequested(id) { scope.calls.push(id); },
         get currentRow() { return this.rows[this.currentIndex] || null; }
     };
     const names = ["resetSession", "noteActive", "orderedRows", "sameWindow", "liveWindow",
-        "prune", "open", "step", "select", "selectRow", "commit", "hide"];
+        "prune", "open", "step", "select", "selectRow", "commit", "hide", "releaseIdlePanel"];
     const functions = names.map(name => {
         const start = native.indexOf("    function " + name + "(");
         assert.ok(start >= 0, name);
@@ -275,4 +276,30 @@ test("same-title windows expose their captured location and minimized state with
     assert.deepEqual(f.scope.calls,["b"]);
     f.open(false,true);
     assert.equal(f.scope.currentRow.context,"작업 공간 2 · DP-1");
+});
+
+
+test("idle release preserves MRU and cannot retire an open or exiting switcher", () => {
+    const f = switcherFixture([firstWindow, secondWindow, thirdWindow], ["c", "b"]);
+    f.open(false, true);
+    const recent = f.scope.recent.slice();
+    const revision = f.scope.presentationRevision;
+    assert.equal(f.releaseIdlePanel(), false);
+    f.hide();
+    f.scope.revealPose.running = true;
+    assert.equal(f.releaseIdlePanel(), false);
+    assert.equal(f.scope.rows.length, 3);
+    f.scope.revealPose.running = false;
+    assert.equal(f.releaseIdlePanel(), true);
+    assert.equal(f.scope.panelLoader.active, false);
+    assert.deepEqual(f.scope.rows, []);
+    assert.equal(f.scope.currentIndex, -1);
+    assert.deepEqual(f.scope.recent, recent);
+    assert.equal(f.scope.presentationRevision, revision);
+    assert.equal(f.releaseIdlePanel(), false);
+    f.open(false, true);
+    assert.equal(f.scope.panelLoader.active, true);
+    assert.equal(f.scope.currentRow.id, "c");
+    assert.equal(f.commit(), "activated");
+    assert.deepEqual(f.scope.calls, ["c"]);
 });

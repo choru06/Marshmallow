@@ -555,3 +555,25 @@ PR #358이 main에 병합된 뒤 후속 브랜치에서 진행한다. MaterialSu
 ```sh
 python3 -B tests/shell_components.py --require-runtime --suite material_paint --suite island
 ```
+
+## 22차: 창 전환기의 유휴 렌더링 리소스 해제
+
+최초 사용한 NativeSwitcher 패널은 이전에는 세션 내내 남아 있었다.
+닫힘 모션이 완료되고 30초간 닫혀 있으면 Loader를 비활성화하여 패널,
+카드 delegate, 이미지 참조, 재질 Canvas와 내부 타이머를 해제하고
+오래된 화면 스냅샷 rows/currentIndex를 비운다. MRU recent 및
+presentationRevision은 유지하여 닫힌 동안에도 실제 창 추적이 계속된다.
+열린 상태나 퇴장 모션 중에는 해제하지 않는다. 짧은 간격의 재호출은
+타이머를 취소하여 기존 뷰를 재사용한다. 30초 이후 첫 호출은 다시
+동기 생성되는 절충이며 Qt 내부 공유 이미지 캐시나 GPU 드라이버
+메모리의 즉시 반환을 보장하지 않는다.
+
+실제 releaseIdlePanel 함수의 열림/퇴장/유휴/중복 호출 조건을
+V8에서 검증했다. Node 상태 함수와 실제 Qt 입력 fixture 회귀 검사를
+추가하여 재호출, MRU, 해제 후 창 선택 및 활성화를 확인하도록 한다.
+실제 RSS 및 GPU 메모리 수치는 아직 측정하지 않았다.
+
+```sh
+node --test tests/test_switcher_motion.js
+python3 -B tests/shell_components.py --require-runtime --suite native_switcher
+```

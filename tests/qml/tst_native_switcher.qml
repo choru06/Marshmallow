@@ -124,6 +124,50 @@ Item {
             tryVerify(() => inView(switcher.currentIndex));
         }
 
+        function test_idle_panel_release_keeps_mru_and_rebuilds_on_demand() {
+            const loader = part("nativeSwitcherPanelLoader");
+            const release = part("nativeSwitcherIdleRelease");
+            compare(release.interval, 30000);
+            verify(!release.running);
+            show();
+            const first = loader.item;
+            verify(first !== null);
+            verify(!release.running);
+            verify(!switcher.releaseIdlePanel(), "an open switcher cannot be released");
+            compare(loader.item, first);
+
+            compare(switcher.cancel(), "cancelled");
+            tryCompare(release, "running", true);
+            show();
+            verify(!release.running, "quick reopen cancels idle release");
+            compare(loader.item, first);
+
+            compare(switcher.cancel(), "cancelled");
+            tryCompare(release, "running", true);
+            // Exercise the real expiry handler without making the suite wait
+            // 30 seconds. The timer's arm/cancel conditions were checked above.
+            release.triggered();
+            tryCompare(loader, "item", null);
+            compare(switcher.rows.length, 0);
+            compare(switcher.currentIndex, -1);
+            verify(!release.running);
+            verify(switcher.recent.includes("window-0"));
+
+            // MRU tracking continues with no view or window-card delegates.
+            testMonitor.windows = testMonitor.windows.map((row, index) =>
+                Object.assign({}, row, {active: index === 5}));
+            compare(switcher.recent[0], "window-5");
+            compare(loader.item, null);
+            show();
+            verify(loader.item !== null);
+            compare(switcher.rows[0].id, "window-5");
+            compare(switcher.rows[1].id, "window-0");
+            compare(switcher.currentIndex, 1);
+            verify(!release.running);
+            compare(switcher.commit(), "activated");
+            compare(root.activated, ["window-0"]);
+        }
+
         function test_geometry_rotation_and_keyboard_commit() {
             show();
             compare(switcher.currentIndex, 1);

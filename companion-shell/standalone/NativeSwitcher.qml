@@ -185,6 +185,22 @@ Scope {
         holdToCommit = false;
         emptyClose.stop();
     }
+    // Preserve the warm view for quick Alt+Tab repetitions, but do not
+    // retain old cards, image references and paint caches indefinitely.
+    function releaseIdlePanel() {
+        if (shown || revealPose.running || !panelLoader.active) return false;
+        panelLoader.active = false;
+        rows = [];
+        currentIndex = -1;
+        return true;
+    }
+    Timer {
+        id: idlePanelRelease
+        objectName: "nativeSwitcherIdleRelease"
+        interval: 30000
+        running: panelLoader.active && !switcher.shown && !revealPose.running
+        onTriggered: switcher.releaseIdlePanel()
+    }
     // An empty strip explains itself briefly, then gets out of the way.
     Timer {
         id: emptyClose
