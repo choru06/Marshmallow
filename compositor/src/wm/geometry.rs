@@ -290,12 +290,22 @@ pub enum ViewportClip {
 
 impl ViewportClip {
     pub fn for_side(usable: Rectangle<i32, Logical>, side: Option<SnapSide>) -> Self {
+        Self::for_side_at_offset(usable, side, 0)
+    }
+
+    /// Intersect the translated assigned cell with the usable viewport.
+    /// A parked tile may become partially visible during a transition.
+    pub fn for_side_at_offset(usable: Rectangle<i32, Logical>, side: Option<SnapSide>, offset: i32) -> Self {
         let Some(SnapSide::Viewport(cell)) = side else { return Self::Unrestricted; };
-        if cell.offscreen() { return Self::Hidden; }
-        // A committed size hint may be newer than the assigned placement.
-        // Clip to the assigned cell, not the client's hints or buffer.
-        snap_rect(usable, SnapSide::Viewport(cell), SizeLimits::default())
-            .map_or(Self::Hidden, Self::Cell)
+        let Some(rect) = snap_rect(usable, SnapSide::Viewport(cell), SizeLimits::default()) else { return Self::Hidden; };
+        let start = i64::from(rect.loc.x) + i64::from(offset);
+        let end = start + i64::from(rect.size.w);
+        let left = start.max(i64::from(usable.loc.x));
+        let right = end.min(i64::from(usable.loc.x) + i64::from(usable.size.w));
+        if right <= left { return Self::Hidden; }
+        let Ok(x) = i32::try_from(left) else { return Self::Hidden; };
+        let Ok(width) = i32::try_from(right - left) else { return Self::Hidden; };
+        Self::Cell(Rectangle::new((x, rect.loc.y).into(), (width, rect.size.h).into()))
     }
 
     pub fn allows_point(self, point: Point<f64, Logical>) -> bool {
@@ -534,6 +544,22 @@ pub fn viewport_plan(usable: Rectangle<i32, Logical>, limits: &[SizeLimits], foc
         if plan.len() == limits.len() { return Some(plan); }
     }
     None
+}
+
+/// Verify an adjacent-page translation without any change to cell sizes or
+/// membership. Return old minus new origin, the visual offset needed to
+/// keep every window in the same apparent position at the start of a slide.
+pub fn viewport_translation(old: &[SnapSide], new: &[SnapSide], width: i32) -> Option<i32> {
+    if old.is_empty() || old.len() != new.len() || width <= 0 { return None; }
+    let mut delta = None;
+    for (&old, &new) in old.iter().zip(new) {
+        let (SnapSide::Viewport(a), SnapSide::Viewport(b)) = (old, new) else { return None; };
+        if !a.same_slot(b) { return None; }
+        let shift = i32::from(a.page_delta) - i32::from(b.page_delta);
+        if shift.abs() != 1 || delta.is_some_and(|previous| previous != shift) { return None; }
+        delta = Some(shift);
+    }
+    width.checked_mul(delta?)
 }
 
 /// Jump to the adjacent page, preserving the column index when possible.
@@ -987,6 +1013,34 @@ mod tests {
         }
         assert_eq!(auto_tile_plan(area, &limits).unwrap().len(), 5);
         assert_eq!(tile_plan(area, &limits[..1], TileMode::Balanced), None);
+    }
+
+    #[test]
+    fn slide_clips_both_pages_and_never_leaks_beyond_usable_area() {
+        let area = rect(-40, 20, 1001, 701);
+        let limits = [SizeLimits::default(); 4];
+        let old = viewport_plan(area, &limits, 0, 2).unwrap();
+        let new = viewport_plan(area, &limits, 2, 2).unwrap();
+        assert_eq!(viewport_translation(&old, &new, area.size.w), Some(1001));
+        assert_eq!(viewport_translation(&new, &old, area.size.w), Some(-1001));
+        assert_eq!(viewport_translation(&old, &old, area.size.w), None);
+        assert_eq!(viewport_translation(&old, &new[..3], area.size.w), None);
+        let changed = viewport_plan(area, &limits, 2, 1).unwrap();
+        assert_eq!(viewport_translation(&old, &changed, area.size.w), None);
+        for offset in 0..=1001 {
+            let mut cursor = area.loc.x;
+            for side in &new {
+                if let ViewportClip::Cell(cell) = ViewportClip::for_side_at_offset(area, Some(*side), offset) {
+                    assert_eq!(cell.loc.x, cursor);
+                    assert_eq!(cell.loc.y, area.loc.y);
+                    assert_eq!(cell.size.h, area.size.h);
+                    assert!(cell.size.w > 0);
+                    cursor += cell.size.w;
+                }
+            }
+            assert_eq!(cursor, area.loc.x + area.size.w);
+        }
+        assert_eq!(ViewportClip::for_side_at_offset(area, Some(SnapSide::Left), 500), ViewportClip::Unrestricted);
     }
 
     #[test]

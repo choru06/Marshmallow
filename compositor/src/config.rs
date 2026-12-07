@@ -17,7 +17,7 @@ use smithay::input::keyboard::{
     Keysym, ModifiersState,
 };
 
-use crate::wm::{geometry::{FocusDirection, GridCell, SnapSide, ThirdSpan, TileMode, DEFAULT_VIEWPORT_COLUMNS, MAX_VIEWPORT_COLUMNS}, stack::WORKSPACE_COUNT};
+use crate::wm::{animation::{DEFAULT_VIEWPORT_ANIMATION_MS, MAX_VIEWPORT_ANIMATION_MS}, geometry::{FocusDirection, GridCell, SnapSide, ThirdSpan, TileMode, DEFAULT_VIEWPORT_COLUMNS, MAX_VIEWPORT_COLUMNS}, stack::WORKSPACE_COUNT};
 
 /// Something a keybinding can do.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -172,6 +172,7 @@ pub struct Config {
     pub auto_layout_workspaces: [bool; WORKSPACE_COUNT as usize],
     pub viewport_workspaces: [bool; WORKSPACE_COUNT as usize],
     pub viewport_columns: u8,
+    pub viewport_animation_ms: u16,
     /// Commands started once the compositor socket is ready (argv form).
     pub autostart: Vec<Vec<String>>,
 }
@@ -186,6 +187,7 @@ impl Default for Config {
             auto_layout_workspaces: [false; WORKSPACE_COUNT as usize],
             viewport_workspaces: [false; WORKSPACE_COUNT as usize],
             viewport_columns: DEFAULT_VIEWPORT_COLUMNS,
+            viewport_animation_ms: DEFAULT_VIEWPORT_ANIMATION_MS,
             autostart: Vec::new(),
         }
     }
@@ -227,6 +229,8 @@ struct RawConfig {
     viewport_workspaces: Vec<u8>,
     #[serde(default = "default_viewport_columns")]
     viewport_columns: u8,
+    #[serde(default = "default_viewport_animation_ms")]
+    viewport_animation_ms: u16,
     #[serde(default)]
     binding: Vec<RawBinding>,
     #[serde(default)]
@@ -243,6 +247,7 @@ struct RawBinding {
 }
 
 fn default_viewport_columns() -> u8 { DEFAULT_VIEWPORT_COLUMNS }
+fn default_viewport_animation_ms() -> u16 { DEFAULT_VIEWPORT_ANIMATION_MS }
 
 fn default_true() -> bool {
     true
@@ -309,6 +314,9 @@ pub fn parse(text: &str) -> Result<Config, ConfigError> {
     if !(1..=MAX_VIEWPORT_COLUMNS).contains(&raw.viewport_columns) {
         return Err(ConfigError::Toml(format!("viewport_columns must be 1..={MAX_VIEWPORT_COLUMNS}")));
     }
+    if raw.viewport_animation_ms > MAX_VIEWPORT_ANIMATION_MS {
+        return Err(ConfigError::Toml(format!("viewport_animation_ms must be 0..={MAX_VIEWPORT_ANIMATION_MS}")));
+    }
     Ok(Config {
         keyboard: raw.keyboard,
         bindings,
@@ -317,6 +325,7 @@ pub fn parse(text: &str) -> Result<Config, ConfigError> {
         auto_layout_workspaces,
         viewport_workspaces,
         viewport_columns: raw.viewport_columns,
+        viewport_animation_ms: raw.viewport_animation_ms,
         autostart,
     })
 }
@@ -636,6 +645,17 @@ mod tests {
         }
         assert!(lines.next().is_none());
         assert_eq!(binding_report(&parse("default_bindings = false").unwrap()), "keys\taction\n");
+    }
+
+    #[test]
+    fn viewport_animation_duration_is_bounded_and_supports_reduced_motion() {
+        assert_eq!(parse("").unwrap().viewport_animation_ms, 180);
+        for duration in [0, 1, 180, 500] {
+            assert_eq!(parse(&format!("viewport_animation_ms = {duration}")).unwrap().viewport_animation_ms, duration);
+        }
+        for invalid in ["-1", "501", "1.5", "true"] {
+            assert!(parse(&format!("viewport_animation_ms = {invalid}")).is_err());
+        }
     }
 
     #[test]

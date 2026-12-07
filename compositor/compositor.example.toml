@@ -44,6 +44,8 @@ auto_layout_workspaces = []
 viewport_workspaces = []
 # Initial preferred columns per viewport page (1, 2 or 3; default 2).
 viewport_columns = 2
+# Keyboard page-slide duration in milliseconds (0 disables motion, max 500).
+viewport_animation_ms = 180
 
 [keyboard]
 layout = "kr"

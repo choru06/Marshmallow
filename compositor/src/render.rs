@@ -48,6 +48,7 @@ pub struct Scene<'a> {
     pub output: &'a Output,
     pub space: &'a Space<Window>,
     pub usable: Rectangle<i32, Logical>,
+    pub viewport_offset: i32,
     /// Visible windows bottom to top.
     pub windows: Vec<&'a Window>,
     /// The topmost window when it is fullscreen; drawn above the top layer.
@@ -208,11 +209,13 @@ where
     R::TextureId: Clone + Texture + 'static,
 {
     use crate::wm::geometry::ViewportClip;
-    let clip = crate::shell::viewport_clip(window, scene.usable);
+    let clip = crate::shell::viewport_clip(window, scene.usable, scene.viewport_offset);
     if clip == ViewportClip::Hidden { return Vec::new(); }
-    let Some(location) = scene.space.element_location(window) else {
+    let Some(mut location) = scene.space.element_location(window) else {
         return Vec::new();
     };
+    let Some(x) = location.x.checked_add(crate::shell::viewport_render_offset(window, scene.viewport_offset)) else { return Vec::new(); };
+    location.x = x;
     let render_location = location - window.geometry().loc;
     let elements = window.render_elements::<Element<R>>(
         renderer,

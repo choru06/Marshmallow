@@ -28,7 +28,7 @@ use crate::{
     state::State,
     wm::{
         focus::{choose_focus, FocusInputs, FocusTarget, Interactivity, LayerCandidate, LayerLevel},
-        geometry::{auto_tile_plan, directional_score, drag_snap_target, fit_size, keep_reachable, place_new_window, snap_rect, tile_plan, tile_swap_target, viewport_page_target, viewport_plan, FocusDirection, MAX_VIEWPORT_COLUMNS, ViewportClip, PlacementMemory, SizeLimits, SnapSide, TileMode},
+        geometry::{auto_tile_plan, directional_score, drag_snap_target, fit_size, keep_reachable, place_new_window, snap_rect, tile_plan, tile_swap_target, viewport_page_target, viewport_plan, viewport_translation, FocusDirection, MAX_VIEWPORT_COLUMNS, ViewportClip, PlacementMemory, SizeLimits, SnapSide, TileMode},
         stack::DesktopChange,
     },
 };
@@ -67,8 +67,13 @@ pub(crate) fn is_offscreen_tile(window: &Window) -> bool {
         Some(SnapSide::Viewport(cell)) if cell.offscreen())
 }
 
-pub(crate) fn viewport_clip(window: &Window, usable: Rectangle<i32, Logical>) -> ViewportClip {
-    ViewportClip::for_side(usable, with_extra(window, |extra| extra.placement.side()))
+pub(crate) fn viewport_clip(window: &Window, usable: Rectangle<i32, Logical>, offset: i32) -> ViewportClip {
+    ViewportClip::for_side_at_offset(usable, with_extra(window, |extra| extra.placement.side()), offset)
+}
+
+/// Only viewport tiles move; floating windows and layers never do.
+pub(crate) fn viewport_render_offset(window: &Window, offset: i32) -> i32 {
+    if is_viewport_tile(window) { offset } else { 0 }
 }
 
 fn title_and_app_id(window: &Window) -> (String, String) {
@@ -450,6 +455,7 @@ impl State {
 
     pub fn focus_page(&mut self, next: bool) {
         if let Some(target) = self.page_focus_target(next) {
+            self.viewport_slide_requested = true;
             self.activate_window(&target);
             // Complete page relocation before re-hit-testing the pointer.
             self.refresh_auto_layout();
@@ -471,6 +477,7 @@ impl State {
 
     pub fn focus_tile(&mut self, next: bool) {
         if let Some(target) = self.ordered_tile_focus_target(next) {
+            self.viewport_slide_requested = self.stack.viewport_enabled();
             self.activate_window(&target);
             if self.stack.viewport_enabled() { self.refresh_auto_layout(); }
             self.refresh_workspace_pointer();
@@ -602,6 +609,7 @@ impl State {
 
     /// Re-applies maximized/fullscreen geometry and keeps floating windows reachable.
     fn refit_windows(&mut self) {
+        self.cancel_viewport_slide();
         let usable = self.usable_area;
         let output = self.output_geometry();
         let windows: Vec<Window> = self.stack.visible_bottom_to_top().cloned().collect();
@@ -743,6 +751,7 @@ impl State {
 
     pub fn can_toggle_auto_layout(&self) -> bool {
         self.can_toggle_desktop()
+            && !self.seat.get_touch().is_some_and(|touch| touch.grab_start_data().is_some())
             && !self.seat.keyboard_shortcuts_inhibited()
             && !matches!(&self.focus, Some(FocusTarget::Layer(_) | FocusTarget::Lock(_)))
             && self.top_fullscreen_window().is_none()
@@ -751,6 +760,7 @@ impl State {
     /// Turning the mode off preserves current placements. Explicit manual
     /// layout or drag operations disable it to avoid fighting the user.
     pub fn disable_auto_layout(&mut self) {
+        self.cancel_viewport_slide();
         let was_viewport = self.stack.viewport_enabled();
         self.stack.set_auto_layout(false);
         self.auto_layout_dirty = false;
@@ -792,12 +802,53 @@ impl State {
         }
     }
 
+    pub fn viewport_offset(&self) -> i32 {
+        self.viewport_slide.as_ref().map_or(0, |slide| slide.offset())
+    }
+
+    fn cancel_viewport_slide(&mut self) {
+        self.viewport_slide_requested = false;
+        if self.viewport_slide.take().is_some() { self.needs_redraw = true; }
+    }
+
+    /// Sample once per dispatch and share that offset between render and hit
+    /// testing. Freeze while a pointer or touch grab owns local coordinates.
+    pub fn advance_viewport_slide(&mut self) {
+        let now = std::time::Instant::now();
+        let delta = now.saturating_duration_since(self.viewport_slide_tick);
+        self.viewport_slide_tick = now;
+        if self.viewport_slide.is_none() { return; }
+        if self.lock.is_locked() || !self.stack.viewport_enabled()
+            || matches!(&self.focus, Some(FocusTarget::Layer(_) | FocusTarget::Lock(_)))
+            || self.top_fullscreen_window().is_some()
+        {
+            self.cancel_viewport_slide();
+            self.refresh_workspace_pointer();
+            return;
+        }
+        if self.seat.get_pointer().is_some_and(|pointer| pointer.is_grabbed())
+            || self.seat.get_touch().is_some_and(|touch| touch.grab_start_data().is_some())
+        { return; }
+        let old = self.viewport_offset();
+        if let Some(slide) = self.viewport_slide.as_mut() {
+            slide.advance(delta);
+            if slide.finished() { self.viewport_slide = None; }
+        }
+        if old != self.viewport_offset() {
+            self.needs_redraw = true;
+            self.refresh_workspace_pointer();
+        }
+        // Keep the render loop running until the wall-clock transition ends.
+        if self.viewport_slide.is_some() { self.needs_redraw = true; }
+    }
+
     pub fn refresh_auto_layout(&mut self) {
         if !self.auto_layout_dirty {
             return;
         }
         if !self.stack.auto_layout_enabled() {
             self.auto_layout_dirty = false;
+            self.cancel_viewport_slide();
             return;
         }
         // Preserve pending work through lock, grabs and layer focus. No
@@ -806,6 +857,7 @@ impl State {
             return;
         }
         self.auto_layout_dirty = false;
+        let animate = std::mem::take(&mut self.viewport_slide_requested);
         let Some(windows) = self.stack.layout_candidates() else {
             if self.stack.viewport_enabled() { self.disable_auto_layout(); self.refresh_workspace_pointer(); }
             return;
@@ -835,6 +887,17 @@ impl State {
             if self.stack.viewport_enabled() { self.disable_auto_layout(); self.refresh_workspace_pointer(); }
             return;
         };
+        let previous: Option<Vec<_>> = windows.iter().map(|window| with_extra(window, |extra| extra.placement.side())).collect();
+        let translation = if animate {
+            previous.as_deref().and_then(|old| viewport_translation(old, &sides, self.usable_area().size.w))
+        } else { None };
+        if let Some(delta) = translation {
+            let initial = self.viewport_offset().checked_add(delta).unwrap_or(0);
+            self.viewport_slide = crate::wm::animation::ViewportSlide::new(initial, self.config.viewport_animation_ms);
+            self.viewport_slide_tick = std::time::Instant::now();
+        } else if previous.as_deref() != Some(sides.as_slice()) || !animate {
+            self.cancel_viewport_slide();
+        }
         let mut changed = false;
         for (window, side) in windows.into_iter().zip(sides) {
             changed |= self.apply_snap(&window, side, None, false);
@@ -1181,8 +1244,10 @@ impl State {
                 })
         };
         let window_hit = |window: &Window| {
-            if !viewport_clip(window, usable).allows_point(point) { return None; }
-            let location = self.space.element_location(window)?;
+            let offset = self.viewport_offset();
+            if !viewport_clip(window, usable, offset).allows_point(point) { return None; }
+            let mut location = self.space.element_location(window)?;
+            location.x = location.x.checked_add(viewport_render_offset(window, offset))?;
             let render_location = location - window.geometry().loc;
             window
                 .surface_under(point - render_location.to_f64(), WindowSurfaceType::ALL)
