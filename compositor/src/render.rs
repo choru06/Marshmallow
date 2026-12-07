@@ -760,8 +760,10 @@ where R: Renderer + ImportAll + ImportMem, R::TextureId: Clone + Texture + Send 
         }
     }
     if let Some(rect) = layout.empty.filter(|_| layout.searching) {
-        let label = Rectangle::new((rect.loc.x + 4, rect.loc.y + (rect.size.h - 22).max(0) / 2).into(), ((rect.size.w - 8).max(1), 22).into());
-        append_label(renderer, &mut elements, paint, 8, "No matching windows / Esc: back", label, scale, opacity);
+        if rect.size.h >= 22 {
+            let label = Rectangle::new((rect.loc.x + 4, rect.loc.y + (rect.size.h - 22) / 2).into(), ((rect.size.w - 8).max(1), 22).into());
+            append_label(renderer, &mut elements, paint, 8, "No matching windows / Esc: back", label, scale, opacity);
+        }
     }
     if let Some(rect) = layout.empty.filter(|_| !layout.searching) {
         // Enter arrow in an otherwise empty workspace; clicking the card

@@ -12,6 +12,9 @@ on:
       - 'compositor/**'
       - 'data/kwin/tabbox/org.marshmallow.switcher/contents/fonts/**'
       - '.github/workflows/compositor.yml'
+concurrency:
+  group: compositor-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 permissions:
   contents: read
 env:

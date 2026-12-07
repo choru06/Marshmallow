@@ -768,6 +768,20 @@ fn nested_overview_search_and_workspace_move() {
     xdo(&["key", "Escape", "Escape"]);
     wait_until(&mut queue, &mut client, "cancel search and overview", |c| c.keyboard_focus.as_ref() == Some(&first.surface));
 
+    // Clear a nonmatching query with the actual on-screen clear button,
+    // then find the existing window. A stale search string would prevent
+    // Enter from restoring native focus.
+    xdo(&["key", "Super_L+Tab"]);
+    wait_until(&mut queue, &mut client, "clear search overview", |c| c.keyboard_focus.is_none());
+    xdo(&["key", "ctrl+f"]);
+    xdo(&["type", "--delay", "25", "nonmatching"]);
+    xdo(&["mousemove", "--window", id, "1212", "174"]);
+    xdo(&["click", "1"]);
+    xdo(&["type", "--delay", "25", "blender"]);
+    xdo(&["key", "Return"]);
+    wait_until(&mut queue, &mut client, "clear query and select window", |c| c.keyboard_focus.as_ref() == Some(&first.surface));
+    assert_eq!(client.workspace_committed, ["marshmallow:3"]);
+
     // Ordinary input resumes after closing; no text typed in the modal
     // reached the client. Modifier events alone may have been forwarded.
     const KEY_A: u32 = 30;
