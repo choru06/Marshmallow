@@ -3,11 +3,12 @@ import ctypes
 import zlib
 from contextlib import closing
 
-from .files_blend_preview import MAX_PREFIX, extract_thumbnail
+from .files_blend_preview import MAX_PREFIX, extract_thumbnail, parse_header
 
 CHUNK = 64 * 1024
 MAX_COMPRESSED = 16 * 1024 * 1024
 MAX_STEPS = 4096
+HEADER_INPUT_LIMIT = 256 * 1024
 ZSTD_WINDOW_LOG = 24  # 16 MiB maximum frame window.
 ZSTD_MAGIC = b'\x28\xb5\x2f\xfd'
 GZIP_MAGIC = b'\x1f\x8b'
@@ -103,16 +104,42 @@ def _zstd_chunks(source):
     raise ValueError('zstd step limit')
 
 
+def _compressed_chunks(magic, source):
+    if magic.startswith(GZIP_MAGIC):
+        return _gzip_chunks(source), 'gzip'
+    if magic == ZSTD_MAGIC:
+        return _zstd_chunks(source), 'zstd'
+    return None, None
+
+
+def validate_compressed_blend(read_at, size, magic):
+    """Validate the decoded header, not the scene or saved thumbnail."""
+    chunks, _ = _compressed_chunks(magic, _Input(read_at, min(size, HEADER_INPUT_LIMIT)))
+    if chunks is None:
+        raise ValueError('unsupported document prefix')
+    with closing(chunks):
+        prefix = bytearray()
+
+        def read(offset, count):
+            end = offset + count
+            if offset < 0 or count < 0 or end > 17:
+                raise ValueError('blend header limit')
+            while len(prefix) < end:
+                try:
+                    chunk = next(chunks)
+                except StopIteration as error:
+                    raise ValueError('truncated compressed blend') from error
+                prefix.extend(chunk[:17 - len(prefix)])
+            return bytes(prefix[offset:end])
+
+        parse_header(read)
+
+
 def read_blend_thumbnail(read_at, size):
     """Decode only the bounded prefix needed by the existing thumbnail parser."""
     magic = read_at(0, min(4, size))
-    if magic.startswith(GZIP_MAGIC):
-        chunks = _gzip_chunks(_Input(read_at, size))
-        compression = 'gzip'
-    elif magic == ZSTD_MAGIC:
-        chunks = _zstd_chunks(_Input(read_at, size))
-        compression = 'zstd'
-    else:
+    chunks, compression = _compressed_chunks(magic, _Input(read_at, size))
+    if chunks is None:
         return extract_thumbnail(read_at, size)
     with closing(chunks):
         prefix = bytearray()
