@@ -2,7 +2,7 @@
 
 2026-12-04 · [상위 전략](../OS-TECHNOLOGY-STRATEGY.ko.md) · [연구 목록](README.ko.md)
 
-현재까지 목차의 62개 후속 연구는 공개 자료와 기존 소스, 제한된 산술/합성/로컬 fixture를 비교했다. 본 문서는 다음 연구 후보와 착수/중단 기준이며, 아래 진행 기록으로 완료 수준을 구분한다. 실제 구현·벤치마크를 완료했다고 표시하지 않는다.
+현재까지 목차의 67개 후속 연구는 공개 자료와 기존 소스, 제한된 산술/합성/로컬 fixture를 비교했다. 본 문서는 다음 연구 후보와 착수/중단 기준이며, 아래 진행 기록으로 완료 수준을 구분한다. 실제 구현·벤치마크를 완료했다고 표시하지 않는다.
 
 ## 1. 다음 연구 순위 — REA 없이 진행 가능
 
@@ -149,6 +149,20 @@
 | [파일 복사 후보](FILE-COPY-PUBLICATION-CANDIDATES.ko.md) | #461/#463 실제 source 비교, anonymous publish/EEXIST/close, sparse 16MiB의 allocation 4KiB→16MiB | 통합 API, directory fsync, fallback 및 fault injection |
 
 다음 우선순위: (1) #461/#463 중복 통합 및 #454/#456/#443 상태 계약, 실제 metadata/sparse·cross-filesystem·fault injection. (2) #460 DRM lease host mock과 실제 장치 grant/revoke, #444 fence 및 VT/libseat 별도 native backend. (3) #464 viewport popup/subsurface 및 capture/hit test, mixed scale/hotplug/refresh. (4) #453 session sleep/lock 및 #449 실제 감독 통합. (5) #452 최신 Wine prefix 생성/초기화와 실제 filesystem isolation, #450 clipboard idle 이벤트 및 #462 launcher 검색 상태를 최신 구현에 맞춰 검토. (6) GPU encoder 실기기, XWayland/IME/접근성 및 성능. 현재 연구 환경에서는 cargo, 실제 DRM 노드와 하드웨어 encoder runtime이 없다. 모델·OS syscall·실제 제품/장치 검증을 구분한다.
+
+## 2.10. 13차 연구: 파일 복사 최적화·클립보드·Wine·Damage·독립 세션
+
+최신 main a976818e, #450/#452 merged, #455 open 확인. #475는 #456/#463 기반 통합 후보로 #461 및 #454는 미포함. #468 move는 #461 기반이므로 통합 API 선정 후 재검증. #471은 #460 기반의 opt-in native libseat/libinput 후보이며 기존 lease와 구분.
+
+| 연구 | 실제 증거 | 다음 gate |
+| --- | --- | --- |
+| [희소 복사](SPARSE-COPY-STRATEGY-FIXTURE.ko.md) | 32MiB 실제 파일, SHA-256 일치, sparse 8KiB 보존 vs dense/range 32MiB, FICLONE EOPNOTSUPP, 실제 EXDEV | #475/468 통합 및 sparse/reflink/metadata/fault tests |
+| [클립보드 timer](CLIPBOARD-BOOTTIME-TIMER-FIXTURE.ko.md) | BOOTTIME absolute timer 약 80ms, count 1, periodic count 6, disarm | #450 실제 helper 및 suspend/lock/privacy |
+| [Wine flock](WINE-PREFIX-FLOCK-LIFETIME.ko.md) | 독립 child 7개 관측, shared/exclusive/dup 및 비협력 writer | #452 실제 Wine·detached child, 안전 backup 조건 |
+| [Damage History](DAMAGE-HISTORY-BUFFER-AGE-FIXTURE.ko.md) | 2/3-buffer 독립 100-frame model, current-only 98/97 mismatch, history 0 | #444/#460/#471 actual renderer pixel reference 및 lock/lease |
+| [독립 seat](NATIVE-SEAT-DEVICE-LIFETIME.ko.md) | #471 actual source, dup flag 및 pipe FD lifetime, libseat/device unavailable | native feature/MSRV 및 실제 VT/pause/DRM/input |
+
+다음 우선순위: (1) #475와 #468의 파일 작업 상태/탭/복사·이동·휴지통 통합, filesystem별 실제 최적화 및 metadata 계약. (2) #471과 #460의 권한 owner 및 session pause, physical KMS/GBM/hotplug 통합. (3) #467 viewport 밀도/직접 페이지 탐색 및 gesture physics, popup/subsurface/lock. (4) #476 ProcessHost generation 캐시와 #431 종료 보호의 실제 최신 상태, 큰 process tree의 비용 및 stale row/token. (5) #462/#474 launcher 검색/preview 및 #465 파일 종류 검증, 다중 scope freshness. (6) Wine lifecycle/clipboard sleep·lock 및 실제 앱 호환성. (7) Damage History의 actual pixel correctness, shader sampling/blur/HDR 및 실제 GPU/encoder stage timing. 이번 환경에는 cargo/libseat/DRM/evdev 및 물리 GPU가 없어 실제 통합/장치 검증은 별도 gate로 유지한다.
 
 ## 3. 공개 소스 연구의 깊이를 올리는 방식
 
