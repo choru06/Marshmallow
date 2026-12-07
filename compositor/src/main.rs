@@ -71,7 +71,34 @@ fn main() -> ExitCode {
 fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     let config_path = options.config.clone().or_else(config::default_path);
     let config = match &config_path {
-        Some(path) => config::load(path).unwrap_or_else(|err| {
+        Some(path) => config::load(path).map(|mut loaded| {
+            // Explicit --config sessions stay isolated from editor profiles.
+            if options.config.is_none() && loaded.snap_zones.is_empty() {
+                if let Some(base) = path.parent().and_then(|p| p.parent()) {
+                    let profile = base.join("marshmallow-snap-zones.toml");
+                    match std::fs::symlink_metadata(&profile) {
+                        Ok(meta) if meta.file_type().is_file() && meta.len() <= 8192 => {
+                            use std::io::Read;
+                            let result = std::fs::File::open(&profile).and_then(|file| {
+                                let mut text = String::new();
+                                file.take(8193).read_to_string(&mut text)?;
+                                Ok(text)
+                            });
+                            match result {
+                                Ok(text) => if let Err(err) = config::apply_zone_profile(&mut loaded, &text) {
+                                    warn!(path = %profile.display(), %err, "ignoring invalid editor zone profile");
+                                },
+                                Err(err) => warn!(path = %profile.display(), %err, "cannot read editor zone profile"),
+                            }
+                        }
+                        Ok(_) => warn!(path = %profile.display(), "ignoring non-regular or oversized editor zone profile"),
+                        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {},
+                        Err(err) => warn!(path = %profile.display(), %err, "cannot inspect editor zone profile"),
+                    }
+                }
+            }
+            loaded
+        }).unwrap_or_else(|err| {
             warn!(path = %path.display(), %err, "using default config");
             config::Config::default()
         }),

@@ -228,6 +228,40 @@ pub fn parse(text: &str) -> Result<Config, ConfigError> {
     })
 }
 
+/// Editor-owned profile: independent of the main TOML and its keybindings.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ZoneProfile {
+    version: u8,
+    snap_zones: BTreeMap<String, [u16; 4]>,
+}
+
+pub fn apply_zone_profile(config: &mut Config, text: &str) -> Result<(), ConfigError> {
+    if !config.snap_zones.is_empty() {
+        return Ok(());
+    }
+    if text.len() > 8192 {
+        return Err(ConfigError::Toml("zone profile exceeds 8192 bytes".into()));
+    }
+    let profile: ZoneProfile = toml::from_str(text).map_err(|err| ConfigError::Toml(err.to_string()))?;
+    if profile.version != 1 || profile.snap_zones.len() > 32 {
+        return Err(ConfigError::Toml("unsupported zone profile version or count".into()));
+    }
+    let mut zones = BTreeMap::new();
+    for (name, bounds) in profile.snap_zones {
+        if name.is_empty() || name.len() > 32
+            || !name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+        {
+            return Err(ConfigError::Toml(format!("invalid zone profile name {name:?}")));
+        }
+        let zone = SnapZone::new(bounds).ok_or_else(|| ConfigError::Toml(format!("invalid zone profile bounds {name:?}")))?;
+        zones.insert(name, zone);
+    }
+    config.drag_snap_zones = !zones.is_empty();
+    config.snap_zones = zones;
+    Ok(())
+}
+
 fn parse_binding(raw: &RawBinding, zones: &BTreeMap<String, SnapZone>) -> Result<Binding, ConfigError> {
     let error = |reason: &str| ConfigError::Binding {
         keys: raw.keys.clone(),
@@ -384,6 +418,31 @@ mod tests {
     fn action_for(config: &Config, keys: &str) -> Option<Action> {
         let combo = parse_combo(keys).ok()?;
         find_binding(&config.bindings, combo.modifiers, &[combo.keysym]).map(|b| b.action.clone())
+    }
+
+    #[test]
+    fn editor_profile_is_atomic_and_preserves_main_config_priority() {
+        let text = "version = 1\n[snap_zones]\nmain = [0, 0, 7000, 10000]\n";
+        let mut config = parse("drag_snap = false").unwrap();
+        let original = config.bindings.clone();
+        apply_zone_profile(&mut config, text).unwrap();
+        assert!(config.drag_snap_zones);
+        assert!(!config.drag_snap);
+        assert_eq!(config.bindings, original);
+        assert_eq!(config.snap_zones.get("main").copied(), SnapZone::new([0, 0, 7000, 10000]));
+        let mut manual = parse("[snap_zones]\nmanual = [0, 0, 10000, 10000]").unwrap();
+        let before = manual.clone();
+        apply_zone_profile(&mut manual, text).unwrap();
+        assert_eq!(manual, before);
+        let mut empty = Config::default();
+        let before = empty.clone();
+        for bad in ["version = 2\n[snap_zones]", "version = 1\n[snap_zones]\nbad = [0,0,0,1]",
+                    "version = 1\nextra = true\n[snap_zones]"] {
+            assert!(apply_zone_profile(&mut empty, bad).is_err());
+            assert_eq!(empty, before);
+        }
+        apply_zone_profile(&mut empty, "version = 1\n[snap_zones]\n").unwrap();
+        assert_eq!(empty, before);
     }
 
     #[test]
