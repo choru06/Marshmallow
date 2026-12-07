@@ -1,5 +1,6 @@
 """Bounded, read-only directory snapshots for the native file browser."""
 import os
+import re
 import stat
 import unicodedata
 from pathlib import Path
@@ -14,6 +15,20 @@ SORT_ORDERS = ('name', 'size', 'modified')
 
 def _key(value):
     return unicodedata.normalize('NFC', value).casefold()
+
+
+def _name_key(value):
+    # Alternating text and ASCII digit runs keep comparisons type-safe.
+    # Compare significant digits by length and text, avoiding integer limits.
+    parts = re.split(r'([0-9]+)', _key(value))
+    padding = []
+    for index in range(1, len(parts), 2):
+        digits = parts[index]
+        significant = digits.lstrip('0') or '0'
+        parts[index] = (len(significant), significant)
+        padding.append(len(digits))
+    # Padding is only a tie-break after comparing every numeric segment.
+    return tuple(parts), tuple(padding), value
 
 
 def _utf8(value):
@@ -66,7 +81,7 @@ def scan_directory(path, *, limit=MAX_ENTRIES):
                          'modifiedMs': info.st_mtime_ns // 1_000_000 if kind == 'file' else None})
         if directory_identity(os.lstat(directory)) != directory_id:
             raise ValueError('directory changed during scan')
-    rows.sort(key=lambda row: (row['kind'] != 'directory', _key(row['name']), row['name']))
+    rows.sort(key=lambda row: (row['kind'] != 'directory', *_name_key(row['name'])))
     return {'path': directory, 'parent': os.path.dirname(directory), 'rows': rows,
             'skipped': skipped, 'limited': limited, 'identities': identities,
             'directoryIdentity': directory_id, 'mutationIdentities': mutation_identities}
@@ -91,7 +106,7 @@ def filter_rows(rows, query, show_hidden, order='name', *, name_keys=None):
     def sort_key(row):
         # Never treat a directory's inode size as the size of its contents,
         # or special files/links as ordinary files with zero bytes.
-        name = (_key(row['name']), row['name'])
+        name = _name_key(row['name'])
         if row['kind'] == 'directory':
             return (0, 0, *name)
         if row['kind'] != 'file':
