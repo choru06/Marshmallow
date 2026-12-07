@@ -494,6 +494,53 @@ class QmlTests(unittest.TestCase):
             self.assertEqual(self.host.order, "size")
             self.assertFalse(self.warnings, self.warnings)
 
+    def test_process_view_reuses_raw_rows_but_not_action_metadata(self):
+        from unittest.mock import patch
+        from apps.native import process_host
+
+        state = {"rows": [
+            {"pid": 42, "name": "Blender", "state": "S", "rssBytes": 8192},
+            {"pid": 43, "name": "Firefox", "state": "R", "rssBytes": 4096}],
+            "skipped": 0, "limited": False}
+        self.load("processes", process_reader=lambda: dict(state))
+        for _ in range(100):
+            if not self.host.busy:
+                break
+            QTest.qWait(20)
+        self.assertFalse(self.host.busy)
+        first = self.host._view_rows()
+        with patch.object(process_host, "select_processes", wraps=process_host.select_processes) as rank:
+            with patch.object(self.host, "_decorate_row", wraps=self.host._decorate_row) as decorate:
+                row = self.host._visible_selection(42)
+                self.assertEqual(row["pid"], 42)
+                self.assertEqual(decorate.call_count, 1)
+                self.assertEqual(self.host.rows[0], row)
+                self.assertEqual(decorate.call_count, 3)
+            self.assertEqual(rank.call_count, 0)
+            self.assertIs(self.host._view_rows(), first)
+            self.host.sortProcesses("pid")
+            self.assertIsNot(self.host._view_rows(), first)
+            self.assertEqual(rank.call_count, 1)
+            self.host.searchProcesses("Firefox")
+            self.assertEqual([row["pid"] for row in self.host.rows], [43])
+            self.assertEqual(self.host._visible_selection(42), {})
+            self.assertEqual(rank.call_count, 2)
+        self.host.setTreeMode(True)
+        self.assertEqual(self.host.rows[0]["treeDepth"], 0)
+        self.host.searchProcesses("")
+        old_token = self.host.rows[0]["selectionToken"]
+        state["rows"] = [dict(state["rows"][1], name="Replacement")]
+        self.host.refreshProcesses()
+        for _ in range(100):
+            if not self.host.busy:
+                break
+            QTest.qWait(20)
+        self.assertFalse(self.host.busy)
+        self.assertEqual([row["name"] for row in self.host.rows], ["Replacement"])
+        self.assertNotEqual(self.host.rows[0]["selectionToken"], old_token)
+        self.assertFalse(self.host.prepareStop(43, old_token))
+        self.assertEqual(self.warnings, [])
+
     def test_process_manager(self):
         calls = []
         def reader():

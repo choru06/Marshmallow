@@ -35,6 +35,7 @@ class ProcessHost(AppHost):
         self._resource_history = []
         self._identities = {}
         self._generation = 0
+        self._view_cache = None
         self._selection = {}
         self._selection_identity = None
         self._stop = None
@@ -71,15 +72,23 @@ class ProcessHost(AppHost):
     def setTreeMode(self, enabled):
         if enabled != self._tree_mode and not self._closed and self._stop is None:
             self._tree_mode = enabled
+            self._view_cache = None
             self._clear_selection()
             self._generation += 1
             self.snapshotChanged.emit()
 
     def _view_rows(self):
+        # A generation owns one bounded view. Never cache decorated rows:
+        # tokens and action eligibility must be checked on each access.
+        if self._view_cache is not None and self._view_cache[0] == self._generation:
+            return self._view_cache[1]
         if self._tree_mode:
-            return tree_rows(self._rows, self._identities, self._query, self._order,
+            rows = tree_rows(self._rows, self._identities, self._query, self._order,
                              collapsed={key[0] for key in self._collapsed})
-        return select_processes(self._rows, self._query, self._order)
+        else:
+            rows = select_processes(self._rows, self._query, self._order)
+        self._view_cache = (self._generation, rows)
+        return rows
 
     @Slot(int, str)
     def toggleBranch(self, pid, token):
@@ -95,6 +104,7 @@ class ProcessHost(AppHost):
             self._collapsed.remove(key)
         else:
             self._collapsed.add(key)
+        self._view_cache = None
         self._clear_selection()
         self._generation += 1
         self.snapshotChanged.emit()
@@ -104,19 +114,24 @@ class ProcessHost(AppHost):
         if self._closed or self._stop is not None or not self._collapsed:
             return
         self._collapsed.clear()
+        self._view_cache = None
         self._clear_selection()
         self._generation += 1
         self.snapshotChanged.emit()
+
+    def _decorate_row(self, row, uid, can_stop, ancestors):
+        identity = self._identities.get(row["pid"])
+        actionable = not row.get("contextOnly", False) and row["pid"] in self._identities
+        return dict(row, selectionToken=str(self._generation),
+                    gpuDetailAllowed=uid > 0 and actionable and identity["uid"] == uid,
+                    stopAllowed=actionable and can_stop and eligible(identity, uid, ancestors))
 
     @Property("QVariantList", notify=snapshotChanged)
     def rows(self):
         rows = self._view_rows()
         uid = os.getuid() if os.getuid() == os.geteuid() else -1
-        return [dict(row, selectionToken=str(self._generation),
-                     gpuDetailAllowed=uid > 0 and not row.get("contextOnly", False) and row["pid"] in self._identities and self._identities[row["pid"]]["uid"] == uid,
-                     stopAllowed=not row.get("contextOnly", False) and supported() and row["pid"] in self._identities
-                     and eligible(self._identities[row["pid"]], uid, {os.getpid()}))
-                for row in rows]
+        can_stop, ancestors = supported(), {os.getpid()}
+        return [self._decorate_row(row, uid, can_stop, ancestors) for row in rows]
 
     @Property("QVariantMap", notify=selectionChanged)
     def selection(self):
@@ -129,8 +144,12 @@ class ProcessHost(AppHost):
             self.selectionChanged.emit()
 
     def _visible_selection(self, pid):
-        return next((row for row in self.rows
-                     if row["pid"] == pid and not row.get("contextOnly", False)), {})
+        row = next((row for row in self._view_rows()
+                    if row["pid"] == pid and not row.get("contextOnly", False)), None)
+        if row is None:
+            return {}
+        uid = os.getuid() if os.getuid() == os.geteuid() else -1
+        return self._decorate_row(row, uid, supported(), {os.getpid()})
 
     @Slot(int, str)
     def selectProcess(self, pid, token):
@@ -216,6 +235,7 @@ class ProcessHost(AppHost):
         self._stop_timer.stop()
         result = request.confirm()
         self._identities.pop(self._stop_pid, None)
+        self._view_cache = None
         self._stop_pid = None
         self._clear_selection()
         self._generation += 1
@@ -261,6 +281,7 @@ class ProcessHost(AppHost):
         if value == self._query:
             return
         self._query = value
+        self._view_cache = None
         self._clear_selection()
         self._generation += 1
         self.queryChanged.emit()
@@ -329,6 +350,7 @@ class ProcessHost(AppHost):
         try:
             result = self._future.result()
             self._rows = result["rows"]
+            self._view_cache = None
             self._resources = result.get("resources", {})
             self._resource_history = append_history(self._resource_history, self._resources,
                                                     result.get("resourceStamp", time.monotonic()))
@@ -341,6 +363,7 @@ class ProcessHost(AppHost):
                 self._status += " · 일부만 표시"
         except (OSError, ValueError, RuntimeError):
             self._rows = []
+            self._view_cache = None
             self._resources = {}
             self._resource_history = append_history(self._resource_history, {}, time.monotonic())
             self.resourcesChanged.emit()

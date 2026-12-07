@@ -758,3 +758,25 @@ fixture의 온 파일 캐시에서 생략되는 검증 경로는 약 0.145ms(7�
 python3 -B -m unittest discover -s apps/native/tests -p test_native_package.py -v
 QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software python3 -B -m unittest apps.native.tests.test_qml.QmlTests.test_shader_check_is_deferred_until_effects_are_allowed apps.native.tests.test_qml.QmlTests.test_calculator_intents_are_not_loaded_by_gallery_startup -v
 ```
+
+
+## 작업 관리자 스냅샷 뷰 및 선택 경로
+
+같은 세대의 정렬/검색/트리 결과(최대 512행)를 한 번 계산하여 재사용한다.
+검색, 정렬, 트리 모드, 접기, 새 스냅샷 및 종료 확인 시 무효화한다.
+UI용 행은 매번 새로 만들며 현재 선택 토큰, UID, pidfd 지원 및 종료 가능
+여부를 계산한다. 선택 갱신은 전체 UI 행을 만들지 않고 실제 선택 행만
+변환한다. 종료 및 GPU 조회의 신원/토큰 검증은 변경하지 않는다.
+
+로컬 Python에서 기존/새 함수 본문과 동일한 알고리즘으로 4,096개 합성
+프로세스, 48개 검색·정렬·트리 조합의 결과/선택 비교 총 488개가 일치했다.
+7회 교차 측정 중앙값(기존 100회, 변경 300회 반복, 온 뷰 캐시, 모의
+비루트 UID): 일반 목록 2.048→0.396ms(5.17배), 트리 목록
+7.229→0.436ms(16.57배), 첫 표시 행 선택은 일반 2.051→0.00154ms,
+트리 7.292→0.00164ms였다. 첫 행 선택은 특히 유리한 조건이므로 전체
+앱이나 일반 선택 지연으로 해석하지 않는다. 실제 Qt 변환, /proc 읽기,
+렌더링 및 최초 뷰 구성 시간은 측정에 포함하지 않았다.
+
+```sh
+QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software python3 -B -m unittest apps.native.tests.test_qml.QmlTests.test_process_view_reuses_raw_rows_but_not_action_metadata -v
+```
