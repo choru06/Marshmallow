@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from apps.native.files import scan_directory, filter_rows
+from apps.native.files import scan_directory, filter_rows, FileViewIndex, SORT_ORDERS
 
 
 class FilesTests(unittest.TestCase):
@@ -84,3 +84,33 @@ class FilesTests(unittest.TestCase):
             self.assertEqual(snapshot['parent'], str(path))
             self.assertEqual(snapshot['rows'][0]['path'], str(path / ' a ' / '한글'))
             self.assertEqual(scan_directory('/', limit=1)['parent'], '/')
+
+    def test_view_index_preserves_reference_order_and_bounds_cache(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            (path / 'zFolder').mkdir()
+            (path / 'aFolder').mkdir()
+            for name in ('Cafe\u0301.blend', 'CAFÉ.blend', 'ß.txt', 'SS.txt',
+                         '.hidden.txt', '텍스처.png', 'a.txt', 'b.txt'):
+                (path / name).write_text('same size')
+                os.utime(path / name, (100, 100))
+            (path / 'link').symlink_to(path / 'a.txt')
+            os.mkfifo(path / 'pipe')
+            rows = scan_directory(tmp)['rows']
+            index = FileViewIndex(rows)
+            initial = index.visible('', False)
+            self.assertEqual(index._orders, {}, 'cold folder open needs no extra indexing')
+            self.assertEqual(initial, filter_rows(rows, '', False))
+            initial.clear()
+            self.assertEqual(index.visible('', False), filter_rows(rows, '', False))
+            for query in ('', 'café', 'CAFÉ', 'ß', 'SS', '텍스처', 'txt', 'missing'):
+                for hidden in (False, True):
+                    for order in SORT_ORDERS:
+                        expected = filter_rows(rows, query, hidden, order)
+                        actual = index.visible(query, hidden, order)
+                        self.assertEqual(actual, expected)
+                        self.assertTrue(all(a is b for a, b in zip(actual, expected)))
+                        self.assertLessEqual(len(index._results), 8)
+            self.assertEqual(set(index._orders), set(SORT_ORDERS))
+            with self.assertRaises(ValueError):
+                index.visible('', False, 'invalid')

@@ -73,3 +73,22 @@ class BrowserTabsTests(unittest.TestCase):
         tabs = BrowserTabs()
         self.assertFalse(tabs.new())
         self.assertEqual(len(tabs.tabs), 1)
+
+    def test_view_index_shared_then_invalidated_on_refresh(self):
+        first = self.tabs.active
+        old = dict(snapshot('/home'), rows=[
+            dict(name='old.txt', hidden=False, kind='file', size=1, modifiedMs=1)])
+        first.commit(old, 'refresh')
+        first.query = 'old'
+        self.assertEqual(first.visible_rows('size'), old['rows'])
+        self.tabs.new()
+        second = self.tabs.active
+        self.assertIs(second._view, first._view)
+        self.assertEqual(second.visible_rows('size'), old['rows'])
+        fresh = dict(snapshot('/home'), rows=[
+            dict(name='new.txt', hidden=False, kind='file', size=2, modifiedMs=2)])
+        second.commit(fresh, 'refresh')
+        self.assertIsNot(second._view, first._view)
+        self.assertEqual(second.visible_rows('size'), fresh['rows'])
+        self.assertEqual(first.visible_rows('size'), old['rows'])
+        self.assertEqual(second.query, '')

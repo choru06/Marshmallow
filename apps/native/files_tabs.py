@@ -1,6 +1,7 @@
 """Bounded, session-only navigation state for the native file browser."""
 from dataclasses import dataclass, field
 from pathlib import Path
+from .files import FileViewIndex
 
 MAX_TABS = 8
 MAX_HISTORY = 100
@@ -21,6 +22,13 @@ class BrowserTab:
     hidden: bool = False
     grid: bool = False
     error: str = ''
+    _view: FileViewIndex = field(init=False, repr=False, compare=False)
+
+    def __post_init__(self):
+        self._view = FileViewIndex(self.snapshot['rows'])
+
+    def visible_rows(self, order):
+        return self._view.visible(self.query, self.hidden, order)
 
     @property
     def path(self):
@@ -40,6 +48,7 @@ class BrowserTab:
         self.back = self.back[-MAX_HISTORY:]
         self.forward = self.forward[-MAX_HISTORY:]
         self.snapshot = snapshot
+        self._view = FileViewIndex(snapshot['rows'])
         self.error = ''
         return previous != self.path
 
@@ -66,7 +75,9 @@ class BrowserTabs:
     def new(self):
         if len(self.tabs) >= MAX_TABS or not self.active.path:
             return False
-        self.tabs.append(BrowserTab(snapshot=self.active.snapshot))
+        new_tab = BrowserTab(snapshot=self.active.snapshot)
+        new_tab._view = self.active._view
+        self.tabs.append(new_tab)
         self.index = len(self.tabs) - 1
         return True
 

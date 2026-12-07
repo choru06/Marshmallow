@@ -1,4 +1,5 @@
 """Bounded, read-only directory snapshots for the native file browser."""
+from collections import OrderedDict
 import os
 import stat
 import unicodedata
@@ -85,3 +86,47 @@ def filter_rows(rows, query, show_hidden, order='name'):
         return (1, -value, *name)
 
     return sorted(visible, key=sort_key)
+
+
+class FileViewIndex:
+    """Derived data for one immutable directory snapshot, shared by tabs."""
+    def __init__(self, rows):
+        self._rows = rows
+        self._orders = {}
+        self._results = OrderedDict()
+
+    def _ordered(self, order):
+        if 'name' not in self._orders:
+            self._orders['name'] = [(row, _key(row['name'])) for row in self._rows]
+        if order not in self._orders:
+            def sort_key(item):
+                row, folded = item
+                name = (folded, row['name'])
+                if row['kind'] == 'directory':
+                    return (0, 0, *name)
+                if row['kind'] != 'file':
+                    return (2, 0, *name)
+                value = row['size'] if order == 'size' else row['modifiedMs']
+                return (1, -value, *name)
+            self._orders[order] = sorted(self._orders['name'], key=sort_key)
+        return self._orders[order]
+
+    def visible(self, query, show_hidden, order='name'):
+        if order not in SORT_ORDERS:
+            raise ValueError('invalid sort order')
+        needle = _key(query)
+        key = (needle, bool(show_hidden), order)
+        if key in self._results:
+            self._results.move_to_end(key)
+            return list(self._results[key])
+        if not needle and order == 'name':
+            # The first folder open needs no search index or extra sorting.
+            result = tuple(row for row in self._rows if show_hidden or not row['hidden'])
+        else:
+            result = tuple(row for row, folded in self._ordered(order)
+                           if (show_hidden or not row['hidden']) and needle in folded)
+        self._results[key] = result
+        if len(self._results) > 8:
+            self._results.popitem(last=False)
+        # Return a fresh list as before. Never expose cached list ownership.
+        return list(result)
