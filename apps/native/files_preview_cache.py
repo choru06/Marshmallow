@@ -1,7 +1,7 @@
 """Window-local, worker-owned LRU of encoded image previews; no disk writes."""
 from collections import OrderedDict
 
-from .files_preview import preview_kind, verified_file
+from .files_preview import preview_kind, verified_file, verify_path_identity
 
 MAX_ENTRIES = 12
 MAX_BYTES = 8 * 1024 * 1024
@@ -36,6 +36,9 @@ class PreviewCache:
             self._items.move_to_end(key)
             return dict(self._items[key])
         result = decoder(path, expected)
+        # Raster conversion may finish after the bounded file read. Do not
+        # publish or retain a decoded image for a replaced path.
+        verify_path_identity(path, expected)
         source = result.get('source', '')
         if (result.get('kind') == 'image' and isinstance(source, str) and source.isascii()
                 and source.startswith('data:image/png;base64,') and len(source) <= self._max_bytes):
