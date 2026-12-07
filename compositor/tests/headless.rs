@@ -69,6 +69,9 @@ mod membership_protocol {
 }
 use membership_protocol::marshmallow_window_workspace_manager_v1 as membership;
 
+#[path = "headless/layer_lifecycle.rs"]
+mod layer_lifecycle;
+
 const OUTPUT_SIZE: (i32, i32) = (1280, 800);
 const TIMEOUT: Duration = Duration::from_secs(10);
 

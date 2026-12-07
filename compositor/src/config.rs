@@ -347,6 +347,10 @@ fn default_bindings() -> Vec<Binding> {
 }
 
 #[cfg(test)]
+#[path = "config_reload_tests.rs"]
+mod reload_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
