@@ -204,6 +204,54 @@ class QmlTests(unittest.TestCase):
             self.assertEqual(self.window.property("selectedPath"), "")
             self.assertFalse(self.warnings, self.warnings)
 
+    def test_files_refresh_respects_filter_changed_during_scan(self):
+        from threading import Event
+        from unittest.mock import patch
+        from apps.native.files_host import scan_directory
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            (path / "a.txt").touch()
+            (path / "b.txt").touch()
+            self.load("files", files_home=path)
+            self.window.resize(640, 760)
+
+            def settled():
+                for _ in range(150):
+                    if not self.host.busy:
+                        break
+                    QTest.qWait(20)
+                self.assertFalse(self.host.busy)
+                QTest.qWait(50)
+
+            settled()
+            self.click("fileEntry1")
+            self.assertEqual(self.window.property("selectedPath"), str(path / "b.txt"))
+            gate = Event()
+
+            def delayed(directory):
+                if not gate.wait(5):
+                    raise RuntimeError("test scan gate timed out")
+                return scan_directory(directory)
+
+            with patch("apps.native.files_host.scan_directory", side_effect=delayed):
+                try:
+                    self.click("filesRefresh")
+                    self.assertTrue(self.host.busy)
+                    self.host.filterFiles("a.txt", False)
+                    self.assertEqual(self.host.searchQuery, "a.txt")
+                finally:
+                    gate.set()
+                settled()
+            self.assertFalse(self.host.error)
+            self.assertEqual(self.item("filesListing").property("count"), 1)
+            self.assertEqual(self.item("filesListing").property("currentIndex"), -1)
+            self.assertEqual(self.window.property("selectedPath"), "")
+            self.host.filterFiles("", False)
+            QTest.qWait(50)
+            self.assertEqual(self.window.property("selectedPath"), "")
+            self.assertFalse(self.warnings, self.warnings)
+
     def test_files_places_responsive_persistent_and_missing(self):
         from apps.native.files_places import PlacesStore
         with tempfile.TemporaryDirectory() as tmp:
