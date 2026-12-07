@@ -24,6 +24,7 @@ ColumnLayout {
     AudioDeviceState { id: audio }
 
     readonly property var micNode: audio.defaultSource && audio.defaultSource.audio ? audio.defaultSource : null
+    readonly property var streamLabels: Logic.streamDisplayLabels(audio.streams)
     readonly property int micPercent: Logic.percent(micNode)
     readonly property bool micMuted: !!micNode && micNode.audio.muted === true
 
@@ -325,7 +326,7 @@ ColumnLayout {
             required property var modelData
             required property int index
             readonly property int percent: Logic.percent(modelData)
-            readonly property string name: Logic.streamDisplayLabel(modelData, audio.streams)
+            readonly property string name: panel.streamLabels.get(modelData) || Logic.streamLabel(modelData)
             readonly property string icon: panel.iconFor(modelData)
             readonly property Item levelBar: appLevel
             objectName: "appVolume_" + modelData.id

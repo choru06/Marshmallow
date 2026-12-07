@@ -160,6 +160,34 @@ function streamDisplayLabel(node, streams) {
     return "스트림 " + node.id + " · " + name;
 }
 
+// Build labels once for one live stream snapshot, keyed by object identity.
+// Duplicate references are not distinct peers; numeric IDs can be recycled.
+function streamDisplayLabels(streams) {
+    const labels = new Map(), groups = new Map();
+    for (const node of streams || []) {
+        if (!node || labels.has(node)) continue;
+        const name = streamLabel(node), key = labelKey(name);
+        labels.set(node, name);
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(node);
+    }
+    for (const group of groups.values()) {
+        if (group.length < 2) continue;
+        const counts = new Map();
+        const media = group.map(node => {
+            const title = streamMediaLabel(node), key = labelKey(title);
+            if (key) counts.set(key, (counts.get(key) || 0) + 1);
+            return {node, title, key};
+        });
+        for (const {node, title, key} of media) {
+            const name = labels.get(node);
+            labels.set(node, key && counts.get(key) === 1
+                ? title + " · " + name : "스트림 " + node.id + " · " + name);
+        }
+    }
+    return labels;
+}
+
 // Candidate desktop-entry identities for the shared app-icon lookup, most
 // specific first. Lowercased, since AppIcons.entries is keyed that way.
 function streamIconKeys(node) {

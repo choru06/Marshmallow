@@ -7,7 +7,7 @@ const { test } = require('node:test');
 const source = fs.readFileSync(path.join(__dirname, '../companion-shell/AudioDeviceLogic.js'), 'utf8');
 const logic = vm.runInNewContext(source.replace(/^\.pragma library\s*$/m, '')
     + '\n({deviceCandidates, hardwareDevices, playbackStreams, isVirtual, deviceLabel, deviceKind, kindText,'
-    + ' kindSymbol, streamLabel, streamDisplayLabel, streamIconKeys, percent, liveNode, adjustableNode, microphoneTestSerial, microphoneTestLevel})');
+    + ' kindSymbol, streamLabel, streamDisplayLabel, streamDisplayLabels, streamIconKeys, percent, liveNode, adjustableNode, microphoneTestSerial, microphoneTestLevel})');
 
 // Arrays made inside the vm context have another Array prototype.
 const plain = value => JSON.parse(JSON.stringify(value));
@@ -155,4 +155,37 @@ test("microphone test only accepts a live unmuted hardware source with exact ser
     for (const peak of [0,25,100]) assert.equal(logic.microphoneTestLevel({event:"level",peak}),peak);
     for (const peak of [-1,101,1.5,"50",null]) assert.equal(logic.microphoneTestLevel({event:"level",peak}),null);
     assert.equal(logic.microphoneTestLevel({event:"end",peak:50}),null);
+});
+
+
+test('batch labels match individual labels and retain object identity', () => {
+    const stream = (id, app, title) => node(id, {isStream:true,isSink:false,
+        properties:{'application.name':app,'media.name':title}});
+    const a = stream(7, 'Ｆirefox', '  노래  '), b = stream(7, 'firefox', 'Video'),
+        c = stream(8, 'Firefox', ' video '), d = stream(9, 'Firefox', 'Firefox'),
+        e = stream(10, 'Firefox', 'bad\u202etitle'), f = stream(11, 'mpv', '노래');
+    const list = [a,b,c,d,e,f,a];
+    const labels = logic.streamDisplayLabels(list);
+    for (const value of list) assert.equal(labels.get(value), logic.streamDisplayLabel(value,list));
+    assert.equal(labels.get(a), '노래 · Ｆirefox');
+    assert.equal(labels.get(b), '스트림 7 · firefox');
+    assert.equal(labels.get(f), 'mpv');
+    assert.equal(logic.streamDisplayLabels([a,a]).get(a), 'Ｆirefox');
+    b.properties = {'application.name':'mpv','media.name':'Video'};
+    const changed = logic.streamDisplayLabels(list);
+    for (const value of list) assert.equal(changed.get(value), logic.streamDisplayLabel(value,list));
+    assert.equal(changed.get(b),'Video · mpv');
+    assert.equal(labels.get(b),'스트림 7 · firefox');
+});
+
+test('batch reads stream metadata only a bounded number of times', () => {
+    let reads = 0;
+    const list = Array.from({length:200}, (_,id) => ({id,get properties() {
+        reads++;
+        return {'application.name':'Firefox','media.name':'Track '+id};
+    }}));
+    const labels = logic.streamDisplayLabels(list);
+    assert.equal(labels.size,list.length);
+    assert.equal(labels.get(list[199]),'Track 199 · Firefox');
+    assert.ok(reads <= 3*list.length, 'metadata reads: '+reads);
 });
