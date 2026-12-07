@@ -195,7 +195,8 @@ MallowWindow {
                 readonly property real fitHeight: fitWidth / imageRatio
                 contentWidth: Math.max(width, fitWidth * zoom)
                 contentHeight: Math.max(height, fitHeight * zoom)
-                interactive: previewImage.previewReady && (contentWidth > width || contentHeight > height)
+                interactive: previewImage.previewReady && zoom > 1
+                    && (contentWidth > width || contentHeight > height)
                 function setZoom(value) {
                     const next = Math.max(1, Math.min(4, value))
                     if (next === zoom || fitWidth <= 0 || fitHeight <= 0) return
