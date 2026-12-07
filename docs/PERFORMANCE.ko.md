@@ -1105,3 +1105,23 @@ subprocess 회귀 테스트를 추가했다.
 ```sh
 QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software python3 -B -m unittest apps.native.tests.test_qml.QmlTests.test_notes_optional_helpers_load_only_on_first_use -v
 ```
+
+
+## 파일 스캔의 확장자와 공통 상위 경로 검사 재사용
+
+실제 scandir 일반 파일에 대해 미리보기 및 외부 열기 분류에서
+확장자를 한 번만 계산한다. 이미 절대 경로로 해석한 공통 디렉터리의
+금지 문자 검사는 한 번만 수행하고 실제 파일명은 각각 검사한다.
+일반 파일 이외에는 기존처럼 두 기능을 제공하지 않는다. 실제 열기 시
+validate_open의 전체 경로, inode 및 파일 접두어 검증은 변경하지 않는다.
+
+로컬 Python에서 현재 및 변경 스캔/분류 함수 본문을 재현했다.
+실제 5,000개 파일시스템 항목의 스냅샷 및 3,391개 식별 정보가 일치했다.
+실제 정상/금지 문자 부모 디렉터리 및 두 심볼릭 링크 별칭의 48개
+행과 식별 정보도 일치했다. 7회 교차 측정(회당 5회, 긴 한글 경로,
+온 OS 캐시) 중앙값 34.6311 → 30.7788ms (1.13배, 11.1% 감소).
+Qt 렌더링과 전체 앱 시작 시간은 포함하지 않는다.
+
+```sh
+python3 -B -m unittest apps.native.tests.test_files -v
+```

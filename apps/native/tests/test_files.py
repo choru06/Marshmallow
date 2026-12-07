@@ -56,6 +56,46 @@ class FilesTests(unittest.TestCase):
                              {row['path'] for row in rows.values()
                               if row['canOpen'] or row['previewKind']})
 
+    def test_scan_shared_parent_policy_uses_resolved_path(self):
+        from apps.native.files_open import open_candidate
+        from apps.native.files_preview import file_identity, preview_kind
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            safe = root / 'safe'
+            blocked = root / 'blocked\u202e'
+            safe.mkdir()
+            blocked.mkdir()
+            alias = root / 'alias'
+            alias.symlink_to(blocked)
+            blocked_alias = root / 'alias\u202e'
+            blocked_alias.symlink_to(safe)
+            for folder in (safe, blocked):
+                for name in ('a.txt', 'good.PNG', 'bad\n.txt', 'bad\u202e.pdf',
+                             'x.blend', '.txt', '..txt', 'a.txt.', 'run.txt'):
+                    (folder / name).touch()
+                (folder / 'run.txt').chmod(0o755)
+                (folder / 'dir.txt').mkdir()
+                (folder / 'link.txt').symlink_to(folder / 'a.txt')
+                os.mkfifo(folder / 'pipe.txt')
+
+            for path in (safe, blocked, alias, blocked_alias):
+                with self.subTest(path=path):
+                    snapshot = scan_directory(str(path))
+                    expected_identities = {}
+                    for row in snapshot['rows']:
+                        info = os.lstat(row['path'])
+                        self.assertEqual(row['canOpen'], open_candidate(row['path'], info.st_mode))
+                        self.assertEqual(row['previewKind'],
+                                         preview_kind(row['path']) if stat.S_ISREG(info.st_mode) else '')
+                        if row['canOpen'] or row['previewKind']:
+                            expected_identities[row['path']] = file_identity(info)
+                    self.assertEqual(snapshot['identities'], expected_identities)
+                    self.assertEqual(len(snapshot['rows']), 12)
+                    self.assertEqual(sum(row['canOpen'] for row in snapshot['rows']),
+                                     4 if path.resolve() == safe else 0)
+                    self.assertEqual(sum(bool(row['previewKind']) for row in snapshot['rows']), 5)
+
     def test_order_hidden_and_links(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)

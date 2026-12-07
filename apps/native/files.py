@@ -5,8 +5,8 @@ import stat
 import unicodedata
 from pathlib import Path
 
-from .files_preview import file_identity, preview_kind
-from .files_open import open_candidate
+from .files_preview import file_identity, folded_suffix, TEXT_SUFFIXES, IMAGE_SUFFIXES
+from .files_open import BLOCKED_PATH, OPEN_SUFFIXES
 
 MAX_ENTRIES = 5000
 SORT_ORDERS = ('name', 'size', 'modified')
@@ -24,6 +24,18 @@ def _utf8(value):
         return False
 
 
+def _scan_file_kinds(name, mode, parent_open_safe):
+    """Classify a regular scandir entry in an already resolved absolute directory."""
+    suffix = folded_suffix(name)
+    preview = 'text' if suffix in TEXT_SUFFIXES else 'image' if suffix in IMAGE_SUFFIXES else ''
+    # The separator is not a blocked character. Check the shared parent
+    # once and the actual basename here. validate_open still independently
+    # checks the full path and the pinned inode before reading its prefix.
+    can_open = (parent_open_safe and not mode & 0o111
+                and suffix in OPEN_SUFFIXES and BLOCKED_PATH.search(name) is None)
+    return preview, can_open
+
+
 def scan_directory(path, *, limit=MAX_ENTRIES):
     if not isinstance(path, str) or not os.path.isabs(path) or '\0' in path or not _utf8(path):
         raise ValueError('invalid absolute path')
@@ -34,6 +46,7 @@ def scan_directory(path, *, limit=MAX_ENTRIES):
         raise ValueError('invalid resolved path')
     rows, skipped, limited = [], 0, False
     identities = {}
+    parent_open_safe = BLOCKED_PATH.search(directory) is None
     with os.scandir(directory) as entries:
         for index, entry in enumerate(entries):
             if index >= limit:
@@ -50,8 +63,8 @@ def scan_directory(path, *, limit=MAX_ENTRIES):
             mode = info.st_mode
             kind = ('directory' if stat.S_ISDIR(mode) else 'file' if stat.S_ISREG(mode)
                     else 'link' if stat.S_ISLNK(mode) else 'other')
-            preview = preview_kind(entry.path) if kind == 'file' else ''
-            can_open = open_candidate(entry.path, mode)
+            preview, can_open = (_scan_file_kinds(entry.name, mode, parent_open_safe)
+                                 if kind == 'file' else ('', False))
             if preview or can_open:
                 identities[entry.path] = file_identity(info)
             rows.append({'name': entry.name, 'path': entry.path, 'kind': kind,
