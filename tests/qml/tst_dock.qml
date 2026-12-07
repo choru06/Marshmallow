@@ -614,6 +614,45 @@ Item {
             compare(part("dockBody").opacity, 1);
             compare(part("dock").reveal, 1);
         }
+        function test_candy_hover_lifts_only_the_paint_and_respects_reduced_motion() {
+            const button = part("pinned-test.app0");
+            const icon = part("pinnedImage-test.app0");
+            const before = button.mapToItem(root, 0, 0);
+            const oldWidth = button.width;
+            const oldHeight = button.height;
+            mouseMove(button, button.width / 2, button.height / 2);
+            tryVerify(() => icon.hoverPose.lift > 0 && icon.hoverPose.scale > 1);
+            compare(button.mapToItem(root, 0, 0), before);
+            compare(button.width, oldWidth);
+            compare(button.height, oldHeight);
+            compare(scene.launches, 0);
+            testTheme.reducedMotion = true;
+            tryCompare(icon, "scale", 1);
+            compare(icon.hoverPose.lift, 0);
+            compare(button.mapToItem(root, 0, 0), before);
+            mouseMove(root, root.width / 2, 10);
+        }
+        function test_launch_outline_uses_request_even_without_motion_anchor() {
+            scene.taskMonitor = tasks;
+            testTheme.dockAutoHide = false;
+            testTheme.reducedMotion = true;
+            wait(120);
+            const button = part("pinned-test.app1");
+            const marker = part("runningIndicator-test.app1");
+            mouseClick(button);
+            compare(scene.launches, 1);
+            compare(button.launchPending, false);
+            verify(button.requestPending);
+            compare(marker.width, 8);
+            compare(marker.opacity, 1);
+            compare(marker.border.width, 1);
+            compare(marker.color.a, 0);
+            verify(button.Accessible.name.includes("실행 요청 중"));
+            scene.cancelLaunchFeedback();
+            compare(button.requestPending, false);
+            compare(marker.opacity, 0);
+            compare(marker.border.width, 0);
+        }
         function test_pinned_icon_uses_distinct_press_and_spring_release_curves() {
             testTheme.durationLimit = 1200;
             testTheme.motionDessert = "jelly";
@@ -790,11 +829,16 @@ Item {
             tryCompare(part("runningIndicator-test.app2"), "width", 14);
             verify(front.Accessible.name.indexOf("사용 중") >= 0, front.Accessible.name);
             verify(other.Accessible.name.indexOf("사용 중") < 0, other.Accessible.name);
-            // Several windows keep their two dots; the plate alone says "in front".
+            // Several windows keep two beads; the foreground stretches the first one.
             scene.activeAppId = "test.app3";
             compare(part("pinned-test.app3").frontApp, true);
             compare(front.frontApp, false);
-            compare(part("runningIndicator-test.app3").width, 6);
+            const multiMarker = part("runningIndicator-test.app3");
+            const multiDot = part("secondWindowDot-test.app3");
+            tryCompare(multiMarker, "width", 16);
+            tryCompare(multiDot, "opacity", 1);
+            fuzzyCompare(multiDot.x - (multiMarker.x + multiMarker.width), 4, 0.01);
+            fuzzyCompare(multiMarker.x + multiDot.x + multiDot.width, multiMarker.parent.width, 0.01);
             tryCompare(part("runningIndicator-test.app1"), "width", 14);
             // A window asking for attention marks its icon, unless it is already in front.
             compare(part("attentionDot-test.app2").visible, false);

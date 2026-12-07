@@ -10,6 +10,7 @@ import "design.js" as Design
 import "ActionQueue.js" as ActionQueue
 import "ListSync.js" as ListSync
 import "DockEntries.js" as DockEntries
+import "DockCandy.js" as DockCandy
 import "FavoriteFolderLogic.js" as Folders
 import "icons/Fluent.js" as Fluent
 import "app-icons" as Artwork
@@ -3113,7 +3114,7 @@ Scope {
                                 required property int entryVersion
                                 required property int index
                                 readonly property var row: dock.rowFor(appKey, running, isPinned, entryVersion)
-                                // Open windows: none, one (a bar) or several (two dots).
+                                // Open windows: none, one (a capsule) or several (two beads).
                                 readonly property int windowCount: row.running === "" ? 0
                                     : Math.max(1, Number(scene.runningCounts[row.running]) || 1)
                                 // The app in front wears a tinted plate and a longer bar.
@@ -3121,9 +3122,13 @@ Scope {
                                 // Another app's window is asking to be looked at.
                                 readonly property bool wantsAttention: !frontApp && row.running !== ""
                                     && scene.attentionIds.some(id => scene.rowIsApp(row, id))
-                                readonly property real indicatorWidth: windowCount >= 2 ? 6 : windowCount === 1 ? (frontApp ? 22 : 14) : 4
                                 readonly property bool launchPending: !!scene.pendingLaunchAnchor
                                     && scene.pendingLaunchAnchor.id===Motion.launchAnchorId(row.entry.id)
+                                // Feedback belongs to the launch request, not its optional motion anchor.
+                                readonly property bool requestPending: !!scene.pendingLaunch
+                                    && scene.pendingLaunch.id === String(row.entry.id).toLowerCase()
+                                readonly property var markerPose: DockCandy.marker(windowCount, frontApp, requestPending)
+                                readonly property real indicatorWidth: markerPose.width
                                 readonly property bool entering: iconArrival.running
                                 MotionTransition {
                                     id: iconArrival
@@ -3178,7 +3183,7 @@ Scope {
                                 padding: 0
                                 focusPolicy: Qt.StrongFocus
                                 Accessible.name: row.entry.name + (windowCount >= 2 ? ", 창 " + windowCount + "개 열림"
-                                                                   : row.running ? ", 실행 중" : launchPending ? ", 실행 요청 중" : "")
+                                                                   : row.running ? ", 실행 중" : requestPending ? ", 실행 요청 중" : "")
                                                  + (frontApp ? ", 사용 중" : wantsAttention ? ", 확인 필요" : "")
                                 function activateFromKey(event) {
                                     event.accepted = true;
@@ -3252,7 +3257,14 @@ Scope {
                                         sourceSize: Qt.size(64, 64)
                                         fillMode: Image.PreserveAspectFit
                                         source: Artwork.AppIcons.source(pinned.row.entry, "", "application-x-executable")
-                                        scale: pressScale
+                                        // The existing surface hover channel gently lifts the original app icon.
+                                        // No extra timer, pointer handler, or moving hit area.
+                                        readonly property var hoverPose: DockCandy.hoverPose(
+                                            dockMotion.spatial && scene.dockShown && !pinned.down && !pinnedFace.pullActive
+                                                && pinnedFace.responseMode !== "lift" ? pinnedFace.responseHover : 0,
+                                            pinned.width, pinned.height, width)
+                                        scale: pressScale * hoverPose.scale
+                                        transform: Translate { y: -pinnedImage.hoverPose.lift }
                                         Behavior on pressScale {
                                             id: pinnedPressBehavior
                                             enabled: dockMotion.spatial && !pinnedImage.snappingMotion
@@ -3278,10 +3290,10 @@ Scope {
                                         property bool snappingMotion: false
                                         objectName: "runningIndicator-" + pinned.row.entry.id
                                         anchors.horizontalCenter: parent.horizontalCenter
-                                        anchors.horizontalCenterOffset: pinned.windowCount >= 2 ? -5 : 0
+                                        anchors.horizontalCenterOffset: DockCandy.primaryOffset(pinned.markerPose.multi)
                                         anchors.bottom: parent.bottom
                                         anchors.bottomMargin: 1
-                                        opacity: pinned.row.running !== "" ? 1 : pinned.launchPending ? 0.55 : 0
+                                        opacity: pinned.markerPose.opacity
                                         width: pinned.indicatorWidth
                                         Behavior on width {
                                             enabled: dockMotion.spatial && !runningIndicator.snappingMotion
@@ -3293,13 +3305,16 @@ Scope {
                                         }
                                         height: 4
                                         radius: 2
-                                        color: scene.theme.berry
+                                        color: pinned.markerPose.outline ? "transparent" : scene.theme.berry
+                                        border.width: pinned.markerPose.outline ? 1 : 0
+                                        border.color: scene.theme.berry
+                                        antialiasing: true
                                         Connections {
                                             target: dockMotion
                                             function onSignatureChanged() {
                                                 runningIndicator.snappingMotion = true;
                                                 runningIndicator.width = Qt.binding(() => pinned.indicatorWidth);
-                                                runningIndicator.opacity = Qt.binding(() => pinned.row.running !== "" ? 1 : pinned.launchPending ? 0.55 : 0);
+                                                runningIndicator.opacity = Qt.binding(() => pinned.markerPose.opacity);
                                                 runningIndicator.snappingMotion = false;
                                             }
                                         }
@@ -3322,7 +3337,7 @@ Scope {
                                         objectName: "secondWindowDot-" + pinned.row.entry.id
                                         property bool snappingMotion: false
                                         anchors.horizontalCenter: parent.horizontalCenter
-                                        anchors.horizontalCenterOffset: 5
+                                        anchors.horizontalCenterOffset: DockCandy.secondaryOffset(runningIndicator.width)
                                         anchors.bottom: parent.bottom
                                         anchors.bottomMargin: 1
                                         width: 6
@@ -3330,7 +3345,7 @@ Scope {
                                         radius: 2
                                         color: scene.theme.berry
                                         visible: opacity > 0
-                                        opacity: pinned.windowCount >= 2 ? 1 : 0
+                                        opacity: pinned.markerPose.multi ? 1 : 0
                                         Behavior on opacity {
                                             enabled: dockMotion.fade && !secondWindowDot.snappingMotion
                                             NumberAnimation { duration: dockMotion.duration("fade") }
@@ -3339,7 +3354,7 @@ Scope {
                                             target: dockMotion
                                             function onSignatureChanged() {
                                                 secondWindowDot.snappingMotion = true;
-                                                secondWindowDot.opacity = Qt.binding(() => pinned.windowCount >= 2 ? 1 : 0);
+                                                secondWindowDot.opacity = Qt.binding(() => pinned.markerPose.multi ? 1 : 0);
                                                 secondWindowDot.snappingMotion = false;
                                             }
                                         }
