@@ -20,6 +20,13 @@ def file_identity(info):
     return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
 
 
+def verify_path_identity(path, expected):
+    """The requested name must still resolve to the scanned regular file."""
+    info = os.lstat(path)
+    if not stat.S_ISREG(info.st_mode) or file_identity(info) != expected:
+        raise ValueError('file changed')
+
+
 def preview_kind(path):
     suffix = Path(path).suffix.casefold()
     if suffix in TEXT_SUFFIXES or suffix == '.glb':
@@ -46,6 +53,8 @@ def verified_file(path, expected):
             yield fd, before
             if file_identity(os.fstat(fd)) != expected:
                 raise ValueError('file changed')
+            # A renamed ancestor can leave the pinned inode unchanged.
+            verify_path_identity(path, expected)
         finally:
             os.close(fd)
     finally:
