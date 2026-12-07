@@ -136,6 +136,36 @@ Item {
             seq.release(0, card, endX, 35).commit();
         }
 
+        function test_history_pruning_only_publishes_changed_maps() {
+            const liveCenter = createTemporaryObject(timedCenterComponent, root);
+            verify(liveCenter !== null);
+            const server = findChild(liveCenter, "notificationServer");
+            verify(server !== null);
+            const first = root.note(1), second = root.note(2);
+            server.track(first);
+            server.track(second);
+            liveCenter.arrived = ({1: 100, 2: 200});
+            liveCenter.arrivalOrder = ({1: 1, 2: 2});
+            liveCenter.readOrder = ({1: 1, 2: 2});
+            liveCenter.popups = [second];
+            liveCenter.pruneHistory();
+            let arrivedChanges = 0, orderChanges = 0, readChanges = 0, popupChanges = 0;
+            liveCenter.arrivedChanged.connect(() => arrivedChanges++);
+            liveCenter.arrivalOrderChanged.connect(() => orderChanges++);
+            liveCenter.readOrderChanged.connect(() => readChanges++);
+            liveCenter.popupsChanged.connect(() => popupChanges++);
+            for (let i = 0; i < 5; ++i) liveCenter.pruneHistory();
+            compare([arrivedChanges, orderChanges, readChanges, popupChanges], [0, 0, 0, 0]);
+            server.untrack(first);
+            liveCenter.pruneHistory();
+            compare([arrivedChanges, orderChanges, readChanges, popupChanges], [1, 1, 1, 0]);
+            compare(liveCenter.arrived[2], 200);
+            compare(liveCenter.readOrder[2], 2);
+            verify(liveCenter.arrivalOrder[1] === undefined);
+            liveCenter.pruneHistory();
+            compare([arrivedChanges, orderChanges, readChanges, popupChanges], [1, 1, 1, 0]);
+        }
+
         function test_temporary_quiet_action_shared_state_and_keyboard() {
             const liveCenter = createTemporaryObject(timedCenterComponent, root);
             verify(liveCenter !== null);
