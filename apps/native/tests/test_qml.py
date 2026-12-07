@@ -1390,6 +1390,29 @@ class QmlTests(unittest.TestCase):
         self.assertEqual(self.host.readNote(note_id)["value"]["body"], "원본")
         self.assertFalse(self.warnings, self.warnings)
 
+    def test_tasks_planner_create_complete_restore(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.load("tasks", tasks_path=Path(tmp) / "private/tasks.sqlite3")
+            self.window.resize(900, 720)
+            QTest.qWait(100)
+            self.click("taskNew")
+            self.item("taskTitle").setProperty("text", "캐릭터 제작")
+            self.item("taskChecklist").setProperty("text", "- [ ] UV\n- [x] 메시")
+            self.click("taskSave")
+            self.assertEqual(self.item("taskList").property("count"), 1)
+            self.click("taskDone0")
+            self.assertEqual(self.item("taskList").property("count"), 0)
+            self.click("taskMode_done")
+            self.assertEqual(self.item("taskList").property("count"), 1)
+            self.click("taskDone0")
+            self.click("taskMode_inbox")
+            self.assertEqual(self.item("taskList").property("count"), 1)
+            self.window.resize(320, 700)
+            QTest.qWait(100)
+            self.assertEqual(self.item("taskList").property("count"), 1)
+            self.assertFalse(self.warnings, self.warnings)
+            self.host.close_tasks()
+
     def test_notes(self):
         self.load("notes")
         self.assertFalse(hasattr(self.host, "intent_prepare"))
