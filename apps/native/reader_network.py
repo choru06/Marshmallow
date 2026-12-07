@@ -10,6 +10,8 @@ from .reader_core import https_url, MAX_FEED, parse_feed
 
 def public_address(value):
     ip = ipaddress.ip_address(value)
+    if ip.version == 6 and (ip not in ipaddress.ip_network('2000::/3') or ip.sixtofour or ip.teredo):
+        return False
     return ip.is_global and not (ip.is_multicast or ip.is_reserved or ip.is_loopback or ip.is_link_local) and not getattr(ip, 'ipv4_mapped', None)
 
 

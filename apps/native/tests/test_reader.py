@@ -1,9 +1,10 @@
 import tempfile
+from io import BytesIO
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 from apps.native.reader_core import ReaderStore, parse_feed, https_url
-from apps.native.reader_network import public_address, resolve
+from apps.native.reader_network import public_address, resolve, fetch_feed
 
 URL = 'https://example.org/feed'
 RSS = b'''<rss version="2.0"><channel><title>Example</title><item><guid>1</guid><title>First</title><link>https://example.org/one</link><description>&lt;p&gt;Hello&lt;/p&gt;&lt;script&gt;bad&lt;/script&gt;</description></item></channel></rss>'''
@@ -27,7 +28,7 @@ class ReaderTests(unittest.TestCase):
         self.assertEqual(parse_feed(RSS.replace(b'https://example.org/one',b'javascript:bad'), URL)[1][0]['link'], '')
 
     def test_public_address_and_mixed_resolution(self):
-        for ip in ('127.0.0.1','10.0.0.1','169.254.169.254','192.168.0.1','::1','fc00::1','ff02::1','::ffff:8.8.8.8'):
+        for ip in ('127.0.0.1','10.0.0.1','169.254.169.254','192.168.0.1','::1','fc00::1','ff02::1','::ffff:8.8.8.8','2002:7f00:1::1','64:ff9b::a00:1'):
             self.assertFalse(public_address(ip), ip)
         self.assertTrue(public_address('8.8.8.8'))
         rows = [(2,1,6,'',('8.8.8.8',443)),(2,1,6,'',('127.0.0.1',443))]
@@ -74,3 +75,32 @@ class ReaderTests(unittest.TestCase):
                 self.assertEqual([r['id'] for r in store.articles(feed)], [aid])
             finally:
                 store.close()
+
+
+    def test_transport_bounds_and_no_redirect(self):
+        class Response(BytesIO):
+            def __init__(self, data, status=200, headers=None):
+                super().__init__(data)
+                self.status = status
+                self.headers = headers or {}
+
+            def getheader(self, name, default=None):
+                return self.headers.get(name, default)
+
+        with patch('apps.native.reader_network.resolve') as dns, patch('apps.native.reader_network.PinnedHTTPS') as transport:
+            conn = transport.return_value
+            conn.getresponse.return_value = Response(RSS, headers={'Content-Length': str(len(RSS))})
+            self.assertEqual(fetch_feed(URL)[0], 'Example')
+            dns.assert_called_once_with('example.org')
+            self.assertEqual(conn.request.call_args.args[:2], ('GET', '/feed'))
+            self.assertEqual(conn.request.call_args.kwargs['headers']['Accept-Encoding'], 'identity')
+            for response in (Response(b'', 302, {'Location': 'https://127.0.0.1/'}),
+                             Response(RSS, headers={'Content-Encoding': 'gzip'}),
+                             Response(b'', headers={'Content-Length': '1048577'}),
+                             Response(b'x'*1048577), Response(RSS, headers={'Content-Length': '9999'})):
+                conn.reset_mock()
+                conn.getresponse.return_value = response
+                with self.assertRaises(ValueError):
+                    fetch_feed(URL)
+                conn.request.assert_called_once()
+                conn.close.assert_called_once()
