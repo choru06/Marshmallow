@@ -223,7 +223,7 @@ where
 /// Stable IDs for the solid gallery furniture. The two border IDs per card
 /// ensure color-only selection changes damage both old and new borders.
 pub struct OverviewPaint {
-    ids: [Id; 232],
+    ids: [Id; 247],
 }
 
 impl Default for OverviewPaint {
@@ -307,7 +307,10 @@ where R: Renderer + ImportAll, R::TextureId: Clone + Texture + 'static {
         }
         gallery_solid(&mut elements, &paint.ids[slot * 3 + 2], inner, scale, card_bg);
         let active = *index == view.selected;
-        gallery_solid(&mut elements, &paint.ids[slot * 3 + if active { 1 } else { 0 }], *card, scale, if active { selected } else { muted });
+        let (border, color) = if view.drag.is_some_and(|drag| drag.index == *index) {
+            (232 + slot, Color32F::new(0.48, 0.86, 0.74, 1.0))
+        } else if active { (slot * 3 + 1, selected) } else { (slot * 3, muted) };
+        gallery_solid(&mut elements, &paint.ids[border], *card, scale, color);
     }
 
     // Compact 3x5 vector-pixel numbers: no font dependency, no texture upload.
@@ -336,7 +339,10 @@ where R: Renderer + ImportAll, R::TextureId: Clone + Texture + 'static {
         let (tone, variant) = if *number == view.workspace { (selected, 18) }
             else if view.has_windows(*number) { (Color32F::new(0.72, 0.63, 0.74, 1.0), 17) }
             else { (Color32F::new(0.48, 0.42, 0.52, 1.0), 16) };
-        gallery_solid(&mut elements, &paint.ids[base + variant], *rect, scale, tone);
+        let (id, tone) = if view.drag.is_some_and(|drag| drag.target == Some(*number)) {
+            (238 + usize::from(*number) - 1, Color32F::new(0.48, 0.86, 0.74, 1.0))
+        } else { (base + variant, tone) };
+        gallery_solid(&mut elements, &paint.ids[id], *rect, scale, tone);
     }
     if let Some(rect) = layout.empty {
         // Enter arrow in an otherwise empty workspace; clicking the card

@@ -150,9 +150,9 @@ pub struct State {
     pub overview: Option<crate::overview::Overview<Window>>,
     pub overview_paint: crate::render::OverviewPaint,
     pub overview_buttons: Vec<u32>,
-    pub overview_pointer_press: Option<(u32, crate::overview::Hit)>,
+    pub overview_pointer_press: Option<(u32, crate::overview::Press)>,
     pub overview_touches: Vec<smithay::backend::input::TouchSlot>,
-    pub overview_touch_press: Option<(smithay::backend::input::TouchSlot, crate::overview::Hit)>,
+    pub overview_touch_press: Option<(smithay::backend::input::TouchSlot, crate::overview::Press)>,
 
     // Smithay protocol states that handler traits need access to
     pub compositor_state: CompositorState,

@@ -274,6 +274,27 @@ mod tests {
     }
 
     #[test]
+    fn overview_move_preserves_minimized_and_does_not_follow() {
+        let mut stack = stack_of(&[1, 2, 3]);
+        assert!(stack.minimize(&2));
+        assert!(stack.move_to_workspace(&2, 5));
+        assert_eq!(stack.active_workspace(), 1);
+        assert!(stack.is_minimized(&2));
+        assert_eq!(stack.workspace_of(&2), Some(5));
+        assert_eq!(visible(&stack), vec![1, 3]);
+        assert!(stack.move_to_workspace(&3, 5));
+        assert_eq!(visible(&stack), vec![1]);
+        assert_eq!(stack.active_workspace(), 1);
+        assert!(!stack.move_to_workspace(&3, 5));
+        assert!(!stack.move_to_workspace(&3, 10));
+        assert!(stack.switch_workspace(5));
+        assert_eq!(visible(&stack), vec![3]);
+        assert_eq!(stack.last_minimized(), Some(&2));
+        assert!(stack.restore(&2));
+        assert_eq!(visible(&stack), vec![3, 2]);
+    }
+
+    #[test]
     fn workspaces_isolate_visible_windows_and_keep_order() {
         let mut stack = stack_of(&[1, 2, 3]);
         assert_eq!(stack.active_workspace(), 1);

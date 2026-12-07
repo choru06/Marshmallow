@@ -21,6 +21,85 @@ pub enum Hit {
     EnterWorkspace,
 }
 
+// Movement is measured in logical pixels, independently of output scale.
+const DRAG_THRESHOLD: f64 = 12.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Release {
+    Activate(Hit),
+    Move { index: usize, workspace: u8 },
+}
+
+/// The same single-contact transaction is used for mouse and touch. Once
+/// dragging starts, returning to the origin can never turn it into a click.
+#[derive(Clone, Copy, Debug)]
+pub struct Press {
+    origin: Hit,
+    start: Point<f64, Logical>,
+    current: Hit,
+    dragged: bool,
+    cancelled: bool,
+}
+
+impl Press {
+    pub fn new(hit: Hit, location: Point<f64, Logical>) -> Self {
+        Self {
+            origin: hit, start: location, current: hit, dragged: false,
+            cancelled: !location.x.is_finite() || !location.y.is_finite(),
+        }
+    }
+
+    pub fn advance(&mut self, location: Point<f64, Logical>, hit: Hit) {
+        if self.cancelled { return; }
+        if !location.x.is_finite() || !location.y.is_finite() {
+            self.cancelled = true;
+            return;
+        }
+        self.current = hit;
+        let dx = location.x - self.start.x;
+        let dy = location.y - self.start.y;
+        if dx.hypot(dy) >= DRAG_THRESHOLD {
+            if matches!(self.origin, Hit::Window(_)) { self.dragged = true; }
+            else { self.cancelled = true; }
+        }
+        // A non-card button is a click only if the contact stays on it.
+        if !matches!(self.origin, Hit::Window(_)) && hit != self.origin {
+            self.cancelled = true;
+        }
+    }
+
+    pub fn visual(self, source_workspace: u8) -> Option<DragVisual> {
+        if self.cancelled || !self.dragged { return None; }
+        let Hit::Window(index) = self.origin else { return None; };
+        let target = match self.current {
+            Hit::Workspace(workspace) if valid_destination(source_workspace, workspace) => Some(workspace),
+            _ => None,
+        };
+        Some(DragVisual { index, target })
+    }
+
+    pub fn release(self, source_workspace: u8) -> Option<Release> {
+        if self.cancelled { return None; }
+        if self.dragged {
+            let DragVisual { index, target } = self.visual(source_workspace)?;
+            Some(Release::Move { index, workspace: target? })
+        } else if self.current == self.origin {
+            Some(Release::Activate(self.origin))
+        } else { None }
+    }
+}
+
+fn valid_destination(source: u8, destination: u8) -> bool {
+    (1..=WORKSPACE_COUNT).contains(&source)
+        && (1..=WORKSPACE_COUNT).contains(&destination) && source != destination
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DragVisual {
+    pub index: usize,
+    pub target: Option<u8>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Direction { Left, Right, Up, Down }
 
@@ -38,18 +117,20 @@ pub struct Overview<T> {
     pub workspace: u8,
     indices: Vec<usize>,
     pub selected: usize,
+    pub drag: Option<DragVisual>,
 }
 
 impl<T> Overview<T> {
     pub fn new(entries: Vec<Entry<T>>, workspace: u8) -> Option<Self> {
         if entries.is_empty() || !(1..=WORKSPACE_COUNT).contains(&workspace) { return None; }
-        let mut view = Self { entries, active_workspace: workspace, workspace, indices: Vec::new(), selected: 0 };
+        let mut view = Self { entries, active_workspace: workspace, workspace, indices: Vec::new(), selected: 0, drag: None };
         view.rebuild_indices();
         Some(view)
     }
 
     fn rebuild_indices(&mut self) {
         self.indices.clear();
+        self.drag = None;
         for minimized in [false, true] {
             self.indices.extend(self.entries.iter().enumerate().filter_map(|(i, entry)|
                 (entry.workspace == self.workspace && entry.minimized == minimized).then_some(i)));
@@ -72,6 +153,7 @@ impl<T> Overview<T> {
     pub fn pages(&self) -> usize { self.indices.len().div_ceil(PAGE_SIZE).max(1) }
 
     pub fn step(&mut self, reverse: bool) {
+        self.drag = None;
         let len = self.indices.len();
         if len == 0 { return; }
         self.selected = if reverse {
@@ -82,6 +164,7 @@ impl<T> Overview<T> {
     }
 
     pub fn step_page(&mut self, reverse: bool) {
+        self.drag = None;
         let page = self.page();
         let pages = self.pages();
         let target = if reverse { page.saturating_sub(1) } else { (page + 1).min(pages - 1) };
@@ -91,6 +174,11 @@ impl<T> Overview<T> {
     pub fn layout(&self, area: Rectangle<i32, Logical>) -> Option<Layout> {
         let first = self.page() * PAGE_SIZE;
         layout(area, first, self.indices.len().saturating_sub(first).min(PAGE_SIZE), self.pages() > 1)
+    }
+
+    pub fn move_entry(&self, index: usize, destination: u8) -> Option<&Entry<T>> {
+        let entry = self.entry(index)?;
+        valid_destination(entry.workspace, destination).then_some(entry)
     }
 
     pub fn has_windows(&self, workspace: u8) -> bool {
@@ -305,6 +393,54 @@ impl State {
             .map_or(Hit::Dismiss, |layout| layout.hit(point))
     }
 
+    /// Change visual feedback only; never move a window before release.
+    pub fn set_overview_drag(&mut self, press: Option<Press>) {
+        if let Some(view) = &mut self.overview {
+            let drag = press.and_then(|p| p.visual(view.workspace));
+            if view.drag != drag {
+                view.drag = drag;
+                self.needs_redraw = true;
+            }
+        }
+    }
+
+    pub fn cancel_overview_press(&mut self) {
+        self.overview_pointer_press = None;
+        self.overview_touch_press = None;
+        self.set_overview_drag(None);
+    }
+
+    pub fn release_overview_press(&mut self, press: Press) {
+        self.validate_overview();
+        let Some(workspace) = self.overview.as_ref().map(|view| view.workspace) else { return; };
+        self.set_overview_drag(None);
+        match press.release(workspace) {
+            Some(Release::Activate(hit)) => self.apply_overview_hit(hit),
+            Some(Release::Move { index, workspace }) => self.move_overview_window(index, workspace),
+            None => {}
+        }
+    }
+
+    pub fn move_selected_overview_window(&mut self, workspace: u8) {
+        self.validate_overview();
+        if let Some(index) = self.overview.as_ref().map(|view| view.selected) {
+            self.move_overview_window(index, workspace);
+        }
+    }
+
+    pub fn move_overview_window(&mut self, index: usize, workspace: u8) {
+        self.validate_overview();
+        let Some(entry) = self.overview.as_ref().and_then(|view| view.move_entry(index, workspace)).cloned() else { return; };
+        // Recheck the actual membership and minimized bit immediately before
+        // committing. Reuse the same trusted local move path as Super+Shift+N.
+        // Do not require the opt-in external client window-control protocol.
+        if self.stack.workspace_of(&entry.window) != Some(entry.workspace)
+            || self.stack.is_minimized(&entry.window) != entry.minimized
+        { return; }
+        self.close_overview();
+        self.move_window_to_workspace(&entry.window, workspace);
+    }
+
     pub fn step_overview(&mut self, reverse: bool, page: bool) {
         self.validate_overview();
         if let Some(view) = &mut self.overview {
@@ -324,6 +460,7 @@ impl State {
             let next = view.layout(area).and_then(|layout| layout.neighbor(view.selected, direction));
             if let Some(next) = next {
                 view.selected = next;
+                view.drag = None;
                 self.overview_pointer_press = None;
                 self.overview_touch_press = None;
                 self.needs_redraw = true;
@@ -343,11 +480,12 @@ impl State {
         self.validate_overview();
         let area = self.output_geometry();
         if let Some(view) = &mut self.overview {
-            let prior = (view.workspace, view.selected);
+            let prior = (view.workspace, view.selected, view.drag);
             if view.browse(workspace) {
                 if view.layout(area).is_none() {
                     view.browse(prior.0);
                     view.selected = prior.1;
+                    view.drag = prior.2;
                     return;
                 }
                 self.overview_pointer_press = None;
@@ -390,6 +528,65 @@ mod tests {
 
     fn entries(items: impl IntoIterator<Item = u32>, workspace: u8) -> Vec<Entry<u32>> {
         items.into_iter().map(|window| Entry { window, workspace, minimized: false }).collect()
+    }
+
+    #[test]
+    fn card_drag_requires_threshold_and_valid_workspace_release() {
+        let p = (100.0, 100.0).into();
+        let mut click = Press::new(Hit::Window(2), p);
+        click.advance((107.0, 107.0).into(), Hit::Window(2));
+        assert_eq!(click.release(1), Some(Release::Activate(Hit::Window(2))));
+        let mut drag = Press::new(Hit::Window(2), p);
+        drag.advance((112.0, 100.0).into(), Hit::Window(2));
+        assert_eq!(drag.visual(1), Some(DragVisual { index: 2, target: None }));
+        assert_eq!(drag.release(1), None);
+        drag.advance((200.0, 10.0).into(), Hit::Workspace(3));
+        assert_eq!(drag.visual(1), Some(DragVisual { index: 2, target: Some(3) }));
+        assert_eq!(drag.release(1), Some(Release::Move { index: 2, workspace: 3 }));
+        drag.advance((150.0, 10.0).into(), Hit::Workspace(1));
+        assert_eq!(drag.release(1), None);
+        drag.advance(p, Hit::Window(2));
+        assert_eq!(drag.release(1), None);
+    }
+
+    #[test]
+    fn non_card_drag_and_invalid_coordinates_cannot_commit() {
+        let p = (100.0, 100.0).into();
+        for origin in [Hit::Workspace(2), Hit::Next, Hit::Previous, Hit::Dismiss, Hit::EnterWorkspace] {
+            let mut press = Press::new(origin, p);
+            assert_eq!(press.release(1), Some(Release::Activate(origin)));
+            press.advance((101.0, 100.0).into(), Hit::Window(1));
+            press.advance(p, origin);
+            assert_eq!(press.release(1), None);
+        }
+        let mut press = Press::new(Hit::Window(0), p);
+        press.advance((f64::NAN, 0.0).into(), Hit::Workspace(2));
+        press.advance((200.0, 100.0).into(), Hit::Workspace(2));
+        assert_eq!(press.visual(1), None);
+        assert_eq!(press.release(1), None);
+        let mut press = Press::new(Hit::Window(0), p);
+        press.advance((200.0, 100.0).into(), Hit::Workspace(10));
+        assert_eq!(press.release(1), None);
+    }
+
+    #[test]
+    fn move_targets_use_browsed_membership_and_preserve_snapshot() {
+        let snapshot = vec![
+            Entry { window: 1, workspace: 2, minimized: true },
+            Entry { window: 2, workspace: 2, minimized: false },
+            Entry { window: 3, workspace: 1, minimized: false },
+        ];
+        let mut view = Overview::new(snapshot.clone(), 1).unwrap();
+        assert_eq!(view.move_entry(0, 2).unwrap().window, 3);
+        assert!(view.browse(2));
+        assert!(view.move_entry(0, 2).is_none());
+        assert_eq!(view.move_entry(0, 1).unwrap().window, 2);
+        assert!(view.move_entry(1, 9).unwrap().minimized);
+        assert!(view.move_entry(2, 9).is_none());
+        assert!(view.move_entry(0, 0).is_none());
+        assert!(view.move_entry(0, 10).is_none());
+        assert_eq!(view.entries, snapshot);
+        assert_eq!(view.active_workspace, 1);
     }
 
     #[test]

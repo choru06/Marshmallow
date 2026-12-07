@@ -22,6 +22,7 @@ use tracing::{debug, info};
 use crate::{
     config::{find_binding, Action, Modifiers},
     grabs::ResizeStart,
+    overview::Press as OverviewPress,
     shell::Hit,
     spawn,
     state::State,
@@ -52,12 +53,11 @@ impl State {
                 let output = self.output_geometry();
                 let location = event.position_transformed(output.size) + output.loc.to_f64();
                 let slot = event.slot();
-                if self.overview.is_some() || !self.overview_touches.is_empty() {
-                    if self.overview_touches.is_empty() && self.overview_buttons.is_empty() {
-                        self.overview_touch_press = Some((slot, self.overview_hit(location)));
+                if self.overview.is_some() || !self.overview_touches.is_empty() || !self.overview_buttons.is_empty() {
+                    if self.overview.is_some() && self.overview_touches.is_empty() && self.overview_buttons.is_empty() {
+                        self.overview_touch_press = Some((slot, OverviewPress::new(self.overview_hit(location), location)));
                     } else {
-                        self.overview_pointer_press = None;
-                        self.overview_touch_press = None; // multi-touch or mixed input is not a click
+                        self.cancel_overview_press(); // multi-touch or mixed input cancels the transaction
                     }
                     if !self.overview_touches.contains(&slot) { self.overview_touches.push(slot); }
                     return;
@@ -68,8 +68,10 @@ impl State {
                 let output = self.output_geometry();
                 let location = event.position_transformed(output.size) + output.loc.to_f64();
                 if self.overview_touches.contains(&event.slot()) {
-                    if self.overview_touch_press.is_some_and(|(slot, hit)| slot == event.slot() && self.overview_hit(location) != hit) {
-                        self.overview_touch_press = None;
+                    if let Some((slot, mut press)) = self.overview_touch_press.filter(|(slot, _)| *slot == event.slot()) {
+                        press.advance(location, self.overview_hit(location));
+                        self.overview_touch_press = Some((slot, press));
+                        self.set_overview_drag(Some(press));
                     }
                     return;
                 }
@@ -89,8 +91,8 @@ impl State {
             InputEvent::TouchUp { event } => {
                 if self.overview_touches.contains(&event.slot()) {
                     self.overview_touches.retain(|slot| *slot != event.slot());
-                    if let Some((_, hit)) = self.overview_touch_press.take().filter(|(slot, _)| *slot == event.slot()) {
-                        self.apply_overview_hit(hit);
+                    if let Some((_, press)) = self.overview_touch_press.take().filter(|(slot, _)| *slot == event.slot()) {
+                        self.release_overview_press(press);
                     }
                     return;
                 }
@@ -112,7 +114,7 @@ impl State {
             }
             InputEvent::TouchCancel { .. } => {
                 self.overview_touches.clear();
-                self.overview_touch_press = None;
+                self.cancel_overview_press();
                 if let Some(touch) = self.seat.get_touch() {
                     touch.cancel(self);
                 }
@@ -152,7 +154,8 @@ impl State {
                 } else if has("Escape") {
                     Some(Action::OverviewCancel)
                 } else if let Some(workspace) = ["1", "2", "3", "4", "5", "6", "7", "8", "9"].iter().position(|key| has(key)) {
-                    Some(Action::OverviewWorkspace(workspace as u8 + 1))
+                    Some(if modifiers.shift { Action::OverviewMove(workspace as u8 + 1) }
+                        else { Action::OverviewWorkspace(workspace as u8 + 1) })
                 } else if has("Return") || has("KP_Enter") {
                     Some(Action::OverviewConfirm)
                 } else if has("Tab") || has("ISO_Left_Tab") {
@@ -251,6 +254,7 @@ impl State {
             Action::OverviewStep { reverse, page } => self.step_overview(reverse, page),
             Action::OverviewConfirm => self.confirm_overview(),
             Action::OverviewWorkspace(workspace) => self.browse_overview(workspace),
+            Action::OverviewMove(workspace) => self.move_selected_overview_window(workspace),
             Action::OverviewDirection(direction) => self.navigate_overview(direction),
             Action::OverviewCancel => self.close_overview(),
             Action::SwitchWorkspace(workspace) => { self.switch_workspace(workspace); }
@@ -293,6 +297,11 @@ impl State {
         let Some(pointer) = self.seat.get_pointer() else {
             return;
         };
+        if let Some((button, mut press)) = self.overview_pointer_press {
+            press.advance(location, self.overview_hit(location));
+            self.overview_pointer_press = Some((button, press));
+            self.set_overview_drag(Some(press));
+        }
         let under = if self.overview.is_some() { None } else { self.hit_test(location).map(|(_, surface, loc)| (surface, loc)) };
         pointer.motion(
             self,
@@ -315,20 +324,20 @@ impl State {
         };
         if button_state == ButtonState::Released && self.overview_buttons.contains(&button) {
             self.overview_buttons.retain(|b| *b != button);
-            if let Some((_, hit)) = self.overview_pointer_press.take().filter(|(b, _)| *b == button) {
-                if self.overview.is_some() && self.overview_hit(pointer.current_location()) == hit {
-                    self.apply_overview_hit(hit);
-                }
+            if let Some((_, mut press)) = self.overview_pointer_press.take().filter(|(b, _)| *b == button) {
+                let location = pointer.current_location();
+                press.advance(location, self.overview_hit(location));
+                self.release_overview_press(press);
             }
             return;
         }
-        if self.overview.is_some() || !self.overview_buttons.is_empty() {
+        if self.overview.is_some() || !self.overview_buttons.is_empty() || !self.overview_touches.is_empty() {
             if button_state == ButtonState::Pressed {
-                if self.overview_buttons.is_empty() && self.overview_touches.is_empty() && button == BTN_LEFT {
-                    self.overview_pointer_press = Some((button, self.overview_hit(pointer.current_location())));
+                if self.overview.is_some() && self.overview_buttons.is_empty() && self.overview_touches.is_empty() && button == BTN_LEFT {
+                    let location = pointer.current_location();
+                    self.overview_pointer_press = Some((button, OverviewPress::new(self.overview_hit(location), location)));
                 } else {
-                    self.overview_pointer_press = None;
-                    self.overview_touch_press = None;
+                    self.cancel_overview_press();
                 }
                 if !self.overview_buttons.contains(&button) { self.overview_buttons.push(button); }
             }
