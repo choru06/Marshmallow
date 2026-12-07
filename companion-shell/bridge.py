@@ -277,6 +277,93 @@ def read_brightness(device):
 WIFI_CONNECTIVITY = {"full": "full", "limited": "limited", "portal": "limited", "none": "none", "unknown": "unknown"}
 
 
+def network_default_routes(family):
+    """Observe main-table defaults, not the policy route selected for a destination."""
+    try:
+        raw = output(["ip", "-j", f"-{family}", "route", "show", "table", "main", "default"], timeout=2)
+        if len(raw) > 262144:
+            raise ValueError("route snapshot limit")
+        routes = json.loads(raw)
+        if not isinstance(routes, list) or len(routes) > 32:
+            raise ValueError("invalid routes")
+        rows = []
+        for route in routes:
+            if (not isinstance(route, dict) or route.get("dst") not in ("default", "0.0.0.0/0", "::/0")
+                    or route.get("type", "unicast") != "unicast"):
+                raise ValueError("unsupported default route")
+            metric = route.get("metric")
+            if metric is not None and (type(metric) is not int or not 0 <= metric <= 4294967295):
+                raise ValueError("invalid metric")
+            hops = route.get("nexthops", [route])
+            if not isinstance(hops, list) or not hops or len(rows) + len(hops) > 32:
+                raise ValueError("route limit")
+            for hop in hops:
+                if not isinstance(hop, dict) or "via" in hop or "encap" in hop:
+                    raise ValueError("unsupported next hop")
+                device = hop.get("dev")
+                if (not isinstance(device, str) or not 1 <= len(device) <= 128
+                        or any(unicodedata.category(c) in ("Cc", "Cf", "Cs") for c in device)):
+                    raise ValueError("invalid route device")
+                gateway = hop.get("gateway")
+                if gateway is None:
+                    if "nhid" in hop or "nhid" in route:
+                        raise ValueError("unresolved next hop")
+                else:
+                    if not isinstance(gateway, str) or "%" in gateway or len(gateway) > 45:
+                        raise ValueError("invalid gateway")
+                    address = ipaddress.ip_address(gateway)
+                    if (address.version != family or address.is_unspecified or address.is_multicast
+                            or address.is_loopback):
+                        raise ValueError("invalid gateway family")
+                    gateway = str(address)
+                row = {"device": device, "gateway": gateway, "metric": metric}
+                if row not in rows:
+                    rows.append(row)
+        return rows
+    except (OSError, ValueError, TypeError, subprocess.SubprocessError):
+        return None
+
+
+def network_dns_servers(path=Path("/etc/resolv.conf")):
+    """Read configured nameservers only, including a possible local resolver stub."""
+    try:
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK), "rb") as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                return None
+            raw = stream.read(65537)
+        if len(raw) > 65536:
+            return None
+        servers = []
+        for line in raw.decode("utf-8").splitlines():
+            fields = re.split(r"[#;]", line, maxsplit=1)[0].split()
+            if not fields or fields[0] != "nameserver":
+                continue
+            if len(fields) != 2 or len(fields[1]) > 64:
+                return None
+            host, separator, zone = fields[1].partition("%")
+            address = ipaddress.ip_address(host)
+            if separator and (address.version != 6 or not re.fullmatch(r"[A-Za-z0-9_.-]{1,15}", zone)):
+                return None
+            if address.is_unspecified or address.is_multicast:
+                return None
+            server = str(address) + (separator + zone if separator else "")
+            if server not in servers:
+                servers.append(server)
+            if len(servers) > 16:
+                return None
+        return servers
+    except (OSError, ValueError):
+        return None
+
+
+def network_routing():
+    """Each source can fail without hiding the others or assigned addresses."""
+    available = bool(shutil.which("ip"))
+    return {"ipv4": network_default_routes(4) if available else None,
+            "ipv6": network_default_routes(6) if available else None,
+            "dns": network_dns_servers()}
+
+
 def network_addresses():
     """Read assigned addresses, not Internet reachability or connection secrets."""
     if not shutil.which("ip"):
@@ -2275,6 +2362,8 @@ def main(args):
         return startup_run()
     if args == ["network-addresses"]:
         return network_addresses()
+    if args == ["network-routing"]:
+        return network_routing()
     if args == ["storage"]:
         return home_storage()
     if args == ["storage-breakdown"]:
