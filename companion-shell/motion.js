@@ -1619,6 +1619,12 @@ function resolve(settings, channel) {
     // recipe. Compute its trigonometric segments once, not once per role.
     var physicalPoints = choice === "physics" && spatial
         ? kineticCurve(0, overshoot, damping, value(settings, "springFrequency")) : null;
+    // Custom geometry roles use identical authored points. Calculate once
+    // per recipe, retaining a separate array for each role as before.
+    var authoredPoints = !spatial ? null
+        : choice === "custom" ? customBezier(settings)
+        : choice === "keyframes" ? keyframeCurve(keyframeHandles(settings))
+        : choice === "timeline" ? timelineCurve(timelineHandles(settings)) : null;
     roles.forEach(function(role) {
         // All curves use BezierSpline. Qt's bezierCurve setter changes the
         // easing type itself, so mixing OutBack with a bezierCurve binding would
@@ -1628,9 +1634,7 @@ function resolve(settings, channel) {
         else if (role === "fade" || !spatial) curves[role] = { type: "cubic", points: [1 / 3, 1, 2 / 3, 1, 1, 1] };
         else if (choice === "smooth") curves[role] = { type: "cubic", points: [1 / 3, 1, 2 / 3, 1, 1, 1] };
         else if (choice === "snappy") curves[role] = { type: "quint", points: [0.16, 1, 0.3, 1, 1, 1] };
-        else if (choice === "custom" && role !== "press" && role !== "exit") curves[role] = {type: "custom", points: customBezier(settings)};
-        else if (choice === "keyframes" && role !== "press" && role !== "exit") curves[role] = {type: "keyframes", points: keyframeCurve(keyframeHandles(settings))};
-        else if (choice === "timeline" && role !== "press" && role !== "exit") curves[role] = {type: "timeline", points: timelineCurve(timelineHandles(settings))};
+        else if (authoredPoints && role !== "press" && role !== "exit") curves[role] = {type: choice, points: authoredPoints.slice()};
         else if (physicalPoints && role !== "press" && role !== "exit") curves[role] = { type: "physics", points: physicalPoints };
         else if (choice === "spring" && role !== "press" && role !== "exit") curves[role] = { type: "back", points: [1 / 3, 1 + overshoot / 3, 2 / 3, 1, 1, 1] };
         else if (role === "press") curves[role] = { type: "bezier", points: [0.2, 0, 0.4, 1, 1, 1] };

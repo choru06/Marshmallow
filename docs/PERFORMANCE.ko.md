@@ -1013,3 +1013,28 @@ python3 -B tests/test_bridge_protocol.py
 python3 -B tests/test_bridge_helpers.py
 python3 -B tests/test_swaylock_suspend.py
 ```
+
+
+## 사용자 지정 모션 곡선 중복 해석 제거
+
+공통 resolve에서 custom, keyframes, timeline의 기하학 곡선을
+레시피당 한 번 계산한다. 역할마다 독립 배열을 복사해 기존 객체
+변경의 격리와 기존 점 좌표를 유지한다. 기본/물리 곡선, press/exit,
+접근성 정책 및 채널별 타임라인 트랙은 변경하지 않는다.
+
+실제 이전/변경 JS의 V8 비교: 기본 레시피, 디저트, 6개 채널,
+8개 곡선 모드, 두 설정 조합 및 4개 접근성/활성 상태의 15,360개
+해석 결과가 모두 일치했다. 별도 배열 및 새 해석의 독립성 회귀 추가.
+7회 교차 측정 중앙값(회당 1,800회, Date.now, ms/resolve):
+
+- auto: 0.03556 → 0.03500 (1.02배)
+- custom: 0.03778 → 0.03222 (1.17배)
+- keyframes: 0.05944 → 0.04278 (1.39배)
+- timeline: 0.14167 → 0.08444 (1.68배)
+
+JS 레시피 계산만 측정했다. 실제 Qt 화면 구성, 애니메이션 FPS,
+전체 셸 로딩 시간은 포함하지 않는다.
+
+```sh
+node --test tests/test_hig_motion.js
+```

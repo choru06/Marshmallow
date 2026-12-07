@@ -280,3 +280,37 @@ test("tool geometry follows design tokens and hidden material invalidations defe
     assert.match(material, /paintTurn\.stop\(\);\s+paintDirty = true/);
     assert.match(qml("ToolPage.qml"), /if \(!page\.visible \|\| !followFocus/);
 });
+
+
+test("authored geometry curves retain their exact points and independent role arrays", () => {
+    const helpers = new Function(source.replace(/^\s*\.pragma library\s*$/m, "")
+        + "\nreturn {customBezier,keyframeCurve,keyframeHandles,timelineCurve,timelineHandles};")();
+    for (const curve of ["custom", "keyframes", "timeline"]) {
+        const settings = {motionOverrides: {curve, curveX1: 0.7, curveX2: 0.1,
+            curveY1: 1.2, keyframeTime1: 0.31, keyframeValue2: 1.2,
+            timelineCount: 6, timelineTime1: 0.1, timelineTime2: 0.2,
+            timelineTime3: 0.35, timelineTime4: 0.5, timelineTime5: 0.7, timelineTime6: 0.9,
+            timelineXMode: "independent", timelineXTiming: "independent"}};
+        const expected = curve === "custom" ? helpers.customBezier(settings)
+            : curve === "keyframes" ? helpers.keyframeCurve(helpers.keyframeHandles(settings))
+            : helpers.timelineCurve(helpers.timelineHandles(settings));
+        for (const channel of motion.channels) {
+            const profile = motion.resolve(settings, channel);
+            const roles = ["release", "enter", "settle"];
+            for (const role of roles) {
+                assert.equal(profile.curves[role].type, curve);
+                assert.deepEqual(profile.curves[role].points, expected);
+            }
+            assert.equal(new Set(roles.map(role => profile.curves[role].points)).size, roles.length);
+            profile.curves.enter.points[0] = -999;
+            assert.deepEqual(profile.curves.release.points, expected);
+            assert.deepEqual(profile.curves.settle.points, expected);
+            assert.deepEqual(motion.resolve(settings, channel).curves.enter.points, expected);
+            for (const state of [{reducedMotion: true}, {animationsEnabled: false}, {motionStrength: 0}]) {
+                const reduced = motion.resolve({...settings, ...state}, channel);
+                assert.equal(reduced.spatial, false);
+                for (const role of roles) assert.equal(reduced.curves[role].type, "cubic");
+            }
+        }
+    }
+});
