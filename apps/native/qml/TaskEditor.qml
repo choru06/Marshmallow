@@ -53,6 +53,15 @@ Dialog {
         checklist.forceActiveFocus()
     }
     onOpened: titleField.forceActiveFocus()
+    onClosed: {
+        titleField.clear()
+        projectField.clear()
+        dateField.clear()
+        details.clear()
+        checklist.clear()
+        status = ""
+        deleting = false
+    }
     background: Rectangle {
         color: panel.theme.window
         radius: panel.theme.radius
@@ -130,7 +139,7 @@ Dialog {
             }
             MallowLabel {
                 theme: panel.theme
-                text: qsTr("체크리스트 · 최대 32개")
+                text: qsTr("체크리스트 · 최대 32개 · 현재 줄 체크 전환")
                 Layout.fillWidth: true
             }
             MallowTextArea {

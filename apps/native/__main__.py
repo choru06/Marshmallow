@@ -30,10 +30,10 @@ def _main_locked(argv):
     parser.add_argument("--reduced-motion", action="store_true")
     parser.add_argument("--ai-demo", action="store_true", help="show offline calculator proposal demo")
     parser.add_argument("--check-runtime", action="store_true",
-                        help="load task manager QML, check warnings and exit")
+                        help="load supported application QML, check warnings and exit")
     options = parser.parse_args(argv)
-    if options.check_runtime and options.app != "processes":
-        parser.error("--check-runtime은 작업 관리자 전용입니다.")
+    if options.check_runtime and options.app not in ("processes", "tasks"):
+        parser.error("--check-runtime은 작업 관리자 및 할 일 앱 전용입니다.")
     return _run(options)
 
 
@@ -64,8 +64,21 @@ def _run(options):
     if options.reduced_motion:
         overrides["reduced_motion"] = True
     preferences.update(overrides)
+    from contextlib import ExitStack
+    from tempfile import TemporaryDirectory
+    with ExitStack() as stack:
+        if options.check_runtime and options.app == "tasks":
+            temporary = stack.enter_context(TemporaryDirectory(prefix="mallow-tasks-smoke-"))
+            preferences["tasks_path"] = Path(temporary) / "private/tasks.sqlite3"
+        return _run_host(options, app, QTimer, make_host, create_engine, preferences, overrides)
+
+
+def _run_host(options, app, QTimer, make_host, create_engine, preferences, overrides):
     host = make_host(options.app, ai_demo=options.ai_demo, **preferences)
     try:
+        if options.check_runtime and options.app == "tasks" and not host.tasksAvailable:
+            print("테스트용 할 일 저장소를 열 수 없습니다.", file=sys.stderr)
+            return 1
         host.follow_shell(overrides=overrides)
         engine, url = create_engine(options.app, host)
         warnings = []

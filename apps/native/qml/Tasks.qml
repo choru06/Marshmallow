@@ -21,7 +21,11 @@ MallowWindow {
     function refresh() {
         debounce.stop()
         today = host.taskToday()
-        const result = host.taskView(mode, project, search.text)
+        let result = host.taskView(mode, project, search.text)
+        if (result.ok && mode === "projects" && project && !result.value.projects.some(p => p.name === project)) {
+            project = ""
+            result = host.taskView(mode, project, search.text)
+        }
         snapshot = result.ok ? result.value : {rows: [], counts: {}, projects: []}
         status = result.ok ? "" : result.error
     }
@@ -117,8 +121,10 @@ MallowWindow {
                         Layout.fillWidth: true
                         Layout.preferredWidth: 48
                         objectName: "taskMode_" + modelData.key
-                        text: modelData.name + " " + (root.snapshot.counts[modelData.key] || 0)
-                        Accessible.name: text
+                        text: (!root.wide && modelData.key === "inbox" ? qsTr("받은함")
+                            : !root.wide && modelData.key === "all" ? qsTr("미완료") : modelData.name)
+                            + " " + (root.snapshot.counts[modelData.key] || 0)
+                        Accessible.name: modelData.name + " " + (root.snapshot.counts[modelData.key] || 0)
                         primary: root.mode === modelData.key
                         onClicked: root.choose(modelData.key)
                     }
@@ -186,6 +192,7 @@ MallowWindow {
                         }
                         MallowButton {
                             theme: root.theme
+                            id: editButton
                             objectName: "taskEdit" + row.index
                             Layout.fillWidth: true
                             Layout.minimumHeight: 64
@@ -196,7 +203,7 @@ MallowWindow {
                                 Text {
                                     text: row.modelData.title
                                     textFormat: Text.PlainText
-                                    color: parent.parent.contentInk
+                                    color: editButton.contentInk
                                     font.pixelSize: root.theme.body
                                     font.strikeout: row.modelData.done
                                     Layout.fillWidth: true
@@ -206,7 +213,7 @@ MallowWindow {
                                     text: [row.modelData.project, row.modelData.planned && (row.modelData.planned < root.today && !row.modelData.done ? qsTr("지연 ") : "") + row.modelData.planned,
                                         row.modelData.total ? row.modelData.checked + "/" + row.modelData.total : ""].filter(v => v).join(" · ")
                                     textFormat: Text.PlainText
-                                    color: root.theme.muted
+                                    color: editButton.secondaryContentInk
                                     font.pixelSize: root.theme.caption
                                     Layout.fillWidth: true
                                     elide: Text.ElideRight
