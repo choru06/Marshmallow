@@ -18,6 +18,32 @@ class QMPError(CompatError):
     pass
 
 
+def unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise QMPError("QMP 응답에 중복 키가 있습니다.")
+        result[key] = value
+    return result
+
+
+def reject_constant(_):
+    raise QMPError("QMP 응답에 올바르지 않은 JSON 숫자가 있습니다.")
+
+
+def checked_status(result):
+    if (not isinstance(result, dict) or not isinstance(result.get("status"), str)
+            or type(result.get("running")) is not bool):
+        raise QMPError("QMP 실행 상태를 확인할 수 없습니다.")
+    status = result["status"]
+    if status not in ("running", "paused", "shutdown", "prelaunch", "inmigrate",
+                      "internal-error", "io-error", "guest-panicked", "suspended",
+                      "watchdog", "debug", "save-vm", "restore-vm", "postmigrate",
+                      "finish-migrate", "colo"):
+        status = "unknown"
+    return {"status": status, "running": result["running"]}
+
+
 def open_channel():
     """Connect before unlinking the private Unix listener name."""
     listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -91,7 +117,7 @@ class QMPClient:
                     raise QMPError("QMP 응답 크기가 한도를 초과했습니다.")
                 data = bytes(self.buffer[:index])
                 del self.buffer[:index + 1]
-                obj = json.loads(data)
+                obj = json.loads(data, object_pairs_hook=unique_object, parse_constant=reject_constant)
                 if not isinstance(obj, dict):
                     raise QMPError("QMP 응답 형식이 올바르지 않습니다.")
                 return obj
@@ -132,21 +158,18 @@ class QMPClient:
                     raise QMPError("QMP 초기 응답을 확인할 수 없습니다.")
                 self.request("qmp_capabilities", deadline)
                 self.ready = True
-            result = self.request(ACTIONS[action], deadline)
+            # The cached UI state is not an execution precondition. Requery
+            # immediately before each mutation; this is not atomic with QEMU.
+            current = checked_status(self.request("query-status", deadline))
+            if action == "status":
+                return current
+            required = "paused" if action == "resume" else "running"
+            if current["status"] != required or current["running"] != (required == "running"):
+                return dict(current, action_applied=False)
+            self.request(ACTIONS[action], deadline)
             if action in ("shutdown", "reset"):
                 return {"status": action + "-requested"}
-            if action in ("pause", "resume"):
-                result = self.request("query-status", deadline)
-            if (not isinstance(result, dict) or not isinstance(result.get("status"), str)
-                    or type(result.get("running")) is not bool):
-                raise QMPError("QMP 실행 상태를 확인할 수 없습니다.")
-            status = result["status"]
-            if status not in ("running", "paused", "shutdown", "prelaunch", "inmigrate",
-                              "internal-error", "io-error", "guest-panicked", "suspended",
-                              "watchdog", "debug", "save-vm", "restore-vm", "postmigrate",
-                              "finish-migrate", "colo"):
-                status = "unknown"
-            return {"status": status, "running": result["running"]}
+            return checked_status(self.request("query-status", deadline))
         except (OSError, ValueError, RecursionError) as exc:
             self.close()
             if isinstance(exc, QMPError):

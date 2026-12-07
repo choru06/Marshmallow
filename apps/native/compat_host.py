@@ -365,7 +365,9 @@ class CompatHost(AppHost):
             if self._action == "vm-control":
                 if self._managed_vm is not None:
                     self._vm_control = result
-                    self._status = "QMP 요청 응답을 확인했습니다. 게스트 OS 준비 또는 정상 종료 완료를 보장하지 않습니다."
+                    self._status = ("게스트 상태가 바뀌어 제어 명령을 보내지 않았습니다. 다시 확인해 주세요."
+                                    if result.get("action_applied") is False else
+                                    "QMP 요청 응답을 확인했습니다. 게스트 OS 준비 또는 정상 종료 완료를 보장하지 않습니다.")
             elif self._action == "plan":
                 self._plan = result
                 self._status = "실행 계획을 확인해 주세요."

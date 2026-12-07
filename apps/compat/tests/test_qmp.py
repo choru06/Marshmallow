@@ -55,9 +55,14 @@ class QMPTests(unittest.TestCase):
     def test_handshake_events_and_allowed_operations(self):
         def handle(peer, receive, reply):
             for expected, value in (("query-status", {"running": True, "status": "running"}),
+                                    ("query-status", {"running": True, "status": "running"}),
                                     ("stop", {}), ("query-status", {"running": False, "status": "paused"}),
+                                    ("query-status", {"running": False, "status": "paused"}),
                                     ("cont", {}), ("query-status", {"running": True, "status": "running"}),
-                                    ("system_reset", {}), ("system_powerdown", {})):
+                                    ("query-status", {"running": True, "status": "running"}),
+                                    ("system_reset", {}),
+                                    ("query-status", {"running": True, "status": "running"}),
+                                    ("system_powerdown", {})):
                 req = receive()
                 self.assertEqual(req["execute"], expected)
                 peer.sendall(b'{"event":"RESUME"}\r\n')
@@ -117,10 +122,47 @@ with socket.socket(fileno=int(sys.argv[1])) as server:
     def test_qmp_error_no_retry(self):
         def handle(peer, receive, reply):
             req = receive()
+            self.assertEqual(req["execute"], "query-status")
+            reply(req, {"status": "running", "running": True})
+            req = receive()
+            self.assertEqual(req["execute"], "stop")
             peer.sendall(json.dumps({"error":{"class":"GenericError","desc":"fixture"},"id":req["id"]}).encode()+b"\r\n")
         qmp = self.fixture(handle)
         with self.assertRaises(QMPError):
             qmp.action("pause")
+        self.assertTrue(qmp.closed)
+
+    def test_mutation_rechecks_current_state_and_does_not_send_stale_action(self):
+        def handle(peer, receive, reply):
+            req = receive()
+            self.assertEqual(req["execute"], "query-status")
+            reply(req, {"running": False, "status": "paused"})
+            req = receive()
+            self.assertEqual(req["execute"], "query-status")
+            reply(req, {"running": False, "status": "paused"})
+            req = receive()
+            self.assertEqual(req["execute"], "query-status")
+            reply(req, {"running": False, "status": "paused"})
+            req = receive()
+            self.assertEqual(req["execute"], "cont")
+            reply(req, {})
+            req = receive()
+            self.assertEqual(req["execute"], "query-status")
+            reply(req, {"running": True, "status": "running"})
+        qmp = self.fixture(handle)
+        self.assertEqual(qmp.action("reset"), {"status": "paused", "running": False, "action_applied": False})
+        self.assertFalse(qmp.closed)
+        self.assertEqual(qmp.action("shutdown")["action_applied"], False)
+        self.assertEqual(qmp.action("resume")["status"], "running")
+
+    def test_reject_duplicate_response_keys(self):
+        def handle(peer, receive, reply):
+            req = receive()
+            peer.sendall(b'{"return":{"status":"running","status":"paused","running":true},"id":'
+                         + str(req["id"]).encode() + b'}\r\n')
+        qmp = self.fixture(handle)
+        with self.assertRaises(QMPError):
+            qmp.action("status")
         self.assertTrue(qmp.closed)
 
     def test_oversized_message_and_timeout(self):
