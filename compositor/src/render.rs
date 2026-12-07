@@ -356,9 +356,58 @@ impl WindowTransform {
     }
 }
 
+/// Use the same rounded root origin as native rendering, not two
+/// independently rounded logical coordinates added together. They can
+/// differ by one physical pixel on fractional-scale outputs.
+fn native_origin(location: Point<i32, Logical>, geometry: Point<i32, Logical>, scale: Scale<f64>) -> Option<Point<i32, Physical>> {
+    let local = local_window_origin(geometry, scale)?;
+    let root = Point::<i32, Logical>::from((
+        location.x.checked_sub(geometry.x)?, location.y.checked_sub(geometry.y)?,
+    )).to_physical_precise_round(scale);
+    Some((root.x.checked_sub(local.x)?, root.y.checked_sub(local.y)?).into())
+}
+
+fn local_window_origin(geometry: Point<i32, Logical>, scale: Scale<f64>) -> Option<Point<i32, Physical>> {
+    Some(Point::<i32, Logical>::from((geometry.x.checked_neg()?, geometry.y.checked_neg()?))
+        .to_physical_precise_round(scale))
+}
+
 fn native_transform(space: &Space<Window>, window: &Window, scale: Scale<f64>) -> Option<WindowTransform> {
     let location = space.element_location(window)?;
-    Some(WindowTransform { factor: 1.0, origin: location.to_physical_precise_round(scale) })
+    Some(WindowTransform { factor: 1.0, origin: native_origin(location, window.geometry().loc, scale)? })
+}
+
+/// Clip the moving window tree along with its geometry. Interpolate the
+/// four edges (not a rounded origin plus a separately rounded size).
+/// Keep exact endpoints so popup/shadow overflow doesn't appear/disappear
+/// abruptly at the boundary between animation and stable thumbnail.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct WindowPose {
+    transform: WindowTransform,
+    clip: Rectangle<i32, Physical>,
+}
+
+impl WindowPose {
+    fn mix(self, to: Self, t: f64) -> Self {
+        let t = if t.is_finite() { t.clamp(0.0, 1.0) } else { 1.0 };
+        if t == 0.0 { return self; }
+        if t == 1.0 { return to; }
+        let edges = |rect: Rectangle<i32, Physical>| {
+            let x = i64::from(rect.loc.x);
+            let y = i64::from(rect.loc.y);
+            [x, y, x + i64::from(rect.size.w), y + i64::from(rect.size.h)]
+        };
+        let a = edges(self.clip);
+        let b = edges(to.clip);
+        let [left, top, right, bottom]: [i64; 4] = std::array::from_fn(|i|
+            (a[i] as f64 + (b[i] - a[i]) as f64 * t).round() as i64);
+        let clip = Rectangle::new(
+            (left as i32, top as i32).into(),
+            ((right - left).clamp(1, i64::from(i32::MAX)) as i32,
+             (bottom - top).clamp(1, i64::from(i32::MAX)) as i32).into(),
+        );
+        Self { transform: self.transform.mix(to.transform, t), clip }
+    }
 }
 
 fn fitted_transform(window: &Window, target: Rectangle<i32, Logical>, scale: Scale<f64>, reveal: f64) -> Option<WindowTransform> {
@@ -374,21 +423,25 @@ fn thumbnail_rect(card: Rectangle<i32, Logical>) -> Rectangle<i32, Logical> {
     rect
 }
 
-fn overview_transform(space: &Space<Window>, view: &crate::overview::Overview<Window>,
-    entry: &crate::overview::Entry<Window>, target: Rectangle<i32, Logical>, scale: Scale<f64>) -> Option<WindowTransform> {
+fn overview_pose(space: &Space<Window>, view: &crate::overview::Overview<Window>,
+    entry: &crate::overview::Entry<Window>, target: Rectangle<i32, Logical>, area: Rectangle<i32, Logical>,
+    scale: Scale<f64>) -> Option<WindowPose> {
+    let clip = preview_physical_rect(target, scale);
     if view.entering && !entry.minimized && entry.workspace == view.active_workspace {
         if let Some(native) = native_transform(space, &entry.window, scale) {
-            return Some(native.mix(fitted_transform(&entry.window, target, scale, 1.0)?, view.reveal));
+            let from = WindowPose { transform: native, clip: preview_physical_rect(area, scale) };
+            let to = WindowPose { transform: fitted_transform(&entry.window, target, scale, 1.0)?, clip };
+            return Some(from.mix(to, view.reveal));
         }
     }
-    fitted_transform(&entry.window, target, scale, view.reveal)
+    Some(WindowPose { transform: fitted_transform(&entry.window, target, scale, view.reveal)?, clip })
 }
 
 /// A captured start transform (not a copied texture). No hidden window is
 /// rendered on exit unless it has become visible in the actual destination.
 struct ExitCard {
     window: Window,
-    from: WindowTransform,
+    from: WindowPose,
 }
 
 /// Retain only the model and geometry, not framebuffer pixels. The exit
@@ -436,9 +489,11 @@ impl OverviewExit {
         elapsed < EXIT_DURATION
     }
 
-    fn transform(&self, space: &Space<Window>, window: &Window, scale: Scale<f64>) -> Option<WindowTransform> {
+    fn pose(&self, space: &Space<Window>, window: &Window, scale: Scale<f64>) -> Option<WindowPose> {
         let from = self.snapshot.cards.iter().find(|card| &card.window == window)?.from;
-        Some(from.mix(native_transform(space, window, scale)?, self.progress))
+        let to = WindowPose { transform: native_transform(space, window, scale)?,
+            clip: preview_physical_rect(self.area, scale) };
+        Some(from.mix(to, self.progress))
     }
 }
 
@@ -467,7 +522,7 @@ pub fn capture_exit_snapshot(space: &Space<Window>, output: &Output,
         let entry = view.entry(*index)?;
         // Skip the card whose source is only a placeholder during a drag.
         if view.drag.is_some_and(|drag| drag.index == *index) { return None; }
-        let from = overview_transform(space, view, entry, thumbnail_rect(*card), scale)?;
+        let from = overview_pose(space, view, entry, thumbnail_rect(*card), area, scale)?;
         Some(ExitCard { window: entry.window.clone(), from })
     }).collect();
     Some(ExitSnapshot { view: view.clone(), cards, opacity: entry_opacity(view.entering, view.reveal) })
@@ -478,9 +533,7 @@ fn append_transformed<R>(
     transform: WindowTransform, clip: Rectangle<i32, Physical>, scale: Scale<f64>, alpha: f32,
 ) where R: Renderer + ImportAll + ImportMem, R::TextureId: Clone + Texture + Send + 'static {
     if alpha <= 0.0 { return; }
-    let geometry = window.geometry();
-    let (Some(x), Some(y)) = (geometry.loc.x.checked_neg(), geometry.loc.y.checked_neg()) else { return; };
-    let local = Point::<i32, Logical>::from((x, y)).to_physical_precise_round(scale);
+    let Some(local) = local_window_origin(window.geometry().loc, scale) else { return; };
     for element in window.render_elements::<Element<R>>(renderer, local, scale, alpha) {
         let scaled = RescaleRenderElement::from_element(element, Point::default(), transform.factor);
         let moved = RelocateRenderElement::from_element(scaled, transform.origin, Relocate::Relative);
@@ -667,9 +720,9 @@ where R: Renderer + ImportAll + ImportMem, R::TextureId: Clone + Texture + Send 
         if !furniture_only && !dragging {
             if view.entering && !entry.minimized && entry.workspace == view.active_workspace
                 && native_transform(scene.space, &entry.window, scale).is_some() {
-                if let Some(transform) = overview_transform(scene.space, view, entry, thumbnail, scale) {
-                    append_transformed(renderer, &mut moving, &entry.window, transform,
-                        preview_physical_rect(area, scale), scale, 1.0);
+                if let Some(pose) = overview_pose(scene.space, view, entry, thumbnail, area, scale) {
+                    append_transformed(renderer, &mut moving, &entry.window, pose.transform,
+                        pose.clip, scale, 1.0);
                 }
             } else {
                 append_thumbnail(renderer, &mut elements, &entry.window, thumbnail, scale, view.reveal, opacity);
@@ -904,9 +957,9 @@ where
             // Native destination windows remain live, on top of the faded
             // card backs; no surface from the old workspace is sampled here.
             for window in scene.windows.iter().rev() {
-                if let Some(transform) = exit.transform(scene.space, window, scale) {
-                    append_transformed(renderer, &mut elements, window, transform,
-                        preview_physical_rect(exit.area, scale), scale, 1.0);
+                if let Some(pose) = exit.pose(scene.space, window, scale) {
+                    append_transformed(renderer, &mut elements, window, pose.transform,
+                        pose.clip, scale, 1.0);
                 }
             }
             elements.extend(cards);
@@ -1233,6 +1286,54 @@ mod tests {
         let result = tracker.render_output(&mut renderer, &mut fb, 1, &changed,
             Color32F::new(0.0, 0.0, 0.0, 1.0)).unwrap();
         assert!(result.damage.is_some());
+    }
+
+    #[test]
+    fn fractional_native_origin_matches_the_native_root_position() {
+        for factor in [1.0, 1.25, 1.5, 1.75, 2.0, 2.5] {
+            let scale = Scale::from(factor);
+            for x in -20..=20 {
+                for offset in -12..=12 {
+                    let location: Point<i32, Logical> = (x, -x).into();
+                    let geometry: Point<i32, Logical> = (offset, -offset).into();
+                    let origin = native_origin(location, geometry, scale).unwrap();
+                    let local = local_window_origin(geometry, scale).unwrap();
+                    let expected = (location - geometry).to_physical_precise_round(scale);
+                    assert_eq!(origin + local, expected);
+                }
+            }
+        }
+        assert!(native_origin((i32::MAX, 0).into(), (-1, 0).into(), Scale::from(1.0)).is_none());
+        assert!(local_window_origin((i32::MIN, 0).into(), Scale::from(1.0)).is_none());
+    }
+
+    #[test]
+    fn window_pose_clip_follows_geometry_and_reverses_at_an_interrupted_entry() {
+        let native = WindowPose {
+            transform: WindowTransform { factor: 1.0, origin: (-100, 50).into() },
+            clip: Rectangle::new((0, 0).into(), (1280, 800).into()),
+        };
+        let card = WindowPose {
+            transform: WindowTransform { factor: 0.4, origin: (800, 300).into() },
+            clip: Rectangle::new((780, 280).into(), (400, 220).into()),
+        };
+        assert_eq!(native.mix(card, 0.0), native);
+        assert_eq!(native.mix(card, 1.0), card);
+        let halfway = native.mix(card, 0.5);
+        assert_eq!(halfway.clip, Rectangle::new((390, 140).into(), (840, 510).into()));
+        assert_eq!(halfway.mix(native, 0.0), halfway);
+        assert_eq!(halfway.mix(native, 1.0), native);
+        assert_eq!(card.mix(native, f64::NAN), native);
+        let mut last = native.clip;
+        for step in 1..=100 {
+            let clip = native.mix(card, f64::from(step) / 100.0).clip;
+            assert!(clip.loc.x >= last.loc.x && clip.loc.y >= last.loc.y);
+            assert!(clip.size.w > 0 && clip.size.h > 0);
+            assert!(clip.loc.x + clip.size.w <= last.loc.x + last.size.w);
+            assert!(clip.loc.y + clip.size.h <= last.loc.y + last.size.h);
+            last = clip;
+        }
+        assert_eq!(last, card.clip);
     }
 
     #[test]
