@@ -6,7 +6,7 @@ import uuid
 from contextlib import ExitStack
 
 from .files_preview import file_identity
-from .files_mutations import directory_identity
+from .files_mutations import directory_identity, entry_identity
 
 CHUNK = 1024 * 1024
 KERNEL_COPY_MIN = 8 * CHUNK
@@ -116,7 +116,7 @@ def _copy_payload(src, out, before, cancel, progress):
     _copy_range(src, out, done, size, cancel, progress)
 
 
-def copy_file(source, expected, destination, destination_id, cancel, progress=None):
+def copy_file(source, expected, destination, destination_id, cancel, progress=None, *, record_published=None):
     """Copy bytes only; return whether staging cleanup and directory sync succeeded."""
     if not os.path.isabs(source) or not os.path.isabs(destination):
         raise ValueError('absolute paths required')
@@ -165,7 +165,8 @@ def copy_file(source, expected, destination, destination_id, cancel, progress=No
             _copy_payload(src, out, before, cancel, progress)
             if os.read(src, 1) or file_identity(os.fstat(src)) != expected:
                 raise ValueError('source changed')
-            written = file_identity(os.fstat(out))
+            written_info = os.fstat(out)
+            written = file_identity(written_info)
             os.fsync(out)
             if (file_identity(os.fstat(src)) != expected
                     or file_identity(os.lstat(source)) != expected
@@ -204,6 +205,17 @@ def copy_file(source, expected, destination, destination_id, cancel, progress=No
         # The file data is synced before publication, but the new directory
         # entry and staging removal need their own durability barrier.
         # Once published, report a warning rather than undoing the copy.
+        if record_published is not None:
+            # Folder copy must record the inode we actually wrote, never an
+            # untrusted pathname lookup after this function returns. Link and
+            # unlink change ctime; the remaining fields must still match.
+            try:
+                receipt = entry_identity(os.fstat(out))
+                if receipt[:-1] != entry_identity(written_info)[:-1]:
+                    raise ValueError('published file changed')
+                record_published(receipt)
+            except (OSError, ValueError):
+                cleaned = False
         try:
             os.fsync(dst)
         except OSError:
