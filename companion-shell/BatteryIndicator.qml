@@ -10,11 +10,11 @@ Item {
     id: glyph
     required property var theme
     property var reading: null
-    readonly property var state: Logic.indicator(reading)
-    readonly property color tone: state && state.low ? theme.berry : theme.ink
+    readonly property var indicatorState: Logic.indicator(reading)
+    readonly property color tone: indicatorState && indicatorState.low ? theme.berry : theme.ink
     implicitWidth: 26
     implicitHeight: 18
-    visible: state !== null
+    visible: indicatorState !== null
     Accessible.ignored: true
 
     Item {
@@ -39,7 +39,7 @@ Item {
             clip: true
             Rectangle {
                 objectName: "batteryLevelFill"
-                width: glyph.state ? parent.width * glyph.state.fraction : 0
+                width: glyph.indicatorState ? parent.width * glyph.indicatorState.fraction : 0
                 height: parent.height
                 radius: Math.min(1, width / 2)
                 color: glyph.tone
@@ -48,7 +48,7 @@ Item {
         Item {
             objectName: "batteryPowerPlug"
             x: 21; y: 3; width: 5; height: 12
-            visible: glyph.state !== null && glyph.state.plugged
+            visible: glyph.indicatorState !== null && glyph.indicatorState.plugged
             // A plug rather than a lightning bolt: full or waiting-to-charge
             // batteries may also be connected to external power.
             Rectangle { x: 0; y: 0; width: 1.5; height: 4; radius: 0.5; color: glyph.theme.ink }

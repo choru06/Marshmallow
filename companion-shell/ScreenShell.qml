@@ -2410,7 +2410,7 @@ Scope {
                 }
                 RowLayout {
                     id: batterySegment
-                    visible: scene.batteryState !== null && scene.batteryState.present === true
+                    visible: batteryGlyph.indicatorState !== null
                     spacing: 4
                     Accessible.ignored: true
                     // Reuse the shared summary in the parent button's accessible name.
@@ -2419,6 +2419,7 @@ Scope {
                             + (scene.charging ? "전원 연결됨" : scene.batteryState.critical ? "배터리 매우 부족"
                                 : scene.batteryState.low ? "배터리 부족" : "배터리 사용 중")
                     BatteryIndicator {
+                        id: batteryGlyph
                         objectName: "statusBatteryIndicator"
                         theme: scene.theme
                         reading: scene.batteryState ? {
