@@ -686,3 +686,19 @@ python3 -B tests/benchmark_shell_latency.py --baseline /path/to/base \
 python3 -B tests/test_app_icons.py
 python3 -B tests/test_shell_latency.py
 ```
+
+
+## 공유 기기 상태 응답의 중복 정규화 제거
+
+DeviceState는 브리지 응답 및 네이티브 변경 응답을 한 번만 plainSnapshot으로
+정규화하고 그 동일한 분리된 데이터를 검증 및 게시한다. 외부 QVariant 입력을 위한
+기존 검증 함수는 정규화를 유지한다. 전체/간략/부분 응답의 필드 검증, 변경 소유권,
+오래된 응답 거부, 지연 갱신 및 기존 값 보존 정책은 유지한다.
+V8에서 실제 QML 함수 본문을 추출한 비교(장치/Qt 스텁)로 156개 결과/상태
+비교가 일치했다. 합성 블루투스 300행, Wi-Fi 300행, 오디오 30행을 포함한
+전체 응답 7회 교차 측정(회당 200회) 중앙값 0.535→0.390ms
+(약 1.37배). Qt 바인딩, 프로세스 통신 및 렌더링은 포함하지 않는다.
+
+```sh
+python3 -B tests/test_device_state.py
+```

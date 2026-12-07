@@ -141,6 +141,27 @@ Shell.DeviceState {
         self.assertEqual(value(self.state, "value"), FULL)
         self.assertEqual(self.state.property("activeRead"), 0)
 
+    def test_completion_normalizes_once_and_detaches_nested_rows(self):
+        self.initialize()
+        # toJSON counts the conversions of the original nested object, not
+        # subsequent serialization of the detached state for equality checks.
+        for scoped in (False, True):
+            token = (call(self.state, "beginScopedMutation", self.owners[0], "bluetooth")
+                     if scoped else call(self.state, "beginMutation", self.owners[0]))
+            self.assertGreater(token, 0)
+            result = self.engine.evaluate("""(function() {
+                let copies = 0;
+                const row = {address: "00:11:22:AA:BB:CC", name: "Original", connected: true};
+                const rows = [row];
+                rows.toJSON = function() { ++copies; return [row]; };
+                deviceStateUnderTest.finishMutation(%d, {ok: true, value: {btDevices: rows}});
+                row.name = "Mutated";
+                return copies;
+            })()""" % token)
+            self.assertFalse(result.isError(), result.toString())
+            self.assertEqual(result.toInt(), 1)
+            self.assertEqual(value(self.state, "value")["btDevices"][0]["name"], "Original")
+
     def test_native_scopes_merge_only_owned_fields_and_preserve_exclusive_lease(self):
         self.initialize()
         audio = call(self.state,"beginScopedMutation",self.owners[0],"audio")
