@@ -269,7 +269,7 @@ class FilesHost(AppHost):
     @Slot(str, bool)
     def filterFiles(self, query, hidden):
         query = query[:256]
-        if (query, hidden) != (self._tab.query, self._tab.hidden, self._order):
+        if (query, hidden) != (self._tab.query, self._tab.hidden):
             self._tab.query, self._tab.hidden = query, hidden
             self._rows = filter_rows(self._tab.snapshot['rows'], query, hidden, self._order)
             self.snapshotChanged.emit()
