@@ -140,12 +140,11 @@ MallowWindow {
             text: qsTr("호환 실행 호출 진행 중")
         }
     }
-    Connections {
-        target: root.host
-        function onChanged() {
-            if (root.hasPlan && !planDialog.visible)
-                planDialog.open()
-        }
+    onHasPlanChanged: {
+        if (hasPlan && !planDialog.visible)
+            planDialog.open()
+        else if (!hasPlan && planDialog.visible)
+            planDialog.close()
     }
     MallowConfirmDialog {
         id: addDialog

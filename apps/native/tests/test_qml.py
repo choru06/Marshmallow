@@ -114,10 +114,16 @@ class QmlTests(unittest.TestCase):
             with patch("apps.native.compat_host.start_catalog_approved") as spawn:
                 spawn.return_value.poll.return_value = None
                 self.assertFalse(self.host.confirmLaunch())
-                self.assertTrue(self.host.prepareLaunch(app_id))
+                self.click("compatPlan0")
                 settled()
                 self.assertEqual(self.host.plan["engine"], "java")
                 spawn.assert_not_called()
+                QTest.keyClick(self.window, Qt.Key.Key_Escape)
+                QTest.qWait(100)
+                self.assertEqual(self.host.plan, {})
+                self.click("compatPlan0")
+                settled()
+                self.assertEqual(self.host.plan["engine"], "java")
                 self.assertTrue(self.host.confirmLaunch())
                 self.assertFalse(self.host.confirmLaunch())
                 spawn.assert_called_once()

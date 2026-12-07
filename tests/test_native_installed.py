@@ -31,6 +31,8 @@ class InstalledNativeTests(unittest.TestCase):
             self.assertFalse((layout.bundle / "apps/native/tests").exists())
             self.assertTrue((layout.bundle / "apps/compat/core.py").is_file())
             self.assertTrue((layout.bundle / "apps/native/qml/FilesCompatDialog.qml").is_file())
+            self.assertTrue((layout.bundle / "apps/native/qml/CompatCenter.qml").is_file())
+            self.assertTrue((layout.bundle / "apps/native/compat_center.py").is_file())
             self.assertFalse((layout.bundle / "apps/compat/tests").exists())
             self.assertIn(str(layout.bundle).encode(), payloads["task-manager"])
             before = session.recorded(session.signature(layout.bundle))
