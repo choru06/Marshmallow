@@ -65,4 +65,3 @@ def report_copy_text(report, expected, ready):
     if ready is not True or not isinstance(report, str) or not report or expected != report:
         return None
     return report
-
