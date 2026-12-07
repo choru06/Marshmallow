@@ -2192,10 +2192,22 @@ class QmlTests(unittest.TestCase):
         self.assertEqual(field.property("text"), "1,920 × 1,080")
         QTest.keyClick(self.window, Qt.Key.Key_Return)
         QTest.qWait(30)
-        self.assertEqual(self.item("result").property("text"), "2073600")
+        self.assertEqual(self.item("result").property("text"), "2,073,600")
         self.assertEqual(self.host.calculationHistory[0]["expression"], "1,920 × 1,080")
         self.click("copy")
         self.assertEqual(self.app.clipboard().text(), "2073600")
+        self.assertEqual(self.host.calculationHistory[0]["answer"], "2073600")
+        field.setProperty("cursorPosition", len(field.property("text")))
+        self.click("key+")
+        self.assertEqual(field.property("text"), "2073600+")
+        self.assertEqual(self.item("result").property("text"), "—")
+        self.click("openCalculationHistory")
+        self.assertEqual(self.item("historyResult0").property("text"), "= 2,073,600")
+        self.click("historyCopy0")
+        self.assertEqual(self.app.clipboard().text(), "2073600")
+        self.click("historyAnswer0")
+        QTest.qWait(150)
+        self.assertEqual(field.property("text"), "2073600")
         field.setProperty("text", "1,2")
         field.forceActiveFocus()
         QTest.keyClick(self.window, Qt.Key.Key_Return)
@@ -3429,6 +3441,90 @@ class QmlTests(unittest.TestCase):
         self.assertEqual(self.window.property("noteId"), note["id"])
         self.assertFalse(self.warnings, self.warnings)
 
+    def test_confirmation_actions_reflow_without_losing_focus(self):
+        from PySide6.QtCore import QObject
+        self.load("gallery", appearance_settings={"textScale": 1.3})
+        self.click("tabDialogs")
+        self.click("openConfirm")
+        dialog = self.window.findChild(QObject, "galleryConfirmDialog")
+        dialog.setProperty("cancelText", "저장하지 않고 이동")
+        dialog.setProperty("confirmationText", "변경 사항 저장하기")
+        QTest.qWait(50)
+        cancel = self.item("cancelButton")
+        confirm = self.item("confirmButton")
+
+        def verify_targets():
+            for button in (cancel, confirm):
+                self.assertGreaterEqual(button.width(), 48)
+                self.assertGreaterEqual(button.height(), 48)
+                self.assertGreaterEqual(button.width() + 1, button.property("implicitWidth"))
+
+        # At narrow width the full labels do not fit side by side.
+        self.assertGreater(confirm.y(), cancel.y())
+        verify_targets()
+        self.assertTrue(cancel.property("activeFocus"))
+        self.window.resize(800, 700)
+        QTest.qWait(50)
+        self.assertAlmostEqual(confirm.y(), cancel.y(), delta=1)
+        self.assertGreater(confirm.x(), cancel.x())
+        verify_targets()
+        self.assertTrue(cancel.property("activeFocus"))
+        self.window.resize(320, 700)
+        QTest.qWait(50)
+        self.assertGreater(confirm.y(), cancel.y())
+        self.assertTrue(cancel.property("activeFocus"))
+        QTest.keyClick(self.window, Qt.Key.Key_Escape)
+        QTest.qWait(50)
+        self.assertEqual(self.window.property("statusText"), "취소했습니다.")
+        self.assertTrue(self.item("openConfirm").property("activeFocus"))
+        self.assertFalse(self.warnings, self.warnings)
+
+    def test_button_checked_hover_and_keyboard_focus_are_distinct(self):
+        from PySide6.QtQml import QQmlProperty
+
+        self.load("gallery", appearance_settings={"highContrast": True})
+        button = self.item("sampleNormalButton")
+        primary = self.item("samplePrimaryButton")
+        button.setProperty("checkable", True)
+        def verify_border(control, width, role):
+            face = control.property("background")
+            self.assertEqual(QQmlProperty.read(face, "border.width"), width)
+            if width:
+                color = QQmlProperty.read(face, "border.color").name()
+                self.assertEqual(color.upper(), self.host.theme[role].upper())
+                self.assertGreaterEqual(contrast(color, face.property("color").name()), 7)
+
+        field = self.item("sampleField")
+        field.forceActiveFocus()
+        self.assertFalse(button.property("checked"))
+        verify_border(button, 0, "accent")
+        # Use actual native keyboard activation, then move focus away.
+        button.forceActiveFocus(Qt.FocusReason.TabFocusReason)
+        QTest.keyClick(self.window, Qt.Key.Key_Space)
+        self.assertTrue(button.property("checked"))
+        verify_border(button, 2, "accent")
+        field.forceActiveFocus()
+        verify_border(button, 1, "accent")
+        self.assertEqual(button.property("contentInk").name().upper(), self.host.theme["accent"].upper())
+        button.setProperty("enabled", False)
+        verify_border(button, 1, "muted")
+        self.assertTrue(button.property("checked"))
+        button.setProperty("enabled", True)
+        button.forceActiveFocus(Qt.FocusReason.TabFocusReason)
+        QTest.keyClick(self.window, Qt.Key.Key_Return)
+        self.assertFalse(button.property("checked"))
+        field.forceActiveFocus()
+        verify_border(button, 0, "accent")
+        # Primary actions previously had no hover paint at all.
+        point = primary.mapToScene(primary.boundingRect().center())
+        QTest.mouseMove(self.window, QPoint(round(point.x()), round(point.y())))
+        QTest.qWait(50)
+        self.assertTrue(primary.property("hovered"))
+        verify_border(primary, 1, "onAccent")
+        primary.forceActiveFocus(Qt.FocusReason.TabFocusReason)
+        verify_border(primary, 2, "onAccent")
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_keyboard_activation_focus_and_high_contrast_fallback(self):
         self.load("gallery", appearance_settings={"highContrast": True, "colorMode": "custom",
             "customTint": "#777777", "customAccent": "#888888"})
@@ -3459,6 +3555,53 @@ class QmlTests(unittest.TestCase):
         QTest.qWait(50)
         self.assertTrue(origin.property("activeFocus"), "Esc restores the opener")
         self.assertEqual(self.window.property("statusText"), "취소했습니다.")
+        self.assertFalse(self.warnings, self.warnings)
+
+    def assert_selection_palette(self, control):
+        theme = self.host.theme
+        minimum = 7 if theme["highContrast"] else 4.5
+        background = control.property("selectionColor").name()
+        foreground = control.property("selectedTextColor").name()
+        self.assertEqual(background.upper(), theme["accent"].upper())
+        self.assertEqual(foreground.upper(), theme["onAccent"].upper())
+        self.assertGreaterEqual(contrast(background, theme["view"]), minimum)
+        self.assertGreaterEqual(contrast(foreground, background), minimum)
+
+    def test_field_selection_visible_across_live_themes(self):
+        self.load("gallery")
+        field = self.item("sampleField")
+        field.setProperty("text", "한글 ABC")
+        field.forceActiveFocus()
+        self.shortcut(Qt.Key.Key_A)
+        for flavour in FLAVOURS:
+            for dark in (False, True):
+                self.assertTrue(self.host.selectTheme(flavour, dark, 16, True))
+                QTest.qWait(30)
+                self.assert_selection_palette(field)
+                self.assertEqual(field.property("selectedText"), "한글 ABC")
+        self.host._appearance_settings.update(highContrast=True, colorMode="custom",
+                                              customAccent="#888888", customTint="#777777")
+        self.assertTrue(self.host.selectTheme("Mint", True, 16, True))
+        QTest.qWait(30)
+        self.assertTrue(self.host.theme["highContrast"])
+        self.assert_selection_palette(field)
+        self.assertEqual(field.property("selectedText"), "한글 ABC")
+        self.assertFalse(self.warnings, self.warnings)
+
+    def test_note_body_selection_visible_in_high_contrast(self):
+        self.load("notes", appearance_settings={"highContrast": True})
+        self.click("newNote")
+        body = self.item("noteBody")
+        body.setProperty("text", "한글 메모")
+        body.forceActiveFocus()
+        self.shortcut(Qt.Key.Key_A)
+        self.assert_selection_palette(body)
+        self.assertEqual(body.property("selectedText"), "한글 메모")
+        self.assertTrue(self.host.selectTheme("Cream", True, 16, True))
+        QTest.qWait(30)
+        self.assert_selection_palette(body)
+        self.assertEqual(body.property("selectedText"), "한글 메모")
+        self.click("discardNote")
         self.assertFalse(self.warnings, self.warnings)
 
     def test_gallery(self):
