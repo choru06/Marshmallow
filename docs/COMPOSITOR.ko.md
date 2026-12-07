@@ -69,6 +69,25 @@ compositor/
 
 ## 빌드와 실행
 
+### 실행 중 설정 적용
+
+기본 **Super+Shift+R** 또는 `reload-config` 바인딩으로 시작 때 선택한 `--config` 파일
+(없으면 기본 경로)을 다시 읽습니다. 읽기와 TOML 파싱은 한 개의 백그라운드 작업에서
+처리하며 중복 요청을 합칩니다. 파일 읽기·파싱·XKB 키맵 생성에 실패하거나 파일이 사라지면
+현재 설정을 유지합니다. 일반 파일 심볼릭 링크는 지원하고, FIFO·장치·디렉터리와 1 MiB
+초과 파일은 거절합니다. 잠금 중 새 요청을 받지 않으며 이미 요청한 결과는 잠금 해제와
+눌린 키·포인터·터치 grab 종료를 기다린 뒤 적용합니다.
+
+키보드 배열·반복 설정, 바인딩, 드래그 스냅과 창 작업 공간 제어 설정을 적용합니다.
+반복 값만 바뀌면 키맵을 다시 만들지 않습니다. `autostart`는 다음 시작에 사용할 데이터만
+바꾸며 프로그램을 다시 실행하지 않습니다. 출력·백엔드 선택은 재시작이 필요합니다.
+실제 키맵 교체는 XKB의 Caps Lock·Num Lock·현재 배열 상태를 초기화할 수 있습니다.
+적용 결과와 오류는 기존 컴포지터 로그에 남습니다. `repeat_rate` 범위는 0~1000 Hz
+(0은 반복 없음), `repeat_delay`는 0~60000 ms이며 NUL이 포함된 XKB 문자열은 거절합니다.
+
+활성화 토큰, 패널 매핑과 리사이즈 응답의 개선·비교 근거·검증 범위는
+[입력·상태 품질 개선 기록](COMPOSITOR-INTERACTION-QUALITY.ko.md)을 확인하세요.
+
 ```sh
 ~/.cargo/bin/cargo build --locked --manifest-path compositor/Cargo.toml \
     --target-dir ~/.cache/mm-compositor-target -j4

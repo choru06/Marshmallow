@@ -2,6 +2,7 @@
 //! Marshmallow compositor, stage 0: a Smithay-based floating Wayland
 //! compositor that runs nested (winit) or headless.
 
+mod activation;
 mod backend;
 mod cli;
 mod config;
@@ -9,10 +10,14 @@ mod grabs;
 mod handlers;
 mod input;
 mod render;
+mod reload;
 mod shell;
 mod spawn;
 mod state;
 mod wm;
+
+#[cfg(test)]
+mod test_support;
 
 use std::{io::IsTerminal, process::ExitCode, time::Duration};
 
@@ -104,6 +109,7 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
         config,
         socket: options.socket.clone(),
     })?;
+    state.config_path = config_path;
 
     match winit_events {
         Some(events) => backend::winit::register(&mut state, events, &handle)?,

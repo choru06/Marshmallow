@@ -29,6 +29,28 @@
 | `src/handlers/lock.rs`, `src/backend/mod.rs`의 `locked` 시점 | ext-session-lock-v1 XML(`locked`는 일반 내용이 더 보이지 않을 때 보냄, 잠금 클라이언트가 죽어도 잠금 유지) |
 | `src/shell.rs`, `src/config.rs`, `src/cli.rs`, `src/spawn.rs`, `src/backend/headless.rs`, `tests/headless.rs` | 위 규칙과 Smithay 0.7 API 문서 |
 
+## 입력·수명·설정 개선의 근거
+
+`activation.rs`, `handlers/activation.rs`, `reload.rs`와 입력·layer·resize 정책 및
+회귀 테스트는 이 프로젝트에서 작성했습니다. Niri·Sway·Hyprland·KWin은 공식 기능
+문서로 비교했으며 구현 코드를 복사하지 않았습니다. 비교와 범위는
+[`docs/COMPOSITOR-INTERACTION-QUALITY.ko.md`](../docs/COMPOSITOR-INTERACTION-QUALITY.ko.md)에 기록합니다.
+
+API와 상태 수명은 Smithay **v0.7.0**의 고정 커밋
+`a166cf4c94b5aedc332a65aa1dd753e8148829c3`(MIT)에서 확인했습니다.
+
+- `src/wayland/xdg_activation/mod.rs`: 토큰은 명시적으로 제거해야 하며 source surface는 선택 사항입니다.
+- `src/wayland/shell/wlr_layer/{mod.rs,handlers.rs}`, `src/desktop/wayland/layer.rs`:
+  configure 상태와 실제 버퍼 매핑은 컴포지터가 구분해야 합니다.
+- `src/wayland/shell/xdg/mod.rs`: `current_serial`은 해당 commit에 적용된 configure를 나타냅니다.
+- `src/input/{pointer,keyboard,touch}/`: implicit grab 확인, 키맵 교체의 실패 시점과 입력 정리 API.
+
+프로토콜 동작의 근거는 upstream
+[xdg-shell XML](https://gitlab.freedesktop.org/wayland/wayland-protocols/-/blob/main/stable/xdg-shell/xdg-shell.xml),
+[xdg-activation XML](https://gitlab.freedesktop.org/wayland/wayland-protocols/-/blob/main/staging/xdg-activation/xdg-activation-v1.xml),
+[wlr-layer-shell XML](https://gitlab.freedesktop.org/wlroots/wlr-protocols/-/blob/master/unstable/wlr-layer-shell-unstable-v1.xml)입니다.
+기존 Smithay 유래 핸들러의 MIT 고지는 유지합니다.
+
 ## 클린룸 구현
 
 아직 없습니다. GPL-2.0-only이거나 라이선스가 불분명한 프로젝트의 동작이 필요해지면 그 소스를 열지 않고 명세·문서·실행 관찰만으로 `docs/`에 평문 동작 명세를 쓴 뒤 그 명세로 구현하고, 여기에 "clean-room"과 근거 문서를 기록합니다. 이 작업 중 labwc 소스는 읽지 않았습니다.

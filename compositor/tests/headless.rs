@@ -77,6 +77,9 @@ const TIMEOUT: Duration = Duration::from_secs(10);
 
 static NEXT_ID: AtomicU32 = AtomicU32::new(0);
 
+#[path = "headless/activation.rs"]
+mod activation;
+
 /// A compositor process on a private XDG_RUNTIME_DIR; killed on drop.
 struct Compositor {
     child: Child,
@@ -160,6 +163,9 @@ struct Client {
     shm: Option<WlShm>,
     seat: Option<WlSeat>,
     keyboard: Option<WlKeyboard>,
+    activation: Option<activation::XdgActivationV1>,
+    activation_tokens: Vec<String>,
+    keyboard_enter_serial: Option<u32>,
     wm_base: Option<XdgWmBase>,
     layer_shell: Option<ZwlrLayerShellV1>,
     lock_manager: Option<ExtSessionLockManagerV1>,
@@ -237,6 +243,7 @@ impl Dispatch<WlRegistry, ()> for Client {
             "wl_compositor" => state.compositor = Some(registry.bind(name, version.min(6), qh, ())),
             "wl_shm" => state.shm = Some(registry.bind(name, 1, qh, ())),
             "wl_seat" => state.seat = Some(registry.bind(name, version.min(7), qh, ())),
+            "xdg_activation_v1" => state.activation = Some(registry.bind(name, 1, qh, ())),
             "xdg_wm_base" => state.wm_base = Some(registry.bind(name, version.min(5), qh, ())),
             "zwlr_layer_shell_v1" => state.layer_shell = Some(registry.bind(name, version.min(4), qh, ())),
             "wl_output" => state.output = Some(registry.bind(name, version.min(4), qh, ())),
@@ -262,7 +269,10 @@ impl Dispatch<WlSeat, ()> for Client {
 impl Dispatch<WlKeyboard, ()> for Client {
     fn event(state: &mut Self, _: &WlKeyboard, event: wl_keyboard::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
         match event {
-            wl_keyboard::Event::Enter { surface, .. } => state.keyboard_focus = Some(surface),
+            wl_keyboard::Event::Enter { surface, serial, .. } => {
+                state.keyboard_focus = Some(surface);
+                state.keyboard_enter_serial = Some(serial);
+            }
             wl_keyboard::Event::Leave { .. } => state.keyboard_focus = None,
             _ => {}
         }

@@ -1,0 +1,243 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Explicit config reloads: bounded background reads and atomic application.
+
+use std::{
+    path::PathBuf,
+    sync::mpsc::{self, Receiver, TryRecvError},
+};
+
+use tracing::{debug, info, warn};
+
+use crate::{config::{self, Config, ConfigError}, state::State};
+
+/// Only one read/parse job may exist at a time. Repeated shortcuts coalesce;
+/// a slow file system cannot create unbounded workers or stall input dispatch.
+#[derive(Default)]
+pub struct ReloadTask {
+    receiver: Option<Receiver<Result<Config, ConfigError>>>,
+}
+
+impl ReloadTask {
+    pub fn request(&mut self, path: PathBuf) -> std::io::Result<bool> {
+        if self.receiver.is_some() {
+            return Ok(false);
+        }
+        let (sender, receiver) = mpsc::sync_channel(1);
+        let _worker = std::thread::Builder::new().name("mm-config-read".into()).spawn(move || {
+            let _ = sender.send(config::load_existing(&path));
+        })?;
+        self.receiver = Some(receiver);
+        Ok(true)
+    }
+
+    fn poll(&mut self) -> Option<Result<Config, ConfigError>> {
+        let result = match self.receiver.as_ref()?.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Empty) => return None,
+            Err(TryRecvError::Disconnected) => Err(ConfigError::Read("reload worker stopped".into())),
+        };
+        self.receiver = None;
+        Some(result)
+    }
+}
+
+impl State {
+    pub fn request_config_reload(&mut self) {
+        if self.lock.is_locked() {
+            return;
+        }
+        let Some(path) = self.config_path.clone() else {
+            warn!("cannot reload config: no config path is available");
+            return;
+        };
+        match self.config_reload.request(path) {
+            Ok(true) => info!("config reload requested"),
+            Ok(false) => debug!("config reload already pending"),
+            Err(err) => warn!(%err, "cannot start config reload; keeping current config"),
+        }
+    }
+
+    /// Called after dispatch. A result waits until lock/grab/held-key activity
+    /// is over so changing a keymap cannot split an input interaction.
+    pub fn poll_config_reload(&mut self) {
+        if self.lock.is_locked()
+            || self.seat.get_keyboard().is_some_and(|keyboard|
+                keyboard.is_grabbed() || !keyboard.pressed_keys().is_empty())
+            || self.seat.get_pointer().is_some_and(|pointer| pointer.is_grabbed())
+            || self.seat.get_touch().is_some_and(|touch| touch.is_grabbed())
+        {
+            return;
+        }
+        let Some(result) = self.config_reload.poll() else {
+            return;
+        };
+        match result.and_then(|config| self.apply_config(config)) {
+            Ok(()) => info!("config reloaded; autostart remains startup-only"),
+            Err(err) => warn!(%err, "config reload rejected; keeping current config"),
+        }
+    }
+
+    fn apply_config(&mut self, config: Config) -> Result<(), ConfigError> {
+        let keyboard = self.seat.get_keyboard()
+            .ok_or_else(|| ConfigError::Keyboard("seat has no keyboard".into()))?;
+        if !self.config.keyboard.same_keymap(&config.keyboard) {
+            // Smithay builds the new keymap before changing any keyboard
+            // state. This is the last fallible step before config publication.
+            keyboard.set_xkb_config(self, config.keyboard.xkb_config())
+                .map_err(|err| ConfigError::Keyboard(err.to_string()))?;
+        }
+        let old_repeat = (self.config.keyboard.repeat_rate.unwrap_or(25),
+            self.config.keyboard.repeat_delay.unwrap_or(200));
+        let new_repeat = (config.keyboard.repeat_rate.unwrap_or(25),
+            config.keyboard.repeat_delay.unwrap_or(200));
+        if old_repeat != new_repeat {
+            keyboard.change_repeat_info(new_repeat.0, new_repeat.1);
+        }
+        let membership_changed = self.config.workspace_window_control != config.workspace_window_control;
+        self.config = config;
+        // No spawn call here: reloading autostart data never launches programs.
+        if membership_changed {
+            self.refresh_membership_subscribers();
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{config::Action, state::LockState, test_support::TestServer};
+    use std::{fs, sync::atomic::{AtomicUsize, Ordering}, time::{Duration, Instant}};
+
+    static NEXT_FILE: AtomicUsize = AtomicUsize::new(0);
+
+    struct ConfigFile { directory: PathBuf, path: PathBuf }
+
+    impl ConfigFile {
+        fn new(text: &str) -> Self {
+            let directory = std::env::temp_dir().join(format!("mm-reload-{}-{}",
+                std::process::id(), NEXT_FILE.fetch_add(1, Ordering::Relaxed)));
+            fs::create_dir(&directory).unwrap();
+            let path = directory.join("config.toml");
+            fs::write(&path, text).unwrap();
+            Self { directory, path }
+        }
+    }
+
+    impl Drop for ConfigFile {
+        fn drop(&mut self) { let _ = fs::remove_dir_all(&self.directory); }
+    }
+
+    fn finish_reload(server: &mut TestServer) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while server.state.config_reload.receiver.is_some() {
+            server.pump();
+            assert!(Instant::now() < deadline, "reload did not complete");
+        }
+    }
+
+    #[test]
+    fn reload_action_applies_bindings_and_repeat_without_replacing_the_keymap() {
+        let file = ConfigFile::new("drag_snap = false\n[ keyboard ]\nrepeat_rate = 37\nrepeat_delay = 450\n\
+            [[binding]]\nkeys = 'Alt+F5'\naction = 'reload-config'");
+        let mut server = TestServer::new();
+        let mut client = server.connect();
+        let keymaps_before = client.data.keymap_events;
+        server.state.config_path = Some(file.path.clone());
+        server.state.run_action(Action::ReloadConfig);
+        finish_reload(&mut server);
+        server.roundtrip(&mut client);
+        assert!(!server.state.config.drag_snap);
+        assert_eq!(client.data.keyboard_repeat, Some((37, 450)));
+        assert_eq!(client.data.keymap_events, keymaps_before);
+        let combo = config::parse_combo("Alt+F5").unwrap();
+        assert_eq!(config::find_binding(&server.state.config.bindings, combo.modifiers, &[combo.keysym])
+            .map(|binding| &binding.action), Some(&Action::ReloadConfig));
+    }
+
+    #[test]
+    fn invalid_xkb_keeps_the_entire_previous_config_and_keyboard() {
+        let file = ConfigFile::new("drag_snap = false\nworkspace_window_control = true\n\
+            [keyboard]\nlayout = 'mm_no_such_layout_03849'\nrepeat_rate = 99");
+        let mut server = TestServer::new();
+        let mut client = server.connect();
+        let previous = server.state.config.clone();
+        let previous_repeat = client.data.keyboard_repeat;
+        let previous_keymaps = client.data.keymap_events;
+        server.state.config_path = Some(file.path.clone());
+        server.state.run_action(Action::ReloadConfig);
+        finish_reload(&mut server);
+        server.roundtrip(&mut client);
+        assert_eq!(server.state.config, previous);
+        assert_eq!(client.data.keyboard_repeat, previous_repeat);
+        assert_eq!(client.data.keymap_events, previous_keymaps);
+    }
+
+    #[test]
+    fn malformed_or_deleted_reload_file_preserves_active_settings() {
+        let file = ConfigFile::new("drag_snap = false");
+        let mut server = TestServer::new();
+        server.state.config_path = Some(file.path.clone());
+        server.state.run_action(Action::ReloadConfig);
+        finish_reload(&mut server);
+        let previous = server.state.config.clone();
+        assert!(!previous.drag_snap);
+        fs::write(&file.path, "[broken TOML").unwrap();
+        server.state.run_action(Action::ReloadConfig);
+        finish_reload(&mut server);
+        assert_eq!(server.state.config, previous);
+        fs::remove_file(&file.path).unwrap();
+        server.state.run_action(Action::ReloadConfig);
+        finish_reload(&mut server);
+        assert_eq!(server.state.config, previous);
+        assert_eq!(config::load(&file.path), Ok(Config::default()), "startup still permits a missing file");
+    }
+
+    #[test]
+    fn successful_reload_never_runs_autostart_commands() {
+        let file = ConfigFile::new("");
+        let marker = file.directory.join("must-not-exist");
+        fs::write(&file.path, format!("drag_snap = false\nautostart = [['touch', '{}']]", marker.display())).unwrap();
+        let mut server = TestServer::new();
+        server.state.config_path = Some(file.path.clone());
+        server.state.run_action(Action::ReloadConfig);
+        finish_reload(&mut server);
+        assert!(!server.state.config.drag_snap);
+        assert_eq!(server.state.config.autostart.len(), 1);
+        assert!(!marker.exists(), "config reload must not start or restart processes");
+    }
+
+    #[test]
+    fn repeated_requests_share_one_job_and_can_retry_after_completion() {
+        let file = ConfigFile::new("drag_snap = false");
+        let mut task = ReloadTask::default();
+        assert!(task.request(file.path.clone()).unwrap());
+        for _ in 0..20 { assert!(!task.request(file.path.clone()).unwrap()); }
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let result = loop {
+            if let Some(result) = task.poll() { break result; }
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(1));
+        };
+        assert!(!result.unwrap().drag_snap);
+        assert!(task.request(file.path.clone()).unwrap());
+    }
+
+    #[test]
+    fn in_flight_reload_waits_for_unlock_and_keeps_consumed_key_releases() {
+        let file = ConfigFile::new("drag_snap = false");
+        let mut server = TestServer::new();
+        let consumed_key = smithay::input::keyboard::Keycode::new(27);
+        server.state.suppressed_keys.push(consumed_key);
+        server.state.config_path = Some(file.path.clone());
+        server.state.run_action(Action::ReloadConfig);
+        server.state.lock = LockState::Locked;
+        server.state.poll_config_reload();
+        assert!(server.state.config.drag_snap);
+        assert!(server.state.config_reload.receiver.is_some());
+        server.state.lock = LockState::Unlocked;
+        finish_reload(&mut server);
+        assert!(!server.state.config.drag_snap);
+        assert_eq!(server.state.suppressed_keys, vec![consumed_key]);
+    }
+}

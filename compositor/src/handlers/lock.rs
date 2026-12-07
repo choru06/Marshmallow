@@ -23,6 +23,7 @@ impl SessionLockHandler for State {
 
     fn lock(&mut self, confirmation: SessionLocker) {
         info!("session lock requested");
+        self.invalidate_activation_tokens();
         // `locked` is sent by `render_frame` once a locked frame is shown.
         self.clear_drag_snap();
         self.lock = LockState::Pending(confirmation);
@@ -33,6 +34,7 @@ impl SessionLockHandler for State {
 
     fn unlock(&mut self) {
         info!("session unlocked");
+        self.invalidate_activation_tokens();
         self.lock = LockState::Unlocked;
         self.lock_surface = None;
         self.needs_redraw = true;

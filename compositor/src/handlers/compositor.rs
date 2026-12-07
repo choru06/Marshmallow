@@ -98,6 +98,12 @@ impl CompositorHandler for State {
         self.handle_resize_commit(surface);
         self.needs_redraw = true;
     }
+
+    fn destroyed(&mut self, surface: &WlSurface) {
+        // Smithay detaches subsurfaces after this callback. Layer cleanup must
+        // still be able to recognize descendants when it cancels their grabs.
+        self.remove_layer_surface(surface);
+    }
 }
 delegate_compositor!(State);
 
