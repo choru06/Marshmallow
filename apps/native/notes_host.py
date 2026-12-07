@@ -4,10 +4,7 @@ from PySide6.QtCore import Property, QUrl, Signal, Slot
 from pathlib import Path
 from .host import AppHost
 from .notes_store import NotesStore, NotesError, data_path
-from .notes_backup import export_notes, import_notes
-from .notes_documents import export_document, import_document
 from .notes_drafts import DraftStore
-from .notes_preview import render_preview
 
 
 MESSAGES = {
@@ -135,24 +132,34 @@ class NotesHost(AppHost):
 
     @Slot(QUrl, result="QVariantMap")
     def exportNotes(self, url):
+        from .notes_backup import export_notes
+
         return self._local_file(export_notes, url)
 
     @Slot(QUrl, result="QVariantMap")
     def importNotes(self, url):
+        from .notes_backup import import_notes
+
         return self._local_file(import_notes, url)
 
     @Slot(QUrl, str, "QVariant", result="QVariantMap")
     def exportNoteDocument(self, url, note_id, revision):
+        from .notes_documents import export_document
+
         if type(revision) is float and revision.is_integer() and 0 <= revision <= 2**53-1:
             revision = int(revision)
         return self._local_file(export_document, url, note_id, revision)
 
     @Slot(QUrl, result="QVariantMap")
     def importNoteDocument(self, url):
+        from .notes_documents import import_document
+
         return self._local_file(import_document, url)
 
     @Slot(str, result="QVariantMap")
     def previewMarkdown(self, body):
+        from .notes_preview import render_preview
+
         return self._call(render_preview, body)
 
     @Property(bool, constant=True)

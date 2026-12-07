@@ -2224,6 +2224,59 @@ class QmlTests(unittest.TestCase):
                     self.assertEqual(host.theme["gpuMaterialAllowed"], ready)
                     host.deleteLater()
 
+    def test_notes_optional_helpers_load_only_on_first_use(self):
+        import subprocess
+        import sys
+        # Fresh interpreter: other tests explicitly import these helpers.
+        script = """
+import sys
+import tempfile
+from pathlib import Path
+from PySide6.QtCore import QUrl
+from PySide6.QtGui import QGuiApplication
+from apps.native.host import make_host
+
+app = QGuiApplication([])
+optional = {"apps.native.notes_backup", "apps.native.notes_documents",
+            "apps.native.notes_files", "apps.native.notes_preview"}
+def loaded():
+    return optional.intersection(sys.modules)
+
+with tempfile.TemporaryDirectory() as directory:
+    root = Path(directory)
+    host = make_host("notes", notes_path=root / "notes.sqlite3",
+                     appearance_settings={"fontChoice": "system"})
+    try:
+        assert host.notesAvailable and host.draftAvailable
+        assert not loaded(), loaded()
+        saved = host.saveNote("", 0, "Title", "Body")
+        assert saved["ok"], saved
+        note = saved["value"]
+        assert host.listNotes("", False)["ok"]
+        assert host.readNote(note["id"])["ok"]
+        assert host.checkpointDraft("Draft", "Unsaved")["ok"]
+        assert host.clearDraft()["ok"]
+        assert not loaded(), loaded()
+        preview = host.previewMarkdown("**bold**")
+        assert preview["ok"] and "bold" in preview["value"], preview
+        assert loaded() == {"apps.native.notes_preview"}, loaded()
+        backup = QUrl.fromLocalFile(str(root / "backup.json"))
+        assert host.exportNotes(backup)["ok"]
+        assert host.importNotes(backup)["ok"]
+        assert loaded() == {"apps.native.notes_preview", "apps.native.notes_backup",
+                            "apps.native.notes_files"}, loaded()
+        document = QUrl.fromLocalFile(str(root / "note.md"))
+        assert host.exportNoteDocument(document, note["id"], note["revision"])["ok"]
+        assert host.importNoteDocument(document)["ok"]
+        assert loaded() == optional, loaded()
+    finally:
+        host.close_store()
+"""
+        root = Path(__file__).resolve().parents[3]
+        result = subprocess.run([sys.executable, "-B", "-c", script], cwd=root,
+                                capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_calculator_intents_are_not_loaded_by_gallery_startup(self):
         import subprocess
         import sys

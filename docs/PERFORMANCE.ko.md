@@ -1083,3 +1083,25 @@ material_opacity를 동일 배경에서 중복 계산하지 않는다. 호스트
 python3 -B -m unittest apps.native.tests.test_core -v
 QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software python3 -B -m unittest apps.native.tests.test_qml.QmlTests.test_material_bounds_reuse_only_identical_color_snapshot -v
 ```
+
+
+## 메모 앱의 선택 기능 모듈 지연 로딩
+
+일반 편집/검색 시작 경로에서 백업, 문서 입출력 및 Markdown
+미리보기 모듈을 가져오지 않는다. 각각 기존 Slot에서 최초 호출 시
+가져오며 Python의 모듈 캐시를 그대로 이용한다. 저장소와 초안 복구는
+기존처럼 즉시 초기화한다. 실제 작업의 로컬 경로 검사, 원자적 파일
+게시, 본문 검증 및 HTML 안전 경계는 변경하지 않는다.
+
+로컬 Python에서 메모 저장소/호스트 공통 표준 라이브러리 임포트 이후,
+지연되는 string 및 html.parser 계열 의존성만 별도로 측정했다.
+42개 격리 인터프리터(-I -S -B, 21회 교차)의 중앙값은 eager
+3.674101ms, 생략 경로 0.000762ms였다. 이는 표준 라이브러리
+임포트 구간만의 측정이며 실제 NotesHost, SQLite 초기화 및 Qt
+렌더링은 포함하지 않는다. PySide6가 없는 환경에서는 실제 앱
+시작 검증을 할 수 없으므로 첫 사용과 복구를 함께 확인하는 새
+subprocess 회귀 테스트를 추가했다.
+
+```sh
+QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software python3 -B -m unittest apps.native.tests.test_qml.QmlTests.test_notes_optional_helpers_load_only_on_first_use -v
+```
