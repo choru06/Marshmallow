@@ -1,4 +1,5 @@
 """Cancellable regular-file copy with exclusive publication on Linux."""
+import errno
 import os
 import stat
 import uuid
@@ -17,6 +18,73 @@ class CopyCancelled(RuntimeError):
 def check_cancel(cancel):
     if cancel.is_set():
         raise CopyCancelled('copy cancelled')
+
+
+def _copy_range(src, out, done, end, cancel, progress):
+    while done < end:
+        check_cancel(cancel)
+        chunk = os.read(src, min(CHUNK, end - done))
+        if not chunk:
+            raise ValueError('source shortened')
+        view = memoryview(chunk)
+        while view:
+            check_cancel(cancel)
+            written = os.write(out, view)
+            if written <= 0:
+                raise OSError('short write')
+            view = view[written:]
+            done += written
+            if progress is not None:
+                progress(done)
+    return done
+
+
+def _data_range(src, offset, size):
+    try:
+        start = os.lseek(src, offset, os.SEEK_DATA)
+    except OSError as error:
+        if error.errno != errno.ENXIO:
+            raise
+        # No more allocated data, including an entirely sparse file.
+        return size, size
+    end = os.lseek(src, start, os.SEEK_HOLE)
+    if not offset <= start < end <= size:
+        raise ValueError('source extent changed')
+    return start, end
+
+
+def _copy_payload(src, out, before, cancel, progress):
+    size = before.st_size
+    done = 0
+    # Ordinary dense files keep the existing streaming path. Only try extent
+    # queries when the source reports fewer allocated bytes than logical size.
+    if (before.st_blocks * 512 < size and hasattr(os, 'SEEK_DATA')
+            and hasattr(os, 'SEEK_HOLE')):
+        while done < size:
+            check_cancel(cancel)
+            try:
+                start, end = _data_range(src, done, size)
+            except OSError as error:
+                if error.errno not in (errno.EINVAL, errno.EOPNOTSUPP, errno.ENOSYS):
+                    raise
+                # An unsupported query may have moved the source offset.
+                # Resume the ordinary copy at the last committed logical byte.
+                os.lseek(src, done, os.SEEK_SET)
+                os.lseek(out, done, os.SEEK_SET)
+                break
+            os.lseek(src, start, os.SEEK_SET)
+            if start > done:
+                os.lseek(out, start, os.SEEK_SET)
+                done = start
+                if progress is not None:
+                    progress(done)
+            done = _copy_range(src, out, done, end, cancel, progress)
+        else:
+            check_cancel(cancel)
+            # Seeking alone does not extend a trailing hole or all-hole file.
+            os.ftruncate(out, size)
+            return
+    _copy_range(src, out, done, size, cancel, progress)
 
 
 def copy_file(source, expected, destination, destination_id, cancel, progress=None):
@@ -63,24 +131,7 @@ def copy_file(source, expected, destination, destination_id, cancel, progress=No
                           0o600, dir_fd=stage)
             created = True
             try:
-                remaining = before.st_size
-                done = 0
-                while remaining:
-                    check_cancel(cancel)
-                    chunk = os.read(src, min(CHUNK, remaining))
-                    if not chunk:
-                        raise ValueError('source shortened')
-                    remaining -= len(chunk)
-                    view = memoryview(chunk)
-                    while view:
-                        check_cancel(cancel)
-                        written = os.write(out, view)
-                        if written <= 0:
-                            raise OSError('short write')
-                        view = view[written:]
-                        done += written
-                        if progress is not None:
-                            progress(done)
+                _copy_payload(src, out, before, cancel, progress)
                 if os.read(src, 1) or file_identity(os.fstat(src)) != expected:
                     raise ValueError('source changed')
                 os.fsync(out)
