@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
-"""Usage: python3 -m apps.compat {doctor,budget,inspect,inventory,catalog,prefix,plan,run}."""
+"""Unified Mallow Compat CLI; optional modules load only when requested."""
 import argparse
+from importlib import import_module
 import json
 import sys
 
@@ -13,9 +14,28 @@ from .prefixes import PrefixManager
 from .recipes import DEBUG, GRAPHICS, HUD
 
 
+# Fixed module map, not a user-supplied import path. Keeping imports lazy
+# avoids loading optional diagnostics/backup modules for ordinary launches.
+FEATURES = {
+    "graphics": "inspect and compare graphics DLLs; preview only",
+    "backup": "explicit offline backup and new-prefix restore",
+    "pressure": "one-shot visible cgroup/PSI diagnostics",
+    "energy": "explicit whole-device battery energy measurement",
+    "measurement": "explicit process-set PSS/CPU observation",
+    "scopes": "opt-in systemd user scope launch and accounting",
+}
+
+
 def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] in FEATURES:
+        # The delegated module owns its full parser, validation and exit
+        # status. No shell, fallback, or reinterpretation of arguments.
+        return import_module("." + argv[0], __package__).main(argv[1:])
     parser = argparse.ArgumentParser(description="Mallow Compat — optional app runtime adapters")
     sub = parser.add_subparsers(dest="action", required=True)
+    for name, help_text in FEATURES.items():
+        sub.add_parser(name, help=help_text, add_help=False)
     sub.add_parser("doctor", help="read-only executable discovery")
     budget = sub.add_parser("budget", help="one-shot host memory advisory, no limits applied")
     budget.add_argument("--peak-mib", type=int, help="measured or explicitly estimated incremental peak")
