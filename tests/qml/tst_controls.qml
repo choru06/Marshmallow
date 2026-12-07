@@ -169,8 +169,9 @@ Item {
             reply({ok: true, value: snapshot});
             tryVerify(() => !request.running && card.rows !== null);
             compare(card.rows.length, 2);
+            tryVerify(() => findChild(card, "networkAddressCopy_enp2s0_0") !== null);
             const copy = findChild(card, "networkAddressCopy_enp2s0_0");
-            tryVerify(() => copy !== null && copy.visible && copy.enabled);
+            tryVerify(() => copy.visible && copy.enabled);
             verify(copy.width >= 48 && copy.height >= 48);
             Quickshell.clipboardText = "기존";
             verify(fresh.focusControl(copy.objectName));
