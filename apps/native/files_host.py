@@ -6,7 +6,7 @@ from PySide6.QtCore import Property, Signal, Slot, QTimer
 from PySide6.QtGui import QGuiApplication
 
 from .host import AppHost
-from .files import scan_directory, filter_rows
+from .files import scan_directory, filter_rows, SORT_ORDERS
 from .files_image_preview import load_preview
 from .files_places import PlacesStore, places_path
 
@@ -25,6 +25,7 @@ class FilesHost(AppHost):
         self._rows = []
         self._query = ''
         self._hidden = False
+        self._order = 'name'
         self._error = ''
         self._back = []
         self._forward = []
@@ -107,6 +108,10 @@ class FilesHost(AppHost):
         return self._rows
 
     @Property(str, notify=snapshotChanged)
+    def order(self):
+        return self._order
+
+    @Property(str, notify=snapshotChanged)
     def error(self):
         return self._error
 
@@ -169,7 +174,7 @@ class FilesHost(AppHost):
             self._back = self._back[-100:]
             self._forward = self._forward[-100:]
             self._snapshot = result
-            self._rows = filter_rows(result['rows'], self._query, self._hidden)
+            self._rows = filter_rows(result['rows'], self._query, self._hidden, self._order)
             if previous != self.currentPath:
                 self.pathChanged.emit()
                 self.placesChanged.emit()
@@ -208,8 +213,17 @@ class FilesHost(AppHost):
         query = query[:256]
         if (query, hidden) != (self._query, self._hidden):
             self._query, self._hidden = query, hidden
-            self._rows = filter_rows(self._snapshot['rows'], query, hidden)
+            self._rows = filter_rows(self._snapshot['rows'], query, hidden, self._order)
             self.snapshotChanged.emit()
+
+    @Slot(str, result=bool)
+    def sortFiles(self, order):
+        if self._closed or self.busy or order not in SORT_ORDERS or order == self._order:
+            return False
+        self._order = order
+        self._rows = filter_rows(self._snapshot['rows'], self._query, self._hidden, order)
+        self.snapshotChanged.emit()
+        return True
 
     @Slot(str)
     def activateEntry(self, path):
