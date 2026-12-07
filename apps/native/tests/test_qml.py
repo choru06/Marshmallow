@@ -80,6 +80,41 @@ class QmlTests(unittest.TestCase):
         QTest.mouseClick(self.window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, QPoint(round(p.x()), round(p.y())))
         QTest.qWait(30)
 
+    def test_files_grid_thumbnails_are_lazy_and_invalidated(self):
+        from test_files_blend_preview import fixture
+        from unittest.mock import patch
+        from apps.native.files_image_preview import load_thumbnail
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            for i in range(80):
+                (path / f"{i:03}.blend").write_bytes(fixture())
+            with patch("apps.native.files_host.load_thumbnail", wraps=load_thumbnail) as decode:
+                self.load("files", files_home=path)
+                self.window.resize(640, 760)
+
+                def until(predicate):
+                    for _ in range(250):
+                        if predicate():
+                            return
+                        QTest.qWait(20)
+                    self.assertTrue(predicate(), self.warnings)
+
+                until(lambda: not self.host.busy)
+                self.assertEqual(decode.call_count, 0)
+                self.click("filesViewMode")
+                until(lambda: bool(self.host.thumbnailFor(str(path / "000.blend"))))
+                until(lambda: self.item("filesThumbnail0").property("thumbnailReady"))
+                self.assertLess(decode.call_count, 80)
+                self.assertEqual(self.host.thumbnailFor(str(path / "079.blend")), "")
+                listing = self.item("filesListing")
+                listing.setProperty("contentY", listing.property("contentHeight") - listing.height())
+                until(lambda: bool(self.host.thumbnailFor(str(path / "079.blend"))))
+                self.assertEqual(self.host.thumbnailFor(str(path / "000.blend")), "")
+                self.click("filesViewMode")
+                until(lambda: not self.window.property("gridMode"))
+                self.assertEqual(self.host.thumbnailFor(str(path / "079.blend")), "")
+                self.assertFalse(self.warnings, self.warnings)
+
     def test_files_blend_preview_cached_and_changed(self):
         from test_files_blend_preview import fixture
         with tempfile.TemporaryDirectory() as tmp:

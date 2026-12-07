@@ -10,6 +10,36 @@ MallowWindow {
     height: 620
     readonly property bool gridMode: host.gridMode
     property bool restoringTab: false
+    readonly property bool thumbnailsActive: gridMode && !host.busy && !host.previewBusy
+        && !previewDialog.visible && !showingCompactPlaces && visible
+    function scheduleThumbnails() {
+        if (!listing || !thumbnailTimer) return
+        if (!thumbnailsActive || listing.moving || !listing.visible) {
+            thumbnailTimer.stop()
+            host.clearThumbnailViewport()
+        } else {
+            host.pauseThumbnailViewport()
+            thumbnailTimer.restart()
+        }
+    }
+    function updateThumbnailViewport() {
+        if (!thumbnailsActive || listing.moving || !listing.visible || listing.count === 0
+                || listing.height <= 0 || listing.width <= 0 || listing.cellHeight <= 0) {
+            host.clearThumbnailViewport()
+            return
+        }
+        const columns = Math.max(1, Math.floor(listing.width / 136))
+        const top = Math.max(0, listing.contentY - listing.originY)
+        const first = Math.floor(top / listing.cellHeight) * columns
+        const end = Math.ceil((top + listing.height) / listing.cellHeight) * columns - 1
+        host.setThumbnailViewport(first, Math.min(listing.count - 1, end))
+    }
+    onThumbnailsActiveChanged: scheduleThumbnails()
+    Timer {
+        id: thumbnailTimer
+        interval: 90
+        onTriggered: root.updateThumbnailViewport()
+    }
     readonly property bool canChangeTabs: !host.busy && !host.previewBusy && !previewDialog.visible
         && !pathField.inputMethodComposing && !searchField.inputMethodComposing
     function revealTab(index) {
@@ -166,6 +196,7 @@ MallowWindow {
         }
         function onSnapshotChanged() {
             listing.currentIndex = -1
+            root.scheduleThumbnails()
         }
         function onActiveTabChanged() {
             root.restoringTab = true
@@ -587,7 +618,16 @@ MallowWindow {
                         keyNavigationEnabled: true
                         model: root.host.rows
                         cellWidth: root.gridMode ? width / Math.max(1, Math.floor(width / 136)) : width
-                        cellHeight: root.gridMode ? Math.max(108, root.theme.body * 4 + 48) : Math.max(64, root.theme.body * 2 + 28)
+                        cellHeight: root.gridMode ? Math.max(160, root.theme.body * 4 + 104) : Math.max(64, root.theme.body * 2 + 28)
+                        onContentYChanged: root.scheduleThumbnails()
+                        onOriginYChanged: root.scheduleThumbnails()
+                        onWidthChanged: root.scheduleThumbnails()
+                        onHeightChanged: root.scheduleThumbnails()
+                        onCellHeightChanged: root.scheduleThumbnails()
+                        onCountChanged: root.scheduleThumbnails()
+                        onVisibleChanged: root.scheduleThumbnails()
+                        onMovementStarted: root.scheduleThumbnails()
+                        onMovementEnded: root.scheduleThumbnails()
                         Accessible.name: qsTr("파일 및 폴더")
                         Accessible.description: qsTr("방향키로 이동하고 Enter 또는 Space로 폴더를 열거나 지원 파일을 미리 봅니다.")
                         ScrollBar.vertical: ScrollBar {}
@@ -620,6 +660,21 @@ MallowWindow {
                                     : qsTr("파일 · %1 B").arg(modelData.size))
                                 : qsTr("특수 항목")
                             readonly property color ink: down && enabled ? pressedInk : restingInk
+                            readonly property string thumbnailPath: modelData.path
+                            property string thumbnailSource: ""
+                            function syncThumbnail() {
+                                thumbnailSource = root.thumbnailsActive ? root.host.thumbnailFor(thumbnailPath) : ""
+                            }
+                            Component.onCompleted: syncThumbnail()
+                            onThumbnailPathChanged: syncThumbnail()
+                            Connections {
+                                target: root.host
+                                function onThumbnailReset() { entry.syncThumbnail() }
+                                function onThumbnailReady(path, source) {
+                                    if (path === entry.thumbnailPath && root.thumbnailsActive)
+                                        entry.thumbnailSource = source
+                                }
+                            }
                             onClicked: {
                                 listing.currentIndex = index
                                 listing.forceActiveFocus()
@@ -631,24 +686,41 @@ MallowWindow {
                                 columnSpacing: 10
                                 transform: Translate { y: entry.paintedY }
                                 Item {
-                                    Layout.preferredWidth: 36
-                                    Layout.preferredHeight: 32
+                                    Layout.preferredWidth: root.gridMode ? Math.min(128, Math.max(36, entry.width - 28)) : 36
+                                    Layout.preferredHeight: root.gridMode ? 92 : 32
                                     Layout.alignment: root.gridMode ? Qt.AlignHCenter : Qt.AlignVCenter
                                     Accessible.ignored: true
-                                    Rectangle {
-                                        visible: entry.modelData.kind === "directory"
-                                        x: 3; y: 2; width: 15; height: 9
-                                        radius: 3; color: entry.ink
+                                    Image {
+                                        id: thumbnailImage
+                                        objectName: "filesThumbnail" + entry.index
+                                        anchors.fill: parent
+                                        source: root.gridMode ? entry.thumbnailSource : ""
+                                        fillMode: Image.PreserveAspectFit
+                                        cache: false
+                                        asynchronous: true
+                                        visible: root.gridMode && status === Image.Ready && source.toString().length > 0
+                                        Accessible.ignored: true
+                                        readonly property bool thumbnailReady: visible
                                     }
-                                    Rectangle {
-                                        x: entry.modelData.kind === "directory" ? 1 : 7
-                                        y: entry.modelData.kind === "directory" ? 7 : 1
-                                        width: entry.modelData.kind === "directory" ? 34 : 22
-                                        height: entry.modelData.kind === "directory" ? 22 : 29
-                                        radius: 4
-                                        color: "transparent"
-                                        border.width: 2
-                                        border.color: entry.ink
+                                    Item {
+                                        width: 36; height: 32
+                                        anchors.centerIn: parent
+                                        visible: !thumbnailImage.visible
+                                        Rectangle {
+                                            visible: entry.modelData.kind === "directory"
+                                            x: 3; y: 2; width: 15; height: 9
+                                            radius: 3; color: entry.ink
+                                        }
+                                        Rectangle {
+                                            x: entry.modelData.kind === "directory" ? 1 : 7
+                                            y: entry.modelData.kind === "directory" ? 7 : 1
+                                            width: entry.modelData.kind === "directory" ? 34 : 22
+                                            height: entry.modelData.kind === "directory" ? 22 : 29
+                                            radius: 4
+                                            color: "transparent"
+                                            border.width: 2
+                                            border.color: entry.ink
+                                        }
                                     }
                                 }
                                 ColumnLayout {

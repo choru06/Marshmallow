@@ -8,8 +8,9 @@ from PySide6.QtGui import QGuiApplication, QDesktopServices
 from .host import AppHost
 from .files import scan_directory, filter_rows, SORT_ORDERS
 from .files_open import validate_open
-from .files_image_preview import load_preview
+from .files_image_preview import load_preview, load_thumbnail
 from .files_preview_cache import PreviewCache
+from .files_thumbnails import ThumbnailViewport, MAX_VISIBLE
 from .files_places import PlacesStore, places_path
 from .files_tabs import BrowserTabs, MAX_TABS
 
@@ -24,6 +25,8 @@ class FilesHost(AppHost):
     activeTabChanged = Signal()
     viewChanged = Signal()
     openMessageChanged = Signal()
+    thumbnailReset = Signal()
+    thumbnailReady = Signal(str, str)
 
     def __init__(self, *args, files_home=None, favorites_path=None, **kwargs):
         super().__init__(*args, **kwargs)
@@ -41,6 +44,16 @@ class FilesHost(AppHost):
         self._preview_future = None
         self._preview_wanted = False
         self._preview_cache = PreviewCache()
+        self._thumbnail_view = ThumbnailViewport()
+        self._thumbnail_future = None
+        self._thumbnail_cache = PreviewCache(max_entries=64, max_bytes=4 * 1024 * 1024)
+        self._thumbnail_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='mallow-thumbnail')
+        self._thumbnail_poll = QTimer(self)
+        self._thumbnail_poll.setInterval(30)
+        self._thumbnail_poll.timeout.connect(self._finish_thumbnail)
+        self.snapshotChanged.connect(self._reset_thumbnails)
+        self.viewChanged.connect(self._reset_thumbnails)
+        self.busyChanged.connect(self._thumbnail_busy_changed)
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='mallow-files')
         # A cancelled preview may still be reading or decoding. Never queue
         # folder navigation behind it; each lane admits only one in-flight job.
@@ -359,6 +372,71 @@ class FilesHost(AppHost):
         QGuiApplication.clipboard().setText(path)
         return True
 
+    def _thumbnail_busy_changed(self):
+        if self.busy:
+            self._reset_thumbnails()
+
+    def _reset_thumbnails(self):
+        self._thumbnail_view.reset()
+        self.thumbnailReset.emit()
+
+    @Slot()
+    def pauseThumbnailViewport(self):
+        self._thumbnail_view.pause()
+
+    @Slot()
+    def clearThumbnailViewport(self):
+        if self._thumbnail_view.set_visible(()):
+            self.thumbnailReset.emit()
+
+    @Slot(int, int)
+    def setThumbnailViewport(self, first, last):
+        if (self._closed or self.busy or not self.gridMode or self.previewBusy
+                or self._preview_wanted or first < 0 or last < first):
+            self.clearThumbnailViewport()
+            return
+        identities = self._tab.snapshot.get('identities', {})
+        candidates = self._rows[first:min(last + 1, first + MAX_VISIBLE)]
+        keys = [(row['path'], identities[row['path']]) for row in candidates
+                if row['kind'] == 'file' and row['previewKind'] in ('image', 'blend')
+                and row['path'] in identities]
+        if self._thumbnail_view.set_visible(keys):
+            self.thumbnailReset.emit()
+        self._pump_thumbnail()
+
+    @Slot(str, result=str)
+    def thumbnailFor(self, path):
+        return self._thumbnail_view.source(path)
+
+    def _pump_thumbnail(self):
+        if (self._closed or self.busy or self.previewBusy or self._preview_wanted
+                or not self.gridMode or self._thumbnail_future is not None):
+            return
+        job = self._thumbnail_view.take()
+        if job is None:
+            return
+        _, (path, expected) = job
+        self._thumbnail_future = self._thumbnail_pool.submit(
+            self._thumbnail_cache.load, path, expected, load_thumbnail)
+        self._thumbnail_poll.start()
+
+    def _finish_thumbnail(self):
+        if self._thumbnail_future is None or not self._thumbnail_future.done():
+            return
+        future, self._thumbnail_future = self._thumbnail_future, None
+        self._thumbnail_poll.stop()
+        job = self._thumbnail_view.pending
+        try:
+            result = future.result()
+            source = result.get('source', '') if result.get('kind') == 'image' else ''
+        except (OSError, ValueError, RuntimeError):
+            source = ''
+        if (self._thumbnail_view.complete(job, source) and not self._closed
+                and not self._thumbnail_view.paused):
+            path = job[1][0]
+            self.thumbnailReady.emit(path, self._thumbnail_view.source(path))
+        self._pump_thumbnail()
+
     @Property('QVariantMap', notify=previewChanged)
     def preview(self):
         return self._preview
@@ -377,6 +455,7 @@ class FilesHost(AppHost):
         if row is None or expected is None:
             return False
         self._preview_wanted = True
+        self._reset_thumbnails()
         self._preview = {'kind': 'loading', 'name': row['name']}
         self._preview_future = self._preview_pool.submit(self._preview_cache.load, path, expected, load_preview)
         self._preview_poll.start()
@@ -413,11 +492,15 @@ class FilesHost(AppHost):
             self._closed = True
             self._poll.stop()
             self._preview_poll.stop()
+            self._thumbnail_poll.stop()
+            self._reset_thumbnails()
             self.cancelPreview()
             self._pool.shutdown(wait=False, cancel_futures=True)
             self._preview_pool.shutdown(wait=False, cancel_futures=True)
+            self._thumbnail_pool.shutdown(wait=False, cancel_futures=True)
 
     def wait_for_scan(self):
         self.closeBrowser()
         self._pool.shutdown(wait=True)
         self._preview_pool.shutdown(wait=True)
+        self._thumbnail_pool.shutdown(wait=True)
