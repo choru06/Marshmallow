@@ -187,6 +187,7 @@ pub struct Overview<T> {
     pub drag: Option<DragVisual>,
     pub armed_close: Option<usize>,
     reveal_started: Option<Instant>,
+    pub entering: bool,
     pub reveal: f64,
 }
 
@@ -194,7 +195,7 @@ impl<T> Overview<T> {
     pub fn new(entries: Vec<Entry<T>>, workspace: u8) -> Option<Self> {
         if entries.is_empty() || !(1..=WORKSPACE_COUNT).contains(&workspace) { return None; }
         let metadata = vec![WindowText::default(); entries.len()];
-        let mut view = Self { entries, active_workspace: workspace, workspace, indices: Vec::new(), metadata, search: None, selected: 0, drag: None, armed_close: None, reveal_started: None, reveal: 1.0 };
+        let mut view = Self { entries, active_workspace: workspace, workspace, indices: Vec::new(), metadata, search: None, selected: 0, drag: None, armed_close: None, reveal_started: None, entering: false, reveal: 1.0 };
         view.rebuild_indices();
         Some(view)
     }
@@ -202,8 +203,14 @@ impl<T> Overview<T> {
     /// A bounded, elapsed-time animation. Card hit rectangles do not move:
     /// only their contents scale inside the frames. Input is never delayed.
     pub fn start_reveal(&mut self, enabled: bool, now: Instant) {
+        self.entering = false;
         self.reveal_started = enabled.then_some(now);
         self.reveal = if enabled { 0.0 } else { 1.0 };
+    }
+
+    pub fn start_entry_reveal(&mut self, enabled: bool, now: Instant) {
+        self.start_reveal(enabled, now);
+        self.entering = enabled;
     }
 
     /// Return true only while another frame is needed. Sampling is done by
@@ -214,6 +221,7 @@ impl<T> Overview<T> {
         if elapsed >= REVEAL_DURATION {
             self.reveal = 1.0;
             self.reveal_started = None;
+            self.entering = false;
             return false;
         }
         let t = elapsed.as_secs_f64() / REVEAL_DURATION.as_secs_f64();
@@ -223,6 +231,7 @@ impl<T> Overview<T> {
 
     fn rebuild_indices(&mut self) {
         self.indices.clear();
+        self.entering = false;
         self.drag = None;
         self.armed_close = None;
         let query = self.search.as_ref().map(|q| q.to_lowercase());
@@ -553,7 +562,7 @@ impl State {
         }
         if self.overview.as_ref().is_some_and(|view| view.search.is_some()) {
             self.toggle_overview_search();
-        } else { self.close_overview(); }
+        } else { self.dismiss_overview(); }
     }
 
     pub fn refresh_overview_metadata(&mut self, window: &Window, title: &str, app_id: &str) {
@@ -571,6 +580,12 @@ impl State {
     }
 
     pub fn validate_overview(&mut self) {
+        if self.overview_exit.as_ref().is_some_and(|exit| {
+            !self.overview_allowed()
+                || !exit.matches(self.output_geometry(), self.stack.active_workspace(), self.stack.visible_bottom_to_top())
+        }) {
+            self.cancel_overview_exit();
+        }
         if self.overview.as_ref().is_some_and(|view| {
             !self.overview_allowed()
                 || !view.matches(self.stack.active_workspace(), self.stack.overview_entries().rev())
@@ -591,8 +606,9 @@ impl State {
 
     pub fn toggle_overview(&mut self) {
         if self.overview.is_some() {
-            self.close_overview();
+            self.dismiss_overview();
         } else if self.can_open_overview() {
+            self.cancel_overview_exit();
             let entries = self.stack.overview_entries().rev().map(|(window, workspace, minimized)| Entry {
                 window: window.clone(), workspace, minimized
             }).collect::<Vec<Entry<Window>>>();
@@ -603,7 +619,7 @@ impl State {
                     let (title, app_id) = crate::shell::title_and_app_id(&view.entries[index].window);
                     view.set_metadata(index, &title, &app_id);
                 }
-                view.start_reveal(self.config.overview_animations, Instant::now());
+                view.start_entry_reveal(self.config.overview_animations, Instant::now());
                 self.clear_drag_snap();
                 // Virtual keyboard events can bypass process_input_event;
                 // remove actual client keyboard focus while the modal owns it.
@@ -616,7 +632,9 @@ impl State {
         }
     }
 
+    /// Forced cancellation (lock, grabs, output/focus change) is immediate.
     pub fn close_overview(&mut self) {
+        self.cancel_overview_exit();
         if self.overview.take().is_some() {
             self.overview_pointer_press = None;
             self.overview_touch_press = None;
@@ -633,6 +651,33 @@ impl State {
             }
             self.refresh_workspace_pointer();
         }
+    }
+
+    fn capture_overview_exit(&self) -> Vec<crate::render::ExitCard> {
+        if !self.config.overview_animations { return Vec::new(); }
+        self.overview.as_ref().map_or_else(Vec::new, |view|
+            crate::render::capture_exit_cards(&self.space, &self.output, view))
+    }
+
+    fn start_overview_exit(&mut self, cards: Vec<crate::render::ExitCard>) {
+        if !self.overview_allowed() || self.overview.is_some() { return; }
+        self.overview_exit = crate::render::OverviewExit::new(
+            cards, self.output_geometry(), self.stack.active_workspace(),
+            self.stack.visible_bottom_to_top().cloned().collect(), Instant::now());
+        if self.overview_exit.is_some() { self.needs_redraw = true; }
+    }
+
+    pub fn cancel_overview_exit(&mut self) {
+        if self.overview_exit.take().is_some() { self.needs_redraw = true; }
+    }
+
+    /// Capture only before explicit user dismissal; all forced closes bypass
+    /// animation. Native input focus is restored immediately, not after a timer.
+    fn dismiss_overview(&mut self) {
+        self.validate_overview();
+        let cards = self.capture_overview_exit();
+        self.close_overview();
+        self.start_overview_exit(cards);
     }
 
     fn disarm_overview_close(&mut self) -> bool {
@@ -657,13 +702,18 @@ impl State {
     }
 
     pub fn advance_overview_animation(&mut self) -> bool {
-        self.overview.as_mut().is_some_and(|view| view.advance_reveal(Instant::now()))
+        let now = Instant::now();
+        let reveal = self.overview.as_mut().is_some_and(|view| view.advance_reveal(now));
+        let exit = self.overview_exit.as_mut().is_some_and(|exit| exit.advance(now));
+        if !exit { self.cancel_overview_exit(); }
+        reveal || exit
     }
 
     /// Change visual feedback only; never move a window before release.
     pub fn set_overview_drag(&mut self, press: Option<Press>) {
         if let Some(view) = &mut self.overview {
             let drag = press.and_then(|p| p.visual(view.press_workspace(p)));
+            if drag.is_some() { view.entering = false; }
             if view.drag != drag {
                 view.drag = drag;
                 self.needs_redraw = true;
@@ -855,7 +905,7 @@ impl State {
             Hit::Manage(index, action) => self.manage_overview_window(index, action),
             Hit::Previous => self.step_overview(true, true),
             Hit::Next => self.step_overview(false, true),
-            Hit::Dismiss => self.close_overview(),
+            Hit::Dismiss => self.dismiss_overview(),
             Hit::Search => {
                 if self.overview.as_ref().is_some_and(|view| view.search.is_none()) { self.toggle_overview_search(); }
             }
@@ -867,12 +917,14 @@ impl State {
             }
             Hit::Window(index) => {
                 let entry = self.overview.as_ref().and_then(|view| view.entry(index)).cloned();
+                let cards = self.capture_overview_exit();
                 self.close_overview();
                 if let Some(entry) = entry {
                     if self.stack.workspace_of(&entry.window) == Some(entry.workspace)
                         && self.stack.is_minimized(&entry.window) == entry.minimized {
                         self.activate_window(&entry.window);
                         self.refresh_workspace_pointer();
+                        if self.stack.is_visible(&entry.window) { self.start_overview_exit(cards); }
                     }
                 }
             }
@@ -942,6 +994,27 @@ mod tests {
             press.advance((51.0, 50.0).into(), hit);
             assert_eq!(press.release(1), None);
         }
+    }
+
+    #[test]
+    fn entry_motion_is_distinct_from_page_reveal_and_respects_reduced_motion() {
+        let now = Instant::now();
+        let mut view = Overview::new(entries([1, 2], 1), 1).unwrap();
+        view.start_entry_reveal(true, now);
+        assert!(view.entering);
+        assert!(view.advance_reveal(now + Duration::from_millis(90)));
+        assert!(view.entering);
+        assert!(!view.advance_reveal(now + REVEAL_DURATION));
+        assert!(!view.entering);
+        view.start_entry_reveal(false, now);
+        assert!(!view.entering);
+        assert_eq!(view.reveal, 1.0);
+        view.start_entry_reveal(true, now);
+        view.start_reveal(true, now);
+        assert!(!view.entering);
+        view.start_entry_reveal(true, now);
+        view.toggle_search();
+        assert!(!view.entering);
     }
 
     #[test]

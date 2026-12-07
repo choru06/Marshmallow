@@ -43,6 +43,14 @@ fn consume_discarded<T: PartialEq>(discarded: &mut Vec<T>, id: T, pressed: bool)
 impl State {
     pub fn process_input_event<B: InputBackend>(&mut self, event: InputEvent<B>) {
         self.validate_overview();
+        // A new deliberate input must interact with the native layout, not
+        // a moving preview. Do not cancel on the release that ended Overview.
+        match &event {
+            InputEvent::Keyboard { event } if event.state() == KeyState::Pressed => self.cancel_overview_exit(),
+            InputEvent::PointerButton { event } if event.state() == ButtonState::Pressed => self.cancel_overview_exit(),
+            InputEvent::TouchDown { .. } | InputEvent::PointerAxis { .. } => self.cancel_overview_exit(),
+            _ => {}
+        }
         self.idle_notifier_state.notify_activity(&self.seat);
         match event {
             InputEvent::Keyboard { event } => {

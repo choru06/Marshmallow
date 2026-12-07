@@ -152,6 +152,7 @@ pub struct State {
     pub drag_snap: Option<crate::grabs::DragSnap>,
     pub snap_preview_paint: crate::render::PreviewPaint,
     pub overview: Option<crate::overview::Overview<Window>>,
+    pub overview_exit: Option<crate::render::OverviewExit>,
     /// True only during a synchronous user-initiated minimize/restore in Overview.
     pub overview_editing: bool,
     pub overview_paint: crate::render::OverviewPaint,
@@ -350,6 +351,7 @@ impl State {
             drag_snap: None,
             snap_preview_paint: crate::render::PreviewPaint::default(),
             overview: None,
+            overview_exit: None,
             overview_editing: false,
             overview_paint: crate::render::OverviewPaint::default(),
             overview_buttons: Vec::new(),

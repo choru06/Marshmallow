@@ -5,7 +5,7 @@
 // Frame-callback / presentation-feedback helpers adapted from Smithay's anvil
 // `state.rs` (MIT); see PROVENANCE.md.
 
-use std::{fs::File, io::BufWriter, path::Path, time::Duration};
+use std::{fs::File, io::BufWriter, path::Path, time::{Duration, Instant}};
 
 use smithay::{
     backend::{
@@ -60,6 +60,7 @@ pub struct Scene<'a> {
     pub dnd_icon: Option<(&'a WlSurface, Point<i32, Logical>)>,
     pub snap_preview: Option<(Rectangle<i32, Logical>, &'a PreviewPaint)>,
     pub overview: Option<(&'a crate::overview::Overview<Window>, &'a OverviewPaint)>,
+    pub overview_exit: Option<&'a OverviewExit>,
 }
 
 impl Scene<'_> {
@@ -317,6 +318,138 @@ fn card_inner(card: Rectangle<i32, Logical>, inset: i32) -> Rectangle<i32, Logic
     )
 }
 
+/// The scale and translated geometry origin of a window in output pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct WindowTransform {
+    factor: f64,
+    origin: Point<i32, Physical>,
+}
+
+impl WindowTransform {
+    fn mix(self, to: Self, t: f64) -> Self {
+        let t = if t.is_finite() { t.clamp(0.0, 1.0) } else { 1.0 };
+        let blend = |a: i32, b: i32| (f64::from(a) + (f64::from(b) - f64::from(a)) * t).round() as i32;
+        Self { factor: self.factor + (to.factor - self.factor) * t,
+            origin: (blend(self.origin.x, to.origin.x), blend(self.origin.y, to.origin.y)).into() }
+    }
+}
+
+fn native_transform(space: &Space<Window>, window: &Window, scale: Scale<f64>) -> Option<WindowTransform> {
+    let location = space.element_location(window)?;
+    Some(WindowTransform { factor: 1.0, origin: location.to_physical_precise_round(scale) })
+}
+
+fn fitted_transform(window: &Window, target: Rectangle<i32, Logical>, scale: Scale<f64>, reveal: f64) -> Option<WindowTransform> {
+    let source = preview_physical_rect(Rectangle::new(Point::default(), window.geometry().size), scale);
+    let (factor, origin) = fit_thumbnail(source, preview_physical_rect(target, scale), reveal)?;
+    Some(WindowTransform { factor, origin })
+}
+
+fn thumbnail_rect(card: Rectangle<i32, Logical>) -> Rectangle<i32, Logical> {
+    let inset = 8.min(card.size.w / 5).min(card.size.h / 5);
+    let mut rect = card_inner(card, inset);
+    if rect.size.h >= 48 { rect.size.h -= 26; }
+    rect
+}
+
+fn overview_transform(space: &Space<Window>, view: &crate::overview::Overview<Window>,
+    entry: &crate::overview::Entry<Window>, target: Rectangle<i32, Logical>, scale: Scale<f64>) -> Option<WindowTransform> {
+    if view.entering && !entry.minimized && entry.workspace == view.active_workspace {
+        if let Some(native) = native_transform(space, &entry.window, scale) {
+            return Some(native.mix(fitted_transform(&entry.window, target, scale, 1.0)?, view.reveal));
+        }
+    }
+    fitted_transform(&entry.window, target, scale, view.reveal)
+}
+
+/// A captured start transform (not a copied texture). No hidden window is
+/// rendered on exit unless it has become visible in the actual destination.
+pub struct ExitCard {
+    window: Window,
+    from: WindowTransform,
+}
+
+pub struct OverviewExit {
+    cards: Vec<ExitCard>,
+    area: Rectangle<i32, Logical>,
+    workspace: u8,
+    visible: Vec<Window>,
+    started: Instant,
+    progress: f64,
+}
+
+const EXIT_DURATION: Duration = Duration::from_millis(180);
+
+impl OverviewExit {
+    pub fn new(mut cards: Vec<ExitCard>, area: Rectangle<i32, Logical>, workspace: u8,
+        visible: Vec<Window>, now: Instant) -> Option<Self> {
+        cards.retain(|card| visible.contains(&card.window));
+        if cards.is_empty() { return None; }
+        Some(Self { cards, area, workspace, visible, started: now, progress: 0.0 })
+    }
+
+    pub fn matches<'a>(&self, area: Rectangle<i32, Logical>, workspace: u8, visible: impl Iterator<Item = &'a Window>) -> bool {
+        self.area == area && self.workspace == workspace && self.visible.iter().eq(visible)
+    }
+
+    pub fn advance(&mut self, now: Instant) -> bool {
+        let elapsed = now.saturating_duration_since(self.started);
+        self.progress = exit_progress(elapsed);
+        elapsed < EXIT_DURATION
+    }
+
+    fn transform(&self, space: &Space<Window>, window: &Window, scale: Scale<f64>) -> Option<WindowTransform> {
+        let from = self.cards.iter().find(|card| &card.window == window)?.from;
+        Some(from.mix(native_transform(space, window, scale)?, self.progress))
+    }
+}
+
+fn exit_progress(elapsed: Duration) -> f64 {
+    let t = (elapsed.as_secs_f64() / EXIT_DURATION.as_secs_f64()).clamp(0.0, 1.0);
+    1.0 - (1.0 - t).powi(3)
+}
+
+pub fn capture_exit_cards(space: &Space<Window>, output: &Output,
+    view: &crate::overview::Overview<Window>) -> Vec<ExitCard> {
+    let Some(area) = space.output_geometry(output) else { return Vec::new(); };
+    let Some(layout) = view.layout(area) else { return Vec::new(); };
+    let scale = Scale::from(output.current_scale().fractional_scale());
+    layout.cards.iter().filter_map(|(index, card)| {
+        let entry = view.entry(*index)?;
+        // Skip the card whose source is only a placeholder during a drag.
+        if view.drag.is_some_and(|drag| drag.index == *index) { return None; }
+        let from = overview_transform(space, view, entry, thumbnail_rect(*card), scale)?;
+        Some(ExitCard { window: entry.window.clone(), from })
+    }).collect()
+}
+
+fn append_transformed<R>(
+    renderer: &mut R, elements: &mut Vec<SceneElement<R>>, window: &Window,
+    transform: WindowTransform, clip: Rectangle<i32, Physical>, scale: Scale<f64>,
+) where R: Renderer + ImportAll + ImportMem, R::TextureId: Clone + Texture + Send + 'static {
+    let geometry = window.geometry();
+    let (Some(x), Some(y)) = (geometry.loc.x.checked_neg(), geometry.loc.y.checked_neg()) else { return; };
+    let local = Point::<i32, Logical>::from((x, y)).to_physical_precise_round(scale);
+    for element in window.render_elements::<Element<R>>(renderer, local, scale, 1.0) {
+        let scaled = RescaleRenderElement::from_element(element, Point::default(), transform.factor);
+        let moved = RelocateRenderElement::from_element(scaled, transform.origin, Relocate::Relative);
+        if let Some(cropped) = CropRenderElement::from_element(moved, scale, clip) {
+            elements.push(SceneElement::Thumbnail(cropped));
+        }
+    }
+}
+
+fn append_desktop_window<R>(renderer: &mut R, elements: &mut Vec<SceneElement<R>>, scene: &Scene<'_>,
+    window: &Window, scale: Scale<f64>)
+where R: Renderer + ImportAll + ImportMem, R::TextureId: Clone + Texture + Send + 'static {
+    if let Some((transform, area)) = scene.overview_exit.and_then(|exit|
+        Some((exit.transform(scene.space, window, scale)?, scene.space.output_geometry(scene.output)?))) {
+        append_transformed(renderer, elements, window, transform, preview_physical_rect(area, scale), scale);
+    } else {
+        elements.extend(window_elements(renderer, scene.space, window, scale).into_iter().map(SceneElement::Surface));
+    }
+}
+
 /// Render one window tree in local coordinates without copying its texture
 /// or requiring a Space mapping. Never render the same tree twice for a drag:
 /// Smithay damage/presentation tracking keys on the underlying surface IDs.
@@ -324,20 +457,8 @@ fn append_thumbnail<R>(
     renderer: &mut R, elements: &mut Vec<SceneElement<R>>, window: &Window,
     target: Rectangle<i32, Logical>, scale: Scale<f64>, reveal: f64,
 ) where R: Renderer + ImportAll + ImportMem, R::TextureId: Clone + Texture + Send + 'static {
-    let geometry = window.geometry();
-    let source = preview_physical_rect(Rectangle::new(Point::default(), geometry.size), scale);
-    let target = preview_physical_rect(target, scale);
-    if let Some((factor, offset)) = fit_thumbnail(source, target, reveal) {
-        if let (Some(x), Some(y)) = (geometry.loc.x.checked_neg(), geometry.loc.y.checked_neg()) {
-            let local = Point::<i32, Logical>::from((x, y)).to_physical_precise_round(scale);
-            for element in window.render_elements::<Element<R>>(renderer, local, scale, 1.0) {
-                let scaled = RescaleRenderElement::from_element(element, source.loc, factor);
-                let moved = RelocateRenderElement::from_element(scaled, offset, Relocate::Relative);
-                if let Some(cropped) = CropRenderElement::from_element(moved, scale, target) {
-                    elements.push(SceneElement::Thumbnail(cropped));
-                }
-            }
-        }
+    if let Some(transform) = fitted_transform(window, target, scale, reveal) {
+        append_transformed(renderer, elements, window, transform, preview_physical_rect(target, scale), scale);
     }
 }
 
@@ -476,10 +597,11 @@ where R: Renderer + ImportAll + ImportMem, R::TextureId: Clone + Texture + Send 
     let card_bg = Color32F::new(0.15, 0.12, 0.18, 1.0);
     let backdrop = Color32F::new(0.09, 0.07, 0.11, 1.0);
 
+    let mut moving = Vec::new();
     for (slot, (index, card)) in layout.cards.iter().enumerate() {
         let inset = 8.min(card.size.w / 5).min(card.size.h / 5);
         let inner = card_inner(*card, inset);
-        let mut thumbnail = inner;
+        let thumbnail = thumbnail_rect(*card);
         let entry = view.entry(*index)?;
         let dragging = view.drag.is_some_and(|drag| drag.index == *index);
         let armed = view.armed_close == Some(*index);
@@ -492,12 +614,19 @@ where R: Renderer + ImportAll + ImportMem, R::TextureId: Clone + Texture + Send 
                 let label = if armed { format!("Close? X again / Esc: {label}") } else { label };
                 append_label(renderer, &mut elements, paint, slot, &label, label_rect, scale);
             }
-            thumbnail.size.h -= 26;
         }
         // Leave a highlighted placeholder at the source during a drag.
         // The single copy of its actual content is drawn in the floating card.
         if !dragging {
-            append_thumbnail(renderer, &mut elements, &entry.window, thumbnail, scale, view.reveal);
+            if view.entering && !entry.minimized && entry.workspace == view.active_workspace
+                && native_transform(scene.space, &entry.window, scale).is_some() {
+                if let Some(transform) = overview_transform(scene.space, view, entry, thumbnail, scale) {
+                    append_transformed(renderer, &mut moving, &entry.window, transform,
+                        preview_physical_rect(area, scale), scale);
+                }
+            } else {
+                append_thumbnail(renderer, &mut elements, &entry.window, thumbnail, scale, view.reveal);
+            }
         }
         if entry.minimized {
             // A gold dash outside the thumbnail identifies minimized cards.
@@ -610,6 +739,9 @@ where R: Renderer + ImportAll + ImportMem, R::TextureId: Clone + Texture + Send 
             }
         }
     }
+    // Moving previews cross card boundaries. Draw above gallery furniture,
+    // below workspace controls, with exactly one instance per surface.
+    elements.extend(moving);
     elements.extend(cards);
     gallery_solid(&mut elements, &paint.ids[42], area, scale, backdrop);
     Some(elements)
@@ -653,7 +785,7 @@ where
     let output = scene.output;
     elements.extend(layer_elements(renderer, output, Layer::Overlay, scale).into_iter().map(SceneElement::Surface));
     if let Some(window) = scene.fullscreen {
-        elements.extend(window_elements(renderer, scene.space, window, scale).into_iter().map(SceneElement::Surface));
+        append_desktop_window(renderer, &mut elements, scene, window, scale);
     }
     elements.extend(layer_elements(renderer, output, Layer::Top, scale).into_iter().map(SceneElement::Surface));
     // Above normal windows, below shell overlays, top layers and fullscreen.
@@ -662,7 +794,7 @@ where
     }
     for window in scene.windows.iter().rev() {
         if Some(*window) != scene.fullscreen {
-            elements.extend(window_elements(renderer, scene.space, window, scale).into_iter().map(SceneElement::Surface));
+            append_desktop_window(renderer, &mut elements, scene, window, scale);
         }
     }
     elements.extend(layer_elements(renderer, output, Layer::Bottom, scale).into_iter().map(SceneElement::Surface));
@@ -911,6 +1043,32 @@ mod tests {
         let result = tracker.render_output(&mut renderer, &mut fb, 1, &changed,
             Color32F::new(0.0, 0.0, 0.0, 1.0)).unwrap();
         assert!(result.damage.is_some());
+    }
+
+    #[test]
+    fn native_window_transform_interpolates_and_reverses_without_overshoot() {
+        let native = WindowTransform { factor: 1.0, origin: (-200, 100).into() };
+        let card = WindowTransform { factor: 0.25, origin: (800, 400).into() };
+        assert_eq!(native.mix(card, 0.0), native);
+        assert_eq!(native.mix(card, 1.0), card);
+        assert_eq!(native.mix(card, 0.5), WindowTransform { factor: 0.625, origin: (300, 250).into() });
+        assert_eq!(card.mix(native, 0.5), native.mix(card, 0.5));
+        assert_eq!(card.mix(native, -1.0), card);
+        assert_eq!(card.mix(native, f64::NAN), native);
+        for step in 0..=100 {
+            let transform = native.mix(card, f64::from(step) / 100.0);
+            assert!((0.25..=1.0).contains(&transform.factor));
+            assert!((-200..=800).contains(&transform.origin.x));
+            assert!((100..=400).contains(&transform.origin.y));
+        }
+    }
+
+    #[test]
+    fn exit_progress_is_time_based_and_saturates() {
+        assert_eq!(exit_progress(Duration::ZERO), 0.0);
+        assert_eq!(exit_progress(Duration::from_millis(90)), 0.875);
+        assert_eq!(exit_progress(EXIT_DURATION), 1.0);
+        assert_eq!(exit_progress(Duration::from_secs(10)), 1.0);
     }
 
     #[test]
