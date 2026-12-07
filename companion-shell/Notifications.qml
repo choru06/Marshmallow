@@ -83,17 +83,22 @@ Item {
         const entries = Policy.filterHistory(history.entries, selectedApp, terms,
             unreadOnly, arrivalOrder, readOrder);
         const keys = entries.map(entry => entry.key);
-        // A read acknowledgement from another output can remove the focused
-        // history card. Keep keyboard focus on the filter instead of losing it.
-        if (unreadOnly && list && list.activeFocus && unreadToggle && unreadToggle.visible) {
-            for (let item = page.Window.activeFocusItem; item && item !== list; item = item.parent) {
-                if (typeof item.noteKey === "string" && !keys.includes(item.noteKey)) {
-                    unreadToggle.forceActiveFocus(Qt.TabFocusReason);
-                    break;
-                }
-            }
-        }
+        // Restore focus before a disappearing delegate is removed. Keep a
+        // surviving card focused even when a new notification changes its index.
+        restoreRemovedHistoryFocus(keys);
         ListSync.syncKeyed(rows, "noteKey", keys);
+    }
+    function restoreRemovedHistoryFocus(keys) {
+        if (!historyReady || !visible || stateModel.page !== "notifications" || !list || !list.activeFocus) return false;
+        for (let item = page.Window.activeFocusItem; item && item !== list; item = item.parent) {
+            if (typeof item.noteKey !== "string") continue;
+            if (keys.includes(item.noteKey)) return false;
+            const target = searchOpen && searchField.visible && searchField.enabled ? searchField
+                : unreadOnly && unreadToggle.visible && unreadToggle.enabled ? unreadToggle : searchButton;
+            target.forceActiveFocus(Qt.TabFocusReason);
+            return true;
+        }
+        return false;
     }
     function openSearch() {
         clearButton.resetConfirmation();
@@ -109,7 +114,11 @@ Item {
         const row = list.itemAtIndex(index);
         return !!row && row.focusHistorySurface();
     }
-    function stepHistoryRow(index, direction) {
+    function stepHistoryRow(index, key, direction) {
+        // A delegate's index can change during a keyed model update. Never
+        // navigate from an index that no longer identifies the focused card.
+        if (!Number.isInteger(index) || index < 0 || index >= rows.count
+                || rows.get(index).noteKey !== key || (direction !== -1 && direction !== 1)) return false;
         if (direction === -1 && index === 0 && searchOpen) {
             searchField.forceActiveFocus(Qt.TabFocusReason);
             return true;
@@ -395,11 +404,11 @@ Item {
                     required property int index
                     Keys.onUpPressed: event => {
                         event.accepted = historyCard.historySurfaceFocused && event.modifiers === Qt.NoModifier
-                            && page.stepHistoryRow(index, -1);
+                            && page.stepHistoryRow(index, noteKey, -1);
                     }
                     Keys.onDownPressed: event => {
                         event.accepted = historyCard.historySurfaceFocused && event.modifiers === Qt.NoModifier
-                            && page.stepHistoryRow(index, 1);
+                            && page.stepHistoryRow(index, noteKey, 1);
                     }
                     width: list.width
                     theme: page.theme
