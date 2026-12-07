@@ -44,8 +44,12 @@ def read_preview(path, expected):
                 raise ValueError('file changed')
             limit = TEXT_LIMIT if kind == 'text' else IMAGE_LIMIT
             chunks, remaining = [], limit + 1
+            # A normal image fits in one bytes object, avoiding a second
+            # full-size allocation in join(). Keep bounded short-read fallback.
+            read_size = max(65536, before.st_size + 1) if kind == 'image' else 65536
             while remaining:
-                chunk = os.read(fd, min(remaining, 65536))
+                chunk = os.read(fd, min(remaining, read_size))
+                read_size = 65536
                 if not chunk:
                     break
                 chunks.append(chunk)
