@@ -141,10 +141,11 @@ MallowWindow {
             showFullScreen()
         }
     }
-    function timeText(ms) {
+    function timeText(ms, precise = false) {
         const seconds = Math.max(0, Math.floor(ms / 1000))
         const pad = n => String(n).padStart(2, "0")
         return pad(Math.floor(seconds / 3600)) + ":" + pad(Math.floor(seconds / 60) % 60) + ":" + pad(seconds % 60)
+            + (precise ? "." + String(Math.floor(Math.max(0, ms) % 1000)).padStart(3, "0") : "")
     }
     function loadExternalSubtitle(url, token) {
         if (!loaded || token !== generation) return false
@@ -236,7 +237,7 @@ MallowWindow {
         parent: Overlay.overlay
         anchors.centerIn: parent
         width: Math.min(480, parent.width - 16)
-        height: Math.min(480, parent.height - 16)
+        height: Math.min(640, parent.height - 16)
         padding: 10
         title: qsTr("재생 검토 도구")
         modal: true
@@ -269,9 +270,49 @@ MallowWindow {
                 MallowLabel {
                     theme: root.theme
                     Layout.fillWidth: true
-                    text: qsTr("현재 %1 · A %2 · B %3").arg(root.timeText(player.position))
-                        .arg(root.loopStart < 0 ? "—" : root.timeText(root.loopStart))
-                        .arg(root.loopEnd < 0 ? "—" : root.timeText(root.loopEnd))
+                    text: qsTr("현재 %1\nA %2 · B %3").arg(root.timeText(player.position, true))
+                        .arg(root.loopStart < 0 ? "—" : root.timeText(root.loopStart, true))
+                        .arg(root.loopEnd < 0 ? "—" : root.timeText(root.loopEnd, true))
+                }
+                Slider {
+                    objectName: "videoReviewTimeline"
+                    Layout.fillWidth: true
+                    Layout.minimumHeight: root.theme.target
+                    enabled: root.loaded && player.seekable && player.duration > 0
+                    from: 0
+                    to: Math.max(1, player.duration)
+                    value: player.position
+                    onMoved: if (enabled) root.seekTo(value)
+                    Accessible.name: qsTr("검토 중 재생 위치")
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    MallowButton {
+                        theme: root.theme
+                        objectName: "videoReviewBack"
+                        text: "−0.5s"
+                        Layout.fillWidth: true
+                        enabled: root.loaded && player.seekable
+                        Accessible.name: qsTr("0.5초 뒤로 이동")
+                        onClicked: root.seek(-500)
+                    }
+                    MallowButton {
+                        theme: root.theme
+                        objectName: "videoReviewPlay"
+                        text: player.playing ? qsTr("일시정지") : qsTr("재생")
+                        Layout.fillWidth: true
+                        enabled: root.loaded
+                        onClicked: root.togglePlay()
+                    }
+                    MallowButton {
+                        theme: root.theme
+                        objectName: "videoReviewForward"
+                        text: "+0.5s"
+                        Layout.fillWidth: true
+                        enabled: root.loaded && player.seekable
+                        Accessible.name: qsTr("0.5초 앞으로 이동")
+                        onClicked: root.seek(500)
+                    }
                 }
                 RowLayout {
                     Layout.fillWidth: true
@@ -545,7 +586,7 @@ MallowWindow {
             theme: root.theme
             Layout.fillWidth: true
             visible: root.loopStart >= 0
-            text: qsTr("A %1 · B %2").arg(root.timeText(root.loopStart)).arg(root.loopActive ? root.timeText(root.loopEnd) : qsTr("미지정"))
+            text: qsTr("A %1 · B %2").arg(root.timeText(root.loopStart, true)).arg(root.loopActive ? root.timeText(root.loopEnd, true) : qsTr("미지정"))
             objectName: "videoLoopSummary"
         }
         RowLayout {
