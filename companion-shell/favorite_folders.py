@@ -9,6 +9,7 @@ import re
 import resource
 import stat
 import sys
+import time
 import unicodedata
 
 
@@ -55,6 +56,8 @@ def resolve(value):
 
 
 SEARCH_SCAN = 4096
+# Leave headroom for the shell helper's five-second request timeout.
+SEARCH_SECONDS = 3.0
 SEARCH_RESULTS = 40
 SEARCH_DEPTH = 16
 SEARCH_ROOTS = 20
@@ -128,12 +131,14 @@ def search_directory_fd(root_fd, chain):
 class FolderScan:
     """One resumable, breadth-first scan with at most one open directory."""
 
-    def __init__(self, value, terms, extension):
+    def __init__(self, value, terms, extension, deadline=None):
         self.matches = []
         self.limited = False
         self.skipped = 0
         self.pending = False
-        self._entries = self._scan(value, terms, extension)
+        if deadline is None:
+            deadline = time.monotonic() + SEARCH_SECONDS
+        self._entries = self._scan(value, terms, extension, deadline)
 
     def __enter__(self):
         self.advance()
@@ -147,22 +152,31 @@ class FolderScan:
         # subsequent advance spends exactly one entry of the caller's budget.
         self.pending = next(self._entries, False)
 
-    def _scan(self, value, terms, extension):
+    def _scan(self, value, terms, extension, deadline):
         # Reuse recent-file relevance and Korean initial matching. A relative
         # path deliberately excludes the selected root and its ancestors.
         from recent_files import initial_query, search_rank
         phrase = ' '.join(terms)
         allow_initials = any(initial_query(term) for term in terms)
+        if time.monotonic() >= deadline:
+            self.limited = True
+            return
         with scope_fd(value) as (root, root_fd, device):
             # Visit nearby names first, retaining the original identity checks
             # when a queued directory is reopened.
             pending = deque([(root, ())])
             while pending:
+                if time.monotonic() >= deadline:
+                    self.limited = True
+                    return
                 parent, chain = pending.popleft()
                 try:
                     with search_directory_fd(root_fd, chain) as fd, os.scandir(fd) as entries:
                         for entry in entries:
                             yield True
+                            if time.monotonic() >= deadline:
+                                self.limited = True
+                                return
                             if entry.name.startswith('.'):
                                 continue
                             target = parent / entry.name
@@ -220,6 +234,7 @@ def search_all(values, query):
         if str(checked_path(value)) != value or value in roots:
             raise FolderError('등록된 검색 폴더를 확인하세요.')
         roots.append(value)
+    deadline = time.monotonic() + SEARCH_SECONDS
     # Each suspended scan holds a pinned root, a directory FD and a
     # scandir FD. Reserve room for transient ancestor opens and other FDs.
     soft, _ = resource.getrlimit(resource.RLIMIT_NOFILE)
@@ -239,6 +254,9 @@ def search_all(values, query):
     eligible = roots[:SEARCH_SCAN]
     spent = 0
     for offset in range(0, len(eligible), batch_size):
+        if time.monotonic() >= deadline:
+            limited = True
+            break
         batch = eligible[offset:offset + batch_size]
         remaining = len(eligible) - offset
         budget = ((SEARCH_SCAN - spent) * len(batch) + remaining - 1) // remaining
@@ -246,8 +264,11 @@ def search_all(values, query):
             scans = {}
             active = deque()
             for root in batch:
+                if time.monotonic() >= deadline:
+                    limited = True
+                    break
                 try:
-                    scan = stack.enter_context(FolderScan(root, terms, extension))
+                    scan = stack.enter_context(FolderScan(root, terms, extension, deadline))
                 except FolderError:
                     failed += 1
                     limited = True
@@ -256,7 +277,7 @@ def search_all(values, query):
                 if scan.pending:
                     active.append(root)
             for _ in range(budget):
-                if not active:
+                if not active or time.monotonic() >= deadline:
                     break
                 root = active.popleft()
                 scan = scans[root]

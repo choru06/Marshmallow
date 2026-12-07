@@ -295,6 +295,99 @@ class FavoriteFolderTests(unittest.TestCase):
         finally:
             resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
 
+    def test_search_deadline_preserves_partial_results_and_releases_descriptors(self):
+        import os
+        from contextlib import contextmanager
+        from unittest.mock import patch
+        roots = []
+        for index in range(3):
+            for entry in range(8):
+                hit = self.make_file(f'root-{index}/model-{entry}.blend')
+            roots.append(str(hit.parent))
+        scan = os.scandir
+        now = [0.0]
+        started = []
+
+        class Entry:
+            def __init__(self, entry):
+                self.name = entry.name
+                self.entry = entry
+
+            def stat(self, *, follow_symlinks):
+                started.append(now[0])
+                now[0] += 0.25
+                return self.entry.stat(follow_symlinks=follow_symlinks)
+
+        @contextmanager
+        def slow(fd):
+            with scan(fd) as entries:
+                yield (Entry(entry) for entry in entries)
+
+        before = len(os.listdir('/proc/self/fd'))
+        for all_roots in (False, True):
+            now[0] = 0.0
+            started.clear()
+            with self.subTest(all_roots=all_roots), \
+                    patch('time.monotonic', side_effect=lambda: now[0]), \
+                    patch.object(favorites, 'SEARCH_SECONDS', 1.0, create=True), \
+                    patch.object(favorites.os, 'scandir', slow):
+                result = (favorites.search_all(roots, 'ext:blend') if all_roots else
+                          favorites.search_folder(roots[0], 'ext:blend'))
+                self.assertEqual(len(started), 4)
+                self.assertTrue(all(start < 1.0 for start in started))
+                self.assertTrue(result['limited'])
+                self.assertEqual(len(result['rows']), 4)
+                self.assertEqual(result['skipped'], 0)
+                if all_roots:
+                    self.assertEqual(result['failedRoots'], 0)
+                    self.assertEqual({row['root'] for row in result['rows']}, set(roots))
+                self.assertEqual(len(os.listdir('/proc/self/fd')), before)
+
+    def test_search_deadline_is_shared_across_descriptor_batches(self):
+        import os
+        import resource
+        from contextlib import contextmanager
+        from unittest.mock import patch
+        roots = []
+        for index in range(20):
+            for entry in range(4):
+                hit = self.make_file(f'root-{index:02}/model-{entry}.blend')
+            roots.append(str(hit.parent))
+        scan = os.scandir
+        now = [0.0]
+        started = []
+        opened = []
+
+        class Entry:
+            def __init__(self, entry):
+                self.name = entry.name
+                self.entry = entry
+
+            def stat(self, *, follow_symlinks):
+                started.append(now[0])
+                now[0] += 0.25
+                return self.entry.stat(follow_symlinks=follow_symlinks)
+
+        @contextmanager
+        def slow(fd):
+            opened.append(now[0])
+            with scan(fd) as entries:
+                yield (Entry(entry) for entry in entries)
+
+        before = len(os.listdir('/proc/self/fd'))
+        with patch.object(resource, 'getrlimit', return_value=(16, 16)), \
+                patch('time.monotonic', side_effect=lambda: now[0]), \
+                patch.object(favorites, 'SEARCH_SECONDS', 1.0, create=True), \
+                patch.object(favorites, 'SEARCH_SCAN', 40), \
+                patch.object(favorites.os, 'scandir', slow):
+            result = favorites.search_all(roots, 'ext:blend')
+        self.assertEqual(len(started), 4)
+        self.assertTrue(all(start < 1.0 for start in started + opened))
+        self.assertEqual(len(result['rows']), 4)
+        self.assertTrue(result['limited'])
+        self.assertEqual(result['failedRoots'], 0)
+        self.assertEqual(len(os.listdir('/proc/self/fd')), before)
+
     def test_all_search_rejects_invalid_root_lists_before_scanning(self):
         for roots in ([], [str(self.root)] * 2, [str(self.root / str(i)) for i in range(21)], ['relative'], [str(self.root) + '/']):
             with self.subTest(roots=roots), self.assertRaises(favorites.FolderError):
