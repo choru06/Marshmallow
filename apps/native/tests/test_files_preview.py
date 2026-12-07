@@ -92,3 +92,45 @@ class PreviewTests(unittest.TestCase):
                                             (b'abc', 1, 1, 'r'), (b'abcd', 1, 1, 'x')):
             with self.assertRaises(ValueError):
                 channel_png(pixels, width, height, mode)
+
+    def test_image_info_distinguishes_original_and_decoded_geometry(self):
+        from apps.native.files_preview import image_preview_info
+        info = image_preview_info(2048, 1024, 1024, 512, 1250000, 'png', True)
+        self.assertEqual(info, {'format': 'PNG', 'fileBytes': 1250000,
+                                'fileSizeLabel': '1.25 MB', 'aspectRatio': '2:1',
+                                'previewWidth': 1024, 'previewHeight': 512,
+                                'previewHasAlpha': True, 'powerOfTwo': True})
+        # EXIF rotation can swap the actual decoded dimensions.
+        info = image_preview_info(600, 400, 400, 600, 999, 'jpeg', False)
+        self.assertEqual(info['aspectRatio'], '3:2')
+        self.assertEqual((info['previewWidth'], info['previewHeight']), (400, 600))
+        self.assertEqual(info['fileSizeLabel'], '999 B')
+        self.assertEqual(info['format'], 'JPEG')
+        self.assertFalse(info['powerOfTwo'])
+        self.assertFalse(info['previewHasAlpha'])
+
+    def test_image_info_size_units_and_ratio_edges(self):
+        from apps.native.files_preview import image_preview_info
+        for size, label in ((1000, '1 KB'), (1500, '1.5 KB'),
+                            (999999, '1 MB'), (1000000, '1 MB'),
+                            (16777216, '16.78 MB')):
+            with self.subTest(size=size):
+                info = image_preview_info(1023, 511, 1023, 511, size, 'png', False)
+                self.assertEqual(info['fileSizeLabel'], label)
+                self.assertEqual(info['fileBytes'], size)
+                self.assertEqual(info['aspectRatio'], '1023:511')
+                self.assertFalse(info['powerOfTwo'])
+        info = image_preview_info(1, 1, 1, 1, 70, 'png', True)
+        self.assertEqual(info['aspectRatio'], '1:1')
+        self.assertTrue(info['powerOfTwo'])
+
+    def test_image_info_rejects_invalid_metadata(self):
+        from apps.native.files_preview import image_preview_info
+        for args in ((0, 1, 1, 1, 70, 'png', True),
+                     (1, 1, 1025, 1, 70, 'png', True),
+                     (1, 1, 1, 1, 0, 'png', True),
+                     (1, 1, 1, 1, IMAGE_LIMIT + 1, 'png', True),
+                     (1, 1, 1, 1, 70, 'svg', True),
+                     (1, 1, 1, 1, 70, 'png', 1)):
+            with self.subTest(args=args), self.assertRaises(ValueError):
+                image_preview_info(*args)
