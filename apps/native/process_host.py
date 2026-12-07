@@ -35,6 +35,8 @@ class ProcessHost(AppHost):
         self._resource_history = []
         self._identities = {}
         self._generation = 0
+        self._view_generation = -1
+        self._view_cache = []
         self._selection = {}
         self._selection_identity = None
         self._stop = None
@@ -76,10 +78,14 @@ class ProcessHost(AppHost):
             self.snapshotChanged.emit()
 
     def _view_rows(self):
-        if self._tree_mode:
-            return tree_rows(self._rows, self._identities, self._query, self._order,
-                             collapsed={key[0] for key in self._collapsed})
-        return select_processes(self._rows, self._query, self._order)
+        if self._view_generation != self._generation:
+            if self._tree_mode:
+                self._view_cache = tree_rows(self._rows, self._identities, self._query, self._order,
+                                             collapsed={key[0] for key in self._collapsed})
+            else:
+                self._view_cache = select_processes(self._rows, self._query, self._order)
+            self._view_generation = self._generation
+        return self._view_cache
 
     @Slot(int, str)
     def toggleBranch(self, pid, token):
