@@ -6,6 +6,7 @@ from pathlib import Path
 
 from .files_preview import file_identity, preview_kind
 from .files_open import open_candidate
+from .files_transfer import directory_identity
 
 MAX_ENTRIES = 5000
 SORT_ORDERS = ('name', 'size', 'modified')
@@ -32,35 +33,44 @@ def scan_directory(path, *, limit=MAX_ENTRIES):
     if not _utf8(directory):
         raise ValueError('invalid resolved path')
     rows, skipped, limited = [], 0, False
-    identities = {}
-    with os.scandir(directory) as entries:
-        for index, entry in enumerate(entries):
-            if index >= limit:
-                limited = True
-                break
-            if not _utf8(entry.name):
-                skipped += 1
-                continue
-            try:
-                info = entry.stat(follow_symlinks=False)
-            except OSError:
-                skipped += 1
-                continue
-            mode = info.st_mode
-            kind = ('directory' if stat.S_ISDIR(mode) else 'file' if stat.S_ISREG(mode)
-                    else 'link' if stat.S_ISLNK(mode) else 'other')
-            preview = preview_kind(entry.path) if kind == 'file' else ''
-            can_open = open_candidate(entry.path, mode)
-            if preview or can_open:
-                identities[entry.path] = file_identity(info)
-            rows.append({'name': entry.name, 'path': entry.path, 'kind': kind,
-                         'previewKind': preview, 'canOpen': can_open,
-                         'hidden': entry.name.startswith('.'),
-                         'size': info.st_size if kind == 'file' else 0,
-                         'modifiedMs': info.st_mtime_ns // 1_000_000 if kind == 'file' else None})
+    identities, transfer_identities = {}, {}
+    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        folder_identity = directory_identity(os.fstat(fd))
+        with os.scandir(fd) as entries:
+            for index, entry in enumerate(entries):
+                if index >= limit:
+                    limited = True
+                    break
+                if not _utf8(entry.name):
+                    skipped += 1
+                    continue
+                try:
+                    info = entry.stat(follow_symlinks=False)
+                except OSError:
+                    skipped += 1
+                    continue
+                mode = info.st_mode
+                kind = ('directory' if stat.S_ISDIR(mode) else 'file' if stat.S_ISREG(mode)
+                        else 'link' if stat.S_ISLNK(mode) else 'other')
+                full_path = os.path.join(directory, entry.name)
+                preview = preview_kind(full_path) if kind == 'file' else ''
+                can_open = open_candidate(full_path, mode)
+                if kind == 'file':
+                    transfer_identities[full_path] = file_identity(info)
+                if preview or can_open:
+                    identities[full_path] = file_identity(info)
+                rows.append({'name': entry.name, 'path': full_path, 'kind': kind,
+                             'previewKind': preview, 'canOpen': can_open,
+                             'hidden': entry.name.startswith('.'),
+                             'size': info.st_size if kind == 'file' else 0,
+                             'modifiedMs': info.st_mtime_ns // 1_000_000 if kind == 'file' else None})
+    finally:
+        os.close(fd)
     rows.sort(key=lambda row: (row['kind'] != 'directory', _key(row['name']), row['name']))
     return {'path': directory, 'parent': os.path.dirname(directory), 'rows': rows,
-            'skipped': skipped, 'limited': limited, 'identities': identities}
+            'skipped': skipped, 'limited': limited, 'identities': identities,
+            'transferIdentities': transfer_identities, 'directoryIdentity': folder_identity}
 
 
 def filter_rows(rows, query, show_hidden, order='name'):

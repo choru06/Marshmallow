@@ -9,6 +9,15 @@ MallowWindow {
     width: 840
     height: 620
     readonly property bool gridMode: host.gridMode
+    property bool splitOpen: false
+    readonly property bool splitVisible: splitOpen && width >= 720
+    function toggleSplit() {
+        splitOpen = !splitOpen
+        if (splitOpen) {
+            placesOpen = false
+            if (!host.splitPath) host.openSplit(host.currentPath || host.homePath)
+        }
+    }
     property bool restoringTab: false
     readonly property bool canChangeTabs: !host.busy && !host.previewBusy && !previewDialog.visible
         && !pathField.inputMethodComposing && !searchField.inputMethodComposing
@@ -27,7 +36,7 @@ MallowWindow {
     }
     readonly property bool widePlaces: width >= 800
     property bool placesOpen: false
-    readonly property bool showingCompactPlaces: !widePlaces && placesOpen
+    readonly property bool showingCompactPlaces: !splitVisible && !widePlaces && placesOpen
     function togglePlaces() {
         if (widePlaces) return
         placesOpen = !placesOpen
@@ -152,7 +161,10 @@ MallowWindow {
         }
     }
     Component.onCompleted: host.goHome()
-    onClosing: host.closeBrowser()
+    onClosing: event => {
+        if (host.transferBusy) event.accepted = false
+        else host.closeBrowser()
+    }
     Connections {
         target: root.host
         function onPathChanged() {
@@ -210,7 +222,7 @@ MallowWindow {
             MallowButton {
                 objectName: "filesPlaces"
                 theme: root.theme
-                visible: !root.widePlaces
+                visible: !root.widePlaces && !root.splitVisible
                 text: root.placesOpen ? qsTr("파일") : qsTr("장소")
                 Accessible.name: root.placesOpen ? qsTr("파일 목록으로 돌아가기") : qsTr("빠른 이동 장소 보기")
                 onClicked: root.togglePlaces()
@@ -221,6 +233,14 @@ MallowWindow {
                 text: qsTr("홈")
                 enabled: !root.host.busy
                 onClicked: { root.returnToFiles(); root.host.goHome() }
+            }
+            MallowButton {
+                objectName: "filesSplit"
+                theme: root.theme
+                text: root.splitOpen ? qsTr("분할 닫기") : qsTr("분할 보기")
+                visible: root.width >= 720
+                enabled: !root.host.busy && !root.host.previewBusy && !previewDialog.visible
+                onClicked: root.toggleSplit()
             }
             MallowButton {
                 objectName: "filesRefresh"
@@ -386,7 +406,7 @@ MallowWindow {
                 id: placesCard
                 objectName: "filesPlacesPanel"
                 theme: root.theme
-                visible: root.widePlaces || root.placesOpen
+                visible: !root.splitVisible && (root.widePlaces || root.placesOpen)
                 enabled: visible
                 Accessible.ignored: !visible
                 Layout.fillWidth: !root.widePlaces
@@ -522,6 +542,7 @@ MallowWindow {
                 enabled: visible
                 Accessible.ignored: !visible
                 Layout.fillWidth: true
+                Layout.preferredWidth: root.splitVisible ? 1 : -1
                 Layout.fillHeight: true
                 ColumnLayout {
                     anchors.fill: parent
@@ -684,6 +705,18 @@ MallowWindow {
                             : qsTr("표시할 항목이 없습니다.")
                     }
                 }
+            }
+            FilesSplitPane {
+                theme: root.theme
+                host: root.host
+                leftPath: root.selectedPath
+                leftIsFile: root.selectedFile
+                visible: root.splitVisible
+                enabled: visible
+                Accessible.ignored: !visible
+                Layout.fillWidth: true
+                Layout.preferredWidth: 1
+                Layout.fillHeight: true
             }
         }
         MallowLabel {

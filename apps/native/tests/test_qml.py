@@ -80,6 +80,43 @@ class QmlTests(unittest.TestCase):
         QTest.mouseClick(self.window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, QPoint(round(p.x()), round(p.y())))
         QTest.qWait(30)
 
+    def test_files_split_copy_in_both_directions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            left = Path(tmp) / 'left'
+            right = Path(tmp) / 'right'
+            left.mkdir()
+            right.mkdir()
+            (left / 'first.bin').write_bytes(b'first')
+            (right / 'second.bin').write_bytes(b'second')
+            self.load("files", files_home=left)
+            self.window.resize(1100, 760)
+
+            def settled():
+                for _ in range(200):
+                    if not self.host.busy:
+                        break
+                    QTest.qWait(20)
+                self.assertFalse(self.host.busy)
+                QTest.qWait(60)
+
+            settled()
+            self.click("filesSplit")
+            settled()
+            self.host.openSplit(str(right))
+            settled()
+            self.assertEqual(self.host.currentPath, str(left))
+            self.assertEqual(self.host.splitPath, str(right))
+            self.click("fileEntry0")
+            self.click("filesCopyToRight")
+            settled()
+            self.assertEqual((right / 'first.bin').read_bytes(), b'first')
+            self.click("filesSplitEntry1")
+            self.click("filesCopyToLeft")
+            settled()
+            self.assertEqual((left / 'second.bin').read_bytes(), b'second')
+            self.assertEqual((left / 'first.bin').read_bytes(), b'first')
+            self.assertFalse(self.warnings, self.warnings)
+
     def test_files_tabs_preserve_navigation_and_filters(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)

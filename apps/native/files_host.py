@@ -10,7 +10,8 @@ from .files import scan_directory, filter_rows, SORT_ORDERS
 from .files_open import validate_open
 from .files_image_preview import load_preview
 from .files_places import PlacesStore, places_path
-from .files_tabs import BrowserTabs, MAX_TABS
+from .files_tabs import BrowserTabs, MAX_TABS, empty_snapshot
+from .files_transfer import copy_file
 
 
 class FilesHost(AppHost):
@@ -23,6 +24,8 @@ class FilesHost(AppHost):
     activeTabChanged = Signal()
     viewChanged = Signal()
     openMessageChanged = Signal()
+    splitChanged = Signal()
+    transferMessageChanged = Signal()
 
     def __init__(self, *args, files_home=None, favorites_path=None, **kwargs):
         super().__init__(*args, **kwargs)
@@ -35,6 +38,8 @@ class FilesHost(AppHost):
         self._action = ''
         self._open_target = ''
         self._open_message = ''
+        self._split = empty_snapshot()
+        self._transfer_message = ''
         self._open_url = QDesktopServices.openUrl
         self._preview = {}
         self._preview_future = None
@@ -214,6 +219,123 @@ class FilesHost(AppHost):
     def busy(self):
         return self._future is not None
 
+    @Property(str, notify=splitChanged)
+    def splitPath(self):
+        return self._split['path']
+
+    @Property('QVariantList', notify=splitChanged)
+    def splitRows(self):
+        return filter_rows(self._split['rows'], '', False)
+
+    @Property(bool, notify=splitChanged)
+    def splitCanUp(self):
+        return bool(self.splitPath and self.splitPath != self._split['parent'])
+
+    @Property(bool, notify=splitChanged)
+    def splitLimited(self):
+        return self._split['limited'] or self._split['skipped'] > 0
+
+    @Property(str, notify=transferMessageChanged)
+    def transferMessage(self):
+        return self._transfer_message
+
+    @Property(bool, notify=busyChanged)
+    def transferBusy(self):
+        return self.busy and self._action == 'split-copy'
+
+    def _transfer_status(self, message):
+        self._transfer_message = message
+        self.transferMessageChanged.emit()
+
+    @Slot(str)
+    def openSplit(self, path):
+        if self._closed or self.busy or self.previewBusy or self._preview:
+            return
+        self._action = 'split-scan'
+        self._future = self._pool.submit(scan_directory, path)
+        self._transfer_status('다른 폴더를 읽는 중…')
+        self.busyChanged.emit()
+        self._poll.start()
+
+    @Slot(str)
+    def activateSplit(self, path):
+        if any(row['path'] == path and row['kind'] == 'directory' for row in self.splitRows):
+            self.openSplit(path)
+
+    @Slot()
+    def splitUp(self):
+        if self.splitCanUp:
+            self.openSplit(self._split['parent'])
+
+    @Slot()
+    def refreshSplit(self):
+        self.openSplit(self.splitPath or self.currentPath or self._home)
+
+    @Slot(str, bool, result=bool)
+    def copyBetween(self, path, from_right):
+        if self._closed or self.busy or self.previewBusy or self._preview:
+            return False
+        left = self._tab.snapshot
+        source, destination = (self._split, left) if from_right else (left, self._split)
+        rows = self.splitRows if from_right else self._rows
+        if not any(row['path'] == path and row['kind'] == 'file' for row in rows):
+            return False
+        expected = source.get('transferIdentities', {}).get(path)
+        source_id = source.get('directoryIdentity')
+        destination_id = destination.get('directoryIdentity')
+        if expected is None or not source_id or not destination_id or source_id == destination_id:
+            self._transfer_status('서로 다른 두 폴더를 선택하고 새로고침하세요.')
+            return False
+
+        folders = (left['path'], self._split['path'])
+
+        def work():
+            synced = copy_file(path, expected, source_id, destination['path'], destination_id)
+            snapshots = []
+            for folder in folders:
+                try:
+                    snapshots.append(scan_directory(folder))
+                except (OSError, ValueError, RuntimeError):
+                    snapshots.append(None)
+            return synced, snapshots
+
+        self._action = 'split-copy'
+        self._future = self._pool.submit(work)
+        self._transfer_status('파일을 복사하는 중…')
+        self.busyChanged.emit()
+        self._poll.start()
+        return True
+
+    def _finish_split(self, future):
+        try:
+            result = future.result()
+        except FileExistsError:
+            self._transfer_status('같은 이름의 파일이 있습니다. 기존 파일은 변경하지 않았습니다.')
+        except (OSError, ValueError, RuntimeError):
+            self._transfer_status('작업을 완료하지 못했습니다. 파일과 폴더를 새로고침한 후 다시 시도하세요.')
+        else:
+            if self._action == 'split-scan':
+                self._split = result
+                self.splitChanged.emit()
+                self._transfer_status('')
+            else:
+                synced, (left, right) = result
+                if left is not None:
+                    self._tab.commit(left, 'refresh')
+                    self._rows = filter_rows(left['rows'], self._tab.query, self._tab.hidden, self._order)
+                    self.snapshotChanged.emit()
+                else:
+                    # Disable subsequent copies from a snapshot we could not refresh.
+                    self._tab.snapshot = dict(self._tab.snapshot, transferIdentities={})
+                self._split = right if right is not None else dict(self._split, transferIdentities={}, directoryIdentity=None)
+                self.splitChanged.emit()
+                if not synced:
+                    self._transfer_status('파일은 복사됐지만 저장 완료를 확인하지 못했습니다. 대상 폴더를 확인하세요.')
+                elif left is None or right is None:
+                    self._transfer_status('복사했습니다. 목록을 새로고침하세요.')
+                else:
+                    self._transfer_status('파일을 복사했습니다. 원본은 유지됩니다.')
+
     def _start(self, path, action='open'):
         if self._closed or self.busy:
             return
@@ -231,6 +353,10 @@ class FilesHost(AppHost):
             return
         future, self._future = self._future, None
         self._poll.stop()
+        if self._action in ('split-scan', 'split-copy'):
+            self._finish_split(future)
+            self.busyChanged.emit()
+            return
         if self._action == 'open-file':
             self._finish_open(future)
             self.busyChanged.emit()
