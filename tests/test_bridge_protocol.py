@@ -472,6 +472,50 @@ class BridgeProtocolTests(unittest.TestCase):
         self.assertEqual(len(catalog), 102)
         self.assertEqual(len(opened), 103)
 
+    def test_startup_catalog_stops_after_all_selected_apps_are_validated(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+
+        bad = Mock()
+        bad.get_id.return_value = "a.desktop"
+        bad.should_show.return_value = False
+        good = Mock()
+        good.get_id.return_value = "a.desktop"
+        good.should_show.return_value = True
+        good.get_executable.return_value = "fixture"
+
+        def rows():
+            yield bad
+            yield good
+            self.fail("catalog traversed beyond the last validated selection")
+
+        api = SimpleNamespace(AppInfo=SimpleNamespace(get_all=Mock(side_effect=rows)),
+                              DesktopAppInfo=SimpleNamespace(new=Mock(return_value=good)))
+        self.assertEqual(bridge.startup_catalog(api, selected=[]), {})
+        api.AppInfo.get_all.assert_not_called()
+        self.assertEqual(bridge.startup_catalog(api, selected=["a.desktop"]), {"a.desktop": good})
+        api.DesktopAppInfo.new.assert_called_once_with("a.desktop")
+
+    def test_startup_snapshot_reads_each_label_once_and_keeps_order_and_limit(self):
+        from unittest.mock import Mock
+
+        apps = {}
+        for i in range(305):
+            app = Mock()
+            app.get_display_name.return_value = f"앱 {i:03d}"
+            apps[f"app-{i:03d}.desktop"] = app
+        ids = ["app-001.desktop", "missing.desktop"]
+        result = bridge.startup_snapshot(ids, apps)
+        self.assertEqual(result["selected"], [
+            {"id": ids[0], "label": "앱 001", "available": True},
+            {"id": ids[1], "label": ids[1], "available": False}])
+        self.assertEqual(len(result["apps"]), 300)
+        self.assertEqual(result["apps"][0]["id"], "app-000.desktop")
+        self.assertEqual(result["apps"][-1]["id"], "app-300.desktop")
+        self.assertTrue(result["truncated"])
+        for app in apps.values():
+            app.get_display_name.assert_called_once()
+
     def test_startup_apps_reject_corrupt_and_linked_storage(self):
         with tempfile.TemporaryDirectory() as temp:
             config = Path(temp)
