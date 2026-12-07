@@ -1,5 +1,6 @@
 """Pure, offline contracts: shared design tokens and bounded calculator."""
 from decimal import Decimal, DecimalException, Context, localcontext
+from functools import lru_cache
 import json
 import hashlib
 import os
@@ -53,6 +54,21 @@ def contrast(a, b):
     return (y + 0.05) / (x + 0.05)
 
 
+def _contrast_checker():
+    # One bounded cache per resolution, never retain a user's palette globally.
+    cached = lru_cache(maxsize=256)(luminance)
+
+    def measure(color):
+        # Keep luminance's validation for non-string (including unhashable) input.
+        return cached(color) if type(color) is str else luminance(color)
+
+    def compare(a, b):
+        x, y = sorted((measure(a), measure(b)))
+        return (y + 0.05) / (x + 0.05)
+
+    return compare
+
+
 def accessible_palette(colors, dark, minimum=4.5):
     """Repair actual opaque native surfaces, including high-contrast fallback.
 
@@ -60,13 +76,14 @@ def accessible_palette(colors, dark, minimum=4.5):
     toward its semantic light/dark pole as far as needed for readable paint.
     Never discard the user's accessibility choice with a failed custom palette.
     """
+    compare = _contrast_checker()
     result = dict(colors)
     backgrounds = ("window", "view", "card", "controlSurface", "tint")
     white, black = "#FFFFFF", "#000000"
     paper, ink = (black, white) if dark else (white, black)
 
     def best_text(background):
-        return max((white, black), key=lambda c: contrast(c, background))
+        return max((white, black), key=lambda c: compare(c, background))
 
     def toward(color, pole, acceptable):
         if acceptable(color):
@@ -81,11 +98,11 @@ def accessible_palette(colors, dark, minimum=4.5):
 
     for role in backgrounds:
         # Reserve a common legible polarity, including on mixed custom tones.
-        result[role] = toward(result[role], paper, lambda c: contrast(c, ink) >= minimum)
+        result[role] = toward(result[role], paper, lambda c: compare(c, ink) >= minimum)
 
     def readable(color):
         return toward(color, ink, lambda c: all(
-            contrast(c, result[role]) >= minimum for role in backgrounds))
+            compare(c, result[role]) >= minimum for role in backgrounds))
 
     for role in ("ink", "muted", "accent"):
         result[role] = readable(result[role])
@@ -96,8 +113,8 @@ def accessible_palette(colors, dark, minimum=4.5):
         # A custom pressed tone may sit between black and white at 7:1.
         # Move only that tone, not the user's whole palette.
         result[color] = toward(result[color], paper if color == "pressed" else ink,
-                               lambda c: contrast(best_text(c), c) >= minimum)
-        result[foreground] = (result[preferred] if contrast(result[preferred], result[color]) >= minimum
+                               lambda c: compare(best_text(c), c) >= minimum)
+        result[foreground] = (result[preferred] if compare(result[preferred], result[color]) >= minimum
                               else best_text(result[color]))
     return result
 
@@ -147,12 +164,13 @@ def effective_graphics_quality(quality, simplify_on_battery, battery):
 
 def material_opacity(surface, inks, limit=0.30):
     """Conservative bound against arbitrary opaque RGB decoration overlays."""
+    compare = _contrast_checker()
     channels = [int(surface[i:i+2], 16) for i in (1, 3, 5)]
     for step in range(round(limit * 100), -1, -1):
         alpha = step / 100
         grounds = ["#" + "".join(f"{round(c * (1-alpha) + pole * alpha):02x}" for c in channels)
                    for pole in (0, 255)]
-        if all(contrast(ink, ground) >= 4.5 for ink in inks for ground in grounds):
+        if all(compare(ink, ground) >= 4.5 for ink in inks for ground in grounds):
             return alpha
     return 0.0
 
