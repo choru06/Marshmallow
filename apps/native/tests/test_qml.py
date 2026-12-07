@@ -1444,6 +1444,38 @@ class QmlTests(unittest.TestCase):
             other.close()
         self.assertFalse(self.warnings, self.warnings)
 
+    def test_notes_focus_and_outline_preserve_draft_and_cursor(self):
+        self.load("notes")
+        self.window.resize(1000, 760)
+        QTest.qWait(100)
+        self.click("newNote")
+        body = self.item("noteBody")
+        title = self.item("noteTitle")
+        title.setProperty("text", "작업")
+        body.setProperty("text", "😀\n# 첫 번째\n본문\n## 두 번째")
+        body.forceActiveFocus()
+        QTest.keyClick(self.window, Qt.Key.Key_End)
+        cursor = body.property("cursorPosition")
+        self.click("noteFocusMode")
+        self.assertTrue(self.window.property("focusMode"))
+        self.assertFalse(self.item("noteSearch").property("visible"))
+        self.assertTrue(self.window.property("dirty"))
+        self.assertEqual(body.property("cursorPosition"), cursor)
+        self.window.resize(320, 760)
+        QTest.qWait(100)
+        self.assertTrue(body.property("visible"))
+        self.click("openNoteOutline")
+        self.click("outlineHeading1")
+        QTest.qWait(100)
+        self.assertEqual(body.property("selectedText"), "## 두 번째")
+        self.assertTrue(self.window.property("dirty"))
+        self.assertEqual(body.property("text"), "😀\n# 첫 번째\n본문\n## 두 번째")
+        self.click("noteFocusMode")
+        self.assertFalse(self.window.property("focusMode"))
+        self.click("saveNote")
+        self.assertFalse(self.window.property("dirty"))
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_notes_backup_keeps_editor_and_existing_notes(self):
         from PySide6.QtCore import QUrl
         from apps.native.notes_store import NotesStore
