@@ -55,25 +55,34 @@ impl State {
             InputEvent::TouchMotion { event } => {
                 let output = self.output_geometry();
                 let location = event.position_transformed(output.size) + output.loc.to_f64();
-                if let Some(touch) = self.seat.get_touch() {
+                let slot = event.slot();
+                if !self.touch_contacts.contains(slot) {
+                    return;
+                }
+                if self.touch_contacts.blocked() {
+                    self.touch_window_motion(slot, location);
+                } else if let Some(touch) = self.seat.get_touch() {
                     let under = self.hit_test(location).map(|(_, surface, loc)| (surface, loc));
                     touch.motion(
                         self,
                         under,
-                        &TouchMotionEvent {
-                            slot: event.slot(),
-                            location,
-                            time: event.time_msec(),
-                        },
+                        &TouchMotionEvent { slot, location, time: event.time_msec() },
                     );
                 }
             }
             InputEvent::TouchUp { event } => {
-                if let Some(touch) = self.seat.get_touch() {
+                let slot = event.slot();
+                let blocked = self.touch_contacts.blocked();
+                if !self.touch_contacts.up(slot) {
+                    return;
+                }
+                if blocked {
+                    self.touch_window_up(slot);
+                } else if let Some(touch) = self.seat.get_touch() {
                     touch.up(
                         self,
                         &UpEvent {
-                            slot: event.slot(),
+                            slot,
                             serial: SERIAL_COUNTER.next_serial(),
                             time: event.time_msec(),
                         },
@@ -85,11 +94,7 @@ impl State {
                     touch.frame(self);
                 }
             }
-            InputEvent::TouchCancel { .. } => {
-                if let Some(touch) = self.seat.get_touch() {
-                    touch.cancel(self);
-                }
-            }
+            InputEvent::TouchCancel { .. } => self.cancel_touch_contacts(true),
             // Relative motion, gestures, tablets and switches arrive with the
             // libinput backend in stage 1/2.
             _ => {}
@@ -323,20 +328,20 @@ impl State {
         let Some(touch) = self.seat.get_touch() else {
             return;
         };
+        let serial = SERIAL_COUNTER.next_serial();
+        let first = self.touch_contacts.empty();
+        if !self.touch_contacts.down(slot, serial) {
+            return;
+        }
         let hit = self.hit_test(location);
-        if let Some((target, _, _)) = &hit {
-            self.focus_on_press(target);
+        // Smithay keeps the entire touch sequence on the initial target.
+        // Another finger must not raise a different window during that sequence.
+        if first {
+            if let Some((target, _, _)) = &hit {
+                self.focus_on_press(target);
+            }
         }
         let under = hit.map(|(_, surface, loc)| (surface, loc));
-        touch.down(
-            self,
-            under,
-            &DownEvent {
-                slot,
-                location,
-                serial: SERIAL_COUNTER.next_serial(),
-                time,
-            },
-        );
+        touch.down(self, under, &DownEvent { slot, location, serial, time });
     }
 }

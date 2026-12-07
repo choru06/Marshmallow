@@ -12,6 +12,7 @@ mod render;
 mod shell;
 mod spawn;
 mod state;
+mod touch_sequence;
 mod wm;
 
 use std::{io::IsTerminal, process::ExitCode, time::Duration};

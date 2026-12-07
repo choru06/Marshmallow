@@ -120,6 +120,8 @@ impl XdgShellHandler for State {
         };
         if let Some(start) = grabs::client_grab_start(&seat, surface.wl_surface(), serial) {
             self.start_move(&seat, window, start, serial);
+        } else {
+            self.start_touch_window(&seat, window, serial, None);
         }
     }
 
@@ -141,6 +143,8 @@ impl XdgShellHandler for State {
         };
         if let Some(start) = grabs::client_grab_start(&seat, surface.wl_surface(), serial) {
             self.start_resize(&seat, ResizeStart { window, edges, start }, serial);
+        } else {
+            self.start_touch_window(&seat, window, serial, Some(edges));
         }
     }
 

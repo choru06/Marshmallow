@@ -400,6 +400,7 @@ impl State {
         }
         debug!(?target, "keyboard focus");
         self.focus = target.clone();
+        self.cancel_touch_window_if_unfocused();
         if self.drag_snap.as_ref().is_some_and(|drag| self.focused_window().as_ref() != Some(&drag.window)) {
             self.clear_drag_snap();
         }
@@ -535,6 +536,7 @@ impl State {
     }
 
     fn clear_drag_snap_for(&mut self, window: &Window) {
+        self.cancel_touch_window_for(window);
         if self.drag_snap.as_ref().is_some_and(|drag| &drag.window == window) {
             self.clear_drag_snap();
         }
@@ -590,6 +592,7 @@ impl State {
             return;
         };
         let Some(toplevel) = window.toplevel() else { return; };
+        self.cancel_touch_window_for(window);
         let current = original.or_else(|| self.window_geometry_for_restore(window));
         with_extra(window, |extra| extra.placement.enter(current, Some(side)));
         crate::grabs::clear_resize_tracking(window);
@@ -717,6 +720,7 @@ impl State {
     /// Do not interrupt a move, resize, or popup grab.
     pub fn can_toggle_desktop(&self) -> bool {
         !self.lock.is_locked()
+            && self.touch_window.is_none()
             && !self.seat.get_pointer().is_some_and(|pointer| pointer.is_grabbed())
             && !self.seat.get_keyboard().is_some_and(|keyboard| keyboard.is_grabbed())
     }

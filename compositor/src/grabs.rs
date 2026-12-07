@@ -8,6 +8,7 @@
 use std::cell::RefCell;
 
 use smithay::{
+    backend::input::TouchSlot,
     desktop::Window,
     input::{
         pointer::{
@@ -17,6 +18,7 @@ use smithay::{
             GrabStartData as PointerGrabStartData, MotionEvent, PointerGrab, PointerInnerHandle,
             RelativeMotionEvent,
         },
+        touch::{GrabStartData as TouchGrabStartData, TouchDownGrab},
         Seat,
     },
     reexports::{
@@ -320,6 +322,49 @@ pub(crate) fn clear_resize_tracking(window: &Window) {
 }
 
 impl State {
+    /// Shared floating restore and placement for mouse and touch moves.
+    fn prepare_window_move(
+        &mut self,
+        window: &Window,
+        contact: Point<f64, Logical>,
+    ) -> Option<(Point<i32, Logical>, Rectangle<i32, Logical>)> {
+        // A delayed client move request must not remap a hidden window,
+        // including one that was maximized before show-desktop.
+        if self.lock.is_locked() || !self.stack.contains(window)
+            || self.stack.is_minimized(window)
+            || self.space.element_location(window).is_none()
+            || window.toplevel().is_some_and(|toplevel| toplevel.with_pending_state(|s| s.states.contains(xdg_toplevel::State::Fullscreen)))
+        {
+            return None;
+        }
+        let Some(original) = self.floating_drag_geometry(window) else {
+            return None;
+        };
+        clear_resize_tracking(window);
+        if self.is_snapped(window) {
+            self.unsnap_window(window);
+            let width = original.size.w;
+            let usable = self.usable_area();
+            let location = Point::from((contact.x as i32 - width / 2, usable.loc.y));
+            self.space.map_element(window.clone(), location, true);
+        } else if window
+            .toplevel()
+            .is_some_and(|toplevel| toplevel.with_pending_state(|s| s.states.contains(xdg_toplevel::State::Maximized)))
+        {
+            // Dragging a maximized window restores it under the pointer.
+            self.set_maximized(window, false);
+            let width = original.size.w;
+            let usable = self.usable_area();
+            let location = Point::from((contact.x as i32 - width / 2, usable.loc.y));
+            self.space.map_element(window.clone(), location, true);
+        }
+        let Some(initial_location) = self.space.element_location(window) else {
+            return None;
+        };
+        self.activate_window(window);
+        Some((initial_location, original))
+    }
+
     pub fn start_move(
         &mut self,
         seat: &Seat<State>,
@@ -330,40 +375,12 @@ impl State {
         let Some(pointer) = seat.get_pointer() else {
             return;
         };
-        // A delayed client move request must not remap a hidden window,
-        // including one that was maximized before show-desktop.
-        if self.lock.is_locked() || !self.stack.contains(&window)
-            || self.stack.is_minimized(&window)
-            || self.space.element_location(&window).is_none()
-            || window.toplevel().is_some_and(|toplevel| toplevel.with_pending_state(|s| s.states.contains(xdg_toplevel::State::Fullscreen)))
-        {
+        if self.touch_window.is_some() {
             return;
         }
-        let Some(original) = self.floating_drag_geometry(&window) else {
+        let Some((initial_location, original)) = self.prepare_window_move(&window, start.location) else {
             return;
         };
-        clear_resize_tracking(&window);
-        if self.is_snapped(&window) {
-            self.unsnap_window(&window);
-            let width = original.size.w;
-            let usable = self.usable_area();
-            let location = Point::from((start.location.x as i32 - width / 2, usable.loc.y));
-            self.space.map_element(window.clone(), location, true);
-        } else if window
-            .toplevel()
-            .is_some_and(|toplevel| toplevel.with_pending_state(|s| s.states.contains(xdg_toplevel::State::Maximized)))
-        {
-            // Dragging a maximized window restores it under the pointer.
-            self.set_maximized(&window, false);
-            let width = original.size.w;
-            let usable = self.usable_area();
-            let location = Point::from((start.location.x as i32 - width / 2, usable.loc.y));
-            self.space.map_element(window.clone(), location, true);
-        }
-        let Some(initial_location) = self.space.element_location(&window) else {
-            return;
-        };
-        self.activate_window(&window);
         let drag = DragSnap {
             window: window.clone(),
             start: start.location,
@@ -382,6 +399,9 @@ impl State {
 
     pub fn start_resize(&mut self, seat: &Seat<State>, request: ResizeStart, serial: Serial) {
         let ResizeStart { window, edges, start } = request;
+        if self.touch_window.is_some() {
+            return;
+        }
         let Some(pointer) = seat.get_pointer() else {
             return;
         };
@@ -445,6 +465,226 @@ impl State {
         let location = anchored_origin(initial, edges, current, window.geometry().size);
         if location != current {
             self.space.map_element(window, location, false);
+        }
+    }
+}
+
+/// A client-authorized touch window operation; only its initiating contact
+/// can move the window. Other contacts are drained by the input router.
+pub struct TouchWindowGrab {
+    window: Window,
+    slot: TouchSlot,
+    start: Point<f64, Logical>,
+    kind: TouchWindowKind,
+}
+
+enum TouchWindowKind {
+    Move {
+        initial_location: Point<i32, Logical>,
+        original: Rectangle<i32, Logical>,
+    },
+    Resize {
+        edges: Edges,
+        initial: Rectangle<i32, Logical>,
+        last: Rectangle<i32, Logical>,
+    },
+}
+
+impl State {
+    fn client_touch_start(
+        &self,
+        seat: &Seat<State>,
+        surface: &WlSurface,
+        serial: Serial,
+    ) -> Option<TouchGrabStartData<State>> {
+        if self.lock.is_locked() || seat != &self.seat || self.touch_window.is_some()
+            || seat.get_pointer().is_some_and(|pointer| pointer.is_grabbed())
+            || seat.get_keyboard().is_some_and(|keyboard| keyboard.is_grabbed())
+        {
+            return None;
+        }
+        let touch = seat.get_touch()?;
+        // Never replace a DnD or other explicit grab, or reuse a stale serial.
+        if !touch.with_grab(|grab_serial, grab| {
+            grab_serial == serial && grab.is::<TouchDownGrab<State>>()
+        }).unwrap_or(false) {
+            return None;
+        }
+        let start = touch.grab_start_data()?;
+        let (focus, _) = start.focus.as_ref()?;
+        if !focus.id().same_client_as(&surface.id())
+            || !self.touch_contacts.single(start.slot, serial)
+        {
+            return None;
+        }
+        Some(start)
+    }
+
+    pub fn start_touch_window(
+        &mut self,
+        seat: &Seat<State>,
+        window: Window,
+        serial: Serial,
+        edges: Option<Edges>,
+    ) {
+        let Some(toplevel) = window.toplevel() else { return; };
+        let Some(start) = self.client_touch_start(seat, toplevel.wl_surface(), serial) else {
+            return;
+        };
+        let Some(touch) = seat.get_touch() else { return; };
+        // Only the currently focused visible window may take over the stream.
+        if self.focused_window().as_ref() != Some(&window) {
+            return;
+        }
+        let kind = if let Some(edges) = edges {
+            if edges.is_empty() || !self.can_move_floating(&window) {
+                return;
+            }
+            let Some(location) = self.space.element_location(&window) else { return; };
+            let initial = Rectangle::new(location, window.geometry().size);
+            toplevel.with_pending_state(|pending| {
+                pending.states.set(xdg_toplevel::State::Resizing);
+            });
+            toplevel.send_pending_configure();
+            with_resize_state(toplevel.wl_surface(), |resize| {
+                *resize = ResizeState::Resizing { edges, initial };
+            });
+            TouchWindowKind::Resize { edges, initial, last: initial }
+        } else {
+            let Some((initial_location, original)) = self.prepare_window_move(&window, start.location) else {
+                return;
+            };
+            if !self.can_move_floating(&window) || self.focused_window().as_ref() != Some(&window) {
+                return;
+            }
+            self.drag_snap = Some(DragSnap {
+                window: window.clone(),
+                start: start.location,
+                pointer: start.location,
+            });
+            TouchWindowKind::Move { initial_location, original }
+        };
+        // Cancel the client's implicit touch stream exactly once. From now on
+        // physical slots are consumed by the compositor until all are lifted.
+        touch.cancel(self);
+        self.touch_contacts.suppress();
+        self.touch_window = Some(TouchWindowGrab {
+            window,
+            slot: start.slot,
+            start: start.location,
+            kind,
+        });
+        self.needs_redraw = true;
+    }
+
+    pub fn touch_window_motion(&mut self, slot: TouchSlot, location: Point<f64, Logical>) {
+        let Some(mut grab) = self.touch_window.take() else { return; };
+        if !self.can_move_floating(&grab.window) || self.focused_window().as_ref() != Some(&grab.window) {
+            self.touch_window = Some(grab);
+            self.finish_touch_window(false);
+            return;
+        }
+        if grab.slot == slot && location.x.is_finite() && location.y.is_finite() {
+            let delta = location - grab.start;
+            match &mut grab.kind {
+                TouchWindowKind::Move { initial_location, original } => {
+                    if let Some(drag) = &mut self.drag_snap {
+                        drag.pointer = location;
+                        let wanted = (initial_location.to_f64() + delta).to_i32_round();
+                        let position = keep_reachable(wanted, original.size, self.usable_area());
+                        self.space.map_element(grab.window.clone(), position, true);
+                        self.needs_redraw = true;
+                    } else {
+                        // A lifecycle change invalidated the drag and its preview.
+                        return;
+                    }
+                }
+                TouchWindowKind::Resize { edges, initial, last } => {
+                    let next = resize_rect(*initial, *edges, delta, window_size_limits(&grab.window));
+                    if next != *last {
+                        *last = next;
+                        if let Some(toplevel) = grab.window.toplevel() {
+                            toplevel.with_pending_state(|pending| {
+                                pending.states.set(xdg_toplevel::State::Resizing);
+                                pending.size = Some(last.size);
+                            });
+                            toplevel.send_pending_configure();
+                        }
+                    }
+                }
+            }
+        }
+        self.touch_window = Some(grab);
+    }
+
+    pub fn touch_window_up(&mut self, slot: TouchSlot) {
+        if self.touch_window.as_ref().is_some_and(|grab| grab.slot == slot) {
+            self.finish_touch_window(true);
+        }
+    }
+
+    fn finish_touch_window(&mut self, dropped: bool) {
+        let Some(grab) = self.touch_window.take() else { return; };
+        match grab.kind {
+            TouchWindowKind::Move { original, .. } => {
+                let target = dropped.then(|| self.drag_snap_candidate(&grab.window)).flatten();
+                self.clear_drag_snap();
+                if let Some((side, _)) = target {
+                    self.snap_window_from_drag(&grab.window, side, original);
+                }
+            }
+            TouchWindowKind::Resize { edges, initial, last } => {
+                if let Some(toplevel) = grab.window.toplevel() {
+                    if toplevel.wl_surface().is_alive() {
+                        let floating = self.can_move_floating(&grab.window);
+                        toplevel.with_pending_state(|pending| {
+                            pending.states.unset(xdg_toplevel::State::Resizing);
+                            if floating {
+                                pending.size = Some(last.size);
+                            }
+                        });
+                        toplevel.send_pending_configure();
+                        with_resize_state(toplevel.wl_surface(), |resize| {
+                            *resize = if floating {
+                                ResizeState::WaitingForLastCommit { edges, initial }
+                            } else {
+                                ResizeState::Idle
+                            };
+                        });
+                    }
+                }
+            }
+        }
+        self.needs_redraw = true;
+    }
+
+    pub fn cancel_touch_window_for(&mut self, window: &Window) {
+        if self.touch_window.as_ref().is_some_and(|grab| &grab.window == window) {
+            self.finish_touch_window(false);
+            // The caller is changing this window's placement or lifetime.
+            clear_resize_tracking(window);
+        }
+    }
+
+    pub fn cancel_touch_window_if_unfocused(&mut self) {
+        if self.touch_window.as_ref().is_some_and(|grab| {
+            self.focused_window().as_ref() != Some(&grab.window)
+        }) {
+            self.finish_touch_window(false);
+        }
+    }
+
+    /// At lock/unlock, drain held contacts; on device/host cancellation, the
+    /// physical sequence ended and its slots can be reused immediately.
+    pub fn cancel_touch_contacts(&mut self, reset: bool) {
+        self.finish_touch_window(false);
+        if let Some(touch) = self.seat.get_touch() {
+            touch.cancel(self);
+        }
+        if reset {
+            self.touch_contacts.reset();
+        } else {
+            self.touch_contacts.suppress();
         }
     }
 }
