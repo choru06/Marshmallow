@@ -181,6 +181,11 @@ MallowWindow {
         }
         function onSnapshotChanged() {
             ++root.refreshGeneration
+            // A filter can change while the scan is running. Once the
+            // selected entry is excluded, do not resurrect it on completion.
+            if (root.refreshSelectionPath && !root.host.rows.some(
+                    row => row.path === root.refreshSelectionPath))
+                root.refreshSelectionPath = ""
             listing.currentIndex = -1
         }
         function onBusyChanged() {
