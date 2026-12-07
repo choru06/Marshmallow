@@ -149,8 +149,9 @@ class FolderScan:
     def _scan(self, value, terms, extension):
         # Reuse recent-file relevance and Korean initial matching. A relative
         # path deliberately excludes the selected root and its ancestors.
-        from recent_files import search_rank
+        from recent_files import initial_query, search_rank
         phrase = ' '.join(terms)
+        allow_initials = any(initial_query(term) for term in terms)
         with scope_fd(value) as (root, root_fd, device):
             # Visit nearby names first, retaining the original identity checks
             # when a queued directory is reopened.
@@ -173,11 +174,13 @@ class FolderScan:
                                     continue
                                 if not is_dir and not stat.S_ISREG(info.st_mode):
                                     continue
-                                name = unicodedata.normalize('NFKC', entry.name).casefold()
-                                suffix = unicodedata.normalize('NFKC', target.suffix).casefold()
-                                if extension is None or (not is_dir and suffix == extension):
-                                    rank = search_rank(target.relative_to(root), terms, phrase) if terms else 0
+                                if extension is None or (not is_dir and
+                                        unicodedata.normalize('NFKC', target.suffix).casefold() == extension):
+                                    rank = search_rank(target.relative_to(root), terms, phrase,
+                                                       allow_initials=allow_initials) if terms else 0
                                     if rank is not None:
+                                        # Only actual candidates need the display ordering key.
+                                        name = unicodedata.normalize('NFKC', entry.name).casefold()
                                         self.matches.append((rank, name, str(target), 'folder' if is_dir else 'file'))
                                 if is_dir:
                                     if len(chain) >= SEARCH_DEPTH:
