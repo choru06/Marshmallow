@@ -150,6 +150,17 @@ Canvas {
         if (w <= 0 || h <= 0 || !filled || !visible) return;
         const r = Math.max(0, Math.min(rasterRadius, w / 2, h / 2));
         const small = h < 72 || w < 100;
+        // Clearing the previous raster is mandatory. After that, avoid
+        // transparent paths, gradients and destination-out passes if their
+        // independent finish channel has no visible contribution.
+        const paintedMaterial = gloss > 0 || texture > 0 ? material : "";
+        const basePaint = ["pudding", "glass", "jelly", "marshmallow", "porcelain",
+            "paper", "honey", "sorbet", "knit", "sticker", "pearl"].includes(paintedMaterial);
+        const strength = Math.max(0, Math.min(1, effectStrength));
+        const layers = Array.isArray(effectLayers) ? effectLayers.slice(0, 2) : [];
+        const effectPaint = strength > 0 && layers.length > 0;
+        const ornamentPaint = !small && ornaments > 0 && decoration !== "none";
+        if (!basePaint && !effectPaint && !ornamentPaint) return;
         const white = Qt.rgba(1, 1, 1, 1);
         const shine = gloss * (dark ? 0.45 : 1);
         const grain = texture;
@@ -231,7 +242,7 @@ Canvas {
             p.closePath(); p.stroke();
         }
 
-        if (material === "pudding") {
+        if (paintedMaterial === "pudding") {
             wash(alpha(white, 0.22 * shine), alpha(tint, 0), alpha(accent, 0.10 * grain));
             // A thin caramel cap and little drips stay outside the content inset.
             const cap = Math.min(small ? 6 : 10, h * 0.13);
@@ -249,7 +260,7 @@ Canvas {
             ellipse(w - Math.min(62, w * 0.27), cap + 3, Math.min(33, w * 0.16), 3, alpha(white, 0.8 * shine));
             p.strokeStyle = alpha(accent, 0.14 * grain); p.lineWidth = 2;
             p.beginPath(); p.moveTo(r, h - 5); p.quadraticCurveTo(w / 2, h + 1, w - r, h - 5); p.stroke();
-        } else if (material === "glass") {
+        } else if (paintedMaterial === "glass") {
             wash(alpha(white, 0.23 * shine), alpha(white, 0), alpha(tint, 0.14 * grain));
             // The diagonal reflection is restrained; native backdrop blur is
             // provided by the shell, and this finish also works without it.
@@ -268,7 +279,7 @@ Canvas {
             p.beginPath(); p.moveTo(w - 10, Math.max(r, h * 0.18));
             p.lineTo(w - 5, Math.max(r, h * 0.10));
             p.lineTo(w - 5, h * 0.64); p.lineTo(w - 10, h * 0.78); p.closePath(); p.fill();
-        } else if (material === "jelly") {
+        } else if (paintedMaterial === "jelly") {
             wash(alpha(white, 0.12 * shine), alpha(tint, 0), alpha(accent, 0.14 * grain));
             outline(3, 6, alpha(accent, 0.19 * grain));
             outline(6.5, 1.2, alpha(white, 0.53 * shine));
@@ -281,7 +292,7 @@ Canvas {
             ellipse(Math.max(9, r * 0.55), 6, Math.min(58, w * 0.34), small ? 4 : 7, alpha(white, 0.83 * shine));
             ellipse(Math.max(8, r * 0.42), 14, 4, Math.min(28, h * 0.22), alpha(white, 0.46 * shine));
             ellipse(w - Math.min(43, w * 0.25), h - 10, Math.min(26, w * 0.16), 3, alpha(white, 0.5 * shine));
-        } else if (material === "marshmallow") {
+        } else if (paintedMaterial === "marshmallow") {
             // Diffuse directional lighting, not a glossy plastic rim. The grain
             // channel owns the padded volume even on low-gloss cloud/cocoa recipes.
             const band = Math.min(10, w * 0.19, h * 0.19);
@@ -323,13 +334,13 @@ Canvas {
                     }
                 }
             }
-        } else if (material === "porcelain") {
+        } else if (paintedMaterial === "porcelain") {
             wash(alpha(white, 0.30 * shine), alpha(white, 0), alpha(accent, 0.06 * grain));
             outline(1.5, 1, alpha(accent, 0.18 * grain));
             outline(4.5, 1.1, alpha(accent, 0.10 * grain));
             topGlint(w * 0.58, 2.5, 0.95);
             ellipse(w - Math.min(40, w * 0.24), 8, 9, 3, alpha(white, 0.7 * shine));
-        } else if (material === "paper") {
+        } else if (paintedMaterial === "paper") {
             wash(alpha(white, 0.08 * shine), alpha(white, 0), alpha(accent, 0.035 * grain));
             outline(0.8, 1, alpha(accent, 0.16 * grain));
             // Fibres have fixed positions and only repaint on a setting/size change.
@@ -349,7 +360,7 @@ Canvas {
                 p.strokeStyle = alpha(white, 0.65 * shine); p.lineWidth = 1;
                 p.beginPath(); p.moveTo(w - fold, h - 1); p.lineTo(w - 1, h - fold); p.stroke();
             }
-        } else if (material === "honey") {
+        } else if (paintedMaterial === "honey") {
             const amber = mix(accent, Qt.rgba(0.94, 0.57, 0.12, 1), 0.78);
             wash(alpha(amber, 0.32 * grain), alpha(white, 0), alpha(amber, 0.18 * grain));
             outline(2.2, 4.4, alpha(amber, 0.36 * grain));
@@ -369,14 +380,14 @@ Canvas {
             outline(5.1, 1.2, alpha(white, 0.42 * shine));
             topGlint(w * 0.25, 2.8, 0.95);
             ellipse(w - 9, Math.max(r + 3, h * 0.28), 2.7, Math.min(14, h * 0.18), alpha(white, 0.66 * shine));
-        } else if (material === "sorbet") {
+        } else if (paintedMaterial === "sorbet") {
             wash(alpha(white, 0.22 * shine), alpha(white, 0), alpha(accent, 0.08 * grain));
             outline(3.3, 6, alpha(mix(accent, white, 0.65), 0.40 * grain));
             outline(1.1, 1.2, alpha(white, 0.68 * shine));
             // Fine ice facets scatter light along the lip, not the text area.
             crystalEdge(grain, true);
             topGlint(w * 0.20, 1.1, 0.50);
-        } else if (material === "knit") {
+        } else if (paintedMaterial === "knit") {
             wash(alpha(white, 0.09 * shine), alpha(white, 0), alpha(accent, 0.06 * grain));
             outline(2.3, 3.8, alpha(accent, 0.12 * grain));
             p.lineCap = "round";
@@ -399,7 +410,7 @@ Canvas {
                 p.beginPath(); p.moveTo(3, y - 3); p.quadraticCurveTo(11, y, 3, y + 3); p.stroke();
                 p.beginPath(); p.moveTo(w - 3, y - 3); p.quadraticCurveTo(w - 11, y, w - 3, y + 3); p.stroke();
             }
-        } else if (material === "sticker") {
+        } else if (paintedMaterial === "sticker") {
             // An offset backing, white die-cut outline and a tiny lifted tab.
             outline(3.9, 5.8, alpha(ink, (dark ? 0.20 : 0.12) * grain));
             outline(2.0, 3.8, alpha(white, 0.95 * grain));
@@ -417,7 +428,7 @@ Canvas {
                 p.strokeStyle = alpha(accent, 0.29 * grain); p.lineWidth = 0.8;
                 p.beginPath(); p.moveTo(w - fold, h - 4); p.quadraticCurveTo(w - 5, h - 5, w - 4, h - fold); p.stroke();
             }
-        } else if (material === "pearl") {
+        } else if (paintedMaterial === "pearl") {
             const nacre = p.createLinearGradient(0, 0, w, h);
             nacre.addColorStop(0, alpha(Qt.rgba(0.98, 0.73, 0.84, 1), 0.65 * grain));
             nacre.addColorStop(0.28, alpha(Qt.rgba(0.73, 0.90, 0.94, 1), 0.58 * grain));
@@ -434,10 +445,7 @@ Canvas {
 
         // Independent finishes can be layered over every base material. They
         // are static and share the clear-centre mask below with that material.
-        const strength = Math.max(0, Math.min(1, effectStrength));
-        const layers = Array.isArray(effectLayers) ? effectLayers.slice(0, 2) : [];
-        for (const effect of layers) {
-            if (strength <= 0) break;
+        for (const effect of effectPaint ? layers : []) {
             if (effect === "prism") {
                 const rainbow = p.createLinearGradient(0, 0, w, h * 0.2);
                 const colours = [Qt.rgba(0.96, 0.61, 0.75, 1), Qt.rgba(1, 0.73, 0.53, 1),
@@ -510,22 +518,24 @@ Canvas {
         // Preserve the exact caller colour behind labels and icons. Even the
         // strongest finish must not consume a custom palette's contrast margin.
         // A short feather makes the clear centre meet the painted lip softly.
-        const inset = Math.min(12, w * 0.22, h * 0.22);
-        const feather = Math.min(4, inset / 2);
-        p.save();
-        p.globalCompositeOperation = "destination-out";
-        for (let step = 0; step <= 4; ++step) {
-            const edge = inset - feather + feather * step / 4;
-            const innerRadius = Math.max(0, r - edge);
-            p.fillStyle = alpha(white, 1 / (5 - step));
-            p.beginPath();
-            p.roundedRect(edge, edge, Math.max(0, w - 2 * edge), Math.max(0, h - 2 * edge), innerRadius, innerRadius);
-            p.fill();
+        if (basePaint || effectPaint) {
+            const inset = Math.min(12, w * 0.22, h * 0.22);
+            const feather = Math.min(4, inset / 2);
+            p.save();
+            p.globalCompositeOperation = "destination-out";
+            for (let step = 0; step <= 4; ++step) {
+                const edge = inset - feather + feather * step / 4;
+                const innerRadius = Math.max(0, r - edge);
+                p.fillStyle = alpha(white, 1 / (5 - step));
+                p.beginPath();
+                p.roundedRect(edge, edge, Math.max(0, w - 2 * edge), Math.max(0, h - 2 * edge), innerRadius, innerRadius);
+                p.fill();
+            }
+            p.restore();
         }
-        p.restore();
 
         // Decorations sit in the lower edge gutter. Compact controls stay quiet.
-        if (!small && ornaments > 0 && decoration !== "none") {
+        if (ornamentPaint) {
             const count = Math.min(9, Math.max(3, Math.floor(w / 58)));
             const start = Math.max(r + 8, 18), end = Math.max(start, w - r - 8);
             for (let i = 0; i < count; ++i) {
