@@ -347,6 +347,18 @@ MallowWindow {
                 maximumLength: 256
                 onTextEdited: if (!root.restoringTab && !inputMethodComposing) root.host.filterFiles(text, hiddenSwitch.checked)
                 onInputMethodComposingChanged: if (!root.restoringTab && !inputMethodComposing) root.host.filterFiles(text, hiddenSwitch.checked)
+                Keys.onDownPressed: event => {
+                    // Preserve candidate navigation while composing Korean or other IME text.
+                    if (inputMethodComposing || root.host.busy || listing.count === 0
+                            || (event.modifiers & ~Qt.KeypadModifier) !== Qt.NoModifier) {
+                        event.accepted = false
+                        return
+                    }
+                    listing.currentIndex = 0
+                    listing.positionViewAtIndex(0, GridView.Contain)
+                    listing.forceActiveFocus(Qt.TabFocusReason)
+                    event.accepted = true
+                }
                 Keys.onEscapePressed: event => {
                     if (inputMethodComposing || !text.length) { event.accepted = false; return }
                     clear()
@@ -587,9 +599,28 @@ MallowWindow {
                         cellWidth: root.gridMode ? width / Math.max(1, Math.floor(width / 136)) : width
                         cellHeight: root.gridMode ? Math.max(108, root.theme.body * 4 + 48) : Math.max(64, root.theme.body * 2 + 28)
                         Accessible.name: qsTr("파일 및 폴더")
-                        Accessible.description: qsTr("방향키로 이동하고 Enter 또는 Space로 폴더를 열거나 지원 파일을 미리 봅니다.")
+                        Accessible.description: qsTr("방향키, Home, End, Page Up, Page Down으로 이동하고 Enter 또는 Space로 폴더를 열거나 지원 파일을 미리 봅니다.")
                         ScrollBar.vertical: ScrollBar {}
+                        function handlePageNavigation(event) {
+                            if (root.host.busy || count === 0
+                                    || (event.modifiers & ~Qt.KeypadModifier) !== Qt.NoModifier)
+                                return false
+                            let target = currentIndex
+                            if (event.key === Qt.Key_Home) target = 0
+                            else if (event.key === Qt.Key_End) target = count - 1
+                            else if (event.key === Qt.Key_PageUp || event.key === Qt.Key_PageDown) {
+                                const columns = Math.max(1, Math.floor(width / Math.max(1, cellWidth) + 0.0001))
+                                const page = Math.max(1, Math.floor(height / Math.max(1, cellHeight))) * columns
+                                target = currentIndex < 0 ? 0 : Math.max(0, Math.min(count - 1,
+                                    currentIndex + (event.key === Qt.Key_PageDown ? page : -page)))
+                            } else return false
+                            currentIndex = target
+                            positionViewAtIndex(target, GridView.Contain)
+                            event.accepted = true
+                            return true
+                        }
                         function handleActivationKey(event) {
+                            if (handlePageNavigation(event)) return
                             if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space)
                                     && (event.modifiers & ~Qt.KeypadModifier) === Qt.NoModifier) {
                                 event.accepted = true
