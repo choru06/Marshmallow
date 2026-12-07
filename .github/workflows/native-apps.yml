@@ -49,6 +49,7 @@ jobs:
       - name: Offline core contracts
         run: |
           python3 -B -m unittest discover -s apps/native/tests -p test_core.py -v
+          python3 -B -m unittest discover -s apps/native/tests -p test_video_core.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_files.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_files_open.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_files_preview.py -v
@@ -89,6 +90,17 @@ jobs:
           QT_QUICK_BACKEND: software
         run: |
           "$RUNNER_TEMP/mallowkit-qt/bin/python" -B -m unittest discover -s apps/native/tests -p test_qml.py -v
+      - name: Prepare optional video runtime
+        run: |
+          sudo apt-get install -y --no-install-recommends ffmpeg
+          "$RUNNER_TEMP/mallowkit-qt/bin/python" -m pip install --disable-pip-version-check PySide6-Addons==6.12.1
+      - name: Real video decode and controls
+        env:
+          QT_QPA_PLATFORM: offscreen
+          QT_QUICK_BACKEND: software
+          QT_MEDIA_BACKEND: ffmpeg
+        run: |
+          "$RUNNER_TEMP/mallowkit-qt/bin/python" -B -m unittest discover -s apps/native/tests -p test_video_qml.py -v
       - name: Installed standalone task manager smoke
         env:
           QT_QPA_PLATFORM: offscreen

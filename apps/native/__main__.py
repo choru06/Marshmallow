@@ -21,7 +21,7 @@ def _main_locked(argv):
     from .core import FLAVOURS
 
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("app", choices=("calculator", "gallery", "notes", "processes", "files"))
+    parser.add_argument("app", choices=("calculator", "gallery", "notes", "processes", "files", "video"))
     parser.add_argument("--flavour", choices=FLAVOURS)
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--dark", action="store_true")
@@ -32,8 +32,8 @@ def _main_locked(argv):
     parser.add_argument("--check-runtime", action="store_true",
                         help="load task manager QML, check warnings and exit")
     options = parser.parse_args(argv)
-    if options.check_runtime and options.app != "processes":
-        parser.error("--check-runtime은 작업 관리자 전용입니다.")
+    if options.check_runtime and options.app not in ("processes", "video"):
+        parser.error("--check-runtime은 작업 관리자 및 동영상 앱 전용입니다.")
     return _run(options)
 
 
@@ -43,8 +43,12 @@ def _run(options):
         from PySide6.QtCore import Qt, QTimer
         from PySide6.QtQuickControls2 import QQuickStyle
         from .host import make_host, create_engine
+        if options.app == "video":
+            from PySide6.QtMultimedia import QMediaPlayer  # optional Addons runtime
     except ImportError as error:
         print("PySide6 Qt Quick 런타임을 확인하세요: " + str(error), file=sys.stderr)
+        if options.app == "video":
+            print("동영상에는 동일 버전의 PySide6-Addons(Qt Multimedia)가 필요합니다.", file=sys.stderr)
         return 1
     from .core import shell_preferences
 
