@@ -1057,3 +1057,29 @@ Qt 렌더링 및 전체 셸 시작 시간은 측정하지 않았다.
 ```sh
 python3 -B tests/test_bridge_protocol.py
 ```
+
+
+## 네이티브 테마의 동일 배경 대비 한도 재사용
+
+패널, 카드, 컨트롤의 최종 배경색 및 ink/muted 조합으로만 결정되는
+material_opacity를 동일 배경에서 중복 계산하지 않는다. 호스트는
+마지막 색상 튜플 하나와 세 불변 계산 결과만 유지한다. 배경이나
+전경색 변경 시 새 한도를 계산하며, GPU/접근성/배터리 정책의 조회와
+판정은 이전과 동일하다.
+
+로컬 Python에서 기존/변경 계산 구간과 현재 material_opacity 본문을
+재현해 1,024개 합성 팔레트의 색상 변경 및 반복 적용 14,336개 결과를
+비교했다. 모두 일치했다. 카드/컨트롤 배경이 같은 합성 테마
+(window #F9EEF1, card/control #FFFFFF, ink #33252B, muted #765963)의
+7회 교차 중앙값:
+- 캐시 없는 대비 한도 계산: 0.20205 → 0.13819ms (1.46배)
+- 동일 색상 재적용: 0.20486 → 0.000424ms (약 483배)
+
+후자는 호스트 캐시에 적중한 작은 계산 구간이며 전체 테마 로딩,
+설정 파일 읽기, Qt 렌더링이나 앱 실행 시간은 포함하지 않는다.
+순수 계산과 실제 Qt 호스트에 대한 회귀 테스트를 추가했다.
+
+```sh
+python3 -B -m unittest apps.native.tests.test_core -v
+QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software python3 -B -m unittest apps.native.tests.test_qml.QmlTests.test_material_bounds_reuse_only_identical_color_snapshot -v
+```

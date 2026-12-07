@@ -188,6 +188,15 @@ def material_opacity(surface, inks, limit=0.30):
     return 0.0
 
 
+def material_opacities(surfaces, inks):
+    """Reuse the same contrast bound for identical semantic surface colors."""
+    by_color = {}
+    for surface in surfaces:
+        if surface not in by_color:
+            by_color[surface] = material_opacity(surface, inks)
+    return tuple(by_color[surface] for surface in surfaces)
+
+
 def shell_settings_path():
     xdg = Path(os.environ.get("XDG_CONFIG_HOME", ""))
     return (xdg if xdg.is_absolute() else Path.home() / ".config") / "marshmallow-touch.json"

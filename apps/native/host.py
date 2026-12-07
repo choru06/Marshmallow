@@ -6,7 +6,7 @@ from PySide6.QtCore import QObject, Property, Signal, Slot, QUrl, QTimer, QFileS
 from PySide6.QtGui import QGuiApplication, QFontDatabase
 from PySide6.QtQml import QQmlApplicationEngine, QJSEngine
 from .core import (ROOT, theme_snapshot, shell_preferences, shell_settings_path, contrast,
-                   shader_pack_ready, on_battery, material_opacity, effective_graphics_quality, accessible_palette)
+                   shader_pack_ready, on_battery, material_opacities, effective_graphics_quality, accessible_palette)
 
 
 class AppHost(QObject):
@@ -23,6 +23,8 @@ class AppHost(QObject):
         # Do not read/hash shader assets for a host whose policy forbids GPU effects.
         # The first eligible theme still verifies the exact shipped shader pack.
         self._shader_ready = None
+        # One last color tuple per host; no cache of settings or mutable themes.
+        self._material_bounds = None
         # Execute only the shipped resolver, never code from a settings file.
         self._motion_engine = QJSEngine(self)
         self._motion_resolver = None
@@ -140,9 +142,12 @@ class AppHost(QObject):
         # Divide the total compositing allowance between the cached finish,
         # glass optics and local blur. Text-bearing surfaces use the worst
         # case of any light/dark overlay, not the nominal fill alone.
-        for surface, key in (("window", "panelFxOpacity"), ("card", "cardFxOpacity"),
-                             ("controlSurface", "controlFxOpacity")):
-            theme[key] = material_opacity(theme[surface], (theme["ink"], theme["muted"]))
+        surfaces = (theme["window"], theme["card"], theme["controlSurface"])
+        inks = (theme["ink"], theme["muted"])
+        key = (surfaces, inks)
+        if self._material_bounds is None or self._material_bounds[0] != key:
+            self._material_bounds = (key, material_opacities(surfaces, inks))
+        theme["panelFxOpacity"], theme["cardFxOpacity"], theme["controlFxOpacity"] = self._material_bounds[1]
 
     def follow_shell(self, path=None, overrides=None, *, initial_preferences=None):
         """Observe atomic writes without modifying the shell's settings."""

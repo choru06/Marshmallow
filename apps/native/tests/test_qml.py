@@ -2247,6 +2247,42 @@ assert not calculator.reuseCalculation(-1, False)
                                 capture_output=True, text=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_material_bounds_reuse_only_identical_color_snapshot(self):
+        from unittest.mock import patch
+        from apps.native.core import material_opacities, material_opacity
+
+        host = make_host("gallery", appearance_settings={"fontChoice": "system",
+            "graphicsQuality": "simple"})
+        self.addCleanup(host.deleteLater)
+        host._material_bounds = None
+        colors = dict(window="#F9EEF1", card="#FFFFFF", controlSurface="#FFFFFF",
+                      ink="#33252B", muted="#765963", accent="#A34F70", highContrast=False)
+        keys = ("panelFxOpacity", "cardFxOpacity", "controlFxOpacity")
+
+        def verify(theme):
+            host._apply_material_policy(theme)
+            expected = tuple(material_opacity(theme[role], (theme["ink"], theme["muted"]))
+                             for role in ("window", "card", "controlSurface"))
+            self.assertEqual(tuple(theme[key] for key in keys), expected)
+
+        with patch("apps.native.host.material_opacities", wraps=material_opacities) as bounds:
+            verify(dict(colors))
+            self.assertEqual(bounds.call_count, 1)
+            verify(dict(colors))
+            self.assertEqual(bounds.call_count, 1)
+            host._appearance_settings["decoration"] = "pearls"
+            verify(dict(colors))
+            self.assertEqual(bounds.call_count, 1)
+            current = dict(colors)
+            for index, role in enumerate(("window", "card", "controlSurface", "ink", "muted"), 2):
+                current[role] = "#ABCDEF"
+                verify(dict(current))
+                self.assertEqual(bounds.call_count, index)
+                verify(dict(current))
+                self.assertEqual(bounds.call_count, index)
+            verify(dict(colors))
+            self.assertEqual(bounds.call_count, 7)
+
     def test_battery_probe_is_only_needed_for_opt_in_graphics_policy(self):
         from unittest.mock import patch
         with patch("apps.native.host.on_battery", return_value=True) as battery:

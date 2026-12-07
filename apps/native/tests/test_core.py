@@ -209,6 +209,19 @@ class ThemeTests(unittest.TestCase):
                             self.assertGreaterEqual(contrast(t["ink"], painted), 4.5)
                             self.assertGreaterEqual(contrast(t["muted"], painted), 4.5)
 
+    def test_material_bounds_reuse_identical_surface_colors(self):
+        from unittest.mock import patch
+        from apps.native import core
+
+        inks = ("#33252B", "#765963")
+        for surfaces in (("#F9EEF1", "#FFFFFF", "#FFFFFF"),
+                         ("#FFFFFF", "#FFFFFF", "#FFFFFF"),
+                         ("#F9EEF1", "#FFFFFF", "#F5CEDB")):
+            expected = tuple(core.material_opacity(surface, inks) for surface in surfaces)
+            with patch.object(core, "material_opacity", wraps=core.material_opacity) as bound:
+                self.assertEqual(core.material_opacities(surfaces, inks), expected)
+                self.assertEqual(bound.call_count, len(set(surfaces)))
+
     def test_material_opacity_matches_original_rgb_rounding_and_contrast(self):
         import random
 
