@@ -30,11 +30,14 @@ ColumnLayout {
     function validatedRows(value) {
         if (!value || !Array.isArray(value.interfaces) || value.interfaces.length > 64) return null;
         const names = new Set();
+        let count = 0;
         for (const row of value.interfaces) {
             if (!row || typeof row.name !== "string" || !row.name.length || row.name.length > 128
                     || names.has(row.name) || /[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/.test(row.name)
                     || !Array.isArray(row.addresses) || row.addresses.length > 32) return null;
             names.add(row.name);
+            count += row.addresses.length;
+            if (count > 128) return null;
             for (const entry of row.addresses) {
                 if (!entry || ![4, 6].includes(entry.family)
                         || typeof entry.address !== "string" || entry.address.length > 45
