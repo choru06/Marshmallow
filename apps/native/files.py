@@ -47,12 +47,23 @@ def scan_directory(path, *, limit=MAX_ENTRIES):
     directory = str(Path(path).resolve(strict=True))
     if not _utf8(directory):
         raise ValueError('invalid resolved path')
+    directory_id = directory_identity(os.lstat(directory))
+    # Retry only observed changes to the same directory, never a replacement.
+    # Keep the ordinary scan bounded even for continuously changing folders.
+    for _ in range(2):
+        snapshot = _scan_once(directory, directory_id, limit)
+        if snapshot is not None:
+            return snapshot
+    raise ValueError('directory changed during scan')
+
+
+def _scan_once(directory, directory_id, limit):
     rows, skipped, limited = [], 0, False
     identities = {}
     mutation_identities = {}
     selection_identities = {}
-    directory_id = directory_identity(os.lstat(directory))
     with open_directory(directory, directory_id) as fd, os.scandir(fd) as entries:
+        before = entry_identity(os.fstat(fd))
         for index, entry in enumerate(entries):
             if index >= limit:
                 limited = True
@@ -81,9 +92,12 @@ def scan_directory(path, *, limit=MAX_ENTRIES):
                          'hidden': entry.name.startswith('.'),
                          'size': info.st_size if kind == 'file' else 0,
                          'modifiedMs': info.st_mtime_ns // 1_000_000 if kind == 'file' else None})
-        if directory_identity(os.lstat(directory)) != directory_id:
+        rows.sort(key=lambda row: (row['kind'] != 'directory', *_name_key(row['name'])))
+        after = os.lstat(directory)
+        if directory_identity(after) != directory_id:
             raise ValueError('directory changed during scan')
-    rows.sort(key=lambda row: (row['kind'] != 'directory', *_name_key(row['name'])))
+        if entry_identity(after) != before:
+            return None
     return {'path': directory, 'parent': os.path.dirname(directory), 'rows': rows,
             'skipped': skipped, 'limited': limited, 'identities': identities,
             'directoryIdentity': directory_id, 'mutationIdentities': mutation_identities,
