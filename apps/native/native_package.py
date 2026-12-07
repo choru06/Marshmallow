@@ -15,6 +15,8 @@ REQUIRED = frozenset({
     'apps/native/process_resources.py', 'apps/native/process_tree.py', 'apps/native/process_gpu.py',
     'apps/native/process_intel.py', 'apps/native/process_nvidia.py', 'apps/native/process_drm.py',
     'apps/native/process_gpu_refresh.py',
+    'apps/native/fonts_host.py', 'apps/native/font_catalog.py', 'apps/native/notes_store.py',
+    'apps/native/qml/Fonts.qml', 'apps/native/qml/FontPreview.qml',
     'apps/native/intents.py', 'apps/native/qml/Processes.qml', 'apps/native/qml/ResourceDialog.qml',
     'apps/native/qml/ResourceGraph.qml',
     'apps/native/qml/Marshmallow/Kit/qmldir', 'source/design.json',

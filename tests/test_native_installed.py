@@ -47,6 +47,11 @@ class InstalledNativeTests(unittest.TestCase):
                                     capture_output=True, text=True, timeout=30)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn("runtime check: ok", result.stdout)
+            fonts = subprocess.run([*argv[:-2], "fonts", "--check-runtime"], cwd=layout.bundle,
+                                   env=env, capture_output=True, text=True, timeout=30)
+            self.assertEqual(fonts.returncode, 0, fonts.stdout + fonts.stderr)
+            self.assertIn("runtime check: ok", fonts.stdout)
+            self.assertFalse((layout.data / "marshmallow/fonts/favorites.sqlite3").exists())
             self.assertEqual(session.recorded(session.signature(layout.bundle)), before)
 
 

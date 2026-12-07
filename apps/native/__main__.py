@@ -21,7 +21,7 @@ def _main_locked(argv):
     from .core import FLAVOURS
 
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("app", choices=("calculator", "gallery", "notes", "processes", "files"))
+    parser.add_argument("app", choices=("calculator", "gallery", "notes", "processes", "files", "fonts"))
     parser.add_argument("--flavour", choices=FLAVOURS)
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--dark", action="store_true")
@@ -32,8 +32,8 @@ def _main_locked(argv):
     parser.add_argument("--check-runtime", action="store_true",
                         help="load task manager QML, check warnings and exit")
     options = parser.parse_args(argv)
-    if options.check_runtime and options.app != "processes":
-        parser.error("--check-runtime은 작업 관리자 전용입니다.")
+    if options.check_runtime and options.app not in ("processes", "fonts"):
+        parser.error("--check-runtime은 작업 관리자 및 글꼴 앱 전용입니다.")
     return _run(options)
 
 
@@ -64,8 +64,21 @@ def _run(options):
     if options.reduced_motion:
         overrides["reduced_motion"] = True
     preferences.update(overrides)
+    from contextlib import ExitStack
+    from tempfile import TemporaryDirectory
+    with ExitStack() as stack:
+        if options.check_runtime and options.app == "fonts":
+            temporary = stack.enter_context(TemporaryDirectory(prefix="mallow-fonts-smoke-"))
+            preferences["fonts_path"] = Path(temporary) / "private/favorites.sqlite3"
+        return _run_host(options, app, QTimer, make_host, create_engine, preferences, overrides)
+
+
+def _run_host(options, app, QTimer, make_host, create_engine, preferences, overrides):
     host = make_host(options.app, ai_demo=options.ai_demo, **preferences)
     try:
+        if options.check_runtime and options.app == "fonts" and not host.favoritesAvailable:
+            print("테스트용 글꼴 즐겨찾기를 열 수 없습니다.", file=sys.stderr)
+            return 1
         host.follow_shell(overrides=overrides)
         engine, url = create_engine(options.app, host)
         warnings = []
@@ -91,6 +104,8 @@ def _run(options):
             host.wait_for_monitor()
         elif options.app == "files":
             host.wait_for_scan()
+        elif options.app == "fonts":
+            host.close_fonts()
 
 
 if __name__ == "__main__":

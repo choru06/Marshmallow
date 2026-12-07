@@ -1,0 +1,93 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import Marshmallow.Kit 1.0
+
+MallowCard {
+    id: panel
+    required property var host
+    required property string family
+    required property string sample
+    required property int previewSize
+    required property string label
+    property var styles: []
+    property string selectedStyle: ""
+    signal choose()
+    property bool choosing: false
+    implicitHeight: content.implicitHeight + 24
+
+    function refreshStyles() {
+        styles = family ? host.fontStyles(family) : []
+        if (!styles.includes(selectedStyle)) selectedStyle = styles.length ? styles[0] : ""
+    }
+    onFamilyChanged: refreshStyles()
+    Component.onCompleted: refreshStyles()
+    Connections {
+        target: panel.host
+        function onFontsChanged() { panel.refreshStyles() }
+    }
+    ColumnLayout {
+        id: content
+        anchors.fill: parent
+        anchors.margins: 12
+        spacing: 6
+        MallowButton {
+            theme: panel.theme
+            Layout.fillWidth: true
+            text: panel.label + (panel.choosing ? qsTr(" · 선택 중") : qsTr(" · 글꼴 선택"))
+            primary: panel.choosing
+            Accessible.name: text
+            onClicked: panel.choose()
+        }
+        MallowLabel {
+            theme: panel.theme
+            Layout.fillWidth: true
+            Layout.minimumWidth: 0
+            heading: true
+            text: panel.family || qsTr("글꼴을 선택하세요")
+            wrapMode: Text.WrapAnywhere
+        }
+        ComboBox {
+            Layout.fillWidth: true
+            Layout.minimumHeight: panel.theme.target
+            enabled: panel.styles.length > 0
+            model: panel.styles
+            currentIndex: panel.styles.indexOf(panel.selectedStyle)
+            Accessible.name: panel.label + qsTr(" 스타일")
+            onActivated: index => panel.selectedStyle = panel.styles[index]
+        }
+        Rectangle {
+            color: panel.theme.view
+            radius: panel.theme.radius
+            Layout.fillWidth: true
+            Layout.preferredHeight: 184
+            clip: true
+            ScrollView {
+                id: viewport
+                anchors.fill: parent
+                anchors.margins: 8
+                contentWidth: availableWidth
+                contentHeight: specimen.implicitHeight
+                ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+                Text {
+                    id: specimen
+                    objectName: panel.label === "A" ? "fontSpecimenA" : "fontSpecimenB"
+                    width: viewport.availableWidth
+                    text: panel.family ? panel.sample : ""
+                    textFormat: Text.PlainText
+                    font.family: panel.family
+                    font.styleName: panel.selectedStyle
+                    font.pixelSize: panel.previewSize
+                    color: panel.theme.ink
+                    wrapMode: Text.Wrap
+                    Accessible.name: panel.label + qsTr(" 미리보기")
+                }
+            }
+        }
+        MallowLabel {
+            theme: panel.theme
+            Layout.fillWidth: true
+            text: qsTr("일부 문자는 시스템 대체 글꼴로 표시될 수 있습니다.")
+        }
+    }
+}
