@@ -122,5 +122,56 @@ class FavoriteFolderTests(unittest.TestCase):
             self.assertLessEqual(len(result['rows']), 2)
 
 
+    def test_all_search_combines_ranking_and_deduplicates_nested_roots(self):
+        a = self.root / 'A'
+        b = self.root / 'B'
+        first = self.make_file('A/model-assets/mesh.blend')
+        exact = self.make_file('B/model.blend')
+        nested = self.make_file('A/model-assets/model-v2.blend')
+        roots = [str(a), str(b), str(first.parent)]
+        value = favorites.main(['search-all', 'model ext:blend', *roots])
+        self.assertEqual([row['path'] for row in value['rows']], list(map(str, (exact, nested, first))))
+        self.assertEqual(value['rows'][0]['root'], str(b))
+        self.assertEqual(value['rows'][1]['root'], str(first.parent))
+        self.assertEqual(value['rows'][2]['root'], str(a))
+        self.assertFalse(value['limited'])
+
+    def test_all_search_budget_is_shared_and_each_root_gets_a_slice(self):
+        from unittest.mock import patch
+        for i in range(12):
+            self.make_file(f'A/item-{i}.png')
+        hit = self.make_file('B/item.png')
+        with patch.object(favorites, 'SEARCH_SCAN', 6):
+            value = favorites.search_all([str(self.root / 'A'), str(hit.parent)], 'ext:png')
+        self.assertEqual(len(value['rows']), 4)
+        self.assertIn(str(hit), [row['path'] for row in value['rows']])
+        self.assertTrue(value['limited'])
+
+    def test_all_search_unavailable_root_is_reported_without_losing_results(self):
+        hit = self.make_file('Work/캐릭터 모델.blend')
+        alias = self.root / 'alias'
+        alias.symlink_to(hit.parent, target_is_directory=True)
+        value = favorites.search_all([str(self.root / 'missing'), str(alias), str(hit.parent)], 'ㅋㄹㅌㅁㄷ ext:blend')
+        self.assertEqual(value['rows'], [{'path': str(hit), 'kind': 'file', 'root': str(hit.parent)}])
+        self.assertEqual(value['failedRoots'], 2)
+        self.assertTrue(value['limited'])
+
+    def test_all_search_rejects_invalid_root_lists_before_scanning(self):
+        for roots in ([], [str(self.root)] * 2, [str(self.root / str(i)) for i in range(21)], ['relative'], [str(self.root) + '/']):
+            with self.subTest(roots=roots), self.assertRaises(favorites.FolderError):
+                favorites.search_all(roots, 'model')
+        with self.assertRaises(favorites.FolderError):
+            favorites.search_all([str(self.root)], 'ext:')
+
+    def test_all_search_applies_global_result_limit_after_ranking(self):
+        for i in range(45):
+            self.make_file(f'A/model-{i:02}.blend')
+        exact = self.make_file('B/model.blend')
+        value = favorites.search_all([str(self.root / 'A'), str(exact.parent)], 'model ext:blend')
+        self.assertEqual(len(value['rows']), 40)
+        self.assertEqual(value['rows'][0]['path'], str(exact))
+        self.assertTrue(value['limited'])
+
+
 if __name__ == '__main__':
     unittest.main()
