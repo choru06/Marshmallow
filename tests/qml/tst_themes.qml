@@ -61,6 +61,8 @@ Item {
             appearance.selectedSection = "appearance";
             studio.mode = "recipes";
             studio.hexOpen = false;
+            studio.pairingOpen = false;
+            studio.pairingPreview = "recommended";
             scroll.width = 780;
             scroll.height = 780;
             scroll.scrollToTop();
@@ -139,6 +141,65 @@ Item {
             compare(config.reducedMotion, true);
             compare(config.motionStrength, 0);
             compare(card.chosen, true);
+        }
+        function test_material_motion_pair_preview_and_explicit_apply() {
+            config.applyOptions(config.normalized({material:"jelly", motionDessert:"mochi",
+                motionBase:"fluent", speed:0.7, motionStrength:0.4, motionDistance:8,
+                motionOverrides:{stretch:1.5}, reducedMotion:true, animationsEnabled:false}));
+            studio.pairingOpen = false;
+            const toggle = focusControl("themeMotionPairToggle");
+            keyClick(Qt.Key_Space);
+            tryCompare(studio, "pairingOpen", true);
+            const sample = findChild(studio,"liveThemePreview").sampleTheme;
+            const specimen = focusControl("themeMotionPairSpecimen");
+            compare(studio.motionPair.dessert,"jelly");
+            compare(sample.motionDessert,"jelly");
+            compare(sample.motionBase,"fluent");
+            verify(sample.reducedMotion);
+            verify(!sample.motionEnabled);
+            verify(specimen.height >= 48);
+            keyClick(Qt.Key_Space);
+            compare(store.writeCount,0);
+            studio.pairingPreview = "current";
+            compare(sample.motionDessert,"mochi");
+            studio.pairingPreview = "recommended";
+            compare(sample.motionDessert,"jelly");
+            const apply = focusControl("themeMotionPairApply");
+            keyClick(Qt.Key_Space);
+            compare(config.motionDessert,"mochi");
+            compare(config.editingOptions.motionDessert,"jelly");
+            compare(studio.pairPending,true);
+            store.failSave();
+            tryCompare(studio,"pairPending",false);
+            compare(config.editingOptions.motionDessert,"mochi");
+            verify(apply.enabled);
+            keyClick(Qt.Key_Space);
+            flush();
+            compare(config.motionDessert,"jelly");
+            compare(config.material,"jelly");
+            compare(config.motionBase,"fluent");
+            compare(config.speed,0.7);
+            compare(config.motionStrength,0.4);
+            compare(config.motionDistance,8);
+            compare(config.motionOverrides.stretch,1.5);
+            verify(config.reducedMotion);
+            verify(!config.animationsEnabled);
+            verify(!apply.enabled);
+            studio.pairingOpen = false;
+            verify(!sample.motionEnabled);
+        }
+        function test_pair_recommends_control_override_without_changing_recipe() {
+            studio.pairingOpen = true;
+            verify(config.applyThemeRecipe("custard-pudding"));
+            flush();
+            compare(config.motionDessert,"marshmallow");
+            compare(studio.motionPair.dessert,"pudding");
+            verify(config.setSurfaceMaterial("control","honey"));
+            flush();
+            compare(studio.motionPair.material,"honey");
+            compare(studio.motionPair.dessert,"caramel");
+            compare(config.motionDessert,"marshmallow");
+            studio.pairingOpen = false;
         }
         function test_recipe_failure_reverts_preview_and_can_retry() {
             config.applyThemeRecipe("soda-glass");
