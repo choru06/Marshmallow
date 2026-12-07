@@ -197,10 +197,27 @@ MallowWindow {
         pendingId = id
         switchDialog.open()
     }
+    // The compact back button disappears when the list is shown. Transfer
+    // focus to the current tab, without opening the touch keyboard.
+    function showNoteList() {
+        pane.detailSelected = false
+        if (trashView) trashTabButton.forceActiveFocus()
+        else notesTabButton.forceActiveFocus()
+    }
+    function resumeNoteDetail() {
+        pane.detailSelected = true
+        // Keep the existing editing/search/preview state and selection.
+        if (previewOpen) previewText.forceActiveFocus()
+        else if (replaceOpen) replaceField.forceActiveFocus()
+        else if (bodySearchOpen) bodySearchField.forceActiveFocus()
+        else editor.forceActiveFocus()
+    }
     function selectNote(id) {
-        if (!dirty) openNote(id)
+        if (!dirty) {
+            if (openNote(id) && pane.compact) resumeNoteDetail()
+        }
         // Choosing the note already being edited just returns to the draft.
-        else if (id === noteId) pane.detailSelected = true
+        else if (id === noteId) resumeNoteDetail()
         else askBeforeLeaving(id)
     }
     function newNote() {
@@ -963,7 +980,7 @@ MallowWindow {
                 objectName: "backToNotes"
                 text: qsTr("뒤로")
                 visible: pane.compact && pane.detailSelected
-                onClicked: pane.detailSelected = false
+                onClicked: root.showNoteList()
             }
             MallowLabel {
                 theme: root.theme
@@ -1026,8 +1043,8 @@ MallowWindow {
                                 root.refresh()
                                 if (listMotion) listMotion.replay()
                             }
-                            MallowTabButton { theme: root.theme; text: qsTr("메모"); objectName: "notesTab" }
-                            MallowTabButton { theme: root.theme; text: qsTr("휴지통"); objectName: "trashTab" }
+                            MallowTabButton { id: notesTabButton; theme: root.theme; text: qsTr("메모"); objectName: "notesTab" }
+                            MallowTabButton { id: trashTabButton; theme: root.theme; text: qsTr("휴지통"); objectName: "trashTab" }
                         }
                         RowLayout {
                             Layout.fillWidth: true
@@ -1196,7 +1213,7 @@ MallowWindow {
                             visible: pane.compact && root.dirty
                             text: qsTr("편집 중인 메모로 돌아가기")
                             Layout.fillWidth: true
-                            onClicked: pane.detailSelected = true
+                            onClicked: root.resumeNoteDetail()
                         }
                         RowLayout {
                             Layout.fillWidth: true
