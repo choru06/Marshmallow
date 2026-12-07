@@ -9,6 +9,7 @@ MallowConfirmDialog {
     readonly property var info: host.vmInfo
     readonly property var plan: info.plan || ({})
     readonly property bool hasPlan: !!plan.request
+    property string selectedProfileId: ""
     objectName: "compatVMDialog"
     width: Math.min(680, parent.width - 24)
     height: Math.min(660, parent.height - 24)
@@ -16,7 +17,10 @@ MallowConfirmDialog {
     cancelText: qsTr("닫기")
     confirmationText: qsTr("가상 머신 시작")
     confirmationVisible: hasPlan && !host.busy && !host.running
-    onOpened: host.diagnoseVM()
+    onOpened: {
+        selectedProfileId = ""
+        host.diagnoseVM()
+    }
     onAccepted: host.confirmVM()
     onClosed: host.cancelVM()
 
@@ -42,6 +46,57 @@ MallowConfirmDialog {
             ColumnLayout {
                 Layout.fillWidth: true
                 visible: !dialog.hasPlan
+                MallowLabel {
+                    theme: dialog.theme
+                    Layout.fillWidth: true
+                    heading: true
+                    text: qsTr("저장한 가상 머신")
+                }
+                ComboBox {
+                    id: profiles
+                    objectName: "compatVMProfiles"
+                    Layout.fillWidth: true
+                    Layout.minimumHeight: dialog.theme.target
+                    model: dialog.info.profiles || []
+                    textRole: "name"
+                    valueRole: "id"
+                    currentIndex: -1
+                    displayText: currentIndex < 0 ? qsTr("저장한 설정 선택") : currentText
+                    Accessible.name: qsTr("저장한 가상 머신 선택")
+                    onActivated: dialog.selectedProfileId = currentValue
+                    onModelChanged: {
+                        currentIndex = -1
+                        dialog.selectedProfileId = ""
+                    }
+                }
+                MallowLabel {
+                    theme: dialog.theme
+                    Layout.fillWidth: true
+                    visible: (dialog.info.invalid_profiles || 0) > 0
+                    text: qsTr("읽을 수 없는 등록 %1개 (자동 삭제하지 않음)").arg(dialog.info.invalid_profiles || 0)
+                    wrapMode: Text.Wrap
+                }
+                MallowButton {
+                    objectName: "compatVMPrepareSaved"
+                    theme: dialog.theme
+                    Layout.fillWidth: true
+                    text: qsTr("저장한 설정 실행 계획")
+                    enabled: !dialog.host.busy && !dialog.host.running && dialog.selectedProfileId !== ""
+                    onClicked: dialog.host.prepareSavedVM(dialog.selectedProfileId)
+                }
+                MallowButton {
+                    theme: dialog.theme
+                    Layout.fillWidth: true
+                    text: qsTr("선택한 설정 등록 해제 (미디어 보존)")
+                    enabled: !dialog.host.busy && dialog.selectedProfileId !== ""
+                    onClicked: dialog.host.removeVMProfile(dialog.selectedProfileId)
+                }
+                MallowLabel {
+                    theme: dialog.theme
+                    Layout.fillWidth: true
+                    heading: true
+                    text: qsTr("새 가상 머신 설정")
+                }
                 MallowField {
                     id: disk
                     objectName: "compatVMDisk"
@@ -127,7 +182,27 @@ MallowConfirmDialog {
                     model: ["tcg", "kvm"]
                     Accessible.name: qsTr("가상화 가속 방식")
                 }
+                MallowField {
+                    id: profileName
+                    objectName: "compatVMProfileName"
+                    theme: dialog.theme
+                    Layout.fillWidth: true
+                    placeholderText: qsTr("저장할 설정 이름")
+                    Accessible.name: placeholderText
+                    maximumLength: 120
+                }
                 MallowButton {
+                    objectName: "compatVMSave"
+                    theme: dialog.theme
+                    Layout.fillWidth: true
+                    text: qsTr("현재 설정 저장 (실행하지 않음)")
+                    enabled: planButton.enabled && profileName.text.trim().length > 0
+                        && !profileName.inputMethodComposing
+                    onClicked: dialog.host.saveVMProfile(profileName.text, disk.text, iso.text,
+                        Number(memory.text), Number(cpus.text), accelerator.currentText, writable.checked)
+                }
+                MallowButton {
+                    id: planButton
                     objectName: "compatVMPlan"
                     theme: dialog.theme
                     Layout.fillWidth: true

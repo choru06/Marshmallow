@@ -182,6 +182,12 @@ MSI/APK는 일반 실행과 별도 설치 요청으로 표시한다. EXE도 설�
 
 공식 참고: [QEMU system invocation](https://www.qemu.org/docs/master/system/invocation.html).
 
+## 영구 가상 머신 프로필 (Phase 0.16)
+
+`vm save NAME --disk /절대/경로.raw --write-disk --accelerator tcg`로 검증된 설정을 사용자 전용 별도 저장소에 등록한다. `vm list`, `vm plan-saved ID`, `vm run-saved ID`, `vm remove ID` 및 앱 센터의 가상 머신 화면에서 동일한 설정을 관리한다. 저장소는 catalog의 private directory/ID/lock을 재사용하되 앱 레코드와 별도 schema를 사용한다. 임의 argv를 저장하지 않으며 원자적 신규 등록과 보존형 등록 해제를 제공한다. 읽기 실패 레코드는 자동 삭제하지 않는다.
+
+정상 게스트 쓰기로 변경되는 RAW mtime/ctime은 영구 프로필의 비교에서 제외하고 경로/장치/inode/소유권/모드/크기를 유지한다. ISO는 전체 fingerprint를 비교한다. 모든 실행은 새 전체 fingerprint의 기존 VMPlan을 작성하며 GUI 1회 승인 및 supervisor 재검사를 유지한다. 프로필은 설정의 편의 저장소이지 실행 권한이 아니다. 승인한 계획 이후 프로필 삭제는 별도 실행 취소가 아니며 미디어 변경 검증은 유지한다. ISO 분리 및 리소스 변경은 새 프로필 저장으로 가능하며 원본 프로필/미디어는 보존한다. 기존 부팅한 디스크는 수정 없이 저장 프로필에서 재실행할 수 있다. UEFI/TPM, QCOW2, VM lifecycle 관리 및 게스트 앱 통합은 별도 단계이다.
+
 ## 목표 구조
 
     기존 앱 보관함 / MallowKit 앱 센터

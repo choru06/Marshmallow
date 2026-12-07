@@ -10,6 +10,7 @@ from apps.compat.core import CompatError
 from apps.compat.setup import setup_report, prefix_commands
 from apps.compat.prefixes import PrefixManager
 from apps.compat.vm import VMRequest, make_vm_plan, vm_status, create_disk
+from apps.compat.vm_profiles import VMProfiles
 from .compat_vm import start_vm
 import shlex
 from .compat_center import add_app, engine_options, prepare_app, start_catalog_approved
@@ -30,6 +31,7 @@ class CompatHost(AppHost):
         self._discovery = {}
         self._setup = {}
         self._vm_info = {}
+        self._vm_profiles = {}
         self._vm_plan = None
         self._vm_wanted = False
         self._prefixes = {}
@@ -68,11 +70,46 @@ class CompatHost(AppHost):
 
     @Property("QVariantMap", notify=changed)
     def vmInfo(self):
-        return dict(self._vm_info, plan=self._vm_plan.public() if self._vm_plan else {})
+        return dict(self._vm_info, profiles=self._vm_profiles.get("profiles", []),
+                    invalid_profiles=self._vm_profiles.get("invalid_count", 0),
+                    plan=self._vm_plan.public() if self._vm_plan else {})
 
     @Slot(result=bool)
     def diagnoseVM(self):
-        return self._submit("vm-status", vm_status)
+        def diagnose():
+            return vm_status(), VMProfiles().list()
+        return self._submit("vm-status", diagnose)
+
+    @Slot(str, str, str, int, int, str, bool, result=bool)
+    def saveVMProfile(self, name, disk, iso, memory, cpus, accelerator, writable):
+        request = VMRequest(disk, iso, memory, cpus, accelerator, writable)
+        def save():
+            store = VMProfiles()
+            store.add(name, request)
+            return store.list()
+        return self._submit("vm-profile-save", save)
+
+    @Slot(str, result=bool)
+    def prepareSavedVM(self, profile_id):
+        if (self._closed or self.busy or self.running or self._plan is not None
+                or self._vm_plan is not None or not any(
+                    row["id"] == profile_id for row in self._vm_profiles.get("profiles", []))):
+            return False
+        self._vm_wanted = True
+        if not self._submit("vm-plan", lambda: VMProfiles().plan(profile_id)):
+            self._vm_wanted = False
+            return False
+        return True
+
+    @Slot(str, result=bool)
+    def removeVMProfile(self, profile_id):
+        if not any(row["id"] == profile_id for row in self._vm_profiles.get("profiles", [])):
+            return False
+        def remove():
+            store = VMProfiles()
+            store.remove(profile_id)
+            return store.list()
+        return self._submit("vm-profile-remove", remove)
 
     @Slot(str, int, result=bool)
     def createVMDisk(self, path, size):
@@ -293,8 +330,12 @@ class CompatHost(AppHost):
                 self._plan = result
                 self._status = "실행 계획을 확인해 주세요."
             elif self._action == "vm-status":
-                self._vm_info = result
-                self._status = "QEMU 명령과 KVM API 상태를 확인했습니다."
+                self._vm_info, self._vm_profiles = result
+                self._status = "QEMU 명령, KVM API 및 저장한 가상 머신을 확인했습니다."
+            elif self._action in ("vm-profile-save", "vm-profile-remove"):
+                self._vm_profiles = result
+                self._status = ("가상 머신 설정을 저장했습니다." if self._action == "vm-profile-save"
+                                else "설정 등록만 해제했습니다. 가상 디스크 및 ISO는 보존됩니다.")
             elif self._action == "vm-disk":
                 self._status = "새 RAW 디스크를 생성했습니다: " + result["path"]
             elif self._action == "vm-plan":

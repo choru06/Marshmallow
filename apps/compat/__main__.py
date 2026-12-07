@@ -13,6 +13,7 @@ from .prefixes import PrefixManager
 from .recipes import DEBUG, GRAPHICS, HUD
 from .setup import setup_report
 from .vm import VMRequest, create_disk, make_vm_plan, execute_vm, vm_status
+from .vm_profiles import VMProfiles
 
 
 def main(argv=None):
@@ -26,8 +27,13 @@ def main(argv=None):
     disk = vm_sub.add_parser("create-disk", help="create a new sparse RAW file, never overwrite")
     disk.add_argument("path")
     disk.add_argument("--size-gib", type=int, required=True)
-    for action in ("plan", "run"):
+    vm_sub.add_parser("list", help="list saved VM profiles")
+    for action in ("plan-saved", "run-saved", "remove"):
+        vm_sub.add_parser(action).add_argument("profile_id")
+    for action in ("plan", "run", "save"):
         guest = vm_sub.add_parser(action)
+        if action == "save":
+            guest.add_argument("name")
         guest.add_argument("--disk", default="")
         guest.add_argument("--iso", default="")
         guest.add_argument("--memory-mib", type=int, default=2048)
@@ -86,10 +92,21 @@ def main(argv=None):
                 result = vm_status()
             elif args.vm_action == "create-disk":
                 result = create_disk(args.path, args.size_gib)
+            elif args.vm_action == "list":
+                result = VMProfiles().list()
+            elif args.vm_action == "remove":
+                result = VMProfiles().remove(args.profile_id)
             else:
-                plan = make_vm_plan(VMRequest(args.disk, args.iso, args.memory_mib,
-                                               args.vcpus, args.accelerator, args.write_disk))
-                if args.vm_action == "run":
+                if args.vm_action in ("plan-saved", "run-saved"):
+                    plan = VMProfiles().plan(args.profile_id)
+                else:
+                    request = VMRequest(args.disk, args.iso, args.memory_mib,
+                                        args.vcpus, args.accelerator, args.write_disk)
+                    if args.vm_action == "save":
+                        print(json.dumps(VMProfiles().add(args.name, request), ensure_ascii=False, indent=2))
+                        return 0
+                    plan = make_vm_plan(request)
+                if args.vm_action in ("run", "run-saved"):
                     code = execute_vm(plan)
                     return code if code >= 0 else 128 - code
                 result = plan.public()
