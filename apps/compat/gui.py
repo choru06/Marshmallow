@@ -1,0 +1,226 @@
+# SPDX-License-Identifier: MIT
+"""Independent MallowKit app. Run from a trusted repository checkout."""
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+import sys
+from pathlib import Path
+
+from PySide6.QtCore import Property, Signal, Slot, QTimer, Qt, QUrl
+from PySide6.QtGui import QGuiApplication
+from PySide6.QtQml import QQmlApplicationEngine
+from PySide6.QtQuickControls2 import QQuickStyle
+
+from apps.native.host import AppHost
+from apps.native.core import shell_preferences
+from .core import CompatError
+from .gui_model import ManagerModel, APPROVAL_SECONDS
+
+
+class CompatHost(AppHost):
+    changed = Signal()
+    completed = Signal(object)
+
+    def __init__(self, *args, model=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.model = ManagerModel() if model is None else model
+        self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="mallow-compat-gui")
+        self._future = None
+        self._kind = None
+        self._closed = False
+        self._active = False
+        self._epoch = 0
+        self._prepared_epoch = -1
+        self._snapshot = {"apps": [], "prefixes": [], "engines": [], "invalid_apps": 0, "invalid_prefixes": 0}
+        self._approval = {}
+        self._status = "새로고침하여 등록 앱과 엔진을 확인하세요."
+        self.completed.connect(self._finish, Qt.ConnectionType.QueuedConnection)
+        self._expiry = QTimer(self)
+        self._expiry.setSingleShot(True)
+        self._expiry.setInterval(APPROVAL_SECONDS * 1000)
+        self._expiry.timeout.connect(self.cancelApproval)
+
+    @Property("QVariantList", notify=changed)
+    def apps(self):
+        return self._snapshot["apps"]
+
+    @Property("QVariantList", notify=changed)
+    def prefixes(self):
+        return self._snapshot["prefixes"]
+
+    @Property("QVariantList", notify=changed)
+    def engines(self):
+        return self._snapshot["engines"]
+
+    @Property("QVariantMap", notify=changed)
+    def approval(self):
+        return self._approval
+
+    @Property(str, notify=changed)
+    def status(self):
+        return self._status
+
+    @Property(bool, notify=changed)
+    def busy(self):
+        return self._future is not None
+
+    def _clear_approval(self):
+        self._epoch += 1
+        self.model.cancel()
+        self._approval = {}
+        self._expiry.stop()
+
+    @Slot(bool)
+    def setActive(self, active):
+        self._active = active
+        if not active:
+            self.cancelApproval()
+
+    @Slot()
+    def cancelApproval(self):
+        self._clear_approval()
+        self.changed.emit()
+
+    def _start(self, kind, function, *args):
+        if self._closed or self.busy:
+            return False
+        self._kind = kind
+        self._status = "작업 중입니다. 창을 닫거나 다른 작업을 시작할 수 없습니다."
+        self._future = self._pool.submit(function, *args)
+        self._future.add_done_callback(self.completed.emit)
+        self.changed.emit()
+        return True
+
+    @Slot()
+    def refresh(self):
+        if self._closed or self.busy:
+            return
+        self._clear_approval()
+        self._start("refresh", self.model.snapshot)
+
+    @Slot(str)
+    def prepareLaunch(self, app_id):
+        if self._closed or self.busy or not self._active:
+            return
+        self._clear_approval()
+        row = next((row for row in self._snapshot["apps"] if row["id"] == app_id), None)
+        if row is None:
+            self._status = "목록을 새로고침해 주세요."
+            self.changed.emit()
+            return
+        self._prepared_epoch = self._epoch
+        self._start("prepare", self.model.prepare, app_id, row["name"], row["engine"])
+
+    @Slot(str)
+    def approveLaunch(self, token):
+        if self._closed or self.busy or not self._active:
+            self.cancelApproval()
+            return
+        try:
+            approved = self.model.consume(token)
+        except CompatError as exc:
+            self._clear_approval()
+            self._status = str(exc)
+            self.changed.emit()
+            return
+        self._clear_approval()
+        self._start("run", self.model.run, approved)
+
+    @Slot(str, str, str, str)
+    def registerApp(self, name, engine, target, prefix):
+        if self._closed or self.busy or not self._active:
+            return
+        self._clear_approval()
+        self._start("register", self.model.register, name, engine, target, prefix)
+
+    @Slot(object)
+    def _finish(self, future):
+        if self._closed or future is not self._future:
+            return
+        kind = self._kind
+        self._future = self._kind = None
+        try:
+            result = future.result()
+        except CompatError as exc:
+            self._status = str(exc)
+        except Exception:
+            # Do not expose tracebacks, environment or paths in the UI.
+            self._status = "작업을 완료하지 못했습니다. 설치 상태와 권한을 확인해 주세요."
+        else:
+            if kind == "refresh":
+                self._snapshot = result
+                self._status = ("등록 앱 %d개 · Wine 환경 %d개 · 미확인 기록 %d개"
+                                % (len(result["apps"]), len(result["prefixes"]),
+                                   result["invalid_apps"] + result["invalid_prefixes"]))
+            elif kind == "prepare":
+                if self._active and self._prepared_epoch == self._epoch and self.model.clock() < result.deadline:
+                    self.model.install(result)
+                    self._approval = result.public()
+                    self._expiry.start()
+                    self._status = "계획을 확인하고 60초 안에 실행을 승인해 주세요."
+                else:
+                    self._status = "실행 계획 승인이 취소되었습니다."
+            elif kind == "register":
+                # A successful registration must not be replayed if refresh
+                # fails. Keep status distinct from a later refresh failure.
+                self._status = "앱 등록 완료. 새로고침하면 목록에 표시됩니다."
+            else:
+                self._status = ("호출 반환 코드 %d · 앱의 정상 동작 또는 전체 종료는 미확인" % result)
+        self.changed.emit()
+
+    @Slot(result=bool)
+    def requestClose(self):
+        if self.busy:
+            self._status = "진행 중인 호출을 강제로 종료하지 않습니다. 반환 후 창을 닫아 주세요."
+            self.changed.emit()
+            return False
+        self.cancelApproval()
+        return True
+
+    def shutdown(self):
+        self._closed = True
+        self._clear_approval()
+        # A running invocation is never killed on window destruction.
+        self._pool.shutdown(wait=True, cancel_futures=True)
+
+
+def create_engine(host):
+    directory = Path(__file__).resolve().parent
+    native_qml = directory.parent / "native" / "qml"
+    engine = QQmlApplicationEngine()
+    engine.addImportPath(str(native_qml))
+    engine.setInitialProperties({"host": host})
+    return engine, QUrl.fromLocalFile(str(directory / "qml" / "CompatManager.qml"))
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--check-runtime", action="store_true")
+    args = parser.parse_args(argv)
+    QQuickStyle.setStyle("Basic")
+    app = QGuiApplication([sys.argv[0]])
+    app.setOrganizationName("Marshmallow")
+    app.setApplicationName("Mallow Compat")
+    preferences = shell_preferences(system_dark=app.styleHints().colorScheme() == Qt.ColorScheme.Dark)
+    host = CompatHost(**preferences)
+    try:
+        host.follow_shell()
+        engine, url = create_engine(host)
+        warnings = []
+        if args.check_runtime:
+            engine.warnings.connect(lambda errors: warnings.extend(e.toString() for e in errors))
+        engine.load(url)
+        if not engine.rootObjects():
+            return 1
+        if args.check_runtime:
+            QTimer.singleShot(250, app.quit)
+        result = app.exec()
+        if args.check_runtime and warnings:
+            print("\n".join(warnings), file=sys.stderr)
+            return 1
+        return result
+    finally:
+        host.shutdown()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

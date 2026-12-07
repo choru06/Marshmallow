@@ -1,0 +1,102 @@
+# SPDX-License-Identifier: MIT
+from dataclasses import replace
+import unittest
+from unittest.mock import Mock
+
+from apps.compat.core import CompatError, Plan
+from apps.compat.gui_model import ManagerModel, display_name
+
+
+class GuiModelTests(unittest.TestCase):
+    def setUp(self):
+        self.store = Mock()
+        self.prefixes = Mock()
+        self.executor = Mock(return_value=7)
+        self.now = 10
+        self.app_id = "a" * 32
+        self.row = {"id": self.app_id, "name": "내 앱", "engine": "wine"}
+        self.store.list.return_value = {"apps": [self.row], "invalid_count": 1}
+        self.prefixes.list.return_value = {"prefixes": [{"name": "test", "state": "empty"}], "invalid_count": 0}
+        self.plan = Plan("wine", "launch", ("/wine", "/app.exe"))
+        self.store.plan.return_value = self.plan
+        self.discovery = Mock(return_value={"engines": {"wine": {"status": "command-found"}},
+                                           "future": {"qemu": {"status": "command-found", "adapter": "not-implemented"}}})
+        self.model = ManagerModel(self.store, self.prefixes, discover=self.discovery,
+                                  executor=self.executor, clock=lambda: self.now)
+
+    def prepare(self):
+        return self.model.prepare(self.app_id, "내 앱", "wine")
+
+    def test_read_only_snapshot(self):
+        result = self.model.snapshot()
+        self.assertEqual(result["apps"][0]["display_name"], "내 앱")
+        self.assertEqual(result["invalid_apps"], 1)
+        self.assertFalse(result["engines"][1]["implemented"])
+        self.store.add.assert_not_called()
+        self.store.plan.assert_not_called()
+        self.executor.assert_not_called()
+
+    def test_preview_no_execution_and_single_use(self):
+        candidate = self.prepare()
+        self.executor.assert_not_called()
+        self.model.install(candidate)
+        approved = self.model.consume(candidate.token)
+        self.assertEqual(self.model.run(approved), 7)
+        self.executor.assert_called_once_with(self.plan)
+        with self.assertRaises(CompatError):
+            self.model.consume(candidate.token)
+
+    def test_wrong_token_consumes_and_cancellation(self):
+        candidate = self.prepare()
+        self.model.install(candidate)
+        with self.assertRaises(CompatError):
+            self.model.consume("wrong")
+        with self.assertRaises(CompatError):
+            self.model.consume(candidate.token)
+        self.model.install(candidate)
+        self.model.cancel()
+        with self.assertRaises(CompatError):
+            self.model.consume(candidate.token)
+
+    def test_expired_candidate_and_expired_execution(self):
+        candidate = self.prepare()
+        self.model.install(candidate)
+        self.now += 60
+        with self.assertRaises(CompatError):
+            self.model.consume(candidate.token)
+        with self.assertRaises(CompatError):
+            self.model.run(candidate)
+        self.executor.assert_not_called()
+
+    def test_changed_plan_never_reapproved(self):
+        candidate = self.prepare()
+        self.model.install(candidate)
+        approved = self.model.consume(candidate.token)
+        self.store.plan.return_value = replace(self.plan, environment=(("DXVK_HUD", "fps"),))
+        with self.assertRaises(CompatError):
+            self.model.run(approved)
+        self.executor.assert_not_called()
+
+    def test_changed_catalog_row_rejected(self):
+        with self.assertRaises(CompatError):
+            self.model.prepare(self.app_id, "다른 이름", "wine")
+        self.store.plan.assert_not_called()
+
+    def test_install_operation_rejected(self):
+        self.store.plan.return_value = replace(self.plan, operation="install")
+        with self.assertRaises(CompatError):
+            self.prepare()
+        self.executor.assert_not_called()
+
+    def test_registration_not_execution(self):
+        self.model.register("App", "appimage", "/app.AppImage", "")
+        self.store.add.assert_called_once_with("App", "appimage", "/app.AppImage", None)
+        self.executor.assert_not_called()
+
+    def test_control_characters_visible(self):
+        self.assertEqual(display_name("앱\u202etest"), "앱\\u202etest")
+        self.assertIn("\\u", self.prepare().public()["plan"])
+
+
+if __name__ == "__main__":
+    unittest.main()

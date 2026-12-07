@@ -1,0 +1,104 @@
+# SPDX-License-Identifier: MIT
+"""GUI-facing catalog observations and one-use explicit launch approvals."""
+from dataclasses import dataclass
+import json
+import secrets
+import time
+import unicodedata
+
+from .catalog import Catalog
+from .core import CompatError, execute, probe
+from .prefixes import PrefixManager
+
+APPROVAL_SECONDS = 60
+
+
+def display_name(value):
+    # Catalog accepts arbitrary Unicode names. Don't render bidi/control
+    # characters as invisible changes in the approval label.
+    return "".join(c if not unicodedata.category(c).startswith("C") else
+                   "\\u%04x" % ord(c) for c in value)
+
+
+@dataclass(frozen=True)
+class Approval:
+    token: str
+    app_id: str
+    name: str
+    plan: object
+    deadline: float
+
+    def public(self):
+        # Plain JSON shows exact argv/env rather than a shell string; escape
+        # all non-ASCII in the plan so invisible chars cannot change display.
+        return {"token": self.token, "name": display_name(self.name), "engine": self.plan.engine,
+                "plan": json.dumps(self.plan.public(), ensure_ascii=True, indent=2),
+                "app_id": self.app_id}
+
+
+class ManagerModel:
+    def __init__(self, catalog=None, prefixes=None, *, discover=probe,
+                 executor=execute, clock=time.monotonic):
+        self.catalog = Catalog() if catalog is None else catalog
+        self.prefixes = PrefixManager() if prefixes is None else prefixes
+        self.discover = discover
+        self.executor = executor
+        self.clock = clock
+        self._pending = None
+
+    def snapshot(self):
+        # All operations here are read-only. Never query running engines,
+        # launch a process, create a catalog/prefix, or install a package.
+        apps = self.catalog.list()
+        prefixes = self.prefixes.list()
+        found = self.discover()
+        rows = [{**row, "display_name": display_name(row["name"])} for row in apps["apps"]]
+        engines = [{"name": name, **info, "implemented": True}
+                   for name, info in found["engines"].items()]
+        engines.extend({"name": name, **info, "implemented": False}
+                       for name, info in found["future"].items())
+        return {"apps": rows, "prefixes": prefixes["prefixes"], "engines": engines,
+                "invalid_apps": apps["invalid_count"], "invalid_prefixes": prefixes["invalid_count"]}
+
+    def prepare(self, app_id, expected_name, expected_engine):
+        # This method returns a candidate, not an active approval. Only the
+        # UI thread installs it after the async request is still current.
+        matches = [row for row in self.catalog.list()["apps"] if row["id"] == app_id]
+        if (len(matches) != 1 or matches[0]["name"] != expected_name
+                or matches[0]["engine"] != expected_engine):
+            raise CompatError("앱 등록 목록이 변경되었습니다. 새로고침해 주세요.")
+        plan = self.catalog.plan(app_id)
+        if plan.operation != "launch" or plan.engine != expected_engine:
+            raise CompatError("등록 앱의 실행 계획이 변경되었습니다.")
+        return Approval(secrets.token_hex(16), app_id, expected_name, plan,
+                        self.clock() + APPROVAL_SECONDS)
+
+    def install(self, approval):
+        self._pending = approval if self.clock() < approval.deadline else None
+
+    def cancel(self):
+        self._pending = None
+
+    def consume(self, token):
+        pending, self._pending = self._pending, None
+        if pending is None or token != pending.token or self.clock() >= pending.deadline:
+            raise CompatError("실행 승인이 만료되었거나 변경되었습니다. 다시 확인해 주세요.")
+        return pending
+
+    def run(self, approval):
+        # Compare the complete original Plan, including catalog/target/prefix
+        # identities and engine binding. Core revalidates immediately before
+        # invoking. Never silently rebuild and execute a changed plan.
+        if self.clock() >= approval.deadline:
+            raise CompatError("실행 승인이 만료되었습니다.")
+        current = self.catalog.plan(approval.app_id)
+        if current != approval.plan:
+            raise CompatError("실행 계획이 바뀌었습니다. 다시 미리보기해 주세요.")
+        if self.clock() >= approval.deadline:
+            raise CompatError("실행 승인이 만료되었습니다.")
+        return self.executor(approval.plan)
+
+    def register(self, name, engine, target, prefix):
+        # Explicit GUI registration is not an invocation. Catalog enforces
+        # supported formats, identity, permissions and no installer records.
+        return self.catalog.add(name, engine, target, prefix or None)
