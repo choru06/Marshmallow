@@ -256,4 +256,43 @@ for (const dark of [false, true]) {
         }
     }
 }
+// Keep a reference to the previous transfer function and shade search.
+function referenceLuminance(colour) {
+    const channels = catalog.rgb(colour).map(channel => {
+        const c = channel / 255;
+        return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+    });
+    return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2];
+}
+function referenceContrast(a, b) {
+    const first = referenceLuminance(a), second = referenceLuminance(b);
+    return (Math.max(first, second) + 0.05) / (Math.min(first, second) + 0.05);
+}
+function referenceReadable(colour, backgrounds, dark, minimum) {
+    const target = dark ? "#FFFFFF" : "#000000";
+    for (let step = 0; step <= 100; ++step) {
+        const candidate = catalog.mix(colour, target, step / 100);
+        if (backgrounds.every(bg => referenceContrast(candidate, bg) >= (minimum || 4.5)))
+            return candidate;
+    }
+    return target;
+}
+for (let channel = 0; channel < 256; ++channel) {
+    const hex = channel.toString(16).padStart(2, "0");
+    for (const colour of ["#" + hex + "0000", "#00" + hex + "00", "#0000" + hex, "#" + hex.repeat(3)])
+        equal(catalog.luminance(colour), referenceLuminance(colour), "exact channel luminance");
+}
+let shadeSeed = 314159;
+function randomShade() {
+    shadeSeed = (Math.imul(shadeSeed, 1664525) + 1013904223) >>> 0;
+    return "#" + (shadeSeed >>> 8).toString(16).padStart(6, "0");
+}
+for (let i = 0; i < 512; ++i) {
+    const colour = i % 20 === 0 ? "invalid" : randomShade();
+    const backgrounds = Array.from({length: 4}, randomShade);
+    const minimum = i % 3 === 0 ? 7 : 4.5;
+    equal(catalog.contrast(colour, backgrounds[0]), referenceContrast(colour, backgrounds[0]));
+    equal(catalog.readable(colour, backgrounds, i % 2 === 1, minimum),
+          referenceReadable(colour, backgrounds, i % 2 === 1, minimum), "same first readable shade");
+}
 console.log(`PASS theme catalog: ${catalog.recipes.length} recipes; ${assertions} composition, round-trip, privacy and colour assertions`);

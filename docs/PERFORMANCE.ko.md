@@ -864,3 +864,21 @@ GPU/메모리 조회 및 전체 앱 실행은 측정하지 않았다. 이는 첫
 python3 -B -m unittest apps.native.tests.test_process_resources -v
 QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software python3 -B -m unittest apps.native.tests.test_qml.QmlTests.test_default_process_manager_displays_initial_rows_during_cpu_sample -v
 ```
+
+
+## 셸 및 네이티브 공통 테마 대비 연산
+
+ThemeCatalog.js는 256개 RGB 채널의 선형 휘도를 한 번 계산하고, 색 보정
+검색 중 배경 휘도와 원본 RGB를 재사용한다. 후보 색은 기존 mix/hex와
+같은 순서로 보간 및 반올림하며 성공한 색만 문자열로 변환한다. 기존 대비
+임계값, 첫 유효 색, fallback 및 24개 paletteCache 정책은 유지한다.
+
+V8에서 실제 이전/변경 JS를 실행하여 휘도/대비 8,192개, 색 보정 512개,
+실제 밝은/어두운 기본 팔레트 및 옵션 192개(총 8,896개) 결과가 일치했다.
+128개 사용자 지정/액센트 팔레트의 캐시 미스 일괄 해석 5회 교차 측정
+중앙값 496→343ms(1.45배). Date.now 기준이며 Qt JS 엔진, 실제 초기 화면
+렌더링 및 전체 셸 시작 시간은 포함하지 않는다.
+
+```sh
+node tests/test_theme_catalog.js
+```

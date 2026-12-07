@@ -233,22 +233,37 @@ function mix(from, to, amount) {
     var t = Math.max(0, Math.min(1, amount));
     return hex(a.map(function (channel, index) { return channel + (b[index] - channel) * t; }));
 }
+// Every valid RGB channel is an integer in [0,255]. Keep the exact
+// transfer function and summation order, without repeated Math.pow calls.
+var linearChannels = Array.from({length: 256}, function (_, channel) {
+    var c = channel / 255;
+    return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+});
+function rgbLuminance(channels) {
+    return 0.2126 * linearChannels[channels[0]] + 0.7152 * linearChannels[channels[1]] + 0.0722 * linearChannels[channels[2]];
+}
 function luminance(colour) {
-    var channels = rgb(colour).map(function (channel) {
-        var c = channel / 255;
-        return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
-    });
-    return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2];
+    return rgbLuminance(rgb(colour));
+}
+function luminanceContrast(first, second) {
+    return (Math.max(first, second) + 0.05) / (Math.min(first, second) + 0.05);
 }
 function contrast(a, b) {
-    var first = luminance(a), second = luminance(b);
-    return (Math.max(first, second) + 0.05) / (Math.min(first, second) + 0.05);
+    return luminanceContrast(luminance(a), luminance(b));
 }
 function readable(colour, backgrounds, dark, minimum) {
     var target = dark ? "#FFFFFF" : "#000000";
+    var pole = dark ? 255 : 0, channels = rgb(colour);
+    var grounds = backgrounds.map(luminance);
+    var threshold = minimum || 4.5;
     for (var step = 0; step <= 100; ++step) {
-        var candidate = mix(colour, target, step / 100);
-        if (backgrounds.every(function (background) { return contrast(candidate, background) >= (minimum || 4.5); })) return candidate;
+        var amount = step / 100;
+        // Identical rounding to mix/hex, but format only the winning shade.
+        var candidate = channels.map(function (channel) {
+            return Math.round(Math.max(0, Math.min(255, channel + (pole - channel) * amount)));
+        });
+        var value = rgbLuminance(candidate);
+        if (grounds.every(function (background) { return luminanceContrast(value, background) >= threshold; })) return hex(candidate);
     }
     return target;
 }
