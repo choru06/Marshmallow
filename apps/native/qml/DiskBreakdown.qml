@@ -14,11 +14,12 @@ RowLayout {
     readonly property var shades: [theme.accent, theme.ink, theme.muted, theme.tint]
     spacing: 8
 
-    onSegmentsChanged: ring.requestPaint()
-    onTotalChanged: ring.requestPaint()
-    onMetricChanged: ring.requestPaint()
-    onShadesChanged: ring.requestPaint()
-    onRemainingChanged: ring.requestPaint()
+    onSegmentsChanged: if (ring && ring.available) ring.requestPaint()
+    onTotalChanged: if (ring && ring.available) ring.requestPaint()
+    onMetricChanged: if (ring && ring.available) ring.requestPaint()
+    onShadesChanged: if (ring && ring.available) ring.requestPaint()
+    onRemainingChanged: if (ring && ring.available) ring.requestPaint()
+    Component.onCompleted: if (ring.available) ring.requestPaint()
 
     Canvas {
         id: ring
