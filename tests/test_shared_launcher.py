@@ -74,6 +74,17 @@ def stop_shells(path):
                                 capture_output=True, text=True, timeout=5)
         return result, self.log.read_text().splitlines()
 
+    def test_version_probe_skips_site_initialization(self):
+        site = self.root / 'python-site'
+        site.mkdir()
+        marker = self.root / 'site-loaded'
+        (site / 'sitecustomize.py').write_text(
+            'from pathlib import Path\nPath(' + repr(str(marker)) + ').touch()\n')
+        result, calls = self.launch('--check', PYTHONPATH=str(site))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(calls, ['qs:--version'])
+        self.assertFalse(marker.exists(), 'version probe must not import sitecustomize')
+
     def test_standalone_preflight_never_runs_plasma_capabilities(self):
         for mode in ('--check', '--dry-run'):
             with self.subTest(mode=mode):
