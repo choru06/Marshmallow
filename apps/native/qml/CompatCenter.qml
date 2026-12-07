@@ -54,6 +54,14 @@ MallowWindow {
                 onClicked: root.host.refresh()
             }
         }
+        MallowButton {
+            objectName: "compatDiscover"
+            theme: root.theme
+            Layout.fillWidth: true
+            text: qsTr("설치된 앱 탐색")
+            enabled: !root.host.busy && !root.hasPlan
+            onClicked: discoveryDialog.open()
+        }
         ListView {
             id: listing
             Layout.fillWidth: true
@@ -145,6 +153,12 @@ MallowWindow {
             planDialog.open()
         else if (!hasPlan && planDialog.visible)
             planDialog.close()
+    }
+    CompatDiscoveryDialog {
+        id: discoveryDialog
+        parent: Overlay.overlay
+        theme: root.theme
+        host: root.host
     }
     MallowConfirmDialog {
         id: addDialog

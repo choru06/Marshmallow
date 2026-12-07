@@ -156,6 +156,12 @@ MSI/APK는 일반 실행과 별도 설치 요청으로 표시한다. EXE도 설�
 
 `python3 -B -m apps.native compat`에서 기존 카탈로그 앱 목록을 확인하고 등록·검색·실행 계획 확인·등록 해제를 수행한다. CLI와 동일한 저장소 및 schema, 파일/prefix identity, Wine 레시피를 재사용한다. 파일 경로는 절대 경로, 환경 selector와 앱 ID는 기존 검증을 따르며 설치 작업을 등록하지 않는다. 승인 시 별도 supervisor가 카탈로그를 다시 조회하고 전체 계획 snapshot을 비교하며, 변경/삭제된 등록이나 엔진/파일은 거절한다. no-shell/root 금지, Wine guard, 설치 번들 잠금을 유지한다. 실행 중 UI는 비차단이며 창 종료가 앱 종료를 의미하지 않는다. 한 창에서 하나의 실행 호출을 추적한다. 카탈로그 조회/변경은 worker에서 수행한다. 자동 설치·앱 스캔·MIME 연결·실제 준비 상태 확인 및 셸 런처 등록은 아직 미구현이다.
 
+## 설치 앱 탐색 및 런처 연결 (Phase 0.12)
+
+앱 센터에서 Flatpak/Android 원본을 명시적으로 조회하고 목록에서 선택해 등록한다. 기존 inventory의 시간/출력 제한, scope 및 Waydroid running-state gate를 재사용한다. 조회 결과는 설치 보고이며 호환성 결과가 아니다. Android 상태가 바뀌면 후보를 폐기하며 세션 시작 요청은 하지 않는다. 재등록 시 동일한 엔진/target/prefix/identity의 레코드를 협력 쓰기 잠금 아래 재사용한다. 일반 수동 등록은 기존 중복 허용 동작을 유지한다.
+
+사용자 메뉴의 앱 센터 항목은 `python3 -B -m apps.native.compat_launcher register`로 명시적으로 등록한다. `status`/`remove`도 제공하고 기존 task manager entry와 충돌하지 않는다. 표준 desktop entry를 읽는 기존 셸 런처에서도 발견될 수 있다. 사용자 수정 파일은 변경하지 않으며, 앱별 desktop entry/독 자동 고정 및 설치 번들 자동 등록은 별도 단계이다.
+
 ## 목표 구조
 
     기존 앱 보관함 / MallowKit 앱 센터

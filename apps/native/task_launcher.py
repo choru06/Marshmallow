@@ -40,9 +40,9 @@ def _signature(info):
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
-def _inspect(directory, expected):
+def _inspect(directory, expected, desktop_id=DESKTOP_ID):
     try:
-        info = os.stat(DESKTOP_ID, dir_fd=directory, follow_symlinks=False)
+        info = os.stat(desktop_id, dir_fd=directory, follow_symlinks=False)
     except FileNotFoundError:
         return 'absent', None
     if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_size != len(expected):
@@ -58,7 +58,9 @@ def _inspect(directory, expected):
     return 'registered', _signature(current)
 
 
-def manage_entry(data, expected, action):
+def manage_entry(data, expected, action, *, desktop_id=DESKTOP_ID):
+    if desktop_id not in (DESKTOP_ID, 'org.marshmallow.compat.desktop'):
+        raise ValueError('unsupported desktop entry ID')
     if action not in ('status', 'register', 'remove'):
         raise ValueError('invalid action')
     folder = Path(data) / 'applications'
@@ -73,7 +75,7 @@ def manage_entry(data, expected, action):
         if info.st_uid != os.getuid() or info.st_mode & 0o022:
             raise PermissionError('applications directory is not exclusively user-writable')
         fcntl.flock(directory, fcntl.LOCK_EX)
-        state, signature = _inspect(directory, expected)
+        state, signature = _inspect(directory, expected, desktop_id)
         if action == 'register' and state == 'absent':
             temporary = '.mallow-task-' + uuid.uuid4().hex
             fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
@@ -85,17 +87,17 @@ def manage_entry(data, expected, action):
                     os.fchmod(stream.fileno(), 0o644)
                     os.fsync(stream.fileno())
                 try:
-                    os.link(temporary, DESKTOP_ID, src_dir_fd=directory, dst_dir_fd=directory, follow_symlinks=False)
+                    os.link(temporary, desktop_id, src_dir_fd=directory, dst_dir_fd=directory, follow_symlinks=False)
                 except FileExistsError:
-                    return _inspect(directory, expected)[0]
+                    return _inspect(directory, expected, desktop_id)[0]
                 os.fsync(directory)
                 return 'registered'
             finally:
                 os.unlink(temporary, dir_fd=directory)
         if action == 'remove' and state == 'registered':
-            if _signature(os.stat(DESKTOP_ID, dir_fd=directory, follow_symlinks=False)) != signature:
+            if _signature(os.stat(desktop_id, dir_fd=directory, follow_symlinks=False)) != signature:
                 return 'conflict'
-            os.unlink(DESKTOP_ID, dir_fd=directory)
+            os.unlink(desktop_id, dir_fd=directory)
             os.fsync(directory)
             return 'absent'
         return state

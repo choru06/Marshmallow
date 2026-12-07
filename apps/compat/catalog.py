@@ -165,7 +165,7 @@ class Catalog:
         finally:
             os.close(fd)
 
-    def add(self, name, engine, target, prefix=None):
+    def add(self, name, engine, target, prefix=None, *, reuse_existing=False):
         name = name_value(name)
         plan = self.planner(engine, target, prefix)
         if plan.operation != "launch" or plan.engine not in ENGINES:
@@ -204,7 +204,19 @@ class Catalog:
         temp = ".tmp-" + uuid.uuid4().hex
         created = False
         try:
-            if len(self.entries(fd)) >= MAX_APPS:
+            self.lock_write(fd)
+            ids = self.entries(fd)
+            if reuse_existing:
+                for existing_id in ids:
+                    try:
+                        existing = self.read(fd, existing_id)
+                    except CompatError:
+                        continue
+                    if all(existing[k] == record[k] for k in ("engine", "target", "prefix",
+                                                              "file_identity", "prefix_identity")):
+                        return {"id": existing_id, "name": existing["name"],
+                                "engine": existing["engine"], "existing": True}
+            if len(ids) >= MAX_APPS:
                 raise CompatError("앱 등록 수가 한도에 도달했습니다.")
             child = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
                             0o600, dir_fd=fd)

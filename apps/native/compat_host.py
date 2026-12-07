@@ -7,6 +7,7 @@ from PySide6.QtCore import Property, QTimer, Signal, Slot
 from apps.compat.catalog import Catalog
 from apps.compat.core import CompatError
 from .compat_center import add_app, engine_options, prepare_app, start_catalog_approved
+from .compat_discovery import discover, register_discovered
 from .host import AppHost
 
 
@@ -17,6 +18,7 @@ class CompatHost(AppHost):
         super().__init__(*args, **kwargs)
         self._store = Catalog() if compat_store is None else compat_store
         self._apps = []
+        self._discovery = {}
         self._invalid = 0
         self._status = ""
         self._plan = None
@@ -36,6 +38,10 @@ class CompatHost(AppHost):
     @Property("QVariantList", notify=changed)
     def apps(self):
         return self._apps
+
+    @Property("QVariantMap", notify=changed)
+    def discovery(self):
+        return self._discovery
 
     @Property("QVariantList", constant=True)
     def engines(self):
@@ -77,6 +83,25 @@ class CompatHost(AppHost):
     @Slot(result=bool)
     def refresh(self):
         return self._submit("refresh", self._store.list)
+
+    @Slot(str, result=bool)
+    def discoverApps(self, source):
+        if source not in ("flatpak", "android") or self.busy or self._plan is not None:
+            return False
+        self._discovery = {}
+        return self._submit("discover", discover, source)
+
+    def _register_discovered(self, source, engine, target):
+        result = register_discovered(self._store, source, engine, target)
+        return self._store.list(), result
+
+    @Slot(str, str, result=bool)
+    def registerDiscovered(self, engine, target):
+        if not any(r["engine"] == engine and r["target"] == target
+                   for r in self._discovery.get("apps", [])):
+            return False
+        return self._submit("discovered", self._register_discovered,
+                            self._discovery["source"], engine, target)
 
     def _register(self, name, engine, target, prefix):
         add_app(self._store, name, engine, target, prefix)
@@ -121,10 +146,18 @@ class CompatHost(AppHost):
             if self._action == "plan":
                 self._plan = result
                 self._status = "실행 계획을 확인해 주세요."
+            elif self._action == "discover":
+                self._discovery = result
+                self._status = "설치 앱 조회를 마쳤습니다. 실제 실행 가능 여부는 확인하지 않았습니다."
             else:
+                existing = False
+                if self._action == "discovered":
+                    result, registration = result
+                    existing = registration.get("existing", False)
                 self._apps = result["apps"]
                 self._invalid = result["invalid_count"]
                 self._status = {"refresh": "", "register": "앱 등록을 완료했습니다.",
+                                "discovered": "이미 등록된 앱입니다." if existing else "탐색한 앱을 등록했습니다.",
                                 "remove": "등록만 해제했습니다. 원본 앱과 데이터는 유지됩니다."}[self._action]
         self.changed.emit()
 

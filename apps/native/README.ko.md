@@ -171,3 +171,7 @@ cd "${XDG_DATA_HOME:-$HOME/.local/share}/marshmallow-standalone/0.1.0"
 ## 통합 호환 앱 센터
 
 `python3 -B -m apps.native compat`로 실행합니다. 기존 Mallow Compat 카탈로그를 공유하며 앱 이름·엔진 검색, 명시적 등록, 새로고침, 등록 해제, 승인형 실행을 제공합니다. 파일 엔진은 절대 경로, 환경 엔진은 환경/프로그램, 패키지 엔진은 기존 정확한 ID 또는 ref를 입력합니다. Wine은 기존 prefix를 명시해야 합니다. APK/MSI 설치 작업은 앱 등록 대상이 아닙니다. 실제 설치/환경 준비/앱 발견은 자동으로 수행하지 않습니다. 기존 카탈로그/레시피/파일 identity를 검증하고 등록 해제는 데이터 삭제 없이 등록만 제거합니다. 별도 supervisor가 승인한 계획과 실제 재계획이 동일한지 확인한 후 호출합니다. 창을 닫아도 앱을 종료하지 않으며 터미널 입출력 및 앱 준비 상태는 제공하지 않습니다.
+
+앱 센터의 **설치된 앱 탐색**에서 Flatpak 또는 Android를 선택하면 기존 bounded inventory를 한 번 조회합니다. Flatpak 사용자/시스템 설치 및 정확한 ref를 구분하며, Android는 이미 실행 중인 Waydroid 세션에서만 조회합니다. 후보별 등록 버튼은 조회를 다시 수행하여 현재 동일한 selector가 존재하는지 확인하고, 동일 등록은 재사용합니다. 자동 설치·실행은 하지 않습니다.
+
+선택적으로 `python3 -B -m apps.native.compat_launcher register`를 실행하여 사용자 애플리케이션 메뉴에 앱 센터를 등록합니다. `status`와 `remove`도 지원합니다. 기존 다른 파일이나 사용자 수정 등록은 보존합니다. 절대 ASCII 경로의 checkout/설치 번들과 Python을 사용하며 자동 등록 또는 독 고정은 수행하지 않습니다.
