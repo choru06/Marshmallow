@@ -1353,6 +1353,41 @@ mod tests {
     }
 
     #[test]
+    fn precision_drag_enforces_both_maximum_widths_and_preserves_keyboard_steps() {
+        let area = rect(0, 0, 1000, 600);
+        let limits = [
+            SizeLimits { min: (0, 0).into(), max: (600, 0).into() },
+            SizeLimits { min: (0, 0).into(), max: (550, 0).into() },
+        ];
+        let weights = [DEFAULT_VIEWPORT_WEIGHT; 2];
+        let sides = viewport_weighted_plan(area, &limits, &weights, 0, 2).unwrap();
+        let boundary = viewport_boundary(area, &sides, 0, (499.0, 100.0).into()).unwrap();
+        let drag = viewport_boundary_plan(area, &limits, &weights, &sides, boundary).unwrap();
+        assert_eq!(drag.choice(-1e9, 500).unwrap().x, 450);
+        assert_eq!(drag.choice(1e9, 500).unwrap().x, 600);
+        let choice = drag.choice(503.0, 500).unwrap();
+        let (weight, grown) = viewport_width_change(area, &limits, &choice.weights, &choice.sides, 0, ViewportWidthChange::Grow).unwrap();
+        assert_eq!(weight, choice.weights[0] + VIEWPORT_WEIGHT_STEP);
+        assert!(snap_rect(area, grown[0], limits[0]).unwrap().size.w > 503);
+    }
+
+    #[test]
+    fn precision_drag_nearest_representable_boundary_on_extreme_outputs() {
+        let area = rect(0, 0, 2_000_000_000, 600);
+        let limits = [SizeLimits::default(); 2];
+        let weights = [DEFAULT_VIEWPORT_WEIGHT; 2];
+        let sides = viewport_weighted_plan(area, &limits, &weights, 0, 2).unwrap();
+        let boundary = viewport_boundary(area, &sides, 1, (1_000_000_000.0, 100.0).into()).unwrap();
+        let drag = viewport_boundary_plan(area, &limits, &weights, &sides, boundary).unwrap();
+        let choice = drag.choice(1_000_001_900.0, boundary.x).unwrap();
+        assert!((i64::from(choice.x) - 1_000_001_900).abs() <= 3815);
+        assert_eq!(snap_rect(area, choice.sides[1], limits[1]).unwrap().loc.x, choice.x);
+        let first = snap_rect(area, choice.sides[0], limits[0]).unwrap();
+        let second = snap_rect(area, choice.sides[1], limits[1]).unwrap();
+        assert_eq!(i64::from(first.size.w) + i64::from(second.size.w), 2_000_000_000);
+    }
+
+    #[test]
     fn precision_drag_fixed_pairs_and_half_pixel_ties() {
         let area = rect(0, 0, 1000, 600);
         let limits = [SizeLimits::default(); 2];
