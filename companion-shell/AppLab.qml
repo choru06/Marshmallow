@@ -27,6 +27,11 @@ ColumnLayout {
         entryY: editorMotion.spatial ? Math.min(8, editorMotion.travel) : 0
         entryScale: editorMotion.spatial ? 0.96 : 1
     }
+    Component.onCompleted: {
+        if (page.lab && page.lab.preloadApps === false
+                && typeof page.lab.ensureInitialList === "function")
+            page.lab.ensureInitialList();
+    }
     property bool customizedOnly: false
     readonly property int customizedCount: (lab.apps || []).filter(isCustomized).length
     readonly property var matches: matchingApps(lab.apps || [], search.text, customizedOnly)

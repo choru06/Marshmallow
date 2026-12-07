@@ -128,6 +128,10 @@ Item {
         function toggleMic() { micMuted = !micMuted; }
         function selectSink(id) { defaultSink = id; }
     }
+    Component {
+        id: freshControlsFactory
+        Shell.Controls { width: 300; height: 740; stateModel: scene }
+    }
     Shell.Controls {
         id: controls
         width: 300
@@ -178,6 +182,31 @@ Item {
             verify(findChild(controls,"favoriteFoldersMessage").text.includes("추가했습니다"));
             controls.recentFilesExpanded = false;
             controls.favoriteFoldersExpanded = false;
+        }
+        function test_closed_device_lists_defer_first_construction() {
+            scene.standaloneMode = true;
+            scene.device = {wifi: {enabled: true, name: "Home"}, wifiList: [{name: "Home", active: true}],
+                sinks: [{id: 9, name: "Speaker"}], defaultSink: 9};
+            scene.standaloneDisplays = [{name:"DP-1",width:2560,height:1440,scale:2,refreshHz:60,transform:"normal"}];
+            scene.standaloneScreens = [{name:"DP-1",x:0,y:0,width:1280,height:720}];
+            const fresh = createTemporaryObject(freshControlsFactory, root);
+            verify(fresh !== null);
+            wait(0);
+            verify(findChild(fresh, "wifiProfile_Home") === null);
+            verify(findChild(fresh, "audioOutput_9") === null);
+            verify(findChild(fresh, "standaloneDisplay-DP-1") === null);
+            verify(findChild(fresh, "displayLayout-DP-1") === null);
+            fresh.toggleRadioDrawer("wifi");
+            tryVerify(() => findChild(fresh, "wifiProfile_Home") !== null);
+            fresh.toggleRadioDrawer("wifi");
+            verify(findChild(fresh, "wifiProfile_Home") !== null, "retain delegate through close");
+            findChild(fresh, "audioOutputPicker").expanded = true;
+            tryVerify(() => findChild(fresh, "audioOutput_9") !== null);
+            fresh.infoExpanded = true;
+            tryVerify(() => findChild(fresh, "standaloneDisplay-DP-1") !== null);
+            tryVerify(() => findChild(fresh, "displayLayout-DP-1") !== null);
+            scene.standaloneDisplays = [];
+            tryVerify(() => findChild(fresh, "standaloneDisplay-DP-1") === null);
         }
         function test_audio_input_indicator_is_not_a_mute_indicator() {
             const label = findChild(controls, "audioInputPrivacyStatus");
@@ -2445,9 +2474,10 @@ Item {
             const extras = createTemporaryObject(extrasComponent, root);
             verify(extras !== null);
             scene.sessionExtras = extras;
-            tryVerify(() => findChild(controls, "sessionExtrasLoader").item !== null);
+            verify(findChild(controls, "sessionExtrasLoader").item === null, "closed card is not constructed");
             scene.sessionExtrasFocusRequested = true;
             scene.sessionExtrasRequest++;
+            tryVerify(() => findChild(controls, "sessionExtrasLoader").item !== null);
             const start = findChild(controls, "clipboardRecordingToggle");
             tryVerify(() => controls.moreExpanded && start.activeFocus);
             verify(!extras.recording);
@@ -2491,6 +2521,7 @@ Item {
             const extras = createTemporaryObject(extrasComponent, root);
             verify(extras !== null);
             scene.sessionExtras = extras;
+            controls.moreExpanded = true;
             tryVerify(() => findChild(controls, "sessionExtrasLoader").item !== null);
             const card = findChild(controls, "sessionExtrasLoader").item;
             verify(extras.powerViewers.includes(controls), "the control center watches the helper's profiles");

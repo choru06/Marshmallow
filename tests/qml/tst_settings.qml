@@ -27,6 +27,7 @@ TestCase {
     SignalSpy { id: materialsSpy; target: config; signalName: "surfaceMaterialsChanged" }
     SignalSpy { id: paletteSpy; target: config; signalName: "paletteChanged" }
     SignalSpy { id: editingSpy; target: config; signalName: "editingOptionsChanged" }
+    SignalSpy { id: decodeSizeSpy; signalName: "decodeSizeChanged" }
     function init() {
         failOnWarning(/Binding loop detected/);
         config.pendingOptions = null;
@@ -40,6 +41,42 @@ TestCase {
         appearance.visible = false;
         appearance.selectedSection = "appearance";
     }
+    function test_only_selected_font_family_requests_files() {
+        tryCompare(config, "settingsLoaded", true);
+        const regular = findChild(config, "roundedRegularFont");
+        const bold = findChild(config, "roundedBoldFont");
+        const suit = findChild(config, "suitFont");
+        verify(regular && bold && suit);
+        verify(config.roundedFontRequested);
+        verify(String(regular.source).endsWith("NanumSquareRoundR.ttf"));
+        verify(String(bold.source).endsWith("NanumSquareRoundB.ttf"));
+        tryCompare(config, "roundedFontReady", true);
+        verify(!config.suitFontRequested);
+        compare(String(suit.source), "");
+        compare(config.fontFamily, regular.name);
+        compare(config.fontAxes(700), {});
+        verify(config.setOption("fontChoice", "suit"));
+        verify(config.roundedFontRequested, "uncommitted selection does not change fonts");
+        store.finishSave();
+        verify(!config.roundedFontRequested);
+        verify(String(regular.source).endsWith("NanumSquareRoundR.ttf"));
+        verify(String(bold.source).endsWith("NanumSquareRoundB.ttf"));
+        verify(String(suit.source).endsWith("SUIT-Variable.ttf"));
+        tryCompare(config, "suitFontReady", true);
+        compare(config.fontFamily, suit.name);
+        compare(config.fontAxes(700), {wght: 700});
+        verify(config.setOption("fontChoice", "system"));
+        store.finishSave();
+        verify(!config.roundedFontRequested && !config.suitFontRequested);
+        verify(String(suit.source).endsWith("SUIT-Variable.ttf"));
+        compare(config.fontAxes(700), {});
+        verify(config.setOption("fontChoice", "rounded"));
+        store.finishSave();
+        tryCompare(config, "roundedFontReady", true);
+        compare(config.fontFamily, regular.name);
+        verify(String(suit.source).endsWith("SUIT-Variable.ttf"));
+    }
+
     function test_hidden_appearance_uses_current_snapshot_when_opened() {
         appearance.visible = false;
         verify(config.setOptions({roundedEdges: false, graphicsQuality: "detail"}));
@@ -47,8 +84,8 @@ TestCase {
         compare(appearance.optionsSnapshot.roundedEdges, false);
         store.finishSave();
         appearance.visible = true;
-        tryCompare(findChild(appearance, "graphicsQuality"), "current", "detail");
         appearance.selectedSection = "behavior";
+        tryCompare(findChild(appearance, "graphicsQuality"), "current", "detail");
         tryCompare(findChild(appearance, "edgeRadiusSlider"), "enabled", false);
         verify(config.setOption("roundedEdges", true));
         tryCompare(findChild(appearance, "edgeRadiusSlider"), "enabled", true);
@@ -323,6 +360,9 @@ TestCase {
         verify(findChild(page, "widgetBoardChoices") !== null);
         compare(findChild(page, "themeStudio"), null, "opening 위젯 does not build the theme studio");
         compare(findChild(page, "presetSettings"), null);
+        const behavior = findChild(page, "behaviorSection");
+        verify(behavior !== null);
+        compare(behavior.item, null, "opening widgets does not construct behavior controls");
         page.selectedSection = "profiles";
         const presets = findChild(page, "presetSettings");
         verify(presets !== null);
@@ -333,6 +373,36 @@ TestCase {
         page.selectedSection = "profiles";
         compare(findChild(page, "presetSettings"), presets, "a visited section keeps its state");
         verify(presets.canUndo);
+        compare(behavior.item, null);
+        page.selectedSection = "behavior";
+        const grid = behavior.item;
+        verify(grid !== null);
+        verify(findChild(page, "highContrastToggle") !== null);
+        verify(findChild(page, "reduceTransparencyToggle") !== null);
+        verify(findChild(page, "reducedMotionToggle") !== null);
+        page.selectedSection = "appearance";
+        page.selectedSection = "motion";
+        compare(behavior.item, grid, "the motion alias reuses the first behavior grid");
+        compare(findChild(page, "presetSettings"), presets);
+    }
+
+    function test_direct_behavior_route_only_builds_its_section() {
+        const page = createTemporaryObject(lazyAppearance, test, {selectedSection: "behavior"});
+        verify(page !== null);
+        compare(findChild(page, "themeStudio"), null);
+        compare(findChild(page, "widgetBoardChoices"), null);
+        const loader = findChild(page, "behaviorSection");
+        const grid = loader.item;
+        verify(grid !== null);
+        const contrast = findChild(page, "highContrastToggle");
+        verify(contrast !== null && contrast.visible && contrast.enabled);
+        verify(config.setOption("highContrast", true));
+        tryCompare(contrast, "current", true);
+        flushAll();
+        page.selectedSection = "appearance";
+        compare(loader.item, grid, "the initial behavior page survives its first tab switch");
+        page.selectedSection = "behavior";
+        compare(findChild(page, "highContrastToggle"), contrast);
     }
     function test_unrelated_save_notifies_only_what_changed() {
         config.setOptions({effectLayers: ["prism"], pinnedApps: ["firefox"], colorMode: "accent", customAccent: "#3978BA"});
@@ -652,6 +722,87 @@ TestCase {
         }, 5000, "the opaque part of the image is painted after the fade");
         compare(composited.pixel(cornerX, cornerY), expectedCorner,
                 "the transparent corner still shows the theme");
+    }
+
+    function test_native_wallpaper_coalesces_resize_decode_requests() {
+        const path = Qt.resolvedUrl("../../companion-shell/icons/play.svg").toString();
+        const wallpaper = createTemporaryObject(nativeWallpaper, test, {mode: "media", mediaPath: path, width: 160, height: 160});
+        verify(wallpaper !== null);
+        tryCompare(wallpaper, "mediaReady", true);
+        const still = findChild(wallpaper, "nativeWallpaperImage");
+        const gif = findChild(wallpaper, "nativeWallpaperGif");
+        const timer = findChild(wallpaper, "nativeWallpaperDecodeTimer");
+        compare(wallpaper.decodeSize, Qt.size(160, 160));
+        decodeSizeSpy.target = wallpaper;
+        decodeSizeSpy.clear();
+        for (let i = 1; i <= 60; ++i) {
+            wallpaper.width = 160 + i;
+            wallpaper.height = 160 + i * 2;
+        }
+        compare(decodeSizeSpy.count, 0, "intermediate geometry keeps the existing decoded size");
+        compare(still.sourceSize, Qt.size(160, 160));
+        verify(timer.running);
+        tryCompare(wallpaper, "decodeSize", Qt.size(220, 280));
+        compare(still.sourceSize, Qt.size(220, 280));
+        compare(gif.sourceSize, Qt.size(220, 280));
+        compare(decodeSizeSpy.count, 1, "only one final sourceSize change");
+        tryCompare(wallpaper, "mediaReady", true);
+        wallpaper.width = 300;
+        verify(timer.running);
+        wallpaper.mode = "theme";
+        verify(!timer.running);
+        compare(String(still.source), "");
+        compare(String(gif.source), "");
+        wallpaper.width = 350;
+        wait(160);
+        compare(decodeSizeSpy.count, 1, "inactive media performs no resize decoding");
+        wallpaper.mode = "media";
+        tryCompare(wallpaper, "decodeSize", Qt.size(350, 280));
+        tryCompare(wallpaper, "mediaReady", true);
+        compare(decodeSizeSpy.count, 2);
+        decodeSizeSpy.target = null;
+    }
+
+    function test_native_wallpaper_waits_for_nonzero_geometry() {
+        const wallpaper = createTemporaryObject(nativeWallpaper, test, {
+            mode: "media", mediaPath: Qt.resolvedUrl("../../companion-shell/icons/play.svg").toString(),
+            width: 0, height: 0
+        });
+        verify(wallpaper !== null);
+        const still = findChild(wallpaper, "nativeWallpaperImage");
+        verify(!wallpaper.decodeReady);
+        compare(String(still.source), "");
+        wallpaper.width = 160;
+        compare(String(still.source), "");
+        wallpaper.height = 160;
+        tryCompare(wallpaper, "decodeSize", Qt.size(160, 160));
+        tryCompare(wallpaper, "mediaReady", true);
+    }
+
+    function test_native_wallpaper_weather_is_created_only_on_first_use() {
+        config.applyOptions(config.normalized({reducedMotion: true}));
+        const wallpaper = createTemporaryObject(nativeWallpaper, test, {mode: "theme"});
+        verify(wallpaper !== null);
+        const loader = findChild(wallpaper, "nativeWallpaperWeatherLoader");
+        verify(loader !== null);
+        compare(loader.item, null);
+        verify(findChild(wallpaper, "nativeWallpaperWeather") === null);
+        wallpaper.mode = "media";
+        compare(loader.item, null);
+        wallpaper.mode = "weather";
+        tryVerify(() => loader.item !== null);
+        const scene = loader.item;
+        tryCompare(scene, "visible", true);
+        scene.elapsed = 42;
+        scene.snowCover = 0.3;
+        wallpaper.mode = "theme";
+        compare(loader.item, scene);
+        compare(scene.visible, false);
+        verify(!scene.clockRunning);
+        wallpaper.mode = "weather";
+        compare(loader.item, scene);
+        compare(scene.elapsed, 42);
+        compare(scene.snowCover, 0.3);
     }
 
     function test_native_wallpaper_reports_an_invalid_saved_media_path() {

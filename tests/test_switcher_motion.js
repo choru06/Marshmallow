@@ -147,6 +147,7 @@ function switcherFixture(windows, recent = []) {
         holdToCommit: false, ready: true, canActivate: true,
         monitor: {ready: true, windows: windows.slice()},
         emptyClose: {restart() {}, stop() {}},
+        panelLoader: {active: false},
         calls: [],
         activateRequested(id) { scope.calls.push(id); },
         get currentRow() { return this.rows[this.currentIndex] || null; }
@@ -171,7 +172,9 @@ const thirdWindow = {id: "c", appId: "editor", active: false};
 
 test("Alt+Tab keeps MRU order and chooses the first available window if none is active", () => {
     const f = switcherFixture([secondWindow, firstWindow, thirdWindow], ["c", "b"]);
+    assert.equal(f.scope.panelLoader.active, false);
     f.open(false, true);
+    assert.equal(f.scope.panelLoader.active, true);
     assert.deepEqual(f.scope.rows.map(r => r.id), ["a", "c", "b"]);
     assert.equal(f.scope.currentRow.id, "c");
     f.scope.monitor.windows = [{...firstWindow, active: false}, secondWindow, thirdWindow];

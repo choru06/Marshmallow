@@ -381,3 +381,16 @@ test('production queue pump runs independent native lanes without spinning or cr
     stale.pump(); assert.deepEqual(stale.calls,[]); assert.deepEqual(stale.scope.actionQueue,[a]);
     assert.match(stale.scope.actionMessage,/다시 선택/);
 });
+
+test('all output scenes consume one shell-owned capability monitor', () => {
+    const read = file => fs.readFileSync(path.join(__dirname, '../companion-shell', file), 'utf8');
+    const root = read('shell.qml');
+    const screen = read('ScreenShell.qml');
+    const monitor = read('CapabilityMonitor.qml');
+    assert.equal((root.match(/CapabilityMonitor\s*\{/g) || []).length, 1);
+    assert.match(root, /capabilityMonitor: sharedCapabilities/);
+    assert.match(root, /available: sharedCapabilities\.state\.capture/);
+    assert.doesNotMatch(screen, /"capabilities"\]/);
+    assert.match(screen, /capabilityMonitor\.probe\(standaloneMode && page === "controls"\)/);
+    assert.match(monitor, /ActionQueue\.capabilities\(state, result, standaloneMode\)/);
+});

@@ -83,6 +83,7 @@ ShellRoot {
     AppLabState {
         id: appLaboratory
         theme: palette
+        preloadApps: false
         onConfigurationChanged: Artwork.AppIcons.refreshOverrides()
     }
     Weather.WeatherProvider {
@@ -256,8 +257,13 @@ ShellRoot {
             }
         }
     }
+    CapabilityMonitor {
+        id: sharedCapabilities
+        standaloneMode: root.standaloneMode
+    }
     CaptureState {
         id: sharedCapture
+        available: sharedCapabilities.state.capture
         standaloneMode: root.standaloneMode && Quickshell.env("MARSHMALLOW_COMPOSITOR") !== "kwin"
         portalMode: root.standaloneMode && Quickshell.env("MARSHMALLOW_CAPTURE_BACKEND") === "portal"
         outputName: root.activeOutput
@@ -266,7 +272,8 @@ ShellRoot {
         id: sharedRecording
         allowed: root.standaloneMode && !["secure","pending"].includes(lockRouter.lockState)
     }
-    RemoteState { id: sharedRemote }
+    RemoteState { id: sharedRemote; preloadProbe: false }
+    SpectrumState { id: spectrumMonitor }
     // One player choice for every output. A missing MPRIS service only hides media.
     Loader { id: playerChoice; source: Quickshell.shellPath("MediaState.qml") }
     // Plasma's task model for the dock (window cycling, counts, closing) and
@@ -487,6 +494,7 @@ ShellRoot {
             required property var modelData
             targetScreen: modelData
             theme: palette
+            capabilityMonitor: sharedCapabilities
             startupReveal: startupSequence
             blurAvailable: palette.usesBackdropBlur && blurMonitor.available
             clock: minuteClock
@@ -508,6 +516,7 @@ ShellRoot {
             recordingTool: sharedRecording
             remoteTool: sharedRemote
             sharedMedia: playerChoice.item
+            sharedSpectrum: spectrumMonitor
             sharedBattery: powerSource
             sharedVolume: volumeChoice.item
             privacyState: audioPrivacy.item

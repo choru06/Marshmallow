@@ -1,7 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import Quickshell
-import Quickshell.Io
 import "motion.js" as Motion
 import QtQuick.Controls
 import QtQuick.Layouts
@@ -21,6 +20,9 @@ FocusScope {
         && Window.visibility !== Window.Hidden && Window.visibility !== Window.Minimized
     readonly property bool keyboardFocused: expanded && presentationVisible && Window.active
     property var media: null
+    // The shell supplies one shared analyzer; isolated components/previews
+    // retain the original local behavior for compatibility and tests.
+    property var sharedSpectrum: null
     property var spectrumCommand: Quickshell.env("MARSHMALLOW_DAEMON")
         ? [Quickshell.env("MARSHMALLOW_DAEMON"), "--audio-spectrum"]
         : ["sh", "-c", 'for daemon do if [ -x "$daemon" ]; then exec "$daemon" --audio-spectrum; fi; done; exec marshmallow-daemon --audio-spectrum',
@@ -28,23 +30,24 @@ FocusScope {
            Quickshell.shellPath("../build/standalone-rust/release/marshmallow-daemon")]
     readonly property bool spectrumActive: presentationVisible && active && !expanded && primaryKind === "media"
         && mediaPlaying && theme.animationsEnabled !== false && !theme.reducedMotion && islandMotion.ambient
-    property var spectrumLevels: []
-    onSpectrumActiveChanged: if (!spectrumActive) spectrumLevels = []
-    Process {
-        id: spectrum
-        objectName: "islandSpectrum"
-        command: island.spectrumCommand
-        running: island.spectrumActive
-        onExited: island.spectrumLevels = []
-        stdout: SplitParser {
-            onRead: line => {
-                if (!island.spectrumActive) return;
-                try {
-                    const frame = JSON.parse(line).bars;
-                    if (Array.isArray(frame) && frame.length === 6 && frame.every(Number.isFinite))
-                        island.spectrumLevels = frame.map(value => Math.max(0, Math.min(1, value)));
-                } catch (error) { /* Discard an incomplete frame. */ }
-            }
+    property var registeredSpectrum: null
+    readonly property var spectrumSource: sharedSpectrum || localSpectrum.item
+    readonly property var spectrumLevels: spectrumActive && spectrumSource ? spectrumSource.levels : []
+    function syncSpectrum() {
+        if (registeredSpectrum && registeredSpectrum !== sharedSpectrum)
+            registeredSpectrum.watch(island, false);
+        registeredSpectrum = sharedSpectrum;
+        if (registeredSpectrum) registeredSpectrum.watch(island, spectrumActive);
+    }
+    onSharedSpectrumChanged: syncSpectrum()
+    onSpectrumActiveChanged: syncSpectrum()
+    Component.onDestruction: if (registeredSpectrum) registeredSpectrum.watch(island, false)
+    Loader {
+        id: localSpectrum
+        active: island.sharedSpectrum === null
+        sourceComponent: SpectrumState {
+            command: island.spectrumCommand
+            directRequested: island.sharedSpectrum === null && island.spectrumActive
         }
     }
     property string notice: ""
@@ -476,9 +479,10 @@ FocusScope {
     }
     function collapse() { expanded = false; pinned = false; }
     function toggleExpanded() { if (expanded) collapse(); else expand(); }
+    readonly property bool mediaEditing: !!mediaSection.item && mediaSection.item.seekEditing
     function restartRest() {
         if (expanded && !pinned && autoCollapseMs > 0 && !pointer.hovered && !pulling
-            && !mediaSeek.editing && !activityScroll.moving) rest.restart();
+            && !mediaEditing && !activityScroll.moving) rest.restart();
         else rest.stop();
     }
     function revealControl(control) {
@@ -511,7 +515,7 @@ FocusScope {
             present();
         } else finishMotion();
     }
-    Component.onCompleted: { motionReady = true; syncPresentation(); }
+    Component.onCompleted: { motionReady = true; syncPresentation(); syncSpectrum(); }
     // Showing the window is itself driven by displayOpacity, so prepare the
     // entry pose after that change settles instead of from inside it.
     onPresentationVisibleChanged: if (presentationVisible) Qt.callLater(syncPresentation)
@@ -1041,141 +1045,155 @@ FocusScope {
                                 font.features: island.tabularFigures
                             }
                         }
-                        ColumnLayout {
-                            visible: island.hasTimer
+                        Loader {
+                            id: timerSection
+                            objectName: "islandTimerSection"
                             Layout.fillWidth: true
-                            spacing: 10
-                            RowLayout {
-                                Layout.fillWidth: true
+                            visible: island.hasTimer
+                            active: false
+                            // Construct before an opening gesture needs the measured height.
+                            // Retain controls across transient feedback and activity changes.
+                            Component.onCompleted: if (island.hasTimer) active = true
+                            Connections {
+                                target: island
+                                function onHasTimerChanged() {
+                                    if (island.hasTimer) timerSection.active = true;
+                                }
+                            }
+                            sourceComponent: ColumnLayout {
+                                spacing: 10
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    Label {
+                                        Layout.fillWidth: true
+                                        text: !island.timer ? "타이머"
+                                            : island.timer.focus || (island.timer.finished && island.timer.lastWasFocus) ? "집중"
+                                            : island.timer.rest === true || (island.timer.finished && island.timer.lastWasRest === true) ? "휴식" : "타이머"
+                                        color: island.faint
+                                        font.pixelSize: 13
+                                    }
+                                    Label {
+                                        text: island.timer && island.timer.paused ? "일시 정지" : island.timer && island.timer.finished ? "완료" : "진행 중"
+                                        color: island.faint
+                                        font.pixelSize: 13
+                                    }
+                                }
                                 Label {
+                                    objectName: "islandTimerClock"
                                     Layout.fillWidth: true
-                                    text: !island.timer ? "타이머"
-                                        : island.timer.focus || (island.timer.finished && island.timer.lastWasFocus) ? "집중"
-                                        : island.timer.rest === true || (island.timer.finished && island.timer.lastWasRest === true) ? "휴식" : "타이머"
-                                    color: island.faint
-                                    font.pixelSize: 13
+                                    text: island.timer && island.timer.finished
+                                        ? (island.timer.canRepeat === true ? island.clock(island.timer.total) + " 완료" : "시간이 다 됐습니다")
+                                        : island.clock(island.timer ? island.timer.remaining : 0)
+                                    textWeight: Font.Bold
+                                    font.features: island.tabularFigures
+                                    font.pixelSize: island.timer && island.timer.finished ? 23 : 32
                                 }
-                                Label {
-                                    text: island.timer && island.timer.paused ? "일시 정지" : island.timer && island.timer.finished ? "완료" : "진행 중"
-                                    color: island.faint
-                                    font.pixelSize: 13
-                                }
-                            }
-                            Label {
-                                objectName: "islandTimerClock"
-                                Layout.fillWidth: true
-                                text: island.timer && island.timer.finished
-                                    ? (island.timer.canRepeat === true ? island.clock(island.timer.total) + " 완료" : "시간이 다 됐습니다")
-                                    : island.clock(island.timer ? island.timer.remaining : 0)
-                                textWeight: Font.Bold
-                                font.features: island.tabularFigures
-                                font.pixelSize: island.timer && island.timer.finished ? 23 : 32
-                            }
-                            ProgressTrack {
-                                Layout.fillWidth: true
-                                visible: !!island.timer && Number.isFinite(island.timer.progress)
-                                progress: island.timer && Number.isFinite(island.timer.progress) ? island.timer.progress : 0
-                            }
-                            GridLayout {
-                                Layout.fillWidth: true
-                                columns: width >= 248 ? 4 : 2
-                                columnSpacing: 8
-                                rowSpacing: 8
-                                RoundButton {
-                                    id: less
-                                    objectName: "islandSubtractMinute"
-                                    visible: !!island.timer && !island.timer.finished
-                                        && typeof island.timer.subtractMinute === "function"
-                                    enabled: visible && island.timer.canSubtractMinute === true
+                                ProgressTrack {
                                     Layout.fillWidth: true
-                                    Layout.minimumWidth: 48
-                                    text: "−1분"
-                                    Accessible.name: "타이머 1분 빼기"
-                                    Accessible.description: enabled ? "" : "남은 시간이 1분 이하면 줄일 수 없습니다."
-                                    onClicked: island.timer.subtractMinute()
-                                    Keys.onReturnPressed: event => {
-                                        if (!event.isAutoRepeat && enabled) less.click();
-                                        event.accepted = true;
-                                    }
-                                    Keys.onEnterPressed: event => {
-                                        if (!event.isAutoRepeat && enabled) less.click();
-                                        event.accepted = true;
-                                    }
+                                    visible: !!island.timer && Number.isFinite(island.timer.progress)
+                                    progress: island.timer && Number.isFinite(island.timer.progress) ? island.timer.progress : 0
                                 }
-                                Button {
-                                    id: more
-                                    objectName: "islandAddMinute"
-                                    visible: !!island.timer && !island.timer.finished
-                                    implicitHeight: 48
-                                    implicitWidth: 56
+                                GridLayout {
                                     Layout.fillWidth: true
-                                    Layout.minimumWidth: 48
-                                    enabled: visible && (island.timer.total === undefined || island.timer.total < 180 * 60)
-                                    focusPolicy: Qt.StrongFocus
-                                    Accessible.name: "타이머 1분 더하기"
-                                    onPressed: island.restartRest()
-                                    onActiveFocusChanged: if (activeFocus) { island.restartRest(); island.revealControl(more); }
-                                    onClicked: island.timer.add(1)
-                                    Keys.onReturnPressed: event => {
-                                        if (!event.isAutoRepeat && enabled) more.click();
-                                        event.accepted = true;
+                                    columns: width >= 248 ? 4 : 2
+                                    columnSpacing: 8
+                                    rowSpacing: 8
+                                    RoundButton {
+                                        id: less
+                                        objectName: "islandSubtractMinute"
+                                        visible: !!island.timer && !island.timer.finished
+                                            && typeof island.timer.subtractMinute === "function"
+                                        enabled: visible && island.timer.canSubtractMinute === true
+                                        Layout.fillWidth: true
+                                        Layout.minimumWidth: 48
+                                        text: "−1분"
+                                        Accessible.name: "타이머 1분 빼기"
+                                        Accessible.description: enabled ? "" : "남은 시간이 1분 이하면 줄일 수 없습니다."
+                                        onClicked: island.timer.subtractMinute()
+                                        Keys.onReturnPressed: event => {
+                                            if (!event.isAutoRepeat && enabled) less.click();
+                                            event.accepted = true;
+                                        }
+                                        Keys.onEnterPressed: event => {
+                                            if (!event.isAutoRepeat && enabled) less.click();
+                                            event.accepted = true;
+                                        }
                                     }
-                                    Keys.onEnterPressed: event => {
-                                        if (!event.isAutoRepeat && enabled) more.click();
-                                        event.accepted = true;
+                                    Button {
+                                        id: more
+                                        objectName: "islandAddMinute"
+                                        visible: !!island.timer && !island.timer.finished
+                                        implicitHeight: 48
+                                        implicitWidth: 56
+                                        Layout.fillWidth: true
+                                        Layout.minimumWidth: 48
+                                        enabled: visible && (island.timer.total === undefined || island.timer.total < 180 * 60)
+                                        focusPolicy: Qt.StrongFocus
+                                        Accessible.name: "타이머 1분 더하기"
+                                        onPressed: island.restartRest()
+                                        onActiveFocusChanged: if (activeFocus) { island.restartRest(); island.revealControl(more); }
+                                        onClicked: island.timer.add(1)
+                                        Keys.onReturnPressed: event => {
+                                            if (!event.isAutoRepeat && enabled) more.click();
+                                            event.accepted = true;
+                                        }
+                                        Keys.onEnterPressed: event => {
+                                            if (!event.isAutoRepeat && enabled) more.click();
+                                            event.accepted = true;
+                                        }
+                                        background: ActionSurface { id: moreSurface; control: more }
+                                        contentItem: Label {
+                                            transform: Translate { x: moreSurface.contentOffsetX; y: moreSurface.contentOffset }
+                                            text: "+1분"
+                                            horizontalAlignment: Text.AlignHCenter
+                                            verticalAlignment: Text.AlignVCenter
+                                            textWeight: Font.DemiBold
+                                        }
                                     }
-                                    background: ActionSurface { id: moreSurface; control: more }
-                                    contentItem: Label {
-                                        transform: Translate { x: moreSurface.contentOffsetX; y: moreSurface.contentOffset }
-                                        text: "+1분"
-                                        horizontalAlignment: Text.AlignHCenter
-                                        verticalAlignment: Text.AlignVCenter
-                                        textWeight: Font.DemiBold
+                                    RoundButton {
+                                        id: repeatTimer
+                                        objectName: "islandTimerRepeat"
+                                        visible: !!island.timer && island.timer.finished && island.timer.canRepeat === true
+                                        implicitWidth: 76
+                                        solid: true
+                                        text: "다시"
+                                        Accessible.name: visible ? island.clock(island.timer.total) + " 타이머 다시 시작" : text
+                                        function activate() {
+                                            const restoreFocus = activeFocus;
+                                            if (island.timer.repeatCompleted() && restoreFocus)
+                                                Qt.callLater(() => {
+                                                    if (island.expanded && islandPause.visible && islandPause.enabled)
+                                                        islandPause.forceActiveFocus(Qt.TabFocusReason);
+                                                });
+                                        }
+                                        onClicked: activate()
+                                        Keys.onReturnPressed: event => {
+                                            if (!event.isAutoRepeat) repeatTimer.click();
+                                            event.accepted = true;
+                                        }
+                                        Keys.onEnterPressed: event => {
+                                            if (!event.isAutoRepeat) repeatTimer.click();
+                                            event.accepted = true;
+                                        }
                                     }
-                                }
-                                RoundButton {
-                                    id: repeatTimer
-                                    objectName: "islandTimerRepeat"
-                                    visible: !!island.timer && island.timer.finished && island.timer.canRepeat === true
-                                    implicitWidth: 76
-                                    solid: true
-                                    text: "다시"
-                                    Accessible.name: visible ? island.clock(island.timer.total) + " 타이머 다시 시작" : text
-                                    function activate() {
-                                        const restoreFocus = activeFocus;
-                                        if (island.timer.repeatCompleted() && restoreFocus)
-                                            Qt.callLater(() => {
-                                                if (island.expanded && islandPause.visible && islandPause.enabled)
-                                                    islandPause.forceActiveFocus(Qt.TabFocusReason);
-                                            });
+                                    RoundButton {
+                                        id: islandPause
+                                        objectName: "islandTimerPause"
+                                        visible: !!island.timer && !island.timer.finished && typeof island.timer.togglePause === "function"
+                                        symbol: island.timer && island.timer.paused ? "play" : "pause"
+                                        // Pause leads, as in the control center and the media controls.
+                                        solid: true
+                                        Accessible.name: island.timer && island.timer.paused ? "타이머 계속" : "타이머 일시 정지"
+                                        onClicked: island.timer.togglePause()
                                     }
-                                    onClicked: activate()
-                                    Keys.onReturnPressed: event => {
-                                        if (!event.isAutoRepeat) repeatTimer.click();
-                                        event.accepted = true;
+                                    RoundButton {
+                                        objectName: "islandTimerCancel"
+                                        symbol: "dismiss"
+                                        // Cancelling is not the main action unless it is the only one left.
+                                        solid: !!island.timer && island.timer.finished && island.timer.canRepeat !== true
+                                        Accessible.name: island.timer && island.timer.finished ? "타이머 완료 지우기" : "타이머 취소"
+                                        onClicked: island.timer.cancel()
                                     }
-                                    Keys.onEnterPressed: event => {
-                                        if (!event.isAutoRepeat) repeatTimer.click();
-                                        event.accepted = true;
-                                    }
-                                }
-                                RoundButton {
-                                    id: islandPause
-                                    objectName: "islandTimerPause"
-                                    visible: !!island.timer && !island.timer.finished && typeof island.timer.togglePause === "function"
-                                    symbol: island.timer && island.timer.paused ? "play" : "pause"
-                                    // Pause leads, as in the control center and the media controls.
-                                    solid: true
-                                    Accessible.name: island.timer && island.timer.paused ? "타이머 계속" : "타이머 일시 정지"
-                                    onClicked: island.timer.togglePause()
-                                }
-                                RoundButton {
-                                    objectName: "islandTimerCancel"
-                                    symbol: "dismiss"
-                                    // Cancelling is not the main action unless it is the only one left.
-                                    solid: !!island.timer && island.timer.finished && island.timer.canRepeat !== true
-                                    Accessible.name: island.timer && island.timer.finished ? "타이머 완료 지우기" : "타이머 취소"
-                                    onClicked: island.timer.cancel()
                                 }
                             }
                         }
@@ -1185,169 +1203,184 @@ FocusScope {
                             implicitHeight: 1
                             color: Qt.rgba(island.text.r, island.text.g, island.text.b, 0.16)
                         }
-                        ColumnLayout {
-                            visible: island.hasMedia
+                        Loader {
+                            id: mediaSection
+                            objectName: "islandMediaSection"
                             Layout.fillWidth: true
-                            spacing: 10
-                            RowLayout {
-                                Layout.fillWidth: true
-                                spacing: 12
-                                MediaArtwork {
-                                    objectName: "islandArtwork"
+                            visible: island.hasMedia
+                            active: false
+                            // Construct before an opening gesture needs the measured height.
+                            // Retain controls across transient feedback and activity changes.
+                            Component.onCompleted: if (island.hasMedia) active = true
+                            Connections {
+                                target: island
+                                function onHasMediaChanged() {
+                                    if (island.hasMedia) mediaSection.active = true;
+                                }
+                            }
+                            sourceComponent: ColumnLayout {
+                                readonly property alias seekEditing: mediaSeek.editing
+                                spacing: 10
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 12
+                                    MediaArtwork {
+                                        objectName: "islandArtwork"
+                                        theme: island.theme
+                                        artworkUrl: island.media ? (island.media.artworkUrl || "") : ""
+                                        title: island.media ? island.media.title : ""
+                                        active: island.expanded && island.hasMedia && island.presentationVisible
+                                        foreground: island.text
+                                        visible: mode !== "off"
+                                        Layout.preferredWidth: activities.width < 280 ? 56 : 64
+                                        Layout.preferredHeight: Layout.preferredWidth
+                                        Layout.alignment: Qt.AlignTop
+                                    }
+                                    ColumnLayout {
+                                        Layout.fillWidth: true
+                                        Layout.minimumWidth: 0
+                                        spacing: 4
+                                        Label {
+                                            id: trackTitle
+                                            objectName: "islandMediaTitle"
+                                            Layout.fillWidth: true
+                                            text: island.media ? island.media.title : ""
+                                            textWeight: Font.Bold
+                                            font.pixelSize: 15
+                                            wrapMode: Text.Wrap
+                                            maximumLineCount: 2
+                                            Accessible.role: Accessible.StaticText
+                                            ToolTip.visible: titlePointer.hovered && truncated
+                                            ToolTip.text: text
+                                            ToolTip.delay: 600
+                                            HoverHandler { id: titlePointer }
+                                        }
+                                        Label {
+                                            Layout.fillWidth: true
+                                            text: island.media ? (island.media.artist || "아티스트 정보 없음") : ""
+                                            color: island.faint
+                                            font.pixelSize: 13
+                                        }
+                                        Label {
+                                            objectName: "islandMediaAlbum"
+                                            Layout.fillWidth: true
+                                            visible: text !== ""
+                                            text: island.media ? (island.media.album || "") : ""
+                                            color: island.faint
+                                            font.pixelSize: 13
+                                        }
+                                    }
+                                }
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 8
+                                    Label {
+                                        Layout.fillWidth: true
+                                        text: island.media ? (island.media.playing ? "재생 중 · " : "일시 정지 · ")
+                                            + (island.media.identity || "미디어") : ""
+                                        color: island.faint
+                                        font.pixelSize: 12
+                                    }
+                                    MediaRoundButton {
+                                        objectName: "islandPlayerNext"
+                                        visible: !!island.media && island.media.playerCount > 1
+                                        symbol: "swap"
+                                        Accessible.name: "다른 플레이어 선택"
+                                        transportCommand: "cyclePlayer"
+                                    }
+                                    MediaRoundButton {
+                                        objectName: "islandPlayerOpen"
+                                        visible: !!island.media && island.media.canRaise === true
+                                        symbol: "apps"
+                                        Accessible.name: (island.media ? island.media.identity : "재생기") + " 열기"
+                                        transportCommand: "raisePlayer"
+                                    }
+                                }
+                                MediaRoundButton {
+                                    objectName: "islandPlayerSelectionMode"
+                                    Layout.fillWidth: true
+                                    visible: !!island.media && island.media.present === true
+                                        && typeof island.media.togglePlayerSelection === "function"
+                                    text: island.media && island.media.pinned === true ? "고정 해제 · 자동 선택" : "현재 재생기 고정"
+                                    Accessible.name: text
+                                    Accessible.description: island.media && island.media.pinned === true
+                                        ? "선택한 재생기를 계속 표시하고 있습니다." : "재생 중인 앱을 자동으로 선택합니다."
+                                    transportCommand: "togglePlayerSelection"
+                                    Keys.onReturnPressed: event => {
+                                        event.accepted = true;
+                                        if (!event.isAutoRepeat && enabled) click();
+                                    }
+                                    Keys.onEnterPressed: event => {
+                                        event.accepted = true;
+                                        if (!event.isAutoRepeat && enabled) click();
+                                    }
+                                }
+                                MediaSeekBar {
+                                    id: mediaSeek
+                                    objectName: "islandMediaSeek"
+                                    visible: !!island.media && island.media.duration > 0 && island.media.positionSupported === true
+                                    Layout.fillWidth: true
                                     theme: island.theme
-                                    artworkUrl: island.media ? (island.media.artworkUrl || "") : ""
-                                    title: island.media ? island.media.title : ""
-                                    active: island.expanded && island.hasMedia && island.visible
+                                    media: island.media
                                     foreground: island.text
-                                    visible: mode !== "off"
-                                    Layout.preferredWidth: activities.width < 280 ? 56 : 64
-                                    Layout.preferredHeight: Layout.preferredWidth
-                                    Layout.alignment: Qt.AlignTop
+                                    secondary: island.faint
+                                    onInteracted: island.restartRest()
+                                    onControlFocused: control => island.revealControl(control)
                                 }
-                                ColumnLayout {
-                                    Layout.fillWidth: true
-                                    Layout.minimumWidth: 0
-                                    spacing: 4
-                                    Label {
-                                        id: trackTitle
-                                        objectName: "islandMediaTitle"
-                                        Layout.fillWidth: true
-                                        text: island.media ? island.media.title : ""
-                                        textWeight: Font.Bold
-                                        font.pixelSize: 15
-                                        wrapMode: Text.Wrap
-                                        maximumLineCount: 2
-                                        Accessible.role: Accessible.StaticText
-                                        ToolTip.visible: titlePointer.hovered && truncated
-                                        ToolTip.text: text
-                                        ToolTip.delay: 600
-                                        HoverHandler { id: titlePointer }
+                                GridLayout {
+                                    readonly property bool narrow: activities.width < 272
+                                    Layout.alignment: Qt.AlignHCenter
+                                    columns: narrow ? 3 : 5
+                                    columnSpacing: 8
+                                    rowSpacing: 8
+                                    MediaRoundButton {
+                                        objectName: "islandMediaPrevious"
+                                        Layout.row: 0
+                                        Layout.column: parent.narrow ? 0 : 1
+                                        symbol: "skip-back"
+                                        enabled: !!island.media && island.media.canPrevious === true
+                                        Accessible.name: "이전 곡"
+                                        transportCommand: "previous"
                                     }
-                                    Label {
-                                        Layout.fillWidth: true
-                                        text: island.media ? (island.media.artist || "아티스트 정보 없음") : ""
-                                        color: island.faint
-                                        font.pixelSize: 13
+                                    MediaRoundButton {
+                                        objectName: "islandMediaToggle"
+                                        Layout.row: 0
+                                        Layout.column: parent.narrow ? 1 : 2
+                                        symbol: island.media && island.media.playing ? "pause" : "play"
+                                        solid: true
+                                        enabled: !!island.media && island.media.canToggle === true
+                                        Accessible.name: island.media && island.media.playing ? "미디어 일시 정지" : "미디어 재생"
+                                        transportCommand: "toggle"
                                     }
-                                    Label {
-                                        objectName: "islandMediaAlbum"
-                                        Layout.fillWidth: true
-                                        visible: text !== ""
-                                        text: island.media ? (island.media.album || "") : ""
-                                        color: island.faint
-                                        font.pixelSize: 13
+                                    MediaRoundButton {
+                                        objectName: "islandMediaNext"
+                                        Layout.row: 0
+                                        Layout.column: parent.narrow ? 2 : 3
+                                        symbol: "skip-next"
+                                        enabled: !!island.media && island.media.canNext === true
+                                        Accessible.name: "다음 곡"
+                                        transportCommand: "next"
                                     }
-                                }
-                            }
-                            RowLayout {
-                                Layout.fillWidth: true
-                                spacing: 8
-                                Label {
-                                    Layout.fillWidth: true
-                                    text: island.media ? (island.media.playing ? "재생 중 · " : "일시 정지 · ")
-                                        + (island.media.identity || "미디어") : ""
-                                    color: island.faint
-                                    font.pixelSize: 12
-                                }
-                                MediaRoundButton {
-                                    objectName: "islandPlayerNext"
-                                    visible: !!island.media && island.media.playerCount > 1
-                                    symbol: "swap"
-                                    Accessible.name: "다른 플레이어 선택"
-                                    transportCommand: "cyclePlayer"
-                                }
-                                MediaRoundButton {
-                                    objectName: "islandPlayerOpen"
-                                    visible: !!island.media && island.media.canRaise === true
-                                    symbol: "apps"
-                                    Accessible.name: (island.media ? island.media.identity : "재생기") + " 열기"
-                                    transportCommand: "raisePlayer"
-                                }
-                            }
-                            MediaRoundButton {
-                                objectName: "islandPlayerSelectionMode"
-                                Layout.fillWidth: true
-                                visible: !!island.media && island.media.present === true
-                                    && typeof island.media.togglePlayerSelection === "function"
-                                text: island.media && island.media.pinned === true ? "고정 해제 · 자동 선택" : "현재 재생기 고정"
-                                Accessible.name: text
-                                Accessible.description: island.media && island.media.pinned === true
-                                    ? "선택한 재생기를 계속 표시하고 있습니다." : "재생 중인 앱을 자동으로 선택합니다."
-                                transportCommand: "togglePlayerSelection"
-                                Keys.onReturnPressed: event => {
-                                    event.accepted = true;
-                                    if (!event.isAutoRepeat && enabled) click();
-                                }
-                                Keys.onEnterPressed: event => {
-                                    event.accepted = true;
-                                    if (!event.isAutoRepeat && enabled) click();
-                                }
-                            }
-                            MediaSeekBar {
-                                id: mediaSeek
-                                objectName: "islandMediaSeek"
-                                visible: !!island.media && island.media.duration > 0 && island.media.positionSupported === true
-                                Layout.fillWidth: true
-                                theme: island.theme
-                                media: island.media
-                                foreground: island.text
-                                secondary: island.faint
-                                onInteracted: island.restartRest()
-                                onControlFocused: control => island.revealControl(control)
-                            }
-                            GridLayout {
-                                readonly property bool narrow: activities.width < 272
-                                Layout.alignment: Qt.AlignHCenter
-                                columns: narrow ? 3 : 5
-                                columnSpacing: 8
-                                rowSpacing: 8
-                                MediaRoundButton {
-                                    objectName: "islandMediaPrevious"
-                                    Layout.row: 0
-                                    Layout.column: parent.narrow ? 0 : 1
-                                    symbol: "skip-back"
-                                    enabled: !!island.media && island.media.canPrevious === true
-                                    Accessible.name: "이전 곡"
-                                    transportCommand: "previous"
-                                }
-                                MediaRoundButton {
-                                    objectName: "islandMediaToggle"
-                                    Layout.row: 0
-                                    Layout.column: parent.narrow ? 1 : 2
-                                    symbol: island.media && island.media.playing ? "pause" : "play"
-                                    solid: true
-                                    enabled: !!island.media && island.media.canToggle === true
-                                    Accessible.name: island.media && island.media.playing ? "미디어 일시 정지" : "미디어 재생"
-                                    transportCommand: "toggle"
-                                }
-                                MediaRoundButton {
-                                    objectName: "islandMediaNext"
-                                    Layout.row: 0
-                                    Layout.column: parent.narrow ? 2 : 3
-                                    symbol: "skip-next"
-                                    enabled: !!island.media && island.media.canNext === true
-                                    Accessible.name: "다음 곡"
-                                    transportCommand: "next"
-                                }
-                                MediaRoundButton {
-                                    objectName: "islandMediaSeekBack"
-                                    Layout.row: parent.narrow ? 1 : 0
-                                    Layout.column: 0
-                                    text: "−" + island.seekStep + "초"
-                                    enabled: !!island.media && island.media.canSeek === true
-                                    Accessible.name: island.seekStep + "초 뒤로 이동"
-                                    transportCommand: "seekBy"
-                                    seconds: -island.seekStep
-                                }
-                                MediaRoundButton {
-                                    objectName: "islandMediaSeekForward"
-                                    Layout.row: parent.narrow ? 1 : 0
-                                    Layout.column: parent.narrow ? 2 : 4
-                                    text: "+" + island.seekStep + "초"
-                                    enabled: !!island.media && island.media.canSeek === true
-                                    Accessible.name: island.seekStep + "초 앞으로 이동"
-                                    transportCommand: "seekBy"
-                                    seconds: island.seekStep
+                                    MediaRoundButton {
+                                        objectName: "islandMediaSeekBack"
+                                        Layout.row: parent.narrow ? 1 : 0
+                                        Layout.column: 0
+                                        text: "−" + island.seekStep + "초"
+                                        enabled: !!island.media && island.media.canSeek === true
+                                        Accessible.name: island.seekStep + "초 뒤로 이동"
+                                        transportCommand: "seekBy"
+                                        seconds: -island.seekStep
+                                    }
+                                    MediaRoundButton {
+                                        objectName: "islandMediaSeekForward"
+                                        Layout.row: parent.narrow ? 1 : 0
+                                        Layout.column: parent.narrow ? 2 : 4
+                                        text: "+" + island.seekStep + "초"
+                                        enabled: !!island.media && island.media.canSeek === true
+                                        Accessible.name: island.seekStep + "초 앞으로 이동"
+                                        transportCommand: "seekBy"
+                                        seconds: island.seekStep
+                                    }
                                 }
                             }
                         }
@@ -1394,7 +1427,7 @@ FocusScope {
             opening: false
             height: activityScroll.scrollable ? Math.min(island.openHeight, 14 + openHeader.height + 7) : island.openHeight
             enabled: island.gesturesEnabled && island.active && island.presentationVisible && island.expanded
-                && activityScroll.interactionLocks === 0 && !mediaSeek.editing
+                && activityScroll.interactionLocks === 0 && !island.mediaEditing
         }
     }
 

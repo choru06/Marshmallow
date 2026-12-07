@@ -78,6 +78,425 @@ python3 -B tests/motion_report.py island-motion.json --json --require-island-fin
 - `paintedDuringMorph`: 모핑 중 표시된 Canvas가 방출한 Qt painted 신호 수. 초기화·장식 변경에 따른 정상적인 페인트도 포함하며 GPU 업로드나 present 수가 아니다.
 - 새 게이트는 창 치수 검증과 함께 표시된 샘플 2개 이상, 전체 표시 샘플 hold, 비교 가능한 연속 샘플 쌍 1개 이상, 관찰된 캐시 기하 변경 0회를 요구한다. 숨겨진/무재질/이전 버전 보고서는 합격하지 않는다. painted 횟수는 관찰값이며 이 게이트로 모든 페인트가 0회였다고 주장하지 않는다.
 
+## 앱 보관함 재개방 및 아이콘 인덱싱
+
+앱 보관함의 QML 인스턴스가 닫힐 때 해제되더라도 검색 인덱스와 최근 16개 검색 결과는
+엔진의 LauncherCatalog 싱글턴이 재사용한다. DesktopEntries 변경 시 인덱스와 검색 캐시를
+함께 교체하며, 검색 순서·초성·오타 복구와 카테고리 필터는 그대로 유지한다.
+아이콘 인덱서는 유효한 우선순위 후보가 이미 있는 경우 하위 후보의 파일 검사와 URI 생성을
+건너뛴다. 첫 후보가 깨져 있으면 다음 후보를 검사한다.
+
+```sh
+node --test tests/test_launcher_logic.js
+node tests/benchmark_launcher_catalog.js
+python3 -B tests/test_app_icons.py
+python3 -B tests/shell_components.py --require-runtime --suite launcher --suite launcher_search
+```
+
+합성 벤치마크는 앱 1,500개, 빈 검색의 앱 보관함 100회 재개방에 해당하는 JS 작업량만 비교한다.
+기존 경로는 매회 인덱스 및 순위를 만들고, 공유 경로는 최초 인덱스 구축을 포함한다.
+실제 셸 시작·첫 페인트·아이콘 I/O·QML 객체 생성·Wayland 렌더링 시간은 포함하지 않는다.
+실제 장치에서는 동일한 카탈로그와 화면 조건에서 앱 보관함의 첫 개방과 반복 개방,
+설정·제어 센터·독의 표시 지연을 별도로 측정하고 p50/p95 및 냉/온 캐시를 구분한다.
+전체 셸 로딩 100배 개선 여부는 이 실측 없이는 판정하지 않는다.
+
+## 공통 모션 레시피 및 화면 로딩 측정
+
+Config는 여섯 모션 채널의 해석 결과를 바인딩으로 공유한다. 설정과 채널이 달라지면
+해당 값을 다시 평가하며, 미리 보기·외부 테마는 기존 resolver를 이용한다.
+모션 설정의 숫자·선택 정의도 사전 인덱싱하여 매번 배열을 탐색하지 않는다.
+모션 시간과 가속도, 접근성 옵션, 재질을 변경하지 않는다.
+
+```sh
+node --test tests/test_hig_motion.js
+node tests/benchmark_motion_profiles.js
+python3 -B tests/shell_components.py --require-runtime --suite motion
+python3 -B tests/shell_smoke.py --require-runtime --latency-report --latency-repeats 20
+```
+
+JS 벤치마크는 타임라인 레시피를 여섯 채널, 12,000회 해석하는 합성 작업과
+6회 해석한 뒤 재사용하는 작업을 비교한다. 실제 UI 수치가 아니다.
+가상 KWin smoke의 `MM-LATENCY` JSON은 셸 시작 명령부터 IPC 대상 등록까지,
+각 페이지의 첫 요청 및 앱 보관함·제어 센터·모양 설정·모션 설정의 반복 요청부터
+`pageState` 준비 응답까지의 시간(ms), 원시 샘플 및 nearest-rank p50/p95를 기록한다.
+기존 격리 테스트 환경을 이용하며 IPC 실행 및 100ms 폴링 오차를 포함한다.
+첫 요청은 같은 세션 안에서의 첫 호출이며 콜드 부팅/첫 화면 페인트가 아니다.
+실패한 측정은 누락시키고 complete=false를 출력하며 전체 smoke는 실패한다.
+물리 장치의 독립 Wayland 세션에서 첫 페인트·입력 준비·렌더링을 별도 계측해야 한다.
+
+## 제어 센터 지연 생성 및 페이지 준비 응답
+
+저장된 Wi-Fi/블루투스 행, 소리 출력 행과 디스플레이 지도/상세 행은
+해당 공개 영역을 처음 펼칠 때 생성한다. 이후 페이지가 살아 있는 동안 유지하여
+닫힘 모션 및 기존 포커스 경로를 보호하고, 기기 변경 시 최신 데이터로 갱신한다.
+클립보드·세션 도우미 카드는 '더 보기' 또는 명시적 클립보드 요청 때 생성한다.
+공유 서비스와 안전 관련 동작은 지연시키지 않는다.
+
+```sh
+python3 -B tests/shell_components.py --require-runtime --suite controls --suite surface
+python3 -B tests/shell_smoke.py --require-runtime --latency-report --latency-repeats 20
+```
+
+지연 측정은 기존 `pageState` 대신 `pageLoadState`를 사용하여 요청한 페이지의
+Loader.Ready 및 itemPage 일치까지 기다린다. 기존 IPC 호환 동작은 보존한다.
+비교하려면 양쪽 리비전에 같은 측정 기준을 사용해야 하며, 구 리비전의 외곽 시트
+준비 응답과 새 리비전의 실제 페이지 준비 응답을 직접 비교하면 안 된다.
+이 응답도 물리 화면에 표시된 첫 프레임을 의미하지 않는다.
+
+## 네이티브 장치 서비스의 초기 응답
+
+데몬은 NetworkManager, BlueZ, UPower, PowerProfiles 읽기를 동시에 시작한다.
+이전에는 네 서비스가 모두 끝난 뒤 고정된 순서로 상태를 전송했지만,
+이제 각 서비스의 읽기 완료 즉시 전송한다. 최대 4초의 서비스별 제한,
+최초 읽기 전 신호 구독, 읽기 후 소유자 재검증, 실패 복구는 그대로 유지한다.
+전체 초기 조회 종료 시간이나 셸 첫 페인트를 4초 단축한다는 의미는 아니다.
+
+활성 D-Bus 서비스 소유자 확인은 NameHasOwner + GetNameOwner 대신
+GetNameOwner 한 번으로 처리한다. 명확한 NameHasNoOwner 오류만 부재로
+인정하고 다른 오류는 기존 실패 경로로 보낸다.
+세션 서비스 상태는 ListNames의 단일 스냅샷에서 허용된 네 이름만 읽으며,
+호출 실패 시 기존 NameHasOwner 조회로 돌아간다. 서비스는 활성화하지 않는다.
+
+```sh
+cargo test --manifest-path companion-shell/standalone/rust/Cargo.toml initial_readings_do_not_wait_for_slowest_service
+cargo test --manifest-path companion-shell/standalone/rust/Cargo.toml private_bus_owner_and_session_snapshot_follow_live_names -- --ignored
+```
+
+첫 테스트는 느린 조회를 명시적으로 보류하여 나머지 세 응답이 독립적으로
+도착하는지 검사한다. 두 번째는 격리된 D-Bus에서 소유자 등록/해제와
+허용된 세션 서비스 상태를 검사한다. 물리 장치의 응답 지연은 별도 실측한다.
+
+## 출력 수에 독립적인 기능 탐색
+
+셸 시작 시 capabilities 브리지 요청을 ScreenShell마다 실행하는 대신
+ShellRoot의 CapabilityMonitor 한 곳에서 실행한다. 출력이 N개이면
+초기 실행 수는 N회에서 1회로 감소하며, 출력 추가/제거도 이미 완료한
+탐색 결과를 버리지 않는다. 모든 출력은 동일한 상태를 바인딩으로 읽는다.
+기존 Plasma 기능 병합, standalone 세션 권한의 실패 시 폐기, 재시도 지수
+백오프와 명시적 새로 고침은 유지한다. 공통 BridgeProcess의 종료 및
+JSON 검증을 거치므로 실패한 프로세스의 ok:true 출력은 수용하지 않는다.
+
+```sh
+node --test tests/test_shell_logic.js
+python3 -B tests/shell_components.py --require-runtime --suite capability_monitor
+python3 -B tests/shell_smoke.py --require-runtime --latency-report
+```
+
+두 출력에서 초기 브리지 호출 수 2→1, 네 출력에서 4→1이다.
+이는 초기 호출 수에 대한 구조적 계산으로 셸 실제 시작 시간 개선율이 아니다.
+
+## 선택된 글꼴만 초기 로딩 및 SVG URL LRU
+
+설정 확정 전에는 번들 글꼴을 요청하지 않는다. 둥근 글꼴은 두 굵기,
+SUIT는 가변 글꼴 하나, 시스템 글꼴은 번들 글꼴을 요청하지 않는다.
+둥근 글꼴 읽기 오류 때만 SUIT를 대체 글꼴로 요청하며, 둘 다 사용 불가하면
+시스템 글꼴을 사용한다. 초기 요청 파일 크기 합은 정상적인 기본 둥근 설정에서
+3,679,244→2,094,224바이트(1,585,020바이트 감소), SUIT에서
+3,679,244→1,585,020바이트, 시스템 설정에서 0바이트이다.
+이는 요청된 파일의 크기이며 실제 디스크 I/O나 RAM 사용량이 아니다.
+
+SVG 글리프의 256개 색상 URL LRU를 Map 삽입 순서로 관리한다.
+동일 SVG URL과 색상 및 용량 정책을 유지하고 히트마다 수행하던
+배열 indexOf/splice 탐색을 없앤다. Qt의 기존 이미지 캐시 키는 바뀌지 않으며,
+GPU 텍스처 디코딩/업로드 횟수 또는 프레임 시간 개선을 보장하지 않는다.
+
+```sh
+node --test tests/test_glyph_cache.js
+git show 47de098d5bfad16360defe841a0e8f5d030f76a1:companion-shell/GlyphCache.js > /tmp/mm-baseline-glyph-cache.js
+node tests/benchmark_glyph_cache.js /tmp/mm-baseline-glyph-cache.js
+python3 -B tests/shell_components.py --require-runtime --suite glyph_cache --suite settings
+```
+
+합성 V8 테스트에서 4,096개 색상 요청의 URL 결과가 일치했다.
+256개 캐시 히트 300,000회 비교에서는 481→119ms(약 4.04배)를 기록했다.
+실제 QML, GPU 및 디스크 콜드 스타트 시간은 별도 검증한다.
+
+## 도크 실행 앱 인덱싱 및 장치 폴링 공유
+
+도크 목록 구성은 실행 중인 ID 및 별칭의 최초 위치를 Map으로 한 번
+인덱싱하고, 중복 앱은 Set으로 제거한다. 고정 순서, 첫 실행 ID, 별칭
+충돌 및 동일 엔트리 객체를 보존한다. 도크 ListModel 동기화도 기존 버전과
+키를 한 번 읽으므로 행마다 전체 모델을 순회하지 않는다.
+실행 앱 1,500개/고정 앱 500개 합성 데이터에서 목록 구성 100회는
+6,836→102ms(약 67배), 1,000개 결정적 입력에서 기존 출력과 일치했다.
+이는 극단적인 합성 CPU 연산 사례로 일반 도크/셸 로딩 개선율이 아니다.
+
+장치 상태는 Wi-Fi/블루투스/소리의 값과 공급자 존재 여부를 분리하여
+실시간 상태 변화마다 skip-list가 새로 생성되지 않도록 한다.
+추가 상세 뷰어가 연결될 때 이미 상세 조회를 사용 중이면 새 프로세스를
+실행하지 않는다. 첫 뷰어, 실패 상태, 아직 스냅샷이 없는 경우는
+기존 갱신을 유지하고 공급자 상실 시 기존 전체 fallback 조회를 유지한다.
+
+```sh
+node --test tests/test_dock_entries.js
+python3 -B tests/test_device_state.py
+python3 -B tests/shell_components.py --require-runtime --suite dock
+```
+
+## 숨겨진 그림자 렌더링과 날씨 배경의 지연 생성
+
+그림자 Canvas는 깊이·강도·색상 변경을 한 이벤트 루프 턴에 합친다.
+숨겨진 상태 또는 Canvas가 아직 준비되지 않은 경우 repaint를 요청하지 않고
+dirty 상태만 남긴다. 다시 보일 때 최종 크기와 설정으로 갱신한다.
+자동 geometry paint가 최신 상태를 이미 그렸다면 명시적으로 예약한 추가
+paint를 생략한다. 동일한 최적화를 재질 Canvas에도 적용한다.
+그림자 강도/모양/그래픽 품질 및 소프트웨어 렌더러의 기존 경로는 보존한다.
+
+기본 테마 및 로컬 미디어 배경에서는 날씨 장면을 최초 생성하지 않는다.
+날씨 모드를 선택할 때 Loader가 장면을 만들며, 이후 모드 변경 시에는
+경과 시간과 눈 쌓임을 보존하기 위해 장면을 유지하고 프레임 타이머를 중지한다.
+이 변경은 첫 생성 및 숨겨진 paint 요청 감소를 목표로 한다.
+GPU 드로우 콜, 텍스처 업로드, 프레임 타임, RSS의 수치 개선은 아직 실측하지 않았다.
+
+```sh
+python3 -B tests/shell_components.py --require-runtime --suite material_paint --suite settings --suite weather_scene
+```
+
+## 다중 출력 오디오 스펙트럼 공유
+
+기존 각 Island의 --audio-spectrum 프로세스와 parec/pw-record 하위 녹음기가
+동일한 시스템 출력 모니터를 각각 분석했다. ShellRoot의 SpectrumState 하나로
+통합하고 각 Island는 접힌 미디어 막대가 실제 표시되는 동안만 구독한다.
+마지막 구독이 없어지면 분석기 실행 요청을 끄고 막대 값을 초기화한다.
+동일한 양자화 프레임은 QML 상태를 다시 할당하지 않는다. 기존 6개 주파수 대역,
+입력 검증, 감쇠 애니메이션, 정적 막대, 축소 모션 설정을 유지한다.
+
+활성 출력 N개에서 분석기와 recorder 실행 수는 각각 N→1이다. 4개 출력에서는
+중복 실행 수가 75% 감소한다. CPU 시간이나 전력 절감률을 의미하지 않는다.
+독립 Island 테스트 및 기존 사용자 정의 컴포넌트에는 로컬 fallback을 유지한다.
+
+```sh
+python3 -B tests/shell_components.py --require-runtime --suite spectrum_state --suite island --suite ambient_motion
+```
+
+실기기에서 다중 출력, 출력 제거, 재생 정지, 창 가림과 reduced motion 상태의
+분석기/recorder 종료 및 CPU 사용량을 검증한다.
+
+## 배경 이미지/GIF 리사이즈 디코딩 요청 합치기
+
+Qt Quick Image.sourceSize를 변경하면 같은 URL이라도 이미지가 다시 로드된다.
+([Qt Quick 성능 가이드](https://doc.qt.io/qt-6/qtquick-performance.html)).
+독립 세션의 배경화면은 출력/미리 보기 크기와 디코딩 크기를 분리한다.
+유효한 미디어와 0보다 큰 가로·세로 크기가 처음 준비되면 즉시 읽고,
+이후 resize burst는 120ms 안정화 후 최종 크기만 제출한다.
+미디어 모드를 나가면 대기 중인 resize를 취소한다.
+원래의 3840px 축별 제한과 미리 보기 2배 배율, 비동기 이미지 읽기,
+PreserveAspectCrop, 밉맵 및 cache:false(GIF 전체 프레임 캐시 비활성화 포함)를
+유지한다. 장시간 연속 resize 중에는 기존 해상도로 표시하며,
+마지막 resize 후 최종 해상도를 요청한다. Qt의 실제 디코더가 소비하는
+최대 메모리 또는 GPU 텍스처 사용량의 상한을 보장하는 것은 아니다.
+
+확장 아일랜드 앨범 표지도 네이티브 창의 실제 presentationVisible을
+확인해 숨겨진 창에서 이미지 로딩을 요청하지 않도록 한다.
+
+합성 함수 검사: 60회 가로+세로 크기 변경(120개 distinct geometry event)을
+한 resize burst로 공급하면 기존 직접 바인딩에서 최대 120회 sourceSize
+변경에 해당하는 입력을 최종 1회 할당으로 통합한다. 실제 Qt 디코딩
+실행 횟수, 화질 및 GPU 성능은 별도 실측한다.
+
+```sh
+python3 -B tests/shell_components.py --require-runtime --suite settings --suite island --suite ambient_motion
+```
+
+## 창 전환기 초기 UI 생성 지연 및 MRU 인덱싱
+
+독립 세션의 각 NativeSwitcher는 로그인 직후에도 최근 사용 창 순서(MRU)를
+추적하므로 상태 객체 및 전환 모션은 유지한다. 단, 숨겨진 전환 패널의
+FocusScope, 재질, ListView, 레이블 등은 첫 Alt+Tab/Super+Tab 호출 시
+동기적으로 생성한다. 첫 호출의 포커스/선택 스크롤을 onLoaded에서 처리하며,
+다시 열 때는 기존 패널과 스크롤 뷰를 재사용한다. 닫기 애니메이션의
+수명과 키보드 포커스는 기존 경로를 보존한다. 초기 객체 생성 감소와
+첫 호출 지연 사이의 절충이므로 두 시간 모두 실측한다.
+
+최근 창 추적에서 live ID membership은 Set으로, MRU 순위는 Map으로
+조회한다. 열린 전환기에서 닫힌/교체된 창을 제거할 때 ID와 appId를 한 번
+인덱싱한다. 이전과 같은 첫 순위, 동일 ID+appId 조건 및 선택 해제 정책을
+유지한다. 중복 ID에서도 기존 any-match 의미를 보존한다.
+
+```sh
+python3 -B tests/shell_components.py --require-runtime --suite native_switcher
+python3 -B tests/shell_smoke.py --require-runtime --latency-report
+```
+
+GPU와 전체 콜드 스타트, 실제 첫 Alt+Tab 시간은 별도 검증한다.
+
+## 12차: CI 회귀 및 빠른 토글의 수명 경합 정리
+
+11차 head 3aad79e의 CI는 7개 중 4개 성공/3개 실패였다.
+QML은 81개 suite 중 73개 성공, 8개 실패였고 DeviceState 초기화와
+start.sh 파일 목록 검사도 실패했다. 작업 중 main의 독립 수정이 브랜치에
+통합되어 b6a5ec1까지 진행된 것을 확인했다. 이 시점에 글꼴의 빈 source
+재설정 방지, 한국어 줄바꿈 테스트, 새 필수 파일 등록, 날씨 Loader의
+onLoaded 바인딩 루프 및 스펙트럼 deferred deletion 테스트 수정이
+이미 적용되어 있었으므로 덮어쓰지 않는다. 선택적 글꼴은 최초 로드된
+파일을 이후 설정 전환에서도 유지한다.
+
+추가로 DeviceState의 첫 읽기는 animation timer의 tick을 기다리지 않고
+Component.onCompleted에서 요청한다. 상세 구독/주기적 polling은 유지한다.
+제어 센터의 세션 카드와 창 전환기는 onLoaded 뒤 다음 turn에 visited를
+설정하는 대신 최초 명시 요청 시 active를 latch한다. 동일 이벤트 턴에서
+열고 닫아도 정상 패널을 즉시 파괴하지 않으며 세션 provider 제거는
+기존대로 카드 해제와 요청 상태 초기화를 수행한다. 공유 오디오로 전환할 때
+deferred deletion 전에 로컬 분석기 실행 요청을 즉시 끈다.
+초기 조회 중복 방지와 창 전환기 즉시 취소 후 재사용 테스트를 추가했다.
+새 head의 CI가 완료되지 않았으므로 실제 통과 여부는 미확인이다.
+
+## 13차: 로딩 벤치마크 관측 품질 및 실패 보고
+
+최신 main 통합으로 12차의 병합 충돌이 해소되었다. 기존 수정은 유지한다.
+`shell_smoke.py --latency-report`의 MM-LATENCY schemaVersion 2는
+runtime 미설치 및 초기 D-Bus/KWin/셸 실행 실패에도 complete:false와
+원인을 기록한다. 일부 반복만 성공해도 samples/expected/complete를
+보존한다. 첫 페이지 호출 및 반복 호출은 모두 pageLoadState의 :empty
+확인 후 시작해 닫기 애니메이션이 섞이지 않도록 한다.
+측정 전용 폴링 기본값은 기존 100ms에서 20ms로 줄이고
+`--latency-poll-ms`(10–1000)를 명시할 수 있다. 일반 smoke는 100ms 유지.
+측정값은 여전히 IPC 왕복 및 스케줄링 비용을 포함하며 첫 화면 페인트가 아니다.
+백엔드(software), 가상 KWin, 출력 크기, 폴링 간격과 반복 수를 보고서에
+포함한다. 이전 schema의 100ms 결과와 직접 배율을 계산하지 않는다.
+
+```sh
+python3 -B tests/test_shell_latency.py
+python3 -B tests/shell_smoke.py --require-runtime --latency-report --latency-repeats 20 --latency-poll-ms 20
+```
+
+실기기 전체 시작 시간 및 100배 목표는 미검증이다.
+
+## 14차: 화면 동작 설정 탭 최초 생성 지연
+
+설정의 화면 동작 탭은 다른 탭을 열어도 강제로 생성되던 예외였다.
+기존 SectionLoader의 방문 기반 정책에 통합하여 첫 진입까지 내부 UI를
+생성하지 않는다. 초기 선택 탭도 방문 기록에 명시적으로 포함하므로
+첫 전환 이후에도 사용자가 열었던 탭과 상태를 보존한다.
+검색의 고대비/투명도 줄이기/움직임 줄이기 결과는 이미 behavior 탭을
+선택한 후 포커스를 요청하므로 대상 컨트롤은 동기 생성된다.
+motion 별칭도 같은 behavior 인스턴스를 사용한다.
+
+정적 소스 기준 미방문 탭에서 ListRow 11개, Segmented 2개,
+AdjustRow 1개, InteractionPreview 1개와 기타 레이아웃/자식 객체의
+생성을 생략한다. 전체 Qt 객체 수나 로딩 시간 측정값은 아니다.
+V8에서 실제 방문 기록 함수의 초기/탭 전환/재방문 상태를 검증하고,
+설정 검색의 behavior 대상 3개가 해당 탭에 존재함을 확인했다.
+Qt 회귀 테스트는 직접 진입, 초기 탭 재사용, 설정 변경 반영, motion 별칭,
+탭 전환 이후 프로필 undo 유지 및 미방문 탭 미생성을 검사한다.
+
+```sh
+python3 -B tests/shell_components.py --require-runtime --suite settings --suite settings_sweep --suite launcher_search
+```
+
+첫 화면 로딩 일부가 첫 behavior 진입으로 이동하는 절충이며
+실제 Qt 로딩 개선율과 전체 100배 목표는 미측정이다.
+
+## 15차: 아일랜드 활동별 컨트롤 초기 생성 지연
+
+아일랜드의 펼침 목표 높이는 실제 layout의 implicitHeight를 이용하므로
+전체 펼침 UI를 첫 탭까지 지연하면 당김 제스처의 목적지 높이를 잃을 수 있다.
+대신 타이머 및 미디어 영역은 해당 활동이 최초로 나타날 때 동기 생성한다.
+초기 유휴 상태에서는 타이머 버튼 5개, 미디어 버튼 8개,
+앨범 이미지 1개 및 탐색 바 1개와 관련 레이아웃/텍스트/하위 객체를 생성하지 않는다.
+활동이 사라져도 최초 생성한 영역을 유지하며 기존 visible 조건으로 숨긴다.
+미디어 편집 상태는 Loader 밖에서 null-safe로 읽어 자동 접기 및 스와이프
+잠금을 유지한다. 기존 objectName과 입력/접근성 동작을 보존한다.
+활동이 나타나는 시점에 생성 비용이 이동하며, 실제 객체 수와 콜드 스타트
+시간은 Qt 런타임에서 측정해야 한다.
+
+```sh
+python3 -B tests/shell_components.py --require-runtime --suite island --suite ambient_motion --suite island_theme
+```
+
+## 16차: 선택적 백그라운드 조회를 첫 페이지 요청으로 이동
+
+셸 시작 시 원격 데스크톱의 remote.py probe와 앱 꾸미기 실험실의
+cli.py list가 사용자 요청 없이 실행되었다. ShellRoot의 공유 상태 객체는
+유지하되 preloadProbe/preloadApps를 끄고, 각 페이지 최초 생성 시 기존
+조회 경로를 사용한다. 원격 조회에는 모니터 및 저장 프로필, 키링 상태 등
+관측 작업이 포함된다. 앱 목록 초기 요청은 공유 상태의 listRequested로
+중복 방지하며 빈 성공 목록도 재조회하지 않는다. 수동 새로 고침은 유지한다.
+독립 컴포넌트의 기본 preload 정책은 이전과 동일하다.
+앱 실행과 사용자 지정 아이콘에 필요한 AppIcons overrides 조회 및 원본
+아이콘 조회는 변경하지 않는다. 원격 연결 세션의 수명과 관리 작업도 유지한다.
+
+두 페이지를 열지 않은 로그인에서는 위 두 Python helper 초기 실행을
+생략한다. 실제 I/O 바이트/CPU 시간/콜드 스타트 개선율은 아직 측정하지 않았다.
+
+```sh
+python3 -B tests/shell_components.py --require-runtime --suite remote --suite app_lab --suite app_lab_transport
+```
+
+## 17차: 완료된 CI의 남은 회귀 검사 수정
+
+16차 head 9f37c5a의 완료된 Actions는 7개 중 5개 통과, 2개 실패였다.
+QML suite는 82개 중 80개 통과, 2개 실패였으며 Node의 창 전환기
+상태 함수 fixture에는 새 panelLoader가 없었다. 다음과 같이 수정한다.
+
+- 창 전환기 fixture에 실제 초기 active:false 상태를 추가하고 최초 호출
+  뒤 활성화 여부를 검증한다. 기존 MRU/선택/창 재사용 검증은 유지한다.
+- 아일랜드 새 인스턴스의 theme/media를 명시적 초기 속성으로 전달해
+  동일 이름의 QML 속성이 fixture id를 가리는 문제를 제거한다.
+- 네이티브 숨김/터치 테스트는 실제 morph, 크기, 내용 페이드 종료와
+  화면/스크롤 내 터치 좌표를 확인한 뒤 렌더링된 버튼을 누른다.
+  숨김 시 입력 취소 및 호출 금지 검증은 유지한다.
+- 복구 스냅샷 테스트는 restore 중 내구성 있는 디스크 쓰기가 끝날 때까지
+  최대 10초 동안 Qt 이벤트 루프와 Python worker를 번갈아 실행한다.
+  기존 3초 timeout 발생만 확인되었으며 근본 원인은 아직 확정하지 못했다.
+  실제 복원/권한/내용 검증을 약화하지 않는다.
+
+이번 커밋은 회귀 테스트 및 fixture 변경이며 새 성능 수치를 주장하지 않는다.
+실제 Qt 및 전체 CI는 새 head의 결과로 확인해야 한다.
+
+## 18차: 아이콘 디렉터리 메타데이터 재사용
+
+원본 아이콘 탐색에서 os.scandir의 DirEntry.is_file(follow_symlinks=True)를
+이용한다. Linux 파일시스템이 디렉터리 열거 시 d_type을 제공하면 일반
+파일의 별도 stat 조회를 피할 수 있다. 심볼릭 링크나 d_type 미지원
+파일시스템은 대상 조회를 수행한다. 이미 선택한 하위 우선순위 아이콘 및
+지원하지 않는 확장자는 정렬 대상에서 제외한다. 정렬/우선순위와
+SVG/SVGZ/PNG/XPM 및 깨진 링크·디렉터리·FIFO 대체 정책은 유지한다.
+직접 경로 Icon=/path 조회는 기존대로 유지한다.
+파일 목록은 한 스캔의 관측값이며 스캔 도중 삭제된 일반 파일은 다음
+갱신에서 반영될 수 있다. 영속 캐시는 도입하지 않는다.
+
+모든 XDG root에 읽을 수 있는 index.theme가 없는 경우, 이전에는 첫 공유
+탐색의 실패 뒤 각 root에서 index.theme를 다시 읽었다. 미조회 상태와
+조회 결과 없음(None)을 분리해 스캔 내 중복 읽기를 제거한다. 이후 새
+스캔에서는 변경한 인덱스를 다시 읽는다.
+
+로컬 Python 3.13.5 합성 검사(2,000개의 SVG/PNG 중복과 2,000개 무관 파일,
+대체·링크·FIFO 사례 포함): 기존과 동일한 아이콘 2,005개 선택,
+collect의 Path.is_file 직접 호출 2,008→0회. 12회 교차 실행 중앙값
+34.823→30.477ms(약 1.14배). OS 전체 stat syscall 수, 전체 초기 실행
+시간 또는 실제 I/O 바이트는 측정하지 않았다. 전체 모듈 대신 동일 collect
+함수로 검사한 결과이며 전체 회귀 테스트는 CI에서 확인한다.
+
+```sh
+python3 -B tests/test_app_icons.py
+```
+
+## 19차: 앱 카탈로그 변경의 보조 프로세스 실행 병합
+
+DesktopEntries.applicationsChanged는 패키지 설치 또는 데스크톱 파일 갱신
+중 여러 번 발생할 수 있다. 원본 아이콘의 기존 180ms debounce를 유지하고
+실험실 override 조회에도 독립적인 180ms debounce를 적용한다.
+초기 탐색은 즉시 실행하며 실험실의 명시적 아이콘/프로필 변경은 대기 중인
+override 타이머를 취소하고 즉시 요청한다. 실행 중 발생한 요청은 완료 후
+한 번 재조회하며, 오래된 완료 콜백이 이미 처리된 요청을 반복하지 않는다.
+두 스캔의 요청은 서로 독립적이며 기존 아이콘/프로필 JSON 및 경로 선택을
+변경하지 않는다.
+
+실제 QML 함수 추출 V8 검사에서 100개의 catalogue 변경을 한 burst로
+공급하면 debounce 만료 전 실행 0회, 만료 후 original/override 각 1회,
+실행 중 추가 100개 변경은 각 1회 후속 실행으로 통합되었다.
+명시적 갱신 및 오래된 완료 콜백도 검사했다. 이벤트 패턴에 따른 요청
+수 검증이며 실제 프로세스 시간/전체 콜드 스타트 측정은 아니다.
+초기 부하 감소가 아니라 설치/갱신 시 중복 실행 감소가 주목적이다.
+
+```sh
+python3 -B tests/shell_components.py --require-runtime --suite app_icon_refresh
+```
+
+18차 head 1f01c43의 GitHub Actions 7개는 모두 성공했다.
+새 커밋의 실제 Qt 회귀 검사 및 전체 100배 속도 목표는 별도 검증한다.
+
 ## 파일 관리자 — 탐색과 미리보기 작업 격리
 
 폴더 조회와 명시적 빠른 미리보기는 각각 최대 한 작업을 실행하는 별도 worker를 사용한다. 미리보기를 닫거나 폴더를 이동하면 기존 결과는 폐기하되, 이미 실행 중인 파일 읽기/디코딩을 강제로 중단하지 않는다. 완료 전 새 미리보기를 쌓지 않으며 탐색(뒤로/앞으로 포함)은 그 완료를 기다리지 않는다. 두 worker는 앱 종료 시 정리한다. 파일 검증과 읽기 상한은 기존 정책을 유지한다.
@@ -87,3 +506,32 @@ QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software python3 -B -m unittest apps.
 ```
 
 회귀 검사는 테스트 대역으로 디코딩을 의도적으로 보류한 채 닫기, 폴더 이동, 뒤로/앞으로, 늦은 결과 폐기 및 새 미리보기를 확인한다. 실제 저장 장치의 지연이나 이미지 디코딩 속도 측정은 아니다. 실기기에서 큰 지원 이미지 미리보기를 닫자마자 로컬 폴더로 이동하는 동작을 비교하며, 네트워크 파일시스템 자체의 느린 조회나 앱 종료 대기는 여전히 발생할 수 있다.
+
+## 20차: 동일 조건의 버전 간 시작/페이지 로딩 비교
+
+main의 신규 3개 커밋(16개 경로)이 기존 최적화 변경 경로와 겹치지 않아
+원본 blob 및 mode를 그대로 통합했다. 강제 push는 하지 않았다.
+
+기준 버전과 개선 버전은 동일한 최신 측정 harness로 별도의 임시 HOME,
+D-Bus, 가상 KWin에서 번갈아 실행한다. 기존 버전에 pageLoadState가
+없으므로 비교 전용 모드는 양쪽 모두 pageState를 이용하며 앱/제어 센터/
+외형/모션의 최초 호출과 반복 호출, 시작 IPC 응답까지를 측정한다.
+이는 내부 페이지 Loader 완료, 첫 화면 픽셀 표시 또는 실제 Wayland
+독립 세션 로그인 완료를 뜻하지 않는다. 기존 단일 측정은 더 엄격한
+pageLoadState를 유지하며 두 종류 결과를 혼합하지 않는다.
+매 실행의 raw samples, revision, 측정 조건과 누락된 결과를 보존하고
+불완전하거나 측정 조건이 다른 보고서는 배율을 생성하지 않는다.
+반복 샘플을 합쳐 nearest-rank P50/P95를 계산한다. OS 페이지 캐시를
+강제로 비우지 않으므로 새 프로세스 시작(완전한 디스크 cold cache 아님)이다.
+
+실제 Quickshell/KWin이 설치된 머신에서 최신 PR checkout으로 실행:
+
+```sh
+git worktree add --detach ../mm-baseline d194987e24c3657166278274eab4c8d550a322c2
+python3 -B tests/benchmark_shell_latency.py --baseline ../mm-baseline --candidate . --runs 5 --repeats 10 --poll-ms 20
+python3 -B tests/test_shell_latency.py
+```
+
+출력 MM-COMPARISON은 양쪽 revision과 전체 raw 보고서를 보관한다.
+이 환경에는 qs/kwin_wayland가 없으며 github.com 직접 checkout은 DNS
+오류로 불가하여 실제 측정값은 확보하지 못했다. 전체 100배 목표는 미검증이다.

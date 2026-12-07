@@ -186,15 +186,52 @@ Context=Applications
         folder = self.user / "icons/hicolor/scalable/apps"
         broken = self.image(folder / "broken.svg")
         good = self.image(folder / "good.svg")
-        is_file = Path.is_file
+        is_file = icons.is_icon_file
 
-        def readable(path):
-            if path == broken:
+        def readable(entry):
+            if Path(entry.path) == broken:
                 raise PermissionError("unreadable icon")
-            return is_file(path)
+            return is_file(entry)
 
-        with patch.object(Path, "is_file", readable):
+        with patch.object(icons, "is_icon_file", readable):
             self.assertEqual(icons.original_icons(), {"good": good.as_uri()})
+
+    def test_lower_priority_copies_skip_file_checks_after_valid_winner(self):
+        theme = self.user / "icons/hicolor"
+        winner = self.image(theme / "scalable/apps/editor.svg")
+        duplicate = self.image(theme / "64x64/apps/editor.png")
+        self.image(self.system / "icons/hicolor/scalable/apps/editor.svg")
+        self.desktop("one.desktop", f"[Desktop Entry]\nIcon={winner}\n")
+        self.desktop("two.desktop", f"[Desktop Entry]\nIcon={winner}\n")
+        checked = []
+        direct = []
+        original = Path.is_file
+        original_entry = icons.is_icon_file
+
+        def tracked(path):
+            direct.append(path)
+            return original(path)
+
+        def tracked_entry(entry):
+            checked.append(Path(entry.path))
+            return original_entry(entry)
+
+        with patch.object(Path, "is_file", tracked), patch.object(icons, "is_icon_file", tracked_entry):
+            result = icons.original_icons()
+        self.assertEqual(result["editor"], winner.as_uri())
+        self.assertEqual(result[str(winner)], winner.as_uri())
+        self.assertEqual(checked, [winner], "one directory-entry lookup")
+        self.assertEqual(direct, [winner], "one separate direct path lookup")
+        self.assertNotIn(duplicate, checked)
+        self.assertNotIn(self.system / "icons/hicolor/scalable/apps/editor.svg", checked)
+
+    def test_invalid_preferred_copy_still_uses_valid_fallback(self):
+        theme = self.user / "icons/hicolor"
+        invalid = theme / "scalable/apps/editor.svg"
+        invalid.parent.mkdir(parents=True)
+        invalid.symlink_to(self.home / "missing.svg")
+        fallback = self.image(theme / "64x64/apps/editor.png")
+        self.assertEqual(icons.original_icons()["editor"], fallback.as_uri())
 
     def test_index_does_not_recheck_lower_priority_icons(self):
         winner = self.image(self.user / "icons/hicolor/scalable/apps/editor.svg")
@@ -204,13 +241,14 @@ Context=Applications
         pixmap = self.image(self.system / "pixmaps/editor.xpm")
         other = self.image(self.system / "pixmaps/other.png")
         checked = []
-        is_file = Path.is_file
+        is_file = icons.is_icon_file
 
-        def record(path):
-            checked.append(path)
-            return is_file(path)
+        def record(entry):
+            checked.append(Path(entry.path))
+            return is_file(entry)
 
-        with patch.object(Path, "is_file", record):
+        with patch.object(icons, "is_icon_file", record), patch.object(
+                Path, "is_file", side_effect=AssertionError("unexpected explicit path stat")):
             result = icons.original_icons()
         self.assertEqual(result, {"editor": winner.as_uri(), "other": other.as_uri()})
         self.assertEqual(checked, [winner, other])
@@ -228,6 +266,37 @@ Context=Applications
         linked.symlink_to(editor)
         self.assertEqual(icons.original_icons(), {
             "editor": editor.as_uri(), "viewer": viewer.as_uri(), "linked": linked.as_uri()})
+
+    def test_missing_theme_declaration_is_not_read_twice(self):
+        winner = self.image(self.user / "icons/hicolor/scalable/apps/editor.svg")
+        self.index(self.system, "corrupt theme")
+        with patch.object(icons, "declared_dirs", wraps=icons.declared_dirs) as read:
+            self.assertEqual(icons.original_icons(), {"editor": winner.as_uri()})
+            self.assertEqual([call.args[0] for call in read.call_args_list],
+                             [self.home / ".icons/hicolor", self.user / "icons/hicolor",
+                              self.system / "icons/hicolor"])
+        # The cache lasts only for this scan; a new index is observed next time.
+        self.index(self.system, "[Icon Theme]\nDirectories=brand/apps\n[brand/apps]\nSize=64\n")
+        replacement = self.image(self.system / "icons/hicolor/brand/apps/editor.svg")
+        self.assertEqual(icons.original_icons(), {"editor": replacement.as_uri()})
+
+    def test_scandir_preserves_file_type_format_and_symlink_fallback(self):
+        folder = self.user / "icons/hicolor/scalable/apps"
+        preferred = self.image(folder / "editor.SVG")
+        self.image(folder / "editor.png")
+        self.image(folder / "unrelated.txt")
+        os.mkfifo(folder / "fifo.svg")
+        fifo_fallback = self.image(folder / "fifo.png")
+        (folder / "broken.svg").symlink_to(folder / "missing")
+        broken_fallback = self.image(folder / "broken.png")
+        linked = folder / "linked.svg"
+        linked.symlink_to(preferred)
+        self.assertEqual(icons.original_icons(), {
+            "editor": preferred.as_uri(), "fifo": fifo_fallback.as_uri(),
+            "broken": broken_fallback.as_uri(), "linked": linked.as_uri()})
+        preferred.unlink()
+        self.assertEqual(icons.original_icons()["editor"], (folder / "editor.png").as_uri())
+        self.assertNotIn("linked", icons.original_icons())
 
     def test_bad_desktop_file_does_not_discard_other_apps(self):
         good = self.image(self.home / "good.svg")

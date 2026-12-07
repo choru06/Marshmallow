@@ -137,6 +137,9 @@ Canvas {
 
     onPaint: {
         if (!visible) { paintDirty = true; return; }
+        // Canvas can paint automatically after a size change. That paint
+        // already contains the latest settings; skip a redundant queued paint.
+        paintDirty = false;
         paintStarted = Date.now();
         const p = getContext("2d");
         p.reset();
