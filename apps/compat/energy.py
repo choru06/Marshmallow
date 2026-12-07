@@ -80,7 +80,7 @@ def observe(root=ROOT, devices=DEVICES):
     """
     try:
         names = supply_names(root)
-        batteries, external, identities = [], [], []
+        batteries, external, identities, checks = [], [], [], {}
         for name in names:
             entry = root / name
             resolved = entry.resolve(strict=True)
@@ -93,22 +93,28 @@ def observe(root=ROOT, devices=DEVICES):
                 kind, scope = field(fd, "type"), field(fd, "scope")
                 if not kind or scope not in (None, "Unknown", "System", "Device"):
                     return Sample("unavailable")
+                checks[identity] = {"type": kind, "scope": scope}
                 if scope != "Device":
                     if kind == "Battery":
                         present, status = field(fd, "present"), field(fd, "status")
                         if present not in ("0", "1"):
                             return Sample("unavailable")
+                        checks[identity]["present"] = present
                         if present == "1":
                             energy, full, power = (number(field(fd, key)) for key in
                                                    ("energy_now", "energy_full", "power_now"))
                             if (field(fd, "present") != present or field(fd, "status") != status
                                     or number(field(fd, "energy_full")) != full):
                                 return Sample("changed-during-read")
+                            checks[identity].update(status=status, energy_full=field(fd, "energy_full"))
+                            if number(checks[identity]["energy_full"]) != full:
+                                return Sample("changed-during-read")
                             batteries.append((identity, status, energy, full, power))
                     else:
                         online = field(fd, "online")
                         if online not in ("0", "1") or field(fd, "online") != online:
                             return Sample("external-power-unknown")
+                        checks[identity]["online"] = online
                         external.append(online)
                 current = entry.resolve(strict=True)
                 current_info = current.stat()
@@ -119,11 +125,22 @@ def observe(root=ROOT, devices=DEVICES):
                 os.close(fd)
         if supply_names(root) != names:
             return Sample("changed-during-read")
-        for name, resolved, dev, ino in identities:
+        for identity in identities:
+            name, resolved, dev, ino = identity
             current = (root / name).resolve(strict=True)
-            info = current.stat()
-            if str(current) != resolved or (info.st_dev, info.st_ino) != (dev, ino):
+            if str(current) != resolved:
                 return Sample("changed-during-read")
+            fd = os.open(current, DIR_FLAGS)
+            try:
+                info = os.fstat(fd)
+                if (info.st_dev, info.st_ino) != (dev, ino):
+                    return Sample("changed-during-read")
+                if any(field(fd, key) != value for key, value in checks[identity].items()):
+                    return Sample("changed-during-read")
+            finally:
+                os.close(fd)
+        if supply_names(root) != names:
+            return Sample("changed-during-read")
         if len(batteries) != 1:
             return Sample("no-battery" if not batteries else "multiple-batteries-unsupported")
         identity, status, energy, full, power = batteries[0]
@@ -167,7 +184,7 @@ def measure(duration, interval, *, reader=observe, clock=clocks, sleep=time.slee
     try:
         # At most 721 samples. A slow read can make elapsed exceed duration;
         # never continue indefinitely or create a resident worker.
-        for _ in range(1, 722):
+        for _ in range(1, 721):
             now, boot = clock()
             elapsed = now - start
             if elapsed < 0 or abs((boot - boot_start) - elapsed) > 1:
@@ -202,10 +219,10 @@ def main(argv=None):
     sub.add_parser("snapshot", help="read once; no periodic worker")
     run = sub.add_parser("measure", help="explicit foreground measurement")
     run.add_argument("--duration", type=int, required=True)
-    run.add_argument("--interval", type=int, default=15)
+    run.add_argument("--interval", type=int, help="default: min(15, duration)")
     args = parser.parse_args(argv)
     try:
-        output = observe().public() if args.action == "snapshot" else measure(args.duration, args.interval)
+        output = observe().public() if args.action == "snapshot" else measure(args.duration, args.interval if args.interval is not None else min(15, args.duration))
         print(json.dumps(output, ensure_ascii=False, indent=2))
         return 0
     except CompatError as exc:

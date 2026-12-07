@@ -88,6 +88,16 @@ class EnergyTests(unittest.TestCase):
         os.mkfifo(self.battery / "energy_now")
         self.assertEqual(self.observe().status, "energy-unavailable")
 
+    def test_external_power_changes_after_initial_read(self):
+        original = energy.field
+        def changed(fd, key):
+            value = original(fd, key)
+            if key == "energy_now":
+                (self.ac / "online").write_text("1")
+            return value
+        with patch("apps.compat.energy.field", side_effect=changed):
+            self.assertEqual(self.observe().status, "changed-during-read")
+
     def test_optional_power_no_invention(self):
         (self.battery / "power_now").unlink()
         self.assertIsNone(self.observe().public()["reported_power_w"])
@@ -153,6 +163,10 @@ class EnergyTests(unittest.TestCase):
             self.assertEqual(energy.main(["snapshot"]), 0)
             measure.assert_not_called()
         self.assertEqual(json.loads(out.getvalue())["energy_wh"], 40)
+        with patch("apps.compat.energy.measure", return_value={"status": "test"}) as run, \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(energy.main(["measure", "--duration", "10"]), 0)
+            run.assert_called_once_with(10, 10)
 
 
 if __name__ == "__main__":

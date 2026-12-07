@@ -5,7 +5,7 @@
     python3 -B -m apps.compat.energy snapshot
     python3 -B -m apps.compat.energy measure --duration 300 --interval 15
 
-snapshot은 한 번 읽고 끝난다. measure는 사용자가 직접 시작한 foreground 진단으로 10~3600초, 5~60초 간격(최대 721회 목표, 실제 read 지연 시 더 길어질 수 있음)이다. Ctrl+C 중단 시 부분 결과를 에너지 측정값으로 주장하지 않는다. 앱 실행·종료, 전원 정책 변경, 상주 서비스 및 자동 polling 없음. 명시적 측정 중에만 샘플링한다.
+snapshot은 한 번 읽고 끝난다. measure는 사용자가 직접 시작한 foreground 진단으로 10~3600초, 5~60초 간격(최대 721회 샘플, 실제 read 지연 시 전체 경과시간은 더 길어질 수 있음)이다. Ctrl+C 중단 시 부분 결과를 에너지 측정값으로 주장하지 않는다. 앱 실행·종료, 전원 정책 변경, 상주 서비스 및 자동 polling 없음. 명시적 측정 중에만 샘플링한다.
 
 ## 에너지 계약
 
@@ -19,7 +19,7 @@ Linux power_supply의 energy_now/energy_full은 µWh, power_now는 µW. Wh/W로 
 
 ## 안전/검증
 
-고정 sysfs 속성만 읽고 class symlink가 /sys/devices 아래를 가리키는지 확인, directory FD 기반 nofollow/nonblock read, 최대 64개 공급 장치/256 bytes 속성. 장치 경로/inode는 구간 내 검증에만 사용하며 JSON에 장치 이름/시리얼/경로를 내보내지 않는다. 일반 사용자 실행만으로 읽을 수 있는 경우에 동작하며 권한 변경 없음. 외부 공급 unknown은 offline으로 추정하지 않는다. 실제 sysfs 드라이버 I/O 시간 자체는 제한되지 않는다.
+고정 sysfs 속성만 읽고 class symlink가 /sys/devices 아래를 가리키는지 확인, directory FD 기반 nofollow/nonblock read, 최대 64개 공급 장치/256 bytes 속성. 각 샘플의 전원·배터리 상태/용량을 전체 장치 순회 후 다시 확인한다. 장치 경로/inode는 구간 내 검증에만 사용하며 JSON에 장치 이름/시리얼/경로를 내보내지 않는다. 일반 사용자 실행만으로 읽을 수 있는 경우에 동작하며 권한 변경 없음. 외부 공급 unknown은 offline으로 추정하지 않는다. 실제 sysfs 드라이버 I/O 시간 자체는 제한되지 않는다.
 
 합성 sysfs fixture 및 fake monotonic clock 단위 테스트. 실제 배터리/하드웨어의 정확도·전력 절감 및 Wine/Waydroid 비교는 아직 미검증.
 
