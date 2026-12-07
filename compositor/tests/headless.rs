@@ -98,21 +98,24 @@ impl Compositor {
             .args(extra_args)
             .env("XDG_RUNTIME_DIR", &runtime_dir)
             .env_remove("WAYLAND_DISPLAY")
+            .env_remove("WAYLAND_SOCKET")
             .env("RUST_LOG", "warn")
             .stdin(Stdio::null())
             .spawn()
             .expect("start compositor");
         let socket = runtime_dir.join("wayland-test");
+        // Own the child before the first startup assertion. If the socket
+        // never appears, Drop still reaps the process and removes its files.
+        let mut process = Self { child, runtime_dir, socket };
         let deadline = Instant::now() + TIMEOUT;
-        while !socket.exists() {
+        while !process.socket.exists() {
+            if let Some(status) = process.child.try_wait().expect("poll compositor startup") {
+                panic!("compositor exited before creating its socket: {status}");
+            }
             assert!(Instant::now() < deadline, "compositor socket did not appear");
             thread::sleep(Duration::from_millis(20));
         }
-        Self {
-            child,
-            runtime_dir,
-            socket,
-        }
+        process
     }
 
     fn connect(&self) -> (Connection, EventQueue<Client>, Client) {
@@ -134,7 +137,8 @@ impl Compositor {
     fn wait(mut self) {
         let deadline = Instant::now() + TIMEOUT;
         loop {
-            if let Ok(Some(_)) = self.child.try_wait() {
+            if let Some(status) = self.child.try_wait().expect("poll compositor exit") {
+                assert!(status.success(), "compositor did not exit cleanly: {status}");
                 return;
             }
             assert!(Instant::now() < deadline, "compositor did not exit");
@@ -1143,11 +1147,16 @@ fn nested_overview_window_lifecycle() {
     xdo(&["type", "--delay", "25", "target"]);
     xdo(&["mousemove", "--window", id, "340", "450"]);
     xdo(&["mousedown", "1"]);
+    // XTEST and Wayland requests arrive on different sockets. Give the
+    // nested event loop an opportunity to consume the press before destroy.
+    // This is an integration-test scheduling aid, not a protocol barrier.
+    thread::sleep(Duration::from_millis(100));
     first.toplevel.destroy();
     first.xdg_surface.destroy();
     first.surface.destroy();
     wait_until(&mut queue, &mut client, "removed gallery membership", |c| c.membership_rows.len() == 2);
     xdo(&["mouseup", "1"]);
+    thread::sleep(Duration::from_millis(100));
     queue.roundtrip(&mut client).expect("stale card release");
     assert!(client.keyboard_focus.is_none());
     assert!(client.keyboard_enters.is_empty());

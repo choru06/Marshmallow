@@ -1539,9 +1539,16 @@ mod tests {
     #[test]
     fn overview_rejects_degenerate_and_unrepresentable_thumbnail_geometry() {
         let target = Rectangle::new((0, 0).into(), (100, 100).into());
-        for size in [(0, 100), (100, 0), (1, i32::MAX), (-1, 100)] {
+        for size in [(0, 100), (100, 0), (1, i32::MAX)] {
             assert!(fit_thumbnail(Rectangle::new((0, 0).into(), size.into()), target, 1.0).is_none());
         }
+        // Smithay Size::new asserts nonnegative dimensions in debug builds.
+        // Exercise our defensive check via its public field, not a constructor
+        // that would panic before fit_thumbnail is even called.
+        let mut malformed = Rectangle::new((0, 0).into(), (1, 100).into());
+        malformed.size.w = -1;
+        assert!(fit_thumbnail(malformed, target, 1.0).is_none());
+        assert!(fit_thumbnail(target, malformed, 1.0).is_none());
         let source = Rectangle::new((i32::MIN, 0).into(), (100, 100).into());
         assert!(fit_thumbnail(source, target, 1.0).is_none());
     }
