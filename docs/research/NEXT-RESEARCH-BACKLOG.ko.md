@@ -2,7 +2,7 @@
 
 2026-12-04 · [상위 전략](../OS-TECHNOLOGY-STRATEGY.ko.md) · [연구 목록](README.ko.md)
 
-현재까지 목차의 53개 후속 연구는 공개 자료와 기존 소스, 제한된 산술/합성/로컬 fixture를 비교했다. 본 문서는 다음 연구 후보와 착수/중단 기준이며, 아래 진행 기록으로 완료 수준을 구분한다. 실제 구현·벤치마크를 완료했다고 표시하지 않는다.
+현재까지 목차의 57개 후속 연구는 공개 자료와 기존 소스, 제한된 산술/합성/로컬 fixture를 비교했다. 본 문서는 다음 연구 후보와 착수/중단 기준이며, 아래 진행 기록으로 완료 수준을 구분한다. 실제 구현·벤치마크를 완료했다고 표시하지 않는다.
 
 ## 1. 다음 연구 순위 — REA 없이 진행 가능
 
@@ -122,6 +122,19 @@
 | [통합 재기준](INTEGRATION-REFRESH-20261207.ko.md) | #17 merged, 관심 PR 9개 파일 교집합, 7개 기준 check-runs | stack 선행 병합 순서, 실제 통합 CI, 최신 실패 로그 |
 
 다음 연구 우선순위: (1) 자체 compositor의 실제 render/DRM output lifecycle, libseat/VT 및 잠금 불변식, (2) 녹화/capture의 frame lease·encoder backpressure, (3) 다중 출력 geometry/scale 및 adaptive tiling과 창 복원, (4) native 파일 관리자 통합 및 preview/외부 앱 handoff, (5) GPU/메모리 자원 관리와 실제 제작 앱, (6) 최신 main의 AI/Compat/네이티브 앱 구현 재검토. Rust/DRM/실제 Qt/물리 GPU는 현재 연구 환경에 없으므로 별도 증거 gate. 기존 #17의 병합된 기록은 유지한다.
+
+## 2.8. 11차 연구: DMA-BUF 직접 합성·녹화·파일 쓰기·세션 감독
+
+#455는 open 상태이고 기준 main 366e7d9 유지 확인. 신규 #444/#456/#449와 #412를 대조하여 이전 연구 이후 등장한 구현을 다시 제안하지 않는다.
+
+| 연구 | 실제 증거 | 다음 gate |
+| --- | --- | --- |
+| [DMA-BUF·fence](DMABUF-FENCE-CAPABILITY-PROBE.ko.md) | Mesa EGL import/modifier 광고, native fence/export 미광고, device 1개 software, render node null | 실제 VKMS buffer/format/bind, explicit fence, wait fallback 및 physical GPU |
+| [녹화 timeline](RECORDING-ENCODER-TIMELINE-FIXTURE.ko.md) | 실제 VP8 15fps·15 frames·1초, 색 순서 유지, Linux pipe 64KiB partial write/EAGAIN | 실제 #412 worker/encoder stall/lock/capture, full desktop benchmark |
+| [파일 쓰기 dirfd](FILE-MUTATION-DIRFD-LIFETIME.ko.md) | 실제 dirfd는 이동된 원래 폴더를 참조, no-replace EEXIST 및 기존 내용 보존 | #456/#454/#443 통합·사용자 snapshot·postcondition |
+| [세션 SIGCHLD](SESSION-SIGCHLD-PIDFD-PROBE.ko.md) | 일반 Python 10 threads에서 기대 실패 기록, -S 1 thread에서 blocked/unblocked와 pidfd readiness/exit 7 확인 | #449 conditional poll CI, 선택적 pidfd 및 실제 로그인 세션 |
+
+다음 연구 순서: (1) #444의 DMA-BUF 및 producer fence/scanout ownership을 실제 지원 장치에서 검증, 대기 시간을 stage별 분리. (2) #412 녹화의 bounded worker, encoder kill 및 incomplete file publish 회귀, capture와 display resource lifetime. (3) #445/#448 타일링 순서와 크기 hint 변경, 다중 출력 좌표·회전·scale. (4) #453의 lock/session sleep guard 및 #449 supervision 실제 통합. (5) #451/#454/#456 파일 탐색 상태와 no-clobber·검색·탭별 generation; #452 Wine 환경 초기화 정책. (6) DRM/libseat/libinput/VT/hotplug 및 실제 GPU/Wayland/Qt/IME. 각 항목은 최신 PR과 중복을 점검하고 필요한 fixture만 추가한다.
 
 ## 3. 공개 소스 연구의 깊이를 올리는 방식
 
