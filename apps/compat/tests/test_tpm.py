@@ -2,11 +2,13 @@
 from dataclasses import replace
 from pathlib import Path
 import tempfile
+import socket
+import sys
 import unittest
 from unittest.mock import patch
 
 from apps.compat.tpm import create_state, state_fd, tpm_session, SOCKET_OPTION
-from apps.compat.vm import VMRequest, make_vm_plan
+from apps.compat.vm import VMRequest, make_vm_plan, execute_vm
 from apps.compat.vm_profiles import VMProfiles
 
 
@@ -92,6 +94,57 @@ class TPMTests(unittest.TestCase):
                 with tpm_session(str(self.binary), str(self.state), snapshot):
                     self.fail("QEMU must not start")
 
+
+    def test_owned_sidecar_socket_lifecycle_and_qemu_wiring(self):
+        fake = self.root / "fake-swtpm"
+        fake.write_text("#!" + sys.executable + "\n" + """
+import os
+import pathlib
+import socket
+import sys
+
+option = sys.argv[sys.argv.index("--ctrl") + 1]
+path = option.split(",")[1].split("=", 1)[1]
+with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
+    server.bind(path)
+    os.chmod(path, 0o600)
+    server.listen(1)
+    client, _ = server.accept()
+    with client:
+        client.recv(1)
+    pathlib.Path("tpm2-00.permall").write_bytes(b"persistent-state")
+""")
+        fake.chmod(0o700)
+        plan = make_vm_plan(self.request(), lookup=lambda n: str(fake if n == "swtpm" else self.binary),
+                            machine="x86_64", kvm_check=lambda: False)
+        observed = []
+
+        def qemu(argv, **kwargs):
+            self.assertFalse(kwargs["shell"])
+            option = argv[argv.index("-chardev") + 1]
+            self.assertNotEqual(option, SOCKET_OPTION)
+            path = option.split("path=", 1)[1]
+            observed.append(Path(path))
+            self.assertEqual(Path(path).parent.stat().st_mode & 0o777, 0o700)
+            with self.assertRaises(ValueError):
+                with state_fd(str(self.state)):
+                    pass
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+                client.connect(path)
+                client.sendall(b"x")
+            return type("Result", (), {"returncode": 0})()
+
+        with patch("apps.compat.vm.os.geteuid", return_value=1000), patch(
+                "apps.compat.vm.subprocess.run", side_effect=qemu) as run:
+            self.assertEqual(execute_vm(plan), 0)
+            run.assert_called_once()
+        self.assertFalse(observed[0].parent.exists())
+        self.assertEqual((self.state / "tpm2-00.permall").read_bytes(), b"persistent-state")
+        with patch("apps.compat.vm.os.geteuid", return_value=1000), patch(
+                "apps.compat.tpm.subprocess.Popen") as spawn:
+            with self.assertRaises(ValueError):
+                execute_vm(plan)
+            spawn.assert_not_called()
 
     def test_readiness_failure_reaps_owned_child(self):
         with state_fd(str(self.state)) as (_, snapshot):
