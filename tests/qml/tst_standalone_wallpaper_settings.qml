@@ -36,11 +36,16 @@ Item {
         id: settingsComponent
         Native.NativeWallpaperSettings { width: 320; theme: fixture }
     }
+    Component {
+        id: artworkComponent
+        Native.NativeWallpaper { width: 640; height: 360; theme: fixture; mode: "theme" }
+    }
     TestCase {
         name: "StandaloneWallpaperPath"
         when: windowShown
         property var settings: null
         function init() {
+            fixture.isDark = false;
             fixture.editingOptions = ({wallpaperMode: "media", wallpaperMediaPath: ""});
             fixture.settingsWritable = true;
             fixture.deferWrite = false;
@@ -63,6 +68,34 @@ Item {
             // on keyboard layout for slashes and unicode characters.
             settings.editPath(text);
             compare(field.text, text);
+        }
+        function test_theme_dessert_follows_palette_geometry_and_mode() {
+            const wallpaper = createTemporaryObject(artworkComponent, root);
+            verify(wallpaper !== null);
+            const dessert = findChild(wallpaper, "nativeWallpaperDessert");
+            verify(dessert !== null);
+            tryVerify(() => dessert.item !== null);
+            const puff = findChild(dessert.item, "wallpaperLargePuff");
+            verify(puff !== null);
+            const light = puff.lightColor.toString();
+            fixture.isDark = true;
+            verify(puff.lightColor.toString() !== light);
+            compare(puff.faceColor, fixture.ink);
+            wallpaper.width = 360;
+            wallpaper.height = 640;
+            verify(dessert.x >= wallpaper.width / 2);
+            verify(dessert.y >= wallpaper.height / 2);
+            verify(dessert.x + dessert.width <= wallpaper.width);
+            verify(dessert.y + dessert.height <= wallpaper.height);
+            verify(!wallpaper.driftRunning);
+            wallpaper.mode = "media";
+            tryCompare(dessert, "item", null);
+            verify(findChild(wallpaper, "nativeWallpaperTheme").visible);
+            wallpaper.mode = "theme";
+            tryVerify(() => dessert.item !== null);
+            wallpaper.width = 0;
+            tryCompare(dessert, "item", null);
+            fixture.isDark = false;
         }
         function test_blur_and_mode_change_do_not_commit_path() {
             edit("/tmp/not-yet-applied.png");
