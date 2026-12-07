@@ -793,6 +793,7 @@ class QmlTests(unittest.TestCase):
                 try:
                     self.assertTrue(self.host.openEntry(str(document)))
                     self.host.filterFiles("b.desktop", False)
+                    self.assertNotIn(str(document), [row["path"] for row in self.host.rows])
                 finally:
                     gate.set()
                 settled()
@@ -833,6 +834,7 @@ class QmlTests(unittest.TestCase):
                 QTest.qWait(100)
                 self.assertEqual(self.host.compatInfo, {})
                 self.click("fileEntry1")
+                self.assertEqual(self.window.property("selectedPath"), str(path / "notes.txt"))
                 self.assertFalse(self.item("filesCompat").property("enabled"))
                 self.host.filterFiles("notes", False)
                 self.assertFalse(self.host.requestCompat(str(exe)))

@@ -301,9 +301,9 @@ class FilesHost(AppHost):
         if (query, hidden) != (self._tab.query, self._tab.hidden):
             self._tab.query, self._tab.hidden = query, hidden
             self._open_target = ''
+            self._rows = filter_rows(self._tab.snapshot['rows'], query, hidden, self._order)
             self.cancelCompat()
             self._set_open_message('')
-            self._rows = filter_rows(self._tab.snapshot['rows'], query, hidden, self._order)
             self.snapshotChanged.emit()
 
     @Property(str, notify=openMessageChanged)

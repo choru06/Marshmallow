@@ -51,7 +51,9 @@ MallowWindow {
         && listing.currentItem.modelData.kind === "file"
     readonly property bool canOpen: selectedFile && listing.currentItem.modelData.canOpen === true
         && !host.busy && !host.previewBusy && !previewDialog.visible && !compatDialog.visible && !showingCompactPlaces
-    readonly property bool canCompat: selectedFile && listing.currentItem.modelData.canCompat === true
+    readonly property bool canCompat: selectedFile && listing.currentIndex >= 0
+        && listing.currentIndex < host.rows.length && host.rows[listing.currentIndex].path === selectedPath
+        && host.rows[listing.currentIndex].canCompat === true
         && !host.busy && !host.previewBusy && !previewDialog.visible && !compatDialog.visible && !showingCompactPlaces
     function showPreview() {
         if (canPreview && !previewDialog.visible && !compatDialog.visible && host.requestPreview(selectedPath)) {

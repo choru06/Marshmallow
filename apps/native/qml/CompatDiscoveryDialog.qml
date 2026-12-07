@@ -6,7 +6,7 @@ import Marshmallow.Kit 1.0
 MallowConfirmDialog {
     id: dialog
     required property var host
-    readonly property var result: host.discovery
+    readonly property var discoverySnapshot: host.discovery
     objectName: "compatDiscoveryDialog"
     width: Math.min(640, parent.width - 24)
     height: Math.min(620, parent.height - 24)
@@ -59,7 +59,7 @@ MallowConfirmDialog {
         MallowLabel {
             theme: dialog.theme
             Layout.fillWidth: true
-            visible: dialog.result.source === "wine"
+            visible: dialog.discoverySnapshot.source === "wine"
             text: qsTr("Program Files의 PE 실행 파일 후보입니다. 설치 여부나 호환성을 보장하지 않습니다.")
             wrapMode: Text.Wrap
         }
@@ -67,20 +67,20 @@ MallowConfirmDialog {
             theme: dialog.theme
             Layout.fillWidth: true
             text: dialog.host.busy ? qsTr("조회 또는 등록 중…")
-                : dialog.result.status ? qsTr("조회 상태: %1").arg(dialog.result.status) : ""
+                : dialog.discoverySnapshot.status ? qsTr("조회 상태: %1").arg(dialog.discoverySnapshot.status) : ""
             wrapMode: Text.Wrap
         }
         MallowLabel {
             theme: dialog.theme
             Layout.fillWidth: true
-            visible: dialog.result.source === "android"
+            visible: dialog.discoverySnapshot.source === "android"
             text: qsTr("Waydroid 세션과 컨테이너가 실행 중일 때만 조회합니다.")
             wrapMode: Text.Wrap
         }
         MallowLabel {
             theme: dialog.theme
             Layout.fillWidth: true
-            visible: dialog.result.limited === true || (dialog.result.invalid_count || 0) > 0
+            visible: dialog.discoverySnapshot.limited === true || (dialog.discoverySnapshot.invalid_count || 0) > 0
             text: qsTr("일부 결과는 제한 또는 잘못된 형식 때문에 제외되었습니다.")
             wrapMode: Text.Wrap
         }
@@ -90,7 +90,7 @@ MallowConfirmDialog {
             Layout.fillHeight: true
             clip: true
             spacing: 8
-            model: dialog.result.apps || []
+            model: dialog.discoverySnapshot.apps || []
             delegate: MallowCard {
                 id: card
                 required property var modelData
