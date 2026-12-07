@@ -648,27 +648,32 @@ impl VkmsOutput {
         if !is_virtual_test_driver(device.get_driver()?.name()) {
             return Err(invalid("live CPU scanout is restricted to vkms"));
         }
-        Self::open_device(device, name, None, None, #[cfg(feature = "native-session")] None, #[cfg(feature = "native-session")] None)
+        Self::open_device(device, name, None, None, #[cfg(feature = "native-session")] None, #[cfg(feature = "native-session")] None, #[cfg(feature = "native-session")] None)
     }
 
     pub fn open_leased(socket: &Path, name: &str) -> Result<Self, String> {
         let (lease, file, connector_id) = LeaseSession::acquire(socket, name)?;
         let flags = smithay::reexports::rustix::fs::fcntl_getfl(&file).map_err(|err| err.to_string())?;
         smithay::reexports::rustix::fs::fcntl_setfl(&file, flags | OFlags::NONBLOCK).map_err(|err| err.to_string())?;
-        Self::open_device(ProbeDevice(file), name, Some(connector_id), Some(lease), #[cfg(feature = "native-session")] None, #[cfg(feature = "native-session")] None).map_err(|err| err.to_string())
+        Self::open_device(ProbeDevice(file), name, Some(connector_id), Some(lease), #[cfg(feature = "native-session")] None, #[cfg(feature = "native-session")] None, #[cfg(feature = "native-session")] None).map_err(|err| err.to_string())
     }
 
     #[cfg(feature = "native-session")]
-    pub fn open_native(session: &smithay::backend::session::libseat::LibSeatSession, path: &Path, name: &str, gbm_renderer: Option<&mut GlesRenderer>) -> Result<Self, String> {
+    pub fn open_native(session: &smithay::backend::session::libseat::LibSeatSession, path: &Path, name: &str, gbm_renderer: Option<&mut GlesRenderer>, expected_mode: Option<drm::control::Mode>) -> Result<Self, String> {
         let (guard, file) = crate::native_session::SeatDevice::open(session, path)?;
-        Self::open_device(ProbeDevice(file), name, None, None, Some(guard), gbm_renderer).map_err(|err| err.to_string())
+        Self::open_device(ProbeDevice(file), name, None, None, Some(guard), gbm_renderer, expected_mode).map_err(|err| err.to_string())
     }
 
     fn open_device(device: ProbeDevice, name: &str, connector_id: Option<u32>, lease: Option<LeaseSession>,
         #[cfg(feature = "native-session")] seat_device: Option<crate::native_session::SeatDevice>,
-        #[cfg(feature = "native-session")] gbm_renderer: Option<&mut GlesRenderer>) -> io::Result<Self> {
+        #[cfg(feature = "native-session")] gbm_renderer: Option<&mut GlesRenderer>,
+        #[cfg(feature = "native-session")] expected_mode: Option<drm::control::Mode>) -> io::Result<Self> {
         device.set_client_capability(ClientCapability::Atomic, true)?;
         let plan = select_output(&device, name, true, connector_id)?;
+        #[cfg(feature = "native-session")]
+        if expected_mode.is_some_and(|mode| mode != plan.mode) {
+            return Err(invalid("native resume requires unchanged display mode"));
+        }
         if let Some(id) = connector_id {
             // Independently verify the kernel lease grants exactly the
             // requested connector and includes our chosen CRTC/plane.
@@ -788,6 +793,11 @@ impl VkmsOutput {
             return device.is_active();
         }
         true
+    }
+
+    #[cfg(feature = "native-session")]
+    pub fn drm_mode(&self) -> drm::control::Mode {
+        self.plan.mode
     }
 
     #[cfg(feature = "native-session")]

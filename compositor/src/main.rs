@@ -138,7 +138,11 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
                     let (path, render, monitor, device_id) = native_session::discover(&session, path, render)?;
                     let input = native_session::input(&session, &options.input_devices, options.input_auto)?;
                     let (backend, output) = backend::headless::init_native(&session, &path, connector, Some(&render), options.native_gbm)?;
-                    native_events = Some((session, notifier, input, monitor, device_id));
+                    let resume = options.native_resume.then(|| native_session::ResumeConfig {
+                        primary: path, render, connector: connector.clone(), gbm: options.native_gbm,
+                        input_paths: options.input_devices.clone(), input_auto: options.input_auto,
+                    });
+                    native_events = Some((session, notifier, input, monitor, device_id, resume));
                     (Backend::Headless(backend), output)
                 }
             } else {
@@ -169,8 +173,8 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     }
 
     #[cfg(feature = "native-session")]
-    if let Some((session, notifier, input, monitor, device_id)) = native_events {
-        native_session::register(&handle, session, notifier, input, monitor, device_id)?;
+    if let Some((session, notifier, input, monitor, device_id, resume)) = native_events {
+        native_session::register(&handle, session, notifier, input, monitor, device_id, resume)?;
     }
 
     if let Some(after) = options.exit_after {

@@ -15,6 +15,7 @@ usage: marshmallow-compositor [options]
   --lease-output SOCKET CONNECTOR  explicitly offered host DRM lease, direct GLES scanout
   --native-output PATH|auto CONNECTOR  libseat native KMS (requires native-session feature)
   --native-gbm               allocate scanout buffers using GBM (requires --native-output)
+  --native-resume            opt-in VT suspend/resume with fresh KMS buffers
   --input-device PATH        explicit evdev input path for native session (repeatable)
   --input-auto               discover and hotplug inputs on active seat (native only)
   --headless-gles            render headless scenes with offscreen EGL/GLES
@@ -48,6 +49,7 @@ pub struct Options {
     pub lease_output: Option<(PathBuf, String)>,
     pub native_output: Option<(PathBuf, String)>,
     pub native_gbm: bool,
+    pub native_resume: bool,
     pub input_devices: Vec<PathBuf>,
     pub input_auto: bool,
     pub headless_gles: bool,
@@ -71,6 +73,7 @@ impl Default for Options {
             lease_output: None,
             native_output: None,
             native_gbm: false,
+            native_resume: false,
             input_devices: Vec::new(),
             input_auto: false,
             headless_gles: false,
@@ -163,6 +166,7 @@ where
             "--lease-output" => options.lease_output = Some((PathBuf::from(value(&arg)?), value(&arg)?)),
             "--native-output" => options.native_output = Some((PathBuf::from(value(&arg)?), value(&arg)?)),
             "--native-gbm" => options.native_gbm = true,
+            "--native-resume" => options.native_resume = true,
             "--input-device" => options.input_devices.push(PathBuf::from(value(&arg)?)),
             "--input-auto" => options.input_auto = true,
             "--headless-gles" => options.headless_gles = true,
@@ -217,6 +221,9 @@ where
     }
     if options.native_gbm && options.native_output.is_none() {
         return Err("--native-gbm requires --native-output".into());
+    }
+    if options.native_resume && options.native_output.is_none() {
+        return Err("--native-resume requires --native-output".into());
     }
     Ok(Command::Run(options))
 }
@@ -289,6 +296,13 @@ mod tests {
     #[test]
     fn unknown_option_is_an_error() {
         assert!(run(&["--frobnicate"]).is_err());
+    }
+
+    #[test]
+    fn native_resume_is_explicit_and_native_only() {
+        assert!(!Options::default().native_resume);
+        assert!(run(&["--native-resume"]).is_err());
+        assert!(run(&["--backend", "headless", "--no-autostart", "--headless-gles", "--render-node", "auto", "--native-output", "auto", "DP-1", "--native-resume"]).unwrap().native_resume);
     }
 
     #[test]

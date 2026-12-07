@@ -160,3 +160,18 @@ marshmallow-compositor --backend headless --no-autostart --headless-gles \
 - 선택된 DRM 장치의 제거 또는 커넥터 연결/모드 상실은 안전 종료로 처리합니다. 다른 GPU의 Udev 이벤트는 무시합니다. 현재는 실행 중 출력 추가, 모드 재협상, 자동 재연결 및 VT 복귀를 지원하지 않습니다.
 
 실제 테스트에서는 두 키보드에서 동일한 modifier 키를 누른 후 하나를 제거하고 나머지 키를 놓는 경우, 마우스 버튼 누름 중 분리, 터치 중 분리, 다른 GPU 변경, 선택된 모니터 분리를 확인하십시오. CI의 입력 소유권 단위 테스트는 실제 evdev/Udev 하드웨어 시험을 대체하지 않습니다.
+
+## 실험적 VT suspend/resume
+
+기존 기본 정책(세션 pause 시 종료)은 유지됩니다. 전용 활성 VT에서만 `--native-resume`을 명시적으로 추가하여 시험하십시오.
+
+```sh
+marshmallow-compositor --backend headless --no-autostart --headless-gles \
+  --native-output auto DP-1 --render-node auto --native-gbm --input-auto --native-resume
+```
+
+Pause 시 입력 event source 제거, 장치별 키/버튼 해제, pointer/keyboard/touch grab 취소, pending presentation discard, 기존 DRM event source 및 scanout buffer 폐기를 수행합니다. libseat가 이미 권한을 회수했으므로 이전 KMS fd에 disable이나 commit을 제출하지 않습니다. Wayland socket, surface/창/lock 상태 및 EGL context는 유지합니다. 일시 정지 중 렌더링/스크린샷 및 물리 입력 전달을 중지합니다.
+
+Activate 시 동일한 seat 및 장치 경로/ID와 기존 DRM mode를 다시 검증하고 fresh libseat fd, 새 scanout buffer 및 DRM event source를 생성합니다. 기존 KMS 정책과 동일하게 활성 출력이 남아 있으면 거부하므로 fbcon 또는 다른 compositor가 모니터를 사용하면 복구에 실패할 수 있습니다. GBM은 검은색 초기화 및 Atomic TEST_ONLY, dumb buffer는 초기 black fill을 수행합니다. 이전 event source 세대의 completion을 무시하며 새 프레임이 표시될 때만 pending session lock을 확정합니다. 새 입력 context와 damage tracker를 생성하고 현재 Wayland scene을 다시 합성합니다. 복구 실패/장치 제거 시 안전 종료하며 GPU/mode 변경, 멀티 출력, 자동 재연결은 지원하지 않습니다.
+
+실기기 체크리스트: 전용 VT에서 Wayland client를 실행하고 VT 전환 후 복귀, 동일 socket/client 지속, pause 중 frame callback/presentation 중단, 키/버튼을 누른 상태로 전환 후 고착 여부, lock 상태 유지, 여러 번 전환, pause 중 GPU 제거 및 모드 변경 시 실패 종료를 확인하십시오. 단위 테스트는 입력 초기화와 CLI 경계를 검사하며 실제 VT 전환을 검증하지 않습니다.

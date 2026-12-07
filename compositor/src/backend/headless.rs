@@ -20,7 +20,7 @@ use smithay::{
     reexports::{
         calloop::{
             timer::{TimeoutAction, Timer},
-            generic::Generic, Interest, LoopHandle, Mode as EventMode, PostAction,
+            generic::Generic, Interest, LoopHandle, Mode as EventMode, PostAction, RegistrationToken,
         },
         pixman::Image,
     },
@@ -38,13 +38,16 @@ const FRAME_INTERVAL: Duration = Duration::from_micros(16_667);
 enum RenderTarget {
     Pixman { image: Image<'static, 'static>, renderer: PixmanRenderer },
     Gles { image: GlesRenderbuffer, renderer: GlesRenderer },
-    GlesDirect { images: [Dmabuf; 2], renderer: GlesRenderer },
+    GlesDirect { images: Option<[Dmabuf; 2]>, renderer: GlesRenderer },
 }
 
 pub struct HeadlessBackend {
     target: RenderTarget,
     damage_tracker: OutputDamageTracker,
     vkms: Option<VkmsOutput>,
+    kms_source: Option<RegistrationToken>,
+    kms_generation: u64,
+    suspended_mode: Option<smithay::reexports::drm::control::Mode>,
     pub(super) pending_presentation: Option<PendingPresentation>,
     fatal: bool,
     interval: Duration,
@@ -52,11 +55,59 @@ pub struct HeadlessBackend {
 
 impl HeadlessBackend {
     pub fn is_kms(&self) -> bool {
-        self.vkms.is_some()
+        self.vkms.is_some() || self.is_suspended()
     }
 
     pub fn is_native(&self) -> bool {
-        self.vkms.as_ref().is_some_and(VkmsOutput::is_native)
+        self.is_suspended() || self.vkms.as_ref().is_some_and(VkmsOutput::is_native)
+    }
+
+    pub fn is_suspended(&self) -> bool {
+        self.suspended_mode.is_some()
+    }
+
+    #[cfg(feature = "native-session")]
+    pub fn suspend_native(&mut self, handle: &LoopHandle<'static, State>) -> Result<(), String> {
+        if self.is_suspended() { return Ok(()); }
+        let output = self.vkms.as_mut().filter(|output| output.is_native()).ok_or("missing native output")?;
+        self.suspended_mode = Some(output.drm_mode());
+        self.kms_generation = self.kms_generation.wrapping_add(1);
+        if let Some(token) = self.kms_source.take() { handle.remove(token); }
+        self.pending_presentation = None;
+        // Pause has already been acknowledged by Smithay/libseat. Do not
+        // modeset, wait for an old flip, or reuse any old scanout target.
+        output.pause_native();
+        let RenderTarget::GlesDirect { images, renderer } = &mut self.target else {
+            return Err("native output is not a direct GLES target".into());
+        };
+        *images = None;
+        let _ = renderer.cleanup_texture_cache();
+        drop(self.vkms.take());
+        Ok(())
+    }
+
+    #[cfg(feature = "native-session")]
+    pub fn resume_native(&mut self, session: &smithay::backend::session::libseat::LibSeatSession,
+        path: &Path, connector: &str, gbm: bool, output: &Output, handle: &LoopHandle<'static, State>) -> Result<(), String> {
+        let Some(mode) = self.suspended_mode else { return Ok(()); };
+        let RenderTarget::GlesDirect { images, renderer } = &mut self.target else {
+            return Err("native resume requires direct GLES".into());
+        };
+        // Keep the existing EGL context (and advertised DMA-BUF formats), but
+        // obtain a fresh broker fd and freshly initialized scanout buffers.
+        let kms = VkmsOutput::open_native(session, path, connector, gbm.then_some(&mut *renderer), Some(mode))?;
+        let mut targets = kms.export_targets().map_err(|err| err.to_string())?;
+        for target in &mut targets {
+            let _binding = renderer.bind(target).map_err(|err| err.to_string())?;
+        }
+        let file = kms.event_file().map_err(|err| err.to_string())?;
+        let token = register_kms_source(handle, file, self.kms_generation)?;
+        *images = Some(targets);
+        self.vkms = Some(kms);
+        self.kms_source = Some(token);
+        self.suspended_mode = None;
+        self.reset_damage(output);
+        Ok(())
     }
 
     #[cfg(feature = "native-session")]
@@ -133,7 +184,7 @@ impl HeadlessBackend {
                 render_target(renderer, image, &mut self.damage_tracker, self.vkms.as_mut(), scene, force_redraw, true),
             RenderTarget::GlesDirect { renderer, images } => {
                 let vkms = self.vkms.as_mut().ok_or("missing direct scanout output")?;
-                render_direct(renderer, images, &mut self.damage_tracker, vkms, scene)
+                render_direct(renderer, images.as_mut().ok_or("missing direct scanout buffers")?, &mut self.damage_tracker, vkms, scene)
             }
         }
     }
@@ -250,7 +301,7 @@ pub fn init_leased(socket: &Path, connector: &str, render_node: Option<&Path>) -
 pub fn init_native(session: &smithay::backend::session::libseat::LibSeatSession, path: &Path, connector: &str, render_node: Option<&Path>, gbm: bool) -> Result<(HeadlessBackend, Output), String> {
     // GBM requires the EGL render formats before choosing KMS buffer storage.
     let mut renderer = if gbm { Some(create_gles(render_node)?) } else { None };
-    let output = VkmsOutput::open_native(session, path, connector, renderer.as_mut())?;
+    let output = VkmsOutput::open_native(session, path, connector, renderer.as_mut(), None)?;
     let (size, refresh) = output.mode();
     init_output(size, refresh, Some(output), true, render_node, true, renderer)
 }
@@ -272,7 +323,7 @@ fn init_output(size: (i32, i32), refresh: i32, vkms: Option<VkmsOutput>, gles: b
             let _target = renderer.bind(image).map_err(|err| format!("direct DMA-BUF target: {err}"))?;
         }
         tracing::info!("direct DMA-BUF rendering enabled; no CPU readback");
-        RenderTarget::GlesDirect { images, renderer }
+        RenderTarget::GlesDirect { images: Some(images), renderer }
     } else if gles {
         let mut renderer = create_gles(render_node)?;
         let image = renderer.create_buffer(Fourcc::Abgr8888, buffer_size).map_err(|err| err.to_string())?;
@@ -312,6 +363,9 @@ fn init_output(size: (i32, i32), refresh: i32, vkms: Option<VkmsOutput>, gles: b
             damage_tracker,
             interval: if vkms.is_some() { Duration::from_nanos(1_000_000_000_000_u64.div_ceil(refresh as u64)) } else { FRAME_INTERVAL },
             vkms,
+            kms_source: None,
+            kms_generation: 0,
+            suspended_mode: None,
             pending_presentation: None,
             fatal: false,
         },
@@ -320,6 +374,21 @@ fn init_output(size: (i32, i32), refresh: i32, vkms: Option<VkmsOutput>, gles: b
 }
 
 /// Starts the frame clock and advertises the renderer's shm formats.
+fn accepts_kms_event(generation: u64, current: u64, suspended: bool, failed: bool) -> bool {
+    generation == current && !suspended && !failed
+}
+
+fn register_kms_source(handle: &LoopHandle<'static, State>, file: std::fs::File, generation: u64) -> Result<RegistrationToken, String> {
+    handle.insert_source(Generic::new(file, Interest::READ, EventMode::Level), move |_, _, state| {
+        if matches!(&state.backend, Backend::Headless(backend) if accepts_kms_event(generation, backend.kms_generation, backend.is_suspended(), backend.failed())) {
+            state.handle_kms_event();
+            Ok(PostAction::Continue)
+        } else {
+            Ok(PostAction::Remove)
+        }
+    }).map_err(|err| err.to_string())
+}
+
 pub fn register(state: &mut State, handle: &LoopHandle<'static, State>) -> Result<(), String> {
     let Backend::Headless(backend) = &mut state.backend else {
         return Err("not a headless backend".into());
@@ -356,10 +425,8 @@ pub fn register(state: &mut State, handle: &LoopHandle<'static, State>) -> Resul
             }).map_err(|err| err.to_string())?;
         }
         let file = vkms.event_file().map_err(|err| err.to_string())?;
-        handle.insert_source(Generic::new(file, Interest::READ, EventMode::Level), |_, _, state| {
-            state.handle_kms_event();
-            Ok(PostAction::Continue)
-        }).map_err(|err| err.to_string())?;
+        if backend.kms_source.is_some() { return Err("KMS source already registered".into()); }
+        backend.kms_source = Some(register_kms_source(handle, file, backend.kms_generation)?);
     }
     handle
         .insert_source(Timer::from_duration(interval), move |_, _, state| {
@@ -378,7 +445,15 @@ pub fn register(state: &mut State, handle: &LoopHandle<'static, State>) -> Resul
 
 #[cfg(test)]
 mod tests {
-    use super::rgba_to_xrgb;
+    use super::{accepts_kms_event, rgba_to_xrgb};
+
+    #[test]
+    fn stale_kms_events_cannot_complete_new_epoch() {
+        assert!(accepts_kms_event(2, 2, false, false));
+        assert!(!accepts_kms_event(1, 2, false, false));
+        assert!(!accepts_kms_event(2, 2, true, false));
+        assert!(!accepts_kms_event(2, 2, false, true));
+    }
 
     #[test]
     fn rgba_readback_converts_channels_and_rejects_partial_pixels() {

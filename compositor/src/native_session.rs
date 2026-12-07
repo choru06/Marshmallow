@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Experimental native session. Device access is mediated by libseat, not
 //! direct opens of privileged primary DRM or input nodes.
-use std::{collections::{HashMap, HashSet}, hash::Hash, fs::File, os::fd::{AsFd, OwnedFd}, path::{Path, PathBuf}};
+use std::{cell::RefCell, rc::Rc, collections::{HashMap, HashSet}, hash::Hash, fs::File, os::fd::{AsFd, OwnedFd}, path::{Path, PathBuf}};
 
 use smithay::{
     backend::{
@@ -12,7 +12,8 @@ use smithay::{
         session::{libseat::{LibSeatSession, LibSeatSessionNotifier}, Event, Session},
     },
     input::keyboard::Keycode,
-    reexports::{calloop::LoopHandle, input::Libinput, rustix::fs::OFlags},
+    reexports::{calloop::{LoopHandle, RegistrationToken}, input::Libinput, rustix::fs::OFlags},
+    utils::SERIAL_COUNTER,
 };
 
 use crate::{backend::Backend, state::State};
@@ -125,6 +126,27 @@ pub fn input(session: &LibSeatSession, paths: &[PathBuf], automatic: bool) -> Re
     Ok(Some(LibinputInputBackend::new(context)))
 }
 
+pub struct ResumeConfig {
+    pub primary: PathBuf,
+    pub render: PathBuf,
+    pub connector: String,
+    pub gbm: bool,
+    pub input_paths: Vec<PathBuf>,
+    pub input_auto: bool,
+}
+
+fn install_input(handle: &LoopHandle<'static, State>, session: LibSeatSession,
+    source: Option<LibinputInputBackend>, tracker: Rc<RefCell<InputTracker>>) -> Result<Option<RegistrationToken>, String> {
+    let Some(source) = source else { return Ok(None); };
+    let generation = tracker.borrow().generation;
+    handle.insert_source(source, move |event, _, state| {
+        if session.is_active() && matches!(&state.backend, Backend::Headless(backend) if !backend.failed() && !backend.is_suspended()) {
+            let mut tracker = tracker.borrow_mut();
+            if tracker.generation == generation { tracker.route(event, state); }
+        }
+    }).map(Some).map_err(|err| err.to_string())
+}
+
 pub fn register(
     handle: &LoopHandle<'static, State>,
     session: LibSeatSession,
@@ -132,16 +154,60 @@ pub fn register(
     input: Option<LibinputInputBackend>,
     monitor: UdevBackend,
     device_id: u64,
+    resume: Option<ResumeConfig>,
 ) -> Result<(), String> {
-    // Smithay 0.7 acknowledges PauseSession before notifying us. The first
-    // implementation deliberately terminates instead of attempting a resume
-    // using stale KMS buffers/permissions. Never submit a disable after pause.
-    handle.insert_source(notifier, |event, _, state| {
-        if matches!(event, Event::PauseSession) {
-            if let Backend::Headless(backend) = &mut state.backend {
-                backend.pause_native();
+    let tracker = Rc::new(RefCell::new(InputTracker::default()));
+    let mut input_token = install_input(handle, session.clone(), input, tracker.clone())?;
+    // Smithay acknowledges PauseSession before notifying us. Never issue KMS
+    // ioctls after pause. Resume is explicitly opt-in while device support
+    // is being validated; do not retain an old scanout fd across the boundary.
+    handle.insert_source(notifier, move |event, _, state| {
+        if matches!(&state.backend, Backend::Headless(backend) if backend.failed()) { return; }
+        let handle = state.loop_handle.clone();
+        match event {
+            Event::PauseSession => {
+                if let Some(token) = input_token.take() { handle.remove(token); }
+                tracker.borrow_mut().reset(state);
+                if resume.is_none() {
+                    if let Backend::Headless(backend) = &mut state.backend { backend.pause_native(); }
+                    state.fail_kms("libseat session paused; native session must be restarted");
+                    return;
+                }
+                let result = match &mut state.backend {
+                    Backend::Headless(backend) => backend.suspend_native(&handle),
+                    _ => return,
+                };
+                match result {
+                    Ok(()) => tracing::info!("native session suspended"),
+                    Err(err) => state.fail_kms(&err),
+                }
             }
-            state.fail_kms("libseat session paused; native session must be restarted");
+            Event::ActivateSession => {
+                let Some(config) = &resume else { return; };
+                if !matches!(&state.backend, Backend::Headless(backend) if backend.is_suspended()) { return; }
+                let result: Result<(), String> = (|| {
+                    // Revalidate the same seat, primary node and render node.
+                    // Do not fall back to a different GPU or change wl_output.
+                    let (primary, render, _, id) = discover(&session, &config.primary, &config.render)?;
+                    if id != device_id || primary != config.primary || render != config.render {
+                        return Err("native device identity changed during suspend".into());
+                    }
+                    let source = crate::native_session::input(&session, &config.input_paths, config.input_auto)?;
+                    let Backend::Headless(backend) = &mut state.backend else { return Err("missing native backend".into()); };
+                    backend.resume_native(&session, &primary, &config.connector, config.gbm, &state.output, &handle)?;
+                    input_token = install_input(&handle, session.clone(), source, tracker.clone())?;
+                    // Force a new keyboard focus calculation after clearing grabs.
+                    state.focus = None;
+                    state.update_focus();
+                    state.refresh_workspace_pointer();
+                    state.needs_redraw = true;
+                    Ok(())
+                })();
+                match result {
+                    Ok(()) => tracing::info!("native session resumed with fresh KMS buffers"),
+                    Err(err) => state.fail_kms(&err),
+                }
+            }
         }
     }).map_err(|err| err.to_string())?;
     handle.insert_source(monitor, move |event, _, state| {
@@ -156,6 +222,8 @@ pub fn register(
                 state.fail_kms("native DRM device removed");
             }
             UdevEvent::Changed { device_id: id } if id as u64 == device_id => {
+                // Revalidate on activation instead of querying a paused device.
+                if matches!(&state.backend, Backend::Headless(backend) if backend.is_suspended()) { return; }
                 let result = match &mut state.backend {
                     Backend::Headless(backend) => backend.check_native_connector(),
                     _ => return,
@@ -167,14 +235,6 @@ pub fn register(
             _ => {}
         }
     }).map_err(|err| err.to_string())?;
-    if let Some(input) = input {
-        let mut tracker = InputTracker::default();
-        handle.insert_source(input, move |event, _, state| {
-            if session.is_active() && matches!(&state.backend, Backend::Headless(backend) if !backend.failed()) {
-                tracker.route(event, state);
-            }
-        }).map_err(|err| err.to_string())?;
-    }
     Ok(())
 }
 
@@ -215,6 +275,11 @@ impl<K: Copy + Eq + Hash> Held<K> {
         } else { false }
     }
 
+    fn clear(&mut self) -> Vec<K> {
+        self.devices.clear();
+        std::mem::take(&mut self.counts).into_keys().collect()
+    }
+
     fn remove(&mut self, device: &str) -> Vec<K> {
         self.devices.remove(device).into_iter().flatten().filter(|key| self.release(*key)).collect()
     }
@@ -222,11 +287,32 @@ impl<K: Copy + Eq + Hash> Held<K> {
 
 #[derive(Default)]
 struct InputTracker {
+    generation: u64,
     keys: Held<Keycode>,
     buttons: Held<u32>,
 }
 
 impl InputTracker {
+    fn reset(&mut self, state: &mut State) {
+        self.generation = self.generation.wrapping_add(1);
+        let serial = SERIAL_COUNTER.next_serial();
+        let time = std::time::Duration::from(state.clock.now()).as_millis() as u32;
+        state.clear_drag_snap();
+        if let Some(pointer) = state.seat.get_pointer() {
+            if pointer.is_grabbed() { pointer.unset_grab(state, serial, time); }
+        }
+        if let Some(keyboard) = state.seat.get_keyboard() {
+            if keyboard.is_grabbed() { keyboard.unset_grab(state); }
+        }
+        if let Some(touch) = state.seat.get_touch() {
+            touch.cancel(state);
+            if touch.is_grabbed() { touch.unset_grab(state); touch.cancel(state); }
+        }
+        state.dnd_icon = None;
+        for key in self.keys.clear() { state.on_key(key, KeyState::Released, time); }
+        for button in self.buttons.clear() { state.on_pointer_button(button, ButtonState::Released, time); }
+    }
+
     fn route(&mut self, event: InputEvent<LibinputInputBackend>, state: &mut State) {
         match &event {
             InputEvent::Keyboard { event } => {
@@ -281,6 +367,20 @@ mod tests {
         assert!(held.update("b".into(), 42, false));
         assert!(!held.update("a".into(), 42, false));
         assert!(held.counts.is_empty());
+    }
+
+    #[test]
+    fn pause_clears_all_owners_once_and_ignores_old_releases() {
+        let mut held = Held::default();
+        assert!(held.update("a".into(), 42, true));
+        assert!(!held.update("b".into(), 42, true));
+        assert!(held.update("b".into(), 10, true));
+        let mut released = held.clear();
+        released.sort_unstable();
+        assert_eq!(released, vec![10, 42]);
+        assert!(held.clear().is_empty());
+        assert!(!held.update("a".into(), 42, false));
+        assert!(held.update("a".into(), 42, true));
     }
 
     #[test]

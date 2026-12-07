@@ -125,7 +125,7 @@ impl State {
 
     /// Renders one frame (if anything is damaged) and delivers frame callbacks.
     pub fn render_frame(&mut self) {
-        if matches!(&self.backend, Backend::Headless(backend) if backend.busy() || backend.failed()) {
+        if matches!(&self.backend, Backend::Headless(backend) if backend.busy() || backend.failed() || backend.is_suspended()) {
             // Keep dirty state while the kernel owns both scanout buffers.
             return;
         }
@@ -243,7 +243,7 @@ impl State {
 
     pub(super) fn handle_kms_event(&mut self) {
         let result = match &mut self.backend {
-            Backend::Headless(backend) if !backend.failed() => backend.receive_completion()
+            Backend::Headless(backend) if !backend.failed() && !backend.is_suspended() => backend.receive_completion()
                 .map(|completion| completion.map(|completion| (completion, backend.pending_presentation.take()))),
             _ => return,
         };
@@ -267,6 +267,10 @@ impl State {
 
     /// Writes the composited output to `path` as PNG.
     pub fn take_screenshot(&mut self, path: &Path) {
+        if matches!(&self.backend, Backend::Headless(backend) if backend.is_suspended()) {
+            warn!("screenshot skipped while native session is inactive");
+            return;
+        }
         let cursor = self.cursor_surface();
         let fullscreen = self.top_fullscreen_window();
         let scene = scene!(
