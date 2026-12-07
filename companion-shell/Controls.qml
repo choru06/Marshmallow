@@ -87,11 +87,12 @@ Item {
     function sourceName(node) {
         return node ? String(node.description || node.nickname || node.name || ("입력 장치 " + node.id)) : "";
     }
-    readonly property bool nativeOutputSelection: !!liveVolume && liveVolume.outputSelectionAvailable === true
-    readonly property bool sinkSelectionBusy: !!liveVolume && liveVolume.sinkSelectionBusy === true
-    readonly property string sinkSelectionMessage: liveVolume ? liveVolume.sinkSelectionMessage || "" : ""
-    readonly property var outputChoices: nativeOutputSelection && Array.isArray(liveVolume.outputNodes)
-        ? liveVolume.outputNodes : []
+    readonly property var outputState: stateModel.audioState || liveVolume
+    readonly property bool nativeOutputSelection: !!outputState && outputState.outputSelectionAvailable === true
+    readonly property bool sinkSelectionBusy: !!outputState && outputState.sinkSelectionBusy === true
+    readonly property string sinkSelectionMessage: outputState ? outputState.sinkSelectionMessage || "" : ""
+    readonly property var outputChoices: nativeOutputSelection && Array.isArray(outputState.outputNodes)
+        ? outputState.outputNodes : []
     property int outputChoiceRevision: 0
     onOutputChoicesChanged: outputChoiceRevision++
     readonly property var outputChoiceRows: outputChoices.map((node, index) => ({
@@ -107,7 +108,7 @@ Item {
     readonly property bool hasLiveOutputs: !!liveVolume && Array.isArray(liveVolume.outputs) && liveVolume.outputs.length > 0
     readonly property var outputs: nativeOutputSelection ? outputChoiceRows
         : hasLiveOutputs ? liveVolume.outputs : device && Array.isArray(device.sinks) ? device.sinks : []
-    readonly property var activeSinkId: nativeOutputSelection ? liveVolume.defaultSink
+    readonly property var activeSinkId: nativeOutputSelection ? outputState.defaultSink
         : liveVolume && liveVolume.defaultSink !== null && liveVolume.defaultSink !== undefined
         ? liveVolume.defaultSink : device ? device.defaultSink : null
     readonly property var activeOutput: outputs.find(output => output.id === activeSinkId) || null
@@ -2871,7 +2872,7 @@ Item {
                                 objectName: "audioOutput_" + modelData.id
                                 text: modelData.name || "출력 장치 " + modelData.id
                                 current: controls.nativeOutputSelection
-                                    ? !!controls.outputChoiceNode(modelData) && controls.outputChoiceNode(modelData) === controls.liveVolume.sink
+                                    ? !!controls.outputChoiceNode(modelData) && controls.outputChoiceNode(modelData) === controls.outputState.sink
                                     : modelData.id === controls.activeSinkId
                                 enabled: !controls.sinkSelectionBusy
                                     && (controls.nativeOutputSelection || modelData.revision !== undefined
@@ -2884,7 +2885,7 @@ Item {
                                     // A vanished native provider must not turn a stale row into a CLI write.
                                     if (controls.nativeOutputSelection || modelData.revision !== undefined) {
                                         const node = controls.outputChoiceNode(modelData);
-                                        if (node) controls.liveVolume.selectOutputNode(node);
+                                        if (node) controls.outputState.selectOutputNode(node);
                                         return;
                                     }
                                     outputPicker.expanded = false;
