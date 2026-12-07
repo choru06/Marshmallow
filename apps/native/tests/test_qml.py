@@ -182,6 +182,58 @@ class QmlTests(unittest.TestCase):
             QTest.qWait(100)
             self.assertFalse(self.warnings, self.warnings)
 
+    def test_files_copy_paste_collision_and_cancel(self):
+        from unittest.mock import patch
+        from apps.native.files_copy import CopyCancelled
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            dest = path / "Folder"
+            dest.mkdir()
+            source = path / "한글.blend"
+            source.write_bytes(b"original")
+            self.load("files", files_home=path)
+
+            def settled():
+                for _ in range(150):
+                    if not self.host.busy:
+                        break
+                    QTest.qWait(20)
+                self.assertFalse(self.host.busy)
+                QTest.qWait(50)
+
+            settled()
+            self.click("fileEntry1")
+            self.shortcut(Qt.Key.Key_C)
+            self.assertEqual(self.host.copiedName, source.name)
+            self.click("fileEntry0")
+            settled()
+            self.assertEqual(self.host.currentPath, str(dest))
+            self.click("filesPasteFile")
+            settled()
+            target = dest / source.name
+            self.assertEqual(target.read_bytes(), b"original")
+            self.assertEqual(source.read_bytes(), b"original")
+            self.click("filesPasteFile")
+            settled()
+            self.assertIn("덮어쓰지", self.host.copyMessage)
+            self.assertEqual(target.read_bytes(), b"original")
+            target.unlink()
+            self.click("filesRefresh")
+            settled()
+            def wait_for_cancel(source, expected, destination, destination_id, cancel):
+                if not cancel.wait(3):
+                    raise AssertionError("cancel not requested")
+                raise CopyCancelled()
+            with patch('apps.native.files_host.copy_file', side_effect=wait_for_cancel):
+                self.click("filesPasteFile")
+                self.assertTrue(self.host.copying)
+                self.click("filesPasteFile")
+                settled()
+            self.assertIn("취소", self.host.copyMessage)
+            self.assertFalse(target.exists())
+            self.assertEqual(source.read_bytes(), b"original")
+            self.assertFalse(self.warnings, self.warnings)
+
     def test_files_navigation_search_grid_and_failed_path(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)

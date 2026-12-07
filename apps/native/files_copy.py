@@ -1,0 +1,113 @@
+"""Cancellable regular-file copy with exclusive publication on Linux."""
+import os
+import stat
+import uuid
+from contextlib import ExitStack
+
+from .files_preview import file_identity
+
+CHUNK = 1024 * 1024
+
+
+class CopyCancelled(RuntimeError):
+    pass
+
+
+def directory_identity(info):
+    return (info.st_dev, info.st_ino, stat.S_IFMT(info.st_mode))
+
+
+def check_cancel(cancel):
+    if cancel.is_set():
+        raise CopyCancelled('copy cancelled')
+
+
+def copy_file(source, expected, destination, destination_id, cancel):
+    """Copy bytes only; return whether temporary staging was cleaned up."""
+    if not os.path.isabs(source) or not os.path.isabs(destination):
+        raise ValueError('absolute paths required')
+    name = os.path.basename(source)
+    if not name or name in ('.', '..'):
+        raise ValueError('invalid source name')
+    check_cancel(cancel)
+    with ExitStack() as stack:
+        def opened(path, flags, **kwargs):
+            fd = os.open(path, flags | os.O_CLOEXEC, **kwargs)
+            stack.callback(os.close, fd)
+            return fd
+
+        pinned = opened(source, os.O_PATH | os.O_NOFOLLOW)
+        before = os.fstat(pinned)
+        if not stat.S_ISREG(before.st_mode) or file_identity(before) != expected:
+            raise ValueError('source changed')
+        src = opened(f'/proc/self/fd/{pinned}', os.O_RDONLY | os.O_NONBLOCK)
+        if file_identity(os.fstat(src)) != expected:
+            raise ValueError('source changed')
+        dst = opened(destination, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        if directory_identity(os.fstat(dst)) != destination_id:
+            raise ValueError('destination changed')
+        # A cheap early collision check; link below is the atomic check.
+        try:
+            os.stat(name, dir_fd=dst, follow_symlinks=False)
+        except FileNotFoundError:
+            pass
+        else:
+            raise FileExistsError(name)
+        check_cancel(cancel)
+        stage_name = '.mallow-copy-' + uuid.uuid4().hex
+        os.mkdir(stage_name, mode=0o700, dir_fd=dst)
+        stage = None
+        created = False
+        published = False
+        cleaned = True
+        try:
+            stage = os.open(stage_name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=dst)
+            out = os.open('data', os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+                          0o600, dir_fd=stage)
+            created = True
+            try:
+                remaining = before.st_size
+                while remaining:
+                    check_cancel(cancel)
+                    chunk = os.read(src, min(CHUNK, remaining))
+                    if not chunk:
+                        raise ValueError('source shortened')
+                    remaining -= len(chunk)
+                    view = memoryview(chunk)
+                    while view:
+                        check_cancel(cancel)
+                        written = os.write(out, view)
+                        if written <= 0:
+                            raise OSError('short write')
+                        view = view[written:]
+                if os.read(src, 1) or file_identity(os.fstat(src)) != expected:
+                    raise ValueError('source changed')
+                os.fsync(out)
+                if (file_identity(os.fstat(src)) != expected
+                        or file_identity(os.lstat(source)) != expected
+                        or directory_identity(os.lstat(destination)) != destination_id):
+                    raise ValueError('source or destination changed')
+                check_cancel(cancel)
+                # Publish the complete inode only if the destination name is free.
+                os.link('data', name, src_dir_fd=stage, dst_dir_fd=dst, follow_symlinks=False)
+                published = True
+            finally:
+                os.close(out)
+        finally:
+            try:
+                if stage is not None and created:
+                    os.unlink('data', dir_fd=stage)
+            except OSError:
+                cleaned = False
+            finally:
+                if stage is not None:
+                    os.close(stage)
+            try:
+                os.rmdir(stage_name, dir_fd=dst)
+            except OSError:
+                cleaned = False
+            # Do not report a committed copy as failed just because staging
+            # cleanup failed; the caller can show an explicit warning.
+            if not cleaned and not published:
+                raise OSError('copy staging cleanup failed')
+        return cleaned

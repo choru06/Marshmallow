@@ -31,6 +31,12 @@ MallowWindow {
     readonly property string selectedPath: listing.currentItem ? listing.currentItem.modelData.path : ""
     readonly property bool canPreview: listing.currentItem !== null && listing.currentItem !== undefined
         && !!listing.currentItem.modelData.previewKind && !host.busy && !host.previewBusy
+    readonly property bool copyActionsReady: !host.busy && !host.previewBusy
+        && !previewDialog.visible && !showingCompactPlaces
+    readonly property bool canCopyFile: copyActionsReady && !!listing.currentItem
+        && listing.currentItem.modelData.kind === "file"
+    readonly property bool canPasteFile: copyActionsReady && host.copiedName.length > 0
+        && host.copyDestinationReady
     function showPreview() {
         if (canPreview && !previewDialog.visible && host.requestPreview(selectedPath)) {
             previewDialog.targetPath = selectedPath
@@ -149,6 +155,8 @@ MallowWindow {
     Shortcut { sequence: "Alt+Left"; enabled: !previewDialog.visible && !root.host.busy && root.host.canBack; onActivated: root.host.goBack() }
     Shortcut { sequence: "Alt+Right"; enabled: !previewDialog.visible && !root.host.busy && root.host.canForward; onActivated: root.host.goForward() }
     Shortcut { sequence: "Alt+Up"; enabled: !previewDialog.visible && !root.host.busy && root.host.canUp; onActivated: root.host.goUp() }
+    Shortcut { sequence: "Ctrl+C"; enabled: listing.activeFocus && root.canCopyFile; onActivated: root.host.copyEntry(root.selectedPath) }
+    Shortcut { sequence: "Ctrl+V"; enabled: listing.activeFocus && root.canPasteFile; onActivated: root.host.pasteEntry() }
     Shortcut { sequence: "F5"; enabled: !previewDialog.visible && !root.host.busy; onActivated: root.host.refreshFiles() }
 
     ColumnLayout {
@@ -439,6 +447,47 @@ MallowWindow {
                         visible: root.host.limited || root.host.skipped > 0
                         text: (root.host.limited ? qsTr("최대 5,000개 항목만 조회했습니다. ") : "")
                             + (root.host.skipped ? qsTr("%1개 항목을 표시하지 못했습니다.").arg(root.host.skipped) : "")
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 4
+                        MallowButton {
+                            objectName: "filesCopyFile"
+                            theme: root.theme
+                            Layout.fillWidth: true
+                            text: qsTr("파일 복사")
+                            Accessible.description: qsTr("목록에서 Ctrl+C")
+                            enabled: root.canCopyFile
+                            onClicked: root.host.copyEntry(root.selectedPath)
+                        }
+                        MallowButton {
+                            objectName: "filesPasteFile"
+                            theme: root.theme
+                            Layout.fillWidth: true
+                            text: root.host.copying ? qsTr("복사 취소") : qsTr("붙여넣기")
+                            Accessible.description: root.host.copying ? qsTr("진행 중인 복사 취소 요청") : qsTr("목록에서 Ctrl+V")
+                            enabled: root.host.copying ? !root.host.copyCancelPending : root.canPasteFile
+                            onClicked: {
+                                if (root.host.copying) root.host.cancelCopy()
+                                else root.host.pasteEntry()
+                            }
+                        }
+                    }
+                    MallowLabel {
+                        theme: root.theme
+                        Layout.fillWidth: true
+                        visible: root.host.copiedName.length > 0
+                        text: qsTr("복사 대상: %1").arg(root.host.copiedName)
+                        wrapMode: Text.NoWrap
+                        elide: Text.ElideMiddle
+                    }
+                    MallowLabel {
+                        objectName: "filesCopyMessage"
+                        theme: root.theme
+                        Layout.fillWidth: true
+                        visible: root.host.copyMessage.length > 0
+                        text: root.host.copyMessage
+                        Accessible.role: Accessible.AlertMessage
                     }
                     GridView {
                         id: listing

@@ -1,5 +1,7 @@
 """Qt host for the read-only file browser; one scan runs outside the UI thread."""
+import errno
 from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 from pathlib import Path
 
 from PySide6.QtCore import Property, Signal, Slot, QTimer
@@ -7,6 +9,7 @@ from PySide6.QtGui import QGuiApplication
 
 from .host import AppHost
 from .files import scan_directory, filter_rows
+from .files_copy import copy_file, CopyCancelled
 from .files_image_preview import load_preview
 from .files_places import PlacesStore, places_path
 
@@ -17,6 +20,7 @@ class FilesHost(AppHost):
     busyChanged = Signal()
     previewChanged = Signal()
     placesChanged = Signal()
+    copyChanged = Signal()
 
     def __init__(self, *args, files_home=None, favorites_path=None, **kwargs):
         super().__init__(*args, **kwargs)
@@ -31,6 +35,9 @@ class FilesHost(AppHost):
         self._closed = False
         self._future = None
         self._action = ''
+        self._copy_source = None
+        self._copy_cancel = Event()
+        self._copy_message = ''
         self._preview = {}
         self._preview_future = None
         self._preview_wanted = False
@@ -150,6 +157,9 @@ class FilesHost(AppHost):
             return
         future, self._future = self._future, None
         self._poll.stop()
+        if self._action == 'copy-file':
+            self._finish_copy(future)
+            return
         try:
             result = future.result()
         except (OSError, ValueError, RuntimeError):
@@ -210,6 +220,84 @@ class FilesHost(AppHost):
             self._query, self._hidden = query, hidden
             self._rows = filter_rows(self._snapshot['rows'], query, hidden)
             self.snapshotChanged.emit()
+
+    @Property(str, notify=copyChanged)
+    def copiedName(self):
+        return Path(self._copy_source[0]).name if self._copy_source else ''
+
+    @Property(str, notify=copyChanged)
+    def copyMessage(self):
+        return self._copy_message
+
+    @Property(bool, notify=busyChanged)
+    def copying(self):
+        return self.busy and self._action == 'copy-file'
+
+    @Property(bool, notify=copyChanged)
+    def copyCancelPending(self):
+        return self._copy_cancel.is_set()
+
+    @Property(bool, notify=snapshotChanged)
+    def copyDestinationReady(self):
+        return bool(self._snapshot.get('copyDirectoryIdentity'))
+
+    def _set_copy_message(self, message):
+        self._copy_message = message
+        self.copyChanged.emit()
+
+    @Slot(str, result=bool)
+    def copyEntry(self, path):
+        if self._closed or self.busy or self.previewBusy or self._preview:
+            return False
+        expected = self._snapshot.get('identities', {}).get(path)
+        if expected is None or not any(row['path'] == path and row['kind'] == 'file'
+                                       for row in self._rows):
+            return False
+        self._copy_source = (path, expected)
+        self._set_copy_message('복사할 파일을 선택했습니다. 대상 폴더에서 붙여넣으세요.')
+        return True
+
+    @Slot(result=bool)
+    def pasteEntry(self):
+        if (self._closed or self.busy or self.previewBusy or self._preview
+                or not self._copy_source or not self.copyDestinationReady):
+            return False
+        source, expected = self._copy_source
+        self._copy_cancel = Event()
+        self._action = 'copy-file'
+        self._future = self._pool.submit(copy_file, source, expected, self.currentPath,
+                                         self._snapshot['copyDirectoryIdentity'], self._copy_cancel)
+        self._set_copy_message('파일을 복사하는 중…')
+        self.busyChanged.emit()
+        self._poll.start()
+        return True
+
+    @Slot()
+    def cancelCopy(self):
+        if self.copying and not self.copyCancelPending:
+            self._copy_cancel.set()
+            self._set_copy_message('복사 취소를 요청했습니다…')
+
+    def _finish_copy(self, future):
+        self._copy_cancel.clear()
+        try:
+            cleaned = future.result()
+        except CopyCancelled:
+            self._set_copy_message('복사를 취소했습니다. 원본은 그대로입니다.')
+        except FileExistsError:
+            self._set_copy_message('같은 이름이 이미 있습니다. 덮어쓰지 않았습니다.')
+        except (OSError, ValueError, RuntimeError) as error:
+            if isinstance(error, OSError) and error.errno == errno.ENOSPC:
+                self._set_copy_message('저장 공간이 부족합니다. 원본은 그대로입니다.')
+            else:
+                self._set_copy_message('복사하지 못했습니다. 파일 상태, 권한 및 저장소를 확인하세요.')
+        else:
+            self._set_copy_message('파일을 복사했습니다.' if cleaned else
+                                   '파일을 복사했지만 임시 데이터 정리가 필요합니다.')
+            self._snapshot['copyDirectoryIdentity'] = None
+            self._start(self.currentPath, 'refresh')
+            return
+        self.busyChanged.emit()
 
     @Slot(str)
     def activateEntry(self, path):
@@ -280,6 +368,7 @@ class FilesHost(AppHost):
             self._poll.stop()
             self._preview_poll.stop()
             self.cancelPreview()
+            self._copy_cancel.set()
             self._pool.shutdown(wait=False, cancel_futures=True)
 
     def wait_for_scan(self):
