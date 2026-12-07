@@ -92,8 +92,11 @@ impl CompositorHandler for State {
                 self.prepare_close_snapshot(&window);
             }
         } else {
-            // A newer client commit makes an explicit close capture stale.
-            self.discard_prepared_close(surface);
+            // A newer client commit, including a subsurface, makes an
+            // explicit close capture stale.
+            let mut root = surface.clone();
+            while let Some(parent) = get_parent(&root) { root = parent; }
+            self.discard_prepared_close(&root);
         }
         on_commit_buffer_handler::<Self>(surface);
         if !is_sync_subsurface(surface) {

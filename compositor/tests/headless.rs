@@ -1122,6 +1122,52 @@ fn minimized_window_stays_hidden_after_fullscreen_request() {
 }
 
 #[test]
+fn close_snapshot_null_commit_retracts_membership_and_remap_does_not_leave_stale_content() {
+    let dir = std::env::temp_dir().join(format!("mm-close-snapshot-{}-{}", std::process::id(), NEXT_ID.fetch_add(1, Ordering::SeqCst)));
+    fs::create_dir_all(&dir).expect("snapshot dir");
+    let config = dir.join("config.toml");
+    let path = dir.join("snapshot.png");
+    fs::write(&config, "window_animation_ms = 500\n").expect("snapshot config");
+    let compositor = Compositor::start(&["--config", config.to_str().unwrap(),
+        "--screenshot", path.to_str().unwrap(), "--screenshot-after", "4"]);
+    let (_connection, mut queue, mut client) = compositor.connect();
+    let qh = queue.handle();
+    let window = create_toplevel(&client, &qh, "snapshot red");
+    map_toplevel(&mut queue, &mut client, &window, (400, 300), 0xff_ff_00_00);
+    wait_until(&mut queue, &mut client, "initial snapshot window", |c| {
+        c.membership_rows.len() == 1 && c.keyboard_focus.as_ref() == Some(&window.surface)
+    });
+    window.surface.attach(None, 0, 0);
+    window.surface.commit();
+    wait_until(&mut queue, &mut client, "null commit unmaps immediately", |c| {
+        c.membership_rows.is_empty() && c.keyboard_focus.is_none()
+    });
+    // Remap the same toplevel while an outgoing snapshot may still exist.
+    map_toplevel(&mut queue, &mut client, &window, (400, 300), 0xff_00_ff_00);
+    wait_until(&mut queue, &mut client, "remapped green", |c| {
+        c.membership_rows.len() == 1 && c.keyboard_focus.as_ref() == Some(&window.surface)
+    });
+    assert!(!path.exists(), "capture must follow remap");
+    let deadline = Instant::now() + TIMEOUT;
+    while !path.exists() {
+        assert!(Instant::now() < deadline, "snapshot screenshot missing");
+        queue.roundtrip(&mut client).expect("snapshot roundtrip");
+        thread::sleep(Duration::from_millis(50));
+    }
+    thread::sleep(Duration::from_millis(200));
+    let image = read_png(&path);
+    assert_eq!(image.pixel(image.width / 2, image.height / 2), [0, 255, 0, 255]);
+    for y in (0..image.height).step_by(17) {
+        for x in (0..image.width).step_by(17) {
+            let pixel = image.pixel(x, y);
+            assert!(!(pixel[0] > 150 && pixel[1] < 40 && pixel[2] < 40));
+        }
+    }
+    drop(compositor);
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
 fn lifecycle_fade_drops_minimized_and_destroyed_windows_after_transition() {
     let dir = std::env::temp_dir().join(format!("mm-lifecycle-fade-{}-{}", std::process::id(), NEXT_ID.fetch_add(1, Ordering::SeqCst)));
     fs::create_dir_all(&dir).expect("fade dir");

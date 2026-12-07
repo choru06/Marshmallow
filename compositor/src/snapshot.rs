@@ -6,7 +6,7 @@
 use smithay::{
     backend::{allocator::Fourcc, renderer::{
         damage::OutputDamageTracker,
-        element::{surface::WaylandSurfaceRenderElement, texture::{TextureBuffer, TextureRenderElement}, AsRenderElements, Kind},
+        element::{surface::WaylandSurfaceRenderElement, texture::{TextureBuffer, TextureRenderElement}, AsRenderElements, Kind, RenderElement},
         gles::{GlesRenderer, GlesTexture},
         pixman::{PixmanRenderer, PixmanTexture},
         Color32F, ImportAll, Offscreen, Renderer, Texture,
@@ -67,13 +67,22 @@ where
         origin.y.checked_neg().ok_or("snapshot y overflow")?).into();
     let elements = window.render_elements::<WaylandSurfaceRenderElement<R>>(renderer, location, Scale::from(1.0), 1.0);
     if elements.is_empty() { return Err("no live surface to capture".into()); }
-    let physical = size.to_physical(1);
+    render_snapshot_target(renderer, size, &elements)
+}
+
+fn render_snapshot_target<R, T, E>(renderer: &mut R, size: Size<i32, Logical>, elements: &[E]) -> Result<T, String>
+where
+    R: Renderer + Offscreen<T>,
+    E: RenderElement<R>,
+{
+    if !snapshot_size_allowed(size) { return Err("close texture exceeds budget".into()); }
+    let physical: Size<i32, Physical> = (size.w, size.h).into();
     let mut target = renderer.create_buffer(Fourcc::Abgr8888, size.to_buffer(1, Transform::Normal))
         .map_err(|err| err.to_string())?;
     {
         let mut framebuffer = renderer.bind(&mut target).map_err(|err| err.to_string())?;
         let mut tracker = OutputDamageTracker::new(physical, 1.0, Transform::Normal);
-        let result = tracker.render_output(renderer, &mut framebuffer, 0, &elements, Color32F::new(0.0, 0.0, 0.0, 0.0))
+        let result = tracker.render_output(renderer, &mut framebuffer, 0, elements, Color32F::new(0.0, 0.0, 0.0, 0.0))
             .map_err(|err| format!("{err:?}"))?;
         // Complete sampling before the original client can release/reuse
         // its buffers. The new target has independent storage.
@@ -132,6 +141,40 @@ mod tests {
         assert!(!snapshot_size_allowed((i32::MAX, i32::MAX).into()));
         assert!(!snapshot_size_allowed((0, 10).into()));
         assert!(!snapshot_size_allowed((-1, 10).into()));
+    }
+
+    #[test]
+    fn pixman_snapshot_renders_independent_content_with_alpha_and_scale() {
+        use smithay::backend::renderer::{element::{solid::SolidColorRenderElement, Id}, utils::CommitCounter, ExportMem};
+        let mut renderer = PixmanRenderer::new().unwrap();
+        let size: Size<i32, Logical> = (40, 20).into();
+        let image: Image<'static, 'static> = {
+            let elements = [
+                SolidColorRenderElement::new(Id::new(), Rectangle::new((0, 0).into(), (20, 20).into()),
+                    CommitCounter::default(), Color32F::new(1.0, 0.0, 0.0, 1.0), Kind::Unspecified),
+                SolidColorRenderElement::new(Id::new(), Rectangle::new((20, 0).into(), (20, 20).into()),
+                    CommitCounter::default(), Color32F::new(0.0, 0.0, 1.0, 1.0), Kind::Unspecified),
+            ];
+            render_snapshot_target(&mut renderer, size, &elements).unwrap()
+        }; // source elements are gone
+        let texture = CloseTexture::Pixman(TextureBuffer::from_texture(&renderer, PixmanTexture::from(image), 1, Transform::Normal, None));
+        let frame = CloseFrame { texture, rect: Rectangle::new((10, 5).into(), (32, 16).into()), alpha: 0.5 };
+        let element = renderer.close_element(&frame, Scale::from(1.0)).unwrap();
+        let mut output: Image<'static, 'static> = renderer.create_buffer(Fourcc::Abgr8888, (64, 32).into()).unwrap();
+        let mapping = {
+            let mut framebuffer = renderer.bind(&mut output).unwrap();
+            let mut tracker = OutputDamageTracker::new((64, 32), 1.0, Transform::Normal);
+            tracker.render_output(&mut renderer, &mut framebuffer, 0, &[element], Color32F::new(0.0, 0.0, 0.0, 1.0)).unwrap();
+            renderer.copy_framebuffer(&framebuffer, Rectangle::from_size((64, 32).into()), Fourcc::Abgr8888).unwrap()
+        };
+        let bytes = renderer.map_texture(&mapping).unwrap();
+        let pixel = |x: usize, y: usize| &bytes[(y * 64 + x) * 4..(y * 64 + x + 1) * 4];
+        let red = pixel(15, 10);
+        let blue = pixel(35, 10);
+        assert!((126..=129).contains(&red[0]) && red[1] == 0 && red[2] == 0);
+        assert!((126..=129).contains(&blue[2]) && blue[0] == 0 && blue[1] == 0);
+        assert_eq!(pixel(5, 10), &[0, 0, 0, 255]);
+        assert_eq!(pixel(45, 10), &[0, 0, 0, 255]);
     }
 
     #[test]
