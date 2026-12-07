@@ -107,6 +107,24 @@ class NotesStore:
             raise
 
     def _initialize(self):
+        # An already-current database needs no write reservation or header
+        # update. Verify the full schema in a consistent read transaction.
+        # A concurrent writer may hold a reserved lock while we open.
+        self.db.execute("BEGIN")
+        try:
+            current = self.db.execute("PRAGMA user_version").fetchone()[0] == 3
+            if current:
+                self._verify_schema(SCHEMA_V3)
+                self.db.execute("SELECT id,title,body,revision,updated,trashed,pinned,tags FROM notes LIMIT 0")
+            self.db.execute("COMMIT")
+        except BaseException:
+            self.db.execute("ROLLBACK")
+            raise
+        if current:
+            return
+
+        # Re-read the version after acquiring the write reservation: another
+        # connection might have initialized or migrated the database meanwhile.
         self.db.execute("BEGIN IMMEDIATE")
         try:
             version = self.db.execute("PRAGMA user_version").fetchone()[0]
@@ -124,7 +142,8 @@ class NotesStore:
             elif version != 3:
                 raise NotesError("unsupported-schema")
             self._verify_schema(SCHEMA_V3)
-            self.db.execute("PRAGMA user_version=3")
+            if version != 3:
+                self.db.execute("PRAGMA user_version=3")
             self.db.execute("SELECT id,title,body,revision,updated,trashed,pinned,tags FROM notes LIMIT 0")
             self.db.execute("COMMIT")
         except BaseException:

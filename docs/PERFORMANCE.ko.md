@@ -780,3 +780,24 @@ UI용 행은 매번 새로 만들며 현재 선택 토큰, UID, pidfd 지원 및
 ```sh
 QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software python3 -B -m unittest apps.native.tests.test_qml.QmlTests.test_process_view_reuses_raw_rows_but_not_action_metadata -v
 ```
+
+
+## 메모 앱의 기존 SQLite 저장소 재개방
+
+현재 스키마(version 3)의 저장소는 읽기 트랜잭션 안에서 전체 스키마와 컬럼
+검증을 수행하고, 불필요한 쓰기 예약과 user_version 재기록을 생략한다.
+신규/이전 스키마는 기존의 쓰기 트랜잭션으로 생성·마이그레이션하고
+잠금을 획득한 뒤 버전을 다시 읽어 동시 마이그레이션에 대응한다.
+파일 권한, 스키마 변조 검사, 트랜잭션 및 데이터 보존 정책은 유지한다.
+
+실제 임시 SQLite 파일에서 기존/신규 초기화 함수와 같은 본문을 사용해
+100회 재개방을 7회 교차 측정한 중앙값은 2.1079→0.1918ms(약 10.99배).
+다른 연결이 BEGIN IMMEDIATE 및 미커밋 변경을 유지할 때 기존 경로는
+database is locked, 새 경로는 마지막 커밋 내용을 정상 조회했다.
+신규·v1·v2·v3·미지원 v42 및 변조 스키마 검증을 확인했다.
+파일시스템/SQLite 설정에 따라 수치는 달라지며 Qt 첫 화면, 실제 앱
+전체 로딩 및 저장 작업의 개선 수치가 아니다.
+
+```sh
+python3 -B -m unittest discover -s apps/native/tests -p test_notes.py -v
+```

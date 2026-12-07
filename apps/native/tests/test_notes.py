@@ -250,6 +250,28 @@ class NotesTests(unittest.TestCase):
             with self.assertRaisesRegex(NotesError, "invalid-value"):
                 other.set_pinned(note["id"], 3, 1)
 
+    def test_current_schema_reopens_without_writing_database(self):
+        note = self.store.save("", 0, "title", "body")
+        # An explicit old mtime makes even a fast redundant write observable.
+        os.utime(self.path, ns=(1_000_000_000, 1_000_000_000))
+        before = self.path.stat().st_mtime_ns
+        with closing(NotesStore(self.path)) as reopened:
+            self.assertEqual(reopened.get(note["id"]), note)
+            self.assertFalse(reopened.db.in_transaction)
+        self.assertEqual(self.path.stat().st_mtime_ns, before)
+
+    def test_current_schema_opens_during_reserved_writer(self):
+        note = self.store.save("", 0, "committed", "body")
+        self.store.db.execute("BEGIN IMMEDIATE")
+        try:
+            self.store.db.execute("UPDATE notes SET title=? WHERE id=?", ("uncommitted", note["id"]))
+            with closing(NotesStore(self.path)) as reopened:
+                self.assertEqual(reopened.get(note["id"]), note)
+                self.assertFalse(reopened.db.in_transaction)
+        finally:
+            self.store.db.execute("ROLLBACK")
+        self.assertEqual(self.store.get(note["id"]), note)
+
     def test_migrates_verified_v1_and_rejects_tampered_v1(self):
         for tampered in (False, True):
             path = Path(self.temp.name) / ("bad.sqlite3" if tampered else "old.sqlite3")
