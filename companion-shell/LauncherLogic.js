@@ -387,7 +387,7 @@ var settingPages = [
     {id:"display", name:"화면 설정", keywords:["화면","배율","모니터","display","screen","scale","rotation"], page:"controls", hint:"제어 센터 · 화면"},
     {id:"sound", name:"소리와 마이크", keywords:["음량","볼륨","음소거","오디오","마이크","volume","audio","sound","microphone"], page:"controls", hint:"제어 센터 · 소리", focusTarget:"volumeSlider"},
     {id:"network", name:"인터넷과 Wi-Fi", keywords:["네트워크","무선","와이파이","wifi","wi-fi","network","internet"], page:"controls", hint:"제어 센터 · 인터넷", focusTarget:"wifiToggle"},
-    {id:"network-addresses", name:"네트워크 정보", keywords:["IP 주소","IPv4","IPv6","유선 연결","랜 주소","ip address","ethernet","network details"], page:"controls", hint:"제어 센터 · 네트워크 정보", focusTarget:"networkInfoToggle"},
+    {id:"network-addresses", name:"네트워크 정보", keywords:["IP 주소","IPv4","IPv6","유선 연결","랜 주소","ip address","ethernet","network details","게이트웨이","기본 게이트웨이","기본 경로","DNS","DNS 서버","default gateway","default route","nameserver"], page:"controls", hint:"제어 센터 · 네트워크 정보", focusTarget:"networkInfoToggle"},
     {id:"bluetooth", name:"블루투스", keywords:["블루투스","이어폰","bluetooth"], page:"controls", hint:"제어 센터 · 블루투스", focusTarget:"bluetoothToggle"},
     {id:"appearance", name:"테마와 색상", keywords:["모양","테마","색상","다크 모드","밝은 모드","강조색","theme","color","appearance","dark mode","light mode","accent"], page:"appearance", section:"appearance", hint:"모양 · 테마 공방"},
     {id:"materials", name:"재질과 장식", keywords:["재질","토핑","광택","질감","효과","material","texture","effect"], page:"appearance", section:"appearance", hint:"모양 · 직접 조합"},
