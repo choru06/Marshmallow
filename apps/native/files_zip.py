@@ -118,8 +118,10 @@ def _transfer(src, dst, size, cancel, report):
     check_cancel(cancel)
 
 
-def create_zip(source, expected, destination, destination_id, name, cancel, progress=None):
+def create_zip(source, expected, destination, destination_id, name, cancel, progress=None, *, compression=zipfile.ZIP_DEFLATED):
     """Create a conventional ZIP from one scanned file or directory."""
+    if compression not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+        raise ValueError('unsupported compression')
     if not os.path.isabs(source) or not name.lower().endswith('.zip'):
         raise ValueError('absolute source and ZIP name required')
     root_name = _component(os.path.basename(source))
@@ -152,7 +154,7 @@ def create_zip(source, expected, destination, destination_id, name, cancel, prog
             done = 0
             with open(target, 'x+b') as out:
                 os.fchmod(out.fileno(), 0o600)
-                with zipfile.ZipFile(out, 'w', compression=zipfile.ZIP_DEFLATED, allowZip64=False) as archive:
+                with zipfile.ZipFile(out, 'w', compression=compression, allowZip64=False) as archive:
                     for relative, is_dir, identity in plan:
                         check_cancel(cancel)
                         arcname = root_name + ('/' + relative if relative else '')
@@ -162,7 +164,7 @@ def create_zip(source, expected, destination, destination_id, name, cancel, prog
                         if is_dir:
                             archive.writestr(info, b'')
                             continue
-                        info.compress_type = zipfile.ZIP_DEFLATED
+                        info.compress_type = compression
                         info.file_size = identity[3]
                         path = f'/proc/self/fd/{pinned}/{relative}' if folder else source
                         with _source(path, identity) as item:

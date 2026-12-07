@@ -1,0 +1,232 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import QtQuick.Dialogs as NativeDialogs
+import Marshmallow.Kit 1.0
+
+MallowWindow {
+    id: root
+    title: qsTr("마시멜로 압축")
+    width: 900
+    height: 720
+    minimumHeight: 540
+    readonly property bool creating: host.archiveMode === "create"
+    readonly property var catalog: host.archiveCatalog
+    function bytes(value) {
+        let number = Math.max(0, Number(value) || 0)
+        const units = ["B", "KiB", "MiB", "GiB"]
+        let index = 0
+        while (number >= 1024 && index < units.length-1) { number /= 1024; index += 1 }
+        return number.toFixed(index ? 1 : 0) + " " + units[index]
+    }
+    function suggestName() {
+        const path = host.archiveSource
+        if (path) {
+            const name = path.split("/").pop()
+            output.text = creating ? name + ".zip" : name.replace(/\.zip$/i, "") + "-extracted"
+        } else output.clear()
+    }
+    NativeDialogs.FileDialog {
+        id: sourceDialog
+        title: root.creating ? qsTr("원본 파일 선택") : qsTr("ZIP 선택")
+        nameFilters: root.creating ? [qsTr("모든 파일 (*)")] : [qsTr("ZIP (*.zip *.ZIP)")]
+        onAccepted: { root.host.chooseArchiveSource(selectedFile); root.suggestName() }
+    }
+    NativeDialogs.FolderDialog {
+        id: sourceFolder
+        title: qsTr("압축할 폴더 선택")
+        onAccepted: { root.host.chooseArchiveSource(selectedFolder); root.suggestName() }
+    }
+    NativeDialogs.FolderDialog {
+        id: destinationDialog
+        title: qsTr("결과를 저장할 폴더 선택")
+        onAccepted: root.host.chooseArchiveDestination(selectedFolder)
+    }
+    Shortcut {
+        sequence: StandardKey.Open
+        enabled: !root.host.archiveBusy && !sourceDialog.visible && !sourceFolder.visible && !destinationDialog.visible
+        onActivated: sourceDialog.open()
+    }
+    MallowConfirmDialog {
+        id: confirm
+        parent: Overlay.overlay
+        theme: root.theme
+        width: Math.min(460, parent.width-24)
+        title: root.creating ? qsTr("새 ZIP 생성") : qsTr("새 폴더로 압축 해제")
+        message: qsTr("대상 폴더에 새 항목을 만듭니다. 기존 항목과 원본은 변경하지 않습니다.")
+        confirmationText: qsTr("실행")
+        onAccepted: root.host.runArchive(output.text, stored.checked)
+    }
+    ColumnLayout {
+        anchors.fill: parent
+        anchors.margins: 10
+        spacing: 6
+        RowLayout {
+            Layout.fillWidth: true
+            MallowButton {
+                theme: root.theme
+                objectName: "archiveCreate"
+                Layout.fillWidth: true
+                primary: root.creating
+                text: qsTr("압축 생성")
+                enabled: !root.host.archiveBusy
+                onClicked: { root.host.setArchiveMode("create"); root.suggestName() }
+            }
+            MallowButton {
+                theme: root.theme
+                objectName: "archiveExtract"
+                Layout.fillWidth: true
+                primary: !root.creating
+                text: qsTr("내용 · 해제")
+                enabled: !root.host.archiveBusy
+                onClicked: { root.host.setArchiveMode("extract"); root.suggestName() }
+            }
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            MallowLabel {
+                theme: root.theme
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                text: root.host.archiveSource || qsTr("원본 선택")
+                wrapMode: Text.NoWrap
+                elide: Text.ElideMiddle
+            }
+            MallowButton {
+                theme: root.theme
+                text: root.creating ? qsTr("파일") : qsTr("ZIP")
+                enabled: !root.host.archiveBusy
+                onClicked: sourceDialog.open()
+            }
+            MallowButton {
+                theme: root.theme
+                visible: root.creating
+                text: qsTr("폴더")
+                enabled: !root.host.archiveBusy
+                onClicked: sourceFolder.open()
+            }
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            MallowLabel {
+                theme: root.theme
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                text: root.host.archiveDestination || qsTr("저장 대상 선택")
+                wrapMode: Text.NoWrap
+                elide: Text.ElideMiddle
+            }
+            MallowButton {
+                theme: root.theme
+                text: qsTr("저장 위치")
+                enabled: !root.host.archiveBusy
+                onClicked: destinationDialog.open()
+            }
+        }
+        MallowField {
+            id: output
+            theme: root.theme
+            objectName: "archiveOutput"
+            Layout.fillWidth: true
+            maximumLength: 255
+            placeholderText: root.creating ? qsTr("출력 이름.zip") : qsTr("새 폴더 이름")
+            Accessible.name: placeholderText
+            enabled: !root.host.archiveBusy
+        }
+        MallowSwitch {
+            id: stored
+            theme: root.theme
+            visible: root.creating
+            enabled: !root.host.archiveBusy
+            text: qsTr("무압축 저장 (끄면 Deflate)")
+            Layout.fillWidth: true
+        }
+        MallowLabel {
+            theme: root.theme
+            Layout.fillWidth: true
+            text: root.creating ? qsTr("일반 ZIP · 단일 파일 또는 폴더 · 최대 2GiB")
+                : qsTr("%1개 항목 · 원본 크기 %2 · 압축 크기 %3").arg(root.catalog.count || 0)
+                    .arg(root.bytes(root.catalog.total)).arg(root.bytes(root.catalog.packed))
+        }
+        ListView {
+            id: list
+            objectName: "archiveRows"
+            visible: !root.creating
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            Layout.minimumHeight: 80
+            model: root.catalog.rows || []
+            clip: true
+            spacing: 3
+            reuseItems: true
+            ScrollBar.vertical: ScrollBar {}
+            delegate: ColumnLayout {
+                required property var modelData
+                width: list.width
+                height: Math.max(48, implicitHeight)
+                spacing: 2
+                MallowLabel {
+                    theme: root.theme
+                    Layout.fillWidth: true
+                    text: (modelData.directory ? "▸ " : "") + modelData.name
+                    wrapMode: Text.NoWrap
+                    elide: Text.ElideMiddle
+                    Accessible.name: modelData.name
+                }
+                MallowLabel {
+                    theme: root.theme
+                    Layout.fillWidth: true
+                    font.pixelSize: root.theme.caption
+                    text: modelData.method + " · " + root.bytes(modelData.size) + " → " + root.bytes(modelData.packed)
+                    wrapMode: Text.NoWrap
+                    elide: Text.ElideRight
+                }
+            }
+        }
+        Item { visible: root.creating; Layout.fillHeight: true }
+        MallowLabel {
+            theme: root.theme
+            Layout.fillWidth: true
+            text: root.host.archiveStatus
+            visible: text.length > 0
+            textFormat: Text.PlainText
+            objectName: "archiveStatus"
+            maximumLineCount: 3
+            elide: Text.ElideRight
+        }
+        ProgressBar {
+            Layout.fillWidth: true
+            visible: root.host.archiveBusy
+            indeterminate: !root.host.archiveDeterminate
+            from: 0
+            to: 1
+            value: root.host.archiveProgress
+            Accessible.name: qsTr("작업 진행률")
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            MallowButton {
+                theme: root.theme
+                objectName: "archiveRun"
+                primary: true
+                Layout.fillWidth: true
+                text: root.creating ? qsTr("압축") : qsTr("해제")
+                enabled: root.host.archiveReady && output.text.length > 0 && !output.inputMethodComposing
+                onClicked: confirm.open()
+            }
+            MallowButton {
+                theme: root.theme
+                text: qsTr("중단")
+                Layout.fillWidth: true
+                enabled: root.host.archiveBusy
+                onClicked: root.host.cancelArchive()
+            }
+        }
+        MallowLabel {
+            theme: root.theme
+            Layout.fillWidth: true
+            font.pixelSize: root.theme.caption
+            text: qsTr("기존 파일 덮어쓰기 없음 · 암호화 및 ZIP64 미지원")
+        }
+    }
+}

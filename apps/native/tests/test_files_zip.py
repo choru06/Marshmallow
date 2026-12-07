@@ -42,6 +42,14 @@ class ZipTests(unittest.TestCase):
             for name, value in entries:
                 archive.writestr(name, value)
 
+    def test_stored_creation(self):
+        self.assertTrue(create_zip(str(self.source), entry_identity(self.source.lstat()), str(self.dest),
+                                   directory_identity(self.dest.stat()), self.archive.name, self.cancel,
+                                   compression=zipfile.ZIP_STORED))
+        with zipfile.ZipFile(self.archive) as archive:
+            self.assertTrue(all(i.compress_type == zipfile.ZIP_STORED for i in archive.infolist()))
+        self.assertTrue(self.extract())
+
     def test_project_round_trip(self):
         reports = []
         self.assertTrue(self.create(lambda done, total: reports.append((done, total))))
