@@ -42,7 +42,10 @@ Item {
     // A stationary contact shadow gets wider and softer as the body rises.
     function shadowPose(lift, scaleX) {
         const altitude = Math.max(0, Math.min(1, lift / 12));
-        return {width: 68 * Math.max(0.85, Math.min(1.12, scaleX)) * (1 + 0.08 * altitude),
+        // Compression broadens the contact patch; airborne elongation must
+        // not narrow a shadow that is supposed to diffuse with altitude.
+        const compression = Math.max(0, Math.min(0.12, scaleX - 1));
+        return {width: 68 * (1 + 0.08 * altitude + 0.5 * compression),
             opacity: 0.55 - 0.30 * altitude};
     }
     readonly property var contactPose: shadowPose(lift, bodyScaleX)

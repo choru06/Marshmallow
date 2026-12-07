@@ -161,6 +161,7 @@ Item {
             tryVerify(() => mascot.lift > 1, 2000);
             fuzzyCompare(shadow.mapToItem(root, shadow.width / 2, shadow.height).y, ground.y, 0.001);
             verify(shadow.opacity < 0.55);
+            verify(shadow.width > 68, "the airborne shadow diffuses outward");
             tryCompare(mascot, "celebrating", false, 3000);
             compare(mascot.lift, 0);
             fuzzyCompare(shadow.opacity, 0.55, 0.001);
