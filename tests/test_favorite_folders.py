@@ -143,9 +143,32 @@ class FavoriteFolderTests(unittest.TestCase):
         hit = self.make_file('B/item.png')
         with patch.object(favorites, 'SEARCH_SCAN', 6):
             value = favorites.search_all([str(self.root / 'A'), str(hit.parent)], 'ext:png')
-        self.assertEqual(len(value['rows']), 4)
+        self.assertEqual(len(value['rows']), 6)
         self.assertIn(str(hit), [row['path'] for row in value['rows']])
         self.assertTrue(value['limited'])
+
+    def test_all_search_reuses_empty_and_unavailable_root_budget(self):
+        from unittest.mock import patch
+        empty = self.root / 'Empty'
+        empty.mkdir()
+        hits = [self.make_file(f'Work/model-{i}.blend') for i in range(6)]
+        with patch.object(favorites, 'SEARCH_SCAN', 6):
+            value = favorites.search_all([str(empty), str(self.root / 'Missing'),
+                                          str(hits[0].parent)], 'ext:blend')
+        self.assertEqual([row['path'] for row in value['rows']], list(map(str, hits)))
+        self.assertEqual(value['failedRoots'], 1)
+        self.assertTrue(value['limited'])
+
+    def test_all_search_exact_budget_and_empty_root_are_complete(self):
+        from unittest.mock import patch
+        empty = self.root / 'Empty'
+        empty.mkdir()
+        hits = [self.make_file(f'Work/model-{i}.blend') for i in range(6)]
+        with patch.object(favorites, 'SEARCH_SCAN', 6):
+            value = favorites.search_all([str(empty), str(hits[0].parent)], 'ext:blend')
+        self.assertEqual([row['path'] for row in value['rows']], list(map(str, hits)))
+        self.assertFalse(value['limited'])
+        self.assertEqual(value['failedRoots'], 0)
 
     def test_all_search_unavailable_root_is_reported_without_losing_results(self):
         hit = self.make_file('Work/캐릭터 모델.blend')
