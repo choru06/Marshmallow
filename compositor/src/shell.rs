@@ -967,6 +967,7 @@ impl State {
             return None;
         }
         let mut members=Vec::new();
+        let mut placements=Vec::new();
         // Save bottom-to-top order, not group creation order.
         for window in self.stack.visible_bottom_to_top().filter(|w| group.members.contains(w)) {
             let (_,app_id)=title_and_app_id(window);
@@ -974,8 +975,10 @@ impl State {
                 return None;
             }
             let side=with_extra(window,|extra| extra.placement.side())?;
+            placements.push((side,window_size_limits(window)));
             members.push(Member { app_id, side });
         }
+        if !group_session::fits(self.usable_area(),&placements,&[]) { return None; }
         Snapshot::new(workspace,members).ok()
     }
 
@@ -983,7 +986,7 @@ impl State {
         if !self.group_actions_safe() || !self.config.snap_group_session { return; }
         let Some(path)=self.group_session_path.as_deref() else { return; };
         let Some(snapshot)=self.session_snapshot() else {
-            warn!("snap group session not saved: every member must be visible with a unique app id");
+            warn!("snap group session not saved: requires visible members, unique app ids and compatible nonoverlapping geometry");
             return;
         };
         match group_session::save(path,&snapshot) {
@@ -1008,20 +1011,15 @@ impl State {
             warn!("snap group session has missing or ambiguous app ids");
             return;
         };
-        let usable=self.usable_area();
-        let occupied=self.assist_occupied();
-        let mut targets=Vec::new();
+        let mut placements=Vec::new();
         for (window,side) in &matches {
             if !self.can_move_floating(window) || window.toplevel().is_none() || self.snap_groups.group_of(window).is_some() {
                 warn!("snap group session requires visible ungrouped floating windows"); return;
             }
-            let Some(rect)=snap_rect(usable,*side,window_size_limits(window)) else {
-                warn!("snap group session does not fit current window constraints"); return;
-            };
-            if occupied.iter().chain(targets.iter()).any(|r| snap_assist::overlaps(rect,*r)) {
-                warn!("snap group session overlaps a fixed placement"); return;
-            }
-            targets.push(rect);
+            placements.push((*side,window_size_limits(window)));
+        }
+        if !group_session::fits(self.usable_area(),&placements,&self.assist_occupied()) {
+            warn!("snap group session has conflicting or incompatible geometry"); return;
         }
         let members:Vec<_>=matches.iter().map(|(w,_)| w.clone()).collect();
         if !self.snap_groups.can_create(snapshot.workspace,&members) { return; }

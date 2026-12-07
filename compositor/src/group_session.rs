@@ -3,7 +3,7 @@
 use std::{fs::{self, OpenOptions}, io::{self, Read, Write}, os::unix::fs::OpenOptionsExt,
     path::Path, sync::atomic::{AtomicU64, Ordering}};
 use serde::Deserialize;
-use crate::wm::{geometry::{SnapSide, SnapZone}, stack::WORKSPACE_COUNT};
+use crate::wm::{geometry::{snap_rect, SizeLimits, SnapSide, SnapZone}, snap_assist::{overlaps, Rect}, stack::WORKSPACE_COUNT};
 
 const MAX_BYTES: usize=32768;
 const MAX_MEMBERS: usize=32;
@@ -94,6 +94,17 @@ impl Snapshot {
     }
 }
 
+/// Validate the entire placement before any caller mutates a window.
+pub fn fits(usable:Rect, placements:&[(SnapSide,SizeLimits)], occupied:&[Rect])->bool {
+    let mut targets=Vec::with_capacity(placements.len());
+    for &(side,limits) in placements {
+        let Some(rect)=snap_rect(usable,side,limits) else { return false; };
+        if occupied.iter().chain(targets.iter()).any(|other|overlaps(rect,*other)) { return false; }
+        targets.push(rect);
+    }
+    true
+}
+
 pub fn load(path:&Path)->Result<Snapshot> {
     let file=OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW|libc::O_NONBLOCK)
         .open(path).map_err(|e|e.to_string())?;
@@ -163,6 +174,18 @@ mod tests {
         windows.pop(); windows[1].0="org.blender.blender".into();
         assert!(s.resolve(&windows).is_none());
     }
+    #[test]
+    fn placement_preflight_rejects_conflicts_and_size_limits() {
+        let usable=Rect::new((-30,40).into(),(1001,701).into());
+        let limits=SizeLimits::default();
+        let pair=[(SnapSide::Left,limits),(SnapSide::Right,limits)];
+        assert!(fits(usable,&pair,&[]));
+        assert!(!fits(usable,&pair,&[Rect::new((0,50).into(),(20,20).into())]));
+        assert!(!fits(usable,&[(SnapSide::Left,limits),(SnapSide::Top,limits)],&[]));
+        let too_large=SizeLimits {min:(502,1).into(),max:(0,0).into()};
+        assert!(!fits(usable,&[(SnapSide::Right,too_large)],&[]));
+    }
+
     #[test]
     fn atomic_save_roundtrip_and_symlink_rejection() {
         use std::os::unix::fs::{symlink,PermissionsExt};
