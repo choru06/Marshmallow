@@ -147,6 +147,9 @@ pub struct State {
     pub needs_redraw: bool,
     pub drag_snap: Option<crate::grabs::DragSnap>,
     pub snap_preview_paint: crate::render::PreviewPaint,
+    pub snap_assist: Option<crate::shell::SnapAssist>,
+    pub assist_source_paint: crate::render::PreviewPaint,
+    pub assist_target_paint: crate::render::PreviewPaint,
 
     // Smithay protocol states that handler traits need access to
     pub compositor_state: CompositorState,
@@ -335,6 +338,9 @@ impl State {
             needs_redraw: true,
             drag_snap: None,
             snap_preview_paint: crate::render::PreviewPaint::default(),
+            snap_assist: None,
+            assist_source_paint: crate::render::PreviewPaint::candidate(),
+            assist_target_paint: crate::render::PreviewPaint::default(),
             compositor_state,
             xdg_shell_state,
             layer_shell_state,
@@ -358,6 +364,7 @@ impl State {
     /// Work done after every event-loop dispatch.
     pub fn refresh(&mut self) {
         self.space.refresh();
+        self.validate_snap_assist();
         self.popups.cleanup();
         layer_map_for_output(&self.output).cleanup();
         self.foreign_toplevel_state.cleanup_closed_handles();

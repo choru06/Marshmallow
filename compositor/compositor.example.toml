@@ -21,6 +21,9 @@ autostart = [
 default_bindings = true
 # Disable edge-drop snapping independently of keyboard shortcuts.
 drag_snap = true
+# Optional: preview a suggested window immediately after snapping.
+# Super+Alt+A cycles, Super+Alt+Return accepts, Super+Alt+Escape cancels.
+auto_snap_assist = false
 # Opt in only in a trusted local Wayland session; all connected clients can request moves.
 workspace_window_control = false
 

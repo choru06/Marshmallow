@@ -139,6 +139,13 @@ impl State {
             if binding.action == Action::ToggleDesktop && !state.can_toggle_desktop() {
                 return FilterResult::Forward;
             }
+            if binding.action == Action::SnapAssistNext && !state.can_offer_snap_assist() {
+                return FilterResult::Forward;
+            }
+            if matches!(&binding.action, Action::SnapAssistAccept | Action::SnapAssistCancel)
+                && (state.snap_assist.is_none() || !state.can_toggle_desktop()) {
+                return FilterResult::Forward;
+            }
             if matches!(&binding.action, Action::Snap(_) | Action::RestoreFloating)
                 && (!state.can_toggle_desktop() || state.focused_window().is_none())
             {
@@ -169,6 +176,9 @@ impl State {
     }
 
     pub fn run_action(&mut self, action: Action) {
+        if !matches!(&action, Action::SnapAssistNext | Action::SnapAssistAccept | Action::SnapAssistCancel) {
+            self.clear_snap_assist();
+        }
         debug!(?action, "keybinding");
         match action {
             Action::Quit => {
@@ -213,6 +223,9 @@ impl State {
                     }
                 }
             }
+            Action::SnapAssistNext => self.next_snap_assist(),
+            Action::SnapAssistAccept => self.accept_snap_assist(),
+            Action::SnapAssistCancel => self.clear_snap_assist(),
             Action::RestoreFloating => {
                 if self.can_toggle_desktop() {
                     if let Some(window) = self.focused_window() {
@@ -261,6 +274,7 @@ impl State {
     }
 
     fn on_pointer_button(&mut self, button: u32, button_state: ButtonState, time: u32) {
+        if button_state == ButtonState::Pressed { self.clear_snap_assist(); }
         let Some(pointer) = self.seat.get_pointer() else {
             return;
         };
@@ -336,6 +350,7 @@ impl State {
     }
 
     fn on_touch_down(&mut self, slot: smithay::backend::input::TouchSlot, location: Point<f64, Logical>, time: u32) {
+        self.clear_snap_assist();
         let Some(touch) = self.seat.get_touch() else {
             return;
         };

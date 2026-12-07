@@ -30,6 +30,7 @@ use crate::{
         focus::{choose_focus, FocusInputs, FocusTarget, Interactivity, LayerCandidate, LayerLevel},
         geometry::{drag_snap_target, drag_zone_target, fit_size, keep_reachable, place_new_window, snap_rect, PlacementMemory, SizeLimits, SnapSide},
         stack::DesktopChange,
+        snap_assist::{self, Candidate, Suggestion},
     },
 };
 
@@ -126,6 +127,14 @@ pub enum Hit {
     Window(Window),
     Layer(WlSurface),
     Lock,
+}
+
+/// The anchor stays focused until the user explicitly accepts a suggestion.
+#[derive(Clone)]
+pub struct SnapAssist {
+    anchor: Window,
+    anchor_side: SnapSide,
+    selected: Suggestion<Window>,
 }
 
 impl State {
@@ -578,12 +587,130 @@ impl State {
     }
 
     pub fn snap_window(&mut self, window: &Window, side: SnapSide) {
+        self.clear_snap_assist();
         self.apply_snap(window, side, None);
+        if self.config.auto_snap_assist && self.is_snapped(window) {
+            self.next_snap_assist();
+        }
     }
 
     pub fn snap_window_from_drag(&mut self, window: &Window, side: SnapSide, original: Rectangle<i32, Logical>) {
+        self.clear_snap_assist();
         if self.can_move_floating(window) && self.focused_window().as_ref() == Some(window) {
             self.apply_snap(window, side, Some(original));
+            if self.config.auto_snap_assist && self.is_snapped(window) {
+                self.next_snap_assist();
+            }
+        }
+    }
+
+    pub fn clear_snap_assist(&mut self) {
+        if self.snap_assist.take().is_some() {
+            self.needs_redraw = true;
+        }
+    }
+
+    fn assist_anchor(&self) -> Option<(Window, SnapSide)> {
+        if !self.can_toggle_desktop() || self.seat.keyboard_shortcuts_inhibited()
+            || self.drag_snap.is_some() || self.top_fullscreen_window().is_some() {
+            return None;
+        }
+        let anchor = self.focused_window()?;
+        if !self.stack.is_visible(&anchor) {
+            return None;
+        }
+        let side = with_extra(&anchor, |extra| extra.placement.side())?;
+        Some((anchor, side))
+    }
+
+    pub fn can_offer_snap_assist(&self) -> bool {
+        self.assist_anchor().is_some()
+    }
+
+    fn assist_occupied(&self) -> Vec<Rectangle<i32, Logical>> {
+        let usable = self.usable_area();
+        self.stack.visible_bottom_to_top().filter_map(|window| {
+            let side = with_extra(window, |extra| extra.placement.side())?;
+            snap_rect(usable, side, SizeLimits::default())
+                .or_else(|| self.space.element_geometry(window))
+        }).collect()
+    }
+
+    fn assist_targets(&self, side: SnapSide) -> Vec<(SnapSide, Rectangle<i32, Logical>)> {
+        let sides = snap_assist::family(side, self.config.snap_zones.values().copied());
+        snap_assist::vacant(self.usable_area(), sides, &self.assist_occupied())
+    }
+
+    fn assist_candidate(&self, window: &Window) -> Option<Candidate<Window>> {
+        if !self.can_move_floating(window) || window.toplevel().is_none() {
+            return None;
+        }
+        let source = self.space.element_geometry(window)?;
+        if !snap_assist::overlaps(source, self.usable_area()) {
+            return None;
+        }
+        Some(Candidate { window: window.clone(), source, limits: window_size_limits(window) })
+    }
+
+    pub fn next_snap_assist(&mut self) {
+        let Some((anchor, side)) = self.assist_anchor() else {
+            self.clear_snap_assist();
+            return;
+        };
+        let targets = self.assist_targets(side);
+        let candidates: Vec<_> = self.stack.visible_bottom_to_top().rev()
+            .filter(|window| *window != &anchor)
+            .filter_map(|window| self.assist_candidate(window))
+            .take(snap_assist::MAX_CANDIDATES).collect();
+        let choices = snap_assist::suggestions(self.usable_area(), &targets, &candidates);
+        if choices.is_empty() {
+            self.clear_snap_assist();
+            return;
+        }
+        let previous = self.snap_assist.as_ref().filter(|session| session.anchor == anchor && session.anchor_side == side);
+        let index = previous.and_then(|session| choices.iter().position(|choice| choice == &session.selected))
+            .map_or(0, |index| (index + 1) % choices.len());
+        self.snap_assist = Some(SnapAssist { anchor, anchor_side: side, selected: choices[index].clone() });
+        self.needs_redraw = true;
+    }
+
+    fn valid_snap_assist(&self) -> Option<&SnapAssist> {
+        let session = self.snap_assist.as_ref()?;
+        let (anchor, side) = self.assist_anchor()?;
+        if anchor != session.anchor || side != session.anchor_side {
+            return None;
+        }
+        let selected = &session.selected;
+        let candidate = self.assist_candidate(&selected.window)?;
+        if candidate.source != selected.source
+            || snap_rect(self.usable_area(), selected.side, candidate.limits) != Some(selected.target)
+            || !self.assist_targets(side).contains(&(selected.side, selected.target)) {
+            return None;
+        }
+        Some(session)
+    }
+
+    pub fn validate_snap_assist(&mut self) {
+        if self.snap_assist.is_some() && self.valid_snap_assist().is_none() {
+            self.clear_snap_assist();
+        }
+    }
+
+    /// Source and destination overlays are purely visual; no input is grabbed.
+    pub fn snap_assist_preview(&self) -> Option<(Rectangle<i32, Logical>, Rectangle<i32, Logical>)> {
+        let selected = &self.valid_snap_assist()?.selected;
+        Some((selected.source, selected.target))
+    }
+
+    pub fn accept_snap_assist(&mut self) {
+        let selected = self.valid_snap_assist().map(|session| session.selected.clone());
+        self.clear_snap_assist();
+        let Some(selected) = selected else { return; };
+        // The original floating geometry is recorded by the shared snap path.
+        self.apply_snap(&selected.window, selected.side, None);
+        if with_extra(&selected.window, |extra| extra.placement.side()) == Some(selected.side) {
+            self.activate_window(&selected.window);
+            self.refresh_workspace_pointer();
         }
     }
 

@@ -33,6 +33,9 @@ pub enum Action {
     CycleWindows { reverse: bool },
     ToggleDesktop,
     Snap(SnapSide),
+    SnapAssistNext,
+    SnapAssistAccept,
+    SnapAssistCancel,
     RestoreFloating,
     SwitchWorkspace(u8),
     MoveToWorkspace(u8),
@@ -90,6 +93,8 @@ pub struct Config {
     pub bindings: Vec<Binding>,
     /// Snap windows when a move grab ends at an output edge.
     pub drag_snap: bool,
+    /// Automatically offer a recommendation after a successful snap.
+    pub auto_snap_assist: bool,
     /// Hold Shift alone during a move to select a configured snap zone.
     pub drag_snap_zones: bool,
     pub snap_zones: BTreeMap<String, SnapZone>,
@@ -105,6 +110,7 @@ impl Default for Config {
             keyboard: KeyboardConfig::default(),
             bindings: default_bindings(),
             drag_snap: true,
+            auto_snap_assist: false,
             drag_snap_zones: false,
             snap_zones: BTreeMap::new(),
             workspace_window_control: false,
@@ -141,6 +147,8 @@ struct RawConfig {
     default_bindings: bool,
     #[serde(default = "default_true")]
     drag_snap: bool,
+    #[serde(default)]
+    auto_snap_assist: bool,
     #[serde(default)]
     drag_snap_zones: bool,
     #[serde(default)]
@@ -221,6 +229,7 @@ pub fn parse(text: &str) -> Result<Config, ConfigError> {
         keyboard: raw.keyboard,
         bindings,
         drag_snap: raw.drag_snap,
+        auto_snap_assist: raw.auto_snap_assist,
         drag_snap_zones: raw.drag_snap_zones,
         snap_zones: zones,
         workspace_window_control: raw.workspace_window_control,
@@ -292,6 +301,9 @@ fn parse_binding(raw: &RawBinding, zones: &BTreeMap<String, SnapZone>) -> Result
         "snap-bottom-left" => Action::Snap(SnapSide::BottomLeft),
         "snap-bottom-right" => Action::Snap(SnapSide::BottomRight),
         "restore-floating" => Action::RestoreFloating,
+        "snap-assist-next" => Action::SnapAssistNext,
+        "snap-assist-accept" => Action::SnapAssistAccept,
+        "snap-assist-cancel" => Action::SnapAssistCancel,
         "spawn" if raw.command.is_empty() => return Err(error("spawn needs a non-empty command")),
         "spawn" => Action::Spawn(raw.command.clone()),
         other => {
@@ -371,7 +383,7 @@ pub fn find_binding<'a>(
 }
 
 fn default_bindings() -> Vec<Binding> {
-    let table: [(&str, Action); 19] = [
+    let table: [(&str, Action); 22] = [
         ("Super+Q", Action::CloseWindow),
         ("Super+Shift+E", Action::Quit),
         ("Super+Return", Action::Spawn(vec!["kitty".into()])),
@@ -391,6 +403,9 @@ fn default_bindings() -> Vec<Binding> {
         ("Super+Ctrl+Left", Action::Snap(SnapSide::BottomLeft)),
         ("Super+Ctrl+Right", Action::Snap(SnapSide::BottomRight)),
         ("Super+Down", Action::RestoreFloating),
+        ("Super+Alt+A", Action::SnapAssistNext),
+        ("Super+Alt+Return", Action::SnapAssistAccept),
+        ("Super+Alt+Escape", Action::SnapAssistCancel),
     ];
     let mut bindings: Vec<_> = table
         .into_iter()
@@ -444,6 +459,20 @@ mod tests {
         assert!(config.snap_zones.is_empty());
         assert!(!config.drag_snap);
         assert_eq!(config.bindings, original);
+    }
+
+    #[test]
+    fn snap_assist_shortcuts_and_optional_automatic_offer() {
+        let defaults = Config::default();
+        assert!(!defaults.auto_snap_assist);
+        assert_eq!(action_for(&defaults, "Super+Alt+A"), Some(Action::SnapAssistNext));
+        assert_eq!(action_for(&defaults, "Super+Alt+Return"), Some(Action::SnapAssistAccept));
+        assert_eq!(action_for(&defaults, "Super+Alt+Escape"), Some(Action::SnapAssistCancel));
+        let custom = parse("auto_snap_assist = true\ndefault_bindings = false\n[[binding]]\nkeys = \"Alt+F1\"\naction = \"snap-assist-next\"").unwrap();
+        assert!(custom.auto_snap_assist);
+        assert_eq!(action_for(&custom, "Alt+F1"), Some(Action::SnapAssistNext));
+        assert_eq!(action_for(&custom, "Super+Alt+A"), None);
+        assert!(parse("auto_snap_assist = \"true\"").is_err());
     }
 
     #[test]
