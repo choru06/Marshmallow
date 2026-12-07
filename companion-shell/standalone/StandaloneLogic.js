@@ -370,6 +370,17 @@ function decodeDisplayRows(displays,outputs,integerBuffer) {
 // compositor-specific fractional scale only when the reported mode agrees.
 // Auxiliary records have flat, primitive fields. Preserve the published
 // list identity when the compositor reports unrelated window changes.
+// The decoded app summary contains sorted IDs and a flat count map.
+function sameAppIds(a, b) {
+    return a === b || (a.length === b.length && a.every((id, i) => id === b[i]));
+}
+function sameAppCounts(a, b) {
+    if (a === b) return true;
+    const keys = Object.keys(a);
+    return keys.length === Object.keys(b).length
+        && keys.every(id => Object.prototype.hasOwnProperty.call(b, id) && a[id] === b[id]);
+}
+
 function sameRows(a,b) {
     if (a === b) return true;
     if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
