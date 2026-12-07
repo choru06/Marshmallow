@@ -168,6 +168,104 @@ class QmlTests(unittest.TestCase):
             self.assertFalse((dest / chosen.name).exists())
             self.assertFalse(self.warnings, self.warnings)
 
+    def test_files_batch_and_folder_copy_selection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            folder = root / "Folder"
+            folder.mkdir()
+            (folder / "scene.blend").write_bytes(b"project")
+            (folder / "empty").mkdir()
+            dest = root / "Target"
+            dest.mkdir()
+            (root / "a.txt").write_text("a")
+            (root / "b.txt").write_text("b")
+            (dest / "b.txt").write_text("existing")
+            self.load("files", files_home=root)
+            self.window.resize(640, 760)
+
+            def settled():
+                for _ in range(200):
+                    if not self.host.busy:
+                        break
+                    QTest.qWait(20)
+                self.assertFalse(self.host.busy)
+                QTest.qWait(50)
+
+            settled()
+            self.click("filesSelectCopy")
+            self.click("filesSelectionAll")
+            self.assertEqual(self.host.copySelectionPaths, [str(root / "a.txt"), str(root / "b.txt")])
+            self.click("filesSelectionCopy")
+            self.assertFalse(self.host.copySelectionMode)
+            self.click("fileEntry1")
+            settled()
+            self.click("filesActionTools")
+            self.click("filesPasteFile")
+            settled()
+            self.assertEqual((dest / "a.txt").read_text(), "a")
+            self.assertEqual((dest / "b.txt").read_text(), "existing")
+            self.assertEqual((root / "b.txt").read_text(), "b")
+            self.assertIn("완료 1개", self.host.copyMessage)
+            self.assertIn("중단 항목 1개", self.host.copyMessage)
+            self.assertEqual(self.host.copiedName, "")
+            self.host.goUp()
+            settled()
+            self.click("filesSelectCopy")
+            self.click("fileEntry0")
+            self.assertEqual(self.host.currentPath, tmp)
+            self.assertEqual(self.host.copySelectionPaths, [str(folder)])
+            self.click("filesSelectionCopy")
+            self.click("fileEntry1")
+            settled()
+            self.click("filesActionTools")
+            self.click("filesPasteFile")
+            settled()
+            self.assertEqual((dest / "Folder/scene.blend").read_bytes(), b"project")
+            self.assertTrue((dest / "Folder/empty").is_dir())
+            self.assertTrue((folder / "scene.blend").exists())
+            self.assertFalse(self.warnings, self.warnings)
+
+    def test_files_copy_selection_exits_on_live_refresh_but_plan_survives(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            a = root / "a.txt"
+            a.write_text("a")
+            dest = root / "backup"
+            dest.mkdir()
+            self.load("files", files_home=root)
+            self.window.resize(640, 760)
+
+            def until(predicate):
+                for _ in range(250):
+                    if predicate():
+                        return
+                    QTest.qWait(20)
+                self.assertTrue(predicate(), self.warnings)
+
+            until(lambda: not self.host.busy and self.host.currentPath == tmp)
+            self.click("filesSelectCopy")
+            self.click("filesSelectionAll")
+            self.assertEqual(self.host.copySelectionPaths, [str(a)])
+            (root / "b.txt").write_text("b")
+            until(lambda: len(self.host.rows) == 3)
+            self.assertFalse(self.host.copySelectionMode)
+            self.assertEqual(self.host.copySelectionPaths, [])
+            self.click("filesSelectCopy")
+            self.click("filesSelectionAll")
+            self.click("filesSelectionCopy")
+            self.assertFalse(self.host.copySelectionMode)
+            self.assertIn("2", self.host.copiedName)
+            (root / "c.txt").write_text("c")
+            until(lambda: len(self.host.rows) == 4)
+            self.assertIn("2", self.host.copiedName)
+            self.host.openDirectory(str(dest))
+            until(lambda: not self.host.busy and self.host.currentPath == str(dest))
+            self.assertTrue(self.host.pasteEntry())
+            until(lambda: not self.host.busy)
+            self.assertEqual(sorted(p.name for p in dest.iterdir()), ["a.txt", "b.txt"])
+            self.assertEqual(self.host.copiedName, "")
+            self.assertFalse(self.warnings, self.warnings)
+
     def test_files_cut_move_confirmation_and_progress(self):
         from unittest.mock import patch
         from apps.native.files_copy import CopyCancelled
