@@ -403,6 +403,7 @@ pub fn snap_rect(
         if width <= 0 { return None; }
         let location = i32::try_from(start).ok()?;
         i32::try_from(end).ok()?;
+        usable.loc.y.checked_add(usable.size.h)?;
         let size = limits.clamp(width, usable.size.h);
         return (size.w == width && size.h == usable.size.h)
             .then(|| Rectangle::new((location, usable.loc.y).into(), size));
@@ -609,6 +610,26 @@ pub fn viewport_density(sides: &[SnapSide]) -> Option<u8> {
         SnapSide::Viewport(cell) => Some(cell.columns()),
         _ => None,
     }).collect::<Option<Vec<_>>>()?.into_iter().max()
+}
+
+/// Preflight swapping neighboring windows without changing the actual density.
+/// The focused window moves with its size hints and width preference.
+pub fn viewport_swap_index(usable: Rectangle<i32, Logical>, limits: &[SizeLimits], widths: &[ViewportWidth],
+    sides: &[SnapSide], source: usize, direction: FocusDirection, preferred: u8) -> Option<usize> {
+    if limits.len() != widths.len() || limits.len() != sides.len() || source >= limits.len() { return None; }
+    let density = viewport_density(sides)?;
+    let target = match direction {
+        FocusDirection::Left => source.checked_sub(1)?,
+        FocusDirection::Right => source.checked_add(1)?,
+        _ => return None,
+    };
+    if target >= limits.len() { return None; }
+    let mut limits = limits.to_vec();
+    let mut widths = widths.to_vec();
+    limits.swap(source, target);
+    widths.swap(source, target);
+    let plan = viewport_exact_plan(usable, &limits, &widths, target, density)?;
+    (viewport_weighted_plan(usable, &limits, &widths, target, preferred)? == plan).then_some(target)
 }
 
 /// Verify an adjacent-page translation without any change to cell sizes or
@@ -1078,6 +1099,22 @@ mod tests {
         }
         assert_eq!(auto_tile_plan(area, &limits).unwrap().len(), 5);
         assert_eq!(tile_plan(area, &limits[..1], TileMode::Balanced), None);
+    }
+
+    #[test]
+    fn viewport_reorder_crosses_page_boundary_and_rejects_incompatible_size_hints() {
+        let area = rect(0, 0, 1000, 600);
+        let normal = SizeLimits::default();
+        let widths = [ViewportWidth::Normal, ViewportWidth::Wide, ViewportWidth::Narrow];
+        let limits = [normal; 3];
+        let plan = viewport_exact_plan(area, &limits, &widths, 1, 2).unwrap();
+        assert_eq!(viewport_swap_index(area, &limits, &widths, &plan, 1, FocusDirection::Right, 2), Some(2));
+        assert_eq!(viewport_swap_index(area, &limits, &widths, &plan, 0, FocusDirection::Left, 2), None);
+        assert_eq!(viewport_swap_index(area, &limits, &widths, &plan, 1, FocusDirection::Down, 2), None);
+        let constrained = [normal, normal, SizeLimits { min: (600, 0).into(), max: (0, 0).into() }];
+        let plan = viewport_exact_plan(area, &constrained, &widths, 1, 2).unwrap();
+        // The formerly full-page third client cannot fit in the narrow slot.
+        assert_eq!(viewport_swap_index(area, &constrained, &widths, &plan, 1, FocusDirection::Right, 2), None);
     }
 
     #[test]

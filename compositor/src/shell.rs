@@ -28,7 +28,7 @@ use crate::{
     state::State,
     wm::{
         focus::{choose_focus, FocusInputs, FocusTarget, Interactivity, LayerCandidate, LayerLevel},
-        geometry::{auto_tile_plan, directional_score, drag_snap_target, fit_size, keep_reachable, place_new_window, snap_rect, tile_plan, tile_swap_target, viewport_page_target, viewport_density, viewport_exact_plan, viewport_weighted_plan, viewport_translation, ViewportWidth, FocusDirection, MAX_VIEWPORT_COLUMNS, ViewportClip, PlacementMemory, SizeLimits, SnapSide, TileMode},
+        geometry::{auto_tile_plan, directional_score, drag_snap_target, fit_size, keep_reachable, place_new_window, snap_rect, tile_plan, tile_swap_target, viewport_page_target, viewport_density, viewport_exact_plan, viewport_weighted_plan, viewport_swap_index, viewport_translation, ViewportWidth, FocusDirection, MAX_VIEWPORT_COLUMNS, ViewportClip, PlacementMemory, SizeLimits, SnapSide, TileMode},
         stack::DesktopChange,
     },
 };
@@ -529,19 +529,9 @@ impl State {
     }
 
     pub fn viewport_swap_target(&self, direction: FocusDirection) -> Option<(Window, Window)> {
-        let (windows, mut limits, mut widths, _, source, density) = self.viewport_edit_inputs()?;
-        let target = match direction {
-            FocusDirection::Left => source.checked_sub(1)?,
-            FocusDirection::Right => source.checked_add(1)?,
-            _ => return None,
-        };
-        let second = windows.get(target)?.clone();
-        limits.swap(source, target);
-        widths.swap(source, target);
-        let area = self.usable_area();
-        let plan = viewport_exact_plan(area, &limits, &widths, target, density)?;
-        if viewport_weighted_plan(area, &limits, &widths, target, self.stack.viewport_columns())? != plan { return None; }
-        Some((windows[source].clone(), second))
+        let (windows, limits, widths, sides, source, _) = self.viewport_edit_inputs()?;
+        let target = viewport_swap_index(self.usable_area(), &limits, &widths, &sides, source, direction, self.stack.viewport_columns())?;
+        Some((windows[source].clone(), windows[target].clone()))
     }
 
     pub fn can_swap_tile(&self, direction: FocusDirection) -> bool {
