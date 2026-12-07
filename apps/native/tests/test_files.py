@@ -24,6 +24,20 @@ class FilesTests(unittest.TestCase):
             self.assertEqual([r['name'] for r in filter_rows(rows, '', False)], ['zFolder', 'a.txt', 'broken', 'link', 'pipe'])
             self.assertEqual([r['name'] for r in filter_rows(rows, 'A.TXT', True)], ['a.txt'])
 
+    def test_trash_snapshot_tracks_owned_regular_files_and_parent(self):
+        from apps.native.files_trash import identity, directory_identity
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            source = path / '한글.blend'
+            source.write_bytes(b'original')
+            (path / 'link').symlink_to(source)
+            (path / 'folder').mkdir()
+            os.mkfifo(path / 'pipe')
+            snapshot = scan_directory(tmp)
+            self.assertEqual(snapshot['trashDirectoryIdentity'], directory_identity(path.stat()))
+            self.assertEqual(snapshot['trashIdentities'], {str(source): identity(source.stat())})
+            self.assertTrue(all(os.path.isabs(row['path']) for row in snapshot['rows']))
+
     def test_sort_snapshot(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)

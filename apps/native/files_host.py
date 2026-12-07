@@ -11,6 +11,8 @@ from .files_open import validate_open
 from .files_image_preview import load_preview
 from .files_places import PlacesStore, places_path
 from .files_tabs import BrowserTabs, MAX_TABS
+from .files_trash import TrashStore
+from .files_trash_selection import TrashApproval, eligible, invalidate_trash_snapshots
 
 
 class FilesHost(AppHost):
@@ -23,8 +25,9 @@ class FilesHost(AppHost):
     activeTabChanged = Signal()
     viewChanged = Signal()
     openMessageChanged = Signal()
+    trashChanged = Signal()
 
-    def __init__(self, *args, files_home=None, favorites_path=None, **kwargs):
+    def __init__(self, *args, files_home=None, favorites_path=None, trash_store=None, **kwargs):
         super().__init__(*args, **kwargs)
         self._home = str(Path.home() if files_home is None else files_home)
         self._tabs = BrowserTabs()
@@ -36,6 +39,14 @@ class FilesHost(AppHost):
         self._open_target = ''
         self._open_message = ''
         self._open_url = QDesktopServices.openUrl
+        try:
+            self._trash_store = TrashStore() if trash_store is None else trash_store
+        except (OSError, ValueError):
+            self._trash_store = None
+        self._trash_approval = TrashApproval()
+        self._trash_entries = {}
+        self._trash_message = ''
+        self.snapshotChanged.connect(self._trash_approval.clear)
         self._preview = {}
         self._preview_future = None
         self._preview_wanted = False
@@ -235,6 +246,9 @@ class FilesHost(AppHost):
             self._finish_open(future)
             self.busyChanged.emit()
             return
+        if self._action in ('trash-list', 'trash-move', 'trash-restore'):
+            self._finish_trash(future)
+            return
         try:
             result = future.result()
         except (OSError, ValueError, RuntimeError):
@@ -331,6 +345,114 @@ class FilesHost(AppHost):
             accepted = False
         self._set_open_message('기본 앱에 열기 요청을 전달했습니다.' if accepted else
                                '기본 앱으로 열지 못했습니다. 파일 연결을 확인하세요.')
+
+    @Property(bool, constant=True)
+    def trashAvailable(self):
+        return self._trash_store is not None
+
+    @Property(bool, notify=snapshotChanged)
+    def trashReady(self):
+        return bool(self._tab.snapshot.get('trashDirectoryIdentity'))
+
+    @Property(str, notify=trashChanged)
+    def trashMessage(self):
+        return self._trash_message
+
+    @Property('QVariantList', notify=trashChanged)
+    def trashRows(self):
+        return [{'key': row.key, 'name': Path(row.original).name,
+                 'original': row.original, 'deleted': row.deleted,
+                 'size': row.payload_id[3]} for row in self._trash_entries.values()]
+
+    def _trash_idle(self):
+        return (self.trashAvailable and not self._closed and not self.busy
+                and not self.previewBusy and not self._preview)
+
+    @Slot(str, result=bool)
+    def trashEligible(self, path):
+        return eligible(self._trash_store, self._tab.snapshot, self._rows, path)
+
+    def _trash_status(self, message):
+        self._trash_message = message
+        self.trashChanged.emit()
+
+    @Slot(str, result=str)
+    def prepareTrash(self, path):
+        if not self._trash_idle():
+            return ''
+        return self._trash_approval.prepare(self._trash_store, self._tab, self._rows, path)
+
+    @Slot()
+    def cancelTrashApproval(self):
+        self._trash_approval.clear()
+
+    def _submit_trash(self, action, function, *args):
+        self._action = action
+        self._future = self._pool.submit(function, *args)
+        self._trash_status('휴지통을 확인하는 중…' if action == 'trash-list' else '파일 작업 중…')
+        self.busyChanged.emit()
+        self._poll.start()
+
+    @Slot(str, result=bool)
+    def confirmTrash(self, token):
+        if not self._trash_idle():
+            self._trash_approval.clear()
+            return False
+        args = self._trash_approval.consume(self._trash_store, self._tab, self._rows, token)
+        if args is None:
+            self._trash_status('목록이 바뀌었습니다. 다시 선택하세요.')
+            return False
+        self._submit_trash('trash-move', self._trash_store.trash, *args)
+        return True
+
+    @Slot(result=bool)
+    def reloadTrash(self):
+        if not self._trash_idle():
+            return False
+        self._trash_approval.clear()
+        self._trash_entries = {}
+        self._submit_trash('trash-list', self._trash_store.entries)
+        return True
+
+    @Slot(str, result=bool)
+    def restoreTrash(self, key):
+        if not self._trash_idle() or key not in self._trash_entries:
+            return False
+        self._submit_trash('trash-restore', self._trash_store.restore, self._trash_entries[key])
+        return True
+
+    def _finish_trash(self, future):
+        action = self._action
+        try:
+            result = future.result()
+        except FileExistsError:
+            message = '같은 이름이 이미 있습니다. 기존 파일을 덮어쓰지 않았습니다.'
+        except (OSError, ValueError, RuntimeError):
+            message = ('휴지통을 읽지 못했습니다. 저장 위치와 권한을 확인하세요.' if action == 'trash-list'
+                       else '작업 상태를 확인하지 못했습니다. 원래 위치와 휴지통을 다시 확인하세요.')
+        else:
+            if action == 'trash-list':
+                self._trash_entries = {entry.key: entry for entry in result.entries}
+                message = '%s개 항목' % len(result.entries)
+                if result.limited:
+                    message += ' · 조회 한도 도달'
+                if result.skipped:
+                    message += ' · 확인 불가 %s개' % result.skipped
+            elif action == 'trash-move':
+                _, durable = result
+                message = '휴지통으로 이동했습니다.' if durable else '이동했습니다. 저장 동기화 확인이 필요합니다.'
+            else:
+                message = '원래 위치로 복원했습니다.' if result else '복원했습니다. 저장 동기화 또는 기록 정리를 확인하세요.'
+        if action == 'trash-list':
+            self._trash_status(message)
+            self.busyChanged.emit()
+            return
+        # Even a reported failure can follow an external change or a committed
+        # rename. Never reuse write identities from any old tab.
+        self._trash_entries = {}
+        invalidate_trash_snapshots(self._tabs.tabs)
+        self._trash_status(message)
+        self._start(self.currentPath, 'refresh')
 
     @Slot(str, result=bool)
     def sortFiles(self, order):

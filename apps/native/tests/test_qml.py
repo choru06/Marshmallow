@@ -80,6 +80,62 @@ class QmlTests(unittest.TestCase):
         QTest.mouseClick(self.window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, QPoint(round(p.x()), round(p.y())))
         QTest.qWait(30)
 
+    def test_files_trash_confirm_cancel_collision_restore(self):
+        from apps.native.files_trash import TrashStore
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            work = home / "work"
+            work.mkdir()
+            source = work / "한글.blend"
+            source.write_bytes(b"original")
+            store = TrashStore(home, home / "data")
+            self.load("files", files_home=work, trash_store=store)
+            self.window.resize(640, 760)
+
+            def settled():
+                for _ in range(200):
+                    if not self.host.busy:
+                        break
+                    QTest.qWait(20)
+                self.assertFalse(self.host.busy)
+                QTest.qWait(50)
+
+            settled()
+            self.click("fileEntry0")
+            self.click("filesMoveToTrash")
+            QTest.keyClick(self.window, Qt.Key.Key_Escape)
+            QTest.qWait(100)
+            self.assertEqual(source.read_bytes(), b"original")
+            self.assertEqual(store.entries().entries, ())
+            self.click("fileEntry0")
+            QTest.keyClick(self.window, Qt.Key.Key_Delete)
+            QTest.qWait(100)
+            self.click("confirmButton")
+            settled()
+            self.assertFalse(source.exists())
+            self.assertEqual(len(store.entries().entries), 1)
+            source.write_bytes(b"collision")
+            self.click("filesTrash")
+            settled()
+            self.click("trashItem0")
+            self.click("confirmButton")
+            settled()
+            self.assertIn("덮어쓰지", self.host.trashMessage)
+            self.assertEqual(source.read_bytes(), b"collision")
+            self.assertEqual(len(store.entries().entries), 1)
+            source.unlink()
+            self.window.resize(320, 700)
+            QTest.qWait(100)
+            self.click("filesTrash")
+            settled()
+            self.click("trashItem0")
+            self.click("confirmButton")
+            settled()
+            self.assertEqual(source.read_bytes(), b"original")
+            self.assertEqual(store.entries().entries, ())
+            self.assertIn("복원", self.host.trashMessage)
+            self.assertFalse(self.warnings, self.warnings)
+
     def test_files_tabs_preserve_navigation_and_filters(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
