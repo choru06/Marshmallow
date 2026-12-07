@@ -130,10 +130,13 @@ def collect(folder, icons):
         with os.scandir(folder) as entries:
             candidates = []
             for entry in entries:
-                name = Path(entry.name)
-                rank = ICON_FORMAT_ORDER.get(name.suffix.lower())
-                if rank is not None and name.stem not in icons:
-                    candidates.append((rank, entry.name, name.stem, entry))
+                # scandir names are single path components. Split the last
+                # dot directly: a leading-only dot is not an extension,
+                # while multiple leading dots still follow Path.suffix.
+                stem, dot, suffix = entry.name.rpartition('.')
+                rank = ICON_FORMAT_ORDER.get(dot + suffix.lower())
+                if stem and rank is not None and stem not in icons:
+                    candidates.append((rank, entry.name, stem, entry))
         candidates.sort(key=lambda item: (item[0], item[1]))
     except OSError:
         return
