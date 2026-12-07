@@ -64,10 +64,18 @@ class BrowserTab:
             self.forward.clear()
         self.back = self.back[-MAX_HISTORY:]
         self.forward = self.forward[-MAX_HISTORY:]
-        self.snapshot = snapshot
-        self._cache_rows = None
-        self._ordered_rows.clear()
-        self._name_keys = None
+        # A refresh can change read/write identities without changing any
+        # displayed field (e.g. replacement with the same size and mtime).
+        # Reuse only equal immutable rows, never the old approval mapping.
+        old_rows = self.snapshot['rows']
+        if (action == 'refresh' and previous == snapshot['path']
+                and self._cache_rows is old_rows and old_rows == snapshot['rows']):
+            self.snapshot = dict(snapshot, rows=old_rows)
+        else:
+            self.snapshot = snapshot
+            self._cache_rows = None
+            self._ordered_rows.clear()
+            self._name_keys = None
         self.error = ''
         return previous != self.path
 
