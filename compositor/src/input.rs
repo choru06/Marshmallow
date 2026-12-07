@@ -160,7 +160,8 @@ impl State {
                 return FilterResult::Forward;
             }
             if matches!(&binding.action, Action::SnapGroupNext | Action::SnapGroupMinimize
-                | Action::SnapGroupRestore | Action::SnapGroupDissolve)
+                | Action::SnapGroupRestore | Action::SnapGroupDissolve | Action::SnapGroupCreate
+                | Action::SnapGroupMoveToWorkspace(_))
                 && !state.can_snap_group_action(&binding.action) {
                 return FilterResult::Forward;
             }
@@ -255,6 +256,8 @@ impl State {
             Action::SnapGroupMinimize => self.minimize_snap_group(),
             Action::SnapGroupRestore => self.restore_snap_group(),
             Action::SnapGroupDissolve => self.dissolve_snap_group(),
+            Action::SnapGroupCreate => self.create_snap_group(),
+            Action::SnapGroupMoveToWorkspace(destination) => self.move_snap_group_to_workspace(destination),
             Action::RestoreFloating => {
                 if self.can_toggle_desktop() {
                     if let Some(window) = self.focused_window() {

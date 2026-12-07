@@ -948,8 +948,65 @@ impl State {
             SnapGroupMinimize | SnapGroupDissolve => focus.as_ref()
                 .is_some_and(|w| self.snap_groups.group_of(w).is_some()),
             SnapGroupRestore => self.snap_groups.has_hidden(self.stack.active_workspace()),
+            SnapGroupCreate => focus.as_ref().is_some_and(|w| self.manual_group_members(w).len()>=2),
+            SnapGroupMoveToWorkspace(destination) => focus.as_ref().is_some_and(|w| self.group_move_members(w,*destination).is_some()),
             _ => false,
         }
+    }
+
+    fn manual_group_members(&self, anchor: &Window) -> Vec<Window> {
+        if self.top_fullscreen_window().is_some() || self.snap_groups.group_of(anchor).is_some() {
+            return Vec::new();
+        }
+        let usable=self.usable_area();
+        let candidates:Vec<_>=self.stack.visible_bottom_to_top().rev().filter_map(|window| {
+            if self.snap_groups.group_of(window).is_some()
+                || has_state(window,xdg_toplevel::State::Fullscreen)
+                || has_state(window,xdg_toplevel::State::Maximized) { return None; }
+            let side=with_extra(window,|extra| extra.placement.side())?;
+            let rect=snap_rect(usable,side,window_size_limits(window))?;
+            Some((window.clone(),rect))
+        }).collect();
+        crate::wm::snap_groups::connected_members(anchor,&candidates)
+    }
+
+    pub fn create_snap_group(&mut self) {
+        if !self.group_actions_safe() { return; }
+        let Some(anchor)=self.focused_window() else { return; };
+        let members=self.manual_group_members(&anchor);
+        if self.snap_groups.create(self.stack.active_workspace(),&members) {
+            debug!(count=members.len(),"manual snap group created");
+        }
+    }
+
+    fn group_move_members(&self, anchor: &Window, destination: u8) -> Option<Vec<Window>> {
+        let source=self.stack.active_workspace();
+        if source==destination || !(1..=crate::wm::stack::WORKSPACE_COUNT).contains(&destination) { return None; }
+        let group=self.snap_groups.group_of(anchor)?;
+        if group.workspace!=source || !self.stack.is_visible(anchor)
+            || group.members.iter().any(|w| self.stack.workspace_of(w)!=Some(source)) { return None; }
+        Some(group.members.clone())
+    }
+
+    pub fn move_snap_group_to_workspace(&mut self, destination: u8) {
+        if !self.group_actions_safe() { return; }
+        let Some(anchor)=self.focused_window() else { return; };
+        let Some(members)=self.group_move_members(&anchor,destination) else { return; };
+        let source=self.stack.active_workspace();
+        let visible:Vec<_>=self.stack.visible_bottom_to_top().filter(|w| members.contains(w)).cloned().collect();
+        if !self.stack.move_batch_to_workspace(&members,source,destination) { return; }
+        // Both operations share the same validated source and anchor. No
+        // callback or event dispatch occurs between the two model mutations.
+        let relocated=self.snap_groups.relocate(&anchor,source,destination);
+        debug_assert!(relocated);
+        self.clear_snap_assist();
+        for window in &visible { self.hide_workspace_window(window); }
+        for window in &members { self.clear_drag_snap_for(window); }
+        self.refit_windows();
+        self.update_focus();
+        self.refresh_workspace_pointer();
+        self.refresh_membership_subscribers();
+        debug!(source,destination,count=members.len(),"snap group moved");
     }
 
     /// Raise the visible members together without restoring separately hidden

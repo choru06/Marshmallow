@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! In-memory snap groups, independent of the stack and Wayland lifetimes.
+use smithay::utils::{Logical, Rectangle};
+use super::{snap_assist::overlaps, stack::WORKSPACE_COUNT};
+
 const MAX_GROUPS: usize = 32;
 const MAX_MEMBERS: usize = 32;
 
@@ -38,6 +41,25 @@ impl<T: Clone + Eq> Groups<T> {
         if self.groups.len() >= MAX_GROUPS { return false; }
         self.groups.push(Group { workspace, members: vec![anchor.clone(),candidate.clone()],
             hidden: Vec::new(), hidden_stamp: 0 });
+        true
+    }
+
+    /// Explicit manual creation is all-or-nothing, without stealing members.
+    pub fn create(&mut self, workspace: u8, members: &[T]) -> bool {
+        if !(1..=WORKSPACE_COUNT).contains(&workspace) || members.len() < 2
+            || members.len() > MAX_MEMBERS || self.groups.len() >= MAX_GROUPS
+            || members.iter().enumerate().any(|(i,m)| members[..i].contains(m) || self.group_of(m).is_some()) {
+            return false;
+        }
+        self.groups.push(Group { workspace, members: members.to_vec(), hidden: Vec::new(), hidden_stamp: 0 });
+        true
+    }
+
+    /// Retain the same group and hidden ownership on successful relocation.
+    pub fn relocate(&mut self, anchor: &T, source: u8, destination: u8) -> bool {
+        if source == destination || !(1..=WORKSPACE_COUNT).contains(&destination) { return false; }
+        let Some(group) = self.groups.iter_mut().find(|g| g.workspace == source && g.members.contains(anchor)) else { return false; };
+        group.workspace = destination;
         true
     }
 
@@ -95,9 +117,70 @@ impl<T: Clone + Eq> Groups<T> {
     }
 }
 
+type Rect = Rectangle<i32, Logical>;
+
+/// Only a positive-length shared edge connects two regions. Corner contact
+/// alone does not count. Widen sums for negative output origins.
+fn adjacent(a: Rect, b: Rect) -> bool {
+    let (ax,ay,bx,by)=(i64::from(a.loc.x),i64::from(a.loc.y),i64::from(b.loc.x),i64::from(b.loc.y));
+    let (ar,ab,br,bb)=(ax+i64::from(a.size.w),ay+i64::from(a.size.h),bx+i64::from(b.size.w),by+i64::from(b.size.h));
+    (a.size.w>0 && a.size.h>0 && b.size.w>0 && b.size.h>0)
+        && (((ar==bx || br==ax) && ay<bb && by<ab) || ((ab==by || bb==ay) && ax<br && bx<ar))
+}
+
+/// Greedily grow from the focused snap. The caller passes top-to-bottom
+/// order and only ungrouped visible snapped windows. Overlap with any
+/// already selected region is forbidden; disconnected windows stay out.
+pub fn connected_members<T: Clone + Eq>(anchor: &T, candidates: &[(T, Rect)]) -> Vec<T> {
+    let Some(seed) = candidates.iter().find(|(item,_)| item==anchor) else { return Vec::new(); };
+    let mut chosen = vec![seed];
+    loop {
+        if chosen.len() >= MAX_MEMBERS { break; }
+        let next = candidates.iter().find(|(item,rect)| {
+            !chosen.iter().any(|(other,_)| other==item)
+                && chosen.iter().any(|(_,other)| adjacent(*other,*rect))
+                && !chosen.iter().any(|(_,other)| overlaps(*other,*rect))
+        });
+        let Some(next) = next else { break; };
+        chosen.push(next);
+    }
+    if chosen.len()<2 { return Vec::new(); }
+    chosen.into_iter().map(|(item,_)| item.clone()).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn r(x:i32,y:i32,w:i32,h:i32)->Rect { Rect::new((x,y).into(),(w,h).into()) }
+
+    #[test]
+    fn manual_group_connects_edges_not_corners_or_overlapping_regions() {
+        let candidates=vec![(1,r(-20,40,500,700)),(2,r(480,40,300,350)),
+            (3,r(480,390,300,350)),(4,r(780,740,100,100)),
+            (5,r(470,40,310,700)),(6,r(900,40,100,100))];
+        assert_eq!(connected_members(&1,&candidates),vec![1,2,3]);
+        assert!(connected_members(&6,&candidates).is_empty());
+        assert!(connected_members(&99,&candidates).is_empty());
+        assert!(!adjacent(r(0,0,100,100),r(100,100,100,100)));
+        assert!(adjacent(r(0,0,100,100),r(100,30,100,100)));
+    }
+
+    #[test]
+    fn manual_group_creation_and_relocation_preserve_hidden_batch() {
+        let mut groups=Groups::default();
+        assert!(!groups.create(1,&[1,1]));
+        assert!(!groups.create(0,&[1,2]));
+        assert!(groups.create(1,&[1,2,3]));
+        assert!(!groups.create(1,&[3,4]));
+        groups.record_hidden(&1,&[2]);
+        assert!(!groups.relocate(&1,2,3));
+        assert!(!groups.relocate(&1,1,10));
+        assert!(groups.relocate(&1,1,3));
+        assert!(!groups.has_hidden(1));
+        assert_eq!(groups.group_of(&3).unwrap().workspace,3);
+        assert_eq!(groups.take_latest_hidden(3),vec![2]);
+    }
+
     #[test]
     fn link_extends_but_never_merges_existing_groups() {
         let mut g=Groups::default();

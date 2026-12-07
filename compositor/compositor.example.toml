@@ -65,3 +65,7 @@ action = "quit"
 # [[binding]]
 # keys = "Super+Alt+3"
 # action = "snap-zone-reference"
+
+# Manual snap grouping: Super+Alt+J groups adjacent ungrouped snapped windows.
+# Super+Alt+Shift+1..9 moves the focused group to another workspace.
+# Action names: snap-group-create, snap-group-move-to-workspace-1..9.

@@ -40,6 +40,8 @@ pub enum Action {
     SnapGroupMinimize,
     SnapGroupRestore,
     SnapGroupDissolve,
+    SnapGroupCreate,
+    SnapGroupMoveToWorkspace(u8),
     RestoreFloating,
     SwitchWorkspace(u8),
     MoveToWorkspace(u8),
@@ -312,6 +314,7 @@ fn parse_binding(raw: &RawBinding, zones: &BTreeMap<String, SnapZone>) -> Result
         "snap-group-minimize" => Action::SnapGroupMinimize,
         "snap-group-restore" => Action::SnapGroupRestore,
         "snap-group-dissolve" => Action::SnapGroupDissolve,
+        "snap-group-create" => Action::SnapGroupCreate,
         "spawn" if raw.command.is_empty() => return Err(error("spawn needs a non-empty command")),
         "spawn" => Action::Spawn(raw.command.clone()),
         other => {
@@ -321,6 +324,8 @@ fn parse_binding(raw: &RawBinding, zones: &BTreeMap<String, SnapZone>) -> Result
                 let zone = zones.get(name).copied()
                     .ok_or_else(|| error(&format!("unknown snap zone {name:?}")))?;
                 Action::Snap(SnapSide::Zone(zone))
+            } else if let Some(number) = other.strip_prefix("snap-group-move-to-workspace-").and_then(target) {
+                Action::SnapGroupMoveToWorkspace(number)
             } else if let Some(number) = other.strip_prefix("workspace-").and_then(target) {
                 Action::SwitchWorkspace(number)
             } else if let Some(number) = other.strip_prefix("move-to-workspace-").and_then(target) {
@@ -391,7 +396,7 @@ pub fn find_binding<'a>(
 }
 
 fn default_bindings() -> Vec<Binding> {
-    let table: [(&str, Action); 26] = [
+    let table: [(&str, Action); 27] = [
         ("Super+Q", Action::CloseWindow),
         ("Super+Shift+E", Action::Quit),
         ("Super+Return", Action::Spawn(vec!["kitty".into()])),
@@ -418,6 +423,7 @@ fn default_bindings() -> Vec<Binding> {
         ("Super+Alt+M", Action::SnapGroupMinimize),
         ("Super+Alt+R", Action::SnapGroupRestore),
         ("Super+Alt+Shift+G", Action::SnapGroupDissolve),
+        ("Super+Alt+J", Action::SnapGroupCreate),
     ];
     let mut bindings: Vec<_> = table
         .into_iter()
@@ -431,6 +437,7 @@ fn default_bindings() -> Vec<Binding> {
         for (keys, action) in [
             (format!("Super+{number}"), Action::SwitchWorkspace(number)),
             (format!("Super+Shift+{number}"), Action::MoveToWorkspace(number)),
+            (format!("Super+Alt+Shift+{number}"), Action::SnapGroupMoveToWorkspace(number)),
         ] {
             if let Ok(combo) = parse_combo(&keys) {
                 bindings.push(Binding { combo, action });
@@ -471,6 +478,20 @@ mod tests {
         assert!(config.snap_zones.is_empty());
         assert!(!config.drag_snap);
         assert_eq!(config.bindings, original);
+    }
+
+    #[test]
+    fn manual_group_and_batch_move_actions_are_remappable() {
+        let defaults=Config::default();
+        assert_eq!(action_for(&defaults,"Super+Alt+J"),Some(Action::SnapGroupCreate));
+        assert_eq!(action_for(&defaults,"Super+Alt+Shift+9"),Some(Action::SnapGroupMoveToWorkspace(9)));
+        assert_eq!(action_for(&defaults,"Super+Shift+9"),Some(Action::MoveToWorkspace(9)));
+        for suffix in ["0","10","01","-1","x"] {
+            assert!(parse(&format!("[[binding]]\nkeys = \"Alt+F1\"\naction = \"snap-group-move-to-workspace-{suffix}\"")).is_err());
+        }
+        let custom=parse("default_bindings = false\n[[binding]]\nkeys = \"Alt+F1\"\naction = \"snap-group-create\"\n[[binding]]\nkeys = \"Alt+F2\"\naction = \"snap-group-move-to-workspace-3\"").unwrap();
+        assert_eq!(action_for(&custom,"Alt+F1"),Some(Action::SnapGroupCreate));
+        assert_eq!(action_for(&custom,"Alt+F2"),Some(Action::SnapGroupMoveToWorkspace(3)));
     }
 
     #[test]

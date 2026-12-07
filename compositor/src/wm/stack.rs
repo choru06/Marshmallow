@@ -101,6 +101,30 @@ impl<T: Clone + PartialEq> Stack<T> {
         self.raise(item)
     }
 
+    /// Transactional workspace move of a whole group, including minimized
+    /// members. Validate every member before changing any entry; preserve
+    /// relative bottom-to-top order and the independent minimize history.
+    pub fn move_batch_to_workspace(&mut self, members: &[T], source: u8, destination: u8) -> bool {
+        if source == destination || !(1..=WORKSPACE_COUNT).contains(&destination)
+            || !(1..=WORKSPACE_COUNT).contains(&source) || members.is_empty()
+            || members.iter().enumerate().any(|(i,item)| members[..i].contains(item)
+                || self.workspace_of(item)!=Some(source)) {
+            return false;
+        }
+        let mut moved=Vec::with_capacity(members.len());
+        let mut remaining=Vec::with_capacity(self.entries.len());
+        for mut entry in self.entries.drain(..) {
+            if members.contains(&entry.item) {
+                entry.workspace=destination;
+                moved.push(entry);
+            } else { remaining.push(entry); }
+        }
+        remaining.extend(moved);
+        self.entries=remaining;
+        self.desktop_hidden.retain(|item| !members.contains(item));
+        true
+    }
+
     /// Adds a new window on top. Adding a known window only raises it.
     pub fn push(&mut self, item: T) {
         if self.contains(&item) {
@@ -254,6 +278,26 @@ impl<T: Clone + PartialEq> Stack<T> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn batch_workspace_move_is_atomic_and_preserves_order_and_minimized_state() {
+        let mut stack=Stack::default();
+        for item in 1..=5 { stack.push(item); }
+        assert!(stack.minimize(&2));
+        assert!(stack.move_to_workspace(&5,3));
+        assert!(!stack.move_batch_to_workspace(&[1,5],1,2));
+        assert!(!stack.move_batch_to_workspace(&[1,1],1,2));
+        assert!(!stack.move_batch_to_workspace(&[1,99],1,2));
+        assert_eq!(stack.workspace_of(&1),Some(1));
+        assert!(stack.move_batch_to_workspace(&[3,2,1],1,3));
+        assert_eq!(stack.visible_bottom_to_top().copied().collect::<Vec<_>>(),vec![4]);
+        assert!(stack.switch_workspace(3));
+        assert_eq!(stack.visible_bottom_to_top().copied().collect::<Vec<_>>(),vec![5,1,3]);
+        assert!(stack.is_minimized(&2));
+        assert_eq!(stack.last_minimized(),Some(&2));
+        assert!(stack.restore(&2));
+        assert_eq!(stack.visible_bottom_to_top().copied().collect::<Vec<_>>(),vec![5,1,3,2]);
+    }
+
     use super::{DesktopChange, Stack};
 
     fn stack_of(items: &[u32]) -> Stack<u32> {
