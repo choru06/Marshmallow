@@ -30,7 +30,7 @@ use crate::{
         focus::{choose_focus, FocusInputs, FocusTarget, Interactivity, LayerCandidate, LayerLevel},
         geometry::{drag_snap_target, drag_zone_target, fit_size, keep_reachable, place_new_window, snap_rect, PlacementMemory, SizeLimits, SnapSide},
         stack::DesktopChange,
-        snap_assist::{self, Candidate, Suggestion},
+        snap_assist::{self, Candidate, Card, Suggestion},
     },
 };
 
@@ -135,6 +135,7 @@ pub struct SnapAssist {
     anchor: Window,
     anchor_side: SnapSide,
     selected: Suggestion<Window>,
+    cards: Vec<Card<Window>>,
 }
 
 impl State {
@@ -612,6 +613,8 @@ impl State {
     }
 
     pub fn clear_snap_assist(&mut self) {
+        self.assist_pointer.cancel();
+        self.assist_touch.cancel();
         if self.snap_assist.take().is_some() {
             self.needs_redraw = true;
         }
@@ -683,7 +686,9 @@ impl State {
         let previous = self.snap_assist.as_ref().filter(|session| session.anchor == anchor && session.anchor_side == side);
         let index = previous.and_then(|session| choices.iter().position(|choice| choice == &session.selected))
             .map_or(0, |index| (index + 1) % choices.len());
-        self.snap_assist = Some(SnapAssist { anchor, anchor_side: side, selected: choices[index].clone() });
+        self.assist_pointer.cancel();
+        self.assist_touch.cancel();
+        self.snap_assist = Some(SnapAssist { anchor, anchor_side: side, selected: choices[index].clone(), cards: snap_assist::page(&choices, index) });
         self.needs_redraw = true;
     }
 
@@ -693,17 +698,16 @@ impl State {
         if anchor != session.anchor || side != session.anchor_side {
             return None;
         }
-        let selected = &session.selected;
-        let candidate = self.assist_candidate(&selected.window)?;
-        // Recheck only the selected pair, not the full ranking, on each
-        // render/dispatch. The selection remains immutable until accepted.
-        if candidate.source != selected.source
-            || snap_rect(self.usable_area(), selected.side, candidate.limits) != Some(selected.target)
-            || !snap_assist::family(side, self.config.snap_zones.values().copied()).contains(&selected.side)
-            || self.assist_occupied().iter().any(|rect| snap_assist::overlaps(selected.target, *rect)) {
-            return None;
-        }
+        if !self.assist_suggestion_valid(&session.selected, side) { return None; }
         Some(session)
+    }
+
+    fn assist_suggestion_valid(&self, selected: &Suggestion<Window>, side: SnapSide) -> bool {
+        let Some(candidate) = self.assist_candidate(&selected.window) else { return false; };
+        candidate.source == selected.source
+            && snap_rect(self.usable_area(), selected.side, candidate.limits) == Some(selected.target)
+            && snap_assist::family(side, self.config.snap_zones.values().copied()).contains(&selected.side)
+            && !self.assist_occupied().iter().any(|rect| snap_assist::overlaps(selected.target, *rect))
     }
 
     pub fn validate_snap_assist(&mut self) {
@@ -718,8 +722,38 @@ impl State {
         Some((selected.source, selected.target))
     }
 
+    /// Snapshot page; invalid cards disappear without retargeting other hitboxes.
+    pub fn snap_assist_cards(&self) -> Vec<Card<Window>> {
+        let Some(session) = self.valid_snap_assist() else { return Vec::new(); };
+        session.cards.iter().filter(|card| self.assist_suggestion_valid(&card.suggestion, session.anchor_side))
+            .cloned().collect()
+    }
+
+    pub fn assist_card_at(&self, point: Point<f64, Logical>) -> Option<Card<Window>> {
+        // Do not intercept a shell overlay or top panel drawn above the cards.
+        let output_loc = self.output_geometry().loc.to_f64();
+        let map = layer_map_for_output(&self.output);
+        if [Layer::Overlay, Layer::Top].iter().any(|layer| map.layer_under(*layer, point - output_loc).is_some()) {
+            return None;
+        }
+        drop(map);
+        self.snap_assist_cards().into_iter().find(|card| snap_assist::contains(card.rect, point))
+    }
+
+    pub fn accept_assist_card(&mut self, card: &Card<Window>) {
+        let selected = self.valid_snap_assist().and_then(|session| {
+            (session.cards.contains(card) && self.assist_suggestion_valid(&card.suggestion, session.anchor_side))
+                .then(|| card.suggestion.clone())
+        });
+        self.finish_snap_assist(selected);
+    }
+
     pub fn accept_snap_assist(&mut self) {
         let selected = self.valid_snap_assist().map(|session| session.selected.clone());
+        self.finish_snap_assist(selected);
+    }
+
+    fn finish_snap_assist(&mut self, selected: Option<Suggestion<Window>>) {
         self.clear_snap_assist();
         let Some(selected) = selected else { return; };
         // The original floating geometry is recorded by the shared snap path.

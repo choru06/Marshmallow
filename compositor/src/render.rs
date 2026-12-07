@@ -5,7 +5,7 @@
 // Frame-callback / presentation-feedback helpers adapted from Smithay's anvil
 // `state.rs` (MIT); see PROVENANCE.md.
 
-use std::{fs::File, io::BufWriter, path::Path, time::Duration};
+use std::{cell::RefCell, collections::HashMap, fs::File, io::BufWriter, path::Path, time::Duration};
 
 use smithay::{
     backend::{
@@ -15,7 +15,8 @@ use smithay::{
             element::{
                 default_primary_scanout_output_compare, surface::render_elements_from_surface_tree,
                 surface::WaylandSurfaceRenderElement, solid::SolidColorRenderElement,
-                render_elements, AsRenderElements, Id, Kind, RenderElementStates,
+                render_elements, AsRenderElements, Element as ElementInfo, RenderElement, Id, Kind, RenderElementStates,
+                utils::{CropRenderElement, Relocate, RelocateRenderElement, RescaleRenderElement},
             },
             utils::CommitCounter, Color32F, ExportMem, ImportAll, Offscreen, Renderer, Texture,
         },
@@ -31,7 +32,7 @@ use smithay::{
     },
     output::Output,
     reexports::wayland_server::protocol::wl_surface::WlSurface,
-    utils::{Logical, Physical, Point, Rectangle, Scale, Size, Transform},
+    utils::{Buffer, Logical, Physical, Point, Rectangle, Scale, Size, Transform},
     wayland::{
         fractional_scale::with_fractional_scale, session_lock::LockSurface,
         shell::wlr_layer::Layer,
@@ -58,6 +59,8 @@ pub struct Scene<'a> {
     pub dnd_icon: Option<(&'a WlSurface, Point<i32, Logical>)>,
     pub snap_preview: Option<(Rectangle<i32, Logical>, &'a PreviewPaint)>,
     pub assist_preview: Option<((Rectangle<i32, Logical>, &'a PreviewPaint), (Rectangle<i32, Logical>, &'a PreviewPaint))>,
+    pub assist_cards: Vec<crate::wm::snap_assist::Card<Window>>,
+    pub assist_card_paints: &'a [ThumbnailPaint; crate::wm::snap_assist::MAX_CARDS],
 }
 
 impl Scene<'_> {
@@ -74,9 +77,90 @@ render_elements! {
     pub SceneElement<R> where R: ImportAll, R::TextureId: 'static;
     Surface=WaylandSurfaceRenderElement<R>,
     Preview=SolidColorRenderElement,
+    Thumbnail=ThumbnailElement<CroppedWindowElement<R>>,
 }
 
 type Element<R> = WaylandSurfaceRenderElement<R>;
+type CroppedWindowElement<R> = CropRenderElement<RelocateRenderElement<RescaleRenderElement<Element<R>>>>;
+
+/// A thumbnail is NOT a second presentation of the original surface ID.
+/// Separate IDs prevent confusion in damage tracking and scanout feedback.
+pub struct ThumbnailElement<E> { id: Id, inner: E }
+
+impl<E: ElementInfo> ElementInfo for ThumbnailElement<E> {
+    fn id(&self) -> &Id { &self.id }
+    fn current_commit(&self) -> CommitCounter { self.inner.current_commit() }
+    fn src(&self) -> Rectangle<f64, Buffer> { self.inner.src() }
+    fn geometry(&self, scale: Scale<f64>) -> Rectangle<i32, Physical> { self.inner.geometry(scale) }
+    fn transform(&self) -> Transform { self.inner.transform() }
+    fn alpha(&self) -> f32 { self.inner.alpha() }
+    // Conservative default damage/opacity: no direct scanout, and redraw
+    // the thumbnail when its source commits.
+}
+
+impl<R: Renderer, E: RenderElement<R>> RenderElement<R> for ThumbnailElement<E> {
+    fn draw(&self, frame: &mut R::Frame<'_, '_>, src: Rectangle<f64, Buffer>,
+        dst: Rectangle<i32, Physical>, damage: &[Rectangle<i32, Physical>],
+        opaque_regions: &[Rectangle<i32, Physical>]) -> Result<(), R::Error> {
+        self.inner.draw(frame, src, dst, damage, opaque_regions)
+    }
+}
+
+pub struct ThumbnailPaint {
+    background: Id,
+    border: PreviewPaint,
+    selected_border: PreviewPaint,
+    ids: RefCell<HashMap<Id, Id>>,
+}
+
+impl Default for ThumbnailPaint {
+    fn default() -> Self {
+        Self { background: Id::new(), border: PreviewPaint::default(),
+            selected_border: PreviewPaint::candidate(), ids: RefCell::new(HashMap::new()) }
+    }
+}
+
+impl ThumbnailPaint {
+    fn elements<R>(&self, renderer: &mut R, space: &Space<Window>,
+        card: &crate::wm::snap_assist::Card<Window>, scale: Scale<f64>) -> Vec<SceneElement<R>>
+    where R: Renderer + ImportAll, R::TextureId: Clone + Texture + 'static
+    {
+        let outer = preview_physical_rect(card.rect, scale);
+        let source = preview_physical_rect(card.suggestion.source, scale);
+        let inset = 6;
+        let interior = Rectangle::new((card.rect.loc.x + inset, card.rect.loc.y + inset).into(),
+            (card.rect.size.w - 2 * inset, card.rect.size.h - 2 * inset).into());
+        let clip = preview_physical_rect(interior, scale);
+        if outer.size.w <= 0 || outer.size.h <= 0 || clip.size.w <= 0 || clip.size.h <= 0
+            || source.size.w <= 0 || source.size.h <= 0 { return Vec::new(); }
+        let ratio = (f64::from(clip.size.w) / f64::from(source.size.w))
+            .min(f64::from(clip.size.h) / f64::from(source.size.h));
+        let width = (f64::from(source.size.w) * ratio).round() as i32;
+        let height = (f64::from(source.size.h) * ratio).round() as i32;
+        let dest = Point::<i32, Physical>::from((clip.loc.x + (clip.size.w-width)/2,
+            clip.loc.y + (clip.size.h-height)/2));
+        let offset = dest - source.loc;
+        let border = if card.selected { &self.selected_border } else { &self.border };
+        // Use only the outline pieces: do not tint the live content.
+        let mut elements: Vec<_> = border.elements::<R>(card.rect, scale);
+        elements.truncate(8);
+        let mut old = std::mem::take(&mut *self.ids.borrow_mut());
+        let mut next = HashMap::new();
+        for element in window_elements(renderer, space, &card.suggestion.window, scale).into_iter().take(48) {
+            let scaled = RescaleRenderElement::from_element(element, source.loc, ratio);
+            let moved = RelocateRenderElement::from_element(scaled, offset, Relocate::Relative);
+            let Some(inner) = CropRenderElement::from_element(moved, scale, clip) else { continue; };
+            let original = inner.id().clone();
+            let id = old.remove(&original).unwrap_or_else(Id::new);
+            next.insert(original, id.clone());
+            elements.push(ThumbnailElement { id, inner }.into());
+        }
+        *self.ids.borrow_mut() = next;
+        elements.push(SolidColorRenderElement::new(self.background.clone(), outer, CommitCounter::default(),
+            Color32F::new(0.12, 0.10, 0.14, 1.0), Kind::Unspecified).into());
+        elements
+    }
+}
 
 // Stable identities let the damage tracker invalidate old and new bounds
 // without allocating textures or invalidating the whole output every frame.
@@ -268,6 +352,11 @@ where
     // Above normal windows, below shell overlays, top layers and fullscreen.
     if let Some((rect, paint)) = scene.snap_preview {
         elements.extend(paint.elements::<R>(rect, scale));
+    }
+    // Cards are above the target outline and ordinary windows, but below
+    // real shell layers, fullscreen and the session lock.
+    for (card, paint) in scene.assist_cards.iter().zip(scene.assist_card_paints) {
+        elements.extend(paint.elements(renderer, scene.space, card, scale));
     }
     if let Some(((source, source_paint), (target, target_paint))) = scene.assist_preview {
         elements.extend(source_paint.elements::<R>(source, scale));

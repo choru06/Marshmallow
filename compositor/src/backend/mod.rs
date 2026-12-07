@@ -78,6 +78,8 @@ macro_rules! scene {
             assist_preview: $state.snap_assist_preview().map(|(source, target)| {
                 ((source, &$state.assist_source_paint), (target, &$state.assist_target_paint))
             }),
+            assist_cards: $state.snap_assist_cards(),
+            assist_card_paints: &$state.assist_card_paints,
         }
     };
 }

@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Pure geometry and ranking for explicitly accepted snap suggestions.
-use smithay::utils::{Logical, Rectangle};
+use smithay::utils::{Logical, Point, Rectangle};
 use super::geometry::{snap_rect, SizeLimits, SnapSide, SnapZone};
 
 pub type Rect = Rectangle<i32, Logical>;
 pub const MAX_CANDIDATES: usize = 32;
+pub const MAX_CARDS: usize = 4;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Suggestion<T> {
@@ -12,6 +13,92 @@ pub struct Suggestion<T> {
     pub side: SnapSide,
     pub target: Rect,
     pub source: Rect,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Card<T> {
+    pub suggestion: Suggestion<T>,
+    pub rect: Rect,
+    pub selected: bool,
+}
+
+pub fn contains(rect: Rect, point: Point<f64, Logical>) -> bool {
+    let x = point.x - f64::from(rect.loc.x);
+    let y = point.y - f64::from(rect.loc.y);
+    x >= 0.0 && y >= 0.0 && x < f64::from(rect.size.w) && y < f64::from(rect.size.h)
+}
+
+/// The same bounded, half-open card geometry is used by rendering and input.
+/// Prefer two columns on wide zones; keep a useful touch target, otherwise
+/// reduce the page size (or retain the original keyboard-only outline).
+pub fn card_grid(target: Rect, count: usize) -> Vec<Rect> {
+    let gap = 8;
+    if count == 0 || target.size.w < 112 || target.size.h < 88 {
+        return Vec::new();
+    }
+    let max = count.min(MAX_CARDS);
+    for n in (1..=max).rev() {
+        let cols = if n > 1 && target.size.w >= 240 { 2 } else { 1 };
+        let rows = (n as i32 + cols - 1) / cols;
+        let w = (target.size.w - gap * (cols + 1)) / cols;
+        let h = (target.size.h - gap * (rows + 1)) / rows;
+        if w < 96 || h < 72 { continue; }
+        return (0..n).filter_map(|i| {
+            let x = target.loc.x.checked_add(gap + (i as i32 % cols) * (w + gap))?;
+            let y = target.loc.y.checked_add(gap + (i as i32 / cols) * (h + gap))?;
+            Some(Rect::new((x, y).into(), (w, h).into()))
+        }).collect();
+    }
+    Vec::new()
+}
+
+pub fn page<T: Clone>(choices: &[Suggestion<T>], selected: usize) -> Vec<Card<T>> {
+    let Some(current) = choices.get(selected) else { return Vec::new(); };
+    let group: Vec<_> = choices.iter().enumerate()
+        .filter(|(_, choice)| choice.side == current.side && choice.target == current.target).collect();
+    let Some(index) = group.iter().position(|(i, _)| *i == selected) else { return Vec::new(); };
+    let capacity = card_grid(current.target, group.len()).len();
+    if capacity == 0 { return Vec::new(); }
+    let first = index / capacity * capacity;
+    let entries = &group[first..group.len().min(first + capacity)];
+    entries.iter().zip(card_grid(current.target, entries.len()))
+        .map(|((i, suggestion), rect)| Card { suggestion: (*suggestion).clone(), rect, selected: *i == selected })
+        .collect()
+}
+
+/// Ownership outlives a canceled suggestion, so an intercepted down can
+/// never produce an unmatched up in a client. Multi-button/contact input
+/// cancels acceptance but stays owned until the last release.
+pub struct SelectionGesture<K, T> {
+    owned: Vec<K>,
+    selection: Option<T>,
+}
+
+impl<K, T> Default for SelectionGesture<K, T> {
+    fn default() -> Self { Self { owned: Vec::new(), selection: None } }
+}
+
+impl<K: PartialEq, T> SelectionGesture<K, T> {
+    pub fn active(&self) -> bool { !self.owned.is_empty() }
+    pub fn owns(&self, key: &K) -> bool { self.owned.contains(key) }
+    pub fn begin(&mut self, key: K, selection: T) {
+        if self.active() { self.extra(key); return; }
+        self.owned.push(key);
+        self.selection = Some(selection);
+    }
+    pub fn extra(&mut self, key: K) {
+        if !self.owns(&key) { self.owned.push(key); }
+        self.selection = None;
+    }
+    pub fn selection(&self) -> Option<&T> { self.selection.as_ref() }
+    pub fn cancel(&mut self) { self.selection = None; }
+    pub fn reset(&mut self) { self.owned.clear(); self.cancel(); }
+    pub fn release(&mut self, key: &K) -> Option<T> {
+        let index = self.owned.iter().position(|owned| owned == key)?;
+        self.owned.remove(index);
+        if self.active() { self.cancel(); return None; }
+        self.selection.take()
+    }
 }
 
 pub struct Candidate<T> {
@@ -76,6 +163,56 @@ pub fn suggestions<T: Clone>(usable: Rect, targets: &[(SnapSide, Rect)], candida
 mod tests {
     use super::*;
     fn r(x:i32,y:i32,w:i32,h:i32)->Rect { Rect::new((x,y).into(),(w,h).into()) }
+    #[test]
+    fn cards_fit_target_without_overlap_and_tiny_regions_fall_back() {
+        for target in [r(-20,40,503,701),r(0,0,180,390),r(0,0,120,90)] {
+            let cards=card_grid(target,4);
+            assert!(!cards.is_empty());
+            for (i, card) in cards.iter().enumerate() {
+                assert!(contains(target,card.loc.to_f64()));
+                assert!(contains(target,(f64::from(card.loc.x+card.size.w)-0.1,f64::from(card.loc.y+card.size.h)-0.1).into()));
+                assert!(card.size.w>=96 && card.size.h>=72);
+                assert!(!cards[..i].iter().any(|other| overlaps(*card,*other)));
+                assert!(!contains(*card,(f64::from(card.loc.x+card.size.w),f64::from(card.loc.y)).into()));
+            }
+        }
+        assert!(card_grid(r(0,0,100,80),4).is_empty());
+    }
+
+    #[test]
+    fn page_follows_selected_candidate_and_never_mix_targets() {
+        let target=r(0,0,500,500);
+        let choices=(0..9).map(|window| Suggestion{window,side:SnapSide::Left,target,source:r(0,0,100,100)}).collect::<Vec<_>>();
+        let cards=page(&choices,5);
+        assert_eq!(cards.iter().map(|card|card.suggestion.window).collect::<Vec<_>>(),vec![4,5,6,7]);
+        assert!(cards[1].selected);
+        assert_eq!(page(&choices,8).len(),1);
+        assert!(page(&choices,9).is_empty());
+    }
+
+    #[test]
+    fn owned_releases_survive_cancel_and_multiple_contacts() {
+        let mut gesture=SelectionGesture::default();
+        gesture.begin(1,"first");
+        assert!(gesture.owns(&1));
+        gesture.cancel();
+        assert!(gesture.active());
+        assert_eq!(gesture.release(&1),None);
+        assert!(!gesture.active());
+        gesture.begin(1,"second");
+        gesture.extra(2);
+        assert_eq!(gesture.release(&1),None);
+        assert!(gesture.owns(&2));
+        assert_eq!(gesture.release(&2),None);
+        gesture.begin(3,"third");
+        assert_eq!(gesture.release(&99),None);
+        assert_eq!(gesture.release(&3),Some("third"));
+        gesture.begin(4,"last");
+        gesture.reset();
+        assert!(!gesture.active());
+        assert_eq!(gesture.release(&4),None);
+    }
+
     #[test]
     fn adjacent_regions_do_not_intersect_and_overlap_is_reserved() {
         let usable=r(-20,40,1001,701);
