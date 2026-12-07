@@ -281,11 +281,16 @@ MallowWindow {
         const start = bodyMatches[next]
         editor.select(start, start + bodySearchField.text.length)
     }
-    function openReplace() {
-        if (!selected || noteTrashed || composing || previewOpen || !bodySearchOpen) return
+    function openReplace(preferQuery) {
+        if (!selected || noteTrashed || composing || previewOpen || !bodySearchOpen
+                || bodySearchField.inputMethodComposing || replaceField.inputMethodComposing) return
         replaceOpen = true
-        replaceField.forceActiveFocus()
-        replaceField.selectAll()
+        // A keyboard user opening Find and Replace for the first time
+        // needs to enter the search term, not the replacement.
+        const target = preferQuery === true && bodySearchField.text.length === 0
+            ? bodySearchField : replaceField
+        target.forceActiveFocus()
+        target.selectAll()
     }
     function closeReplace() {
         replaceOpen = false
@@ -970,7 +975,7 @@ MallowWindow {
             && !bodySearchField.inputMethodComposing && !replaceField.inputMethodComposing
         onActivated: {
             root.openBodySearch()
-            root.openReplace()
+            root.openReplace(true)
         }
     }
 
@@ -1390,6 +1395,7 @@ MallowWindow {
                             visible: root.selected && !root.noteTrashed && root.bodySearchOpen && !root.previewOpen
                             Layout.fillWidth: true
                             text: root.replaceOpen ? qsTr("바꾸기 닫기") : qsTr("바꾸기")
+                            Accessible.name: root.replaceOpen ? qsTr("바꾸기 닫기") : qsTr("바꾸기 (Ctrl+H)")
                             enabled: !root.composing && !bodySearchField.inputMethodComposing && !replaceField.inputMethodComposing
                             onClicked: {
                                 if (root.replaceOpen) {
