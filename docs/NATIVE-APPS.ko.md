@@ -1,7 +1,7 @@
 # Marshmallow Native Apps — 제품·개발 기획
 
 상태: **main(`df8ca143`, 2026-12-06)에 1단계 구현 통합됨** (`.github/workflows/native-apps.yml`). MallowKit(`qmldir` 15종 등록 + `MallowKeys.js`), 계산기(기록·AI intent demo), 메모(리터럴 찾기/바꾸기·Markdown 미리보기·태그·초안 복구·백업), 작업 관리자(`processes`, OS-09/OS-35)가 [`apps/native/`](../apps/native/README.ko.md)에 구현되어 있습니다. 아래 본문의 `4c5c224`·열린 PR 표기와 16종 전체 기획은 장기 로드맵 문맥으로 유지합니다.
-전체 16종 앱이 모두 구현되었다는 의미는 아닙니다. 파일 관리자 첫 단계는 `python -m apps.native files`로 실행하는 읽기 전용 탐색기(홈·경로·이동 기록·목록/격자·이름 필터·크기/수정 시각 정렬·경로 복사·UTF-8/PNG/JPEG 빠른 미리보기·지원 일반 파일의 기본 앱 열기·반응형 장소 사이드바·영구 즐겨찾기)이며, 파일 쓰기·장치 관리·기본 연결 등록은 후속 단계입니다.
+전체 16종 앱이 모두 구현되었다는 의미는 아닙니다. 파일 관리자 첫 단계는 `python -m apps.native files`로 실행하는 탐색기(홈·경로·이동 기록·목록/격자·이름 필터·크기/수정 시각 정렬·경로 복사·UTF-8/PNG/JPEG 빠른 미리보기·지원 일반 파일의 기본 앱 열기·반응형 장소 사이드바·영구 즐겨찾기)이며, 새 폴더·이름 변경·단일 파일 복사 및 취소를 지원하며, 이동·폴더 복사·삭제·장치 관리·기본 연결 등록은 후속 단계입니다.
 
 ## 제품의 약속
 KDE 앱 위에 스타일을 씌우는 것과 달리, 정보 구조·탐색·편집·입력·오류 복구까지 직접 설계한다.
@@ -84,4 +84,4 @@ CI/offscreen은 물리 기기 인증이 아니다. 기존 KDE 앱·기본 연결
 
 ## 후속 구현 (Phase 1 일부 / AI Native Intent)
 [앱 AI 연동 계약](NATIVE-APP-AI.ko.md): #15 최신 CU0/승인 모델에 맞춘 계산기 native intent와 redacted semantic observation. 실제 provider/transport 미연결. 모델 승인·임의 조작 금지.
-메모 MVP는 명시적 저장으로 시작하며 자동 저장과 기존 셸 메모 migration은 별도 검증 후 진행한다. SQLite CAS revision, 다중 문서, 제목 검색, 휴지통/복원, 720px 반응형 탐색. 메모 host에는 AI intent API를 등록하지 않는다. 제목/본문은 앱 안에서만 처리하며 외부 전송 없음. 
+메모 MVP는 명시적 저장으로 시작하며 자동 저장과 기존 셸 메모 migration은 별도 검증 후 진행한다. SQLite CAS revision, 다중 문서, 제목 검색, 휴지통/복원, 720px 반응형 탐색. 메모 host에는 AI intent API를 등록하지 않는다. 제목/본문은 앱 안에서만 처리하며 외부 전송 없음.

@@ -50,6 +50,8 @@ jobs:
         run: |
           python3 -B -m unittest discover -s apps/native/tests -p test_core.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_files.py -v
+          python3 -B -m unittest discover -s apps/native/tests -p test_files_mutations.py -v
+          python3 -B -m unittest discover -s apps/native/tests -p test_files_copy.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_files_open.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_files_preview.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_files_places.py -v
