@@ -1,8 +1,10 @@
 """Decode only bounded PNG/JPEG input on the file browser's worker."""
-from PySide6.QtCore import QByteArray, QBuffer, QIODevice, QSize, Qt
-from PySide6.QtGui import QImageReader
+import base64
 
-from .files_preview import read_preview
+from PySide6.QtCore import QByteArray, QBuffer, QIODevice, QSize, Qt
+from PySide6.QtGui import QImage, QImageReader
+
+from .files_preview import read_preview, channel_png
 
 MAX_PIXELS = 16_000_000
 MAX_EDGE = 1024
@@ -34,3 +36,19 @@ def load_preview(path, expected):
         raise ValueError('image encoding')
     return {'kind': 'image', 'width': size.width(), 'height': size.height(),
             'source': 'data:image/png;base64,' + bytes(encoded.toBase64()).decode('ascii')}
+
+
+def load_preview_channel(source, mode):
+    """Decode only the already bounded, internally generated preview in memory."""
+    prefix = 'data:image/png;base64,'
+    if not source.startswith(prefix) or len(source) > 8 * 1024 * 1024:
+        raise ValueError('invalid preview source')
+    raw = base64.b64decode(source[len(prefix):], validate=True)
+    picture = QImage.fromData(raw, 'PNG')
+    if picture.isNull() or not (1 <= picture.width() <= MAX_EDGE and 1 <= picture.height() <= MAX_EDGE):
+        raise ValueError('invalid preview dimensions')
+    rgba = picture.convertToFormat(QImage.Format.Format_RGBA8888)
+    if rgba.isNull():
+        raise ValueError('channel conversion')
+    png = channel_png(bytes(rgba.constBits()), rgba.width(), rgba.height(), mode)
+    return prefix + base64.b64encode(png).decode('ascii')
