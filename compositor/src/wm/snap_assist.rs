@@ -72,10 +72,133 @@ pub fn suggestions<T: Clone>(usable: Rect, targets: &[(SnapSide, Rect)], candida
     result
 }
 
+/// Cards fit in a bounded grid; tiny regions retain keyboard-only assist.
+pub const MAX_CARDS: usize = 6;
+pub fn card_rects(target: Rect, count: usize) -> Vec<Rect> {
+    if count == 0 || target.size.w < 96 || target.size.h < 80 {
+        return Vec::new();
+    }
+    let columns = (target.size.w / 96).clamp(1, 3) as usize;
+    let rows = (target.size.h / 80).clamp(1, 2) as usize;
+    let count = count.min(MAX_CARDS).min(columns * rows);
+    let columns = columns.min(count);
+    let rows = (count + columns - 1) / columns;
+    let mut result = Vec::new();
+    for i in 0..count {
+        let col = (i % columns) as i64;
+        let row = (i / columns) as i64;
+        let x = i64::from(target.loc.x);
+        let y = i64::from(target.loc.y);
+        let w = i64::from(target.size.w);
+        let h = i64::from(target.size.h);
+        let left = x + w * col / columns as i64 + 4;
+        let right = x + w * (col + 1) / columns as i64 - 4;
+        let top = y + h * row / rows as i64 + 4;
+        let bottom = y + h * (row + 1) / rows as i64 - 4;
+        let (Ok(x), Ok(y), Ok(w), Ok(h)) = (i32::try_from(left), i32::try_from(top),
+            i32::try_from(right-left), i32::try_from(bottom-top)) else { return Vec::new(); };
+        result.push(Rect::new((x,y).into(),(w,h).into()));
+    }
+    result
+}
+pub fn contains(rect: Rect, point: smithay::utils::Point<f64, Logical>) -> bool {
+    let x=point.x-f64::from(rect.loc.x);
+    let y=point.y-f64::from(rect.loc.y);
+    x>=0.0 && y>=0.0 && x<f64::from(rect.size.w) && y<f64::from(rect.size.h)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Card<T> {
+    pub choice: Suggestion<T>,
+    pub rect: Rect,
+    pub selected: bool,
+}
+
+/// Page around the selected suggestion, never mixing distinct destinations.
+pub fn cards<T: Clone + Eq>(choices: &[Suggestion<T>], selected: &Suggestion<T>) -> Vec<Card<T>> {
+    let group: Vec<_> = choices.iter().filter(|c| c.side==selected.side && c.target==selected.target).collect();
+    let capacity = card_rects(selected.target, group.len()).len();
+    if capacity==0 { return Vec::new(); }
+    let Some(index)=group.iter().position(|c| *c==selected) else { return Vec::new(); };
+    let start=index/capacity*capacity;
+    let page=&group[start..(start+capacity).min(group.len())];
+    card_rects(selected.target,page.len()).into_iter().zip(page.iter()).map(|(rect,choice)| Card {
+        choice:(**choice).clone(), rect, selected:*choice==selected,
+    }).collect()
+}
+
+/// A captured press owns all subsequent contacts/buttons until released.
+#[derive(Debug)]
+pub struct Pick<K, T> {
+    held: Vec<K>,
+    card: Option<Card<T>>,
+}
+impl<K: Copy + Eq,T> Default for Pick<K,T> {
+    fn default() -> Self { Self { held:Vec::new(), card:None } }
+}
+impl<K: Copy + Eq,T> Pick<K,T> {
+    pub fn active(&self)->bool { !self.held.is_empty() }
+    pub fn begin(&mut self,key:K,card:Card<T>) { self.held.push(key); self.card=Some(card); }
+    pub fn extra(&mut self,key:K) {
+        if !self.held.contains(&key) { self.held.push(key); self.card=None; }
+    }
+    pub fn motion(&mut self,point:smithay::utils::Point<f64,Logical>) {
+        if self.card.as_ref().is_some_and(|card| !contains(card.rect,point)) { self.card=None; }
+    }
+    pub fn release(&mut self,key:K)->Option<Card<T>> {
+        let index=self.held.iter().position(|k| *k==key)?;
+        self.held.remove(index);
+        if self.held.is_empty() { self.card.take() } else { None }
+    }
+    pub fn cancel(&mut self) { self.card=None; }
+    pub fn reset(&mut self) { self.held.clear(); self.card=None; }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     fn r(x:i32,y:i32,w:i32,h:i32)->Rect { Rect::new((x,y).into(),(w,h).into()) }
+    #[test]
+    fn cards_are_bounded_nonoverlapping_and_page_around_selection() {
+        let target=r(-30,40,601,401);
+        let choices=(0..9).map(|window| Suggestion {window,side:SnapSide::Right,target,source:r(0,0,300,200)}).collect::<Vec<_>>();
+        let first=cards(&choices,&choices[0]);
+        assert_eq!(first.len(),6);
+        assert!(first[0].selected);
+        for (i,card) in first.iter().enumerate() {
+            assert!(contains(target,card.rect.loc.to_f64()));
+            assert!(first.iter().skip(i+1).all(|other| !overlaps(card.rect,other.rect)));
+        }
+        let last=cards(&choices,&choices[8]);
+        assert_eq!(last.len(),3);
+        assert_eq!(last[0].choice.window,6);
+        assert!(last[2].selected);
+        assert!(card_rects(r(0,0,95,100),3).is_empty());
+        assert_eq!(card_rects(r(0,0,100,90),6).len(),1);
+    }
+
+    #[test]
+    fn press_ownership_cancels_multi_contact_and_outside_motion() {
+        let card=Card { choice:Suggestion { window:1,side:SnapSide::Right,target:r(0,0,100,100),source:r(0,0,100,100) },rect:r(4,4,92,92),selected:true };
+        let mut pick=Pick::default();
+        pick.begin(1,card.clone());
+        pick.motion((96.0,50.0).into());
+        assert!(pick.release(1).is_none());
+        pick.begin(1,card.clone());
+        pick.extra(2);
+        assert!(pick.release(1).is_none());
+        assert!(pick.active());
+        assert!(pick.release(2).is_none());
+        pick.begin(1,card.clone());
+        pick.cancel();
+        assert!(pick.active());
+        assert!(pick.release(1).is_none());
+        pick.begin(1,card.clone());
+        pick.motion((5.0,5.0).into());
+        assert_eq!(pick.release(1),Some(card));
+        assert!(!pick.active());
+    }
+
     #[test]
     fn adjacent_regions_do_not_intersect_and_overlap_is_reserved() {
         let usable=r(-20,40,1001,701);

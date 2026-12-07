@@ -150,6 +150,10 @@ pub struct State {
     pub snap_assist: Option<crate::shell::SnapAssist>,
     pub assist_source_paint: crate::render::PreviewPaint,
     pub assist_target_paint: crate::render::PreviewPaint,
+    pub assist_thumbnail_paint: crate::render::ThumbnailPaint,
+    pub assist_pointer: crate::wm::snap_assist::Pick<u32, Window>,
+    pub assist_touch: crate::wm::snap_assist::Pick<smithay::backend::input::TouchSlot, Window>,
+    pub client_touch_slots: HashSet<smithay::backend::input::TouchSlot>,
 
     // Smithay protocol states that handler traits need access to
     pub compositor_state: CompositorState,
@@ -341,6 +345,10 @@ impl State {
             snap_assist: None,
             assist_source_paint: crate::render::PreviewPaint::candidate(),
             assist_target_paint: crate::render::PreviewPaint::default(),
+            assist_thumbnail_paint: crate::render::ThumbnailPaint::default(),
+            assist_pointer: Default::default(),
+            assist_touch: Default::default(),
+            client_touch_slots: HashSet::new(),
             compositor_state,
             xdg_shell_state,
             layer_shell_state,

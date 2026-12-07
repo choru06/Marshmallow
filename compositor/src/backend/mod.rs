@@ -75,6 +75,8 @@ macro_rules! scene {
             cursor: $cursor,
             dnd_icon: None,
             snap_preview: $state.snap_preview_rect().map(|rect| (rect, &$state.snap_preview_paint)),
+            assist_cards: $state.snap_assist_cards().to_vec(),
+            thumbnail_paint: &$state.assist_thumbnail_paint,
             assist_preview: $state.snap_assist_preview().map(|(source, target)| {
                 ((source, &$state.assist_source_paint), (target, &$state.assist_target_paint))
             }),

@@ -5,7 +5,7 @@
 // Frame-callback / presentation-feedback helpers adapted from Smithay's anvil
 // `state.rs` (MIT); see PROVENANCE.md.
 
-use std::{fs::File, io::BufWriter, path::Path, time::Duration};
+use std::{cell::RefCell, collections::HashMap, fs::File, io::BufWriter, path::Path, time::Duration};
 
 use smithay::{
     backend::{
@@ -15,7 +15,8 @@ use smithay::{
             element::{
                 default_primary_scanout_output_compare, surface::render_elements_from_surface_tree,
                 surface::WaylandSurfaceRenderElement, solid::SolidColorRenderElement,
-                render_elements, AsRenderElements, Id, Kind, RenderElementStates,
+                render_elements, AsRenderElements, Element as RenderElementInfo, RenderElement, Id, Kind, RenderElementStates,
+                utils::{CropRenderElement, Relocate, RelocateRenderElement, RescaleRenderElement},
             },
             utils::CommitCounter, Color32F, ExportMem, ImportAll, Offscreen, Renderer, Texture,
         },
@@ -31,7 +32,7 @@ use smithay::{
     },
     output::Output,
     reexports::wayland_server::protocol::wl_surface::WlSurface,
-    utils::{Logical, Physical, Point, Rectangle, Scale, Size, Transform},
+    utils::{Buffer, Logical, Physical, Point, Rectangle, Scale, Size, Transform},
     wayland::{
         fractional_scale::with_fractional_scale, session_lock::LockSurface,
         shell::wlr_layer::Layer,
@@ -58,6 +59,8 @@ pub struct Scene<'a> {
     pub dnd_icon: Option<(&'a WlSurface, Point<i32, Logical>)>,
     pub snap_preview: Option<(Rectangle<i32, Logical>, &'a PreviewPaint)>,
     pub assist_preview: Option<((Rectangle<i32, Logical>, &'a PreviewPaint), (Rectangle<i32, Logical>, &'a PreviewPaint))>,
+    pub assist_cards: Vec<crate::wm::snap_assist::Card<Window>>,
+    pub thumbnail_paint: &'a ThumbnailPaint,
 }
 
 impl Scene<'_> {
@@ -74,9 +77,89 @@ render_elements! {
     pub SceneElement<R> where R: ImportAll, R::TextureId: 'static;
     Surface=WaylandSurfaceRenderElement<R>,
     Preview=SolidColorRenderElement,
+    Thumbnail=ThumbnailElement<R>,
 }
 
 type Element<R> = WaylandSurfaceRenderElement<R>;
+type Fitted<E> = CropRenderElement<RelocateRenderElement<RescaleRenderElement<CropRenderElement<E>>>>;
+type ThumbnailElement<R> = ThumbnailCopy<Fitted<Element<R>>>;
+
+/// The same surface can be visible in both its real window and the chooser.
+/// Use a separate render identity and do not offer transformed copies for
+/// direct scanout or client presentation feedback.
+pub struct ThumbnailCopy<E> {
+    id: Id,
+    element: E,
+}
+impl<E: RenderElementInfo> RenderElementInfo for ThumbnailCopy<E> {
+    fn id(&self) -> &Id { &self.id }
+    fn current_commit(&self) -> CommitCounter { self.element.current_commit() }
+    fn src(&self) -> Rectangle<f64, Buffer> { self.element.src() }
+    fn geometry(&self, scale: Scale<f64>) -> Rectangle<i32, Physical> { self.element.geometry(scale) }
+    fn transform(&self) -> Transform { self.element.transform() }
+    fn alpha(&self) -> f32 { self.element.alpha() }
+}
+impl<R: Renderer, E: RenderElement<R>> RenderElement<R> for ThumbnailCopy<E> {
+    fn draw(&self, frame: &mut R::Frame<'_, '_>, src: Rectangle<f64, Buffer>,
+        dst: Rectangle<i32, Physical>, damage: &[Rectangle<i32, Physical>],
+        opaque: &[Rectangle<i32, Physical>]) -> Result<(), R::Error> {
+        self.element.draw(frame, src, dst, damage, opaque)
+    }
+}
+
+pub struct ThumbnailPaint {
+    ids: RefCell<HashMap<Id, Id>>,
+    backgrounds: [Id; crate::wm::snap_assist::MAX_CARDS],
+    selected: PreviewPaint,
+}
+impl Default for ThumbnailPaint {
+    fn default() -> Self {
+        Self { ids: RefCell::new(HashMap::new()), backgrounds: std::array::from_fn(|_| Id::new()),
+            selected: PreviewPaint::candidate() }
+    }
+}
+impl ThumbnailPaint {
+    fn elements<R: Renderer + ImportAll>(&self, renderer: &mut R, scene: &Scene<'_>, scale: Scale<f64>)
+        -> Vec<SceneElement<R>>
+    where R::TextureId: Clone + Texture + 'static {
+        let mut previous = std::mem::take(&mut *self.ids.borrow_mut());
+        let mut next = HashMap::new();
+        let mut result = Vec::new();
+        for (i, card) in scene.assist_cards.iter().take(self.backgrounds.len()).enumerate() {
+            let outer = preview_physical_rect(card.rect, scale);
+            if outer.size.w <= 12 || outer.size.h <= 12 { continue; }
+            let inner = Rectangle::new((outer.loc.x+6,outer.loc.y+6).into(),
+                (outer.size.w-12,outer.size.h-12).into());
+            if card.selected {
+                result.extend(self.selected.elements::<R>(card.rect, scale));
+            }
+            let source = preview_physical_rect(card.choice.source, scale);
+            if source.size.w > 0 && source.size.h > 0 {
+                let ratio = (f64::from(inner.size.w)/f64::from(source.size.w))
+                    .min(f64::from(inner.size.h)/f64::from(source.size.h)).min(1.0);
+                let dx = ((f64::from(inner.size.w)-f64::from(source.size.w)*ratio)/2.0).round() as i32;
+                let dy = ((f64::from(inner.size.h)-f64::from(source.size.h)*ratio)/2.0).round() as i32;
+                let offset = Point::from((inner.loc.x+dx-source.loc.x,inner.loc.y+dy-source.loc.y));
+                // Crop before and after scaling: decorations, child surfaces
+                // and fractional rounding cannot escape the card.
+                for element in window_elements(renderer, scene.space, &card.choice.window, scale) {
+                    let original = element.id().clone();
+                    let Some(cropped) = CropRenderElement::from_element(element, scale, source) else { continue; };
+                    let resized = RescaleRenderElement::from_element(cropped, source.loc, ratio);
+                    let moved = RelocateRenderElement::from_element(resized, offset, Relocate::Relative);
+                    let Some(fitted) = CropRenderElement::from_element(moved, scale, inner) else { continue; };
+                    let id = previous.remove(&original).unwrap_or_else(Id::new);
+                    next.insert(original, id.clone());
+                    result.push(SceneElement::Thumbnail(ThumbnailCopy { id, element: fitted }));
+                }
+            }
+            result.push(SolidColorRenderElement::new(self.backgrounds[i].clone(),outer,
+                CommitCounter::default(),Color32F::new(0.14,0.12,0.16,1.0),Kind::Unspecified).into());
+        }
+        *self.ids.borrow_mut() = next;
+        result
+    }
+}
 
 // Stable identities let the damage tracker invalidate old and new bounds
 // without allocating textures or invalidating the whole output every frame.
@@ -269,6 +352,7 @@ where
     if let Some((rect, paint)) = scene.snap_preview {
         elements.extend(paint.elements::<R>(rect, scale));
     }
+    elements.extend(scene.thumbnail_paint.elements::<R>(renderer, scene, scale));
     if let Some(((source, source_paint), (target, target_paint))) = scene.assist_preview {
         elements.extend(source_paint.elements::<R>(source, scale));
         elements.extend(target_paint.elements::<R>(target, scale));
