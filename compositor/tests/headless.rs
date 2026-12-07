@@ -774,7 +774,7 @@ fn nested_overview_search_and_workspace_move() {
 
     // Actual mouse drag on the nested output. With the private 1280x800
     // scale-1 window, the sole card is centered and workspace 1 occupies
-    // the first tab. A move must not switch the active workspace (3).
+    // the first tab/minimap (including its number header). A move must not switch the active workspace (3).
     xdo(&["key", "Super_L+Tab"]);
     wait_until(&mut queue, &mut client, "overview before drag", |c| c.keyboard_focus.is_none());
     xdo(&["mousemove", "--window", id, "640", "450"]);

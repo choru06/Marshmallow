@@ -5,7 +5,7 @@
 use std::cell::RefCell;
 
 use smithay::{
-    desktop::{layer_map_for_output, Window, WindowSurfaceType},
+    desktop::{layer_map_for_output, Space, Window, WindowSurfaceType},
     reexports::{
         wayland_protocols::xdg::shell::server::xdg_toplevel,
         wayland_server::{protocol::wl_surface::WlSurface, Resource},
@@ -52,6 +52,16 @@ fn with_extra<T>(window: &Window, f: impl FnOnce(&mut WindowExtra) -> T) -> T {
         // Unreachable after `insert_if_missing`; fall back to a throwaway value.
         None => f(&mut WindowExtra::default()),
     }
+}
+
+/// Geometry for the workspace minimap, without mapping or configuring a
+/// hidden client. Space locations and minimized_at both refer to the window
+/// geometry origin (not the raw wl_surface origin).
+pub(crate) fn overview_window_geometry(space: &Space<Window>, window: &Window) -> Option<Rectangle<i32, Logical>> {
+    let location = space.element_location(window)
+        .or_else(|| with_extra(window, |extra| extra.minimized_at))?;
+    let size = window.geometry().size;
+    (size.w > 0 && size.h > 0).then(|| Rectangle::new(location, size))
 }
 
 pub(crate) fn title_and_app_id(window: &Window) -> (String, String) {

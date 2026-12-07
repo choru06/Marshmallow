@@ -12,6 +12,7 @@ use smithay::{
 use crate::{state::State, wm::{focus::FocusTarget, stack::WORKSPACE_COUNT}};
 
 pub const PAGE_SIZE: usize = 6;
+pub const MINIMAP_WINDOWS: usize = 12;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hit {
@@ -288,6 +289,16 @@ impl<T> Overview<T> {
         valid_destination(entry.workspace, destination).then_some(entry)
     }
 
+    /// Full workspace membership, independent of the current search/page.
+    /// Snapshot order is front to back, as required by the damage tracker.
+    pub fn workspace_windows(&self, workspace: u8) -> impl Iterator<Item = &Entry<T>> {
+        self.entries.iter().filter(move |entry| entry.workspace == workspace && !entry.minimized)
+    }
+
+    pub fn minimized_count(&self, workspace: u8) -> usize {
+        self.entries.iter().filter(|entry| entry.workspace == workspace && entry.minimized).count()
+    }
+
     pub fn has_windows(&self, workspace: u8) -> bool {
         self.entries.iter().any(|entry| entry.workspace == workspace)
     }
@@ -335,6 +346,7 @@ pub struct Layout {
     pub empty: Option<Rectangle<i32, Logical>>,
     pub search: Option<Rectangle<i32, Logical>>,
     pub searching: bool,
+    pub minimaps: bool,
 }
 
 fn contains(rect: Rectangle<i32, Logical>, p: Point<f64, Logical>) -> bool {
@@ -404,7 +416,10 @@ fn layout_with_search(area: Rectangle<i32, Logical>, first: usize, count: usize,
     let gap = (w.min(h) / 32).clamp(4, 24);
     let margin = 2 * gap;
     let footer = if paged { (h / 9).clamp(24, 52) + gap } else { 0 };
-    let tab_height = (h / 14).clamp(20, 44);
+    // Larger workspace targets on normal desktop/tablet outputs. Keep the
+    // original compact number strip when nine usable miniatures cannot fit.
+    let minimaps = w >= 720 && h >= 480;
+    let tab_height = if minimaps { (h / 9).clamp(64, 96) } else { (h / 14).clamp(20, 44) };
     let tab_gap = (gap / 3).clamp(2, 8);
     let tab_margin = (w / 30).clamp(4, 32);
     let tab_width = (w - 2 * tab_margin - 8 * tab_gap) / i64::from(WORKSPACE_COUNT);
@@ -450,7 +465,7 @@ fn layout_with_search(area: Rectangle<i32, Logical>, first: usize, count: usize,
         let eh = grid_h.min(120);
         Some(rect((w - ew) / 2, grid_top + (grid_h - eh) / 2, ew, eh)?)
     } else { None };
-    Some(Layout { cards, previous, next, progress, workspaces, empty, search, searching })
+    Some(Layout { cards, previous, next, progress, workspaces, empty, search, searching, minimaps })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -949,6 +964,41 @@ mod tests {
         assert_eq!(portrait.neighbor(5, Direction::Up), Some(3));
         assert_eq!(portrait.neighbor(1, Direction::Right), None);
         assert_eq!(portrait.neighbor(1, Direction::Left), Some(0));
+    }
+
+    #[test]
+    fn minimap_membership_is_independent_of_search_and_minimized_cards() {
+        let mut view = Overview::new(vec![
+            Entry { window: 5, workspace: 2, minimized: false },
+            Entry { window: 4, workspace: 1, minimized: false },
+            Entry { window: 3, workspace: 2, minimized: true },
+            Entry { window: 2, workspace: 2, minimized: false },
+        ], 1).unwrap();
+        view.toggle_search();
+        view.edit_search(SearchEdit::Insert('z'));
+        assert_eq!(view.result_count(), 0);
+        assert_eq!(view.workspace_windows(2).map(|entry| entry.window).collect::<Vec<_>>(), vec![5, 2]);
+        assert_eq!(view.minimized_count(2), 1);
+        assert_eq!(view.workspace_windows(1).count(), 1);
+        assert!(!view.has_windows(9));
+    }
+
+    #[test]
+    fn large_output_minimap_targets_share_hit_geometry_and_compact_fallback() {
+        for (w, h, expected) in [(719, 800, false), (1280, 479, false), (720, 480, true),
+            (800, 1280, true), (1920, 1080, true), (3840, 2160, true)] {
+            let area = Rectangle::new((-17, 29).into(), (w, h).into());
+            for count in 0..=PAGE_SIZE {
+                let layout = layout_with_search(area, 0, count, count > 0, true).unwrap();
+                assert_eq!(layout.minimaps, expected);
+                for (n, rect) in &layout.workspaces {
+                    let bottom = rect.loc.y + rect.size.h;
+                    assert!(bottom <= layout.search.unwrap().loc.y);
+                    assert_eq!(layout.hit((f64::from(rect.loc.x + rect.size.w / 2),
+                        f64::from(bottom - 1)).into()), Hit::Workspace(*n));
+                }
+            }
+        }
     }
 
     #[test]

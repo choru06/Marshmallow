@@ -227,10 +227,16 @@ where
 pub struct OverviewPaint {
     ids: [Id; 251],
     labels: crate::overview_text::Labels,
+    // Fixed per-workspace slots: background, minimized badge, and two
+    // identities per projected window (normal/selected).
+    minimap_ids: [[Id; 2 + 2 * crate::overview::MINIMAP_WINDOWS]; 9],
 }
 
 impl Default for OverviewPaint {
-    fn default() -> Self { Self { ids: std::array::from_fn(|_| Id::new()), labels: Default::default() } }
+    fn default() -> Self {
+        Self { ids: std::array::from_fn(|_| Id::new()), labels: Default::default(),
+            minimap_ids: std::array::from_fn(|_| std::array::from_fn(|_| Id::new())) }
+    }
 }
 
 fn gallery_solid<R: Renderer + ImportAll + ImportMem>(
@@ -345,6 +351,75 @@ fn append_label<R>(
     }
 }
 
+/// Fit a whole output into a workspace tile while preserving its aspect
+/// ratio. A 22px header remains available for the number and minimized marker.
+fn minimap_frame(area: Rectangle<i32, Logical>, tab: Rectangle<i32, Logical>) -> Option<Rectangle<i32, Logical>> {
+    let (aw, ah) = (i64::from(area.size.w), i64::from(area.size.h));
+    let (w, h) = (i64::from(tab.size.w) - 8, i64::from(tab.size.h) - 30);
+    if aw <= 0 || ah <= 0 || w < 8 || h < 8 { return None; }
+    let (fw, fh) = if w * ah <= h * aw { (w, (w * ah / aw).max(1)) }
+        else { ((h * aw / ah).max(1), h) };
+    let x = i64::from(tab.loc.x) + (i64::from(tab.size.w) - fw) / 2;
+    let y = i64::from(tab.loc.y) + 22 + (h - fh) / 2;
+    i32::try_from(x + fw).ok()?;
+    i32::try_from(y + fh).ok()?;
+    Some(Rectangle::new((i32::try_from(x).ok()?, i32::try_from(y).ok()?).into(),
+        (fw as i32, fh as i32).into()))
+}
+
+/// Intersect a window with the output first, then project its two edges.
+/// Floor the leading edge and ceil the trailing edge so any visible sliver
+/// remains at least one logical pixel. No overflow on hostile coordinates.
+fn project_minimap(area: Rectangle<i32, Logical>, frame: Rectangle<i32, Logical>,
+    window: Rectangle<i32, Logical>) -> Option<Rectangle<i32, Logical>> {
+    let axis = |origin: i32, extent: i32, start: i32, length: i32, dst: i32, span: i32| {
+        if extent <= 0 || length <= 0 || span <= 0 { return None; }
+        let (origin, extent, start, length, dst, span) =
+            (i64::from(origin), i64::from(extent), i64::from(start), i64::from(length), i64::from(dst), i64::from(span));
+        let lo = (start - origin).clamp(0, extent);
+        let hi = (start + length - origin).clamp(0, extent);
+        if lo >= hi { return None; }
+        let a = dst + lo * span / extent;
+        let b = dst + (hi * span + extent - 1) / extent;
+        i32::try_from(b).ok()?;
+        Some((i32::try_from(a).ok()?, i32::try_from(b - a).ok()?))
+    };
+    let (x, w) = axis(area.loc.x, area.size.w, window.loc.x, window.size.w, frame.loc.x, frame.size.w)?;
+    let (y, h) = axis(area.loc.y, area.size.h, window.loc.y, window.size.h, frame.loc.y, frame.size.h)?;
+    Some(Rectangle::new((x, y).into(), (w, h).into()))
+}
+
+fn append_minimap<R: Renderer + ImportAll + ImportMem>(
+    elements: &mut Vec<SceneElement<R>>, scene: &Scene<'_>, view: &crate::overview::Overview<Window>,
+    paint: &OverviewPaint, number: u8, area: Rectangle<i32, Logical>, tab: Rectangle<i32, Logical>, scale: Scale<f64>,
+) where R::TextureId: 'static {
+    let Some(frame) = minimap_frame(area, tab) else { return; };
+    let Some(ids) = paint.minimap_ids.get(usize::from(number) - 1) else { return; };
+    let selected = view.entry(view.selected).map(|entry| &entry.window);
+    // Geometry only: never import a second copy of a client surface, and
+    // never wake an inactive client for the workspace strip.
+    for (slot, (entry, rect)) in view.workspace_windows(number)
+        .filter_map(|entry| {
+            let geometry = crate::shell::overview_window_geometry(scene.space, &entry.window)?;
+            Some((entry, project_minimap(area, frame, geometry)?))
+        }).take(crate::overview::MINIMAP_WINDOWS).enumerate()
+    {
+        let focused = selected == Some(&entry.window);
+        let tone = if focused { Color32F::new(0.96, 0.70, 0.83, 1.0) }
+            else { Color32F::new(0.58, 0.50, 0.65, 1.0) };
+        gallery_solid(elements, &ids[2 + slot * 2 + if focused { 1 } else { 0 }], rect, scale, tone);
+    }
+    gallery_solid(elements, &ids[0], frame, scale, Color32F::new(0.12, 0.10, 0.15, 1.0));
+    let minimized = view.minimized_count(number);
+    if minimized > 0 {
+        // A bounded gold occupancy bar in the number header, separate from
+        // actual window rectangles (minimized windows are not on the desktop).
+        let width = (minimized.min(6) as i32 * 3).min((tab.size.w / 3).max(1));
+        let marker = Rectangle::new((tab.loc.x + tab.size.w - width - 4, tab.loc.y + 19).into(), (width, 3).into());
+        gallery_solid(elements, &ids[1], marker, scale, Color32F::new(0.92, 0.73, 0.41, 1.0));
+    }
+}
+
 fn overview_elements<R>(
     renderer: &mut R, scene: &Scene<'_>, view: &crate::overview::Overview<Window>,
     paint: &OverviewPaint, scale: Scale<f64>,
@@ -402,9 +477,13 @@ where R: Renderer + ImportAll + ImportMem, R::TextureId: Clone + Texture + Send 
     ];
     for (number, rect) in &layout.workspaces {
         let base = 48 + (usize::from(*number) - 1) * 19;
-        let unit = (rect.size.w / 5).min(rect.size.h / 8).clamp(1, 4);
+        let header_height = if layout.minimaps { 22 } else { rect.size.h };
+        let unit = (rect.size.w / 5).min(header_height / 6).clamp(1, 4);
         let x = rect.loc.x + (rect.size.w - 3 * unit) / 2;
-        let y = rect.loc.y + (rect.size.h - 5 * unit) / 2;
+        let y = rect.loc.y + (header_height - 5 * unit) / 2;
+        if layout.minimaps {
+            append_minimap(&mut elements, scene, view, paint, *number, area, *rect, scale);
+        }
         for bit in 0..15usize {
             if DIGITS[usize::from(*number) - 1] & (1 << (14 - bit)) != 0 {
                 let part = Rectangle::new((x + (bit % 3) as i32 * unit, y + (bit / 3) as i32 * unit).into(), (unit, unit).into());
@@ -705,6 +784,36 @@ fn write_png(path: &Path, size: Size<i32, Physical>, rgba: &[u8]) -> Result<(), 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn minimap_preserves_aspect_and_clips_offscreen_windows() {
+        let area = Rectangle::new((-100, 30).into(), (1600, 900).into());
+        let tile = Rectangle::new((20, 40).into(), (140, 90).into());
+        let frame = minimap_frame(area, tile).unwrap();
+        assert_eq!(frame.size, (106, 60).into());
+        assert_eq!(project_minimap(area, frame, area), Some(frame));
+        let left = Rectangle::new((-200, 30).into(), (900, 900).into());
+        let right = Rectangle::new((700, 30).into(), (1000, 900).into());
+        let a = project_minimap(area, frame, left).unwrap();
+        let b = project_minimap(area, frame, right).unwrap();
+        assert_eq!(a.loc, frame.loc);
+        assert_eq!(a.size.w, 53);
+        assert_eq!(b.loc.x, frame.loc.x + 53);
+        assert_eq!(b.size.w, 53);
+        assert_eq!(project_minimap(area, frame, Rectangle::new((1500, 30).into(), (10, 10).into())), None);
+        let tiny = project_minimap(area, frame, Rectangle::new((1499, 929).into(), (1, 1).into())).unwrap();
+        assert_eq!(tiny.size, (1, 1).into());
+    }
+
+    #[test]
+    fn minimap_extreme_coordinates_are_bounded() {
+        let area = Rectangle::new((i32::MIN, i32::MIN).into(), (i32::MAX, i32::MAX).into());
+        let frame = Rectangle::new((10, 10).into(), (100, 100).into());
+        assert_eq!(project_minimap(area, frame, area), Some(frame));
+        assert!(project_minimap(area, frame, Rectangle::new((i32::MAX, i32::MAX).into(), (10, 10).into())).is_none());
+        assert!(project_minimap(area, frame, Rectangle::new((0, 0).into(), (0, 1).into())).is_none());
+        assert!(minimap_frame(area, Rectangle::new((0, 0).into(), (12, 24).into())).is_none());
+    }
 
     #[test]
     fn pixman_renders_cached_title_pixels_and_damages_changed_text() {
