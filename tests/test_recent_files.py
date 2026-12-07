@@ -552,6 +552,116 @@ class RecentFilesTests(unittest.TestCase):
         with self.assertRaises(recent.RecentError):
             recent.image_preview(source, '.jpg')
 
+    def test_preview_rejects_swapped_fifo_before_content_open(self):
+        from unittest.mock import patch
+        target = self.file('swap.txt')
+        self.write(self.bookmark(target.as_uri()))
+        key = recent.list_recent(self.db)[0]['id']
+        original_open = os.open
+        content_opens = []
+        pinned = []
+
+        def swap(path, flags, *args, **kwargs):
+            if Path(path) == target:
+                target.unlink()
+                os.mkfifo(target)
+                fd = original_open(path, flags, *args, **kwargs)
+                if flags & os.O_PATH:
+                    pinned.append(fd)
+                else:
+                    content_opens.append(path)
+                return fd
+            if str(path).startswith('/proc/self/fd/'):
+                content_opens.append(path)
+            return original_open(path, flags, *args, **kwargs)
+
+        with patch.object(os, 'open', side_effect=swap), \
+                patch.object(recent, 'text_preview') as decode:
+            with self.assertRaises(recent.RecentError):
+                recent.preview(self.db, key)
+            decode.assert_not_called()
+        self.assertEqual(content_opens, [])
+        self.assertEqual(len(pinned), 1)
+        with self.assertRaises(OSError):
+            os.fstat(pinned[0])
+
+    def test_preview_reopens_pinned_inode_and_closes_descriptors(self):
+        from unittest.mock import patch
+        target = self.file('stable.txt')
+        self.write(self.bookmark(target.as_uri()))
+        key = recent.list_recent(self.db)[0]['id']
+        original_open = os.open
+        pinned, reads = [], []
+
+        def observe(path, flags, *args, **kwargs):
+            fd = original_open(path, flags, *args, **kwargs)
+            if Path(path) == target and flags & os.O_PATH:
+                pinned.append(fd)
+            elif Path(path) == target or str(path).startswith('/proc/self/fd/'):
+                reads.append((str(path), fd))
+            return fd
+
+        for data in (b'data', b'\xff'):
+            target.write_bytes(data)
+            pinned.clear()
+            reads.clear()
+            with patch.object(os, 'open', side_effect=observe):
+                if data == b'data':
+                    self.assertEqual(recent.preview(self.db, key)['text'], 'data')
+                else:
+                    with self.assertRaises(recent.RecentError):
+                        recent.preview(self.db, key)
+            self.assertEqual(len(pinned), 1)
+            self.assertEqual([path for path, _ in reads], [f'/proc/self/fd/{pinned[0]}'])
+            for fd in pinned + [fd for _, fd in reads]:
+                with self.assertRaises(OSError):
+                    os.fstat(fd)
+
+    def test_preview_size_limit_rejects_before_content_open(self):
+        from unittest.mock import patch
+        for name in ('large.png', 'large.pdf'):
+            with self.subTest(name=name):
+                target = self.file(name)
+                with target.open('wb') as stream:
+                    stream.truncate(16 * 1024 * 1024 + 1)
+                self.write(self.bookmark(target.as_uri()))
+                key = recent.list_recent(self.db)[0]['id']
+                original_open = os.open
+                content_opens = []
+
+                def observe(path, flags, *args, **kwargs):
+                    if (Path(path) == target and not flags & os.O_PATH
+                            or str(path).startswith('/proc/self/fd/')):
+                        content_opens.append(path)
+                    return original_open(path, flags, *args, **kwargs)
+
+                with patch.object(os, 'open', side_effect=observe):
+                    with self.assertRaises(recent.RecentError):
+                        recent.preview(self.db, key)
+                self.assertEqual(content_opens, [])
+
+    def test_preview_rejects_replacement_after_pin(self):
+        from unittest.mock import patch
+        target = self.file('selected.txt')
+        replacement = self.file('new.txt')
+        replacement.write_text('replacement')
+        self.write(self.bookmark(target.as_uri()))
+        key = recent.list_recent(self.db)[0]['id']
+        original_open = os.open
+        changed = []
+
+        def replace(path, flags, *args, **kwargs):
+            if str(path).startswith('/proc/self/fd/'):
+                replacement.replace(target)
+                changed.append(True)
+            return original_open(path, flags, *args, **kwargs)
+
+        with patch.object(os, 'open', side_effect=replace):
+            with self.assertRaises(recent.RecentError):
+                recent.preview(self.db, key)
+        self.assertEqual(changed, [True])
+        self.assertEqual(target.read_text(), 'replacement')
+
     def test_preview_rechecks_identity_on_open(self):
         from unittest.mock import patch
         target = self.file('original.txt')
