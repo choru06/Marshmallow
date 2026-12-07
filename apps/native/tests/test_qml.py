@@ -115,6 +115,13 @@ class QmlTests(unittest.TestCase):
             settled()
             self.assertEqual((left / 'second.bin').read_bytes(), b'second')
             self.assertEqual((left / 'first.bin').read_bytes(), b'first')
+            (left / 'move.bin').write_bytes(b'move')
+            self.host.refreshFiles()
+            settled()
+            self.assertTrue(self.host.moveBetween(str(left / 'move.bin'), False))
+            settled()
+            self.assertFalse((left / 'move.bin').exists())
+            self.assertEqual((right / 'move.bin').read_bytes(), b'move')
             self.assertFalse(self.warnings, self.warnings)
 
     def test_files_tabs_preserve_navigation_and_filters(self):

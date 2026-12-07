@@ -13,6 +13,30 @@ MallowCard {
     readonly property bool canCopy: !host.busy && !host.previewBusy && host.splitPath.length > 0
         && host.currentPath.length > 0 && host.splitPath !== host.currentPath
 
+    property string pendingPath: ""
+    property string pendingDestination: ""
+    property bool pendingFromRight: false
+    function confirmMove(path, fromRight) {
+        pendingPath = path
+        pendingFromRight = fromRight
+        pendingDestination = fromRight ? host.currentPath : host.splitPath
+        moveDialog.open()
+    }
+    MallowConfirmDialog {
+        id: moveDialog
+        theme: pane.theme
+        width: Math.min(420, pane.width - 16)
+        title: qsTr("파일 이동")
+        message: qsTr("%1을 다음 폴더로 이동합니다. 원래 위치에서는 사라집니다.\n%2")
+            .arg(pane.pendingPath).arg(pane.pendingDestination)
+        confirmationText: qsTr("이동")
+        onAccepted: {
+            const destination = pane.pendingFromRight ? pane.host.currentPath : pane.host.splitPath
+            if (destination === pane.pendingDestination)
+                pane.host.moveBetween(pane.pendingPath, pane.pendingFromRight)
+        }
+    }
+
     Connections {
         target: pane.host
         function onSplitChanged() {
@@ -124,21 +148,47 @@ MallowCard {
             visible: !pane.host.busy && entries.count === 0
             text: qsTr("표시할 항목이 없습니다.")
         }
-        MallowButton {
-            objectName: "filesCopyToRight"
-            theme: pane.theme
+        GridLayout {
+            columns: 2
             Layout.fillWidth: true
-            text: qsTr("왼쪽 파일 복사 →")
-            enabled: pane.canCopy && pane.leftIsFile
-            onClicked: pane.host.copyBetween(pane.leftPath, false)
-        }
-        MallowButton {
-            objectName: "filesCopyToLeft"
-            theme: pane.theme
-            Layout.fillWidth: true
-            text: qsTr("← 오른쪽 파일 복사")
-            enabled: pane.canCopy && pane.rightIsFile
-            onClicked: pane.host.copyBetween(pane.rightPath, true)
+            columnSpacing: 4
+            rowSpacing: 4
+            MallowButton {
+                objectName: "filesCopyToRight"
+                theme: pane.theme
+                Layout.fillWidth: true
+                text: qsTr("복사 →")
+                Accessible.name: qsTr("왼쪽 파일을 오른쪽으로 복사")
+                enabled: pane.canCopy && pane.leftIsFile
+                onClicked: pane.host.copyBetween(pane.leftPath, false)
+            }
+            MallowButton {
+                objectName: "filesCopyToLeft"
+                theme: pane.theme
+                Layout.fillWidth: true
+                text: qsTr("← 복사")
+                Accessible.name: qsTr("오른쪽 파일을 왼쪽으로 복사")
+                enabled: pane.canCopy && pane.rightIsFile
+                onClicked: pane.host.copyBetween(pane.rightPath, true)
+            }
+            MallowButton {
+                objectName: "filesMoveToRight"
+                theme: pane.theme
+                Layout.fillWidth: true
+                text: qsTr("이동 →")
+                Accessible.name: qsTr("왼쪽 파일을 오른쪽으로 이동")
+                enabled: pane.canCopy && pane.leftIsFile
+                onClicked: pane.confirmMove(pane.leftPath, false)
+            }
+            MallowButton {
+                objectName: "filesMoveToLeft"
+                theme: pane.theme
+                Layout.fillWidth: true
+                text: qsTr("← 이동")
+                Accessible.name: qsTr("오른쪽 파일을 왼쪽으로 이동")
+                enabled: pane.canCopy && pane.rightIsFile
+                onClicked: pane.confirmMove(pane.rightPath, true)
+            }
         }
     }
 }

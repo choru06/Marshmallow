@@ -734,7 +734,8 @@ MallowWindow {
                 objectName: "filesCancelTransfer"
                 theme: root.theme
                 text: qsTr("취소")
-                enabled: !root.host.transferCancelling
+                visible: root.host.transferCanCancel
+                enabled: root.host.transferCanCancel && !root.host.transferCancelling
                 onClicked: root.host.cancelTransfer()
             }
         }

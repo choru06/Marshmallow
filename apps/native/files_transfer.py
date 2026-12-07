@@ -98,3 +98,67 @@ def copy_file(source, expected, source_directory, destination, destination_direc
             os.close(dst)
     finally:
         os.close(src)
+
+
+class MoveUnsupported(ValueError):
+    pass
+
+
+class MoveUncertain(ValueError):
+    """Rename happened, but the resulting entry could not be verified."""
+
+
+def _rename_new(src, name, dst):
+    import ctypes
+    import errno
+
+    rename = getattr(ctypes.CDLL(None, use_errno=True), 'renameat2', None)
+    if rename is None:
+        raise MoveUnsupported('renameat2 unavailable')
+    rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+    rename.restype = ctypes.c_int
+    encoded = os.fsencode(name)
+    if rename(src, encoded, dst, encoded, 1):
+        code = ctypes.get_errno()
+        if code in (errno.EXDEV, errno.ENOSYS, errno.EINVAL, errno.EOPNOTSUPP):
+            raise MoveUnsupported('no atomic no-replacement move')
+        raise OSError(code, os.strerror(code), name)
+
+
+def move_file(source, expected, source_directory, destination, destination_directory):
+    """Same-filesystem move only. Never fall back to copy and unlink."""
+    source, destination = Path(source), Path(destination)
+    if not source.is_absolute() or not destination.is_absolute() or not source.name:
+        raise ValueError('invalid path')
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+    src = os.open(source.parent, flags)
+    try:
+        dst = os.open(destination, flags)
+        try:
+            if (directory_identity(os.fstat(src)) != source_directory
+                    or directory_identity(os.fstat(dst)) != destination_directory
+                    or source_directory == destination_directory):
+                raise ValueError('directory changed or same directory')
+            info = os.stat(source.name, dir_fd=src, follow_symlinks=False)
+            if not stat.S_ISREG(info.st_mode) or identity(info) != expected:
+                raise ValueError('source changed')
+            if info.st_dev != os.fstat(dst).st_dev:
+                raise MoveUnsupported('different filesystems')
+            _rename_new(src, source.name, dst)
+            try:
+                moved = os.stat(source.name, dir_fd=dst, follow_symlinks=False)
+                # Rename may change ctime; check the remaining identity fields.
+                if not stat.S_ISREG(moved.st_mode) or identity(moved)[:4] != expected[:4]:
+                    raise MoveUncertain('destination changed')
+            except OSError as exc:
+                raise MoveUncertain('destination unavailable') from exc
+            try:
+                os.fsync(src)
+                os.fsync(dst)
+            except OSError:
+                return False
+            return True
+        finally:
+            os.close(dst)
+    finally:
+        os.close(src)
