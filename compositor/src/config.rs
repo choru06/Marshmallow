@@ -41,6 +41,8 @@ pub enum Action {
     SnapGroupRestore,
     SnapGroupDissolve,
     SnapGroupCreate,
+    SnapGroupSaveSession,
+    SnapGroupRestoreSession,
     SnapGroupMoveToWorkspace(u8),
     RestoreFloating,
     SwitchWorkspace(u8),
@@ -101,6 +103,8 @@ pub struct Config {
     pub drag_snap: bool,
     /// Automatically offer a recommendation after a successful snap.
     pub auto_snap_assist: bool,
+    /// Explicitly opt in to saving one app-ID-only snap group on disk.
+    pub snap_group_session: bool,
     /// Hold Shift alone during a move to select a configured snap zone.
     pub drag_snap_zones: bool,
     pub snap_zones: BTreeMap<String, SnapZone>,
@@ -117,6 +121,7 @@ impl Default for Config {
             bindings: default_bindings(),
             drag_snap: true,
             auto_snap_assist: false,
+            snap_group_session: false,
             drag_snap_zones: false,
             snap_zones: BTreeMap::new(),
             workspace_window_control: false,
@@ -155,6 +160,8 @@ struct RawConfig {
     drag_snap: bool,
     #[serde(default)]
     auto_snap_assist: bool,
+    #[serde(default)]
+    snap_group_session: bool,
     #[serde(default)]
     drag_snap_zones: bool,
     #[serde(default)]
@@ -236,6 +243,7 @@ pub fn parse(text: &str) -> Result<Config, ConfigError> {
         bindings,
         drag_snap: raw.drag_snap,
         auto_snap_assist: raw.auto_snap_assist,
+        snap_group_session: raw.snap_group_session,
         drag_snap_zones: raw.drag_snap_zones,
         snap_zones: zones,
         workspace_window_control: raw.workspace_window_control,
@@ -315,6 +323,8 @@ fn parse_binding(raw: &RawBinding, zones: &BTreeMap<String, SnapZone>) -> Result
         "snap-group-restore" => Action::SnapGroupRestore,
         "snap-group-dissolve" => Action::SnapGroupDissolve,
         "snap-group-create" => Action::SnapGroupCreate,
+        "snap-group-save-session" => Action::SnapGroupSaveSession,
+        "snap-group-restore-session" => Action::SnapGroupRestoreSession,
         "spawn" if raw.command.is_empty() => return Err(error("spawn needs a non-empty command")),
         "spawn" => Action::Spawn(raw.command.clone()),
         other => {
@@ -396,7 +406,7 @@ pub fn find_binding<'a>(
 }
 
 fn default_bindings() -> Vec<Binding> {
-    let table: [(&str, Action); 27] = [
+    let table: [(&str, Action); 29] = [
         ("Super+Q", Action::CloseWindow),
         ("Super+Shift+E", Action::Quit),
         ("Super+Return", Action::Spawn(vec!["kitty".into()])),
@@ -424,6 +434,8 @@ fn default_bindings() -> Vec<Binding> {
         ("Super+Alt+R", Action::SnapGroupRestore),
         ("Super+Alt+Shift+G", Action::SnapGroupDissolve),
         ("Super+Alt+J", Action::SnapGroupCreate),
+        ("Super+Alt+Shift+S", Action::SnapGroupSaveSession),
+        ("Super+Alt+Shift+R", Action::SnapGroupRestoreSession),
     ];
     let mut bindings: Vec<_> = table
         .into_iter()
@@ -478,6 +490,18 @@ mod tests {
         assert!(config.snap_zones.is_empty());
         assert!(!config.drag_snap);
         assert_eq!(config.bindings, original);
+    }
+
+    #[test]
+    fn group_session_is_opt_in_and_actions_are_remappable() {
+        let defaults=Config::default();
+        assert!(!defaults.snap_group_session);
+        assert_eq!(action_for(&defaults,"Super+Alt+Shift+S"),Some(Action::SnapGroupSaveSession));
+        assert_eq!(action_for(&defaults,"Super+Alt+Shift+R"),Some(Action::SnapGroupRestoreSession));
+        assert!(parse("snap_group_session = true").unwrap().snap_group_session);
+        assert!(parse("snap_group_session = \"true\"").is_err());
+        let custom=parse("default_bindings = false\n[[binding]]\nkeys = \"Alt+F1\"\naction = \"snap-group-restore-session\"").unwrap();
+        assert_eq!(action_for(&custom,"Alt+F1"),Some(Action::SnapGroupRestoreSession));
     }
 
     #[test]

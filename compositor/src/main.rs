@@ -14,6 +14,7 @@ mod spawn;
 mod state;
 mod wm;
 mod zone_profile;
+mod group_session;
 
 use std::{io::IsTerminal, process::ExitCode, time::Duration};
 
@@ -111,6 +112,12 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
         config,
         socket: options.socket.clone(),
     })?;
+
+    // Explicit --config sessions are isolated from the default user's snapshot.
+    if options.config.is_none() && main_valid && state.config.snap_group_session {
+        state.group_session_path = config_path.as_deref().and_then(|p| p.parent())
+            .filter(|p| p.is_absolute()).map(|p| p.join("snap-group-session.toml"));
+    }
 
     match winit_events {
         Some(events) => backend::winit::register(&mut state, events, &handle)?,

@@ -161,7 +161,7 @@ impl State {
             }
             if matches!(&binding.action, Action::SnapGroupNext | Action::SnapGroupMinimize
                 | Action::SnapGroupRestore | Action::SnapGroupDissolve | Action::SnapGroupCreate
-                | Action::SnapGroupMoveToWorkspace(_))
+                | Action::SnapGroupMoveToWorkspace(_) | Action::SnapGroupSaveSession | Action::SnapGroupRestoreSession)
                 && !state.can_snap_group_action(&binding.action) {
                 return FilterResult::Forward;
             }
@@ -257,6 +257,8 @@ impl State {
             Action::SnapGroupRestore => self.restore_snap_group(),
             Action::SnapGroupDissolve => self.dissolve_snap_group(),
             Action::SnapGroupCreate => self.create_snap_group(),
+            Action::SnapGroupSaveSession => self.save_snap_group_session(),
+            Action::SnapGroupRestoreSession => self.restore_snap_group_session(),
             Action::SnapGroupMoveToWorkspace(destination) => self.move_snap_group_to_workspace(destination),
             Action::RestoreFloating => {
                 if self.can_toggle_desktop() {

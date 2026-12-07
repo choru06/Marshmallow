@@ -1,0 +1,188 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Explicit, bounded app-ID-only snapshot; never execute data from disk.
+use std::{fs::{self, OpenOptions}, io::{self, Read, Write}, os::unix::fs::OpenOptionsExt,
+    path::Path, sync::atomic::{AtomicU64, Ordering}};
+use serde::Deserialize;
+use crate::wm::{geometry::{SnapSide, SnapZone}, stack::WORKSPACE_COUNT};
+
+const MAX_BYTES: usize=32768;
+const MAX_MEMBERS: usize=32;
+const MAX_ID: usize=256;
+type Result<T> = std::result::Result<T, String>;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Member { pub app_id:String, pub side:SnapSide }
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Snapshot { pub workspace:u8, pub members:Vec<Member> }
+
+fn valid_id(id:&str)->bool {
+    !id.is_empty() && id.len()<=MAX_ID && id.trim()==id && !id.chars().any(char::is_control)
+}
+fn hex(id:&str)->String { id.as_bytes().iter().map(|b|format!("{b:02x}")).collect() }
+fn unhex(s:&str)->Option<String> {
+    if s.is_empty() || s.len()>MAX_ID*2 || s.len()%2!=0 || !s.bytes().all(|b|b.is_ascii_hexdigit()) { return None; }
+    let bytes=(0..s.len()).step_by(2).map(|i|u8::from_str_radix(&s[i..i+2],16).ok()).collect::<Option<Vec<_>>>()?;
+    String::from_utf8(bytes).ok().filter(|id|valid_id(id))
+}
+fn side_name(side:SnapSide)->(&'static str,Option<[u16;4]>) {
+    use SnapSide::*;
+    match side {
+        Left=>("left",None),Right=>("right",None),Top=>("top",None),Bottom=>("bottom",None),
+        TopLeft=>("top-left",None),TopRight=>("top-right",None),BottomLeft=>("bottom-left",None),
+        BottomRight=>("bottom-right",None),Zone(z)=>("zone",Some(z.bounds())),
+    }
+}
+fn parse_side(name:&str,bounds:Option<[u16;4]>)->Option<SnapSide> {
+    use SnapSide::*;
+    if name=="zone" { return Some(Zone(SnapZone::new(bounds?)?)); }
+    if bounds.is_some() { return None; }
+    Some(match name {
+        "left"=>Left,"right"=>Right,"top"=>Top,"bottom"=>Bottom,"top-left"=>TopLeft,
+        "top-right"=>TopRight,"bottom-left"=>BottomLeft,"bottom-right"=>BottomRight,_=>return None,
+    })
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Raw { version:u8, workspace:u8, member:Vec<RawMember> }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawMember { app_id_hex:String, side:String, bounds:Option<[u16;4]> }
+
+impl Snapshot {
+    pub fn new(workspace:u8,members:Vec<Member>)->Result<Self> {
+        if !(1..=WORKSPACE_COUNT).contains(&workspace) || !(2..=MAX_MEMBERS).contains(&members.len())
+            || members.iter().enumerate().any(|(i,m)|!valid_id(&m.app_id)
+                || members[..i].iter().any(|other|other.app_id==m.app_id)) {
+            return Err("invalid group workspace, count or app ids".into());
+        }
+        Ok(Self{workspace,members})
+    }
+
+    fn encode(&self)->String {
+        let mut text=format!("version = 1\nworkspace = {}\n",self.workspace);
+        for member in &self.members {
+            let (side,bounds)=side_name(member.side);
+            text.push_str(&format!("\n[[member]]\napp_id_hex = \"{}\"\nside = \"{side}\"\n",hex(&member.app_id)));
+            if let Some([l,t,r,b])=bounds { text.push_str(&format!("bounds = [{l}, {t}, {r}, {b}]\n")); }
+        }
+        text
+    }
+
+    fn decode(text:&str)->Result<Self> {
+        if text.len()>MAX_BYTES { return Err("oversized group session".into()); }
+        let raw:Raw=toml::from_str(text).map_err(|_|"invalid group session TOML".to_string())?;
+        if raw.version!=1 { return Err("unsupported group session version".into()); }
+        let members=raw.member.into_iter().map(|m| {
+            let app_id=unhex(&m.app_id_hex).ok_or("invalid app id")?;
+            let side=parse_side(&m.side,m.bounds).ok_or("invalid snap side")?;
+            Ok(Member{app_id,side})
+        }).collect::<std::result::Result<Vec<_>,&str>>().map_err(str::to_owned)?;
+        Self::new(raw.workspace,members)
+    }
+
+    /// Search every mapped window, even hidden ones: an ambiguous app id
+    /// must never silently resolve to the topmost or first matching window.
+    pub fn resolve<T:Clone>(&self,windows:&[(String,T)])->Option<Vec<(T,SnapSide)>> {
+        let mut result=Vec::new();
+        for member in &self.members {
+            let mut matches=windows.iter().filter(|(id,_)|id==&member.app_id);
+            let (_,window)=matches.next()?;
+            if matches.next().is_some() { return None; }
+            result.push((window.clone(),member.side));
+        }
+        Some(result)
+    }
+}
+
+pub fn load(path:&Path)->Result<Snapshot> {
+    let file=OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW|libc::O_NONBLOCK)
+        .open(path).map_err(|e|e.to_string())?;
+    let meta=file.metadata().map_err(|e|e.to_string())?;
+    if !meta.is_file() || meta.len()>MAX_BYTES as u64 { return Err("invalid group session file".into()); }
+    let mut text=String::new();
+    file.take(MAX_BYTES as u64+1).read_to_string(&mut text).map_err(|e|e.to_string())?;
+    Snapshot::decode(&text)
+}
+
+pub fn save(path:&Path,snapshot:&Snapshot)->Result<()> {
+    let snapshot=Snapshot::new(snapshot.workspace,snapshot.members.clone())?;
+    let text=snapshot.encode();
+    if text.len()>MAX_BYTES { return Err("oversized group session".into()); }
+    let parent=path.parent().ok_or("missing session directory")?;
+    fs::create_dir_all(parent).map_err(|e|e.to_string())?;
+    match fs::symlink_metadata(path) {
+        Ok(meta) if !meta.is_file()=>return Err("refusing non-regular group session".into()),
+        Ok(_)=>{},
+        Err(e) if e.kind()==io::ErrorKind::NotFound=>{},
+        Err(e)=>return Err(e.to_string()),
+    }
+    static NEXT:AtomicU64=AtomicU64::new(0);
+    let temporary=parent.join(format!(".snap-group-{}-{}.tmp",std::process::id(),NEXT.fetch_add(1,Ordering::Relaxed)));
+    let mut file=OpenOptions::new().write(true).create_new(true).mode(0o600).open(&temporary).map_err(|e|e.to_string())?;
+    let written=(||->io::Result<()> {
+        file.write_all(text.as_bytes())?;
+        file.sync_all()?;
+        fs::rename(&temporary,path)?;
+        Ok(())
+    })();
+    if written.is_err() { let _=fs::remove_file(&temporary); }
+    written.map_err(|e|e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn sample()->Snapshot {
+        Snapshot::new(3,vec![Member{app_id:"org.blender.Blender".into(),side:SnapSide::Left},
+            Member{app_id:"한글-app".into(),side:SnapSide::Zone(SnapZone::new([5000,0,10000,10000]).unwrap())}]).unwrap()
+    }
+    #[test]
+    fn roundtrip_unicode_and_custom_region() {
+        let s=sample();
+        assert_eq!(Snapshot::decode(&s.encode()).unwrap(),s);
+        assert!(!s.encode().contains("한글"));
+        for bad in ["","00","ff","abc","zz","20","0a"] { assert!(unhex(bad).is_none()); }
+    }
+    #[test]
+    fn invalid_schema_and_duplicate_ids_are_rejected() {
+        let s=sample();
+        assert!(Snapshot::new(0,s.members.clone()).is_err());
+        assert!(Snapshot::new(3,vec![s.members[0].clone();2]).is_err());
+        assert!(Snapshot::decode(&s.encode().replace("version = 1","version = 2")).is_err());
+        assert!(Snapshot::decode(&s.encode().replace("10000, 10000","10001, 10000")).is_err());
+        assert!(Snapshot::decode(&format!("{}\ncommand = \"bad\"\n",s.encode())).is_err());
+        assert!(Snapshot::decode(&"x".repeat(MAX_BYTES+1)).is_err());
+    }
+    #[test]
+    fn matching_requires_exact_unique_ids_and_preserves_order() {
+        let s=sample();
+        let mut windows=vec![("한글-app".into(),2),("org.blender.Blender".into(),1)];
+        assert_eq!(s.resolve(&windows).unwrap().iter().map(|(w,_)|*w).collect::<Vec<_>>(),vec![1,2]);
+        windows.push(("org.blender.Blender".into(),3));
+        assert!(s.resolve(&windows).is_none());
+        windows.pop(); windows[1].0="org.blender.blender".into();
+        assert!(s.resolve(&windows).is_none());
+    }
+    #[test]
+    fn atomic_save_roundtrip_and_symlink_rejection() {
+        use std::os::unix::fs::{symlink,PermissionsExt};
+        let root=std::env::temp_dir().join(format!("mm-group-session-{}-{}",std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir(&root).unwrap();
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup { fn drop(&mut self){let _=fs::remove_dir_all(&self.0);} }
+        let _cleanup=Cleanup(root.clone());
+        let path=root.join("session.toml");
+        let s=sample();
+        save(&path,&s).unwrap();
+        assert_eq!(load(&path).unwrap(),s);
+        assert_eq!(fs::metadata(&path).unwrap().permissions().mode()&0o777,0o600);
+        let mut changed=s.clone();changed.workspace=4;
+        save(&path,&changed).unwrap();
+        assert_eq!(load(&path).unwrap(),changed);
+        let target=root.join("other");
+        fs::rename(&path,&target).unwrap();symlink(&target,&path).unwrap();
+        assert!(load(&path).is_err());assert!(save(&path,&s).is_err());
+        assert_eq!(load(&target).unwrap(),changed);
+    }
+}

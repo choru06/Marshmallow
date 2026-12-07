@@ -22,10 +22,11 @@ use smithay::{
         },
     },
 };
-use tracing::debug;
+use tracing::{debug, info, warn};
 
 use crate::{
     state::State,
+    group_session::{self, Snapshot, Member},
     wm::{
         focus::{choose_focus, FocusInputs, FocusTarget, Interactivity, LayerCandidate, LayerLevel},
         geometry::{drag_snap_target, drag_zone_target, fit_size, keep_reachable, place_new_window, snap_rect, PlacementMemory, SizeLimits, SnapSide},
@@ -948,11 +949,96 @@ impl State {
             SnapGroupMinimize | SnapGroupDissolve => focus.as_ref()
                 .is_some_and(|w| self.snap_groups.group_of(w).is_some()),
             SnapGroupRestore => self.snap_groups.has_hidden(self.stack.active_workspace()),
+            SnapGroupSaveSession => self.group_session_path.is_some() && self.config.snap_group_session
+                && focus.as_ref().is_some_and(|w| self.snap_groups.group_of(w).is_some()),
+            SnapGroupRestoreSession => self.group_session_path.is_some() && self.config.snap_group_session,
             SnapGroupCreate => focus.as_ref().is_some_and(|w| self.snap_groups.can_create(
                 self.stack.active_workspace(),&self.manual_group_members(w))),
             SnapGroupMoveToWorkspace(destination) => focus.as_ref().is_some_and(|w| self.group_move_members(w,*destination).is_some()),
             _ => false,
         }
+    }
+
+    fn session_snapshot(&self) -> Option<Snapshot> {
+        let anchor=self.focused_window()?;
+        let group=self.snap_groups.group_of(&anchor)?;
+        let workspace=self.stack.active_workspace();
+        if group.workspace!=workspace || group.members.iter().any(|w| !self.stack.is_visible(w)) {
+            return None;
+        }
+        let mut members=Vec::new();
+        // Save bottom-to-top order, not group creation order.
+        for window in self.stack.visible_bottom_to_top().filter(|w| group.members.contains(w)) {
+            let (_,app_id)=title_and_app_id(window);
+            if self.stack.all_with_workspace().filter(|(w,_)| title_and_app_id(w).1==app_id).count()!=1 {
+                return None;
+            }
+            let side=with_extra(window,|extra| extra.placement.side())?;
+            members.push(Member { app_id, side });
+        }
+        Snapshot::new(workspace,members).ok()
+    }
+
+    pub fn save_snap_group_session(&mut self) {
+        if !self.group_actions_safe() || !self.config.snap_group_session { return; }
+        let Some(path)=self.group_session_path.as_deref() else { return; };
+        let Some(snapshot)=self.session_snapshot() else {
+            warn!("snap group session not saved: every member must be visible with a unique app id");
+            return;
+        };
+        match group_session::save(path,&snapshot) {
+            Ok(())=>info!(count=snapshot.members.len(),"snap group session saved"),
+            Err(err)=>warn!(%err,"snap group session save failed"),
+        }
+    }
+
+    pub fn restore_snap_group_session(&mut self) {
+        if !self.group_actions_safe() || !self.config.snap_group_session { return; }
+        let Some(path)=self.group_session_path.as_deref() else { return; };
+        let snapshot=match group_session::load(path) {
+            Ok(snapshot)=>snapshot,
+            Err(err)=>{ warn!(%err,"snap group session read failed"); return; }
+        };
+        if snapshot.workspace!=self.stack.active_workspace() || self.top_fullscreen_window().is_some() {
+            warn!("snap group session requires its original workspace and no fullscreen window");
+            return;
+        }
+        let windows:Vec<_>=self.stack.all_with_workspace().map(|(w,_)| (title_and_app_id(w).1,w.clone())).collect();
+        let Some(matches)=snapshot.resolve(&windows) else {
+            warn!("snap group session has missing or ambiguous app ids");
+            return;
+        };
+        let usable=self.usable_area();
+        let occupied=self.assist_occupied();
+        let mut targets=Vec::new();
+        for (window,side) in &matches {
+            if !self.can_move_floating(window) || window.toplevel().is_none() || self.snap_groups.group_of(window).is_some() {
+                warn!("snap group session requires visible ungrouped floating windows"); return;
+            }
+            let Some(rect)=snap_rect(usable,*side,window_size_limits(window)) else {
+                warn!("snap group session does not fit current window constraints"); return;
+            };
+            if occupied.iter().chain(targets.iter()).any(|r| snap_assist::overlaps(rect,*r)) {
+                warn!("snap group session overlaps a fixed placement"); return;
+            }
+            targets.push(rect);
+        }
+        let members:Vec<_>=matches.iter().map(|(w,_)| w.clone()).collect();
+        if !self.snap_groups.can_create(snapshot.workspace,&members) { return; }
+        // All model/geometry checks precede the first mutation. No event
+        // dispatch between members; app configure acknowledgements are async.
+        self.clear_snap_assist();
+        for (window,side) in &matches {
+            self.apply_snap(window,*side,None);
+            self.stack.raise(window);
+        }
+        let created=self.snap_groups.create(snapshot.workspace,&members);
+        debug_assert!(created);
+        self.requested_layer=None;
+        self.sync_space();
+        self.update_focus();
+        self.refresh_workspace_pointer();
+        info!(count=members.len(),"snap group session restored");
     }
 
     fn manual_group_members(&self, anchor: &Window) -> Vec<Window> {

@@ -24,6 +24,9 @@ drag_snap = true
 # Optional: preview a suggested window immediately after snapping.
 # Super+Alt+A cycles, Super+Alt+Return accepts, Super+Alt+Escape cancels.
 auto_snap_assist = false
+# Opt in to one manually saved snap group (app IDs and relative areas only).
+# Super+Alt+Shift+S saves; Super+Alt+Shift+R restores in the saved workspace.
+snap_group_session = false
 # Snap groups form when accepting a snap-assist candidate.
 # Super+Alt+G cycles groups; Super+Alt+M minimizes a group;
 # Super+Alt+R restores the last group batch; Super+Alt+Shift+G dissolves a group.

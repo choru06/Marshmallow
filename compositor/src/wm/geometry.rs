@@ -136,6 +136,8 @@ impl SnapZone {
             .then_some(Self { x1, y1, x2, y2 })
     }
 
+    pub fn bounds(self) -> [u16;4] { [self.x1,self.y1,self.x2,self.y2] }
+
     fn rect(self, usable: Rectangle<i32, Logical>, limits: SizeLimits) -> Option<Rectangle<i32, Logical>> {
         // i64 avoids intermediate overflow for large logical dimensions.
         let scale = |length: i32, edge: u16| (i64::from(length) * i64::from(edge) / 10_000) as i32;
