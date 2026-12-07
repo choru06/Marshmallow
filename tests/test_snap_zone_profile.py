@@ -1,5 +1,9 @@
 # SPDX-License-Identifier: MIT
 import importlib.util
+import json
+import os
+import subprocess
+import sys
 from pathlib import Path
 import tempfile
 import unittest
@@ -47,6 +51,33 @@ class ZoneProfileTests(unittest.TestCase):
             self.assertEqual(profile.slot_statuses(base)[0]["count"], 0)
             self.assertNotEqual(profile.slot_statuses(base)[0]["revision"], "missing")
             self.assertEqual(profile.slot_statuses(base)[2]["revision"], "missing")
+
+    def test_cli_switches_only_explicitly_saved_active_snapshot(self):
+        with tempfile.TemporaryDirectory() as root:
+            env = dict(os.environ, XDG_CONFIG_HOME=root)
+            rows = [{"name": "main", "bounds": [0, 0, 7000, 10000]}]
+
+            def invoke(*args, draft=None):
+                payload = dict(env)
+                if draft is not None:
+                    payload["MARSHMALLOW_ZONE_DRAFT"] = json.dumps(draft)
+                result = subprocess.run([sys.executable, "-B", profile.__file__, *args],
+                                        env=payload, check=True, capture_output=True, text=True, timeout=5)
+                return json.loads(result.stdout)
+
+            self.assertEqual(invoke("read")["revision"], "missing")
+            self.assertEqual(invoke("slots")["slots"][0]["revision"], "missing")
+            self.assertFalse(invoke("slot-read", "creative")["ok"])
+            saved = invoke("slot-save", "creative", draft={"rows": rows, "revision": "missing"})
+            self.assertTrue(saved["ok"])
+            loaded = invoke("slot-read", "creative")
+            self.assertEqual(loaded["rows"], rows)
+            self.assertEqual(loaded["slots"][0]["revision"], loaded["revision"])
+            self.assertEqual(invoke("read")["rows"], [])
+            self.assertEqual(invoke("slot-save", "creative", draft={"rows": [], "revision": "missing"})["error"], "conflict")
+            self.assertTrue(invoke("save", draft={"rows": loaded["rows"], "revision": "missing"})["ok"])
+            self.assertEqual(invoke("read")["rows"], rows)
+            self.assertFalse(invoke("slot-save", "../escape", draft={"rows": [], "revision": "missing"})["ok"])
 
     def test_slot_namespace_and_corrupt_slot_are_isolated(self):
         with tempfile.TemporaryDirectory() as root:
