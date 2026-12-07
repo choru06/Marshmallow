@@ -26,3 +26,12 @@ function current(request, generation, query, roots, page, composing) {
 function currentTarget(row, rows, roots) {
     return !!row && rows.includes(row) && roots.includes(row.root);
 }
+
+// Closing or switching quick actions invalidates even a reply for the same row.
+function actionCurrent(row, epoch, selected, currentEpoch, rows, roots) {
+    return epoch === currentEpoch && row === selected && currentTarget(row, rows, roots);
+}
+
+function copyResult(value, row) {
+    return value && row && value.path === row.path && value.kind === row.kind ? row.path : null;
+}
