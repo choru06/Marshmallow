@@ -53,6 +53,7 @@ Dialog {
     }
     contentItem: ScrollView {
         id: scroll
+        objectName: "resourceScroll"
         contentWidth: availableWidth
         clip: true
 
@@ -128,7 +129,7 @@ Dialog {
             MallowLabel {
                 theme: panel.theme
                 Layout.fillWidth: true
-                text: qsTr("장치별 전송량입니다. 파티션·가상 장치를 합산하지 않습니다. 첫 조회 또는 5초 이상 중단 시 미확인으로 표시합니다.")
+                text: qsTr("장치별 전송량입니다. 파티션·가상 장치를 합산하지 않습니다. 첫 조회 또는 5초 초과 중단 시 미확인으로 표시합니다.")
             }
             MallowLabel {
                 theme: panel.theme

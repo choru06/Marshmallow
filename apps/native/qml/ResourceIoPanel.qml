@@ -8,6 +8,7 @@ ColumnLayout {
     required property var snapshot
     required property var history
     required property string group
+    objectName: group + "IoPanel"
     required property string label
     required property string firstName
     required property string secondName
@@ -15,6 +16,13 @@ ColumnLayout {
     property string selectedId: ""
     readonly property int selectedIndex: devices.findIndex(row => row.id === selectedId)
     readonly property int activeIndex: selectedIndex >= 0 ? selectedIndex : 0
+    onDevicesChanged: {
+        if (devices.length && selectedIndex < 0) {
+            const preferred = devices.find(row => group === "disk"
+                ? !/^(loop|ram)[0-9]+$/.test(row.name) : row.name !== "lo")
+            selectedId = (preferred || devices[0]).id
+        }
+    }
     readonly property var device: devices.length ? devices[activeIndex] : ({})
     readonly property var series: history.map(sample => {
         const rows = ((sample.io || {})[group] || {}).devices || []
