@@ -70,6 +70,7 @@ class SpeakerTest(unittest.TestCase):
                 child.wait.side_effect = wait
                 clock = [0.0, 0.0 if cancel else 2.0]
                 with patch.object(speaker.subprocess, "Popen", return_value=child), \
+                     patch.object(os, "pidfd_open", side_effect=OSError("unsupported"), create=True), \
                      patch.object(speaker.time, "monotonic", side_effect=clock), \
                      patch.object(speaker.select, "select", side_effect=[([], [], []), ([0], [], [])]):
                     self.assertFalse(speaker.play(["pw-play"], b"pcm", 0, timeout=1))
@@ -80,10 +81,61 @@ class SpeakerTest(unittest.TestCase):
         child = Mock()
         child.poll.return_value = 0
         with patch.object(speaker.subprocess, "Popen", return_value=child), \
+             patch.object(os, "pidfd_open", side_effect=OSError("unsupported"), create=True), \
              patch.object(speaker.time, "monotonic", side_effect=[0.0, 0.0, 2.0]), \
              patch.object(speaker.select, "select", return_value=([], [], [])):
             self.assertFalse(speaker.play(["pw-play"], b"pcm", 0, timeout=1))
         child.kill.assert_not_called()
+
+    @unittest.skipUnless(hasattr(os, "pidfd_open"), "pidfd unavailable")
+    def test_pidfd_wait_does_not_poll_control_every_50ms(self):
+        # Use a real child and kernel pidfd. Do not depend on scheduler timing.
+        try:
+            fd = os.pidfd_open(os.getpid())
+        except OSError as error:
+            self.skipTest(str(error))
+        else:
+            os.close(fd)
+        with patch.object(speaker.select, "select", wraps=speaker.select.select) as wait, \
+             patch.object(os, "pidfd_open", wraps=os.pidfd_open) as opened:
+            self.assertTrue(self.run_child("import time; time.sleep(0.22)"))
+        self.assertEqual(wait.call_count, 1)  # Only the pre-launch cancel check.
+        opened.assert_called_once()
+
+    def test_pidfd_unavailable_keeps_bounded_polling(self):
+        with patch.object(os, "pidfd_open", side_effect=OSError("unsupported"), create=True) as opened, \
+             patch.object(speaker.select, "select", wraps=speaker.select.select) as wait:
+            self.assertTrue(self.run_child("import time; time.sleep(0.12)"))
+        opened.assert_called_once()
+        self.assertGreater(wait.call_count, 1)
+        self.assertTrue(all(0 <= call.args[3] <= .05 for call in wait.call_args_list))
+
+    @unittest.skipUnless(hasattr(os, "pidfd_open"), "pidfd unavailable")
+    def test_pidfd_and_cancellation_ready_together_cancel_and_close_fd(self):
+        control_r, control_w = os.pipe()
+        ready_r, ready_w = os.pipe()
+        child = Mock(pid=123)
+        child.poll.return_value = 0
+
+        def open_ready(pid):
+            self.assertEqual(pid, child.pid)
+            os.write(control_w, b"STOP")
+            os.write(ready_w, b"exit")
+            return ready_r
+
+        try:
+            with patch.object(speaker.subprocess, "Popen", return_value=child), \
+                 patch.object(os, "pidfd_open", side_effect=open_ready):
+                self.assertFalse(speaker.play(["pw-play"], b"pcm", control_r))
+            with self.assertRaises(OSError):
+                os.fstat(ready_r)
+            child.kill.assert_not_called()
+        finally:
+            for fd in (control_r, control_w, ready_r, ready_w):
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
 
     def test_real_child_reads_finite_pcm_and_success_requires_exit_zero(self):
         self.assertTrue(self.run_child("import sys; data=sys.stdin.buffer.read(); sys.exit(0 if len(data)==115200 else 1)"))

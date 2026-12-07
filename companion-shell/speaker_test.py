@@ -51,6 +51,42 @@ def command(serial, mode):
             "--properties", json.dumps(props, separators=(",", ":")), "-"]
 
 
+def wait_playback(process, control_fd, deadline):
+    # A Linux pidfd becomes readable on exit without periodic waitpid calls.
+    # Keep the original bounded polling path on older/restricted systems.
+    try:
+        pidfd = os.pidfd_open(process.pid)
+    except (AttributeError, OSError):
+        pidfd = None
+    if pidfd is not None:
+        try:
+            poller = select.poll()
+            poller.register(control_fd, select.POLLIN)
+            poller.register(pidfd, select.POLLIN)
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return False
+                ready = dict(poller.poll(math.ceil(remaining * 1000)))
+                # Cancellation (including EOF) wins even if the player exited.
+                if control_fd in ready:
+                    return False
+                if pidfd in ready:
+                    return (bool(ready[pidfd] & select.POLLIN)
+                            and process.poll() == 0 and time.monotonic() < deadline)
+        finally:
+            os.close(pidfd)
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False
+        if select.select([control_fd], [], [], min(0.05, remaining))[0]:
+            return False
+        status = process.poll()
+        if status is not None:
+            return status == 0 and time.monotonic() < deadline
+
+
 def play(argv, data, control_fd, *, timeout=DEADLINE):
     # stdin is a finite anonymous memory file; the helper's stdin is
     # reserved for cancellation/EOF. No writer thread or pipe backpressure.
@@ -73,15 +109,7 @@ def play(argv, data, control_fd, *, timeout=DEADLINE):
         process = subprocess.Popen(argv, stdin=fd, stdout=subprocess.DEVNULL,
                                    stderr=subprocess.DEVNULL, preexec_fn=parent_death,
                                    env={**os.environ, "LC_ALL": "C"})
-        while True:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                return False
-            if select.select([control_fd], [], [], min(0.05, remaining))[0]:
-                return False
-            status = process.poll()
-            if status is not None:
-                return status == 0 and time.monotonic() < deadline
+        return wait_playback(process, control_fd, deadline)
     finally:
         os.close(fd)
         if process is not None and process.poll() is None:
