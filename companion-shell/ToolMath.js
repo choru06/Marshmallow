@@ -250,6 +250,24 @@ function centerCrop(widthText, heightText, ratioWidthText, ratioHeightText) {
             coordinates:"x=" + left + ", y=" + top + ", w=" + w + ", h=" + h};
 }
 
+// Count actual output pixels after integer rounding, not the requested axis scale.
+// Every permitted dimension is <= 10^7, so each product is an exact safe integer.
+function pixelSummary(widthText, heightText, result) {
+    const w = number(widthText), h = number(heightText);
+    if (!result || result.ok !== true || ![w, h, result.width, result.height]
+            .every(n => Number.isInteger(n) && n >= 1 && n <= 10000000)) return null;
+    const source = w * h, output = result.width * result.height;
+    const percent = output / source * 100;
+    // Keep positive tiny values and values just below/above 100 distinguishable.
+    const rounded = Number(percent.toFixed(2));
+    const relative = output === source ? "100%" : percent < 0.01 ? "<0.01%"
+        : rounded === 100 ? (output < source ? "<100%" : ">100%")
+        : rounded + "%";
+    const grouped = n => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+    return {sourcePixels: source, outputPixels: output, relative: relative,
+            text: grouped(output) + " px · 원본 " + relative};
+}
+
 function percent(baseText, amountText, mode) {
     var base = number(baseText), amount = number(amountText);
     if (base === null) return failure(numberError(baseText));

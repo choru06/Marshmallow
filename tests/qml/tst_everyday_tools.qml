@@ -481,14 +481,17 @@ Item {
             keyClick(Qt.Key_Down); keyClick(Qt.Key_Down); keyClick(Qt.Key_Down);
             tryCompare(mode, "currentValue", "scale");
             compare(result.value, "960 × 540 px");
+            verify(result.detail.includes("전체 픽셀: 518,400 px · 원본 25%"));
             typeInto("ratioScale", "125");
             compare(result.value, "2400 × 1350 px");
+            verify(result.detail.includes("3,240,000 px · 원본 156.25%"));
             click(findChild(result, "copyResult"));
             compare(Quickshell.clipboardText, "2400 × 1350");
             typeInto("ratioWidth", "3"); typeInto("ratioHeight", "5");
             typeInto("ratioScale", "50");
             compare(result.value, "2 × 3 px");
             verify(result.detail.includes("1.5 × 2.5"));
+            verify(result.detail.includes("6 px · 원본 40%"));
             verify(result.detail.includes("반올림"));
             typeInto("ratioScale", "0");
             verify(!result.valid);
