@@ -260,6 +260,70 @@ class QmlTests(unittest.TestCase):
             QTest.qWait(100)
             self.assertFalse(self.warnings, self.warnings)
 
+    def test_files_copy_path_shortcut_and_preview_feedback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            source = path / "a 한글 # %.txt"
+            source.write_text("hello", encoding="utf-8")
+            (path / "b.txt").touch()
+            self.load("files", files_home=path)
+            self.window.resize(640, 900)
+
+            def settled():
+                for _ in range(150):
+                    if not self.host.busy and not self.host.previewBusy:
+                        break
+                    QTest.qWait(20)
+                self.assertFalse(self.host.busy)
+                self.assertFalse(self.host.previewBusy)
+                QTest.qWait(50)
+
+            def copy_shortcut():
+                QTest.keyClick(self.window, Qt.Key.Key_C,
+                               Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier)
+                QTest.qWait(30)
+
+            settled()
+            listing = self.item("filesListing")
+            listing.forceActiveFocus()
+            listing.setProperty("currentIndex", -1)
+            copy_shortcut()
+            self.assertEqual(self.app.clipboard().text(), tmp)
+            self.assertEqual(self.window.property("copyStatus"), "경로를 복사했습니다.")
+            self.click("fileEntry0")
+            copy_shortcut()
+            self.assertEqual(self.app.clipboard().text(), str(source))
+            self.assertEqual(self.item("filesCopyStatus").property("text"), "경로를 복사했습니다.")
+            # Text-field and modal shortcuts cannot copy the background selection.
+            self.shortcut(Qt.Key.Key_F)
+            self.item("filesSearch").setProperty("cursorPosition", 0)
+            self.app.clipboard().setText("unchanged")
+            copy_shortcut()
+            self.assertEqual(self.app.clipboard().text(), "unchanged")
+            self.click("fileEntry0")
+            self.click("filesPreview")
+            settled()
+            self.app.clipboard().setText("unchanged")
+            copy_shortcut()
+            self.assertEqual(self.app.clipboard().text(), "unchanged")
+            self.click("confirmButton")
+            QTest.qWait(50)
+            self.assertEqual(self.app.clipboard().text(), str(source))
+            self.assertEqual(self.window.property("copyStatus"), "경로를 복사했습니다.")
+            self.assertEqual(self.host.preview, {})
+            self.click("fileEntry0")
+            self.click("filesPreview")
+            settled()
+            # A target removed from the visible snapshot must fail closed,
+            # rather than copy the current folder or a newly selected file.
+            self.host.filterFiles("b.txt", False)
+            self.app.clipboard().setText("unchanged")
+            self.click("confirmButton")
+            QTest.qWait(50)
+            self.assertEqual(self.app.clipboard().text(), "unchanged")
+            self.assertEqual(self.window.property("copyStatus"), "복사하지 못했습니다.")
+            self.assertFalse(self.warnings, self.warnings)
+
     def test_files_open_explicit_local_url_and_stale_target(self):
         from unittest.mock import patch
         from threading import Event
