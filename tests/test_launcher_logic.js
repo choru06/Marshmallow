@@ -742,3 +742,56 @@ test('static navigation indexes are created on demand and retained', () => {
     fresh.filePlaceMatches('download');
     assert.equal(fresh.filePlaceIndex, places);
 });
+
+
+test('recovery stops after five best-tier results without losing stable order', () => {
+    for (const [name, query, method, tier] of [
+        ['Visual Studio Code', 'visualstudiocode', 'recoverNameForms', 15],
+        ['한글', 'gksrmf', 'recoverApps', 10],
+        ['가나다', '가나타', 'recoverKoreanApps', 18]
+    ]) {
+        const index = logic.buildIndex(Array.from({length: 100}, (_, i) =>
+            ({id: 'app-' + i, name, categories: ['Utility']})));
+        let visits = 0;
+        const counted = {
+            *[Symbol.iterator]() {
+                for (const record of index) { visits++; yield record; }
+            }
+        };
+        const result = logic[method](counted, query, 'Utility');
+        assert.deepEqual(ids(result.map(row => row.entry)), ids(index.slice(0, 5).map(row => row.entry)));
+        assert.ok(result.every(row => row.tier === tier));
+        assert.equal(visits, 5);
+        assert.equal(logic[method](index, query, 'Network').length, 0);
+    }
+});
+
+test('recovery keeps searching for higher-priority hits after lower tiers fill', () => {
+    const compact = logic.buildIndex([
+        ...Array.from({length: 12}, (_, i) => ({id: 'prefix-' + i, name: 'Visual Studio Code ' + i})),
+        {id: 'best', name: 'Visual Studio Code'}
+    ]);
+    // Reverse the supplied order to make the best tier arrive last.
+    compact.reverse();
+    const results = logic.recoverNameForms(compact, 'visualstudiocode', '');
+    assert.equal(results[0].entry.id, 'best');
+    assert.equal(results[0].tier, 15);
+    assert.deepEqual(ids(results.slice(1).map(row => row.entry)),
+        ids(compact.filter(row => row.entry.id !== 'best').slice(0, 4).map(row => row.entry)));
+    const korean = logic.buildIndex([
+        ...Array.from({length: 12}, (_, i) => ({id: 'word-' + i, name: '가나다 도구 ' + i})),
+        {id: 'whole', name: '가나다'}
+    ]).reverse();
+    const matches = logic.recoverKoreanApps(korean, '가나타', '');
+    assert.equal(matches[0].entry.id, 'whole');
+    assert.equal(matches[0].tier, 18);
+    assert.equal(matches.length, 5);
+    const layout = logic.buildIndex([
+        ...Array.from({length: 12}, (_, i) => ({id: 'prefix-' + i, name: '한글 ' + i})),
+        {id: 'exact', name: '한글'}
+    ]).reverse();
+    const keys = logic.recoverApps(layout, 'gksrmf', '');
+    assert.equal(keys[0].entry.id, 'exact');
+    assert.equal(keys[0].tier, 10);
+    assert.equal(keys.length, 5);
+});

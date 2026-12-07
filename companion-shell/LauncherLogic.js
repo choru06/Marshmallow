@@ -112,7 +112,8 @@ function buildIndex(applications) {
 function textTier(record, query, words) {
     if (record.name === query) return 0;
     if (record.name.startsWith(query)) return 1;
-    if (!words.every(word => record.search.includes(word))) return -1;
+    for (const word of words)
+        if (!record.search.includes(word)) return -1;
     if (record.words.includes(" " + query)) return 2;
     return 3;
 }
@@ -168,9 +169,10 @@ function recoverKoreanApps(index, query, category) {
     const whole = [], words = [];
     for (const record of index) {
         if (category && !record.categories.includes(category)) continue;
-        if (record.koreanName && oneTypo(spelling, record.koreanName))
+        if (record.koreanName && oneTypo(spelling, record.koreanName)) {
             whole.push({entry: record.entry, tier: 18});
-        else if (record.koreanWords.some(word => oneTypo(spelling, word)))
+            if (whole.length === 5) break;
+        } else if (words.length < 5 && record.koreanWords.some(word => oneTypo(spelling, word)))
             words.push({entry: record.entry, tier: 19});
     }
     return whole.concat(words).slice(0, 5);
@@ -185,15 +187,24 @@ function recoverApps(index, query, category) {
             || compact.replace(/ /g, "").length < 3) return [];
     const layout = [[], [], []], typos = [[], []];
     const typoQuery = /^[a-z]{4,32}$/.test(compact);
+    let hasLayout = false;
     for (const record of index) {
         if (category && !record.categories.includes(category)) continue;
         const keys = record.keyboardName;
         const tier = !keys ? -1 : keys === compact ? 0 : keys.startsWith(compact) ? 1
             : (" " + keys).includes(" " + compact) ? 2 : -1;
-        if (tier >= 0) layout[tier].push({entry: record.entry, tier: 10 + tier});
-        if (typoQuery && record.latinWords.some(word => oneTypo(compact, word))) {
+        if (tier >= 0) {
+            hasLayout = true;
+            if (layout[tier].length < 5) layout[tier].push({entry: record.entry, tier: 10 + tier});
+            if (layout[0].length === 5) break;
+        }
+        // Any layout hit outranks every typo hit. Keep scanning for better
+        // layout tiers, but stop doing edit-distance work once one is found.
+        if (!hasLayout && typoQuery && typos[0].length < 5) {
             const exactName = record.name === record.latinWords[0] && record.latinWords.length === 1;
-            typos[exactName ? 0 : 1].push({entry: record.entry, tier: exactName ? 13 : 14});
+            const group = typos[exactName ? 0 : 1];
+            if (group.length < 5 && record.latinWords.some(word => oneTypo(compact, word)))
+                group.push({entry: record.entry, tier: exactName ? 13 : 14});
         }
     }
     const layoutMatches = [].concat.apply([], layout);
@@ -225,14 +236,19 @@ function recoverNameForms(index, query, category) {
         return [];
     const mixed = /^[가-힣\u1100-\u1112]+$/.test(compact) && /[\u1100-\u1112]/.test(compact);
     const groups = [[], [], []];
+    const acronymQuery = /^[a-z]{3,8}$/.test(query);
     for (const record of index) {
         if (category && !record.categories.includes(category)) continue;
         let tier = -1;
         if (mixed) tier = mixedNameTier(record.compactName, compact);
         else if (record.compactName === compact) tier = 0;
         else if (record.compactName.startsWith(compact)) tier = 1;
-        else if (/^[a-z]{3,8}$/.test(query) && record.acronym === query) tier = 2;
-        if (tier >= 0) groups[tier].push({entry: record.entry, tier: 15 + tier});
+        else if (acronymQuery && record.acronym === query) tier = 2;
+        if (tier >= 0 && groups[tier].length < 5) {
+            groups[tier].push({entry: record.entry, tier: 15 + tier});
+            // Records are already sorted. Nothing can displace these five.
+            if (groups[0].length === 5) break;
+        }
     }
     return [].concat.apply([], groups).slice(0, 5);
 }
