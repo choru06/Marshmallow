@@ -19,6 +19,7 @@ MallowWindow {
 
     function refresh() {
         debounce.stop()
+        if (search.inputMethodComposing) return
         rows = host.clipboardRows(search.text, kind, pinned, literal)
         if (!rows.some(r => r.id === selectedId)) selectedId = rows.length ? rows[0].id : ""
         detail = selectedId ? host.clipboardDetail(selectedId) : ({})
@@ -175,6 +176,7 @@ MallowWindow {
                 Layout.fillHeight: true
                 Layout.preferredWidth: root.wide ? 390 : -1
                 Layout.minimumHeight: 96
+                Layout.preferredHeight: root.wide ? -1 : 150
                 model: root.rows
                 clip: true
                 spacing: 4
@@ -201,7 +203,7 @@ MallowWindow {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 Layout.preferredWidth: root.wide ? 490 : -1
-                Layout.minimumHeight: 106
+                Layout.minimumHeight: 132
                 clip: true
                 ColumnLayout {
                     anchors.fill: parent
@@ -240,6 +242,7 @@ MallowWindow {
                         Layout.minimumHeight: 0
                         visible: root.detail.kind === "image"
                         source: root.detail.image || ""
+                        asynchronous: false
                         sourceSize: Qt.size(480,480)
                         fillMode: Image.PreserveAspectFit
                         cache: false

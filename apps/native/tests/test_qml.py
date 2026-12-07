@@ -1446,14 +1446,17 @@ class QmlTests(unittest.TestCase):
         self.click("clipKind_image")
         self.assertEqual(self.item("clipRows").property("count"), 1)
         self.assertTrue(self.item("clipImagePreview").property("source").toString().startswith("data:image/png"))
+        self.assertEqual(self.item("clipImagePreview").property("status"), 1)
         self.click("clipCopy")
         self.assertEqual(clipboard.written.size(), image.size())
+        self.assertEqual(clipboard.written.pixelColor(0, 0), QColor("red"))
         self.window.resize(320, 700)
         QTest.qWait(80)
         now[0] = 900
         QTest.qWait(600)
         self.assertEqual(self.item("clipRows").property("count"), 0)
         self.assertEqual(self.window.property("selectedId"), "")
+        self.assertEqual(self.item("clipImagePreview").property("source").toString(), "")
         self.assertFalse(self.warnings, self.warnings)
 
     def test_notes(self):

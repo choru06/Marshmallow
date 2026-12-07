@@ -22,6 +22,7 @@ class ClipboardHost(AppHost):
         self._clipboard = clipboard if clipboard is not None else QGuiApplication.clipboard()
         self._history = History(clipboard_clock)
         self._status = ''
+        self._capturing = False
         self._timer = QTimer(self)
         self._timer.setInterval(500)
         self._timer.timeout.connect(self._tick)
@@ -70,7 +71,17 @@ class ClipboardHost(AppHost):
 
     @Slot(result=str)
     def captureClipboard(self):
+        if self._capturing:
+            return ''
+        self._capturing = True
+        try:
+            return self._capture()
+        finally:
+            self._capturing = False
+
+    def _capture(self):
         self._expire()
+        deadline = self._history.deadline
         try:
             mime = self._clipboard.mimeData()
             if mime is None or sensitive(mime.formats()):
@@ -109,7 +120,6 @@ class ClipboardHost(AppHost):
             else:
                 raise ValueError('unsupported')
             # If acquisition ran past the session deadline, do not resurrect it.
-            deadline = self._history.deadline
             if deadline is not None and self._history.clock() >= deadline:
                 self._expire()
                 return ''
