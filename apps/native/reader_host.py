@@ -23,7 +23,7 @@ class ReaderHost(AppHost):
         self._future = None
         self._job = None
         self._batch = None
-        self._batch_done = self._batch_failed = self._batch_total = 0
+        self._batch_done = self._batch_failed = self._batch_total = self._batch_truncated = 0
         self._batch_cancelled = False
         self._fetcher = reader_fetcher if reader_fetcher is not None else fetch_feed
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='mallow-reader')
@@ -138,7 +138,7 @@ class ReaderHost(AppHost):
         if not urls:
             return False
         self._batch = urls
-        self._batch_done = self._batch_failed = 0
+        self._batch_done = self._batch_failed = self._batch_truncated = 0
         self._batch_total = len(urls)
         self._batch_cancelled = False
         self._next_batch()
@@ -154,7 +154,7 @@ class ReaderHost(AppHost):
         cancelled = self._batch_cancelled
         done, failed, total = self._batch_done, self._batch_failed, self._batch_total
         self._batch = None
-        self._message(f'전체 갱신 {"중단" if cancelled else "완료"} · 성공 {done-failed} · 실패 {failed} · 미실행 {total-done}')
+        self._message(f'전체 갱신 {"중단" if cancelled else "완료"} · 성공 {done-failed} · 실패 {failed} · 미실행 {total-done}' + (f' · 기사 한도 도달 {self._batch_truncated}개 피드' if self._batch_truncated else ''))
 
     @Slot()
     def stopReaderBatch(self):
@@ -210,7 +210,9 @@ class ReaderHost(AppHost):
             title, items, truncated = future.result()
             feed = self._store.merge(url, title, items, existing=existing)
             self._reload()
-            if not batch:
+            if batch:
+                self._batch_truncated += int(bool(truncated))
+            else:
                 self._message(f'{len(items)}개 기사 확인' + (' · 피드의 처음 200개까지만 검사했습니다.' if truncated else ''))
                 self.readerFetched.emit(feed)
         except Exception:
@@ -230,7 +232,8 @@ class ReaderHost(AppHost):
         try:
             self._store.flag(aid, field, value)
             self.readerChanged.emit()
-            self._message('')
+            if not self.readerBusy:
+                self._message('')
             return True
         except (ValueError, sqlite3.Error):
             self._message('기사 상태를 저장하지 못했습니다.')

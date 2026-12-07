@@ -1453,6 +1453,56 @@ class QmlTests(unittest.TestCase):
             self.assertFalse(self.warnings, self.warnings)
             self.host.close_reader()
 
+    def test_reader_batch_failure_and_stop(self):
+        from threading import Event
+        from PySide6.QtCore import QUrl
+        from apps.native.reader_core import parse_feed
+        calls = []
+        entered, release = Event(), Event()
+        phase = ["failure"]
+        raw = b'<rss><channel><title>Fixture</title><item><guid>1</guid><title>Article</title></item></channel></rss>'
+
+        def fixture(url):
+            calls.append(url)
+            if phase[0] == "stop":
+                entered.set()
+                if not release.wait(5):
+                    raise ValueError("fixture timeout")
+            elif url.endswith("/a"):
+                raise ValueError("fixture failure")
+            return parse_feed(raw, url)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            self.load("reader", reader_path=Path(tmp)/"private/feeds.sqlite3", reader_fetcher=fixture)
+            try:
+                opml = Path(tmp) / "subscriptions.opml"
+                opml.write_text('<opml><body><outline text="A" xmlUrl="https://example.org/a"/><outline text="B" xmlUrl="https://example.org/b"/></body></opml>')
+                self.assertTrue(self.host.importReaderOpml(QUrl.fromLocalFile(str(opml))))
+                self.assertTrue(self.host.refreshAllReader())
+                for _ in range(100):
+                    if not self.host.readerBusy:
+                        break
+                    QTest.qWait(30)
+                self.assertFalse(self.host.readerBusy)
+                self.assertEqual(len(calls), 2)
+                self.assertIn("성공 1 · 실패 1", self.host.readerStatus)
+                phase[0] = "stop"
+                calls.clear()
+                self.assertTrue(self.host.refreshAllReader())
+                self.assertTrue(entered.wait(2))
+                self.host.stopReaderBatch()
+                release.set()
+                for _ in range(100):
+                    if not self.host.readerBusy:
+                        break
+                    QTest.qWait(30)
+                self.assertFalse(self.host.readerBusy)
+                self.assertEqual(len(calls), 1)
+                self.assertIn("미실행 1", self.host.readerStatus)
+            finally:
+                release.set()
+                self.host.close_reader()
+
     def test_notes(self):
         self.load("notes")
         self.assertFalse(hasattr(self.host, "intent_prepare"))
