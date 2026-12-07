@@ -374,8 +374,14 @@ def palette_from_pixels(pixels):
     bins = Counter()
     vectors = {}
     neutral_weight = 0.
+    # HCT depends on RGB only. Keep the RGBA iteration and individual alpha
+    # weights unchanged so floating-point accumulation and ranking stay exact.
+    converted = {}
     for (r, g, b, a), count in histogram.items():
-        hue, chroma, tone = hct_from_rgb((r, g, b))
+        rgb = (r, g, b)
+        if rgb not in converted:
+            converted[rgb] = hct_from_rgb(rgb)
+        hue, chroma, tone = converted[rgb]
         opacity = a / 255 * count
         if chroma < 8 or tone < 5 or tone > 97:
             neutral_weight += .1 * opacity

@@ -61,4 +61,26 @@ class PreviewTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             read_preview(str(path), file_identity(path.stat()))
         self.assertEqual(preview_kind('x.svg'), '')
-        self.assertEqual(preview_kind('x.blend'), '')
+        self.assertEqual(preview_kind('x.blend'), 'blend')
+
+    def test_text_3d_assets_preview_without_loading_references(self):
+        for name, text in (
+            ('mesh.OBJ', 'mtllib missing.mtl\no 한글\nv 0 0 0\n'),
+            ('surface.mtl', 'newmtl material\nmap_Kd missing.png\n'),
+            ('scene.GLTF', '{"asset":{"version":"2.0"},"buffers":[{"uri":"missing.bin"}]}'),
+            ('scene.usda', '#usda 1.0\ndef Xform "Mesh" (references = @missing.usd@) {}\n'),
+        ):
+            with self.subTest(name=name):
+                self.assertEqual(preview_kind(name), 'text')
+                self.assertEqual(self.read(name, text.encode()),
+                                 {'kind': 'text', 'text': text, 'truncated': False})
+
+    def test_text_3d_assets_keep_existing_bounds_and_binary_rejection(self):
+        for suffix in ('.obj', '.mtl', '.gltf', '.usda'):
+            with self.subTest(suffix=suffix):
+                result = self.read('large' + suffix, b'a' * (TEXT_LIMIT - 1) + '😀'.encode())
+                self.assertEqual(result, {'kind': 'text', 'text': 'a' * (TEXT_LIMIT - 1), 'truncated': True})
+                with self.assertRaises(ValueError):
+                    self.read('binary' + suffix, b'a\0b')
+        for suffix in ('.usd', '.usdc', '.usdz', '.fbx'):
+            self.assertEqual(preview_kind('scene' + suffix), '')

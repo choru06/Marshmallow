@@ -183,9 +183,14 @@ impl<T: Clone + PartialEq> Stack<T> {
 
     /// Visible windows from bottom to top.
     pub fn visible_bottom_to_top(&self) -> impl DoubleEndedIterator<Item = &T> {
+        self.non_minimized_in_workspace(self.active_workspace)
+    }
+
+    /// Windows eligible to be shown in a workspace, even when inactive.
+    pub fn non_minimized_in_workspace(&self, workspace: u8) -> impl DoubleEndedIterator<Item = &T> {
         self.entries
             .iter()
-            .filter(move |entry| entry.workspace == self.active_workspace && !entry.minimized)
+            .filter(move |entry| entry.workspace == workspace && !entry.minimized)
             .map(|entry| &entry.item)
     }
 
