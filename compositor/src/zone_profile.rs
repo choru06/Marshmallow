@@ -6,7 +6,7 @@ use std::{
     io::{self, Read},
     os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
-    sync::mpsc::{self, Receiver, TrySendError},
+    sync::{Arc, Mutex},
     thread,
     time::Duration,
 };
@@ -68,27 +68,32 @@ impl Pending {
 }
 
 pub struct Monitor {
-    receiver: Receiver<Snapshot>,
+    latest: Arc<Mutex<Option<Snapshot>>>,
     pending: Pending,
 }
 
 impl Monitor {
-    pub fn start(path: Option<&Path>, explicit: bool, valid: bool, config: &mut Config) -> Option<Self> {
+    pub fn start(path: Option<&Path>, explicit: bool, valid: bool, config: &Config) -> Option<Self> {
         let path = profile_path(path, explicit, valid, config)?;
-        let (sender, receiver) = mpsc::sync_channel(1);
-        // No disk I/O or parsing in the compositor event loop. A full channel
-        // drops the new sample; the next bounded poll reads the latest file.
+        // A one-slot mailbox replaces older observations, rather than
+        // accumulating (or applying) a queue of outdated profile changes.
+        let latest = Arc::new(Mutex::new(None));
+        let weak = Arc::downgrade(&latest);
         let worker = thread::Builder::new().name("editor-zone-profile".into()).spawn(move || {
             loop {
-                match sender.try_send(read_profile(&path)) {
-                    Ok(()) | Err(TrySendError::Full(_)) => {},
-                    Err(TrySendError::Disconnected(_)) => break,
+                if weak.strong_count() == 0 { break; }
+                let snapshot = read_profile(&path);
+                let Some(mailbox) = weak.upgrade() else { break; };
+                match mailbox.lock() {
+                    Ok(mut slot) => *slot = Some(snapshot),
+                    Err(_) => break,
                 }
+                drop(mailbox);
                 thread::sleep(POLL_INTERVAL);
             }
         });
         match worker {
-            Ok(_) => Some(Self { receiver, pending: Pending::default() }),
+            Ok(_) => Some(Self { latest, pending: Pending::default() }),
             Err(err) => {
                 warn!(%err, "cannot start editor zone profile reader");
                 None
@@ -97,8 +102,12 @@ impl Monitor {
     }
 
     pub fn poll(&mut self, config: &mut Config, safe: bool) {
-        // A capacity-one channel bounds memory and work per dispatch.
-        if let Ok(snapshot) = self.receiver.try_recv() {
+        // The renderer never waits on the reader, including on contention.
+        let snapshot = match self.latest.try_lock() {
+            Ok(mut slot) => slot.take(),
+            Err(_) => return,
+        };
+        if let Some(snapshot) = snapshot {
             if self.pending.observe(snapshot) {
                 if let Some(Err(err)) = &self.pending.last_seen {
                     warn!(%err, "ignoring invalid editor zone profile; keeping applied layout");
@@ -154,6 +163,32 @@ mod tests {
         assert_eq!(pending.take_if_safe(true), None);
         assert!(pending.observe(Ok(Zones::new())));
         assert_eq!(pending.take_if_safe(true), Some(Zones::new()));
+    }
+
+    #[test]
+    fn monitor_replaces_mailbox_samples_and_applies_only_at_safe_boundary() {
+        let latest = Arc::new(Mutex::new(None));
+        let mut monitor = Monitor { latest: latest.clone(), pending: Pending::default() };
+        let mut cfg = Config::default();
+        let bindings = cfg.bindings.clone();
+        *latest.lock().unwrap() = Some(Ok(zones("first")));
+        monitor.poll(&mut cfg, false);
+        assert!(cfg.snap_zones.is_empty());
+        *latest.lock().unwrap() = Some(Ok(zones("second")));
+        *latest.lock().unwrap() = Some(Ok(zones("third")));
+        monitor.poll(&mut cfg, true);
+        assert_eq!(cfg.snap_zones, zones("third"));
+        assert!(cfg.drag_snap_zones);
+        assert_eq!(cfg.bindings, bindings);
+        *latest.lock().unwrap() = Some(Ok(zones("fourth")));
+        monitor.poll(&mut cfg, false);
+        *latest.lock().unwrap() = Some(Err(ConfigError::Read("bad".into())));
+        monitor.poll(&mut cfg, true);
+        assert_eq!(cfg.snap_zones, zones("third"));
+        *latest.lock().unwrap() = Some(Ok(Zones::new()));
+        monitor.poll(&mut cfg, true);
+        assert!(cfg.snap_zones.is_empty());
+        assert!(!cfg.drag_snap_zones);
     }
 
     #[test]

@@ -71,7 +71,7 @@ fn main() -> ExitCode {
 
 fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     let config_path = options.config.clone().or_else(config::default_path);
-    let (mut config, main_valid) = match &config_path {
+    let (config, main_valid) = match &config_path {
         Some(path) => match config::load(path) {
             Ok(config) => (config, true),
             Err(err) => {
@@ -82,7 +82,7 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
         None => (config::Config::default(), false),
     };
     let mut zone_monitor = zone_profile::Monitor::start(
-        config_path.as_deref(), options.config.is_some(), main_valid, &mut config,
+        config_path.as_deref(), options.config.is_some(), main_valid, &config,
     );
 
     let mut event_loop: EventLoop<'static, State> = EventLoop::try_new()?;
