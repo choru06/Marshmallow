@@ -42,9 +42,15 @@ def private_directory(fd):
 
 def prefix_state(fd):
     """Empty or layout hints only. Never claims that Wine is ready or idle."""
-    with os.scandir(fd) as items:
-        if not any(item.name != MARKER for item in items):
-            return "empty"
+    # A directory opened before files were created can have a stale readdir
+    # boundary on Btrfs. Reopen the pinned directory for the current listing.
+    listing = os.open(".", os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC, dir_fd=fd)
+    try:
+        with os.scandir(listing) as items:
+            if not any(item.name != MARKER for item in items):
+                return "empty"
+    finally:
+        os.close(listing)
     for name, kind in MARKERS.items():
         try:
             info = os.stat(name, dir_fd=fd, follow_symlinks=False)
