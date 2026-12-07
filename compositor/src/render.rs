@@ -223,7 +223,7 @@ where
 /// Stable IDs for the solid gallery furniture. The two border IDs per card
 /// ensure color-only selection changes damage both old and new borders.
 pub struct OverviewPaint {
-    ids: [Id; 48],
+    ids: [Id; 224],
 }
 
 impl Default for OverviewPaint {
@@ -279,16 +279,18 @@ where R: Renderer + ImportAll, R::TextureId: Clone + Texture + 'static {
             card.loc + Point::from((inset, inset)),
             (card.size.w - 2 * inset, card.size.h - 2 * inset).into(),
         );
-        let window = &view.windows[*index];
-        if let Some(source) = scene.space.element_geometry(window).filter(|source| {
-            source.loc.x.checked_add(source.size.w).is_some() &&
-                source.loc.y.checked_add(source.size.h).is_some()
-        }) {
-            let source = preview_physical_rect(source, scale);
-            let target = preview_physical_rect(inner, scale);
-            if let Some((factor, offset)) = fit_thumbnail(source, target) {
-                // Relocate the complete window tree, then crop to its card.
-                for element in window_elements(renderer, scene.space, window, scale) {
+        let entry = view.entry(*index)?;
+        let window = &entry.window;
+        // Use local window geometry even when it is intentionally not in Space.
+        // Only the last committed contents of hidden windows are sampled.
+        let geometry = window.geometry();
+        let source = Rectangle::new(Point::default(), geometry.size);
+        let target = preview_physical_rect(inner, scale);
+        let source = preview_physical_rect(source, scale);
+        if let Some((factor, offset)) = fit_thumbnail(source, target) {
+            if let (Some(x), Some(y)) = (geometry.loc.x.checked_neg(), geometry.loc.y.checked_neg()) {
+                let local = Point::<i32, Logical>::from((x, y)).to_physical_precise_round(scale);
+                for element in window.render_elements::<Element<R>>(renderer, local, scale, 1.0) {
                     let scaled = RescaleRenderElement::from_element(element, source.loc, factor);
                     let moved = RelocateRenderElement::from_element(scaled, offset, Relocate::Relative);
                     if let Some(cropped) = CropRenderElement::from_element(moved, scale, target) {
@@ -297,9 +299,58 @@ where R: Renderer + ImportAll, R::TextureId: Clone + Texture + 'static {
                 }
             }
         }
+        if entry.minimized {
+            // A gold dash outside the thumbnail identifies minimized cards.
+            let marker = Rectangle::new((card.loc.x + inset, card.loc.y + card.size.h - inset).into(),
+                ((card.size.w / 4).max(1), inset.max(1)).into());
+            gallery_solid(&mut elements, &paint.ids[210 + slot], marker, scale, Color32F::new(0.92, 0.73, 0.41, 1.0));
+        }
         gallery_solid(&mut elements, &paint.ids[slot * 3 + 2], inner, scale, card_bg);
         let active = *index == view.selected;
         gallery_solid(&mut elements, &paint.ids[slot * 3 + if active { 1 } else { 0 }], *card, scale, if active { selected } else { muted });
+    }
+
+    // Compact 3x5 vector-pixel numbers: no font dependency, no texture upload.
+    const DIGITS: [u16; 9] = [
+        0b010_110_010_010_111, 0b110_001_010_100_111, 0b110_001_010_001_110,
+        0b101_101_111_001_001, 0b111_100_110_001_110, 0b011_100_111_101_111,
+        0b111_001_010_010_010, 0b111_101_111_101_111, 0b111_101_111_001_110,
+    ];
+    for (number, rect) in &layout.workspaces {
+        let base = 48 + (usize::from(*number) - 1) * 18;
+        let unit = (rect.size.w / 5).min(rect.size.h / 8).clamp(1, 4);
+        let x = rect.loc.x + (rect.size.w - 3 * unit) / 2;
+        let y = rect.loc.y + (rect.size.h - 5 * unit) / 2;
+        for bit in 0..15usize {
+            if DIGITS[usize::from(*number) - 1] & (1 << (14 - bit)) != 0 {
+                let part = Rectangle::new((x + (bit % 3) as i32 * unit, y + (bit / 3) as i32 * unit).into(), (unit, unit).into());
+                gallery_solid(&mut elements, &paint.ids[base + bit], part, scale, backdrop);
+            }
+        }
+        if *number == view.active_workspace {
+            let mark = Rectangle::new((rect.loc.x, rect.loc.y + rect.size.h - 2).into(), (rect.size.w, 2).into());
+            gallery_solid(&mut elements, &paint.ids[base + 15], mark, scale, Color32F::new(0.96, 0.96, 0.96, 1.0));
+        }
+        // Separate IDs for all three tones, with the active marker occupying
+        // its own ID. Empty and occupied tabs differ even before selection.
+        let chosen = *number == view.workspace;
+        let filled = view.has_windows(*number);
+        let tone = if chosen { selected } else if filled { Color32F::new(0.72, 0.63, 0.74, 1.0) } else { Color32F::new(0.48, 0.42, 0.52, 1.0) };
+        // A commit counter change covers occupied/empty transitions; the
+        // snapshot is closed on any external membership change.
+        gallery_solid(&mut elements, &paint.ids[base + if chosen { 17 } else { 16 }], *rect, scale, tone);
+    }
+    if let Some(rect) = layout.empty {
+        // Enter arrow in an otherwise empty workspace; clicking the card
+        // is an explicit workspace switch, not a window activation.
+        let unit = (rect.size.h / 8).min(rect.size.w / 8).clamp(2, 10);
+        let cx = rect.loc.x + rect.size.w / 2;
+        let cy = rect.loc.y + rect.size.h / 2;
+        for (n, (dx, dy)) in [(-2, 0), (-1, 0), (0, 0), (1, 0), (0, -1), (0, 1)].iter().enumerate() {
+            let part = Rectangle::new((cx + *dx * unit - unit / 2, cy + *dy * unit - unit / 2).into(), (unit, unit).into());
+            gallery_solid(&mut elements, &paint.ids[216 + n], part, scale, selected);
+        }
+        gallery_solid(&mut elements, &paint.ids[222], rect, scale, card_bg);
     }
 
     for (index, rect, left, enabled) in [
@@ -450,14 +501,17 @@ pub fn take_presentation_feedback(
     let output = scene.output;
     let mut feedback = OutputPresentationFeedback::new(output);
     for window in &scene.windows {
+        if scene.overview.is_some_and(|(view, _)| !view.shows_live(window)) { continue; }
         window.take_presentation_feedback(&mut feedback, surface_primary_scanout_output, |surface, _| {
             surface_presentation_feedback_flags_from_states(surface, states)
         });
     }
-    for layer in layer_map_for_output(output).layers() {
-        layer.take_presentation_feedback(&mut feedback, surface_primary_scanout_output, |surface, _| {
-            surface_presentation_feedback_flags_from_states(surface, states)
-        });
+    if scene.overview.is_none() {
+        for layer in layer_map_for_output(output).layers() {
+            layer.take_presentation_feedback(&mut feedback, surface_primary_scanout_output, |surface, _| {
+                surface_presentation_feedback_flags_from_states(surface, states)
+            });
+        }
     }
     feedback
 }

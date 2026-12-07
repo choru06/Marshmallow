@@ -4,10 +4,10 @@
 
 use smithay::{
     desktop::Window,
-    utils::{Logical, Point, Rectangle},
+    utils::{Logical, Point, Rectangle, SERIAL_COUNTER},
     wayland::keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitorSeat,
 };
-use crate::state::State;
+use crate::{state::State, wm::{focus::FocusTarget, stack::WORKSPACE_COUNT}};
 
 pub const PAGE_SIZE: usize = 6;
 
@@ -17,25 +17,60 @@ pub enum Hit {
     Previous,
     Next,
     Dismiss,
+    Workspace(u8),
+    EnterWorkspace,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Entry<T> {
+    pub window: T,
+    pub workspace: u8,
+    pub minimized: bool,
 }
 
 pub struct Overview<T> {
-    pub windows: Vec<T>,
+    entries: Vec<Entry<T>>,
+    // Authoritative active workspace at entry; browsing never mutates it.
+    pub active_workspace: u8,
     pub workspace: u8,
+    indices: Vec<usize>,
     pub selected: usize,
 }
 
 impl<T> Overview<T> {
-    pub fn new(windows: Vec<T>, workspace: u8) -> Option<Self> {
-        (windows.len() >= 2).then_some(Self { windows, workspace, selected: 0 })
+    pub fn new(entries: Vec<Entry<T>>, workspace: u8) -> Option<Self> {
+        if entries.is_empty() || !(1..=WORKSPACE_COUNT).contains(&workspace) { return None; }
+        let mut view = Self { entries, active_workspace: workspace, workspace, indices: Vec::new(), selected: 0 };
+        view.rebuild_indices();
+        Some(view)
+    }
+
+    fn rebuild_indices(&mut self) {
+        self.indices.clear();
+        for minimized in [false, true] {
+            self.indices.extend(self.entries.iter().enumerate().filter_map(|(i, entry)|
+                (entry.workspace == self.workspace && entry.minimized == minimized).then_some(i)));
+        }
+        self.selected = 0;
+    }
+
+    pub fn browse(&mut self, workspace: u8) -> bool {
+        if !(1..=WORKSPACE_COUNT).contains(&workspace) || workspace == self.workspace { return false; }
+        self.workspace = workspace;
+        self.rebuild_indices();
+        true
+    }
+
+    pub fn entry(&self, index: usize) -> Option<&Entry<T>> {
+        self.indices.get(index).and_then(|&i| self.entries.get(i))
     }
 
     pub fn page(&self) -> usize { self.selected / PAGE_SIZE }
-
-    pub fn pages(&self) -> usize { self.windows.len().div_ceil(PAGE_SIZE) }
+    pub fn pages(&self) -> usize { self.indices.len().div_ceil(PAGE_SIZE).max(1) }
 
     pub fn step(&mut self, reverse: bool) {
-        let len = self.windows.len();
+        let len = self.indices.len();
+        if len == 0 { return; }
         self.selected = if reverse {
             if self.selected == 0 { len - 1 } else { self.selected - 1 }
         } else {
@@ -52,15 +87,29 @@ impl<T> Overview<T> {
 
     pub fn layout(&self, area: Rectangle<i32, Logical>) -> Option<Layout> {
         let first = self.page() * PAGE_SIZE;
-        layout(area, first, (self.windows.len() - first).min(PAGE_SIZE), self.pages() > 1)
+        layout(area, first, self.indices.len().saturating_sub(first).min(PAGE_SIZE), self.pages() > 1)
+    }
+
+    pub fn has_windows(&self, workspace: u8) -> bool {
+        self.entries.iter().any(|entry| entry.workspace == workspace)
     }
 }
 
 impl<T: PartialEq> Overview<T> {
-    pub fn matches<'a>(&self, workspace: u8, windows: impl Iterator<Item = &'a T>) -> bool
+    pub fn matches<'a>(&self, workspace: u8, windows: impl Iterator<Item = (&'a T, u8, bool)>) -> bool
     where T: 'a
     {
-        self.workspace == workspace && self.windows.iter().eq(windows)
+        self.active_workspace == workspace &&
+            self.entries.iter().map(|entry| (&entry.window, entry.workspace, entry.minimized)).eq(windows)
+    }
+
+    pub fn shows_live(&self, window: &T) -> bool {
+        if self.workspace != self.active_workspace { return false; }
+        let first = self.page() * PAGE_SIZE;
+        self.indices.iter().skip(first).take(PAGE_SIZE).any(|&i| {
+            let entry = &self.entries[i];
+            !entry.minimized && &entry.window == window
+        })
     }
 }
 
@@ -70,6 +119,8 @@ pub struct Layout {
     pub previous: Option<Rectangle<i32, Logical>>,
     pub next: Option<Rectangle<i32, Logical>>,
     pub progress: Option<Rectangle<i32, Logical>>,
+    pub workspaces: Vec<(u8, Rectangle<i32, Logical>)>,
+    pub empty: Option<Rectangle<i32, Logical>>,
 }
 
 fn contains(rect: Rectangle<i32, Logical>, p: Point<f64, Logical>) -> bool {
@@ -80,6 +131,10 @@ fn contains(rect: Rectangle<i32, Logical>, p: Point<f64, Logical>) -> bool {
 
 impl Layout {
     pub fn hit(&self, point: Point<f64, Logical>) -> Hit {
+        if let Some((workspace, _)) = self.workspaces.iter().find(|(_, rect)| contains(*rect, point)) {
+            return Hit::Workspace(*workspace);
+        }
+        if self.empty.is_some_and(|r| contains(r, point)) { return Hit::EnterWorkspace; }
         if self.previous.is_some_and(|r| contains(r, point)) { return Hit::Previous; }
         if self.next.is_some_and(|r| contains(r, point)) { return Hit::Next; }
         self.cards.iter().find(|(_, rect)| contains(*rect, point))
@@ -91,7 +146,7 @@ impl Layout {
 /// arithmetic; reject unrepresentable output coordinates rather than wrap.
 fn layout(area: Rectangle<i32, Logical>, first: usize, count: usize, paged: bool) -> Option<Layout> {
     let (w, h) = (i64::from(area.size.w), i64::from(area.size.h));
-    if w < 120 || h < 120 || count == 0 || count > PAGE_SIZE { return None; }
+    if w < 120 || h < 120 || count > PAGE_SIZE { return None; }
     let origin_x = i64::from(area.loc.x);
     let origin_y = i64::from(area.loc.y);
     i32::try_from(origin_x + w).ok()?;
@@ -105,10 +160,21 @@ fn layout(area: Rectangle<i32, Logical>, first: usize, count: usize, paged: bool
     let gap = (w.min(h) / 32).clamp(4, 24);
     let margin = 2 * gap;
     let footer = if paged { (h / 9).clamp(24, 52) + gap } else { 0 };
-    let cols = (if w >= h { 3 } else { 2 }).min(count) as i64;
-    let rows = (count as i64 + cols - 1) / cols;
+    let tab_height = (h / 14).clamp(20, 44);
+    let tab_gap = (gap / 3).clamp(2, 8);
+    let tab_margin = (w / 30).clamp(4, 32);
+    let tab_width = (w - 2 * tab_margin - 8 * tab_gap) / i64::from(WORKSPACE_COUNT);
+    if tab_width < 6 { return None; }
+    let mut workspaces = Vec::with_capacity(WORKSPACE_COUNT as usize);
+    let strip_width = i64::from(WORKSPACE_COUNT) * tab_width + 8 * tab_gap;
+    for n in 0..WORKSPACE_COUNT {
+        workspaces.push((n + 1, rect((w - strip_width) / 2 + i64::from(n) * (tab_width + tab_gap), margin, tab_width, tab_height)?));
+    }
+    let grid_top = margin + tab_height + gap;
+    let cols = (if w >= h { 3 } else { 2 }).min(count.max(1)) as i64;
+    let rows = (count.max(1) as i64 + cols - 1) / cols;
     let grid_w = w - 2 * margin;
-    let grid_h = h - 2 * margin - footer;
+    let grid_h = h - margin - grid_top - footer;
     let cell_w = (grid_w - (cols - 1) * gap) / cols;
     let cell_h = (grid_h - (rows - 1) * gap) / rows;
     if cell_w < 12 || cell_h < 12 { return None; }
@@ -119,7 +185,7 @@ fn layout(area: Rectangle<i32, Logical>, first: usize, count: usize, paged: bool
         let in_row = (count as i64 - row * cols).min(cols);
         let row_w = in_row * cell_w + (in_row - 1) * gap;
         let x = (w - row_w) / 2 + col * (cell_w + gap);
-        let y = margin + row * (cell_h + gap);
+        let y = grid_top + row * (cell_h + gap);
         cards.push((first + i, rect(x, y, cell_w, cell_h)?));
     }
     let (previous, next, progress) = if paged {
@@ -131,7 +197,12 @@ fn layout(area: Rectangle<i32, Logical>, first: usize, count: usize, paged: bool
          Some(rect(w - margin - button, y, button, height)?),
          Some(rect(margin + button + gap, y + (height - 4) / 2, track_w, 4)?))
     } else { (None, None, None) };
-    Some(Layout { cards, previous, next, progress })
+    let empty = if count == 0 {
+        let ew = grid_w.min(300);
+        let eh = grid_h.min(120);
+        Some(rect((w - ew) / 2, grid_top + (grid_h - eh) / 2, ew, eh)?)
+    } else { None };
+    Some(Layout { cards, previous, next, progress, workspaces, empty })
 }
 
 impl State {
@@ -139,13 +210,13 @@ impl State {
         self.can_toggle_desktop()
             && !self.seat.keyboard_shortcuts_inhibited()
             && !self.seat.get_touch().is_some_and(|touch| touch.is_grabbed())
-            && self.focused_window().is_some()
+            && !matches!(&self.focus, Some(FocusTarget::Layer(_) | FocusTarget::Lock(_)))
     }
 
     pub fn validate_overview(&mut self) {
         if self.overview.as_ref().is_some_and(|view| {
             !self.overview_allowed()
-                || !view.matches(self.stack.active_workspace(), self.stack.visible_bottom_to_top().rev())
+                || !view.matches(self.stack.active_workspace(), self.stack.overview_entries().rev())
                 || view.layout(self.output_geometry()).is_none()
         }) {
             self.close_overview();
@@ -156,7 +227,7 @@ impl State {
         self.overview_allowed()
             && self.overview_buttons.is_empty()
             && self.overview_touches.is_empty()
-            && self.stack.visible_bottom_to_top().take(2).count() == 2
+            && self.stack.all().next().is_some()
             && self.output_geometry().size.w >= 120
             && self.output_geometry().size.h >= 120
     }
@@ -165,11 +236,18 @@ impl State {
         if self.overview.is_some() {
             self.close_overview();
         } else if self.can_open_overview() {
-            let windows = self.stack.visible_bottom_to_top().rev().cloned().collect::<Vec<Window>>();
-            self.overview = Overview::new(windows, self.stack.active_workspace())
+            let entries = self.stack.overview_entries().rev().map(|(window, workspace, minimized)| Entry {
+                window: window.clone(), workspace, minimized
+            }).collect::<Vec<Entry<Window>>>();
+            self.overview = Overview::new(entries, self.stack.active_workspace())
                 .filter(|view| view.layout(self.output_geometry()).is_some());
             if self.overview.is_some() {
                 self.clear_drag_snap();
+                // Virtual keyboard events can bypass process_input_event;
+                // remove actual client keyboard focus while the modal owns it.
+                if let Some(keyboard) = self.seat.get_keyboard() {
+                    keyboard.set_focus(self, None, SERIAL_COUNTER.next_serial());
+                }
                 self.needs_redraw = true;
                 self.refresh_workspace_pointer();
             }
@@ -181,6 +259,16 @@ impl State {
             self.overview_pointer_press = None;
             self.overview_touch_press = None;
             self.needs_redraw = true;
+            // Lock/layer focus is applied by update_focus; never restore an
+            // ordinary client during the lock transition.
+            if !self.lock.is_locked() {
+                let surface = self.focus.as_ref().map(|focus| match focus {
+                    FocusTarget::Window(s) | FocusTarget::Layer(s) | FocusTarget::Lock(s) => s.clone(),
+                });
+                if let Some(keyboard) = self.seat.get_keyboard() {
+                    keyboard.set_focus(self, surface, SERIAL_COUNTER.next_serial());
+                }
+            }
             self.refresh_workspace_pointer();
         }
     }
@@ -204,8 +292,26 @@ impl State {
 
     pub fn confirm_overview(&mut self) {
         self.validate_overview();
-        if let Some(index) = self.overview.as_ref().map(|view| view.selected) {
-            self.apply_overview_hit(Hit::Window(index));
+        if let Some(view) = &self.overview {
+            let hit = if view.entry(view.selected).is_some() { Hit::Window(view.selected) } else { Hit::EnterWorkspace };
+            self.apply_overview_hit(hit);
+        }
+    }
+
+    pub fn browse_overview(&mut self, workspace: u8) {
+        self.validate_overview();
+        let area = self.output_geometry();
+        if let Some(view) = &mut self.overview {
+            let prior = view.workspace;
+            if view.browse(workspace) {
+                if view.layout(area).is_none() {
+                    view.browse(prior);
+                    return;
+                }
+                self.overview_pointer_press = None;
+                self.overview_touch_press = None;
+                self.needs_redraw = true;
+            }
         }
     }
 
@@ -215,12 +321,19 @@ impl State {
             Hit::Previous => self.step_overview(true, true),
             Hit::Next => self.step_overview(false, true),
             Hit::Dismiss => self.close_overview(),
-            Hit::Window(index) => {
-                let window = self.overview.as_ref().and_then(|view| view.windows.get(index)).cloned();
+            Hit::Workspace(workspace) => self.browse_overview(workspace),
+            Hit::EnterWorkspace => {
+                let workspace = self.overview.as_ref().filter(|view| view.entry(0).is_none()).map(|view| view.workspace);
                 self.close_overview();
-                if let Some(window) = window {
-                    if self.stack.is_visible(&window) {
-                        self.activate_window(&window);
+                if let Some(workspace) = workspace { self.switch_workspace(workspace); }
+            }
+            Hit::Window(index) => {
+                let entry = self.overview.as_ref().and_then(|view| view.entry(index)).cloned();
+                self.close_overview();
+                if let Some(entry) = entry {
+                    if self.stack.workspace_of(&entry.window) == Some(entry.workspace)
+                        && self.stack.is_minimized(&entry.window) == entry.minimized {
+                        self.activate_window(&entry.window);
                         self.refresh_workspace_pointer();
                     }
                 }
@@ -233,9 +346,13 @@ impl State {
 mod tests {
     use super::*;
 
+    fn entries(items: impl IntoIterator<Item = u32>, workspace: u8) -> Vec<Entry<u32>> {
+        items.into_iter().map(|window| Entry { window, workspace, minimized: false }).collect()
+    }
+
     #[test]
     fn stable_order_selection_and_pages() {
-        let mut view = Overview::new((0..17).collect::<Vec<_>>(), 2).unwrap();
+        let mut view = Overview::new(entries(0..17, 2), 2).unwrap();
         view.step(true);
         assert_eq!((view.selected, view.page()), (16, 2));
         view.step(false);
@@ -248,17 +365,60 @@ mod tests {
         assert_eq!(view.selected, 12);
         view.step_page(true);
         assert_eq!(view.selected, 6);
-        assert_eq!(view.windows, (0..17).collect::<Vec<_>>());
+        assert_eq!(view.entries, entries(0..17, 2));
     }
 
     #[test]
     fn rejects_stale_workspace_or_stack() {
-        let view = Overview::new(vec![3, 2, 1], 1).unwrap();
-        assert!(view.matches(1, [3, 2, 1].iter()));
-        assert!(!view.matches(2, [3, 2, 1].iter()));
-        assert!(!view.matches(1, [2, 3, 1].iter()));
-        assert!(!view.matches(1, [3, 1].iter()));
-        assert!(Overview::new(vec![1], 1).is_none());
+        let view = Overview::new(entries([3, 2, 1], 1), 1).unwrap();
+        assert!(view.matches(1, [3, 2, 1].iter().map(|w| (w, 1, false))));
+        assert!(!view.matches(2, [3, 2, 1].iter().map(|w| (w, 1, false))));
+        assert!(!view.matches(1, [2, 3, 1].iter().map(|w| (w, 1, false))));
+        assert!(!view.matches(1, [3, 1].iter().map(|w| (w, 1, false))));
+        assert!(!view.matches(1, [3, 2, 1].iter().map(|w| (w, 1, *w == 2))));
+        assert!(Overview::<u32>::new(Vec::new(), 1).is_none());
+    }
+
+    #[test]
+    fn workspace_browsing_is_transactional_and_hidden_windows_are_not_live() {
+        let snapshot = vec![
+            Entry { window: 1, workspace: 1, minimized: true },
+            Entry { window: 2, workspace: 2, minimized: false },
+            Entry { window: 3, workspace: 1, minimized: false },
+        ];
+        let mut view = Overview::new(snapshot.clone(), 1).unwrap();
+        assert_eq!(view.entry(0).unwrap().window, 3);
+        assert_eq!(view.entry(1).unwrap().window, 1);
+        assert!(view.shows_live(&3));
+        assert!(!view.shows_live(&1));
+        assert!(view.browse(2));
+        assert_eq!(view.entry(0).unwrap().window, 2);
+        assert!(!view.shows_live(&2));
+        assert_eq!(view.active_workspace, 1);
+        assert!(view.browse(9));
+        view.step(false);
+        view.step(true);
+        view.step_page(false);
+        assert!(view.entry(0).is_none());
+        assert_eq!(view.pages(), 1);
+        assert!(view.matches(1, snapshot.iter().map(|e| (&e.window, e.workspace, e.minimized))));
+        assert!(!view.browse(10));
+        assert_eq!(view.entries, snapshot);
+    }
+
+    #[test]
+    fn workspace_tabs_and_empty_target_are_disjoint_and_exact() {
+        for (w, h) in [(120, 120), (320, 640), (640, 320), (1920, 1080)] {
+            let area = Rectangle::new((11, -9).into(), (w, h).into());
+            let layout = layout(area, 0, 0, false).unwrap();
+            assert_eq!(layout.workspaces.len(), 9);
+            for (n, rect) in &layout.workspaces {
+                assert_eq!(layout.hit(rect.loc.to_f64()), Hit::Workspace(*n));
+                assert!(rect.loc.x >= area.loc.x && rect.loc.x + rect.size.w <= area.loc.x + w);
+                assert!(rect.loc.y + rect.size.h <= layout.empty.unwrap().loc.y);
+            }
+            assert_eq!(layout.hit(layout.empty.unwrap().loc.to_f64()), Hit::EnterWorkspace);
+        }
     }
 
     #[test]
@@ -268,7 +428,7 @@ mod tests {
             for count in 1..=PAGE_SIZE {
                 for paged in [false, true] {
                     let Some(layout) = layout(area, 6, count, paged) else {
-                        // A too-small paged layout must fail rather than overlap.
+                        // A too-small layout must fail rather than overlap.
                         assert_eq!((w, h), (120, 120));
                         continue;
                     };

@@ -151,6 +151,8 @@ impl State {
                     binding.map(|b| b.action.clone())
                 } else if has("Escape") {
                     Some(Action::OverviewCancel)
+                } else if let Some(workspace) = ["1", "2", "3", "4", "5", "6", "7", "8", "9"].iter().position(|key| has(key)) {
+                    Some(Action::OverviewWorkspace(workspace as u8 + 1))
                 } else if has("Return") || has("KP_Enter") {
                     Some(Action::OverviewConfirm)
                 } else if has("Tab") || has("ISO_Left_Tab") || has("Right") || has("Down") || has("Left") || has("Up") {
@@ -243,6 +245,7 @@ impl State {
             Action::ToggleOverview => self.toggle_overview(),
             Action::OverviewStep { reverse, page } => self.step_overview(reverse, page),
             Action::OverviewConfirm => self.confirm_overview(),
+            Action::OverviewWorkspace(workspace) => self.browse_overview(workspace),
             Action::OverviewCancel => self.close_overview(),
             Action::SwitchWorkspace(workspace) => { self.switch_workspace(workspace); }
             Action::MoveToWorkspace(workspace) => self.move_focused_to_workspace(workspace),

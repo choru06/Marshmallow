@@ -241,6 +241,11 @@ impl<T: Clone + PartialEq> Stack<T> {
         }
     }
 
+    /// Snapshot source for Overview; no lookup per item and no z-order mutation.
+    pub fn overview_entries(&self) -> impl DoubleEndedIterator<Item = (&T, u8, bool)> {
+        self.entries.iter().map(|entry| (&entry.item, entry.workspace, entry.minimized))
+    }
+
     /// All mapped windows with authoritative workspace membership, including minimized ones.
     pub fn all_with_workspace(&self) -> impl Iterator<Item = (&T, u8)> {
         self.entries.iter().map(|entry| (&entry.item, entry.workspace))

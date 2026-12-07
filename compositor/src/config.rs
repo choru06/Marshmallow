@@ -35,6 +35,7 @@ pub enum Action {
     // Internal modal commands; only ToggleOverview is a configurable action.
     OverviewStep { reverse: bool, page: bool },
     OverviewConfirm,
+    OverviewWorkspace(u8),
     OverviewCancel,
     Snap(SnapSide),
     RestoreFloating,

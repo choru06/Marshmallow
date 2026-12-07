@@ -12,7 +12,7 @@ autostart = [
 # Super+Return kitty, Super+M minimize, Super+Shift+M restore,
 # Super+Up maximize, Super+F fullscreen, Alt+Tab/Alt+Shift+Tab cycle windows).
 # Super+D show desktop / restore the hidden windows.
-# Super+Tab live window overview; Tab/Shift+Tab, Enter/Escape, click or tap.
+# Super+Tab window/workspace overview; 1..9 browse, Tab/Shift+Tab, Enter/Escape, click or tap.
 # Super+Left/Right snap to a half; Super+Down restores floating geometry.
 # Super+Alt+Up/Down snap to the top/bottom half, on any output.
 # Super+Shift+Left/Right snap to the top corners; Super+Ctrl+Left/Right bottom corners.
