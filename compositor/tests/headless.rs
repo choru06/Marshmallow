@@ -774,22 +774,31 @@ fn nested_overview_search_and_workspace_move() {
 
     // Actual mouse drag on the nested output. With the private 1280x800
     // scale-1 window, the sole card is centered and workspace 1 occupies
-    // the first tab/minimap (including its number header). A move must not switch the active workspace (3).
+    // the first tab/minimap. A move must not switch the active workspace (3).
+    assert_eq!(client.workspace_committed, ["marshmallow:3"]);
     xdo(&["key", "Super_L+Tab"]);
     wait_until(&mut queue, &mut client, "overview before drag", |c| c.keyboard_focus.is_none());
     xdo(&["mousemove", "--window", id, "640", "450"]);
     xdo(&["mousedown", "1"]);
-    xdo(&["mousemove", "--window", id, "96", "70"]);
+    // Drop inside the miniature desktop itself, not merely its number.
+    xdo(&["mousemove", "--window", id, "96", "107"]);
     // Let the real winit pointer motion be dispatched before release.
     thread::sleep(Duration::from_millis(100));
     xdo(&["mouseup", "1"]);
     wait_until(&mut queue, &mut client, "drag changes membership", |c|
         c.membership_rows.len() == 2 && c.membership_rows.values().all(|&workspace| workspace == 1));
     assert!(client.keyboard_focus.is_none(), "move must not follow the window to workspace 1");
+    assert_eq!(client.workspace_committed, ["marshmallow:3"]);
     xdo(&["key", "Super_L+Tab"]);
-    xdo(&["key", "1"]);
+    xdo(&["mousemove", "--window", id, "96", "107"]);
+    xdo(&["click", "1"]);
+    thread::sleep(Duration::from_millis(100));
+    queue.roundtrip(&mut client).expect("browse workspace minimap");
+    assert_eq!(client.workspace_committed, ["marshmallow:3"], "browsing is not switching");
+    assert!(client.keyboard_focus.is_none());
     xdo(&["key", "Return"]);
-    wait_until(&mut queue, &mut client, "return to workspace 1", |c| c.keyboard_focus.as_ref() == Some(&first.surface));
+    wait_until(&mut queue, &mut client, "return to workspace 1", |c|
+        c.workspace_committed == ["marshmallow:1"] && c.keyboard_focus.as_ref() == Some(&first.surface));
 }
 
 #[test]

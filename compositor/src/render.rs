@@ -405,7 +405,12 @@ fn append_minimap<R: Renderer + ImportAll + ImportMem>(
         }).take(crate::overview::MINIMAP_WINDOWS).enumerate()
     {
         let focused = selected == Some(&entry.window);
+        // Different shades distinguish overlapping windows at a glance.
+        // Tone depends only on fixed slot/selection, so ID transitions
+        // correctly invalidate color-only damage.
         let tone = if focused { Color32F::new(0.96, 0.70, 0.83, 1.0) }
+            else if slot == 0 { Color32F::new(0.70, 0.62, 0.77, 1.0) }
+            else if slot % 2 == 1 { Color32F::new(0.48, 0.40, 0.55, 1.0) }
             else { Color32F::new(0.58, 0.50, 0.65, 1.0) };
         gallery_solid(elements, &ids[2 + slot * 2 + if focused { 1 } else { 0 }], rect, scale, tone);
     }
