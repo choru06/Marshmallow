@@ -17,7 +17,7 @@ use smithay::input::keyboard::{
     Keysym, ModifiersState,
 };
 
-use crate::wm::{geometry::SnapSide, stack::WORKSPACE_COUNT};
+use crate::wm::{geometry::{FloatingAnchor, SnapSide}, stack::WORKSPACE_COUNT};
 
 /// Something a keybinding can do.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,6 +33,7 @@ pub enum Action {
     ToggleDesktop,
     Snap(SnapSide),
     RestoreFloating,
+    PlaceFloating(FloatingAnchor),
     SwitchWorkspace(u8),
     MoveToWorkspace(u8),
 }
@@ -229,6 +230,15 @@ fn parse_binding(raw: &RawBinding) -> Result<Binding, ConfigError> {
         "snap-bottom-left" => Action::Snap(SnapSide::BottomLeft),
         "snap-bottom-right" => Action::Snap(SnapSide::BottomRight),
         "restore-floating" => Action::RestoreFloating,
+        "place-floating-top-left" => Action::PlaceFloating(FloatingAnchor::TopLeft),
+        "place-floating-top" => Action::PlaceFloating(FloatingAnchor::Top),
+        "place-floating-top-right" => Action::PlaceFloating(FloatingAnchor::TopRight),
+        "place-floating-left" => Action::PlaceFloating(FloatingAnchor::Left),
+        "place-floating-center" => Action::PlaceFloating(FloatingAnchor::Center),
+        "place-floating-right" => Action::PlaceFloating(FloatingAnchor::Right),
+        "place-floating-bottom-left" => Action::PlaceFloating(FloatingAnchor::BottomLeft),
+        "place-floating-bottom" => Action::PlaceFloating(FloatingAnchor::Bottom),
+        "place-floating-bottom-right" => Action::PlaceFloating(FloatingAnchor::BottomRight),
         "spawn" if raw.command.is_empty() => return Err(error("spawn needs a non-empty command")),
         "spawn" => Action::Spawn(raw.command.clone()),
         other => {
@@ -304,7 +314,7 @@ pub fn find_binding<'a>(
 }
 
 fn default_bindings() -> Vec<Binding> {
-    let table: [(&str, Action); 19] = [
+    let table: [(&str, Action); 20] = [
         ("Super+Q", Action::CloseWindow),
         ("Super+Shift+E", Action::Quit),
         ("Super+Return", Action::Spawn(vec!["kitty".into()])),
@@ -324,6 +334,7 @@ fn default_bindings() -> Vec<Binding> {
         ("Super+Ctrl+Left", Action::Snap(SnapSide::BottomLeft)),
         ("Super+Ctrl+Right", Action::Snap(SnapSide::BottomRight)),
         ("Super+Down", Action::RestoreFloating),
+        ("Super+Ctrl+C", Action::PlaceFloating(FloatingAnchor::Center)),
     ];
     let mut bindings: Vec<_> = table
         .into_iter()
@@ -419,6 +430,35 @@ mod tests {
             action_for(&config, "Ctrl+Alt+D"),
             Some(Action::ToggleDesktop)
         );
+    }
+
+    #[test]
+    fn floating_anchors_are_configurable_without_changing_snap_bindings() {
+        let config = Config::default();
+        assert_eq!(
+            action_for(&config, "Super+Ctrl+C"),
+            Some(Action::PlaceFloating(FloatingAnchor::Center))
+        );
+        assert_eq!(action_for(&config, "Super+Left"), Some(Action::Snap(SnapSide::Left)));
+        for (name, anchor) in [
+            ("place-floating-top-left", FloatingAnchor::TopLeft),
+            ("place-floating-top", FloatingAnchor::Top),
+            ("place-floating-top-right", FloatingAnchor::TopRight),
+            ("place-floating-left", FloatingAnchor::Left),
+            ("place-floating-center", FloatingAnchor::Center),
+            ("place-floating-right", FloatingAnchor::Right),
+            ("place-floating-bottom-left", FloatingAnchor::BottomLeft),
+            ("place-floating-bottom", FloatingAnchor::Bottom),
+            ("place-floating-bottom-right", FloatingAnchor::BottomRight),
+        ] {
+            let text = format!("default_bindings = false\n[[binding]]\nkeys = \"Alt+F1\"\naction = \"{name}\"\n");
+            let custom = parse(&text).unwrap();
+            assert_eq!(action_for(&custom, "Alt+F1"), Some(Action::PlaceFloating(anchor)));
+            assert_eq!(action_for(&custom, "Super+Ctrl+C"), None);
+        }
+        let overridden = parse("[[binding]]\nkeys = \"Super+Ctrl+C\"\naction = \"close\"").unwrap();
+        assert_eq!(action_for(&overridden, "Super+Ctrl+C"), Some(Action::CloseWindow));
+        assert!(parse("[[binding]]\nkeys = \"Alt+F1\"\naction = \"place-floating-unknown\"").is_err());
     }
 
     #[test]

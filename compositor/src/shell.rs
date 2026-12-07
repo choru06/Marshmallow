@@ -28,7 +28,7 @@ use crate::{
     state::State,
     wm::{
         focus::{choose_focus, FocusInputs, FocusTarget, Interactivity, LayerCandidate, LayerLevel},
-        geometry::{drag_snap_target, fit_size, keep_reachable, place_new_window, snap_rect, PlacementMemory, SizeLimits, SnapSide},
+        geometry::{drag_snap_target, fit_size, floating_anchor_origin, keep_reachable, place_new_window, snap_rect, FloatingAnchor, PlacementMemory, SizeLimits, SnapSide},
         stack::DesktopChange,
     },
 };
@@ -526,6 +526,39 @@ impl State {
             && !self.is_snapped(window)
             && !has_state(window, xdg_toplevel::State::Maximized)
             && !has_state(window, xdg_toplevel::State::Fullscreen)
+    }
+
+    /// Shared eligibility and target calculation for key filtering and execution.
+    /// Never change placement of a fixed, hidden or grabbed window.
+    pub(crate) fn floating_anchor_target(
+        &self,
+        anchor: FloatingAnchor,
+    ) -> Option<(Window, Point<i32, Logical>)> {
+        if !self.can_toggle_desktop() || self.seat.keyboard_shortcuts_inhibited() {
+            return None;
+        }
+        let window = self.focused_window()?;
+        if !self.can_move_floating(&window) {
+            return None;
+        }
+        let origin = floating_anchor_origin(self.usable_area(), window.geometry().size, anchor)?;
+        Some((window, origin))
+    }
+
+    pub(crate) fn place_focused_floating(&mut self, anchor: FloatingAnchor) {
+        let Some((window, origin)) = self.floating_anchor_target(anchor) else {
+            return;
+        };
+        // An outstanding final resize commit must not pull the window back
+        // towards the previous resize origin.
+        crate::grabs::clear_resize_tracking(&window);
+        if self.space.element_location(&window) == Some(origin) {
+            return;
+        }
+        self.clear_drag_snap_for(&window);
+        self.space.map_element(window, origin, false);
+        self.sync_space();
+        self.refresh_workspace_pointer();
     }
 
     pub fn clear_drag_snap(&mut self) {

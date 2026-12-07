@@ -29,6 +29,8 @@
 | `src/handlers/lock.rs`, `src/backend/mod.rs`의 `locked` 시점 | ext-session-lock-v1 XML(`locked`는 일반 내용이 더 보이지 않을 때 보냄, 잠금 클라이언트가 죽어도 잠금 유지) |
 | `src/shell.rs`, `src/config.rs`, `src/cli.rs`, `src/spawn.rs`, `src/backend/headless.rs`, `tests/headless.rs` | 위 규칙과 Smithay 0.7 API 문서 |
 
+| `src/wm/geometry.rs`, `src/shell.rs`, `src/config.rs`, `src/input.rs` (자유 창 위치 정렬) | [Apple 창 배치 단축키 공식 문서](https://support.apple.com/en-gb/guide/mac-help/mchl9674d0b0/26/mac/26)의 중앙 정렬 동작을 참고해 마시멜로의 기존 논리 좌표·사용 영역·포커스 규칙 위에서 독자 작성. 외부 구현 코드를 읽거나 복사하지 않음. |
+
 ## 클린룸 구현
 
 아직 없습니다. GPL-2.0-only이거나 라이선스가 불분명한 프로젝트의 동작이 필요해지면 그 소스를 열지 않고 명세·문서·실행 관찰만으로 `docs/`에 평문 동작 명세를 쓴 뒤 그 명세로 구현하고, 여기에 "clean-room"과 근거 문서를 기록합니다. 이 작업 중 labwc 소스는 읽지 않았습니다.
