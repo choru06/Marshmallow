@@ -785,8 +785,10 @@ fn nested_overview_search_and_workspace_move() {
     xdo(&["key", "Super_L+Tab"]);
     wait_until(&mut queue, &mut client, "second overview", |c| c.keyboard_focus.is_none());
     // Wheel down twice over the workspace strip browses 1 -> 2 -> 3.
+    // Use the narrow gap between the first two tabs to verify scroll is
+    // continuous even where click/drop targets are deliberately separate.
     // It must not activate workspace 3 before the explicit Return.
-    xdo(&["mousemove", "--window", id, "96", "107"]);
+    xdo(&["mousemove", "--window", id, "166", "107"]);
     xdo(&["click", "--repeat", "2", "--delay", "100", "5"]);
     thread::sleep(Duration::from_millis(100));
     queue.roundtrip(&mut client).expect("wheel browses workspaces");

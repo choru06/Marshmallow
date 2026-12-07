@@ -395,8 +395,28 @@ impl<T> Overview<T> {
     }
 
     pub fn layout(&self, area: Rectangle<i32, Logical>) -> Option<Layout> {
-        let first = self.page() * PAGE_SIZE;
+        self.layout_for_page(area, self.page())
+    }
+
+    fn layout_for_page(&self, area: Rectangle<i32, Logical>, page: usize) -> Option<Layout> {
+        if page >= self.pages() { return None; }
+        let first = page.checked_mul(PAGE_SIZE)?;
         layout_with_search(area, first, self.indices.len().saturating_sub(first).min(PAGE_SIZE), self.pages() > 1, self.search.is_some())
+    }
+
+    /// Navigate spatially within the page first. At an edge, enter the
+    /// neighboring page from the opposite edge, preferring the nearest
+    /// row/column. Never wrap the first or final page or change workspace.
+    pub fn directional_target(&self, area: Rectangle<i32, Logical>, direction: Direction) -> Option<usize> {
+        let layout = self.layout(area)?;
+        if let Some(next) = layout.neighbor(self.selected, direction) { return Some(next); }
+        let from = layout.cards.iter().find(|(i, _)| *i == self.selected)?.1;
+        let page = match direction {
+            Direction::Left | Direction::Up => self.page().checked_sub(1)?,
+            Direction::Right | Direction::Down => self.page().checked_add(1)?,
+        };
+        let adjacent = self.layout_for_page(area, page)?;
+        adjacent.entry_from_edge(from, direction)
     }
 
     pub fn move_entry(&self, index: usize, destination: u8) -> Option<&Entry<T>> {
@@ -499,18 +519,19 @@ fn contains(rect: Rectangle<i32, Logical>, p: Point<f64, Logical>) -> bool {
         && p.y < f64::from(rect.loc.y) + f64::from(rect.size.h)
 }
 
+fn card_center(rect: &Rectangle<i32, Logical>) -> (i64, i64) {
+    (2 * i64::from(rect.loc.x) + i64::from(rect.size.w),
+     2 * i64::from(rect.loc.y) + i64::from(rect.size.h))
+}
+
 impl Layout {
     /// Directional navigation follows the actual card centers, not the
     /// linear Tab order. Vertical motion chooses the closest column in
     /// the adjacent row, including a centered incomplete final row.
     pub fn neighbor(&self, index: usize, direction: Direction) -> Option<usize> {
-        let center = |rect: &Rectangle<i32, Logical>| (
-            2 * i64::from(rect.loc.x) + i64::from(rect.size.w),
-            2 * i64::from(rect.loc.y) + i64::from(rect.size.h),
-        );
-        let (x, y) = center(&self.cards.iter().find(|(i, _)| *i == index)?.1);
+        let (x, y) = card_center(&self.cards.iter().find(|(i, _)| *i == index)?.1);
         self.cards.iter().filter_map(|(i, rect)| {
-            let (nx, ny) = center(rect);
+            let (nx, ny) = card_center(rect);
             let dx = nx - x;
             let dy = ny - y;
             let (primary, lateral) = match direction {
@@ -522,6 +543,41 @@ impl Layout {
             };
             (primary > 0).then_some((primary, lateral, *i))
         }).min().map(|(_, _, i)| i)
+    }
+
+    fn entry_from_edge(&self, from: Rectangle<i32, Logical>, direction: Direction) -> Option<usize> {
+        let (x, y) = card_center(&from);
+        self.cards.iter().map(|(i, rect)| {
+            let (nx, ny) = card_center(rect);
+            // For horizontal movement, row distance takes priority: an
+            // incomplete centered row still lands at its own outer edge.
+            // Vertical movement chooses the first/last row before column.
+            let (primary, lateral) = match direction {
+                Direction::Left => ((ny - y).abs(), -nx),
+                Direction::Right => ((ny - y).abs(), nx),
+                Direction::Up => (-ny, (nx - x).abs()),
+                Direction::Down => (ny, (nx - x).abs()),
+            };
+            (primary, lateral, *i)
+        }).min().map(|(_, _, i)| i)
+    }
+
+    /// Scroll has a continuous strip target across the gaps. Clicks keep
+    /// the original precise tab rectangles (gaps are not drop targets).
+    fn scroll_hit(&self, point: Point<f64, Logical>) -> Hit {
+        let hit = self.hit(point);
+        if hit != Hit::Dismiss { return hit; }
+        if let Some((number, first)) = self.workspaces.first() {
+            if let Some((_, last)) = self.workspaces.last() {
+                if point.x >= f64::from(first.loc.x)
+                    && point.x < f64::from(last.loc.x) + f64::from(last.size.w)
+                    && point.y >= f64::from(first.loc.y)
+                    && point.y < f64::from(first.loc.y) + f64::from(first.size.h) {
+                    return Hit::Workspace(*number);
+                }
+            }
+        }
+        hit
     }
 
     pub fn hit(&self, point: Point<f64, Logical>) -> Hit {
@@ -896,7 +952,11 @@ impl State {
         }
         let Some(view) = &self.overview else { return; };
         let Some(pointer) = self.seat.get_pointer() else { return; };
-        let hit = self.overview_hit(pointer.current_location());
+        let Some(layout) = view.layout(self.output_geometry()) else {
+            self.overview_scroll.reset();
+            return;
+        };
+        let hit = layout.scroll_hit(pointer.current_location());
         let Some(target) = scroll_target(hit, view.pages(), view.search.is_some()) else {
             self.overview_scroll.reset();
             return;
@@ -944,12 +1004,16 @@ impl State {
         self.disarm_overview_close();
         let area = self.output_geometry();
         if let Some(view) = &mut self.overview {
-            let next = view.layout(area).and_then(|layout| layout.neighbor(view.selected, direction));
+            let next = view.directional_target(area, direction);
             if let Some(next) = next {
+                let old_page = view.page();
                 view.selected = next;
                 view.drag = None;
                 self.overview_pointer_press = None;
                 self.overview_touch_press = None;
+                if old_page != view.page() {
+                    view.start_reveal(self.config.overview_animations, Instant::now());
+                }
                 self.needs_redraw = true;
             }
         }
@@ -1409,6 +1473,56 @@ mod tests {
         assert!(view.matches(1, snapshot.iter().map(|e| (&e.window, e.workspace, e.minimized))));
         assert!(!view.browse(10));
         assert_eq!(view.entries, snapshot);
+    }
+
+    #[test]
+    fn directional_navigation_crosses_pages_and_keeps_nearest_row_or_column() {
+        let landscape = Rectangle::new((-20, 17).into(), (1280, 800).into());
+        let mut view = Overview::new(entries(0..11, 1), 1).unwrap();
+        assert_eq!(view.directional_target(landscape, Direction::Left), None);
+        view.selected = 2;
+        assert_eq!(view.directional_target(landscape, Direction::Right), Some(6));
+        view.selected = 5;
+        assert_eq!(view.directional_target(landscape, Direction::Right), Some(9));
+        assert_eq!(view.directional_target(landscape, Direction::Down), Some(8));
+        view.selected = 9;
+        assert_eq!(view.directional_target(landscape, Direction::Left), Some(5));
+        assert_eq!(view.directional_target(landscape, Direction::Down), None);
+        view.selected = 8;
+        assert_eq!(view.directional_target(landscape, Direction::Up), Some(5));
+        assert_eq!(view.active_workspace, 1);
+        assert_eq!(view.workspace, 1);
+        let portrait = Rectangle::new((0, 0).into(), (800, 1280).into());
+        view.selected = 4;
+        assert_eq!(view.directional_target(portrait, Direction::Down), Some(6));
+        view.selected = 7;
+        assert_eq!(view.directional_target(portrait, Direction::Up), Some(5));
+        view.selected = 10;
+        assert_eq!(view.directional_target(portrait, Direction::Down), None);
+        // Empty results never invent a selection or page.
+        view.toggle_search();
+        view.edit_search(SearchEdit::Insert('z'));
+        assert_eq!(view.directional_target(portrait, Direction::Right), None);
+    }
+
+    #[test]
+    fn scroll_strip_gaps_are_continuous_but_not_click_or_drop_targets() {
+        let area = Rectangle::new((-20, 17).into(), (1280, 800).into());
+        let layout = layout(area, 0, 6, true).unwrap();
+        for pair in layout.workspaces.windows(2) {
+            let first = pair[0].1;
+            let second = pair[1].1;
+            let x = (f64::from(first.loc.x + first.size.w) + f64::from(second.loc.x)) / 2.0;
+            let y = f64::from(first.loc.y + first.size.h / 2);
+            let point = (x, y).into();
+            assert_eq!(layout.hit(point), Hit::Dismiss);
+            assert!(matches!(layout.scroll_hit(point), Hit::Workspace(_)));
+            assert_eq!(scroll_target(layout.scroll_hit(point), 2, false), Some(ScrollTarget::Workspace));
+            assert_eq!(scroll_target(layout.scroll_hit(point), 2, true), None);
+        }
+        let first = layout.workspaces[0].1;
+        let outside = (f64::from(first.loc.x), f64::from(first.loc.y) - 1.0).into();
+        assert_eq!(layout.scroll_hit(outside), Hit::Dismiss);
     }
 
     #[test]
