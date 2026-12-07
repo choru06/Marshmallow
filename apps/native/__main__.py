@@ -30,14 +30,18 @@ def _main_locked(argv):
     parser.add_argument("--reduced-motion", action="store_true")
     parser.add_argument("--ai-demo", action="store_true", help="show offline calculator proposal demo")
     parser.add_argument("--check-runtime", action="store_true",
-                        help="load task manager QML, check warnings and exit")
+                        help="load task manager or calendar QML, check warnings and exit")
     options = parser.parse_args(argv)
-    if options.check_runtime and options.app != "processes":
-        parser.error("--check-runtime은 작업 관리자 전용입니다.")
+    if options.check_runtime and options.app not in ("processes", "calendar"):
+        parser.error("--check-runtime은 작업 관리자와 캘린더 앱 전용입니다.")
+    if options.check_runtime and options.app == "calendar":
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory(prefix="mallow-calendar-check-") as tmp:
+            return _run(options, calendar_path=Path(tmp) / "private/events.sqlite3")
     return _run(options)
 
 
-def _run(options):
+def _run(options, *, calendar_path=None):
     try:
         from PySide6.QtGui import QGuiApplication
         from PySide6.QtCore import Qt, QTimer
@@ -64,8 +68,10 @@ def _run(options):
     if options.reduced_motion:
         overrides["reduced_motion"] = True
     preferences.update(overrides)
-    host = make_host(options.app, ai_demo=options.ai_demo, **preferences)
+    host = make_host(options.app, ai_demo=options.ai_demo, calendar_path=calendar_path, **preferences)
     try:
+        if options.check_runtime and options.app == "calendar" and not host.calendarAvailable:
+            return 1
         host.follow_shell(overrides=overrides)
         engine, url = create_engine(options.app, host)
         warnings = []

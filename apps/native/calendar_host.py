@@ -4,7 +4,7 @@ import sqlite3
 
 from PySide6.QtCore import Property, Slot
 from .host import AppHost
-from .calendar_core import CalendarStore, data_path, step_date
+from .calendar_core import CalendarStore, data_path, step_date, civil
 
 
 class CalendarHost(AppHost):
@@ -42,6 +42,14 @@ class CalendarHost(AppHost):
     @Slot(result=str)
     def localToday(self):
         return date.today().isoformat()
+
+    @Slot(str, result=bool)
+    def validCalendarDay(self, value):
+        try:
+            civil(value)
+            return True
+        except ValueError:
+            return False
 
     @Slot(str, int, bool, result=str)
     def stepCalendar(self, value, amount, weekly):

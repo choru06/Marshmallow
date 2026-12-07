@@ -44,6 +44,34 @@ MallowWindow {
         onSaved: day => root.select(day)
         onRemoved: root.refresh()
     }
+    MallowConfirmDialog {
+        id: jumpDialog
+        parent: Overlay.overlay
+        theme: root.theme
+        width: Math.min(380, parent.width - 24)
+        title: qsTr("날짜로 이동")
+        confirmationText: qsTr("이동")
+        contentItem: ColumnLayout {
+            MallowLabel {
+                theme: root.theme
+                Layout.fillWidth: true
+                text: qsTr("날짜를 YYYY-MM-DD 형식으로 입력하세요.")
+            }
+            MallowField {
+                id: jumpField
+                objectName: "calendarJumpDate"
+                theme: root.theme
+                Layout.fillWidth: true
+                maximumLength: 10
+                Accessible.name: qsTr("이동할 날짜")
+            }
+        }
+        onAccepted: {
+            const target = jumpField.text.trim()
+            if (root.host.validCalendarDay(target)) root.select(target)
+            else root.statusText = qsTr("올바른 날짜를 입력하세요 (1900~2100년).")
+        }
+    }
     Shortcut {
         sequence: StandardKey.New
         enabled: !editor.visible && root.host.calendarAvailable
@@ -92,14 +120,16 @@ MallowWindow {
                 Accessible.name: root.weekly ? qsTr("이전 주") : qsTr("이전 달")
                 onClicked: root.select(root.host.stepCalendar(root.selectedDay, -1, root.weekly))
             }
-            MallowLabel {
+            MallowButton {
                 theme: root.theme
                 objectName: "calendarPeriod"
                 Layout.fillWidth: true
-                Layout.minimumWidth: 0
-                horizontalAlignment: Text.AlignHCenter
-                text: root.snapshot.label
-                wrapMode: Text.Wrap
+                text: root.weekly && !root.wide ? root.selectedDay : root.snapshot.label
+                Accessible.name: qsTr("현재 %1 · 날짜로 이동").arg(root.snapshot.label)
+                onClicked: {
+                    jumpField.text = root.selectedDay
+                    jumpDialog.open()
+                }
             }
             MallowButton {
                 theme: root.theme
@@ -180,6 +210,7 @@ MallowWindow {
                             Layout.preferredWidth: root.theme.target
                             Layout.preferredHeight: root.wide ? 64 : root.theme.target
                             enabled: modelData.allowed
+                            padding: 4
                             primary: modelData.iso === root.selectedDay
                             text: modelData.number + (modelData.iso === root.today ? " ·" : "")
                             Accessible.name: modelData.iso + qsTr(" · 일정 %1개").arg(modelData.count)
@@ -189,9 +220,8 @@ MallowWindow {
                                     Layout.fillWidth: true
                                     text: dayButton.text
                                     horizontalAlignment: Text.AlignHCenter
-                                    color: dayButton.contentInk
+                                    color: dayButton.modelData.inMonth || root.weekly ? dayButton.contentInk : dayButton.secondaryContentInk
                                     font.pixelSize: root.theme.body
-                                    opacity: dayButton.modelData.inMonth || root.weekly ? 1 : 0.72
                                 }
                                 Text {
                                     Layout.fillWidth: true
@@ -215,7 +245,7 @@ MallowWindow {
                 MallowLabel {
                     theme: root.theme
                     heading: true
-                    text: root.weekly ? qsTr("이번 주 일정") : root.selectedDay + qsTr(" 일정")
+                    text: root.weekly ? qsTr("선택한 주 일정") : root.selectedDay + qsTr(" 일정")
                     Layout.fillWidth: true
                 }
                 MallowLabel {

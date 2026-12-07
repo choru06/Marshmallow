@@ -160,66 +160,56 @@ Dialog {
                 Layout.fillWidth: true
                 Layout.preferredHeight: 100
             }
-            MallowLabel {
+        }
+    }
+    footer: ColumnLayout {
+        spacing: 6
+        MallowLabel {
+            theme: panel.theme
+            objectName: "calendarEditStatus"
+            Layout.fillWidth: true
+            visible: text.length > 0
+            textFormat: Text.PlainText
+            text: panel.statusText || (panel.deleteArmed ? qsTr("영구 삭제하시겠습니까? 복원할 수 없습니다.") : "")
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            MallowButton {
                 theme: panel.theme
-                objectName: "calendarEditStatus"
+                text: panel.deleteArmed ? qsTr("유지") : qsTr("취소")
+                objectName: "calendarCancel"
+                enabled: !panel.composing
                 Layout.fillWidth: true
-                visible: text.length > 0
-                textFormat: Text.PlainText
-                text: panel.statusText
+                onClicked: {
+                    if (panel.deleteArmed) panel.deleteArmed = false
+                    else panel.close()
+                }
             }
             MallowButton {
                 theme: panel.theme
-                objectName: "calendarAskDelete"
-                text: qsTr("일정 삭제…")
-                visible: !!panel.eventId && !panel.deleteArmed
+                objectName: panel.deleteArmed ? "calendarConfirmDelete" : "calendarAskDelete"
+                text: panel.deleteArmed ? qsTr("삭제 확인") : qsTr("삭제…")
+                visible: !!panel.eventId
                 enabled: !panel.composing
                 Layout.fillWidth: true
-                onClicked: panel.deleteArmed = true
+                onClicked: {
+                    if (panel.deleteArmed) panel.remove()
+                    else {
+                        panel.statusText = ""
+                        panel.deleteArmed = true
+                    }
+                }
             }
-            MallowLabel {
+            MallowButton {
                 theme: panel.theme
+                text: qsTr("저장")
+                objectName: "calendarSave"
+                primary: true
+                visible: !panel.deleteArmed
+                enabled: !panel.composing && !panel.deleteArmed
                 Layout.fillWidth: true
-                visible: panel.deleteArmed
-                text: qsTr("이 일정을 영구 삭제하시겠습니까? 복원할 수 없습니다.")
+                onClicked: panel.save()
             }
-            RowLayout {
-                visible: panel.deleteArmed
-                Layout.fillWidth: true
-                MallowButton {
-                    theme: panel.theme
-                    text: qsTr("유지")
-                    Layout.fillWidth: true
-                    onClicked: panel.deleteArmed = false
-                }
-                MallowButton {
-                    theme: panel.theme
-                    objectName: "calendarConfirmDelete"
-                    text: qsTr("삭제 확인")
-                    enabled: !panel.composing
-                    Layout.fillWidth: true
-                    onClicked: panel.remove()
-                }
-            }
-        }
-    }
-    footer: RowLayout {
-        MallowButton {
-            theme: panel.theme
-            text: qsTr("취소")
-            objectName: "calendarCancel"
-            enabled: !panel.composing
-            Layout.fillWidth: true
-            onClicked: panel.close()
-        }
-        MallowButton {
-            theme: panel.theme
-            text: qsTr("저장")
-            objectName: "calendarSave"
-            primary: true
-            enabled: !panel.composing && !panel.deleteArmed
-            Layout.fillWidth: true
-            onClicked: panel.save()
         }
     }
 }
