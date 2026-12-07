@@ -283,6 +283,19 @@ mod tests {
         let mut changed=s.clone();changed.workspace=4;
         save(&path,&changed).unwrap();
         assert_eq!(load(&path).unwrap(),changed);
+        // Saving and replacing a named profile must not mutate either the
+        // unnamed slot or another named profile.
+        let creative=profile_path(&path,"creative").unwrap();
+        let dev=profile_path(&path,"dev").unwrap();
+        save(&creative,&s).unwrap();
+        save(&dev,&changed).unwrap();
+        save(&creative,&changed).unwrap();
+        assert_eq!(load(&creative).unwrap(),changed);
+        assert_eq!(load(&dev).unwrap(),changed);
+        save(&dev,&s).unwrap();
+        assert_eq!(load(&creative).unwrap(),changed);
+        assert_eq!(load(&dev).unwrap(),s);
+        assert_eq!(load(&path).unwrap(),changed);
         let target=root.join("other");
         fs::rename(&path,&target).unwrap();symlink(&target,&path).unwrap();
         assert!(load(&path).is_err());assert!(save(&path,&s).is_err());

@@ -976,7 +976,8 @@ impl State {
         // Save bottom-to-top order, not group creation order.
         for window in self.stack.visible_bottom_to_top().filter(|w| group.members.contains(w)) {
             let (_,app_id)=title_and_app_id(window);
-            if self.stack.all_with_workspace().filter(|(w,_)| title_and_app_id(w).1==app_id).count()!=1 {
+            if self.stack.all_with_workspace().filter(|(w,_)| title_and_app_id(w).1==app_id).count()!=1
+                || self.unmapped.iter().any(|w| title_and_app_id(w).1==app_id) {
                 return None;
             }
             let side=with_extra(window,|extra| extra.placement.side())?;
@@ -1005,7 +1006,7 @@ impl State {
             return;
         };
         match group_session::save(&path,&snapshot) {
-            Ok(())=>info!(count=snapshot.members.len(),"snap group session saved"),
+            Ok(())=>info!(profile=name.unwrap_or("legacy"),count=snapshot.members.len(),"snap group session saved"),
             Err(err)=>warn!(%err,"snap group session save failed"),
         }
     }
@@ -1022,6 +1023,9 @@ impl State {
             return;
         }
         let windows:Vec<_>=self.stack.all_with_workspace().map(|(w,_)| (title_and_app_id(w).1,w.clone())).collect();
+        if self.profile_has_unmapped_member(&snapshot) {
+            warn!("snap group session has a matching window that is not mapped yet"); return;
+        }
         let Some(matches)=snapshot.resolve(&windows) else {
             warn!("snap group session has missing or ambiguous app ids");
             return;
@@ -1051,7 +1055,14 @@ impl State {
         self.sync_space();
         self.update_focus();
         self.refresh_workspace_pointer();
-        info!(count=members.len(),"snap group session restored");
+        info!(profile=name.unwrap_or("legacy"),count=members.len(),"snap group session restored");
+    }
+
+    fn profile_has_unmapped_member(&self,snapshot:&Snapshot)->bool {
+        self.unmapped.iter().any(|w| {
+            let (_,id)=title_and_app_id(w);
+            snapshot.members.iter().any(|m| m.app_id==id)
+        })
     }
 
     /// Launch and restore are deliberately separate explicit actions:
@@ -1070,7 +1081,7 @@ impl State {
         let windows:Vec<_>=self.stack.all_with_workspace().map(|(w,_)| (title_and_app_id(w).1,w.clone())).collect();
         // Unmapped windows with a matching ID may already be starting. Do
         // not launch a duplicate, or proceed before those clients map.
-        if self.unmapped.iter().any(|w| snapshot.members.iter().any(|m| m.app_id==title_and_app_id(w).1)) {
+        if self.profile_has_unmapped_member(&snapshot) {
             warn!("group profile launch: matching window is not mapped yet"); return;
         }
         let ids:Vec<_>=windows.iter().map(|(id,_)| id.clone()).collect();
