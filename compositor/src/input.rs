@@ -152,7 +152,11 @@ impl State {
         if let Some(keyboard) = self.seat.get_keyboard() {
             let time = std::time::Duration::from(self.clock.now()).as_millis() as u32;
             for key in keyboard.pressed_keys() {
-                self.on_key(key, KeyState::Released, time);
+                // Bypass the late-release filter for this synthetic release.
+                self.dispatch_key(key, KeyState::Released, time);
+                if !self.discarded_host_keys.contains(&key) {
+                    self.discarded_host_keys.push(key);
+                }
             }
         }
         self.suppressed_keys.clear();
@@ -170,14 +174,16 @@ impl State {
     }
 
     fn on_key(&mut self, keycode: smithay::input::keyboard::Keycode, key_state: KeyState, time: u32) {
+        if consume_discarded(&mut self.discarded_host_keys, keycode, key_state == KeyState::Pressed) {
+            return;
+        }
+        self.dispatch_key(keycode, key_state, time);
+    }
+
+    fn dispatch_key(&mut self, keycode: smithay::input::keyboard::Keycode, key_state: KeyState, time: u32) {
         let Some(keyboard) = self.seat.get_keyboard() else {
             return;
         };
-        // A release after host focus reset must not be forwarded a second time.
-        if key_state == KeyState::Released && !keyboard.pressed_keys().contains(&keycode) {
-            self.suppressed_keys.retain(|key| *key != keycode);
-            return;
-        }
         let serial = SERIAL_COUNTER.next_serial();
         let action = keyboard.input(self, keycode, key_state, serial, time, |state, modifiers, handle| {
             if key_state == KeyState::Released {
@@ -509,6 +515,16 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::consume_discarded;
+
+    #[test]
+    fn host_reset_only_filters_releases_of_explicitly_reset_keys() {
+        let mut reset = vec![125u32, 29]; // Super and Ctrl reset by the host.
+        assert!(!consume_discarded(&mut reset, 30, false)); // unrelated release
+        assert!(consume_discarded(&mut reset, 125, false));
+        assert!(!consume_discarded(&mut reset, 29, true)); // fresh Ctrl press
+        assert!(!consume_discarded(&mut reset, 29, false)); // its real release
+        assert!(reset.is_empty());
+    }
 
     #[test]
     fn discarded_contact_release_is_consumed_but_fresh_press_is_not() {

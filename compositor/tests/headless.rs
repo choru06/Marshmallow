@@ -844,6 +844,12 @@ fn nested_overview_search_and_workspace_move() {
     xdo(&["key", "a"]);
     wait_until(&mut queue, &mut client, "ordinary key after host refocus", |c| c.keyboard_keys.contains(&KEY_A));
     assert_eq!(client.keyboard_focus.as_ref(), Some(&first.surface));
+    // A fresh press of the very same modifier must clear its reset marker,
+    // even when the old release was delivered to the host, not the nested app.
+    xdo(&["key", "Super_L+Tab"]);
+    wait_until(&mut queue, &mut client, "fresh Super shortcut after reset", |c| c.keyboard_focus.is_none());
+    xdo(&["key", "Escape"]);
+    wait_until(&mut queue, &mut client, "fresh Super release after reset", |c| c.keyboard_focus.as_ref() == Some(&first.surface));
 
     // Actual mouse drag on the nested output. With the private 1280x800
     // scale-1 window, the sole card is centered and workspace 1 occupies

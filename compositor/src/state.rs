@@ -141,6 +141,9 @@ pub struct State {
     /// Key codes whose press was consumed by a compositor binding; their
     /// release must not reach clients either.
     pub suppressed_keys: Vec<smithay::input::keyboard::Keycode>,
+    /// Only keys explicitly released during a host focus reset. A fresh
+    /// hardware press supersedes the tombstone; unrelated releases route normally.
+    pub discarded_host_keys: Vec<smithay::input::keyboard::Keycode>,
     // Focus loss can discard a release at the host. Keep tombstones for
     // consumed contacts until their next release or a fresh press.
     pub discarded_overview_buttons: Vec<u32>,
@@ -344,6 +347,7 @@ impl State {
             cursor_status: CursorImageStatus::default_named(),
             dnd_icon: None,
             suppressed_keys: Vec::new(),
+            discarded_host_keys: Vec::new(),
             discarded_overview_buttons: Vec::new(),
             discarded_overview_touches: Vec::new(),
             idle_inhibitors: HashSet::new(),

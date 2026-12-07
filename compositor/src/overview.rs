@@ -1332,6 +1332,21 @@ mod tests {
         assert_eq!(view.result_count(), 2);
     }
 
+    // Keep the Xvfb test's fixed pixel coordinates honest. This fails in
+    // the fast model suite if a future layout change requires updating them.
+    #[test]
+    fn nested_test_pointer_targets_match_the_shared_layout() {
+        let area = Rectangle::new((0, 0).into(), (1280, 800).into());
+        let one = layout(area, 0, 1, false).unwrap();
+        assert_eq!(one.hit((640.0, 450.0).into()), Hit::Window(0));
+        assert_eq!(one.hit((96.0, 107.0).into()), Hit::Workspace(1));
+        let two = layout(area, 0, 2, false).unwrap();
+        assert_eq!(two.hit((564.0, 236.0).into()), Hit::Manage(0, Manage::ToggleMinimized));
+        assert_eq!(two.hit((604.0, 236.0).into()), Hit::Manage(0, Manage::Close));
+        let search = layout_with_search(area, 0, 0, false, true).unwrap();
+        assert_eq!(search.hit((1212.0, 174.0).into()), Hit::ClearSearch);
+    }
+
     #[test]
     fn search_clear_is_separate_and_never_switches_workspace() {
         let area = Rectangle::new((-20, 17).into(), (1280, 800).into());
