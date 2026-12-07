@@ -183,6 +183,46 @@ TestCase {
         verify(lock.locked);
     }
 
+    function test_feedback_and_password_visibility_do_not_reflow_permanent_controls() {
+        control.lock();
+        lock.secure = true;
+        const viewport = findChild(surface, "lockPromptViewport");
+        const grid = findChild(surface, "lockInputGrid");
+        const toggle = findChild(surface, "lockTogglePassword");
+        const submit = findChild(surface, "lockSubmit");
+        const notice = findChild(surface, "lockMessage");
+        for (const width of [900, 340, 220]) {
+            surface.width = width;
+            surface.height = 700;
+            surface.field.forceActiveFocus();
+            wait(20);
+            verify(!viewport.interactive);
+            const before = [surface.field, toggle, submit].map(item => item.mapToItem(surface,0,0));
+            const beforeSize = [surface.field, toggle, submit].map(item => Qt.size(item.width,item.height));
+            const beforeViewport = viewport.y;
+            const beforeGrid = grid.y;
+            const beforeCompact = grid.compact;
+            for (const state of [true,false]) {
+                surface.showPassword = state;
+                surface.capsLockLikely = state;
+                control.message = state ? "인증 모듈에서 추가 정보를 요청했습니다. ".repeat(5) : "";
+                control.messageIsError = state;
+                control.secondaryPrompt = state;
+                wait(30);
+                compare(viewport.y,beforeViewport);
+                compare(grid.y,beforeGrid);
+                compare(grid.compact,beforeCompact);
+                compare(viewport.contentY,0);
+                for (let i=0;i<3;i++) {
+                    const item = [surface.field,toggle,submit][i];
+                    compare(item.mapToItem(surface,0,0),before[i]);
+                    compare(Qt.size(item.width,item.height),beforeSize[i]);
+                }
+                compare(notice.visible,state);
+            }
+        }
+    }
+
     function test_lock_is_reported_only_after_compositor_confirms() {
         compare(control.state, "unlocked");
         verify(control.lock());
