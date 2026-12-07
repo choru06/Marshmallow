@@ -9,7 +9,7 @@ from PySide6.QtCore import Property, Signal, Slot, QTimer, QUrl
 from PySide6.QtGui import QGuiApplication, QDesktopServices
 
 from .host import AppHost
-from .files import scan_directory, filter_rows, SORT_ORDERS
+from .files import scan_directory, SORT_ORDERS
 from .files_open import validate_open
 from .files_image_preview import load_preview, load_thumbnail
 from .files_preview_cache import PreviewCache
@@ -132,7 +132,7 @@ class FilesHost(AppHost):
         self._mutation_serial += 1
         self._set_mutation_message('')
         # Re-filter the cached snapshot; there is no new directory scan.
-        self._rows = filter_rows(self._tab.snapshot['rows'], self._tab.query, self._tab.hidden, self._order)
+        self._rows = self._tab.visible_rows(self._order)
         self.snapshotChanged.emit()
         self.pathChanged.emit()
         self.placesChanged.emit()
@@ -297,7 +297,7 @@ class FilesHost(AppHost):
         else:
             changed = self._tab.commit(result, 'refresh' if self._action == 'mutation-refresh' else self._action)
             self._mutation_serial += 1
-            self._rows = filter_rows(result['rows'], self._tab.query, self._tab.hidden, self._order)
+            self._rows = self._tab.visible_rows(self._order)
             if changed:
                 self.pathChanged.emit()
                 self.placesChanged.emit()
@@ -340,7 +340,7 @@ class FilesHost(AppHost):
             self._mutation_serial += 1
             self._open_target = ''
             self._set_open_message('')
-            self._rows = filter_rows(self._tab.snapshot['rows'], query, hidden, self._order)
+            self._rows = self._tab.visible_rows(self._order)
             self.snapshotChanged.emit()
 
     @Property(str, notify=openMessageChanged)
@@ -395,7 +395,7 @@ class FilesHost(AppHost):
             return False
         self._order = order
         self._mutation_serial += 1
-        self._rows = filter_rows(self._tab.snapshot['rows'], self._tab.query, self._tab.hidden, order)
+        self._rows = self._tab.visible_rows(order)
         self.snapshotChanged.emit()
         return True
 
