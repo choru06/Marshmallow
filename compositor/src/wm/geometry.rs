@@ -956,6 +956,112 @@ pub fn viewport_strip_width_change(usable: Rectangle<i32, Logical>, limits: &[Si
     Some((next, plan))
 }
 
+/// Resize only the focused strip tile, retaining the scroll origin and
+/// every other tile's width. The right edge follows the pointer as far as
+/// the client's hints, viewport and representable width permit.
+#[derive(Debug)]
+pub struct StripResizePlan {
+    area: Rectangle<i32, Logical>,
+    limits: Vec<SizeLimits>,
+    weights: Vec<u32>,
+    source: usize,
+    columns: u8,
+    scroll: i32,
+    left: i32,
+    low: u32,
+    high: u32,
+}
+
+impl StripResizePlan {
+    fn width_at(&self, weight: u32) -> i32 {
+        let width = i64::from(self.area.size.w);
+        let desired = (width * i64::from(weight)
+            / (i64::from(DEFAULT_VIEWPORT_WEIGHT) * i64::from(self.columns))).clamp(1, width) as i32;
+        self.limits[self.source].clamp(desired, self.area.size.h).w
+    }
+
+    fn lower_bound(&self, width: i64) -> u32 {
+        let (mut lo, mut hi) = (self.low, self.high + 1);
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            if i64::from(self.width_at(mid)) < width { lo = mid + 1; } else { hi = mid; }
+        }
+        lo
+    }
+
+    pub fn choice(&self, wanted: f64, current: i32) -> Option<(i32, u32, Vec<SnapSide>)> {
+        if !wanted.is_finite() { return None; }
+        let wanted = (wanted - f64::from(self.left))
+            .clamp(f64::from(self.width_at(self.low)), f64::from(self.width_at(self.high)));
+        let crossing = self.lower_bound(wanted.ceil() as i64);
+        let original = self.weights[self.source];
+        let weight = [crossing.clamp(self.low, self.high), crossing.saturating_sub(1).clamp(self.low, self.high), original]
+            .into_iter().min_by(|a, b| {
+                let wa = self.width_at(*a);
+                let wb = self.width_at(*b);
+                (f64::from(wa) - wanted).abs().total_cmp(&(f64::from(wb) - wanted).abs())
+                    .then_with(|| (i64::from(self.left) + i64::from(wa) != i64::from(current))
+                        .cmp(&(i64::from(self.left) + i64::from(wb) != i64::from(current))))
+                    .then_with(|| (*a != original).cmp(&(*b != original)))
+            })?;
+        let mut proposed = self.weights.clone();
+        proposed[self.source] = weight;
+        let plan = viewport_strip_plan(self.area, &self.limits, &proposed, self.source, self.columns, self.scroll)?;
+        if strip_scroll_origin(plan.first().copied()) != self.scroll { return None; }
+        let x = self.left.checked_add(self.width_at(weight))?;
+        Some((x, weight, plan))
+    }
+}
+
+pub fn strip_resize_plan(area: Rectangle<i32, Logical>, limits: &[SizeLimits], weights: &[u32], sides: &[SnapSide], source: usize, columns: u8, point: Point<f64, Logical>) -> Option<(i32, StripResizePlan)> {
+    let (scroll, remaining) = strip_scroll_bounds(sides, area.size.w)?;
+    if viewport_strip_plan(area, limits, weights, source, columns, scroll)?.as_slice() != sides { return None; }
+    let side = *sides.get(source)?;
+    if !ViewportClip::for_side_at_offset(area, Some(side), 0).allows_point(point) { return None; }
+    let rect = snap_rect(area, side, *limits.get(source)?)?;
+    let edge = rect.loc.x.checked_add(rect.size.w)?;
+    if (point.x - f64::from(edge)).abs() > 24.0 { return None; }
+    let mut plan = StripResizePlan { area, limits: limits.to_vec(), weights: weights.to_vec(),
+        source, columns, scroll, left: rect.loc.x, low: MIN_VIEWPORT_WEIGHT, high: MAX_VIEWPORT_WEIGHT };
+    // When already scrolled, shrinking must not move the viewport origin
+    // at the trailing edge. Growing must keep the focused tile fully visible.
+    let min_width = if scroll > 0 { (i64::from(rect.size.w) - i64::from(remaining)).max(1) } else { 1 };
+    let max_width = i64::from(area.loc.x) + i64::from(area.size.w) - i64::from(rect.loc.x);
+    // Also preserve the bounded total strip length and absolute right edge.
+    let total = sides.iter().try_fold(0i64, |sum, side| {
+        let SnapSide::Viewport(cell) = side else { return None; };
+        Some(sum + i64::from(cell.strip?.width))
+    })?;
+    let other = total - i64::from(rect.size.w);
+    let max_width = max_width.min(i64::from(i32::MAX) - other)
+        .min(i64::from(i32::MAX) - i64::from(area.loc.x) + i64::from(scroll) - other);
+    let lo = plan.lower_bound(min_width);
+    let hi = plan.lower_bound(max_width + 1).checked_sub(1)?;
+    if lo > hi || hi > plan.high || lo < plan.low || !(lo..=hi).contains(&weights[source]) { return None; }
+    plan.low = lo;
+    plan.high = hi;
+    (plan.width_at(lo) < plan.width_at(hi)).then_some((edge, plan))
+}
+
+/// Reorder adjacent strip windows while carrying each client's own width
+/// preference and constraints. The focused client remains the focus.
+pub fn strip_swap_plan(area: Rectangle<i32, Logical>, limits: &[SizeLimits], weights: &[u32], sides: &[SnapSide], source: usize, columns: u8, direction: FocusDirection) -> Option<(usize, Vec<SnapSide>)> {
+    let target = match direction {
+        FocusDirection::Left => source.checked_sub(1)?,
+        FocusDirection::Right => source.checked_add(1)?,
+        _ => return None,
+    };
+    if target >= sides.len() { return None; }
+    let scroll = strip_scroll_origin(sides.first().copied());
+    if viewport_strip_plan(area, limits, weights, source, columns, scroll)?.as_slice() != sides { return None; }
+    let mut new_limits = limits.to_vec();
+    let mut new_weights = weights.to_vec();
+    new_limits.swap(source, target);
+    new_weights.swap(source, target);
+    let plan = viewport_strip_plan(area, &new_limits, &new_weights, target, columns, scroll)?;
+    Some((target, plan))
+}
+
 /// Verify a uniform page or strip translation without any change to cell sizes or
 /// membership. Return old minus new origin, the visual offset needed to
 /// keep every window in the same apparent position at the start of a slide.
@@ -1456,6 +1562,62 @@ mod tests {
         }
         assert_eq!(auto_tile_plan(area, &limits).unwrap().len(), 5);
         assert_eq!(tile_plan(area, &limits[..1], TileMode::Balanced), None);
+    }
+
+    #[test]
+    fn strip_resize_reaches_every_pixel_without_changing_neighbor_widths() {
+        let area = rect(-40, 20, 1000, 600);
+        let limits = [SizeLimits::default(); 4];
+        let weights = [DEFAULT_VIEWPORT_WEIGHT; 4];
+        let sides = viewport_strip_plan(area, &limits, &weights, 0, 2, 0).unwrap();
+        let (edge, resize) = strip_resize_plan(area, &limits, &weights, &sides, 0, 2, (459.0, 100.0).into()).unwrap();
+        assert_eq!(edge, 460);
+        for x in 85..=960 {
+            let (actual, weight, plan) = resize.choice(f64::from(x), edge).unwrap();
+            assert_eq!(actual, x);
+            assert_eq!(strip_scroll_origin(plan.first().copied()), 0);
+            assert_eq!(snap_rect(area, plan[0], limits[0]).unwrap().size.w, x + 40);
+            for index in 1..4 {
+                assert_eq!(snap_rect(area, plan[index], limits[index]).unwrap().size.w, 500);
+            }
+            if x == edge { assert_eq!(weight, DEFAULT_VIEWPORT_WEIGHT); }
+        }
+        assert!(resize.choice(f64::NAN, edge).is_none());
+        assert!(strip_resize_plan(area, &limits, &weights, &sides, 0, 2, (100.0, 100.0).into()).is_none());
+    }
+
+    #[test]
+    fn strip_resize_keeps_scrolled_focus_visible_and_honors_width_limits() {
+        let area = rect(0, 0, 1000, 600);
+        let normal = SizeLimits::default();
+        let limits = [normal, SizeLimits { min: (400, 0).into(), max: (650, 0).into() }, normal, normal];
+        let weights = [DEFAULT_VIEWPORT_WEIGHT; 4];
+        let sides = viewport_strip_plan(area, &limits, &weights, 1, 2, 200).unwrap();
+        let (edge, resize) = strip_resize_plan(area, &limits, &weights, &sides, 1, 2, (799.0, 100.0).into()).unwrap();
+        assert_eq!(edge, 800);
+        assert_eq!(resize.choice(-10000.0, edge).unwrap().0, 700);
+        let (x, _, plan) = resize.choice(10000.0, edge).unwrap();
+        assert_eq!(x, 950);
+        assert_eq!(strip_scroll_origin(plan.first().copied()), 200);
+        let last = viewport_strip_plan(area, &limits, &weights, 3, 2, 1000).unwrap();
+        assert!(strip_resize_plan(area, &limits, &weights, &last, 3, 2, (999.0, 100.0).into()).is_none());
+    }
+
+    #[test]
+    fn strip_swap_carries_width_and_hints_with_clients_and_preserves_focus() {
+        let area = rect(0, 0, 1000, 600);
+        let limits = [SizeLimits::default(), SizeLimits { min: (700, 0).into(), max: (800, 0).into() }, SizeLimits::default()];
+        let weights = [4, 6, 2].map(|w| w * VIEWPORT_WEIGHT_STEP);
+        let sides = viewport_strip_plan(area, &limits, &weights, 0, 2, 0).unwrap();
+        let (target, plan) = strip_swap_plan(area, &limits, &weights, &sides, 0, 2, FocusDirection::Right).unwrap();
+        assert_eq!(target, 1);
+        for (new, old) in [(0, 1), (1, 0), (2, 2)] {
+            assert_eq!(snap_rect(area, plan[new], limits[old]).unwrap().size, snap_rect(area, sides[old], limits[old]).unwrap().size);
+        }
+        let focused = snap_rect(area, plan[target], limits[0]).unwrap();
+        assert!(focused.loc.x >= 0 && focused.loc.x + focused.size.w <= 1000);
+        assert!(strip_swap_plan(area, &limits, &weights, &sides, 0, 2, FocusDirection::Left).is_none());
+        assert!(strip_swap_plan(area, &limits, &weights, &sides, 0, 2, FocusDirection::Up).is_none());
     }
 
     #[test]
