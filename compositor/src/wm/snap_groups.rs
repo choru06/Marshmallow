@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! In-memory snap groups, independent of the stack and Wayland lifetimes.
 use smithay::utils::{Logical, Rectangle};
-use super::{snap_assist::overlaps, stack::WORKSPACE_COUNT};
+use super::{snap_assist::overlaps, stack::{Stack, WORKSPACE_COUNT}};
 
 const MAX_GROUPS: usize = 32;
 const MAX_MEMBERS: usize = 32;
@@ -44,21 +44,25 @@ impl<T: Clone + Eq> Groups<T> {
         true
     }
 
+    pub fn can_create(&self, workspace: u8, members: &[T]) -> bool {
+        (1..=WORKSPACE_COUNT).contains(&workspace) && members.len() >= 2
+            && members.len() <= MAX_MEMBERS && self.groups.len() < MAX_GROUPS
+            && !members.iter().enumerate().any(|(i,m)| members[..i].contains(m) || self.group_of(m).is_some())
+    }
+
     /// Explicit manual creation is all-or-nothing, without stealing members.
     pub fn create(&mut self, workspace: u8, members: &[T]) -> bool {
-        if !(1..=WORKSPACE_COUNT).contains(&workspace) || members.len() < 2
-            || members.len() > MAX_MEMBERS || self.groups.len() >= MAX_GROUPS
-            || members.iter().enumerate().any(|(i,m)| members[..i].contains(m) || self.group_of(m).is_some()) {
-            return false;
-        }
+        if !self.can_create(workspace,members) { return false; }
         self.groups.push(Group { workspace, members: members.to_vec(), hidden: Vec::new(), hidden_stamp: 0 });
         true
     }
 
-    /// Retain the same group and hidden ownership on successful relocation.
-    pub fn relocate(&mut self, anchor: &T, source: u8, destination: u8) -> bool {
-        if source == destination || !(1..=WORKSPACE_COUNT).contains(&destination) { return false; }
+    /// Update both models in one transaction. The group lookup and stack's
+    /// validation happen before any mutation; after a successful batch move
+    /// assigning the already borrowed group's workspace cannot fail.
+    pub fn move_with_stack(&mut self, stack: &mut Stack<T>, anchor: &T, source: u8, destination: u8) -> bool {
         let Some(group) = self.groups.iter_mut().find(|g| g.workspace == source && g.members.contains(anchor)) else { return false; };
+        if !stack.move_batch_to_workspace(&group.members,source,destination) { return false; }
         group.workspace = destination;
         true
     }
@@ -172,13 +176,46 @@ mod tests {
         assert!(!groups.create(0,&[1,2]));
         assert!(groups.create(1,&[1,2,3]));
         assert!(!groups.create(1,&[3,4]));
+        let mut stack=Stack::default();
+        for item in 1..=4 { stack.push(item); }
+        assert!(stack.minimize(&2));
         groups.record_hidden(&1,&[2]);
-        assert!(!groups.relocate(&1,2,3));
-        assert!(!groups.relocate(&1,1,10));
-        assert!(groups.relocate(&1,1,3));
+        assert!(!groups.move_with_stack(&mut stack,&1,2,3));
+        assert!(!groups.move_with_stack(&mut stack,&1,1,10));
+        // Simulate a stale membership: one member has already moved.
+        assert!(stack.move_to_workspace(&3,2));
+        assert!(!groups.move_with_stack(&mut stack,&1,1,3));
+        assert_eq!(stack.workspace_of(&1),Some(1));
+        assert_eq!(groups.group_of(&1).unwrap().workspace,1);
+        assert!(stack.move_to_workspace(&3,1));
+        assert!(groups.move_with_stack(&mut stack,&1,1,3));
         assert!(!groups.has_hidden(1));
         assert_eq!(groups.group_of(&3).unwrap().workspace,3);
+        assert_eq!(stack.active_workspace(),1);
+        assert_eq!(stack.visible_bottom_to_top().copied().collect::<Vec<_>>(),vec![4]);
+        assert!(stack.switch_workspace(3));
+        assert_eq!(stack.visible_bottom_to_top().copied().collect::<Vec<_>>(),vec![1,3]);
+        assert!(stack.is_minimized(&2));
         assert_eq!(groups.take_latest_hidden(3),vec![2]);
+        assert!(stack.restore(&2));
+        assert_eq!(stack.visible_bottom_to_top().copied().collect::<Vec<_>>(),vec![1,3,2]);
+    }
+
+    #[test]
+    fn moved_group_is_removed_from_old_show_desktop_batch() {
+        use super::super::stack::DesktopChange;
+        let mut stack=Stack::default();
+        for item in 1..=3 { stack.push(item); }
+        let mut groups=Groups::default();
+        assert!(groups.create(1,&[1,2]));
+        assert_eq!(stack.toggle_desktop(),DesktopChange::Hidden(vec![1,2,3]));
+        assert!(stack.restore(&1));
+        assert!(groups.move_with_stack(&mut stack,&1,1,2));
+        assert_eq!(stack.toggle_desktop(),DesktopChange::Restored(vec![3]));
+        assert!(stack.switch_workspace(2));
+        assert!(stack.is_minimized(&2));
+        assert!(!groups.has_hidden(2));
+        assert_eq!(stack.visible_bottom_to_top().copied().collect::<Vec<_>>(),vec![1]);
     }
 
     #[test]

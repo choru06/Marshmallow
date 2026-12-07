@@ -948,7 +948,8 @@ impl State {
             SnapGroupMinimize | SnapGroupDissolve => focus.as_ref()
                 .is_some_and(|w| self.snap_groups.group_of(w).is_some()),
             SnapGroupRestore => self.snap_groups.has_hidden(self.stack.active_workspace()),
-            SnapGroupCreate => focus.as_ref().is_some_and(|w| self.manual_group_members(w).len()>=2),
+            SnapGroupCreate => focus.as_ref().is_some_and(|w| self.snap_groups.can_create(
+                self.stack.active_workspace(),&self.manual_group_members(w))),
             SnapGroupMoveToWorkspace(destination) => focus.as_ref().is_some_and(|w| self.group_move_members(w,*destination).is_some()),
             _ => false,
         }
@@ -994,11 +995,7 @@ impl State {
         let Some(members)=self.group_move_members(&anchor,destination) else { return; };
         let source=self.stack.active_workspace();
         let visible:Vec<_>=self.stack.visible_bottom_to_top().filter(|w| members.contains(w)).cloned().collect();
-        if !self.stack.move_batch_to_workspace(&members,source,destination) { return; }
-        // Both operations share the same validated source and anchor. No
-        // callback or event dispatch occurs between the two model mutations.
-        let relocated=self.snap_groups.relocate(&anchor,source,destination);
-        debug_assert!(relocated);
+        if !self.snap_groups.move_with_stack(&mut self.stack,&anchor,source,destination) { return; }
         self.clear_snap_assist();
         for window in &visible { self.hide_workspace_window(window); }
         for window in &members { self.clear_drag_snap_for(window); }
