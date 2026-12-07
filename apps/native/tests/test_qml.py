@@ -448,6 +448,30 @@ class QmlTests(unittest.TestCase):
             self.assertGreaterEqual(self.item("fileEntry0").width(), 48)
             self.assertFalse(self.warnings, self.warnings)
 
+    def test_files_type_markers_in_list_and_grid(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            (path / "folder.blend").mkdir()
+            for name in ("a.BLEND", "b.EXR", "c.pdf", "d.xyz"):
+                (path / name).touch()
+            (path / "e.png").symlink_to(path / "b.EXR")
+            self.load("files", files_home=path)
+            self.window.resize(640, 760)
+            for _ in range(150):
+                if not self.host.busy:
+                    break
+                QTest.qWait(20)
+            self.assertFalse(self.host.busy)
+            QTest.qWait(50)
+            expected = ["", "3D", "IMG", "PDF", "", "↗"]
+            for index, marker in enumerate(expected):
+                self.assertEqual(self.item("fileEntry" + str(index)).property("typeMarker"), marker)
+            self.click("filesViewMode")
+            QTest.qWait(50)
+            for index, marker in enumerate(expected):
+                self.assertEqual(self.item("fileEntry" + str(index)).property("typeMarker"), marker)
+            self.assertFalse(self.warnings, self.warnings)
+
     def test_files_sort_keeps_selected_path_and_search(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
