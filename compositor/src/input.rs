@@ -134,7 +134,7 @@ impl State {
         }
     }
 
-    fn on_key(&mut self, keycode: smithay::input::keyboard::Keycode, key_state: KeyState, time: u32) {
+    pub(crate) fn on_key(&mut self, keycode: smithay::input::keyboard::Keycode, key_state: KeyState, time: u32) {
         let Some(keyboard) = self.seat.get_keyboard() else {
             return;
         };
@@ -294,7 +294,7 @@ impl State {
         }
     }
 
-    fn on_pointer_button(&mut self, button: u32, button_state: ButtonState, time: u32) {
+    pub(crate) fn on_pointer_button(&mut self, button: u32, button_state: ButtonState, time: u32) {
         let Some(pointer) = self.seat.get_pointer() else {
             return;
         };

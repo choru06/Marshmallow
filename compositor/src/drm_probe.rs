@@ -791,6 +791,16 @@ impl VkmsOutput {
     }
 
     #[cfg(feature = "native-session")]
+    pub fn check_native_connector(&self) -> Result<(), String> {
+        if !self.session_active() { return Err("native session inactive".into()); }
+        let info = self.device.get_connector(self.plan.connector, true).map_err(|err| err.to_string())?;
+        if info.state() != connector::State::Connected || !info.modes().contains(&self.plan.mode) {
+            return Err("native connector disconnected or active mode no longer available".into());
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "native-session")]
     pub fn pause_native(&mut self) {
         self.poisoned = true;
         self.disable = None;

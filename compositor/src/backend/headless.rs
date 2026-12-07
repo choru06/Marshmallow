@@ -60,6 +60,11 @@ impl HeadlessBackend {
     }
 
     #[cfg(feature = "native-session")]
+    pub fn check_native_connector(&self) -> Result<(), String> {
+        self.vkms.as_ref().ok_or("missing KMS output")?.check_native_connector()
+    }
+
+    #[cfg(feature = "native-session")]
     pub fn pause_native(&mut self) {
         if let Some(output) = &mut self.vkms {
             output.pause_native();

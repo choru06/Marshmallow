@@ -134,9 +134,11 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
                 #[cfg(feature = "native-session")]
                 {
                     let (session, notifier) = native_session::open()?;
-                    let input = native_session::input(&session, &options.input_devices)?;
-                    let (backend, output) = backend::headless::init_native(&session, path, connector, options.render_node.as_deref(), options.native_gbm)?;
-                    native_events = Some((session, notifier, input));
+                    let render = options.render_node.as_deref().ok_or("missing render node")?;
+                    let (path, render, monitor, device_id) = native_session::discover(&session, path, render)?;
+                    let input = native_session::input(&session, &options.input_devices, options.input_auto)?;
+                    let (backend, output) = backend::headless::init_native(&session, &path, connector, Some(&render), options.native_gbm)?;
+                    native_events = Some((session, notifier, input, monitor, device_id));
                     (Backend::Headless(backend), output)
                 }
             } else {
@@ -167,8 +169,8 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     }
 
     #[cfg(feature = "native-session")]
-    if let Some((session, notifier, input)) = native_events {
-        native_session::register(&handle, session, notifier, input)?;
+    if let Some((session, notifier, input, monitor, device_id)) = native_events {
+        native_session::register(&handle, session, notifier, input, monitor, device_id)?;
     }
 
     if let Some(after) = options.exit_after {

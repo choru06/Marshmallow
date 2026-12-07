@@ -30,7 +30,7 @@ jobs:
       # Unit tests plus the headless protocol tests (pixman rendering, no GPU or session).
       - run: cargo test --locked --manifest-path compositor/Cargo.toml
       - name: Install native seat and input libraries
-        run: sudo apt-get install -y --no-install-recommends libseat-dev libinput-dev libgbm-dev
+        run: sudo apt-get install -y --no-install-recommends libseat-dev libinput-dev libgbm-dev libudev-dev
       - run: cargo build --locked --features native-session --manifest-path compositor/Cargo.toml
       - run: cargo test --locked --features native-session --manifest-path compositor/Cargo.toml
       - name: Install Mesa software EGL
@@ -53,5 +53,5 @@ jobs:
       - run: rustup toolchain install 1.80.1 --profile minimal
       - run: cargo +1.80.1 build --locked --manifest-path compositor/Cargo.toml
       - name: Install native seat and input libraries
-        run: sudo apt-get install -y --no-install-recommends libseat-dev libinput-dev libgbm-dev
+        run: sudo apt-get install -y --no-install-recommends libseat-dev libinput-dev libgbm-dev libudev-dev
       - run: cargo +1.80.1 build --locked --features native-session --manifest-path compositor/Cargo.toml

@@ -143,3 +143,20 @@ cargo test --locked --features native-session --manifest-path compositor/Cargo.t
   native_gbm_presents_wayland_commits -- --ignored --exact
 ```
 전용 활성 VT/미사용 DRM 장치에서만 시험하십시오. 기본 CI는 형식 blob 파서 및 CLI 단위 테스트와 MSRV 빌드를 수행합니다. 실제 modifier 호환성, scanout 색상/방향, 성능, 여러 GPU 및 하드웨어 cursor는 실기기 검증 또는 후속 작업이 필요합니다.
+
+## Udev 자동 장치 탐색 및 입력 핫플러그
+
+`native-session` 빌드에는 `libudev-dev`도 필요합니다. 기존 명시적 장치 경로는 계속 사용 가능합니다. 아래 명령은 전용 활성 VT의 미사용 GPU에서만 시험하십시오.
+
+```sh
+marshmallow-compositor --backend headless --no-autostart --headless-gles \
+  --native-output auto DP-1 --render-node auto --native-gbm --input-auto
+```
+
+- `--native-output auto`: libseat가 제공한 현재 seat의 primary GPU를 Udev에서 선택합니다. 커넥터는 여전히 명시적으로 지정해야 합니다.
+- `--render-node auto`: 선택된 primary GPU의 sibling render node를 선택합니다.
+- `--input-auto`: libinput의 Udev 모드로 현재 seat의 입력 장치를 자동 탐색하고 연결/분리를 처리합니다. `--input-device`와 함께 사용할 수 없습니다.
+- 물리 장치별 키/버튼 소유권을 추적하여 같은 키를 여러 키보드가 누르는 경우 최초 press 및 최종 release만 Wayland에 전달합니다. 분리 시 해당 장치의 남은 키/버튼을 release하고 터치 장치 분리 시 현재 터치 시퀀스를 취소합니다.
+- 선택된 DRM 장치의 제거 또는 커넥터 연결/모드 상실은 안전 종료로 처리합니다. 다른 GPU의 Udev 이벤트는 무시합니다. 현재는 실행 중 출력 추가, 모드 재협상, 자동 재연결 및 VT 복귀를 지원하지 않습니다.
+
+실제 테스트에서는 두 키보드에서 동일한 modifier 키를 누른 후 하나를 제거하고 나머지 키를 놓는 경우, 마우스 버튼 누름 중 분리, 터치 중 분리, 다른 GPU 변경, 선택된 모니터 분리를 확인하십시오. CI의 입력 소유권 단위 테스트는 실제 evdev/Udev 하드웨어 시험을 대체하지 않습니다.

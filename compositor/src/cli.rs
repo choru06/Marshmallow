@@ -13,12 +13,13 @@ usage: marshmallow-compositor [options]
   --size WxH                 output size in logical pixels (default 1280x800)
   --vkms-output PATH CONNECTOR  experimental headless scanout on unused VKMS only
   --lease-output SOCKET CONNECTOR  explicitly offered host DRM lease, direct GLES scanout
-  --native-output PATH CONNECTOR  libseat native KMS (requires native-session feature)
+  --native-output PATH|auto CONNECTOR  libseat native KMS (requires native-session feature)
   --native-gbm               allocate scanout buffers using GBM (requires --native-output)
   --input-device PATH        explicit evdev input path for native session (repeatable)
+  --input-auto               discover and hotplug inputs on active seat (native only)
   --headless-gles            render headless scenes with offscreen EGL/GLES
   --vkms-direct              render directly into exported VKMS DMA-BUFs (requires GLES and VKMS)
-  --render-node PATH         select an exact EGL DRM render node (requires --headless-gles)
+  --render-node PATH|auto    exact EGL DRM render node (auto is native-only)
   --spawn COMMAND            run COMMAND with `sh -c` after start (repeatable)
   --no-autostart             ignore the config's autostart list
   --exit-after SECONDS       quit after SECONDS
@@ -48,6 +49,7 @@ pub struct Options {
     pub native_output: Option<(PathBuf, String)>,
     pub native_gbm: bool,
     pub input_devices: Vec<PathBuf>,
+    pub input_auto: bool,
     pub headless_gles: bool,
     pub vkms_direct: bool,
     pub render_node: Option<PathBuf>,
@@ -70,6 +72,7 @@ impl Default for Options {
             native_output: None,
             native_gbm: false,
             input_devices: Vec::new(),
+            input_auto: false,
             headless_gles: false,
             vkms_direct: false,
             render_node: None,
@@ -161,6 +164,7 @@ where
             "--native-output" => options.native_output = Some((PathBuf::from(value(&arg)?), value(&arg)?)),
             "--native-gbm" => options.native_gbm = true,
             "--input-device" => options.input_devices.push(PathBuf::from(value(&arg)?)),
+            "--input-auto" => options.input_auto = true,
             "--headless-gles" => options.headless_gles = true,
             "--vkms-direct" => options.vkms_direct = true,
             "--render-node" => options.render_node = Some(PathBuf::from(value(&arg)?)),
@@ -195,12 +199,18 @@ where
     if let Some((path, connector)) = &options.native_output {
         if options.backend != BackendKind::Headless || options.autostart || !options.headless_gles
             || options.render_node.is_none() || options.vkms_output.is_some() || options.lease_output.is_some()
-            || options.vkms_direct || !path.is_absolute() || connector.is_empty()
+            || options.vkms_direct || (!path.is_absolute() && path != std::path::Path::new("auto")) || connector.is_empty()
         {
-            return Err("--native-output requires --backend headless --no-autostart --headless-gles --render-node PATH and an absolute DRM device; cannot combine with VKMS or lease".into());
+            return Err("--native-output requires --backend headless --no-autostart --headless-gles --render-node PATH and an absolute DRM device or auto; cannot combine with VKMS or lease".into());
         }
-    } else if !options.input_devices.is_empty() {
-        return Err("--input-device requires --native-output".into());
+    } else if !options.input_devices.is_empty() || options.input_auto {
+        return Err("native input options require --native-output".into());
+    }
+    if options.input_auto && !options.input_devices.is_empty() {
+        return Err("--input-auto cannot combine with --input-device".into());
+    }
+    if options.render_node.as_deref() == Some(std::path::Path::new("auto")) && options.native_output.is_none() {
+        return Err("--render-node auto requires --native-output".into());
     }
     if options.input_devices.iter().any(|path| !path.is_absolute()) {
         return Err("--input-device requires an absolute evdev path".into());
@@ -279,6 +289,19 @@ mod tests {
     #[test]
     fn unknown_option_is_an_error() {
         assert!(run(&["--frobnicate"]).is_err());
+    }
+
+    #[test]
+    fn native_discovery_is_opt_in_and_exclusive() {
+        let args = ["--backend", "headless", "--no-autostart", "--headless-gles", "--render-node", "auto", "--native-output", "auto", "DP-1", "--input-auto"];
+        let parsed = run(&args).unwrap();
+        assert!(parsed.input_auto);
+        assert_eq!(parsed.native_output.unwrap().0, PathBuf::from("auto"));
+        let mut conflict = args.to_vec();
+        conflict.extend(["--input-device", "/dev/input/event1"]);
+        assert!(run(&conflict).is_err());
+        assert!(run(&["--input-auto"]).is_err());
+        assert!(run(&["--backend", "headless", "--headless-gles", "--render-node", "auto"]).is_err());
     }
 
     #[test]
