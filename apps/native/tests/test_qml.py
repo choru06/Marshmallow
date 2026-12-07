@@ -734,7 +734,12 @@ class QmlTests(unittest.TestCase):
             self.assertEqual(self.host.rows, first)
             self.host.selectProcess(42, first[0]["selectionToken"])
             self.assertEqual(flat.call_count, 1)
+            selection_views = []
+            observe_selection = lambda: selection_views.append(self.host.rows)
+            self.host.selectionChanged.connect(observe_selection)
             self.host.searchProcesses("missing")
+            self.host.selectionChanged.disconnect(observe_selection)
+            self.assertEqual(selection_views, [[]])
             self.assertEqual(self.host.rows, [])
             self.assertEqual(flat.call_count, 2)
             self.host.searchProcesses("")
