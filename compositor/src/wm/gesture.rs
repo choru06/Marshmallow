@@ -154,8 +154,9 @@ mod tests {
         assert_eq!(swipe.strip_release(false, 50), Some(-1663));
         assert_eq!(swipe.strip_release(true, 50), None);
         swipe.update(5000.0, 0.0, 70);
+        swipe.update(5000.0, 0.0, 90);
         assert_eq!(swipe.offset(), 237);
-        assert_eq!(swipe.strip_release(false, 70), Some(237));
+        assert_eq!(swipe.strip_release(false, 90), Some(237));
         assert!(ViewportSwipe::new_strip("strip".into(), 1000, 0, 0, 0).is_none());
         assert!(ViewportSwipe::new_strip("strip".into(), 1000, i32::MAX, 1, 0).is_none());
     }

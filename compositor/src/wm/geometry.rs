@@ -843,6 +843,49 @@ pub fn strip_scroll_origin(first: Option<SnapSide>) -> i32 {
     }
 }
 
+/// Return the exact number of pixels available in each direction. Validate
+/// the entire strip before accepting a gesture; never scroll through gaps.
+pub fn strip_scroll_bounds(sides: &[SnapSide], width: i32) -> Option<(i32, i32)> {
+    if width <= 0 || sides.is_empty() || sides.len() > MAX_AUTO_WINDOWS { return None; }
+    let SnapSide::Viewport(first) = sides[0] else { return None; };
+    let start = i64::from(first.strip?.x);
+    if start > 0 { return None; }
+    let mut edge = start;
+    for &side in sides {
+        let SnapSide::Viewport(cell) = side else { return None; };
+        let cell = cell.strip?;
+        if i64::from(cell.x) != edge || cell.width <= 0 || cell.width > width { return None; }
+        edge += i64::from(cell.width);
+    }
+    let total = edge - start;
+    let maximum = (total - i64::from(width)).max(0);
+    let scroll = -start;
+    if scroll > maximum { return None; }
+    Some((i32::try_from(scroll).ok()?, i32::try_from(maximum - scroll).ok()?))
+}
+
+/// Settle a projected scroll onto a window in the direction of travel.
+/// Retain the projected position when that window is fully visible, else
+/// move only enough to expose it. Doubled centers avoid floating rounding.
+pub fn strip_swipe_target(sides: &[SnapSide], width: i32, source: usize, displacement: i32) -> Option<(usize, i32)> {
+    let (before, after) = strip_scroll_bounds(sides, width)?;
+    if source >= sides.len() || displacement == 0 { return None; }
+    let maximum = i64::from(before) + i64::from(after);
+    let projected = (i64::from(before) - i64::from(displacement)).clamp(0, maximum);
+    let center = 2 * projected + i64::from(width);
+    let (target, start, end, _) = sides.iter().enumerate().filter_map(|(index, side)| {
+        if (displacement < 0 && index < source) || (displacement > 0 && index > source) { return None; }
+        let SnapSide::Viewport(cell) = side else { return None; };
+        let strip = cell.strip?;
+        let start = i64::from(strip.x) + i64::from(before);
+        let end = start + i64::from(strip.width);
+        let distance = (start + end - center).abs();
+        Some((index, start, end, distance))
+    }).min_by_key(|(index, _, _, distance)| (*distance, *index != source, index.abs_diff(source)))?;
+    let scroll = projected.clamp((end - i64::from(width)).max(0), start.min(maximum));
+    Some((target, i32::try_from(scroll).ok()?))
+}
+
 /// Build an unbroken horizontal strip. Each window's width is independent
 /// of its neighbors, with a default of viewport width / preferred columns.
 /// Honor client width limits without repacking; all tiles use usable height.
@@ -1411,6 +1454,51 @@ mod tests {
         }
         assert_eq!(auto_tile_plan(area, &limits).unwrap().len(), 5);
         assert_eq!(tile_plan(area, &limits[..1], TileMode::Balanced), None);
+    }
+
+    #[test]
+    fn strip_swipe_settles_variable_widths_without_page_rounding() {
+        let area = rect(-40, 20, 1000, 600);
+        let limits = [SizeLimits::default(); 4];
+        let weights = [4, 6, 2, 4].map(|w| w * VIEWPORT_WEIGHT_STEP);
+        let plan = viewport_strip_plan(area, &limits, &weights, 0, 2, 0).unwrap();
+        assert_eq!(strip_scroll_bounds(&plan, 1000), Some((0, 1000)));
+        assert_eq!(strip_swipe_target(&plan, 1000, 0, -300), Some((1, 300)));
+        assert_eq!(strip_swipe_target(&plan, 1000, 0, -50), Some((0, 50)));
+        assert_eq!(strip_swipe_target(&plan, 1000, 0, -10_000), Some((3, 1000)));
+        assert_eq!(strip_swipe_target(&plan, 1000, 0, 0), None);
+        let settled = viewport_strip_plan(area, &limits, &weights, 1, 2, 300).unwrap();
+        assert_eq!(strip_scroll_bounds(&settled, 1000), Some((300, 700)));
+        assert_eq!(strip_swipe_target(&settled, 1000, 1, 300), Some((0, 0)));
+        assert_eq!(viewport_translation(&plan, &settled, 1000), Some(300));
+        assert_eq!(strip_scroll_bounds(&[plan[0], plan[2]], 1000), None);
+        assert_eq!(strip_scroll_bounds(&[SnapSide::Fill], 1000), None);
+        assert_eq!(strip_scroll_bounds(&[], 1000), None);
+    }
+
+    #[test]
+    fn strip_swipe_targets_are_visible_and_translation_is_continuous() {
+        let area = rect(-23, 0, 997, 600);
+        let limits = [SizeLimits::default(); 6];
+        let weights = [1, 8, 3, 7, 2, 5].map(|w| w * VIEWPORT_WEIGHT_STEP);
+        for source in 0..weights.len() {
+            let plan = viewport_strip_plan(area, &limits, &weights, source, 2, 0).unwrap();
+            let (before, after) = strip_scroll_bounds(&plan, area.size.w).unwrap();
+            for displacement in (-after..=before).step_by(7) {
+                if displacement == 0 { continue; }
+                let (target, scroll) = strip_swipe_target(&plan, area.size.w, source, displacement).unwrap();
+                let settled = viewport_strip_plan(area, &limits, &weights, target, 2, scroll).unwrap();
+                assert_eq!(strip_scroll_origin(settled.first().copied()), scroll);
+                let tile = snap_rect(area, settled[target], limits[target]).unwrap();
+                assert!(tile.loc.x >= area.loc.x && tile.loc.x + tile.size.w <= area.loc.x + area.size.w);
+                for (&old, &new) in plan.iter().zip(&settled) {
+                    let a = snap_rect(area, old, SizeLimits::default()).unwrap();
+                    let b = snap_rect(area, new, SizeLimits::default()).unwrap();
+                    assert_eq!(a.size, b.size);
+                    assert_eq!(a.loc.x - b.loc.x, scroll - before);
+                }
+            }
+        }
     }
 
     #[test]
