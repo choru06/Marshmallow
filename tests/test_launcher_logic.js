@@ -674,6 +674,11 @@ test('Korean typo recovery ranks a whole name before a word and remains bounded'
     assert.deepEqual(ids(logic.matches(metadataOnly,'블랜더','')),[]);
 });
 
+test('calculator rejects non-finite intermediate results even if later operations hide them', () => {
+    for (const expression of ['1/(1/0)', '(0/0)^0', '1/(10^400)', '2^(-1/0)', '(1/0)%2', '1/(10^308*10)', '1/(10^308+10^308)'])
+        assert.equal(logic.calculate(expression), '', expression);
+});
+
 test('window search ranks exact title and app identity before incidental matches, preserving ties', () => {
     const rows = [
         {id:'notes', title:'Notes about Blender', appId:'kate'},

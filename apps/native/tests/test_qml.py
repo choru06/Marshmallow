@@ -1426,6 +1426,63 @@ class QmlTests(unittest.TestCase):
         finally:
             release.set()
 
+    def test_process_action_groups_reflow_and_preserve_controls(self):
+        row = {"pid": 42, "name": "Blender", "state": "S", "rssBytes": 8192,
+               "cpuPercent": 0.0, "parentPid": 1, "threads": 4}
+        identity = dict(row, uid=1000, startTicks=1, device=1, inode=2)
+        self.load("processes", process_reader=lambda: {
+            "rows": [row], "identities": {42: identity}, "skipped": 0, "limited": False,
+            "resources": {"gpu": {"status": "ok", "devices": [
+                {"vendor": "0x10de", "card": "card0"}]}}})
+        self.window.resize(900, 900)
+        for _ in range(150):
+            if not self.host.busy:
+                break
+            QTest.qWait(20)
+        self.assertFalse(self.host.busy)
+        QTest.qWait(50)
+        live = self.item("liveRefresh")
+        refresh = self.item("refreshProcesses")
+        gpu = self.item("selectedGpuDetail")
+        nvidia = self.item("selectedNvidiaDetail")
+        stop = self.item("stopProcess")
+        listing = self.item("processList")
+        self.assertTrue(nvidia.property("visible"))
+        # Use long translated labels to force reflow even with a different font.
+        live.setProperty("text", "자동 갱신 설정 " * 3)
+        gpu.setProperty("text", "선택 프로세스 그래픽 상세 " * 2)
+        nvidia.setProperty("text", "NVIDIA 그래픽 상세 정보 " * 2)
+        QTest.qWait(50)
+        live.forceActiveFocus(Qt.FocusReason.TabFocusReason)
+        self.assertEqual(self.item("processRefreshGrid").property("columns"), 2)
+        self.assertEqual(self.item("processGpuActionsGrid").property("columns"), 2)
+        for first, second in ((live, refresh), (gpu, nvidia)):
+            self.assertAlmostEqual(first.y(), second.y(), delta=1)
+            self.assertGreater(second.x(), first.x())
+        wide_height = listing.height()
+        self.window.resize(320, 900)
+        QTest.qWait(50)
+        for grid, first, second in (
+            (self.item("processRefreshGrid"), live, refresh),
+            (self.item("processGpuActionsGrid"), gpu, nvidia),
+        ):
+            self.assertEqual(grid.property("columns"), 1)
+            self.assertGreater(second.y(), first.y())
+            for control in (first, second):
+                self.assertGreaterEqual(control.width(), 48)
+                self.assertGreaterEqual(control.height(), 48)
+                self.assertLessEqual(control.x() + control.width(), grid.width() + 1)
+        self.assertLess(listing.height(), wide_height)
+        self.assertTrue(live.property("activeFocus"))
+        self.assertIs(stop, self.item("stopProcess"))
+        self.window.resize(900, 900)
+        QTest.qWait(50)
+        self.assertEqual(self.item("processRefreshGrid").property("columns"), 2)
+        self.assertEqual(self.item("processGpuActionsGrid").property("columns"), 2)
+        self.assertTrue(live.property("activeFocus"))
+        self.assertIs(live, self.item("liveRefresh"))
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_process_live_refresh_and_failure(self):
         calls = []
         def reader():
@@ -1584,6 +1641,84 @@ class QmlTests(unittest.TestCase):
             prepare.assert_not_called()
         self.assertEqual(self.warnings, [])
 
+    def test_process_search_and_refresh_shortcuts_respect_modal(self):
+        calls = []
+        rows = [
+            {"pid": 42, "name": "Blender", "state": "S", "rssBytes": 8192,
+             "cpuPercent": 0.0, "parentPid": 1, "threads": 4},
+            {"pid": 43, "name": "Firefox", "state": "R", "rssBytes": 4096,
+             "cpuPercent": 100.0, "parentPid": 1, "threads": 2},
+        ]
+        identities = {row["pid"]: dict(row, uid=1000, startTicks=row["pid"],
+                                      device=1, inode=row["pid"]) for row in rows}
+
+        def reader():
+            calls.append(True)
+            return {"rows": rows, "identities": identities, "skipped": 0, "limited": False}
+
+        def settled():
+            for _ in range(150):
+                if not self.host.busy:
+                    break
+                QTest.qWait(20)
+            self.assertFalse(self.host.busy)
+            QTest.qWait(50)
+
+        self.load("processes", process_reader=reader)
+        self.window.resize(600, 900)
+        settled()
+        field = self.item("processSearch")
+        listing = self.item("processList")
+        field.setProperty("text", "Blender")
+        self.item("sortMemory").forceActiveFocus()
+        self.shortcut(Qt.Key.Key_F)
+        self.assertTrue(field.property("activeFocus"))
+        self.assertEqual(field.property("selectedText"), "Blender")
+        QTest.keyClick(self.window, Qt.Key.Key_Down)
+        self.assertTrue(listing.property("activeFocus"))
+        QTest.keyClick(self.window, Qt.Key.Key_Escape)
+        self.assertTrue(field.property("activeFocus"))
+        self.assertEqual(field.property("text"), "Blender")
+        QTest.keyClick(self.window, Qt.Key.Key_Escape)
+        self.assertEqual(field.property("text"), "")
+        self.assertEqual(len(self.host.rows), 2)
+        count = len(calls)
+        QTest.keyClick(self.window, Qt.Key.Key_F5)
+        settled()
+        self.assertEqual(len(calls), count + 1)
+        field.setProperty("text", "Blender")
+        self.click("openResources")
+        count = len(calls)
+        self.shortcut(Qt.Key.Key_F)
+        self.assertFalse(field.property("activeFocus"))
+        QTest.keyClick(self.window, Qt.Key.Key_F5)
+        QTest.qWait(100)
+        self.assertEqual(len(calls), count)
+        QTest.keyClick(self.window, Qt.Key.Key_Escape)
+        QTest.qWait(50)
+        self.assertEqual(field.property("text"), "Blender")
+        self.assertFalse(self.warnings, self.warnings)
+
+    def test_process_memory_units_preserve_raw_sort_order(self):
+        rows = [
+            {"pid": 42, "name": "Blender", "state": "S", "rssBytes": 2**30 + 1, "cpuPercent": 0.0},
+            {"pid": 43, "name": "Render", "state": "R", "rssBytes": 2**30 + 2, "cpuPercent": 100.0},
+            {"pid": 44, "name": "Worker", "state": "S", "rssBytes": 4096, "cpuPercent": None},
+        ]
+        self.load("processes", process_reader=lambda: {
+            "rows": rows, "skipped": 0, "limited": False})
+        self.window.resize(640, 900)
+        for _ in range(100):
+            if not self.host.busy:
+                break
+            QTest.qWait(20)
+        self.assertFalse(self.host.busy)
+        QTest.qWait(50)
+        self.assertEqual([row["pid"] for row in self.host.rows], [43, 42, 44])
+        for pid, label in ((42, "1.0 GiB"), (43, "1.0 GiB"), (44, "4.0 KiB")):
+            self.assertEqual(self.item("processRow" + str(pid)).property("memoryText"), label)
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_process_name_pid_sort_and_exact_search(self):
         rows = [
             {"pid": 42, "name": "Zulu Render", "state": "S", "rssBytes": 8192,
@@ -1701,6 +1836,44 @@ class QmlTests(unittest.TestCase):
         self.assertFalse(self.item("selectedGpuDetail").property("enabled"))
         self.assertEqual(self.warnings, [])
 
+    def test_process_usage_tracks_keep_unknown_distinct_and_cpu_uncapped(self):
+        rows = [
+            {"pid": 42, "name": "Blender", "state": "R", "rssBytes": 2**29, "cpuPercent": 250.0},
+            {"pid": 43, "name": "Worker", "state": "S", "rssBytes": 0, "cpuPercent": 0.0},
+            {"pid": 44, "name": "New", "state": "S", "rssBytes": 4096, "cpuPercent": None},
+        ]
+        state = {"resources": {"memory": {"totalBytes": 2**30}}}
+
+        def reader():
+            return {"rows": rows, "skipped": 0, "limited": False, **state}
+
+        def settled():
+            for _ in range(150):
+                if not self.host.busy:
+                    break
+                QTest.qWait(20)
+            self.assertFalse(self.host.busy)
+            QTest.qWait(50)
+
+        self.load("processes", process_reader=reader)
+        self.window.resize(640, 1000)
+        settled()
+        blender = self.item("processRow42")
+        self.assertEqual(blender.property("cpuFraction"), 1)
+        self.assertEqual(blender.property("memoryFraction"), 0.5)
+        self.assertEqual(self.item("processRow43").property("cpuFraction"), 0)
+        self.assertEqual(self.item("processRow43").property("memoryFraction"), 0)
+        self.assertEqual(self.item("processRow44").property("cpuFraction"), -1)
+        self.assertEqual(self.host.rows[0]["cpuPercent"], 250.0)
+        self.click("sortCpu")
+        self.assertEqual(self.host.rows[0]["cpuPercent"], 250.0)
+        state["resources"] = {}
+        self.host.refreshProcesses()
+        settled()
+        self.assertEqual(self.item("processRow42").property("memoryFraction"), -1)
+        self.assertEqual(self.item("processRow42").property("cpuFraction"), 1)
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_process_resource_view(self):
         def reader():
             return {"rows": [], "skipped": 0, "limited": False,
@@ -1724,6 +1897,7 @@ class QmlTests(unittest.TestCase):
         dialog = self.window.findChild(QObject, "resourceDialog")
         self.assertIsNotNone(dialog)
         self.assertTrue(dialog.property("visible"))
+        self.assertEqual(self.item("systemMemoryDetail").property("text"), "RAM 사용 512.0 MiB / 전체 1.0 GiB")
         QTest.keyClick(self.window, Qt.Key.Key_Escape)
         QTest.qWait(50)
         self.assertFalse(dialog.property("visible"))
@@ -2662,11 +2836,14 @@ class QmlTests(unittest.TestCase):
         self.assertEqual(body.property("selectionStart"), 2)
         self.assertEqual(body.property("selectedText"), "한글")
         self.assertEqual(self.item("bodySearchStatus").property("text"), "1 / 2개")
-        self.click("nextBodyMatch")
+        QTest.keyClick(self.window, Qt.Key.Key_F3)
+        QTest.qWait(30)
         self.assertEqual(body.property("selectionStart"), 7)
-        self.click("nextBodyMatch")
+        QTest.keyClick(self.window, Qt.Key.Key_F3)
+        QTest.qWait(30)
         self.assertEqual(body.property("selectionStart"), 2)
-        self.click("previousBodyMatch")
+        QTest.keyClick(self.window, Qt.Key.Key_F3, Qt.KeyboardModifier.ShiftModifier)
+        QTest.qWait(30)
         self.assertEqual(body.property("selectionStart"), 7)
         query.setProperty("text", "없는 말")
         self.assertFalse(self.item("nextBodyMatch").property("enabled"))
@@ -2693,10 +2870,19 @@ class QmlTests(unittest.TestCase):
         body = self.item("noteBody")
         body.setProperty("text", "😀old\nold old")
         self.app.clipboard().setText("unchanged")
-        self.click("openBodySearch")
-        self.item("bodySearchField").setProperty("text", "old")
-        self.click("toggleBodyReplace")
+        self.shortcut(Qt.Key.Key_H)
+        self.assertTrue(self.window.property("bodySearchOpen"))
+        self.assertTrue(self.window.property("replaceOpen"))
+        query = self.item("bodySearchField")
+        self.assertTrue(query.property("activeFocus"))
+        for key in (Qt.Key.Key_O, Qt.Key.Key_L, Qt.Key.Key_D):
+            QTest.keyClick(self.window, key)
+        QTest.qWait(30)
+        self.assertEqual(query.property("text"), "old")
+        self.shortcut(Qt.Key.Key_H)
         field = self.item("bodyReplaceField")
+        self.assertTrue(field.property("activeFocus"))
+        self.assertEqual(query.property("text"), "old")
         field.setProperty("text", "새")
         self.click("replaceBodyCurrent")
         self.assertEqual(body.property("text"), "😀새\nold old")
