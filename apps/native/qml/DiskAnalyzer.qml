@@ -103,8 +103,16 @@ MallowWindow {
             Layout.fillWidth: true
             objectName: "diskStatus"
             visible: text.length > 0
-            text: root.host.diskStatus || (root.hasResult && !root.result.complete
-                ? qsTr("부분 결과 · %1").arg(root.reasons[root.result.reason] || qsTr("접근 오류 또는 깊이 제한")) : "")
+            text: root.host.diskStatus
+            maximumLineCount: 2
+            elide: Text.ElideRight
+        }
+        MallowLabel {
+            theme: root.theme
+            objectName: "diskPartial"
+            Layout.fillWidth: true
+            visible: root.hasResult && !root.result.complete
+            text: visible ? qsTr("부분 결과 · %1").arg(root.reasons[root.result.reason] || qsTr("접근 오류 또는 깊이 제한")) : ""
             maximumLineCount: 2
             elide: Text.ElideRight
         }
@@ -125,6 +133,7 @@ MallowWindow {
                     text: qsTr("할당량 %1 · 논리 크기 %2").arg(root.bytes(root.result.allocated)).arg(root.bytes(root.result.logical))
                 }
                 DiskBreakdown {
+                    id: breakdown
                     theme: root.theme
                     Layout.fillWidth: true
                     rows: root.result.children || []
@@ -193,7 +202,7 @@ MallowWindow {
                     spacing: 3
                     Text {
                         Layout.fillWidth: true
-                        text: (entry.modelData.directory ? "▸ " : "") + entry.text
+                        text: (!root.largest && entry.index < 8 ? String(entry.index + 1) + ". " : "") + (entry.modelData.directory ? "▸ " : "") + entry.text
                         textFormat: Text.PlainText
                         color: root.theme.ink
                         font.pixelSize: root.theme.body
@@ -201,7 +210,8 @@ MallowWindow {
                     }
                     Text {
                         Layout.fillWidth: true
-                        text: qsTr("%1 할당 · %2 논리").arg(root.bytes(entry.modelData.allocated)).arg(root.bytes(entry.modelData.logical))
+                        text: qsTr("%1 할당 · %2 논리 · %3%").arg(root.bytes(entry.modelData.allocated)).arg(root.bytes(entry.modelData.logical))
+                            .arg((root.result.allocated > 0 ? entry.modelData.allocated / root.result.allocated * 100 : 0).toFixed(1))
                         textFormat: Text.PlainText
                         color: root.theme.muted
                         font.pixelSize: root.theme.caption
@@ -215,7 +225,8 @@ MallowWindow {
                         Rectangle {
                             height: parent.height
                             width: parent.width * (root.result.allocated > 0 ? Math.min(1, entry.modelData.allocated / root.result.allocated) : 0)
-                            color: root.theme.accent
+                            color: !root.largest && entry.index < 8 ? breakdown.shades[entry.index % breakdown.shades.length] : root.theme.accent
+                            opacity: !root.largest && entry.index >= 4 && entry.index < 8 ? 0.65 : 1
                             radius: 2
                         }
                     }

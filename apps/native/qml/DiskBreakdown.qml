@@ -25,7 +25,7 @@ ColumnLayout {
         radius: 6
         clip: true
         Accessible.role: Accessible.StaticText
-        Accessible.name: qsTr("상위 항목과 기타의 할당량 비중")
+        Accessible.name: qsTr("상위 항목과 기타의 할당량 비중: %1").arg(panel.segments.map(r => r.name + " " + (panel.total > 0 ? r.allocated / panel.total * 100 : 0).toFixed(1) + "%").join(", "))
         Row {
             anchors.fill: parent
             Repeater {
@@ -37,6 +37,14 @@ ColumnLayout {
                     height: bar.height
                     color: panel.shades[index % panel.shades.length]
                     opacity: index >= 4 ? 0.65 : 1
+                    Text {
+                        anchors.centerIn: parent
+                        visible: parent.width >= 24
+                        text: String(parent.index + 1)
+                        color: parent.index % panel.shades.length === 0 ? panel.theme.onAccent : parent.index % panel.shades.length === 1 ? panel.theme.window : panel.theme.ink
+                        font.pixelSize: panel.theme.caption
+                        font.bold: true
+                    }
                 }
             }
             Rectangle {
