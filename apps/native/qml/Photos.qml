@@ -11,12 +11,33 @@ MallowWindow {
     height: 760
     property bool showTools: false
     property bool compare: false
+    property real zoom: 1.0
+    property var pendingAction: null
+    minimumHeight: 560
+
+    function navigate(action) {
+        if (host.busy) return
+        if (!host.dirty) { action(); return }
+        pendingAction = action
+        discardDialog.open()
+    }
+    Connections {
+        target: root.host
+        function onSelectionChanged() { root.compare = false; root.zoom = 1.0 }
+    }
     readonly property bool wide: width >= 780
 
     FolderDialog {
         id: folderDialog
         title: qsTr("사진 폴더 열기")
         onAccepted: root.host.openFolder(selectedFolder)
+    }
+    FileDialog {
+        id: openDialog
+        title: qsTr("사진 열기")
+        fileMode: FileDialog.OpenFile
+        nameFilters: [qsTr("사진 (*.png *.jpg *.jpeg *.webp *.bmp)")]
+        onAccepted: root.host.openFile(selectedFile)
     }
     FileDialog {
         id: saveDialog
@@ -26,44 +47,39 @@ MallowWindow {
         defaultSuffix: "png"
         onAccepted: root.host.saveCopy(selectedFile)
     }
-    Dialog {
-        id: closeDialog
-        title: qsTr("저장하지 않은 편집")
-        modal: true
-        anchors.centerIn: parent
-        standardButtons: Dialog.NoButton
-        contentItem: ColumnLayout {
-            MallowLabel {
-                theme: root.theme
-                text: qsTr("편집을 취소하고 사진 앱을 닫을까요?")
-                Layout.fillWidth: true
-            }
-            MallowButton {
-                theme: root.theme
-                text: qsTr("계속 편집")
-                Layout.fillWidth: true
-                onClicked: closeDialog.close()
-            }
-            MallowButton {
-                theme: root.theme
-                text: qsTr("편집 취소 후 닫기")
-                Layout.fillWidth: true
-                onClicked: { root.host.reset(); closeDialog.close(); root.close() }
-            }
+    MallowConfirmDialog {
+        id: discardDialog
+        theme: root.theme
+        width: Math.min(root.width - 24, 440)
+        title: qsTr("미저장 편집")
+        message: qsTr("저장하지 않은 편집을 취소하고 이동할까요?")
+        confirmationText: qsTr("편집 취소")
+        cancelText: qsTr("계속 편집")
+        onAccepted: {
+            const action = root.pendingAction
+            root.pendingAction = null
+            root.host.discardEdits()
+            if (action) action()
         }
-        onOpened: contentItem.children[1].forceActiveFocus()
+        onRejected: root.pendingAction = null
     }
     onClosing: event => {
         if (host.busy || host.dirty) {
             event.accepted = false
-            if (!host.busy) closeDialog.open()
+            if (!host.busy && !discardDialog.visible)
+                root.navigate(function() { root.close() })
         }
     }
 
     Shortcut {
         sequence: StandardKey.Open
-        enabled: !root.host.busy && !root.host.dirty
-        onActivated: folderDialog.open()
+        enabled: !root.host.busy
+        onActivated: root.navigate(function() { openDialog.open() })
+    }
+    Shortcut {
+        sequence: "Ctrl+Shift+O"
+        enabled: !root.host.busy
+        onActivated: root.navigate(function() { folderDialog.open() })
     }
     Shortcut {
         sequence: StandardKey.SaveAs
@@ -72,13 +88,13 @@ MallowWindow {
     }
     Shortcut {
         sequence: "Left"
-        enabled: root.host.index > 0 && !root.host.busy && !root.host.dirty && !root.showTools
-        onActivated: root.host.select(root.host.index - 1)
+        enabled: root.host.index > 0 && !root.host.busy && !root.showTools
+        onActivated: root.navigate(function() { root.host.select(root.host.index - 1) })
     }
     Shortcut {
         sequence: "Right"
-        enabled: root.host.index + 1 < root.host.photos.length && !root.host.busy && !root.host.dirty && !root.showTools
-        onActivated: root.host.select(root.host.index + 1)
+        enabled: root.host.index + 1 < root.host.photos.length && !root.host.busy && !root.showTools
+        onActivated: root.navigate(function() { root.host.select(root.host.index + 1) })
     }
 
     ColumnLayout {
@@ -88,17 +104,19 @@ MallowWindow {
 
         RowLayout {
             Layout.fillWidth: true
-            MallowLabel {
+            MallowButton {
+                objectName: "photoOpenFile"
                 theme: root.theme
-                heading: true
-                text: qsTr("사진")
+                text: qsTr("사진 열기")
+                enabled: !root.host.busy
+                onClicked: root.navigate(function() { openDialog.open() })
                 Layout.fillWidth: true
             }
             MallowButton {
                 theme: root.theme
                 text: qsTr("폴더 열기")
-                enabled: !root.host.busy && !root.host.dirty
-                onClicked: folderDialog.open()
+                enabled: !root.host.busy
+                onClicked: root.navigate(function() { folderDialog.open() })
             }
             MallowButton {
                 theme: root.theme
@@ -106,7 +124,7 @@ MallowWindow {
                 checkable: true
                 checked: root.showTools
                 enabled: root.host.ready
-                onClicked: root.showTools = checked
+                onClicked: { root.showTools = checked; if (!checked) root.compare = false }
             }
         }
 
@@ -129,15 +147,28 @@ MallowWindow {
                     radius: root.theme.radius
                     clip: true
 
-                    Image {
+                    Flickable {
+                        id: photoCanvas
                         anchors.fill: parent
                         anchors.margins: 8
-                        source: root.compare ? root.host.originalUrl : root.host.previewUrl
-                        fillMode: Image.PreserveAspectFit
-                        cache: false
+                        clip: true
                         visible: root.host.ready
-                        Accessible.name: root.host.filename
-                        Accessible.role: Accessible.Graphic
+                        contentWidth: width * root.zoom
+                        contentHeight: height * root.zoom
+                        interactive: root.zoom > 1
+                        boundsBehavior: Flickable.StopAtBounds
+                        onContentWidthChanged: contentX = Math.max(0, (contentWidth - width) / 2)
+                        onContentHeightChanged: contentY = Math.max(0, (contentHeight - height) / 2)
+
+                        Image {
+                            width: photoCanvas.contentWidth
+                            height: photoCanvas.contentHeight
+                            source: root.compare ? root.host.originalUrl : root.host.previewUrl
+                            fillMode: Image.PreserveAspectFit
+                            cache: false
+                            Accessible.name: root.host.filename
+                            Accessible.role: Accessible.Graphic
+                        }
                     }
                     MallowLabel {
                         theme: root.theme
@@ -154,8 +185,9 @@ MallowWindow {
                     MallowButton {
                         theme: root.theme
                         text: qsTr("이전")
-                        enabled: !root.host.busy && !root.host.dirty && root.host.index > 0
-                        onClicked: root.host.select(root.host.index - 1)
+                        objectName: "photoPrevious"
+                        enabled: !root.host.busy && root.host.index > 0
+                        onClicked: root.navigate(function() { root.host.select(root.host.index - 1) })
                     }
                     MallowLabel {
                         theme: root.theme
@@ -166,13 +198,40 @@ MallowWindow {
                     MallowButton {
                         theme: root.theme
                         text: qsTr("다음")
-                        enabled: !root.host.busy && !root.host.dirty && root.host.index + 1 < root.host.photos.length
-                        onClicked: root.host.select(root.host.index + 1)
+                        objectName: "photoNext"
+                        enabled: !root.host.busy && root.host.index + 1 < root.host.photos.length
+                        onClicked: root.navigate(function() { root.host.select(root.host.index + 1) })
+                    }
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    MallowButton {
+                        theme: root.theme
+                        text: "−"
+                        Accessible.name: qsTr("축소")
+                        enabled: root.host.ready && root.zoom > 1
+                        onClicked: root.zoom = Math.max(1, root.zoom - 0.5)
+                    }
+                    MallowButton {
+                        theme: root.theme
+                        text: root.zoom === 1 ? qsTr("화면 맞춤") : Math.round(root.zoom * 100) + "%"
+                        Layout.fillWidth: true
+                        enabled: root.host.ready
+                        onClicked: root.zoom = 1
+                    }
+                    MallowButton {
+                        theme: root.theme
+                        text: "+"
+                        Accessible.name: qsTr("확대")
+                        enabled: root.host.ready && root.zoom < 3
+                        onClicked: root.zoom = Math.min(3, root.zoom + 0.5)
                     }
                 }
 
                 ListView {
                     id: strip
+                    objectName: "photoStrip"
                     Layout.fillWidth: true
                     Layout.preferredHeight: 92
                     orientation: ListView.Horizontal
@@ -182,6 +241,7 @@ MallowWindow {
                     currentIndex: root.host.index
                     onCurrentIndexChanged: if (currentIndex >= 0) positionViewAtIndex(currentIndex, ListView.Contain)
                     delegate: MallowButton {
+                        id: thumbnail
                         required property int index
                         required property var modelData
                         theme: root.theme
@@ -190,8 +250,8 @@ MallowWindow {
                         padding: 4
                         text: modelData.name
                         Accessible.name: modelData.name
-                        enabled: !root.host.busy && !root.host.dirty
                         checked: index === root.host.index
+                        enabled: !root.host.busy
                         contentItem: ColumnLayout {
                             spacing: 2
                             Image {
@@ -206,12 +266,17 @@ MallowWindow {
                                 text: modelData.name
                                 textFormat: Text.PlainText
                                 font.pixelSize: root.theme.caption
-                                color: parent.parent.contentInk
+                                color: thumbnail.contentInk
                                 elide: Text.ElideRight
                                 horizontalAlignment: Text.AlignHCenter
                             }
                         }
-                        onClicked: root.host.select(index)
+                        onClicked: {
+                            if (index !== root.host.index) {
+                                const target = index
+                                root.navigate(function() { root.host.select(target) })
+                            }
+                        }
                     }
                 }
             }
@@ -221,7 +286,7 @@ MallowWindow {
                 host: root.host
                 compare: root.compare
                 onCompareRequested: root.compare = !root.compare
-                onSaveRequested: saveDialog.open()
+                onSaveRequested: { root.compare = false; saveDialog.open() }
                 visible: root.showTools
                 Layout.fillWidth: !root.wide
                 Layout.preferredWidth: root.wide ? 268 : -1
@@ -242,7 +307,7 @@ MallowWindow {
             Layout.fillWidth: true
             maximumLineCount: 2
             elide: Text.ElideRight
-            text: root.host.dirty && !root.host.busy ? qsTr("미저장 편집 · 저장하거나 초기화 후 이동하세요.") + " " + root.host.status : root.host.status
+            text: root.host.dirty && !root.host.busy ? qsTr("미저장 편집.") + " " + root.host.status : root.host.status
         }
     }
 }

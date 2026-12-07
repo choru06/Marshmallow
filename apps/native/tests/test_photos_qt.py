@@ -6,7 +6,7 @@ os.environ.setdefault("QT_QUICK_BACKEND", "software")
 from pathlib import Path
 import tempfile
 import unittest
-from PySide6.QtCore import QUrl, Qt
+from PySide6.QtCore import QUrl, Qt, QPoint
 from PySide6.QtGui import QGuiApplication, QImage, QColor
 from PySide6.QtQuickControls2 import QQuickStyle
 from PySide6.QtTest import QTest
@@ -83,16 +83,18 @@ class PhotosTests(unittest.TestCase):
                 self.assertFalse(host.busy)
                 QTest.qWait(60)
 
-            host.openFolder(QUrl.fromLocalFile(str(self.folder)))
+            host.openFile(QUrl.fromLocalFile(str(self.path)))
             settled()
             self.assertEqual(len(host.photos), 2)
             self.assertTrue(host.ready)
+            self.assertEqual(host.filename, self.path.name)
             index = host.index
             host.rotate()
             self.assertTrue(host.dirty)
             host.select(1 - index)
             self.assertEqual(host.index, index)
-            host.reset()
+            host.discardEdits()
+            self.assertFalse(host.dirty)
             host.select(1 - index)
             settled()
             self.assertEqual(host.index, 1 - index)
@@ -101,6 +103,11 @@ class PhotosTests(unittest.TestCase):
             host.saveCopy(QUrl.fromLocalFile(str(destination)))
             settled()
             self.assertTrue(destination.exists())
+            self.assertFalse(host.dirty)
+            host.setBrightness(25)
+            self.assertTrue(host.dirty)
+            host.discardEdits()
+            self.assertEqual(host.brightness, 0)
             self.assertFalse(host.dirty)
             for width, height in ((320, 700), (1000, 700)):
                 window.resize(width, height)

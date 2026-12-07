@@ -31,6 +31,7 @@ ScrollView {
         }
         MallowButton {
             theme: tools.theme
+            objectName: "photoRotate"
             text: qsTr("90° 회전")
             Layout.fillWidth: true
             enabled: tools.host.ready && !tools.host.busy
@@ -80,7 +81,7 @@ ScrollView {
         }
         MallowButton {
             theme: tools.theme
-            text: qsTr("편집 초기화")
+            text: qsTr("원본으로 초기화")
             enabled: tools.host.ready && !tools.host.busy
             Layout.fillWidth: true
             onClicked: tools.host.reset()

@@ -40,6 +40,9 @@ class PhotoImages(QQuickImageProvider):
 
 class PhotosHost(AppHost):
     changed = Signal()
+    photosChanged = Signal()
+    selectionChanged = Signal()
+    previewChanged = Signal()
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -75,12 +78,12 @@ class PhotosHost(AppHost):
     def dirty(self):
         return self.ready and self._edit() != self._saved
 
-    @Property("QVariantList", notify=changed)
+    @Property("QVariantList", notify=photosChanged)
     def photos(self):
         return [{"name": p.name, "thumb": f"image://photos/thumb/{self._generation}/{i}"}
                 for i, p in enumerate(self._photos)]
 
-    @Property(int, notify=changed)
+    @Property(int, notify=selectionChanged)
     def index(self):
         return self._index
 
@@ -96,11 +99,11 @@ class PhotosHost(AppHost):
     def dimensions(self):
         return f"{self._full.width()} × {self._full.height()}" if self.ready else ""
 
-    @Property(str, notify=changed)
+    @Property(str, notify=previewChanged)
     def previewUrl(self):
         return f"image://photos/after/{self._revision}" if self.ready else ""
 
-    @Property(str, notify=changed)
+    @Property(str, notify=previewChanged)
     def originalUrl(self):
         return f"image://photos/before/{self._revision}" if self.ready else ""
 
@@ -153,6 +156,7 @@ class PhotosHost(AppHost):
             self.images.original = QImage(self._preview)
             self.images.edited = edited
         self._revision += 1
+        self.previewChanged.emit()
         self.changed.emit()
 
     def _set_photo(self, index, image):
@@ -170,6 +174,18 @@ class PhotosHost(AppHost):
                                          Qt.TransformationMode.SmoothTransformation) if max(image.width(), image.height()) > 1600 else QImage(image)
             self._status = "원본은 변경하지 않습니다."
             self._refresh()
+        self.previewChanged.emit()
+        self.selectionChanged.emit()
+
+    def _replace_collection(self, folder, paths, index, image):
+        self._photos = paths
+        self._folder = str(folder)
+        self._generation += 1
+        with self.images.lock:
+            self.images.paths = {f"thumb/{self._generation}/{i}": p for i, p in enumerate(paths)}
+        self._set_photo(index, image)
+        self.photosChanged.emit()
+        self.selectionChanged.emit()
 
     @Slot(QUrl)
     def openFolder(self, url):
@@ -188,14 +204,32 @@ class PhotosHost(AppHost):
             return paths, -1, QImage()
 
         def done(result):
-            self._photos, index, image = result
-            self._folder = str(folder)
-            self._generation += 1
-            with self.images.lock:
-                self.images.paths = {f"thumb/{self._generation}/{i}": p for i, p in enumerate(self._photos)}
-            self._set_photo(index, image)
+            paths, index, image = result
+            self._replace_collection(folder, paths, index, image)
 
         self._start(work, done, "사진을 찾는 중입니다.")
+
+    @Slot(QUrl)
+    def openFile(self, url):
+        if self.busy or self.dirty or not url.isLocalFile():
+            return
+        path = Path(url.toLocalFile())
+
+        def work():
+            image = read_photo(path)
+            try:
+                paths = list_photos(path.parent)
+            except (ValueError, OSError):
+                paths = [path]
+            if path not in paths:
+                paths = [path]
+            return paths, paths.index(path), image
+
+        def done(result):
+            paths, index, image = result
+            self._replace_collection(path.parent, paths, index, image)
+
+        self._start(work, done, "사진을 여는 중입니다.")
 
     @Slot(int)
     def select(self, index):
@@ -203,6 +237,14 @@ class PhotosHost(AppHost):
             return
         path = self._photos[index]
         self._start(lambda: read_photo(path), lambda image: self._set_photo(index, image), "사진을 여는 중입니다.")
+
+    @Slot()
+    def discardEdits(self):
+        """Restore the last exported edit (or the original), not an unrelated image."""
+        if self.ready and not self.busy and self.dirty:
+            self._turns, self._ratio, self._brightness = self._saved
+            self._status = "미저장 편집을 취소했습니다."
+            self._refresh()
 
     @Slot()
     def rotate(self):
@@ -226,8 +268,7 @@ class PhotosHost(AppHost):
     def reset(self):
         if self.ready and not self.busy:
             self._turns, self._ratio, self._brightness = 0, "original", 0
-            self._saved = self._edit()
-            self._status = "원본 보기로 돌아왔습니다."
+                self._status = "원본 보기로 돌아왔습니다."
             self._refresh()
 
     @Slot(QUrl)

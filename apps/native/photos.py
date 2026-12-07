@@ -1,7 +1,6 @@
 """Bounded, local-only photo decoding and non-destructive editing."""
 import os
 from pathlib import Path
-import stat
 
 from PySide6.QtCore import QByteArray, QBuffer, QIODevice, Qt
 from PySide6.QtGui import QColor, QImage, QImageReader, QPainter, QTransform
@@ -34,6 +33,8 @@ def list_photos(folder):
 
 def read_photo(path, limit=None):
     # Reuse the established regular-file and observed-change boundary.
+    if Path(path).suffix.lower() not in SUFFIXES:
+        raise ValueError("unsupported-photo")
     raw = read_regular_file(path, MAX_BYTES, "invalid-photo", "photo-limit")
     buffer = QBuffer()
     buffer.setData(QByteArray(raw))
