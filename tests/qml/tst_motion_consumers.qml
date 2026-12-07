@@ -128,6 +128,43 @@ Item {
             mouseClick(button);
             compare(clicks.count, 2, "input remains usable after an interrupted release");
         }
+        function test_recontact_preserves_live_rebound_and_fixed_input_plane() {
+            longRelease();
+            const face = button.background;
+            const pull = part(face, "pressPointerPull");
+            const origin = button.mapToItem(root, 0, 0);
+            pressButton();
+            mouseMove(button, 155, 36, 20);
+            tryVerify(() => pull.offset.x > 1);
+            releaseButton(155, 36);
+            wait(30);
+            verify(pull.offset.x > 0.5);
+            root.mouseHeld = true;
+            // A new contact at another location inherits the currently
+            // painted offset, but stores its own ripple coordinates.
+            mousePress(button, 110, 28);
+            tryVerify(() => pull.tracking);
+            verify(pull.contactAnchor.x > 0.2);
+            fuzzyCompare(pull.offset.x, pull.contactAnchor.x, 0.05);
+            fuzzyCompare(pull.contactPosition.x, 110 / button.width, 0.02);
+            mouseMove(button, 25, 28, 20);
+            tryVerify(() => pull.offset.x < 0);
+            verify(Math.hypot(pull.offset.x,pull.offset.y) <= pull.limit + 0.001);
+            compare(button.mapToItem(root,0,0),origin);
+            compare(button.width,180);
+            compare(button.height,72);
+            releaseButton(25,28);
+            compare(clicks.count,2);
+            theme.setOption("reducedMotion",true);
+            settleSettings();
+            fuzzyCompare(pull.offset.x,0,0.001);
+            fuzzyCompare(pull.offset.y,0,0.001);
+            fuzzyCompare(pull.contactAnchor.x,0,0.001);
+            wait(150);
+            fuzzyCompare(pull.offset.x,0,0.001);
+            mouseClick(button);
+            compare(clicks.count,3);
+        }
         function test_segment_indicator_stretches_then_obeys_reduced_motion() {
             longRelease();
             const indicator = part(segmented, "segmentedIndicator");
