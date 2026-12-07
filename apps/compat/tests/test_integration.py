@@ -45,6 +45,13 @@ class UnifiedCLITests(unittest.TestCase):
                 self.assertIn(name, out.getvalue())
             load.assert_not_called()
 
+    def test_option_terminator_cannot_bypass_feature_dispatch(self):
+        with patch("apps.compat.__main__.import_module") as load, contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit) as exc:
+                cli.main(["--", "graphics"])
+            self.assertEqual(exc.exception.code, 2)
+            load.assert_not_called()
+
     def test_feature_help_and_invalid_input_use_original_parser(self):
         for name in cli.FEATURES:
             with self.subTest(name=name), contextlib.redirect_stdout(io.StringIO()):

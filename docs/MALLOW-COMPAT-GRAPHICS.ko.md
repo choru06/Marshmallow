@@ -2,7 +2,7 @@
 
 ## 사용자 흐름
 
-이미 신뢰하는 출처에서 얻어 직접 압축 해제한 릴리스와 기존 Wine prefix를 사용한다. 다운로드/압축 해제/실행/설치/삭제/레지스트리 변경은 하지 않는다. #480과 독립적으로 main 기반 신규 모듈을 사용하며 통합 CLI 연결은 후속 작업이다.
+이미 신뢰하는 출처에서 얻어 직접 압축 해제한 릴리스와 기존 Wine prefix를 사용한다. 다운로드/압축 해제/실행/설치/삭제/레지스트리 변경은 하지 않는다. 독립 모듈 CLI를 유지하며 Phase 1 통합 후보에서는 동일한 인수를 `python3 -B -m apps.compat graphics`로도 전달할 수 있다.
 
     python3 -B -m apps.compat.graphics source dxvk --arch x86_64 --source /path/to/dxvk-release
     python3 -B -m apps.compat.graphics prefix dxvk --arch x86_64 --prefix /path/to/prefix --layout wow64

@@ -79,6 +79,8 @@ def main(argv=None):
         cmd.add_argument("target")
         cmd.add_argument("--prefix", help="existing user-owned Wine prefix")
     args = parser.parse_args(argv)
+    if args.action in FEATURES:
+        parser.error("optional command must be the first argument")
     try:
         if args.action == "doctor":
             print(json.dumps(probe(), ensure_ascii=False, indent=2))
