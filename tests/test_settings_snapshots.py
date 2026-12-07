@@ -179,14 +179,13 @@ class SnapshotTests(unittest.TestCase):
         self.store.restore(name, ['appearance'], preview['token'])
         self.assertEqual(self.path.read_bytes(), raw.replace(b'"Cream"', b'"Mint"'))
 
-
     def test_missing_field_and_escaped_key_preserve_nested_values(self):
         name = self.store.create()
         raw = br' { "schemaVersion":5, "fl\u0061vour" : "Cream", "unknown":{"flavour":"Cream","list":[1e-400, "}", ","]} } ' + b'\n'
         self.path.write_bytes(raw)
-        preview = self.store.preview(name, ['appearance', 'accessibility'])
+        preview = self.store.preview(name, ['appearance', 'accessibility', 'graphics'])
         self.assertEqual(preview['changed'], ['flavour', 'reducedMotion', 'textScale'])
-        self.store.restore(name, ['appearance', 'accessibility'], preview['token'])
+        self.store.restore(name, ['appearance', 'accessibility', 'graphics'], preview['token'])
         expected = raw.replace(b'"Cream"', b'"Mint"', 1).replace(b'} \n', b',"reducedMotion":true,"textScale":1.1} \n')
         self.assertEqual(self.path.read_bytes(), expected)
 
