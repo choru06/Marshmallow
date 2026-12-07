@@ -2,9 +2,12 @@
 """Minimal per-copy clipboard event worker; no palette or session dependencies."""
 import json
 import os
+import select
 import sys
+import time
 
 MAX_TEXT = 32768
+CLIPBOARD_READ_TIMEOUT = 2.0
 
 
 def emit(value):
@@ -16,7 +19,23 @@ def clipboard_event(emit=emit):
     # mark passwords as sensitive: the UI explicitly warns before recording.
     if os.environ.get("CLIPBOARD_STATE") != "data":
         return
-    raw = sys.stdin.buffer.read(MAX_TEXT + 1)
+    # A selection producer can stall without closing its pipe. Use a single
+    # deadline for the entire event, not a fresh timeout for each chunk.
+    fd = sys.stdin.fileno()
+    deadline = time.monotonic() + CLIPBOARD_READ_TIMEOUT
+    raw = bytearray()
+    while len(raw) <= MAX_TEXT:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or not select.select([fd], [], [], remaining)[0]:
+            return
+        if time.monotonic() >= deadline:
+            return
+        chunk = os.read(fd, min(8192, MAX_TEXT + 1 - len(raw)))
+        if not chunk:
+            break
+        raw.extend(chunk)
+    if time.monotonic() >= deadline:
+        return
     if not raw or len(raw) > MAX_TEXT or b"\x00" in raw:
         return
     try:
