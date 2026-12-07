@@ -1126,5 +1126,49 @@ class MagnifierTests(unittest.TestCase):
         self.assertEqual(self.writes, [])
 
 
+class NetworkAddressTests(unittest.TestCase):
+    def test_network_addresses_are_read_only_and_include_non_wifi_interfaces(self):
+        data = [
+            {"ifname": "lo", "flags": ["UP", "LOOPBACK"], "addr_info": []},
+            {"ifname": "enp2s0", "flags": ["UP"], "addr_info": [
+                {"family": "inet", "local": "192.0.2.5", "prefixlen": 24, "scope": "global"},
+                {"family": "inet6", "local": "2001:0db8::5", "prefixlen": 64, "scope": "global"},
+                {"family": "inet6", "local": "fe80::1", "prefixlen": 64, "scope": "link"},
+                {"family": "inet6", "local": "2001:db8::6", "prefixlen": 64, "scope": "global", "tentative": True}]},
+            {"ifname": "wg0", "flags": ["UP"], "addr_info": []},
+        ]
+        with patch.object(bridge.shutil, "which", return_value="/usr/bin/ip"), \
+                patch.object(bridge, "output", return_value=json.dumps(data)) as output:
+            self.assertEqual(bridge.main(["network-addresses"]), {"interfaces": [
+                {"name": "enp2s0", "addresses": [
+                    {"family": 4, "address": "192.0.2.5", "prefix": 24},
+                    {"family": 6, "address": "2001:db8::5", "prefix": 64},
+                    {"family": 6, "address": "fe80::1", "prefix": 64}]},
+                {"name": "wg0", "addresses": []}]})
+            output.assert_called_once_with(["ip", "-j", "address", "show", "up"], timeout=3)
+
+    def test_network_addresses_distinguish_empty_unsupported_and_failed(self):
+        with patch.object(bridge.shutil, "which", return_value=None), patch.object(bridge, "output") as output:
+            with self.assertRaises(bridge.BridgeError) as failure:
+                bridge.main(["network-addresses"])
+            self.assertEqual(failure.exception.code, "network-unavailable")
+            output.assert_not_called()
+        with patch.object(bridge.shutil, "which", return_value="/usr/bin/ip"):
+            with patch.object(bridge, "output", return_value="[]"):
+                self.assertEqual(bridge.main(["network-addresses"]), {"interfaces": []})
+            for raw in ("{}", "not json", json.dumps([{"ifname": "eth0", "flags": ["UP"], "addr_info": [
+                    {"family": "inet", "local": "::1", "prefixlen": 24, "scope": "global"}]}]),
+                    json.dumps([{"ifname": "eth0\n", "flags": ["UP"], "addr_info": []}]),
+                    " " * 524289):
+                with self.subTest(raw=raw[:80]), patch.object(bridge, "output", return_value=raw):
+                    with self.assertRaises(bridge.BridgeError) as failure:
+                        bridge.main(["network-addresses"])
+                    self.assertEqual(failure.exception.code, "network-unconfirmed")
+            with patch.object(bridge, "output", side_effect=subprocess.TimeoutExpired("ip", 3)):
+                with self.assertRaises(bridge.BridgeError) as failure:
+                    bridge.main(["network-addresses"])
+                self.assertEqual(failure.exception.code, "network-unconfirmed")
+
+
 if __name__ == "__main__":
     unittest.main()
