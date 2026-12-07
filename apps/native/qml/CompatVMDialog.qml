@@ -79,6 +79,12 @@ MallowConfirmDialog {
                     Accessible.name: placeholderText
                     maximumLength: 4096
                 }
+                MallowLabel {
+                    theme: dialog.theme
+                    Layout.fillWidth: true
+                    text: qsTr("새 RAW는 희소 파일입니다. 게스트가 쓰는 데이터만큼 호스트 저장 공간을 사용합니다. 중요한 디스크는 백업하세요.")
+                    wrapMode: Text.Wrap
+                }
                 CheckBox {
                     id: writable
                     text: qsTr("선택한 RAW 디스크의 게스트 쓰기를 허용")

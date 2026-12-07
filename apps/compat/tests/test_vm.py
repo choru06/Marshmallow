@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: MIT
 """VM planner tests use fixtures and never boot a guest."""
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -96,6 +97,16 @@ class VMTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 execute_vm(plan)
             run.assert_called_once()
+
+    def test_writable_disk_cooperative_lock_refuses_second_invocation(self):
+        plan = self.plan()
+        with self.disk.open("r+b") as locked:
+            fcntl.flock(locked, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with patch("apps.compat.vm.os.geteuid", return_value=1000), patch(
+                    "apps.compat.vm.subprocess.run") as run:
+                with self.assertRaises(ValueError):
+                    execute_vm(plan)
+                run.assert_not_called()
 
     def test_approved_snapshot_rebuilt_and_root_refused(self):
         plan = self.plan()

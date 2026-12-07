@@ -203,6 +203,13 @@ def execute_vm(plan):
                 continue
             fd, _ = stack.enter_context(media_fd(value, disk, plan.identities[index]))
             index += 1
+            if disk:
+                try:
+                    # Cooperating Mallow VM supervisors must not share a
+                    # writable guest disk. QEMU's own image locks remain on.
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except OSError as exc:
+                    raise CompatError("가상 디스크가 사용 중이거나 잠글 수 없습니다.") from exc
             fds.append(fd)
             options.extend(("-add-fd", f"fd={fd},set={number}"))
         if optional_fingerprint(plan.argv[0]) != plan.identities[0]:

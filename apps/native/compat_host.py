@@ -80,7 +80,7 @@ class CompatHost(AppHost):
 
     @Slot(str, str, int, int, str, bool, result=bool)
     def prepareVM(self, disk, iso, memory, cpus, accelerator, writable):
-        if self.running or self._vm_plan is not None:
+        if self._closed or self.busy or self.running or self._plan is not None or self._vm_plan is not None:
             return False
         request = VMRequest(disk, iso, memory, cpus, accelerator, writable)
         self._vm_wanted = True

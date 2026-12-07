@@ -80,6 +80,56 @@ class QmlTests(unittest.TestCase):
         QTest.mouseClick(self.window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, QPoint(round(p.x()), round(p.y())))
         QTest.qWait(30)
 
+    def test_compat_vm_plan_cancel_and_single_use_approval(self):
+        from unittest.mock import patch
+        from apps.compat.catalog import Catalog
+        from apps.compat.vm import make_vm_plan
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            binary = root / "qemu"
+            binary.write_bytes(b"fixture")
+            binary.chmod(0o700)
+            iso = root / "boot.iso"
+            iso.write_bytes(bytes(4096))
+            store = Catalog(root / "registry")
+            self.load("compat", compat_store=store)
+            self.window.resize(480, 760)
+
+            def settled():
+                for _ in range(150):
+                    if not self.host.busy:
+                        break
+                    QTest.qWait(20)
+                self.assertFalse(self.host.busy)
+                QTest.qWait(40)
+
+            settled()
+            status = {"status": "command-found", "kvm": "unavailable"}
+            with patch("apps.native.compat_host.vm_status", return_value=status), patch(
+                    "apps.native.compat_host.make_vm_plan",
+                    side_effect=lambda request: make_vm_plan(request, lookup=lambda _: str(binary),
+                        machine="x86_64", kvm_check=lambda: False)), patch(
+                    "apps.native.compat_host.start_vm") as start:
+                start.return_value.poll.return_value = None
+                self.click("compatVM")
+                settled()
+                self.assertEqual(self.host.vmInfo["status"], "command-found")
+                self.assertFalse(self.host.confirmVM())
+                self.assertTrue(self.host.prepareVM("", str(iso), 1024, 1, "tcg", False))
+                settled()
+                self.assertEqual(self.host.vmInfo["plan"]["request"]["iso"], str(iso))
+                start.assert_not_called()
+                self.host.cancelVM()
+                self.assertFalse(self.host.confirmVM())
+                self.assertTrue(self.host.prepareVM("", str(iso), 1024, 1, "tcg", False))
+                settled()
+                self.assertTrue(self.host.confirmVM())
+                self.assertFalse(self.host.confirmVM())
+                start.assert_called_once()
+                QTest.keyClick(self.window, Qt.Key.Key_Escape)
+                QTest.qWait(100)
+            self.assertFalse(self.warnings, self.warnings)
+
     def test_compat_setup_diagnosis_and_prefix_guidance(self):
         from unittest.mock import patch
         from apps.compat.catalog import Catalog

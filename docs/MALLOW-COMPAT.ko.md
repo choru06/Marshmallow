@@ -178,7 +178,7 @@ MSI/APK는 일반 실행과 별도 설치 요청으로 표시한다. EXE도 설�
 
 `python3 -B -m apps.compat vm status`는 QEMU 명령 및 x86-64 호스트의 /dev/kvm API를 확인한다. KVM과 TCG는 명시적 선택이며 실패 시 자동 전환하지 않는다. 첫 단계는 BIOS 기반 x86-64 PC와 GTK 화면, 기존 사용자 소유 .raw/.iso 미디어로 제한한다. `vm create-disk /절대/경로.raw --size-gib 32`는 새 희소 RAW 파일을 0600으로 생성하며 덮어쓰지 않는다.
 
-`vm plan --disk /절대/경로.raw --write-disk --iso /절대/설치.iso --accelerator tcg` 또는 `vm run`에 동일 인수를 사용한다. ISO 단독 부팅도 가능하다. RAW 디스크는 쓰기 승인 필수, ISO는 읽기 전용이다. 임의 QEMU 옵션, QCOW2 backing chain, 호스트 블록 장치, 네트워크, 공유 폴더, USB 패스스루 및 모니터/시리얼 연결은 제공하지 않는다. Linux O_PATH와 FD 검증 후 QEMU fdset으로 전달하며 raw/file 드라이버를 명시해 자동 포맷 감지를 피한다. 파일/엔진 identity를 재검사하며 root를 거절한다. 앱 센터에서 실행 계획을 승인하면 별도 supervisor가 같은 계획을 다시 생성해 비교 후 실행한다. RAM 512~16384 MiB/CPU 1~16 범위를 제한하고 호스트 RAM 여유는 추정치로 안내한다. QEMU 자체는 샌드박스가 아니고 게스트 준비 상태/실제 호환성은 미검증이다. UEFI/TPM, 네트워크, QCOW2, VM 영구 카탈로그, 게스트 앱 전달, 종료/일시정지 관리는 후속 단계이다.
+`vm plan --disk /절대/경로.raw --write-disk --iso /절대/설치.iso --accelerator tcg` 또는 `vm run`에 동일 인수를 사용한다. ISO 단독 부팅도 가능하다. RAW 디스크는 쓰기 승인 필수, ISO는 읽기 전용이다. 임의 QEMU 옵션, QCOW2 backing chain, 호스트 블록 장치, 네트워크, 공유 폴더, USB 패스스루 및 모니터/시리얼 연결은 제공하지 않는다. Linux O_PATH와 FD 검증 후 QEMU fdset으로 전달하며 raw/file 드라이버를 명시해 자동 포맷 감지를 피한다. 파일/엔진 identity를 재검사하며 root를 거절한다. 쓰기 디스크에는 supervisor가 협력 flock을 유지하며 QEMU 자체 이미지 잠금도 해제하지 않는다. 다른 도구의 쓰기나 같은 사용자에 의한 파일 변경을 모두 배제하는 보안 경계는 아니다. 앱 센터에서 실행 계획을 승인하면 별도 supervisor가 같은 계획을 다시 생성해 비교 후 실행한다. RAM 512~16384 MiB/CPU 1~16 범위를 제한하고 호스트 RAM 여유는 추정치로 안내한다. QEMU 자체는 샌드박스가 아니고 게스트 준비 상태/실제 호환성은 미검증이다. UEFI/TPM, 네트워크, QCOW2, VM 영구 카탈로그, 게스트 앱 전달, 종료/일시정지 관리는 후속 단계이다.
 
 공식 참고: [QEMU system invocation](https://www.qemu.org/docs/master/system/invocation.html).
 

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""Usage: python3 -m apps.compat {doctor,setup,budget,inspect,routes,inventory,catalog,prefix,plan,run}."""
+"""Usage: python3 -m apps.compat {doctor,setup,vm,budget,inspect,routes,inventory,catalog,prefix,plan,run}."""
 import argparse
 import json
 import sys

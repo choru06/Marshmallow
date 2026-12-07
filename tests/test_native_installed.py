@@ -37,6 +37,8 @@ class InstalledNativeTests(unittest.TestCase):
             self.assertTrue((layout.bundle / "apps/native/compat_wine.py").is_file())
             self.assertTrue((layout.bundle / "apps/compat/setup.py").is_file())
             self.assertTrue((layout.bundle / "apps/native/qml/CompatSetupDialog.qml").is_file())
+            self.assertTrue((layout.bundle / "apps/compat/vm.py").is_file())
+            self.assertTrue((layout.bundle / "apps/native/qml/CompatVMDialog.qml").is_file())
             self.assertTrue((layout.bundle / "apps/native/qml/CompatDiscoveryDialog.qml").is_file())
             self.assertFalse((layout.bundle / "apps/compat/tests").exists())
             self.assertIn(str(layout.bundle).encode(), payloads["task-manager"])
