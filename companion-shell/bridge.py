@@ -8,6 +8,7 @@ import gettext
 import configparser
 import importlib.util
 import hashlib
+import ipaddress
 import json
 import os
 import pwd
@@ -274,6 +275,56 @@ def read_brightness(device):
 
 # A captive portal still has no usable internet until the user signs in.
 WIFI_CONNECTIVITY = {"full": "full", "limited": "limited", "portal": "limited", "none": "none", "unknown": "unknown"}
+
+
+def network_addresses():
+    """Read assigned addresses, not Internet reachability or connection secrets."""
+    if not shutil.which("ip"):
+        raise BridgeError("network-unavailable", "네트워크 정보를 확인할 도구가 없습니다.")
+    try:
+        raw = output(["ip", "-j", "address", "show", "up"], timeout=3)
+        if len(raw) > 524288:
+            raise ValueError("network snapshot limit")
+        devices = json.loads(raw)
+        if not isinstance(devices, list) or len(devices) > 64:
+            raise ValueError("invalid interface list")
+        rows, names = [], set()
+        for device in devices:
+            flags = device["flags"]
+            if not isinstance(flags, list) or any(not isinstance(flag, str) for flag in flags):
+                raise ValueError("invalid interface flags")
+            if "LOOPBACK" in flags or "UP" not in flags:
+                continue
+            name = device["ifname"]
+            if (not isinstance(name, str) or not 1 <= len(name) <= 128 or name in names
+                    or any(unicodedata.category(c) in ("Cc", "Cf", "Cs") for c in name)):
+                raise ValueError("invalid interface name")
+            names.add(name)
+            entries = device["addr_info"]
+            if not isinstance(entries, list) or len(entries) > 32:
+                raise ValueError("invalid address list")
+            addresses = set()
+            for entry in entries:
+                family = {"inet": 4, "inet6": 6}.get(entry["family"])
+                if family is None or entry["scope"] not in ("global", "link"):
+                    continue
+                if entry.get("tentative") or entry.get("dadfailed"):
+                    continue
+                local, prefix = entry["local"], entry["prefixlen"]
+                if not isinstance(local, str) or "%" in local or len(local) > 45:
+                    raise ValueError("invalid IP address")
+                address = ipaddress.ip_address(local)
+                if address.version != family or type(prefix) is not int or not 0 <= prefix <= address.max_prefixlen:
+                    raise ValueError("invalid IP prefix")
+                if address.is_loopback or address.is_unspecified or address.is_multicast:
+                    continue
+                addresses.add((family, str(address), prefix))
+            rows.append({"name": name, "addresses": [
+                {"family": family, "address": address, "prefix": prefix}
+                for family, address, prefix in sorted(addresses)]})
+        return {"interfaces": sorted(rows, key=lambda row: row["name"])}
+    except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as error:
+        raise BridgeError("network-unconfirmed", "네트워크 정보를 확인하지 못했습니다. 다시 확인하세요.") from error
 
 
 def wifi(*, for_write=False):
@@ -2213,6 +2264,8 @@ def main(args):
         return startup_request(args[1], args[2], args[3])
     if args == ["startup-apps-run"]:
         return startup_run()
+    if args == ["network-addresses"]:
+        return network_addresses()
     if args == ["storage"]:
         return home_storage()
     if args == ["storage-breakdown"]:
