@@ -2161,13 +2161,13 @@ Scope {
                 target: island.body ? island.body.finishRaster : null
                 enabled: islandProbe.armed
                 function onPainted() {
-                    if (island.morphing && island.body.finishRaster.visible)
+                    if (island.morphing && island.body.finishRaster && island.body.finishRaster.visible)
                         ++islandProbe.finishPainted;
                 }
             }
             function sampleFinish() {
                 const raster = island.body.finishRaster;
-                if (!raster.visible || !raster.available) {
+                if (!raster || !raster.visible || !raster.available) {
                     previousHeldRaster = "";
                     return;
                 }

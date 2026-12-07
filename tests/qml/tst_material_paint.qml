@@ -14,6 +14,10 @@ Item {
         id: buttonComponent
         Shell.PressSurface { x: 40; y: 40; width: 200; height: 64; theme: config; raised: true }
     }
+    Component {
+        id: plainComponent
+        Shell.MaterialSurface { width: 200; height: 64; theme: config; materialOverride: "milk"; decorationOverride: "none"; effectLayersOverride: [] }
+    }
     SignalSpy { id: finishPaints; signalName: "paint" }
     SignalSpy { id: shadowPaints; signalName: "paint" }
     NumberAnimation { id: grow; property: "width"; from: 200; to: 420; duration: 400 }
@@ -35,6 +39,37 @@ Item {
             finishPaints.clear();
             return surface;
         }
+        function test_unused_finish_is_not_constructed_and_first_use_reuses_raster() {
+            const surface = createTemporaryObject(plainComponent, root);
+            verify(surface !== null);
+            const loader = findChild(surface, "materialFinishLoader");
+            verify(loader !== null);
+            compare(surface.finishRaster, null);
+            compare(loader.item, null);
+            surface.width = 220;
+            surface.visible = false;
+            surface.materialOverride = "pudding";
+            compare(loader.item, null, "hidden first use must not construct a Canvas");
+            surface.visible = true;
+            const finish = loader.item;
+            verify(finish !== null);
+            compare(surface.finishRaster, finish);
+            tryVerify(() => finish.available && finish.width === 220);
+            surface.preserveContentColor = true;
+            compare(finish.visible, false);
+            surface.width = 280;
+            wait(50);
+            compare(finish.width, 220);
+            surface.preserveContentColor = false;
+            compare(loader.item, finish);
+            tryCompare(finish, "width", 280);
+            surface.materialOverride = "milk";
+            compare(finish.visible, false);
+            surface.materialOverride = "pudding";
+            compare(loader.item, finish);
+            tryVerify(() => finish.visible);
+        }
+
         function test_colour_fade_does_not_repaint_the_finish() {
             const surface = make();
             surface.hovered = true;

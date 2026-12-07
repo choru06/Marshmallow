@@ -19,7 +19,12 @@ Rectangle {
     // Structural transitions stretch the existing cached finish, not its Canvas.
     property bool holdFinishRaster: false
     // Opt-in diagnostics may observe the actual Canvas without traversing children.
-    readonly property alias finishRaster: finishCanvas
+    readonly property var finishRaster: finishLoader.item
+    readonly property bool finishRequested: visible
+        && (theme.effectiveGraphicsQuality || theme.graphicsQuality) !== "simple"
+        && !preserveContentColor && color.a > 0
+        && (["pudding", "glass", "jelly", "marshmallow", "porcelain", "paper", "honey", "sorbet", "knit", "sticker", "pearl"].includes(finish)
+            || decorative && ornament !== "none" || activeEffects.length > 0)
     // Explicit opt-in only for actual dock and sheet surfaces. Never capture
     // the compositor or change the rectangle, content, or input bounds.
     property real glassStrength: 0
@@ -74,24 +79,34 @@ Rectangle {
         }
     }
 
-    MaterialDecoration {
-        id: finishCanvas
-        objectName: "materialFinish"
-        theme: surface.theme
-        cornerRadius: surface.radius
-        holdRaster: surface.holdFinishRaster
-        surfaceColor: surface.color
-        material: surface.finish
-        decoration: surface.decorative ? surface.ornament : "none"
-        effectLayers: surface.activeEffects
-        effectStrength: surface.setting(surface.effectStrengthOverride, "effectStrength", 55) / 100
-        gloss: surface.setting(surface.glossOverride, "glossStrength", 60) / 100
-        texture: surface.setting(surface.textureOverride, "textureStrength", 45) / 100
-        // Fallbacks are Config's defaults (SettingsSchema).
-        ornaments: surface.setting(surface.decorationStrengthOverride, "decorationStrength", 40) / 100
-        visible: (surface.theme.effectiveGraphicsQuality || surface.theme.graphicsQuality) !== "simple" && !surface.preserveContentColor && surface.color.a > 0
-                 && (["pudding", "glass", "jelly", "marshmallow", "porcelain", "paper", "honey", "sorbet", "knit", "sticker", "pearl"].includes(surface.finish)
-                     || surface.decorative && surface.ornament !== "none"
-                     || surface.activeEffects.length > 0)
+    Loader {
+        id: finishLoader
+        objectName: "materialFinishLoader"
+        active: false
+        visible: surface.finishRequested
+        // Latch at first visible use; do not recreate on press/hover or
+        // quality switches. No Canvas or paint timers for never-used finishes.
+        readonly property bool requested: surface.finishRequested
+        onRequestedChanged: if (requested) active = true
+        Component.onCompleted: if (requested) active = true
+        // No explicit Loader size: the raster keeps its independent size
+        // during throttled resizes and morphs.
+        sourceComponent: MaterialDecoration {
+            targetWidth: surface.width
+            targetHeight: surface.height
+            objectName: "materialFinish"
+            theme: surface.theme
+            cornerRadius: surface.radius
+            holdRaster: surface.holdFinishRaster
+            surfaceColor: surface.color
+            material: surface.finish
+            decoration: surface.decorative ? surface.ornament : "none"
+            effectLayers: surface.activeEffects
+            effectStrength: surface.setting(surface.effectStrengthOverride, "effectStrength", 55) / 100
+            gloss: surface.setting(surface.glossOverride, "glossStrength", 60) / 100
+            texture: surface.setting(surface.textureOverride, "textureStrength", 45) / 100
+            // Fallbacks are Config's defaults (SettingsSchema).
+            ornaments: surface.setting(surface.decorationStrengthOverride, "decorationStrength", 40) / 100
+        }
     }
 }

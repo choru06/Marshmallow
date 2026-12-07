@@ -535,3 +535,23 @@ python3 -B tests/test_shell_latency.py
 출력 MM-COMPARISON은 양쪽 revision과 전체 raw 보고서를 보관한다.
 이 환경에는 qs/kwin_wayland가 없으며 github.com 직접 checkout은 DNS
 오류로 불가하여 실제 측정값은 확보하지 못했다. 전체 100배 목표는 미검증이다.
+
+## 21차: 미사용 재질 Canvas 최초 생성 지연
+
+PR #358이 main에 병합된 뒤 후속 브랜치에서 진행한다. MaterialSurface의
+장식이 필요 없는 milk/무장식 표면, simple 그래픽 품질, 콘텐츠 색을
+보존하는 버튼 및 처음부터 숨겨진 표면은 MaterialDecoration을 생성하지
+않는다. 실제 장식이 보이는 최초 시점에 동기 생성하고 그 이후에는
+캐시를 유지한다. 누를 때마다 객체를 만들거나 텍스처를 재생성하지 않는다.
+기존 rasterSize/targetWidth/targetHeight 및 구조적 morph hold는 유지한다.
+아일랜드의 진단 코드는 미생성 상태(null)를 처리한다.
+
+미사용 표면마다 Canvas 1개, Timer 2개, Scale 1개 및 Canvas 내부
+리소스 초기화를 생략한다(Loader 1개 추가). 실제 GPU 메모리 및 RSS,
+초기 생성 시간은 미측정이며 이미 사용한 장식은 해제하지 않는다.
+회귀 테스트는 미사용/숨김 초기 상태, 최초 표시, 크기 반영 및 재사용을
+검사한다.
+
+```sh
+python3 -B tests/shell_components.py --require-runtime --suite material_paint --suite island
+```
