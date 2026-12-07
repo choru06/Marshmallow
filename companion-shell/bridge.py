@@ -390,6 +390,14 @@ def wifi_list():
     return rows
 
 
+def wifi_snapshot():
+    """Refresh independent read-only Wi-Fi views after a completed action."""
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        current = pool.submit(wifi)
+        profiles = pool.submit(wifi_list)
+        return current.result(), profiles.result()
+
+
 def connect_wifi(name):
     if not valid_wifi_name(name):
         raise BridgeError("wifi-invalid-name", "저장된 Wi-Fi 이름을 확인하세요.")
@@ -399,8 +407,7 @@ def connect_wifi(name):
         output(["nmcli", "connection", "up", "id", name], timeout=20)
     except (OSError, subprocess.SubprocessError) as error:
         raise BridgeError("wifi-connect-failed", "Wi-Fi에 연결하지 못했습니다. 인터넷 설정에서 네트워크를 확인하세요.") from error
-    current = wifi()
-    profiles = wifi_list()
+    current, profiles = wifi_snapshot()
     # With multiple adapters the first connected profile in wifi() can be
     # different from the newly activated one.
     if not current or not current["enabled"] or (current["name"] != name
@@ -453,7 +460,8 @@ def disconnect_wifi(identifier):
         raise BridgeError("wifi-disconnect-unconfirmed", "Wi-Fi 연결 해제를 확인하지 못했습니다. 연결 상태를 확인하세요.") from error
     if any(token.startswith(uuid + "@") for token in active_wifi_ids()):
         raise BridgeError("wifi-disconnect-unconfirmed", "Wi-Fi 연결 해제를 확인하지 못했습니다. 연결 상태를 확인하세요.")
-    return {"wifi": wifi(), "wifiList": wifi_list()}
+    current, profiles = wifi_snapshot()
+    return {"wifi": current, "wifiList": profiles}
 
 
 def bluetooth():
@@ -2262,11 +2270,11 @@ def main(args):
             value = None
             if error.code == "wifi-open-autoconnect":
                 # The join may have changed the network: report it with the warning.
-                current = wifi()
-                value = {"wifiList": wifi_list(), **({"wifi": current} if current is not None else {})}
+                current, profiles = wifi_snapshot()
+                value = {"wifiList": profiles, **({"wifi": current} if current is not None else {})}
             raise BridgeError(error.code, error.message, value=value) from error
-        current = wifi()
-        result = {"wifiList": wifi_list()}
+        current, profiles = wifi_snapshot()
+        result = {"wifiList": profiles}
         if current is not None:
             result["wifi"] = current
         return result
