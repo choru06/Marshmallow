@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import patch
 
 from apps.compat.__main__ import main
-from apps.compat.core import CompatError
+from apps.compat.core import CompatError, execute, make_plan
 from apps.compat.prefixes import PrefixManager
 
 
@@ -135,6 +135,48 @@ class PrefixTests(unittest.TestCase):
                 with self.assertRaises(CompatError):
                     self.manager.initialize("work")
             run.assert_not_called()
+
+    def test_managed_launch_requires_layout_and_excludes_init(self):
+        self.create()
+        target = self.base / "app.exe"
+        target.write_bytes(b"test")
+        path = self.root / "work"
+        plan = make_plan("wine", str(target), str(path), lookup=lambda _: str(self.binary))
+        with patch("apps.compat.prefixes.root_path", return_value=self.root), \
+                patch("apps.compat.core.os.geteuid", return_value=1000), \
+                patch("apps.compat.core.subprocess.run") as run:
+            with self.assertRaises(CompatError):
+                execute(plan)
+            run.assert_not_called()
+            (path / "drive_c").mkdir()
+            (path / "system.reg").write_text("test")
+            (path / "user.reg").write_text("test")
+            with self.manager.open_root() as root_fd, self.manager.open_prefix(root_fd, "work") as fd:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                with self.assertRaises(CompatError):
+                    execute(plan)
+                run.assert_not_called()
+            run.return_value.returncode = 0
+            self.assertEqual(execute(plan), 0)
+            run.assert_called_once()
+
+    def test_external_prefix_unchanged_and_nested_managed_rejected(self):
+        self.create()
+        target = self.base / "app.exe"
+        target.write_bytes(b"test")
+        outside = self.base / "external"
+        outside.mkdir(mode=0o700)
+        nested = self.root / "work" / "nested"
+        nested.mkdir(mode=0o700)
+        with patch("apps.compat.prefixes.root_path", return_value=self.root), \
+                patch("apps.compat.core.os.geteuid", return_value=1000), \
+                patch("apps.compat.core.subprocess.run") as run:
+            run.return_value.returncode = 0
+            self.assertEqual(execute(make_plan("wine", str(target), str(outside),
+                                              lookup=lambda _: str(self.binary))), 0)
+            with self.assertRaises(CompatError):
+                execute(make_plan("wine", str(target), str(nested), lookup=lambda _: str(self.binary)))
+            self.assertEqual(run.call_count, 1)
 
     def test_root_refusal(self):
         with patch("apps.compat.prefixes.os.geteuid", return_value=0):

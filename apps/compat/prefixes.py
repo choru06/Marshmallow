@@ -209,3 +209,40 @@ class PrefixManager:
                 return {"name": name, "returncode": result.returncode, "state": state,
                         "verification": "invocation-returned",
                         "warning": "초기화 명령 결과와 파일 구조만 확인했습니다. 앱 실행 가능 상태는 미검증입니다."}
+
+
+@contextmanager
+def managed_launch_guard(value):
+    """Coordinate with init for our own direct child prefixes only.
+
+    External prefix usage remains backward compatible. A shared flock lasts
+    for this immediate invocation, not necessarily all detached Wine children.
+    """
+    if not isinstance(value, str) or not value or "\0" in value:
+        raise CompatError("Wine 실행 환경을 확인해 주세요.")
+    path = Path(value)
+    manager = PrefixManager()
+    try:
+        canonical_root = manager.root.resolve(strict=False)
+    except (OSError, RuntimeError) as exc:
+        raise CompatError("Wine 관리 경로를 확인할 수 없습니다.") from exc
+    if canonical_root not in path.parents and manager.root not in path.parents:
+        yield
+        return
+    # Reject nested/aliased managed subdirectories as independent prefixes.
+    if path.parent != canonical_root and path.parent != manager.root:
+        raise CompatError("관리 환경 자체를 선택해 주세요. 하위 폴더를 Wine 환경으로 사용할 수 없습니다.")
+    name = valid_name(path.name)
+    with manager.open_root() as root_fd:
+        if root_fd is None:
+            raise CompatError("Wine 관리 환경이 없습니다.")
+        with manager.open_prefix(root_fd, name) as fd:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError as exc:
+                raise CompatError("Wine 환경 초기화가 진행 중입니다. 완료 상태를 확인해 주세요.") from exc
+            if manager.checked_path(root_fd, fd, name) != value:
+                raise CompatError("Wine 관리 환경이 변경되었습니다.")
+            if prefix_state(fd) != "layout-present":
+                raise CompatError("관리 환경의 초기화 상태를 확인해 주세요. 빈 환경은 prefix init으로 초기화합니다.")
+            yield

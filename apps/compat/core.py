@@ -3,6 +3,7 @@
 
 A plan is not an app compatibility result or a security sandbox.
 """
+from contextlib import nullcontext
 from dataclasses import dataclass
 import os
 from pathlib import Path
@@ -229,12 +230,18 @@ def execute(plan):
     """Explicit foreground execution under the user's account, never sudo."""
     if os.geteuid() == 0:
         raise CompatError("관리자(root) 계정에서는 앱을 실행하지 않습니다.")
-    validate_plan_identity(plan)
-    env = os.environ.copy()
-    env.update(dict(plan.environment))
-    try:
-        result = subprocess.run(plan.argv, env=env, shell=False, check=False)
-    except OSError as exc:
-        raise CompatError("실행 파일을 시작하지 못했습니다. 설치 상태와 권한을 확인해 주세요.") from exc
-    # A return code describes the invocation, not a usable window or app.
-    return result.returncode
+    # Import lazily: the managed-prefix module also uses the core planner.
+    guard = nullcontext()
+    if plan.engine == "wine":
+        from .prefixes import managed_launch_guard
+        guard = managed_launch_guard(dict(plan.environment).get("WINEPREFIX"))
+    with guard:
+        validate_plan_identity(plan)
+        env = os.environ.copy()
+        env.update(dict(plan.environment))
+        try:
+            result = subprocess.run(plan.argv, env=env, shell=False, check=False)
+        except OSError as exc:
+            raise CompatError("실행 파일을 시작하지 못했습니다. 설치 상태와 권한을 확인해 주세요.") from exc
+        # A return code describes the invocation, not a usable window or app.
+        return result.returncode
