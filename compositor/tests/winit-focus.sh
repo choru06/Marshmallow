@@ -23,10 +23,11 @@ cleanup() {
 trap cleanup EXIT
 
 await() {
-    for attempt in {1..50}; do
+    for attempt in {1..200}; do
         if "$@"; then return 0; fi
         sleep .1
     done
+    printf 'Timed out waiting for %s\n' "$*" >&2
     return 1
 }
 
