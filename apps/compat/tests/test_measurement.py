@@ -3,6 +3,8 @@ import contextlib
 import io
 import json
 import os
+import subprocess
+import sys
 from pathlib import Path
 import tempfile
 import unittest
@@ -87,6 +89,14 @@ class MeasurementTests(unittest.TestCase):
         with self.assertRaises(CompatError):
             self.snap()
 
+    def test_non_ascii_process_name_does_not_hide_valid_identity(self):
+        path = self.root / "123" / "status"
+        path.write_bytes(b"Name:\t\xff\n" + path.read_bytes())
+        self.assertEqual(self.snap()["status"], "complete-observation")
+        path.write_bytes(path.read_bytes().replace(b"Tgid:\t123", b"Tgid:\t12\xff"))
+        with self.assertRaises(CompatError):
+            self.snap()
+
     def test_zombie_refused(self):
         self.write_stat(123, state="Z")
         with self.assertRaises(CompatError):
@@ -158,6 +168,22 @@ class MeasurementTests(unittest.TestCase):
         with patch("apps.compat.measurement.snapshot", return_value=self.snap()), contextlib.redirect_stdout(io.StringIO()) as out:
             self.assertEqual(m.main(["snapshot", "--pid", "123", "--pid", "456"]), 0)
             self.assertEqual(json.loads(out.getvalue())["aggregate"]["pss_bytes"], 120 * 1024)
+
+    def test_real_child_exit_invalidates_measurement(self):
+        if not Path("/proc/self/smaps_rollup").exists():
+            self.skipTest("kernel lacks rollup")
+        with subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read()"],
+                              stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL) as child:
+            now = [0]
+            def sleep(delta):
+                now[0] += delta
+                child.stdin.close()
+                child.wait(timeout=5)
+            result = m.measure([child.pid], 2, 1, clock=lambda: now[0], sleep=sleep)
+            self.assertEqual(result["status"], "process-set-incomplete")
+            self.assertEqual(result["complete_samples"], 1)
+            self.assertIsNone(result["sampled_peak_pss_bytes"])
 
     def test_real_self_proc_snapshot(self):
         if not Path("/proc/self/smaps_rollup").exists():

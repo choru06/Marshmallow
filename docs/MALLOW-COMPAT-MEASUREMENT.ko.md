@@ -18,6 +18,6 @@ PID는 사용자 또는 향후 검증된 supervisor가 지정한다. 자동 프�
 
 ## 검증
 
-임시 proc fixture, 실제 자기 proc read(지원 커널), 고정 PID 집합, malformed/partial/UID/Tgid/link/FIFO, PID 교체/종료/카운터 역행, 샘플 피크와 일정 제한. Wine/Waydroid 소유 scope 및 실제 앱·GPU·배터리 Wh 실측은 별도.
+임시 proc fixture, 실제 자기 proc read와 직접 생성한 child의 자연 종료 후 계측 무효화(지원 커널), 고정 PID 집합, malformed/partial/UID/Tgid/link/FIFO, PID 교체/종료/카운터 역행, 샘플 피크와 일정 제한. Wine/Waydroid 소유 scope 및 실제 앱·GPU·배터리 Wh 실측은 별도.
 
 참조: https://docs.kernel.org/filesystems/proc.html ; https://man7.org/linux/man-pages/man5/proc_pid_stat.5.html

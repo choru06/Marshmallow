@@ -34,7 +34,10 @@ def bounded_read(fd, name, limit):
         raw = os.read(child, limit + 1)
         if len(raw) > limit:
             raise ValueError("oversized proc file")
-        return raw.decode("ascii" if name != "stat" else "utf-8", errors="strict" if name != "stat" else "replace")
+        # Process names in stat/status may contain arbitrary bytes. Only
+        # numeric identity fields are consumed from status; malformed UID
+        # or Tgid still fails exact matching.
+        return raw.decode("ascii") if name == "smaps_rollup" else raw.decode("utf-8", errors="replace")
     finally:
         os.close(child)
 
