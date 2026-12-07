@@ -177,3 +177,120 @@ class PreviewTests(unittest.TestCase):
                         start + segment(0xc0, frame[:-1]) + segment(0xda, scan) + entropy,
                         start + segment(0xc0, frame) + segment(0xc0, frame) + segment(0xda, scan) + entropy):
             self.assertIsNone(jpeg_single_scan_dimensions(invalid))
+
+    def test_stream_png_filters_and_chunk_boundaries(self):
+        import struct
+        import zlib
+        from apps.native.files_png_preview import stream_png_preview
+
+        def chunk(kind, payload):
+            return (struct.pack('>I', len(payload)) + kind + payload
+                    + struct.pack('>I', zlib.crc32(kind + payload)))
+
+        def paeth(a, b, c):
+            p = a + b - c
+            return min((a, b, c), key=lambda v: abs(p - v))
+
+        for color_type, channels in ((0, 1), (2, 3), (4, 2), (6, 4)):
+            width, height = 7, 5
+            rows = [bytes((i * 47 + y * 71) % 256 for i in range(width * channels))
+                    for y in range(height)]
+            previous = bytes(width * channels)
+            filtered = []
+            for mode, row in enumerate(rows):
+                residual = bytearray(len(row))
+                for i, value in enumerate(row):
+                    a = row[i - channels] if i >= channels else 0
+                    b = previous[i]
+                    c = previous[i - channels] if i >= channels else 0
+                    predictor = (0, a, b, (a + b) // 2, paeth(a, b, c))[mode]
+                    residual[i] = (value - predictor) & 255
+                filtered.append(bytes((mode,)) + residual)
+                previous = row
+            data = zlib.compress(b''.join(filtered))
+            png = (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', width, height, 8, color_type, 0, 0, 0))
+                   + b''.join(chunk(b'IDAT', data[i:i + 3]) for i in range(0, len(data), 3))
+                   + chunk(b'IEND', b''))
+            for edge, expected_w, expected_h, xs, ys in ((3, 3, 2, (1, 3, 5), (1, 3)),
+                                                        (7, 7, 5, range(7), range(5))):
+                out, w, h, alpha = stream_png_preview(png, max_edge=edge)
+                self.assertEqual((w, h, alpha), (expected_w, expected_h, color_type in (4, 6)))
+                pos, payload = 8, b''
+                while pos < len(out):
+                    length, kind = struct.unpack_from('>I4s', out, pos)
+                    if kind == b'IDAT':
+                        payload += out[pos + 8:pos + 8 + length]
+                    pos += length + 12
+                expected = b''.join(b'\0' + b''.join(rows[y][x * channels:(x + 1) * channels]
+                                                     for x in xs) for y in ys)
+                self.assertEqual(zlib.decompress(payload), expected)
+
+    def test_stream_png_rejects_corruption_and_unsupported_layouts(self):
+        import struct
+        import zlib
+        from apps.native.files_png_preview import stream_png_preview
+
+        def chunk(kind, payload):
+            return (struct.pack('>I', len(payload)) + kind + payload
+                    + struct.pack('>I', zlib.crc32(kind + payload)))
+
+        def png(raw, *, width=3, height=2, depth=8, color=0, interlace=0, extra=b'', compressed=None):
+            return (b'\x89PNG\r\n\x1a\n'
+                    + chunk(b'IHDR', struct.pack('>IIBBBBB', width, height, depth, color, 0, 0, interlace))
+                    + extra + chunk(b'IDAT', zlib.compress(raw) if compressed is None else compressed)
+                    + chunk(b'IEND', b''))
+
+        valid = b'\0abc\0def'
+        good = png(valid)
+        self.assertEqual(stream_png_preview(good, max_edge=2)[1:3], (2, 1))
+        for bad in (good[:-1], good + b'x', good[:-1] + bytes((good[-1] ^ 1,)),
+                    png(valid, width=8193), png(valid, depth=16), png(valid, color=3),
+                    png(valid, interlace=1), png(valid, extra=chunk(b'tRNS', b'\0\0')),
+                    png(valid, extra=chunk(b'iCCP', b'x')), png(valid, extra=chunk(b'acTL', b'12345678')),
+                    png(valid, extra=chunk(b'ABCD', b'')), png(valid[:-1]), png(valid + b'x'),
+                    png(b'\x05abc\0def'), png(valid, compressed=zlib.compress(valid) + b'x'),
+                    png(valid, compressed=zlib.compress(valid)[:-1])):
+            with self.subTest(bad=bad[:40]), self.assertRaises(ValueError):
+                stream_png_preview(bad, max_edge=2)
+
+    def test_streamed_png_metadata_requires_explicit_path(self):
+        from apps.native.files_preview import image_preview_info
+        info = image_preview_info(8192, 8192, 1024, 1024, 100, 'png', True, streamed_png=True)
+        self.assertEqual(info['aspectRatio'], '1:1')
+        self.assertTrue(info['powerOfTwo'])
+        with self.assertRaises(ValueError):
+            image_preview_info(8193, 8192, 1024, 1024, 100, 'png', True, streamed_png=True)
+
+    def test_stream_png_8k_rgba_and_work_budget(self):
+        import struct
+        import zlib
+        from unittest.mock import patch
+        from apps.native.files_png_preview import stream_png_preview
+
+        def chunk(kind, payload):
+            return (struct.pack('>I', len(payload)) + kind + payload
+                    + struct.pack('>I', zlib.crc32(kind + payload)))
+
+        width = height = 8192
+        row = b'\0' + bytes((32, 96, 192, 128)) * width
+        encoder = zlib.compressobj(1)
+        data = bytearray()
+        for _ in range(height):
+            data.extend(encoder.compress(row))
+        data.extend(encoder.flush())
+        gamma = chunk(b'gAMA', struct.pack('>I', 45455))
+        png = (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', width, height, 8, 6, 0, 0, 0))
+               + gamma + chunk(b'IDAT', data) + chunk(b'IEND', b''))
+        out, w, h, alpha = stream_png_preview(png)
+        self.assertEqual((w, h, alpha), (1024, 1024, True))
+        self.assertIn(gamma, out)
+        pos = 8 + 25 + len(gamma)
+        length, kind = struct.unpack_from('>I4s', out, pos)
+        self.assertEqual(kind, b'IDAT')
+        decoded = zlib.decompress(out[pos + 8:pos + 8 + length])
+        self.assertEqual(decoded, (b'\0' + bytes((32, 96, 192, 128)) * 1024) * 1024)
+        slow = (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', 3, 2, 8, 0, 0, 0))
+                + chunk(b'IDAT', zlib.compress(b'\0abc\x03def')) + chunk(b'IEND', b''))
+        with patch('apps.native.files_png_preview.SLOW_FILTER_LIMIT', 2):
+            with self.assertRaisesRegex(ValueError, 'filter work limit'):
+                stream_png_preview(slow)
