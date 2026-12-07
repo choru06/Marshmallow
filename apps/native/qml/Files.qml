@@ -89,6 +89,8 @@ MallowWindow {
         parent: Overlay.overlay
         theme: root.theme
         property string targetPath: ""
+        // Window-local viewing preference; never changes the file or its pixels.
+        property int imageBackgroundMode: 0
         width: Math.min(680, parent.width - 32)
         height: Math.min(580, parent.height - 32)
         title: qsTr("빠른 미리보기")
@@ -134,16 +136,61 @@ MallowWindow {
                     Accessible.name: qsTr("읽기 전용 파일 미리보기")
                 }
             }
-            Image {
-                objectName: "filesPreviewImage"
-                readonly property bool previewReady: status === Image.Ready
+            MallowButton {
+                objectName: "filesPreviewBackgroundMode"
+                theme: root.theme
+                Layout.fillWidth: true
+                visible: root.host.preview.kind === "image"
+                enabled: previewImage.previewReady
+                text: previewDialog.imageBackgroundMode === 0 ? qsTr("배경: 체크무늬")
+                    : previewDialog.imageBackgroundMode === 1 ? qsTr("배경: 밝게") : qsTr("배경: 어둡게")
+                Accessible.description: qsTr("이미지 뒤의 배경을 체크무늬, 밝은색, 어두운색 순서로 바꿉니다.")
+                onClicked: previewDialog.imageBackgroundMode = (previewDialog.imageBackgroundMode + 1) % 3
+            }
+            Item {
                 visible: root.host.preview.kind === "image"
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                fillMode: Image.PreserveAspectFit
-                source: root.host.preview.source || ""
-                cache: false
-                Accessible.name: qsTr("이미지 미리보기")
+                clip: true
+                Rectangle {
+                    id: imageBackdrop
+                    objectName: "filesPreviewBackdrop"
+                    anchors.centerIn: parent
+                    width: previewImage.paintedWidth
+                    height: previewImage.paintedHeight
+                    visible: previewImage.previewReady
+                    color: previewDialog.imageBackgroundMode === 2 ? "#202124" : "#ffffff"
+                    Accessible.ignored: true
+                    Canvas {
+                        objectName: "filesPreviewCheckerboard"
+                        anchors.fill: parent
+                        visible: previewDialog.imageBackgroundMode === 0
+                        // Paint only the fitted image area, and only when its
+                        // geometry/visibility changes; no per-frame redraw.
+                        onWidthChanged: if (visible) requestPaint()
+                        onHeightChanged: if (visible) requestPaint()
+                        onVisibleChanged: if (visible) requestPaint()
+                        onPaint: {
+                            const ctx = getContext("2d")
+                            const tile = 12
+                            ctx.clearRect(0, 0, width, height)
+                            ctx.fillStyle = "#c9cbd0"
+                            for (let y = 0, row = 0; y < height; y += tile, ++row)
+                                for (let x = (row % 2) * tile; x < width; x += tile * 2)
+                                    ctx.fillRect(x, y, Math.min(tile, width - x), Math.min(tile, height - y))
+                        }
+                    }
+                }
+                Image {
+                    id: previewImage
+                    objectName: "filesPreviewImage"
+                    readonly property bool previewReady: status === Image.Ready
+                    anchors.fill: parent
+                    fillMode: Image.PreserveAspectFit
+                    source: root.host.preview.source || ""
+                    cache: false
+                    Accessible.name: qsTr("이미지 미리보기")
+                }
             }
             Item {
                 Layout.fillHeight: true
