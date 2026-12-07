@@ -293,8 +293,10 @@ MallowWindow {
             MallowButton {
                 objectName: "filesReopenTab"
                 theme: root.theme
-                text: qsTr("탭 복원")
+                text: root.width < 480 ? "↶" : qsTr("탭 복원")
                 Accessible.name: qsTr("닫은 탐색 탭 복원 (Ctrl+Shift+T)")
+                ToolTip.visible: hovered
+                ToolTip.text: Accessible.name
                 enabled: root.canChangeTabs && root.host.canReopenTab
                 onClicked: root.host.reopenTab()
             }
@@ -393,6 +395,7 @@ MallowWindow {
             MallowLabel {
                 theme: root.theme
                 Layout.fillWidth: true
+                Layout.minimumWidth: 0
                 text: root.host.tabRestoreMessage
                 Accessible.role: Accessible.AlertMessage
             }

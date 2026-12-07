@@ -226,6 +226,11 @@ class QmlTests(unittest.TestCase):
             button = self.item("filesReopenTab")
             self.assertGreaterEqual(button.width(), 48)
             self.assertGreaterEqual(button.height(), 48)
+            self.assertEqual(button.property("text"), "↶")
+            self.assertLessEqual(button.mapToScene(button.boundingRect().bottomRight()).x(), self.window.width())
+            self.window.resize(640, 760)
+            QTest.qWait(50)
+            self.assertEqual(button.property("text"), "탭 복원")
             self.assertFalse(self.warnings, self.warnings)
 
     def test_files_places_responsive_persistent_and_missing(self):
