@@ -126,9 +126,9 @@ MallowWindow {
             theme: root.theme
             Layout.fillWidth: true
             maximumLength: 128
-            placeholderText: qsTr("이름 또는 PID (pid:42)")
+            placeholderText: qsTr("이름, PID, 상태 (상태:정지)")
             Accessible.name: qsTr("프로세스 검색")
-            Accessible.description: qsTr("여러 단어를 입력하거나 pid:42처럼 정확한 PID를 검색하세요.")
+            Accessible.description: qsTr("이름, pid:42 또는 상태:정지처럼 검색하세요. 상태는 실행중, 대기, 입출력대기, 종료대기, 정지, 유휴, 기타를 지원합니다. 여러 조건은 공백으로 구분하세요.")
             onTextChanged: if (!inputMethodComposing) root.host.searchProcesses(text)
             onInputMethodComposingChanged: if (!inputMethodComposing) root.host.searchProcesses(text)
             Keys.onEscapePressed: clear()
