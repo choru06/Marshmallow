@@ -124,7 +124,7 @@ class ExpandedRuntimeTests(unittest.TestCase):
         self.assertEqual(result["verification"], "hints-only")
         elf = core.routes(self.elf(), lookup=lambda _: str(self.binary))
         self.assertIsNone(elf["auto_engine"])
-        self.assertEqual([x["engine"] for x in elf["candidates"]], ["box64"])
+        self.assertEqual({x["engine"] for x in elf["candidates"]}, {"box64", "fex", "qemu-x86_64"})
         apk = core.routes(self.file("app.apk"), lookup=lambda _: None)
         self.assertEqual(apk["candidates"][0]["operation"], "install")
         self.assertEqual(core.routes(self.file("file.txt"))["candidates"], [])
