@@ -109,7 +109,9 @@ def copy_folder(source, expected, destination, destination_id, cancel, progress=
         stage_name = '.mallow-folder-' + uuid.uuid4().hex
         os.mkdir(stage_name, 0o700, dir_fd=dest)
         stage = None
+        stage_id = None
         created = []
+        directories = {}
         published = False
         durable = True
         clean = True
@@ -122,19 +124,23 @@ def copy_folder(source, expected, destination, destination_id, cancel, progress=
             for relative, is_directory, identity in plan:
                 check_cancel(cancel)
                 target = os.path.join(prefix, relative) if relative else prefix
+                parent = os.path.dirname(target)
+                parent_id = directories[parent] if relative else stage_id
+                if relative and directory_identity(os.lstat(parent)) != parent_id:
+                    raise ValueError('staging parent changed')
                 if is_directory:
                     os.mkdir(target, 0o700)
-                    created.append((target, True, directory_identity(os.lstat(target))))
+                    identity_created = directory_identity(os.lstat(target))
+                    directories[target] = identity_created
+                    created.append((target, True, identity_created))
                 else:
                     src = os.path.join(source_prefix, relative)
-                    parent = os.path.dirname(target)
                     expected_file = identity[:2] + identity[3:]
                     def report(count):
                         if progress is not None:
                             progress(done + count, total)
-                    copied = copy_file(src, expected_file, parent,
-                                       directory_identity(os.lstat(parent)), cancel, report)
-                    created.append((target, False, entry_identity(os.lstat(target))))
+                    copied = copy_file(src, expected_file, parent, parent_id, cancel, report,
+                                       record_published=lambda stamp: created.append((target, False, stamp)))
                     if not copied:
                         raise OSError('file staging cleanup or sync failed')
                     done += identity[3]
@@ -147,6 +153,13 @@ def copy_folder(source, expected, destination, destination_id, cancel, progress=
                         os.fsync(fd)
                     finally:
                         os.close(fd)
+            # Check the source first so the last tree walk checks the staged
+            # output, rather than leaving it unchecked during the source walk.
+            if (_plan(root, expected, destination_id, cancel) != plan
+                    or entry_identity(os.lstat(source)) != expected
+                    or directory_identity(os.lstat(destination)) != destination_id
+                    or directory_identity(os.stat(stage_name, dir_fd=dest, follow_symlinks=False)) != stage_id):
+                raise ValueError('source or destination changed')
             # Refuse to publish if any unexpected or replaced staged entry is
             # present. Cleanup still removes only our recorded entries.
             staged_root = os.open(name, FLAGS, dir_fd=stage)
@@ -162,10 +175,10 @@ def copy_folder(source, expected, destination, destination_id, cancel, progress=
                                 if is_directory else identity)
             if actual != recorded:
                 raise ValueError('staging contents changed')
-            if (_plan(root, expected, destination_id, cancel) != plan
-                    or entry_identity(os.lstat(source)) != expected
+            if (entry_identity(os.lstat(source)) != expected
                     or directory_identity(os.lstat(destination)) != destination_id
-                    or directory_identity(os.stat(stage_name, dir_fd=dest, follow_symlinks=False)) != stage_id):
+                    or directory_identity(os.stat(stage_name, dir_fd=dest, follow_symlinks=False)) != stage_id
+                    or entry_identity(os.stat(name, dir_fd=stage, follow_symlinks=False)) != staged[0][2]):
                 raise ValueError('source or destination changed')
             check_cancel(cancel)
             _rename_noreplace(stage, name, dest)
@@ -179,7 +192,7 @@ def copy_folder(source, expected, destination, destination_id, cancel, progress=
             if not published:
                 clean = _cleanup(created)
             try:
-                if stage is not None and directory_identity(os.stat(stage_name, dir_fd=dest, follow_symlinks=False)) != stage_id:
+                if stage_id is None or directory_identity(os.stat(stage_name, dir_fd=dest, follow_symlinks=False)) != stage_id:
                     raise ValueError('staging directory changed')
                 os.rmdir(stage_name, dir_fd=dest)
             except (OSError, ValueError):
