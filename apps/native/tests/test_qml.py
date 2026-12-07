@@ -735,6 +735,49 @@ class QmlTests(unittest.TestCase):
             self.assertNotIn("PNG", label.property("text"))
             self.assertFalse(self.warnings, self.warnings)
 
+    def test_files_bounded_high_resolution_previews(self):
+        from PySide6.QtGui import QImage, QImageWriter
+        from apps.native.files_image_preview import load_preview
+        from apps.native.files_preview import file_identity
+        from base64 import b64decode
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+
+            def preview(source, width, height, alpha):
+                result = load_preview(str(source), file_identity(source.stat()))
+                self.assertEqual((result["width"], result["height"]), (width, height))
+                self.assertEqual(result["imageInfo"]["fileBytes"], source.stat().st_size)
+                self.assertEqual(result["imageInfo"]["previewHasAlpha"], alpha)
+                decoded = QImage.fromData(b64decode(result["source"].split(",", 1)[1]))
+                self.assertFalse(decoded.isNull())
+                self.assertEqual((decoded.width(), decoded.height()), (1024, 1024))
+
+            png = path / "texture.png"
+            image = QImage(4096, 4096, QImage.Format.Format_RGBA8888)
+            image.fill(0x80808080)
+            self.assertTrue(image.save(str(png)))
+            del image
+            preview(png, 4096, 4096, True)
+
+            jpeg = path / "baseline.jpg"
+            image = QImage(8192, 8192, QImage.Format.Format_Grayscale8)
+            image.fill(128)
+            writer = QImageWriter(str(jpeg), b"jpeg")
+            writer.setProgressiveScanWrite(False)
+            self.assertTrue(writer.write(image))
+            preview(jpeg, 8192, 8192, False)
+            progressive = path / "progressive.jpg"
+            writer = QImageWriter(str(progressive), b"jpeg")
+            writer.setProgressiveScanWrite(True)
+            self.assertTrue(writer.write(image))
+            with self.assertRaisesRegex(ValueError, "image dimensions"):
+                load_preview(str(progressive), file_identity(progressive.stat()))
+            oversized = path / "oversized.png"
+            self.assertTrue(image.save(str(oversized)))
+            del image
+            with self.assertRaisesRegex(ValueError, "image dimensions"):
+                load_preview(str(oversized), file_identity(oversized.stat()))
+
     def test_files_open_explicit_local_url_and_stale_target(self):
         from unittest.mock import patch
         from threading import Event
