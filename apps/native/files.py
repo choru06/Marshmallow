@@ -5,6 +5,7 @@ import unicodedata
 from pathlib import Path
 
 from .files_preview import file_identity, preview_kind
+from .files_open import open_candidate
 
 MAX_ENTRIES = 5000
 SORT_ORDERS = ('name', 'size', 'modified')
@@ -49,10 +50,11 @@ def scan_directory(path, *, limit=MAX_ENTRIES):
             kind = ('directory' if stat.S_ISDIR(mode) else 'file' if stat.S_ISREG(mode)
                     else 'link' if stat.S_ISLNK(mode) else 'other')
             preview = preview_kind(entry.path) if kind == 'file' else ''
-            if preview:
+            can_open = open_candidate(entry.path, mode)
+            if preview or can_open:
                 identities[entry.path] = file_identity(info)
             rows.append({'name': entry.name, 'path': entry.path, 'kind': kind,
-                         'previewKind': preview,
+                         'previewKind': preview, 'canOpen': can_open,
                          'hidden': entry.name.startswith('.'),
                          'size': info.st_size if kind == 'file' else 0,
                          'modifiedMs': info.st_mtime_ns // 1_000_000 if kind == 'file' else None})

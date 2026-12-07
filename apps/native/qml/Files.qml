@@ -47,6 +47,10 @@ MallowWindow {
     readonly property string selectedPath: listing.currentItem ? listing.currentItem.modelData.path : ""
     readonly property bool canPreview: listing.currentItem !== null && listing.currentItem !== undefined
         && !!listing.currentItem.modelData.previewKind && !host.busy && !host.previewBusy
+    readonly property bool selectedFile: !!listing.currentItem
+        && listing.currentItem.modelData.kind === "file"
+    readonly property bool canOpen: selectedFile && listing.currentItem.modelData.canOpen === true
+        && !host.busy && !host.previewBusy && !previewDialog.visible && !showingCompactPlaces
     function showPreview() {
         if (canPreview && !previewDialog.visible && host.requestPreview(selectedPath)) {
             previewDialog.targetPath = selectedPath
@@ -184,6 +188,7 @@ MallowWindow {
     Shortcut { sequence: "Alt+Left"; enabled: !previewDialog.visible && !root.host.busy && root.host.canBack; onActivated: root.host.goBack() }
     Shortcut { sequence: "Alt+Right"; enabled: !previewDialog.visible && !root.host.busy && root.host.canForward; onActivated: root.host.goForward() }
     Shortcut { sequence: "Alt+Up"; enabled: !previewDialog.visible && !root.host.busy && root.host.canUp; onActivated: root.host.goUp() }
+    Shortcut { sequence: "Ctrl+O"; enabled: root.canOpen; onActivated: root.host.openEntry(root.selectedPath) }
     Shortcut { sequence: "F5"; enabled: !previewDialog.visible && !root.host.busy; onActivated: root.host.refreshFiles() }
     Shortcut { sequence: "Ctrl+T"; enabled: root.canChangeTabs && root.host.tabs.length < root.host.tabLimit && root.host.currentPath.length > 0; onActivated: root.host.newTab() }
     Shortcut { sequence: "Ctrl+W"; enabled: root.canChangeTabs && root.host.tabs.length > 1; onActivated: root.host.closeTab() }
@@ -687,6 +692,25 @@ MallowWindow {
             Layout.fillWidth: true
             visible: root.host.placesError.length > 0
             text: root.host.placesError
+        }
+        MallowButton {
+            objectName: "filesOpen"
+            theme: root.theme
+            Layout.fillWidth: true
+            visible: !root.showingCompactPlaces && root.selectedFile
+            enabled: root.canOpen
+            text: qsTr("기본 앱으로 열기")
+            Accessible.name: text
+            Accessible.description: enabled ? qsTr("Ctrl+O") : qsTr("지원하는 일반 파일만 열 수 있습니다.")
+            onClicked: root.host.openEntry(root.selectedPath)
+        }
+        MallowLabel {
+            objectName: "filesOpenStatus"
+            theme: root.theme
+            Layout.fillWidth: true
+            visible: !root.showingCompactPlaces && root.host.openMessage.length > 0
+            text: root.host.openMessage
+            Accessible.role: Accessible.AlertMessage
         }
         RowLayout {
             visible: !root.showingCompactPlaces
