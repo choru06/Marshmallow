@@ -1431,6 +1431,18 @@ Item {
             mouseClick(pad,pad.width/2,pad.height/2,Qt.MiddleButton);
             mouseWheel(pad,pad.width/2,pad.height/2,0,120);
             compare(card.observation.pointer,["left-click","right-click","middle-click","wheel-up"]);
+            for (const key of [Qt.Key_Delete,Qt.Key_Home,Qt.Key_End,Qt.Key_PageUp,Qt.Key_PageDown]) keyClick(key);
+            compare(card.observation.seen,["a","left","delete","home","end","page-up","page-down"]);
+            for (const key of [Qt.Key_Tab,Qt.Key_Escape]) {
+                const navigation={key,modifiers:Qt.NoModifier,isAutoRepeat:false,accepted:true};
+                card.handleKey(navigation,true);
+                verify(!navigation.accepted);
+            }
+            mouseClick(pad,pad.width/2,pad.height/2,Qt.BackButton);
+            mouseClick(pad,pad.width/2,pad.height/2,Qt.ForwardButton);
+            compare(card.observation.pointer,["left-click","right-click","middle-click","wheel-up","back-click","forward-click"]);
+            verify(findChild(card,"inputCheckKey-delete").seen);
+            verify(findChild(card,"inputCheckPointer-back-click").text.includes("확인"));
             activate("inputCheckReset");
             tryVerify(()=>pad.activeFocus);
             compare(card.observation.seen,[]);
