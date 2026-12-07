@@ -705,7 +705,9 @@ impl State {
         let now = Instant::now();
         let reveal = self.overview.as_mut().is_some_and(|view| view.advance_reveal(now));
         let exit = self.overview_exit.as_mut().is_some_and(|exit| exit.advance(now));
-        if !exit { self.cancel_overview_exit(); }
+        // This render is already drawing the final native frame. Do not
+        // schedule an unnecessary extra redraw merely to clear the state.
+        if !exit { self.overview_exit = None; }
         reveal || exit
     }
 

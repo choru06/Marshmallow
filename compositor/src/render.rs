@@ -328,6 +328,8 @@ struct WindowTransform {
 impl WindowTransform {
     fn mix(self, to: Self, t: f64) -> Self {
         let t = if t.is_finite() { t.clamp(0.0, 1.0) } else { 1.0 };
+        if t == 0.0 { return self; }
+        if t == 1.0 { return to; }
         let blend = |a: i32, b: i32| (f64::from(a) + (f64::from(b) - f64::from(a)) * t).round() as i32;
         Self { factor: self.factor + (to.factor - self.factor) * t,
             origin: (blend(self.origin.x, to.origin.x), blend(self.origin.y, to.origin.y)).into() }
@@ -598,6 +600,7 @@ where R: Renderer + ImportAll + ImportMem, R::TextureId: Clone + Texture + Send 
     let backdrop = Color32F::new(0.09, 0.07, 0.11, 1.0);
 
     let mut moving = Vec::new();
+    let mut decorations = Vec::new();
     for (slot, (index, card)) in layout.cards.iter().enumerate() {
         let inset = 8.min(card.size.w / 5).min(card.size.h / 5);
         let inner = card_inner(*card, inset);
@@ -606,13 +609,13 @@ where R: Renderer + ImportAll + ImportMem, R::TextureId: Clone + Texture + Send 
         let dragging = view.drag.is_some_and(|drag| drag.index == *index);
         let armed = view.armed_close == Some(*index);
         if let Some(controls) = crate::overview::card_controls(*card) {
-            append_card_controls(&mut elements, paint, slot, controls, entry.minimized, armed, scale);
+            append_card_controls(&mut decorations, paint, slot, controls, entry.minimized, armed, scale);
         }
         if inner.size.h >= 48 {
             let label_rect = Rectangle::new((inner.loc.x, inner.loc.y + inner.size.h - 24).into(), (inner.size.w, 22).into());
             if let Some(label) = view.label(*index) {
                 let label = if armed { format!("Close? X again / Esc: {label}") } else { label };
-                append_label(renderer, &mut elements, paint, slot, &label, label_rect, scale);
+                append_label(renderer, &mut decorations, paint, slot, &label, label_rect, scale);
             }
         }
         // Leave a highlighted placeholder at the source during a drag.
@@ -741,6 +744,7 @@ where R: Renderer + ImportAll + ImportMem, R::TextureId: Clone + Texture + Send 
     }
     // Moving previews cross card boundaries. Draw above gallery furniture,
     // below workspace controls, with exactly one instance per surface.
+    elements.extend(decorations);
     elements.extend(moving);
     elements.extend(cards);
     gallery_solid(&mut elements, &paint.ids[42], area, scale, backdrop);

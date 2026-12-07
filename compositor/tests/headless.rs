@@ -830,6 +830,19 @@ fn nested_overview_search_and_workspace_move() {
     xdo(&["key", "Escape", "Escape"]);
     wait_until(&mut queue, &mut client, "restored focus", |c| c.keyboard_focus.as_ref() == Some(&first.surface));
 
+    // Rapid re-entry during the 180ms visual exit must not leave a
+    // stale transition or delay real focus restoration. Exercise the same
+    // key sequence without waiting for the renderer's animation clock.
+    xdo(&["key", "Super_L+Tab"]);
+    wait_until(&mut queue, &mut client, "rapid transition entry", |c| c.keyboard_focus.is_none());
+    xdo(&["key", "--delay", "5", "Escape", "Super_L+Tab"]);
+    thread::sleep(Duration::from_millis(100));
+    queue.roundtrip(&mut client).expect("rapid transition re-entry");
+    assert!(client.keyboard_focus.is_none());
+    assert_eq!(client.workspace_committed, ["marshmallow:1"]);
+    xdo(&["key", "Escape"]);
+    wait_until(&mut queue, &mut client, "rapid transition exit", |c| c.keyboard_focus.as_ref() == Some(&first.surface));
+
     // A single close command, even after a delay, must not send xdg close.
     xdo(&["key", "Super_L+Tab"]);
     wait_until(&mut queue, &mut client, "close overview", |c| c.keyboard_focus.is_none());
