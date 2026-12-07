@@ -152,11 +152,38 @@ def effective_graphics_quality(quality, simplify_on_battery, battery):
 def material_opacity(surface, inks, limit=0.30):
     """Conservative bound against arbitrary opaque RGB decoration overlays."""
     channels = [int(surface[i:i+2], 16) for i in (1, 3, 5)]
+    # Preserve the original fallback for values outside the usual RGB /
+    # opacity domain. The native host always supplies a valid RGB surface
+    # and a limit between zero and one.
+    if not all(0 <= c <= 255 for c in channels) or not 0 <= limit <= 1:
+        for step in range(round(limit * 100), -1, -1):
+            alpha = step / 100
+            grounds = ["#" + "".join(f"{round(c * (1-alpha) + pole * alpha):02x}" for c in channels)
+                       for pole in (0, 255)]
+            if all(contrast(ink, ground) >= 4.5 for ink in inks for ground in grounds):
+                return alpha
+        return 0.0
+
+    @lru_cache(maxsize=32)
+    def ink_luminance(ink):
+        return luminance(ink)
+
     for step in range(round(limit * 100), -1, -1):
         alpha = step / 100
-        grounds = ["#" + "".join(f"{round(c * (1-alpha) + pole * alpha):02x}" for c in channels)
-                   for pole in (0, 255)]
-        if all(contrast(ink, ground) >= 4.5 for ink in inks for ground in grounds):
+        grounds = []
+        for pole in (0, 255):
+            r, g, b = (round(c * (1-alpha) + pole * alpha) for c in channels)
+            # Same channel rounding and sum order as luminance("#rrggbb"),
+            # without creating, validating and parsing a temporary string.
+            grounds.append(sum((_LINEAR_CHANNELS[r] * 0.2126,
+                                _LINEAR_CHANNELS[g] * 0.7152,
+                                _LINEAR_CHANNELS[b] * 0.0722)))
+
+        def readable(ink):
+            value = ink_luminance(ink) if isinstance(ink, str) else luminance(ink)
+            return all((max(value, ground) + 0.05) / (min(value, ground) + 0.05) >= 4.5
+                       for ground in grounds)
+        if all(readable(ink) for ink in inks):
             return alpha
     return 0.0
 

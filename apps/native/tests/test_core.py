@@ -209,6 +209,39 @@ class ThemeTests(unittest.TestCase):
                             self.assertGreaterEqual(contrast(t["ink"], painted), 4.5)
                             self.assertGreaterEqual(contrast(t["muted"], painted), 4.5)
 
+    def test_material_opacity_matches_original_rgb_rounding_and_contrast(self):
+        import random
+
+        def reference(surface, inks, limit):
+            channels = [int(surface[i:i+2], 16) for i in (1, 3, 5)]
+            for step in range(round(limit * 100), -1, -1):
+                alpha = step / 100
+                grounds = ["#" + "".join(f"{round(c * (1-alpha) + pole * alpha):02x}" for c in channels)
+                           for pole in (0, 255)]
+                if all(contrast(ink, ground) >= 4.5 for ink in inks for ground in grounds):
+                    return alpha
+            return 0.0
+
+        rng = random.Random(42)
+
+        def color():
+            return f"#{rng.randrange(0x1000000):06x}"
+
+        for _ in range(2048):
+            surface, inks = color(), (color(), color())
+            limit = rng.choice([0, .01, .1, .3, .6, 1])
+            self.assertEqual(material_opacity(surface, inks, limit),
+                             reference(surface, inks, limit), (surface, inks, limit))
+        for surface in ("#000000", "#FFFFFF", "#777777", "#-10000"):
+            for limit in (-.1, 0, .3, 1, 1.01):
+                # The original accepts empty inks and does not parse grounds
+                # in that case, even outside the normal opacity domain.
+                self.assertEqual(material_opacity(surface, (), limit),
+                                 reference(surface, (), limit))
+        with self.assertRaises(ValueError):
+            material_opacity("#FFFFFF", ([],))
+        self.assertEqual(material_opacity("#FFFFFF", ("#000000", "#000000"), .3), .3)
+
     def test_accessible_palette_repairs_mixed_tones_without_losing_high_contrast(self):
         backgrounds = ("window", "view", "card", "controlSurface", "tint")
         for flavour in FLAVOURS:

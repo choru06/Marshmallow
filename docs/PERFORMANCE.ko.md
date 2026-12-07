@@ -720,3 +720,20 @@ python3 -B tests/test_device_state.py
 ```sh
 python3 -B tests/test_bridge_protocol.py
 ```
+
+
+## 네이티브 재질 효과 대비 계산
+
+material_opacity는 흑/백 오버레이의 합성 RGB 채널을 기존과 같은 방식으로
+반올림한 뒤, 휘도를 직접 계산한다. 매 단계에서 임시 16진수 색 문자열을 만들고
+정규식 검증 및 정수 변환하는 비용을 제거한다. 글자색 휘도는 호출당 최대 32개만
+재사용한다. 기존 4.5 대비 기준, 검색 순서 및 첫 유효 투명도는 유지하며 정상
+범위를 벗어난 입력은 이전 계산 경로를 유지한다.
+
+로컬 Python에서 기존 함수와 직접 RGB 계산의 2,048개 무작위 색상/투명도 조합
+출력 일치를 확인했다. 7회 교차 측정 중앙값은 0.411→0.212초(약 1.94배).
+이는 재질 계산 함수의 합성 작업량이며 실제 앱 초기 로딩이나 GPU 렌더링은 아니다.
+
+```sh
+python3 -B -m unittest discover -s apps/native/tests -p test_core.py -v
+```
