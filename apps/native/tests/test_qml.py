@@ -155,6 +155,67 @@ class QmlTests(unittest.TestCase):
             self.assertGreaterEqual(self.item("filesTab0").width(), 48)
             self.assertFalse(self.warnings, self.warnings)
 
+    def test_files_reopen_closed_tab_fresh_scan_and_retry(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            folder = path / "작업"
+            folder.mkdir()
+            (folder / "old.txt").touch()
+            self.load("files", files_home=path)
+
+            def settled():
+                for _ in range(150):
+                    if not self.host.busy:
+                        break
+                    QTest.qWait(20)
+                self.assertFalse(self.host.busy)
+                QTest.qWait(50)
+
+            settled()
+            self.assertFalse(self.item("filesReopenTab").property("enabled"))
+            self.click("filesNewTab")
+            self.host.openDirectory(str(folder))
+            settled()
+            self.host.filterFiles("new", True)
+            self.host.setGridMode(True)
+            self.click("filesCloseTab")
+            (folder / "old.txt").unlink()
+            (folder / "new.txt").touch()
+            self.assertTrue(self.item("filesReopenTab").property("enabled"))
+            QTest.keyClick(self.window, Qt.Key.Key_T,
+                           Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier)
+            settled()
+            self.assertEqual(self.host.currentPath, str(folder))
+            self.assertEqual(self.host.searchQuery, "new")
+            self.assertTrue(self.host.showHidden)
+            self.assertTrue(self.host.gridMode)
+            self.assertTrue(self.host.canBack)
+            self.assertEqual([row["name"] for row in self.host.rows], ["new.txt"])
+            self.assertFalse(self.item("filesReopenTab").property("enabled"))
+
+            self.click("filesCloseTab")
+            (folder / "new.txt").unlink()
+            folder.rmdir()
+            self.click("filesReopenTab")
+            settled()
+            self.assertEqual(self.host.currentPath, tmp)
+            self.assertEqual(len(self.host.tabs), 1)
+            self.assertIn("복원하지 못했습니다", self.host.tabRestoreMessage)
+            self.assertTrue(self.host.canReopenTab)
+            folder.mkdir()
+            (folder / "new2.txt").touch()
+            self.click("filesReopenTab")
+            settled()
+            self.assertEqual(self.host.currentPath, str(folder))
+            self.assertEqual([row["name"] for row in self.host.rows], ["new2.txt"])
+            self.assertFalse(self.host.canReopenTab)
+            self.window.resize(320, 700)
+            QTest.qWait(50)
+            button = self.item("filesReopenTab")
+            self.assertGreaterEqual(button.width(), 48)
+            self.assertGreaterEqual(button.height(), 48)
+            self.assertFalse(self.warnings, self.warnings)
+
     def test_files_places_responsive_persistent_and_missing(self):
         from apps.native.files_places import PlacesStore
         with tempfile.TemporaryDirectory() as tmp:

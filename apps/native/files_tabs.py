@@ -4,6 +4,7 @@ from pathlib import Path
 
 MAX_TABS = 8
 MAX_HISTORY = 100
+MAX_CLOSED_TABS = MAX_TABS
 
 
 def empty_snapshot():
@@ -44,10 +45,24 @@ class BrowserTab:
         return previous != self.path
 
 
+@dataclass(frozen=True)
+class ClosedTab:
+    # Keep navigation metadata only; a closed tab must not retain rows or
+    # file identities. Reopening always requires a fresh directory scan.
+    index: int
+    path: str
+    back: tuple
+    forward: tuple
+    query: str
+    hidden: bool
+    grid: bool
+
+
 class BrowserTabs:
     def __init__(self):
         self.tabs = [BrowserTab()]
         self.index = 0
+        self._closed_tabs = []
 
     @property
     def active(self):
@@ -73,6 +88,27 @@ class BrowserTabs:
     def close_current(self):
         if len(self.tabs) == 1:
             return False
-        self.tabs.pop(self.index)
+        tab = self.tabs.pop(self.index)
+        if tab.path:
+            self._closed_tabs.append(ClosedTab(self.index, tab.path, tuple(tab.back),
+                                               tuple(tab.forward), tab.query, tab.hidden, tab.grid))
+            self._closed_tabs = self._closed_tabs[-MAX_CLOSED_TABS:]
         self.index = min(self.index, len(self.tabs) - 1)
+        return True
+
+    @property
+    def reopen_path(self):
+        if len(self.tabs) >= MAX_TABS or not self._closed_tabs:
+            return ''
+        return self._closed_tabs[-1].path
+
+    def reopen(self, snapshot):
+        path = self.reopen_path
+        if not path or snapshot['path'] != path:
+            return False
+        closed = self._closed_tabs.pop()
+        self.index = min(closed.index, len(self.tabs))
+        self.tabs.insert(self.index, BrowserTab(snapshot=snapshot, back=list(closed.back),
+                                              forward=list(closed.forward), query=closed.query,
+                                              hidden=closed.hidden, grid=closed.grid))
         return True

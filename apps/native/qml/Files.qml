@@ -192,6 +192,7 @@ MallowWindow {
     Shortcut { sequence: "F5"; enabled: !previewDialog.visible && !root.host.busy; onActivated: root.host.refreshFiles() }
     Shortcut { sequence: "Ctrl+T"; enabled: root.canChangeTabs && root.host.tabs.length < root.host.tabLimit && root.host.currentPath.length > 0; onActivated: root.host.newTab() }
     Shortcut { sequence: "Ctrl+W"; enabled: root.canChangeTabs && root.host.tabs.length > 1; onActivated: root.host.closeTab() }
+    Shortcut { sequence: "Ctrl+Shift+T"; enabled: root.canChangeTabs && root.host.canReopenTab; onActivated: root.host.reopenTab() }
     Shortcut { sequence: "Ctrl+Tab"; enabled: root.canChangeTabs && root.host.tabs.length > 1; onActivated: root.cycleTab(1) }
     Shortcut { sequence: "Ctrl+Shift+Tab"; enabled: root.canChangeTabs && root.host.tabs.length > 1; onActivated: root.cycleTab(-1) }
 
@@ -289,6 +290,14 @@ MallowWindow {
                 enabled: root.canChangeTabs && root.host.tabs.length > 1
                 onClicked: root.host.closeTab()
             }
+            MallowButton {
+                objectName: "filesReopenTab"
+                theme: root.theme
+                text: qsTr("탭 복원")
+                Accessible.name: qsTr("닫은 탐색 탭 복원 (Ctrl+Shift+T)")
+                enabled: root.canChangeTabs && root.host.canReopenTab
+                onClicked: root.host.reopenTab()
+            }
         }
         RowLayout {
             Layout.fillWidth: true
@@ -373,8 +382,8 @@ MallowWindow {
         MallowLabel {
             theme: root.theme
             objectName: "filesError"
-            visible: root.host.error.length > 0
-            text: root.host.error
+            visible: text.length > 0
+            text: root.host.tabRestoreMessage || root.host.error
             Accessible.role: Accessible.AlertMessage
             Layout.fillWidth: true
         }

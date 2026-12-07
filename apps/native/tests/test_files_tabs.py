@@ -73,3 +73,50 @@ class BrowserTabsTests(unittest.TestCase):
         tabs = BrowserTabs()
         self.assertFalse(tabs.new())
         self.assertEqual(len(tabs.tabs), 1)
+
+    def test_reopen_restores_navigation_with_fresh_snapshot(self):
+        self.tabs.new()
+        tab = self.tabs.active
+        tab.commit(snapshot('/work'), 'open')
+        tab.commit(snapshot('/render'), 'open')
+        tab.commit(snapshot('/work'), 'back')
+        tab.query, tab.hidden, tab.grid, tab.error = 'scene', True, True, 'stale'
+        self.assertTrue(self.tabs.close_current())
+        self.assertEqual(self.tabs.reopen_path, '/work')
+        fresh = snapshot('/work')
+        self.assertTrue(self.tabs.reopen(fresh))
+        restored = self.tabs.active
+        self.assertIs(restored.snapshot, fresh)
+        self.assertEqual((restored.back, restored.forward), (['/home'], ['/render']))
+        self.assertEqual((restored.query, restored.hidden, restored.grid, restored.error), ('scene', True, True, ''))
+        self.assertEqual(self.tabs.reopen_path, '')
+
+    def test_lifo_position_and_mismatched_scan(self):
+        self.tabs.new()
+        self.tabs.active.commit(snapshot('/a'), 'open')
+        self.tabs.new()
+        self.tabs.active.commit(snapshot('/b'), 'open')
+        self.tabs.select(1)
+        self.tabs.close_current()
+        self.tabs.close_current()
+        self.assertEqual(self.tabs.reopen_path, '/b')
+        self.assertFalse(self.tabs.reopen(snapshot('/different')))
+        self.assertEqual(self.tabs.active.path, '/home')
+        self.assertEqual(self.tabs.reopen_path, '/b')
+        self.assertTrue(self.tabs.reopen(snapshot('/b')))
+        self.assertTrue(self.tabs.reopen(snapshot('/a')))
+        self.assertEqual([tab.path for tab in self.tabs.tabs], ['/home', '/a', '/b'])
+
+    def test_bounded_closed_history_and_tab_limit(self):
+        for i in range(MAX_TABS + 2):
+            self.tabs.new()
+            self.tabs.active.commit(snapshot('/' + str(i)), 'open')
+            self.tabs.close_current()
+        for i in reversed(range(2, MAX_TABS + 2)):
+            if len(self.tabs.tabs) == MAX_TABS:
+                self.assertEqual(self.tabs.reopen_path, '')
+                self.assertFalse(self.tabs.reopen(snapshot('/' + str(i))))
+                break
+            self.assertEqual(self.tabs.reopen_path, '/' + str(i))
+            self.assertTrue(self.tabs.reopen(snapshot('/' + str(i))))
+        self.assertEqual(len(self.tabs._closed_tabs), 1)

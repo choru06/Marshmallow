@@ -23,6 +23,7 @@ class FilesHost(AppHost):
     activeTabChanged = Signal()
     viewChanged = Signal()
     openMessageChanged = Signal()
+    tabRestoreMessageChanged = Signal()
 
     def __init__(self, *args, files_home=None, favorites_path=None, **kwargs):
         super().__init__(*args, **kwargs)
@@ -35,6 +36,7 @@ class FilesHost(AppHost):
         self._action = ''
         self._open_target = ''
         self._open_message = ''
+        self._tab_restore_message = ''
         self._open_url = QDesktopServices.openUrl
         self._preview = {}
         self._preview_future = None
@@ -92,6 +94,7 @@ class FilesHost(AppHost):
         return not (self._closed or self.busy or self.previewBusy or self._preview_wanted)
 
     def _activate_tab(self):
+        self._set_tab_restore_message('')
         # Re-filter the cached snapshot; there is no new directory scan.
         self._rows = filter_rows(self._tab.snapshot['rows'], self._tab.query, self._tab.hidden, self._order)
         self.snapshotChanged.emit()
@@ -120,6 +123,32 @@ class FilesHost(AppHost):
         if not self._can_change_tabs() or not self._tabs.close_current():
             return False
         self._activate_tab()
+        return True
+
+    @Property(bool, notify=tabsChanged)
+    def canReopenTab(self):
+        return bool(self._tabs.reopen_path)
+
+    @Property(str, notify=tabRestoreMessageChanged)
+    def tabRestoreMessage(self):
+        return self._tab_restore_message
+
+    def _set_tab_restore_message(self, message):
+        if message != self._tab_restore_message:
+            self._tab_restore_message = message
+            self.tabRestoreMessageChanged.emit()
+
+    @Slot(result=bool)
+    def reopenTab(self):
+        if not self._can_change_tabs() or not self._tabs.reopen_path:
+            return False
+        # Reuse the navigation worker. Keep the current tab and selection
+        # intact until the closed path is successfully scanned.
+        self._action = 'reopen-tab'
+        self._future = self._pool.submit(scan_directory, self._tabs.reopen_path)
+        self._set_tab_restore_message('탭을 복원하는 중…')
+        self.busyChanged.emit()
+        self._poll.start()
         return True
 
     @Property('QVariantList', notify=placesChanged)
@@ -218,6 +247,7 @@ class FilesHost(AppHost):
         if self._closed or self.busy:
             return
         self.cancelPreview()
+        self._set_tab_restore_message('')
         self._set_open_message('')
         self._action = action
         self._future = self._pool.submit(scan_directory, path)
@@ -231,6 +261,18 @@ class FilesHost(AppHost):
             return
         future, self._future = self._future, None
         self._poll.stop()
+        if self._action == 'reopen-tab':
+            try:
+                if not self._tabs.reopen(future.result()):
+                    raise ValueError('closed folder path changed')
+            except (OSError, ValueError, RuntimeError):
+                self._set_tab_restore_message('탭을 복원하지 못했습니다. 폴더 위치와 접근 권한을 확인하세요.')
+            else:
+                self._set_open_message('')
+                self._activate_tab()
+                self._set_tab_restore_message('탭을 복원했습니다.')
+            self.busyChanged.emit()
+            return
         if self._action == 'open-file':
             self._finish_open(future)
             self.busyChanged.emit()
