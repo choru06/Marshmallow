@@ -25,7 +25,7 @@ class CopyTests(unittest.TestCase):
         self.cancel = Event()
 
     def copy(self):
-        copy_file(str(self.src), self.expected, str(self.dest), self.dest_id, self.cancel)
+        return copy_file(str(self.src), self.expected, str(self.dest), self.dest_id, self.cancel)
 
     def test_copy_preserves_content_and_source(self):
         self.copy()
@@ -121,3 +121,72 @@ class CopyTests(unittest.TestCase):
                 self.copy()
         self.assertEqual(list(self.dest.iterdir()), [])
         self.assertEqual(self.src.read_bytes(), b'new contents')
+
+    def test_copy_syncs_destination_after_publication_and_cleanup(self):
+        target = self.dest / self.src.name
+        real_sync = os.fsync
+        order = []
+
+        def sync(fd):
+            info = os.fstat(fd)
+            if directory_identity(info) == self.dest_id:
+                order.append('directory')
+                self.assertEqual(list(self.dest.iterdir()), [target])
+                self.assertEqual(target.read_bytes(), self.data)
+            else:
+                order.append('data')
+                self.assertFalse(target.exists())
+            real_sync(fd)
+
+        with patch('apps.native.files_copy.os.fsync', side_effect=sync):
+            self.assertTrue(self.copy())
+        self.assertEqual(order, ['data', 'directory'])
+        self.assertEqual(self.src.read_bytes(), self.data)
+
+    def test_data_sync_failure_does_not_publish(self):
+        with patch('apps.native.files_copy.os.fsync', side_effect=OSError(errno.EIO, 'data sync')):
+            with self.assertRaises(OSError) as caught:
+                self.copy()
+        self.assertEqual(caught.exception.errno, errno.EIO)
+        self.assertEqual(list(self.dest.iterdir()), [])
+        self.assertEqual(self.src.read_bytes(), self.data)
+
+    def test_directory_sync_failure_keeps_published_file_and_warns(self):
+        target = self.dest / self.src.name
+        real_sync = os.fsync
+
+        def sync(fd):
+            if directory_identity(os.fstat(fd)) == self.dest_id:
+                self.assertEqual(target.read_bytes(), self.data)
+                raise OSError(errno.EIO, 'directory sync')
+            real_sync(fd)
+
+        with patch('apps.native.files_copy.os.fsync', side_effect=sync) as synced:
+            self.assertIs(self.copy(), False)
+        self.assertEqual(synced.call_count, 2)
+        self.assertEqual(list(self.dest.iterdir()), [target])
+        self.assertEqual(self.src.read_bytes(), self.data)
+        with self.assertRaises(FileExistsError):
+            self.copy()
+
+    def test_cleanup_warning_still_attempts_destination_sync(self):
+        target = self.dest / self.src.name
+        real_sync = os.fsync
+        real_rmdir = os.rmdir
+        synced = []
+
+        def sync(fd):
+            synced.append(directory_identity(os.fstat(fd)) == self.dest_id)
+            real_sync(fd)
+
+        def rmdir(path, **kwargs):
+            if path.startswith('.mallow-copy-'):
+                raise OSError(errno.EIO, 'staging cleanup')
+            return real_rmdir(path, **kwargs)
+
+        with patch('apps.native.files_copy.os.fsync', side_effect=sync), \
+                patch('apps.native.files_copy.os.rmdir', side_effect=rmdir):
+            self.assertIs(self.copy(), False)
+        self.assertEqual(synced, [False, True])
+        self.assertEqual(target.read_bytes(), self.data)
+        self.assertEqual(self.src.read_bytes(), self.data)
