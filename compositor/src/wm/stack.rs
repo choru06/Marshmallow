@@ -4,7 +4,7 @@
 //! The stack is the single source of truth for z-order; the Smithay `Space`
 //! is re-synchronised from it after every change.
 
-use super::geometry::{DEFAULT_VIEWPORT_COLUMNS, MAX_AUTO_WINDOWS, MAX_VIEWPORT_COLUMNS};
+use super::geometry::{DEFAULT_VIEWPORT_COLUMNS, MAX_AUTO_WINDOWS, MAX_VIEWPORT_COLUMNS, ViewportWidth};
 
 #[derive(Debug, Clone)]
 struct Entry<T> {
@@ -12,6 +12,7 @@ struct Entry<T> {
     minimized: bool,
     workspace: u8,
     layout_order: u64,
+    viewport_width: ViewportWidth,
 }
 
 /// Numbered workspaces are available on demand; no windows are persisted.
@@ -137,6 +138,19 @@ impl<T: Clone + PartialEq> Stack<T> {
         Some(entries.into_iter().map(|entry| entry.item.clone()).collect())
     }
 
+    pub fn viewport_width(&self, item: &T) -> Option<ViewportWidth> {
+        self.position(item).map(|index| self.entries[index].viewport_width)
+    }
+
+    pub fn set_viewport_width(&mut self, item: &T, width: ViewportWidth) -> bool {
+        if !self.viewport_enabled() || !self.is_visible(item) { return false; }
+        let Some(index) = self.position(item) else { return false; };
+        let entry = &mut self.entries[index];
+        if entry.viewport_width == width { return false; }
+        entry.viewport_width = width;
+        true
+    }
+
     /// Exchange only stable layout slots, not focus/z-order or visibility.
     pub fn swap_layout_order(&mut self, first: &T, second: &T) -> bool {
         let (Some(a), Some(b)) = (self.position(first), self.position(second)) else { return false; };
@@ -213,6 +227,7 @@ impl<T: Clone + PartialEq> Stack<T> {
                 minimized: false,
                 workspace: self.active_workspace,
                 layout_order: self.next_layout_order,
+                viewport_width: ViewportWidth::default(),
             });
             self.next_layout_order = self.next_layout_order.saturating_add(1);
         }
@@ -370,6 +385,25 @@ mod tests {
 
     fn visible(stack: &Stack<u32>) -> Vec<u32> {
         stack.visible_bottom_to_top().copied().collect()
+    }
+
+    #[test]
+    fn width_preference_follows_window_through_reorder_and_restore() {
+        use super::ViewportWidth;
+        let mut stack = stack_of(&[1, 2, 3]);
+        stack.enable_viewport();
+        assert!(stack.set_viewport_width(&1, ViewportWidth::Wide));
+        assert!(!stack.set_viewport_width(&1, ViewportWidth::Wide));
+        assert!(stack.swap_layout_order(&1, &2));
+        assert_eq!(stack.layout_candidates(), Some(vec![2, 1, 3]));
+        assert_eq!(stack.viewport_width(&1), Some(ViewportWidth::Wide));
+        assert_eq!(stack.viewport_width(&2), Some(ViewportWidth::Normal));
+        stack.minimize(&1);
+        assert!(!stack.set_viewport_width(&1, ViewportWidth::Narrow));
+        stack.restore(&1);
+        stack.set_auto_layout(false);
+        stack.enable_viewport();
+        assert_eq!(stack.viewport_width(&1), Some(ViewportWidth::Wide));
     }
 
     #[test]

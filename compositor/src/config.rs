@@ -17,7 +17,7 @@ use smithay::input::keyboard::{
     Keysym, ModifiersState,
 };
 
-use crate::wm::{animation::{DEFAULT_VIEWPORT_ANIMATION_MS, MAX_VIEWPORT_ANIMATION_MS}, geometry::{FocusDirection, GridCell, SnapSide, ThirdSpan, TileMode, DEFAULT_VIEWPORT_COLUMNS, MAX_VIEWPORT_COLUMNS}, stack::WORKSPACE_COUNT};
+use crate::wm::{animation::{DEFAULT_VIEWPORT_ANIMATION_MS, MAX_VIEWPORT_ANIMATION_MS}, geometry::{FocusDirection, GridCell, SnapSide, ThirdSpan, TileMode, DEFAULT_VIEWPORT_COLUMNS, MAX_VIEWPORT_COLUMNS, ViewportWidth}, stack::WORKSPACE_COUNT};
 
 /// Something a keybinding can do.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,6 +46,7 @@ pub enum Action {
     ToggleViewport,
     FocusPage { next: bool },
     CycleViewportColumns,
+    SetViewportWidth(ViewportWidth),
 }
 
 impl Action {
@@ -102,6 +103,9 @@ impl Action {
             Action::FocusPage { next: false } => "focus-page-previous",
             Action::FocusPage { next: true } => "focus-page-next",
             Action::CycleViewportColumns => "cycle-viewport-columns",
+            Action::SetViewportWidth(ViewportWidth::Narrow) => "viewport-width-narrow",
+            Action::SetViewportWidth(ViewportWidth::Normal) => "viewport-width-normal",
+            Action::SetViewportWidth(ViewportWidth::Wide) => "viewport-width-wide",
             Action::Snap(SnapSide::Viewport(_)) => "internal-viewport",
             Action::Snap(SnapSide::Fill) => "snap-fill",
             Action::Snap(SnapSide::Grid(cell)) => return cell.action_name(),
@@ -395,6 +399,9 @@ fn parse_binding(raw: &RawBinding) -> Result<Binding, ConfigError> {
         "focus-page-previous" => Action::FocusPage { next: false },
         "focus-page-next" => Action::FocusPage { next: true },
         "cycle-viewport-columns" => Action::CycleViewportColumns,
+        "viewport-width-narrow" => Action::SetViewportWidth(ViewportWidth::Narrow),
+        "viewport-width-normal" => Action::SetViewportWidth(ViewportWidth::Normal),
+        "viewport-width-wide" => Action::SetViewportWidth(ViewportWidth::Wide),
         "snap-fill" => Action::Snap(SnapSide::Fill),
         "restore-floating" => Action::RestoreFloating,
         "spawn" if raw.command.is_empty() => return Err(error("spawn needs a non-empty command")),
@@ -496,7 +503,7 @@ pub fn find_binding<'a>(
 }
 
 fn default_bindings() -> Vec<Binding> {
-    let table: [(&str, Action); 52] = [
+    let table: [(&str, Action); 55] = [
         ("Super+Q", Action::CloseWindow),
         ("Super+Shift+E", Action::Quit),
         ("Super+Return", Action::Spawn(vec!["kitty".into()])),
@@ -548,6 +555,9 @@ fn default_bindings() -> Vec<Binding> {
         ("Super+Ctrl+Page_Up", Action::FocusPage { next: false }),
         ("Super+Ctrl+Page_Down", Action::FocusPage { next: true }),
         ("Super+Ctrl+V", Action::CycleViewportColumns),
+        ("Super+Ctrl+Shift+1", Action::SetViewportWidth(ViewportWidth::Narrow)),
+        ("Super+Ctrl+Shift+2", Action::SetViewportWidth(ViewportWidth::Normal)),
+        ("Super+Ctrl+Shift+3", Action::SetViewportWidth(ViewportWidth::Wide)),
         ("Super+Down", Action::RestoreFloating),
     ];
     let mut bindings: Vec<_> = table
@@ -650,6 +660,21 @@ mod tests {
         }
         assert!(lines.next().is_none());
         assert_eq!(binding_report(&parse("default_bindings = false").unwrap()), "keys\taction\n");
+    }
+
+    #[test]
+    fn viewport_width_actions_are_rebindable_and_reported() {
+        let config = Config::default();
+        for (keys, width, name) in [
+            ("Super+Ctrl+Shift+1", ViewportWidth::Narrow, "viewport-width-narrow"),
+            ("Super+Ctrl+Shift+2", ViewportWidth::Normal, "viewport-width-normal"),
+            ("Super+Ctrl+Shift+3", ViewportWidth::Wide, "viewport-width-wide"),
+        ] {
+            assert_eq!(action_for(&config, keys), Some(Action::SetViewportWidth(width)));
+            let custom = parse(&format!("default_bindings = false\n[[binding]]\nkeys = \"Alt+F1\"\naction = \"{name}\"")).unwrap();
+            assert_eq!(action_for(&custom, "Alt+F1"), Some(Action::SetViewportWidth(width)));
+            assert_eq!(binding_report(&custom), format!("keys\taction\nAlt+F1\t{name}\n"));
+        }
     }
 
     #[test]

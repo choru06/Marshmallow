@@ -236,11 +236,20 @@ impl GridCell {
 pub struct ViewportCell {
     page_delta: i8,
     cell: GridCell,
+    start: u8,
+    end: u8,
+    total: u8,
 }
 
 impl ViewportCell {
     pub fn offscreen(self) -> bool { self.page_delta != 0 }
-    pub fn same_slot(self, other: Self) -> bool { self.cell == other.cell }
+    pub fn same_slot(self, other: Self) -> bool {
+        self.cell == other.cell
+            && u16::from(self.start) * u16::from(other.total) == u16::from(other.start) * u16::from(self.total)
+            && u16::from(self.end) * u16::from(other.total) == u16::from(other.end) * u16::from(self.total)
+    }
+
+    pub fn columns(self) -> u8 { self.cell.columns }
 }
 
 /// Half-, quarter-, third-screen or grid placements within the usable area.
@@ -388,8 +397,15 @@ pub fn snap_rect(
     }
     if let SnapSide::Viewport(view) = side {
         let x = i64::from(usable.loc.x) + i64::from(view.page_delta) * i64::from(usable.size.w);
-        let area = Rectangle::new((i32::try_from(x).ok()?, usable.loc.y).into(), usable.size);
-        return snap_rect(area, SnapSide::Grid(view.cell), limits);
+        let start = x + i64::from(usable.size.w) * i64::from(view.start) / i64::from(view.total);
+        let end = x + i64::from(usable.size.w) * i64::from(view.end) / i64::from(view.total);
+        let width = i32::try_from(end - start).ok()?;
+        if width <= 0 { return None; }
+        let location = i32::try_from(start).ok()?;
+        i32::try_from(end).ok()?;
+        let size = limits.clamp(width, usable.size.h);
+        return (size.w == width && size.h == usable.size.h)
+            .then(|| Rectangle::new((location, usable.loc.y).into(), size));
     }
     if let SnapSide::Grid(cell) = side {
         let (x, width) = grid_axis(usable.loc.x, usable.size.w, cell.column, cell.columns)?;
@@ -524,26 +540,75 @@ pub fn auto_tile_plan(usable: Rectangle<i32, Logical>, limits: &[SizeLimits]) ->
 pub const MAX_VIEWPORT_COLUMNS: u8 = 3;
 pub const DEFAULT_VIEWPORT_COLUMNS: u8 = 2;
 
-pub fn viewport_plan(usable: Rectangle<i32, Logical>, limits: &[SizeLimits], focus: usize, preferred_columns: u8) -> Option<Vec<SnapSide>> {
-    if !(1..=MAX_VIEWPORT_COLUMNS).contains(&preferred_columns) { return None; }
+/// Per-window relative width, not an absolute percentage. Preferences remain
+/// attached to clients through reorder, minimization and workspace changes.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum ViewportWidth {
+    Narrow,
+    #[default]
+    Normal,
+    Wide,
+}
+
+impl ViewportWidth {
+    fn weight(self) -> u8 {
+        match self { Self::Narrow => 1, Self::Normal => 2, Self::Wide => 4 }
+    }
+}
+
+/// Strict fixed-density plan used for user edits: never silently discard
+/// preferences or change the page grouping to satisfy a resize request.
+pub fn viewport_exact_plan(usable: Rectangle<i32, Logical>, limits: &[SizeLimits], widths: &[ViewportWidth], focus: usize, columns: u8) -> Option<Vec<SnapSide>> {
+    if !(1..=MAX_VIEWPORT_COLUMNS).contains(&columns) || limits.len() != widths.len() { return None; }
     if limits.is_empty() { return Some(Vec::new()); }
     if limits.len() > MAX_AUTO_WINDOWS || focus >= limits.len() { return None; }
-    for per_page in (1..=usize::from(preferred_columns)).rev() {
-        let mut plan = Vec::with_capacity(limits.len());
-        for (index, limit) in limits.iter().enumerate() {
-            let page = index / per_page;
-            let count = (limits.len() - page * per_page).min(per_page);
+    let per_page = usize::from(columns);
+    let mut plan = Vec::with_capacity(limits.len());
+    for (page, group) in widths.chunks(per_page).enumerate() {
+        let total: u8 = group.iter().map(|width| width.weight()).sum();
+        let mut start = 0;
+        for (column, width) in group.iter().enumerate() {
+            let end = start + width.weight();
             let view = ViewportCell {
-                page_delta: (page as i8) - (focus / per_page) as i8,
-                cell: GridCell::new((index % per_page) as u8, count as u8, 0, 1)?,
+                page_delta: page as i8 - (focus / per_page) as i8,
+                cell: GridCell::new(column as u8, group.len() as u8, 0, 1)?,
+                start, end, total,
             };
             let side = SnapSide::Viewport(view);
-            if snap_rect(usable, side, *limit).is_none() { break; }
+            snap_rect(usable, side, limits[page * per_page + column])?;
             plan.push(side);
+            start = end;
         }
-        if plan.len() == limits.len() { return Some(plan); }
+    }
+    Some(plan)
+}
+
+/// Automatic reflow first honors weights, then uses equal widths at the same
+/// density, then fewer columns. Temporary fallback does not erase preferences.
+pub fn viewport_weighted_plan(usable: Rectangle<i32, Logical>, limits: &[SizeLimits], widths: &[ViewportWidth], focus: usize, preferred_columns: u8) -> Option<Vec<SnapSide>> {
+    if !(1..=MAX_VIEWPORT_COLUMNS).contains(&preferred_columns) || limits.len() != widths.len() || limits.len() > MAX_AUTO_WINDOWS { return None; }
+    let equal = vec![ViewportWidth::Normal; limits.len()];
+    for columns in (1..=preferred_columns).rev() {
+        if let Some(plan) = viewport_exact_plan(usable, limits, widths, focus, columns) { return Some(plan); }
+        if widths != equal.as_slice() {
+            if let Some(plan) = viewport_exact_plan(usable, limits, &equal, focus, columns) { return Some(plan); }
+        }
     }
     None
+}
+
+#[cfg(test)]
+pub fn viewport_plan(usable: Rectangle<i32, Logical>, limits: &[SizeLimits], focus: usize, preferred_columns: u8) -> Option<Vec<SnapSide>> {
+    if limits.len() > MAX_AUTO_WINDOWS { return None; }
+    viewport_weighted_plan(usable, limits, &vec![ViewportWidth::Normal; limits.len()], focus, preferred_columns)
+}
+
+/// Return the largest page density of the current plan.
+pub fn viewport_density(sides: &[SnapSide]) -> Option<u8> {
+    sides.iter().map(|side| match side {
+        SnapSide::Viewport(cell) => Some(cell.columns()),
+        _ => None,
+    }).collect::<Option<Vec<_>>>()?.into_iter().max()
 }
 
 /// Verify an adjacent-page translation without any change to cell sizes or
@@ -1013,6 +1078,42 @@ mod tests {
         }
         assert_eq!(auto_tile_plan(area, &limits).unwrap().len(), 5);
         assert_eq!(tile_plan(area, &limits[..1], TileMode::Balanced), None);
+    }
+
+    #[test]
+    fn weighted_viewport_partitions_odd_width_and_keeps_page_translation() {
+        let area = rect(-41, 20, 1001, 701);
+        let limits = [SizeLimits::default(); 5];
+        let widths = [ViewportWidth::Narrow, ViewportWidth::Normal, ViewportWidth::Wide,
+            ViewportWidth::Normal, ViewportWidth::Wide];
+        let plan = viewport_exact_plan(area, &limits, &widths, 0, 3).unwrap();
+        assert_eq!(viewport_density(&plan), Some(3));
+        let expected = [143, 286, 572];
+        let mut cursor = -41;
+        for (side, width) in plan.iter().zip(expected) {
+            let geometry = snap_rect(area, *side, SizeLimits::default()).unwrap();
+            assert_eq!(geometry, rect(cursor, 20, width, 701));
+            cursor += width;
+        }
+        assert_eq!(cursor, 960);
+        let next = viewport_exact_plan(area, &limits, &widths, 4, 3).unwrap();
+        assert_eq!(viewport_translation(&plan, &next, 1001), Some(1001));
+        assert_eq!(snap_rect(area, next[3], limits[3]).unwrap().size.w, 333);
+        assert_eq!(snap_rect(area, next[4], limits[4]).unwrap().size.w, 668);
+    }
+
+    #[test]
+    fn weighted_viewport_falls_back_to_equal_before_reducing_density() {
+        let area = rect(0, 0, 1000, 600);
+        let wide = SizeLimits { min: (400, 0).into(), max: (0, 0).into() };
+        let limits = [wide, SizeLimits::default()];
+        let widths = [ViewportWidth::Narrow, ViewportWidth::Wide];
+        assert!(viewport_exact_plan(area, &limits, &widths, 0, 2).is_none());
+        let plan = viewport_weighted_plan(area, &limits, &widths, 0, 2).unwrap();
+        assert_eq!(snap_rect(area, plan[0], limits[0]).unwrap().size.w, 500);
+        assert_eq!(viewport_density(&plan), Some(2));
+        assert!(viewport_weighted_plan(area, &limits, &widths[..1], 0, 2).is_none());
+        assert!(viewport_exact_plan(area, &limits, &widths, 0, 0).is_none());
     }
 
     #[test]

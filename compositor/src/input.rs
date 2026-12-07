@@ -159,7 +159,7 @@ impl State {
                 }
             }
             if let Action::SwapTile(direction) = &binding.action {
-                if state.tile_swap_targets(*direction).is_none() {
+                if !state.can_swap_tile(*direction) {
                     return FilterResult::Forward;
                 }
             }
@@ -170,6 +170,9 @@ impl State {
             }
             if let Action::FocusPage { next } = &binding.action {
                 if state.page_focus_target(*next).is_none() { return FilterResult::Forward; }
+            }
+            if let Action::SetViewportWidth(width) = &binding.action {
+                if state.viewport_width_target(*width).is_none() { return FilterResult::Forward; }
             }
             if binding.action == Action::CycleViewportColumns && !state.can_cycle_viewport_columns() {
                 return FilterResult::Forward;
@@ -264,6 +267,7 @@ impl State {
             Action::ToggleViewport => self.toggle_viewport(),
             Action::FocusPage { next } => self.focus_page(next),
             Action::CycleViewportColumns => self.cycle_viewport_columns(),
+            Action::SetViewportWidth(width) => self.set_viewport_width(width),
             Action::SwitchWorkspace(workspace) => { self.switch_workspace(workspace); }
             Action::MoveToWorkspace(workspace) => self.move_focused_to_workspace(workspace),
             Action::AdjacentWorkspace { next, move_window } => {

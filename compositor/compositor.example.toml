@@ -27,6 +27,8 @@ autostart = [
 # Super+Shift+V toggles paged horizontal tiling; Super+Ctrl+H/L changes focus/page.
 # Super+Ctrl+Page_Up/Page_Down jumps to the previous/next page.
 # Super+Ctrl+V cycles preferred page columns (1–3), per workspace.
+# Super+Ctrl+Shift+1/2/3 sets focused viewport window width weight (1/2/4).
+# Super+Alt+Shift+H/L swaps adjacent viewport windows, including across pages.
 # Super+Alt+Shift+H/J/K/L swaps the focused tile left/down/up/right.
 # Super+Ctrl+H/L focuses previous/next tile in stable layout order.
 # Custom grid action example: snap-grid-2-3-1-2 = column 2 of 3, row 1 of 2.

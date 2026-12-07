@@ -28,7 +28,7 @@ use crate::{
     state::State,
     wm::{
         focus::{choose_focus, FocusInputs, FocusTarget, Interactivity, LayerCandidate, LayerLevel},
-        geometry::{auto_tile_plan, directional_score, drag_snap_target, fit_size, keep_reachable, place_new_window, snap_rect, tile_plan, tile_swap_target, viewport_page_target, viewport_plan, viewport_translation, FocusDirection, MAX_VIEWPORT_COLUMNS, ViewportClip, PlacementMemory, SizeLimits, SnapSide, TileMode},
+        geometry::{auto_tile_plan, directional_score, drag_snap_target, fit_size, keep_reachable, place_new_window, snap_rect, tile_plan, tile_swap_target, viewport_page_target, viewport_density, viewport_exact_plan, viewport_weighted_plan, viewport_translation, ViewportWidth, FocusDirection, MAX_VIEWPORT_COLUMNS, ViewportClip, PlacementMemory, SizeLimits, SnapSide, TileMode},
         stack::DesktopChange,
     },
 };
@@ -487,6 +487,68 @@ impl State {
     /// Preflight the current stable plan and both target size hints before
     /// changing either slot. Ignore clients whose configure is still pending
     /// by using their compositor-owned placement, not committed buffer size.
+    /// Only edits a settled, mapped viewport; validate every target before
+    /// mutating the stable order or any stored preference.
+    fn viewport_edit_inputs(&self) -> Option<(Vec<Window>, Vec<SizeLimits>, Vec<ViewportWidth>, Vec<SnapSide>, usize, u8)> {
+        if !self.stack.viewport_enabled() || self.auto_layout_dirty || !self.can_toggle_auto_layout()
+            || self.viewport_offset() != 0 || self.viewport_swipe.is_some() { return None; }
+        let focused = self.focused_window()?;
+        let windows = self.stack.layout_candidates()?;
+        let source = windows.iter().position(|window| window == &focused)?;
+        if windows.iter().any(|window| window.toplevel().is_none()
+            || self.space.element_location(window).is_none()
+            || has_state(window, xdg_toplevel::State::Fullscreen)
+            || has_state(window, xdg_toplevel::State::Maximized)) { return None; }
+        let limits = windows.iter().map(window_size_limits).collect();
+        let widths = windows.iter().map(|window| self.stack.viewport_width(window)).collect::<Option<Vec<_>>>()?;
+        let sides = windows.iter().map(|window| with_extra(window, |extra| extra.placement.side())).collect::<Option<Vec<_>>>()?;
+        let density = viewport_density(&sides)?;
+        Some((windows, limits, widths, sides, source, density))
+    }
+
+    pub fn viewport_width_target(&self, width: ViewportWidth) -> Option<Window> {
+        let (windows, limits, mut widths, old, source, density) = self.viewport_edit_inputs()?;
+        if widths[source] == width { return None; }
+        widths[source] = width;
+        let area = self.usable_area();
+        let plan = viewport_exact_plan(area, &limits, &widths, source, density)?;
+        // Verify automatic reflow will preserve this edit rather than switch
+        // to the preferred but previously unavailable higher density.
+        if viewport_weighted_plan(area, &limits, &widths, source, self.stack.viewport_columns())? != plan { return None; }
+        if old.iter().zip(&plan).all(|(a,b)| snap_rect(area, *a, SizeLimits::default()) == snap_rect(area, *b, SizeLimits::default())) { return None; }
+        Some(windows[source].clone())
+    }
+
+    pub fn set_viewport_width(&mut self, width: ViewportWidth) {
+        if let Some(window) = self.viewport_width_target(width) {
+            if self.stack.set_viewport_width(&window, width) {
+                self.request_auto_layout();
+                self.refresh_auto_layout();
+            }
+        }
+    }
+
+    pub fn viewport_swap_target(&self, direction: FocusDirection) -> Option<(Window, Window)> {
+        let (windows, mut limits, mut widths, _, source, density) = self.viewport_edit_inputs()?;
+        let target = match direction {
+            FocusDirection::Left => source.checked_sub(1)?,
+            FocusDirection::Right => source.checked_add(1)?,
+            _ => return None,
+        };
+        let second = windows.get(target)?.clone();
+        limits.swap(source, target);
+        widths.swap(source, target);
+        let area = self.usable_area();
+        let plan = viewport_exact_plan(area, &limits, &widths, target, density)?;
+        if viewport_weighted_plan(area, &limits, &widths, target, self.stack.viewport_columns())? != plan { return None; }
+        Some((windows[source].clone(), second))
+    }
+
+    pub fn can_swap_tile(&self, direction: FocusDirection) -> bool {
+        if self.stack.viewport_enabled() { self.viewport_swap_target(direction).is_some() }
+        else { self.tile_swap_targets(direction).is_some() }
+    }
+
     pub fn tile_swap_targets(&self, direction: FocusDirection) -> Option<(Window, SnapSide, Window, SnapSide)> {
         if !self.stack.auto_layout_enabled() || self.stack.viewport_enabled() || self.auto_layout_dirty || !self.can_arrange_workspace() {
             return None;
@@ -510,6 +572,15 @@ impl State {
     }
 
     pub fn swap_tile(&mut self, direction: FocusDirection) {
+        if self.stack.viewport_enabled() {
+            if let Some((first, second)) = self.viewport_swap_target(direction) {
+                if self.stack.swap_layout_order(&first, &second) {
+                    self.request_auto_layout();
+                    self.refresh_auto_layout();
+                }
+            }
+            return;
+        }
         let Some((first, first_side, second, second_side)) = self.tile_swap_targets(direction) else { return; };
         if !self.stack.swap_layout_order(&first, &second) {
             return;
@@ -948,7 +1019,8 @@ impl State {
         }).collect();
         let plan = if self.stack.viewport_enabled() {
             let focus = self.focused_window().and_then(|focused| windows.iter().position(|window| window == &focused)).unwrap_or(0);
-            viewport_plan(self.usable_area(), &limits, focus, self.stack.viewport_columns())
+            let widths: Vec<_> = windows.iter().map(|window| self.stack.viewport_width(window).unwrap_or_default()).collect();
+            viewport_weighted_plan(self.usable_area(), &limits, &widths, focus, self.stack.viewport_columns())
         } else {
             auto_tile_plan(self.usable_area(), &limits)
         };
