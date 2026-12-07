@@ -28,7 +28,7 @@ use crate::{
     state::State,
     wm::{
         focus::{choose_focus, FocusInputs, FocusTarget, Interactivity, LayerCandidate, LayerLevel},
-        geometry::{auto_tile_plan, directional_score, drag_snap_target, fit_size, keep_reachable, place_new_window, snap_rect, tile_plan, tile_swap_target, viewport_page_range, viewport_page_target_at, viewport_weighted_plan, viewport_width_change, viewport_strip_plan, viewport_strip_width_change, strip_scroll_origin, strip_scroll_bounds, strip_swipe_target, strip_resize_plan, strip_swap_plan, strip_insert_plan, strip_drop_target, strip_drag_preview, strip_reorder_offsets, move_strip_item, StripResizePlan, viewport_translation, viewport_boundary, viewport_boundary_plan, ViewportBoundary, ViewportBoundaryPlan, ViewportWidthChange, DEFAULT_VIEWPORT_WEIGHT, FocusDirection, MAX_VIEWPORT_COLUMNS, ViewportClip, PlacementMemory, SizeLimits, SnapSide, TileMode},
+        geometry::{auto_tile_plan, directional_score, drag_snap_target, fit_size, keep_reachable, place_new_window, snap_rect, tile_plan, tile_swap_target, viewport_page_range, viewport_page_target_at, viewport_weighted_plan, viewport_width_change, viewport_strip_plan, viewport_strip_width_change, strip_scroll_origin, strip_scroll_bounds, strip_swipe_target, strip_resize_plan, strip_swap_plan, strip_insert_plan, strip_drop_target, strip_drag_preview, strip_reorder_offsets, strip_settle_offsets, StripDragPreview, move_strip_item, StripResizePlan, viewport_translation, viewport_boundary, viewport_boundary_plan, ViewportBoundary, ViewportBoundaryPlan, ViewportWidthChange, DEFAULT_VIEWPORT_WEIGHT, FocusDirection, MAX_VIEWPORT_COLUMNS, ViewportClip, PlacementMemory, SizeLimits, SnapSide, TileMode},
         stack::DesktopChange,
     },
 };
@@ -73,6 +73,32 @@ impl StripReorderDrag {
             self.source, target, self.columns, self.scroll.origin())?;
         Some((target, plan))
     }
+
+    fn preview_geometry(&self, target: usize) -> Option<StripDragPreview> {
+        let center = self.pointer.x - f64::from(self.area.loc.x) + self.center_from_pointer;
+        strip_drag_preview(self.area, &self.sides, self.source, target, self.scroll.offset(), center)
+    }
+
+    /// Capture the same visual positions as the scene, not the target
+    /// positions of in-flight neighbor animations.
+    fn visual_origins(&self) -> Option<Vec<i32>> {
+        let preview = self.drop_plan().and_then(|(target, _)| self.preview_geometry(target));
+        self.sides.iter().enumerate().map(|(index, &side)| {
+            if let Some(geometry) = preview {
+                if index == self.source { return Some(geometry.ghost_origin.x); }
+            }
+            let rect = snap_rect(self.area, side, self.limits[index])?;
+            let extra = if preview.is_some() { self.motion[index].offset() } else { 0 };
+            i32::try_from(i64::from(rect.loc.x) + i64::from(self.scroll.offset()) + i64::from(extra)).ok()
+        }).collect()
+    }
+}
+
+pub(crate) struct StripSettle {
+    workspace: u8,
+    area: Rectangle<i32, Logical>,
+    entries: Vec<(Window, SnapSide, SizeLimits, Option<crate::wm::animation::ViewportSlide>)>,
+    tick: std::time::Instant,
 }
 
 pub(crate) struct ViewportBoundaryDrag {
@@ -543,7 +569,7 @@ impl State {
     }
 
     fn viewport_width_target(&self, change: ViewportWidthChange) -> Option<(Window, u32, Vec<Window>, Vec<SnapSide>)> {
-        if !self.can_toggle_auto_layout() || self.viewport_slide.is_some() || self.viewport_swipe.is_some() {
+        if !self.can_toggle_auto_layout() || self.viewport_slide.is_some() || self.strip_settle.is_some() || self.viewport_swipe.is_some() {
             return None;
         }
         let (windows, sides, source) = self.viewport_focus_plan()?;
@@ -559,7 +585,7 @@ impl State {
 
     pub(crate) fn viewport_boundary_drag(&self, hit: &Window, point: Point<f64, Logical>) -> Option<ViewportBoundaryDrag> {
         if !self.config.viewport_boundary_resize || !self.can_toggle_auto_layout()
-            || self.viewport_slide.is_some() || self.viewport_swipe.is_some() { return None; }
+            || self.viewport_slide.is_some() || self.strip_settle.is_some() || self.viewport_swipe.is_some() { return None; }
         let (windows, sides, source) = self.viewport_focus_plan()?;
         let index = windows.iter().position(|window| window == hit)?;
         let area = self.usable_area();
@@ -690,7 +716,7 @@ impl State {
 
     pub(crate) fn begin_strip_reorder(&mut self, hit: &Window, point: Point<f64, Logical>) -> bool {
         if !self.config.strip_pointer_reorder || !self.stack.strip_enabled()
-            || !self.can_toggle_auto_layout() || self.viewport_slide.is_some()
+            || !self.can_toggle_auto_layout() || self.viewport_slide.is_some() || self.strip_settle.is_some()
             || self.viewport_swipe.is_some() || self.strip_reorder_drag.is_some() { return false; }
         let Some((windows, sides, source)) = self.viewport_focus_plan() else { return false; };
         // Only the focused tile may be dragged. A normal click still
@@ -781,27 +807,122 @@ impl State {
     }
 
     pub(crate) fn cancel_strip_reorder(&mut self) {
-        if self.strip_reorder_drag.take().is_some() { self.needs_redraw = true; }
+        let Some(drag) = self.strip_reorder_drag.take() else { return; };
+        self.needs_redraw = true;
+        if self.strip_reorder_valid(&drag) {
+            if let Some(origins) = drag.visual_origins() {
+                self.start_strip_settle(drag.windows, drag.sides, origins);
+            }
+        }
     }
 
     pub(crate) fn finish_strip_reorder(&mut self) {
         let Some(mut drag) = self.strip_reorder_drag.take() else { return; };
         self.needs_redraw = true;
         if !self.strip_reorder_valid(&drag) { return; }
-        let Some((target, plan)) = drag.drop_plan() else { return; };
+        let mut origins = drag.visual_origins();
+        let Some((target, plan)) = drag.drop_plan() else {
+            if let Some(origins) = origins {
+                self.start_strip_settle(drag.windows, drag.sides, origins);
+            }
+            return;
+        };
         if target != drag.source {
-            if !self.stack.move_layout_item(&drag.windows[drag.source], target) { return; }
+            if !self.stack.move_layout_item(&drag.windows[drag.source], target) {
+                if let Some(origins) = origins {
+                    self.start_strip_settle(drag.windows, drag.sides, origins);
+                }
+                return;
+            }
             move_strip_item(&mut drag.windows, drag.source, target);
+            if let Some(origins) = &mut origins { move_strip_item(origins, drag.source, target); }
         }
-        for (window, side) in drag.windows.into_iter().zip(plan) {
-            self.apply_snap(&window, side, None, false);
+        for (window, &side) in drag.windows.iter().zip(&plan) {
+            self.apply_snap(window, side, None, false);
         }
         self.sync_space();
+        if let Some(origins) = origins {
+            self.start_strip_settle(drag.windows, plan, origins);
+        }
+    }
+
+    fn start_strip_settle(&mut self, windows: Vec<Window>, sides: Vec<SnapSide>, origins: Vec<i32>) {
+        self.strip_settle = None;
+        let area = self.usable_area();
+        let Some(offsets) = strip_settle_offsets(area, &sides, &origins) else { return; };
+        if windows.len() != sides.len() { return; }
+        let entries: Vec<_> = windows.into_iter().zip(sides).zip(offsets).map(|((window, side), offset)| {
+            let limits = window_size_limits(&window);
+            let slide = crate::wm::animation::ViewportSlide::new(offset, self.config.viewport_animation_ms);
+            (window, side, limits, slide)
+        }).collect();
+        if entries.iter().all(|(_, _, _, slide)| slide.is_none()) { return; }
+        let settle = StripSettle { workspace: self.stack.active_workspace(), area, entries, tick: std::time::Instant::now() };
+        if self.strip_settle_valid(&settle) {
+            self.strip_settle = Some(settle);
+            self.needs_redraw = true;
+        }
+    }
+
+    fn strip_settle_valid(&self, settle: &StripSettle) -> bool {
+        !self.lock.is_locked() && !self.auto_layout_dirty && self.stack.strip_enabled()
+            && self.stack.active_workspace() == settle.workspace && self.usable_area() == settle.area
+            && !matches!(&self.focus, Some(FocusTarget::Layer(_) | FocusTarget::Lock(_)))
+            && self.top_fullscreen_window().is_none()
+            && self.stack.layout_candidates().is_some_and(|windows| {
+                windows.len() == settle.entries.len() && windows.iter().zip(&settle.entries).all(|(window, (expected, side, limits, _))| {
+                    window == expected && window.toplevel().is_some()
+                        && !has_state(window, xdg_toplevel::State::Maximized)
+                        && !has_state(window, xdg_toplevel::State::Fullscreen)
+                        && window_size_limits(window) == *limits
+                        && with_extra(window, |extra| extra.placement.side()) == Some(*side)
+                        && snap_rect(settle.area, *side, *limits).is_some_and(|rect| self.space.element_location(window) == Some(rect.loc))
+                })
+            })
+    }
+
+    /// Sample the same immutable offsets for rendering and input. Validate
+    /// before acquiring any output layer-map lock in hit_test.
+    pub(crate) fn strip_settle_render_offsets(&self) -> Vec<(Window, i32)> {
+        let Some(settle) = self.strip_settle.as_ref().filter(|settle| self.strip_settle_valid(settle)) else { return Vec::new(); };
+        settle.entries.iter().filter_map(|(window, _, _, slide)| {
+            let offset = slide.as_ref()?.offset();
+            (offset != 0).then(|| (window.clone(), offset))
+        }).collect()
+    }
+
+    pub(crate) fn advance_strip_settle(&mut self) {
+        let Some(mut settle) = self.strip_settle.take() else { return; };
+        if !self.strip_settle_valid(&settle) {
+            self.needs_redraw = true;
+            self.refresh_workspace_pointer();
+            return;
+        }
+        let now = std::time::Instant::now();
+        let delta = now.saturating_duration_since(settle.tick);
+        settle.tick = now;
+        // An implicit client grab needs stable surface-local coordinates.
+        if self.seat.get_pointer().is_some_and(|pointer| pointer.is_grabbed())
+            || self.seat.get_touch().is_some_and(|touch| touch.grab_start_data().is_some()) {
+            self.strip_settle = Some(settle);
+            return;
+        }
+        for (_, _, _, slide) in &mut settle.entries {
+            if let Some(active) = slide {
+                active.advance(delta);
+                if active.finished() { *slide = None; }
+            }
+        }
+        if settle.entries.iter().any(|(_, _, _, slide)| slide.is_some()) {
+            self.strip_settle = Some(settle);
+        }
+        self.needs_redraw = true;
+        self.refresh_workspace_pointer();
     }
 
     fn strip_swap_targets(&self, direction: FocusDirection) -> Option<(Vec<Window>, Vec<SnapSide>, usize, usize)> {
         if !self.stack.strip_enabled() || !self.can_toggle_auto_layout()
-            || self.viewport_slide.is_some() || self.viewport_swipe.is_some() { return None; }
+            || self.viewport_slide.is_some() || self.strip_settle.is_some() || self.viewport_swipe.is_some() { return None; }
         let (windows, sides, source) = self.viewport_focus_plan()?;
         if windows.iter().any(|window| window.toplevel().is_none()
             || has_state(window, xdg_toplevel::State::Fullscreen)
@@ -1042,8 +1163,7 @@ impl State {
         let drag = self.strip_reorder_drag.as_ref()?;
         if !self.strip_reorder_valid(drag) { return None; }
         let (target, _) = drag.drop_plan()?;
-        let center = drag.pointer.x - f64::from(drag.area.loc.x) + drag.center_from_pointer;
-        let geometry = strip_drag_preview(drag.area, &drag.sides, drag.source, target, drag.scroll.offset(), center)?;
+        let geometry = drag.preview_geometry(target)?;
         let offsets = drag.windows.iter().zip(&drag.motion)
             .filter_map(|(window, motion)| (motion.offset() != 0).then(|| (window.clone(), motion.offset())))
             .collect();
@@ -1159,7 +1279,7 @@ impl State {
         self.abort_viewport_swipe();
         // Reserve only an eligible three-finger sequence. A slide already
         // in progress must finish rather than jumping to another origin.
-        if fingers != 3 || !self.can_swipe_viewport() || self.viewport_slide.is_some() {
+        if fingers != 3 || !self.can_swipe_viewport() || self.viewport_slide.is_some() || self.strip_settle.is_some() {
             return;
         }
         let Some((_, sides, _)) = self.viewport_focus_plan() else { return; };
@@ -1257,10 +1377,13 @@ impl State {
 
     fn cancel_viewport_slide(&mut self) {
         self.viewport_slide_requested = false;
-        self.cancel_strip_reorder();
+        // Geometry, workspace and lock invalidations discard transient motion
+        // immediately; only a valid user cancellation can animate back.
+        let reorder = self.strip_reorder_drag.take().is_some();
+        let settle = self.strip_settle.take().is_some();
         let swipe = self.viewport_swipe.take().is_some();
         let slide = self.viewport_slide.take().is_some();
-        if swipe || slide { self.needs_redraw = true; }
+        if reorder || settle || swipe || slide { self.needs_redraw = true; }
     }
 
     /// Sample once per dispatch and share that offset between render and hit
@@ -1314,6 +1437,8 @@ impl State {
             return;
         }
         self.auto_layout_dirty = false;
+        let interrupted_settle = self.strip_settle.take().is_some();
+        if interrupted_settle { self.needs_redraw = true; }
         let interrupted_swipe = self.viewport_swipe.take().is_some();
         if interrupted_swipe { self.needs_redraw = true; }
         let animate = std::mem::take(&mut self.viewport_slide_requested);
@@ -1369,7 +1494,7 @@ impl State {
             changed |= self.apply_snap(&window, side, None, false);
         }
         if changed { self.sync_space(); }
-        if changed || interrupted_swipe || previous_offset != self.viewport_offset() {
+        if changed || interrupted_swipe || interrupted_settle || previous_offset != self.viewport_offset() {
             self.refresh_workspace_pointer();
         }
     }
@@ -1694,6 +1819,7 @@ impl State {
         let output_loc = self.output_geometry().loc;
         // Resolve the usable area before acquiring the layer-map guard.
         let usable = self.usable_area();
+        let settle_offsets = self.strip_settle_render_offsets();
         let map = layer_map_for_output(&self.output);
         let layer_hit = |layer: Layer| {
             let surface = map.layer_under(layer, point - output_loc.to_f64())?;
@@ -1710,7 +1836,8 @@ impl State {
                 })
         };
         let window_hit = |window: &Window| {
-            let offset = self.viewport_offset();
+            let extra = settle_offsets.iter().find(|(candidate, _)| candidate == window).map_or(0, |(_, offset)| *offset);
+            let offset = self.viewport_offset().checked_add(extra)?;
             if !viewport_clip(window, usable, offset).allows_point(point) { return None; }
             let mut location = self.space.element_location(window)?;
             location.x = location.x.checked_add(viewport_render_offset(window, offset))?;

@@ -57,6 +57,7 @@ pub struct Scene<'a> {
     pub space: &'a Space<Window>,
     pub usable: Rectangle<i32, Logical>,
     pub viewport_offset: i32,
+    pub(crate) strip_settle_offsets: Vec<(Window, i32)>,
     /// Visible windows bottom to top.
     pub windows: Vec<&'a Window>,
     /// The topmost window when it is fullscreen; drawn above the top layer.
@@ -220,7 +221,8 @@ where
     use crate::wm::geometry::ViewportClip;
     let extra = scene.strip_preview.as_ref().and_then(|(preview, _, _)| {
         preview.offsets.iter().find(|(candidate, _)| candidate == window).map(|(_, offset)| *offset)
-    }).unwrap_or(0);
+    }).unwrap_or_else(|| scene.strip_settle_offsets.iter()
+        .find(|(candidate, _)| candidate == window).map_or(0, |(_, offset)| *offset));
     let Some(offset) = scene.viewport_offset.checked_add(extra) else { return Vec::new(); };
     let clip = crate::shell::viewport_clip(window, scene.usable, offset);
     if clip == ViewportClip::Hidden { return Vec::new(); }
