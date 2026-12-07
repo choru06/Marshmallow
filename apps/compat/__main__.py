@@ -27,9 +27,12 @@ def main(argv=None):
     prefix = sub.add_parser("prefix", help="manage explicit private Wine environments")
     prefix_sub = prefix.add_subparsers(dest="prefix_action", required=True)
     prefix_sub.add_parser("list")
-    for action in ("create", "detail", "plan-init", "init"):
+    for action in ("create", "detail", "plan-init", "init", "engine"):
         prefix_sub.add_parser(action).add_argument("name")
-    wait = prefix_sub.add_parser("wait", help="bounded wait for system wineserver; never stop it")
+    bind = prefix_sub.add_parser("bind", help="bind an installed Wine bundle to an empty managed prefix")
+    bind.add_argument("name")
+    bind.add_argument("bin_dir")
+    wait = prefix_sub.add_parser("wait", help="bounded wait for selected wineserver; never stop it")
     wait.add_argument("name")
     wait.add_argument("--seconds", type=int, default=4)
     catalog = sub.add_parser("catalog", help="explicit local app registrations")
@@ -85,6 +88,10 @@ def main(argv=None):
                 result = manager.plan_init(args.name).public()
             elif action == "wait":
                 result = manager.wait(args.name, args.seconds)
+            elif action == "bind":
+                result = manager.bind(args.name, args.bin_dir)
+            elif action == "engine":
+                result = manager.engine(args.name)
             else:
                 result = manager.initialize(args.name)
             print(json.dumps(result, ensure_ascii=False, indent=2))
