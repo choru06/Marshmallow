@@ -155,6 +155,43 @@ class QmlTests(unittest.TestCase):
             self.assertGreaterEqual(self.item("filesTab0").width(), 48)
             self.assertFalse(self.warnings, self.warnings)
 
+    def test_files_refresh_keeps_selected_path_after_reorder_and_removal(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            (path / "a.txt").write_text("alpha")
+            selected = path / "c.txt"
+            selected.write_text("charlie")
+            self.load("files", files_home=path)
+            self.window.resize(640, 760)
+
+            def settled():
+                for _ in range(150):
+                    if not self.host.busy:
+                        break
+                    QTest.qWait(20)
+                self.assertFalse(self.host.busy)
+                QTest.qWait(50)
+
+            settled()
+            self.click("fileEntry1")
+            self.assertEqual(self.window.property("selectedPath"), str(selected))
+            (path / "b.txt").write_text("bravo")
+            self.click("filesRefresh")
+            settled()
+            self.assertEqual(self.window.property("selectedPath"), str(selected))
+            self.assertEqual(self.item("filesListing").property("currentIndex"), 2)
+
+            QTest.keyClick(self.window, Qt.Key.Key_F5)
+            settled()
+            self.assertEqual(self.window.property("selectedPath"), str(selected))
+
+            selected.unlink()
+            self.click("filesRefresh")
+            settled()
+            self.assertEqual(self.window.property("selectedPath"), "")
+            self.assertEqual(self.item("filesListing").property("currentIndex"), -1)
+            self.assertFalse(self.warnings, self.warnings)
+
     def test_files_places_responsive_persistent_and_missing(self):
         from apps.native.files_places import PlacesStore
         with tempfile.TemporaryDirectory() as tmp:
