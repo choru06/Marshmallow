@@ -808,7 +808,8 @@ impl State {
             && self.focused_window().is_some()
     }
 
-    pub fn begin_viewport_swipe(&mut self, fingers: u32, time: u32) {
+    pub fn begin_viewport_swipe(&mut self, device: String, fingers: u32, time: u32) {
+        if self.viewport_swipe.as_ref().is_some_and(|swipe| !swipe.owns_device(&device)) { return; }
         self.abort_viewport_swipe();
         // Reserve only an eligible three-finger sequence. A slide already
         // in progress must finish rather than jumping to another origin.
@@ -817,7 +818,7 @@ impl State {
         }
         let previous = self.page_focus_target(false).is_some();
         let next = self.page_focus_target(true).is_some();
-        self.viewport_swipe = crate::wm::gesture::ViewportSwipe::new(self.usable_area().size.w, previous, next, time);
+        self.viewport_swipe = crate::wm::gesture::ViewportSwipe::new(device, self.usable_area().size.w, previous, next, time);
     }
 
     pub fn update_viewport_swipe(&mut self, dx: f64, dy: f64, time: u32) {

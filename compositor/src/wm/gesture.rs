@@ -9,6 +9,7 @@ enum AxisLock {
 
 #[derive(Debug)]
 pub struct ViewportSwipe {
+    device: String,
     width: f64,
     previous: bool,
     next: bool,
@@ -20,11 +21,13 @@ pub struct ViewportSwipe {
 }
 
 impl ViewportSwipe {
-    pub fn new(width: i32, previous: bool, next: bool, time: u32) -> Option<Self> {
+    pub fn new(device: String, width: i32, previous: bool, next: bool, time: u32) -> Option<Self> {
         if width <= 0 || !(previous || next) { return None; }
-        Some(Self { width: f64::from(width), previous, next, dx: 0.0, dy: 0.0,
+        Some(Self { device, width: f64::from(width), previous, next, dx: 0.0, dy: 0.0,
             velocity: 0.0, last_time: time, axis: AxisLock::Pending })
     }
+
+    pub fn owns_device(&self, device: &str) -> bool { self.device == device }
 
     pub fn update(&mut self, dx: f64, dy: f64, time: u32) {
         if !dx.is_finite() || !dy.is_finite() || self.axis == AxisLock::Rejected { return; }
@@ -80,14 +83,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn swipe_identity_does_not_accept_other_device_events() {
+        let swipe = ViewportSwipe::new("touchpad-a".into(), 1000, true, true, 0).unwrap();
+        assert!(swipe.owns_device("touchpad-a"));
+        assert!(!swipe.owns_device("touchpad-b"));
+    }
+
+    #[test]
     fn horizontal_lock_rejects_vertical_diagonal_and_small_motion() {
         for (dx, dy) in [(1.0, 1.0), (10.0, 40.0), (50.0, 50.0)] {
-            let mut swipe = ViewportSwipe::new(1000, true, true, 0).unwrap();
+            let mut swipe = ViewportSwipe::new("test".into(), 1000, true, true, 0).unwrap();
             swipe.update(dx, dy, 20);
             assert_eq!(swipe.offset(), 0);
             assert_eq!(swipe.target(false, 20), None);
         }
-        let mut swipe = ViewportSwipe::new(1000, true, true, 0).unwrap();
+        let mut swipe = ViewportSwipe::new("test".into(), 1000, true, true, 0).unwrap();
         swipe.update(20.0, 3.0, 20);
         swipe.update(200.0, 300.0, 80);
         assert_eq!(swipe.offset(), 220);
@@ -96,9 +106,9 @@ mod tests {
 
     #[test]
     fn swipe_clamps_to_adjacent_page_and_cancels_at_edges() {
-        assert!(ViewportSwipe::new(0, true, true, 0).is_none());
-        assert!(ViewportSwipe::new(1000, false, false, 0).is_none());
-        let mut swipe = ViewportSwipe::new(1000, false, true, 0).unwrap();
+        assert!(ViewportSwipe::new("test".into(), 0, true, true, 0).is_none());
+        assert!(ViewportSwipe::new("test".into(), 1000, false, false, 0).is_none());
+        let mut swipe = ViewportSwipe::new("test".into(), 1000, false, true, 0).unwrap();
         swipe.update(300.0, 0.0, 20);
         assert_eq!(swipe.offset(), 0);
         assert_eq!(swipe.target(false, 20), None);
@@ -112,14 +122,14 @@ mod tests {
 
     #[test]
     fn fast_flick_settles_but_stale_velocity_or_reversal_does_not() {
-        let mut swipe = ViewportSwipe::new(1000, true, true, u32::MAX - 9).unwrap();
+        let mut swipe = ViewportSwipe::new("test".into(), 1000, true, true, u32::MAX - 9).unwrap();
         swipe.update(-60.0, 0.0, 10);
         assert_eq!(swipe.target(false, 20), Some(true));
         assert_eq!(swipe.target(false, 150), None);
         swipe.update(30.0, 0.0, 30);
         assert_eq!(swipe.offset(), -30);
         assert_eq!(swipe.target(false, 30), None);
-        let mut slow = ViewportSwipe::new(1000, true, true, 0).unwrap();
+        let mut slow = ViewportSwipe::new("test".into(), 1000, true, true, 0).unwrap();
         slow.update(-100.0, 0.0, 200);
         assert_eq!(slow.target(false, 200), None);
         slow.update(-80.0, 0.0, 400);

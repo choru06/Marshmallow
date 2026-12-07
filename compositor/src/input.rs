@@ -6,7 +6,7 @@
 
 use smithay::{
     backend::input::{
-        AbsolutePositionEvent, Axis, AxisSource, ButtonState, Event, InputBackend, InputEvent,
+        AbsolutePositionEvent, Axis, AxisSource, ButtonState, Device, Event, InputBackend, InputEvent,
         GestureBeginEvent, GestureEndEvent, GestureSwipeUpdateEvent,
         KeyState, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent, TouchEvent,
     },
@@ -53,10 +53,22 @@ impl State {
                 self.abort_viewport_swipe();
                 self.on_pointer_axis::<B>(&event);
             }
-            InputEvent::GestureSwipeBegin { event } => self.begin_viewport_swipe(event.fingers(), event.time_msec()),
-            InputEvent::GestureSwipeUpdate { event } => self.update_viewport_swipe(event.delta_x(), event.delta_y(), event.time_msec()),
-            InputEvent::GestureSwipeEnd { event } => self.end_viewport_swipe(event.cancelled(), event.time_msec()),
-            InputEvent::DeviceRemoved { .. } => self.abort_viewport_swipe(),
+            InputEvent::GestureSwipeBegin { event } => self.begin_viewport_swipe(event.device().id(), event.fingers(), event.time_msec()),
+            InputEvent::GestureSwipeUpdate { event } => {
+                if self.viewport_swipe.as_ref().is_some_and(|swipe| swipe.owns_device(&event.device().id())) {
+                    self.update_viewport_swipe(event.delta_x(), event.delta_y(), event.time_msec());
+                }
+            }
+            InputEvent::GestureSwipeEnd { event } => {
+                if self.viewport_swipe.as_ref().is_some_and(|swipe| swipe.owns_device(&event.device().id())) {
+                    self.end_viewport_swipe(event.cancelled(), event.time_msec());
+                }
+            }
+            InputEvent::DeviceRemoved { device } => {
+                if self.viewport_swipe.as_ref().is_some_and(|swipe| swipe.owns_device(&device.id())) {
+                    self.abort_viewport_swipe();
+                }
+            }
             InputEvent::TouchDown { event } => {
                 self.abort_viewport_swipe();
                 let output = self.output_geometry();
