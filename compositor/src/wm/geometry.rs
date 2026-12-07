@@ -289,6 +289,7 @@ pub enum ViewportClip {
 }
 
 impl ViewportClip {
+    #[cfg(test)]
     pub fn for_side(usable: Rectangle<i32, Logical>, side: Option<SnapSide>) -> Self {
         Self::for_side_at_offset(usable, side, 0)
     }
