@@ -178,6 +178,8 @@ pub fn register(state: &mut State, event_loop: WinitEventLoop, handle: &LoopHand
                 let was_drawable = backend.drawable;
                 backend.drawable = drawable_size(size, scale_factor);
                 if !backend.drawable {
+                    // No visible gallery while the host is minimized.
+                    state.close_overview();
                     // Host minimization/resize may transiently report 0x0.
                     // Keep the last valid logical layout; never advertise an
                     // invalid wl_output mode or spin on an unusable EGL target.

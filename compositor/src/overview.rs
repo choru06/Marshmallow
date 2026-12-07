@@ -193,6 +193,10 @@ impl State {
     pub fn step_overview(&mut self, reverse: bool, page: bool) {
         self.validate_overview();
         if let Some(view) = &mut self.overview {
+            // A keyboard/page action must not commit a pointer/touch press
+            // captured on an earlier page. Still consume its matching release.
+            self.overview_pointer_press = None;
+            self.overview_touch_press = None;
             if page { view.step_page(reverse); } else { view.step(reverse); }
             self.needs_redraw = true;
         }

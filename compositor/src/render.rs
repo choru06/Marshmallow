@@ -240,6 +240,26 @@ fn gallery_solid<R: Renderer + ImportAll>(
     }
 }
 
+/// Compute the destination translation for a uniformly scaled thumbnail.
+/// Do not enlarge small windows. Reject degenerate/sub-pixel geometry and
+/// unrepresentable translations rather than panicking on client coordinates.
+fn fit_thumbnail(
+    source: Rectangle<i32, Physical>,
+    target: Rectangle<i32, Physical>,
+) -> Option<(f64, Point<i32, Physical>)> {
+    if source.size.w <= 0 || source.size.h <= 0 || target.size.w <= 0 || target.size.h <= 0 {
+        return None;
+    }
+    let factor = (f64::from(target.size.w) / f64::from(source.size.w))
+        .min(f64::from(target.size.h) / f64::from(source.size.h)).min(1.0);
+    let width = (f64::from(source.size.w) * factor).round() as i32;
+    let height = (f64::from(source.size.h) * factor).round() as i32;
+    if width == 0 || height == 0 { return None; }
+    let dx = i64::from(target.loc.x) + i64::from((target.size.w - width) / 2) - i64::from(source.loc.x);
+    let dy = i64::from(target.loc.y) + i64::from((target.size.h - height) / 2) - i64::from(source.loc.y);
+    Some((factor, (i32::try_from(dx).ok()?, i32::try_from(dy).ok()?).into()))
+}
+
 fn overview_elements<R>(
     renderer: &mut R, scene: &Scene<'_>, view: &crate::overview::Overview<Window>,
     paint: &OverviewPaint, scale: Scale<f64>,
@@ -260,17 +280,14 @@ where R: Renderer + ImportAll, R::TextureId: Clone + Texture + 'static {
             (card.size.w - 2 * inset, card.size.h - 2 * inset).into(),
         );
         let window = &view.windows[*index];
-        if let Some(source) = scene.space.element_geometry(window) {
+        if let Some(source) = scene.space.element_geometry(window).filter(|source| {
+            source.loc.x.checked_add(source.size.w).is_some() &&
+                source.loc.y.checked_add(source.size.h).is_some()
+        }) {
             let source = preview_physical_rect(source, scale);
             let target = preview_physical_rect(inner, scale);
-            if source.size.w > 0 && source.size.h > 0 && target.size.w > 0 && target.size.h > 0 {
-                // Fit without stretching or enlarging. Relocate the complete
-                // window tree around the source geometry, then crop to its card.
-                let factor = (f64::from(target.size.w) / f64::from(source.size.w))
-                    .min(f64::from(target.size.h) / f64::from(source.size.h)).min(1.0);
-                let width = (f64::from(source.size.w) * factor).round() as i32;
-                let height = (f64::from(source.size.h) * factor).round() as i32;
-                let offset = target.loc + Point::from(((target.size.w - width) / 2, (target.size.h - height) / 2)) - source.loc;
+            if let Some((factor, offset)) = fit_thumbnail(source, target) {
+                // Relocate the complete window tree, then crop to its card.
                 for element in window_elements(renderer, scene.space, window, scale) {
                     let scaled = RescaleRenderElement::from_element(element, source.loc, factor);
                     let moved = RelocateRenderElement::from_element(scaled, offset, Relocate::Relative);
@@ -282,7 +299,7 @@ where R: Renderer + ImportAll, R::TextureId: Clone + Texture + 'static {
         }
         gallery_solid(&mut elements, &paint.ids[slot * 3 + 2], inner, scale, card_bg);
         let active = *index == view.selected;
-        gallery_solid(&mut elements, &paint.ids[slot * 3 + usize::from(active)], *card, scale, if active { selected } else { muted });
+        gallery_solid(&mut elements, &paint.ids[slot * 3 + if active { 1 } else { 0 }], *card, scale, if active { selected } else { muted });
     }
 
     for (index, rect, left, enabled) in [
@@ -527,6 +544,29 @@ fn write_png(path: &Path, size: Size<i32, Physical>, rgba: &[u8]) -> Result<(), 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overview_thumbnail_fits_and_centers_without_upscaling() {
+        let source = Rectangle::new((-100, 75).into(), (1200, 600).into());
+        let target = Rectangle::new((50, 80).into(), (300, 200).into());
+        let (factor, offset) = fit_thumbnail(source, target).unwrap();
+        assert_eq!(factor, 0.25);
+        assert_eq!(source.loc + offset, (50, 105).into());
+        let small = Rectangle::new((0, 0).into(), (40, 50).into());
+        let (factor, offset) = fit_thumbnail(small, target).unwrap();
+        assert_eq!(factor, 1.0);
+        assert_eq!(offset, (180, 155).into());
+    }
+
+    #[test]
+    fn overview_rejects_degenerate_and_unrepresentable_thumbnail_geometry() {
+        let target = Rectangle::new((0, 0).into(), (100, 100).into());
+        for size in [(0, 100), (100, 0), (1, i32::MAX), (-1, 100)] {
+            assert!(fit_thumbnail(Rectangle::new((0, 0).into(), size.into()), target).is_none());
+        }
+        let source = Rectangle::new((i32::MIN, 0).into(), (100, 100).into());
+        assert!(fit_thumbnail(source, target).is_none());
+    }
 
     #[test]
     fn preview_pieces_partition_target_without_overlap() {

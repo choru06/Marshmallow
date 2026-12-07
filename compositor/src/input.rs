@@ -53,10 +53,11 @@ impl State {
                 let location = event.position_transformed(output.size) + output.loc.to_f64();
                 let slot = event.slot();
                 if self.overview.is_some() || !self.overview_touches.is_empty() {
-                    if self.overview_touches.is_empty() {
+                    if self.overview_touches.is_empty() && self.overview_buttons.is_empty() {
                         self.overview_touch_press = Some((slot, self.overview_hit(location)));
                     } else {
-                        self.overview_touch_press = None; // multi-touch is not a click
+                        self.overview_pointer_press = None;
+                        self.overview_touch_press = None; // multi-touch or mixed input is not a click
                     }
                     if !self.overview_touches.contains(&slot) { self.overview_touches.push(slot); }
                     return;
@@ -314,10 +315,11 @@ impl State {
         }
         if self.overview.is_some() || !self.overview_buttons.is_empty() {
             if button_state == ButtonState::Pressed {
-                if self.overview_buttons.is_empty() && button == BTN_LEFT {
+                if self.overview_buttons.is_empty() && self.overview_touches.is_empty() && button == BTN_LEFT {
                     self.overview_pointer_press = Some((button, self.overview_hit(pointer.current_location())));
                 } else {
                     self.overview_pointer_press = None;
+                    self.overview_touch_press = None;
                 }
                 if !self.overview_buttons.contains(&button) { self.overview_buttons.push(button); }
             }

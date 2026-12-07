@@ -441,6 +441,7 @@ impl State {
 
     /// The output changed size.
     pub fn output_layout_changed(&mut self) {
+        self.close_overview();
         layer_map_for_output(&self.output).arrange();
         if let Some(surface) = &self.lock_surface {
             self.configure_lock_surface(surface);
