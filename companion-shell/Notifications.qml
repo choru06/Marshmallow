@@ -257,9 +257,11 @@ Item {
                 font.pixelSize: page.theme.typeScale.caption
                 Accessible.role: Accessible.StaticText
             }
-            RowLayout {
+            GridLayout {
                 Layout.fillWidth: true
-                spacing: 6
+                columns: timedQuietPanel.choosingDuration ? (width >= 210 ? 4 : 2) : 1
+                columnSpacing: 6
+                rowSpacing: 6
                 TouchButton {
                     objectName: "notificationQuiet15"
                     theme: page.theme
@@ -308,6 +310,21 @@ Item {
                     onClicked: {
                         if (page.timedQuietActive) page.center.stopTemporaryQuiet();
                         else if (timedQuietPanel.choosingDuration) page.center.startTemporaryQuiet(60);
+                    }
+                }
+                TouchButton {
+                    objectName: "notificationQuiet120"
+                    theme: page.theme
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: 1
+                    baseHeight: 48
+                    visible: timedQuietPanel.choosingDuration
+                    text: "2시간"
+                    label: "2시간 방해 금지"
+                    onClicked: {
+                        if (!timedQuietPanel.choosingDuration) return;
+                        if (activeFocus) timedQuietButton.forceActiveFocus(Qt.TabFocusReason);
+                        page.center.startTemporaryQuiet(120);
                     }
                 }
             }
