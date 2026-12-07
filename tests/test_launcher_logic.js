@@ -675,7 +675,7 @@ test('Korean typo recovery ranks a whole name before a word and remains bounded'
 });
 
 test('network address information is discoverable without a Wi-Fi capability', () => {
-    for (const query of ['IP 주소', 'ip address', 'IPv6', '유선 연결', '네트워크 정보']) {
+    for (const query of ['IP 주소', 'ip address', 'IPv6', '유선 연결', '네트워크 정보', '기본 게이트웨이', 'DNS', 'default gateway', 'DNS 서버']) {
         const found = logic.settingMatches(query, {}).find(entry => entry.id === 'network-addresses');
         assert.ok(found, query);
         assert.equal(logic.settingFocusTarget(found), 'networkInfoToggle');
