@@ -98,6 +98,22 @@ class VMTests(unittest.TestCase):
                 execute_vm(plan)
             run.assert_called_once()
 
+    def test_managed_execution_inherits_only_explicit_qmp_listener(self):
+        from apps.compat.qmp import open_channel, monitor_options
+        plan = self.plan()
+        client, listener = open_channel()
+        with client, listener, patch("apps.compat.vm.os.geteuid", return_value=1000), patch(
+                "apps.compat.vm.subprocess.run") as run:
+            run.return_value.returncode = 0
+            self.assertEqual(execute_vm(plan, monitor_fd=listener.fileno()), 0)
+            argv = run.call_args.args[0]
+            for arg in monitor_options(listener.fileno()):
+                self.assertIn(arg, argv)
+            self.assertIn(listener.fileno(), run.call_args.kwargs["pass_fds"])
+            with self.assertRaises(ValueError):
+                execute_vm(plan, monitor_fd=client.fileno())
+            run.assert_called_once()
+
     def test_writable_disk_cooperative_lock_refuses_second_invocation(self):
         plan = self.plan()
         with self.disk.open("r+b") as locked:

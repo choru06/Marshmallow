@@ -57,9 +57,10 @@ class QMPClient:
     A failed command may have been applied: close the channel, never retry.
     Only the caller's worker uses action().
     """
-    def __init__(self, channel, timeout=3.0):
+    def __init__(self, channel, timeout=3.0, startup_timeout=None):
         self.channel = channel
         self.timeout = timeout
+        self.startup_timeout = timeout if startup_timeout is None else startup_timeout
         self.closed = False
         self.ready = False
         self.sequence = 0
@@ -123,7 +124,7 @@ class QMPClient:
             raise QMPError("허용되지 않은 가상 머신 제어 요청입니다.")
         if self.closed:
             raise QMPError("QMP 제어 연결이 종료되었습니다. 게스트 상태는 알 수 없습니다.")
-        deadline = time.monotonic() + self.timeout
+        deadline = time.monotonic() + (self.timeout if self.ready else self.startup_timeout)
         try:
             if not self.ready:
                 greeting = self.message(deadline)

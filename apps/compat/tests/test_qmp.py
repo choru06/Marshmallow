@@ -3,6 +3,9 @@ import json
 import socket
 import threading
 import unittest
+import subprocess
+import sys
+from pathlib import Path
 
 from apps.compat.qmp import QMPClient, QMPError, open_channel, monitor_options
 
@@ -42,6 +45,7 @@ class QMPTests(unittest.TestCase):
     def test_only_inherited_unix_listener_and_fixed_monitor(self):
         client, listener = open_channel()
         with client, listener:
+            self.assertFalse(Path(listener.getsockname()).exists())
             self.assertEqual(monitor_options(listener.fileno()),
                 ("-chardev", f"socket,id=mallowqmp,fd={listener.fileno()},server=on,wait=off",
                  "-mon", "chardev=mallowqmp,mode=control"))
@@ -53,7 +57,7 @@ class QMPTests(unittest.TestCase):
             for expected, value in (("query-status", {"running": True, "status": "running"}),
                                     ("stop", {}), ("query-status", {"running": False, "status": "paused"}),
                                     ("cont", {}), ("query-status", {"running": True, "status": "running"}),
-                                    ("system_powerdown", {})):
+                                    ("system_reset", {}), ("system_powerdown", {})):
                 req = receive()
                 self.assertEqual(req["execute"], expected)
                 peer.sendall(b'{"event":"RESUME"}\r\n')
@@ -62,7 +66,35 @@ class QMPTests(unittest.TestCase):
         self.assertEqual(qmp.action("status")["status"], "running")
         self.assertEqual(qmp.action("pause")["status"], "paused")
         self.assertEqual(qmp.action("resume")["status"], "running")
+        self.assertEqual(qmp.action("reset"), {"status": "reset-requested"})
         self.assertEqual(qmp.action("shutdown"), {"status": "shutdown-requested"})
+
+    def test_inherited_listener_survives_unlink_and_parent_close(self):
+        client, listener = open_channel()
+        fd = listener.fileno()
+        program = """
+import json, socket, sys
+with socket.socket(fileno=int(sys.argv[1])) as server:
+    with server.accept()[0] as peer, peer.makefile("rb") as stream:
+        peer.sendall(b'{"QMP":{}}\\r\\n')
+        for value in ({}, {"running": True, "status": "running"}):
+            request = json.loads(stream.readline())
+            peer.sendall(json.dumps({"return": value, "id": request["id"]}).encode()+b"\\r\\n")
+        # GUI detachment is EOF, not a signal/termination request.
+        sys.exit(0 if peer.recv(1) == b"" else 4)
+"""
+        with client, listener:
+            process = subprocess.Popen([sys.executable, "-c", program, str(fd)], pass_fds=(fd,))
+            try:
+                listener.close()
+                qmp = QMPClient(client, timeout=2)
+                self.assertEqual(qmp.action("status")["status"], "running")
+                qmp.close()
+                self.assertEqual(process.wait(timeout=3), 0)
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                    process.wait(timeout=3)
 
     def test_arbitrary_command_rejected_before_io(self):
         client, listener = open_channel()

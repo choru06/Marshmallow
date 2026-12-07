@@ -236,6 +236,72 @@ class QmlTests(unittest.TestCase):
                 QTest.qWait(100)
             self.assertFalse(self.warnings, self.warnings)
 
+    def test_compat_vm_controls_require_running_owned_session(self):
+        from unittest.mock import patch
+        from apps.compat.catalog import Catalog
+        from apps.compat.vm import make_vm_plan
+        from apps.compat.vm_profiles import VMProfiles
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            binary = root / "qemu"
+            binary.write_bytes(b"fixture")
+            binary.chmod(0o700)
+            iso = root / "boot.iso"
+            iso.write_bytes(bytes(4096))
+            self.load("compat", compat_store=Catalog(root / "registry"))
+            self.window.resize(480, 760)
+
+            def settled():
+                for _ in range(150):
+                    if not self.host.busy:
+                        break
+                    QTest.qWait(20)
+                self.assertFalse(self.host.busy)
+                QTest.qWait(40)
+
+            settled()
+            self.assertFalse(self.host.controlVM("status"))
+            with patch("apps.native.compat_host.VMProfiles", return_value=VMProfiles(root / "profiles")), patch(
+                    "apps.native.compat_host.vm_status", return_value={"status": "command-found",
+                        "kvm": "unavailable"}), patch(
+                    "apps.native.compat_host.make_vm_plan", side_effect=lambda req: make_vm_plan(
+                        req, lookup=lambda _: str(binary), machine="x86_64", kvm_check=lambda: False)), patch(
+                    "apps.native.compat_host.start_vm") as start:
+                managed = start.return_value
+                managed.poll.return_value = None
+                managed.control.side_effect = lambda action: {
+                    "status": {"status": "running", "running": True},
+                    "pause": {"status": "paused", "running": False},
+                    "resume": {"status": "running", "running": True},
+                    "shutdown": {"status": "shutdown-requested"}}[action]
+                self.click("compatVM")
+                settled()
+                self.assertTrue(self.host.prepareVM("", str(iso), 2048, 2, "tcg", False))
+                settled()
+                self.assertTrue(self.host.confirmVM())
+                self.assertFalse(self.host.controlVM("pause"))
+                QTest.keyClick(self.window, Qt.Key.Key_Escape)
+                QTest.qWait(100)
+                self.click("compatVM")
+                settled()
+                self.assertEqual(self.host.vmControlInfo["status"], "running")
+                self.assertFalse(self.item("compatVMReset").property("enabled"))
+                self.assertFalse(self.host.controlVM("arbitrary"))
+                self.assertTrue(self.host.controlVM("pause"))
+                settled()
+                self.assertEqual(self.host.vmControlInfo["status"], "paused")
+                self.assertFalse(self.host.controlVM("shutdown"))
+                self.assertTrue(self.host.controlVM("resume"))
+                settled()
+                self.assertTrue(self.host.controlVM("shutdown"))
+                settled()
+                self.assertEqual(self.host.vmControlInfo["status"], "shutdown-requested")
+                self.assertTrue(self.host.running)
+                self.host.closeCenter()
+                managed.detach.assert_called_once()
+                managed.terminate.assert_not_called()
+            self.assertFalse(self.warnings, self.warnings)
+
     def test_compat_vm_plan_cancel_and_single_use_approval(self):
         from unittest.mock import patch
         from apps.compat.catalog import Catalog

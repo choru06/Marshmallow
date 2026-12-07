@@ -14,7 +14,7 @@ from .native_package import installed_bundle_guard
 class ManagedVM:
     def __init__(self, process, channel):
         self.process = process
-        self.client = QMPClient(channel)
+        self.client = QMPClient(channel, startup_timeout=15.0)
 
     def poll(self):
         code = self.process.poll()
