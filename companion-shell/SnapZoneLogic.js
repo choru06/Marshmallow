@@ -48,3 +48,22 @@ function percent(value) {
     const units=Number(whole)*100+Number(fraction.padEnd(2,"0"));
     return units<=10000?units:null;
 }
+
+// Fresh copies: editing a preset never modifies the next invocation.
+function preset(id) {
+    switch(id) {
+    case "creative": return [{name:"main",bounds:[0,0,7000,10000]},
+        {name:"tools",bounds:[7000,0,10000,5000]}, {name:"reference",bounds:[7000,5000,10000,10000]}];
+    case "development": return [{name:"editor",bounds:[0,0,6000,10000]},
+        {name:"browser",bounds:[6000,0,10000,6500]}, {name:"terminal",bounds:[6000,6500,10000,10000]}];
+    case "everyday": return [{name:"left",bounds:[0,0,5000,10000]}, {name:"right",bounds:[5000,0,10000,10000]}];
+    default: return null;
+    }
+}
+function validSlots(slots) {
+    const ids=["creative","development","everyday"];
+    return Array.isArray(slots)&&slots.length===ids.length&&slots.every((s,i)=>s&&s.id===ids[i]
+        &&(s.revision===null||s.revision==="missing"||typeof s.revision==="string"&&/^[0-9a-f]{64}$/.test(s.revision))
+        &&Number.isInteger(s.count)&&s.count>=0&&s.count<=32
+        &&((s.revision!==null&&s.revision!=="missing")||s.count===0));
+}

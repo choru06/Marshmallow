@@ -86,6 +86,25 @@ Item {
                 keyClick(mode.currentIndex < index ? Qt.Key_Down : Qt.Key_Up);
             compare(mode.currentIndex, index);
         }
+        function test_snap_zone_preset_replaces_draft_not_active_revision() {
+            create(zonesComponent);
+            widget.slots=["creative","development","everyday"].map(id=>({id:id,revision:"missing",count:0}));
+            widget.revision="active-revision";
+            widget.savedRows="[]";
+            widget.usePreset();
+            compare(widget.rows.length,3);
+            compare(widget.rows[0].bounds[2],7000);
+            compare(widget.revision,"active-revision");
+            compare(widget.savedRows,"[]");
+            verify(widget.dirty);
+            widget.profileSlot=1;
+            widget.usePreset();
+            compare(widget.rows[0].name,"editor");
+            compare(widget.rows[0].bounds[2],6000);
+            widget.profileSlot=2;
+            widget.usePreset();
+            compare(widget.rows.length,2);
+        }
         function test_snap_zone_editor_preview_and_numeric_edit() {
             create(zonesComponent);
             click(child("zoneAdd"));

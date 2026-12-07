@@ -16,6 +16,10 @@ ToolPage {
     property string operation: ""
     property string message: ""
     property bool ready: false
+    readonly property var slotLabels: ["3D 작업", "개발", "일상"]
+    property var slots: []
+    property int profileSlot: 0
+    readonly property var slot: slots[profileSlot] || null
     property bool drawing: false
     property var startPoint: null
     property var draftBounds: null
@@ -39,6 +43,35 @@ ToolPage {
         if (!request.startWithEnvironment(["python3","-B",Quickshell.shellPath("snap_zone_profile.py"),"save"],
                 {"MARSHMALLOW_ZONE_DRAFT":JSON.stringify({rows:rows,revision:revision})}))
             message="저장을 시작하지 못했어요.";
+    }
+    function refreshSlots() {
+        if (request.running) return;
+        operation="slots";
+        if (!request.start(["python3","-B",Quickshell.shellPath("snap_zone_profile.py"),"slots"]))
+            message="슬롯 상태를 읽지 못했어요.";
+    }
+    function usePreset() {
+        if (!editable || !slot) return;
+        const next=Logic.preset(slot.id);
+        if (!next) return;
+        rows=next;
+        select(-1);
+        message="기본 예시를 초안으로 불러왔어요. 프로필 저장 전까지 활성 배치는 바뀌지 않아요.";
+    }
+    function loadSlot() {
+        if (!editable||!slot||!slot.revision||slot.revision==="missing") return;
+        operation="slot-read";
+        if (!request.start(["python3","-B",Quickshell.shellPath("snap_zone_profile.py"),"slot-read",slot.id]))
+            message="슬롯을 읽지 못했어요.";
+    }
+    function saveSlot() {
+        if (!editable||!slot||!slot.revision) return;
+        if (current&&!applyFields()) return;
+        if (!Logic.validRows(rows)) return;
+        operation="slot-save";
+        if (!request.startWithEnvironment(["python3","-B",Quickshell.shellPath("snap_zone_profile.py"),"slot-save",slot.id],
+                {"MARSHMALLOW_ZONE_DRAFT":JSON.stringify({rows:rows,revision:slot.revision})}))
+            message="슬롯 저장을 시작하지 못했어요.";
     }
     function select(index) {
         selected=index;
@@ -89,10 +122,26 @@ ToolPage {
         id: request
         timeoutMs: 5000
         onFinished: result => {
-            if (!result.ok||!Logic.validRows(result.rows)||typeof result.revision!=="string") {
+            if (!result.ok||!Logic.validSlots(result.slots)
+                    ||(editor.operation!=="slots"&&(!Logic.validRows(result.rows)||typeof result.revision!=="string"))) {
                 editor.message=result.error==="conflict"
-                    ?"다른 편집기가 먼저 저장했어요. 다시 읽으면 현재 초안이 사라집니다."
+                    ?"다른 편집기가 먼저 저장했어요. 슬롯은 상태 새로고침, 활성 배치는 다시 읽기로 확인하세요."
                     :"프로필을 읽거나 저장하지 못했어요. 기존 파일은 임의로 덮어쓰지 않아요.";
+                return;
+            }
+            editor.slots=result.slots;
+            if (editor.operation==="slots") {
+                editor.message="슬롯 상태를 새로 읽었어요.";
+                return;
+            }
+            if (editor.operation==="slot-save") {
+                editor.message="슬롯에 복사했어요. 활성 배치는 바뀌지 않았어요.";
+                return;
+            }
+            if (editor.operation==="slot-read") {
+                editor.rows=result.rows;
+                editor.select(-1);
+                editor.message="슬롯을 초안으로 불러왔어요. 프로필 저장 후 다시 시작하면 적용됩니다.";
                 return;
             }
             editor.rows=result.rows;
@@ -105,6 +154,54 @@ ToolPage {
     }
     ToolLabel { theme: editor.theme; heading: true; text: "사용자 정의 창 배치" }
     ToolLabel { theme: editor.theme; text: "자체 컴포지터 전용 · Shift를 누르고 창을 드래그해 영역에 배치합니다. 기존 수동 스냅 규칙이 우선합니다." }
+    ToolLabel { theme: editor.theme; heading: true; text: "배치 프리셋 슬롯" }
+    ToolLabel { theme: editor.theme; text: "세 슬롯은 독립적으로 저장됩니다. 불러오기는 현재 초안만 교체하며, 아래 프로필 저장으로 활성 배치를 지정합니다." }
+    ToolChoice {
+        objectName: "zoneProfileSlot"
+        theme: editor.theme
+        label: "배치 프리셋 슬롯"
+        model: editor.slots.map((entry,index)=>({id:index,label:editor.slotLabels[index]+" · "+
+            (entry.revision===null?"읽기 오류":entry.revision==="missing"?"비어 있음":"영역 "+entry.count+"개")}))
+        enabled: editor.editable&&editor.slots.length>0
+        currentIndex: editor.slots.length>0?editor.profileSlot:-1
+        onModelChanged: currentIndex=Qt.binding(()=>editor.slots.length>0?editor.profileSlot:-1)
+        onActivated: index => { editor.profileSlot=index; currentIndex=Qt.binding(()=>editor.slots.length>0?editor.profileSlot:-1); }
+    }
+    GridLayout {
+        Layout.fillWidth: true
+        columns: width>=250?2:1
+        TouchButton {
+            objectName: "zonePresetExample"
+            theme: editor.theme
+            Layout.fillWidth: true
+            text: "기본 예시로 초안 교체"
+            enabled: editor.editable&&!!editor.slot
+            onClicked: editor.usePreset()
+        }
+        TouchButton {
+            objectName: "zoneSlotLoad"
+            theme: editor.theme
+            Layout.fillWidth: true
+            text: "슬롯으로 초안 교체"
+            enabled: editor.editable&&!!editor.slot&&!!editor.slot.revision&&editor.slot.revision!=="missing"
+            onClicked: editor.loadSlot()
+        }
+        TouchButton {
+            objectName: "zoneSlotSave"
+            theme: editor.theme
+            Layout.fillWidth: true
+            text: editor.slot&&editor.slot.revision!=="missing"?"선택 슬롯 덮어쓰기":"선택 슬롯에 복사"
+            enabled: editor.editable&&!!editor.slot&&!!editor.slot.revision
+            onClicked: editor.saveSlot()
+        }
+        TouchButton {
+            theme: editor.theme
+            Layout.fillWidth: true
+            text: "슬롯 상태 새로고침"
+            enabled: !request.running
+            onClicked: editor.refreshSlots()
+        }
+    }
     Rectangle {
         id: preview
         objectName: "snapZonePreview"
