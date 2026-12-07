@@ -75,6 +75,15 @@ class RecoveryModelTests(unittest.TestCase):
         value['counts'] = {'fail': 1000}
         self.assertIn('필수 확인 0', model.parse_report(json.dumps(value).encode(), 0))
 
+    def test_copy_uses_only_the_exact_validated_report(self):
+        text = model.parse_report(report(), 1)
+        self.assertEqual(model.report_copy_text(text, text, True), text)
+        for current, expected, ready in [(text, text, False), (text, text, 1),
+                                         (text, text + ' ', True), (text, None, True),
+                                         ('', '', True), (None, None, True)]:
+            with self.subTest(expected=expected, ready=ready):
+                self.assertIsNone(model.report_copy_text(current, expected, ready))
+
     def test_retry_command_fixed(self):
         self.assertEqual(model.retry_command(self.root), ['/bin/sh', str(self.root / 'start.sh'), '--retry'])
 

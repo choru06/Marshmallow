@@ -113,6 +113,15 @@ ApplicationWindow {
                     Accessible.name: text
                 }
             }
+            Button {
+                objectName: "copyRecoveryReport"
+                Layout.fillWidth: true
+                Layout.minimumHeight: 48
+                enabled: root.host.reportReady && !root.host.busy
+                text: root.host.reportCopied ? qsTr("점검 결과 복사됨") : qsTr("점검 결과 복사")
+                Accessible.name: qsTr("환경 점검 결과 클립보드에 복사")
+                onClicked: root.host.copyReport(reportLabel.text)
+            }
             RecoverySnapshots {
                 Layout.fillWidth: true
                 host: root.host
