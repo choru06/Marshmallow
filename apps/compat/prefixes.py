@@ -226,6 +226,8 @@ def managed_launch_guard(value):
         canonical_root = manager.root.resolve(strict=False)
     except (OSError, RuntimeError) as exc:
         raise CompatError("Wine 관리 경로를 확인할 수 없습니다.") from exc
+    if path in (canonical_root, manager.root):
+        raise CompatError("Wine 관리 폴더 자체가 아닌 개별 환경을 선택해 주세요.")
     if canonical_root not in path.parents and manager.root not in path.parents:
         yield
         return

@@ -176,6 +176,8 @@ class PrefixTests(unittest.TestCase):
                                               lookup=lambda _: str(self.binary))), 0)
             with self.assertRaises(CompatError):
                 execute(make_plan("wine", str(target), str(nested), lookup=lambda _: str(self.binary)))
+            with self.assertRaises(CompatError):
+                execute(make_plan("wine", str(target), str(self.root), lookup=lambda _: str(self.binary)))
             self.assertEqual(run.call_count, 1)
 
     def test_root_refusal(self):
