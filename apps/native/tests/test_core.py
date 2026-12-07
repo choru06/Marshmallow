@@ -6,6 +6,41 @@ from apps.native.core import calculate, theme_snapshot, FLAVOURS, contrast, shel
 
 
 class CalculatorTests(unittest.TestCase):
+    def test_core_defers_calculator_and_shader_dependencies(self):
+        import subprocess
+        import sys
+
+        # A fresh interpreter avoids other tests' eager calculator/hash imports.
+        # Preload the common stdlib imports so the test concerns our module.
+        script = """
+import sys
+from functools import lru_cache
+import json
+import os
+from datetime import datetime
+from pathlib import Path
+import re
+sys.path.insert(0, sys.argv[1])
+optional = {"decimal", "hashlib", "unicodedata"}
+before = set(sys.modules)
+from apps.native import core
+assert not (optional & (set(sys.modules) - before)), sorted(optional & (set(sys.modules) - before))
+assert not core.calculate(None)["ok"]
+assert not (optional & (set(sys.modules) - before))
+assert core.calculate("−２×３") == {"ok": True, "text": "-6", "error": ""}
+assert "decimal" in sys.modules and "unicodedata" in sys.modules
+assert "hashlib" not in sys.modules or "hashlib" in before
+assert not core.shader_pack_ready(Path(sys.argv[2]) / "missing")
+assert "hashlib" in sys.modules
+"""
+        root = Path(__file__).resolve().parents[3]
+        with tempfile.TemporaryDirectory() as directory:
+            result = subprocess.run([sys.executable, "-I", "-S", "-B", "-c", script,
+                                     str(root), directory], capture_output=True,
+                                    text=True, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+
     def test_arithmetic(self):
         for expression, expected in [
             ("1+2*3", "7"), ("(1+2)*3", "9"), ("0.1+0.2", "0.3"),

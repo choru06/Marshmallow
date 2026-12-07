@@ -1,13 +1,10 @@
 """Pure, offline contracts: shared design tokens and bounded calculator."""
-from decimal import Decimal, DecimalException, Context, localcontext
 from functools import lru_cache
 import json
-import hashlib
 import os
 from datetime import datetime
 from pathlib import Path
 import re
-import unicodedata
 
 ROOT = Path(__file__).resolve().parents[2]
 FLAVOURS = ("Strawberry", "Cream", "Lavender", "Mint")
@@ -108,6 +105,8 @@ def accessible_palette(colors, dark, minimum=4.5):
 
 def shader_pack_ready(directory=None):
     """Verify the existing compiled edge shader and its source before loading."""
+    import hashlib
+
     directory = ROOT / "companion-shell" / "shaders" if directory is None else Path(directory)
     try:
         source = directory / "surface-glass.frag"
@@ -330,6 +329,9 @@ def calculate(expression):
 
     if not isinstance(expression, str) or len(expression) > MAX_INPUT:
         return error("식은 128자까지 입력할 수 있습니다.")
+    # Calculator-specific imports are not needed for other native apps.
+    import unicodedata
+
     source = unicodedata.normalize("NFKC", expression).translate(str.maketrans("×÷−", "*/-")).strip()
     if not source or len(source) > MAX_INPUT:
         return error("계산할 식을 입력하세요.")
@@ -342,6 +344,8 @@ def calculate(expression):
         number, exponent, operator = match.groups()
         tokens.append(number.replace(",", "") + (exponent or "") if number is not None else operator)
         pos = match.end()
+    from decimal import Decimal, DecimalException, Context, localcontext, Underflow, Subnormal
+
     at = 0
 
     def peek():
@@ -401,7 +405,6 @@ def calculate(expression):
     try:
         # Explicit bounds and traps; no caller's global decimal context.
         context = Context(prec=34, Emin=-120, Emax=120)
-        from decimal import Underflow, Subnormal
         context.traps[Underflow] = True
         context.traps[Subnormal] = True
         with localcontext(context):
