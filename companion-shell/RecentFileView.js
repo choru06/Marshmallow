@@ -5,9 +5,26 @@ function normalized(value) {
     return String(value).normalize("NFKC").toLowerCase();
 }
 
+function lexical(a, b) {
+    return a < b ? -1 : a > b ? 1 : 0;
+}
+
+// Match the file browser's numeric segment ordering without Number coercion.
+// Compare all numeric values before using leading zero lengths as tie-breaks.
 function compareText(a, b) {
-    const left = normalized(a), right = normalized(b);
-    return left < right ? -1 : left > right ? 1 : 0;
+    const left = normalized(a).split(/([0-9]+)/), right = normalized(b).split(/([0-9]+)/);
+    let padding = 0;
+    for (let i = 0; i < Math.min(left.length, right.length); i++) {
+        let order;
+        if (i % 2) {
+            const l = left[i].replace(/^0+/, "") || "0";
+            const r = right[i].replace(/^0+/, "") || "0";
+            order = l.length - r.length || lexical(l, r);
+            if (!padding) padding = left[i].length - right[i].length;
+        } else order = lexical(left[i], right[i]);
+        if (order) return order;
+    }
+    return left.length - right.length || padding;
 }
 
 function comparePath(a, b) {
