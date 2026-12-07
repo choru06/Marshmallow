@@ -63,6 +63,71 @@ class PortalCaptureTests(unittest.TestCase):
                 self.save()
             self.assertFalse(self.folder.exists())
 
+    def test_invalid_source_is_rejected_before_content_open(self):
+        fifo = self.root / 'fifo.png'
+        os.mkfifo(fifo)
+        link = self.root / 'link.png'
+        link.symlink_to(self.source)
+        directory = self.root / 'directory.png'
+        directory.mkdir()
+        empty = self.root / 'empty.png'
+        empty.touch()
+        hard = self.root / 'hard.png'
+        hard.write_bytes(PNG)
+        os.link(hard, self.root / 'alias.png')
+        for source in (fifo, link, directory, empty, hard, self.source):
+            with self.subTest(source=source.name), \
+                 patch.object(capture, 'portal_screenshot', return_value=source), \
+                 patch.object(capture, 'MAX_SCREENSHOT_BYTES', len(PNG) - 1 if source == self.source else 1024), \
+                 patch.object(capture.os, 'open', wraps=os.open) as opened:
+                with self.assertRaises((OSError, ValueError)):
+                    self.save()
+                opened.assert_called_once_with(source, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC)
+                self.assertFalse(self.folder.exists())
+
+    def test_reopen_uses_pinned_inode_and_closes_descriptors(self):
+        real_open = os.open
+        descriptors = []
+
+        def record(path, flags, *args, **kwargs):
+            fd = real_open(path, flags, *args, **kwargs)
+            descriptors.append((path, flags, fd))
+            return fd
+
+        with patch.object(capture, 'portal_screenshot', return_value=self.source), \
+             patch.object(capture.os, 'open', side_effect=record):
+            result = self.save()
+        self.assertEqual(Path(result['path']).read_bytes(), PNG)
+        self.assertEqual(descriptors[0][:2], (self.source, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC))
+        self.assertEqual(descriptors[1][:2], (f'/proc/self/fd/{descriptors[0][2]}',
+                                              os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC))
+        for _, _, fd in descriptors:
+            with self.assertRaises(OSError):
+                os.fstat(fd)
+        self.assertEqual(self.source.read_bytes(), PNG)
+
+    def test_source_changed_before_reopen_is_rejected(self):
+        real_open = os.open
+        descriptors = []
+
+        def change(path, flags, *args, **kwargs):
+            if descriptors:
+                self.source.write_bytes(PNG + b'changed')
+            fd = real_open(path, flags, *args, **kwargs)
+            descriptors.append(fd)
+            return fd
+
+        with patch.object(capture, 'portal_screenshot', return_value=self.source), \
+             patch.object(capture.os, 'open', side_effect=change):
+            with self.assertRaisesRegex(ValueError, 'Screenshot changed'):
+                self.save()
+        self.assertFalse(self.folder.exists())
+        self.assertEqual(self.source.read_bytes(), PNG + b'changed')
+        self.assertEqual(len(descriptors), 2)
+        for fd in descriptors:
+            with self.assertRaises(OSError):
+                os.fstat(fd)
+
     def test_cancel_while_copying_cleans_only_own_reservation(self):
         self.folder.mkdir()
         old = self.folder / 'existing.png'

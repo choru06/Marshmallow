@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: MIT
 """Copy an explicitly selected portal screenshot into our private result format."""
+from contextlib import contextmanager
 from datetime import datetime
 import os
 from pathlib import Path
@@ -11,6 +12,29 @@ from portal_picker import PortalCancelled, portal_screenshot
 MAX_SCREENSHOT_BYTES = 256 * 1024 * 1024
 
 
+def source_signature(info):
+    return (info.st_dev, info.st_ino, info.st_mode, info.st_uid, info.st_nlink,
+            info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+@contextmanager
+def open_source(source):
+    # As in native file previews, pin the inode before opening its contents.
+    pinned = os.open(source, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        info = os.fstat(pinned)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1
+                or not 0 < info.st_size <= MAX_SCREENSHOT_BYTES):
+            raise ValueError('Invalid portal screenshot')
+        fd = os.open(f'/proc/self/fd/{pinned}', os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+        with os.fdopen(fd, 'rb') as stream:
+            if source_signature(os.fstat(stream.fileno())) != source_signature(info):
+                raise ValueError('Screenshot changed before copy')
+            yield stream, info
+    finally:
+        os.close(pinned)
+
+
 def save_screenshot(folder, validate, cancelled):
     if cancelled():
         raise PortalCancelled()
@@ -18,11 +42,7 @@ def save_screenshot(folder, validate, cancelled):
     if cancelled():
         raise PortalCancelled()
     # The portal owns its result. Never modify or unlink that path.
-    with os.fdopen(os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as stream:
-        info = os.fstat(stream.fileno())
-        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1
-                or not 0 < info.st_size <= MAX_SCREENSHOT_BYTES):
-            raise ValueError('Invalid portal screenshot')
+    with open_source(source) as (stream, info):
         validate(stream.fileno())
         if cancelled():
             raise PortalCancelled()
@@ -44,7 +64,7 @@ def save_screenshot(folder, validate, cancelled):
                     output.write(block)
                     remaining -= len(block)
                 after = os.fstat(stream.fileno())
-                if (after.st_size, after.st_mtime_ns, after.st_ctime_ns) != (info.st_size, info.st_mtime_ns, info.st_ctime_ns):
+                if source_signature(after) != source_signature(info):
                     raise ValueError('Screenshot changed during copy')
                 output.flush()
                 saved = validate(output.fileno())
