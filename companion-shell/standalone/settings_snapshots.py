@@ -257,7 +257,10 @@ class Store:
             # A no-op publishes nothing. Do not reject original bytes just
             # because re-encoding would expand them or round a number.
             return plan, raw, stamp, raw
-        payload = _replace_fields(raw, changed, saved)
+        # Keep only selected values while rebuilding and validating the payload.
+        replacements = {key: saved[key] for key in changed}
+        del current, saved
+        payload = _replace_fields(raw, changed, replacements)
         parse(payload)
         return plan, raw, stamp, payload
 
