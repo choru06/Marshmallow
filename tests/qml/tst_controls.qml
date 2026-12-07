@@ -141,6 +141,61 @@ Item {
     TestCase {
         name: "ControlCenterActions"
         when: windowShown
+        function test_network_addresses_without_wifi_and_stale_reply() {
+            scene.standaloneMode = true;
+            scene.device = null;
+            const fresh = createTemporaryObject(freshControlsFactory, root, {width: 300});
+            verify(fresh !== null);
+            const toggle = findChild(fresh, "networkInfoToggle");
+            const card = findChild(fresh, "networkInfoCard");
+            const request = findChild(card, "networkInfoRequest");
+            const worker = findChild(request, "bridgeWorker");
+            verify(toggle.visible);
+            verify(!request.running);
+            fresh.networkInfoExpanded = true;
+            tryVerify(() => request.running);
+            compare(worker.command.slice(-1), ["network-addresses"]);
+            const snapshot = {interfaces: [
+                {name: "enp2s0", addresses: [{family: 4, address: "192.0.2.8", prefix: 24},
+                    {family: 6, address: "2001:db8:1234:5678:abcd:ef12:3456:7890", prefix: 64}]},
+                {name: "wg0", addresses: []}
+            ]};
+            function reply(value) {
+                worker.stdout.text = JSON.stringify(value);
+                worker.stdout.streamFinished();
+                worker.running = false;
+                worker.exited(value.ok ? 0 : 1, 0);
+            }
+            reply({ok: true, value: snapshot});
+            tryVerify(() => !request.running && card.rows !== null);
+            compare(card.rows.length, 2);
+            const copy = findChild(card, "networkAddressCopy_enp2s0_0");
+            tryVerify(() => copy !== null && copy.visible && copy.enabled);
+            verify(copy.width >= 48 && copy.height >= 48);
+            Quickshell.clipboardText = "기존";
+            verify(fresh.focusControl(copy.objectName));
+            keyClick(Qt.Key_Return);
+            compare(Quickshell.clipboardText, "192.0.2.8");
+            verify(card.refresh());
+            fresh.networkInfoExpanded = false;
+            verify(card.rows === null);
+            verify(!card.copyAddress("enp2s0", "192.0.2.8", 4, 24));
+            fresh.networkInfoExpanded = true;
+            reply({ok: true, value: snapshot});
+            tryVerify(() => !request.running);
+            verify(card.rows === null);
+            verify(card.refresh());
+            reply({ok: false, error: "network-unavailable"});
+            tryVerify(() => !request.running);
+            verify(card.rows === null);
+            verify(card.message.includes("도구"));
+            verify(card.refresh());
+            reply({ok: true, value: {interfaces: []}});
+            tryVerify(() => card.rows !== null);
+            compare(card.rows.length, 0);
+            fresh.visible = false;
+            verify(card.rows === null);
+        }
         function test_recent_folder_favorite_uses_existing_writer_and_keeps_list_open() {
             tryCompare(config,"settingsLoaded",true);
             const store = findChild(config,"settingsStore");
