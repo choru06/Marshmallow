@@ -3,6 +3,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
 import Quickshell
+import "WorldClock.js" as WorldClock
 
 Group {
     id: card
@@ -12,10 +13,10 @@ Group {
     property string chosen: ""
     property string message: ""
     readonly property bool busy: request.running
-    readonly property var visibleZones: {
-        const needle = zoneSearch ? zoneSearch.text.trim().toLowerCase().replace(/\s+/g, "_") : "";
-        return snapshot ? snapshot.zones.filter(zone => zone.toLowerCase().includes(needle)) : [];
-    }
+    readonly property var visibleZones: WorldClock.systemZoneFilter(snapshot ? snapshot.zones : [],
+        zoneSearch ? zoneSearch.text : "")
+    readonly property bool zoneSearchReady: requested && !!snapshot && !busy
+    readonly property bool zoneSelectionReady: zoneSearchReady && !zoneSearch.inputMethodComposing
 
     function validZone(value) {
         return typeof value === "string" && value.length <= 128
@@ -35,7 +36,7 @@ Group {
             if (!snapshot) return false;
             const current = kind === "zone" ? snapshot.zone : snapshot.ntp ? "on" : "off";
             if (kind === "zone") {
-                if (!visibleZones.includes(target) || target === current) return false;
+                if (!zoneSelectionReady || !visibleZones.includes(target) || target === current) return false;
             } else if (kind !== "ntp" || !snapshot.canNtp || !["on","off"].includes(target) || target === current) {
                 return false;
             }
@@ -93,31 +94,51 @@ Group {
         ToolLabel {
             theme: card.theme
             heading: true
-            text: card.snapshot ? qsTr("시간대: %1").arg(card.snapshot.zone) : qsTr("시간대: 확인되지 않음")
+            text: card.snapshot ? qsTr("시간대: %1").arg(WorldClock.systemZoneLabel(card.snapshot.zone)) : qsTr("시간대: 확인되지 않음")
         }
         ToolField {
             id: zoneSearch
             objectName: "systemTimeZoneSearch"
             theme: card.theme
             label: qsTr("시간대 검색")
-            placeholderText: qsTr("도시 또는 지역 (예: Seoul)")
+            placeholderText: qsTr("도시 또는 지역 (예: 서울, Seoul)")
             maximumLength: 128
-            enabled: card.requested && !!card.snapshot && !card.busy
+            enabled: card.zoneSearchReady
             onTextChanged: card.chosen = ""
+            Keys.onEscapePressed: event => {
+                if (inputMethodComposing || !text.length) { event.accepted = false; return; }
+                clear();
+                event.accepted = true;
+            }
         }
         ToolChoice {
+            id: zoneChoice
             objectName: "systemTimeZoneChoice"
             theme: card.theme
             label: qsTr("시간대 선택")
-            model: [{id:"", label:qsTr("시간대 선택")}].concat(card.visibleZones.map(zone => ({id:zone, label:zone})))
+            model: [{id:"", label:qsTr("시간대 선택")}].concat(card.visibleZones.map(zone => ({id:zone, label:WorldClock.systemZoneLabel(zone)})))
             currentIndex: Math.max(0, model.findIndex(row => row.id === card.chosen))
-            enabled: card.requested && card.visibleZones.length > 0 && !card.busy
-            onActivated: card.chosen = currentValue
+            onModelChanged: currentIndex = Qt.binding(() => Math.max(0, zoneChoice.model.findIndex(row => row.id === card.chosen)))
+            enabled: card.zoneSelectionReady && card.visibleZones.length > 0
+            onActivated: index => {
+                if (enabled && index >= 0 && index < model.length) card.chosen = model[index].id;
+                currentIndex = Qt.binding(() => Math.max(0, zoneChoice.model.findIndex(row => row.id === card.chosen)));
+            }
         }
         ToolLabel {
+            objectName: "systemTimeZoneSearchCount"
             theme: card.theme
-            visible: !!card.snapshot && !card.visibleZones.length
-            text: qsTr("일치하는 시간대가 없습니다.")
+            visible: !!card.snapshot && (zoneSearch.text.trim() !== "" || !card.visibleZones.length)
+            text: card.visibleZones.length
+                ? qsTr("검색 결과 %1개 / %2개").arg(card.visibleZones.length).arg(card.snapshot ? card.snapshot.zones.length : 0)
+                : qsTr("일치하는 시간대가 없습니다. 다른 도시나 지역 이름을 입력하세요.")
+            Accessible.role: Accessible.AlertMessage
+        }
+        ToolLabel {
+            objectName: "systemTimeZoneSelected"
+            theme: card.theme
+            visible: !!card.snapshot && card.visibleZones.includes(card.chosen)
+            text: visible ? qsTr("선택한 시간대: %1").arg(WorldClock.systemZoneLabel(card.chosen)) : ""
         }
         TouchButton {
             objectName: "systemTimeClearSearch"
@@ -126,14 +147,17 @@ Group {
             visible: zoneSearch.text !== ""
             enabled: card.requested && !card.busy
             text: qsTr("검색어 지우기")
-            onClicked: zoneSearch.clear()
+            onClicked: {
+                zoneSearch.forceActiveFocus(Qt.TabFocusReason);
+                zoneSearch.clear();
+            }
         }
         TouchButton {
             objectName: "systemTimeApply"
             theme: card.theme
             Layout.fillWidth: true
             text: qsTr("시간대 적용")
-            enabled: card.requested && !card.busy && !!card.snapshot && card.chosen !== card.snapshot.zone
+            enabled: card.zoneSelectionReady && !!card.snapshot && card.chosen !== card.snapshot.zone
                 && card.visibleZones.includes(card.chosen)
             onClicked: card.start("zone", card.chosen)
         }
