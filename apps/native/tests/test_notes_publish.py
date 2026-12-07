@@ -170,3 +170,35 @@ class NotesPublishTests(unittest.TestCase):
                             self.assertEqual(saved.read_text(encoding="utf-8"), prefix + "한글\n\n본문\n😀")
                     else:
                         self.assertEqual(list(moved.iterdir()), [])
+
+    def test_published_name_replacement_reports_uncertainty(self):
+        sync = os.fsync
+        before = len(os.listdir('/proc/self/fd'))
+        for replacement in ('missing', 'regular', 'symlink'):
+            with self.subTest(replacement=replacement):
+                path = self.root / (replacement + '.json')
+                moved = self.root / (replacement + '-saved.json')
+
+                def replace_on_sync(fd):
+                    sync(fd)
+                    if stat.S_ISDIR(os.fstat(fd).st_mode):
+                        path.rename(moved)
+                        if replacement == 'regular':
+                            path.write_bytes(b'keep')
+                        elif replacement == 'symlink':
+                            path.symlink_to(moved)
+
+                with patch('apps.native.notes_files.os.fsync', side_effect=replace_on_sync):
+                    with self.assertRaisesRegex(NotesError, 'export-sync-failed'):
+                        with publish_new_file(path) as stream:
+                            stream.write(b'complete backup')
+                self.assertEqual(moved.read_bytes(), b'complete backup')
+                if replacement == 'missing':
+                    self.assertFalse(path.exists())
+                elif replacement == 'regular':
+                    self.assertEqual(path.read_bytes(), b'keep')
+                else:
+                    self.assertTrue(path.is_symlink())
+                    self.assertEqual(path.resolve(), moved)
+                self.assertFalse(list(self.root.glob('.mallow-notes-*')))
+                self.assertEqual(len(os.listdir('/proc/self/fd')), before)

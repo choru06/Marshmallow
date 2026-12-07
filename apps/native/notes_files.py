@@ -26,24 +26,32 @@ def publish_new_file(path):
         fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
                      0o600, dir_fd=directory)
         try:
-            with os.fdopen(fd, "wb") as target:
-                yield target
-                target.flush()
-                os.fsync(target.fileno())
-            _check_destination_directory(path, directory)
-            os.link(temporary, path.name, src_dir_fd=directory, dst_dir_fd=directory,
-                    follow_symlinks=False)
+            try:
+                # Keep the written inode pinned until the published name is
+                # verified, even after the buffered writer has closed.
+                with os.fdopen(fd, "wb", closefd=False) as target:
+                    yield target
+                    target.flush()
+                    os.fsync(target.fileno())
+                _check_destination_directory(path, directory)
+                os.link(temporary, path.name, src_dir_fd=directory, dst_dir_fd=directory,
+                        follow_symlinks=False)
+            finally:
+                os.unlink(temporary, dir_fd=directory)
+            # File fsync alone does not persist the new directory entry. Sync
+            # after publishing and removing the temporary name, on the same fd.
+            try:
+                os.fsync(directory)
+                _check_destination_directory(path, directory)
+                published = os.stat(path.name, dir_fd=directory, follow_symlinks=False)
+                if not os.path.samestat(os.fstat(fd), published):
+                    raise OSError(errno.ESTALE, os.strerror(errno.ESTALE), path)
+            except OSError as exc:
+                # Publication already happened. Never remove the completed file
+                # or claim a durable export when the filesystem cannot confirm it.
+                raise NotesError("export-sync-failed") from exc
         finally:
-            os.unlink(temporary, dir_fd=directory)
-        # File fsync alone does not persist the new directory entry. Sync
-        # after publishing and removing the temporary name, on the same fd.
-        try:
-            os.fsync(directory)
-            _check_destination_directory(path, directory)
-        except OSError as exc:
-            # Publication already happened. Never remove the completed file
-            # or claim a durable export when the filesystem cannot confirm it.
-            raise NotesError("export-sync-failed") from exc
+            os.close(fd)
     finally:
         os.close(directory)
 
