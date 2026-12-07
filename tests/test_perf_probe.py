@@ -122,6 +122,13 @@ class ProbeTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertFalse(output[-1]["pss_complete"])
         self.assertIsNone(output[-1]["pss_delta_mib"])
+        output = []
+        code = probe.collect(10, 1, 1, output.append, snapshot=lambda _: {},
+                             clock=lambda: 0, page_size=4096, clock_ticks=100,
+                             include_pss=True)
+        self.assertEqual(code, 1)
+        self.assertFalse(output[-1]["pss_complete"])
+        self.assertIsNone(output[-1]["pss_start_mib"])
 
     def test_cli_refuses_unbounded_or_invalid_arguments(self):
         for args in (["--pid", "0"], ["--pid", "1", "--interval", "0"],

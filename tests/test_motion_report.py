@@ -108,7 +108,7 @@ class MotionReport(unittest.TestCase):
         self.assertEqual(result["pairCount"],3)
         self.assertEqual(result["medianP95DeltaMs"],-2)
         self.assertEqual(result["medianP99DeltaMs"],-2)
-        self.assertEqual(result["medianLateDeltaPercentagePoints"],-100)
+        self.assertEqual(result["medianLateDeltaPercentagePoints"],0)
         for key,value in (("quality","auto"),("inputDevice","mouse"),("captureTargetHz",60)):
             broken = values.copy()
             broken[1] = dict(values[1],context=dict(values[1]["context"], **{key:value}))

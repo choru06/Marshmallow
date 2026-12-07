@@ -143,13 +143,13 @@ def summarize(first, last, peak, samples, reason):
 
 
 def collect(pid, duration, interval, emit, *, snapshot=process_tree, clock=time.monotonic,
-            sleep=time.sleep, page_size=None, clock_ticks=None):
+            sleep=time.sleep, page_size=None, clock_ticks=None, include_pss=False):
     page_size = os.sysconf("SC_PAGE_SIZE") if page_size is None else page_size
     clock_ticks = os.sysconf("SC_CLK_TCK") if clock_ticks is None else clock_ticks
     start = clock()
     previous, last_at, identity = None, start, None
     first, last, peak, count = None, None, None, 0
-    pss_requested, pss_valid, pss_peak = False, 0, None
+    pss_requested, pss_valid, pss_peak = include_pss, 0, None
     reason = "completed"
     try:
         while True:
@@ -186,8 +186,8 @@ def collect(pid, duration, interval, emit, *, snapshot=process_tree, clock=time.
     if pss_requested:
         complete = reason == "completed" and count >= 2 and pss_valid == count
         summary.update(pss_complete=complete, pss_valid_samples=pss_valid,
-                       pss_start_mib=first.get("pss_mib"),
-                       pss_end_mib=last.get("pss_mib"),
+                       pss_start_mib=first.get("pss_mib") if first else None,
+                       pss_end_mib=last.get("pss_mib") if last else None,
                        pss_peak_mib=pss_peak if complete else None,
                        pss_delta_mib=round(last["pss_mib"] - first["pss_mib"], 3)
                        if complete else None)
@@ -207,7 +207,7 @@ def main(argv=None):
         parser.error("pid must be positive; duration 1–172800; interval 1–3600")
     return collect(args.pid, args.duration, args.interval,
                    lambda record: print(json.dumps(record, separators=(",", ":")), flush=True),
-                   snapshot=lambda pid: process_tree(pid, include_pss=args.pss))
+                   snapshot=lambda pid: process_tree(pid, include_pss=args.pss), include_pss=args.pss)
 
 
 if __name__ == "__main__":
