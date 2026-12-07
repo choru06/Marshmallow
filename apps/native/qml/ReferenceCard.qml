@@ -27,9 +27,9 @@ Rectangle {
     activeFocusOnTab: true
     Accessible.role: Accessible.Button
     Accessible.name: row.name + (row.groupName ? " · " + row.groupName : "")
-    Accessible.onPressAction: picked()
-    Keys.onReturnPressed: picked()
-    Keys.onSpacePressed: picked()
+    Accessible.onPressAction: if (editable) picked()
+    Keys.onReturnPressed: if (editable) picked()
+    Keys.onSpacePressed: if (editable) picked()
 
     Image {
         anchors.fill: parent

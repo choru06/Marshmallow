@@ -54,8 +54,9 @@ MallowWindow {
     }
     function edit(row, x, y, size, groupName) {
         if (!editable || !row.id) return
-        host.editBoardCard(row.id, row.revision, Math.max(0,Math.min(4096-size,x)),
-                           Math.max(0,Math.min(4096-size,y)),size,groupName)
+        if (host.editBoardCard(row.id, row.revision, Math.max(0,Math.min(4096-size,x)),
+                           Math.max(0,Math.min(4096-size,y)),size,groupName) && selectedId === row.id)
+            groupField.text = selected.groupName || ""
     }
     function resizeCard(delta) {
         if (!selected.id) return
@@ -65,12 +66,12 @@ MallowWindow {
         if (selected.id) edit(selected, selected.x+dx, selected.y+dy, selected.size,selected.groupName)
     }
     Component.onCompleted: host.refreshBoard()
-    onActiveChanged: if (active && !dragging && !groupField.activeFocus) host.refreshBoard()
+    onActiveChanged: if (active && !dragging && !groupField.activeFocus && !importDialog.visible && !createDialog.visible && !removeDialog.visible) host.refreshBoard()
     Connections {
         target: root.host
         function onBoardChanged() {
             if (root.group && !root.groups.includes(root.group)) root.group = ""
-            if (!root.cards.some(c => c.id === root.selectedId)) root.select("")
+            if (!root.visibleCards.some(c => c.id === root.selectedId)) root.select("")
         }
     }
     Shortcut {
@@ -240,7 +241,7 @@ MallowWindow {
                     ScrollBar.horizontal: ScrollBar {}
                     ScrollBar.vertical: ScrollBar {}
                     Item {
-                        id: canvas
+                        id: boardCanvas
                         width: viewport.contentWidth
                         height: viewport.contentHeight
                         Repeater {
@@ -251,7 +252,7 @@ MallowWindow {
                                 objectName: "referenceCard" + index
                                 theme: root.theme
                                 row: modelData
-                                canvas: canvas
+                                canvas: boardCanvas
                                 zoom: root.zoom
                                 selected: root.selectedId === modelData.id
                                 editable: root.host.boardAvailable && !root.host.boardBusy

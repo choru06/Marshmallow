@@ -47,6 +47,12 @@ class InstalledNativeTests(unittest.TestCase):
                                     capture_output=True, text=True, timeout=30)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn("runtime check: ok", result.stdout)
+            if os.environ.get("MALLOW_TEST_REFERENCE") == "1":
+                reference = subprocess.run([*argv[:-2], "reference", "--check-runtime"], cwd=layout.bundle,
+                                           env=env, capture_output=True, text=True, timeout=30)
+                self.assertEqual(reference.returncode, 0, reference.stdout + reference.stderr)
+                self.assertIn("runtime check: ok", reference.stdout)
+                self.assertFalse((layout.data / "marshmallow/reference/boards.sqlite3").exists())
             self.assertEqual(session.recorded(session.signature(layout.bundle)), before)
 
 
