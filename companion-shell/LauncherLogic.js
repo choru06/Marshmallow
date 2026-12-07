@@ -80,6 +80,10 @@ function buildIndex(applications) {
             .concat(Array.from(entry.keywords || [])).join(" "));
         const nameWords = name.split(/[\s\-_.·]+/).filter(Boolean);
         const compactName = nameWords.join("");
+        // Skip typo-candidate extraction when the normalized name cannot
+        // contain even one candidate in the corresponding alphabet.
+        const hasKoreanSyllable = /[가-힣]/.test(name);
+        const hasLatinWord = /[a-z]{4}/.test(name);
         records.push({
             entry: entry,
             name: name,
@@ -90,9 +94,9 @@ function buildIndex(applications) {
             // Word starts: "visual studio code" is found by "code", "kde-connect" by "connect".
             words: " " + name.replace(/[\s\-_.·]+/g, " "),
             keyboardName: keyboardText(name).replace(/[\s\-_.·]+/g, " "),
-            latinWords: name.split(/[^a-z]+/).filter(word => word.length >= 4 && word.length <= 33),
-            koreanName: koreanSpelling(compactName),
-            koreanWords: nameWords.map(koreanSpelling).filter(Boolean),
+            latinWords: hasLatinWord ? name.split(/[^a-z]+/).filter(word => word.length >= 4 && word.length <= 33) : [],
+            koreanName: hasKoreanSyllable ? koreanSpelling(compactName) : "",
+            koreanWords: hasKoreanSyllable ? nameWords.map(koreanSpelling).filter(Boolean) : [],
             search: search,
             nameInitials: initials(name),
             searchInitials: initials(search),

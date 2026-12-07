@@ -829,3 +829,28 @@ test('mixed Hangul recovery matches the original UTF-16 comparison', () => {
         assert.equal(logic.mixedNameTier(name, query), reference(name, query));
     }
 });
+
+
+test('index skips impossible typo candidates without changing Unicode spelling', () => {
+    const names = [
+        'Firefox', 'a abc abcd', 'a'.repeat(33), 'a'.repeat(34),
+        '가 나 다', '가나다', '가나다 도구', '가나다', 'ㄱㅏㄴㅏㄷㅏ',
+        '가나다-Firefox', 'Ｖｉｓｕａｌ Studio', 'ﬃrefox', 'İstanbul',
+        'ß 😀 \ud800', 'a.b_c-·한글', '', '가·나·다'
+    ];
+    let seed = 385;
+    const random = n => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) % n);
+    const pool = ["가","각","한","글","ᄀ","ᄒ","A"," ","\ud800","😀","ㄱ","ㅏ",
+                  "a","b","c","d","_",".","·","Ｆ","İ","ß","ﬃ","é","123","Firefox","한글"];
+    for (let i = 0; i < 10000; i++)
+        names.push(Array.from({length: random(40)}, () => pool[random(pool.length)]).join(""));
+    const index = logic.buildIndex(names.map((name, i) => ({id: 'test-' + i, name})));
+    for (const record of index) {
+        const words = record.name.split(/[\s\-_.·]+/).filter(Boolean);
+        assert.deepEqual(Array.from(record.latinWords),
+            record.name.split(/[^a-z]+/).filter(word => word.length >= 4 && word.length <= 33));
+        assert.equal(record.koreanName, logic.koreanSpelling(words.join("")));
+        assert.deepEqual(Array.from(record.koreanWords),
+            words.map(logic.koreanSpelling).filter(Boolean));
+    }
+});
