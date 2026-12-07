@@ -118,9 +118,15 @@ def windows():
             seen.add(ident)
             result.append({"id": ident, "title": title, "icon": icon})
         if result:
-            for row in result:
-                if not row["icon"]:
-                    row["appId"] = window_app_id(row["id"])
+            missing = [row for row in result if not row["icon"]]
+            if len(missing) == 1:
+                missing[0]["appId"] = window_app_id(missing[0]["id"])
+            elif missing:
+                # Independent read-only lookups. Bound simultaneous busctl
+                # children and associate each reply with its original UUID.
+                with ThreadPoolExecutor(max_workers=min(4, len(missing))) as pool:
+                    for row, app_id in zip(missing, pool.map(window_app_id, (row["id"] for row in missing))):
+                        row["appId"] = app_id
             return sorted(result, key=lambda item: item["title"].casefold())
     return []
 
