@@ -97,7 +97,7 @@ def _replace_fields(raw, updates):
             # Missing selected fields are appended before the final whitespace.
             pieces.append(text[start:value_end])
             pieces.extend(', ' + json.dumps(key) + ': ' + json.dumps(value, allow_nan=False)
-                          for key, value in remaining.items())
+                          for key, value in sorted(remaining.items()))
             start = value_end
             break
         cursor = skip(text, cursor + 1).end()
@@ -258,6 +258,7 @@ class Store:
             return plan, raw, stamp, raw
         # Keep untouched data byte-for-byte, including Korean UTF-8 text,
         # numeric lexemes, unknown fields and original formatting.
+        del current, saved
         payload = _replace_fields(raw, changed)
         parse(payload)
         return plan, raw, stamp, payload

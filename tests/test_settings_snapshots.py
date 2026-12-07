@@ -194,7 +194,7 @@ class SnapshotTests(unittest.TestCase):
         self.assertEqual(preview['changed'], ['flavour', 'textScale'])
         result = self.store.restore(name, ['appearance', 'accessibility'], preview['token'])
         self.assertEqual(self.path.read_bytes(),
-                         b'{"schemaVersion":5, "memo": {"flavour":"Cream"}, "textScale": 1.1, "flavour": "Mint" \n}\n')
+                         b'{"schemaVersion":5, "memo": {"flavour":"Cream"}, "flavour": "Mint", "textScale": 1.1 \n}\n')
         self.assertEqual((self.config / snapshots.FOLDER / result['before']).read_bytes(), raw)
 
     def test_restore_multiple_existing_and_missing_fields_in_one_pass(self):
@@ -220,6 +220,60 @@ class SnapshotTests(unittest.TestCase):
             self.store.preview(name, ['appearance'])
         self.assertEqual(self.path.read_bytes(), raw)
         self.assertEqual(len(self.store.list()), 1)
+
+    def test_missing_field_and_escaped_key_preserve_nested_values(self):
+        name = self.store.create()
+        raw = br' { "schemaVersion":5, "fl\u0061vour" : "Cream", "unknown":{"flavour":"Cream","list":[1e-400, "}", ","]} } ' + b'\n'
+        self.path.write_bytes(raw)
+        preview = self.store.preview(name, ['appearance', 'accessibility', 'graphics'])
+        self.assertEqual(preview['changed'], ['flavour', 'reducedMotion', 'textScale'])
+        self.store.restore(name, ['appearance', 'accessibility', 'graphics'], preview['token'])
+        expected = raw.replace(b'"Cream"', b'"Mint"', 1).replace(
+            b'} } ', b'}, "reducedMotion": true, "textScale": 1.1 } ')
+        self.assertEqual(self.path.read_bytes(), expected)
+
+    def test_multiple_existing_fields_preserve_interleaved_bytes(self):
+        name = self.store.create()
+        raw = ('{\n  "schemaVersion":5, "textScale":1.2,\n'
+               '  "memo":"한글, }", "flavour":"Cream",\n'
+               '  "unknown":0.1234567890123456789, "reducedMotion":false\n}\n').encode('utf-8')
+        self.path.write_bytes(raw)
+        groups = ['appearance', 'accessibility', 'graphics']
+        preview = self.store.preview(name, groups)
+        self.assertEqual(preview['changed'], ['flavour', 'reducedMotion', 'textScale'])
+        result = self.store.restore(name, groups, preview['token'])
+        expected = raw.replace(b'1.2,', b'1.1,', 1).replace(b'"Cream"', b'"Mint"', 1).replace(b'false', b'true', 1)
+        self.assertEqual(self.path.read_bytes(), expected)
+        self.assertEqual((self.config / snapshots.FOLDER / result['before']).read_bytes(), raw)
+
+    def test_restore_output_at_size_limit(self):
+        self.write(dict(self.original, flavour='Cream'))
+        name = self.store.create()
+        raw = b'{"schemaVersion":5,"flavour":"Mint","memo":""}'
+        raw = raw[:-2] + b'a' * (snapshots.LIMIT - 1 - len(raw)) + raw[-2:]
+        self.path.write_bytes(raw)
+        preview = self.store.preview(name, ['appearance'])
+        self.assertEqual(preview['changed'], ['flavour'])
+        result = self.store.restore(name, ['appearance'], preview['token'])
+        expected = raw.replace(b'"Mint"', b'"Cream"', 1)
+        self.assertEqual(len(expected), snapshots.LIMIT)
+        self.assertEqual(self.path.read_bytes(), expected)
+        self.assertEqual((self.config / snapshots.FOLDER / result['before']).read_bytes(), raw)
+
+    def test_restore_output_over_size_limit_preserves_original(self):
+        self.write(dict(self.original, flavour='Lavender'))
+        name = self.store.create()
+        raw = b'{"schemaVersion":5,"flavour":"Mint","memo":""}'
+        raw = raw[:-2] + b'a' * (snapshots.LIMIT - len(raw)) + raw[-2:]
+        self.path.write_bytes(raw)
+        stamp = snapshots._stamp(self.path.stat())
+        with self.assertRaisesRegex(ValueError, 'size outside limit'):
+            self.store.preview(name, ['appearance'])
+        with self.assertRaisesRegex(ValueError, 'size outside limit'):
+            self.store.restore(name, ['appearance'], '0' * 64)
+        self.assertEqual(self.path.read_bytes(), raw)
+        self.assertEqual(snapshots._stamp(self.path.stat()), stamp)
+        self.assertEqual([row['id'] for row in self.store.list()], [name])
 
     def test_cli_requires_apply_and_token(self):
         script = Path(snapshots.__file__)
