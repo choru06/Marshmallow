@@ -113,9 +113,12 @@ ColumnLayout {
         objectName: "networkInfoRefresh"
         theme: card.theme
         Layout.fillWidth: true
-        enabled: card.requested && !request.running
+        enabled: card.requested && !request.running && !routing.busy
         text: qsTr("다시 확인")
-        onClicked: card.refresh()
+        onClicked: {
+            card.refresh();
+            routing.refresh();
+        }
     }
     ToolLabel {
         theme: card.theme
@@ -183,5 +186,11 @@ ColumnLayout {
         theme: card.theme
         visible: card.copyMessage !== ""
         text: card.copyMessage
+    }
+    NetworkRoutingCard {
+        id: routing
+        objectName: "networkRoutingCard"
+        theme: card.theme
+        requested: card.requested
     }
 }
