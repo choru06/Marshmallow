@@ -200,6 +200,8 @@ ColumnLayout {
     readonly property string categoryName: (categories.find(option => option[0] === category) || categories[0])[1]
     readonly property int categoryIndex: Math.max(0, categories.findIndex(item => item[0] === category))
     property var menuEntry: null
+    property var menuRecentTarget: null
+    property bool menuFocusSearch: false
     property var menuSource: null
     property bool menuByKeyboard: false
     // A context menu anchored to the previous orientation must not cover a new tile.
@@ -247,6 +249,9 @@ ColumnLayout {
     function openAppMenu(entry, source, keyboard) {
         if (!entry) return;
         menuEntry = entry;
+        menuRecentTarget = recentRecording && recentIds.includes(entry.id)
+            ? {id:entry.id, ids:recentIds.slice()} : null;
+        menuFocusSearch = false;
         menuSource = source;
         menuByKeyboard = keyboard === true;
         const point = source.mapToItem(library, source.width / 2, source.height);
@@ -298,6 +303,22 @@ ColumnLayout {
         const accepted = disable ? theme.setOption("recentAppsRecording", false) : theme.setOption("recentApps", []);
         search.forceActiveFocus(Qt.TabFocusReason);
         return accepted !== false;
+    }
+    readonly property bool canForgetRecent: recentHistoryWritable && recentRecording
+        && !!menuRecentTarget && !!menuEntry && menuRecentTarget.id === menuEntry.id
+        && Logic.forgetRecentApp(recentIds, menuRecentTarget.ids, menuRecentTarget.id) !== recentIds
+    function forgetRecent(target) {
+        if (!recentHistoryWritable || !recentRecording || !target) return false;
+        const ids = savedList("recentApps");
+        const next = Logic.forgetRecentApp(ids, target.ids, target.id);
+        if (next === ids) return false;
+        // The source may be the recent delegate destroyed by this write.
+        // Return focus to the search field when the popup finishes closing.
+        menuSource = null;
+        menuFocusSearch = true;
+        const accepted = theme.setOption("recentApps", next);
+        if (accepted === false) return false;
+        return true;
     }
     readonly property var recents: {
         if (!recentRecording) return [];
@@ -1055,9 +1076,13 @@ ColumnLayout {
         onAboutToHide: presentationOpen = false
         onClosed: {
             appMenu.rest();
-            if (library.menuByKeyboard && library.menuSource)
+            if (library.menuFocusSearch)
+                search.forceActiveFocus(Qt.PopupFocusReason);
+            else if (library.menuByKeyboard && library.menuSource)
                 library.menuSource.forceActiveFocus(Qt.PopupFocusReason);
             library.menuSource = null;
+            library.menuRecentTarget = null;
+            library.menuFocusSearch = false;
         }
         AppMenuItem {
             enabled: false
@@ -1085,6 +1110,16 @@ ColumnLayout {
                 : library.savedList("pinnedApps").length >= 8 ? "앱 바가 가득 찼습니다 (8/8)" : "앱 바에 고정"
             enabled: appMenu.presentationOpen && (library.isPinned(library.menuEntry) || library.savedList("pinnedApps").length < 8)
             onTriggered: library.togglePin(library.menuEntry)
+        }
+        AppMenuItem {
+            objectName: "forgetRecentAppAction"
+            readonly property bool offered: !!library.menuRecentTarget
+            visible: offered
+            height: offered ? implicitHeight : 0
+            enabled: offered && appMenu.presentationOpen && library.canForgetRecent
+            text: "최근 기록에서 제외"
+            Accessible.name: library.menuEntry ? library.menuEntry.name + " 최근 기록에서 제외" : text
+            onTriggered: if (enabled) library.forgetRecent(library.menuRecentTarget)
         }
         AppMenuItem {
             objectName: "desktopShortcutAction"

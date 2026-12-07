@@ -591,6 +591,13 @@ function sameRecentApps(a, b) {
     return Array.isArray(a) && Array.isArray(b) && a.length === b.length
         && a.every((id,index) => id === b[index]);
 }
+// Remove only the named history record from the list shown when the menu
+// opened. A changed list requires a fresh explicit action, never a broad clear.
+function forgetRecentApp(ids, expected, id) {
+    if (!sameRecentApps(ids, expected) || typeof id !== "string" || !/^[\w.-]{1,120}$/.test(id)
+            || !ids.includes(id)) return ids;
+    return ids.filter(value => value !== id);
+}
 // While a privacy change is in flight, stop recording if either snapshot says no.
 function recentRecordingAllowed(saved, pending) {
     return saved !== false && pending !== false;

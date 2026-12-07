@@ -673,3 +673,21 @@ test('Korean typo recovery ranks a whole name before a word and remains bounded'
     const metadataOnly = logic.buildIndex([{id:'other',name:'Other',keywords:['블렌더']}]);
     assert.deepEqual(ids(logic.matches(metadataOnly,'블랜더','')),[]);
 });
+
+test('forget one recent app preserves order and other exact IDs', () => {
+    const ids=['firefox','org.kde.kate','org.kde.dolphin'];
+    assert.deepEqual(Array.from(logic.forgetRecentApp(ids,ids.slice(),'org.kde.kate')),['firefox','org.kde.dolphin']);
+    assert.deepEqual(ids,['firefox','org.kde.kate','org.kde.dolphin']);
+    assert.deepEqual(Array.from(logic.forgetRecentApp(['a'],['a'],'a')),[]);
+    assert.equal(logic.forgetRecentApp(ids,ids.slice(),'Firefox'),ids);
+    assert.equal(logic.forgetRecentApp(ids,ids.slice(),'missing'),ids);
+    assert.deepEqual(Array.from(logic.recordRecentApp(logic.forgetRecentApp(ids,ids.slice(),'firefox'),'firefox')),ids);
+});
+test('forget one recent app rejects changed snapshots and malformed targets', () => {
+    const ids=['firefox','org.kde.kate'];
+    for(const old of [null,[],['org.kde.kate','firefox'],['firefox'],['new',...ids]])
+        assert.equal(logic.forgetRecentApp(ids,old,'firefox'),ids);
+    for(const bad of [null,undefined,{},'bad/id',''])
+        assert.equal(logic.forgetRecentApp(ids,ids.slice(),bad),ids);
+    assert.equal(logic.forgetRecentApp(null,[],'a'),null);
+});
