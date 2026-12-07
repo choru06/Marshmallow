@@ -541,6 +541,57 @@ class QmlTests(unittest.TestCase):
         self.assertFalse(self.host.prepareStop(43, old_token))
         self.assertEqual(self.warnings, [])
 
+    def test_default_process_manager_displays_initial_rows_during_cpu_sample(self):
+        import threading
+        from unittest.mock import patch
+        from apps.native import process_resources as resources
+        from apps.native.tests.test_process_resources import observation, counters
+
+        waiting, release = threading.Event(), threading.Event()
+        def hold_sample(seconds):
+            self.assertEqual(seconds, .35)
+            waiting.set()
+            if not release.wait(5):
+                raise RuntimeError("fixture sample timeout")
+
+        # Patch only this module's time reference, not time.sleep globally.
+        with patch.object(resources, "time", wraps=resources.time) as clock, \
+                patch.object(resources, "_read_snapshot",
+                             side_effect=[observation(1_000_000_000, 100),
+                                          observation(1_350_000_000, 135)]), \
+                patch.object(resources, "read_cpu",
+                             side_effect=[counters(100, 100), counters(135, 135)]), \
+                patch.object(resources, "_resource_values",
+                             return_value={"cpuPercent": 50., "memory": None, "gpu": {"devices": []}}):
+            clock.sleep.side_effect = hold_sample
+            try:
+                self.load("processes")
+                for _ in range(100):
+                    if waiting.is_set() and self.host.rows:
+                        break
+                    QTest.qWait(20)
+                self.assertTrue(waiting.is_set())
+                self.assertTrue(self.host.busy)
+                self.assertEqual(self.item("processList").property("count"), 1)
+                row = self.host.rows[0]
+                self.assertIsNone(row["cpuPercent"])
+                self.host.selectProcess(42, row["selectionToken"])
+                self.assertFalse(self.host.prepareStop(42, row["selectionToken"]))
+                self.assertFalse(self.host.refreshProcessGpu(42, row["selectionToken"]))
+            finally:
+                release.set()
+            for _ in range(100):
+                if not self.host.busy:
+                    break
+                QTest.qWait(20)
+            self.assertFalse(self.host.busy)
+            final = self.host.rows[0]
+            self.assertIsNotNone(final["cpuPercent"])
+            self.assertNotEqual(final["selectionToken"], row["selectionToken"])
+            self.assertEqual(self.host.selection["selectionToken"], final["selectionToken"])
+            self.assertFalse(self.host.prepareStop(42, row["selectionToken"]))
+            self.assertEqual(self.warnings, [])
+
     def test_process_manager(self):
         calls = []
         def reader():

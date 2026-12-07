@@ -1,7 +1,7 @@
 """Process manager Qt host; scans on a worker, explicit one-shot stop requests."""
 import os
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 
 from PySide6.QtCore import Property, Signal, Slot, QTimer
 
@@ -29,6 +29,8 @@ class ProcessHost(AppHost):
         self._reader = ProcessResourceSampler() if self._uses_default_reader else process_reader
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="mallow-process")
         self._future = None
+        self._preview_future = None
+        self._initial_sample = self._uses_default_reader
         self._closed = False
         self._rows = []
         self._resources = {}
@@ -291,7 +293,14 @@ class ProcessHost(AppHost):
     def refreshProcesses(self):
         if self._closed or self._future is not None or self._stop is not None:
             return
-        self._start_refresh(self._reader)
+        if self._initial_sample:
+            self._initial_sample = False
+            # Worker publishes through a one-shot Future, never a Qt object.
+            preview = Future()
+            self._preview_future = preview
+            self._start_refresh(lambda: self._reader(preview=preview.set_result))
+        else:
+            self._start_refresh(self._reader)
 
     @Slot(int, str, result=bool)
     def refreshProcessGpu(self, pid, token):
@@ -343,9 +352,28 @@ class ProcessHost(AppHost):
         self.busyChanged.emit()
         self._poll.start()
 
+    def _publish_initial_preview(self, result):
+        self._rows = result["rows"]
+        self._identities = result["identities"]
+        self._collapsed = current_collapses(self._collapsed, self._identities)
+        self._view_cache = None
+        self._generation += 1
+        self._renew_selection()
+        # Busy stays true until the full observation. Stop/GPU requests still
+        # require a completed sample and fresh identity/selection token.
+        self.snapshotChanged.emit()
+
     def _finish_refresh(self):
-        if self._future is None or not self._future.done():
+        if self._future is None:
             return
+        if not self._future.done():
+            preview = self._preview_future
+            if preview is not None and preview.done():
+                self._preview_future = None
+                self._publish_initial_preview(preview.result())
+            return
+        # Prefer a completed observation over an unconsumed preview.
+        self._preview_future = None
         self._poll.stop()
         try:
             result = self._future.result()
@@ -387,6 +415,7 @@ class ProcessHost(AppHost):
         self.cancelStop()
         self._poll.stop()
         self._pool.shutdown(wait=False, cancel_futures=True)
+        self._preview_future = None
         self._future = None
         self.busyChanged.emit()
 

@@ -841,3 +841,26 @@ python3 -B -m unittest apps.native.tests.test_notes apps.native.tests.test_notes
 ```sh
 python3 -B -m unittest apps.native.tests.test_files apps.native.tests.test_files_open apps.native.tests.test_files_preview -v
 ```
+
+
+## 작업 관리자 최초 목록과 CPU 측정 분리
+
+기본 작업 관리자의 첫 조회는 기존 첫 /proc 스냅샷에서 공개 행과 신원 정보를
+분리하여 one-shot Future로 전달한다. GUI의 기존 50ms 폴링에서 먼저 표시하고,
+CPU 값은 두 번째 관측까지 unknown으로 둔다. 기존 350ms 샘플 구간, 두 번째
+관측, 신원/선택 토큰 갱신, busy 상태와 종료/GPU 요청 차단은 유지한다. 완료된
+결과가 이미 있으면 중간 목록을 건너뛰며, 종료 후 중간 결과는 반영하지 않는다.
+별도 주입 reader와 반복 조회는 기존 경로를 유지한다.
+
+로컬 Python에서 기존 스캔/결합 함수와 동등한 본문, 실제 임시 proc 형태 파일
+512개 및 누락 stat 항목을 사용했다. 첫 관측의 unknown CPU/신원 분리와
+두 번째 관측의 PID 이름 변경 및 사라진 항목을 검증했다. 511행 조건에서
+50ms 폴링을 모사한 7회 교차 중앙값: 첫 목록 준비 401.562→50.465ms
+(7.96배), 변경 후 최종 관측 401.598ms. 실제 Qt/QML 렌더링, 호스트의
+GPU/메모리 조회 및 전체 앱 실행은 측정하지 않았다. 이는 첫 목록 전달
+시점을 앞당기는 것이며 CPU 측정 자체를 단축하지 않는다.
+
+```sh
+python3 -B -m unittest apps.native.tests.test_process_resources -v
+QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software python3 -B -m unittest apps.native.tests.test_qml.QmlTests.test_default_process_manager_displays_initial_rows_during_cpu_sample -v
+```

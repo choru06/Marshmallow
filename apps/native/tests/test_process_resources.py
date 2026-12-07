@@ -135,6 +135,36 @@ class SamplerTests(unittest.TestCase):
         self.sleep.assert_called_once_with(.35)
         return first
 
+    def test_initial_preview_precedes_wait_and_does_not_expose_counters(self):
+        first = observation(1_000_000_000, 100)
+        last = observation(1_350_000_000, 135)
+        self.snapshots.extend([first, last])
+        self.counters.extend([counters(100, 100), counters(135, 135)])
+        previews = []
+        def publish(value):
+            self.assertEqual(self.scans.call_count, 1)
+            self.sleep.assert_not_called()
+            self.assertIsNone(value['rows'][0]['cpuPercent'])
+            self.assertNotIn('cpuTicks', value['rows'][0])
+            self.assertNotIn('sampledNs', value['rows'][0])
+            self.assertEqual(value['identities'][42]['startTicks'], 10)
+            previews.append(value)
+            # Display mutation cannot corrupt the worker baseline.
+            value['rows'][0]['name'] = 'changed'
+            value['identities'][42]['startTicks'] = 99
+        result = self.sampler(preview=publish)
+        self.assertEqual(len(previews), 1)
+        self.assertEqual(result['rows'][0]['cpuPercent'], 100.)
+        self.assertEqual(result['rows'][0]['name'], 'worker')
+        self.assertEqual(result['identities'][42]['startTicks'], 10)
+        self.assertEqual(self.scans.call_count, 2)
+        self.sleep.assert_called_once_with(.35)
+        self.advance(2)
+        self.snapshots.append(observation(3_350_000_000, 235))
+        self.counters.append(counters(235, 435))
+        self.assertEqual(self.sampler()['rows'][0]['cpuPercent'], 50.)
+        self.assertEqual(len(previews), 1)
+
     def test_warm_refresh_reuses_baseline_and_preserves_public_contract(self):
         self.initial()
         self.advance(2)

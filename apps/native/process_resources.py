@@ -154,7 +154,7 @@ class ProcessResourceSampler:
     def __init__(self):
         self._previous = None
 
-    def __call__(self, *, nvidia=False, intel=False):
+    def __call__(self, *, nvidia=False, intel=False, preview=None):
         previous, self._previous = self._previous, None
         started = time.monotonic()
         # Leave margin for a slow scan before the existing five-second
@@ -164,6 +164,11 @@ class ProcessResourceSampler:
         before_stamp = time.monotonic()
         before_cpu = read_cpu()
         before = _read_snapshot(include_cpu=True)
+        if preview is not None:
+            # Publish detached display rows, not the raw baseline counters.
+            # CPU is unknown until the second observation; no extra scan.
+            preview(combine_process_samples({'rows': [], 'limited': False},
+                                            before, 0, include_details=True))
         if nvidia or intel:
             # Explicit GPU telemetry can block for its own sample interval.
             # Overlap it with the fresh CPU pair, keeping the process baseline
