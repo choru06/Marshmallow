@@ -77,11 +77,10 @@ impl HeadlessBackend {
         // Pause has already been acknowledged by Smithay/libseat. Do not
         // modeset, wait for an old flip, or reuse any old scanout target.
         output.pause_native();
-        let RenderTarget::GlesDirect { images, renderer } = &mut self.target else {
+        let RenderTarget::GlesDirect { images, .. } = &mut self.target else {
             return Err("native output is not a direct GLES target".into());
         };
         *images = None;
-        let _ = renderer.cleanup_texture_cache();
         drop(self.vkms.take());
         Ok(())
     }
@@ -95,6 +94,7 @@ impl HeadlessBackend {
         };
         // Keep the existing EGL context (and advertised DMA-BUF formats), but
         // obtain a fresh broker fd and freshly initialized scanout buffers.
+        renderer.cleanup_texture_cache().map_err(|err| err.to_string())?;
         let kms = VkmsOutput::open_native(session, path, connector, gbm.then_some(&mut *renderer), Some(mode))?;
         let mut targets = kms.export_targets().map_err(|err| err.to_string())?;
         for target in &mut targets {

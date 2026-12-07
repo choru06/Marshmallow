@@ -6,7 +6,7 @@
 use std::{
     ffi::OsStr,
     fs::File,
-    io,
+    io::{self, Read},
     os::{fd::{AsFd, AsRawFd, BorrowedFd}, unix::fs::OpenOptionsExt},
     path::Path,
     time::{Duration, Instant},
@@ -615,6 +615,24 @@ struct PendingFlip {
     deadline: Instant,
 }
 
+/// A broker may return another duplicate of an existing kernel DRM file
+/// description instead of a brand-new event queue. Discard all pre-existing
+/// bytes after the blocking initial modeset and before admitting new flips.
+/// Bound the drain so a malfunctioning device cannot hang the event loop.
+#[cfg(any(feature = "native-session", test))]
+fn drain_stale_events(mut read: impl FnMut() -> io::Result<usize>) -> io::Result<()> {
+    for _ in 0..64 {
+        match read() {
+            Ok(0) => return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "DRM event stream closed")),
+            Ok(_) => {}
+            Err(err) if err.kind() == io::ErrorKind::WouldBlock => return Ok(()),
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
+            Err(err) => return Err(err),
+        }
+    }
+    Err(io::Error::other("DRM event queue failed to become idle"))
+}
+
 /// Completion metadata for the exact buffer submitted to KMS.
 pub struct FlipCompletion {
     pub sequence: u64,
@@ -661,7 +679,10 @@ impl VkmsOutput {
     #[cfg(feature = "native-session")]
     pub fn open_native(session: &smithay::backend::session::libseat::LibSeatSession, path: &Path, name: &str, gbm_renderer: Option<&mut GlesRenderer>, expected_mode: Option<drm::control::Mode>) -> Result<Self, String> {
         let (guard, file) = crate::native_session::SeatDevice::open(session, path)?;
-        Self::open_device(ProbeDevice(file), name, None, None, Some(guard), gbm_renderer, expected_mode).map_err(|err| err.to_string())
+        let output = Self::open_device(ProbeDevice(file), name, None, None, Some(guard), gbm_renderer, expected_mode).map_err(|err| err.to_string())?;
+        let mut bytes = [0u8; 1024];
+        drain_stale_events(|| (&output.device.0).read(&mut bytes)).map_err(|err| err.to_string())?;
+        Ok(output)
     }
 
     fn open_device(device: ProbeDevice, name: &str, connector_id: Option<u32>, lease: Option<LeaseSession>,
@@ -947,11 +968,14 @@ impl VkmsOutput {
     }
 
     fn receive_inner(&mut self) -> io::Result<Option<FlipCompletion>> {
-        let events = match self.device.receive_events() {
-            Ok(events) => events,
+        let mut bytes = [0u8; 1024];
+        let count = match (&self.device.0).read(&mut bytes) {
+            Ok(0) => return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "DRM event stream closed")),
+            Ok(count) => count,
             Err(err) if matches!(err.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) => return Ok(None),
             Err(err) => return Err(err),
         };
+        let events = drm::control::Events::with_event_buf(bytes, count);
         let mut completion = None;
         for event in events {
             let Event::PageFlip(event) = event else { continue };
@@ -1037,6 +1061,27 @@ mod tests {
         for name in ["amdgpu", "i915", "xe", "nouveau", "nvidia-drm", "simpledrm", ""] {
             assert!(!is_virtual_test_driver(OsStr::new(name)));
         }
+    }
+
+    #[test]
+    fn stale_event_drain_stops_at_would_block_and_retries_interrupts() {
+        let mut reads = [
+            Ok(32),
+            Err(io::Error::from(io::ErrorKind::Interrupted)),
+            Ok(64),
+            Err(io::Error::from(io::ErrorKind::WouldBlock)),
+        ].into_iter();
+        drain_stale_events(|| reads.next().expect("unexpected read")).unwrap();
+        assert!(reads.next().is_none());
+    }
+
+    #[test]
+    fn stale_event_drain_is_bounded_and_rejects_closed_stream() {
+        let mut calls = 0;
+        assert!(drain_stale_events(|| { calls += 1; Ok(32) }).is_err());
+        assert_eq!(calls, 64);
+        assert_eq!(drain_stale_events(|| Ok(0)).unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
+        assert_eq!(drain_stale_events(|| Err(io::Error::from(io::ErrorKind::PermissionDenied))).unwrap_err().kind(), io::ErrorKind::PermissionDenied);
     }
 
     #[test]
