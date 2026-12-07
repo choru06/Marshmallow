@@ -4,7 +4,7 @@ import QtQuick.Controls
 TextArea {
     id: control
     required property var theme
-    color: theme.ink
+    color: enabled ? theme.ink : theme.muted
     placeholderTextColor: theme.muted
     selectionColor: theme.tint
     selectedTextColor: theme.ink
@@ -16,7 +16,8 @@ TextArea {
     background: Rectangle {
         color: control.theme.view
         radius: Math.min(control.theme.radius, width / 2, height / 2)
-        border.width: control.activeFocus ? 2 : 1
-        border.color: control.activeFocus ? control.theme.accent : control.theme.tint
+        border.width: control.enabled && control.activeFocus ? 2 : 1
+        border.color: control.enabled && control.activeFocus ? control.theme.accent
+            : control.theme.highContrast || !control.enabled ? control.theme.muted : control.theme.tint
     }
 }
