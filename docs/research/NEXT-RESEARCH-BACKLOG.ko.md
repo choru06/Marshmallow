@@ -2,7 +2,7 @@
 
 2026-12-04 · [상위 전략](../OS-TECHNOLOGY-STRATEGY.ko.md) · [연구 목록](README.ko.md)
 
-현재까지 47개 후속 연구는 공개 자료와 기존 소스, 제한된 산술/합성/로컬 fixture를 비교했다. 본 문서는 다음 연구 후보와 착수/중단 기준이며, 아래 진행 기록으로 완료 수준을 구분한다. 실제 구현·벤치마크를 완료했다고 표시하지 않는다.
+현재까지 목차의 53개 후속 연구는 공개 자료와 기존 소스, 제한된 산술/합성/로컬 fixture를 비교했다. 본 문서는 다음 연구 후보와 착수/중단 기준이며, 아래 진행 기록으로 완료 수준을 구분한다. 실제 구현·벤치마크를 완료했다고 표시하지 않는다.
 
 ## 1. 다음 연구 순위 — REA 없이 진행 가능
 
@@ -109,6 +109,19 @@
 | [D-Bus 신호](DBUS-NAME-OWNER-SIGNAL-FIXTURE.ko.md) | private bus에서 실제 NameOwnerChanged 4개 관측 | 실제 late reply와 bus restart, typed library subscription |
 
 다음 권고 순서: (1) #10/#12의 공통 수정 후보를 실제 통합 후보에서 검증하고 QML binding cycle 원인 파악, (2) #18 compatibility planner와 앱 인벤토리의 identity/version/실제 상태 계약 및 engine별 테스트, (3) cgroup v2 ancestor/read-only resource capability와 supervisor lease, (4) #15/#16 typed request/response async 장애 복구, (5) 검색 다중 scope와 scan 중 mutation/reconciliation, (6) theme staging fault injection 및 TUF 검증 라이브러리, (7) 최신 #14 head의 실제 diff와 capability 및 기존 연구 대조. 공통 CI 실패를 해결하는 production PR의 작업은 #17 연구 문서와 분리한다. 실제 hardware/Wayland/IME/강제 격리 및 실제 호환 엔진 환경은 여전히 별도 gate다.
+
+## 2.7. 10차 연구: #17 병합 이후 최신 기준 (2026-12-07)
+
+이전 12월 4일 우선순위는 당시 #9~#18을 대상으로 한 역사적 기록이다. 자체 compositor와 앱 개발이 진행된 현재에는 다음 순위를 우선한다. [새 통합 기준점](INTEGRATION-REFRESH-20261207.ko.md)에서 main 366e7d9 및 관심 PR 9개를 재조회했다. 기존 기능을 다시 기획하기보다 통합 및 증거 수준을 올린다.
+
+| 연구 | 실제 확보한 증거 | 다음 gate |
+| --- | --- | --- |
+| [EGL readback](EGL-READBACK-BASELINE-20261207.ko.md) | Mesa llvmpipe pbuffer 실제 RGBA/방향, 1080p 1.668ms, 4K 7.253ms 중앙값 | #432 실제 Smithay render/map/convert/copy/present 계측 및 물리 GPU/GBM |
+| [VKMS](VKMS-PRESENTATION-STATE-RESEARCH.ko.md) | #424/#401 정적 비교, 독립 2380 상태 전이 | 실제 completion/lock epoch, hotplug/VT, 최신 통합 head |
+| [파일 handoff](FILE-OPEN-DESCRIPTOR-HANDOFF.ko.md) | #442 경계 정적 확인, 실제 descriptor vs pathname 교체 및 symlink pinning | 외부 앱/Portal FD·경로 비교, 요청 결과/실제 open 구분 |
+| [통합 재기준](INTEGRATION-REFRESH-20261207.ko.md) | #17 merged, 관심 PR 9개 파일 교집합, 7개 기준 check-runs | stack 선행 병합 순서, 실제 통합 CI, 최신 실패 로그 |
+
+다음 연구 우선순위: (1) 자체 compositor의 실제 render/DRM output lifecycle, libseat/VT 및 잠금 불변식, (2) 녹화/capture의 frame lease·encoder backpressure, (3) 다중 출력 geometry/scale 및 adaptive tiling과 창 복원, (4) native 파일 관리자 통합 및 preview/외부 앱 handoff, (5) GPU/메모리 자원 관리와 실제 제작 앱, (6) 최신 main의 AI/Compat/네이티브 앱 구현 재검토. Rust/DRM/실제 Qt/물리 GPU는 현재 연구 환경에 없으므로 별도 증거 gate. 기존 #17의 병합된 기록은 유지한다.
 
 ## 3. 공개 소스 연구의 깊이를 올리는 방식
 
