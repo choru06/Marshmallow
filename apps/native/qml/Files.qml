@@ -363,6 +363,7 @@ MallowWindow {
                 Layout.fillHeight: true
                 ScrollView {
                     id: placesScroll
+                    objectName: "filesPlacesScroll"
                     anchors.fill: parent
                     anchors.margins: 8
                     contentWidth: availableWidth
