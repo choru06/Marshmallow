@@ -420,6 +420,85 @@ class QmlTests(unittest.TestCase):
             self.assertEqual(source.read_bytes(), original)
             self.assertFalse(self.warnings, self.warnings)
 
+    def test_files_preview_keyboard_zoom_and_pan(self):
+        from PySide6.QtGui import QImage, QColor
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            source = path / "texture.png"
+            image = QImage(800, 400, QImage.Format.Format_ARGB32)
+            image.fill(QColor(255, 255, 255, 128))
+            self.assertTrue(image.save(str(source)))
+            original = source.read_bytes()
+            self.load("files", files_home=path)
+            self.window.resize(640, 900)
+            for _ in range(150):
+                if not self.host.busy:
+                    break
+                QTest.qWait(20)
+            self.assertFalse(self.host.busy)
+            QTest.qWait(50)
+            self.click("fileEntry0")
+            self.click("filesPreview")
+            preview = self.item("filesPreviewImage")
+            for _ in range(150):
+                if not self.host.previewBusy and preview.property("previewReady"):
+                    break
+                QTest.qWait(20)
+            self.assertTrue(preview.property("previewReady"))
+            QTest.qWait(50)
+            viewport = self.item("filesPreviewViewport")
+            focus_ring = self.item("filesPreviewFocusRing")
+            self.assertTrue(viewport.property("activeFocusOnTab"))
+            self.item("filesPreviewZoomIn").forceActiveFocus()
+            QTest.keyClick(self.window, Qt.Key.Key_Tab)
+            self.assertTrue(viewport.hasActiveFocus())
+            self.assertTrue(focus_ring.isVisible())
+            source_url = preview.property("source")
+            QTest.keyClick(self.window, Qt.Key.Key_Plus, Qt.KeyboardModifier.ShiftModifier)
+            self.assertEqual(viewport.property("zoom"), 1.5)
+            QTest.keyClick(self.window, Qt.Key.Key_Equal)
+            self.assertEqual(viewport.property("zoom"), 2)
+            for _ in range(4):
+                QTest.keyClick(self.window, Qt.Key.Key_Equal)
+            self.assertEqual(viewport.property("zoom"), 4)
+            QTest.keyClick(self.window, Qt.Key.Key_Equal)
+            self.assertEqual(viewport.property("zoom"), 4)
+            x, y = viewport.property("contentX"), viewport.property("contentY")
+            QTest.keyClick(self.window, Qt.Key.Key_Right)
+            self.assertGreater(viewport.property("contentX"), x)
+            QTest.keyClick(self.window, Qt.Key.Key_Down)
+            self.assertGreater(viewport.property("contentY"), y)
+            QTest.keyClick(self.window, Qt.Key.Key_Left)
+            self.assertAlmostEqual(viewport.property("contentX"), x, delta=1)
+            QTest.keyClick(self.window, Qt.Key.Key_Up)
+            self.assertAlmostEqual(viewport.property("contentY"), y, delta=1)
+            QTest.keyClick(self.window, Qt.Key.Key_Left, Qt.KeyboardModifier.ShiftModifier)
+            self.assertAlmostEqual(viewport.property("contentX"), x, delta=1)
+            for _ in range(40):
+                QTest.keyClick(self.window, Qt.Key.Key_Right)
+                QTest.keyClick(self.window, Qt.Key.Key_Down)
+            self.assertAlmostEqual(viewport.property("contentX"),
+                                   viewport.property("contentWidth") - viewport.width(), delta=1)
+            self.assertAlmostEqual(viewport.property("contentY"),
+                                   viewport.property("contentHeight") - viewport.height(), delta=1)
+            QTest.keyClick(self.window, Qt.Key.Key_Minus)
+            self.assertEqual(viewport.property("zoom"), 3.5)
+            QTest.keyClick(self.window, Qt.Key.Key_0)
+            self.assertEqual(viewport.property("zoom"), 1)
+            self.assertEqual(viewport.property("contentX"), 0)
+            self.assertEqual(viewport.property("contentY"), 0)
+            self.assertEqual(preview.property("source"), source_url)
+            self.assertFalse(self.host.previewBusy)
+            self.item("filesPreviewZoomIn").forceActiveFocus()
+            self.assertFalse(focus_ring.isVisible())
+            QTest.keyClick(self.window, Qt.Key.Key_Equal)
+            self.assertEqual(viewport.property("zoom"), 1)
+            QTest.keyClick(self.window, Qt.Key.Key_Escape)
+            QTest.qWait(100)
+            self.assertEqual(self.host.preview, {})
+            self.assertEqual(source.read_bytes(), original)
+            self.assertFalse(self.warnings, self.warnings)
+
     def test_files_open_explicit_local_url_and_stale_target(self):
         from unittest.mock import patch
         from threading import Event
