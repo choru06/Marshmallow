@@ -43,6 +43,16 @@ MallowWindow {
             host.activateEntry(listing.currentItem.modelData.path)
         else if (previewFile) showPreview()
     }
+    readonly property bool canStageCopy: !!listing.currentItem && listing.currentItem.modelData.kind === "file"
+        && !host.busy && !host.previewBusy && !previewDialog.visible && !copyDialog.visible
+    readonly property bool canPasteCopy: !!host.copySource.path && !!host.currentPath
+        && !host.busy && !host.previewBusy && !previewDialog.visible && !copyDialog.visible
+    function confirmPaste() {
+        if (!canPasteCopy) return
+        copyDialog.sourcePath = host.copySource.path
+        copyDialog.destinationPath = host.currentPath
+        copyDialog.open()
+    }
     function copyPath() {
         copyStatus = host.copyEntryPath(selectedPath || host.currentPath)
                    ? qsTr("경로를 복사했습니다.") : qsTr("복사하지 못했습니다.")
@@ -121,6 +131,48 @@ MallowWindow {
             }
         }
     }
+    MallowConfirmDialog {
+        id: copyDialog
+        objectName: "filesCopyDialog"
+        parent: Overlay.overlay
+        theme: root.theme
+        property string sourcePath: ""
+        property string destinationPath: ""
+        width: Math.min(440, parent.width - 32)
+        height: Math.min(380, parent.height - 32)
+        title: qsTr("파일 복사")
+        confirmationText: qsTr("복사")
+        message: qsTr("다음 폴더에 복사합니다. 같은 이름의 파일은 덮어쓰지 않습니다.")
+        contentItem: ScrollView {
+            id: copyDetails
+            contentWidth: availableWidth
+            clip: true
+            ColumnLayout {
+                width: copyDetails.availableWidth
+                height: implicitHeight
+                spacing: 8
+                MallowLabel {
+                    theme: root.theme
+                    Layout.fillWidth: true
+                    text: copyDialog.message
+                }
+                MallowLabel {
+                    theme: root.theme
+                    Layout.fillWidth: true
+                    textFormat: Text.PlainText
+                    text: qsTr("원본: %1").arg(copyDialog.sourcePath)
+                }
+                MallowLabel {
+                    theme: root.theme
+                    Layout.fillWidth: true
+                    textFormat: Text.PlainText
+                    text: qsTr("대상: %1").arg(copyDialog.destinationPath)
+                }
+            }
+        }
+        onAccepted: root.host.pasteCopy(sourcePath, destinationPath)
+        onClosed: if (root.visible && !root.host.busy) listing.forceActiveFocus()
+    }
     Component.onCompleted: host.goHome()
     onClosing: host.closeBrowser()
     Connections {
@@ -138,18 +190,20 @@ MallowWindow {
     }
     Shortcut {
         sequence: "Ctrl+L"
-        enabled: !previewDialog.visible
+        enabled: !previewDialog.visible && !copyDialog.visible
         onActivated: { root.returnToFiles(); pathField.forceActiveFocus(); pathField.selectAll() }
     }
     Shortcut {
         sequence: "Ctrl+F"
-        enabled: !previewDialog.visible
+        enabled: !previewDialog.visible && !copyDialog.visible
         onActivated: { root.returnToFiles(); searchField.forceActiveFocus(); searchField.selectAll() }
     }
-    Shortcut { sequence: "Alt+Left"; enabled: !previewDialog.visible && !root.host.busy && root.host.canBack; onActivated: root.host.goBack() }
-    Shortcut { sequence: "Alt+Right"; enabled: !previewDialog.visible && !root.host.busy && root.host.canForward; onActivated: root.host.goForward() }
-    Shortcut { sequence: "Alt+Up"; enabled: !previewDialog.visible && !root.host.busy && root.host.canUp; onActivated: root.host.goUp() }
-    Shortcut { sequence: "F5"; enabled: !previewDialog.visible && !root.host.busy; onActivated: root.host.refreshFiles() }
+    Shortcut { sequence: "Alt+Left"; enabled: !previewDialog.visible && !copyDialog.visible && !root.host.busy && root.host.canBack; onActivated: root.host.goBack() }
+    Shortcut { sequence: "Alt+Right"; enabled: !previewDialog.visible && !copyDialog.visible && !root.host.busy && root.host.canForward; onActivated: root.host.goForward() }
+    Shortcut { sequence: "Alt+Up"; enabled: !previewDialog.visible && !copyDialog.visible && !root.host.busy && root.host.canUp; onActivated: root.host.goUp() }
+    Shortcut { sequence: "Ctrl+C"; enabled: listing.activeFocus && root.canStageCopy; onActivated: root.host.stageCopy(root.selectedPath) }
+    Shortcut { sequence: "Ctrl+V"; enabled: listing.activeFocus && root.canPasteCopy; onActivated: root.confirmPaste() }
+    Shortcut { sequence: "F5"; enabled: !previewDialog.visible && !copyDialog.visible && !root.host.busy; onActivated: root.host.refreshFiles() }
 
     ColumnLayout {
         anchors.fill: parent
@@ -194,7 +248,7 @@ MallowWindow {
                 theme: root.theme
                 text: "←"
                 Accessible.name: qsTr("이전 폴더")
-                enabled: !previewDialog.visible && !root.host.busy && root.host.canBack
+                enabled: !previewDialog.visible && !copyDialog.visible && !root.host.busy && root.host.canBack
                 onClicked: root.host.goBack()
             }
             MallowButton {
@@ -202,7 +256,7 @@ MallowWindow {
                 theme: root.theme
                 text: "→"
                 Accessible.name: qsTr("다음 폴더")
-                enabled: !previewDialog.visible && !root.host.busy && root.host.canForward
+                enabled: !previewDialog.visible && !copyDialog.visible && !root.host.busy && root.host.canForward
                 onClicked: root.host.goForward()
             }
             MallowButton {
@@ -210,7 +264,7 @@ MallowWindow {
                 theme: root.theme
                 text: "↑"
                 Accessible.name: qsTr("상위 폴더")
-                enabled: !previewDialog.visible && !root.host.busy && root.host.canUp
+                enabled: !previewDialog.visible && !copyDialog.visible && !root.host.busy && root.host.canUp
                 onClicked: root.host.goUp()
             }
             MallowField {
@@ -543,7 +597,8 @@ MallowWindow {
                         theme: root.theme
                         Layout.fillWidth: true
                         visible: root.host.busy || listing.count === 0
-                        text: root.host.busy ? qsTr("폴더를 읽는 중…")
+                        text: root.host.copyBusy ? qsTr("파일을 복사하는 중…")
+                            : root.host.busy ? qsTr("폴더를 읽는 중…")
                             : searchField.text.length ? qsTr("검색 결과가 없습니다.")
                             : qsTr("표시할 항목이 없습니다.")
                     }
@@ -556,6 +611,71 @@ MallowWindow {
             Layout.fillWidth: true
             visible: root.host.placesError.length > 0
             text: root.host.placesError
+        }
+        ColumnLayout {
+            visible: !root.showingCompactPlaces || root.host.copyBusy
+            Layout.fillWidth: true
+            spacing: 4
+            MallowLabel {
+                theme: root.theme
+                objectName: "filesCopyMessage"
+                visible: !!root.host.copySource.path || !!root.host.copyMessage
+                Layout.fillWidth: true
+                textFormat: Text.PlainText
+                text: root.host.copyBusy && root.host.copySource.size > 0
+                    ? qsTr("%1 · %2%").arg(root.host.copyMessage).arg(Math.floor(root.host.copyProgress * 100))
+                    : root.host.copyMessage || qsTr("복사할 파일: %1").arg(root.host.copySource.name || "")
+                wrapMode: Text.NoWrap
+                elide: Text.ElideRight
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                visible: root.host.copyBusy
+                ProgressBar {
+                    objectName: "filesCopyProgress"
+                    Layout.fillWidth: true
+                    from: 0
+                    to: 1
+                    value: root.host.copyProgress
+                    indeterminate: root.host.copySource.size === 0
+                    Accessible.name: qsTr("파일 복사 진행률")
+                }
+                MallowButton {
+                    objectName: "filesCancelCopy"
+                    theme: root.theme
+                    text: qsTr("취소")
+                    onClicked: root.host.cancelCopy()
+                }
+            }
+            RowLayout {
+                visible: !root.host.copyBusy
+                Layout.fillWidth: true
+                MallowButton {
+                    objectName: "filesStageCopy"
+                    theme: root.theme
+                    Layout.fillWidth: true
+                    text: qsTr("파일 복사")
+                    enabled: root.canStageCopy
+                    onClicked: root.host.stageCopy(root.selectedPath)
+                }
+                MallowButton {
+                    objectName: "filesPasteCopy"
+                    theme: root.theme
+                    Layout.fillWidth: true
+                    text: qsTr("붙여넣기")
+                    enabled: root.canPasteCopy
+                    onClicked: root.confirmPaste()
+                }
+                MallowButton {
+                    objectName: "filesClearCopy"
+                    theme: root.theme
+                    text: "×"
+                    Accessible.name: qsTr("복사 대상 선택 해제")
+                    visible: !!root.host.copySource.path
+                    enabled: !root.host.busy
+                    onClicked: root.host.clearCopy()
+                }
+            }
         }
         RowLayout {
             visible: !root.showingCompactPlaces

@@ -80,6 +80,50 @@ class QmlTests(unittest.TestCase):
         QTest.mouseClick(self.window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, QPoint(round(p.x()), round(p.y())))
         QTest.qWait(30)
 
+    def test_files_copy_confirmation_and_collision(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "scene.blend"
+            source.write_bytes(b"model")
+            destination = root / "target"
+            destination.mkdir()
+            self.load("files", files_home=root)
+            self.window.resize(640, 760)
+
+            def settled():
+                for _ in range(150):
+                    if not self.host.busy:
+                        break
+                    QTest.qWait(20)
+                self.assertFalse(self.host.busy)
+                QTest.qWait(50)
+
+            settled()
+            self.click("fileEntry1")
+            self.click("filesStageCopy")
+            self.assertEqual(self.host.copySource["path"], str(source))
+            self.click("fileEntry0")
+            settled()
+            self.assertEqual(self.host.currentPath, str(destination))
+            self.click("filesPasteCopy")
+            QTest.keyClick(self.window, Qt.Key.Key_Escape)
+            QTest.qWait(80)
+            self.assertFalse((destination / source.name).exists())
+            self.click("filesPasteCopy")
+            self.click("confirmButton")
+            settled()
+            self.assertEqual((destination / source.name).read_bytes(), b"model")
+            self.assertEqual(source.read_bytes(), b"model")
+            self.assertEqual(self.item("filesListing").property("count"), 1)
+            self.click("filesPasteCopy")
+            self.click("confirmButton")
+            settled()
+            self.assertIn("덮어쓰지", self.host.copyMessage)
+            self.assertEqual((destination / source.name).read_bytes(), b"model")
+            self.click("filesClearCopy")
+            self.assertEqual(self.host.copySource, {})
+            self.assertFalse(self.warnings, self.warnings)
+
     def test_files_places_responsive_persistent_and_missing(self):
         from apps.native.files_places import PlacesStore
         with tempfile.TemporaryDirectory() as tmp:

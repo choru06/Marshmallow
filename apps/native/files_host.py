@@ -9,6 +9,7 @@ from .host import AppHost
 from .files import scan_directory, filter_rows
 from .files_image_preview import load_preview
 from .files_places import PlacesStore, places_path
+from .files_copy import CopyCancelled, CopyControl, copy_file
 
 
 class FilesHost(AppHost):
@@ -17,6 +18,7 @@ class FilesHost(AppHost):
     busyChanged = Signal()
     previewChanged = Signal()
     placesChanged = Signal()
+    copyChanged = Signal()
 
     def __init__(self, *args, files_home=None, favorites_path=None, **kwargs):
         super().__init__(*args, **kwargs)
@@ -34,6 +36,10 @@ class FilesHost(AppHost):
         self._preview = {}
         self._preview_future = None
         self._preview_wanted = False
+        self._copy_source = None
+        self._copy_future = None
+        self._copy_control = None
+        self._copy_message = ''
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='mallow-files')
         self._poll = QTimer(self)
         self._poll.setInterval(30)
@@ -41,6 +47,9 @@ class FilesHost(AppHost):
         self._preview_poll = QTimer(self)
         self._preview_poll.setInterval(30)
         self._preview_poll.timeout.connect(self._finish_preview)
+        self._copy_poll = QTimer(self)
+        self._copy_poll.setInterval(100)
+        self._copy_poll.timeout.connect(self._finish_copy)
         self._places = PlacesStore(places_path() if favorites_path is None else favorites_path)
         self._favorites = []
         self._places_error = ''
@@ -132,7 +141,7 @@ class FilesHost(AppHost):
 
     @Property(bool, notify=busyChanged)
     def busy(self):
-        return self._future is not None
+        return self._future is not None or self._copy_future is not None
 
     def _start(self, path, action='open'):
         if self._closed or self.busy:
@@ -227,6 +236,98 @@ class FilesHost(AppHost):
         QGuiApplication.clipboard().setText(path)
         return True
 
+    @Property('QVariantMap', notify=copyChanged)
+    def copySource(self):
+        if not self._copy_source:
+            return {}
+        path, expected = self._copy_source
+        return {'name': Path(path).name, 'path': path, 'size': expected[3]}
+
+    @Property(bool, notify=copyChanged)
+    def copyBusy(self):
+        return self._copy_future is not None
+
+    @Property(float, notify=copyChanged)
+    def copyProgress(self):
+        if not self._copy_control or not self._copy_source:
+            return 0.0
+        total = self._copy_source[1][3]
+        return min(1.0, self._copy_control.done / total) if total else 0.0
+
+    @Property(str, notify=copyChanged)
+    def copyMessage(self):
+        return self._copy_message
+
+    @Slot(str, result=bool)
+    def stageCopy(self, path):
+        if self._closed or self.busy or self.previewBusy or self._preview_wanted:
+            return False
+        expected = self._snapshot.get('copyIdentities', {}).get(path)
+        if expected is None or not any(row['path'] == path and row['kind'] == 'file' for row in self._rows):
+            return False
+        self._copy_source = (path, expected)
+        self._copy_message = ''
+        self.copyChanged.emit()
+        return True
+
+    @Slot()
+    def clearCopy(self):
+        if not self.copyBusy:
+            self._copy_source = None
+            self._copy_message = ''
+            self.copyChanged.emit()
+
+    @Slot(str, str, result=bool)
+    def pasteCopy(self, source, destination):
+        if (self._closed or self.busy or self.previewBusy or self._preview_wanted
+                or not self._copy_source or self._copy_source[0] != source
+                or not destination or destination != self.currentPath):
+            return False
+        identity = self._snapshot.get('directoryIdentity')
+        if identity is None:
+            return False
+        self._copy_control = CopyControl()
+        self._copy_message = '복사 중…'
+        self._copy_future = self._pool.submit(copy_file, source, self._copy_source[1],
+                                             destination, identity, self._copy_control)
+        self._copy_poll.start()
+        self.copyChanged.emit()
+        self.busyChanged.emit()
+        return True
+
+    @Slot()
+    def cancelCopy(self):
+        if self.copyBusy:
+            self._copy_control.cancelled.set()
+            self._copy_message = '취소 요청 중…'
+            self.copyChanged.emit()
+
+    def _finish_copy(self):
+        if not self._copy_future.done():
+            self.copyChanged.emit()
+            return
+        future, self._copy_future = self._copy_future, None
+        self._copy_poll.stop()
+        self._copy_control = None
+        published = False
+        try:
+            result = future.result()
+        except CopyCancelled:
+            self._copy_message = '복사를 취소했습니다.'
+        except FileExistsError:
+            self._copy_message = '같은 이름이 이미 있습니다. 덮어쓰지 않았습니다.'
+        except (OSError, ValueError, RuntimeError):
+            self._copy_message = '복사하지 못했습니다. 원본 변경, 권한, 공간 또는 파일시스템을 확인하세요.'
+        else:
+            published = True
+            self._copy_message = ('복사했습니다. 저장장치 동기화를 확인하지 못했습니다.'
+                                  if result == 'published-unsynced' else '복사했습니다.')
+        self.copyChanged.emit()
+        self.busyChanged.emit()
+        if published:
+            # The completed publication is not undone by a refresh failure.
+            self.refreshFiles()
+
     @Property('QVariantMap', notify=previewChanged)
     def preview(self):
         return self._preview
@@ -279,6 +380,8 @@ class FilesHost(AppHost):
             self._closed = True
             self._poll.stop()
             self._preview_poll.stop()
+            self._copy_poll.stop()
+            self.cancelCopy()
             self.cancelPreview()
             self._pool.shutdown(wait=False, cancel_futures=True)
 
