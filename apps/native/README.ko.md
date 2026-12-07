@@ -199,3 +199,5 @@ UEFI 환경에서 선택적으로 swtpm TPM 2.0 상태 폴더를 지정할 수 �
 독립 QCOW2 v3와 기존 RAW를 지원합니다. 경로 확장자로 명시적 block driver를 선택하고 외부 backing/data, 암호화, 내부 스냅샷, dirty/corrupt/추가 feature가 있는 QCOW2는 거절합니다. 전체 메타데이터 검사는 QEMU의 역할입니다. qemu-img가 설치되어 있으면 .qcow2 생성과 같은 형식의 오프라인 디스크 복제(최대 300초)가 가능합니다. `vm copy-disk SOURCE DEST --offline` 또는 GUI를 사용하며 모든 VM을 먼저 정상 종료해야 합니다. 협력 잠금과 QEMU 이미지 잠금을 유지하지만 외부 비협력 작성자를 완전히 차단하지 못합니다. 원본은 보존하며 새 파일만 배타적으로 등록합니다. 복구는 복제본을 선택하여 새 설정으로 등록합니다. 디스크만 복제하므로 NVRAM/TPM/메모리는 별도이며 완전한 VM 스냅샷은 아닙니다.
 
 종료된 VM 전체 구성 백업은 `python3 -B -m apps.compat vm backup PROFILE_ID NEW_DIRECTORY --offline`, 조회는 `vm inspect-backup DIRECTORY`, 새 환경 복구는 `vm restore BACKUP NEW_DIRECTORY NAME --offline`을 사용합니다. 디스크·ISO·CODE·NVRAM·TPM 영구 상태 및 설정을 보존하지만 메모리나 실행 중 상태는 포함하지 않습니다. 0700 전용 폴더의 기존 파일은 덮어쓰지 않으며 등록만 수행하고 자동 부팅하지 않습니다. 부분 실패 파일은 직접 확인하세요. 백업은 서명/암호화되지 않으며 TPM 비밀 데이터 보호가 필요합니다.
+
+가상 머신 화면의 **전체 백업 / 복구**에서도 동일 작업을 수행할 수 있습니다. 백업할 저장 프로필 또는 기존 백업 폴더, 새로운 대상 폴더 및 복구할 이름을 입력하고 관련 VM 종료를 확인한 뒤 실행합니다.

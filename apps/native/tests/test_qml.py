@@ -182,6 +182,54 @@ class QmlTests(unittest.TestCase):
                 QTest.qWait(100)
             self.assertFalse(self.warnings, self.warnings)
 
+    def test_compat_full_backup_restore_requires_offline_and_never_launches(self):
+        from unittest.mock import patch
+        from apps.compat.catalog import Catalog
+        from apps.compat.vm_profiles import VMProfiles
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            profile_id = "0" * 32
+            profile = {"id": profile_id, "name": "Guest", "request": {}}
+            store = VMProfiles(root / "profiles")
+            self.load("compat", compat_store=Catalog(root / "registry"))
+            self.window.resize(480, 760)
+
+            def settled():
+                for _ in range(150):
+                    if not self.host.busy:
+                        break
+                    QTest.qWait(20)
+                self.assertFalse(self.host.busy)
+                QTest.qWait(40)
+
+            settled()
+            source, target = str(root / "backup"), str(root / "recovered")
+            with patch("apps.native.compat_host.VMProfiles", return_value=store), patch.object(
+                    store, "list", return_value={"profiles": [profile], "invalid_count": 0}), patch(
+                    "apps.native.compat_host.vm_status", return_value={"status": "command-found",
+                        "qemu_img": "command-found", "kvm": "unavailable"}), patch(
+                    "apps.native.compat_host.backup_vm", return_value={"path": source}) as backup, patch(
+                    "apps.native.compat_host.restore_vm", return_value={"path": target}) as restore, patch(
+                    "apps.native.compat_host.start_vm") as start:
+                self.click("compatVM")
+                settled()
+                self.assertFalse(self.host.backupVMProfile(profile_id, source, False))
+                self.assertFalse(self.host.backupVMProfile("unknown", source, True))
+                self.assertFalse(self.host.restoreVMProfile(source, target, "Recovered", False))
+                backup.assert_not_called()
+                restore.assert_not_called()
+                self.assertTrue(self.host.backupVMProfile(profile_id, source, True))
+                settled()
+                backup.assert_called_once_with(profile_id, source, offline=True)
+                self.assertTrue(self.host.restoreVMProfile(source, target, "Recovered", True))
+                settled()
+                restore.assert_called_once_with(source, target, "Recovered", offline=True, store=store)
+                self.assertIn(target, self.host.status)
+                start.assert_not_called()
+                QTest.keyClick(self.window, Qt.Key.Key_Escape)
+                QTest.qWait(100)
+            self.assertFalse(self.warnings, self.warnings)
+
     def test_compat_disk_copy_requires_offline_confirmation(self):
         from unittest.mock import patch
         from apps.compat.catalog import Catalog

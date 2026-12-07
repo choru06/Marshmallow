@@ -10,6 +10,7 @@ MallowConfirmDialog {
     readonly property var plan: info.plan || ({})
     readonly property bool hasPlan: !!plan.request
     property string selectedProfileId: ""
+    property bool showBackup: false
     readonly property var selectedProfile: (info.profiles || []).find(row => row.id === selectedProfileId) || null
     objectName: "compatVMDialog"
     width: Math.min(680, parent.width - 24)
@@ -20,6 +21,11 @@ MallowConfirmDialog {
     confirmationVisible: hasPlan && !host.busy && !host.running
     onOpened: {
         selectedProfileId = ""
+        showBackup = false
+        backupOffline.checked = false
+        backupSource.text = ""
+        backupTarget.text = ""
+        backupName.text = ""
         profiles.currentIndex = -1
         host.diagnoseVM()
     }
@@ -42,7 +48,7 @@ MallowConfirmDialog {
             MallowLabel {
                 theme: dialog.theme
                 Layout.fillWidth: true
-                text: qsTr("swtpm: %1 · TPM 연결 미지원").arg(dialog.info.swtpm || "—")
+                text: qsTr("swtpm: %1 · 선택적 TPM 2.0").arg(dialog.info.swtpm || "—")
                 wrapMode: Text.Wrap
             }
             MallowLabel {
@@ -118,6 +124,92 @@ MallowConfirmDialog {
                             dialog.selectedProfileId = ""
                             profiles.currentIndex = -1
                         }
+                    }
+                }
+                MallowButton {
+                    objectName: "compatVMBackupToggle"
+                    theme: dialog.theme
+                    Layout.fillWidth: true
+                    text: dialog.showBackup ? qsTr("전체 백업 / 복구 접기") : qsTr("전체 백업 / 복구")
+                    enabled: !dialog.host.busy && !dialog.host.running
+                    onClicked: {
+                        dialog.showBackup = !dialog.showBackup
+                        backupOffline.checked = false
+                    }
+                }
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    visible: dialog.showBackup
+                    MallowLabel {
+                        theme: dialog.theme
+                        Layout.fillWidth: true
+                        text: qsTr("저장된 VM의 디스크, ISO, UEFI, NVRAM 및 TPM 상태를 새 전용 폴더에 보존합니다. 게스트 메모리는 포함하지 않습니다. TPM 비밀 데이터가 포함될 수 있습니다.")
+                        wrapMode: Text.Wrap
+                    }
+                    MallowField {
+                        id: backupSource
+                        theme: dialog.theme
+                        Layout.fillWidth: true
+                        placeholderText: qsTr("복구할 기존 백업 폴더 절대 경로")
+                        Accessible.name: placeholderText
+                        maximumLength: 4096
+                    }
+                    MallowField {
+                        id: backupTarget
+                        theme: dialog.theme
+                        Layout.fillWidth: true
+                        placeholderText: qsTr("새 백업/복구 폴더 절대 경로")
+                        Accessible.name: placeholderText
+                        maximumLength: 4096
+                    }
+                    MallowField {
+                        id: backupName
+                        theme: dialog.theme
+                        Layout.fillWidth: true
+                        placeholderText: qsTr("복구 시 새 VM 이름")
+                        Accessible.name: placeholderText
+                        maximumLength: 120
+                    }
+                    CheckBox {
+                        id: backupOffline
+                        Layout.fillWidth: true
+                        text: qsTr("관련 VM을 모두 정상 종료했습니다.")
+                        enabled: !dialog.host.busy && !dialog.host.running
+                        onEnabledChanged: if (!enabled) checked = false
+                    }
+                    MallowButton {
+                        objectName: "compatVMBackup"
+                        theme: dialog.theme
+                        Layout.fillWidth: true
+                        text: qsTr("선택한 VM 전체 백업")
+                        enabled: backupOffline.enabled && backupOffline.checked
+                            && !!dialog.selectedProfile && backupTarget.text.length > 0
+                            && !backupTarget.inputMethodComposing
+                        onClicked: {
+                            if (dialog.host.backupVMProfile(dialog.selectedProfileId, backupTarget.text, true))
+                                backupOffline.checked = false
+                        }
+                    }
+                    MallowButton {
+                        objectName: "compatVMRestore"
+                        theme: dialog.theme
+                        Layout.fillWidth: true
+                        text: qsTr("백업에서 새 VM 등록")
+                        enabled: backupOffline.enabled && backupOffline.checked
+                            && backupSource.text.length > 0 && backupTarget.text.length > 0
+                            && backupName.text.trim().length > 0
+                            && !backupSource.inputMethodComposing && !backupTarget.inputMethodComposing
+                            && !backupName.inputMethodComposing
+                        onClicked: {
+                            if (dialog.host.restoreVMProfile(backupSource.text, backupTarget.text, backupName.text, true))
+                                backupOffline.checked = false
+                        }
+                    }
+                    MallowLabel {
+                        theme: dialog.theme
+                        Layout.fillWidth: true
+                        text: qsTr("기존 폴더는 덮어쓰지 않습니다. 실패한 새 폴더는 남을 수 있으며 자동 실행하지 않습니다. 백업은 서명 또는 암호화되지 않습니다.")
+                        wrapMode: Text.Wrap
                     }
                 }
                 MallowLabel {

@@ -11,6 +11,7 @@ from apps.compat.setup import setup_report, prefix_commands
 from apps.compat.prefixes import PrefixManager
 from apps.compat.vm import VMRequest, make_vm_plan, vm_status, create_disk, copy_disk
 from apps.compat.vm_profiles import VMProfiles
+from apps.compat.vm_backup import backup_vm, restore_vm
 from apps.compat.firmware import create_vars
 from apps.compat.tpm import create_state
 from .compat_vm import start_vm
@@ -145,6 +146,23 @@ class CompatHost(AppHost):
         if self.running:
             return False
         return self._submit("vm-disk", create_disk, path, size)
+
+    @Slot(str, str, bool, result=bool)
+    def backupVMProfile(self, profile_id, destination, offline):
+        if self.running or not offline or not any(
+                row["id"] == profile_id for row in self._vm_profiles.get("profiles", [])):
+            return False
+        return self._submit("vm-backup", lambda: backup_vm(profile_id, destination, offline=True))
+
+    @Slot(str, str, str, bool, result=bool)
+    def restoreVMProfile(self, source, destination, name, offline):
+        if self.running or not offline:
+            return False
+        def restore():
+            store = VMProfiles()
+            result = restore_vm(source, destination, name, offline=True, store=store)
+            return result, store.list()
+        return self._submit("vm-restore", restore)
 
     @Slot(str, str, bool, result=bool)
     def copyVMDisk(self, source, destination, offline):
@@ -394,6 +412,11 @@ class CompatHost(AppHost):
                 self._status = "새 디스크를 생성했습니다: " + result["path"]
             elif self._action == "vm-copy":
                 self._status = "새 디스크 복제본을 생성했습니다 (NVRAM/TPM 제외): " + result["path"]
+            elif self._action == "vm-backup":
+                self._status = "종료된 VM 구성을 백업했습니다: " + result["path"]
+            elif self._action == "vm-restore":
+                restored, self._vm_profiles = result
+                self._status = "복구된 VM을 새로 등록했습니다 (자동 실행하지 않음): " + restored["path"]
             elif self._action == "vm-plan":
                 if self._vm_wanted:
                     self._vm_plan = result

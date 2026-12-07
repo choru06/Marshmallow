@@ -95,6 +95,7 @@ class StandaloneInstallTests(unittest.TestCase):
         self.assertTrue(os.access(binary, os.X_OK))
         self.assertTrue((self.standalone.bundle / "apps/compat/vm.py").is_file())
         self.assertTrue((self.standalone.bundle / "apps/compat/qcow.py").is_file())
+        self.assertTrue((self.standalone.bundle / "apps/compat/vm_backup.py").is_file())
         self.assertFalse((self.standalone.bundle / "apps/compat/tests").exists())
         for name in session.STANDALONE_DOCS:
             self.assertTrue((self.standalone.bundle / name).is_file())
