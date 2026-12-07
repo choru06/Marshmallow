@@ -10,7 +10,7 @@ MallowWindow {
     height: 620
     readonly property bool gridMode: host.gridMode
     property bool restoringTab: false
-    readonly property bool canChangeTabs: !host.busy && !host.previewBusy && !previewDialog.visible
+    readonly property bool canChangeTabs: !host.busy && !host.previewBusy && !previewDialog.visible && !propertiesDialog.visible
         && !pathField.inputMethodComposing && !searchField.inputMethodComposing
     function revealTab(index) {
         const tab = tabRepeater.itemAt(index)
@@ -50,9 +50,35 @@ MallowWindow {
     readonly property bool selectedFile: !!listing.currentItem
         && listing.currentItem.modelData.kind === "file"
     readonly property bool canOpen: selectedFile && listing.currentItem.modelData.canOpen === true
-        && !host.busy && !host.previewBusy && !previewDialog.visible && !showingCompactPlaces
+        && !host.busy && !host.previewBusy && !previewDialog.visible && !propertiesDialog.visible && !showingCompactPlaces
+    readonly property string propertiesTarget: selectedPath || host.currentPath
+    readonly property bool canProperties: propertiesTarget.length > 0 && !host.busy && !host.previewBusy
+        && !previewDialog.visible && !propertiesDialog.visible && !showingCompactPlaces
+        && (!selectedPath || ["file", "directory"].includes(listing.currentItem.modelData.kind))
+    function showProperties() {
+        if (canProperties && host.requestProperties(propertiesTarget))
+            propertiesDialog.open()
+    }
+    function propertyDetails(data) {
+        if (data.kind !== "file" && data.kind !== "directory") return ""
+        const folder = data.kind === "directory"
+        const lines = [
+            qsTr("종류: %1").arg(folder ? qsTr("폴더") : qsTr("일반 파일")),
+            qsTr("경로: %1").arg(data.path),
+            qsTr("크기: %1 B").arg(data.sizeBytes.replace(/\B(?=(\d{3})+(?!\d))/g, ",")),
+            qsTr("할당 크기: %1 B").arg(data.allocatedBytes.replace(/\B(?=(\d{3})+(?!\d))/g, ","))
+        ]
+        if (folder) {
+            lines.push(qsTr("일반 파일: %1개 · 하위 폴더: %2개").arg(data.files).arg(data.folders))
+            lines.push(qsTr("파일 경로별 집계 · 숨김 파일 포함"))
+        }
+        lines.push(qsTr("수정 시각: %1").arg(data.modified))
+        lines.push(qsTr("권한 비트: %1").arg(data.permissions))
+        lines.push(qsTr("소유자 UID: %1 · 그룹 GID: %2").arg(data.uid).arg(data.gid))
+        return lines.join("\n\n")
+    }
     function showPreview() {
-        if (canPreview && !previewDialog.visible && host.requestPreview(selectedPath)) {
+        if (canPreview && !previewDialog.visible && !propertiesDialog.visible && host.requestPreview(selectedPath)) {
             previewDialog.targetPath = selectedPath
             previewDialog.open()
         }
@@ -151,6 +177,68 @@ MallowWindow {
             }
         }
     }
+    MallowConfirmDialog {
+        id: propertiesDialog
+        objectName: "filesPropertiesDialog"
+        parent: Overlay.overlay
+        theme: root.theme
+        width: Math.min(620, parent.width - 32)
+        height: Math.min(540, parent.height - 32)
+        title: qsTr("속성")
+        cancelText: qsTr("닫기")
+        confirmationVisible: false
+        onClosed: {
+            root.host.cancelPreview()
+            if (root.visible) listing.forceActiveFocus()
+        }
+        contentItem: ColumnLayout {
+            spacing: 8
+            MallowLabel {
+                theme: root.theme
+                Layout.fillWidth: true
+                text: root.host.preview.name || ""
+                wrapMode: Text.NoWrap
+                elide: Text.ElideMiddle
+            }
+            MallowLabel {
+                objectName: "filesPropertiesStatus"
+                theme: root.theme
+                Layout.fillWidth: true
+                visible: text.length > 0
+                Accessible.role: Accessible.AlertMessage
+                text: {
+                    const data = root.host.preview
+                    if (data.kind === "loading") return qsTr("속성을 조사하는 중…")
+                    if (data.kind === "error") return data.message
+                    if (!data.partial) return ""
+                    const reasons = []
+                    if (data.limited) reasons.push(qsTr("조회 한도 도달"))
+                    if (data.skipped) reasons.push(qsTr("제외·확인 불가 %1개").arg(data.skipped))
+                    if (data.changed) reasons.push(qsTr("조회 중 변경 감지"))
+                    return qsTr("부분 집계 · %1").arg(reasons.join(" · "))
+                }
+            }
+            ScrollView {
+                visible: root.host.preview.kind === "file" || root.host.preview.kind === "directory"
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                contentWidth: availableWidth
+                clip: true
+                MallowTextArea {
+                    objectName: "filesPropertiesDetails"
+                    theme: root.theme
+                    readOnly: true
+                    textFormat: TextEdit.PlainText
+                    text: root.propertyDetails(root.host.preview)
+                    Accessible.name: qsTr("읽기 전용 파일 및 폴더 속성")
+                }
+            }
+            Item {
+                Layout.fillHeight: true
+                visible: root.host.preview.kind !== "file" && root.host.preview.kind !== "directory"
+            }
+        }
+    }
     Component.onCompleted: host.goHome()
     onClosing: host.closeBrowser()
     Connections {
@@ -163,6 +251,7 @@ MallowWindow {
             root.copyStatus = ""
         }
         function onSnapshotChanged() {
+            if (propertiesDialog.visible) propertiesDialog.close()
             listing.currentIndex = -1
         }
         function onActiveTabChanged() {
@@ -177,19 +266,20 @@ MallowWindow {
     }
     Shortcut {
         sequence: "Ctrl+L"
-        enabled: !previewDialog.visible
+        enabled: !previewDialog.visible && !propertiesDialog.visible
         onActivated: { root.returnToFiles(); pathField.forceActiveFocus(); pathField.selectAll() }
     }
     Shortcut {
         sequence: "Ctrl+F"
-        enabled: !previewDialog.visible
+        enabled: !previewDialog.visible && !propertiesDialog.visible
         onActivated: { root.returnToFiles(); searchField.forceActiveFocus(); searchField.selectAll() }
     }
-    Shortcut { sequence: "Alt+Left"; enabled: !previewDialog.visible && !root.host.busy && root.host.canBack; onActivated: root.host.goBack() }
-    Shortcut { sequence: "Alt+Right"; enabled: !previewDialog.visible && !root.host.busy && root.host.canForward; onActivated: root.host.goForward() }
-    Shortcut { sequence: "Alt+Up"; enabled: !previewDialog.visible && !root.host.busy && root.host.canUp; onActivated: root.host.goUp() }
+    Shortcut { sequence: "Alt+Left"; enabled: !previewDialog.visible && !propertiesDialog.visible && !root.host.busy && root.host.canBack; onActivated: root.host.goBack() }
+    Shortcut { sequence: "Alt+Right"; enabled: !previewDialog.visible && !propertiesDialog.visible && !root.host.busy && root.host.canForward; onActivated: root.host.goForward() }
+    Shortcut { sequence: "Alt+Up"; enabled: !previewDialog.visible && !propertiesDialog.visible && !root.host.busy && root.host.canUp; onActivated: root.host.goUp() }
+    Shortcut { sequence: "Alt+Return"; enabled: root.canProperties && listing.activeFocus; onActivated: root.showProperties() }
     Shortcut { sequence: "Ctrl+O"; enabled: root.canOpen; onActivated: root.host.openEntry(root.selectedPath) }
-    Shortcut { sequence: "F5"; enabled: !previewDialog.visible && !root.host.busy; onActivated: root.host.refreshFiles() }
+    Shortcut { sequence: "F5"; enabled: !previewDialog.visible && !propertiesDialog.visible && !root.host.busy; onActivated: root.host.refreshFiles() }
     Shortcut { sequence: "Ctrl+T"; enabled: root.canChangeTabs && root.host.tabs.length < root.host.tabLimit && root.host.currentPath.length > 0; onActivated: root.host.newTab() }
     Shortcut { sequence: "Ctrl+W"; enabled: root.canChangeTabs && root.host.tabs.length > 1; onActivated: root.host.closeTab() }
     Shortcut { sequence: "Ctrl+Tab"; enabled: root.canChangeTabs && root.host.tabs.length > 1; onActivated: root.cycleTab(1) }
@@ -298,7 +388,7 @@ MallowWindow {
                 theme: root.theme
                 text: "←"
                 Accessible.name: qsTr("이전 폴더")
-                enabled: !previewDialog.visible && !root.host.busy && root.host.canBack
+                enabled: !previewDialog.visible && !propertiesDialog.visible && !root.host.busy && root.host.canBack
                 onClicked: root.host.goBack()
             }
             MallowButton {
@@ -306,7 +396,7 @@ MallowWindow {
                 theme: root.theme
                 text: "→"
                 Accessible.name: qsTr("다음 폴더")
-                enabled: !previewDialog.visible && !root.host.busy && root.host.canForward
+                enabled: !previewDialog.visible && !propertiesDialog.visible && !root.host.busy && root.host.canForward
                 onClicked: root.host.goForward()
             }
             MallowButton {
@@ -314,7 +404,7 @@ MallowWindow {
                 theme: root.theme
                 text: "↑"
                 Accessible.name: qsTr("상위 폴더")
-                enabled: !previewDialog.visible && !root.host.busy && root.host.canUp
+                enabled: !previewDialog.visible && !propertiesDialog.visible && !root.host.busy && root.host.canUp
                 onClicked: root.host.goUp()
             }
             MallowField {
@@ -531,7 +621,7 @@ MallowWindow {
                         theme: root.theme
                         Layout.fillWidth: true
                         visible: root.host.currentPath.length > 0
-                        text: root.host.currentPath
+                        text: root.width < 400 ? (root.copyStatus || qsTr("%1개 항목").arg(listing.count)) + " · " + root.host.currentPath : root.host.currentPath
                         color: root.theme.muted
                         font.pixelSize: root.theme.caption
                         wrapMode: Text.NoWrap
@@ -562,7 +652,7 @@ MallowWindow {
                                 objectName: modelData.key
                                 theme: root.theme
                                 Layout.fillWidth: true
-                                enabled: !root.host.busy && !previewDialog.visible
+                                enabled: !root.host.busy && !previewDialog.visible && !propertiesDialog.visible
                                 primary: root.host.order === modelData.order
                                 text: modelData.label
                                 Accessible.name: modelData.spoken
@@ -718,8 +808,18 @@ MallowWindow {
             MallowLabel {
                 theme: root.theme
                 Layout.fillWidth: true
+                visible: root.width >= 400
                 text: root.copyStatus || qsTr("%1개 항목").arg(listing.count)
                 color: root.theme.muted
+            }
+            MallowButton {
+                objectName: "filesProperties"
+                theme: root.theme
+                text: qsTr("속성")
+                enabled: root.canProperties
+                Accessible.name: root.selectedPath ? qsTr("선택 항목 속성") : qsTr("현재 폴더 속성")
+                Accessible.description: qsTr("목록에서 Alt+Enter")
+                onClicked: root.showProperties()
             }
             MallowButton {
                 objectName: "filesPreview"

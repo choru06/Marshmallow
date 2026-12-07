@@ -1,6 +1,7 @@
 """Qt host for the read-only file browser; scans and previews use independent workers."""
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Event
 
 from PySide6.QtCore import Property, Signal, Slot, QTimer, QUrl
 from PySide6.QtGui import QGuiApplication, QDesktopServices
@@ -9,6 +10,7 @@ from .host import AppHost
 from .files import scan_directory, filter_rows, SORT_ORDERS
 from .files_open import validate_open
 from .files_image_preview import load_preview
+from .files_properties import inspect_entry
 from .files_places import PlacesStore, places_path
 from .files_tabs import BrowserTabs, MAX_TABS
 
@@ -39,6 +41,9 @@ class FilesHost(AppHost):
         self._preview = {}
         self._preview_future = None
         self._preview_wanted = False
+        self._preview_properties = False
+        self._preview_cancel = Event()
+        self.snapshotChanged.connect(self._cancel_properties_on_snapshot)
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='mallow-files')
         # A cancelled preview may still be reading or decoding. Never queue
         # folder navigation behind it; each lane admits only one in-flight job.
@@ -365,15 +370,39 @@ class FilesHost(AppHost):
     def previewBusy(self):
         return self._preview_future is not None
 
+    def _cancel_properties_on_snapshot(self):
+        if self._preview_properties and self._preview_wanted:
+            self.cancelPreview()
+
+    @Slot(str, result=bool)
+    def requestProperties(self, path):
+        if self._closed or self.busy or self.previewBusy or self._preview:
+            return False
+        if path != self.currentPath and not any(row['path'] == path and row['kind'] in ('file', 'directory')
+                                                for row in self._rows):
+            return False
+        expected = self._tab.snapshot.get('propertyIdentities', {}).get(path)
+        if expected is None:
+            return False
+        self._preview_properties = True
+        self._preview_cancel = Event()
+        self._preview_wanted = True
+        self._preview = {'kind': 'loading', 'name': Path(path).name or path}
+        self._preview_future = self._preview_pool.submit(inspect_entry, path, expected, self._preview_cancel)
+        self._preview_poll.start()
+        self.previewChanged.emit()
+        return True
+
     @Slot(str, result=bool)
     def requestPreview(self, path):
-        if self._closed or self.busy or self.previewBusy:
+        if self._closed or self.busy or self.previewBusy or (self._preview_properties and self._preview_wanted):
             return False
         row = next((row for row in self._rows
                     if row['path'] == path and row['kind'] == 'file' and row['previewKind']), None)
         expected = self._tab.snapshot.get('identities', {}).get(path)
         if row is None or expected is None:
             return False
+        self._preview_properties = False
         self._preview_wanted = True
         self._preview = {'kind': 'loading', 'name': row['name']}
         self._preview_future = self._preview_pool.submit(load_preview, path, expected)
@@ -390,13 +419,16 @@ class FilesHost(AppHost):
             name = self._preview['name']
             try:
                 self._preview = dict(future.result(), name=name)
-            except (OSError, ValueError, RuntimeError):
+            except (OSError, ValueError, RuntimeError, OverflowError):
                 self._preview = {'kind': 'error', 'name': name,
-                                 'message': '파일이 변경됐거나 형식·크기 제한 또는 읽기 오류로 미리 볼 수 없습니다.'}
+                                 'message': ('파일 또는 폴더 상태가 바뀌었거나 접근할 수 없습니다. 새로고침 후 다시 확인하세요.'
+                                             if self._preview_properties else
+                                             '파일이 변경됐거나 형식·크기 제한 또는 읽기 오류로 미리 볼 수 없습니다.')}
         self.previewChanged.emit()
 
     @Slot()
     def cancelPreview(self):
+        self._preview_cancel.set()
         self._preview_wanted = False
         if self._preview:
             self._preview = {}

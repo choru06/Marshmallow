@@ -80,6 +80,68 @@ class QmlTests(unittest.TestCase):
         QTest.mouseClick(self.window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, QPoint(round(p.x()), round(p.y())))
         QTest.qWait(30)
 
+    def test_files_properties_file_folder_and_cancelled_inspection(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            folder = root / "Folder"
+            folder.mkdir()
+            (folder / "nested").mkdir()
+            (folder / "nested/.hidden").write_bytes(b"1234")
+            source = root / "a한글.unknown"
+            source.write_bytes(b"abc")
+            source.chmod(0o640)
+            link = root / "link"
+            link.symlink_to(folder)
+            self.load("files", files_home=root)
+
+            def settled():
+                for _ in range(150):
+                    if not self.host.busy and not self.host.previewBusy:
+                        break
+                    QTest.qWait(20)
+                self.assertFalse(self.host.busy)
+                self.assertFalse(self.host.previewBusy)
+                QTest.qWait(50)
+
+            settled()
+            self.assertFalse(self.host.requestProperties(str(link)))
+            self.click("fileEntry1")
+            self.click("filesProperties")
+            settled()
+            self.assertEqual(self.host.preview["sizeBytes"], "3")
+            self.assertIn("0640", self.item("filesPropertiesDetails").property("text"))
+            self.assertFalse(self.item("filesNewTab").property("enabled"))
+            QTest.keyClick(self.window, Qt.Key.Key_Escape)
+            QTest.qWait(80)
+            self.assertEqual(self.host.preview, {})
+            self.click("fileEntry0")
+            settled()
+            self.assertEqual(self.host.currentPath, str(folder))
+            self.item("filesListing").setProperty("currentIndex", -1)
+            self.click("filesProperties")
+            settled()
+            self.assertEqual(self.host.preview["kind"], "directory")
+            self.assertEqual(self.host.preview["sizeBytes"], "4")
+            self.assertEqual(self.host.preview["files"], 1)
+            self.assertEqual(self.host.preview["folders"], 1)
+            QTest.keyClick(self.window, Qt.Key.Key_Escape)
+            QTest.qWait(80)
+
+            def blocked(path, expected, cancel):
+                if not cancel.wait(3):
+                    raise AssertionError("inspection cancellation not requested")
+                raise RuntimeError("cancelled")
+            self.item("filesListing").setProperty("currentIndex", -1)
+            with patch("apps.native.files_host.inspect_entry", side_effect=blocked):
+                self.click("filesProperties")
+                self.assertTrue(self.host.previewBusy)
+                self.host.goUp()
+                settled()
+            self.assertEqual(self.host.currentPath, tmp)
+            self.assertEqual(self.host.preview, {})
+            self.assertFalse(self.warnings, self.warnings)
+
     def test_files_tabs_preserve_navigation_and_filters(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)

@@ -6,6 +6,7 @@ from pathlib import Path
 
 from .files_preview import file_identity, preview_kind
 from .files_open import open_candidate
+from .files_properties import property_identity
 
 MAX_ENTRIES = 5000
 SORT_ORDERS = ('name', 'size', 'modified')
@@ -33,6 +34,7 @@ def scan_directory(path, *, limit=MAX_ENTRIES):
         raise ValueError('invalid resolved path')
     rows, skipped, limited = [], 0, False
     identities = {}
+    property_identities = {directory: property_identity(os.lstat(directory))}
     with os.scandir(directory) as entries:
         for index, entry in enumerate(entries):
             if index >= limit:
@@ -53,6 +55,8 @@ def scan_directory(path, *, limit=MAX_ENTRIES):
             can_open = open_candidate(entry.path, mode)
             if preview or can_open:
                 identities[entry.path] = file_identity(info)
+            if kind in ('file', 'directory'):
+                property_identities[entry.path] = property_identity(info)
             rows.append({'name': entry.name, 'path': entry.path, 'kind': kind,
                          'previewKind': preview, 'canOpen': can_open,
                          'hidden': entry.name.startswith('.'),
@@ -60,7 +64,8 @@ def scan_directory(path, *, limit=MAX_ENTRIES):
                          'modifiedMs': info.st_mtime_ns // 1_000_000 if kind == 'file' else None})
     rows.sort(key=lambda row: (row['kind'] != 'directory', _key(row['name']), row['name']))
     return {'path': directory, 'parent': os.path.dirname(directory), 'rows': rows,
-            'skipped': skipped, 'limited': limited, 'identities': identities}
+            'skipped': skipped, 'limited': limited, 'identities': identities,
+            'propertyIdentities': property_identities}
 
 
 def filter_rows(rows, query, show_hidden, order='name'):

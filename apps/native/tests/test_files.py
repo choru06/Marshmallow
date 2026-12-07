@@ -24,6 +24,24 @@ class FilesTests(unittest.TestCase):
             self.assertEqual([r['name'] for r in filter_rows(rows, '', False)], ['zFolder', 'a.txt', 'broken', 'link', 'pipe'])
             self.assertEqual([r['name'] for r in filter_rows(rows, 'A.TXT', True)], ['a.txt'])
 
+    def test_properties_snapshot_tracks_files_and_folders_without_preview_support(self):
+        from apps.native.files_properties import property_identity
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            source = path / 'asset.unknown'
+            source.write_bytes(b'123')
+            folder = path / 'folder'
+            folder.mkdir()
+            link = path / 'link'
+            link.symlink_to(source)
+            snapshot = scan_directory(tmp)
+            self.assertEqual(snapshot['propertyIdentities'], {
+                str(path): property_identity(path.lstat()),
+                str(source): property_identity(source.lstat()),
+                str(folder): property_identity(folder.lstat()),
+            })
+            self.assertNotIn(str(source), snapshot['identities'])
+
     def test_sort_snapshot(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
