@@ -10,7 +10,7 @@ from PySide6.QtGui import QGuiApplication, QDesktopServices
 
 from .host import AppHost
 from .files import scan_directory, SORT_ORDERS
-from .files_open import validate_open
+from .files_open import validate_open, verify_open_dispatch
 from .files_image_preview import load_preview, load_thumbnail
 from .files_preview_cache import PreviewCache
 from .files_thumbnail_window import ThumbnailWindow, MAX_VISIBLE
@@ -64,7 +64,7 @@ class FilesHost(AppHost):
         self.snapshotChanged.connect(self._clear_move_approval)
         self._copy_cancel = Event()
         self._copy_message = ''
-        self._open_target = ''
+        self._open_target = None
         self._open_message = ''
         self._open_url = QDesktopServices.openUrl
         self._preview = {}
@@ -479,7 +479,7 @@ class FilesHost(AppHost):
         if (query, hidden) != (self._tab.query, self._tab.hidden):
             self._tab.query, self._tab.hidden = query, hidden
             self._mutation_serial += 1
-            self._open_target = ''
+            self._open_target = None
             self._set_open_message('')
             self._rows = self._tab.visible_rows(self._order)
             self.snapshotChanged.emit()
@@ -503,7 +503,7 @@ class FilesHost(AppHost):
         if expected is None:
             return False
         self._invalidate_auto_refresh()
-        self._open_target = path
+        self._open_target = (path, expected)
         self._action = 'open-file'
         self._future = self._pool.submit(validate_open, path, expected)
         self._set_open_message('파일을 확인하는 중…')
@@ -512,13 +512,16 @@ class FilesHost(AppHost):
         return True
 
     def _finish_open(self, future):
-        target, self._open_target = self._open_target, ''
-        if self._closed or not target or not any(row['path'] == target and row.get('canOpen') is True
-                                                for row in self._rows):
+        request, self._open_target = self._open_target, None
+        if self._closed or request is None:
+            return
+        target, expected = request
+        if not any(row['path'] == target and row.get('canOpen') is True for row in self._rows):
             return
         try:
-            if future.result() != target:
-                raise ValueError('unexpected open target')
+            # The worker may have completed before this Qt poll. Do not
+            # dispatch a different inode at the approved pathname.
+            verify_open_dispatch(target, expected, future.result())
         except (OSError, ValueError, RuntimeError):
             self._set_open_message('파일 상태나 형식이 맞지 않습니다. 새로고침 후 다시 확인하세요.')
             return
