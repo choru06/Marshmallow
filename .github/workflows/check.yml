@@ -42,6 +42,7 @@ jobs:
           python3 -B tests/test_security.py
           python3 -B tests/test_session_extras.py
           python3 -B tests/test_clipboard_watch.py
+          python3 -B tests/test_keep_awake.py
           python3 -B tests/test_microphone_test.py
           python3 -B tests/test_cam16_hct.py
           python3 -B tests/test_favorite_folders.py
