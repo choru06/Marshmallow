@@ -398,6 +398,7 @@ class BackupManager:
                 lock(fd, exclusive=False)
                 self.backups.checked_path(root_fd, fd, name)
                 before = stamp(os.fstat(fd))
+                manifest_before = stamp(os.stat("manifest.json", dir_fd=fd, follow_symlinks=False))
                 manifest = read_manifest(fd)
                 objects = os.open("objects", DIR, dir_fd=fd)
                 try:
@@ -405,6 +406,7 @@ class BackupManager:
                     objects_before = stamp(os.fstat(objects))
                     yield manifest, objects
                     if (stamp(os.fstat(fd)) != before or stamp(os.fstat(objects)) != objects_before
+                            or stamp(os.stat("manifest.json", dir_fd=fd, follow_symlinks=False)) != manifest_before
                             or stamp(os.stat("objects", dir_fd=fd, follow_symlinks=False)) != objects_before):
                         raise CompatError("검증 중 백업 저장소가 변경되었습니다.")
                     self.backups.checked_path(root_fd, fd, name)
@@ -469,16 +471,18 @@ class BackupManager:
         ensure_general_user()
         valid_name(name)
         valid_name(prefix)
-        with self.open_backup(name) as (manifest, objects):
-            # A backup is data, not a trusted execution recipe.
-            if any(x["type"] == "link" for x in manifest["entries"]) and allow_links is not True:
-                raise CompatError("백업의 링크 정보를 확인하고 --allow-links로 명시적으로 승인해 주세요.")
-            with self.prefixes.open_root(create=True) as root_fd:
-                if not absent(root_fd, ".engine-" + prefix + ".json"):
-                    raise CompatError("복원 이름에 기존 엔진 연결 정보가 있습니다.")
-                if len(self.prefixes.names(root_fd)) >= 4096:
-                    raise CompatError("Wine 환경 수가 한도에 도달했습니다.")
-                with staging(root_fd, prefix) as (temporary, dest):
+        # Keep the destination staging private until the source backup context
+        # has completed its final identity checks.
+        with self.prefixes.open_root(create=True) as root_fd:
+            if not absent(root_fd, ".engine-" + prefix + ".json"):
+                raise CompatError("복원 이름에 기존 엔진 연결 정보가 있습니다.")
+            if len(self.prefixes.names(root_fd)) >= 4096:
+                raise CompatError("Wine 환경 수가 한도에 도달했습니다.")
+            with staging(root_fd, prefix) as (temporary, dest):
+                with self.open_backup(name) as (manifest, objects):
+                    # A backup is data, not a trusted execution recipe.
+                    if any(x["type"] == "link" for x in manifest["entries"]) and allow_links is not True:
+                        raise CompatError("백업의 링크 정보를 확인하고 --allow-links로 명시적으로 승인해 주세요.")
                     check_objects(objects, manifest, dest)
                     # Links are created last, after all file writes, never followed.
                     for item in manifest["entries"]:
@@ -488,10 +492,10 @@ class BackupManager:
                                 os.fsync(parent)
                     if prefix_state(dest) != "layout-present":
                         raise CompatError("복원한 환경의 구조가 올바르지 않습니다.")
-                    if not absent(root_fd, ".engine-" + prefix + ".json"):
-                        raise CompatError("복원 이름의 엔진 연결 정보가 변경되었습니다.")
-                    os.fsync(dest)
-                    publish(root_fd, temporary, prefix)
+                if not absent(root_fd, ".engine-" + prefix + ".json"):
+                    raise CompatError("복원 이름의 엔진 연결 정보가 변경되었습니다.")
+                os.fsync(dest)
+                publish(root_fd, temporary, prefix)
         return {**summary(name, manifest), "prefix": prefix, "verification": "new-prefix-content-restored",
                 "original_overwritten": False, "runtime_verified": False}
 

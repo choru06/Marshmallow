@@ -146,6 +146,32 @@ class BackupTests(unittest.TestCase):
             self.create()
         self.assertFalse(self.saved.exists())
 
+    def test_manifest_mutation_before_publication(self):
+        self.create()
+        manifest = self.saved / "manifest.json"
+        original = backup.check_objects
+        def change(objects_fd, record, target_fd=None):
+            original(objects_fd, record, target_fd)
+            manifest.write_bytes(manifest.read_bytes() + b"\n")
+        with patch("apps.compat.backup.check_objects", side_effect=change), self.assertRaises(CompatError):
+            self.store.restore("saved", "clone")
+        self.assertFalse((self.manager.root / "clone").exists())
+        self.assertFalse(any(p.name.startswith(".backup-stage-") for p in self.manager.root.iterdir()))
+
+    def test_link_parent_and_duplicate_path_rejected(self):
+        self.create()
+        manifest = self.saved / "manifest.json"
+        data = json.loads(manifest.read_text())
+        data["entries"].append({"path": ["drive_c", "app.exe", "escape"], "type": "directory"})
+        manifest.write_text(json.dumps(data))
+        with self.assertRaises(CompatError):
+            self.store.verify("saved")
+        data["entries"].pop()
+        data["entries"].append(data["entries"][0])
+        manifest.write_text(json.dumps(data))
+        with self.assertRaises(CompatError):
+            self.store.verify("saved")
+
     def test_limits_and_unsafe_names(self):
         with patch("apps.compat.backup.MAX_FILE", 2), self.assertRaises(CompatError):
             self.create()
