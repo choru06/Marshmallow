@@ -422,6 +422,7 @@ Item {
             compare(worker.command.slice(-4),["copy-result",root,a.path,"file"]);
             finishScoped({ok:true,value:{path:b.path,kind:"file"}});
             compare(Quickshell.clipboardText,"original");
+            copy.forceActiveFocus(Qt.TabFocusReason);
             keyClick(Qt.Key_Return);
             finishScoped({ok:true,value:{path:a.path,kind:"file"}});
             compare(Quickshell.clipboardText,a.path);
@@ -432,6 +433,7 @@ Item {
             finishScoped({ok:true,value:{path:a.path,kind:"text",text:"<b>literal</b>",truncated:false}});
             compare(launcher.scopedPreview.text,"<b>literal</b>");
             compare(findChild(launcher,"launcherScopedPreviewText-0").text,"<b>literal</b>");
+            preview.forceActiveFocus(Qt.TabFocusReason);
             keyClick(Qt.Key_Return);
             compare(launcher.scopedPreview,null);
             keyClick(Qt.Key_Return);
@@ -443,10 +445,11 @@ Item {
             finishScoped({ok:true,value:{path:a.path,kind:"text",text:"late",truncated:false}});
             compare(launcher.scopedPreview,null);
             verify(!launcher.runScopedQuick("copy",current,epoch));
+            Quickshell.clipboardText="unchanged after query";
             verify(launcher.runScopedQuick("copy",current,launcher.scopedActionEpoch));
             search.text="other";
             finishScoped({ok:true,value:{path:a.path,kind:"file"}});
-            compare(Quickshell.clipboardText,a.path);
+            compare(Quickshell.clipboardText,"unchanged after query");
             compare(launcher.scopedActionRow,null);
         }
         function test_scoped_search_requires_enter_and_routes_selected_root() {
