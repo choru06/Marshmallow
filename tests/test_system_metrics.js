@@ -106,4 +106,23 @@ test("sparkline history keeps a fixed window and skips invalid samples", () => {
     assert.equal(metrics.trendSummary([5], "CPU"), "");
     assert.equal(metrics.trendSummary([12.4, 80, 40], "CPU"), "CPU 최근 1분 최저 12%, 최고 80%");
 });
+test("CPU resumes with a fresh baseline after a sampling gap or clock correction", () => {
+    const first = metrics.parseCpu("cpu 10 0 0 90");
+    const next = metrics.parseCpu("cpu 60 0 0 140");
+    const third = metrics.parseCpu("cpu 70 0 0 230");
+    const memory = "MemTotal: 8192 kB\\nMemAvailable: 2048 kB".replace("\\n", "\n");
+    for (const at of [999, 1000, 5501, 61000, NaN, Infinity]) {
+        const baseline = metrics.continuousCpuBaseline(first, 1000, at, 3000);
+        assert.equal(baseline, null);
+        assert.deepEqual({...metrics.reading(baseline, next, memory)},
+            {cpuPercent: null, memPercent: 75, memUsedMb: 6, memTotalMb: 8});
+    }
+    for (const at of [1001, 2000, 4000, 5500])
+        assert.equal(metrics.continuousCpuBaseline(first, 1000, at, 3000), first);
+    assert.equal(metrics.continuousCpuBaseline(first, -1, 1000, 3000), null);
+    assert.equal(metrics.continuousCpuBaseline(first, 1000, 1001, 0), null);
+    assert.equal(metrics.continuousCpuBaseline(null, 1000, 2000, 3000), null);
+    assert.equal(metrics.continuousCpuBaseline(first, 1000, 9000, 6000), first);
+    assert.equal(metrics.reading(metrics.continuousCpuBaseline(next, 61000, 62000, 3000), third, memory).cpuPercent, 10);
+});
 console.log(count + " system metrics tests passed");
