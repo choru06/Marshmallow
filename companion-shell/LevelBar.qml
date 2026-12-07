@@ -255,11 +255,39 @@ Slider {
             objectName: "levelFill"
             anchors.bottom: parent.bottom
             height: parent.height - bar.headerHeight
-            readonly property real targetWidth: Math.max(height, bar.visualPosition * parent.width)
+            // The whole track still has a 48px touch target. Its painted fill
+            // must represent the exact level, including a truly empty zero.
+            readonly property real targetWidth: Math.max(0, Math.min(parent.width, bar.visualPosition * parent.width))
             width: targetWidth
-            radius: height / 2
+            visible: width > 0 && height > 0
+            radius: Math.max(0, Math.min(width, height) / 2)
             readonly property color targetColor: bar.visualFocus || bar.held ? bar.theme.pressed : bar.theme.tint
             color: targetColor
+
+            // A thin syrup-like lip follows the fill, not the label or input
+            // plane. All pixels between the two edge stops use the exact
+            // existing semantic fill color; no animated texture or Canvas.
+            function finishAmount(value, fallback) {
+                return typeof value === "number" && Number.isFinite(value)
+                    ? Math.max(0, Math.min(100, value)) / 100 : fallback;
+            }
+            readonly property real syrupGloss: finishAmount(bar.theme.glossStrength, 0.6)
+            readonly property real syrupTexture: finishAmount(bar.theme.textureStrength, 0.45)
+            readonly property real syrupEdgeFraction: Math.min(0.16, 5 / Math.max(1, height))
+            readonly property bool syrupFinish: visible && width >= 12 && color.a === 1 && bar.enabled
+                && bar.theme.highContrast !== true && !bar.visualFocus
+                && (bar.theme.effectiveGraphicsQuality || bar.theme.graphicsQuality) !== "simple"
+                && (syrupGloss > 0 || syrupTexture > 0)
+            readonly property color syrupLight: bar.theme.isDark ? bar.theme.ink : bar.theme.paper
+            readonly property color syrupShade: bar.theme.isDark ? bar.theme.paper : bar.theme.ink
+            gradient: syrupFinish ? syrupGradient : null
+            Gradient {
+                id: syrupGradient
+                GradientStop { position: 0; color: Qt.tint(fill.color, Qt.rgba(fill.syrupLight.r, fill.syrupLight.g, fill.syrupLight.b, 0.30 * fill.syrupGloss)) }
+                GradientStop { position: fill.syrupEdgeFraction; color: fill.color }
+                GradientStop { position: 1 - fill.syrupEdgeFraction; color: fill.color }
+                GradientStop { position: 1; color: Qt.tint(fill.color, Qt.rgba(fill.syrupShade.r, fill.syrupShade.g, fill.syrupShade.b, 0.20 * fill.syrupTexture)) }
+            }
             Behavior on width {
                 enabled: motion.spatial && !bar.held && !bar.snappingMotion
                 NumberAnimation {
@@ -279,7 +307,11 @@ Slider {
         Rectangle {
             id: gripBar
             objectName: "grip"
-            visible: bar.stackedLabel ? fill.width >= 48 : fill.width >= caption.x + caption.width + 22
+            // On the inline layout the grip must not cross the percentage
+            // label either. The actual fill remains visible at every level.
+            visible: bar.stackedLabel ? fill.width >= 48
+                : fill.width >= caption.x + caption.width + 22
+                  && (x + width + 6 <= valueLabel.x || x >= valueLabel.x + valueLabel.width + 6)
             x: fill.width - width - 9
             anchors.verticalCenter: fill.verticalCenter
             width: 4
