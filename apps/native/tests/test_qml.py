@@ -2110,6 +2110,53 @@ class QmlTests(unittest.TestCase):
             self.assertIs(field, self.item("sampleField"))
         self.assertFalse(self.warnings, self.warnings)
 
+    def test_button_geometry_respects_padding_and_large_text(self):
+        self.load("gallery", appearance_settings={"textScale": 1.3})
+        self.window.resize(640, 950)
+        QTest.qWait(50)
+        button = self.item("paletteMint")
+        label = button.property("contentItem")
+        # Explicit asymmetric padding must be included in the natural size.
+        for name, value in (("leftPadding", 20), ("rightPadding", 16),
+                            ("topPadding", 24), ("bottomPadding", 20)):
+            self.assertTrue(button.setProperty(name, value))
+        QTest.qWait(50)
+        self.assertAlmostEqual(button.property("implicitWidth"),
+                               max(48, label.property("implicitWidth") + 36), delta=1)
+        self.assertAlmostEqual(button.property("implicitHeight"),
+                               max(48, label.property("implicitHeight") + 44), delta=1)
+        self.assertGreaterEqual(button.height() + 1, label.property("implicitHeight") + 44)
+        self.assertGreaterEqual(button.width(), 48)
+        self.assertGreaterEqual(label.height() + 1, label.property("implicitHeight"))
+        self.click("paletteMint")
+        self.assertEqual(self.host.theme["flavour"], "Mint")
+        self.assertFalse(self.warnings, self.warnings)
+
+    def test_tab_hover_feedback_and_padding_preserve_activation(self):
+        self.load("gallery", appearance_settings={"textScale": 1.3})
+        self.window.resize(640, 950)
+        QTest.qWait(50)
+        tab = self.item("tabDialogs")
+        self.assertFalse(tab.property("checked"))
+        self.assertTrue(tab.property("hoverEnabled"))
+        self.assertTrue(tab.setProperty("topPadding", 24))
+        self.assertTrue(tab.setProperty("bottomPadding", 20))
+        QTest.qWait(50)
+        label = tab.property("contentItem")
+        self.assertGreaterEqual(tab.property("implicitHeight") + 1,
+                                label.property("implicitHeight") + 44)
+        point = tab.mapToScene(tab.boundingRect().center())
+        QTest.mouseMove(self.window, QPoint(round(point.x()), round(point.y())))
+        QTest.qWait(50)
+        self.assertTrue(tab.property("hovered"))
+        self.assertEqual(tab.property("background").property("color").name().upper(),
+                         self.host.theme["tint"].upper())
+        self.assertFalse(tab.property("checked"))
+        tab.forceActiveFocus()
+        QTest.keyClick(self.window, Qt.Key.Key_Return)
+        self.assertTrue(tab.property("checked"))
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_switch_and_tab_use_shared_motion_and_real_input(self):
         self.load("gallery", reduced_motion=False, motion_settings={"speed": 0.5},
                   appearance_settings={"pressResponse": "squish"})
