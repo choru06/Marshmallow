@@ -369,7 +369,11 @@ impl<T: PartialEq> Overview<T> {
         if self.metadata[i] == new { return false; }
         self.metadata[i] = new;
         self.disarm_close();
-        if self.search.is_some() {
+        if self.search.as_ref().is_some_and(|query| {
+            let query = query.to_lowercase();
+            let included = self.indices.contains(&i);
+            included != self.metadata[i].matches(&query)
+        }) {
             let selected_entry = self.indices.get(self.selected).copied();
             self.rebuild_indices();
             if let Some(index) = selected_entry.and_then(|entry| self.indices.iter().position(|i| *i == entry)) {
@@ -597,8 +601,17 @@ impl State {
     }
 
     pub fn refresh_overview_metadata(&mut self, window: &Window, title: &str, app_id: &str) {
-        if self.overview.as_mut().is_some_and(|view| view.refresh_metadata(window, title, app_id)) {
-            self.cancel_overview_press();
+        let Some(view) = &mut self.overview else { return; };
+        let previous = view.indices.clone();
+        if view.refresh_metadata(window, title, app_id) {
+            // A changed label can repaint without cancelling an ordinary
+            // drag. A changed index mapping or an armed management press
+            // must still invalidate the captured transaction.
+            let controls_pressed = self.overview_pointer_press.is_some_and(|(_, p)| matches!(p.origin, Hit::Manage(_, _)))
+                || self.overview_touch_press.is_some_and(|(_, p)| matches!(p.origin, Hit::Manage(_, _)));
+            if previous != view.indices || controls_pressed {
+                self.cancel_overview_press();
+            }
             self.needs_redraw = true;
         }
     }
@@ -1283,6 +1296,23 @@ mod tests {
         assert_eq!(portrait.neighbor(5, Direction::Up), Some(3));
         assert_eq!(portrait.neighbor(1, Direction::Right), None);
         assert_eq!(portrait.neighbor(1, Direction::Left), Some(0));
+    }
+
+    #[test]
+    fn metadata_update_keeps_drag_when_search_membership_is_unchanged() {
+        let mut view = Overview::new(entries([1, 2], 1), 1).unwrap();
+        view.set_metadata(0, "Blender scene A", "");
+        view.set_metadata(1, "Other", "");
+        view.toggle_search();
+        for ch in "blender".chars() { view.edit_search(SearchEdit::Insert(ch)); }
+        let drag = DragVisual { index: 0, target: Some(3), position: (100, 100) };
+        view.drag = Some(drag);
+        assert!(view.refresh_metadata(&1, "Blender scene B", ""));
+        assert_eq!(view.drag, Some(drag));
+        assert_eq!(view.result_count(), 1);
+        assert!(view.refresh_metadata(&2, "Blender another", ""));
+        assert_eq!(view.drag, None);
+        assert_eq!(view.result_count(), 2);
     }
 
     #[test]

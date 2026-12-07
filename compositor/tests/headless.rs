@@ -177,7 +177,7 @@ struct Client {
     keyboard_focus: Option<WlSurface>,
     keyboard_keys: Vec<u32>,
     close_requests: Vec<XdgToplevel>,
-    frame_callbacks: Vec<u32>,
+    frame_callbacks: Vec<(u32, u32)>,
     /// Last xdg_surface configure serial not yet acknowledged.
     xdg_configure: Option<(XdgSurface, u32)>,
     toplevel_size: Option<(i32, i32)>,
@@ -231,8 +231,8 @@ fn wait_until(queue: &mut EventQueue<Client>, client: &mut Client, what: &str, d
 
 impl Dispatch<WlCallback, u32> for Client {
     fn event(state: &mut Self, _: &WlCallback, event: wl_callback::Event, tag: &u32, _: &Connection, _: &QueueHandle<Self>) {
-        if matches!(event, wl_callback::Event::Done { .. }) {
-            state.frame_callbacks.push(*tag);
+        if let wl_callback::Event::Done { callback_data } = event {
+            state.frame_callbacks.push((*tag, callback_data));
         }
     }
 }
@@ -756,12 +756,13 @@ fn nested_overview_search_and_workspace_move() {
     thread::sleep(Duration::from_millis(250));
     second.surface.frame(&qh, 1u32);
     second.surface.commit();
-    wait_until(&mut queue, &mut client, "occluded first frame callback", |c| c.frame_callbacks.contains(&1));
+    wait_until(&mut queue, &mut client, "occluded first frame callback", |c| c.frame_callbacks.iter().any(|&(tag, _)| tag == 1));
     second.surface.frame(&qh, 2u32);
     second.surface.commit();
-    let callback_started = Instant::now();
-    wait_until(&mut queue, &mut client, "occluded idle frame callback", |c| c.frame_callbacks.contains(&2));
-    assert!(callback_started.elapsed() >= Duration::from_millis(500), "hidden client bypassed throttle");
+    wait_until(&mut queue, &mut client, "occluded idle frame callback", |c| c.frame_callbacks.iter().any(|&(tag, _)| tag == 2));
+    let first_frame = client.frame_callbacks.iter().find(|&&(tag, _)| tag == 1).unwrap().1;
+    let second_frame = client.frame_callbacks.iter().find(|&&(tag, _)| tag == 2).unwrap().1;
+    assert!(second_frame.wrapping_sub(first_frame) >= 1000, "hidden client bypassed throttle");
     assert!(client.keyboard_focus.is_none());
 
     // Move the search result while browsing across workspaces. Verify the
@@ -896,6 +897,34 @@ fn nested_overview_search_and_workspace_move() {
     xdo(&["key", "ctrl+q"]);
     wait_until(&mut queue, &mut client, "confirmed graceful close", |c| !c.close_requests.is_empty());
     assert_eq!(client.close_requests, vec![first.toplevel.clone()]);
+    assert_eq!(client.workspace_committed, ["marshmallow:1"]);
+
+    // An actual session-lock request during Overview must cancel the modal.
+    // This test client deliberately does not destroy the earlier xdg
+    // toplevel on close, so it remains available after unlocking.
+    xdo(&["key", "Super_L+Tab"]);
+    wait_until(&mut queue, &mut client, "overview before lock", |c| c.keyboard_focus.is_none());
+    let lock = Client::global(&client.lock_manager, "ext_session_lock_manager_v1").lock(&qh, ());
+    wait_until(&mut queue, &mut client, "locked while overview active", |c| c.locked);
+    assert!(client.keyboard_focus.is_none());
+    let lock_surface = Client::global(&client.compositor, "wl_compositor").create_surface(&qh, ());
+    let output = Client::global(&client.output, "wl_output");
+    let lock_role = lock.get_lock_surface(&lock_surface, &output, &qh, ());
+    wait_until(&mut queue, &mut client, "nested lock configure", |c| c.lock_configure.is_some());
+    let (serial, width, height) = client.lock_configure.take().unwrap();
+    lock_role.ack_configure(serial);
+    let buffer = client.buffer(&qh, width as i32, height as i32, 0xff_00_00_00);
+    lock_surface.attach(Some(&buffer), 0, 0);
+    lock_surface.damage_buffer(0, 0, width as i32, height as i32);
+    lock_surface.commit();
+    wait_until(&mut queue, &mut client, "nested lock focus", |c| c.keyboard_focus.as_ref() == Some(&lock_surface));
+    xdo(&["key", "Super_L+Tab", "Escape"]);
+    thread::sleep(Duration::from_millis(100));
+    queue.roundtrip(&mut client).expect("locked overview shortcut");
+    assert_eq!(client.keyboard_focus.as_ref(), Some(&lock_surface));
+    assert_eq!(client.close_requests.len(), 1);
+    lock.unlock_and_destroy();
+    wait_until(&mut queue, &mut client, "native focus after locked overview", |c| c.keyboard_focus.as_ref() == Some(&first.surface));
     assert_eq!(client.workspace_committed, ["marshmallow:1"]);
 }
 
