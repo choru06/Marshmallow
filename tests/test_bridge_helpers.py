@@ -1363,6 +1363,28 @@ class StorageFairnessTests(unittest.TestCase):
                           'cache': cache.stat().st_blocks * 512})
         self.assertEqual(len(os.listdir('/proc/self/fd')), before)
 
+    def test_storage_breakdown_exact_budget_with_trailing_empty_groups(self):
+        self.make('00-work/data')
+        for index in range(1, 33):
+            (self.home / f'{index:02}-empty').mkdir()
+        with patch.object(self.bridge.os, 'scandir', self.ordered):
+            expected = self.bridge.home_storage_breakdown(self.home)
+            value = self.bridge.home_storage_breakdown(self.home, max_entries=34)
+        self.assertEqual(value, expected)
+        self.assertEqual(value['scanned'], 34)
+        self.assertFalse(value['partial'])
+        self.make('32-empty/model.blend')
+        with patch.object(self.bridge.os, 'scandir', self.ordered):
+            limited = self.bridge.home_storage_breakdown(self.home, max_entries=34)
+        self.assertTrue(limited['partial'])
+        self.assertEqual(limited['scanned'], 34)
+        self.assertEqual(limited['rows'], expected['rows'])
+
+    def test_storage_breakdown_exact_budget_with_only_empty_group(self):
+        (self.home / 'empty').mkdir()
+        value = self.bridge.home_storage_breakdown(self.home, max_entries=1)
+        self.assertEqual(value, {'rows': [], 'partial': False, 'scanned': 1})
+
     def test_storage_breakdown_failed_stats_consume_budget(self):
         for index in range(4):
             self.make(f'work-{index}/data')

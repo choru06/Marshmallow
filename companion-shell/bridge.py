@@ -1213,7 +1213,10 @@ def home_storage_breakdown(home=None, *, max_entries=20000, seconds=3):
             batch_size = min(32, fd_budget // 2)
             # Reserve a proportional share for each remaining batch.
             for offset in range(0, len(groups), batch_size):
-                if stopped or scanned >= max_entries or time.monotonic() >= deadline:
+                # With no entry budget left, lookahead may still prove the
+                # remaining groups empty. Once incompleteness is known, stop.
+                if (stopped or time.monotonic() >= deadline
+                        or (scanned >= max_entries and partial)):
                     partial = True
                     break
                 batch = groups[offset:offset + batch_size]
