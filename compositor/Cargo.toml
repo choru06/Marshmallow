@@ -22,6 +22,8 @@ toml = { version = "0.8", default-features = false, features = ["parse"] }
 wayland-scanner = "0.31"
 wayland-backend = "0.3"
 wayland-server = "0.31"
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["env-filter", "fmt", "ansi"] }
 
@@ -31,8 +33,6 @@ default-features = false
 features = ["backend_drm", "backend_winit", "desktop", "renderer_gl", "renderer_pixman", "wayland_frontend"]
 
 [dev-dependencies]
-wayland-client = "0.31"
-wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 
 [lints.rust]

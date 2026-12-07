@@ -12,6 +12,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+use crate::drm_lease::LeaseSession;
+
 use smithay::{
     backend::{
         allocator::{dmabuf::{Dmabuf, DmabufFlags}, Modifier},
@@ -238,7 +240,7 @@ fn check_atomic(path: &Path, name: &str, verify: bool) -> io::Result<()> {
     }
     // Per-file capability negotiation; no explicit DRM master acquisition.
     device.set_client_capability(ClientCapability::Atomic, true)?;
-    let OutputPlan { connector, crtc, plane, mode, candidate } = select_output(&device, name, verify)?;
+    let OutputPlan { connector, crtc, plane, mode, candidate } = select_output(&device, name, verify, None)?;
     let size = (u32::from(candidate.width), u32::from(candidate.height));
     let mut buffer = device.create_dumb_buffer(size, DrmFourcc::Xrgb8888, 32)?;
     if verify {
@@ -376,7 +378,7 @@ struct OutputPlan {
     candidate: ModeCandidate,
 }
 
-fn select_output(device: &ProbeDevice, name: &str, verify: bool) -> io::Result<OutputPlan> {
+fn select_output(device: &ProbeDevice, name: &str, verify: bool, connector_id: Option<u32>) -> io::Result<OutputPlan> {
     let resources = device.resource_handles()?;
     if verify {
         // Do not overwrite an existing virtual desktop, even on VKMS.
@@ -408,7 +410,10 @@ fn select_output(device: &ProbeDevice, name: &str, verify: bool) -> io::Result<O
             }
             occupied.push(crtc);
         }
-        if format!("{}-{}", info.interface().as_str(), info.interface_id()) == name {
+        if connector_id.map_or_else(
+            || format!("{}-{}", info.interface().as_str(), info.interface_id()) == name,
+            |id| u32::from(handle) == id,
+        ) {
             target = Some((info, current));
         } else if let Some(crtc) = current {
             other_crtcs.push(crtc);
@@ -565,8 +570,8 @@ fn copy_rows(source: &[u8], destination: &mut [u8], width: usize, height: usize,
     Ok(())
 }
 
-/// Temporary single-output CPU scanout for a dedicated VKMS test VM. No
-/// hardware GPU, seat/session acquisition, hotplug, or multi-output support.
+/// Single-output KMS scanout for an idle VKMS test device or an explicit host
+/// DRM lease. No VT/session ownership, hotplug, or multi-output support.
 /// A failed flip permanently poisons this instance: never overwrite a
 /// buffer whose scanout lifetime is uncertain.
 #[derive(Clone, Copy, Debug)]
@@ -592,6 +597,7 @@ pub struct VkmsOutput {
     monotonic: bool,
     pending: Option<PendingFlip>,
     poisoned: bool,
+    lease: Option<LeaseSession>,
 }
 
 impl VkmsOutput {
@@ -602,14 +608,38 @@ impl VkmsOutput {
         if !is_virtual_test_driver(device.get_driver()?.name()) {
             return Err(invalid("live CPU scanout is restricted to vkms"));
         }
+        Self::open_device(device, name, None, None)
+    }
+
+    pub fn open_leased(socket: &Path, name: &str) -> Result<Self, String> {
+        let (lease, file, connector_id) = LeaseSession::acquire(socket, name)?;
+        let flags = smithay::reexports::rustix::fs::fcntl_getfl(&file).map_err(|err| err.to_string())?;
+        smithay::reexports::rustix::fs::fcntl_setfl(&file, flags | OFlags::NONBLOCK).map_err(|err| err.to_string())?;
+        Self::open_device(ProbeDevice(file), name, Some(connector_id), Some(lease)).map_err(|err| err.to_string())
+    }
+
+    fn open_device(device: ProbeDevice, name: &str, connector_id: Option<u32>, lease: Option<LeaseSession>) -> io::Result<Self> {
         device.set_client_capability(ClientCapability::Atomic, true)?;
-        let plan = select_output(&device, name, true)?;
+        let plan = select_output(&device, name, true, connector_id)?;
+        if let Some(id) = connector_id {
+            // Independently verify the kernel lease grants exactly the
+            // requested connector and includes our chosen CRTC/plane.
+            let resources = drm::control::get_lease(&device)?;
+            if resources.connectors.len() != 1
+                || u32::from(plan.connector) != id
+                || !resources.connectors.contains(&plan.connector)
+                || !resources.crtcs.contains(&plan.crtc)
+                || !resources.planes.contains(&plan.plane)
+            {
+                return Err(invalid("DRM lease does not cover exactly the requested output"));
+            }
+        }
         let monotonic = device.get_driver_capability(DriverCapability::MonotonicTimestamp).unwrap_or(0) != 0;
         let size = (u32::from(plan.candidate.width), u32::from(plan.candidate.height));
         let disable = disable_request(&device, plan.connector, plan.crtc, plan.plane)?;
         let mut output = Self {
             device, plan, buffers: [None, None], front: 0, disable: None,
-            last_flip: None, extended_sequence: 0, monotonic, pending: None, poisoned: false,
+            last_flip: None, extended_sequence: 0, monotonic, pending: None, poisoned: false, lease,
         };
         for slot in &mut output.buffers {
             *slot = Some(ScanoutBuffer::allocate(&output.device, size)?);
@@ -626,6 +656,26 @@ impl VkmsOutput {
         })();
         result.and(output.device.destroy_property_blob(blob_id))?;
         Ok(output)
+    }
+
+    pub fn is_leased(&self) -> bool {
+        self.lease.is_some()
+    }
+
+    pub fn lease_event_fd(&self) -> Result<Option<std::os::fd::OwnedFd>, String> {
+        self.lease.as_ref().map(LeaseSession::event_fd).transpose()
+    }
+
+    pub fn dispatch_lease(&mut self) -> Result<(), String> {
+        let lease = self.lease.as_mut().ok_or("no host DRM lease")?;
+        if let Err(err) = lease.dispatch() {
+            self.poisoned = true;
+            // A revoked lease no longer permits a disable commit. Do not
+            // attempt to change state that now belongs to the lessor.
+            self.disable = None;
+            return Err(err);
+        }
+        Ok(())
     }
 
     pub fn mode(&self) -> ((i32, i32), i32) {
@@ -773,6 +823,9 @@ impl VkmsOutput {
 
 impl Drop for VkmsOutput {
     fn drop(&mut self) {
+        if self.lease.is_some() && self.disable.is_none() && self.poisoned {
+            return;
+        }
         if let Some(disable) = self.disable.take() {
             if let Err(err) = self.device.atomic_commit(AtomicCommitFlags::ALLOW_MODESET, disable) {
                 // Do not explicitly destroy a potentially still scanned-out

@@ -5,6 +5,7 @@
 mod backend;
 mod cli;
 mod config;
+mod drm_lease;
 mod drm_probe;
 mod grabs;
 mod handlers;
@@ -118,9 +119,11 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
             (Backend::Winit(backend), output)
         }
         BackendKind::Headless => {
-            let (backend, output) = match &options.vkms_output {
-                Some((path, connector)) => backend::headless::init_vkms(path, connector, options.headless_gles, options.render_node.as_deref(), options.vkms_direct)?,
-                None => backend::headless::init(options.size, options.headless_gles, options.render_node.as_deref())?,
+            let (backend, output) = match (&options.lease_output, &options.vkms_output) {
+                (Some((socket, connector)), None) => backend::headless::init_leased(socket, connector, options.render_node.as_deref())?,
+                (None, Some((path, connector))) => backend::headless::init_vkms(path, connector, options.headless_gles, options.render_node.as_deref(), options.vkms_direct)?,
+                (None, None) => backend::headless::init(options.size, options.headless_gles, options.render_node.as_deref())?,
+                (Some(_), Some(_)) => return Err("conflicting KMS outputs".into()),
             };
             (Backend::Headless(backend), output)
         }
@@ -176,7 +179,7 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
         }
     })?;
     if matches!(&state.backend, Backend::Headless(backend) if backend.failed()) {
-        return Err("VKMS scanout failed".into());
+        return Err("KMS scanout failed".into());
     }
     info!("compositor stopped");
     Ok(())

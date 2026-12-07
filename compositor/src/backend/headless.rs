@@ -51,8 +51,12 @@ pub struct HeadlessBackend {
 }
 
 impl HeadlessBackend {
-    pub fn is_vkms(&self) -> bool {
+    pub fn is_kms(&self) -> bool {
         self.vkms.is_some()
+    }
+
+    pub fn is_leased(&self) -> bool {
+        self.vkms.as_ref().is_some_and(VkmsOutput::is_leased)
     }
 
     pub fn mark_failed(&mut self) {
@@ -62,6 +66,10 @@ impl HeadlessBackend {
 
     pub fn failed(&self) -> bool {
         self.fatal
+    }
+
+    pub(super) fn dispatch_lease(&mut self) -> Result<(), String> {
+        self.vkms.as_mut().ok_or("missing KMS output")?.dispatch_lease()
     }
 
     pub(super) fn busy(&self) -> bool {
@@ -216,6 +224,12 @@ pub fn init_vkms(path: &Path, connector: &str, gles: bool, render_node: Option<&
     init_output(size, refresh, Some(vkms), gles, render_node, direct)
 }
 
+pub fn init_leased(socket: &Path, connector: &str, render_node: Option<&Path>) -> Result<(HeadlessBackend, Output), String> {
+    let output = VkmsOutput::open_leased(socket, connector)?;
+    let (size, refresh) = output.mode();
+    init_output(size, refresh, Some(output), true, render_node, true)
+}
+
 fn init_output(size: (i32, i32), refresh: i32, vkms: Option<VkmsOutput>, gles: bool, render_node: Option<&Path>, direct: bool) -> Result<(HeadlessBackend, Output), String> {
     let size: Size<i32, Physical> = size.into();
     let buffer_size = size.to_logical(1).to_buffer(1, Transform::Normal);
@@ -243,19 +257,20 @@ fn init_output(size: (i32, i32), refresh: i32, vkms: Option<VkmsOutput>, gles: b
         size,
         refresh,
     };
+    let leased = vkms.as_ref().is_some_and(VkmsOutput::is_leased);
     let output = Output::new(
-        if vkms.is_some() { "VKMS-1" } else { "HEADLESS-1" }.to_owned(),
+        if leased { "LEASED-1" } else if vkms.is_some() { "VKMS-1" } else { "HEADLESS-1" }.to_owned(),
         PhysicalProperties {
             size: (0, 0).into(),
             subpixel: Subpixel::Unknown,
             make: "Marshmallow".into(),
-            model: match (vkms.is_some(), gles, direct) {
+            model: if leased { "Leased KMS direct DMA-BUF" } else { match (vkms.is_some(), gles, direct) {
                 (_, _, true) => "VKMS direct DMA-BUF",
                 (true, true, false) => "VKMS GLES readback",
                 (true, false, false) => "VKMS CPU scanout",
                 (false, true, false) => "Headless GLES",
                 (false, false, false) => "Headless",
-            }.into(),
+            }}.into(),
         },
     );
     output.change_current_state(Some(mode), Some(Transform::Normal), None, Some((0, 0).into()));
@@ -297,16 +312,29 @@ pub fn register(state: &mut State, handle: &LoopHandle<'static, State>) -> Resul
     }
     let interval = backend.interval;
     if let Some(vkms) = &backend.vkms {
+        if let Some(fd) = vkms.lease_event_fd()? {
+            handle.insert_source(Generic::new(fd, Interest::READ, EventMode::Level), |_, _, state| {
+                let result = match &mut state.backend {
+                    Backend::Headless(backend) => backend.dispatch_lease(),
+                    _ => return Ok(PostAction::Remove),
+                };
+                if let Err(err) = result {
+                    state.fail_kms(&err);
+                    return Ok(PostAction::Remove);
+                }
+                Ok(PostAction::Continue)
+            }).map_err(|err| err.to_string())?;
+        }
         let file = vkms.event_file().map_err(|err| err.to_string())?;
         handle.insert_source(Generic::new(file, Interest::READ, EventMode::Level), |_, _, state| {
-            state.handle_vkms_event();
+            state.handle_kms_event();
             Ok(PostAction::Continue)
         }).map_err(|err| err.to_string())?;
     }
     handle
         .insert_source(Timer::from_duration(interval), move |_, _, state| {
             if matches!(&state.backend, Backend::Headless(backend) if backend.timed_out()) {
-                state.fail_vkms("page flip completion timed out");
+                state.fail_kms("page flip completion timed out");
                 return TimeoutAction::Drop;
             }
             if state.needs_redraw {

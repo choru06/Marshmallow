@@ -56,7 +56,8 @@ impl Backend {
     pub fn seat_name(&self) -> &'static str {
         match self {
             Self::Winit(_) => "winit",
-            Self::Headless(backend) if backend.is_vkms() => "vkms",
+            Self::Headless(backend) if backend.is_leased() => "drm-lease",
+            Self::Headless(backend) if backend.is_kms() => "vkms",
             Self::Headless(backend) if backend.is_gles() => "headless-gles",
             Self::Headless(_) => "headless",
         }
@@ -156,7 +157,7 @@ impl State {
                 let feedback = render::take_presentation_feedback(&scene, &states);
                 let refresh = self.presentation_refresh();
                 if let Backend::Headless(backend) = &mut self.backend {
-                    if backend.is_vkms() {
+                    if backend.is_kms() {
                         // Snapshot the feedback for this buffer now, not from
                         // whatever commits arrive before the page flip.
                         backend.pending_presentation = Some(PendingPresentation { feedback, lock_epoch });
@@ -175,8 +176,8 @@ impl State {
             Ok(None) => false,
             Err(err) => {
                 warn!(%err, "rendering failed");
-                if matches!(&self.backend, Backend::Headless(backend) if backend.is_vkms()) {
-                    self.fail_vkms(&err);
+                if matches!(&self.backend, Backend::Headless(backend) if backend.is_kms()) {
+                    self.fail_kms(&err);
                     return;
                 }
                 match &mut self.backend {
@@ -224,15 +225,15 @@ impl State {
         }
     }
 
-    pub(super) fn fail_vkms(&mut self, error: &str) {
-        warn!(%error, "VKMS scanout failed");
+    pub(super) fn fail_kms(&mut self, error: &str) {
+        warn!(%error, "KMS scanout failed");
         if let Backend::Headless(backend) = &mut self.backend {
             backend.mark_failed();
         }
         self.loop_signal.stop();
     }
 
-    pub(super) fn handle_vkms_event(&mut self) {
+    pub(super) fn handle_kms_event(&mut self) {
         let result = match &mut self.backend {
             Backend::Headless(backend) if !backend.failed() => backend.receive_completion()
                 .map(|completion| completion.map(|completion| (completion, backend.pending_presentation.take()))),
@@ -241,7 +242,7 @@ impl State {
         match result {
             Ok(Some((completion, Some(mut pending)))) => {
                 let time = completion.monotonic_time.unwrap_or_else(|| Duration::from(self.clock.now()));
-                // VKMS is virtual; do not claim physical HW_CLOCK or HW_COMPLETION.
+                // Do not claim HW_CLOCK or HW_COMPLETION without explicit driver guarantees.
                 pending.feedback.presented::<_, Monotonic>(
                     time, self.presentation_refresh(), completion.sequence, wp_presentation_feedback::Kind::Vsync,
                 );
@@ -250,9 +251,9 @@ impl State {
                     self.render_frame();
                 }
             }
-            Ok(Some((_, None))) => self.fail_vkms("completion without submitted presentation"),
+            Ok(Some((_, None))) => self.fail_kms("completion without submitted presentation"),
             Ok(None) => {}
-            Err(err) => self.fail_vkms(&err),
+            Err(err) => self.fail_kms(&err),
         }
     }
 

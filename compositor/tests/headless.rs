@@ -852,3 +852,51 @@ fn assert_vkms_commits(extra: &[&str]) {
     assert!(client.presentation_sequences.windows(2).all(|pair| pair[0] < pair[1]));
     compositor.wait();
 }
+
+#[test]
+fn lease_output_rejects_host_without_an_offer() {
+    let host = Compositor::start(&[]);
+    // The headless host advertises no DRM lease devices. This must fail
+    // before opening the supplied render node or creating a nested socket.
+    let output = Command::new(env!("CARGO_BIN_EXE_marshmallow-compositor"))
+        .args(["--backend", "headless", "--no-autostart", "--headless-gles",
+            "--render-node", "/nonexistent/render-node", "--lease-output"])
+        .arg(&host.socket)
+        .arg("DP-1")
+        .env("XDG_RUNTIME_DIR", &host.runtime_dir)
+        .env_remove("WAYLAND_DISPLAY")
+        .env_remove("WAYLAND_SOCKET")
+        .output()
+        .expect("run lease client");
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("host did not offer connector DP-1"),
+        "unexpected failure: {}", String::from_utf8_lossy(&output.stderr));
+}
+
+#[test]
+#[ignore = "requires a host compositor with an offered physical DRM lease and render node"]
+fn leased_output_presents_wayland_commits() {
+    let host = std::env::var("MARSHMALLOW_TEST_LEASE_SOCKET").expect("set host socket");
+    let connector = std::env::var("MARSHMALLOW_TEST_LEASE_CONNECTOR").expect("set leased connector");
+    let render = std::env::var("MARSHMALLOW_TEST_RENDER_NODE").expect("set GPU render node");
+    let compositor = Compositor::start(&["--lease-output", &host, &connector, "--headless-gles",
+        "--render-node", &render, "--exit-after", "8"]);
+    let (_connection, mut queue, mut client) = compositor.connect();
+    let qh = queue.handle();
+    let presentation = Client::global(&client.presentation, "wp_presentation");
+    let window = create_toplevel(&client, &qh, "leased output");
+    map_toplevel(&mut queue, &mut client, &window, (320, 240), 0xff_ff_00_00);
+    for (index, color) in [0xff_00_ff_00, 0xff_00_00_ff, 0xff_ff_00_00].into_iter().enumerate() {
+        let buffer = client.buffer(&qh, 320, 240, color);
+        window.surface.attach(Some(&buffer), 0, 0);
+        window.surface.damage_buffer(0, 0, 320, 240);
+        let _callback = window.surface.frame(&qh, ());
+        let _feedback = presentation.feedback(&window.surface, &qh, ());
+        window.surface.commit();
+        wait_until(&mut queue, &mut client, "leased output completion", |c| {
+            c.frame_callbacks == index + 1 && c.presentation_sequences.len() == index + 1
+        });
+    }
+    assert!(client.presentation_sequences.windows(2).all(|pair| pair[0] < pair[1]));
+    compositor.wait();
+}

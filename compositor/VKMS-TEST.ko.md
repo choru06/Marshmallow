@@ -71,3 +71,25 @@ cargo test --locked --manifest-path compositor/Cargo.toml --test headless \
 ```
 
 시험은 실제 client commit, frame callback, page flip과 presentation sequence 진행 및 종료를 검사합니다. 물리 출력의 pixel readback이나 GPU 성능 측정은 아닙니다. PRIME export 및 cross-device EGL render import 지원이 필요하며 VKMS/드라이버 조합에 따라 실패할 수 있습니다. 아직 GBM allocator, tiled modifier negotiation, client direct scanout, 물리 GPU KMS, libseat/libinput은 구현되지 않았습니다.
+
+## 물리 출력 검증: 호스트 DRM Lease (실험적)
+
+이 기능은 독립 VT/session backend가 아니라, 신뢰할 수 있는 호스트 Wayland compositor가 wp_drm_lease_device_v1로 명시적으로 제공한 connector만 임대받아 실제 KMS 출력 경로를 검증하는 중간 단계입니다. 일반 데스크톱 모니터는 대개 lease 대상으로 광고되지 않습니다. 별도의 테스트용 디스플레이나 VR connector를 사용하십시오.
+
+```sh
+marshmallow-compositor --backend headless --no-autostart --headless-gles \
+  --render-node /dev/dri/renderD128 \
+  --lease-output /run/user/1000/wayland-0 DP-1
+```
+
+장치/소켓/connector 경로는 예시이며 사용자가 실제 환경에서 명시적으로 확인해야 합니다. 호스트가 제공하지 않거나 같은 이름이 여러 장치에 존재하면 거부합니다. DRM lease FD를 수신한 뒤 커널 get_lease로 connector, CRTC, plane을 검사하고, 활성 상태인 출력은 거부합니다. enumeration FD는 즉시 닫고 primary node를 별도로 열거나 DRM master를 강제로 얻지 않습니다. 기존 linear dumb buffer PRIME export와 EGL render import가 모두 가능해야 하며, 미지원 시 오류로 종료합니다. Lease 취소/호스트 연결 종료 시 새 commit을 중단하고 프로세스를 실패 종료합니다. 정상 종료 시에는 output disable 이후 lease를 반환합니다. Wayland host에서 제공하는 lease는 출력 권한만 포함하며 입력 장치나 VT 전환 권한은 제공하지 않습니다.
+
+장치가 없는 기본 CI에서는 host가 lease를 제공하지 않을 때의 거부 경로를 테스트합니다. 실제 임대 장치 테스트는 별도 실행합니다.
+```sh
+MARSHMALLOW_TEST_LEASE_SOCKET=/run/user/1000/wayland-0 \
+MARSHMALLOW_TEST_LEASE_CONNECTOR=DP-1 \
+MARSHMALLOW_TEST_RENDER_NODE=/dev/dri/renderD128 \
+cargo test --locked --manifest-path compositor/Cargo.toml --test headless \
+  leased_output_presents_wayland_commits -- --ignored --exact
+```
+실제 장치에서 시험해야 하는 항목: 초기 modeset, 색상 및 방향, frame completion, lease 반환 및 host revocation. GBM allocator, libseat/libinput, native VT session 및 multi-output은 아직 구현되지 않았습니다.

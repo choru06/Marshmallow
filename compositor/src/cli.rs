@@ -12,6 +12,7 @@ usage: marshmallow-compositor [options]
   --socket NAME              Wayland socket name (default: first free wayland-N)
   --size WxH                 output size in logical pixels (default 1280x800)
   --vkms-output PATH CONNECTOR  experimental headless scanout on unused VKMS only
+  --lease-output SOCKET CONNECTOR  explicitly offered host DRM lease, direct GLES scanout
   --headless-gles            render headless scenes with offscreen EGL/GLES
   --vkms-direct              render directly into exported VKMS DMA-BUFs (requires GLES and VKMS)
   --render-node PATH         select an exact EGL DRM render node (requires --headless-gles)
@@ -40,6 +41,7 @@ pub struct Options {
     pub socket: Option<String>,
     pub size: (i32, i32),
     pub vkms_output: Option<(PathBuf, String)>,
+    pub lease_output: Option<(PathBuf, String)>,
     pub headless_gles: bool,
     pub vkms_direct: bool,
     pub render_node: Option<PathBuf>,
@@ -58,6 +60,7 @@ impl Default for Options {
             socket: None,
             size: (1280, 800),
             vkms_output: None,
+            lease_output: None,
             headless_gles: false,
             vkms_direct: false,
             render_node: None,
@@ -145,6 +148,7 @@ where
             "--socket" => options.socket = Some(socket_name(&value(&arg)?)?),
             "--size" => options.size = size(&value(&arg)?)?,
             "--vkms-output" => options.vkms_output = Some((PathBuf::from(value(&arg)?), value(&arg)?)),
+            "--lease-output" => options.lease_output = Some((PathBuf::from(value(&arg)?), value(&arg)?)),
             "--headless-gles" => options.headless_gles = true,
             "--vkms-direct" => options.vkms_direct = true,
             "--render-node" => options.render_node = Some(PathBuf::from(value(&arg)?)),
@@ -167,6 +171,14 @@ where
     }
     if options.vkms_direct && (!options.headless_gles || options.vkms_output.is_none()) {
         return Err("--vkms-direct requires --headless-gles and --vkms-output".into());
+    }
+    if let Some((socket, connector)) = &options.lease_output {
+        if options.backend != BackendKind::Headless || options.autostart || !options.headless_gles
+            || options.render_node.is_none() || options.vkms_output.is_some() || options.vkms_direct
+            || !socket.is_absolute() || connector.is_empty()
+        {
+            return Err("--lease-output requires --backend headless --no-autostart --headless-gles --render-node PATH and an absolute host socket; cannot combine with VKMS".into());
+        }
     }
     Ok(Command::Run(options))
 }
@@ -239,6 +251,20 @@ mod tests {
     #[test]
     fn unknown_option_is_an_error() {
         assert!(run(&["--frobnicate"]).is_err());
+    }
+
+    #[test]
+    fn lease_requires_explicit_host_and_render_device() {
+        let base = ["--backend", "headless", "--no-autostart", "--headless-gles", "--render-node", "/dev/dri/renderD128"];
+        let mut args = base.to_vec();
+        args.extend(["--lease-output", "/run/user/1000/wayland-0", "DP-1"]);
+        assert_eq!(run(&args).unwrap().lease_output, Some((PathBuf::from("/run/user/1000/wayland-0"), "DP-1".into())));
+        assert!(run(&["--lease-output", "/run/user/1000/wayland-0", "DP-1"]).is_err());
+        args.extend(["--vkms-output", "/dev/dri/card1", "Virtual-1"]);
+        assert!(run(&args).is_err());
+        let mut relative = base.to_vec();
+        relative.extend(["--lease-output", "wayland-0", "DP-1"]);
+        assert!(run(&relative).is_err());
     }
 
     #[test]
