@@ -11,7 +11,7 @@ import stat
 import sys
 
 sys.dont_write_bytecode = True
-from recovery_ui_model import MAX_REPORT, RecoverySession, parse_report, retry_command
+from recovery_ui_model import MAX_REPORT, RecoverySession, parse_report, report_copy_text, retry_command
 from session_start_guard import DIR_FLAGS
 from snapshot_ui_model import Selection, config_path, execute
 
@@ -56,6 +56,7 @@ def optional_update_controller(parent):
 
 def qt_controller():
     from PySide6.QtCore import QObject, Property, QProcess, QProcessEnvironment, QTimer, Signal, Slot
+    from PySide6.QtGui import QGuiApplication
 
     class Controller(QObject):
         changed = Signal()
@@ -69,6 +70,8 @@ def qt_controller():
             self.doctor = doctor
             self._state = ('unavailable', None)
             self._report = '환경 점검을 선택하면 필요한 파일과 서비스의 상태를 확인합니다.'
+            self._report_ready = False
+            self._report_copied = False
             self._busy = False
             self.requested = False
             self._raw = bytearray()
@@ -133,6 +136,27 @@ def qt_controller():
         def report(self):
             return self._report
 
+        @Property(bool, notify=reportChanged)
+        def reportReady(self):
+            return self._report_ready
+
+        @Property(bool, notify=reportChanged)
+        def reportCopied(self):
+            return self._report_copied
+
+        @Slot(str, result=bool)
+        def copyReport(self, expected):
+            text = report_copy_text(self._report, expected, self._report_ready and not self._busy)
+            if text is None:
+                return False
+            clipboard = QGuiApplication.clipboard()
+            if clipboard is None:
+                return False
+            clipboard.setText(text)
+            self._report_copied = True
+            self.reportChanged.emit()
+            return True
+
         @Slot()
         def refresh(self):
             state = self.session.snapshot()
@@ -143,8 +167,10 @@ def qt_controller():
                 self.snapshotChanged.emit()
                 self.changed.emit()
 
-        def _set_report(self, text):
+        def _set_report(self, text, ready=False):
             self._report = text
+            self._report_ready = ready
+            self._report_copied = False
             self.reportChanged.emit()
 
         @Slot()
@@ -188,15 +214,16 @@ def qt_controller():
                     raise ValueError('diagnostic failed')
                 text = parse_report(bytes(self._raw), code)
             except ValueError:
-                text = '환경 점검 결과를 확인하지 못했습니다. 터미널의 --safe-mode를 사용하세요.'
-            self._complete(text)
+                self._complete('환경 점검 결과를 확인하지 못했습니다. 터미널의 --safe-mode를 사용하세요.')
+            else:
+                self._complete(text, ready=True)
 
-        def _complete(self, text):
+        def _complete(self, text, ready=False):
             self.deadline.stop()
             self._raw.clear()
             self._busy = False
             self.snapshotChanged.emit()
-            self._set_report(text)
+            self._set_report(text, ready)
             self.refresh()
             self.changed.emit()
 
