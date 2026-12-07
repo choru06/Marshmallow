@@ -159,7 +159,7 @@ impl State {
                 }
             }
             if let Action::SwapTile(direction) = &binding.action {
-                if state.tile_swap_targets(*direction).is_none() {
+                if !state.can_swap_tile(*direction) {
                     return FilterResult::Forward;
                 }
             }
@@ -364,6 +364,8 @@ impl State {
                         self.start_move(&seat, window.clone(), start, serial);
                     } else if self.start_viewport_boundary_resize(&seat, window, GrabStartData { focus: None, button, location }, serial) {
                         // The dedicated grab consumes the press and release.
+                    } else if self.stack.strip_enabled() && self.config.viewport_boundary_resize {
+                        // Do not silently abandon strip mode on a rejected divider.
                     } else if let Some(geometry) = self.space.element_geometry(window) {
                         let edges = nearest_corner(geometry, location);
                         self.start_resize(

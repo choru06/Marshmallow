@@ -28,13 +28,18 @@ use crate::{
     state::State,
     wm::{
         focus::{choose_focus, FocusInputs, FocusTarget, Interactivity, LayerCandidate, LayerLevel},
-        geometry::{auto_tile_plan, directional_score, drag_snap_target, fit_size, keep_reachable, place_new_window, snap_rect, tile_plan, tile_swap_target, viewport_page_range, viewport_page_target_at, viewport_weighted_plan, viewport_width_change, viewport_strip_plan, viewport_strip_width_change, strip_scroll_origin, strip_scroll_bounds, strip_swipe_target, viewport_translation, viewport_boundary, viewport_boundary_plan, ViewportBoundary, ViewportBoundaryPlan, ViewportWidthChange, DEFAULT_VIEWPORT_WEIGHT, FocusDirection, MAX_VIEWPORT_COLUMNS, ViewportClip, PlacementMemory, SizeLimits, SnapSide, TileMode},
+        geometry::{auto_tile_plan, directional_score, drag_snap_target, fit_size, keep_reachable, place_new_window, snap_rect, tile_plan, tile_swap_target, viewport_page_range, viewport_page_target_at, viewport_weighted_plan, viewport_width_change, viewport_strip_plan, viewport_strip_width_change, strip_scroll_origin, strip_scroll_bounds, strip_swipe_target, strip_resize_plan, strip_swap_plan, StripResizePlan, viewport_translation, viewport_boundary, viewport_boundary_plan, ViewportBoundary, ViewportBoundaryPlan, ViewportWidthChange, DEFAULT_VIEWPORT_WEIGHT, FocusDirection, MAX_VIEWPORT_COLUMNS, ViewportClip, PlacementMemory, SizeLimits, SnapSide, TileMode},
         stack::DesktopChange,
     },
 };
 
 /// Immutable drag candidates plus the last applied plan. Revalidate
 /// membership, hints and focus on every motion before applying anything.
+enum BoundaryResizePlan {
+    Page { boundary: ViewportBoundary, plan: ViewportBoundaryPlan },
+    Strip { source: usize, plan: StripResizePlan },
+}
+
 pub(crate) struct ViewportBoundaryDrag {
     workspace: u8,
     area: Rectangle<i32, Logical>,
@@ -42,8 +47,8 @@ pub(crate) struct ViewportBoundaryDrag {
     windows: Vec<Window>,
     limits: Vec<SizeLimits>,
     sides: Vec<SnapSide>,
-    boundary: ViewportBoundary,
-    plan: ViewportBoundaryPlan,
+    plan: BoundaryResizePlan,
+    start_x: i32,
     current_x: i32,
 }
 
@@ -518,17 +523,24 @@ impl State {
     }
 
     pub(crate) fn viewport_boundary_drag(&self, hit: &Window, point: Point<f64, Logical>) -> Option<ViewportBoundaryDrag> {
-        if self.stack.strip_enabled() || !self.config.viewport_boundary_resize || !self.can_toggle_auto_layout()
+        if !self.config.viewport_boundary_resize || !self.can_toggle_auto_layout()
             || self.viewport_slide.is_some() || self.viewport_swipe.is_some() { return None; }
         let (windows, sides, source) = self.viewport_focus_plan()?;
         let index = windows.iter().position(|window| window == hit)?;
         let area = self.usable_area();
-        let boundary = viewport_boundary(area, &sides, index, point)?;
         let limits: Vec<_> = windows.iter().map(window_size_limits).collect();
         let weights: Vec<_> = windows.iter().map(|window| with_extra(window, |extra| extra.viewport_weight.unwrap_or(DEFAULT_VIEWPORT_WEIGHT))).collect();
-        let plan = viewport_boundary_plan(area, &limits, &weights, &sides, boundary)?;
+        let (start_x, plan) = if self.stack.strip_enabled() {
+            if index != source { return None; }
+            let (edge, plan) = strip_resize_plan(area, &limits, &weights, &sides, source, self.stack.viewport_columns(), point)?;
+            (edge, BoundaryResizePlan::Strip { source, plan })
+        } else {
+            let boundary = viewport_boundary(area, &sides, index, point)?;
+            let plan = viewport_boundary_plan(area, &limits, &weights, &sides, boundary)?;
+            (boundary.x, BoundaryResizePlan::Page { boundary, plan })
+        };
         Some(ViewportBoundaryDrag { workspace: self.stack.active_workspace(), area, focus: windows[source].clone(),
-            windows, limits, sides, boundary, plan, current_x: boundary.x })
+            windows, limits, sides, plan, start_x, current_x: start_x })
     }
 
     pub(crate) fn update_viewport_boundary_drag(&mut self, drag: &mut ViewportBoundaryDrag, delta: f64) -> bool {
@@ -538,6 +550,7 @@ impl State {
             || self.seat.get_keyboard().is_some_and(|keyboard| keyboard.is_grabbed())
             || self.seat.get_touch().is_some_and(|touch| touch.grab_start_data().is_some())
             || self.auto_layout_dirty || !self.stack.viewport_enabled()
+            || self.stack.strip_enabled() != matches!(&drag.plan, BoundaryResizePlan::Strip { .. })
             || self.stack.active_workspace() != drag.workspace || self.usable_area() != drag.area
             || self.focused_window().as_ref() != Some(&drag.focus)
             || self.top_fullscreen_window().is_some()
@@ -550,16 +563,28 @@ impl State {
                     || with_extra(window, |extra| extra.placement.side()) != Some(drag.sides[index])
             })
         { return false; }
-        let Some(choice) = drag.plan.choice(f64::from(drag.boundary.x) + delta, drag.current_x) else { return true; };
-        if choice.x == drag.current_x { return true; }
-        for (index, weight) in [(drag.boundary.left, choice.weights[0]), (drag.boundary.right, choice.weights[1])] {
-            with_extra(&drag.windows[index], |extra| extra.viewport_weight = Some(weight));
-        }
-        for (window, &side) in drag.windows.iter().zip(&choice.sides) {
+        let wanted = f64::from(drag.start_x) + delta;
+        let (x, sides) = match &drag.plan {
+            BoundaryResizePlan::Page { boundary, plan } => {
+                let Some(choice) = plan.choice(wanted, drag.current_x) else { return true; };
+                if choice.x == drag.current_x { return true; }
+                for (index, weight) in [(boundary.left, choice.weights[0]), (boundary.right, choice.weights[1])] {
+                    with_extra(&drag.windows[index], |extra| extra.viewport_weight = Some(weight));
+                }
+                (choice.x, choice.sides)
+            }
+            BoundaryResizePlan::Strip { source, plan } => {
+                let Some((x, weight, sides)) = plan.choice(wanted, drag.current_x) else { return true; };
+                if x == drag.current_x { return true; }
+                with_extra(&drag.windows[*source], |extra| extra.viewport_weight = Some(weight));
+                (x, sides)
+            }
+        };
+        for (window, &side) in drag.windows.iter().zip(&sides) {
             self.apply_snap(window, side, None, false);
         }
-        drag.sides.clone_from(&choice.sides);
-        drag.current_x = choice.x;
+        drag.sides = sides;
+        drag.current_x = x;
         self.sync_space();
         self.needs_redraw = true;
         true
@@ -628,7 +653,36 @@ impl State {
         Some((focused, sides[target], windows[target].clone(), sides[source]))
     }
 
+    fn strip_swap_targets(&self, direction: FocusDirection) -> Option<(Vec<Window>, Vec<SnapSide>, usize, usize)> {
+        if !self.stack.strip_enabled() || !self.can_toggle_auto_layout()
+            || self.viewport_slide.is_some() || self.viewport_swipe.is_some() { return None; }
+        let (windows, sides, source) = self.viewport_focus_plan()?;
+        if windows.iter().any(|window| window.toplevel().is_none()
+            || has_state(window, xdg_toplevel::State::Fullscreen)
+            || has_state(window, xdg_toplevel::State::Maximized)) { return None; }
+        let limits: Vec<_> = windows.iter().map(window_size_limits).collect();
+        let weights: Vec<_> = windows.iter().map(|window| with_extra(window, |extra| extra.viewport_weight.unwrap_or(DEFAULT_VIEWPORT_WEIGHT))).collect();
+        let (target, plan) = strip_swap_plan(self.usable_area(), &limits, &weights, &sides, source, self.stack.viewport_columns(), direction)?;
+        Some((windows, plan, source, target))
+    }
+
+    pub fn can_swap_tile(&self, direction: FocusDirection) -> bool {
+        if self.stack.strip_enabled() { self.strip_swap_targets(direction).is_some() }
+        else { self.tile_swap_targets(direction).is_some() }
+    }
+
     pub fn swap_tile(&mut self, direction: FocusDirection) {
+        if self.stack.strip_enabled() {
+            let Some((mut windows, plan, source, target)) = self.strip_swap_targets(direction) else { return; };
+            if !self.stack.swap_layout_order(&windows[source], &windows[target]) { return; }
+            windows.swap(source, target);
+            for (window, side) in windows.into_iter().zip(plan) {
+                self.apply_snap(&window, side, None, false);
+            }
+            self.sync_space();
+            self.refresh_workspace_pointer();
+            return;
+        }
         let Some((first, first_side, second, second_side)) = self.tile_swap_targets(direction) else { return; };
         if !self.stack.swap_layout_order(&first, &second) {
             return;
