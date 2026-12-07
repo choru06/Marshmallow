@@ -126,6 +126,7 @@ MallowWindow {
                         ? qsTr("원본(저장 방향) %1 × %2 px · %3")
                             .arg(root.host.preview.width).arg(root.host.preview.height).arg(info.aspectRatio)
                             + "\n" + qsTr("미리보기 %1 × %2 px").arg(info.previewWidth).arg(info.previewHeight)
+                            + (info.sampling === "nearest" ? qsTr(" · 최근접 샘플링") : "")
                             + "\n" + (info.fileBytes < 1000
                                 ? qsTr("%1 · %2").arg(info.format).arg(info.fileSizeLabel)
                                 : qsTr("%1 · %2 (%3 B)").arg(info.format).arg(info.fileSizeLabel).arg(info.fileBytes))
