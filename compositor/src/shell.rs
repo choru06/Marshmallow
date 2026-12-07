@@ -1163,6 +1163,8 @@ impl State {
             return Some((Hit::Lock, surface.clone(), self.output_geometry().loc.to_f64()));
         }
         let output_loc = self.output_geometry().loc;
+        // Resolve the usable area before acquiring the layer-map guard.
+        let usable = self.usable_area();
         let map = layer_map_for_output(&self.output);
         let layer_hit = |layer: Layer| {
             let surface = map.layer_under(layer, point - output_loc.to_f64())?;
@@ -1178,7 +1180,6 @@ impl State {
                     )
                 })
         };
-        let usable = self.usable_area();
         let window_hit = |window: &Window| {
             if !viewport_clip(window, usable).allows_point(point) { return None; }
             let location = self.space.element_location(window)?;

@@ -445,6 +445,32 @@ mod tests {
     use super::*;
 
     #[test]
+    fn viewport_clip_shares_physical_edges_at_fractional_scales() {
+        use crate::wm::geometry::{viewport_plan, SizeLimits, ViewportClip};
+        let usable = Rectangle::new((-41, 19).into(), (1001, 703).into());
+        for density in 1..=3 {
+            let limits = vec![SizeLimits::default(); usize::from(density)];
+            let plan = viewport_plan(usable, &limits, 0, density).unwrap();
+            for factor in [1.0, 1.25, 1.5, 1.75, 2.0] {
+                let scale = Scale::from(factor);
+                let target = preview_physical_rect(usable, scale);
+                let mut cursor = target.loc.x;
+                for side in &plan {
+                    let ViewportClip::Cell(rect) = ViewportClip::for_side(usable, Some(*side)) else {
+                        panic!("expected visible tile");
+                    };
+                    let cell = preview_physical_rect(rect, scale);
+                    assert_eq!(cell.loc.x, cursor);
+                    assert_eq!(cell.loc.y, target.loc.y);
+                    assert_eq!(cell.size.h, target.size.h);
+                    cursor += cell.size.w;
+                }
+                assert_eq!(cursor, target.loc.x + target.size.w);
+            }
+        }
+    }
+
+    #[test]
     fn preview_pieces_partition_target_without_overlap() {
         let rect = Rectangle::new((19, 41).into(), (501, 351).into());
         let pieces = preview_pieces(rect);
