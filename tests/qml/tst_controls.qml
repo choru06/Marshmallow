@@ -3152,6 +3152,7 @@ Item {
         }
         function test_native_output_picker_waits_for_observed_default() {
             scene.liveVolume = pipewire;
+            scene.audioState = pipewire;
             const internal = {id:61, description:"내장 스피커"};
             const usb = {id:62, description:"USB 헤드폰"};
             pipewire.outputSelectionAvailable = true;
@@ -3176,9 +3177,13 @@ Item {
             compare(status.text, "출력 전환 중…");
             pipewire.sink = null;
             pipewire.defaultSink = null;
+            scene.liveVolume = null;
+            verify(status.visible);
+            verify(!row.enabled);
             compare(picker.note, "기본 출력 미확인");
             pipewire.sink = usb;
             pipewire.defaultSink = 62;
+            scene.liveVolume = pipewire;
             pipewire.sinkSelectionBusy = false;
             pipewire.sinkSelectionMessage = "";
             tryCompare(row, "current", true);
