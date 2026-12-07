@@ -41,6 +41,8 @@ class InstalledNativeTests(unittest.TestCase):
             self.assertTrue((layout.bundle / "apps/compat/vm_profiles.py").is_file())
             self.assertTrue((layout.bundle / "apps/compat/firmware.py").is_file())
             self.assertTrue((layout.bundle / "apps/compat/tpm.py").is_file())
+            self.assertTrue((layout.bundle / "apps/compat/qmp.py").is_file())
+            self.assertTrue((layout.bundle / "apps/native/qml/CompatVMControlDialog.qml").is_file())
             self.assertTrue((layout.bundle / "apps/native/qml/CompatVMDialog.qml").is_file())
             self.assertTrue((layout.bundle / "apps/native/qml/CompatDiscoveryDialog.qml").is_file())
             self.assertFalse((layout.bundle / "apps/compat/tests").exists())

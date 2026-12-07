@@ -74,9 +74,14 @@ MallowWindow {
             objectName: "compatVM"
             theme: root.theme
             Layout.fillWidth: true
-            text: qsTr("가상 머신 (QEMU)")
-            enabled: !root.host.busy && !root.host.running && !root.hasPlan
-            onClicked: vmDialog.open()
+            text: root.host.vmControlInfo.active ? qsTr("실행 중인 가상 머신 관리") : qsTr("가상 머신 (QEMU)")
+            enabled: !root.host.busy && !root.hasPlan && (!root.host.running || root.host.vmControlInfo.active)
+            onClicked: {
+                if (root.host.vmControlInfo.active)
+                    vmControlDialog.open()
+                else
+                    vmDialog.open()
+            }
         }
         ListView {
             id: listing
@@ -180,6 +185,12 @@ MallowWindow {
             planDialog.open()
         else if (!hasPlan && planDialog.visible)
             planDialog.close()
+    }
+    CompatVMControlDialog {
+        id: vmControlDialog
+        parent: Overlay.overlay
+        theme: root.theme
+        host: root.host
     }
     CompatVMDialog {
         id: vmDialog

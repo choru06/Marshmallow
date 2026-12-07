@@ -247,3 +247,7 @@ Darling(macOS CLI 등 일부) 및 기타 연구용 시스템은 실험 후보로
 ## Phase 0.18 — 소프트웨어 TPM 2.0
 
 명시적 UEFI 요청에서만 swtpm foreground sidecar를 연결한다. `vm create-tpm PATH`로 기존 폴더를 덮어쓰지 않는 사용자 전용 0700 디렉터리를 만들고 `--tpm-state PATH`로 사용한다. 상태 파일은 허용된 swtpm 이름의 일반 파일로 제한하고, 공유/배타 flock 및 전체 실행 승인 스냅샷을 사용한다. VM 프로필 v3은 상태 디렉터리의 안정적인 identity를 저장하므로 정상 TPM 쓰기를 허용하되 폴더 교체는 거절한다. v1/v2 읽기 호환 유지. 시작 시에만 임시 private Unix socket을 생성하고 QEMU의 emulator/tpm-tis에 연결하며 소유한 sidecar만 종료한다. 물리 TPM, 네트워크, 자동 패키지 설치, Secure Boot 보장, EK 인증서 발급, 실제 OS 호환성 보장은 제공하지 않는다. TPM 상태를 NVRAM 및 디스크와 함께 백업한다. [QEMU TPM 문서](https://www.qemu.org/docs/master/specs/tpm.html), [swtpm 매뉴얼](https://manpages.debian.org/unstable/swtpm/swtpm.8.en.html).
+
+## Phase 0.19 — QMP VM 라이프사이클
+
+네이티브 앱 센터가 승인한 VM 실행에만 제어 채널을 추가한다. 0700 임시 디렉터리 안의 Unix listener에 미리 클라이언트를 연결하고 경로를 즉시 제거한 뒤 listener FD를 supervisor 및 QEMU에 상속한다. 고정된 -chardev socket,fd 및 -mon mode=control 옵션만 추가하고 기존 미디어/TPM 승인과 잠금을 유지한다. QMP capability handshake, ID 일치, 64 KiB 프레임, 이벤트 수 및 전체 시간 제한을 적용한다. 허용 동작은 query-status/stop/cont/system_powerdown/system_reset뿐이다. ACPI 종료 요청은 완료가 아니며 자동 kill/quit으로 전환하지 않는다. 하드웨어 재설정은 데이터 손실 위험 확인을 요구한다. 오류/시간 초과는 요청 적용 여부 불명으로 표시하고 연결을 닫으며 재전송하지 않는다. 제어는 동일 앱 센터 창에서 시작한 단일 VM에 국한되고 창 종료 시 게스트는 유지되지만 재접속은 지원하지 않는다. 기존 CLI는 QMP 없이 동작한다. [QEMU QMP reference](https://www.qemu.org/docs/master/interop/qemu-qmp-ref.html), [QEMU invocation](https://www.qemu.org/docs/master/system/invocation.html).

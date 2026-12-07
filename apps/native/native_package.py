@@ -19,6 +19,7 @@ REQUIRED = COMPAT_RUNTIME | frozenset({
     'apps/native/compat_discovery.py', 'apps/native/compat_launcher.py', 'apps/native/compat_wine.py',
     'apps/native/qml/CompatDiscoveryDialog.qml', 'apps/native/qml/CompatSetupDialog.qml',
     'apps/native/compat_vm.py', 'apps/native/qml/CompatVMDialog.qml',
+    'apps/native/qml/CompatVMControlDialog.qml',
     'apps/native/__init__.py', 'apps/native/__main__.py', 'apps/native/core.py',
     'apps/native/host.py', 'apps/native/process_host.py', 'apps/native/native_package.py',
     'apps/native/task_launcher.py', 'apps/native/processes.py', 'apps/native/process_stop.py',

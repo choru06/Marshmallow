@@ -365,6 +365,13 @@ MallowConfirmDialog {
                 text: dialog.plan.warning || ""
                 wrapMode: Text.Wrap
             }
+            MallowLabel {
+                theme: dialog.theme
+                Layout.fillWidth: true
+                visible: dialog.hasPlan
+                text: qsTr("앱 센터 전용 QMP 제어 채널이 추가됩니다. 공개 포트 또는 재접속 소켓은 만들지 않습니다.")
+                wrapMode: Text.Wrap
+            }
             MallowButton {
                 theme: dialog.theme
                 Layout.fillWidth: true
