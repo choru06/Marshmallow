@@ -46,6 +46,7 @@ jobs:
         run: |
           set -euo pipefail
           node tests/test_tool_math.js
+          node --test tests/test_inline_confirmation_focus.js
           TZ=UTC node tests/test_date_math.js
           TZ=America/New_York node tests/test_date_math.js
           TZ=Asia/Seoul node tests/test_date_math.js
