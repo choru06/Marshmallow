@@ -107,9 +107,9 @@ def distrobox_rows(raw):
             seen.add(name)
             if not re.fullmatch(r'[0-9a-fA-F]{12,64}', identity) or not re.fullmatch(r'[A-Za-z0-9_./:@+-]{1,512}', image):
                 raise ValueError('invalid container record')
-            state = ('running' if state.startswith('Up ') or state == 'Up' else
-                     'stopped' if state.startswith(('Exited', 'Created')) else
-                     'paused' if state.startswith('Paused') else 'unknown')
+            state = ('paused' if state.startswith('Paused') or state.endswith('(Paused)') else
+                     'running' if state.startswith('Up ') or state == 'Up' else
+                     'stopped' if state.startswith(('Exited', 'Created')) else 'unknown')
             rows[name] = {'name': name, 'state': state, 'image': image,
                           'evidence': digest([identity.lower(), name, image])}
         except ValueError:

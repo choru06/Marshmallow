@@ -74,6 +74,13 @@ class ScopedInventoryTests(unittest.TestCase):
         self.assertEqual(self.calls, [(str(self.binary), 'list', '--no-color')])
         self.assertEqual(diagnose_scope('distrobox', 'dev/editor', query=self.query)['status'], 'scope-reported-command-unchecked')
 
+    def test_paused_and_unknown_container_state(self):
+        for raw, expected in [('Up 2 hours (Paused)', 'paused'), ('Paused', 'paused'),
+                              ('Exited (0) 3 hours ago', 'stopped'), ('Restarting', 'unknown')]:
+            with self.subTest(raw=raw):
+                self.boxes = 'ID | NAME | STATUS | IMAGE\n123456789abc | dev | ' + raw + ' | ubuntu:24.04\n'
+                self.assertEqual(self.query('distrobox')['environments'][0]['state'], expected)
+
     def test_distrobox_duplicate_and_malformed(self):
         self.boxes += '23456789abcd | dev | Exited | ubuntu:24.04\ninvalid | phantom | Up | x\n'
         result = self.query('distrobox')
@@ -143,6 +150,28 @@ class ScopedInventoryTests(unittest.TestCase):
         self.assertEqual(first['id'], second['id'])
         self.assertEqual(store.plan(first['id']).argv, (str(binary), 'run', '-b', 'Work', '-p', 'Editor'))
         self.assertEqual(len(store.list()['apps']), 1)
+
+    def test_real_flatpak_and_distrobox_read_only_argv(self):
+        from apps.compat.catalog import Catalog
+        from apps.compat.core import make_plan
+        binary = self.binary
+        binary.write_text("#!/usr/bin/python3\nimport json,sys\na=sys.argv[1:]\n"
+                          "if a[:3]==['run','--command=bottles-cli','com.usebottles.bottles']: a=a[3:]\n"
+                          "if a==['--json','list','bottles']: print(json.dumps({'Work':{'Name':'Work'}}))\n"
+                          "elif a==['--json','programs','-b','Work']: print(json.dumps([{'name':'Editor','path':'C:/Editor.exe'}]))\n"
+                          "elif a==['list','--no-color']: print('ID | NAME | STATUS | IMAGE\\n123456789abc | dev | Exited | ubuntu:24.04')\n"
+                          "else: raise SystemExit(93)\n")
+        query = lambda e, s=None: discover_scopes(e, s, lookup=lambda _: str(binary))
+        store = Catalog(binary.parent / 'catalog', planner=lambda e, t, p=None: make_plan(e, t, p, lookup=lambda _: str(binary)))
+        for engine, scope, target, argv in (
+                ('bottles-flatpak', 'Work', 'Work/Editor', ('run', '--command=bottles-cli', 'com.usebottles.bottles', 'run', '-b', 'Work', '-p', 'Editor')),
+                ('distrobox', 'dev', 'dev/editor', ('enter', '--name', 'dev', '--no-tty', '--', 'editor'))):
+            with self.subTest(engine=engine):
+                snapshot = query(engine, scope)
+                self.assertEqual(snapshot['status'], 'snapshot')
+                app = register_scoped(store, snapshot, target, query=query)
+                self.assertEqual(store.plan(app['id']).argv, (str(binary),) + argv)
+        self.assertEqual(len(store.list()['apps']), 2)
 
     def test_root_and_invalid_never_query(self):
         with patch('os.geteuid', return_value=0):
