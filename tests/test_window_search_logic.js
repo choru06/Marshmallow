@@ -38,6 +38,8 @@ test("keyboard selection clamps and preserves existing identity",()=>{
 });
 test("navigation and relocation use each result's actual workspace",()=>{
     const r=sample(),s=spec();
+    assert.equal(logic.actionCommand(r,s,0,"workspace",0).join("|"),"marshmallow-compositor|--group-control|navigate|workspace|1|3||0123456789abcdef");
+    assert.equal(logic.actionCommand({...r,active:3},s,0,"workspace",0),null);
     assert.equal(logic.actionCommand(r,s,0,"window",0).join("|"),"marshmallow-compositor|--group-control|navigate|window|1|3|1111111111111111|0123456789abcdef");
     assert.equal(logic.actionCommand(r,s,1,"move-group",1).join("|"),"marshmallow-compositor|--group-control|relocate|group|1|3|1|2222222222222222|0123456789abcdef");
     assert.equal(logic.actionCommand(r,s,1,"move-window",3),null);

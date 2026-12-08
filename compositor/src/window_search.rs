@@ -102,6 +102,9 @@ pub fn search(state:&State,query:&str,workspace:u32,filter:&str,page:u32)->Strin
         let hidden=state.stack.is_minimized(window);
         let group=state.snap_groups.group_of(window);
         if !eligible(filter,hidden,group.is_some()) { continue; }
+        // An incomplete foreign identity must not produce an actionable
+        // grouped row with a missing group marker.
+        if filter=="grouped"&&group_marker(state,window).is_none() { continue; }
         let (title,app)=title_and_app_id(window);
         let fields=Fields::new(&title,&app);
         let peers=if query_tokens.is_empty() { &[][..] } else if let (Some(group),Some(key))=(group,group_marker(state,window)) {

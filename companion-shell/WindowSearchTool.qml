@@ -15,7 +15,9 @@ ToolPage {
     property var result: null
     property var acceptedSpec: null
     property int selectedIndex: -1
-    readonly property var selected: result&&selectedIndex>=0?result.windows[selectedIndex]:null
+    readonly property var selected: result&&selectedIndex>=0&&selectedIndex<result.windows.length?result.windows[selectedIndex]:null
+    readonly property bool actionBusy: !!requestAction&&bridge.running
+    property string preferredId: ""
     property string message: ""
     property string actionMessage: ""
     property string pendingOperation: ""
@@ -36,7 +38,8 @@ ToolPage {
         selectedIndex=-1;
         clearPending();
     }
-    function schedule(page) {
+    function schedule(page,preserve) {
+        preferredId=preserve&&selected?selected.id:"";
         invalidate();
         queuedPage=page;
         debounce.stop();
@@ -62,7 +65,8 @@ ToolPage {
             message=Profiles.errorLabel(reply?reply.error:"invalid-response");
             return false;
         }
-        const previous=selected?selected.id:"";
+        const previous=preferredId||(selected?selected.id:"");
+        preferredId="";
         acceptedSpec=expected;
         result=reply;
         selectedIndex=Logic.selectedIndex(reply.windows,previous);
@@ -75,7 +79,7 @@ ToolPage {
         selectedIndex=Logic.nextIndex(result.windows,selectedIndex,delta);
     }
     function choose(operation) {
-        if (!active||!visible||bridge.running||!selected) return;
+        if (!active||!visible||bridge.running||field.inputMethodComposing||!selected) return;
         if (operation.startsWith("move-")) {
             if (operation==="move-group"&&!selected.group) return;
             if (!selected.id) return;
@@ -95,7 +99,7 @@ ToolPage {
         });
     }
     function confirm() {
-        if (!active||!visible||bridge.running||!selected) return;
+        if (!active||!visible||bridge.running||field.inputMethodComposing||!selected) return;
         const args=Logic.actionCommand(result,acceptedSpec,selectedIndex,pendingOperation,destination);
         if (!args) return;
         const move=pendingOperation.startsWith("move-");
@@ -156,11 +160,15 @@ ToolPage {
         label: "창 검색어"
         placeholderText: "예: 블렌더, ㅂㄹㄷ, krita"
         maximumLength: 128
+        readOnly: search.actionBusy
         text: search.query
         onTextEdited: search.query=text
-        onInputMethodComposingChanged: if (!inputMethodComposing&&search.active) search.schedule(0)
+        onInputMethodComposingChanged: {
+            if (inputMethodComposing) { debounce.stop(); search.invalidate(); }
+            else if (search.active) search.schedule(0);
+        }
         Keys.onPressed: event => {
-            if (inputMethodComposing||event.modifiers!==Qt.NoModifier) return;
+            if (inputMethodComposing||(event.modifiers&~Qt.KeypadModifier)!==Qt.NoModifier) return;
             if (event.key===Qt.Key_Down||event.key===Qt.Key_Up) {
                 event.accepted=true;
                 search.navigate(event.key===Qt.Key_Down?1:-1);
@@ -178,16 +186,18 @@ ToolPage {
             id: scopeChoice
             theme: search.theme
             label: "검색할 작업 공간"
+            enabled: !search.actionBusy
             model: [{id:0,label:"모든 작업 공간"}].concat(Array.from({length:9},(_,i)=>({id:i+1,label:"작업 공간 "+(i+1)})))
             currentIndex: search.scope
             onActivated: index => { search.scope=index; currentIndex=Qt.binding(()=>search.scope); }
         }
-        TouchButton { theme: search.theme; text: "지우기"; enabled: search.query!==""; onClicked: { search.query=""; field.text=""; field.forceActiveFocus(); } }
+        TouchButton { theme: search.theme; text: "지우기"; enabled: search.query!==""&&!search.actionBusy; onClicked: { search.query=""; field.clear(); field.text=Qt.binding(()=>search.query); field.forceActiveFocus(); } }
     }
     ToolChoice {
         id: filterChoice
         theme: search.theme
         label: "창 상태 필터"
+        enabled: !search.actionBusy
         model: [{id:"all",label:"모든 창"},{id:"visible",label:"최소화 제외"},{id:"minimized",label:"최소화된 창"},
             {id:"grouped",label:"스냅 그룹 소속"},{id:"ungrouped",label:"개별 창"}]
         currentIndex: Math.max(0,filterChoice.model.findIndex(row=>row.id===search.filter))
@@ -195,7 +205,7 @@ ToolPage {
     }
     RowLayout {
         Layout.fillWidth: true
-        TouchButton { theme: search.theme; Layout.fillWidth: true; text: "새로고침"; enabled: !bridge.running; onClicked: search.schedule(0) }
+        TouchButton { theme: search.theme; Layout.fillWidth: true; text: "새로고침"; enabled: !bridge.running; onClicked: search.schedule(search.result?search.result.page:0,true) }
         TouchButton { theme: search.theme; Layout.fillWidth: true; text: "Overview"; onClicked: search.overviewRequested() }
     }
     ToolLabel { theme: search.theme; text: search.message; Accessible.role: Accessible.AlertMessage }
@@ -206,6 +216,20 @@ ToolPage {
         heading: true
         visible: !!search.selected
         text: search.selected?"선택: "+Logic.safeLabel(search.selected.title||search.selected.app||"제목 없는 창"):""
+    }
+    ToolLabel {
+        theme: search.theme
+        visible: !!search.selected
+        text: search.selected?Logic.safeLabel(search.selected.app)+" · 작업 공간 "+search.selected.workspace
+            +(search.selected.group?" · 그룹 "+search.selected.groupSize+"개":""):""
+    }
+    TouchButton {
+        theme: search.theme
+        Layout.fillWidth: true
+        text: "이 작업 공간으로 전환"
+        visible: !!search.selected&&search.selected.workspace!==search.result.active
+        enabled: !bridge.running
+        onClicked: search.choose("workspace")
     }
     RowLayout {
         Layout.fillWidth: true
@@ -229,6 +253,7 @@ ToolPage {
                 return name+(search.pendingOperation==="move-group"?"의 전체 그룹":" 창")+
                     (search.destination?" → 작업 공간 "+search.destination:" · 목적지 선택")+
                     (search.pendingOperation==="move-window"&&search.selected.group?" · 기존 그룹에서 분리":"");
+            if (search.pendingOperation==="workspace") return "작업 공간 "+search.selected.workspace+"으로 전환할까요?";
             return name+(search.pendingOperation==="group"?"의 그룹을 전환할까요? 최소화 창은 유지됩니다.":" 창으로 전환할까요?");
         }
     }

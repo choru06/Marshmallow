@@ -46,6 +46,10 @@ function selectedIndex(rows,previousId) {
 function actionCommand(r,s,index,operation,destination) {
     if (!validReply(r,s)||!integer(index,0,r.windows.length-1)) return null;
     const w=r.windows[index];
+    if (operation==="workspace") {
+        if (w.workspace===r.active) return null;
+        return ["marshmallow-compositor","--group-control","navigate","workspace",String(r.active),String(w.workspace),"",r.epoch];
+    }
     if (!marker(w.id)) return null;
     if (operation==="window"||(operation==="group"&&w.group&&w.groupVisible))
         return ["marshmallow-compositor","--group-control","navigate",operation,String(r.active),String(w.workspace),w.id,r.epoch];
