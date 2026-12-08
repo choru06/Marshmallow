@@ -21,3 +21,16 @@ QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software python -B -m unittest apps.n
 
 실제 커밋의 capsuleHeight 함수 본문을 JS 런타임에서 그대로 실행: 폭 18–26px, 0.001px 간격 8,001개; 위치 5개씩 40,005개 트랙 경계 확인. 최대 면적 오차 1.137e-13 px², 높이 13.613–21.316px. 이는 기하 수식 검증이지 GPU/Qt 렌더링 프레임 측정이 아니다.
 작업 중 main이 c3181f59b5610884e5301485bf55f58224fda83a로 이동하여 컴포지터 변경 7개와 충돌하지 않는 것을 확인하고 통합했다.
+
+## 전후 기록 도구 (실제 Gallery)
+`tests/render_mallowkit_touch.py`는 같은 실행기를 서로 다른 Git checkout에 적용한다. PySide6 및 ffmpeg(동영상 인코딩에만 선택 필요)가 필요하다.
+
+```sh
+# PR 브랜치에서, 두 checkout의 동일 Qt/Python 환경 사용
+git worktree add --detach /tmp/mallow-base c3181f59b5610884e5301485bf55f58224fda83a
+python tests/render_mallowkit_touch.py --repo /tmp/mallow-base --output /tmp/mallow-evidence/before
+python tests/render_mallowkit_touch.py --repo . --output /tmp/mallow-evidence/after
+# 각각 --dark를 추가해 별도 output으로 다크 모드 기록
+```
+
+실제 버튼/스위치에 QTest 이벤트를 전송하고 휴식·hover·press·스위치 압축·정착 화면의 PNG를 기록한다. ffmpeg가 있으면 25fps MP4를 생성하고 없으면 프레임 PNG를 보존한다. 캡처와 별도 패스에서 QTest 이벤트 전달+pressed 읽기 시간 24회, 각 press/release 구간의 frameSwapped 콜백 간격을 표본화한다. 콜백이 부족하면 complete=false이며 GPU render time이나 실제 입력→광자 지연을 뜻하지 않는다. 녹화의 nominal FPS와 실제 captureTimesMs는 구분한다. 실제 기기 Wayland/GPU 비교는 여전히 필요하다.
