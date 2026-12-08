@@ -257,6 +257,96 @@ Item {
             verify(!speakerAudio.muted);
         }
 
+        function test_speaker_feedback_is_explicit_per_channel_and_cleared_on_target_change() {
+            live();
+            const panel=createTemporaryObject(panelComponent,root,{width:260});
+            const card=findChild(panel,"speakerTestCard");
+            const worker=findChild(card,"speakerTestWorker");
+            const heard=findChild(card,"speakerTestHeard");
+            const notHeard=findChild(card,"speakerTestNotHeard");
+            function finish(code) {
+                worker.running=false;
+                worker.exited(code,0);
+            }
+            verify(!card.confirmHearing("heard"));
+            verify(card.start("left"));
+            verify(!card.confirmHearing("heard"));
+            finish(0);
+            compare(card.pendingChannel,"left");
+            compare(card.results.left,"untested");
+            tryVerify(()=>heard.visible && heard.enabled && heard.height>=48 && notHeard.height>=48);
+            heard.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(card.results.left,"heard");
+            verify(!card.confirmHearing("not-heard"));
+            verify(card.start("right"));
+            finish(0);
+            verify(card.confirmHearing("not-heard"));
+            compare(card.results.right,"not-heard");
+            compare(card.results.left,"heard");
+            verify(card.start("left"));
+            finish(1);
+            compare(card.results.left,"untested");
+            compare(card.results.right,"not-heard");
+            verify(!card.confirmHearing("heard"));
+            verify(card.start("both"));
+            finish(0);
+            Pipewire.defaultAudioSink=root.hdmi;
+            tryCompare(card,"pendingChannel","");
+            verify(!card.confirmHearing("heard"));
+            compare(card.results.right,"untested");
+            verify(card.start("both"));
+            finish(0);
+            verify(card.confirmHearing("heard"));
+            compare(card.results.both,"heard");
+            panel.enabled=false;
+            tryCompare(card,"eligible",false);
+            compare(card.results.both,"untested");
+            verify(!card.confirmHearing("heard"));
+        }
+
+        function test_microphone_diagnostic_counts_and_feedback_are_bounded_and_ephemeral() {
+            live();
+            const panel=createTemporaryObject(panelComponent,root,{width:260});
+            const card=findChild(panel,"microphoneTestCard");
+            const worker=findChild(card,"microphoneTestWorker");
+            micAudio.muted=false;
+            tryVerify(()=>card.eligible);
+            verify(card.start());
+            function report(record) {
+                worker.stdout.read(JSON.stringify(Object.assign({},record,{run:String(card.runId)})));
+            }
+            report({event:"level",peak:0});
+            report({event:"level",peak:4});
+            report({event:"level",peak:95});
+            report({event:"level",peak:100});
+            report({event:"level",peak:101});
+            compare(card.sampleCount,4);
+            compare(card.nearFullCount,2);
+            compare(card.maximum,100);
+            for (let i=0;i<110;i++) report({event:"level",peak:10});
+            compare(card.sampleCount,100);
+            compare(card.nearFullCount,2);
+            report({event:"end",reason:"finished"});
+            worker.running=false;
+            worker.exited(0,0);
+            verify(card.measurementReady);
+            verify(card.measurementAdvice().includes("최대치"));
+            verify(card.start());
+            compare(card.sampleCount,0);
+            compare(card.nearFullCount,0);
+            verify(!card.measurementReady);
+            report({event:"level",peak:3});
+            report({event:"end",reason:"finished"});
+            worker.running=false;
+            worker.exited(0,0);
+            verify(card.measurementAdvice().includes("작"));
+            panel.microphoneTestRequested=false;
+            tryVerify(()=>!card.measurementReady);
+            compare(card.sampleCount,0);
+            compare(card.nearFullCount,0);
+        }
+
         function test_unplug_or_pipewire_loss_while_waiting() {
             live();
             verify(state.select(true, root.buds));
