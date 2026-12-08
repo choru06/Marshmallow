@@ -87,6 +87,23 @@ Item {
             compare(recording.lastPath,"");
             verify(!recording.start());
         }
+        function test_session_revocation_during_selection_or_connection() {
+            for (const phase of ["selecting","connecting"]) {
+                recording.allowed=true;
+                verify(recording.start());
+                if (phase==="connecting") line({phase:"connecting"});
+                compare(recording.phase,phase);
+                recording.allowed=false;
+                compare(recording.phase,"stopping");
+                compare(worker().sentSignals.slice(-1)[0],15);
+                // Returning to the foreground cannot restart the revoked request.
+                recording.allowed=true;
+                line({phase:"recording"});
+                compare(recording.phase,"stopping");
+                finish(1,0);
+                compare(recording.lastPath,"");
+            }
+        }
         function test_invalid_path_and_failed_exit_do_not_publish() {
             verify(recording.start());
             line({phase:"connecting"});
