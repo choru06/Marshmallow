@@ -28,7 +28,6 @@ use smithay::{
 use tracing::{info, warn};
 
 use crate::{
-    backend::frame_clock,
     render::{self, Scene},
     state::{LockState, State},
 };
@@ -185,7 +184,7 @@ impl State {
         let refresh = self
             .output
             .current_mode()
-            .and_then(|mode| frame_clock::FrameClock::interval_for(mode.refresh))
+            .and_then(|mode| self::frame_clock::FrameClock::interval_for(mode.refresh))
             .map(Refresh::fixed)
             .unwrap_or(Refresh::Unknown);
         feedback.presented::<_, Monotonic>(time, refresh, 0, wp_presentation_feedback::Kind::empty());
