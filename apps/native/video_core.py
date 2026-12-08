@@ -79,20 +79,21 @@ class Subtitles:
         text = raw.decode('utf-8-sig').replace('\r\n', '\n').replace('\r', '\n').strip()
         if not text or '\0' in text:
             raise ValueError('subtitle-format')
-        blocks = re.split(r'\n[ \t]*\n+', text)
+        # Reject an over-limit cue count without materializing all blocks.
+        blocks = re.split(r'\n[ \t]*\n+', text, maxsplit=MAX_CUES)
         if len(blocks) > MAX_CUES:
             raise ValueError('subtitle-limit')
         self.cues = []
         for block in blocks:
-            lines = block.split('\n')
+            lines = block.split('\n', 2)
             if len(lines) < 3 or not re.fullmatch(r'[0-9]{1,9}', lines[0].strip()):
                 raise ValueError('subtitle-format')
             timing = TIMING.fullmatch(lines[1].strip())
             if not timing:
                 raise ValueError('subtitle-format')
             start, end = _ms(timing.groups()[:4]), _ms(timing.groups()[4:])
-            body = '\n'.join(lines[2:])
-            if end <= start or not body.strip() or len(body) > 1000:
+            body = lines[2]
+            if end <= start or len(body) > 1000 or not body.strip():
                 raise ValueError('subtitle-format')
             self.cues.append((start, end, body))
         # Build a bounded interval index once. End boundaries are exclusive;
@@ -113,12 +114,19 @@ class Subtitles:
                 raise ValueError('subtitle-overlap-limit')
             self.starts.append(time)
             self.active.append(tuple(sorted(active)))
+        # Playback polls repeatedly within the same interval. Retain only
+        # the last joined result, never a copy of every interval's text.
+        self._last = (-1, '')
 
     def at(self, position):
         i = bisect_right(self.starts, position) - 1
         if i < 0:
             return ''
-        return '\n'.join(self.cues[index][2] for index in self.active[i])
+        last, text = self._last
+        if i != last:
+            text = '\n'.join(self.cues[index][2] for index in self.active[i])
+            self._last = (i, text)
+        return text
 
 
 def load_subtitles(value):
