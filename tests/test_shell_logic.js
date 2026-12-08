@@ -394,3 +394,19 @@ test('all output scenes consume one shell-owned capability monitor', () => {
     assert.match(screen, /capabilityMonitor\.probe\(standaloneMode && page === "controls"\)/);
     assert.match(monitor, /ActionQueue\.capabilities\(state, result, standaloneMode\)/);
 });
+
+
+test('native and legacy writes never erase each other or a dispatch barrier', () => {
+    const native = ['brightness', '20', '3:0'];
+    const legacy = ['brightness', '40'];
+    assert.deepEqual(plain(queue.append([native], 'brightness', '40', 8, '')), [native, legacy]);
+    assert.deepEqual(plain(queue.append([legacy], 'brightness', '20', 8, '3:0')), [legacy, native]);
+    assert.equal(queue.append([legacy], 'brightness', '20', 1, '3:0'), null);
+    assert.equal(queue.append([native], 'brightness', '40', 1), null);
+    const busy = ['wifi', 'on', '3:0'];
+    const pending = queue.append([busy, legacy], 'brightness', '20', 8, '3:0');
+    const service = verb => verb === 'wifi' ? 'network' : 'backlight';
+    assert.equal(queue.nextIndex(pending, true, service, entry => entry[0] !== 'wifi'), -1);
+    assert.deepEqual(plain(queue.append([native], 'brightness', '80', 1, '4:0')), [['brightness', '80', '4:0']]);
+    assert.deepEqual(plain(queue.append([legacy], 'brightness', '80', 1)), [['brightness', '80']]);
+});
