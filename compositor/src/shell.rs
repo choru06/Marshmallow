@@ -25,6 +25,7 @@ use smithay::{
 use tracing::debug;
 
 use crate::{
+    config::AppWindowAction,
     state::State,
     wm::{
         focus::{choose_focus, FocusInputs, FocusTarget, Interactivity, LayerCandidate, LayerLevel},
@@ -426,6 +427,88 @@ impl State {
             self.sync_space();
             self.update_focus();
         }
+    }
+
+    /// Collect targets from live xdg app IDs on the current workspace.
+    /// App IDs are client-supplied grouping labels, never security identities.
+    /// Empty IDs deliberately do not form a group.
+    fn app_window_targets(&self, action: AppWindowAction) -> Option<(Window, Vec<Window>)> {
+        if !self.can_toggle_desktop() || self.seat.keyboard_shortcuts_inhibited() || self.overview.is_some() {
+            return None;
+        }
+        let anchor = self.focused_window()?;
+        if !self.stack.is_visible(&anchor) {
+            return None;
+        }
+        let (_, app_id) = title_and_app_id(&anchor);
+        if app_id.is_empty() {
+            return None;
+        }
+        let same = |window: &Window| title_and_app_id(window).1 == app_id;
+        let targets: Vec<Window> = match action {
+            AppWindowAction::Cycle { .. } => {
+                let windows: Vec<_> = self.stack.visible_bottom_to_top().filter(|w| same(w)).cloned().collect();
+                if windows.len() < 2 { return None; }
+                windows
+            }
+            AppWindowAction::SwitchOther => self.stack.visible_bottom_to_top().rev()
+                .find(|w| {
+                    let (_, candidate) = title_and_app_id(w);
+                    !candidate.is_empty() && candidate != app_id
+                }).cloned().into_iter().collect(),
+            AppWindowAction::MinimizePeers => self.stack.visible_bottom_to_top()
+                .filter(|w| *w != &anchor && same(w)).cloned().collect(),
+            AppWindowAction::RestoreRecent => self.stack.minimized_recent_first()
+                .find(|w| same(w)).cloned().into_iter().collect(),
+            AppWindowAction::RestoreAll => self.stack.minimized_recent_first()
+                .filter(|w| same(w)).cloned().collect(),
+        };
+        (!targets.is_empty()).then_some((anchor, targets))
+    }
+
+    pub(crate) fn can_app_window_action(&self, action: AppWindowAction) -> bool {
+        self.app_window_targets(action).is_some()
+    }
+
+    pub(crate) fn app_window_action(&mut self, action: AppWindowAction) {
+        let Some((anchor, targets)) = self.app_window_targets(action) else { return; };
+        self.clear_snap_assist();
+        match action {
+            AppWindowAction::Cycle { reverse } => {
+                if self.stack.cycle_visible_matching(reverse, |window| targets.contains(window)) {
+                    self.sync_space();
+                    self.update_focus();
+                }
+            }
+            AppWindowAction::SwitchOther => self.activate_window(&targets[0]),
+            AppWindowAction::MinimizePeers => {
+                for window in &targets {
+                    self.clear_drag_snap_for(window);
+                    if self.stack.minimize(window) {
+                        self.hide_workspace_window(window);
+                    }
+                }
+                self.needs_redraw = true;
+                self.update_focus();
+            }
+            AppWindowAction::RestoreRecent => self.restore(&targets[0]),
+            AppWindowAction::RestoreAll => {
+                let usable = self.usable_area();
+                // Restore least recent first, and keep the original active
+                // window on top. No intermediate keyboard focus changes.
+                for window in targets.into_iter().rev() {
+                    if self.stack.restore(&window) {
+                        let location = with_extra(&window, |extra| extra.minimized_at.take())
+                            .unwrap_or_else(|| place_new_window(usable, window.geometry().size, &[]));
+                        self.space.map_element(window, location, false);
+                    }
+                }
+                self.stack.raise(&anchor);
+                self.refit_windows();
+                self.update_focus();
+            }
+        }
+        self.refresh_workspace_pointer();
     }
 
     /// Re-evaluates the focus policy and applies the result if it changed.
@@ -981,3 +1064,6 @@ impl State {
 
 #[cfg(test)]
 mod snap_assist_tests;
+
+#[cfg(test)]
+mod app_window_tests;

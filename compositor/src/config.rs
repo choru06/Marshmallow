@@ -25,6 +25,16 @@ use crate::wm::{geometry::{FloatingAnchor, SnapSide, SnapZone}, stack::WORKSPACE
 
 const MAX_ZONE_PROFILE_BYTES: usize = 8192;
 
+/// Window actions scoped to the focused toplevel's nonempty app ID.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AppWindowAction {
+    Cycle { reverse: bool },
+    SwitchOther,
+    MinimizePeers,
+    RestoreRecent,
+    RestoreAll,
+}
+
 /// Something a keybinding can do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
@@ -37,6 +47,7 @@ pub enum Action {
     ToggleMaximize,
     ToggleFullscreen,
     CycleWindows { reverse: bool },
+    AppWindow(AppWindowAction),
     ToggleDesktop,
     ToggleOverview,
     // Internal modal commands; only ToggleOverview is a configurable action.
@@ -433,6 +444,12 @@ fn parse_binding(raw: &RawBinding, zones: &BTreeMap<String, SnapZone>) -> Result
         "toggle-fullscreen" => Action::ToggleFullscreen,
         "cycle-windows" => Action::CycleWindows { reverse: false },
         "cycle-windows-reverse" => Action::CycleWindows { reverse: true },
+        "cycle-app-windows" => Action::AppWindow(AppWindowAction::Cycle { reverse: false }),
+        "cycle-app-windows-reverse" => Action::AppWindow(AppWindowAction::Cycle { reverse: true }),
+        "switch-other-app" => Action::AppWindow(AppWindowAction::SwitchOther),
+        "minimize-app-peers" => Action::AppWindow(AppWindowAction::MinimizePeers),
+        "restore-app-recent" => Action::AppWindow(AppWindowAction::RestoreRecent),
+        "restore-app-all" => Action::AppWindow(AppWindowAction::RestoreAll),
         "toggle-desktop" => Action::ToggleDesktop,
         "toggle-overview" => Action::ToggleOverview,
         "snap-left" => Action::Snap(SnapSide::Left),
@@ -549,6 +566,12 @@ fn default_bindings() -> Vec<Binding> {
         ("Super+F", Action::ToggleFullscreen),
         ("Alt+Tab", Action::CycleWindows { reverse: false }),
         ("Alt+Shift+Tab", Action::CycleWindows { reverse: true }),
+        ("Alt+grave", Action::AppWindow(AppWindowAction::Cycle { reverse: false })),
+        ("Alt+Shift+grave", Action::AppWindow(AppWindowAction::Cycle { reverse: true })),
+        ("Super+Alt+Tab", Action::AppWindow(AppWindowAction::SwitchOther)),
+        ("Super+Alt+Shift+M", Action::AppWindow(AppWindowAction::MinimizePeers)),
+        ("Super+Alt+U", Action::AppWindow(AppWindowAction::RestoreRecent)),
+        ("Super+Alt+Shift+U", Action::AppWindow(AppWindowAction::RestoreAll)),
         ("Super+D", Action::ToggleDesktop),
         ("Super+Tab", Action::ToggleOverview),
         ("Super+Left", Action::Snap(SnapSide::Left)),
@@ -771,6 +794,23 @@ mod tests {
             action_for(&config, "Super+Shift+Tab"),
             Some(Action::CycleWindows { reverse: true })
         );
+    }
+
+    #[test]
+    fn app_window_bindings_can_be_reassigned_or_disabled() {
+        for (key, name, action) in [
+            ("Alt+grave", "cycle-app-windows", Action::AppWindow(AppWindowAction::Cycle { reverse: false })),
+            ("Alt+Shift+grave", "cycle-app-windows-reverse", Action::AppWindow(AppWindowAction::Cycle { reverse: true })),
+            ("Super+Alt+Tab", "switch-other-app", Action::AppWindow(AppWindowAction::SwitchOther)),
+            ("Super+Alt+Shift+M", "minimize-app-peers", Action::AppWindow(AppWindowAction::MinimizePeers)),
+            ("Super+Alt+U", "restore-app-recent", Action::AppWindow(AppWindowAction::RestoreRecent)),
+            ("Super+Alt+Shift+U", "restore-app-all", Action::AppWindow(AppWindowAction::RestoreAll)),
+        ] {
+            assert_eq!(action_for(&Config::default(), key), Some(action.clone()));
+            let custom = parse(&format!("default_bindings = false\n[[binding]]\nkeys = \"Alt+F1\"\naction = \"{name}\"")).unwrap();
+            assert_eq!(action_for(&custom, "Alt+F1"), Some(action));
+            assert_eq!(action_for(&custom, key), None);
+        }
     }
 
     #[test]
