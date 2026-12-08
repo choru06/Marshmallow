@@ -139,7 +139,7 @@ def save(path, rows, expected):
             if revision != expected:
                 raise ValueError("conflict")
             temporary = ".snap-zones-" + uuid.uuid4().hex
-            fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+            fd = os.open(temporary, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
                          0o600, dir_fd=directory)
             try:
                 try:
@@ -153,6 +153,7 @@ def save(path, rows, expected):
                     _check_directory(path, directory)
                     _check_lock(lock, directory, lock_name)
                     if (_stamp_at(directory, path.name) != stamp
+                            or os.pread(fd, len(data) + 1, 0) != data
                             or _stamp(os.fstat(fd)) != written
                             or _stamp_at(directory, temporary) != written):
                         raise ValueError("conflict")
@@ -187,7 +188,9 @@ def save(path, rows, expected):
                 os.fsync(directory)
                 _check_directory(path, directory)
                 _check_lock(lock, directory, lock_name)
-                if _stamp(os.fstat(fd)) != receipt or _stamp_at(directory, path.name) != receipt:
+                if (os.pread(fd, len(data) + 1, 0) != data
+                        or _stamp(os.fstat(fd)) != receipt
+                        or _stamp_at(directory, path.name) != receipt):
                     raise ValueError("conflict")
                 return rows, hashlib.sha256(data).hexdigest()
             finally:
