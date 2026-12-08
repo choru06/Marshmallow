@@ -730,9 +730,11 @@ function frameStats(samples, refreshRate) {
 // dimensions and devicePixelRatio, but no measured refresh rate.
 // Never read or export display name, serial, manufacturer or position.
 function frameDisplayContext(width,height,dpr,renderer) {
-    if(![width,height,dpr].every(Number.isFinite)||width<1||height<1||width>16384||height>16384||dpr<0.5||dpr>8)
+    if(!Number.isInteger(width)||!Number.isInteger(height)||!Number.isFinite(dpr)
+            ||width<1||height<1||width>16384||height>16384||dpr<0.5||dpr>8)
         return null;
-    return {width:Math.round(width),height:Math.round(height),dpr:Math.round(dpr*100)/100,
+    // Keep the recorded scale exact: rounding can turn different outputs into one comparison context.
+    return {width:width,height:height,dpr:dpr,
         orientation:height>width?"portrait":height<width?"landscape":"square",
         renderer:["software","opengl","vulkan","metal","d3d11","d3d12"].includes(renderer)?renderer:"unknown"};
 }
@@ -755,6 +757,8 @@ function frameReportJSON(samples, refreshRate, context) {
     if(display) report.context.display=display;
     if(Number.isFinite(c.captureTargetHz)) report.context.captureTargetHz=bounded(c.captureTargetHz,60,30,360);
     if(["auto","economy"].includes(c.quality)) report.context.quality=c.quality;
+    if(source==="live" && ["simple","balanced","precise"].includes(c.graphicsQuality))
+        report.context.graphicsQuality=c.graphicsQuality;
     if(source==="drag" && ["touch","touchpad","mouse"].includes(c.inputDevice))
         report.context.inputDevice=c.inputDevice;
     return JSON.stringify(report, null, 2);
