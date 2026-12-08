@@ -44,6 +44,50 @@ pub fn fit_size(size: Size<i32, Logical>, usable: Rectangle<i32, Logical>) -> Si
     ))
 }
 
+/// Fixed placement of an existing floating window without changing its size.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FloatingAnchor {
+    TopLeft,
+    Top,
+    TopRight,
+    Left,
+    Center,
+    Right,
+    BottomLeft,
+    Bottom,
+    BottomRight,
+}
+
+/// Position a window inside the usable area. On an oversized axis, anchor
+/// to the leading edge so its title bar and left edge remain accessible.
+/// No valid position exists for an empty work area or an empty window.
+pub fn floating_anchor_origin(
+    usable: Rectangle<i32, Logical>,
+    size: Size<i32, Logical>,
+    anchor: FloatingAnchor,
+) -> Option<Point<i32, Logical>> {
+    use FloatingAnchor::*;
+    if usable.size.w <= 0 || usable.size.h <= 0 || size.w <= 0 || size.h <= 0 {
+        return None;
+    }
+    let spare_x = (usable.size.w - size.w).max(0);
+    let spare_y = (usable.size.h - size.h).max(0);
+    let x = match anchor {
+        TopLeft | Left | BottomLeft => 0,
+        Top | Center | Bottom => spare_x / 2,
+        TopRight | Right | BottomRight => spare_x,
+    };
+    let y = match anchor {
+        TopLeft | Top | TopRight => 0,
+        Left | Center | Right => spare_y / 2,
+        BottomLeft | Bottom | BottomRight => spare_y,
+    };
+    Some(Point::from((
+        usable.loc.x.saturating_add(x),
+        usable.loc.y.saturating_add(y),
+    )))
+}
+
 /// Position for a newly mapped window: centred in the usable area, cascaded
 /// when another window already occupies that origin.
 pub fn place_new_window(
@@ -427,6 +471,60 @@ pub fn nearest_corner(rect: Rectangle<i32, Logical>, point: Point<f64, Logical>)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn floating_anchors_respect_odd_work_area_and_panel_offsets() {
+        use FloatingAnchor::*;
+        let area = rect(-20, 36, 1001, 701);
+        let size = Size::from((400, 300));
+        for (anchor, expected) in [
+            (TopLeft, (-20, 36)),
+            (Top, (280, 36)),
+            (TopRight, (581, 36)),
+            (Left, (-20, 236)),
+            (Center, (280, 236)),
+            (Right, (581, 236)),
+            (BottomLeft, (-20, 437)),
+            (Bottom, (280, 437)),
+            (BottomRight, (581, 437)),
+        ] {
+            assert_eq!(floating_anchor_origin(area, size, anchor), Some(expected.into()));
+        }
+    }
+
+    #[test]
+    fn floating_anchor_keeps_oversized_window_reachable_without_resizing() {
+        use FloatingAnchor::*;
+        let area = rect(20, 40, 300, 500);
+        assert_eq!(
+            floating_anchor_origin(area, (500, 100).into(), BottomRight),
+            Some((20, 440).into())
+        );
+        assert_eq!(
+            floating_anchor_origin(area, (100, 600).into(), Center),
+            Some((120, 40).into())
+        );
+        assert_eq!(
+            floating_anchor_origin(area, (500, 600).into(), BottomRight),
+            Some(area.loc)
+        );
+        assert_eq!(
+            floating_anchor_origin(area, area.size, Center),
+            Some(area.loc)
+        );
+    }
+
+    #[test]
+    fn floating_anchor_rejects_empty_geometry() {
+        assert_eq!(
+            floating_anchor_origin(rect(0, 0, 0, 500), (100, 100).into(), FloatingAnchor::Center),
+            None
+        );
+        assert_eq!(
+            floating_anchor_origin(rect(0, 0, 500, 500), (0, 100).into(), FloatingAnchor::Center),
+            None
+        );
+    }
 
     #[test]
     fn drag_zones_use_half_open_pixel_boundaries_and_exclude_panel() {

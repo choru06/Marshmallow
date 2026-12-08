@@ -62,7 +62,9 @@ impl Backend {
 /// Builds a [`Scene`] from disjoint fields of the state so the backend can be
 /// borrowed mutably at the same time.
 macro_rules! scene {
-    ($state:expr, $fullscreen:expr, $cursor:expr) => {
+    ($state:expr, $fullscreen:expr, $cursor:expr) => {{
+        let assist = $state.snap_assist_scene();
+        let target = assist.map(|(_, target, _)| target).or_else(|| $state.snap_preview_rect());
         Scene {
             output: &$state.output,
             space: &$state.space,
@@ -74,14 +76,14 @@ macro_rules! scene {
                 .then_some($state.lock_surface.as_ref()),
             cursor: $cursor,
             dnd_icon: None,
-            snap_preview: $state.snap_preview_rect().map(|rect| (rect, &$state.snap_preview_paint)),
-            assist_cards: $state.snap_assist_cards().to_vec(),
+            previews: [
+                assist.map(|(source, _, _)| (source, &$state.assist_candidate_paint)),
+                target.map(|rect| (rect, &$state.snap_preview_paint)),
+            ],
+            assist_cards: assist.map_or_else(Vec::new, |(_, _, cards)| cards.to_vec()),
             thumbnail_paint: &$state.assist_thumbnail_paint,
-            assist_preview: $state.snap_assist_preview().map(|(source, target)| {
-                ((source, &$state.assist_source_paint), (target, &$state.assist_target_paint))
-            }),
         }
-    };
+    }};
 }
 
 impl State {

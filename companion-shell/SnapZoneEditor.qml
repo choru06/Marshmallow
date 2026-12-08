@@ -86,6 +86,7 @@ ToolPage {
     }
     function beginDraw() {
         if (!editable||rows.length>=32) return;
+        if (current && !applyFields()) return;
         select(-1);
         drawing=true;
         message="미리보기에서 사각형을 드래그하세요.";
@@ -95,6 +96,7 @@ ToolPage {
         startPoint=null;
         draftBounds=null;
         if (!editable||!bounds) return;
+        if (current && !applyFields()) return;
         const next=Logic.put(rows,-1,Logic.nextName(rows),bounds);
         if (next) {
             rows=next;
@@ -122,28 +124,35 @@ ToolPage {
         id: request
         timeoutMs: 5000
         onFinished: result => {
-            if (!result.ok||!Logic.validSlots(result.slots)
-                    ||(editor.operation!=="slots"&&(!Logic.validRows(result.rows)||typeof result.revision!=="string"))) {
+            const operation = editor.operation;
+            const listing = operation === "slots";
+            if (!result.ok || ((listing || operation === "read") && !Logic.validSlots(result.slots))
+                    || (!listing && (!Logic.validRows(result.rows) || typeof result.revision !== "string"))) {
                 editor.message=result.error==="conflict"
                     ?"다른 편집기가 먼저 저장했어요. 슬롯은 상태 새로고침, 활성 배치는 다시 읽기로 확인하세요."
                     :"프로필을 읽거나 저장하지 못했어요. 기존 파일은 임의로 덮어쓰지 않아요.";
                 return;
             }
-            editor.slots=result.slots;
-            if (editor.operation==="slots") {
+            if (listing) {
+                editor.slots = result.slots;
                 editor.message="슬롯 상태를 새로 읽었어요.";
                 return;
             }
-            if (editor.operation==="slot-save") {
-                editor.message="슬롯에 복사했어요. 활성 배치는 바뀌지 않았어요.";
+            if (operation === "slot-save" || operation === "slot-read") {
+                // Only accept a new overwrite revision for the slot the user operated on.
+                const slots = editor.slots.slice();
+                slots[editor.profileSlot] = {id: editor.slot.id, revision: result.revision, count: result.rows.length};
+                editor.slots = slots;
+                if (operation === "slot-read") {
+                    editor.rows=result.rows;
+                    editor.select(-1);
+                    editor.message="슬롯을 초안으로 불러왔어요. 프로필 저장 후 자체 컴포지터에서 적용됩니다.";
+                } else {
+                    editor.message="슬롯에 복사했어요. 활성 배치는 바뀌지 않았어요.";
+                }
                 return;
             }
-            if (editor.operation==="slot-read") {
-                editor.rows=result.rows;
-                editor.select(-1);
-                editor.message="슬롯을 초안으로 불러왔어요. 프로필 저장 후 자체 컴포지터에서 적용됩니다.";
-                return;
-            }
+            if (operation === "read" && editor.slots.length === 0) editor.slots = result.slots;
             editor.rows=result.rows;
             editor.revision=result.revision;
             editor.savedRows=JSON.stringify(result.rows);
@@ -273,7 +282,11 @@ ToolPage {
         model: editor.rows.map((row,index)=>({id:index,label:row.name}))
         currentIndex: editor.selected
         onModelChanged: currentIndex=Qt.binding(()=>editor.selected)
-        onActivated: index => { editor.select(index); currentIndex=Qt.binding(()=>editor.selected); }
+        onActivated: index => {
+            if (index !== editor.selected && (!editor.current || editor.applyFields()))
+                editor.select(index);
+            currentIndex = Qt.binding(() => editor.selected);
+        }
     }
     ColumnLayout {
         Layout.fillWidth: true

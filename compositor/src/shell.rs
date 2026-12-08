@@ -28,11 +28,12 @@ use crate::{
     state::State,
     wm::{
         focus::{choose_focus, FocusInputs, FocusTarget, Interactivity, LayerCandidate, LayerLevel},
-        geometry::{drag_snap_target, drag_zone_target, fit_size, keep_reachable, place_new_window, snap_rect, PlacementMemory, SizeLimits, SnapSide},
+        geometry::{drag_snap_target, drag_zone_target, fit_size, floating_anchor_origin, keep_reachable, place_new_window, snap_rect, FloatingAnchor, PlacementMemory, SizeLimits, SnapSide},
         stack::DesktopChange,
-        snap_assist::{self, Candidate, Card, Suggestion},
     },
 };
+
+pub(crate) mod snap_assist;
 
 /// Compositor-side bookkeeping attached to each window's user data.
 #[derive(Debug, Default)]
@@ -129,15 +130,6 @@ pub enum Hit {
     Lock,
 }
 
-/// The anchor stays focused until the user explicitly accepts a suggestion.
-#[derive(Clone)]
-pub struct SnapAssist {
-    anchor: Window,
-    anchor_side: SnapSide,
-    selected: Suggestion<Window>,
-    cards: Vec<Card<Window>>,
-}
-
 impl State {
     pub fn output_geometry(&self) -> Rectangle<i32, Logical> {
         self.space.output_geometry(&self.output).unwrap_or_default()
@@ -188,6 +180,16 @@ impl State {
 
     pub fn map_window(&mut self, window: Window) {
         self.unmapped.retain(|other| other != &window);
+        let (title, app_id) = title_and_app_id(&window);
+        let parent_workspace = if self.config.app_workspaces.is_empty() {
+            None
+        } else {
+            window.toplevel().and_then(|toplevel| toplevel.parent())
+                .map(|surface| self.window_for_surface(&surface)
+                    .and_then(|parent| self.stack.workspace_of(&parent)))
+        };
+        let active = self.stack.active_workspace();
+        let workspace = self.config.initial_workspace(&app_id, parent_workspace, active);
         let output = self.output_geometry();
         let usable = self.usable_area();
         let location = if has_state(&window, xdg_toplevel::State::Fullscreen) {
@@ -197,23 +199,38 @@ impl State {
         } else {
             let occupied: Vec<_> = self
                 .stack
-                .visible_bottom_to_top()
-                .filter_map(|other| self.space.element_location(other))
+                .non_minimized_in_workspace(workspace)
+                .filter_map(|other| {
+                    if workspace == active {
+                        self.space.element_location(other)
+                    } else {
+                        with_extra(other, |extra| extra.minimized_at)
+                    }
+                })
                 .collect();
             place_new_window(usable, window.geometry().size, &occupied)
         };
-        self.space.map_element(window.clone(), location, false);
         self.stack.push(window.clone());
+        if workspace != active {
+            // Set membership before publishing the foreign handle. Never map
+            // a background window into Space even for a single frame.
+            self.stack.move_to_workspace(&window, workspace);
+            with_extra(&window, |extra| extra.minimized_at = Some(location));
+        } else {
+            self.space.map_element(window.clone(), location, false);
+        }
         self.publish_toplevel(&window);
-        let (title, app_id) = title_and_app_id(&window);
-        debug!(title, app_id, x = location.x, y = location.y, "window mapped");
-        self.sync_space();
-        self.update_focus();
+        debug!(title, app_id, workspace, x = location.x, y = location.y, "window mapped");
+        if workspace == active {
+            self.sync_space();
+            self.update_focus();
+        }
     }
 
     /// The client removed its buffer; it may map again later.
     pub fn unmap_window(&mut self, window: &Window) {
         self.clear_snap_assist_for(window);
+        crate::grabs::clear_resize_tracking(window);
         self.clear_drag_snap_for(window);
         if self.is_snapped(window) {
             with_extra(window, |extra| { extra.placement = PlacementMemory::default(); });
@@ -234,6 +251,7 @@ impl State {
 
     pub fn remove_window(&mut self, window: &Window) {
         self.clear_snap_assist_for(window);
+        crate::grabs::clear_resize_tracking(window);
         self.clear_drag_snap_for(window);
         self.space.unmap_elem(window);
         self.stack.remove(window);
@@ -300,6 +318,7 @@ impl State {
 
     /// Hide a window in Space without changing its stack/minimized state.
     fn hide_workspace_window(&mut self, window: &Window) {
+        crate::grabs::clear_resize_tracking(window);
         if let Some(location) = self.space.element_location(window) {
             with_extra(window, |extra| extra.minimized_at = Some(location));
         }
@@ -444,6 +463,7 @@ impl State {
     pub fn layers_changed(&mut self) {
         let usable = self.usable_area();
         if usable != self.usable_area {
+            self.clear_snap_assist();
             self.usable_area = usable;
             self.refit_windows();
         }
@@ -453,6 +473,7 @@ impl State {
 
     /// The output changed size.
     pub fn output_layout_changed(&mut self) {
+        self.clear_snap_assist();
         layer_map_for_output(&self.output).arrange();
         if let Some(surface) = &self.lock_surface {
             self.configure_lock_surface(surface);
@@ -541,6 +562,39 @@ impl State {
             && !has_state(window, xdg_toplevel::State::Fullscreen)
     }
 
+    /// Shared eligibility and target calculation for key filtering and execution.
+    /// Never change placement of a fixed, hidden or grabbed window.
+    pub(crate) fn floating_anchor_target(
+        &self,
+        anchor: FloatingAnchor,
+    ) -> Option<(Window, Point<i32, Logical>)> {
+        if !self.can_toggle_desktop() || self.seat.keyboard_shortcuts_inhibited() {
+            return None;
+        }
+        let window = self.focused_window()?;
+        if !self.can_move_floating(&window) {
+            return None;
+        }
+        let origin = floating_anchor_origin(self.usable_area(), window.geometry().size, anchor)?;
+        Some((window, origin))
+    }
+
+    pub(crate) fn place_focused_floating(&mut self, anchor: FloatingAnchor) {
+        let Some((window, origin)) = self.floating_anchor_target(anchor) else {
+            return;
+        };
+        // An outstanding final resize commit must not pull the window back
+        // towards the previous resize origin.
+        crate::grabs::clear_resize_tracking(&window);
+        if self.space.element_location(&window) == Some(origin) {
+            return;
+        }
+        self.clear_drag_snap_for(&window);
+        self.space.map_element(window, origin, false);
+        self.sync_space();
+        self.refresh_workspace_pointer();
+    }
+
     pub fn clear_drag_snap(&mut self) {
         if self.drag_snap.take().is_some() {
             self.needs_redraw = true;
@@ -591,182 +645,23 @@ impl State {
     }
 
     pub fn snap_window(&mut self, window: &Window, side: SnapSide) {
-        self.clear_snap_assist();
-        self.apply_snap(window, side, None);
-        if self.config.auto_snap_assist
-            && with_extra(window, |extra| extra.placement.side()) == Some(side)
-            && self.focused_window().as_ref() == Some(window) {
-            self.next_snap_assist();
-        }
+        self.snap_window_with_assist(window, side, None);
     }
 
     pub fn snap_window_from_drag(&mut self, window: &Window, side: SnapSide, original: Rectangle<i32, Logical>) {
-        self.clear_snap_assist();
         if self.can_move_floating(window) && self.focused_window().as_ref() == Some(window) {
-            self.apply_snap(window, side, Some(original));
-            if self.config.auto_snap_assist
-            && with_extra(window, |extra| extra.placement.side()) == Some(side)
-            && self.focused_window().as_ref() == Some(window) {
-                self.next_snap_assist();
-            }
+            self.snap_window_with_assist(window, side, Some(original));
         }
     }
 
-    pub fn clear_snap_assist(&mut self) {
-        self.assist_pointer.cancel();
-        self.assist_touch.cancel();
-        if self.snap_assist.take().is_some() {
-            self.needs_redraw = true;
-        }
-    }
-
-    fn clear_snap_assist_for(&mut self, window: &Window) {
-        if self.snap_assist.as_ref().is_some_and(|session| &session.anchor == window || &session.selected.window == window
-            || session.cards.iter().any(|card| &card.choice.window == window)) {
-            self.clear_snap_assist();
-        }
-    }
-
-    fn assist_anchor(&self) -> Option<(Window, SnapSide)> {
-        if !self.can_toggle_desktop() || self.seat.keyboard_shortcuts_inhibited()
-            || self.drag_snap.is_some() || self.top_fullscreen_window().is_some()
-            || !self.client_touch_slots.is_empty()
-            || self.seat.get_touch().is_some_and(|touch| touch.is_grabbed()) {
-            return None;
-        }
-        let anchor = self.focused_window()?;
-        if !self.stack.is_visible(&anchor) {
-            return None;
-        }
-        let side = with_extra(&anchor, |extra| extra.placement.side())?;
-        Some((anchor, side))
-    }
-
-    pub fn can_offer_snap_assist(&self) -> bool {
-        self.assist_anchor().is_some()
-    }
-
-    fn assist_occupied(&self) -> Vec<Rectangle<i32, Logical>> {
-        let usable = self.usable_area();
-        self.stack.visible_bottom_to_top().filter_map(|window| {
-            let side = with_extra(window, |extra| extra.placement.side())?;
-            snap_rect(usable, side, SizeLimits::default())
-                .or_else(|| self.space.element_geometry(window))
-        }).collect()
-    }
-
-    fn assist_targets(&self, side: SnapSide) -> Vec<(SnapSide, Rectangle<i32, Logical>)> {
-        let sides = snap_assist::family(side, self.config.snap_zones.values().copied());
-        snap_assist::vacant(self.usable_area(), sides, &self.assist_occupied())
-    }
-
-    fn assist_candidate(&self, window: &Window) -> Option<Candidate<Window>> {
-        if !self.can_move_floating(window) || window.toplevel().is_none() {
-            return None;
-        }
-        let source = self.space.element_geometry(window)?;
-        if !snap_assist::overlaps(source, self.usable_area()) {
-            return None;
-        }
-        Some(Candidate { window: window.clone(), source, limits: window_size_limits(window) })
-    }
-
-    pub fn next_snap_assist(&mut self) {
-        let Some((anchor, side)) = self.assist_anchor() else {
-            self.clear_snap_assist();
-            return;
-        };
-        let targets = self.assist_targets(side);
-        let candidates: Vec<_> = self.stack.visible_bottom_to_top().rev()
-            .filter(|window| *window != &anchor)
-            .filter_map(|window| self.assist_candidate(window))
-            .take(snap_assist::MAX_CANDIDATES).collect();
-        let choices = snap_assist::suggestions(self.usable_area(), &targets, &candidates);
-        if choices.is_empty() {
-            self.clear_snap_assist();
-            return;
-        }
-        let previous = self.snap_assist.as_ref().filter(|session| session.anchor == anchor && session.anchor_side == side);
-        let index = previous.and_then(|session| choices.iter().position(|choice| choice == &session.selected))
-            .map_or(0, |index| (index + 1) % choices.len());
-        self.assist_pointer.cancel();
-        self.assist_touch.cancel();
-        let selected = choices[index].clone();
-        let cards = snap_assist::cards(&choices, &selected);
-        self.snap_assist = Some(SnapAssist { anchor, anchor_side: side, selected, cards });
-        self.needs_redraw = true;
-    }
-
-    fn valid_snap_assist(&self) -> Option<&SnapAssist> {
-        let session = self.snap_assist.as_ref()?;
-        let (anchor, side) = self.assist_anchor()?;
-        if anchor != session.anchor || side != session.anchor_side {
-            return None;
-        }
-        if !self.valid_assist_choice(side, &session.selected)
-            || session.cards.iter().any(|card| !self.valid_assist_choice(side, &card.choice)) {
-            return None;
-        }
-        Some(session)
-    }
-
-    fn valid_assist_choice(&self, side: SnapSide, selected: &Suggestion<Window>) -> bool {
-        let Some(candidate) = self.assist_candidate(&selected.window) else { return false; };
-        // Recheck only the selected pair, not the full ranking, on each
-        // render/dispatch. The selection remains immutable until accepted.
-        if candidate.source != selected.source
-            || snap_rect(self.usable_area(), selected.side, candidate.limits) != Some(selected.target)
-            || !snap_assist::family(side, self.config.snap_zones.values().copied()).contains(&selected.side)
-            || self.assist_occupied().iter().any(|rect| snap_assist::overlaps(selected.target, *rect)) {
-            return false;
-        }
-        true
-    }
-
-    pub fn validate_snap_assist(&mut self) {
-        if self.snap_assist.is_some() && self.valid_snap_assist().is_none() {
-            self.clear_snap_assist();
-        }
-    }
-
-    /// Source and destination highlights remain available to keyboard users.
-    pub fn snap_assist_preview(&self) -> Option<(Rectangle<i32, Logical>, Rectangle<i32, Logical>)> {
-        let selected = &self.valid_snap_assist()?.selected;
-        Some((selected.source, selected.target))
-    }
-
-    pub fn snap_assist_cards(&self) -> &[Card<Window>] {
-        self.valid_snap_assist().map_or(&[], |session| session.cards.as_slice())
-    }
-
-    /// Shell layers are above the chooser, so their input remains theirs.
-    pub fn assist_card_at(&self, point: Point<f64, Logical>) -> Option<Card<Window>> {
-        let card = self.snap_assist_cards().iter().find(|card| snap_assist::contains(card.rect,point))?;
-        if self.hit_test(point).is_some_and(|(hit, _, _)| matches!(hit, Hit::Layer(_) | Hit::Lock)) {
-            return None;
-        }
-        Some(card.clone())
-    }
-
-    pub fn accept_assist_card(&mut self, card: Card<Window>) {
-        let selected = self.snap_assist_cards().iter().find(|current| **current==card)
-            .map(|current| current.choice.clone());
-        self.accept_assist_choice(selected);
-    }
-
-    pub fn accept_snap_assist(&mut self) {
-        let selected = self.valid_snap_assist().map(|session| session.selected.clone());
-        self.accept_assist_choice(selected);
-    }
-
-    fn accept_assist_choice(&mut self, selected: Option<Suggestion<Window>>) {
+    fn snap_window_with_assist(&mut self, window: &Window, side: SnapSide, original: Option<Rectangle<i32, Logical>>) {
         self.clear_snap_assist();
-        let Some(selected) = selected else { return; };
-        // The original floating geometry is recorded by the shared snap path.
-        self.apply_snap(&selected.window, selected.side, None);
-        if with_extra(&selected.window, |extra| extra.placement.side()) == Some(selected.side) {
-            self.activate_window(&selected.window);
-            self.refresh_workspace_pointer();
+        self.apply_snap(window, side, original);
+        if self.config.auto_snap_assist
+            && with_extra(window, |extra| extra.placement.side()) == Some(side)
+            && self.focused_window().as_ref() == Some(window)
+        {
+            self.next_snap_assist();
         }
     }
 
@@ -842,6 +737,7 @@ impl State {
             toplevel.send_pending_configure();
             return;
         }
+        crate::grabs::clear_resize_tracking(window);
         if maximized {
             self.clear_drag_snap_for(window);
             let usable = self.usable_area();
@@ -876,6 +772,7 @@ impl State {
             toplevel.send_pending_configure();
             return;
         }
+        crate::grabs::clear_resize_tracking(window);
         if fullscreen {
             self.clear_drag_snap_for(window);
             let output = self.output_geometry();
@@ -1052,3 +949,6 @@ impl State {
         }
     }
 }
+
+#[cfg(test)]
+mod snap_assist_tests;

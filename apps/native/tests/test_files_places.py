@@ -62,6 +62,7 @@ class PlacesTests(unittest.TestCase):
         events = []
         sync = os.fsync
         replace = os.replace
+        link = os.link
 
         def record_sync(fd):
             events.append('directory' if stat.S_ISDIR(os.fstat(fd).st_mode) else 'file')
@@ -71,10 +72,15 @@ class PlacesTests(unittest.TestCase):
             events.append('replace')
             replace(*args, **kwargs)
 
+        def record_link(*args, **kwargs):
+            events.append('link')
+            link(*args, **kwargs)
+
         with patch('apps.native.files_places.os.fsync', side_effect=record_sync), \
-             patch('apps.native.files_places.os.replace', side_effect=record_replace):
+             patch('apps.native.files_places.os.replace', side_effect=record_replace), \
+             patch('apps.native.files_places.os.link', side_effect=record_link):
             self.assertEqual(self.store.set('/one', True), ['/one'])
-            self.assertEqual(events, ['file', 'replace', 'directory'])
+            self.assertEqual(events, ['file', 'link', 'directory'])
             events.clear()
             self.assertEqual(self.store.set('/one', True), ['/one'])
             self.assertEqual(events, [])
@@ -110,6 +116,79 @@ class PlacesTests(unittest.TestCase):
         finally:
             os.close(fd)
         self.assertEqual(self.store.list(), ['/one'])
+
+    def test_external_edit_before_publish_is_not_overwritten(self):
+        external = b'{"version":1,"paths":["/external"]}'
+        sync = os.fsync
+        for change in ('rewrite', 'replace', 'remove'):
+            with self.subTest(change=change):
+                self.store.set('/one', True)
+
+                def intervene(fd):
+                    sync(fd)
+                    if not stat.S_ISREG(os.fstat(fd).st_mode):
+                        return
+                    if change == 'rewrite':
+                        self.path.write_bytes(external)
+                    elif change == 'replace':
+                        other = self.path.with_name('external.json')
+                        other.write_bytes(external)
+                        other.chmod(0o600)
+                        other.replace(self.path)
+                    else:
+                        self.path.unlink()
+
+                with patch('apps.native.files_places.os.fsync', side_effect=intervene):
+                    with self.assertRaises((OSError, ValueError)):
+                        self.store.set('/two', True)
+                if change == 'remove':
+                    self.assertFalse(self.path.exists())
+                else:
+                    self.assertEqual(self.path.read_bytes(), external)
+                    self.assertEqual(self.store.list(), ['/external'])
+                    self.path.unlink()
+                self.assertEqual(list(self.path.parent.iterdir()), [])
+
+    def test_first_save_does_not_replace_concurrent_creation(self):
+        external = b'{"version":1,"paths":["/external"]}'
+        sync = os.fsync
+
+        def intervene(fd):
+            sync(fd)
+            if stat.S_ISREG(os.fstat(fd).st_mode):
+                self.path.write_bytes(external)
+                self.path.chmod(0o600)
+
+        with patch('apps.native.files_places.os.fsync', side_effect=intervene):
+            with self.assertRaises((OSError, ValueError)):
+                self.store.set('/first', True)
+        self.assertEqual(self.path.read_bytes(), external)
+        self.assertEqual(list(self.path.parent.iterdir()), [self.path])
+        self.assertEqual(self.store.set('/first', True), ['/external', '/first'])
+
+    def test_read_rejects_changed_file_before_parsing(self):
+        from contextlib import contextmanager
+        from unittest.mock import Mock
+        self.store.set('/one', True)
+        external = b'{"version":1,"paths":["/external"]}'
+        fdopen = os.fdopen
+
+        @contextmanager
+        def changing(fd, mode):
+            with fdopen(fd, mode) as source:
+                def read(size):
+                    data = source.read(size)
+                    self.path.write_bytes(external)
+                    return data
+                wrapper = Mock(wraps=source)
+                wrapper.read.side_effect = read
+                yield wrapper
+
+        with patch('apps.native.files_places.os.fdopen', side_effect=changing):
+            with self.assertRaisesRegex(ValueError, 'favorites changed'):
+                self.store.list()
+        self.assertEqual(self.path.read_bytes(), external)
+        self.assertEqual(self.store.list(), ['/external'])
 
     def test_xdg_config_absolute_only(self):
         with patch.dict(os.environ, {'XDG_CONFIG_HOME': '/tmp/mallow-config'}):

@@ -10,6 +10,11 @@ Item {
     Accessible.ignored: true
     property string scene: "clear"
     property bool isDay: true
+    // Optional continuous lighting supplied by the standalone local clock.
+    // Other consumers retain their exact day/night endpoint behavior.
+    property real daylight: isDay ? 1 : 0
+    readonly property real light: Number.isFinite(daylight) ? Math.max(0, Math.min(1, daylight)) : (isDay ? 1 : 0)
+    readonly property real twilight: 4 * light * (1 - light)
     property bool animated: true
     property bool reducedMotion: false
     property real intensity: 0.55
@@ -38,13 +43,21 @@ Item {
     readonly property color nightBase: "#20253b"
     readonly property color frost: "#f4f8ff"
     readonly property color sunlight: "#f3d7a5"
-    readonly property color skyTop: isDay ? blend(paper, effectiveScene === "clear" ? tint : secondary, effectiveScene === "clear" ? 0.12 : 0.18) : blend(nightBase, berry, 0.12)
-    readonly property color skyBottom: isDay ? blend(card, tint, effectiveScene === "snow" ? 0.25 : 0.42) : blend(nightBase, secondary, 0.30)
-    readonly property color cloudTone: isDay ? blend(paper, secondary, effectiveScene === "storm" ? 0.40 : wet ? 0.22 : 0.04) : blend(nightBase, tint, effectiveScene === "storm" ? 0.22 : 0.36)
-    readonly property color cloudLight: isDay ? paper : blend(cloudTone, paper, 0.08)
-    readonly property color rainTone: isDay ? blend(secondary, berry, 0.20) : blend(paper, tint, 0.30)
-    readonly property color groundTone: isDay ? blend(tint, paper, 0.45) : blend(nightBase, tint, 0.18)
-    readonly property color snowTone: isDay ? frost : blend(frost, tint, 0.24)
+    readonly property real warmLight: twilight * (effectiveScene === "clear" ? 0.24
+        : effectiveScene === "cloudy" ? 0.16 : 0.06)
+    readonly property color dayCloud: blend(paper, secondary, effectiveScene === "storm" ? 0.40 : wet ? 0.22 : 0.04)
+    readonly property color nightCloud: blend(nightBase, tint, effectiveScene === "storm" ? 0.22 : 0.36)
+    // All color changes happen on clock/observation updates, not frame ticks.
+    // Preserve original palette endpoints and keep cloudy/wet skies subdued.
+    readonly property color skyTop: blend(blend(nightBase, berry, 0.12),
+        blend(paper, effectiveScene === "clear" ? tint : secondary, effectiveScene === "clear" ? 0.12 : 0.18), light)
+    readonly property color skyBottom: blend(blend(blend(nightBase, secondary, 0.30),
+        blend(card, tint, effectiveScene === "snow" ? 0.25 : 0.42), light), sunlight, warmLight)
+    readonly property color cloudTone: blend(blend(nightCloud, dayCloud, light), sunlight, warmLight * 0.5)
+    readonly property color cloudLight: blend(blend(blend(nightCloud, paper, 0.08), paper, light), sunlight, warmLight * 0.7)
+    readonly property color rainTone: blend(blend(paper, tint, 0.30), blend(secondary, berry, 0.20), light)
+    readonly property color groundTone: blend(blend(nightBase, tint, 0.18), blend(tint, paper, 0.45), light)
+    readonly property color snowTone: blend(blend(frost, tint, 0.24), frost, light)
 
     function blend(first, second, amount) {
         return Qt.rgba(first.r + (second.r - first.r) * amount,
@@ -87,7 +100,7 @@ Item {
     }
 
     Repeater {
-        model: weather.isDay ? 0 : 34
+        model: weather.light < 1 ? 34 : 0
         Rectangle {
             required property int index
             readonly property real sparkle: weather.seed(index, 4)
@@ -97,7 +110,7 @@ Item {
             height: width
             radius: width / 2
             color: weather.paper
-            opacity: (weather.effectiveScene === "clear" ? 0.56 : 0.23) + sparkle * 0.20
+            opacity: (1 - weather.light) * ((weather.effectiveScene === "clear" ? 0.56 : 0.23) + sparkle * 0.20)
             antialiasing: true
         }
     }
@@ -109,7 +122,10 @@ Item {
         y: weather.height * 0.22 - height / 2
         width: Math.max(48, Math.min(140, Math.min(weather.width, weather.height) * 0.19))
         height: width
-        opacity: weather.effectiveScene === "storm" ? 0.12 : weather.wet || weather.effectiveScene === "fog" ? 0.30 : 0.95
+        // The sun/moon illustration changes at the midpoint. Fade it away
+        // there so the silhouette does not visibly pop between the two.
+        opacity: (weather.effectiveScene === "storm" ? 0.12 : weather.wet || weather.effectiveScene === "fog" ? 0.30 : 0.95)
+            * Math.min(1, Math.abs(weather.light - 0.5) * 4)
         Rectangle {
             anchors.centerIn: parent
             width: parent.width * 1.65
@@ -224,7 +240,7 @@ Item {
         y: weather.height * 0.34
         width: Math.max(26, Math.min(60, weather.width * 0.08))
         height: width * 1.65
-        opacity: weather.isDay ? 0.55 : 0.40
+        opacity: 0.40 + 0.15 * weather.light
         onWidthChanged: requestPaint()
         onHeightChanged: requestPaint()
         Connections { target: weather; function onSunlightChanged() { thunder.requestPaint(); } }
@@ -354,7 +370,7 @@ Item {
             width: weather.width * 1.25
             height: Math.max(20, weather.height * 0.08)
             radius: height / 2
-            opacity: weather.isDay ? 0.34 : 0.12
+            opacity: 0.12 + 0.22 * weather.light
             gradient: Gradient {
                 GradientStop { position: 0; color: "transparent" }
                 GradientStop { position: 0.5; color: weather.paper }
