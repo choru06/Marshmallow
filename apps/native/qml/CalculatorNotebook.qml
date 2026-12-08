@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import QtQuick.Dialogs
 import Marshmallow.Kit 1.0
 
 Dialog {
@@ -20,6 +21,9 @@ Dialog {
     property string calculatedSource: ""
     readonly property bool current: calculatedSource === editor.text && !editor.inputMethodComposing
     property string copyStatus: ""
+    property bool savingReport: false
+    property string savedSource: ""
+    readonly property bool dirty: editor.text !== savedSource
     signal returnRequested()
 
     background: Rectangle {
@@ -51,6 +55,45 @@ Dialog {
         editor.select(start, start + lines[line - 1].length)
     }
 
+    FileDialog {
+        id: loadDialog
+        title: qsTr("계산 노트 열기")
+        nameFilters: [qsTr("텍스트 노트 (*.txt)")]
+        onAccepted: {
+            const result = notebook.host.loadNotebook(selectedFile)
+            if (result.ok) {
+                editor.text = result.source
+                notebook.savedSource = editor.text
+                notebook.refresh()
+                notebook.copyStatus = qsTr("계산 노트를 열었습니다.")
+            } else notebook.copyStatus = result.error
+        }
+    }
+    FileDialog {
+        id: saveDialog
+        title: notebook.savingReport ? qsTr("계산 결과 보고서 저장") : qsTr("계산 노트 저장")
+        fileMode: FileDialog.SaveFile
+        defaultSuffix: "txt"
+        nameFilters: [qsTr("텍스트 노트 (*.txt)")]
+        onAccepted: {
+            const source = editor.text
+            const result = notebook.host.saveNotebook(selectedFile, source, notebook.savingReport)
+            if (result.ok) {
+                if (!notebook.savingReport) notebook.savedSource = source
+                notebook.copyStatus = qsTr("새 텍스트 파일로 저장했습니다.")
+            } else notebook.copyStatus = result.error
+        }
+    }
+    MallowConfirmDialog {
+        id: replaceDialog
+        theme: notebook.theme
+        width: Math.min(notebook.width - 16, 420)
+        title: qsTr("미저장 계산 노트")
+        message: qsTr("저장하지 않은 내용을 다른 노트로 바꿀까요? 기존 파일은 변경하지 않습니다.")
+        confirmationText: qsTr("다른 노트 열기")
+        onAccepted: loadDialog.open()
+    }
+
     Timer {
         id: delay
         interval: 180
@@ -70,7 +113,7 @@ Dialog {
         MallowLabel {
             theme: notebook.theme
             Layout.fillWidth: true
-            text: qsTr("줄마다 계산 · price = 1200 · $price × 3 · $ans · $2 · # 설명")
+            text: qsTr("줄마다 계산 · 가격 = 1200원 · $가격 × 3 · $ans · # 설명")
             font.pixelSize: notebook.theme.caption
         }
 
@@ -181,10 +224,48 @@ Dialog {
                 }
             }
         }
+        GridLayout {
+            columns: notebook.availableWidth >= 600 ? 4 : 2
+            Layout.fillWidth: true
+            MallowButton {
+                theme: notebook.theme
+                objectName: "notebookLoad"
+                text: qsTr("노트 열기")
+                Layout.fillWidth: true
+                enabled: !editor.inputMethodComposing
+                onClicked: {
+                    if (notebook.dirty) replaceDialog.open()
+                    else loadDialog.open()
+                }
+            }
+            MallowButton {
+                theme: notebook.theme
+                objectName: "notebookSave"
+                text: qsTr("노트 저장")
+                Layout.fillWidth: true
+                enabled: notebook.current && !notebook.calculation.error
+                onClicked: { notebook.savingReport = false; saveDialog.open() }
+            }
+            MallowButton {
+                theme: notebook.theme
+                text: qsTr("결과 저장")
+                Layout.fillWidth: true
+                enabled: notebook.current && !notebook.calculation.error
+                onClicked: { notebook.savingReport = true; saveDialog.open() }
+            }
+            MallowButton {
+                theme: notebook.theme
+                text: qsTr("전체 복사")
+                Layout.fillWidth: true
+                enabled: notebook.current && !notebook.calculation.error
+                onClicked: notebook.copyStatus = notebook.host.copyNotebookReport(editor.text)
+                    ? qsTr("계산 결과 전체를 복사했습니다.") : qsTr("복사하지 못했습니다.")
+            }
+        }
         MallowLabel {
             theme: notebook.theme
             Layout.fillWidth: true
-            text: notebook.copyStatus || qsTr("이 창에서만 유지됩니다. 파일 저장 및 AI 연결 없음.")
+            text: notebook.copyStatus || (notebook.dirty ? qsTr("미저장 노트 · 원본 파일은 덮어쓰지 않습니다.") : qsTr("로컬 노트 · AI 연결 없음."))
             font.pixelSize: notebook.theme.caption
         }
         RowLayout {
@@ -195,7 +276,7 @@ Dialog {
                 Layout.fillWidth: true
                 enabled: !editor.text.length && !editor.inputMethodComposing
                 onClicked: {
-                    editor.insert(0, "# 프로젝트 비용\nprice = 1200\ncount = 3\n$price × $count\n$ans × (1-10%)")
+                    editor.insert(0, "# 프로젝트 비용\n가격 = 1200원\n수량 = 3\n$가격 × $수량\n$ans × (1-10%)\n택배비 3500원 + 상품 12900원")
                     editor.forceActiveFocus()
                 }
             }

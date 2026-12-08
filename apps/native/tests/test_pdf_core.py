@@ -82,3 +82,17 @@ class PdfTests(unittest.TestCase):
         for spec in ('', '0', '2-1', '1,1', '1-3,2', '5', '1,', '1e2', '1--2', '1' * 1025):
             with self.subTest(spec=spec), self.assertRaises(ValueError):
                 page_indices(spec, 4)
+
+    def test_interleaved_export_keeps_order_and_rotation(self):
+        docs, pages = append_document((), (), load_document('a.pdf', fixture((100, 200), (200, 300))))
+        docs, pages = append_document(docs, pages, load_document('b.pdf', fixture((400, 500))))
+        arranged = (Page(0, 1), Page(0, 0, 1), Page(1, 0), Page(0, 0))
+        out = io.BytesIO()
+        export_pdf(docs, arranged, out)
+        with PdfDocument(out.getvalue()) as doc:
+            self.assertEqual(len(doc), 4)
+            sizes = []
+            for index in range(len(doc)):
+                with closing(doc[index]) as page:
+                    sizes.append(page.get_size())
+            self.assertEqual(sizes, [(200, 300), (200, 100), (400, 500), (100, 200)])

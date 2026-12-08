@@ -2,6 +2,7 @@
 from dataclasses import dataclass
 from io import BytesIO
 from contextlib import closing
+from itertools import groupby
 from threading import RLock
 import math
 import re
@@ -67,17 +68,22 @@ def search_pages(documents, pages, query):
     if not needle or len(needle) > 128:
         return []
     hits = []
+    # Search each source once even when pages from multiple PDFs are interleaved.
+    groups = {}
+    for index, page in enumerate(pages):
+        groups.setdefault(page.source, []).append((index, page.number))
     with _LOCK:
-        for index, page in enumerate(pages):
-            with pdfium.PdfDocument(documents[page.source].data) as doc:
-                with closing(doc[page.number]) as source, closing(source.get_textpage()) as text:
-                    count = text.count_chars()
-                    if count > 200_000:
-                        raise ValueError('text-limit')
-                    haystack = unicodedata.normalize('NFC', text.get_text_range()).casefold()
-                    if needle in haystack:
-                        hits.append(index)
-    return hits
+        for source_index, entries in groups.items():
+            with pdfium.PdfDocument(documents[source_index].data) as doc:
+                for index, number in entries:
+                    with closing(doc[number]) as source, closing(source.get_textpage()) as text:
+                        count = text.count_chars()
+                        if count > 200_000:
+                            raise ValueError('text-limit')
+                        haystack = unicodedata.normalize('NFC', text.get_text_range()).casefold()
+                        if needle in haystack:
+                            hits.append(index)
+    return sorted(hits)
 
 
 def page_indices(spec, count):
@@ -105,9 +111,15 @@ def export_pdf(documents, pages, target):
     if not pages or len(pages) > MAX_PAGES:
         raise ValueError('page-limit')
     with _LOCK, pdfium.PdfDocument.new() as output:
-        for index, page in enumerate(pages):
-            with pdfium.PdfDocument(documents[page.source].data) as source:
-                output.import_pages(source, [page.number])
-            with closing(output[index]) as imported:
-                imported.set_rotation((imported.get_rotation() + page.turns * 90) % 360)
+        # Batch consecutive pages from the same source. No document handles
+        # are retained between groups, and output order is not sorted.
+        index = 0
+        for source_index, group in groupby(pages, key=lambda page: page.source):
+            run = tuple(group)
+            with pdfium.PdfDocument(documents[source_index].data) as source:
+                output.import_pages(source, [page.number for page in run])
+            for page in run:
+                with closing(output[index]) as imported:
+                    imported.set_rotation((imported.get_rotation() + page.turns * 90) % 360)
+                index += 1
         output.save(target)

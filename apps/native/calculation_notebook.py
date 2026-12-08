@@ -4,13 +4,17 @@ from .core import calculate, MAX_INPUT
 
 MAX_LINES = 128
 MAX_SOURCE = 16384
-NAME = r'[A-Za-z_][A-Za-z0-9_]{0,31}'
+NAME = r'[A-Za-z_가-힣][A-Za-z0-9_가-힣]{0,31}'
 ASSIGN = re.compile(r'(' + NAME + r')\s*=\s*(.*)\Z', re.ASCII)
-REF = re.compile(r'\$(' + NAME + r'|[1-9][0-9]{0,2})(?![A-Za-z0-9_])', re.ASCII)
+REF = re.compile(r'\$(' + NAME + r'|[1-9][0-9]{0,2})(?![A-Za-z0-9_가-힣])', re.ASCII)
 # Permit full-width forms used by Korean IMEs without compatibility-expanding
 # superscripts, circled digits or other characters into unintended numbers.
 TRANSLATE = str.maketrans('０１２３４５６７８９＋－＊／（）％．，＝＄×÷−',
                          '0123456789+-*/()%.,=$*/-')
+# A label is allowed only with a literal explicit 원 suffix.
+# Keep the boundary: an identifier, reference, or adjacent digit is not a currency token.
+WON = re.compile(r'(?<![A-Za-z0-9_가-힣.$,])(?:' + NAME + r'[ \t]+)?'
+                 r'([0-9][0-9,]*(?:\.[0-9]+)?)[ \t]*원(?![A-Za-z0-9_가-힣.$,])', re.ASCII)
 ALLOWED = re.compile(r'[0-9eE+*/()%.,\- \t]+\Z', re.ASCII)
 
 
@@ -45,6 +49,7 @@ def evaluate_notebook(source):
                     raise ValueError('참조할 결과가 없습니다: $' + key)
                 return ' (' + values[key] + ') '
 
+            expression = WON.sub(lambda match: ' ' + match[1] + ' ', expression)
             expanded = REF.sub(substitute, expression).strip()
             if not ALLOWED.fullmatch(expanded):
                 raise ValueError('숫자, 연산자, 변수 참조($이름)를 확인하세요.')
@@ -67,3 +72,27 @@ def evaluate_notebook(source):
             values[str(number)] = value
             values['ans'] = value
     return {'rows': rows, 'error': ''}
+
+def validate_notebook_source(source):
+    if (not isinstance(source, str) or len(source) > MAX_SOURCE
+            or len(source.split('\n')) > MAX_LINES
+            or '\x00' in source or any(0xd800 <= ord(c) <= 0xdfff for c in source)):
+        raise ValueError('notebook-limit')
+    return source
+
+
+def notebook_report(source):
+    """A plain-text report calculated again from the exact supplied source."""
+    validate_notebook_source(source)
+    calculated = evaluate_notebook(source)
+    if calculated['error']:
+        raise ValueError('notebook-limit')
+    lines = []
+    for raw, row in zip(source.split('\n'), calculated['rows']):
+        if row['kind'] == 'result':
+            lines.append(raw + '    = ' + row['result'])
+        elif row['kind'] == 'error':
+            lines.append(raw + '    [오류] ' + row['error'])
+        else:
+            lines.append(raw)
+    return '\n'.join(lines)

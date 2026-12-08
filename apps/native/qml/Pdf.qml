@@ -174,12 +174,12 @@ MallowWindow {
 
     Shortcut {
         sequence: StandardKey.Undo
-        enabled: root.host.canUndo && !searchField.activeFocus && !rangeDialog.visible && !moveDialog.visible
+        enabled: root.host.canUndo && !searchField.activeFocus && !pageJump.activeFocus && !rangeDialog.visible && !moveDialog.visible
         onActivated: root.host.undo()
     }
     Shortcut {
         sequence: StandardKey.Redo
-        enabled: root.host.canRedo && !searchField.activeFocus && !rangeDialog.visible && !moveDialog.visible
+        enabled: root.host.canRedo && !searchField.activeFocus && !pageJump.activeFocus && !rangeDialog.visible && !moveDialog.visible
         onActivated: root.host.redo()
     }
 

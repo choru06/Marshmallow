@@ -1,5 +1,5 @@
 import unittest
-from apps.native.calculation_notebook import evaluate_notebook
+from apps.native.calculation_notebook import evaluate_notebook, validate_notebook_source, notebook_report
 
 
 class NotebookTests(unittest.TestCase):
@@ -40,3 +40,21 @@ class NotebookTests(unittest.TestCase):
         self.assertEqual(self.rows('x=1/3\n$x+$x+$x+$x+$x')[1]['kind'], 'error')
         self.rows('x=5')
         self.assertEqual(self.rows('$x')[0]['kind'], 'error')
+
+    def test_korean_names_and_labelled_won_literals(self):
+        rows = self.rows('택배비 3500원 + 상품 12900원\n상품 = 12,900원\n수량 = 3\n$상품 * $수량 + 3500원\n$ans')
+        self.assertEqual([r['result'] for r in rows], ['16400', '12900', '3', '42200', '42200'])
+        self.assertEqual(rows[1]['name'], '상품')
+        invalid = self.rows('수량 3\n1원2\n1,2원\n$상품 300원\n1원 원\n$1한글\n1e3원')
+        self.assertTrue(all(r['kind'] == 'error' for r in invalid))
+
+    def test_source_validation_and_report(self):
+        source = '# 비용\n가격 = 1,200원\n$가격 * 3\n1/0\n'
+        report = notebook_report(source)
+        self.assertIn('가격 = 1,200원    = 1200', report)
+        self.assertIn('$가격 * 3    = 3600', report)
+        self.assertIn('1/0    [오류]', report)
+        self.assertTrue(report.endswith('\n'))
+        for invalid in ('a' * 16385, '\n' * 128, '\x00', '\ud800'):
+            with self.assertRaises(ValueError):
+                validate_notebook_source(invalid)
