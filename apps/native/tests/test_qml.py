@@ -6829,6 +6829,33 @@ class QmlTests(unittest.TestCase):
         self.assertFalse(self.window.property("dirty"))
         self.assertFalse(self.warnings, self.warnings)
 
+    def test_notes_body_search_resumes_from_editor_caret(self):
+        self.load("notes")
+        self.click("newNote")
+        body = self.item("noteBody")
+        source = "😀한글\n😀한글\nx\n한글\n한글"
+        body.setProperty("text", source)
+        self.click("openBodySearch")
+        query = self.item("bodySearchField")
+        query.setProperty("text", "한글")
+        self.assertEqual(body.property("selectionStart"), 2)
+        body.forceActiveFocus()
+        body.setProperty("cursorPosition", 10)
+        QTest.keyClick(self.window, Qt.Key.Key_F3)
+        QTest.qWait(30)
+        self.assertEqual(body.property("selectionStart"), 12)
+        body.setProperty("cursorPosition", 10)
+        QTest.keyClick(self.window, Qt.Key.Key_F3, Qt.KeyboardModifier.ShiftModifier)
+        QTest.qWait(30)
+        self.assertEqual(body.property("selectionStart"), 7)
+        body.setProperty("cursorPosition", 13)
+        self.click("nextBodyMatch")
+        self.assertEqual(body.property("selectionStart"), 12)
+        self.click("nextBodyMatch")
+        self.assertEqual(body.property("selectionStart"), 15)
+        self.assertEqual(body.property("text"), source)
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_notes_body_replace_is_literal_bounded_and_unsaved(self):
         self.load("notes")
         self.click("newNote")
