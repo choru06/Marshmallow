@@ -136,3 +136,33 @@ class BoardTests(unittest.TestCase):
         rows = [dict(id=str(i), x=0, y=0, size=720) for i in range(64)]
         with self.assertRaisesRegex(ValueError, 'layout-too-large'):
             layout_positions(rows, 'grid')
+
+    def test_add_reads_only_existing_geometry_and_blob_lengths(self):
+        board = self.store.create('A')
+        preview = b'x' * (128 * 1024)
+        self.store.add(board, [('old', preview), ('second', preview)])
+        before = self.store.cards(board)
+        self.store.edit(board, before[0]['id'], 1, 100, 100, 240, '')
+        with patch.object(self.store, 'cards', side_effect=AssertionError('full preview read')):
+            self.store.add(board, [('new', b'new'), ('another', b'new')])
+        after = self.store.cards(board)
+        self.assertEqual([(r['x'], r['y']) for r in after], [(100,100),(296,32),(32,32),(560,32)])
+        self.assertEqual([r['preview'] for r in after[:2]], [preview, preview])
+
+    def test_add_keeps_preview_limits_and_legacy_dynamic_types(self):
+        from apps.native.board_core import MAX_PREVIEW
+        board = self.store.create('A')
+        self.store.add(board, [('old', b'x')])
+        card = self.store.cards(board)[0]['id']
+        for invalid in (b'x' * (MAX_PREVIEW+1), 'x\0' + 'y'*MAX_PREVIEW):
+            self.store.db.execute('UPDATE cards SET preview=? WHERE id=?', (invalid,card))
+            with self.assertRaisesRegex(ValueError, 'card-limit'):
+                self.store.add(board, [('new', b'new')])
+            self.assertEqual(self.store.db.execute('SELECT count(*) FROM cards').fetchone()[0], 1)
+        self.store.db.execute('UPDATE cards SET preview=? WHERE id=?', ('legacy\0text',card))
+        self.store.add(board, [('new', b'new')])
+        self.assertEqual(self.store.cards(board)[0]['preview'], 'legacy\0text')
+        before = self.store.cards(board)
+        with self.assertRaisesRegex(ValueError, 'image-limit'):
+            self.store.add(board, [('valid', b'yes'), ('invalid', b'')])
+        self.assertEqual(self.store.cards(board), before)

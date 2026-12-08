@@ -204,15 +204,29 @@ class BoardStore:
         with self.transaction():
             if not self.db.execute('SELECT 1 FROM boards WHERE id=?', (board,)).fetchone():
                 raise ValueError('missing-board')
-            existing = self.cards(board)
+            # The existing image data is not needed to place new cards.
+            # SQLite knows BLOB byte lengths without materializing their payloads.
+            existing = self.db.execute(
+                "SELECT x,y,typeof(preview) AS previewType,length(preview) AS previewSize "
+                "FROM cards WHERE board=? ORDER BY rowid LIMIT ?",
+                (board, MAX_CARDS + 1)).fetchall()
+            if len(existing) > MAX_CARDS:
+                raise ValueError('card-limit')
+            if any(r['previewType'] != 'blob' for r in existing):
+                # SQLite's dynamic typing permits legacy/corrupt non-BLOB rows.
+                # Preserve cards()'s exact Python length/error semantics for them.
+                existing = self.cards(board)
+            elif any(r['previewSize'] > MAX_PREVIEW for r in existing):
+                raise ValueError('card-limit')
             if len(existing) + len(rows) > MAX_CARDS:
                 raise ValueError('card-limit')
             used = {(r['x'], r['y']) for r in existing}
+            free = ((x, y) for y in range(32, WORLD-240, 264)
+                    for x in range(32, WORLD-240, 264) if (x, y) not in used)
             for name, preview in rows:
                 if not 0 < len(preview) <= MAX_PREVIEW:
                     raise ValueError('image-limit')
-                x, y = next((x, y) for y in range(32, WORLD-240, 264) for x in range(32, WORLD-240, 264) if (x, y) not in used)
-                used.add((x, y))
+                x, y = next(free)
                 self.db.execute('INSERT INTO cards VALUES (?,?,1,?,?,?,?,?,?)',
                                 (uuid.uuid4().hex, board, label(name, 256), '', x, y, 240, preview))
 
