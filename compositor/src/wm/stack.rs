@@ -23,6 +23,8 @@ pub struct Stack<T> {
     minimize_order: Vec<T>,
     /// Windows hidden by the last show-desktop action, bottom to top.
     desktop_hidden: Vec<T>,
+    /// Windows minimized by focus isolation, independently of show desktop.
+    isolation_hidden: Vec<T>,
 }
 
 /// A single transactional change in the visible window set.
@@ -39,6 +41,7 @@ impl<T> Default for Stack<T> {
             active_workspace: 1,
             minimize_order: Vec::new(),
             desktop_hidden: Vec::new(),
+            isolation_hidden: Vec::new(),
         }
     }
 }
@@ -97,6 +100,7 @@ impl<T: Clone + PartialEq> Stack<T> {
             return false;
         }
         self.desktop_hidden.retain(|other| other != item);
+        self.isolation_hidden.retain(|other| other != item);
         self.entries[index].workspace = workspace;
         self.raise(item)
     }
@@ -127,6 +131,7 @@ impl<T: Clone + PartialEq> Stack<T> {
     pub fn remove(&mut self, item: &T) -> bool {
         self.minimize_order.retain(|other| other != item);
         self.desktop_hidden.retain(|other| other != item);
+        self.isolation_hidden.retain(|other| other != item);
         match self.position(item) {
             Some(index) => {
                 self.entries.remove(index);
@@ -149,6 +154,7 @@ impl<T: Clone + PartialEq> Stack<T> {
         // An explicit minimize request supersedes the desktop batch, even
         // if the window was already hidden by that batch.
         self.desktop_hidden.retain(|other| other != item);
+        self.isolation_hidden.retain(|other| other != item);
         if self.entries[index].minimized {
             return false;
         }
@@ -168,6 +174,7 @@ impl<T: Clone + PartialEq> Stack<T> {
         self.entries[index].minimized = false;
         self.minimize_order.retain(|other| other != item);
         self.desktop_hidden.retain(|other| other != item);
+        self.isolation_hidden.retain(|other| other != item);
         self.raise(item)
     }
 
@@ -244,6 +251,42 @@ impl<T: Clone + PartialEq> Stack<T> {
             self.desktop_hidden.extend(batch.iter().cloned());
             DesktopChange::Hidden(batch)
         }
+    }
+
+    /// Only a previous local batch or at least two visible windows can
+    /// consume the isolation chord. A closed anchor does not strand a batch.
+    pub fn can_toggle_isolation(&self, keep: Option<&T>) -> bool {
+        self.isolation_hidden.iter().any(|item| self.workspace_of(item) == Some(self.active_workspace))
+            || keep.is_some_and(|item| self.is_visible(item)
+                && self.visible_bottom_to_top().any(|other| other != item))
+    }
+
+    /// Minimize the other currently visible windows or restore only the
+    /// remaining windows from the local isolation batch. Keep stack order.
+    /// Later windows, individual actions and show-desktop batches are not owned.
+    pub fn toggle_isolation(&mut self, keep: Option<&T>) -> DesktopChange<T> {
+        let batch: Vec<T> = self.isolation_hidden.iter()
+            .filter(|item| self.workspace_of(item) == Some(self.active_workspace))
+            .cloned().collect();
+        if !batch.is_empty() {
+            self.isolation_hidden.retain(|item| !batch.contains(item));
+            for item in &batch {
+                if let Some(index) = self.position(item) {
+                    self.entries[index].minimized = false;
+                }
+            }
+            self.minimize_order.retain(|item| !batch.contains(item));
+            return DesktopChange::Restored(batch);
+        }
+        let Some(keep) = keep.filter(|item| self.is_visible(item)) else {
+            return DesktopChange::Hidden(Vec::new());
+        };
+        let batch: Vec<T> = self.visible_bottom_to_top().filter(|item| *item != keep).cloned().collect();
+        for item in &batch {
+            self.minimize(item);
+        }
+        self.isolation_hidden.extend(batch.iter().cloned());
+        DesktopChange::Hidden(batch)
     }
 
     /// Snapshot source for Overview; no lookup per item and no z-order mutation.
@@ -613,6 +656,78 @@ mod tests {
         assert_eq!(stack.toggle_desktop(), DesktopChange::Hidden(vec![1]));
         assert!(stack.restore(&1));
         assert_eq!(stack.toggle_desktop(), DesktopChange::Hidden(vec![1]));
+    }
+
+
+    #[test]
+    fn isolation_restores_only_the_windows_it_hid_without_raising_them() {
+        let mut stack = stack_of(&[1, 2, 3, 4]);
+        assert!(stack.minimize(&2));
+        assert!(stack.can_toggle_isolation(Some(&4)));
+        assert_eq!(stack.toggle_isolation(Some(&4)), DesktopChange::Hidden(vec![1, 3]));
+        assert_eq!(visible(&stack), vec![4]);
+        stack.push(5);
+        assert_eq!(stack.toggle_isolation(Some(&5)), DesktopChange::Restored(vec![1, 3]));
+        assert_eq!(visible(&stack), vec![1, 3, 4, 5]);
+        assert!(stack.is_minimized(&2));
+        assert_eq!(stack.last_minimized(), Some(&2));
+    }
+
+    #[test]
+    fn isolation_is_workspace_local_and_can_restore_after_anchor_closes() {
+        let mut stack = stack_of(&[1, 2, 3]);
+        stack.switch_workspace(2);
+        stack.push(4);
+        stack.push(5);
+        assert_eq!(stack.toggle_isolation(Some(&5)), DesktopChange::Hidden(vec![4]));
+        stack.switch_workspace(1);
+        assert_eq!(stack.toggle_isolation(Some(&3)), DesktopChange::Hidden(vec![1, 2]));
+        assert!(stack.remove(&3));
+        assert!(stack.can_toggle_isolation(None));
+        assert_eq!(stack.toggle_isolation(None), DesktopChange::Restored(vec![1, 2]));
+        stack.switch_workspace(2);
+        assert_eq!(visible(&stack), vec![5]);
+        assert_eq!(stack.toggle_isolation(Some(&5)), DesktopChange::Restored(vec![4]));
+        assert_eq!(visible(&stack), vec![4, 5]);
+    }
+
+    #[test]
+    fn isolation_does_not_override_individual_restore_minimize_move_or_close() {
+        let mut stack = stack_of(&[1, 2, 3, 4, 5, 6]);
+        stack.toggle_isolation(Some(&6));
+        assert!(stack.restore(&1));
+        assert!(!stack.minimize(&2));
+        assert!(stack.move_to_workspace(&3, 2));
+        assert!(stack.remove(&4));
+        stack.push(4);
+        assert_eq!(stack.toggle_isolation(Some(&4)), DesktopChange::Restored(vec![5]));
+        assert_eq!(visible(&stack), vec![5, 6, 1, 4]);
+        assert!(stack.is_minimized(&2));
+        assert!(stack.is_minimized(&3));
+    }
+
+    #[test]
+    fn isolation_and_show_desktop_keep_separate_restore_batches() {
+        let mut stack = stack_of(&[1, 2, 3]);
+        assert_eq!(stack.toggle_isolation(Some(&3)), DesktopChange::Hidden(vec![1, 2]));
+        assert_eq!(stack.toggle_desktop(), DesktopChange::Hidden(vec![3]));
+        assert_eq!(stack.toggle_desktop(), DesktopChange::Restored(vec![3]));
+        assert_eq!(visible(&stack), vec![3]);
+        assert_eq!(stack.toggle_isolation(Some(&3)), DesktopChange::Restored(vec![1, 2]));
+        assert_eq!(visible(&stack), vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn isolation_without_visible_anchor_or_other_windows_is_noop() {
+        let mut stack = stack_of(&[1, 2]);
+        assert!(!stack.can_toggle_isolation(None));
+        assert!(!stack.can_toggle_isolation(Some(&9)));
+        assert_eq!(stack.toggle_isolation(Some(&9)), DesktopChange::Hidden(vec![]));
+        stack.minimize(&1);
+        assert!(!stack.can_toggle_isolation(Some(&2)));
+        assert_eq!(stack.toggle_isolation(Some(&2)), DesktopChange::Hidden(vec![]));
+        assert_eq!(visible(&stack), vec![2]);
+        assert!(stack.is_minimized(&1));
     }
 
     #[test]

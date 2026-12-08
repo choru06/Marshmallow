@@ -38,6 +38,7 @@ pub enum Action {
     ToggleFullscreen,
     CycleWindows { reverse: bool },
     ToggleDesktop,
+    ToggleFocusIsolation,
     ToggleOverview,
     // Internal modal commands; only ToggleOverview is a configurable action.
     OverviewStep { reverse: bool, page: bool },
@@ -434,6 +435,7 @@ fn parse_binding(raw: &RawBinding, zones: &BTreeMap<String, SnapZone>) -> Result
         "cycle-windows" => Action::CycleWindows { reverse: false },
         "cycle-windows-reverse" => Action::CycleWindows { reverse: true },
         "toggle-desktop" => Action::ToggleDesktop,
+        "toggle-focus-isolation" => Action::ToggleFocusIsolation,
         "toggle-overview" => Action::ToggleOverview,
         "snap-left" => Action::Snap(SnapSide::Left),
         "snap-right" => Action::Snap(SnapSide::Right),
@@ -550,6 +552,7 @@ fn default_bindings() -> Vec<Binding> {
         ("Alt+Tab", Action::CycleWindows { reverse: false }),
         ("Alt+Shift+Tab", Action::CycleWindows { reverse: true }),
         ("Super+D", Action::ToggleDesktop),
+        ("Super+Alt+M", Action::ToggleFocusIsolation),
         ("Super+Tab", Action::ToggleOverview),
         ("Super+Left", Action::Snap(SnapSide::Left)),
         ("Super+Right", Action::Snap(SnapSide::Right)),
@@ -771,6 +774,16 @@ mod tests {
             action_for(&config, "Super+Shift+Tab"),
             Some(Action::CycleWindows { reverse: true })
         );
+    }
+
+    #[test]
+    fn focus_isolation_binding_is_customizable() {
+        assert_eq!(action_for(&Config::default(), "Super+Alt+M"), Some(Action::ToggleFocusIsolation));
+        let custom = parse("default_bindings = false\n[[binding]]\nkeys = \"Ctrl+Alt+M\"\naction = \"toggle-focus-isolation\"").unwrap();
+        assert_eq!(action_for(&custom, "Ctrl+Alt+M"), Some(Action::ToggleFocusIsolation));
+        assert_eq!(action_for(&custom, "Super+Alt+M"), None);
+        let overridden = parse("[[binding]]\nkeys = \"Super+Alt+M\"\naction = \"close\"").unwrap();
+        assert_eq!(action_for(&overridden, "Super+Alt+M"), Some(Action::CloseWindow));
     }
 
     #[test]

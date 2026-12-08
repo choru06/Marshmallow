@@ -873,6 +873,45 @@ impl State {
         self.update_focus();
     }
 
+    /// Focus isolation is a reversible local window batch, not a modal input
+    /// grab. Refuse it while a layer, lock, overview or client grab owns input.
+    pub(crate) fn can_toggle_focus_isolation(&self) -> bool {
+        self.can_toggle_desktop() && !self.seat.keyboard_shortcuts_inhibited()
+            && self.overview.is_none()
+            && !matches!(self.focus.as_ref(), Some(FocusTarget::Layer(_) | FocusTarget::Lock(_)))
+            && self.stack.can_toggle_isolation(self.focused_window().as_ref())
+    }
+
+    pub(crate) fn toggle_focus_isolation(&mut self) {
+        if !self.can_toggle_focus_isolation() {
+            return;
+        }
+        let keep = self.focused_window();
+        self.clear_snap_assist();
+        self.clear_drag_snap();
+        match self.stack.toggle_isolation(keep.as_ref()) {
+            DesktopChange::Hidden(windows) => {
+                for window in windows {
+                    self.hide_workspace_window(&window);
+                }
+                self.needs_redraw = true;
+            }
+            DesktopChange::Restored(windows) => {
+                let usable = self.usable_area();
+                for window in windows {
+                    let location = with_extra(&window, |extra| extra.minimized_at.take())
+                        .unwrap_or_else(|| place_new_window(usable, window.geometry().size, &[]));
+                    self.space.map_element(window, location, false);
+                }
+                // Refit only after the entire batch is back; the stack still
+                // determines stacking and focus, not the remapping order.
+                self.refit_windows();
+            }
+        }
+        self.update_focus();
+        self.refresh_workspace_pointer();
+    }
+
     pub fn minimize(&mut self, window: &Window) {
         self.clear_drag_snap_for(window);
         if !self.stack.minimize(window) {
@@ -981,3 +1020,6 @@ impl State {
 
 #[cfg(test)]
 mod snap_assist_tests;
+
+#[cfg(test)]
+mod focus_isolation_tests;

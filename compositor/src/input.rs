@@ -259,6 +259,9 @@ impl State {
             if binding.action == Action::ToggleOverview && !state.can_open_overview() {
                 return FilterResult::Forward;
             }
+            if binding.action == Action::ToggleFocusIsolation && !state.can_toggle_focus_isolation() {
+                return FilterResult::Forward;
+            }
             if binding.action == Action::ToggleDesktop && !state.can_toggle_desktop() {
                 return FilterResult::Forward;
             }
@@ -349,6 +352,7 @@ impl State {
             }
             Action::CycleWindows { reverse } => self.cycle_windows(reverse),
             Action::ToggleDesktop => self.toggle_desktop(),
+            Action::ToggleFocusIsolation => self.toggle_focus_isolation(),
             Action::ToggleOverview => self.toggle_overview(),
             Action::OverviewStep { reverse, page } => self.step_overview(reverse, page),
             Action::OverviewConfirm => self.confirm_overview(),
