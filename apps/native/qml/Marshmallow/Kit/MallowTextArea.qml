@@ -4,7 +4,7 @@ import QtQuick.Controls
 TextArea {
     id: control
     required property var theme
-    color: theme.ink
+    color: enabled ? theme.ink : theme.muted
     placeholderTextColor: theme.muted
     // Use the same contrast-checked selection pair as the window palette.
     selectionColor: theme.accent

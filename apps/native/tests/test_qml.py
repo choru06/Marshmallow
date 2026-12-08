@@ -6339,6 +6339,55 @@ class QmlTests(unittest.TestCase):
         self.assertEqual(self.host.theme["releaseMs"], 0)
         self.assertFalse(self.warnings, self.warnings)
 
+    def test_input_boundaries_remain_visible_with_high_contrast(self):
+        from PySide6.QtQml import QQmlProperty
+
+        self.load("notes", reduced_motion=False, appearance_settings={
+            "highContrast": True, "textScale": 1.3,
+            "colorMode": "custom", "customTint": "#777777",
+            "customAccent": "#888888"})
+        self.click("newNote")
+        title = self.item("noteTitle")
+        editor = self.item("noteBody")
+        title.setProperty("text", "읽을 수 있는 제목")
+        editor.setProperty("text", "읽을 수 있는 본문")
+        for dark in (False, True):
+            self.assertTrue(self.host.selectTheme("Mint", dark, 16, False))
+            QTest.qWait(30)
+            for control, other in ((title, editor), (editor, title)):
+                bg = control.property("background")
+                border_color = QQmlProperty(bg, "border.color")
+                border_width = QQmlProperty(bg, "border.width")
+                other.forceActiveFocus()
+                self.assertFalse(control.hasActiveFocus())
+                self.assertEqual(border_color.read().name().upper(),
+                                 self.host.theme["muted"].upper())
+                self.assertEqual(border_width.read(), 2)
+                self.assertGreaterEqual(contrast)(border_color.read().name(),
+                                                 bg.property("color").name()), 7)
+                control.forceActiveFocus()
+                self.assertTrue(control.hasActiveFocus())
+                self.assertEqual(border_width.read(), 2)
+                self.assertEqual(border_color.read().name().upper(),
+                                 self.host.theme["accent"].upper())
+                control.setProperty("enabled", False)
+                self.assertEqual(control.property("color").name().upper(),
+                                 self.host.theme["muted"].upper())
+                self.assertEqual(border_color.read().name().upper(),
+                                 self.host.theme["muted"].upper())
+                control.setProperty("enabled", True)
+                self.assertEqual(control.property("color").name().upper(),
+                                 self.host.theme["ink"].upper())
+            self.assertGreaterEqual(title.height() + 1, title.property("contentHeight")
+                                    + title.property("topPadding") + title.property("bottomPadding"))
+        # Read-only is not disabled: a preview remains readable/selectable.
+        self.click("toggleNotePreview")
+        preview = self.item("notePreview")
+        self.assertTrue(preview.property("readOnly"))
+        self.assertEqual(preview.property("color").name().upper(),
+                         self.host.theme["ink"].upper())
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_disabled_controls_keep_opaque_semantic_contrast(self):
         self.load("gallery", appearance_settings={"highContrast": True})
         for dark in (False, True):
