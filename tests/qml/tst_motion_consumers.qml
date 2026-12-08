@@ -429,6 +429,27 @@ Item {
             compare(button.background.transform[1].yScale, 1);
         }
 
+        function test_row_capsule_mirrors_and_keeps_its_input_plane() {
+            longRelease();
+            const knob = part(row, "motionToggleKnob");
+            const face = part(row, "motionToggleKnobFace");
+            const track = part(row, "motionToggleTrack");
+            const old = row.mapToItem(root, 0, 0);
+            const before = row.current;
+            row.LayoutMirroring.enabled = true;
+            tryCompare(row, "mirrored", true);
+            tryCompare(knob, "x", before ? 4 : 24, 2000);
+            fuzzyCompare(face.width, 24, 0.001);
+            fuzzyCompare(face.height, 24, 0.001);
+            mouseClick(row);
+            tryCompare(knob, "x", before ? 24 : 4, 2000);
+            compare(row.current, !before);
+            compare(row.mapToItem(root, 0, 0), old);
+            verify(face.x + knob.x >= 2);
+            verify(face.x + knob.x + face.width <= track.width - 2);
+            row.LayoutMirroring.enabled = false;
+            tryCompare(row, "mirrored", false);
+        }
         function test_selection_animations_finish_on_recipe_and_accessibility_changes() {
             longRelease();
             const knob = part(row, "motionToggleKnob");
