@@ -92,6 +92,11 @@ def command(serial, mode):
             "--properties", json.dumps(props, separators=(",", ":")), "-"]
 
 
+def audio_clock():
+    # Count suspended time without trusting the adjustable wall clock.
+    return time.clock_gettime(time.CLOCK_BOOTTIME)
+
+
 def wait_playback(process, control_fd, deadline):
     # A Linux pidfd becomes readable on exit without periodic waitpid calls.
     # Keep the original bounded polling path on older/restricted systems.
@@ -105,27 +110,29 @@ def wait_playback(process, control_fd, deadline):
             poller.register(control_fd, select.POLLIN)
             poller.register(pidfd, select.POLLIN)
             while True:
-                remaining = deadline - time.monotonic()
+                remaining = deadline - audio_clock()
                 if remaining <= 0:
                     return False
-                ready = dict(poller.poll(math.ceil(remaining * 1000)))
+                # Bound idle waits across suspend without reverting to
+                # frequent waitpid polling on the pidfd path.
+                ready = dict(poller.poll(math.ceil(min(.25, remaining) * 1000)))
                 # Cancellation (including EOF) wins even if the player exited.
                 if control_fd in ready:
                     return False
                 if pidfd in ready:
                     return (bool(ready[pidfd] & select.POLLIN)
-                            and process.poll() == 0 and time.monotonic() < deadline)
+                            and process.poll() == 0 and audio_clock() < deadline)
         finally:
             os.close(pidfd)
     while True:
-        remaining = deadline - time.monotonic()
+        remaining = deadline - audio_clock()
         if remaining <= 0:
             return False
         if select.select([control_fd], [], [], min(0.05, remaining))[0]:
             return False
         status = process.poll()
         if status is not None:
-            return status == 0 and time.monotonic() < deadline
+            return status == 0 and audio_clock() < deadline
 
 
 def play(argv, data, control_fd, *, timeout=DEADLINE):
@@ -138,14 +145,14 @@ def play(argv, data, control_fd, *, timeout=DEADLINE):
         if libc.prctl(1, signal.SIGKILL, 0, 0, 0) != 0 or os.getppid() != parent:
             os._exit(125)
 
-    deadline = time.monotonic() + timeout
+    deadline = audio_clock() + timeout
     fd = os.memfd_create("mallow-speaker-test", os.MFD_CLOEXEC)
     process = None
     try:
         with os.fdopen(fd, "wb", closefd=False) as memory:
             memory.write(data)
         os.lseek(fd, 0, os.SEEK_SET)
-        if select.select([control_fd], [], [], 0)[0]:
+        if select.select([control_fd], [], [], 0)[0] or audio_clock() >= deadline:
             return False
         process = subprocess.Popen(argv, stdin=fd, stdout=subprocess.DEVNULL,
                                    stderr=subprocess.DEVNULL, preexec_fn=parent_death,
