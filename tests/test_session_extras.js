@@ -213,3 +213,24 @@ test("clipboard search index preserves original values, pin order and snapshot b
     assert.deepEqual(Array.from(logic.filterIndexedHistory(index,"foo",true)),[" ＦＯＯ 한글 "]);
     assert.equal(logic.filterIndexedHistory(null,"foo",false).length,0);
 });
+
+test("literal clipboard search preserves case, spacing, punctuation and Unicode spelling", () => {
+    const history = {pinned:["Render A", "Cafe\u0301", "a  b"], recent:["render a","A Render","Render\nA","Café","a b","<b>Render A</b>"]};
+    const index = logic.indexHistory(history);
+    for (const [query,pinnedOnly,expected] of [
+        ["Render A",false,["Render A","<b>Render A</b>"]],
+        ["Render A",true,["Render A"]],
+        ["render a",false,["render a"]],
+        ["a  b",false,["a  b"]],
+        ["  ",false,["a  b"]],
+        ["Café",false,["Café"]],
+        ["Cafe\u0301",false,["Cafe\u0301"]],
+        ["<b>",false,["<b>Render A</b>"]],
+        ["",false,history.pinned.concat(history.recent)]
+    ]) {
+        assert.deepEqual(Array.from(logic.filterHistory(history,query,pinnedOnly,true)),expected,query);
+        assert.deepEqual(Array.from(logic.filterIndexedHistory(index,query,pinnedOnly,true)),expected,query);
+    }
+    assert.deepEqual(Array.from(logic.filterHistory(history,"render a",false)),["Render A","render a","A Render","Render\nA","<b>Render A</b>"]);
+    assert.equal(history.pinned[1],"Cafe\u0301");
+});

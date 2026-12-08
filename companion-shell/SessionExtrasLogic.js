@@ -38,9 +38,11 @@ function searchText(value) {
     return value.normalize("NFKC").toLowerCase();
 }
 
-function filterHistory(history, query, pinnedOnly) {
-    const words = searchText(query).trim().split(/\s+/).filter(Boolean);
+function filterHistory(history, query, pinnedOnly, literal = false) {
     const values = pinnedOnly ? history.pinned : history.pinned.concat(history.recent);
+    // Literal mode is useful for paths and code: no folding or trimming.
+    if (literal === true) return values.filter(value => value.includes(query));
+    const words = searchText(query).trim().split(/\s+/).filter(Boolean);
     return values.filter(value => {
         if (!words.length) return true;
         const candidate = searchText(value);
@@ -56,10 +58,11 @@ function indexHistory(history) {
     return {pinned: index(history.pinned), recent: index(history.recent)};
 }
 
-function filterIndexedHistory(index, query, pinnedOnly) {
+function filterIndexedHistory(index, query, pinnedOnly, literal = false) {
     if (!index) return [];
-    const words = searchText(query).trim().split(/\s+/).filter(Boolean);
     const entries = pinnedOnly ? index.pinned : index.pinned.concat(index.recent);
+    if (literal === true) return entries.filter(entry => entry.value.includes(query)).map(entry => entry.value);
+    const words = searchText(query).trim().split(/\s+/).filter(Boolean);
     return entries.filter(entry => words.every(word => entry.text.includes(word)))
         .map(entry => entry.value);
 }
