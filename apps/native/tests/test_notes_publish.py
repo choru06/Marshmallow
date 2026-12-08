@@ -1,4 +1,5 @@
 """Regression tests for durable, non-replacing note export publication."""
+import errno
 import os
 from pathlib import Path
 import stat
@@ -242,3 +243,91 @@ class NotesPublishTests(unittest.TestCase):
                         self.assertFalse(path.exists())
                     self.assertFalse(list(self.root.glob('.mallow-notes-*')))
                     self.assertEqual(len(os.listdir('/proc/self/fd')), before)
+
+
+class NotesStagingTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.path = self.root / '한글 backup.json'
+
+    def publish(self):
+        with publish_new_file(self.path) as stream:
+            stream.write(b'complete backup')
+
+    def replace_stage(self, kind):
+        stage = next(self.root.glob('.mallow-notes-*'))
+        saved = self.root / 'original-staged'
+        stage.rename(saved)
+        if kind == 'file':
+            stage.write_bytes(b'foreign')
+        else:
+            stage.symlink_to(saved)
+        return stage, saved
+
+    def test_replaced_stage_before_publication_is_not_deleted(self):
+        sync = os.fsync
+        for kind in ('file', 'symlink'):
+            with self.subTest(kind=kind):
+                replaced = []
+
+                def replace(fd):
+                    sync(fd)
+                    if stat.S_ISREG(os.fstat(fd).st_mode):
+                        replaced.extend(self.replace_stage(kind))
+
+                with patch('os.fsync', side_effect=replace), self.assertRaises(OSError):
+                    self.publish()
+                stage, saved = replaced
+                self.assertFalse(self.path.exists())
+                self.assertEqual(saved.read_bytes(), b'complete backup')
+                self.assertEqual(stage.is_symlink(), kind == 'symlink')
+                self.assertEqual(stage.read_bytes(), b'foreign' if kind == 'file' else b'complete backup')
+                stage.unlink()
+                saved.unlink()
+
+    def test_link_uses_pinned_inode_even_if_stage_name_changes(self):
+        link = os.link
+        replaced = []
+
+        def replace(*args, **kwargs):
+            replaced.extend(self.replace_stage('file'))
+            return link(*args, **kwargs)
+
+        with patch('os.link', side_effect=replace), self.assertRaisesRegex(NotesError, 'export-sync-failed'):
+            self.publish()
+        stage, saved = replaced
+        self.assertEqual(self.path.read_bytes(), b'complete backup')
+        self.assertEqual(saved.read_bytes(), b'complete backup')
+        self.assertTrue(os.path.samefile(saved, self.path))
+        self.assertEqual(stage.read_bytes(), b'foreign')
+
+    def test_cleanup_error_after_link_still_syncs_and_reports_uncertainty(self):
+        unlink, sync = os.unlink, os.fsync
+        synced = []
+
+        def fail_stage(path, *args, **kwargs):
+            if str(path).startswith('.mallow-notes-'):
+                raise OSError(errno.EIO, 'cleanup failure')
+            return unlink(path, *args, **kwargs)
+
+        def observe(fd):
+            synced.append(stat.S_ISDIR(os.fstat(fd).st_mode))
+            sync(fd)
+
+        with patch('os.unlink', side_effect=fail_stage), patch('os.fsync', side_effect=observe):
+            with self.assertRaisesRegex(NotesError, 'export-sync-failed'):
+                self.publish()
+        self.assertEqual(synced, [False, True])
+        self.assertEqual(self.path.read_bytes(), b'complete backup')
+        self.assertTrue(os.path.samefile(self.path, next(self.root.glob('.mallow-notes-*'))))
+
+    def test_success_and_collision_remain_nonreplacing(self):
+        self.publish()
+        self.assertEqual(self.path.read_bytes(), b'complete backup')
+        self.assertEqual(self.path.stat().st_mode & 0o777, 0o600)
+        with self.assertRaises(FileExistsError):
+            self.publish()
+        self.assertEqual(self.path.read_bytes(), b'complete backup')
+        self.assertFalse(list(self.root.glob('.mallow-notes-*')))
