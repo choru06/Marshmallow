@@ -44,12 +44,14 @@ def checklist_items(value):
         raise ValueError('invalid-checklist')
     items = []
     for line in lines:
-        if not line.strip():
+        if 7 <= len(line) <= 126 and line.startswith(('- [ ] ', '- [x] ')):
+            title = line[6:].strip()
+            if title:
+                items.append({'done': line[3] == 'x', 'title': title})
+                continue
+        elif not line.strip():
             continue
-        match = re.fullmatch(r'- \[([ x])\] (.{1,120})', line)
-        if not match or not match[2].strip():
-            raise ValueError('invalid-checklist')
-        items.append({'done': match[1] == 'x', 'title': match[2].strip()})
+        raise ValueError('invalid-checklist')
     return items
 
 
