@@ -5,6 +5,7 @@ import QtQuick.Layouts
 import Quickshell
 import Quickshell.Io
 import "icons/Fluent.js" as Fluent
+import "Accessibility.js" as A11y
 import "SettingsSchema.js" as SettingsSchema
 import "Format.js" as Format
 import "design.js" as Design
@@ -1336,8 +1337,7 @@ Item {
         leftPadding: 14
         rightPadding: 12
         curve: Math.min(controls.cardRadius, 24)
-        Accessible.expandable: true
-        Accessible.expanded: expanded
+        Component.onCompleted: A11y.bindDisclosure(Accessible, () => disclosureRow.expanded)
         Accessible.description: note
         contentItem: RowLayout {
             spacing: 10
@@ -1704,8 +1704,7 @@ Item {
             Layout.preferredWidth: 48
             Layout.fillHeight: true
             label: radio.drawerLabel
-            Accessible.expandable: true
-            Accessible.expanded: radio.expanded
+            Component.onCompleted: A11y.bindDisclosure(Accessible, () => radio.expanded)
             contentItem: Item {
                 transform: Translate {
                     x: toggleDrawer.background.contentOffsetX
@@ -2842,8 +2841,7 @@ Item {
                         note: (controls.activeOutput && controls.activeOutput.name) || (controls.nativeOutputSelection ? "기본 출력 미확인" : "기본 출력")
                         Accessible.description: note + (controls.sinkSelectionMessage ? " · " + controls.sinkSelectionMessage : "")
                         hasChevron: true
-                        Accessible.expandable: true
-                        Accessible.expanded: expanded
+                        Component.onCompleted: A11y.bindDisclosure(Accessible, () => outputPicker.expanded)
                         onClicked: {
                             expanded = !expanded;
                             if (expanded) sourcePicker.expanded = false;
@@ -3552,8 +3550,7 @@ Item {
                     text: controls.editingShortcuts ? "완료" : "편집"
                     label: controls.editingShortcuts ? "바로 가기 편집 완료" : "바로 가기 편집"
                     plain: true
-                    Accessible.expandable: true
-                    Accessible.expanded: controls.editingShortcuts
+                    Component.onCompleted: A11y.bindDisclosure(Accessible, () => controls.editingShortcuts)
                     onClicked: controls.editingShortcuts = !controls.editingShortcuts
                 }
             }

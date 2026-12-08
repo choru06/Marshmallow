@@ -2656,10 +2656,12 @@ Item {
             }
             const more = button("moreShortcutsToggle");
             verify(more.activeFocus, "더 보기 follows the primary tiles");
-            compare(more.Accessible.expanded, false);
+            const hasExpandedState = typeof more.Accessible.expanded === "boolean";
+            verify(hasExpandedState ? more.Accessible.expandable : more.Accessible.checkable);
+            compare(hasExpandedState ? more.Accessible.expanded : more.Accessible.checked, false);
             keyClick(Qt.Key_Return);
             verify(controls.moreExpanded);
-            compare(more.Accessible.expanded, true);
+            compare(hasExpandedState ? more.Accessible.expanded : more.Accessible.checked, true);
             keyClick(Qt.Key_Tab);
             const secondary = [
                 ["openTools", "빠른 도구", "tools"], ["openWeather", "날씨와 배경", "weather"],
