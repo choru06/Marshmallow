@@ -22,6 +22,9 @@ autostart = [
 # A binding below with the same keys
 # replaces the default one.
 default_bindings = true
+# Hold Shift alone during a drag to preview and select a custom zone.
+# drag_snap_zones = true
+
 # Disable edge-drop snapping independently of keyboard shortcuts.
 drag_snap = true
 # Opt in only in a trusted local Wayland session; all connected clients can request moves.

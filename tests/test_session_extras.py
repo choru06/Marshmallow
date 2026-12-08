@@ -1,5 +1,6 @@
 """Pure helper regressions; no real power, clipboard or D-Bus operations."""
 import importlib.util
+import json
 import os
 import subprocess
 import sys
@@ -264,6 +265,31 @@ class SessionExtrasTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     extras.keep_awake(minutes)
             guard.assert_not_called()
+
+    def test_lightweight_clipboard_cli_preserves_event_contract(self):
+        helper = Path(extras.__file__).with_name("clipboard_event.py")
+        legacy = [str(Path(extras.__file__)), "clipboard-event"]
+        text = "한글 clipboard\n"
+        cases = [
+            ("data", text.encode(), {"text": text}),
+            ("data", b"x" * 32768, {"text": "x" * 32768}),
+            ("data", b"x" * 32769, None),
+            ("data", b"\xff", None),
+            ("data", b"\x00", None),
+            ("data", b" \n", None),
+            ("sensitive", b"private", None),
+            ("nil", b"ignored", None),
+            ("clear", b"ignored", None),
+            ("unknown", b"ignored", None),
+        ]
+        for state, payload, expected in cases:
+            with self.subTest(state=state, size=len(payload)):
+                env = dict(os.environ, CLIPBOARD_STATE=state)
+                for args in ([str(helper)], legacy):
+                    result = subprocess.run([sys.executable, "-B", *args], input=payload,
+                                            capture_output=True, env=env, timeout=5, check=True)
+                    self.assertEqual(json.loads(result.stdout) if result.stdout else None, expected)
+                    self.assertEqual(result.stderr, b"")
 
     def test_sensitive_clipboard_not_read(self):
         with patch.dict(extras.os.environ, {"CLIPBOARD_STATE": "sensitive"}), patch.object(extras.sys, "stdin") as stdin:

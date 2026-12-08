@@ -307,6 +307,44 @@ pub fn drag_snap_side(
     }
 }
 
+/// A custom zone under the pointer. Boundaries are half-open (right and
+/// bottom excluded), so touching zones never both own the shared edge.
+/// Smaller rendered rectangles win overlaps; equal sizes retain iteration
+/// order (the caller's BTreeMap provides lexical name order).
+/// If the chosen zone cannot fit the client, reject it rather than silently
+/// dropping into a different zone or the ordinary edge snap.
+pub fn drag_zone_target(
+    usable: Rectangle<i32, Logical>,
+    start: Point<f64, Logical>,
+    end: Point<f64, Logical>,
+    zones: impl IntoIterator<Item = SnapZone>,
+    limits: SizeLimits,
+) -> Option<(SnapSide, Rectangle<i32, Logical>)> {
+    let dx = end.x - start.x;
+    let dy = end.y - start.y;
+    if !dx.is_finite() || !dy.is_finite() || dx * dx + dy * dy < 24.0 * 24.0 {
+        return None;
+    }
+    let mut chosen = None;
+    let mut smallest = i64::MAX;
+    for zone in zones {
+        let side = SnapSide::Zone(zone);
+        let Some(rect) = snap_rect(usable, side, SizeLimits::default()) else { continue; };
+        let x = end.x - f64::from(rect.loc.x);
+        let y = end.y - f64::from(rect.loc.y);
+        if x < 0.0 || y < 0.0 || x >= f64::from(rect.size.w) || y >= f64::from(rect.size.h) {
+            continue;
+        }
+        let area = i64::from(rect.size.w) * i64::from(rect.size.h);
+        if area < smallest {
+            smallest = area;
+            chosen = Some(side);
+        }
+    }
+    let side = chosen?;
+    Some((side, snap_rect(usable, side, limits)?))
+}
+
 /// The single candidate contract used both for preview and final drop.
 pub fn drag_snap_target(
     output: Rectangle<i32, Logical>,
@@ -389,6 +427,53 @@ pub fn nearest_corner(rect: Rectangle<i32, Logical>, point: Point<f64, Logical>)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drag_zones_use_half_open_pixel_boundaries_and_exclude_panel() {
+        let usable = rect(-30, 40, 1001, 701);
+        let left = SnapZone::new([0, 0, 7000, 10000]).unwrap();
+        let right = SnapZone::new([7000, 0, 10000, 10000]).unwrap();
+        let start = (100.0, 100.0).into();
+        let limits = SizeLimits::default();
+        assert_eq!(drag_zone_target(usable, start, (669.99, 100.0).into(), [left, right], limits),
+            Some((SnapSide::Zone(left), rect(-30, 40, 700, 701))));
+        assert_eq!(drag_zone_target(usable, start, (670.0, 100.0).into(), [left, right], limits),
+            Some((SnapSide::Zone(right), rect(670, 40, 301, 701))));
+        for end in [(100.0, 39.0), (971.0, 100.0), (100.0, 741.0), (-31.0, 100.0)] {
+            assert_eq!(drag_zone_target(usable, start, end.into(), [left, right], limits), None);
+        }
+    }
+
+    #[test]
+    fn drag_zone_overlap_prefers_smallest_then_input_order_without_fallback() {
+        let usable = rect(0, 0, 1000, 800);
+        let whole = SnapZone::new([0, 0, 10000, 10000]).unwrap();
+        let left = SnapZone::new([0, 0, 6000, 10000]).unwrap();
+        let right = SnapZone::new([4000, 0, 10000, 10000]).unwrap();
+        let start = (100.0, 100.0).into();
+        let end = (500.0, 400.0).into();
+        let limits = SizeLimits::default();
+        assert_eq!(drag_zone_target(usable, start, end, [whole, left, right], limits),
+            Some((SnapSide::Zone(left), rect(0, 0, 600, 800))));
+        assert_eq!(drag_zone_target(usable, start, end, [right, left, whole], limits),
+            Some((SnapSide::Zone(right), rect(400, 0, 600, 800))));
+        let min = SizeLimits { min: (700, 0).into(), max: (0, 0).into() };
+        assert_eq!(drag_zone_target(usable, start, end, [whole, left], min), None);
+    }
+
+    #[test]
+    fn drag_zone_rejects_short_nonfinite_empty_or_uncovered_drops() {
+        let usable = rect(0, 0, 1000, 800);
+        let zone = SnapZone::new([0, 0, 5000, 5000]).unwrap();
+        let start = (100.0, 100.0).into();
+        let limits = SizeLimits::default();
+        for end in [(123.0, 100.0), (f64::NAN, 100.0), (100.0, f64::INFINITY), (700.0, 700.0)] {
+            assert_eq!(drag_zone_target(usable, start, end.into(), [zone], limits), None);
+        }
+        assert_eq!(drag_zone_target(usable, start, (200.0, 200.0).into(), [], limits), None);
+        assert_eq!(drag_zone_target(usable, start, (124.0, 100.0).into(), [zone], limits),
+            Some((SnapSide::Zone(zone), rect(0, 0, 500, 400))));
+    }
 
     #[test]
     fn custom_zones_share_rounded_boundaries_and_respect_usable_offset() {

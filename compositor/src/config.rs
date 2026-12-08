@@ -128,6 +128,9 @@ pub struct Config {
     pub bindings: Vec<Binding>,
     /// Snap windows when a move grab ends at an output edge.
     pub drag_snap: bool,
+    /// Hold Shift alone during a move to select a configured snap zone.
+    pub drag_snap_zones: bool,
+    pub snap_zones: BTreeMap<String, SnapZone>,
     /// Allow connected Wayland clients to request moves of other windows.
     pub workspace_window_control: bool,
     /// Exact, case-sensitive xdg app IDs assigned to initial workspaces.
@@ -142,6 +145,8 @@ impl Default for Config {
             keyboard: KeyboardConfig::default(),
             bindings: default_bindings(),
             drag_snap: true,
+            drag_snap_zones: false,
+            snap_zones: BTreeMap::new(),
             workspace_window_control: false,
             app_workspaces: BTreeMap::new(),
             autostart: Vec::new(),
@@ -179,6 +184,8 @@ struct RawConfig {
     default_bindings: bool,
     #[serde(default = "default_true")]
     drag_snap: bool,
+    #[serde(default)]
+    drag_snap_zones: bool,
     #[serde(default)]
     workspace_window_control: bool,
     #[serde(default)]
@@ -307,6 +314,8 @@ pub fn parse(text: &str) -> Result<Config, ConfigError> {
         keyboard: raw.keyboard,
         bindings,
         drag_snap: raw.drag_snap,
+        drag_snap_zones: raw.drag_snap_zones,
+        snap_zones: zones,
         workspace_window_control: raw.workspace_window_control,
         app_workspaces: raw.app_workspaces,
         autostart,
@@ -493,6 +502,25 @@ mod tests {
     fn action_for(config: &Config, keys: &str) -> Option<Action> {
         let combo = parse_combo(keys).ok()?;
         find_binding(&config.bindings, combo.modifiers, &[combo.keysym]).map(|b| b.action.clone())
+    }
+
+    #[test]
+    fn drag_zone_selection_is_opt_in_and_retains_unbound_zones() {
+        let defaults = Config::default();
+        assert!(!defaults.drag_snap_zones);
+        assert!(defaults.snap_zones.is_empty());
+        let config = parse(r#"
+            drag_snap_zones = true
+            [snap_zones]
+            left = [0, 0, 4000, 10000]
+            right = [4000, 0, 10000, 10000]
+        "#).unwrap();
+        assert!(config.drag_snap_zones);
+        assert!(config.drag_snap);
+        assert_eq!(config.snap_zones.len(), 2);
+        assert_eq!(config.snap_zones.get("left").copied(), SnapZone::new([0, 0, 4000, 10000]));
+        assert!(!parse("drag_snap_zones = false").unwrap().drag_snap_zones);
+        assert!(parse("drag_snap_zones = \"true\"").is_err());
     }
 
     #[test]
