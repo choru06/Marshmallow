@@ -1,10 +1,17 @@
 """Run a single independent QML application; no shell process required."""
 import argparse
+from importlib import import_module
 import sys
 from pathlib import Path
 
 sys.dont_write_bytecode = True
 from .native_package import installed_bundle_guard
+
+MULTIMEDIA_RUNTIME = ("PySide6.QtMultimedia", "PySide6-Addons==6.12.1")
+MEDIA_RUNTIME = {
+    "video": (MULTIMEDIA_RUNTIME,),
+    "music": (MULTIMEDIA_RUNTIME, ("mutagen", "mutagen==1.47.0"), ("PIL.Image", "Pillow==12.3.0")),
+}
 
 
 def main(argv=None):
@@ -22,7 +29,7 @@ def _main_locked(argv):
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("app", choices=("calculator", "gallery", "notes", "processes", "files", "compat",
-                                                "calendar", "tasks"))
+                                                "calendar", "tasks", "video", "music", "reader"))
     parser.add_argument("--flavour", choices=FLAVOURS)
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--dark", action="store_true")
@@ -39,12 +46,12 @@ def _main_locked(argv):
         if options.app != "compat" or not ID.fullmatch(options.app_id):
             parser.error("--app-id는 호환 앱 센터의 등록 ID 전용입니다.")
     if options.check_runtime:
-        if options.app in ("calendar", "tasks"):
+        if options.app in ("calendar", "tasks", "music", "reader"):
             from tempfile import TemporaryDirectory
-            with TemporaryDirectory(prefix="mallow-planning-check-") as tmp:
+            with TemporaryDirectory(prefix="mallow-native-check-") as tmp:
                 return _run(options, **{options.app + "_path": Path(tmp) / "private/store.sqlite3"})
-        if options.app != "processes":
-            parser.error("--check-runtime은 작업 관리자, 캘린더, 할 일 앱 전용입니다.")
+        if options.app not in ("processes", "video"):
+            parser.error("--check-runtime은 작업 관리자, 캘린더, 할 일, 동영상, 음악, 리더에서 지원합니다.")
     return _run(options)
 
 
@@ -57,6 +64,12 @@ def _run(options, **app_options):
     except ImportError as error:
         print("PySide6 Qt Quick 런타임을 확인하세요: " + str(error), file=sys.stderr)
         return 1
+    for module, package in MEDIA_RUNTIME.get(options.app, ()):
+        try:
+            import_module(module)
+        except (ImportError, OSError):
+            print(f"{options.app}: {module} 필요 (python -m pip install {package})", file=sys.stderr)
+            return 1
     from .core import shell_preferences
 
     QQuickStyle.setStyle("Basic")
@@ -81,6 +94,12 @@ def _run(options, **app_options):
     try:
         if options.check_runtime and options.app in ("calendar", "tasks") and not host.planningBackup.available:
             print("계획 앱 저장소를 열지 못했습니다.", file=sys.stderr)
+            return 1
+        if options.check_runtime and (
+            (options.app == "music" and not host.musicAvailable)
+            or (options.app == "reader" and not host.readerAvailable)
+        ):
+            print(f"{options.app}: 저장소를 열지 못했습니다.", file=sys.stderr)
             return 1
         host.follow_shell(overrides=overrides)
         engine, url = create_engine(options.app, host)

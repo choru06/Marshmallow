@@ -96,6 +96,165 @@ class QmlTests(unittest.TestCase):
         QTest.mouseClick(self.window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, QPoint(round(p.x()), round(p.y())))
         QTest.qWait(30)
 
+    def test_reader_subscription_flags_and_narrow(self):
+        from apps.native.reader_core import parse_feed
+        raw = b'<rss version="2.0"><channel><title>Fixture</title><item><guid>id</guid><title>Article</title><description>&lt;b&gt;Body&lt;/b&gt;</description></item></channel></rss>'
+        calls = []
+
+        def fixture(url):
+            calls.append(url)
+            return parse_feed(raw, url)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            self.load("reader", reader_path=Path(tmp)/"private/feeds.sqlite3", reader_fetcher=fixture)
+            self.window.resize(1060, 760)
+            QTest.qWait(100)
+            self.assertEqual(calls, [])
+            self.click("readerSubscribe")
+            field = self.item("readerFeedUrl")
+            confirm = self.item("readerConfirmSubscription")
+            self.assertFalse(confirm.isEnabled())
+            QTest.keyClick(self.window, Qt.Key.Key_Return)
+            self.assertEqual(calls, [])
+            field.setProperty("text", "https://example.org/feed")
+            self.assertTrue(confirm.isEnabled())
+            self.click("readerConfirmSubscription")
+
+            def settle():
+                if self.host.readerBusy:
+                    loop = QEventLoop()
+
+                    def on_idle():
+                        if not self.host.readerBusy:
+                            loop.quit()
+
+                    self.host.readerStateChanged.connect(on_idle)
+                    QTimer.singleShot(4000, loop.quit)
+                    loop.exec()
+                    self.host.readerStateChanged.disconnect(on_idle)
+                self.assertFalse(self.host.readerBusy, self.host.readerStatus)
+                QTest.qWait(80)
+
+            settle()
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(self.item("readerRows").property("count"), 1)
+            self.click("readerRow0")
+            self.assertEqual(self.item("readerArticleBody").property("text"), "Body")
+            self.click("readerStar")
+            self.click("readerMarkRead")
+            self.click("readerRefresh")
+            settle()
+            self.click("readerFilter_unread")
+            self.assertEqual(self.item("readerRows").property("count"), 0)
+            self.click("readerFilter_starred")
+            self.assertEqual(self.item("readerRows").property("count"), 1)
+            self.click("readerRow0")
+            self.window.resize(320, 700)
+            QTest.qWait(100)
+            self.assertEqual(self.item("readerArticleBody").property("text"), "Body")
+            self.window.resize(1060, 760)
+            from PySide6.QtCore import QUrl
+            opml = Path(tmp) / "import.opml"
+            opml.write_text('<opml><body><outline text="Other" xmlUrl="https://example.com/rss"/></body></opml>')
+            previous = len(calls)
+            self.assertTrue(self.host.importReaderOpml(QUrl.fromLocalFile(str(opml))))
+            self.assertEqual(len(calls), previous)
+            self.assertEqual(len(self.host.readerFeeds), 2)
+            export = Path(tmp) / "export.opml"
+            self.assertTrue(self.host.exportReaderOpml(QUrl.fromLocalFile(str(export))))
+            self.assertFalse(self.host.exportReaderOpml(QUrl.fromLocalFile(str(export))))
+            self.assertTrue(self.host.refreshAllReader())
+            settle()
+            self.assertEqual(len(calls), previous + 2)
+            self.assertEqual(self.item("readerRows").property("count"), 1)
+            self.assertFalse(self.warnings, self.warnings)
+
+    def test_reader_page_navigation_and_cross_page_reading(self):
+        from apps.native.reader_core import ReaderStore
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/"private/feeds.sqlite3"
+            store = ReaderStore(path)
+            try:
+                for f in range(3):
+                    store.merge(f"https://example.org/{f}", f"Feed {f}", [
+                        dict(key=str(i), title=f"Article {i}", link="", body="Body", published="")
+                        for i in range(200)])
+            finally:
+                store.close()
+            self.load("reader", reader_path=path)
+            self.window.resize(1060, 760)
+            QTest.qWait(80)
+            self.assertEqual(self.item("readerRows").property("count"), 100)
+            self.assertEqual(self.window.property("pageTotal"), 600)
+            self.click("readerNextPage")
+            self.assertEqual(self.window.property("pageOffset"), 100)
+            self.click("readerRow0")
+            self.click("readerPreviousArticle")
+            self.assertEqual(self.window.property("pageOffset"), 0)
+            self.assertEqual(self.window.property("selectedId"),
+                             self.host.readerPage("", "all", "", False, False, 0)["rows"][-1]["id"])
+            self.click("readerNextArticle")
+            self.assertEqual(self.window.property("pageOffset"), 100)
+            self.click("readerMarkPage")
+            self.click("confirmButton")
+            self.assertEqual(self.host.readerPage("", "unread", "", False, False, 0)["total"], 500)
+            marked = self.host.readerPage("", "all", "", False, False, 100)["rows"]
+            self.assertTrue(all(not row["unread"] for row in marked))
+            self.click("readerFilter_starred")
+            self.assertEqual(self.window.property("pageOffset"), 0)
+            self.assertEqual(self.item("readerRows").property("count"), 0)
+            self.assertFalse(self.warnings, self.warnings)
+
+    def test_reader_batch_failure_and_stop(self):
+        from threading import Event
+        from PySide6.QtCore import QUrl
+        from apps.native.reader_core import parse_feed
+        calls = []
+        entered, release = Event(), Event()
+        phase = ["failure"]
+        raw = b'<rss><channel><title>Fixture</title><item><guid>1</guid><title>Article</title></item></channel></rss>'
+
+        def fixture(url):
+            calls.append(url)
+            if phase[0] == "stop":
+                entered.set()
+                if not release.wait(5):
+                    raise ValueError("fixture timeout")
+            elif url.endswith("/a"):
+                raise ValueError("fixture failure")
+            return parse_feed(raw, url)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            self.load("reader", reader_path=Path(tmp)/"private/feeds.sqlite3", reader_fetcher=fixture)
+            try:
+                opml = Path(tmp) / "subscriptions.opml"
+                opml.write_text('<opml><body><outline text="A" xmlUrl="https://example.org/a"/><outline text="B" xmlUrl="https://example.org/b"/></body></opml>')
+                self.assertTrue(self.host.importReaderOpml(QUrl.fromLocalFile(str(opml))))
+                self.assertTrue(self.host.refreshAllReader())
+                for _ in range(100):
+                    if not self.host.readerBusy:
+                        break
+                    QTest.qWait(30)
+                self.assertFalse(self.host.readerBusy)
+                self.assertEqual(len(calls), 2)
+                self.assertIn("성공 1 · 실패 1", self.host.readerStatus)
+                phase[0] = "stop"
+                calls.clear()
+                self.assertTrue(self.host.refreshAllReader())
+                self.assertTrue(entered.wait(2))
+                self.host.stopReaderBatch()
+                release.set()
+                for _ in range(100):
+                    if not self.host.readerBusy:
+                        break
+                    QTest.qWait(30)
+                self.assertFalse(self.host.readerBusy)
+                self.assertEqual(len(calls), 1)
+                self.assertIn("미실행 1", self.host.readerStatus)
+                self.assertFalse(self.warnings, self.warnings)
+            finally:
+                release.set()
+
     def test_files_live_refresh_preserves_exact_selection_and_preview(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
