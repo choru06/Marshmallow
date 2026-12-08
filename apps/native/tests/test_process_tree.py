@@ -87,6 +87,42 @@ class TreeTests(unittest.TestCase):
                         self.assertEqual(result[0]['pid'], 1)
                         self.assertFalse(any(r['contextOnly'] for r in result))
 
+    def test_sparse_search_ranks_only_hits_and_visible_context(self):
+        from unittest.mock import patch
+        from apps.native.processes import select_processes
+        rows = [row(1, name='root'), row(2, 1, 'Ｃａｆｅ\u0301 worker', rss=9, cpu=None),
+                row(3, 1, 'Café worker', rss=3, cpu=8)]
+        rows.extend(row(i, 1, 'unrelated') for i in range(4, 4097))
+        ids = identities(rows)
+        for order, expected in (('memory', [2, 3]), ('cpu', [3, 2]),
+                                ('name', [2, 3]), ('pid', [2, 3])):
+            for limit in (2, 512):
+                with self.subTest(order=order, limit=limit):
+                    sizes = []
+
+                    def rank(items, *args):
+                        items = list(items)
+                        sizes.append(len(items))
+                        return select_processes(items, *args)
+
+                    with patch('apps.native.process_tree.select_processes', side_effect=rank):
+                        got = tree_rows(rows, ids, 'CAFÉ', order, limit=limit)
+                    self.assertEqual([r['pid'] for r in got], expected if limit == 2 else [1] + expected)
+                    self.assertEqual([r['contextOnly'] for r in got], [False, False] if limit == 2 else [True, False, False])
+                    self.assertEqual(sizes, [2, 2 if limit == 2 else 3])
+
+    def test_broad_search_keeps_single_ranking(self):
+        from unittest.mock import patch
+        from apps.native.processes import select_processes
+        rows = [row(i, name='worker') for i in range(1, 4097)]
+        ids = identities(rows)
+        for query in ('', 'worker'):
+            with self.subTest(query=query), \
+                    patch('apps.native.process_tree.select_processes', wraps=select_processes) as rank:
+                got = tree_rows(rows, ids, query, 'pid')
+                self.assertEqual([r['pid'] for r in got], list(range(1, 513)))
+                rank.assert_called_once()
+
     def test_search_skips_unrelated_parent_checks(self):
         from unittest.mock import patch
         rows = [row(1), row(2, 1), row(3, 2, 'target')]

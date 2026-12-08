@@ -10,17 +10,20 @@ def tree_rows(rows, identities, query, order, limit=MAX_ROWS, *, collapsed=()):
     counts = Counter(r['pid'] for r in rows)
     unique = [r for r in rows if counts[r['pid']] == 1]
     searching = bool(query.strip())
-    if searching:
-        matches = {r['pid'] for r in filter_processes(unique, query)}
-        if not matches:
-            return []
+    matched = filter_processes(unique, query) if searching else unique
+    if searching and not matched:
+        return []
     by_pid = {r['pid']: r for r in unique}
-    # Rank matching rows first so a deep ancestor chain cannot crowd the
-    # actual search hit out of the bounded display. Spare space shows context.
-    ranked = select_processes(unique, '', order, len(unique))
-    matching = [r for r in ranked if r['pid'] in matches] if searching else ranked
-    if not searching:
-        matches = by_pid
+    matches = {r['pid'] for r in matched} if searching else by_pid
+    # Rank hits before spending the display budget on ancestors. For sparse
+    # searches, even two sorts touch at most half the original rows: the hits
+    # and the bounded visible set. Broad searches retain the single full sort.
+    sparse = searching and len(matched) + limit <= len(unique) // 2
+    if sparse:
+        matching = select_processes(matched, '', order, limit)
+    else:
+        ranked = select_processes(unique, '', order, len(unique))
+        matching = [r for r in ranked if r['pid'] in matches] if searching else ranked
 
     # Only the selected hits and their ancestors can appear in a search.
     # Walk the complete ancestor chains (even beyond the display budget) so
@@ -59,8 +62,10 @@ def tree_rows(rows, identities, query, order, limit=MAX_ROWS, *, collapsed=()):
     else:
         shown = set(by_pid)
 
+    if sparse:
+        ranked = select_processes((by_pid[pid] for pid in shown), '', order, len(shown))
     children = defaultdict(list)
-    # Global ranking determines sibling order, never overrides ancestry.
+    # Ranking determines sibling order, never overrides ancestry.
     for row in ranked:
         pid = row['pid']
         if pid in shown:
