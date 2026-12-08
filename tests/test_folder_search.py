@@ -23,6 +23,43 @@ class FolderSearchTests(unittest.TestCase):
         self.scope = self.root / 'Work # %'
         self.scope.mkdir()
 
+    def test_search_plan_reuses_query_and_relative_scope(self):
+        import recent_files as recent
+        folder = self.scope / '프로젝트' / 'Assets'
+        folder.mkdir(parents=True)
+        paths = [folder / '파일.blend', folder / '폴더.blend']
+        for path in paths:
+            path.touch()
+        (folder / 'other.blend').touch()
+        # The saved root name must not become searchable text. The actual
+        # nested parent is searchable, including a literal + initials query.
+        with patch.object(recent, 'initial_terms', wraps=recent.initial_terms) as plan, \
+                patch.object(Path, 'relative_to', side_effect=AssertionError('per-entry relative Path')):
+            result = favorites.search_folder(str(self.scope), 'assets ㅍㅇ')
+        self.assertEqual(plan.call_count, 1)
+        self.assertEqual(result, {'rows': [{'path': str(paths[0]), 'kind': 'file'}],
+                                  'limited': False, 'skipped': 0})
+        self.assertEqual(favorites.search_folder(str(self.scope), 'Work # %')['rows'], [])
+        self.assertEqual(favorites.search_folder(str(self.scope), '프로젝트 ext:blend')['rows'],
+                         [{'path': str(path), 'kind': 'file'} for path in
+                          sorted([*paths, folder / 'other.blend'], key=lambda path: path.name)])
+
+    def test_prepared_rank_preserves_relative_path_and_unicode(self):
+        import recent_files as recent
+        for query in ('ㅍㅇ', 'ㅅㅅ ㅍㅇ', '파일', 'assets 파일', 'CAFÉ', 'foo.', 'missing'):
+            terms, _ = favorites.search_terms(query)
+            phrase = ' '.join(terms)
+            allow = any(recent.initial_query(term) for term in terms)
+            rank = recent.prepare_search_rank(terms, phrase, allow_initials=allow)
+            for prefix in ('', 'Assets/', '시스템/', 'Ｃａｆｅ\u0301/'):
+                for name in ('파일.blend', '시스템 파일.blend', 'foo.', 'foo..blend', 'Ｃａｆｅ\u0301.blend'):
+                    relative = Path(prefix + name)
+                    target = self.scope / relative
+                    self.assertEqual(rank(target, relative_parent=prefix),
+                                     recent.search_rank(relative, terms, phrase, allow_initials=allow),
+                                     (query, relative))
+                    self.assertEqual(rank(target), recent.search_rank(target, terms, phrase, allow_initials=allow))
+
     def test_search_nested_names_unicode_and_no_content_read(self):
         folder = self.scope / 'Assets'
         folder.mkdir()
