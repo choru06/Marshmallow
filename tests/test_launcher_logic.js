@@ -793,7 +793,7 @@ test('window search ranks literal Hangul title matches before keyboard-layout re
 });
 
 test('network address information is discoverable without a Wi-Fi capability', () => {
-    for (const query of ['IP 주소', 'ip address', 'IPv6', '유선 연결', '네트워크 정보', '기본 게이트웨이', 'DNS', 'default gateway', 'DNS 서버']) {
+    for (const query of ['IP 주소', 'ip address', 'IPv6', '유선 연결', '네트워크 정보', '기본 게이트웨이', 'DNS', 'default gateway', 'DNS 서버', '연결 진단', '인터넷 연결 검사', 'connectivity check']) {
         const found = logic.settingMatches(query, {}).find(entry => entry.id === 'network-addresses');
         assert.ok(found, query);
         assert.equal(logic.settingFocusTarget(found), 'networkInfoToggle');
