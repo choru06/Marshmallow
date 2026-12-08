@@ -159,6 +159,25 @@ class CacheTests(unittest.TestCase):
                 read_preview(str(path), expected, cancelled=stop.is_set)
         self.assertEqual(calls, [65536])
 
+    def test_hit_revalidates_without_reading_content(self):
+        pair = self.pair('a.png')
+        self.load(pair)
+        with patch('apps.native.files_preview.os.read', side_effect=AssertionError('cache read content')):
+            self.assertEqual(self.load(pair), self.image)
+        self.assertEqual(self.decode.call_count, 1)
+
+    def test_cancelled_channel_does_not_enter_cache(self):
+        pair = self.pair('a.png')
+        self.load(pair)
+        stop = Event()
+        def channel(source, mode):
+            stop.set()
+            return PREFIX + 'BBBB'
+        with self.assertRaisesRegex(ValueError, 'cancelled'):
+            self.cache.load_channel(*pair, self.image['source'], 'r', channel, cancelled=stop.is_set)
+        self.assertEqual(self.cache._bytes, len(self.image['source']))
+        self.assertEqual(self.cache._items[pair][1], {})
+
     def test_progressive_cache_stores_only_final(self):
         pair = self.pair('a.png')
         published = []
