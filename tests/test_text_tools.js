@@ -126,7 +126,6 @@ test("intervening marks stop adjacent Hangul and regional indicator rules", () =
         assert.deepEqual(stats(text), [expected, expected, 1, 1, Buffer.byteLength(text)], JSON.stringify(text));
     }
 });
-console.log(`${count} text tool tests passed`);
 
 test("Unicode 16 multilingual combining, spacing, prepend and Indic linker boundaries", () => {
     for (const [value, expected] of [
@@ -157,3 +156,4 @@ test("mixed multilingual clusters agree with Intl on deterministic combinations"
         assert.equal(tools.graphemes(value), [...seg.segment(value)].length, JSON.stringify(value));
     }
 });
+console.log(`${count} text tool tests passed`);
