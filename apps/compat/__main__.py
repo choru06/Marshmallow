@@ -6,11 +6,6 @@ import json
 import sys
 
 from .core import CompatError, RUNTIMES, execute, make_plan, probe
-from .resources import assess_budget, read_host_memory
-from .inspect import inspect_file
-from .catalog import Catalog
-from .inventory import android_inventory, flatpak_inventory, waydroid_status
-from .prefixes import PrefixManager
 from .recipes import DEBUG, GRAPHICS, HUD
 
 
@@ -86,18 +81,26 @@ def main(argv=None):
             print(json.dumps(probe(), ensure_ascii=False, indent=2))
             return 0
         if args.action == "budget":
+            from .resources import assess_budget, read_host_memory
+
             print(json.dumps(assess_budget(read_host_memory(), args.peak_mib, args.reserve_mib),
                              ensure_ascii=False, indent=2))
             return 0
         if args.action == "inventory":
+            from .inventory import android_inventory, flatpak_inventory, waydroid_status
+
             readers = {"flatpak": flatpak_inventory, "waydroid": waydroid_status, "android-apps": android_inventory}
             result = readers[args.engine]()
             print(json.dumps(result, ensure_ascii=False, indent=2))
             return 0
         if args.action == "inspect":
+            from .inspect import inspect_file
+
             print(json.dumps(inspect_file(args.target), ensure_ascii=False, indent=2))
             return 0
         if args.action == "prefix":
+            from .prefixes import PrefixManager
+
             manager = PrefixManager()
             action = args.prefix_action
             if action == "list":
@@ -122,6 +125,8 @@ def main(argv=None):
             code = result.get("returncode", 0)
             return code if code >= 0 else 128 - code
         if args.action == "catalog":
+            from .catalog import Catalog
+
             store = Catalog()
             action = args.catalog_action
             if action == "list":
