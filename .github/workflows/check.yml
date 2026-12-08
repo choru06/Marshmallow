@@ -6,7 +6,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: native-checks-${{ github.event.pull_request.number || github.ref }}
+  # Each main push has a different before/head window to inspect.
+  group: native-checks-${{ (github.event_name == 'push' && github.ref == 'refs/heads/main' && format('main-{0}', github.run_id)) || github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
