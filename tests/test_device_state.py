@@ -177,6 +177,19 @@ Shell.DeviceState {
         call(self.state,"finishMutation",network,{"ok":True,"value":{"wifi":{"enabled":False,"name":""}}})
         self.assertFalse(self.state.property("mutationBusy"))
 
+    def test_snapshot_preserves_unknown_proto_keys_for_rejection(self):
+        for payload in ({"inherited": True}, None, "ignored"):
+            with self.subTest(payload=payload):
+                self.assertFalse(self.call_json("validSnapshot", {**FULL, "__proto__": payload}, True))
+                self.assertFalse(self.call_json("validPartial", {"brightness": 80, "__proto__": payload}))
+        self.assertTrue(self.call_json("validSnapshot", FULL, True))
+        self.assertTrue(self.call_json("validPartial", {"brightness": 80}))
+
+    def test_power_profile_list_requires_unique_entries(self):
+        for profiles in (["balanced", "balanced"], ["performance", "balanced", "performance"]):
+            self.assertFalse(self.call_json("validPartial", {"powerProfiles": profiles}))
+        self.assertTrue(self.call_json("validPartial", {"powerProfiles": ["balanced", "power-saver"]}))
+
     def test_wifi_disconnect_identity_requires_active_row_and_exact_format(self):
         uuid = "11111111-1111-1111-1111-111111111111"
         row = {"name": "Home", "active": True}
