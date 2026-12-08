@@ -1,5 +1,6 @@
 """List, diagnose and explicitly register native apps in the user's app menu."""
 import argparse
+import json
 import os
 from pathlib import Path
 import sys
@@ -57,7 +58,15 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action', choices=('list', 'doctor', 'status', 'register', 'remove'))
     parser.add_argument('app', nargs='?', choices=tuple(a.id for a in APPS) + ('all',), default='all')
+    parser.add_argument('--run', action='store_true', help='doctor: run isolated offscreen QML checks')
+    parser.add_argument('--timeout', type=int, choices=range(1, 61), metavar='1..60', default=None,
+                        help='doctor --run: per-app timeout in seconds (default 20)')
+    parser.add_argument('--json', action='store_true', help='doctor --run: print machine-readable results')
     args = parser.parse_args(argv)
+    if (args.run or args.timeout is not None or args.json) and args.action != 'doctor':
+        parser.error('--run, --timeout, --json은 doctor 전용입니다.')
+    if (args.timeout is not None or args.json) and not args.run:
+        parser.error('--timeout 및 --json은 doctor --run과 함께 사용하세요.')
     ids = [a.id for a in APPS] if args.app == 'all' else [args.app]
     repo = Path(__file__).resolve().parents[2]
     python = Path(sys.executable)
@@ -66,6 +75,20 @@ def main(argv=None):
             app = CATALOG[app_id]
             print(f'{app.id:12} 마시멜로 {app.ko}' + (f' · 선택: {app.packages}' if app.optional else ''))
         return 0
+    if args.action == 'doctor' and args.run:
+        from .diagnostic import check_app, DEFAULT_TIMEOUT
+        results = []
+        for app_id in ids:
+            result = check_app(repo, python, app_id, args.timeout or DEFAULT_TIMEOUT)
+            results.append(result)
+            if not args.json:
+                print(f"{app_id}: {result['status']} ({result['elapsed_ms']}ms)", flush=True)
+                if result['status'] != 'ok' and result['output']:
+                    print(result['output'].rstrip(), flush=True)
+        if args.json:
+            print(json.dumps({'format': 'marshmallow-native-diagnostic', 'version': 1,
+                              'mode': 'offscreen', 'results': results}, ensure_ascii=False))
+        return int(any(row['status'] != 'ok' for row in results))
     if args.action == 'doctor':
         try:
             from PySide6 import QtCore, QtQuick, QtQuickControls2

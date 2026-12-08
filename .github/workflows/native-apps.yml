@@ -53,6 +53,7 @@ jobs:
           python3 -B -m compileall -q apps/native
           python3 -B -m unittest discover -s apps/native/tests -p test_app_runtime.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_app_catalog.py -v
+          python3 -B -m unittest discover -s apps/native/tests -p test_diagnostic.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_photo_history.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_core.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_calendar_core.py -v

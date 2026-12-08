@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Stage the actual standalone payload; smoke the installed QML with real Qt."""
 import os
+import json
 import importlib.util
 from pathlib import Path
 import subprocess
@@ -64,6 +65,13 @@ class InstalledNativeTests(unittest.TestCase):
                 self.assertIn("runtime check: ok", check.stdout)
             for data_file in ("fonts/favorites.sqlite3", "reader/feeds.sqlite3"):
                 self.assertFalse((layout.data / "marshmallow" / data_file).exists())
+            diagnostic = subprocess.run([*argv[:-2][:-1], "apps.native.launcher", "doctor",
+                                         "calculator", "--run", "--json", "--timeout", "20"],
+                                        cwd=layout.bundle, env=env, capture_output=True, text=True, timeout=30)
+            self.assertEqual(diagnostic.returncode, 0, diagnostic.stdout + diagnostic.stderr)
+            report = json.loads(diagnostic.stdout)
+            self.assertEqual((report["mode"], report["results"][0]["app"], report["results"][0]["status"]),
+                             ("offscreen", "calculator", "ok"))
             self.assertFalse((layout.data / "marshmallow/notes").exists())
             self.assertFalse((layout.config / "marshmallow/files").exists())
             photo_argv = [sys.executable, "-E", "-s", "-B", "-m", "apps.native", "photos", "--check-runtime"]
