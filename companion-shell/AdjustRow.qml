@@ -58,6 +58,7 @@ Item {
         id: dimMotion
         theme: row.theme
         channel: "controls"
+        onSignatureChanged: if (slider && slider.handle && typeof slider.handle.snapFeedback === "function") slider.handle.snapFeedback()
     }
     property bool syncingValue: false
     onValueChanged: reconcile()
@@ -122,6 +123,8 @@ Item {
             to: row.maximum
             stepSize: row.increment
             snapMode: Slider.SnapAlways
+            padding: 0 // One coordinate space for the input, rail and thumb.
+            leftInset: 0; rightInset: 0; topInset: 0; bottomInset: 0
             focusPolicy: Qt.StrongFocus
             Accessible.name: row.title
             Accessible.description: row.valueLabel(value) + ", " + row.valueLabel(row.minimum)
@@ -184,39 +187,110 @@ Item {
                     border.color: row.theme.berry
                 }
                 Rectangle {
+                    objectName: row.keyName + "Rail"
                     anchors.verticalCenter: parent.verticalCenter
-                    width: parent.width
+                    x: slider.handle ? slider.handle.width / 2 : 0
+                    width: Math.max(0, slider.width - 2 * x)
                     height: 6
-                    radius: 3
+                    radius: Math.min(3, width / 2)
                     color: row.theme.tint
                     Rectangle {
-                        width: slider.visualPosition * parent.width
+                        objectName: row.keyName + "Fill"
+                        x: slider.mirrored ? parent.width - width : 0
+                        width: slider.position * parent.width
                         height: parent.height
-                        radius: 3
+                        radius: Math.min(3, width / 2)
                         color: row.theme.berry
                     }
                 }
             }
-            handle: Rectangle {
-                x: slider.visualPosition * (slider.availableWidth - width)
+            // The native Slider computes pointer position using handle.width.
+            // Keep that geometry independent of focus, pressure and the recipe.
+            handle: Item {
+                id: handlePlane
+                objectName: row.keyName + "Handle"
+                x: slider.visualPosition * Math.max(0, slider.availableWidth - width)
                 y: (slider.height - height) / 2
-                width: slider.pressed || slider.visualFocus ? 26 : 22
-                height: width
-                // The knob swells under the finger instead of snapping; the
-                // slider's input area is unchanged.
-                Behavior on width {
-                    enabled: dimMotion.spatial
+                width: Math.max(0, Math.min(28, slider.availableWidth))
+                height: 28
+                Accessible.ignored: true
+                readonly property bool contacted: slider.pressed && slider.pointerArmed && row.enabled && row.visible
+                readonly property bool animateFeedback: dimMotion.spatial && row.enabled && row.visible
+                readonly property real targetPressure: animateFeedback && contacted ? 1 : 0
+                property real pressure: targetPressure
+                property bool snapping: false
+                function snapFeedback() {
+                    snapping = true;
+                    pressure = Qt.binding(() => handlePlane.targetPressure);
+                    snapping = false;
+                }
+                onAnimateFeedbackChanged: snapFeedback()
+                // An aerated, resilient silhouette: flatten under contact,
+                // recover on release, preserve projected area as an artistic
+                // approximation (not a measured material simulation).
+                function foamScale(pressure, stretch) {
+                    const p = Number.isFinite(pressure) ? Math.max(-0.25, Math.min(1, pressure)) : 0;
+                    const s = Number.isFinite(stretch) ? Math.max(0, Math.min(0.20, stretch * 5)) : 0;
+                    return 1 + p * s;
+                }
+                readonly property real scaleX: animateFeedback ? foamScale(pressure, dimMotion.stretch) : 1
+                readonly property real scaleY: 1 / scaleX
+                Behavior on pressure {
+                    id: pressureBehavior
+                    enabled: handlePlane.animateFeedback && !handlePlane.snapping
                     NumberAnimation {
-                        duration: dimMotion.duration("press")
-                        easing.type: dimMotion.easing("settle")
-                        easing.bezierCurve: dimMotion.bezierCurve("settle")
-                        easing.overshoot: dimMotion.overshoot
+                        duration: dimMotion.duration(pressureBehavior.targetValue > 0 ? "press" : "release")
+                        easing.type: dimMotion.easing(pressureBehavior.targetValue > 0 ? "press" : "release")
+                        easing.bezierCurve: dimMotion.bezierCurve(pressureBehavior.targetValue > 0 ? "press" : "release")
                     }
                 }
-                radius: width / 2
-                color: row.theme.berry
-                border.width: 4
-                border.color: row.theme.card
+                Rectangle {
+                    id: foamFace
+                    Accessible.ignored: true
+                    objectName: row.keyName + "FoamFace"
+                    anchors.centerIn: parent
+                    width: Math.min(22, parent.width / 1.2)
+                    height: width
+                    radius: width / 2
+                    color: handlePlane.contacted ? row.theme.pressedStrong || row.theme.berry : row.theme.berry
+                    border.width: Math.min(4, width / 3)
+                    border.color: row.theme.card
+                    antialiasing: true
+                    transform: Scale {
+                        origin.x: foamFace.width / 2
+                        origin.y: foamFace.height / 2
+                        xScale: handlePlane.scaleX
+                        yScale: handlePlane.scaleY
+                    }
+                    // The outer rim catches soft light; the semantic accent
+                    // at its centre remains unchanged by decorative lighting.
+                    Rectangle {
+                        id: foamRim
+                        Accessible.ignored: true
+                        objectName: row.keyName + "FoamRim"
+                        anchors.fill: parent
+                        radius: parent.radius
+                        visible: row.theme.highContrast !== true && row.theme.reduceTransparency !== true
+                            && (row.theme.effectiveGraphicsQuality || row.theme.graphicsQuality) !== "simple"
+                            && (gloss > 0 || grain > 0) && width >= 12
+                        readonly property real gloss: typeof row.theme.glossStrength === "number"
+                            ? Math.max(0, Math.min(1, row.theme.glossStrength / 100)) : 0.6
+                        readonly property real grain: typeof row.theme.textureStrength === "number"
+                            ? Math.max(0, Math.min(1, row.theme.textureStrength / 100)) : 0.45
+                        gradient: Gradient {
+                            GradientStop { position: 0; color: Qt.rgba(1, 1, 1, 0.48 * foamRim.gloss) }
+                            GradientStop { position: 0.5; color: "transparent" }
+                            GradientStop { position: 1; color: Qt.rgba(0, 0, 0, 0.20 * foamRim.grain) }
+                        }
+                        Rectangle {
+                            anchors.fill: parent
+                            anchors.margins: foamFace.border.width
+                            radius: width / 2
+                            color: foamFace.color
+                            antialiasing: true
+                        }
+                    }
+                }
             }
         }
         Text {
