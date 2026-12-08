@@ -215,23 +215,45 @@ fn shares_edge(a: Rect, b: Rect) -> bool {
 /// Grow from the focused snap. Try the topmost eligible window first on each
 /// pass, since a newly connected neighbor can make another window eligible.
 pub fn connected_members<T: Clone + Eq>(anchor: &T, candidates: &[(&T, Rect)]) -> Vec<T> {
-    let Some(seed) = candidates.iter().find(|(item, _)| *item == anchor) else {
+    let Some(seed) = candidates.iter().position(|(item, _)| *item == anchor) else {
         return Vec::new();
     };
+    // Each candidate's eligibility changes monotonically as the group grows:
+    // touching any chosen rectangle connects it, overlapping any chosen
+    // rectangle (or sharing its identity) permanently excludes it.
+    // Cache the evaluated prefix; candidates below the first eligible row
+    // need not be visited until a later pass.
+    let mut status = vec![(0usize, false, false); candidates.len()];
     let mut chosen = vec![seed];
     while chosen.len() < MAX_MEMBERS {
-        let next = candidates.iter().find(|(item, rect)| {
-            !chosen.iter().any(|(other, _)| other == item)
-                && chosen.iter().any(|(_, other)| shares_edge(*other, *rect))
-                && !chosen.iter().any(|(_, other)| overlaps(*other, *rect))
-        });
-        let Some(next) = next else { break };
-        chosen.push(next);
+        let next = candidates.iter().zip(&mut status).position(
+            |((item, rect), (checked, connected, blocked))| {
+                if *blocked {
+                    return false;
+                }
+                for &member in &chosen[*checked..] {
+                    let (selected, geometry) = candidates[member];
+                    if *item == selected || overlaps(geometry, *rect) {
+                        *blocked = true;
+                        return false;
+                    }
+                    if !*connected {
+                        *connected = shares_edge(geometry, *rect);
+                    }
+                }
+                *checked = chosen.len();
+                *connected
+            },
+        );
+        // First eligible index is still the topmost candidate, including one
+        // that only became connected through the most recent addition.
+        let Some(index) = next else { break; };
+        chosen.push(index);
     }
     if chosen.len() < 2 {
         return Vec::new();
     }
-    chosen.into_iter().map(|(item, _)| (*item).clone()).collect()
+    chosen.into_iter().map(|index| (*candidates[index].0).clone()).collect()
 }
 
 #[cfg(test)]
@@ -250,6 +272,57 @@ mod tests {
         assert_eq!(connected_members(&1, &candidates), vec![1, 2, 5]);
         assert!(connected_members(&4, &candidates).is_empty());
         assert!(connected_members(&99, &candidates).is_empty());
+    }
+
+    fn reference_connected_members<T: Clone + Eq>(anchor: &T, candidates: &[(&T, Rect)]) -> Vec<T> {
+        let Some(seed) = candidates.iter().find(|(item, _)| *item == anchor) else {
+            return Vec::new();
+        };
+        let mut chosen = vec![seed];
+        while chosen.len() < MAX_MEMBERS {
+            let next = candidates.iter().find(|(item, rect)| {
+                !chosen.iter().any(|(other, _)| other == item)
+                    && chosen.iter().any(|(_, other)| shares_edge(*other, *rect))
+                    && !chosen.iter().any(|(_, other)| overlaps(*other, *rect))
+            });
+            let Some(next) = next else { break };
+            chosen.push(next);
+        }
+        if chosen.len() < 2 {
+            return Vec::new();
+        }
+        chosen.into_iter().map(|(item, _)| (*item).clone()).collect()
+    }
+
+    #[test]
+    fn incremental_connectivity_matches_previous_selection_order() {
+        let rect = |x, y, width, height| Rect::new((x, y).into(), (width, height).into());
+        let ids: Vec<_> = (0..40).collect();
+        let mut seed = 0x31b9_514du32;
+        let mut random = |n: u32| {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            (seed % n) as i32
+        };
+        for case in 0..1000 {
+            let mut candidates = Vec::new();
+            let count = 1 + random(100);
+            for index in 0..count {
+                // Duplicate identities, overlapping rectangles, zero-size
+                // geometry, negative coordinates, and many disconnected rows.
+                let item = &ids[if index == 0 { 0 } else { random(40) as usize }];
+                candidates.push((item, rect(
+                    (random(13) - 6) * 10, (random(13) - 6) * 10,
+                    random(5) * 10, random(5) * 10)));
+            }
+            assert_eq!(connected_members(&0, &candidates),
+                reference_connected_members(&0, &candidates), "case {case}");
+        }
+        // More than MAX_MEMBERS with the next connected row near the end.
+        let candidates: Vec<_> = ids.iter().rev().map(|id| {
+            (id, rect(*id * 10, -20, 10, 20))
+        }).collect();
+        assert_eq!(connected_members(&0, &candidates), (0..32).collect::<Vec<_>>());
+        assert_eq!(connected_members(&0, &candidates), reference_connected_members(&0, &candidates));
     }
 
     #[test]
