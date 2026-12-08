@@ -5,6 +5,79 @@ from pathlib import Path
 from apps.native.core import calculate, theme_snapshot, FLAVOURS, contrast, shell_preferences, shader_pack_ready, material_opacity, on_battery, effective_graphics_quality, accessible_palette
 
 
+class NativeBatteryPolicyTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+
+    def supply(self, name, **properties):
+        entry = self.root / name
+        entry.mkdir()
+        for key, value in properties.items():
+            (entry / key).write_text(value + '\n', encoding='ascii')
+        return entry
+
+    def test_peripheral_battery_does_not_simplify_desktop_graphics(self):
+        self.supply('mouse', type='Battery', scope='Device', status='Discharging', present='1')
+        # Some peripheral drivers do not expose status at all.
+        self.supply('keyboard', type='Battery', scope='Device')
+        self.supply('AC', type='Mains', online='1')
+        self.assertFalse(on_battery(self.root))
+        self.assertEqual(effective_graphics_quality('detail', True, on_battery(self.root)), 'detail')
+
+    def test_absent_system_battery_is_not_a_power_source(self):
+        self.supply('BAT0', type='Battery', scope='System', present='0')
+        self.assertFalse(on_battery(self.root))
+        self.supply('BAT1', type='Battery', scope='System', present='1', status='Charging')
+        self.assertFalse(on_battery(self.root))
+
+    def test_real_system_discharge_still_simplifies(self):
+        self.supply('mouse', type='Battery', scope='Device', status='Full')
+        first = self.supply('BAT0', type='Battery', scope='System', present='1', status='Charging')
+        second = self.supply('BAT1', type='Battery', scope='System', present='1', status='Discharging')
+        self.assertTrue(on_battery(self.root))
+        self.assertEqual(effective_graphics_quality('detail', True, on_battery(self.root)), 'simple')
+        self.assertEqual(effective_graphics_quality('detail', False, on_battery(self.root)), 'detail')
+        (second / 'status').write_text('Full')
+        self.assertFalse(on_battery(self.root))
+        (first / 'status').write_text('Unknown')
+        self.assertTrue(on_battery(self.root))
+
+    def test_legacy_and_unknown_scope_keep_status_fallback(self):
+        battery = self.supply('BAT0', type='Battery', status='Discharging')
+        self.assertTrue(on_battery(self.root))
+        (battery / 'status').write_text('Charging')
+        self.assertFalse(on_battery(self.root))
+        (battery / 'scope').write_text('Unknown')
+        self.assertFalse(on_battery(self.root))
+        (battery / 'present').write_text('0')
+        (battery / 'status').unlink()
+        self.assertFalse(on_battery(self.root))
+        (battery / 'present').write_text('1')
+        self.assertTrue(on_battery(self.root))
+
+    def test_unknown_or_failed_system_observation_remains_conservative(self):
+        from unittest.mock import patch
+        self.assertFalse(on_battery(self.root))
+        self.assertTrue(on_battery(self.root / 'missing'))
+        battery = self.supply('BAT0', type='Battery', scope='System', present='1', status='Full')
+        original = Path.read_text
+        for name in ('type', 'scope', 'present', 'status'):
+            with self.subTest(name=name):
+                def read(path, *args, **kwargs):
+                    if path == battery / name:
+                        raise PermissionError('unreadable fixture')
+                    return original(path, *args, **kwargs)
+                with patch.object(Path, 'read_text', read):
+                    self.assertTrue(on_battery(self.root))
+        (battery / 'present').write_text('invalid')
+        self.assertTrue(on_battery(self.root))
+        (battery / 'present').write_text('1')
+        (battery / 'scope').write_text('invalid')
+        self.assertTrue(on_battery(self.root))
+
+
 class CalculatorTests(unittest.TestCase):
     def test_arithmetic(self):
         for expression, expected in [

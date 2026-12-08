@@ -139,18 +139,36 @@ def shader_pack_ready(directory=None):
         return False
 
 
+def _optional_power_property(entry, name):
+    try:
+        return (entry / name).read_text().strip()
+    except FileNotFoundError:
+        # Older drivers need not expose these optional properties.
+        return None
+
+
 def on_battery(power_root=Path("/sys/class/power_supply")):
-    """Unknown status of an existing battery is treated conservatively."""
+    """Only system batteries affect graphics; unknown state stays conservative."""
     try:
         for entry in power_root.iterdir():
             try:
                 if (entry / "type").read_text().strip() != "Battery":
                     continue
+                scope = _optional_power_property(entry, "scope")
+                if scope == "Device":
+                    continue  # Mouse, keyboard or another peripheral.
+                if scope not in (None, "Unknown", "System"):
+                    return True
+                present = _optional_power_property(entry, "present")
+                if present == "0":
+                    continue  # Empty removable-battery slot.
+                if present not in (None, "1"):
+                    return True
                 if (entry / "status").read_text().strip() not in ("Charging", "Full"):
                     return True
-            except OSError:
+            except (OSError, UnicodeError):
                 return True
-    except OSError:
+    except (OSError, UnicodeError):
         return True
     return False
 
