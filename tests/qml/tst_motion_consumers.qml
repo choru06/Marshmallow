@@ -58,6 +58,9 @@ Item {
             theme.applyOptions(theme.normalized({animationsEnabled: false}));
             button.enabled = true;
             row.current = false;
+            segmented.width = 400;
+            segmented.visible = true;
+            segmented.LayoutMirroring.enabled = false;
             segmented.current = "a";
             level.level = 20;
             mouseMove(root, root.width - 1, root.height - 1);
@@ -369,6 +372,32 @@ Item {
             compare(button.background.transform[1].yScale, 1);
         }
 
+        function test_segment_pose_resizes_and_reverses_without_second_clock() {
+            longRelease();
+            const indicator = part(segmented, "segmentedIndicator");
+            segmented.current = "c";
+            tryVerify(() => segmented.paintedIndex > 0.05 && segmented.paintedIndex < 1.95);
+            const index = segmented.paintedIndex;
+            segmented.width = 300;
+            fuzzyCompare(indicator.x, Math.max(0, Math.min(2,index))*100+4, 0.01);
+            fuzzyCompare(indicator.pose.scaleX * indicator.pose.scaleY, 1, 0.0001);
+            segmented.current = "a";
+            fuzzyCompare(segmented.paintedIndex, index, 0.001);
+            segmented.visible = false;
+            compare(segmented.paintedIndex, 0);
+            wait(100);
+            compare(segmented.paintedIndex, 0);
+            segmented.visible = true;
+            theme.setOption("reducedMotion", true);
+            settleSettings();
+            segmented.current = "c";
+            segmented.LayoutMirroring.childrenInherit = true;
+            segmented.LayoutMirroring.enabled = true;
+            tryCompare(indicator, "mirrored", true);
+            fuzzyCompare(indicator.x, 4, 0.01);
+            fuzzyCompare(indicator.pose.scaleX, 1, 0.0001);
+            segmented.LayoutMirroring.enabled = false;
+        }
         function test_selection_animations_finish_on_recipe_and_accessibility_changes() {
             longRelease();
             const knob = part(row, "motionToggleKnob");

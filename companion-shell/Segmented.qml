@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import "design.js" as Design
+import "SegmentGeometry.js" as Geometry
 
 // One choice out of a few, drawn as a single track instead of separate buttons.
 Rectangle {
@@ -12,6 +13,38 @@ Rectangle {
     property string label: ""
     signal chosen(var value)
     property bool snappingMotion: false
+    property bool paintReady: false
+    property real paintedIndex: 0
+    readonly property bool paintActive: enabled && visible
+        && Window.visibility !== Window.Hidden && Window.visibility !== Window.Minimized
+    readonly property bool indicatorSpatial: paintActive && motion.spatial && theme.highContrast !== true
+    function syncIndicator(immediate) {
+        if (!paintReady) return;
+        const target = Math.max(0, chosenIndex);
+        indicatorMotion.stop();
+        if (immediate || !indicatorSpatial || chosenIndex < 0 || !motion.duration("settle"))
+            paintedIndex = target;
+        else if (Math.abs(paintedIndex - target) > 0.000001) {
+            indicatorMotion.to = target;
+            indicatorMotion.start();
+        } else paintedIndex = target;
+    }
+    onIndicatorSpatialChanged: {
+        syncIndicator(true);
+        if (paintReady && !indicatorSpatial) {
+            snappingMotion = true;
+            for (let i=0; i<choices.count; ++i) choices.itemAt(i)?.snapColor();
+            snappingMotion = false;
+        }
+    }
+    onOptionsChanged: if (paintReady) { syncIndicator(true); focusUpdate.restart(); }
+    Component.onCompleted: { paintReady = true; syncIndicator(true); }
+    NumberAnimation {
+        id: indicatorMotion
+        target: track; property: "paintedIndex"
+        duration: motion.duration("settle")
+        easing.bezierCurve: motion.bezierCurve("settle")
+    }
     MotionStyle {
         id: motion
         theme: track.theme
@@ -19,9 +52,7 @@ Rectangle {
         onSignatureChanged: {
             if (!indicator || !choices) return;
             track.snappingMotion = true;
-            indicator.x = Qt.binding(() => indicator.targetX);
-            stretchPaint.xScale = Qt.binding(() => stretchPaint.targetXScale);
-            stretchPaint.yScale = Qt.binding(() => stretchPaint.targetYScale);
+            track.syncIndicator(true);
             for (let index = 0; index < choices.count; ++index) choices.itemAt(index)?.snapColor();
             track.snappingMotion = false;
         }
@@ -54,10 +85,11 @@ Rectangle {
     // changes read current through the delegates' focusPolicy and must not
     // run inside that binding. Direct user navigation already focuses the
     // destination in chooseIndex().
-    onChosenIndexChanged: Qt.callLater(syncChoiceFocus)
+    onChosenIndexChanged: if (paintReady) { syncIndicator(false); focusUpdate.restart(); }
+    Timer { id: focusUpdate; interval: 0; onTriggered: track.syncChoiceFocus() }
     function syncChoiceFocus() {
         if (!choices || !visible || !enabled) return;
-        const selected = choices.itemAt(chosenIndex);
+        const selected = choices.itemAt(Math.max(0, chosenIndex));
         if (!selected) return;
         for (let index = 0; index < choices.count; ++index) {
             const previous = choices.itemAt(index);
@@ -68,8 +100,9 @@ Rectangle {
         }
     }
     function chooseIndex(index) {
-        if (!enabled || options.length === 0) return;
-        const next = (index + options.length) % options.length;
+        if (!enabled || !visible || options.length === 0) return;
+        const next = Geometry.wrap(index, options.length);
+        if (next < 0) return;
         const button = choices.itemAt(next);
         if (!button) return;
         button.forceActiveFocus(Qt.TabFocusReason);
@@ -79,51 +112,32 @@ Rectangle {
         id: indicator
         objectName: "segmentedIndicator"
         visible: track.chosenIndex >= 0
-        readonly property real targetX: (optionsRow.effectiveLayoutDirection === Qt.RightToLeft
-            ? track.options.length - 1 - Math.max(0, track.chosenIndex)
-            : Math.max(0, track.chosenIndex)) * track.slot + 4
-        x: targetX
+        readonly property bool mirrored: optionsRow.effectiveLayoutDirection === Qt.RightToLeft
+        readonly property real targetX: Geometry.pose(track.chosenIndex, track.options.length, track.width, 0, mirrored).x
+        readonly property var pose: Geometry.pose(track.paintedIndex, track.options.length, track.width,
+            track.indicatorSpatial ? motion.stretch : 0, mirrored)
+        x: pose.x
         y: 4
         width: Math.max(0, track.slot - 8)
         height: Math.max(0, track.height - 8)
         radius: height / 2
         color: track.theme.tint
         transform: [
-            // The pill stretches a touch while it travels and settles back on
-            // arrival. Only the painted surface deforms; the options keep
-            // their input area.
+            // Area-preserving affine deformation; no independent scale clock.
             Scale {
-                id: stretchPaint
                 origin.x: indicator.width / 2
                 origin.y: indicator.height / 2
-                readonly property real targetXScale: motion.spatial && indicatorMotion.running ? 1.06 : 1
-                readonly property real targetYScale: motion.spatial && indicatorMotion.running ? 0.95 : 1
-                xScale: targetXScale
-                yScale: targetYScale
-                Behavior on xScale {
-                    enabled: motion.spatial && !track.snappingMotion
-                    NumberAnimation { duration: motion.duration("press"); easing.type: Easing.OutCubic }
-                }
-                Behavior on yScale {
-                    enabled: motion.spatial && !track.snappingMotion
-                    NumberAnimation { duration: motion.duration("press"); easing.type: Easing.OutCubic }
-                }
+                xScale: indicator.pose.scaleX
+                yScale: indicator.pose.scaleY
             },
             Translate {
                 x: track.chosenItem ? track.chosenItem.pullOffset.x : 0
                 y: track.chosenItem ? track.chosenItem.pullOffset.y : 0
             }
         ]
-        Behavior on x {
-            enabled: motion.spatial && !track.snappingMotion
-            NumberAnimation {
-                id: indicatorMotion
-                duration: motion.duration("settle")
-                easing.type: motion.easing("settle")
-                easing.bezierCurve: motion.bezierCurve("settle")
-                easing.overshoot: motion.overshoot
-            }
-        }
+        Accessible.ignored: true
+        border.width: track.theme.highContrast === true ? 2 : 0
+        border.color: track.theme.berry
     }
     Row {
         id: optionsRow
@@ -153,11 +167,24 @@ Rectangle {
                 Accessible.checked: on
                 Accessible.onToggleAction: if (option.enabled && !option.on) track.chosen(option.modelData[0])
                 onClicked: if (!on) track.chosen(modelData[0])
-                Keys.onRightPressed: track.chooseIndex(index + (mirrored ? -1 : 1))
-                Keys.onLeftPressed: track.chooseIndex(index + (mirrored ? 1 : -1))
-                Keys.onDownPressed: track.chooseIndex(index + 1)
-                Keys.onUpPressed: track.chooseIndex(index - 1)
+                Keys.onRightPressed: event => {
+                    if ((event.modifiers & ~Qt.KeypadModifier) !== Qt.NoModifier) { event.accepted = false; return; }
+                    track.chooseIndex(index + (indicator.mirrored ? -1 : 1));
+                }
+                Keys.onLeftPressed: event => {
+                    if ((event.modifiers & ~Qt.KeypadModifier) !== Qt.NoModifier) { event.accepted = false; return; }
+                    track.chooseIndex(index + (indicator.mirrored ? 1 : -1));
+                }
+                Keys.onDownPressed: event => {
+                    if ((event.modifiers & ~Qt.KeypadModifier) !== Qt.NoModifier) { event.accepted = false; return; }
+                    track.chooseIndex(index + 1);
+                }
+                Keys.onUpPressed: event => {
+                    if ((event.modifiers & ~Qt.KeypadModifier) !== Qt.NoModifier) { event.accepted = false; return; }
+                    track.chooseIndex(index + -1);
+                }
                 Keys.onPressed: event => {
+                    if ((event.modifiers & ~Qt.KeypadModifier) !== Qt.NoModifier) { event.accepted = false; return; }
                     if (event.key === Qt.Key_Home || event.key === Qt.Key_End) {
                         track.chooseIndex(event.key === Qt.Key_Home ? 0 : track.options.length - 1);
                         event.accepted = true;
@@ -180,7 +207,7 @@ Rectangle {
                             : Qt.rgba(track.theme.hover.r, track.theme.hover.g, track.theme.hover.b, 0)
                         color: targetColor
                         Behavior on color {
-                            enabled: motion.enabled && !track.snappingMotion
+                            enabled: motion.enabled && !track.snappingMotion && track.theme.highContrast !== true && track.paintActive
                             ColorAnimation { duration: motion.duration((option.pressed || option.down || pull.tracking) ? "press" : "fade") }
                         }
                     }
