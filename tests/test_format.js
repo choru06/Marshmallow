@@ -136,3 +136,26 @@ test('storage navigation only accepts the observed row identity and rejects malf
     assert.equal(format.storageBreakdown({rows:[{...row,openToken:"bad"}],partial:false,scanned:1}),null);
     assert.equal(format.storageOpenTarget(null,row),null);
 });
+
+test('media remaining time rounds up and never invents a length', () => {
+    assert.equal(format.mediaRemainingSeconds(80,185),105);
+    assert.equal(format.mediaRemainingSeconds(184.8,185),1);
+    assert.equal(format.mediaRemainingSeconds(185,185),0);
+    assert.equal(format.mediaRemainingSeconds(999,185),0);
+    assert.equal(format.mediaRemainingSeconds(-3,185),185);
+    for(const bad of [0,-1,NaN,Infinity,undefined,null,'60'])
+        assert.equal(format.mediaRemainingSeconds(10,bad),null);
+    for(const bad of [NaN,Infinity,undefined,null,'10'])
+        assert.equal(format.mediaRemainingSeconds(bad,185),null);
+});
+test('remaining media time uses the same hour field and Korean spoken units', () => {
+    assert.equal(format.mediaRemaining(300,3725),'0:57:05');
+    assert.equal(format.mediaRemaining(80,185),'01:45');
+    assert.equal(format.mediaRemaining(184.9,185),'00:01');
+    assert.equal(format.mediaRemaining(185,185),'00:00');
+    assert.equal(format.mediaRemaining(90,0),'');
+    assert.equal(format.spokenRemaining(300,3725),'57분 5초 남음');
+    assert.equal(format.spokenRemaining(184.9,185),'1초 남음');
+    assert.equal(format.spokenRemaining(185,185),'0초 남음');
+    assert.equal(format.spokenRemaining(90,0),'');
+});

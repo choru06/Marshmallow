@@ -35,6 +35,21 @@ function mediaLength(seconds) {
     return knownLength(seconds) ? hms(wholeSeconds(seconds)) : "--:--";
 }
 
+// Remaining media time is a countdown in the media timeline, not a
+// prediction of real-world finishing time (playback rate can vary).
+function mediaRemainingSeconds(position, length) {
+    if (!knownLength(length) || typeof position !== "number" || !isFinite(position)) return null;
+    return Math.ceil(Math.max(0, length - Math.max(0, position)));
+}
+function mediaRemaining(position, length) {
+    const seconds = mediaRemainingSeconds(position, length);
+    return seconds === null ? "" : hms(seconds, Math.floor(length) >= 3600);
+}
+function spokenRemaining(position, length) {
+    const seconds = mediaRemainingSeconds(position, length);
+    return seconds === null ? "" : spokenElapsed(seconds) + " 남음";
+}
+
 // Media time read aloud: "1시간 2분 5초", "3분", "0초".
 function spokenElapsed(seconds) {
     var total = wholeSeconds(seconds), parts = [];
