@@ -25,6 +25,8 @@ def publish_new_file(path):
         temporary = ".mallow-notes-" + uuid.uuid4().hex
         fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
                      0o600, dir_fd=directory)
+        published = False
+        cleanup_error = None
         try:
             try:
                 # Keep the written inode pinned until the published name is
@@ -35,12 +37,26 @@ def publish_new_file(path):
                     written = _read_stamp(os.fstat(fd))
                     os.fsync(target.fileno())
                 _check_destination_directory(path, directory)
-                if _read_stamp(os.fstat(fd)) != written:
+                if (_read_stamp(os.fstat(fd)) != written
+                        or _read_stamp(os.stat(temporary, dir_fd=directory, follow_symlinks=False)) != written):
                     raise OSError(errno.ESTALE, os.strerror(errno.ESTALE), path)
-                os.link(temporary, path.name, src_dir_fd=directory, dst_dir_fd=directory,
-                        follow_symlinks=False)
+                # Linux linkat with AT_SYMLINK_FOLLOW publishes the pinned
+                # inode, not a potentially replaced staging pathname.
+                os.link(f'/proc/self/fd/{fd}', path.name, dst_dir_fd=directory,
+                        follow_symlinks=True)
+                published = True
             finally:
-                os.unlink(temporary, dir_fd=directory)
+                try:
+                    # Link/unlink changes ctime. Compare identity, not the
+                    # pre-publication content stamp, before removing our name.
+                    named = os.stat(temporary, dir_fd=directory, follow_symlinks=False)
+                    if not os.path.samestat(os.fstat(fd), named):
+                        raise OSError(errno.ESTALE, os.strerror(errno.ESTALE), path)
+                    os.unlink(temporary, dir_fd=directory)
+                except OSError as exc:
+                    if not published:
+                        raise
+                    cleanup_error = exc
             # File fsync alone does not persist the new directory entry. Sync
             # after publishing and removing the temporary name, on the same fd.
             try:
@@ -48,13 +64,15 @@ def publish_new_file(path):
                 # content metadata across publication, then compare the full
                 # stamp during the directory sync, including ctime.
                 linked = _read_stamp(os.fstat(fd))
+                os.fsync(directory)
                 if linked[:4] != written[:4]:
                     raise OSError(errno.ESTALE, os.strerror(errno.ESTALE), path)
-                os.fsync(directory)
                 _check_destination_directory(path, directory)
-                published = os.stat(path.name, dir_fd=directory, follow_symlinks=False)
-                if _read_stamp(published) != linked:
+                published_info = os.stat(path.name, dir_fd=directory, follow_symlinks=False)
+                if _read_stamp(published_info) != linked:
                     raise OSError(errno.ESTALE, os.strerror(errno.ESTALE), path)
+                if cleanup_error is not None:
+                    raise cleanup_error
             except OSError as exc:
                 # Publication already happened. Never remove the completed file
                 # or claim a durable export when the filesystem cannot confirm it.
