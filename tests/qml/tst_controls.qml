@@ -314,6 +314,71 @@ Item {
             fresh.visible = false;
             verify(!check.startCheck());
         }
+        function test_network_summary_copy_excludes_addresses_and_waits_for_current_results() {
+            scene.standaloneMode = true;
+            scene.device = null;
+            const fresh = createTemporaryObject(freshControlsFactory, root, {width: 300});
+            verify(fresh !== null);
+            const card = findChild(fresh, "networkInfoCard");
+            const routing = findChild(card, "networkRoutingCard");
+            const check = findChild(card, "networkConnectivityCard");
+            const addressRequest = findChild(card, "networkInfoRequest");
+            const routeRequest = findChild(routing, "networkRoutingRequest");
+            const checkRequest = findChild(check, "networkConnectivityRequest");
+            const button = findChild(card, "networkSummaryCopy");
+            function reply(request, value) {
+                const worker = findChild(request, "bridgeWorker");
+                worker.stdout.text = JSON.stringify(value);
+                worker.stdout.streamFinished();
+                worker.running = false;
+                worker.exited(value.ok ? 0 : 1, 0);
+            }
+            Quickshell.clipboardText = "기존";
+            verify(!card.copySummary());
+            fresh.networkInfoExpanded = true;
+            tryVerify(() => addressRequest.running && routeRequest.running);
+            verify(!card.copySummary());
+            reply(addressRequest, {ok: true, value: {interfaces: [
+                {name: "private-device", linkState: "up", addresses: [
+                    {family: 4, address: "192.0.2.8", prefix: 24},
+                    {family: 6, address: "2001:db8::8", prefix: 64}]},
+                {name: "other-device", linkState: "down", addresses: []}]}});
+            tryVerify(() => card.rows !== null);
+            verify(!card.copySummary());
+            reply(routeRequest, {ok: true, value: {ipv4: [
+                {device: "private-device", gateway: "192.0.2.1", metric: 100},
+                {device: "other-device", gateway: null, metric: null}],
+                ipv6: null, dns: ["127.0.0.53"]}});
+            tryVerify(() => button.visible && button.enabled);
+            verify(button.width >= 48 && button.height >= 48);
+            compare(Quickshell.clipboardText, "기존");
+            verify(fresh.focusControl(button.objectName));
+            keyClick(Qt.Key_Return);
+            let report = Quickshell.clipboardText;
+            verify(report.includes("IPv4 1개"));
+            verify(report.includes("IPv6 1개"));
+            verify(report.includes("링크 연결 안 됨"));
+            verify(report.includes("게이트웨이 1개"));
+            verify(report.includes("직접 연결 1개"));
+            verify(report.includes("IPv6 기본 경로: 확인 불가"));
+            verify(report.includes("시스템 DNS: 1개"));
+            verify(report.includes("연결 검사: 미실행"));
+            for (const secret of ["private-device", "other-device", "192.0.2.8",
+                    "2001:db8::8", "192.0.2.1", "127.0.0.53"])
+                verify(!report.includes(secret), secret);
+            verify(check.startCheck());
+            verify(!card.copySummary());
+            compare(Quickshell.clipboardText, report);
+            reply(checkRequest, {ok: true, value: {connectivity: "portal", resolution: "unresolved"}});
+            tryVerify(() => button.enabled);
+            verify(card.copySummary());
+            report = Quickshell.clipboardText;
+            verify(report.includes("로그인 필요"));
+            verify(report.includes("이름 해석 · 확인 실패"));
+            fresh.networkInfoExpanded = false;
+            verify(!card.copySummary());
+            compare(Quickshell.clipboardText, report);
+        }
         function test_recent_folder_favorite_uses_existing_writer_and_keeps_list_open() {
             tryCompare(config,"settingsLoaded",true);
             const store = findChild(config,"settingsStore");
