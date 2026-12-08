@@ -29,6 +29,8 @@ REQUIRED = COMPAT_RUNTIME | frozenset({
     'apps/native/qml/VideoReview.js',
     'apps/native/reader_core.py', 'apps/native/reader_host.py', 'apps/native/reader_network.py',
     'apps/native/reader_opml.py', 'apps/native/qml/Reader.qml', 'apps/native/qml/ReaderArticle.qml',
+    'apps/native/board_core.py', 'apps/native/board_host.py',
+    'apps/native/qml/ReferenceBoard.qml', 'apps/native/qml/ReferenceCard.qml',
     'apps/native/notes_files.py', 'apps/native/notes_store.py',
     'apps/native/task_launcher.py', 'apps/native/processes.py', 'apps/native/process_stop.py',
     'apps/native/archive_catalog.py', 'apps/native/archive_fs.py',

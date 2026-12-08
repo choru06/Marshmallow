@@ -8,9 +8,10 @@ sys.dont_write_bytecode = True
 from .native_package import installed_bundle_guard
 
 MULTIMEDIA_RUNTIME = ("PySide6.QtMultimedia", "PySide6-Addons==6.12.1")
-MEDIA_RUNTIME = {
+OPTIONAL_RUNTIME = {
     "video": (MULTIMEDIA_RUNTIME,),
     "music": (MULTIMEDIA_RUNTIME, ("mutagen", "mutagen==1.47.0"), ("PIL.Image", "Pillow==12.3.0")),
+    "reference": (("PIL.Image", "Pillow==12.3.0"),),
 }
 
 
@@ -29,7 +30,7 @@ def _main_locked(argv):
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("app", choices=("calculator", "gallery", "notes", "processes", "files", "compat",
-                                                "calendar", "tasks", "video", "music", "reader", "archive"))
+                                                "calendar", "tasks", "video", "music", "reader", "archive", "reference"))
     parser.add_argument("--flavour", choices=FLAVOURS)
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--dark", action="store_true")
@@ -46,12 +47,13 @@ def _main_locked(argv):
         if options.app != "compat" or not ID.fullmatch(options.app_id):
             parser.error("--app-id는 호환 앱 센터의 등록 ID 전용입니다.")
     if options.check_runtime:
-        if options.app in ("calendar", "tasks", "music", "reader"):
+        if options.app in ("calendar", "tasks", "music", "reader", "reference"):
             from tempfile import TemporaryDirectory
             with TemporaryDirectory(prefix="mallow-native-check-") as tmp:
-                return _run(options, **{options.app + "_path": Path(tmp) / "private/store.sqlite3"})
+                path_option = "board_path" if options.app == "reference" else options.app + "_path"
+                return _run(options, **{path_option: Path(tmp) / "private/store.sqlite3"})
         if options.app not in ("processes", "video", "archive"):
-            parser.error("--check-runtime은 작업 관리자, 캘린더, 할 일, 동영상, 음악, 리더, 압축 앱에서 지원합니다.")
+            parser.error("--check-runtime은 작업 관리자, 캘린더, 할 일, 동영상, 음악, 리더, 압축, 레퍼런스 앱에서 지원합니다.")
     return _run(options)
 
 
@@ -64,7 +66,7 @@ def _run(options, **app_options):
     except ImportError as error:
         print("PySide6 Qt Quick 런타임을 확인하세요: " + str(error), file=sys.stderr)
         return 1
-    for module, package in MEDIA_RUNTIME.get(options.app, ()):
+    for module, package in OPTIONAL_RUNTIME.get(options.app, ()):
         try:
             import_module(module)
         except (ImportError, OSError):
@@ -98,6 +100,7 @@ def _run(options, **app_options):
         if options.check_runtime and (
             (options.app == "music" and not host.musicAvailable)
             or (options.app == "reader" and not host.readerAvailable)
+            or (options.app == "reference" and not host.boardAvailable)
         ):
             print(f"{options.app}: 저장소를 열지 못했습니다.", file=sys.stderr)
             return 1
