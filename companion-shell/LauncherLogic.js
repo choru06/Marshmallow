@@ -635,21 +635,28 @@ function matchesWindow(row, text) {
     if (query === "") return true;
     const caption = normalized(row.title);
     const name = normalized(caption + " " + (row.appId || "") + " " + (row.icon || ""));
-    const compactCaption = caption.replace(/\s+/g, "");
-    const captionInitials = initials(caption);
-    // Do not redo the title's keyboard conversion for each search word.
-    const captionKeys = caption.split(/\s+/).map(word => keyboardText(word)).filter(Boolean);
+    // Most title/app ID matches need no Hangul-specific work. Compute each
+    // fallback lazily, at most once per row even for a multi-term query.
+    let compactCaption, captionInitials, captionKeys;
     function matchesTerm(term) {
         if (name.includes(term)) return true;
         const compact = term.replace(/\s+/g, "");
-        if (isInitialsQuery(term) && captionInitials.includes(compact)) return true;
+        if (isInitialsQuery(term)) {
+            if (captionInitials === undefined) captionInitials = initials(caption);
+            if (captionInitials.includes(compact)) return true;
+        }
         // Allow omitted Hangul spacing without broadening one- or
         // two-character guesses or joining words across punctuation.
-        if (term.length >= 3 && /^[가-힣]+$/.test(term) && compactCaption.includes(term)) return true;
+        if (term.length >= 3 && /^[가-힣]+$/.test(term)) {
+            if (compactCaption === undefined) compactCaption = caption.replace(/\s+/g, "");
+            if (compactCaption.includes(term)) return true;
+        }
         const keys = keyboardText(term);
         if (keys.length >= 2 && name.includes(keys)) return true;
         // Preserve the short-query guard for Latin keys typed for Hangul.
         if (compact.length < 2 || !/^[a-z]+$/.test(compact)) return false;
+        if (captionKeys === undefined)
+            captionKeys = caption.split(/\s+/).map(word => keyboardText(word)).filter(Boolean);
         return captionKeys.some(wordKeys => wordKeys.startsWith(compact)
             || (compact.length >= 3 && wordKeys.includes(compact)));
     }
