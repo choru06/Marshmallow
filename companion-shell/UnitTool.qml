@@ -3,6 +3,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
 import "ToolMath.js" as MathTools
+import "Accessibility.js" as A11y
 
 ToolPage {
     id: tool
@@ -139,8 +140,7 @@ ToolPage {
         Layout.fillWidth: true
         text: tool.comparisonOpen ? "단위 비교 접기" : "모든 단위 비교"
         accent: tool.comparisonOpen
-        Accessible.expandable: true
-        Accessible.expanded: tool.comparisonOpen
+        Component.onCompleted: A11y.bindDisclosure(Accessible, () => tool.comparisonOpen)
         onClicked: tool.comparisonOpen = !tool.comparisonOpen
     }
     ToolLabel {
