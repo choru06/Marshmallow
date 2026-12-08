@@ -53,6 +53,15 @@ fn track_host_button(pressed: &mut Vec<u32>, button: u32, state: ButtonState) ->
     track_host_press(pressed, button, state == ButtonState::Pressed)
 }
 
+// Use the same release/cancellation boundary for both loss of host focus
+// and loss of a drawable output. The guest must not retain stale presses.
+fn recover_host_presses(state: &mut State, keys: &mut Vec<Keycode>, buttons: &mut Vec<u32>) {
+    let time = std::time::Duration::from(state.clock.now()).as_millis() as u32;
+    state.recover_host_input(keys, buttons, time);
+    keys.clear();
+    buttons.clear();
+}
+
 fn drawable_size(size: Size<i32, Physical>, scale: f64) -> bool {
     drawable_dimensions(size.w, size.h, scale)
 }
@@ -201,8 +210,11 @@ pub fn register(state: &mut State, event_loop: WinitEventLoop, handle: &LoopHand
                 let was_drawable = backend.drawable;
                 backend.drawable = drawable_size(size, scale_factor);
                 if !backend.drawable {
-                    // No visible gallery while the host is minimized.
-                    state.close_overview();
+                    // A non-drawable host cannot safely receive a guest
+                    // interaction. Resize may precede or replace Focus(false).
+                    if was_drawable {
+                        recover_host_presses(state, &mut host_pressed_keys, &mut host_pressed_buttons);
+                    }
                     // Host minimization/resize may transiently report 0x0.
                     // Keep the last valid logical layout; never advertise an
                     // invalid wl_output mode or spin on an unusable EGL target.
@@ -221,6 +233,11 @@ pub fn register(state: &mut State, event_loop: WinitEventLoop, handle: &LoopHand
                 state.output_layout_changed();
             }
             WinitEvent::Input(event) => {
+                // Do not create new guest presses, gestures or activation
+                // evidence against the retained (now invisible) layout.
+                if !matches!(&state.backend, Backend::Winit(backend) if backend.drawable) {
+                    return;
+                }
                 match &event {
                     InputEvent::Keyboard { event: key } => {
                         if !track_host_key(&mut host_pressed_keys, key.key_code(), key.state()) {
@@ -248,10 +265,7 @@ pub fn register(state: &mut State, event_loop: WinitEventLoop, handle: &LoopHand
             WinitEvent::Focus(false) => {
                 // Host focus can move while a pointer button, touch contact or
                 // modifier is held. Never depend on the host delivering ups.
-                let time = std::time::Duration::from(state.clock.now()).as_millis() as u32;
-                state.recover_host_input(&host_pressed_keys, &host_pressed_buttons, time);
-                host_pressed_keys.clear();
-                host_pressed_buttons.clear();
+                recover_host_presses(state, &mut host_pressed_keys, &mut host_pressed_buttons);
             }
             WinitEvent::Focus(true) => {}
         })
@@ -312,6 +326,43 @@ mod tests {
         assert!(track_host_button(&mut pressed, 0x110, ButtonState::Pressed));
         assert!(track_host_button(&mut pressed, 0x110, ButtonState::Released));
         assert!(pressed.is_empty());
+    }
+
+    #[test]
+    fn drawable_loss_recovery_releases_real_guest_keys_and_buttons_once() {
+        use crate::test_support::TestServer;
+        let mut server = TestServer::new();
+        let mut client = server.connect();
+        let window = server.window(&mut client, 300, 200);
+        let surface = server.surface(&client, &window.surface);
+        let key = Keycode::new(38);
+        let mut keys = Vec::new();
+        let mut buttons = Vec::new();
+        assert!(track_host_key(&mut keys, key, KeyState::Pressed));
+        server.state.on_key(key, KeyState::Pressed, 1);
+        assert!(track_host_button(&mut buttons, 0x110, ButtonState::Pressed));
+        server.pointer_press(&surface, 0x110);
+        server.roundtrip(&mut client);
+        assert_eq!(client.data.keyboard_keys.len(), 1);
+        assert_eq!(client.data.pointer_buttons.len(), 1);
+
+        super::recover_host_presses(&mut server.state, &mut keys, &mut buttons);
+        server.roundtrip(&mut client);
+        assert!(keys.is_empty() && buttons.is_empty());
+        assert!(server.state.seat.get_keyboard().unwrap().pressed_keys().is_empty());
+        assert!(!server.state.seat.get_pointer().unwrap().is_grabbed());
+        assert_eq!(client.data.keyboard_keys.len(), 2);
+        assert_eq!(client.data.pointer_buttons.len(), 2);
+        // The host may send Focus(false) after the non-drawable resize.
+        super::recover_host_presses(&mut server.state, &mut keys, &mut buttons);
+        server.roundtrip(&mut client);
+        assert_eq!(client.data.keyboard_keys.len(), 2);
+        assert_eq!(client.data.pointer_buttons.len(), 2);
+        assert!(!track_host_key(&mut keys, key, KeyState::Released));
+        assert!(!track_host_button(&mut buttons, 0x110, ButtonState::Released));
+        // A fresh press after the surface returns is not suppressed.
+        assert!(track_host_key(&mut keys, key, KeyState::Pressed));
+        assert!(track_host_button(&mut buttons, 0x110, ButtonState::Pressed));
     }
 
     #[test]

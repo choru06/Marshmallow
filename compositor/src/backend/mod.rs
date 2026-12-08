@@ -15,12 +15,11 @@ use std::{path::Path, time::Duration};
 
 use smithay::{
     backend::renderer::{element::RenderElementStates, gles::GlesRenderbuffer},
-    desktop::utils::send_frames_surface_tree,
     input::pointer::{CursorImageStatus, CursorImageSurfaceData},
     reexports::{
         calloop::LoopHandle,
         pixman::Image, wayland_protocols::wp::presentation_time::server::wp_presentation_feedback,
-        wayland_server::protocol::wl_surface::WlSurface,
+        wayland_server::{protocol::wl_surface::WlSurface, Resource},
     },
     utils::{Logical, Monotonic, Point},
     wayland::{compositor::with_states, presentation::Refresh},
@@ -94,6 +93,9 @@ impl State {
         let CursorImageStatus::Surface(surface) = &self.cursor_status else {
             return None;
         };
+        if !surface.is_alive() {
+            return None;
+        }
         let hotspot = with_states(surface, |states| {
             states
                 .data_map
@@ -133,9 +135,8 @@ impl State {
         };
         let time = Duration::from(self.clock.now());
         let frame_succeeded = result.is_ok();
-        match result {
-            Ok(Some(states)) => self.after_render(&states, time),
-            Ok(None) => {}
+        match &result {
+            Ok(_) => {}
             Err(err) => {
                 warn!(%err, "rendering failed");
                 // A transient EGL/pixman failure must not strand the desktop
@@ -152,9 +153,16 @@ impl State {
 
         // Frame callbacks are due even when nothing was damaged, otherwise
         // clients waiting for one would stall.
-        render::send_frames(&scene!(self, None, None), time);
-        if let Some((surface, _)) = &cursor {
-            send_frames_surface_tree(surface, &self.output, time, None, |_, _| None);
+        {
+            // Reconstruct the same scene for both output attribution and callbacks.
+            // The mutable backend borrow has ended; no client event interleaves.
+            let mut scene = scene!(self, fullscreen.as_ref(),
+                cursor.as_ref().map(|(surface, pos)| (surface, *pos)));
+            scene.dnd_icon = self.dnd_icon.as_ref().map(|icon| (icon, pointer_location));
+            if let Ok(Some(states)) = &result {
+                self.after_render(&scene, states, time);
+            }
+            render::send_frames(&scene, time);
         }
 
         // ext-session-lock: `locked` may only be sent once nothing but the
@@ -177,10 +185,9 @@ impl State {
         render::send_occluded_frames(&scene!(self, None, None), Duration::from(self.clock.now()));
     }
 
-    fn after_render(&self, states: &RenderElementStates, time: Duration) {
-        let scene = scene!(self, None, None);
-        render::update_primary_outputs(&scene, states);
-        let mut feedback = render::take_presentation_feedback(&scene, states);
+    fn after_render(&self, scene: &Scene<'_>, states: &RenderElementStates, time: Duration) {
+        render::update_primary_outputs(scene, states);
+        let mut feedback = render::take_presentation_feedback(scene, states);
         let refresh = self
             .output
             .current_mode()
@@ -212,5 +219,75 @@ impl State {
             Ok(size) => info!(path = %path.display(), width = size.w, height = size.h, "screenshot written"),
             Err(err) => warn!(%err, path = %path.display(), "screenshot failed"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::TestServer;
+
+    #[test]
+    fn visible_cursor_and_drag_icon_get_frame_callbacks_even_without_new_damage() {
+        let mut server = TestServer::new();
+        let mut client = server.connect();
+        let qh = client.queue.handle();
+        let compositor = client.data.compositor.as_ref().unwrap();
+        let cursor = compositor.create_surface(&qh, ());
+        let icon = compositor.create_surface(&qh, ());
+        let buffer = server.buffer(&client, 24, 24);
+        for (surface, tag) in [(&cursor, 1u32), (&icon, 2u32)] {
+            surface.attach(Some(&buffer), 0, 0);
+            surface.damage_buffer(0, 0, 24, 24);
+            surface.frame(&qh, tag);
+            surface.commit();
+        }
+        server.roundtrip(&mut client);
+        let cursor_server = server.surface(&client, &cursor);
+        let icon_server = server.surface(&client, &icon);
+        // Separate the overlays so neither completely occludes the other.
+        with_states(&cursor_server, |states| {
+            states.data_map.insert_if_missing_threadsafe(CursorImageSurfaceData::default);
+            states.data_map.get::<CursorImageSurfaceData>().unwrap().lock().unwrap().hotspot = (32, 0).into();
+        });
+        server.pointer_motion((100.0, 100.0).into());
+        server.state.cursor_status = CursorImageStatus::Surface(cursor_server);
+        server.state.dnd_icon = Some(icon_server);
+        server.state.render_frame();
+        server.roundtrip(&mut client);
+        client.data.overlay_frames.sort_unstable();
+        assert_eq!(client.data.overlay_frames, vec![1, 2]);
+
+        client.data.overlay_frames.clear();
+        for (surface, tag) in [(&cursor, 3u32), (&icon, 4u32)] {
+            surface.frame(&qh, tag);
+            surface.commit();
+        }
+        server.roundtrip(&mut client);
+        server.state.render_frame();
+        server.roundtrip(&mut client);
+        client.data.overlay_frames.sort_unstable();
+        assert_eq!(client.data.overlay_frames, vec![3, 4]);
+
+        server.state.lock = LockState::Locked;
+        client.data.overlay_frames.clear();
+        for (surface, tag) in [(&cursor, 5u32), (&icon, 6u32)] {
+            surface.frame(&qh, tag);
+            surface.commit();
+        }
+        server.roundtrip(&mut client);
+        server.state.render_frame();
+        server.roundtrip(&mut client);
+        assert!(client.data.overlay_frames.is_empty());
+
+        // A disappearing pointer surface must not leave a stale render
+        // reference or old pixels until an unrelated input arrives.
+        server.state.needs_redraw = false;
+        cursor.destroy();
+        icon.destroy();
+        server.roundtrip(&mut client);
+        assert!(server.state.dnd_icon.is_none());
+        assert!(matches!(server.state.cursor_status, CursorImageStatus::Named(_)));
+        assert!(server.state.needs_redraw);
     }
 }

@@ -318,6 +318,7 @@ pub(crate) struct TestClientState {
     pub configures: Vec<(XdgSurface, u32)>,
     toplevel_sizes: Vec<(XdgToplevel, (i32, i32))>,
     syncs: usize,
+    pub overlay_frames: Vec<u32>,
 }
 
 impl Dispatch<WlRegistry, ()> for TestClientState {
@@ -436,6 +437,14 @@ impl Dispatch<WlKeyboard, ()> for TestClientState {
                 state.keyboard_keys.push((serial, key, key_state));
             }
             _ => {}
+        }
+    }
+}
+
+impl Dispatch<WlCallback, u32> for TestClientState {
+    fn event(state: &mut Self, _: &WlCallback, event: wl_callback::Event, tag: &u32, _: &Connection, _: &QueueHandle<Self>) {
+        if let wl_callback::Event::Done { .. } = event {
+            state.overlay_frames.push(*tag);
         }
     }
 }

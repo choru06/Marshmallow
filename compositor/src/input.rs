@@ -93,6 +93,9 @@ impl State {
                 self.assist_touch.forget_orphan(slot);
                 self.discarded_overview_touches.retain(|old| *old != slot);
                 if self.overview.is_some() || !self.overview_touches.is_empty() || !self.overview_buttons.is_empty() {
+                    // A new contact is a different interaction, even if
+                    // no axis event arrives while the contact is held.
+                    self.overview_scroll.reset();
                     if self.overview.is_some() && self.overview_touches.is_empty() && self.overview_buttons.is_empty() {
                         self.overview_touch_press = Some((slot, self.begin_overview_press(location)));
                     } else {
@@ -522,6 +525,7 @@ impl State {
         }
         if self.overview.is_some() || !self.overview_buttons.is_empty() || !self.overview_touches.is_empty() {
             if button_state == ButtonState::Pressed {
+                self.overview_scroll.reset();
                 if self.overview.is_some() && self.overview_buttons.is_empty() && self.overview_touches.is_empty() && button == BTN_LEFT {
                     let location = pointer.current_location();
                     self.overview_pointer_press = Some((button, self.begin_overview_press(location)));

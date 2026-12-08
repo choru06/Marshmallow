@@ -305,6 +305,8 @@ pub fn load_existing(path: &Path) -> Result<Config, ConfigError> {
 }
 
 const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
+const MAX_USER_BINDINGS: usize = 1024;
+const MAX_AUTOSTART_COMMANDS: usize = 128;
 
 fn read_config(path: &Path) -> std::io::Result<String> {
     // Open nonblocking before inspecting the descriptor: a separate metadata
@@ -329,6 +331,9 @@ fn read_config(path: &Path) -> std::io::Result<String> {
 }
 
 pub fn parse(text: &str) -> Result<Config, ConfigError> {
+    if text.len() as u64 > MAX_CONFIG_BYTES {
+        return Err(ConfigError::Toml("config exceeds 1 MiB".into()));
+    }
     let raw: RawConfig = toml::from_str(text).map_err(|err| ConfigError::Toml(err.to_string()))?;
     raw.keyboard.validate()?;
     if raw.window_magnet_distance > 32 {
@@ -349,22 +354,23 @@ pub fn parse(text: &str) -> Result<Config, ConfigError> {
     }
 
     let zones = parse_snap_zones(raw.snap_zones)?;
-    let mut bindings = if raw.default_bindings {
-        default_bindings()
-    } else {
-        Vec::new()
-    };
-    for raw_binding in raw.binding {
-        let binding = parse_binding(&raw_binding, &zones)?;
-        // A user binding replaces any default on the same key combination.
-        bindings.retain(|existing| existing.combo != binding.combo);
-        bindings.push(binding);
+    if raw.binding.len() > MAX_USER_BINDINGS {
+        return Err(ConfigError::Toml(format!("at most {MAX_USER_BINDINGS} user bindings are supported")));
     }
-    let autostart = raw
-        .autostart
-        .into_iter()
-        .filter(|argv| !argv.is_empty())
-        .collect();
+    let defaults = if raw.default_bindings { default_bindings() } else { Vec::new() };
+    // Validate every declaration, even if a later binding overrides it.
+    let user = raw.binding.iter().map(|entry| parse_binding(entry, &zones))
+        .collect::<Result<Vec<_>, _>>()?;
+    let bindings = merge_bindings(defaults.into_iter().chain(user));
+    let autostart: Vec<_> = raw.autostart.into_iter().filter(|argv| !argv.is_empty()).collect();
+    if autostart.len() > MAX_AUTOSTART_COMMANDS {
+        return Err(ConfigError::Toml(format!("at most {MAX_AUTOSTART_COMMANDS} autostart commands are supported")));
+    }
+    for (index, argv) in autostart.iter().enumerate() {
+        validate_command(argv).map_err(|reason| ConfigError::Toml(
+            format!("invalid autostart command {}: {reason}", index + 1)
+        ))?;
+    }
     Ok(Config {
         keyboard: raw.keyboard,
         bindings,
@@ -379,6 +385,33 @@ pub fn parse(text: &str) -> Result<Config, ConfigError> {
         app_workspaces: raw.app_workspaces,
         autostart,
     })
+}
+
+// Use the canonical modifier/keysym identity, not the user's spelling.
+// Last declaration wins and moves to the end, exactly as retain+push did.
+// O(n log n) merge instead of scanning the growing vector for every binding.
+fn merge_bindings(bindings: impl IntoIterator<Item = Binding>) -> Vec<Binding> {
+    let mut latest = BTreeMap::new();
+    for (index, binding) in bindings.into_iter().enumerate() {
+        let m = binding.combo.modifiers;
+        let key = (m.logo, m.ctrl, m.alt, m.shift, binding.combo.keysym.raw());
+        latest.insert(key, (index, binding));
+    }
+    let mut ordered: Vec<_> = latest.into_values().collect();
+    ordered.sort_unstable_by_key(|(index, _)| *index);
+    ordered.into_iter().map(|(_, binding)| binding).collect()
+}
+
+// An empty argument after argv[0] is legitimate; never interpret argv as a
+// shell string or check whether the executable happens to exist at reload.
+fn validate_command(argv: &[String]) -> Result<(), &'static str> {
+    if argv.first().map_or(true, String::is_empty) {
+        return Err("command needs a non-empty executable");
+    }
+    if argv.iter().any(|arg| arg.contains('\0')) {
+        return Err("command arguments cannot contain NUL characters");
+    }
+    Ok(())
 }
 
 fn parse_snap_zones(raw_zones: BTreeMap<String, Vec<u16>>) -> Result<BTreeMap<String, SnapZone>, ConfigError> {
@@ -544,8 +577,10 @@ fn parse_binding(raw: &RawBinding, zones: &BTreeMap<String, SnapZone>) -> Result
         "place-floating-bottom-left" => Action::PlaceFloating(FloatingAnchor::BottomLeft),
         "place-floating-bottom" => Action::PlaceFloating(FloatingAnchor::Bottom),
         "place-floating-bottom-right" => Action::PlaceFloating(FloatingAnchor::BottomRight),
-        "spawn" if raw.command.is_empty() => return Err(error("spawn needs a non-empty command")),
-        "spawn" => Action::Spawn(raw.command.clone()),
+        "spawn" => {
+            validate_command(&raw.command).map_err(error)?;
+            Action::Spawn(raw.command.clone())
+        },
         other => {
             let target = |suffix: &str| suffix.parse::<u8>().ok()
                 .filter(|number| (1..=WORKSPACE_COUNT).contains(number) && suffix == number.to_string());
@@ -1406,6 +1441,77 @@ action = "snap-group-move-to-workspace-3""#,
     #[test]
     fn unknown_keys_are_rejected() {
         assert!(matches!(parse("bogus = 1"), Err(ConfigError::Toml(_))));
+    }
+
+    #[test]
+    fn merge_preserves_last_declaration_order_and_modifier_aliases() {
+        let config = parse(r#"
+            default_bindings = false
+            [[binding]]
+            keys = "Super+Q"
+            action = "close"
+            [[binding]]
+            keys = "Alt+Tab"
+            action = "cycle-windows"
+            [[binding]]
+            keys = "Win+q"
+            action = "quit"
+            [[binding]]
+            keys = "Super+Shift+Q"
+            action = "minimize"
+        "#).unwrap();
+        assert_eq!(config.bindings.iter().map(|b| b.action.clone()).collect::<Vec<_>>(),
+            vec![Action::CycleWindows { reverse: false }, Action::Quit, Action::Minimize]);
+    }
+
+    #[test]
+    fn indexed_merge_matches_reference_at_scale() {
+        let mut input = default_bindings();
+        for i in 0..MAX_USER_BINDINGS {
+            let keysym = Keysym::from_char(char::from_u32(0x4e00 + (i % 768) as u32).unwrap());
+            input.push(Binding {
+                combo: KeyCombo { modifiers: Modifiers::default(), keysym },
+                action: if i % 2 == 0 { Action::Quit } else { Action::CloseWindow },
+            });
+        }
+        let mut reference: Vec<Binding> = Vec::new();
+        for binding in input.iter().cloned() {
+            reference.retain(|existing| existing.combo != binding.combo);
+            reference.push(binding);
+        }
+        assert_eq!(merge_bindings(input), reference);
+    }
+
+    #[test]
+    fn parser_bounds_direct_input_and_declaration_counts() {
+        assert!(parse(&" ".repeat(MAX_CONFIG_BYTES as usize + 1)).is_err());
+        let row = "[[binding]]\nkeys = \"Super+Q\"\naction = \"close\"\n";
+        assert!(parse(&row.repeat(MAX_USER_BINDINGS)).is_ok());
+        assert!(parse(&row.repeat(MAX_USER_BINDINGS + 1)).is_err());
+        let commands = |n| format!("autostart = [{}]", vec!["[\"true\"]"; n].join(","));
+        assert!(parse(&commands(MAX_AUTOSTART_COMMANDS)).is_ok());
+        assert!(parse(&commands(MAX_AUTOSTART_COMMANDS + 1)).is_err());
+    }
+
+    #[test]
+    fn invalid_commands_fail_at_parse_time_without_reinterpreting_arguments() {
+        for command in [r#"[""]"#, r#"["true", "\u0000"]"#, r#"["\u0000"]"#] {
+            let binding = format!("[[binding]]\nkeys = \"Super+T\"\naction = \"spawn\"\ncommand = {command}");
+            assert!(matches!(parse(&binding), Err(ConfigError::Binding { .. })));
+            assert!(parse(&format!("autostart = [{command}]")).is_err());
+        }
+        let valid = parse(r#"autostart = [["not-installed-yet", "", "a b", "$HOME"], []]"#).unwrap();
+        assert_eq!(valid.autostart, vec![vec!["not-installed-yet", "", "a b", "$HOME"]]);
+        // An invalid declaration must still fail when a later one would replace it.
+        assert!(parse(r#"
+            [[binding]]
+            keys = "Super+T"
+            action = "spawn"
+            command = [""]
+            [[binding]]
+            keys = "Super+T"
+            action = "close"
+        "#).is_err());
     }
 
     #[test]
