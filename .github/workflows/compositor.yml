@@ -3,11 +3,13 @@ on:
   push:
     paths:
       - 'protocols/marshmallow-window-workspace-v1.xml'
+      - 'companion-shell/snap_zone_profile.py'
       - 'compositor/**'
       - '.github/workflows/compositor.yml'
   pull_request:
     paths:
       - 'protocols/marshmallow-window-workspace-v1.xml'
+      - 'companion-shell/snap_zone_profile.py'
       - 'compositor/**'
       - '.github/workflows/compositor.yml'
 permissions:
