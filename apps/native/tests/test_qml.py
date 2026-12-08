@@ -6363,7 +6363,7 @@ class QmlTests(unittest.TestCase):
                 self.assertEqual(border_color.read().name().upper(),
                                  self.host.theme["muted"].upper())
                 self.assertEqual(border_width.read(), 2)
-                self.assertGreaterEqual(contrast)(border_color.read().name(),
+                self.assertGreaterEqual(contrast(border_color.read().name(),
                                                  bg.property("color").name()), 7)
                 control.forceActiveFocus()
                 self.assertTrue(control.hasActiveFocus())
