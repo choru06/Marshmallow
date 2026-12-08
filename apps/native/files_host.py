@@ -26,6 +26,7 @@ from .files_copy import copy_file, CopyCancelled
 from .files_move import move_file
 from .files_progress import CopyProgress
 from .files_batch_copy import BatchItem, copy_batch
+from .files_batch import make_trash_batch, move_trash_batch, trash_candidates
 from .files_folder_copy import copy_folder
 from .files_copy_selection import CopySelection, make_plan
 from .files_operation_tabs import invalidate_operation_snapshots
@@ -78,6 +79,7 @@ class FilesHost(AppHost):
         self.snapshotChanged.connect(self.cancelTrashApproval)
         self._trash_records = []
         self._trash_message = ''
+        self._trash_batch_cancel = Event()
         self._trash_restore_id = ''
         self._tab_restore_failed = False
         self._rows = []
@@ -93,6 +95,7 @@ class FilesHost(AppHost):
         self._copy_source = None
         self._copy_selection = None
         self.snapshotChanged.connect(self._reset_copy_selection)
+        self.copySelectionChanged.connect(self.cancelTrashApproval)
         self._cut_mode = False
         self._transfer_approval = None
         self._copy_progress = None
@@ -672,7 +675,7 @@ class FilesHost(AppHost):
         if self._action in ('copy-file', 'move-file', 'copy-folder'):
             self._finish_copy(future)
             return
-        if self._action in ('trash-list', 'trash-put', 'trash-restore'):
+        if self._action in ('trash-list', 'trash-put', 'trash-restore', 'trash-batch'):
             self._finish_trash(future, self._action)
             return
         if self._action in ('mkdir', 'rename'):
@@ -1103,9 +1106,10 @@ class FilesHost(AppHost):
     def trashMessage(self):
         return self._trash_message
 
-    def _trash_ready(self):
-        return not (self._closed or self.busy or self.copySelectionMode or self.previewBusy
-                    or self._preview_request or self._preview or self._compat_target)
+    def _trash_ready(self, *, selection=False):
+        return (self.copySelectionMode == selection
+                and not (self._closed or self.busy or self.previewBusy
+                         or self._preview_request or self._preview or self._compat_target))
 
     def _start_trash(self, action, job, *args):
         self._invalidate_auto_refresh()
@@ -1167,8 +1171,8 @@ class FilesHost(AppHost):
     def _prepare_trash_approval(self, action, source, payload):
         return self._trash_approval.prepare(self._trash, self._tab, action, source, payload)
 
-    def _consume_trash_approval(self, token, action, source):
-        if not self._trash_ready():
+    def _consume_trash_approval(self, token, action, source, *, selection=False):
+        if not self._trash_ready(selection=selection):
             self.cancelTrashApproval()
             return None
         return self._trash_approval.consume(self._trash, self._tab, token, action, source)
@@ -1229,6 +1233,77 @@ class FilesHost(AppHost):
         self._start_trash('trash-restore', self._trash.restore, record)
         return True
 
+    def _trash_path_supported(self, path):
+        return self.trashPathSupported(self._trash_store, path)
+
+    def _selected_trash_plan(self):
+        if self._copy_selection is None:
+            return None
+        try:
+            return make_trash_batch(self._tab.snapshot, self._rows, self._copy_selection.paths,
+                                    self._trash_path_supported)
+        except ValueError:
+            return None
+
+    @Property(bool, notify=copySelectionChanged)
+    def trashSelectionReady(self):
+        return self._selected_trash_plan() is not None
+
+    @Slot(result=bool)
+    def selectAllTrashFiles(self):
+        if not self._trash_ready(selection=True):
+            return False
+        candidates = trash_candidates(self._tab.snapshot, self._rows, self._trash_path_supported)
+        if not self._copy_selection.select_all_files(candidates):
+            self._set_copy_message('이동할 수 있는 파일이 없거나 100개를 넘습니다. 검색하거나 일부를 선택하세요.')
+            return False
+        self.copySelectionChanged.emit()
+        return True
+
+    @Slot(result=str)
+    def prepareTrashBatch(self):
+        self.cancelTrashApproval()
+        if self._trash_ready(selection=True):
+            plan = self._selected_trash_plan()
+            if plan is not None:
+                return self._prepare_trash_approval('batch', self.currentPath, plan)
+        return ''
+
+    @Slot(str, result=bool)
+    def confirmTrashBatch(self, token):
+        plan = self._consume_trash_approval(token, 'batch', self.currentPath, selection=True)
+        if plan is None or plan != self._selected_trash_plan():
+            return False
+        self._trash_batch_cancel = Event()
+        self._mutation_serial += 1
+        self._start_trash('trash-batch', move_trash_batch, self._trash, plan, self._trash_batch_cancel)
+        self.snapshotChanged.emit()
+        return True
+
+    @Property(bool, notify=trashChanged)
+    def trashBatchRunning(self):
+        return self.busy and self._action == 'trash-batch'
+
+    @Property(bool, notify=trashChanged)
+    def trashBatchCancelPending(self):
+        return self.trashBatchRunning and self._trash_batch_cancel.is_set()
+
+    @Slot()
+    def cancelTrashBatch(self):
+        if self.trashBatchRunning and not self.trashBatchCancelPending:
+            self._trash_batch_cancel.set()
+            self._trash_message = '휴지통 이동 중단을 요청했습니다. 현재 파일을 처리 중입니다…'
+            self.trashChanged.emit()
+
+    def _finish_trash_batch(self, result):
+        label = {'complete': '휴지통 이동 완료', 'cancelled': '휴지통 이동 중단',
+                 'sync-warning': '저장 동기화 확인 필요',
+                 'check-required': '파일 상태 확인 필요'}[result.status]
+        self._trash_message = f'{label} · 이동 {result.moved}개 · 미시도 {result.unattempted}개'
+        if result.check_path is not None:
+            self._trash_message += '\n' + result.check_path
+
+
     def _finish_trash(self, future, action):
         restored_id, self._trash_restore_id = self._trash_restore_id, ''
         try:
@@ -1250,6 +1325,8 @@ class FilesHost(AppHost):
                 self._trash_records, skipped = result
                 self._trash_message = (f'확인할 수 없는 기록 {skipped}개를 보존했습니다.' if skipped
                                        else ('' if self._trash_records else '휴지통이 비어 있습니다.'))
+            elif action == 'trash-batch':
+                self._finish_trash_batch(result)
             else:
                 if restored_id:
                     self._trash_records = [row for row in self._trash_records if row['id'] != restored_id]
@@ -1802,6 +1879,7 @@ class FilesHost(AppHost):
             self._preview_cache.close()
             self._thumbnail_cache.close()
             self._copy_cancel.set()
+            self._trash_batch_cancel.set()
             self._pool.shutdown(wait=False, cancel_futures=True)
             self._refresh_pool.shutdown(wait=False, cancel_futures=True)
             self._preview_pool.shutdown(wait=False, cancel_futures=True)
