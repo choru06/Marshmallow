@@ -6,6 +6,7 @@ No live RAM, guest-consistency guarantee, or automatic guest launch.
 """
 from contextlib import ExitStack, contextmanager
 from dataclasses import asdict, replace
+import errno
 import fcntl
 import json
 import os
@@ -113,18 +114,49 @@ def locked_media(plan):
 
 
 def copy_bytes(fd, size, directory, name, deadline):
-    """Copy a pinned file into a new private directory, never overwrite."""
+    """Copy pinned media without materializing sparse holes or overwriting."""
     out = os.open(name, WRITE_FLAGS, 0o600, dir_fd=directory)
     with os.fdopen(out, "wb") as stream:
         offset = 0
+        sparse = True
+        unsupported = (errno.EINVAL, errno.ENOTSUP, errno.ENOSYS)
         while offset < size:
             if time.monotonic() >= deadline:
                 raise CompatError("미디어 복사 시간 제한을 초과했습니다.")
-            data = os.pread(fd, min(1024**2, size - offset), offset)
-            if not data:
-                raise CompatError("원본 미디어가 복사 중 짧아졌습니다.")
-            stream.write(data)
-            offset += len(data)
+            end = size
+            if sparse:
+                try:
+                    data_start = os.lseek(fd, offset, os.SEEK_DATA)
+                    if data_start >= size:
+                        break
+                    end = min(size, os.lseek(fd, data_start, os.SEEK_HOLE))
+                except OSError as exc:
+                    if exc.errno == errno.ENXIO:
+                        # A missing data extent is valid only if the source
+                        # still has its original length.
+                        if os.fstat(fd).st_size != size:
+                            raise CompatError("원본 미디어가 복사 중 변경되었습니다.") from exc
+                        break
+                    if exc.errno not in unsupported:
+                        raise
+                    sparse = False
+                    end = size
+                else:
+                    if data_start < offset or end <= data_start:
+                        raise CompatError("원본 미디어 범위를 확인할 수 없습니다.")
+                    offset = data_start
+                    stream.seek(offset)
+            while offset < end:
+                if time.monotonic() >= deadline:
+                    raise CompatError("미디어 복사 시간 제한을 초과했습니다.")
+                data = os.pread(fd, min(1024**2, end - offset), offset)
+                if not data:
+                    raise CompatError("원본 미디어가 복사 중 짧아졌습니다.")
+                stream.write(data)
+                offset += len(data)
+        if os.fstat(fd).st_size != size:
+            raise CompatError("원본 미디어가 복사 중 변경되었습니다.")
+        stream.truncate(size)
         stream.flush()
         os.fsync(stream.fileno())
 
