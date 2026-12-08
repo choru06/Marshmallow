@@ -2176,7 +2176,7 @@ ColumnLayout {
                     anchors.leftMargin: 4 + cell.leftAdjust
                     padding: 8
                     focusPolicy: Qt.StrongFocus
-                    activeFocusOnTab: cell.GridView.isCurrentItem
+                    activeFocusOnTab: activeFocus || cell.GridView.isCurrentItem
                     Accessible.name: cell.modelData ? cell.modelData.name : ""
                     onActiveFocusChanged: if (activeFocus) {
                         library.cancelGridFocus();

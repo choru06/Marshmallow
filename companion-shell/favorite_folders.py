@@ -466,7 +466,9 @@ def preview_result(value, path):
                         raise FolderError('파일 상태가 바뀌었습니다. 다시 검색하세요.')
                     fd = os.open(f'/proc/self/fd/{pinned}', os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
                     with os.fdopen(fd, 'rb') as stream:
-                        if recent.preview_signature(os.fstat(stream.fileno())) != signature:
+                        current_file = os.stat(parts[-1], dir_fd=parent_fd, follow_symlinks=False)
+                        if (recent.preview_signature(current_file) != signature
+                                or recent.preview_signature(os.fstat(stream.fileno())) != signature):
                             raise FolderError('파일 상태가 바뀌었습니다. 다시 검색하세요.')
                         preview = (recent.text_preview(stream) if text else recent.pdf_preview(stream)
                                    if pdf else recent.image_preview(stream, suffix))
