@@ -20,6 +20,10 @@ Scope {
     readonly property string elapsedLabel: String(Math.floor(elapsed / 60)).padStart(2, "0")
         + ":" + String(elapsed % 60).padStart(2, "0")
     property var terminal: null
+    property string stopReason: ""
+    function stopLimitLabel() {
+        return stopReason === "time-limit" ? "30분 녹화 제한" : stopReason === "size-limit" ? "녹화 용량 제한" : "";
+    }
     property bool aborting: false
     property bool exitSeen: false
     property int exitCode: -1
@@ -31,6 +35,7 @@ Scope {
         if (!allowed || busy) return false;
         generation++;
         terminal=null;
+        stopReason="";
         aborting=false;
         exitSeen=false;
         exitCode=-1;
@@ -93,7 +98,10 @@ Scope {
         } else if (value.phase==="stopping" && ["connecting","recording","stopping"].includes(phase)) {
             phase="stopping";
             preparation.stop();
-            message="녹화 영상을 저장하고 있습니다.";
+            if (!stopReason && ["manual","time-limit","size-limit"].includes(value.reason))
+                stopReason=value.reason;
+            const limit=stopLimitLabel();
+            message=limit ? limit + "에 도달하여 영상을 저장하고 있습니다." : "녹화 영상을 저장하고 있습니다.";
             shutdown.restart();
         } else if (value.phase==="saved" && phase==="stopping" && validPath(value.path)) {
             terminal={phase:"saved",path:value.path};
@@ -115,7 +123,8 @@ Scope {
         if (!aborting) {
             if (exitSeen && exitStatus===0 && exitCode===0 && terminal && terminal.phase==="saved") {
                 lastPath=terminal.path;
-                message="녹화 영상을 저장했습니다.";
+                const limit=stopLimitLabel();
+                message=limit ? limit + "에 도달하여 녹화 영상을 저장했습니다." : "녹화 영상을 저장했습니다.";
             } else if (exitSeen && exitStatus===0 && exitCode===0 && terminal && terminal.phase==="cancelled") {
                 message="녹화를 취소했습니다.";
             } else {
@@ -124,6 +133,7 @@ Scope {
             }
         }
         terminal=null;
+        stopReason="";
         phase="idle";
         startedAt=0;
     }
