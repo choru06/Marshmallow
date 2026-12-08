@@ -31,8 +31,9 @@ def row(address=A, name="Cafe", signal=75, security="--", active=False, frequenc
     return ":".join(escape(value) for value in (values if frequency is None else (*values, frequency)))
 
 
-def profiles(*uuids):
-    return "\n".join(f"{uuid}:802-11-wireless" for uuid in uuids)
+def profiles(*items):
+    escape = lambda name: name.replace("\\", "\\\\").replace(":", "\\:")
+    return "\n".join(f"{profile_id}:802-11-wireless:{escape(name)}" for profile_id, name in items)
 
 
 class NearbyWifiTests(unittest.TestCase):
@@ -113,89 +114,129 @@ class NearbyWifiTests(unittest.TestCase):
             wifi.scan(run)
         self.assertEqual(caught.exception.code, "wifi-scan-failed")
 
-    def test_join_only_the_selected_open_bssid_and_verify_active(self):
-        run = Mock(side_effect=["enabled:enabled", row(A), profiles(SAVED), "", profiles(SAVED, NEW), "", row(A, active=True)])
-        wifi.join_open(run, A.lower(), "Cafe")
+    def test_create_autoconnect_off_and_activate_exact_uuid(self):
+        run = Mock(side_effect=["enabled:enabled", row(), profiles((SAVED, "Office")),
+                                "", "no\n", "", row(active=True),
+                                profiles((NEW, "Cafe"), (SAVED, "Office"))])
+        with patch("uuid.uuid4", return_value=NEW):
+            wifi.join_open(run, A.lower(), "Cafe")
         self.assertEqual([call.args[0] for call in run.call_args_list], [
             ["nmcli", "-t", "-f", "WIFI-HW,WIFI", "radio"], wifi.scan_command(False), wifi.PROFILES,
-            ["nmcli", "device", "wifi", "connect", A], wifi.PROFILES,
-            ["nmcli", "connection", "modify", "uuid", NEW, "connection.autoconnect", "no"], wifi.scan_command(False)])
+            ["nmcli", "connection", "add", "save", "yes", "type", "wifi", "ifname", "*",
+             "con-name", "Cafe", "ssid", "Cafe", "connection.uuid", NEW, "connection.autoconnect", "no"],
+            ["nmcli", "-g", "connection.autoconnect", "connection", "show", "uuid", NEW],
+            ["nmcli", "connection", "up", "uuid", NEW, "ap", A], wifi.scan_command(False),
+            wifi.PROFILES + ["--active"]])
 
-    def test_reused_saved_profile_keeps_its_own_autoconnect(self):
-        run = Mock(side_effect=["enabled:enabled", row(A), profiles(SAVED), "", profiles(SAVED), row(A, active=True)])
-        wifi.join_open(run, A, "Cafe")
-        self.assertFalse(any(call.args[0][1:3] == ["connection", "modify"] for call in run.call_args_list))
+    def test_external_profile_created_during_activation_is_untouched(self):
+        concurrent = "f0000000-1111-4222-8333-444455556666"
+        saved = {SAVED: ("Office", True)}
+        modified = []
+        connected = False
+
+        def run(args, *, timeout):
+            nonlocal connected
+            if args[-1] == "radio":
+                return "enabled:enabled"
+            if args == wifi.scan_command(False):
+                return row(active=connected)
+            if args[1:3] == ["connection", "add"]:
+                profile_id = args[args.index("connection.uuid") + 1]
+                name = args[args.index("ssid") + 1]
+                auto = args[args.index("connection.autoconnect") + 1] == "yes"
+                saved[profile_id] = (name, auto)
+                return ""
+            if args[1:3] == ["connection", "up"]:
+                self.assertEqual(args, ["nmcli", "connection", "up", "uuid", NEW, "ap", A])
+                connected = True
+                saved[concurrent] = ("Other app", True)
+                return ""
+            if args[1:3] == ["connection", "modify"]:
+                profile_id = args[4]
+                modified.append(profile_id)
+                saved[profile_id] = (saved[profile_id][0], False)
+                return ""
+            if args[1:3] == ["-g", "connection.autoconnect"]:
+                return "yes\n" if saved[args[-1]][1] else "no\n"
+            if "UUID,TYPE,NAME" in args:
+                selected = {NEW: saved[NEW]} if "--active" in args else saved
+                return profiles(*[(key, value[0]) for key, value in selected.items()])
+            self.fail("Unexpected command: " + repr(args))
+
+        with patch("uuid.uuid4", return_value=NEW):
+            wifi.join_open(run, A, "Cafe")
+        self.assertEqual(saved[concurrent], ("Other app", True))
+        self.assertEqual(saved[SAVED], ("Office", True))
+        self.assertEqual(saved[NEW], ("Cafe", False))
+        self.assertEqual(modified, [])
+
+    def test_existing_same_name_refuses_new_profile(self):
+        run = Mock(side_effect=["enabled:enabled", row(), profiles((SAVED, "Cafe"))])
+        with self.assertRaises(wifi.WifiError) as caught:
+            wifi.join_open(run, A, "Cafe")
+        self.assertEqual(caught.exception.code, "wifi-open-saved")
+        self.assertEqual(run.call_count, 3)
 
     def test_profile_list_failure_refuses_before_connecting(self):
-        for failure in (subprocess.CalledProcessError(1, "nmcli"), subprocess.TimeoutExpired("nmcli", 3)):
+        for failure in (subprocess.CalledProcessError(1, "nmcli"), subprocess.TimeoutExpired("nmcli", 3),
+                        "malformed", profiles((SAVED, "Office"), (SAVED, "Other"))):
             with self.subTest(failure=failure):
-                run = Mock(side_effect=["enabled:enabled", row(A), failure])
+                run = Mock(side_effect=["enabled:enabled", row(), failure])
                 with self.assertRaises(wifi.WifiError) as caught:
                     wifi.join_open(run, A, "Cafe")
                 self.assertEqual(caught.exception.code, "wifi-open-unavailable")
                 self.assertEqual(run.call_count, 3)
 
-    def test_failed_connect_still_disables_autoconnect_on_half_created_profile(self):
-        run = Mock(side_effect=["enabled:enabled", row(A), profiles(SAVED), subprocess.TimeoutExpired("nmcli", 15),
-                                profiles(SAVED, NEW), ""])
-        with self.assertRaises(wifi.WifiError) as caught:
+    def test_ambiguous_add_never_activates_or_modifies_other_profiles(self):
+        run = Mock(side_effect=["enabled:enabled", row(), profiles((SAVED, "Office")),
+                                subprocess.TimeoutExpired("nmcli", 5)])
+        with patch("uuid.uuid4", return_value=NEW), self.assertRaises(wifi.WifiError) as caught:
+            wifi.join_open(run, A, "Cafe")
+        self.assertEqual(caught.exception.code, "wifi-open-profile-unconfirmed")
+        self.assertEqual(run.call_count, 4)
+
+    def test_missing_autoconnect_confirmation_refuses_activation(self):
+        for state in ("yes\n", "", subprocess.TimeoutExpired("nmcli", 3)):
+            with self.subTest(state=state):
+                run = Mock(side_effect=["enabled:enabled", row(), "", "", state])
+                with patch("uuid.uuid4", return_value=NEW), self.assertRaises(wifi.WifiError) as caught:
+                    wifi.join_open(run, A, "Cafe")
+                self.assertEqual(caught.exception.code, "wifi-open-profile-unconfirmed")
+                self.assertEqual(run.call_count, 5)
+
+    def test_activation_failure_retains_only_manual_profile_and_never_retries(self):
+        run = Mock(side_effect=["enabled:enabled", row(), "", "", "no\n",
+                                subprocess.TimeoutExpired("nmcli", 15)])
+        with patch("uuid.uuid4", return_value=NEW), self.assertRaises(wifi.WifiError) as caught:
             wifi.join_open(run, A, "Cafe")
         self.assertEqual(caught.exception.code, "wifi-open-failed")
-        self.assertEqual(run.call_args_list[-1].args[0],
-                         ["nmcli", "connection", "modify", "uuid", NEW, "connection.autoconnect", "no"])
-        self.assertEqual(run.call_count, 6, "a failed join is not replayed")
+        self.assertEqual(run.call_count, 6)
 
-    def test_autoconnect_cleanup_continues_after_individual_failure(self):
-        later = "f0000000-1111-4222-8333-444455556666"
-        for failure in (OSError("unavailable"), subprocess.TimeoutExpired("nmcli", 5),
-                        subprocess.CalledProcessError(1, "nmcli")):
-            with self.subTest(failure=failure):
-                run = Mock(side_effect=[profiles(later, SAVED, NEW), failure, ""])
-                self.assertFalse(wifi.disable_new_autoconnect(run, {SAVED}))
-                self.assertEqual([call.args[0] for call in run.call_args_list], [
-                    wifi.PROFILES,
-                    ["nmcli", "connection", "modify", "uuid", NEW, "connection.autoconnect", "no"],
-                    ["nmcli", "connection", "modify", "uuid", later, "connection.autoconnect", "no"]])
-                self.assertEqual([call.kwargs["timeout"] for call in run.call_args_list], [3, 5, 5])
-
-    def test_autoconnect_cleanup_does_not_write_without_profile_list(self):
-        for failure in (OSError("unavailable"), subprocess.TimeoutExpired("nmcli", 3)):
-            with self.subTest(failure=failure):
-                run = Mock(side_effect=failure)
-                self.assertFalse(wifi.disable_new_autoconnect(run, {SAVED}))
-                run.assert_called_once_with(wifi.PROFILES, timeout=3)
-        run = Mock(return_value=profiles(SAVED))
-        self.assertTrue(wifi.disable_new_autoconnect(run, {SAVED}))
-        run.assert_called_once_with(wifi.PROFILES, timeout=3)
-
-    def test_successful_cleanup_updates_only_new_profiles(self):
-        later = "f0000000-1111-4222-8333-444455556666"
-        run = Mock(side_effect=[profiles(later, SAVED, NEW), "", ""])
-        self.assertTrue(wifi.disable_new_autoconnect(run, {SAVED}))
-        self.assertEqual([call.args[0][4] for call in run.call_args_list[1:]], [NEW, later])
-
-    def test_autoconnect_left_on_is_reported_not_success(self):
-        cases = (
-            # Joined and confirmed, but the profile could not be changed.
-            (["", profiles(SAVED, NEW), subprocess.CalledProcessError(1, "nmcli"), row(A, active=True)], "연결했지만"),
-            # Joined, but the profile list could not be read again.
-            (["", subprocess.CalledProcessError(1, "nmcli"), row(A, active=True)], "연결했지만"),
-            # Neither joined nor contained.
-            ([subprocess.CalledProcessError(4, "nmcli"), subprocess.TimeoutExpired("nmcli", 3)], "연결하지 못했고"),
-        )
-        for steps, phrase in cases:
-            with self.subTest(phrase=phrase, steps=len(steps)):
-                run = Mock(side_effect=["enabled:enabled", row(A), profiles(SAVED), *steps])
-                with self.assertRaises(wifi.WifiError) as caught:
+    def test_active_bssid_and_exact_uuid_both_required(self):
+        for ap, active in ((row(B, active=True), profiles((NEW, "Cafe"))),
+                           (row(active=True), profiles((SAVED, "Cafe"))),
+                           (row(active=True), subprocess.TimeoutExpired("nmcli", 3))):
+            with self.subTest(ap=ap, active=active):
+                run = Mock(side_effect=["enabled:enabled", row(), "", "", "no\n", "", ap, active])
+                with patch("uuid.uuid4", return_value=NEW), self.assertRaises(wifi.WifiError) as caught:
                     wifi.join_open(run, A, "Cafe")
-                self.assertEqual(caught.exception.code, "wifi-open-autoconnect")
-                self.assertIn(phrase, caught.exception.message)
-                self.assertIn("자동 연결", caught.exception.message)
+                self.assertEqual(caught.exception.code, "wifi-open-unconfirmed")
+                self.assertEqual(run.call_count, 8)
 
-    def test_profile_parser_only_accepts_wifi_uuids(self):
-        raw = "\n".join((profiles(SAVED, NEW), "11111111-2222-3333-4444-555555555555:802-3-ethernet",
-                         "not-a-uuid:802-11-wireless", "--help:802-11-wireless"))
-        self.assertEqual(wifi.wifi_profiles(Mock(return_value=raw)), {SAVED, NEW})
+    def test_profile_listing_rejects_ambiguity_and_decodes_literal_names(self):
+        raw = profiles((SAVED, "집:5G\\mesh")) + "\n11111111-2222-3333-4444-555555555555:802-3-ethernet:Wired"
+        self.assertEqual(wifi.wifi_profiles(Mock(return_value=raw)), {SAVED: "집:5G\\mesh"})
+        for raw in ("malformed", profiles((SAVED, "A"), (SAVED, "B")), "not-a-uuid:802-11-wireless:Cafe"):
+            with self.subTest(raw=raw), self.assertRaises(ValueError):
+                wifi.wifi_profiles(Mock(return_value=raw))
+
+    def test_invalid_utf8_or_oversized_ssid_does_not_write(self):
+        for name in ("😀" * 9, "\ud800", "x" * 33):
+            run = Mock()
+            with self.assertRaises(wifi.WifiError) as caught:
+                wifi.join_open(run, A, name)
+            self.assertEqual(caught.exception.code, "wifi-open-invalid")
+            run.assert_not_called()
 
     def test_refuses_invalid_address_without_any_command(self):
         for invalid in ("--help", "Cafe", "00:11:22:33:44:55\n", "00:11:22:33:44:5G"):
@@ -224,27 +265,13 @@ class NearbyWifiTests(unittest.TestCase):
         wifi.join_open(run, A, "Cafe")
         self.assertEqual(run.call_count, 2)
 
-    def test_wrong_active_bssid_or_failed_read_is_not_success(self):
-        for after in (row(B, active=True), subprocess.CalledProcessError(1, "nmcli")):
-            with self.subTest(after=after):
-                run = Mock(side_effect=["enabled:enabled", row(A), profiles(SAVED), "", profiles(SAVED, NEW), "", after])
-                with self.assertRaises(wifi.WifiError) as caught:
-                    wifi.join_open(run, A, "Cafe")
-                self.assertEqual(caught.exception.code, "wifi-open-unconfirmed")
-                self.assertEqual(run.call_count, 7)
-
-    def test_write_failure_is_not_replayed(self):
-        run = Mock(side_effect=["enabled:enabled", row(A), profiles(SAVED), subprocess.TimeoutExpired("nmcli", 15),
-                                profiles(SAVED)])
-        with self.assertRaises(wifi.WifiError) as caught:
-            wifi.join_open(run, A, "Cafe")
-        self.assertEqual(caught.exception.code, "wifi-open-failed")
-        self.assertEqual(run.call_count, 5)
-
-    def test_bridge_reports_joined_network_with_autoconnect_warning(self):
+    def test_bridge_refreshes_state_after_ambiguous_profile_or_activation_result(self):
         state = {"enabled": True, "name": "Cafe", "state": "connected"}
         selection = '{"bssid": "%s", "name": "Cafe"}' % A
-        for code, value in (("wifi-open-autoconnect", {"wifiList": [], "wifi": state}), ("wifi-open-failed", None)):
+        changed = {"wifiList": [], "wifi": state}
+        for code, value in (("wifi-open-autoconnect", changed), ("wifi-open-profile-unconfirmed", changed),
+                            ("wifi-open-failed", changed), ("wifi-open-unconfirmed", changed),
+                            ("wifi-open-saved", changed), ("wifi-open-unavailable", None)):
             with self.subTest(code=code), \
                  patch.object(wifi, "join_open", side_effect=wifi.WifiError(code, "메시지")), \
                  patch.object(bridge, "wifi", return_value=state), patch.object(bridge, "wifi_list", return_value=[]):
