@@ -32,3 +32,23 @@ test("percent parser is exact and never coerces blank or invalid input",()=>{
     for(const [s,n] of [["0",0],["100",10000],["33.33",3333],["0.01",1],["7.5",750]]) assert.equal(logic.percent(s),n);
     for(const s of ["","-1","100.01","1e1","0.001","NaN","2,5"]) assert.equal(logic.percent(s),null);
 });
+
+test("presets are valid independent copies and cover the unit rectangle",()=>{
+    for(const id of ["creative","development","everyday"]) {
+        const rows=logic.preset(id);
+        assert.equal(logic.validRows(rows),true);
+        assert.equal(rows.reduce((sum,r)=>sum+(r.bounds[2]-r.bounds[0])*(r.bounds[3]-r.bounds[1]),0),100000000);
+        rows[0].bounds[2]=1;
+        assert.equal(logic.preset(id)[0].bounds[2]>1,true);
+    }
+    assert.equal(logic.preset("unknown"),null);
+});
+test("slot status validation rejects stale shape and malformed revisions",()=>{
+    const slots=["creative","development","everyday"].map(id=>({id,revision:"missing",count:0}));
+    assert.equal(logic.validSlots(slots),true);
+    assert.equal(logic.validSlots([{...slots[0],revision:"a".repeat(64),count:32},...slots.slice(1)]),true);
+    assert.equal(logic.validSlots([{...slots[0],revision:null},...slots.slice(1)]),true);
+    assert.equal(logic.validSlots(slots.slice(1)),false);
+    assert.equal(logic.validSlots([{...slots[0],revision:"bad"},...slots.slice(1)]),false);
+    assert.equal(logic.validSlots([{...slots[0],count:1},...slots.slice(1)]),false);
+});

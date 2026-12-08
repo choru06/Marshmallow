@@ -97,14 +97,45 @@ def save(path, rows, expected):
         os.close(lock)
 
 
+# Fixed slots keep the namespace bounded and never accept a caller-supplied
+# path. Each is a separate snapshot; the compositor reads only the active file.
+SLOTS = ("creative", "development", "everyday")
+
+
+def slot_path(base, slot):
+    if slot not in SLOTS:
+        raise ValueError("unknown slot")
+    return base / ("marshmallow-snap-zones-" + slot + ".toml")
+
+
+def slot_statuses(base):
+    result = []
+    for slot in SLOTS:
+        try:
+            rows, revision = read(slot_path(base, slot))
+            result.append({"id": slot, "revision": revision, "count": len(rows)})
+        except (OSError, ValueError):
+            # A broken saved slot must not prevent editing the active layout.
+            result.append({"id": slot, "revision": None, "count": 0})
+    return result
+
+
 def main():
     xdg = os.environ.get("XDG_CONFIG_HOME", "")
     base = Path(xdg) if os.path.isabs(xdg) else Path.home() / ".config"
     path = base / "marshmallow-snap-zones.toml"
     try:
-        if sys.argv[1:] == ["read"]:
+        args = sys.argv[1:]
+        if args == ["slots"]:
+            print(json.dumps({"ok": True, "slots": slot_statuses(base)}))
+            return
+        if len(args) == 2 and args[0] in ("slot-read", "slot-save"):
+            path = slot_path(base, args[1])
+        if args == ["read"] or (len(args) == 2 and args[0] == "slot-read"):
             rows, revision = read(path)
-        elif sys.argv[1:] == ["save"]:
+            if args[0] == "slot-read" and revision == "missing":
+                raise ValueError("missing slot")
+        elif args == ["save"] or (len(args) == 2 and args[0] == "slot-save"):
             payload = os.environ.get("MARSHMALLOW_ZONE_DRAFT", "")
             if len(payload) > MAX_BYTES:
                 raise ValueError("oversized draft")
@@ -115,6 +146,8 @@ def main():
         else:
             raise ValueError("unknown operation")
         result = {"ok": True, "rows": rows, "revision": revision}
+        if args == ["read"]:
+            result["slots"] = slot_statuses(base)
     except (OSError, ValueError, TypeError) as exc:
         result = {"ok": False, "error": "conflict" if str(exc) == "conflict" else "profile-error"}
     print(json.dumps(result, ensure_ascii=True))
