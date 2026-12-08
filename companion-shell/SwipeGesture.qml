@@ -49,6 +49,9 @@ Item {
     onFlickSensitivityChanged: if (tracking) cancel()
     property int acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchScreen | PointerDevice.TouchPad
     readonly property bool pressed: pointer.active || extraPoint.active
+    // A canceled passive grab may never deliver UngrabPassive. Retire a
+    // rejected sequence on loss of the final observer, not on a future press.
+    onPressedChanged: retireRejectedSession()
     readonly property bool active: drag.active && claimed && !finishing && !rejected
     readonly property bool dragging: active
     readonly property real translation: claimed || finishing ? displacement : 0
@@ -101,7 +104,7 @@ Item {
     function begin(handler, point) {
         // Qt does not promise which sibling PointHandler gets the first finger.
         // Elect its observer instead of treating one particular handler as extra.
-        if (tracking || (pointer.active && extraPoint.active)) {
+        if (tracking || rejected || (pointer.active && extraPoint.active)) {
             cancel();
             return;
         }
@@ -145,6 +148,12 @@ Item {
     function finish(handler, point) {
         if (!tracking || finishing || handler !== primaryPoint) return;
         lostGrabCheck.stop();
+        if (rejected) {
+            // Keep other still-held contacts quarantined. The final passive
+            // observer going inactive retires this sequence even if Qt cancels.
+            retireRejectedSession();
+            return;
+        }
         // eventPoint is still valid here even though handlerPoint has reset.
         update(point);
         const hadGrab = claimed && !rejected;
@@ -166,6 +175,12 @@ Item {
         primaryPoint = null;
         rejected = false;
     }
+    function retireRejectedSession() {
+        if (finishing || pressed || !rejected) return;
+        tracking = false;
+        primaryPoint = null;
+        rejected = false;
+    }
     function cancel() {
         if (finishing) return;
         lostGrabCheck.stop();
@@ -181,11 +196,19 @@ Item {
         if (hadGrab) canceled();
         clearFeedback();
         finishing = false;
+        retireRejectedSession();
     }
     onEnabledChanged: if (!enabled) cancel()
     onVisibleChanged: if (!visible) cancel()
     onAxisChanged: if (tracking) cancel()
     onDirectionChanged: if (tracking) cancel()
+    // Thresholds and accepted devices are part of the active input contract.
+    // A layout or accessibility change must not reinterpret a held drag.
+    onCommitDistanceChanged: if (tracking) cancel()
+    onMinimumFlickDistanceChanged: if (tracking) cancel()
+    onFlickVelocityChanged: if (tracking) cancel()
+    onDragThresholdChanged: if (tracking) cancel()
+    onAcceptedDevicesChanged: if (tracking) cancel()
     onWidthChanged: if (tracking) cancel()
     onHeightChanged: if (tracking) cancel()
 
