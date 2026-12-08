@@ -136,7 +136,8 @@ class WindowStateTests(unittest.TestCase):
         work = Path(cls.folder.name)
         module = work / "state"
         module.mkdir()
-        shutil.copy2(ROOT / "companion-shell/window-state/ActiveWindowMonitor.qml", module)
+        for name in ("ActiveWindowMonitor.qml", "WindowStateLogic.js"):
+            shutil.copy2(ROOT / "companion-shell/window-state" / name, module)
         (module / "qmldir").write_text("singleton ActiveWindowMonitor 1.0 ActiveWindowMonitor.qml\n", encoding="utf-8")
         cls.engine = QQmlEngine()
         cls.warnings = []
