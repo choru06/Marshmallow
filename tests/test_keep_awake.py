@@ -11,7 +11,9 @@ import types
 import unittest
 from unittest.mock import Mock, patch
 
-spec = importlib.util.spec_from_file_location('session_extras', Path(__file__).resolve().parents[1] / 'companion-shell/session_extras.py')
+SHELL = Path(__file__).resolve().parents[1] / 'companion-shell'
+sys.path.insert(0, str(SHELL))
+spec = importlib.util.spec_from_file_location('session_extras', SHELL / 'session_extras.py')
 extras = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(extras)
 
