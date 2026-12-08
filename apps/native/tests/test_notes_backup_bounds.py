@@ -67,3 +67,33 @@ class BackupBoundsTests(unittest.TestCase):
         with self.assertRaisesRegex(NotesError, 'invalid-backup'):
             backup.import_notes(self.store, self.path)
         self.assertEqual(len(self.store.list()), 1)
+
+    def test_oversized_strings_rejected_before_full_decode(self):
+        for body in ('x' * (MAX_BODY + 1), '😀' * (MAX_BODY + 1)):
+            for escaped in (True, False):
+                with self.subTest(escaped=escaped, ascii=body.isascii()):
+                    self.write([self.row(body=body)], ensure_ascii=escaped)
+                    self.assert_rejected_before_decode(self.path.read_bytes(), 'invalid-backup')
+
+    def test_unbounded_integer_conversion_is_never_attempted(self):
+        with patch.object(backup, 'int', side_effect=AssertionError('integer conversion started'), create=True):
+            with self.assertRaisesRegex(NotesError, '^invalid-backup$'):
+                backup._backup_integer('9' * 100000)
+        self.assertEqual(backup._backup_integer(str(2**63 - 1)), 2**63 - 1)
+        self.assertEqual(backup._backup_integer('-0'), 0)
+
+    def test_invalid_number_forms_preserve_existing_notes(self):
+        existing = self.store.save('', 0, 'existing', 'keep')
+        self.write([self.row(1), self.row(2)])
+        raw = self.path.read_text()
+        for number in ('9' * 100000, '1.0', '1e0', 'NaN', 'Infinity', '-Infinity'):
+            with self.subTest(number=number[:20]):
+                self.path.write_text(raw.replace('"updated": 0', '"updated": ' + number, 1))
+                with self.assertRaisesRegex(NotesError, '^invalid-backup$'):
+                    backup.import_notes(self.store, self.path)
+                self.assertFalse(self.store.db.in_transaction)
+                self.assertEqual(self.store.get(existing['id']), existing)
+                self.assertEqual(len(self.store.list()), 1)
+        self.write([self.row(1, updated=2**63 - 1)])
+        self.assertEqual(backup.import_notes(self.store, self.path), {'added': 1, 'skipped': 0})
+        self.assertEqual(self.store.get(self.row(1)['id'])['updated'], 2**63 - 1)
