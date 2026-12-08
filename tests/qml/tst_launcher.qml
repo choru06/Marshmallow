@@ -147,6 +147,19 @@ Item {
             tryVerify(() => launcher.entries.length === 1);
             compare(launcher.entries[0].id, "replacement");
         }
+        function test_running_marker_rejects_colliding_desktop_ids() {
+            const upper = {id:"Editor", name:"Editor Upper", startupClass:"upper-alias", categories:[]};
+            const lower = {id:"editor", name:"Editor Lower", startupClass:"lower-alias", categories:[]};
+            DesktopEntries.applications = {values:[upper,lower]};
+            tryVerify(()=>launcher.entries.length===2);
+            scene.runningIds = ["EDITOR"];
+            wait(0);
+            compare(launcher.runningId(upper),"");
+            compare(launcher.runningId(lower),"");
+            scene.runningIds = ["EDITOR","UPPER-ALIAS","LOWER-ALIAS"];
+            tryVerify(()=>launcher.runningId(upper)==="UPPER-ALIAS");
+            compare(launcher.runningId(lower),"LOWER-ALIAS");
+        }
         function test_shelf_preserves_icon_menu_and_running_state() {
             const grid = part("appGrid");
             const tile = part("appTile-0");
