@@ -21,7 +21,8 @@ def _main_locked(argv):
     from .core import FLAVOURS
 
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("app", choices=("calculator", "gallery", "notes", "processes", "files", "compat"))
+    parser.add_argument("app", choices=("calculator", "gallery", "notes", "processes", "files", "compat",
+                                                "calendar", "tasks"))
     parser.add_argument("--flavour", choices=FLAVOURS)
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--dark", action="store_true")
@@ -30,19 +31,24 @@ def _main_locked(argv):
     parser.add_argument("--reduced-motion", action="store_true")
     parser.add_argument("--ai-demo", action="store_true", help="show offline calculator proposal demo")
     parser.add_argument("--check-runtime", action="store_true",
-                        help="load task manager QML, check warnings and exit")
+                        help="load the app QML, check warnings and exit")
     parser.add_argument("--app-id", help="open a registered compatibility app's launch plan")
     options = parser.parse_args(argv)
     if options.app_id is not None:
         from apps.compat.catalog import ID
         if options.app != "compat" or not ID.fullmatch(options.app_id):
             parser.error("--app-id는 호환 앱 센터의 등록 ID 전용입니다.")
-    if options.check_runtime and options.app != "processes":
-        parser.error("--check-runtime은 작업 관리자 전용입니다.")
+    if options.check_runtime:
+        if options.app in ("calendar", "tasks"):
+            from tempfile import TemporaryDirectory
+            with TemporaryDirectory(prefix="mallow-planning-check-") as tmp:
+                return _run(options, **{options.app + "_path": Path(tmp) / "private/store.sqlite3"})
+        if options.app != "processes":
+            parser.error("--check-runtime은 작업 관리자, 캘린더, 할 일 앱 전용입니다.")
     return _run(options)
 
 
-def _run(options):
+def _run(options, **app_options):
     try:
         from PySide6.QtGui import QGuiApplication
         from PySide6.QtCore import Qt, QTimer
@@ -69,9 +75,13 @@ def _run(options):
     if options.reduced_motion:
         overrides["reduced_motion"] = True
     preferences.update(overrides)
-    host = make_host(options.app, ai_demo=options.ai_demo, compat_app_id=options.app_id, **preferences)
+    host = make_host(options.app, ai_demo=options.ai_demo, compat_app_id=options.app_id,
+                     **preferences, **app_options)
     engine = None
     try:
+        if options.check_runtime and options.app in ("calendar", "tasks") and not host.planningBackup.available:
+            print("계획 앱 저장소를 열지 못했습니다.", file=sys.stderr)
+            return 1
         host.follow_shell(overrides=overrides)
         engine, url = create_engine(options.app, host)
         warnings = []
