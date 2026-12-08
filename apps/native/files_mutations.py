@@ -6,6 +6,10 @@ import stat
 from contextlib import contextmanager
 
 
+class MutationCheckRequired(RuntimeError):
+    """The mutation ran, but its durable result could not be confirmed."""
+
+
 def directory_identity(info):
     return (info.st_dev, info.st_ino, stat.S_IFMT(info.st_mode))
 
@@ -54,6 +58,25 @@ def create_folder(path, expected, name):
     with open_directory(path, expected) as fd:
         # mkdir is already exclusive: existing files, folders and links fail.
         os.mkdir(name, mode=0o777, dir_fd=fd)
+        try:
+            # mkdir has no returned inode handle. Pin the first observed
+            # directory without following a replacement symlink.
+            receipt = entry_identity(os.stat(name, dir_fd=fd, follow_symlinks=False))
+            if not stat.S_ISDIR(receipt[2]):
+                raise ValueError('created directory changed')
+            child = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC,
+                            dir_fd=fd)
+            try:
+                if entry_identity(os.fstat(child)) != receipt:
+                    raise ValueError('created directory changed')
+                os.fsync(child)
+                os.fsync(fd)
+                verify_published_entry(fd, path, expected, name, receipt)
+            finally:
+                os.close(child)
+        except (OSError, ValueError) as error:
+            # Do not remove a directory that may already contain user files.
+            raise MutationCheckRequired('folder result unconfirmed') from error
 
 
 def rename_entry(path, expected, old, source_identity, new):
@@ -73,8 +96,21 @@ def rename_entry(path, expected, old, source_identity, new):
         if (not (stat.S_ISREG(info.st_mode) or stat.S_ISDIR(info.st_mode))
                 or entry_identity(info) != source_identity):
             raise ValueError('entry changed or unsupported')
+        if directory_identity(os.lstat(path)) != expected:
+            raise ValueError('directory changed')
         # Linux RENAME_NOREPLACE. The destination check and move are atomic.
         # The source can still change between stat and renameat2.
         if rename(fd, os.fsencode(old), fd, os.fsencode(new), 1) != 0:
             error = ctypes.get_errno()
             raise OSError(error, os.strerror(error))
+        try:
+            # rename may change ctime. The remaining scanned identity must
+            # still match before accepting the moved entry as the receipt.
+            receipt = entry_identity(os.stat(new, dir_fd=fd, follow_symlinks=False))
+            if receipt[:-1] != source_identity[:-1]:
+                raise ValueError('renamed entry changed')
+            os.fsync(fd)
+            verify_published_entry(fd, path, expected, new, receipt)
+        except (OSError, ValueError) as error:
+            # The syscall already ran. Never attempt a destructive rollback.
+            raise MutationCheckRequired('rename result unconfirmed') from error
