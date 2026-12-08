@@ -137,7 +137,7 @@ class QMPClient:
         for _ in range(MAX_EVENTS + 1):
             response = self.message(deadline)
             if "event" in response:
-                if ("id" in response or "return" in response or "error" in response
+                if (any(key in response for key in ("id", "return", "error", "QMP"))
                         or not isinstance(response["event"], str) or not response["event"]):
                     raise QMPError("QMP 이벤트 형식이 올바르지 않습니다.")
                 continue
