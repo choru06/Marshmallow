@@ -86,6 +86,7 @@ jobs:
           python3 -B -m unittest discover -s apps/native/tests -p test_planning_backup.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_notes_documents.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_notes_import_path.py -v
+          python3 -B -m unittest discover -s apps/native/tests -p test_notes_read_boundary.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_notes_terminal_export.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_notes_publish.py -v
           python3 -B -m unittest discover -s apps/native/tests -p 'test_archive*.py' -v
