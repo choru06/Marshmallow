@@ -140,35 +140,86 @@ def encode_video(executable, probe, node, remote_fd, output_fd, stopped, alive, 
                 process.wait(timeout=2)
 
 
+def _recording_stamp(info):
+    return (info.st_dev, info.st_ino, info.st_mode, info.st_uid, info.st_nlink,
+            info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+def _remove_recording_stage(directory, stage, fd):
+    # Keep the descriptor open through cleanup. Do not unlink an observed
+    # replacement. The stat/unlink pair is not an atomic compare-and-swap.
+    try:
+        current = os.stat(stage, dir_fd=directory, follow_symlinks=False)
+    except FileNotFoundError:
+        return False
+    if not os.path.samestat(current, os.fstat(fd)):
+        return False
+    os.unlink(stage, dir_fd=directory)
+    return True
+
+
 def save_video(folder, encode, *, alive=lambda: True):
+    missing = []
+    parent = folder
+    while not parent.exists():
+        missing.append(parent)
+        parent = parent.parent
     folder.mkdir(parents=True, exist_ok=True)
-    directory = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+    directory = os.open(folder, flags)
     token = secrets.token_hex(16)
     stage = '.marshmallow-record-' + token + '.tmp'
     name = datetime.now().strftime('marshmallow-%Y%m%d-%H%M%S-') + token + '.webm'
     fd = None
+    published = False
     try:
-        fd = os.open(stage, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+        fd = os.open(stage, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
                      0o600, dir_fd=directory)
         encode(fd)
         info = os.fstat(fd)
-        current = os.stat(stage, dir_fd=directory, follow_symlinks=False)
-        opened, actual = os.fstat(directory), folder.stat()
         if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1
-                or not 4 < info.st_size <= MAX_BYTES or os.pread(fd, 4, 0) != b'\x1a\x45\xdf\xa3'
-                or (info.st_dev, info.st_ino) != (current.st_dev, current.st_ino)
-                or (opened.st_dev, opened.st_ino) != (actual.st_dev, actual.st_ino)):
+                or info.st_mode & 0o077 or not 4 < info.st_size <= MAX_BYTES
+                or os.pread(fd, 4, 0) != b'\x1a\x45\xdf\xa3'):
             raise ValueError('Invalid recording')
+        stamp = _recording_stamp(info)
         os.fsync(fd)
         if not alive():
             raise ValueError('Recording owner disappeared')
-        os.link(stage, name, src_dir_fd=directory, dst_dir_fd=directory, follow_symlinks=False)
+        # The final owner check and fsync can take time. Revalidate both
+        # names and publish the verified inode, not a mutable staging path.
+        if (_recording_stamp(os.fstat(fd)) != stamp
+                or _recording_stamp(os.stat(stage, dir_fd=directory, follow_symlinks=False)) != stamp
+                or not os.path.samestat(os.fstat(directory), folder.lstat())):
+            raise ValueError('Recording changed before publication')
+        os.link(f'/proc/self/fd/{fd}', name, dst_dir_fd=directory, follow_symlinks=True)
+        published = True
+        try:
+            if not _remove_recording_stage(directory, stage, fd):
+                raise ValueError('Recording staging name changed')
+        finally:
+            # A published video is preserved even on a later failure.
+            os.fsync(directory)
+            for created in missing:
+                parent_fd = os.open(created.parent, flags)
+                try:
+                    os.fsync(parent_fd)
+                finally:
+                    os.close(parent_fd)
+        saved = os.fstat(fd)
+        if (saved.st_nlink != 1 or saved.st_mode != info.st_mode or saved.st_uid != info.st_uid
+                or saved.st_size != info.st_size or saved.st_mtime_ns != info.st_mtime_ns
+                or _recording_stamp(os.stat(name, dir_fd=directory, follow_symlinks=False)) != _recording_stamp(saved)
+                or not os.path.samestat(os.fstat(directory), folder.lstat())):
+            raise ValueError('Recording changed after publication')
         return folder / name
     finally:
         try:
             if fd is not None:
-                os.close(fd)
-                os.unlink(stage, dir_fd=directory)
+                try:
+                    if not published:
+                        _remove_recording_stage(directory, stage, fd)
+                finally:
+                    os.close(fd)
         finally:
             os.close(directory)
 

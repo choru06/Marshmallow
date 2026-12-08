@@ -3,6 +3,7 @@
 import os
 from pathlib import Path
 import subprocess
+import stat
 import sys
 import tempfile
 import unittest
@@ -186,6 +187,149 @@ class RecordingTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 record.save_video(folder, lambda fd: os.write(fd, b'\x1a\x45\xdf\xa3video'), alive=lambda: False)
             self.assertEqual(list(folder.iterdir()), [])
+
+
+class RecordingPublicationTests(unittest.TestCase):
+    VIDEO = b'\x1a\x45\xdf\xa3video'
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.folder = self.root / 'Recordings'
+        self.folder.mkdir()
+
+    def encode(self, fd):
+        os.write(fd, self.VIDEO)
+
+    def test_stage_replaced_during_final_owner_check(self):
+        for symlink in (False, True):
+            with self.subTest(symlink=symlink):
+                foreign = self.root / 'foreign'
+                foreign.write_bytes(b'foreign')
+                staged = None
+                moved = self.root / 'moved'
+                def alive():
+                    nonlocal staged
+                    staged = next(self.folder.glob('*.tmp'))
+                    staged.rename(moved)
+                    if symlink:
+                        staged.symlink_to(foreign)
+                    else:
+                        staged.write_bytes(b'foreign')
+                    return True
+                with self.assertRaises(ValueError):
+                    record.save_video(self.folder, self.encode, alive=alive)
+                self.assertEqual(staged.read_bytes(), b'foreign')
+                self.assertEqual(moved.read_bytes(), self.VIDEO)
+                self.assertEqual(list(self.folder.glob('*.webm')), [])
+                staged.unlink()
+                moved.unlink()
+
+    def test_folder_replaced_during_final_owner_check(self):
+        retired = self.root / 'retired'
+        def alive():
+            self.folder.rename(retired)
+            self.folder.mkdir()
+            return True
+        with self.assertRaises(ValueError):
+            record.save_video(self.folder, self.encode, alive=alive)
+        self.assertEqual(list(self.folder.iterdir()), [])
+        self.assertEqual(list(retired.iterdir()), [])
+
+    def test_failed_encoder_does_not_unlink_replaced_stage(self):
+        staged = None
+        def fail(fd):
+            nonlocal staged
+            self.encode(fd)
+            staged = next(self.folder.glob('*.tmp'))
+            staged.rename(self.root / 'moved')
+            staged.write_bytes(b'foreign')
+            raise ValueError('encoding failed')
+        with self.assertRaisesRegex(ValueError, 'encoding failed'):
+            record.save_video(self.folder, fail)
+        self.assertEqual(staged.read_bytes(), b'foreign')
+
+    def test_publication_uses_pinned_descriptor_and_syncs_directory(self):
+        sync, link, unlink = os.fsync, os.link, os.unlink
+        events = []
+        def record_sync(fd):
+            events.append('dir-sync' if stat.S_ISDIR(os.fstat(fd).st_mode) else 'file-sync')
+            sync(fd)
+        def record_link(source, name, **kwargs):
+            events.append('link')
+            self.assertTrue(source.startswith('/proc/self/fd/'))
+            self.assertTrue(kwargs['follow_symlinks'])
+            link(source, name, **kwargs)
+        def record_unlink(*args, **kwargs):
+            events.append('unlink')
+            unlink(*args, **kwargs)
+        with patch.object(os, 'fsync', side_effect=record_sync), \
+                patch.object(os, 'link', side_effect=record_link), \
+                patch.object(os, 'unlink', side_effect=record_unlink):
+            result = record.save_video(self.folder, self.encode)
+        self.assertEqual(events, ['file-sync', 'link', 'unlink', 'dir-sync'])
+        self.assertEqual(result.read_bytes(), self.VIDEO)
+        self.assertEqual(list(self.folder.iterdir()), [result])
+
+    def test_stage_replacement_at_link_never_publishes_foreign_bytes(self):
+        link = os.link
+        moved = self.root / 'moved'
+        staged = None
+        def replace_at_link(source, name, **kwargs):
+            nonlocal staged
+            staged = next(self.folder.glob('*.tmp'))
+            staged.rename(moved)
+            staged.write_bytes(b'foreign')
+            link(source, name, **kwargs)
+        with patch.object(os, 'link', side_effect=replace_at_link), self.assertRaises(ValueError):
+            record.save_video(self.folder, self.encode)
+        self.assertEqual(staged.read_bytes(), b'foreign')
+        self.assertEqual(moved.read_bytes(), self.VIDEO)
+        published = list(self.folder.glob('*.webm'))
+        self.assertEqual(len(published), 1)
+        self.assertEqual(published[0].read_bytes(), self.VIDEO)
+
+    def test_first_recording_syncs_new_parent_links(self):
+        folder = self.folder / 'new' / 'nested'
+        sync = os.fsync
+        synced = []
+        def observe(fd):
+            if stat.S_ISDIR(os.fstat(fd).st_mode):
+                synced.append(Path(os.readlink(f'/proc/self/fd/{fd}')))
+            sync(fd)
+        with patch.object(os, 'fsync', side_effect=observe):
+            result = record.save_video(folder, self.encode)
+        self.assertEqual(synced, [folder, folder.parent, self.folder])
+        self.assertEqual(result.read_bytes(), self.VIDEO)
+
+    def test_directory_sync_failure_preserves_published_video(self):
+        sync = os.fsync
+        def fail(fd):
+            if stat.S_ISDIR(os.fstat(fd).st_mode):
+                raise OSError('directory sync failed')
+            sync(fd)
+        with patch.object(os, 'fsync', side_effect=fail), self.assertRaisesRegex(OSError, 'directory sync failed'):
+            record.save_video(self.folder, self.encode)
+        results = list(self.folder.iterdir())
+        self.assertEqual(len(results), 1)
+        self.assertEqual(results[0].suffix, '.webm')
+        self.assertEqual(results[0].read_bytes(), self.VIDEO)
+
+    def test_directory_replaced_during_sync_does_not_report_success(self):
+        sync = os.fsync
+        retired = self.root / 'retired'
+        def move(fd):
+            sync(fd)
+            if stat.S_ISDIR(os.fstat(fd).st_mode):
+                self.folder.rename(retired)
+                self.folder.mkdir()
+        with patch.object(os, 'fsync', side_effect=move), self.assertRaises(ValueError):
+            record.save_video(self.folder, self.encode)
+        self.assertEqual(list(self.folder.iterdir()), [])
+        results = list(retired.glob('*.webm'))
+        self.assertEqual(len(results), 1)
+        self.assertEqual(results[0].read_bytes(), self.VIDEO)
 
 
 if __name__ == '__main__':
