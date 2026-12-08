@@ -141,6 +141,26 @@ Item {
             verify(preset.message.includes("확인"));
             compare(preset.confirmed,2);
         }
+        function test_previous_move_ack_cannot_finish_new_move_or_restore() {
+            verify(preset.restore());
+            const firstOwner=fixture.owner;
+            fixture.ack(true);
+            fixture.snapshot=root.snapshot("niri:1","niri:1");
+            tryVerify(()=>fixture.requests.length===2);
+            const secondOwner=fixture.owner;
+            verify(firstOwner!==secondOwner);
+            fixture.actionFinished(firstOwner,"move-workspace-ref",false,"stale");
+            verify(preset.busy && !preset.acknowledged);
+            preset.stop();
+            fixture.ack(true);
+            verify(preset.restore());
+            fixture.actionFinished(secondOwner,"move-workspace-ref",false,"stale");
+            verify(preset.busy && !preset.acknowledged);
+            fixture.ack(true);
+            fixture.snapshot=root.snapshot("niri:1","niri:2");
+            tryCompare(preset,"busy",false);
+            verify(preset.message.includes("확인"));
+        }
         function test_cancel_and_late_ack_do_not_send_next_window() {
             verify(preset.restore());
             preset.stop();
