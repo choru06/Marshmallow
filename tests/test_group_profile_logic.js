@@ -42,10 +42,11 @@ test("client supplied bidi and control characters cannot spoof labels",()=>{
 test("control checks live workspace, revision, target and operation",()=>{
     const profile=sample().profiles[1];
     profile.revision="0123456789abcdef";
-    const live={ok:true,profile:"creative",workspace:3,target:"fedcba9876543210",summary:"one / two",count:2,revision:profile.revision,canLaunch:true};
+    const live={ok:true,profile:"creative",workspace:3,target:"fedcba9876543210",summary:"one / two",count:2,revision:profile.revision,canLaunch:true,epoch:"1122334455667788"};
     assert.equal(logic.validControl(live,"creative"),true);
     for(const operation of ["save","launch","restore"]) assert.equal(logic.canControl(profile,live,operation),true);
     assert.equal(logic.canControl(profile,{...live,workspace:2},"restore"),false);
+    assert.equal(logic.canControl(profile,{...live,epoch:"bad"},"restore"),false);
     assert.equal(logic.canControl(profile,{...live,revision:"missing"},"save"),false);
     assert.equal(logic.canControl(profile,{...live,target:"",summary:"",count:0},"save"),false);
     assert.equal(logic.canControl(profile,{...live,canLaunch:false},"launch"),false);

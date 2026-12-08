@@ -19,6 +19,17 @@ fn permitted(state:&State,client:&Client)->bool {
     state.config.snap_group_control && state.config.snap_group_session && state.group_session_path.is_some()
         && client.get_data::<ClientState>().is_some_and(|data|data.security_context.is_none())
 }
+/// Per-process freshness marker, not a client authentication token.
+fn epoch()->&'static str {
+    use std::{hash::{Hash,Hasher},sync::OnceLock,time::SystemTime};
+    static EPOCH:OnceLock<String>=OnceLock::new();
+    EPOCH.get_or_init(|| {
+        let mut hash=std::collections::hash_map::DefaultHasher::new();
+        std::process::id().hash(&mut hash);
+        SystemTime::now().hash(&mut hash);
+        format!("{:016x}",hash.finish())
+    })
+}
 fn marker(value:&str)->bool {
     value.len()==16 && value.bytes().all(|b|b.is_ascii_hexdigit())
 }
@@ -38,15 +49,16 @@ fn inspect(state:&State,profile:&str)->String {
             .collect::<Vec<_>>().join(" / ");
         (token,summary,snapshot.members.len())
     });
-    format!("{{\"ok\":true,\"profile\":{},\"workspace\":{workspace},\"target\":{},\"summary\":{},\"count\":{count},\"revision\":{},\"canLaunch\":{}}}",
-        quoted(profile),quoted(&target),quoted(&summary),quoted(&revision),name.is_some_and(|n|state.config.snap_group_launch.contains_key(n)))
+    format!("{{\"ok\":true,\"profile\":{},\"workspace\":{workspace},\"target\":{},\"summary\":{},\"count\":{count},\"revision\":{},\"canLaunch\":{},\"epoch\":{}}}",
+        quoted(profile),quoted(&target),quoted(&summary),quoted(&revision),name.is_some_and(|n|state.config.snap_group_launch.contains_key(n)),quoted(epoch()))
 }
-fn execute(state:&mut State,operation:&str,profile:&str,workspace:u32,target:&str,revision:&str)->String {
+fn execute(state:&mut State,operation:&str,profile:&str,workspace:u32,target:&str,revision:&str,expected_epoch:&str)->String {
     if !state.group_control_safe() { return error("busy"); }
     if !matches!(operation,"save"|"launch"|"restore") || !(1..=9).contains(&workspace)
         || !(marker(revision)||revision=="missing") || (operation=="save"&&!marker(target)) {
         return error("invalid-request");
     }
+    if expected_epoch!=epoch() { return error("stale-session"); }
     if workspace!=u32::from(state.stack.active_workspace()) { return error("stale-workspace"); }
     let Some(name)=name(profile) else { return error("invalid-profile"); };
     let Some(path)=state.session_path(name) else { return error("unknown-profile"); };
@@ -86,7 +98,7 @@ impl Dispatch<Manager,AtomicBool> for State {
         if !permitted(state,client) { resource.reply(error("denied")); return; }
         let reply=match request {
             Request::Inspect{profile}=>inspect(state,&profile),
-            Request::Execute{operation,profile,workspace,target,revision}=>execute(state,&operation,&profile,workspace,&target,&revision),
+            Request::Execute{operation,profile,workspace,target,revision,epoch}=>execute(state,&operation,&profile,workspace,&target,&revision,&epoch),
             Request::Destroy=>return,
         };
         resource.reply(reply);

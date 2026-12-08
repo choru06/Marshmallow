@@ -5,7 +5,7 @@
     <description summary="opt-in one-shot group profile control">
       Each object accepts one inspect or execute request and emits one JSON
       reply. Empty profile denotes the original unnamed slot. Execute must
-      echo the workspace, target and revision from inspect. Launch requests
+      echo the session epoch, workspace, target and revision from inspect. Launch requests
       use only compositor-configured argv; success is a request count, not
       proof that apps mapped. No generic shell execution is provided.
     </description>
@@ -17,6 +17,7 @@
       <arg name="workspace" type="uint"/>
       <arg name="target" type="string"/>
       <arg name="revision" type="string"/>
+      <arg name="epoch" type="string"/>
     </request>
     <event name="reply"><arg name="json" type="string"/></event>
   </interface>

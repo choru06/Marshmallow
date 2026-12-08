@@ -57,7 +57,7 @@ function validRevision(value) {
 function validControl(reply,profile) {
     return !!reply&&reply.ok===true&&reply.profile===profile&&validName(profile)
         &&Number.isInteger(reply.workspace)&&reply.workspace>=1&&reply.workspace<=9
-        &&validRevision(reply.revision)&&typeof reply.canLaunch==="boolean"
+        &&validRevision(reply.revision)&&validMarker(reply.epoch)&&typeof reply.canLaunch==="boolean"
         &&typeof reply.summary==="string"&&reply.summary.length<=320
         &&Number.isInteger(reply.count)&&reply.count>=0&&reply.count<=32
         &&((reply.count===0&&reply.target===""&&reply.summary==="")
@@ -82,6 +82,7 @@ function errorLabel(code) {
         "control-unavailable":"현재 Wayland 세션에서 제어 기능을 사용할 수 없어요.",
         "denied":"컴포지터 제어 권한이 없어요.",
         "busy":"잠금, 입력 잡기 또는 진행 중인 동작이 끝난 뒤 다시 시도하세요.",
+        "stale-session":"컴포지터 세션이 바뀌었어요. 다시 확인하세요.",
         "stale-workspace":"작업 공간이 바뀌었어요. 다시 확인하세요.",
         "stale-target":"저장할 그룹이 바뀌었어요. 다시 확인하세요.",
         "stale-profile":"저장 파일이 바뀌었어요. 새로고침하세요.",

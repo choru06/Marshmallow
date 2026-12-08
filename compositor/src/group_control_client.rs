@@ -15,7 +15,7 @@ use protocol::marshmallow_group_control_v1::{Event,MarshmallowGroupControlV1 as 
 #[derive(Debug,Clone,PartialEq,Eq)]
 pub enum Request {
     Inspect(String),
-    Execute { operation:String, profile:String, workspace:u32, target:String, revision:String },
+    Execute { operation:String, profile:String, workspace:u32, target:String, revision:String, epoch:String },
 }
 pub fn parse(args:&[OsString])->Result<Request,String> {
     let parts=args.iter().map(|a|a.to_str().ok_or("non-UTF8 group control argument"))
@@ -27,10 +27,10 @@ pub fn parse(args:&[OsString])->Result<Request,String> {
     };
     match parts.as_slice() {
         ["inspect",p]=>Ok(Request::Inspect(profile(p)?)),
-        [op,p,w,target,revision] if matches!(*op,"save"|"launch"|"restore")=>{
+        [op,p,w,target,revision,epoch] if matches!(*op,"save"|"launch"|"restore")=>{
             let workspace=w.parse::<u32>().ok().filter(|w|(1..=9).contains(w)).ok_or("invalid workspace")?;
-            if target.len()>16||revision.len()>16 { return Err("oversized marker".into()); }
-            Ok(Request::Execute{operation:(*op).into(),profile:profile(p)?,workspace,target:(*target).into(),revision:(*revision).into()})
+            if target.len()>16||revision.len()>16||epoch.len()!=16||!epoch.bytes().all(|b|b.is_ascii_hexdigit()) { return Err("oversized marker".into()); }
+            Ok(Request::Execute{operation:(*op).into(),profile:profile(p)?,workspace,target:(*target).into(),revision:(*revision).into(),epoch:(*epoch).into()})
         },
         _=>Err("invalid group control request".into()),
     }
@@ -59,6 +59,7 @@ impl Dispatch<Manager,()> for Client {
 fn exchange(request:Request)->Option<String> {
     // Do not silently connect to wayland-0 or a host compositor.
     std::env::var_os("WAYLAND_DISPLAY").filter(|s|!s.is_empty())?;
+    if std::env::var_os("WAYLAND_SOCKET").is_some() { return None; }
     let connection=Connection::connect_to_env().ok()?;
     let mut queue=connection.new_event_queue();
     let qh=queue.handle();
@@ -68,7 +69,7 @@ fn exchange(request:Request)->Option<String> {
     let manager=client.manager.clone()?;
     match request {
         Request::Inspect(profile)=>manager.inspect(profile),
-        Request::Execute{operation,profile,workspace,target,revision}=>manager.execute(operation,profile,workspace,target,revision),
+        Request::Execute{operation,profile,workspace,target,revision,epoch}=>manager.execute(operation,profile,workspace,target,revision,epoch),
     }
     queue.roundtrip(&mut client).ok()?;
     manager.destroy();
@@ -86,8 +87,8 @@ mod tests {
         let p=|args:&[&str]|parse(&args.iter().map(OsString::from).collect::<Vec<_>>());
         assert_eq!(p(&["inspect","-"]),Ok(Request::Inspect(String::new())));
         assert!(p(&["inspect","../escape"]).is_err());
-        assert!(p(&["spawn","dev","1","","missing"]).is_err());
-        assert!(p(&["restore","dev","10","","missing"]).is_err());
-        assert!(p(&["restore","dev","3","","0123456789abcdef"]).is_ok());
+        assert!(p(&["spawn","dev","1","","missing","fedcba9876543210"]).is_err());
+        assert!(p(&["restore","dev","10","","missing","fedcba9876543210"]).is_err());
+        assert!(p(&["restore","dev","3","","0123456789abcdef","fedcba9876543210"]).is_ok());
     }
 }

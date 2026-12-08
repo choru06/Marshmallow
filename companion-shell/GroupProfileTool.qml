@@ -84,7 +84,7 @@ ToolPage {
         sentName=selected.name;
         sentOperation=operation;
         const args=["marshmallow-compositor","--group-control",operation,sentName||"-",
-            String(live.workspace),live.target,live.revision];
+            String(live.workspace),live.target,live.revision,live.epoch];
         live=null;
         if (!controller.start(args)) controlMessage="요청을 시작하지 못했어요.";
     }

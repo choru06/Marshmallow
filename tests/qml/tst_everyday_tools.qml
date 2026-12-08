@@ -111,7 +111,7 @@ Item {
             const legacy={name:"",status:"missing",workspace:0,members:[],save:[],launch:[],restore:[],revision:"missing"};
             const creative={name:"creative",status:"missing",workspace:0,members:[],save:[],launch:[],restore:[],revision:"missing"};
             verify(widget.acceptReply({ok:true,enabled:true,profiles:[legacy,creative]}));
-            widget.live={ok:true,profile:"",workspace:1,target:"0123456789abcdef",summary:"one / two",count:2,revision:"missing",canLaunch:false};
+            widget.live={ok:true,profile:"",workspace:1,target:"0123456789abcdef",summary:"one / two",count:2,revision:"missing",canLaunch:false,epoch:"1122334455667788"};
             widget.pendingOperation="save";
             widget.selectedName="creative";
             compare(widget.live,null);

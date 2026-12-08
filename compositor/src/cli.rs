@@ -17,7 +17,7 @@ usage: marshmallow-compositor [options]
   --screenshot PATH          write the composited output to PATH (PNG)
   --screenshot-after SECONDS when to take the screenshot (default 3)
   --group-profiles           read-only JSON inventory of default group profiles (standalone option)
-  --group-control inspect NAME | save|launch|restore NAME WORKSPACE TARGET REVISION
+  --group-control inspect NAME | save|launch|restore NAME WORKSPACE TARGET REVISION EPOCH
                              explicit profile IPC; use '-' for the unnamed slot
   -h, --help                 show this help
   -V, --version              show the version
