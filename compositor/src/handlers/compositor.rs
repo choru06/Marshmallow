@@ -7,6 +7,7 @@
 use smithay::{
     backend::renderer::utils::on_commit_buffer_handler,
     delegate_compositor, delegate_shm,
+    input::pointer::CursorImageStatus,
     reexports::{
         calloop::Interest,
         wayland_server::{
@@ -100,6 +101,16 @@ impl CompositorHandler for State {
     }
 
     fn destroyed(&mut self, surface: &WlSurface) {
+        if matches!(&self.cursor_status, CursorImageStatus::Surface(cursor) if cursor == surface) {
+            let status = CursorImageStatus::default_named();
+            self.backend.update_cursor(&status);
+            self.cursor_status = status;
+            self.needs_redraw = true;
+        }
+        if self.dnd_icon.as_ref() == Some(surface) {
+            self.dnd_icon = None;
+            self.needs_redraw = true;
+        }
         self.cancel_touch_on_surface_destruction(surface);
         // Smithay detaches subsurfaces after this callback. Layer cleanup must
         // still be able to recognize descendants when it cancels their grabs.
