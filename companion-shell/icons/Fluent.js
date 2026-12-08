@@ -27,7 +27,7 @@ var names = ["bell", "home", "apps", "windows", "search", "settings", "swap", "c
              "wifi", "bluetooth", "next", "back", "display", "battery", "moon", "pin",
              "lock", "logout", "restart", "power", "play", "pause", "skip-next", "skip-back", "timer", "camera", "edit", "help",
              "calendar", "memo", "tasks", "weather", "remote", "tools", "sparkle",
-             "clipboard", "heart", "volume-mute", "cpu", "microphone", "night-light"];
+             "clipboard", "heart", "volume-mute", "cpu", "microphone", "night-light", "check"];
 
 function urlFor(id) {
     var name = aliases[id] || id;
