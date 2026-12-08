@@ -90,3 +90,36 @@ class IoTests(unittest.TestCase):
                     io._counter(token)
             self.assertEqual(_parse('\n\t\n' + disk(3, 4, 'disk-1'), True),
                              {'8:0:disk-1': ('disk-1', 1536, 2048)})
+
+
+class IoReadTests(unittest.TestCase):
+    def test_read_small_proc_data_without_maximum_allocation(self):
+        from unittest.mock import Mock, mock_open
+        data = disk(10, 20).encode('ascii')
+        stream = Mock()
+        stream.read.side_effect = [data, b'']
+        opened = mock_open()
+        opened.return_value.__enter__.return_value = stream
+        with patch.object(Path, 'open', opened):
+            self.assertEqual(io._read(Path('/fixture')), data.decode('ascii'))
+        self.assertEqual(stream.read.call_count, 2)
+        self.assertTrue(all(0 < call.args[0] <= 8192 for call in stream.read.call_args_list))
+
+    def test_short_reads_are_combined_before_decoding(self):
+        from unittest.mock import Mock, mock_open
+        stream = Mock()
+        stream.read.side_effect = [b'first', b'\nsecond', b'\n', b'']
+        opened = mock_open()
+        opened.return_value.__enter__.return_value = stream
+        with patch.object(Path, 'open', opened):
+            self.assertEqual(io._read(Path('/fixture')), 'first\nsecond\n')
+
+    def test_read_limit_and_invalid_tail(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'stats'
+            for data, expected in ((b'x' * io.MAX_READ, 'x' * io.MAX_READ),
+                                   (b'x' * (io.MAX_READ + 1), None),
+                                   (b'x' * 8192 + b'\xff', None), (b'', '')):
+                with self.subTest(size=len(data)):
+                    path.write_bytes(data)
+                    self.assertEqual(io._read(path), expected)
