@@ -546,6 +546,31 @@ class QmlTests(unittest.TestCase):
             self.assertEqual(self.item("readerRows").property("count"), 1)
             self.assertFalse(self.warnings, self.warnings)
 
+    def test_reader_opml_label_is_plain_in_selector_and_popup(self):
+        from PySide6.QtCore import QUrl
+        from apps.native.reader_opml import encode_opml
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            title = '<b>literal</b> &amp; <img src="https://example.org/image.png">'
+            opml = path / "feeds.opml"
+            opml.write_bytes(encode_opml([dict(url="https://example.org/feed", title=title)]))
+            self.load("reader", reader_path=path/"private/feeds.sqlite3")
+            self.window.resize(1060, 760)
+            self.assertTrue(self.host.importReaderOpml(QUrl.fromLocalFile(str(opml))))
+            QTest.qWait(80)
+            self.click("readerFeedSelector")
+            option = self.item("readerFeedOptionLabel1")
+            self.assertEqual(option.property("text"), title + " · 0")
+            self.assertEqual(option.property("textFormat"), Qt.TextFormat.PlainText)
+            # Select the second item through the existing keyboard contract.
+            QTest.keyClick(self.window, Qt.Key.Key_Down)
+            QTest.keyClick(self.window, Qt.Key.Key_Return)
+            QTest.qWait(80)
+            label = self.item("readerFeedLabel")
+            self.assertEqual(label.property("text"), title + " · 0")
+            self.assertEqual(label.property("textFormat"), Qt.TextFormat.PlainText)
+            self.assertFalse(self.warnings, self.warnings)
+
     def test_reader_page_navigation_and_cross_page_reading(self):
         from apps.native.reader_core import ReaderStore
         with tempfile.TemporaryDirectory() as tmp:
