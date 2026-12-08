@@ -645,8 +645,11 @@ MallowWindow {
             objectName: "filesFilterScroll"
             visible: root.toolPanel === "filter" && !root.showingCompactPlaces
             Layout.fillWidth: true
-            Layout.preferredHeight: Math.min(filterGrid.implicitHeight,
+            readonly property real panelHeight: Math.min(filterGrid.implicitHeight,
                 Math.max(root.theme.target, Math.floor(root.height * 0.24)))
+            Layout.minimumHeight: Math.min(root.theme.target, panelHeight)
+            Layout.preferredHeight: panelHeight
+            Layout.maximumHeight: panelHeight
             contentWidth: availableWidth
             contentHeight: filterGrid.implicitHeight
             clip: true
@@ -693,6 +696,7 @@ MallowWindow {
                         onActiveFocusChanged: {
                             if (!activeFocus || !filterScroll.visible) return
                             const view = filterScroll.contentItem
+                            if (!view) return
                             if (y < view.contentY) view.contentY = y
                             else if (y + height > view.contentY + view.height)
                                 view.contentY = Math.max(0, y + height - view.height)
