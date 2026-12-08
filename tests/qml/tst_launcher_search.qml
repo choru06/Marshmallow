@@ -413,6 +413,53 @@ Item {
             launcher.launch(app("firefox"));
             compare(colors.recentApps.join(","),"firefox");
         }
+        function test_forget_one_recent_app_preserves_other_settings_and_focus() {
+            colors.recentApps = ["firefox","org.kde.kate","org.kde.dolphin"];
+            colors.pinnedApps = ["firefox"];
+            const menu = findChild(launcher,"appContextMenu");
+            const action = findChild(launcher,"forgetRecentAppAction");
+            tryVerify(() => findChild(launcher,"recentApp-0") !== null);
+            const source = findChild(launcher,"recentApp-0");
+            launcher.openAppMenu(app("firefox"),source,true);
+            tryCompare(menu,"opened",true);
+            tryVerify(() => action.visible && action.enabled && action.height>=48);
+            const old = launcher.menuRecentTarget;
+            colors.recentApps = ["org.kde.kate","firefox","org.kde.dolphin"];
+            verify(!action.enabled);
+            verify(!launcher.forgetRecent(old));
+            compare(colors.recentApps.join(","),"org.kde.kate,firefox,org.kde.dolphin");
+            colors.recentApps = old.ids.slice();
+            verify(!action.enabled, "a changed menu snapshot never becomes valid again");
+            colors.recentApps = ["org.kde.kate","firefox","org.kde.dolphin"];
+            menu.close();
+            tryCompare(menu,"opened",false);
+            tryVerify(() => findChild(launcher,"recentApp-1") !== null);
+            launcher.openAppMenu(app("firefox"),findChild(launcher,"recentApp-1"),true);
+            tryCompare(menu,"opened",true);
+            action.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            tryCompare(menu,"opened",false);
+            tryCompare(colors,"recentApps",["org.kde.kate","org.kde.dolphin"]);
+            compare(colors.pinnedApps.join(","),"firefox");
+            compare(model.page,"apps");
+            tryVerify(() => search.activeFocus);
+            verify(launcher.searchIndex.some(record=>record.entry.id==="firefox"));
+        }
+        function test_forget_recent_app_uses_pending_list_and_honors_privacy_guard() {
+            colors.recentApps = ["firefox","org.kde.kate"];
+            colors.editingOptions = {recentApps:["org.kde.dolphin","firefox","org.kde.kate"],pinnedApps:["firefox"]};
+            const target={id:"firefox",ids:colors.editingOptions.recentApps.slice()};
+            colors.savingSettings = true;
+            verify(!launcher.forgetRecent(target));
+            colors.savingSettings = false;
+            verify(launcher.forgetRecent(target));
+            compare(colors.editingOptions.recentApps.join(","),"org.kde.dolphin,org.kde.kate");
+            compare(colors.editingOptions.pinnedApps.join(","),"firefox");
+            compare(colors.recentApps.join(","),"firefox,org.kde.kate");
+            colors.editingOptions = null;
+            colors.recentAppsRecording = false;
+            verify(!launcher.forgetRecent({id:"firefox",ids:colors.recentApps.slice()}));
+        }
         function test_recent_history_pending_privacy_applies_across_launches() {
             colors.recentApps = ["firefox"];
             colors.editingOptions = {recentAppsRecording:false,recentApps:[],pinnedApps:[]};
