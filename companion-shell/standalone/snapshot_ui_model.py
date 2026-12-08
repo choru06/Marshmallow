@@ -74,6 +74,13 @@ class Selection:
         self.index = index
         self.invalidate()
 
+    @property
+    def selected_label(self):
+        """Display only the authoritative selection, never an implicitly chosen row."""
+        if 0 <= self.index < len(self.rows):
+            return self.rows[self.index]['label']
+        return ''
+
     def group(self, bit, checked):
         if bit not in BITS:
             return
