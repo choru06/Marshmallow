@@ -669,6 +669,11 @@ function idleSessionAllowed(lifecycle,managed,lockState,pending) {
     if (lifecycle === null || lifecycle === undefined) return managed !== true;
     return lifecycle.active === true && lifecycle.preparingForSleep === false && lifecycle.lockedHint === false;
 }
+// Recording shares the session boundary already used by idle inhibition.
+// Legacy Plasma sessions retain their existing opt-in behavior.
+function clipboardSessionAllowed(standalone, lifecycle, managed, lockState, pending) {
+    return standalone !== true || idleSessionAllowed(lifecycle, managed, lockState, pending);
+}
 function powerActions(p) {
     if (!p || typeof p !== "object" || Array.isArray(p) || p.sessionVerified !== true || p.available !== true
             || !["suspend", "reboot", "powerOff"].every(key => typeof p[key] === "boolean")) return [];
