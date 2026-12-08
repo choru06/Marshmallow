@@ -264,7 +264,9 @@ test("dock entries and window previews keep stable identity and share presentati
     assert.match(dock, /ListSync\.syncKeyed\(pinnedRows, "appKey"/);
     assert.match(dock, /id: previewArrival[\s\S]*?presentationActive: dock\.bubbleShown && dock\.bubbleMenu/);
     assert.match(dock, /ListSync\.syncKeyed\(windowCardRows, "windowKey"/);
-    assert.match(dock, /runningIndicator\.opacity = Qt\.binding\(\(\) => pinned\.row\.running !== "" \? 1 : pinned\.launchPending \? 0\.55 : 0\)/);
+    assert.match(dock, /id: runningIndicator[\s\S]*?opacity: pinned\.markerPose\.opacity/);
+    assert.match(dock, /Behavior on opacity\s*\{\s*enabled: dockMotion\.fade && !runningIndicator\.snappingMotion/);
+    assert.match(dock, /runningIndicator\.snappingMotion = true;\s+runningIndicator\.width = Qt\.binding\(\(\) => pinned\.indicatorWidth\);\s+runningIndicator\.opacity = Qt\.binding\(\(\) => pinned\.markerPose\.opacity\);\s+runningIndicator\.snappingMotion = false;/);
 });
 
 test("confirmation faces share finite complementary effects and dock order follows real keyed buttons", () => {

@@ -70,6 +70,10 @@ Item {
         id: settingsComponent
         Native.NativeWallpaperSettings { width: 320; theme: fixture }
     }
+    Component {
+        id: artworkComponent
+        Native.NativeWallpaper { width: 640; height: 360; theme: localTheme; mode: "theme"; mediaPath: "" }
+    }
     TestCase {
         name: "StandaloneWallpaperPath"
         when: windowShown
@@ -133,6 +137,48 @@ Item {
             compare(findChild(wallpaper, "nativeWallpaperLightClock").running, false);
             wallpaper.mode = "theme";
             compare(scene.clockRunning, false);
+        }
+        function test_theme_dessert_follows_palette_geometry_and_mode() {
+            localTheme.reducedMotion = true;
+            const wallpaper = createTemporaryObject(artworkComponent, root);
+            verify(wallpaper !== null);
+            const dessert = findChild(wallpaper, "nativeWallpaperDessert");
+            verify(dessert !== null);
+            tryVerify(() => dessert.item !== null);
+            const puff = findChild(dessert.item, "wallpaperLargePuff");
+            verify(puff !== null);
+            const light = puff.lightColor.toString();
+            const savedPaper = localTheme.paper;
+            const savedCard = localTheme.card;
+            const savedInk = localTheme.ink;
+            localTheme.isDark = true;
+            localTheme.paper = "#39282d";
+            localTheme.card = "#493239";
+            localTheme.ink = "#fff6ee";
+            tryVerify(() => puff.lightColor.toString() !== light);
+            compare(puff.faceColor, localTheme.ink);
+            wallpaper.width = 360;
+            wallpaper.height = 640;
+            verify(dessert.x >= wallpaper.width / 2);
+            verify(dessert.y >= wallpaper.height / 2);
+            verify(dessert.x + dessert.width <= wallpaper.width);
+            verify(dessert.y + dessert.height <= wallpaper.height);
+            verify(!wallpaper.driftRunning);
+            wallpaper.mode = "media";
+            tryCompare(dessert, "item", null);
+            verify(findChild(wallpaper, "nativeWallpaperTheme").visible);
+            wallpaper.mode = "weather";
+            compare(findChild(wallpaper, "nativeWallpaperTheme").visible, false);
+            compare(dessert.item, null);
+            wallpaper.mode = "theme";
+            tryVerify(() => dessert.item !== null);
+            wallpaper.width = 0;
+            tryCompare(dessert, "item", null);
+            localTheme.paper = savedPaper;
+            localTheme.card = savedCard;
+            localTheme.ink = savedInk;
+            localTheme.isDark = false;
+            localTheme.reducedMotion = false;
         }
         function test_blur_and_mode_change_do_not_commit_path() {
             edit("/tmp/not-yet-applied.png");

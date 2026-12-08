@@ -1,4 +1,5 @@
 import QtQuick
+import "MascotExpression.js" as Expression
 
 // The marshmallow from the wallpaper, small, with a face that follows what the shell is doing.
 Item {
@@ -7,7 +8,7 @@ Item {
     property bool presentationActive: true
     readonly property bool presentationVisible: visible && presentationActive
         && Window.visibility !== Window.Hidden && Window.visibility !== Window.Minimized
-    // "calm", "sleep" or "happy"
+    // "calm", "sleep", "happy", "curious" or "relieved"
     property string mood: "calm"
     readonly property bool lively: mascotMotion.spatial
     readonly property bool decorative: mascotMotion.ambient && presentationVisible
@@ -26,6 +27,9 @@ Item {
     readonly property color ink: "#493239"
     readonly property bool asleep: mood === "sleep"
     readonly property bool happy: mood === "happy"
+    readonly property bool curious: mood === "curious"
+    readonly property bool relieved: mood === "relieved"
+    readonly property var expression: Expression.expression(mood, blinking)
     // Keep the character's own recognizable toasted-milk palette in every
     // theme; the surrounding shell still uses the user's semantic colors.
     readonly property bool highContrast: theme.highContrast === true
@@ -84,7 +88,7 @@ Item {
     Timer {
         objectName: "mascotBlink"
         interval: 2600 + Math.random() * 2600
-        running: !mascot.asleep && mascot.decorative
+        running: !mascot.asleep && !mascot.relieved && mascot.decorative
         repeat: true
         onTriggered: { mascot.blinking = true; reopen.restart(); interval = 2600 + Math.random() * 2600; }
     }
@@ -203,8 +207,8 @@ Item {
                     Rectangle {
                         id: eye
                         objectName: side.modelData < 0 ? "mascotLeftEye" : "mascotRightEye"
-                        readonly property real targetWidth: mascot.asleep || mascot.blinking ? 9 : 6
-                        readonly property real targetHeight: mascot.asleep || mascot.blinking ? 2 : (mascot.happy ? 8 : 7)
+                        readonly property real targetWidth: side.modelData < 0 ? mascot.expression.leftWidth : mascot.expression.rightWidth
+                        readonly property real targetHeight: side.modelData < 0 ? mascot.expression.leftHeight : mascot.expression.rightHeight
                         width: targetWidth
                         height: targetHeight
                         x: (8 - width) / 2
@@ -222,7 +226,7 @@ Item {
                             radius: 1
                             color: "#FFF6EE"
                             opacity: 0.9 * mascot.gloss
-                            visible: mascot.richFinish && !mascot.asleep && !mascot.blinking
+                            visible: mascot.richFinish && !mascot.asleep && !mascot.relieved && !mascot.blinking
                                 && eye.height >= 5 && opacity > 0
                         }
                         // Stop any in-flight blink dimensions when ambient motion
@@ -247,12 +251,24 @@ Item {
                         }
                     }
                     Rectangle {
+                        objectName: side.modelData < 0 ? "mascotLeftBrow" : "mascotRightBrow"
+                        visible: mascot.curious
+                        x: 1
+                        y: side.modelData < 0 ? -3 : -5
+                        width: 7
+                        height: 2
+                        radius: 1
+                        rotation: side.modelData < 0 ? -12 : 12
+                        color: mascot.ink
+                        antialiasing: true
+                    }
+                    Rectangle {
                         x: side.modelData * 8 - 2
                         y: 9
                         width: 11
                         height: 6
                         radius: 3
-                        color: mascot.happy ? "#F19BAF" : "#F5B8C4"
+                        color: mascot.happy || mascot.relieved ? "#F19BAF" : "#F5B8C4"
                         opacity: mascot.highContrast ? 1 : mascot.happy ? 0.95 : mascot.asleep ? 0.55 : 0.8
                     }
                 }
@@ -262,8 +278,8 @@ Item {
                 objectName: "mascotMouth"
                 anchors.horizontalCenter: bodyShape.horizontalCenter
                 y: bodyShape.y + bodyShape.height * 0.52 + 9
-                width: mascot.happy ? 12 : mascot.asleep ? 4 : 7
-                height: mascot.happy ? 8 : mascot.asleep ? 4 : 3
+                width: mascot.expression.mouthWidth
+                height: mascot.expression.mouthHeight
                 topLeftRadius: mascot.asleep ? 2 : 1.5
                 topRightRadius: topLeftRadius
                 bottomLeftRadius: height
