@@ -559,3 +559,28 @@ python3 -B tests/test_shell_latency.py
 ```sh
 python3 -B tests/test_session_extras.py
 ```
+
+## 파일 관리자 — 썸네일 완료 이벤트 전달
+
+격자 보기의 기존 128px 썸네일 전용 worker, 96개/8MiB LRU 및
+최대 48개 가시 요청을 그대로 사용한다. 이전에는 40ms 타이머가 완료를
+확인한 다음에만 다음 작업을 시작했다. 이제 Future 완료를 Qt 큐에 전달해
+호스트 스레드에서 결과를 반영하고 다음 작업을 요청한다. 이미 완료된 Future도
+동기 재진입하지 않는다. 화면 밖으로 밀려난 작업의 세대 검사, 스크롤 중 일시
+정지, 명시적 미리보기 우선권, 창 종료 및 기존 파일 식별 검증은 유지한다.
+새 worker, 추가 병렬 디코딩, 디스크 캐시, 유휴 폴링은 추가하지 않는다.
+
+빠른 작업 48개의 기존 타이머 주기 합은 명목상 1,920ms다. 이는 타이머
+기반 직렬 전달의 구조적 계산이며 실제 절감 시간, 전체 디코딩 시간 또는 첫
+프레임 측정값이 아니다. 실제 기기에서는 같은 파일·뷰포트·배율에서 냉/온
+캐시를 구분해 첫 썸네일과 마지막 가시 썸네일 표시까지의 p50/p95를 비교한다.
+
+```sh
+QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software python3 -B -m unittest discover -s apps/native/tests -p test_qml.py -k thumbnail -v
+python3 -B -m unittest discover -s apps/native/tests -p 'test_files*.py' -v
+```
+
+회귀 검사는 타이머 이벤트를 처리하지 않고 Qt queued call만 전달하여,
+즉시 완료된 Future와 다른 스레드에서 완료된 Future, 일시 정지/재개, 가시
+영역 교체, 종료 전에 큐에 들어온 결과를 확인한다. Qt 런타임 및 실제 기기에서
+실행하기 전까지 검증 결과나 속도 개선율을 확정하지 않는다.
