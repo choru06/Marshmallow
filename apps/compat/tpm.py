@@ -35,8 +35,24 @@ def create_state(value):
             raise CompatError("실제 정규 부모 폴더를 선택해 주세요.")
         fd = os.open(path.parent, DIR_FLAGS)
         try:
+            info = os.fstat(fd)
+            parent_identity = (str(path.parent), info.st_dev, info.st_ino, info.st_uid, info.st_mode)
+            if optional_fingerprint(path.parent, directory=True) != parent_identity:
+                raise CompatError("TPM 대상 부모 폴더가 변경되었습니다.")
             os.mkdir(path.name, 0o700, dir_fd=fd)
-            os.fsync(fd)
+            child = os.open(path.name, DIR_FLAGS, dir_fd=fd)
+            try:
+                info = os.fstat(child)
+                identity = (str(path), info.st_dev, info.st_ino, info.st_uid, info.st_mode)
+                if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700:
+                    raise CompatError("TPM 상태 폴더 권한을 확인할 수 없습니다.")
+                os.fsync(child)
+                os.fsync(fd)
+                if (optional_fingerprint(path.parent, directory=True) != parent_identity
+                        or optional_fingerprint(path, directory=True) != identity):
+                    raise CompatError("TPM 상태 폴더가 생성 중 변경되었습니다.")
+            finally:
+                os.close(child)
         finally:
             os.close(fd)
     except (OSError, RuntimeError) as exc:
