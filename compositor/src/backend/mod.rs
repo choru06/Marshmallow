@@ -69,7 +69,7 @@ macro_rules! scene {
             output: &$state.output,
             space: &$state.space,
             windows: $state.stack.visible_bottom_to_top().collect(),
-            fullscreen: $fullscreen,
+            fullscreen: $fullscreen.map_or_else(Vec::new, |root| $state.stack.visible_transient_tree(root)),
             lock: $state
                 .lock
                 .is_locked()

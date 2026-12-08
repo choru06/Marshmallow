@@ -11,6 +11,7 @@ mod compositor;
 mod activation;
 pub(crate) mod layer;
 mod lock;
+mod popup;
 mod xdg;
 
 use std::{os::fd::OwnedFd, sync::Arc};

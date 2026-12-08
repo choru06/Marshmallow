@@ -135,6 +135,9 @@ pub struct State {
     pub popup_grab: Option<PopupGrab<Self>>,
     /// Last decision of the focus policy; focus is only re-applied when it changes.
     pub focus: Option<FocusTarget<WlSurface>>,
+    /// Explicit focus within the foreground transient family. A parent can
+    /// receive keyboard input while its nonmodal dialogs remain stacked above.
+    pub(crate) requested_window_focus: Option<Window>,
     /// `on_demand` layer surface the user interacted with.
     pub requested_layer: Option<WlSurface>,
     /// Usable area at the last layout pass, to detect exclusive-zone changes.
@@ -234,25 +237,13 @@ pub struct InitParams {
 
 impl State {
     pub fn new(params: InitParams) -> Result<Self, InitError> {
-        let InitParams {
-            display,
-            loop_handle,
-            loop_signal,
-            backend,
-            output,
-            config,
-            socket,
-        } = params;
-        let dh = display.handle();
-        let clock = Clock::new();
-
-        let socket_source = match &socket {
+        let socket_source = match &params.socket {
             Some(name) => ListeningSocketSource::with_name(name),
             None => ListeningSocketSource::new_auto(),
         }
         .map_err(|err| InitError::Socket(err.to_string()))?;
         let socket_name = socket_source.socket_name().to_os_string();
-        loop_handle
+        params.loop_handle
             .insert_source(socket_source, |stream, _, state| {
                 if let Err(err) = state
                     .display_handle
@@ -262,6 +253,27 @@ impl State {
                 }
             })
             .map_err(|err| InitError::EventLoop(err.to_string()))?;
+        let state = Self::initialize(params, socket_name)?;
+        info!(socket = ?state.socket_name, "listening");
+        Ok(state)
+    }
+
+    /// Initialize the compositor and dispatch real Wayland clients independently
+    /// of how their connections are accepted. The standalone constructor adds
+    /// its listening socket; embedded callers can insert connected streams.
+    pub(crate) fn initialize(params: InitParams, socket_name: OsString) -> Result<Self, InitError> {
+        let InitParams {
+            display,
+            loop_handle,
+            loop_signal,
+            backend,
+            output,
+            config,
+            socket: _,
+        } = params;
+        let dh = display.handle();
+        let clock = Clock::new();
+
         loop_handle
             .insert_source(
                 Generic::new(display, Interest::READ, Mode::Level),
@@ -340,7 +352,7 @@ impl State {
         space.map_output(&output, (0, 0));
         let usable_area = layer_map_for_output(&output).non_exclusive_zone();
 
-        info!(socket = ?socket_name, "listening");
+        let config_reload = crate::reload::ReloadTask::with_wakeup(loop_signal.clone());
 
         Ok(Self {
             display_handle: dh,
@@ -353,7 +365,7 @@ impl State {
             config_path: None,
             zone_profile_path: None,
             zone_profile_monitor: None,
-            config_reload: crate::reload::ReloadTask::default(),
+            config_reload,
             output,
             space,
             stack: Stack::default(),
@@ -365,6 +377,7 @@ impl State {
             popups: PopupManager::default(),
             popup_grab: None,
             focus: None,
+            requested_window_focus: None,
             requested_layer: None,
             usable_area,
             lock: LockState::Unlocked,
@@ -435,10 +448,12 @@ impl State {
         self.validate_overview();
         self.validate_snap_assist();
         self.popups.cleanup();
-        if self.popup_grab.as_ref().is_some_and(PopupGrab::has_ended) {
-            self.popup_grab = None;
-        }
         self.refresh_layer_surfaces();
+        if self.refresh_popup_grab() {
+            self.update_focus();
+            self.refresh_workspace_pointer();
+        }
+        self.refresh_popup_constraints();
         self.refresh_interactive_grabs();
         self.refresh_activation_tokens();
         if self.config_reload.is_pending() {

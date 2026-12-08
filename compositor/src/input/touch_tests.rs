@@ -17,6 +17,9 @@ use wayland_protocols_wlr::layer_shell::v1::client::{
 
 use crate::{test_support::{TestClient, TestServer}, wm::geometry::SnapSide};
 
+#[path = "touch_window_tests.rs"]
+mod window_grabs;
+
 struct TestLayer {
     surface: WlSurface,
     _role: ZwlrLayerSurfaceV1,
@@ -849,6 +852,3 @@ impl InputBackend for TouchBackend {
     type SwitchToggleEvent = UnusedEvent;
     type SpecialEvent = UnusedEvent;
 }
-
-#[path = "touch_window_tests.rs"]
-mod window_grabs;

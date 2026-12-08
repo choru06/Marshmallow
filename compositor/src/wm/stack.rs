@@ -6,6 +6,9 @@
 
 use std::{collections::HashSet, hash::Hash};
 
+#[path = "stack/transient.rs"]
+mod transient;
+
 /// Number of leading desired entries that need not be raised. When both
 /// orders contain the same unique elements (at a common z-index), the
 /// longest desired prefix already present as a subsequence can stay in
@@ -37,6 +40,7 @@ struct Entry<T> {
     item: T,
     minimized: bool,
     workspace: u8,
+    parent: Option<T>,
 }
 
 /// Numbered workspaces are available on demand; no windows are persisted.
@@ -215,6 +219,7 @@ impl<T: Clone + PartialEq> Stack<T> {
         }
         remaining.extend(moved);
         self.entries = remaining;
+        self.normalize_transients();
         // These visibility actions own batches only on the original workspace.
         self.desktop_hidden.retain(|item| !members.contains(item));
         self.isolation_hidden.retain(|item| !members.contains(item));
@@ -230,18 +235,15 @@ impl<T: Clone + PartialEq> Stack<T> {
                 item,
                 minimized: false,
                 workspace: self.active_workspace,
+                parent: None,
             });
         }
     }
 
-    /// Moves a window to the top. Returns `false` for unknown windows.
+    /// Raise a window and its ancestors, keeping transient descendants above
+    /// them. This changes stacking only, never workspace or minimized state.
     pub fn raise(&mut self, item: &T) -> bool {
-        let Some(index) = self.position(item) else {
-            return false;
-        };
-        let entry = self.entries.remove(index);
-        self.entries.push(entry);
-        true
+        self.raise_transient_chain(item)
     }
 
     pub fn remove(&mut self, item: &T) -> bool {
@@ -250,7 +252,15 @@ impl<T: Clone + PartialEq> Stack<T> {
         self.isolation_hidden.retain(|other| other != item);
         match self.position(item) {
             Some(index) => {
-                self.entries.remove(index);
+                let removed = self.entries.remove(index);
+                for entry in &mut self.entries {
+                    if entry.parent.as_ref() == Some(item) {
+                        entry.parent.clone_from(&removed.parent);
+                    }
+                }
+                // A parent on another workspace can leave its child below
+                // the newly inherited ancestor when that parent disappears.
+                self.normalize_transients();
                 true
             }
             None => false,
@@ -330,9 +340,12 @@ impl<T: Clone + PartialEq> Stack<T> {
         self.cycle_visible_matching(reverse, |_| true)
     }
 
-    /// Rotate only the selected visible slots. Other applications, minimized
-    /// entries and inactive workspaces retain their exact stack positions.
+    /// Rotate only the selected visible slots, grouped by transient family.
+    /// Other entries retain their slots unless ancestor ordering requires a lift.
     pub fn cycle_visible_matching(&mut self, reverse: bool, matches: impl Fn(&T) -> bool) -> bool {
+        if self.entries.iter().any(|entry| entry.parent.is_some()) {
+            return self.cycle_transient_families(reverse, &matches);
+        }
         // Scan in the same direction as the old adjacent-slot swaps.
         // The next index has not been mutated, so eligibility is evaluated
         // once per original entry, without allocating a slot vector.
@@ -431,6 +444,10 @@ impl<T: Clone + PartialEq> Stack<T> {
         self.entries.iter().map(|entry| &entry.item)
     }
 }
+
+#[cfg(test)]
+#[path = "stack/transient_tests.rs"]
+mod transient_tests;
 
 #[cfg(test)]
 mod tests {

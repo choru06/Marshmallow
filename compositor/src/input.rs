@@ -51,6 +51,9 @@ mod touch_tests;
 #[cfg(test)]
 #[path = "input/overview_tests.rs"]
 mod overview_tests;
+#[cfg(test)]
+#[path = "input/popup_tests.rs"]
+mod popup_tests;
 
 /// A discarded contact cannot leak a late release into the next client.
 /// A fresh down event with the same identifier begins a new transaction.
@@ -75,6 +78,28 @@ fn overview_number_action(searching: bool, modifiers: Modifiers, workspace: u8) 
 
 impl State {
     pub fn process_input_event<B: InputBackend>(&mut self, event: InputEvent<B>) {
+        self.process_input_event_with_touch_location(event, None);
+    }
+
+    /// Winit delivers individual touch samples, without a TouchFrame event.
+    pub(crate) fn process_nested_input_event<B: InputBackend>(
+        &mut self, event: InputEvent<B>, touch_location: Option<Point<f64, Logical>>,
+    ) {
+        let frame = matches!(&event, InputEvent::TouchDown { .. }
+            | InputEvent::TouchMotion { .. } | InputEvent::TouchUp { .. });
+        if touch_location.is_some() {
+            self.process_input_event_with_touch_location(event, touch_location);
+        } else {
+            self.process_input_event(event);
+        }
+        if frame { self.on_touch_frame(); }
+    }
+
+    /// Backends with physical touch coordinates can supply an already mapped
+    /// location while retaining the common gesture, activation and lock policy.
+    fn process_input_event_with_touch_location<B: InputBackend>(
+        &mut self, event: InputEvent<B>, touch_location: Option<Point<f64, Logical>>,
+    ) {
         self.validate_overview();
         // A new deliberate input must interact with the native layout, not
         // a moving preview. Do not cancel on the release that ended Overview.
@@ -107,7 +132,7 @@ impl State {
             InputEvent::PointerAxis { event } => self.on_pointer_axis::<B>(&event),
             InputEvent::TouchDown { event } => {
                 let output = self.output_geometry();
-                let location = event.position_transformed(output.size) + output.loc.to_f64();
+                let location = touch_location.unwrap_or_else(|| event.position_transformed(output.size) + output.loc.to_f64());
                 let slot = event.slot();
                 self.assist_touch.forget_orphan(slot);
                 self.discarded_overview_touches.retain(|old| *old != slot);
@@ -127,7 +152,7 @@ impl State {
             }
             InputEvent::TouchMotion { event } => {
                 let output = self.output_geometry();
-                let location = event.position_transformed(output.size) + output.loc.to_f64();
+                let location = touch_location.unwrap_or_else(|| event.position_transformed(output.size) + output.loc.to_f64());
                 if self.assist_touch.is_orphaned(event.slot()) || self.discarded_overview_touches.contains(&event.slot()) {
                     return;
                 }
@@ -223,6 +248,8 @@ impl State {
         };
         let serial = SERIAL_COUNTER.next_serial();
         let activation_focus = if keyboard.is_grabbed() { None } else { keyboard.current_focus() };
+        let popup_focus = keyboard.with_grab(|_, grab| grab.is::<smithay::desktop::PopupKeyboardGrab<Self>>())
+            .unwrap_or(false).then(|| keyboard.current_focus()).flatten();
         let action = keyboard.input(self, keycode, key_state, serial, time, |state, modifiers, handle| {
             if key_state == KeyState::Released {
                 if let Some(index) = state.suppressed_keys.iter().position(|key| *key == keycode) {
@@ -379,6 +406,9 @@ impl State {
         if key_state == KeyState::Pressed && action.is_none() {
             if let Some(surface) = activation_focus.filter(|surface| keyboard.current_focus().as_ref() == Some(surface)) {
                 self.record_activation_input(InputKind::Keyboard, serial, &surface);
+            }
+            if let Some(surface) = popup_focus.filter(|surface| keyboard.current_focus().as_ref() == Some(surface)) {
+                self.record_popup_input(InputKind::Keyboard, serial, &surface);
             }
         }
         // Modifier-only changes must repaint the stationary pointer's preview.
@@ -587,6 +617,25 @@ impl State {
             }
             return;
         }
+        let popup_ended = self.refresh_popup_grab();
+        let outside_popup = button_state == ButtonState::Pressed
+            && pointer.with_grab(|_, grab| grab.is::<smithay::desktop::PopupPointerGrab<Self>>()).unwrap_or(false)
+            && self.popup_grab.as_ref().is_some_and(|grab| {
+                let root = grab.keyboard_grab_start_data().focus.as_ref();
+                self.hit_test(pointer.current_location()).map_or(true, |(_, surface, _)| {
+                    root.map_or(true, |root| !self.surface_belongs_to_root(&surface, root))
+                })
+            });
+        if outside_popup {
+            // Dismiss before delivering the press: the normal path below must
+            // both focus its recipient and establish the implicit click grab.
+            // A still-held older button remains owned by the drain grab.
+            self.dismiss_popup_grab();
+        }
+        if popup_ended || outside_popup {
+            self.update_focus();
+            self.refresh_workspace_pointer();
+        }
         if button_state == ButtonState::Pressed {
             let modified = self.seat.get_keyboard().is_some_and(|keyboard| {
                 let mods = keyboard.modifier_state();
@@ -661,6 +710,13 @@ impl State {
                 self.record_activation_input(InputKind::Pointer, serial, &surface);
             }
         }
+        if button_state == ButtonState::Pressed
+            && pointer.with_grab(|_, grab| grab.is::<smithay::desktop::PopupPointerGrab<Self>>()).unwrap_or(false)
+        {
+            if let Some(surface) = pointer.current_focus() {
+                self.record_popup_input(InputKind::Pointer, serial, &surface);
+            }
+        }
     }
 
     fn on_pointer_axis<B: InputBackend>(&mut self, event: &B::PointerAxisEvent) {
@@ -725,8 +781,10 @@ impl State {
             return;
         }
         let hit = self.hit_test(location);
-        if let Some((target, _, _)) = &hit {
-            self.focus_on_press(target);
+        if !touch.is_grabbed() {
+            if let Some((target, _, _)) = &hit {
+                self.focus_on_press(target);
+            }
         }
         let under = hit.map(|(_, surface, loc)| (surface, loc));
         let serial = SERIAL_COUNTER.next_serial();
@@ -744,7 +802,15 @@ impl State {
         if touch.has_grab(serial) {
             if let Some(surface) = activation_focus {
                 self.remember_touch_origin(&surface);
-                self.record_activation_input(InputKind::Touch, serial, &surface);
+                let popup_owned = self.popup_grab.as_ref().is_some_and(|grab| {
+                    !grab.has_ended() && grab.keyboard_grab_start_data().focus.as_ref()
+                        .is_some_and(|root| self.surface_belongs_to_root(&surface, root))
+                });
+                if popup_owned {
+                    self.record_popup_input(InputKind::Touch, serial, &surface);
+                } else {
+                    self.record_activation_input(InputKind::Touch, serial, &surface);
+                }
             }
         }
     }

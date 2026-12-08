@@ -8,7 +8,7 @@ use smithay::{
     backend::{
         allocator::dmabuf::Dmabuf,
         egl::EGLDevice,
-        input::{ButtonState, InputEvent, KeyState, KeyboardKeyEvent, PointerButtonEvent},
+        input::{AbsolutePositionEvent, ButtonState, InputEvent, KeyState, KeyboardKeyEvent, PointerButtonEvent},
         renderer::{
             damage::OutputDamageTracker, element::RenderElementStates, gles::GlesRenderer, ImportDma,
             ImportMemWl,
@@ -22,7 +22,7 @@ use smithay::{
         calloop::LoopHandle,
         winit::{dpi::LogicalSize, window::Window as WinitWindow},
     },
-    utils::{Physical, Size, Transform},
+    utils::{Logical, Physical, Point, Rectangle, Size, Transform},
     wayland::dmabuf::{DmabufFeedbackBuilder, DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier},
 };
 use tracing::{info, warn};
@@ -68,6 +68,21 @@ fn drawable_size(size: Size<i32, Physical>, scale: f64) -> bool {
 
 fn drawable_dimensions(width: i32, height: i32, scale: f64) -> bool {
     width > 0 && height > 0 && scale.is_finite() && scale > 0.0
+}
+
+// Smithay 0.7 normalizes both Winit touch axes by the host width. Read the
+// physical samples instead, mapping each axis independently to logical output.
+fn touch_location(
+    raw: Point<f64, Physical>, physical: (i32, i32), output: Rectangle<i32, Logical>,
+) -> Option<Point<f64, Logical>> {
+    if !raw.x.is_finite() || !raw.y.is_finite() || physical.0 <= 0 || physical.1 <= 0
+        || output.size.w <= 0 || output.size.h <= 0
+    {
+        return None;
+    }
+    let x = raw.x / f64::from(physical.0) * f64::from(output.size.w);
+    let y = raw.y / f64::from(physical.1) * f64::from(output.size.h);
+    Some(Point::from((x.max(0.0), y.max(0.0))) + output.loc.to_f64())
 }
 
 pub struct WinitBackend {
@@ -252,7 +267,20 @@ pub fn register(state: &mut State, event_loop: WinitEventLoop, handle: &LoopHand
                     }
                     _ => {}
                 }
-                state.process_input_event(event);
+                let raw_touch = match &event {
+                    InputEvent::TouchDown { event } => Some((event.x(), event.y()).into()),
+                    InputEvent::TouchMotion { event } => Some((event.x(), event.y()).into()),
+                    _ => None,
+                };
+                if let Some(raw) = raw_touch {
+                    let Backend::Winit(backend) = &state.backend else { return; };
+                    let size = backend.graphics.window().inner_size();
+                    let physical = (size.width as i32, size.height as i32);
+                    let Some(location) = touch_location(raw, physical, state.output_geometry()) else { return; };
+                    state.process_nested_input_event(event, Some(location));
+                } else {
+                    state.process_nested_input_event(event, None);
+                }
             }
             WinitEvent::Redraw => {
                 if matches!(&state.backend, Backend::Winit(backend) if backend.drawable) {
@@ -295,6 +323,7 @@ delegate_dmabuf!(State);
 
 #[cfg(test)]
 mod tests {
+    use super::{touch_location, Rectangle};
     use super::{drawable_dimensions, drawable_size, track_host_button, track_host_key, ButtonState, KeyState, Keycode};
 
     #[test]
@@ -377,5 +406,32 @@ mod tests {
         assert!(!drawable_size((1920, 1080).into(), 0.0));
         assert!(!drawable_size((1920, 1080).into(), f64::NAN));
         assert!(!drawable_size((1920, 1080).into(), f64::INFINITY));
+    }
+
+    #[test]
+    fn touch_mapping_preserves_each_axis_in_landscape_portrait_and_hidpi_outputs() {
+        for (physical, logical, raw, expected) in [
+            ((1280, 800), (1280, 800), (640.0, 600.0), (640.0, 600.0)),
+            ((800, 1280), (800, 1280), (400.0, 960.0), (400.0, 960.0)),
+            ((2560, 1600), (1280, 800), (1280.0, 1200.0), (640.0, 600.0)),
+            ((2400, 1600), (1600, 1067), (600.0, 800.0), (400.0, 533.5)),
+        ] {
+            let output = Rectangle::new((0, 0).into(), logical.into());
+            assert_eq!(touch_location(raw.into(), physical, output), Some(expected.into()));
+        }
+    }
+
+    #[test]
+    fn touch_mapping_keeps_signed_output_origins_and_rejects_invalid_dimensions() {
+        let output = Rectangle::new((-800, -300).into(), (800, 600).into());
+        assert_eq!(touch_location((800.0, 600.0).into(), (1600, 1200), output), Some((-400.0, 0.0).into()));
+        for physical in [(0, 1200), (1600, 0), (-1, 1200), (1600, -1)] {
+            assert_eq!(touch_location((10.0, 20.0).into(), physical, output), None);
+        }
+        for raw in [(f64::NAN, 20.0), (10.0, f64::INFINITY), (f64::NEG_INFINITY, 0.0)] {
+            assert_eq!(touch_location(raw.into(), (1600, 1200), output), None);
+        }
+        let empty = Rectangle::new((0, 0).into(), (0, 600).into());
+        assert_eq!(touch_location((10.0, 20.0).into(), (1600, 1200), empty), None);
     }
 }

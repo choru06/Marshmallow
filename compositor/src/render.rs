@@ -51,8 +51,9 @@ pub struct Scene<'a> {
     pub space: &'a Space<Window>,
     /// Visible windows bottom to top.
     pub windows: Vec<&'a Window>,
-    /// The topmost window when it is fullscreen; drawn above the top layer.
-    pub fullscreen: Option<&'a Window>,
+    /// Active fullscreen root and its visible transient descendants, in stack
+    /// order. Draw this family above the top layer and below the overlay layer.
+    pub fullscreen: Vec<&'a Window>,
     /// `Some` while the session is locked (or being locked).
     pub lock: Option<Option<&'a LockSurface>>,
     /// Client cursor surface and the position of its top-left corner.
@@ -1110,7 +1111,7 @@ fn append_native_scene<R>(
     let output = scene.output;
     if opacity > 0.0 {
         elements.extend(layer_elements(renderer, output, Layer::Overlay, scale, opacity).into_iter().map(SceneElement::Surface));
-        if let Some(window) = scene.fullscreen.filter(|window| !omit(window)) {
+        for window in scene.fullscreen.iter().rev().filter(|window| !omit(window)) {
             elements.extend(window_elements(renderer, scene.space, window, scale, opacity).into_iter().map(SceneElement::Surface));
         }
         elements.extend(layer_elements(renderer, output, Layer::Top, scale, opacity).into_iter().map(SceneElement::Surface));
@@ -1123,7 +1124,7 @@ fn append_native_scene<R>(
             }
         }
         for window in scene.windows.iter().rev() {
-            if Some(*window) != scene.fullscreen && !omit(window) {
+            if !scene.fullscreen.contains(window) && !omit(window) {
                 elements.extend(window_elements(renderer, scene.space, window, scale, opacity).into_iter().map(SceneElement::Surface));
             }
         }

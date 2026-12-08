@@ -98,6 +98,8 @@ fn main() -> ExitCode {
 }
 
 fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
+    let mut event_loop: EventLoop<'static, State> = EventLoop::try_new()?;
+    let handle = event_loop.handle();
     let config_path = options.config.clone().or_else(config::default_path);
     // Explicit --config sessions stay isolated from editor profiles.
     let zone_profile_path = config_path.as_deref()
@@ -107,7 +109,9 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     let mut zone_monitor = None;
     let config = match &config_path {
         Some(path) => config::load(path).map(|mut loaded| {
-            zone_monitor = zone_profile::Monitor::initialize(zone_profile_path.as_deref(), &mut loaded);
+            zone_monitor = zone_profile::Monitor::initialize(
+                zone_profile_path.as_deref(), &mut loaded, Some(event_loop.get_signal()),
+            );
             loaded
         }).unwrap_or_else(|err| {
             warn!(path = %path.display(), %err, "using default config");
@@ -116,8 +120,6 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
         None => config::Config::default(),
     };
 
-    let mut event_loop: EventLoop<'static, State> = EventLoop::try_new()?;
-    let handle = event_loop.handle();
     let display: Display<State> = Display::new()?;
 
     let mut winit_events = None;
@@ -151,13 +153,6 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
         None => backend::headless::register(&mut state)?,
     }
 
-    // A lightweight callback heartbeat, not a redraw timer. Smithay's
-    // per-surface throttle still controls the delivery frequency.
-    handle.insert_source(Timer::from_duration(Duration::from_millis(250)), |_, _, state| {
-        state.service_occluded_frames();
-        TimeoutAction::ToDuration(Duration::from_millis(250))
-    })?;
-
     if let Some(after) = options.exit_after {
         handle.insert_source(Timer::from_duration(after), |_, _, state| {
             info!("--exit-after elapsed");
@@ -186,7 +181,7 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
         socket = ?state.socket_name,
         "compositor running"
     );
-    event_loop.run(Some(Duration::from_millis(16)), &mut state, |state| {
+    run_event_loop(&mut event_loop, &mut state, |state| state.service_occluded_frames(), |state| {
         state.refresh();
         if state.needs_redraw {
             state.backend.schedule_redraw(&state.loop_handle);
@@ -194,4 +189,64 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     })?;
     info!("compositor stopped");
     Ok(())
+}
+
+/// Keep callback/housekeeping progress bounded without using a display-rate
+/// maintenance loop. Backend deadlines and input sources drive active work.
+fn run_event_loop<Data: 'static>(
+    event_loop: &mut EventLoop<'static, Data>,
+    data: &mut Data,
+    mut maintenance: impl FnMut(&mut Data) + 'static,
+    mut refresh: impl FnMut(&mut Data),
+) -> Result<(), smithay::reexports::calloop::Error> {
+    let interval = Duration::from_millis(250);
+    let timer = event_loop.handle().insert_source(Timer::from_duration(interval), move |_, _, data| {
+        maintenance(data);
+        TimeoutAction::ToDuration(interval)
+    })?;
+    // A dirty initial scene must schedule its first frame before we block on
+    // event sources. Later frames are driven by input, commits and backend timers.
+    refresh(data);
+    let result = event_loop.run(None, data, refresh);
+    event_loop.handle().remove(timer);
+    result
+}
+
+#[cfg(test)]
+mod event_loop_tests {
+    use super::*;
+
+    #[test]
+    fn startup_refresh_precedes_ready_frame_sources() {
+        let mut event_loop = EventLoop::<Vec<&'static str>>::try_new().unwrap();
+        let signal = event_loop.get_signal();
+        event_loop.handle().insert_source(Timer::immediate(), move |_, _, events| {
+            events.push("frame");
+            signal.stop();
+            TimeoutAction::Drop
+        }).unwrap();
+        let mut events = Vec::new();
+        run_event_loop(&mut event_loop, &mut events,
+            |events| events.push("maintenance"),
+            |events| events.push("refresh"),
+        ).unwrap();
+        assert_eq!(events, ["refresh", "frame", "refresh"]);
+    }
+
+    #[test]
+    fn idle_loop_dispatches_only_for_maintenance_deadlines() {
+        #[derive(Default)]
+        struct Counts { maintenance: usize, dispatches: usize }
+        let mut event_loop = EventLoop::<Counts>::try_new().unwrap();
+        let signal = event_loop.get_signal();
+        let mut counts = Counts::default();
+        run_event_loop(&mut event_loop, &mut counts, move |counts| {
+            counts.maintenance += 1;
+            if counts.maintenance == 3 { signal.stop(); }
+        }, |counts| counts.dispatches += 1).unwrap();
+        assert_eq!(counts.maintenance, 3);
+        eprintln!("idle loop: {} dispatches for {} maintenance deadlines", counts.dispatches, counts.maintenance);
+        assert!(counts.dispatches <= 5,
+            "idle loop dispatched {} times for only three maintenance deadlines", counts.dispatches);
+    }
 }

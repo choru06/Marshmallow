@@ -69,6 +69,28 @@ Smithay [#2174](https://github.com/Smithay/smithay/pull/2174)의 수정 커밋
 [wlr-layer-shell XML](https://gitlab.freedesktop.org/wlroots/wlr-protocols/-/blob/master/unstable/wlr-layer-shell-unstable-v1.xml)입니다.
 기존 Smithay 유래 핸들러의 MIT 고지는 유지합니다.
 
+## 창·팝업·터치·유휴 처리 개선의 근거
+
+`src/wm/stack/transient.rs`, `src/shell/transient.rs`, `src/grabs/touch.rs`와
+관련 회귀 테스트는 이 프로젝트에서 작성했습니다. 부모 관계와 grab 권한은
+xdg-shell XML의 `set_parent`, `move`, `resize`, `xdg_popup.grab`, reactive
+positioner 설명을 따릅니다. `src/handlers/popup.rs`의 위치 제한은 위 표에 기록한
+Smithay anvil 유래 계산을 분리·확장한 것이며 기존 MIT 고지를 유지합니다.
+
+Smithay v0.7.0, 커밋 `a166cf4c94b5aedc332a65aa1dd753e8148829c3`(MIT)의
+`src/desktop/wayland/popup/{manager,grab}.rs`, `src/input/{pointer,touch}/`,
+`src/wayland/shell/xdg/`를 읽어 grab 교체·해제 순서와 commit 상태를 확인했습니다.
+`src/backend/winit/mod.rs`에서 터치 y 정규화가 창 너비를 사용함을 확인했고,
+`src/backend/winit/input.rs`의 `TouchFrameEvent = UnusedEvent`로 별도 TouchFrame이
+없음을 확인하여 로컬 어댑터와 회귀 테스트로 보정했습니다.
+upstream 구현을 새로 복사한 부분은 없습니다.
+
+이벤트 루프의 무기한 대기·LoopSignal 알림, 작업 결과 게시 순서와 테스트 fixture의
+private socketpair 초기화 분리는 기존 calloop/Smithay API를 사용해 작성했습니다.
+Niri·Hyprland·Sway·KWin은 공식 README·사용 문서·기능 수용 기준으로 비교했습니다.
+비교표, 수정 동작, 검증 범위와 남은 단계는
+[`docs/COMPOSITOR-DESKTOP-QUALITY.ko.md`](../docs/COMPOSITOR-DESKTOP-QUALITY.ko.md)에 있습니다.
+
 ## 클린룸 구현
 
 아직 없습니다. GPL-2.0-only이거나 라이선스가 불분명한 프로젝트의 동작이 필요해지면 그 소스를 열지 않고 명세·문서·실행 관찰만으로 `docs/`에 평문 동작 명세를 쓴 뒤 그 명세로 구현하고, 여기에 "clean-room"과 근거 문서를 기록합니다. 이 작업 중 labwc 소스는 읽지 않았습니다.

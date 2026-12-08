@@ -8,6 +8,10 @@ use wayland_protocols::xdg::shell::client::{
     xdg_positioner::{Anchor, ConstraintAdjustment, Gravity},
     xdg_surface::XdgSurface,
 };
+use wayland_protocols_wlr::layer_shell::v1::client::{
+    zwlr_layer_shell_v1::Layer,
+    zwlr_layer_surface_v1::Anchor as LayerAnchor,
+};
 
 use crate::test_support::{TestClient, TestServer};
 
@@ -58,6 +62,76 @@ fn map_popup(server: &mut TestServer, client: &mut TestClient, popup: &Popup) {
 
 fn geometry(client: &TestClient, popup: &Popup) -> (i32, i32, i32, i32) {
     client.data.popup_configures.iter().rev().find(|(role, _)| role == &popup.role).unwrap().1
+}
+
+fn layer_popup(server: &mut TestServer, client: &mut TestClient, grab: Option<u32>) -> (Popup, WlSurface) {
+    let qh = client.queue.handle();
+    let root = client.data.compositor.as_ref().unwrap().create_surface(&qh, ());
+    let layer = client.data.layer_shell.as_ref().unwrap().get_layer_surface(
+        &root, client.data.output.as_ref(), Layer::Top, "popup-regression".into(), &qh, (),
+    );
+    layer.set_size(200, 100);
+    layer.set_anchor(LayerAnchor::Bottom | LayerAnchor::Right);
+    root.commit();
+    server.roundtrip(client);
+    let (_, serial, width, height) = client.data.layer_configures.last().unwrap();
+    layer.ack_configure(*serial);
+    let buffer = server.buffer(client, *width as i32, *height as i32);
+    root.attach(Some(&buffer), 0, 0);
+    root.commit();
+    server.roundtrip(client);
+
+    let wm = client.data.wm_base.as_ref().unwrap();
+    let positioner = wm.create_positioner(&qh, ());
+    positioner.set_size(120, 80);
+    positioner.set_anchor_rect(190, 90, 10, 10);
+    positioner.set_anchor(Anchor::BottomRight);
+    positioner.set_gravity(Gravity::BottomRight);
+    positioner.set_constraint_adjustment(ConstraintAdjustment::SlideX | ConstraintAdjustment::SlideY);
+    positioner.set_reactive();
+    let surface = client.data.compositor.as_ref().unwrap().create_surface(&qh, ());
+    let xdg = wm.get_xdg_surface(&surface, &qh, ());
+    let role = xdg.get_popup(None, &positioner, &qh, ());
+    layer.get_popup(&role);
+    if let Some(serial) = grab { role.grab(client.data.seat.as_ref().unwrap(), serial); }
+    positioner.destroy();
+    surface.commit();
+    server.roundtrip(client);
+    (Popup { surface, xdg, role }, root)
+}
+
+#[test]
+fn layer_popup_is_constrained_after_its_parent_is_assigned() {
+    let mut server = TestServer::new();
+    let mut client = server.connect();
+    let (menu, _) = layer_popup(&mut server, &mut client, None);
+    assert_eq!(geometry(&client, &menu), (80, 20, 120, 80));
+}
+
+#[test]
+fn layer_popup_is_registered_only_once_across_both_role_callbacks() {
+    let mut server = TestServer::new();
+    let mut client = server.connect();
+    let (menu, root) = layer_popup(&mut server, &mut client, None);
+    map_popup(&mut server, &mut client, &menu);
+    let root = server.surface(&client, &root);
+    assert_eq!(smithay::desktop::PopupManager::popups_for_surface(&root).count(), 1,
+        "get_popup and the subsequent commit must not duplicate the same render/input surface");
+}
+
+#[test]
+fn denied_layer_popup_cannot_reinitialize_on_a_later_commit() {
+    let mut server = TestServer::new();
+    let mut client = server.connect();
+    let (menu, root) = layer_popup(&mut server, &mut client, Some(0));
+    assert!(client.data.dismissed_popups.contains(&menu.role));
+    menu.surface.commit();
+    server.roundtrip(&mut client);
+    assert!(!client.data.popup_configures.iter().any(|(role, _)| role == &menu.role));
+    assert!(!server.state.seat.get_keyboard().unwrap().is_grabbed());
+    let root = server.surface(&client, &root);
+    assert_eq!(smithay::desktop::PopupManager::popups_for_surface(&root).count(), 0,
+        "a denied layer popup must leave neither a render target nor a pending parent attachment");
 }
 
 #[test]
@@ -245,6 +319,46 @@ fn destroying_last_popup_restores_focus_without_another_input_event() {
 }
 
 #[test]
+fn unmapping_last_popup_releases_focus_and_cannot_revive_the_grab() {
+    let mut server = TestServer::new();
+    let mut client = server.connect();
+    let parent = server.window(&mut client, 300, 200);
+    let serial = server.pointer_press(&parent.server_surface, BTN_LEFT);
+    let menu = popup(&mut server, &mut client, &parent.xdg, (10, 10), false, Some(serial.into()));
+    map_popup(&mut server, &mut client, &menu);
+    let configures = client.data.popup_configures.len();
+    menu.surface.attach(None, 0, 0);
+    menu.surface.commit();
+    server.roundtrip(&mut client);
+    assert_eq!(client.data.keyboard_focus, Some(parent.surface));
+    assert!(client.data.dismissed_popups.contains(&menu.role));
+    assert!(!server.state.seat.get_keyboard().unwrap().is_grabbed());
+    menu.surface.commit();
+    server.roundtrip(&mut client);
+    assert_eq!(client.data.popup_configures.len(), configures,
+        "an invisible dismissed popup must not start another configure/grab cycle");
+}
+
+#[test]
+fn unmapping_a_submenu_returns_focus_to_its_visible_parent_menu() {
+    let mut server = TestServer::new();
+    let mut client = server.connect();
+    let parent = server.window(&mut client, 300, 200);
+    let serial = server.pointer_press(&parent.server_surface, BTN_LEFT);
+    let menu = popup(&mut server, &mut client, &parent.xdg, (10, 10), false, Some(serial.into()));
+    map_popup(&mut server, &mut client, &menu);
+    let submenu = popup(&mut server, &mut client, &menu.xdg, (20, 20), false, Some(serial.into()));
+    map_popup(&mut server, &mut client, &submenu);
+    submenu.surface.attach(None, 0, 0);
+    submenu.surface.commit();
+    server.roundtrip(&mut client);
+    assert_eq!(client.data.keyboard_focus, Some(menu.surface));
+    assert!(client.data.dismissed_popups.contains(&submenu.role));
+    assert!(!client.data.dismissed_popups.contains(&menu.role));
+    assert!(server.state.seat.get_keyboard().unwrap().is_grabbed());
+}
+
+#[test]
 fn nested_popup_can_inherit_its_parents_valid_grab_serial() {
     let mut server = TestServer::new();
     let mut client = server.connect();
@@ -261,4 +375,51 @@ fn nested_popup_can_inherit_its_parents_valid_grab_serial() {
     submenu.surface.destroy();
     server.roundtrip(&mut client);
     assert_eq!(client.data.keyboard_focus, Some(menu.surface));
+}
+
+#[test]
+fn recreating_popup_role_on_the_same_surface_starts_a_fresh_lifecycle() {
+    for unmap_first in [false, true] {
+        let mut server = TestServer::new();
+        let mut client = server.connect();
+        let parent = server.window(&mut client, 300, 200);
+        let serial = server.pointer_press(&parent.server_surface, BTN_LEFT);
+        let menu = popup(&mut server, &mut client, &parent.xdg, (10, 10), false, Some(serial.into()));
+        map_popup(&mut server, &mut client, &menu);
+        server.pointer_release(BTN_LEFT);
+        if unmap_first {
+            menu.surface.attach(None, 0, 0);
+            menu.surface.commit();
+            server.roundtrip(&mut client);
+            assert!(client.data.dismissed_popups.contains(&menu.role));
+        }
+        // The role object can be replaced while retaining the same xdg_surface
+        // and wl_surface. Only the old popup's lifecycle has ended.
+        menu.role.destroy();
+        server.roundtrip(&mut client);
+
+        let serial = server.pointer_press(&parent.server_surface, BTN_LEFT);
+        let qh = client.queue.handle();
+        let positioner = client.data.wm_base.as_ref().unwrap().create_positioner(&qh, ());
+        positioner.set_size(120, 80);
+        positioner.set_anchor_rect(20, 20, 10, 10);
+        positioner.set_anchor(Anchor::BottomRight);
+        positioner.set_gravity(Gravity::BottomRight);
+        let role = menu.xdg.get_popup(Some(&parent.xdg), &positioner, &qh, ());
+        role.grab(client.data.seat.as_ref().unwrap(), serial.into());
+        positioner.destroy();
+        menu.surface.attach(None, 0, 0);
+        menu.surface.commit();
+        server.roundtrip(&mut client);
+
+        assert!(client.data.popup_configures.iter().any(|(candidate, _)| candidate == &role),
+            "a fresh popup role requires its initial configure after its predecessor ends");
+        assert!(!client.data.dismissed_popups.contains(&role),
+            "the new popup must not inherit mapped or denied state from the old role");
+        let replacement = Popup { surface: menu.surface, xdg: menu.xdg, role };
+        map_popup(&mut server, &mut client, &replacement);
+        assert_eq!(client.data.keyboard_focus.as_ref(), Some(&replacement.surface));
+        assert_eq!(smithay::desktop::PopupManager::popups_for_surface(&parent.server_surface).count(), 1);
+        server.pointer_release(BTN_LEFT);
+    }
 }

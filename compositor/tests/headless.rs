@@ -97,6 +97,8 @@ mod overview_output;
 mod overview_security;
 #[path = "headless/shift_drag.rs"]
 mod shift_drag;
+#[path = "headless/idle_frames.rs"]
+mod idle_frames;
 
 const OUTPUT_SIZE: (i32, i32) = (1280, 800);
 const TIMEOUT: Duration = Duration::from_secs(10);

@@ -5,11 +5,12 @@
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
 use std::{
+    ffi::OsString,
     fs::{self, File},
     io::{self, Write},
     os::{fd::AsFd, unix::{fs::PermissionsExt, net::UnixStream}},
     path::PathBuf,
-    sync::{atomic::{AtomicU32, Ordering}, Arc, OnceLock},
+    sync::{atomic::{AtomicU32, Ordering}, Arc},
     time::{Duration, Instant},
 };
 
@@ -82,7 +83,6 @@ mod membership_protocol {
 use membership_protocol::marshmallow_window_workspace_manager_v1 as membership;
 
 static NEXT_ID: AtomicU32 = AtomicU32::new(1);
-static RUNTIME_INITIALIZED: OnceLock<()> = OnceLock::new();
 
 pub(crate) struct TestServer {
     pub state: State,
@@ -92,30 +92,31 @@ pub(crate) struct TestServer {
 
 impl TestServer {
     pub fn new() -> Self {
-        // Smithay's socket helper checks this variable even for absolute socket
-        // names. Initialize once, never change it between parallel fixtures.
-        RUNTIME_INITIALIZED.get_or_init(|| {
-            let valid = std::env::var_os("XDG_RUNTIME_DIR")
-                .is_some_and(|value| PathBuf::from(value).is_absolute());
-            if !valid {
-                std::env::set_var("XDG_RUNTIME_DIR", std::env::temp_dir());
+        // A killed test can leave a directory behind, and later runs can reuse
+        // its process ID. Allocate a fresh path without touching stale fixtures.
+        let directory = loop {
+            let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+            let directory = std::env::temp_dir().join(format!("mm-unit-{}-{id}", std::process::id()));
+            match fs::create_dir(&directory) {
+                Ok(()) => break directory,
+                Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(err) => panic!("private test directory: {err}"),
             }
-        });
-        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-        let directory = std::env::temp_dir().join(format!("mm-unit-{}-{id}", std::process::id()));
-        fs::create_dir(&directory).expect("private test directory");
+        };
         fs::set_permissions(&directory, fs::Permissions::from_mode(0o700)).expect("private permissions");
         let event_loop = EventLoop::try_new().expect("event loop");
         let (backend, output) = backend::headless::init((800, 600), 60_000).expect("pixman backend");
-        let state = State::new(InitParams {
+        // Clients connect through private socket pairs below, so this fixture
+        // does not need a filesystem listener or process-global runtime path.
+        let state = State::initialize(InitParams {
             display: Display::new().expect("Wayland display"),
             loop_handle: event_loop.handle(),
             loop_signal: event_loop.get_signal(),
             backend: Backend::Headless(backend),
             output,
             config: Config::default(),
-            socket: Some(directory.join("socket").to_string_lossy().into_owned()),
-        }).expect("compositor state");
+            socket: None,
+        }, OsString::from("private-socketpair")).expect("compositor state");
         Self { state, event_loop, directory }
     }
 
@@ -168,11 +169,16 @@ impl TestServer {
     }
 
     pub fn buffer(&self, client: &TestClient, width: i32, height: i32) -> WlBuffer {
+        self.buffer_color(client, width, height, 0xffff_ffff)
+    }
+
+    /// A native-endian ARGB8888 solid buffer for pixel-order regressions.
+    pub fn buffer_color(&self, client: &TestClient, width: i32, height: i32, argb: u32) -> WlBuffer {
         let path = self.directory.join(format!("buffer-{}", NEXT_ID.fetch_add(1, Ordering::Relaxed)));
         let mut file = File::options().create_new(true).read(true).write(true).open(&path).expect("shm file");
         fs::remove_file(path).expect("unlink shm backing");
         let size = width * height * 4;
-        file.write_all(&vec![255; size as usize]).expect("shm contents");
+        file.write_all(&argb.to_ne_bytes().repeat(size as usize / 4)).expect("shm contents");
         let qh = client.queue.handle();
         let pool = client.data.shm.as_ref().expect("wl_shm").create_pool(file.as_fd(), size, &qh, ());
         let buffer = pool.create_buffer(0, width, height, width * 4, wl_shm::Format::Argb8888, &qh, ());
@@ -253,8 +259,7 @@ impl TestServer {
 
 impl Drop for TestServer {
     fn drop(&mut self) {
-        // All paths belong to this fixture. Unix sockets remain valid until the
-        // event loop closes them even if their names have already been removed.
+        // All paths belong to this fixture; clients use unnamed socket pairs.
         let _ = fs::remove_dir_all(&self.directory);
     }
 }
