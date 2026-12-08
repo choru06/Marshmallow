@@ -146,3 +146,22 @@ test('contiguous removals use one model call per run and keep surviving identiti
     assert.deepEqual(calls, [[0, 4]]);
     assert.equal(rows.length, 0);
 });
+
+test('duplicate existing keys recover to unique rows while retaining first delegates', () => {
+    const cases = [[]];
+    for (let n = 1; n <= 5; ++n)
+        for (const prefix of cases.filter(row => row.length === n - 1))
+            for (const key of ['a', 'b', 'c']) cases.push(prefix.concat(key));
+    for (const current of cases) for (const next of sequences(['a','b','c','new'])) {
+        const original = current.map(key => ({key}));
+        const rows = original.slice();
+        for (const step of sync.keyedPatch(current, next)) {
+            if (step.op === 'remove') rows.splice(step.index, 1);
+            else if (step.op === 'move') rows.splice(step.to, 0, rows.splice(step.from, 1)[0]);
+            else rows.splice(step.index, 0, {key: step.key});
+        }
+        assert.deepEqual(rows.map(row => row.key), next);
+        for (const key of next) if (current.includes(key))
+            assert.equal(rows.find(row => row.key === key), original[current.indexOf(key)]);
+    }
+});
