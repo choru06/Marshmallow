@@ -53,6 +53,24 @@ class QmpDeadlineTests(unittest.TestCase):
         self.assertEqual(self.run_action('system_reset'), ['query-status','system_reset'])
     def test_normal_action(self):
         self.assertEqual(self.run_action(), ['query-status','system_reset'])
+    def test_buffered_response_expiring_during_decode_is_rejected(self):
+        a, b = socket.socketpair()
+        with a, b:
+            client = qmp.QMPClient(a, timeout=1)
+            client.ready = True
+            client.buffer.extend(b'{"id":1,"return":{"status":"running","running":true}}\n')
+            clock = [10.0]
+            loads = json.loads
+            def decode(*args, **kwargs):
+                value = loads(*args, **kwargs)
+                clock[0] += 60
+                return value
+            with patch.object(qmp.time, 'clock_gettime', side_effect=lambda _: clock[0]), \
+                    patch.object(qmp.json, 'loads', side_effect=decode):
+                with self.assertRaises(qmp.QMPError):
+                    client.action('status')
+            self.assertTrue(client.closed)
+
     def test_clock_error_closes_channel(self):
         a,b=socket.socketpair()
         with a,b:
