@@ -18,6 +18,10 @@ autostart = [
 # Ctrl+M: minimize/restore selected window; Ctrl+Q twice within 4s: request graceful close; Esc cancels confirmation.
 # Super+Left/Right snap to a half; Super+Down restores floating geometry.
 # Super+Ctrl+C centers a floating window without resizing it.
+# Super+Shift+H/J/K/L moves a floating window left/down/up/right by 32 logical px.
+# Add Ctrl for fine movement (8 logical px).
+# Super+Ctrl+1/2/3 requests 50/75/90% of usable width and height.
+# Super+Ctrl+W/H fits width/height only (subject to client limits).
 # Super+Alt+Up/Down snap to the top/bottom half, on any output.
 # Super+Shift+Left/Right snap to the top corners; Super+Ctrl+Left/Right bottom corners.
 # Super+1..9 switch workspace; Super+Shift+1..9 move focused window without following.
