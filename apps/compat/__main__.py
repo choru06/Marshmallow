@@ -5,22 +5,47 @@ from importlib import import_module
 import json
 import sys
 
-from .core import CompatError, RUNTIMES, execute, make_plan, probe, routes
-from .resources import assess_budget, read_host_memory
-from .inspect import inspect_file
-from .catalog import Catalog, ENGINES
-from .launch_profile import parse_profile_json, profiled_plan
-from .experience import History, VERDICTS, recorded_execute
-from .inventory import android_inventory, flatpak_inventory, waydroid_status
-from .prefixes import PrefixManager
+from .core import CompatError, RUNTIMES, SCOPED_ENGINES, execute, make_plan, probe, routes
 from .recipes import DEBUG, GRAPHICS, HUD
-from .setup import setup_report, install_plan, runtime_version, target_setup
-from .runtime_manager import build_install_plan, apply_install, package_version
-from .vm import VMRequest, create_disk, copy_disk, make_vm_plan, execute_vm, vm_status
-from .vm_profiles import VMProfiles
-from .firmware import create_vars
-from .tpm import create_state
-from .vm_backup import backup_vm, restore_vm, read_backup
+
+
+# Keep the CLI's existing importable bindings while loading each owning module
+# only when a command (or an explicit importer) needs one.
+_LAZY_IMPORTS = {
+    name: module
+    for module, names in {
+        ".resources": ("assess_budget", "read_host_memory"),
+        ".inspect": ("inspect_file",),
+        ".catalog": ("Catalog", "ENGINES"),
+        ".launch_profile": ("parse_profile_json", "profiled_plan"),
+        ".experience": ("History", "VERDICTS", "recorded_execute"),
+        ".inventory": ("android_inventory", "flatpak_inventory", "waydroid_status"),
+        ".prefixes": ("PrefixManager",),
+        ".setup": ("setup_report", "install_plan", "runtime_version", "target_setup"),
+        ".runtime_manager": ("build_install_plan", "apply_install", "package_version"),
+        ".vm": ("VMRequest", "create_disk", "copy_disk", "make_vm_plan", "execute_vm", "vm_status"),
+        ".vm_profiles": ("VMProfiles",),
+        ".firmware": ("create_vars",),
+        ".tpm": ("create_state",),
+        ".vm_backup": ("backup_vm", "restore_vm", "read_backup"),
+    }.items()
+    for name in names
+}
+
+
+def __getattr__(name):
+    module = _LAZY_IMPORTS.get(name)
+    if module is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    return getattr(import_module(module, __package__), name)
+
+
+class _LazyChoices:
+    def __init__(self, load):
+        self.load = load
+
+    def __iter__(self):
+        return iter(self.load())
 
 
 # Fixed module map, not a user-supplied import path. Keeping imports lazy
@@ -42,6 +67,7 @@ def main(argv=None):
         # The delegated module owns its full parser, validation and exit
         # status. No shell, fallback, or reinterpretation of arguments.
         return import_module("." + argv[0], __package__).main(argv[1:])
+    cli = sys.modules[__name__]
     parser = argparse.ArgumentParser(description="Mallow Compat — optional app runtime adapters")
     sub = parser.add_subparsers(dest="action", required=True)
     for name, help_text in FEATURES.items():
@@ -58,9 +84,11 @@ def main(argv=None):
         "engines", nargs="+", choices=RUNTIMES)
     runtime_sub.add_parser("package-version", help="query installed package metadata").add_argument(
         "engine", choices=RUNTIMES)
-    from .package_readiness import ENGINES as READINESS_ENGINES
     readiness_check = runtime_sub.add_parser("readiness", help="explicit read-only Android/APK/Flatpak preparation")
-    readiness_check.add_argument("engine", choices=READINESS_ENGINES)
+    # Add choices after registration so argparse resolves them only when
+    # validating the selected subcommand or formatting its help.
+    readiness_check.add_argument("engine").choices = _LazyChoices(
+        lambda: import_module(".package_readiness", __package__).ENGINES)
     readiness_check.add_argument("target", nargs="?")
     sysroot_check = runtime_sub.add_parser("check-sysroot", help="read-only guest ELF loader preflight")
     sysroot_check.add_argument("target")
@@ -116,7 +144,8 @@ def main(argv=None):
     budget.add_argument("--peak-mib", type=int, help="measured or explicitly estimated incremental peak")
     budget.add_argument("--reserve-mib", type=int, help="user-selected memory headroom")
     inventory = sub.add_parser("inventory", help="one-shot installed-app or runtime status query")
-    inventory.add_argument("engine", choices=["flatpak", "waydroid", "android-apps"])
+    inventory.add_argument("engine", choices=["flatpak", "waydroid", "android-apps"] + sorted(SCOPED_ENGINES))
+    inventory.add_argument("--environment", help="explicit Bottles or Distrobox environment")
     inspect = sub.add_parser("inspect", help="read-only local file format and architecture hints")
     inspect.add_argument("target")
     sub.add_parser("routes", help="read-only file routing candidates and engine presence").add_argument("target")
@@ -139,7 +168,7 @@ def main(argv=None):
     for action in ("repair-plan", "repair-apply"):
         repair = catalog_sub.add_parser(action, help="review or explicitly update a registration")
         repair.add_argument("app_id")
-        repair.add_argument("engine", choices=sorted(ENGINES))
+        repair.add_argument("engine").choices = _LazyChoices(lambda: sorted(cli.ENGINES))
         repair.add_argument("target")
         repair.add_argument("--prefix")
         repair.add_argument("--sysroot")
@@ -151,7 +180,7 @@ def main(argv=None):
     rating = catalog_sub.add_parser("rate", help="explicitly rate a recorded invocation")
     rating.add_argument("app_id")
     rating.add_argument("run_id")
-    rating.add_argument("verdict", choices=VERDICTS)
+    rating.add_argument("verdict").choices = _LazyChoices(lambda: cli.VERDICTS)
     catalog_sub.add_parser("clear-history", help="delete this registered app's local history").add_argument("app_id")
     add = catalog_sub.add_parser("add")
     add.add_argument("name")
@@ -186,18 +215,18 @@ def main(argv=None):
             return 0
         if args.action == "setup":
             if args.runtime_version:
-                result = runtime_version(args.runtime_version)
+                result = cli.runtime_version(args.runtime_version)
             elif args.install_plan:
-                result = install_plan(args.install_plan)
+                result = cli.install_plan(args.install_plan)
             elif args.target is not None:
-                result = target_setup(args.target)
+                result = cli.target_setup(args.target)
             else:
-                result = setup_report()
+                result = cli.setup_report()
             print(json.dumps(result, ensure_ascii=False, indent=2))
             return 0
         if args.action == "runtime":
             if args.runtime_action == "apply":
-                code = apply_install(args.engines, args.digest)
+                code = cli.apply_install(args.engines, args.digest)
                 return code if code >= 0 else 128 - code
             if args.runtime_action == "readiness":
                 from .package_readiness import readiness
@@ -206,67 +235,77 @@ def main(argv=None):
                 from .elf_launch import sysroot_report
                 result = sysroot_report(args.target, args.sysroot)
             else:
-                report = setup_report()
-                result = (build_install_plan(report, args.engines) if args.runtime_action == "plan"
-                          else package_version(report, args.engine))
+                report = cli.setup_report()
+                result = (cli.build_install_plan(report, args.engines) if args.runtime_action == "plan"
+                          else cli.package_version(report, args.engine))
             print(json.dumps(result, ensure_ascii=False, indent=2))
             return 0
         if args.action == "vm":
             if args.vm_action == "status":
-                result = vm_status()
+                result = cli.vm_status()
             elif args.vm_action == "create-disk":
-                result = create_disk(args.path, args.size_gib)
+                result = cli.create_disk(args.path, args.size_gib)
             elif args.vm_action == "copy-disk":
-                result = copy_disk(args.source, args.destination)
+                result = cli.copy_disk(args.source, args.destination)
             elif args.vm_action == "create-vars":
-                result = create_vars(args.template, args.destination)
+                result = cli.create_vars(args.template, args.destination)
             elif args.vm_action == "create-tpm":
-                result = create_state(args.path)
+                result = cli.create_state(args.path)
             elif args.vm_action == "backup":
-                result = backup_vm(args.profile_id, args.destination, offline=args.offline)
+                result = cli.backup_vm(args.profile_id, args.destination, offline=args.offline)
             elif args.vm_action == "restore":
-                result = restore_vm(args.source, args.destination, args.name, offline=args.offline)
+                result = cli.restore_vm(args.source, args.destination, args.name, offline=args.offline)
             elif args.vm_action == "inspect-backup":
                 from dataclasses import asdict
-                result = {"request": asdict(read_backup(args.source)), "verification": "layout-only"}
+                result = {"request": asdict(cli.read_backup(args.source)), "verification": "layout-only"}
             elif args.vm_action == "list":
-                result = VMProfiles().list()
+                result = cli.VMProfiles().list()
             elif args.vm_action == "remove":
-                result = VMProfiles().remove(args.profile_id)
+                result = cli.VMProfiles().remove(args.profile_id)
             else:
                 if args.vm_action in ("plan-saved", "run-saved"):
-                    plan = VMProfiles().plan(args.profile_id)
+                    plan = cli.VMProfiles().plan(args.profile_id)
                 else:
-                    request = VMRequest(args.disk, args.iso, args.memory_mib,
-                                        args.vcpus, args.accelerator, args.write_disk,
-                                        args.firmware, args.firmware_code, args.firmware_vars, args.tpm_state)
+                    request = cli.VMRequest(args.disk, args.iso, args.memory_mib,
+                                            args.vcpus, args.accelerator, args.write_disk,
+                                            args.firmware, args.firmware_code, args.firmware_vars, args.tpm_state)
                     if args.vm_action == "save":
-                        print(json.dumps(VMProfiles().add(args.name, request), ensure_ascii=False, indent=2))
+                        print(json.dumps(cli.VMProfiles().add(args.name, request), ensure_ascii=False, indent=2))
                         return 0
-                    plan = make_vm_plan(request)
+                    plan = cli.make_vm_plan(request)
                 if args.vm_action in ("run", "run-saved"):
-                    code = execute_vm(plan)
+                    code = cli.execute_vm(plan)
                     return code if code >= 0 else 128 - code
                 result = plan.public()
             print(json.dumps(result, ensure_ascii=False, indent=2))
             return 0
         if args.action == "budget":
-            print(json.dumps(assess_budget(read_host_memory(), args.peak_mib, args.reserve_mib),
+            print(json.dumps(cli.assess_budget(cli.read_host_memory(), args.peak_mib, args.reserve_mib),
                              ensure_ascii=False, indent=2))
             return 0
         if args.action == "inventory":
-            readers = {"flatpak": flatpak_inventory, "waydroid": waydroid_status, "android-apps": android_inventory}
-            result = readers[args.engine]()
+            if args.engine in SCOPED_ENGINES:
+                from .scoped_inventory import discover_scopes
+                result = discover_scopes(args.engine, args.environment)
+            else:
+                if args.environment is not None:
+                    raise CompatError("환경 이름은 Bottles 또는 Distrobox에만 지정할 수 있습니다.")
+                readers = {
+                    "flatpak": cli.flatpak_inventory,
+                    "waydroid": cli.waydroid_status,
+                    "android-apps": cli.android_inventory,
+                }
+                result = readers[args.engine]()
             print(json.dumps(result, ensure_ascii=False, indent=2))
             return 0
         if args.action == "routes":
             print(json.dumps(routes(args.target), ensure_ascii=False, indent=2))
             return 0
         if args.action == "inspect":
-            print(json.dumps(inspect_file(args.target), ensure_ascii=False, indent=2))
+            print(json.dumps(cli.inspect_file(args.target), ensure_ascii=False, indent=2))
             return 0
         if args.action == "prefix":
-            manager = PrefixManager()
+            manager = cli.PrefixManager()
             action = args.prefix_action
             if action == "list":
                 result = manager.list()
@@ -290,7 +329,7 @@ def main(argv=None):
             code = result.get("returncode", 0)
             return code if code >= 0 else 128 - code
         if args.action == "catalog":
-            store = Catalog()
+            store = cli.Catalog()
             action = args.catalog_action
             if action == "list":
                 result = store.list()
@@ -302,25 +341,25 @@ def main(argv=None):
                 repair = store.preview_repair if action == "repair-plan" else store.apply_repair
                 options = {"sysroot": args.sysroot}
                 if args.profile_json is not None:
-                    options["profile"] = parse_profile_json(args.profile_json)
+                    options["profile"] = cli.parse_profile_json(args.profile_json)
                 if action == "repair-apply":
                     options["digest"] = args.digest
                 result = repair(args.app_id, args.engine, args.target, args.prefix, **options)
             elif action == "add":
                 options = {"sysroot": args.sysroot} if args.sysroot is not None else {}
                 if args.profile_json is not None:
-                    options["profile"] = parse_profile_json(args.profile_json)
+                    options["profile"] = cli.parse_profile_json(args.profile_json)
                 result = store.add(args.name, args.engine, args.target, args.prefix, **options)
             elif action == "remove":
                 result = store.remove(args.app_id)
             elif action == "diagnose":
                 result = store.diagnose(args.app_id)
             elif action == "history":
-                result = History(store).view(args.app_id)
+                result = cli.History(store).view(args.app_id)
             elif action == "rate":
-                result = History(store).rate(args.app_id, args.run_id, args.verdict)
+                result = cli.History(store).rate(args.app_id, args.run_id, args.verdict)
             elif action == "clear-history":
-                result = History(store).clear(args.app_id)
+                result = cli.History(store).clear(args.app_id)
             elif action == "recipe":
                 result = store.recipe(args.app_id)
             elif action == "configure":
@@ -330,13 +369,17 @@ def main(argv=None):
             else:
                 plan = store.plan(args.app_id)
                 if action == "run":
-                    returncode = recorded_execute(store, args.app_id, plan, execute)
+                    returncode = cli.recorded_execute(store, args.app_id, plan, execute)
                     return returncode if returncode >= 0 else 128 - returncode
                 result = plan.public()
             print(json.dumps(result, ensure_ascii=False, indent=2))
             return 0
-        plan = profiled_plan(make_plan, args.engine, args.target, args.prefix,
-                             sysroot=args.sysroot, profile=parse_profile_json(args.profile_json))
+        if args.profile_json is None:
+            options = {"sysroot": args.sysroot} if args.sysroot is not None else {}
+            plan = make_plan(args.engine, args.target, args.prefix, **options)
+        else:
+            plan = cli.profiled_plan(make_plan, args.engine, args.target, args.prefix,
+                                     sysroot=args.sysroot, profile=cli.parse_profile_json(args.profile_json))
         if args.action == "plan":
             print(json.dumps(plan.public(), ensure_ascii=False, indent=2))
             return 0

@@ -157,11 +157,19 @@ def command_status(name, lookup):
 
 def probe(lookup=shutil.which):
     """Check PATH only; never start a session, service, or installer."""
+    # Adapters share executables. Keep hits and misses for this probe only.
+    statuses = {}
+
+    def status(name):
+        if name not in statuses:
+            statuses[name] = command_status(name, lookup)
+        return statuses[name]
+
     return {
-        "engines": {key: {"status": command_status(spec.command, lookup) if spec.command else "file-required",
+        "engines": {key: {"status": status(spec.command) if spec.command else "file-required",
                           "description": spec.description}
                     for key, spec in RUNTIMES.items()},
-        "future": {key: {"status": command_status(name, lookup), "adapter": "not-implemented"}
+        "future": {key: {"status": status(name), "adapter": "not-implemented"}
                    for key, name in OPTIONAL.items()},
         "verification": "presence-only",
     }

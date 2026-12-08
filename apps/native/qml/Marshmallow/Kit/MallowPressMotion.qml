@@ -7,10 +7,18 @@ QtObject {
     id: motion
     required property var theme
     property bool pressed: false
+    property bool active: true
+    property bool tactile: false
+    property bool hovered: false
     readonly property bool spatial: theme.motionSpatial === true
-    readonly property real target: pressed && spatial ? 1 : 0
+    readonly property real target: pressed && active && spatial ? 1 : 0
     property real progress: 0
     property bool initialized: false
+    readonly property bool rimAllowed: active && spatial && tactile && theme.materialEffectsAllowed === true
+    readonly property real hoverTarget: rimAllowed && hovered && !pressed ? 1 : 0
+    property real hoverProgress: 0
+    readonly property real rimPress: rimAllowed ? Math.max(0, Math.min(1, progress)) : 0
+    readonly property real rimLift: rimAllowed ? Math.max(Math.max(0, Math.min(1, hoverProgress)), Math.max(0, Math.min(1, -progress * 2))) * (1 - rimPress) : 0
     readonly property var response: Motion.pressResponsePose(theme.pressResponse,
         spatial ? 1 - theme.pressedScale : 0, spatial ? progress : 0, 0)
     readonly property real scaleX: response.scaleX
@@ -22,7 +30,7 @@ QtObject {
         if (!initialized) return;
         clock.stop();
         const time = pressed ? theme.pressMs : theme.releaseMs;
-        if (immediate || !spatial || !time || Math.abs(progress-target) < 0.0001) {
+        if (immediate || !active || !spatial || !time || Math.abs(progress-target) < 0.0001) {
             progress = target;
             return;
         }
@@ -32,9 +40,30 @@ QtObject {
         clock.to = target;
         clock.start();
     }
-    Component.onCompleted: { initialized = true; retarget(true); }
+    function retargetHover(immediate) {
+        if (!initialized) return;
+        hoverClock.stop();
+        const time = hoverTarget > 0 ? theme.pressMs : theme.releaseMs;
+        if (immediate || !rimAllowed || !time || Math.abs(hoverProgress - hoverTarget) < 0.0001) {
+            hoverProgress = hoverTarget;
+            return;
+        }
+        hoverClock.duration = time;
+        hoverClock.to = hoverTarget;
+        hoverClock.start();
+    }
+    function settle() { retarget(true); retargetHover(true); }
+    Component.onCompleted: { initialized = true; settle(); }
     onTargetChanged: retarget(false)
-    onThemeChanged: retarget(true)
+    onHoverTargetChanged: retargetHover(false)
+    onRimAllowedChanged: if (!rimAllowed) retargetHover(true)
+    onActiveChanged: if (!active) settle()
+    onThemeChanged: settle()
+    property NumberAnimation hoverClock: NumberAnimation {
+        target: motion; property: "hoverProgress"
+        // Light is an effects track: it must not overshoot or flash.
+        easing.type: Easing.OutCubic
+    }
     property NumberAnimation clock: NumberAnimation {
         target: motion; property: "progress"
     }
