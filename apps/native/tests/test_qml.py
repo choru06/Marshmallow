@@ -652,6 +652,33 @@ class QmlTests(unittest.TestCase):
             self.assertEqual(self.item("readerRows").property("count"), 100)
             self.assertFalse(self.warnings, self.warnings)
 
+    def test_reader_metadata_updates_preserve_scroll_until_article_changes(self):
+        from apps.native.reader_core import ReaderStore
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "private/feeds.sqlite3"
+            store = ReaderStore(path)
+            try:
+                store.merge("https://example.org/feed", "Feed", [
+                    dict(key=str(i), title=f"Article {i}", link="",
+                         body="Long article paragraph. " * 400, published="")
+                    for i in range(2)])
+            finally:
+                store.close()
+            self.load("reader", reader_path=path)
+            self.window.resize(1060, 760)
+            QTest.qWait(100)
+            self.click("readerRow0")
+            flick = self.item("readerArticleScroll").property("contentItem")
+            self.assertGreater(flick.property("contentHeight"), flick.height() + 100)
+            flick.setProperty("contentY", 100)
+            self.click("readerStar")
+            self.assertAlmostEqual(flick.property("contentY"), 100, delta=1)
+            self.click("readerMarkRead")
+            self.assertAlmostEqual(flick.property("contentY"), 100, delta=1)
+            self.click("readerNextArticle")
+            self.assertAlmostEqual(flick.property("contentY"), 0, delta=1)
+            self.assertFalse(self.warnings, self.warnings)
+
     def test_reader_current_page_batch_clamps_unread_page(self):
         from contextlib import closing
         from apps.native.reader_core import ReaderStore
