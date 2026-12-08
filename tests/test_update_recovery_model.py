@@ -67,6 +67,14 @@ class UpdateRecoveryModelTests(unittest.TestCase):
             with self.subTest(prefix=prefix), self.assertRaises(ValueError):
                 decode_status(b'{' + prefix + report()[1:])
 
+    def test_duplicate_status_fields_never_offer_recovery_advice(self):
+        raw = report()
+        for payload in (raw.replace(b'"journal": "none"', b'"journal": "invalid", "journal": "none"'),
+                        raw.replace(b'"next": "rollback-preview"', b'"next": "recover", "next": "rollback-preview"'),
+                        raw.replace(b'"optionalDriftCount": 0', b'"optionalDriftCount": 1, "optionalDriftCount": 0')):
+            with self.subTest(payload=payload), self.assertRaises(ValueError):
+                decode_status(payload)
+
     def test_fixed_status_argv(self):
         self.assertEqual(status_command(Path('/tmp/distribution'), '/usr/bin/python3'),
             ['/usr/bin/python3', '-E', '-s', '-B', '/tmp/distribution/touch_session.py', 'recovery-status', '--standalone'])
