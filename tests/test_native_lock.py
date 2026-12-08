@@ -106,7 +106,7 @@ class CapabilityProbeTests(unittest.TestCase):
 
         connection = SlowWayland([first, global_event(1, b'wl_shm'),
                                   global_event(2, b'wl_compositor'), done])
-        with patch('time.monotonic', side_effect=lambda: stamp), self.assertRaises(TimeoutError):
+        with patch.object(capability, 'probe_clock', side_effect=lambda: stamp), self.assertRaises(TimeoutError):
             capability.session_lock_advertised(connection)
         self.assertEqual(len(connection.sent), 2)
 
@@ -150,7 +150,7 @@ class CapabilityProbeTests(unittest.TestCase):
         first = global_event(7, b'ext_session_lock_manager_v1')
         remove = message(2, 1, struct.pack('=I', 9))
         done = message(3, 0, struct.pack('=I', 1))
-        with patch.object(capability, 'MAX_MESSAGES', 4, create=True), patch('time.monotonic', return_value=100):
+        with patch.object(capability, 'MAX_MESSAGES', 4, create=True), patch.object(capability, 'probe_clock', return_value=100):
             self.assertTrue(capability.session_lock_advertised(FakeWayland([first + remove * 2 + done])))
             for chunks in ([first + remove * 3 + done], [first, remove, remove, remove, done]):
                 with self.subTest(chunks=chunks), self.assertRaisesRegex(ValueError, 'message limit'):
@@ -168,7 +168,7 @@ class CapabilityProbeTests(unittest.TestCase):
                     clock[0] = 103.0
                 yield sender, opcode, payload
 
-        with patch('time.monotonic', side_effect=lambda: clock[0]), patch.object(capability, 'messages', messages):
+        with patch.object(capability, 'probe_clock', side_effect=lambda: clock[0]), patch.object(capability, 'messages', messages):
             with self.assertRaises(TimeoutError):
                 capability.session_lock_advertised(FakeWayland([lock + done]))
 
@@ -192,6 +192,79 @@ class CapabilityProbeTests(unittest.TestCase):
             capability.main()
         probe.assert_not_called()
         self.assertIn('"sessionLock": false', printed.call_args.args[0])
+
+
+class SuspendProbeTests(unittest.TestCase):
+    def setUp(self):
+        self.boot = 100.0
+        clock = patch.object(capability.time, 'clock_gettime', side_effect=lambda clock: self.boottime(clock))
+        mono = patch.object(capability.time, 'monotonic', return_value=100.0)
+        clock.start()
+        mono.start()
+        self.addCleanup(clock.stop)
+        self.addCleanup(mono.stop)
+        self.lock = global_event(7, b'ext_session_lock_manager_v1')
+        self.done = message(3, 0, struct.pack('=I', 1))
+
+    def boottime(self, clock):
+        self.assertEqual(clock, capability.time.CLOCK_BOOTTIME)
+        return self.boot
+
+    def test_resume_during_connect_cannot_issue_registry_requests(self):
+        test = self
+        class Connection(FakeWayland):
+            def __enter__(self): return self
+            def __exit__(self, *_): pass
+            def connect(self, _path): test.boot = 110.0
+        connection = Connection([self.lock + self.done])
+        with patch.dict(os.environ, {'WAYLAND_DISPLAY': '/fixture/wayland'}, clear=True), \
+             patch.object(capability.socket, 'socket', return_value=connection):
+            self.assertFalse(capability.wayland_session_lock())
+        self.assertEqual(connection.sent, [])
+
+    def test_resume_during_first_request_cannot_issue_sync(self):
+        test = self
+        class Connection(FakeWayland):
+            def sendall(self, data):
+                super().sendall(data)
+                test.boot = 110.0
+        connection = Connection([self.lock + self.done])
+        with self.assertRaises(TimeoutError):
+            capability.session_lock_advertised(connection)
+        self.assertEqual(len(connection.sent), 1)
+
+    def test_resume_during_receive_rejects_late_sync_and_partial_data(self):
+        test = self
+        class Connection(FakeWayland):
+            def recv(self, size):
+                chunk = super().recv(size)
+                test.boot = 110.0
+                return chunk
+        for chunk in (self.lock + self.done, self.lock[:4], b''):
+            with self.subTest(chunk=chunk):
+                self.boot = 100.0
+                connection = Connection([chunk, self.lock + self.done])
+                with self.assertRaises(TimeoutError):
+                    capability.session_lock_advertised(connection)
+                self.assertEqual(len(connection.sent), 2)
+
+    def test_sync_at_deadline_is_rejected_but_in_time_sync_is_valid(self):
+        original = capability.messages
+        for elapsed, expected in ((1.999, True), (2.0, False), (10.0, False)):
+            with self.subTest(elapsed=elapsed):
+                self.boot = 100.0
+                def messages(*args):
+                    for sender, opcode, payload in original(*args):
+                        if sender == 3:
+                            self.boot = 100.0 + elapsed
+                        yield sender, opcode, payload
+                with patch.object(capability, 'messages', messages):
+                    connection = FakeWayland([self.lock + self.done])
+                    if expected:
+                        self.assertTrue(capability.session_lock_advertised(connection))
+                    else:
+                        with self.assertRaises(TimeoutError):
+                            capability.session_lock_advertised(connection)
 
 
 class NativeSuspendTests(unittest.TestCase):
