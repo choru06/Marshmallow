@@ -149,3 +149,14 @@ test("runtime warning ignores missing, invalid or non-discharging estimates", ()
         assert.equal(policy.advance(policy.initial(), {...row(80),state,remainingSeconds:60}).event,"");
     assert.equal(policy.advance(policy.initial(), {...row(80,true),state:"charging",remainingSeconds:60}).event,"");
 });
+
+test("short runtime is consistently reflected in the status and quick power summary", () => {
+    const low = {...row(80),state:"discharging",remainingSeconds:600};
+    const critical = {...low,remainingSeconds:180};
+    assert.equal(policy.presentation(low).low,true);
+    assert.equal(policy.presentation(critical).low,true);
+    assert.equal(policy.spokenSummary(low),"배터리 80%, 배터리 부족");
+    assert.equal(policy.spokenSummary(critical),"배터리 80%, 배터리 매우 부족");
+    assert.equal(policy.presentation({...low,remainingSeconds:601}).low,false);
+    assert.equal(policy.presentation({...low,plugged:true,state:"charging"}).low,false);
+});
