@@ -25,7 +25,7 @@ function fixture({ownsFocus = false, openerAvailable = true, fallbackAvailable =
         forceActiveFocus() { events.push(name); }
     });
     const scope = {
-        confirming: true, opener: target("opener", openerAvailable),
+        available: true, confirming: true, opener: target("opener", openerAvailable),
         focusFallback: target("fallback", fallbackAvailable),
         cancel: {activeFocus: ownsFocus}, confirm: {activeFocus: false},
         deadline: {stop() { events.push("stop"); }},
