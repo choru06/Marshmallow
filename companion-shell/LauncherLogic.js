@@ -182,6 +182,7 @@ function recoverApps(index, query, category) {
     if (compact.length > 64 || !/^[a-z]+(?: [a-z]+)*$/.test(compact)
             || compact.replace(/ /g, "").length < 3) return [];
     const layout = [[], [], []], typos = [[], []];
+    let layoutFound = false;
     const typoQuery = /^[a-z]{4,32}$/.test(compact);
     for (const record of index) {
         if (category && !record.categories.includes(category)) continue;
@@ -189,17 +190,20 @@ function recoverApps(index, query, category) {
         const tier = !keys ? -1 : keys === compact ? 0 : keys.startsWith(compact) ? 1
             : (" " + keys).includes(" " + compact) ? 2 : -1;
         if (tier >= 0) {
+            layoutFound = true;
             if (layout[tier].length < 5)
                 layout[tier].push({entry: record.entry, tier: 10 + tier});
             if (layout[0].length === 5) break;
         }
         // Any layout match suppresses all typo results. Until then, retain
         // only the five candidates per tier that can reach the final slice.
-        if (tier < 0 && !layout.some(group => group.length) && typoQuery
-                && record.latinWords.some(word => oneTypo(compact, word))) {
+        if (tier < 0 && !layoutFound && typoQuery && typos[0].length < 5) {
             const exactName = record.name === record.latinWords[0] && record.latinWords.length === 1;
             const group = typos[exactName ? 0 : 1];
-            if (group.length < 5) group.push({entry: record.entry, tier: exactName ? 13 : 14});
+            // A full tier cannot contribute more results. Still scan keyboard
+            // candidates, which outrank even a full set of whole-name typos.
+            if (group.length < 5 && record.latinWords.some(word => oneTypo(compact, word)))
+                group.push({entry: record.entry, tier: exactName ? 13 : 14});
         }
     }
     const layoutMatches = [].concat.apply([], layout);

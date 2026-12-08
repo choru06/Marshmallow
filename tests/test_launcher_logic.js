@@ -739,3 +739,19 @@ test('ASCII metadata skips Korean indexing without losing mixed metadata matches
     assert.equal(mixed[0].searchInitials, measured.initials('한글'));
     assert.deepEqual(ids(measured.matches(mixed, 'ㅎㄱ', '')), ['editor']);
 });
+
+test('full whole-name typo tier skips further typo work but not keyboard recovery', () => {
+    const measured = vm.createContext({});
+    vm.runInContext(code.replace(/^\.pragma library\s*/, ''), measured);
+    vm.runInContext(`var typoCalls = 0;
+        const originalTypo = oneTypo;
+        oneTypo = function (...args) { ++typoCalls; return originalTypo(...args); };`, measured);
+    const index = measured.buildIndex(Array.from({length: 1000}, (_, i) => ({id: String(i), name: 'Blender'})));
+    const result = measured.recoverApps(index, 'blendar', '');
+    assert.equal(result.length, 5);
+    assert.equal(measured.typoCalls, 5);
+    // A later keyboard-layout match still overrides the filled typo tier.
+    const later = {entry: {id: 'layout'}, name: '한글', keyboardName: 'blendar', categories: [], latinWords: []};
+    const recovered = measured.recoverApps(Array.from(index).concat(later), 'blendar', '');
+    assert.deepEqual(ids(recovered.map(row => row.entry)), ['layout']);
+});
