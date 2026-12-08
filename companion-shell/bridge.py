@@ -793,6 +793,8 @@ def external_storage_rows(objects, username):
         identity = storage_identity(path, block, drive_path, drive)
         if identity is not None:
             row["storageIdentity"] = identity
+            if url:
+                row["openToken"] = storage_digest([identity, "open", url])
             # Never unmount a multi-mount filesystem or another user's path.
             if len(points) == 1 and url:
                 row["unmountToken"] = storage_digest([identity, url])
@@ -853,13 +855,13 @@ def open_trash():
 FILE_MANAGER_UNAVAILABLE = ("file-manager-unavailable", "파일 관리자를 열 수 없습니다. 기본 파일 관리자를 확인하세요.")
 
 
-def open_external_storage(device):
-    """Re-read UDisks and open one still-mounted automount folder in the file manager."""
-    if not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", device):
-        raise BridgeError("storage-device", "지원하지 않는 장치 이름입니다.")
+def open_external_storage(device, token):
+    """Open only the filesystem and automount folder observed by the caller."""
+    if not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", device) or not re.fullmatch(r"[a-f0-9]{64}", token):
+        raise BridgeError("storage-device", "지원하지 않는 장치 정보입니다.")
     row = next((row for row in external_storage()["rows"] if row["device"] == device), None)
     folder = None
-    if row and row["url"].startswith("file:///"):
+    if row and row.get("openToken") == token and row["url"].startswith("file:///"):
         folder = Path(os.fsdecode(urllib.parse.unquote_to_bytes(row["url"][len("file://"):])))
     # The mount may have gone between the listing and this request.
     if folder is None or not os.path.ismount(folder):
@@ -2268,8 +2270,8 @@ def main(args):
         return external_storage()
     if args == ["open-trash"]:
         return open_trash()
-    if len(args) == 2 and args[0] == "open-external-storage":
-        return open_external_storage(args[1])
+    if len(args) == 3 and args[0] == "open-external-storage":
+        return open_external_storage(args[1], args[2])
     if len(args) == 3 and args[0] == "mount-external-storage":
         return mount_external_storage(args[1], args[2])
     if len(args) == 3 and args[0] == "unmount-external-storage":
