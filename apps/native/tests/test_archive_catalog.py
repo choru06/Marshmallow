@@ -3,7 +3,7 @@ import unittest
 import zipfile
 from pathlib import Path
 from threading import Event
-from apps.native.archive_catalog import capture, inspect_zip, output_name
+from apps.native.archive_catalog import capture, inspect_zip, verify_zip, output_name
 from apps.native.files_copy import CopyCancelled
 
 
@@ -56,3 +56,19 @@ class CatalogTests(unittest.TestCase):
         self.cancel.set()
         with self.assertRaises(CopyCancelled):
             inspect_zip(str(self.path), expected, self.cancel)
+
+
+    def test_verify_without_extraction_and_crc_failure(self):
+        with zipfile.ZipFile(self.path, 'w') as archive:
+            archive.writestr('data.txt', b'UNIQUE_PAYLOAD', compress_type=zipfile.ZIP_STORED)
+        expected = capture(str(self.path), False)
+        progress = []
+        self.assertEqual(verify_zip(str(self.path), expected, self.cancel, lambda a,b: progress.append((a,b))), 1)
+        self.assertEqual(progress[-1], (14,14))
+        self.assertEqual(list(self.root.iterdir()), [self.path])
+        self.path.write_bytes(self.path.read_bytes().replace(b'UNIQUE_PAYLOAD', b'BROKEN_PAYLOAD'))
+        with self.assertRaises(zipfile.BadZipFile):
+            verify_zip(str(self.path), capture(str(self.path), False), self.cancel)
+        self.cancel.set()
+        with self.assertRaises(CopyCancelled):
+            verify_zip(str(self.path), capture(str(self.path), False), self.cancel)

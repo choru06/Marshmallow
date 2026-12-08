@@ -5,7 +5,7 @@ from threading import Event, Lock
 import zipfile
 from PySide6.QtCore import Property, Signal, Slot, QTimer, QUrl
 from .host import AppHost
-from .archive_catalog import capture, inspect_zip, output_name
+from .archive_catalog import capture, inspect_zip, verify_zip, output_name
 from .files_copy import CopyCancelled
 from .files_zip import create_zip, extract_zip
 
@@ -27,6 +27,7 @@ class ArchiveHost(AppHost):
         self._destination = ''
         self._destination_id = None
         self._catalog = {}
+        self._verified = False
         self._status = ''
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='mallow-archive')
         self._future = None
@@ -53,6 +54,19 @@ class ArchiveHost(AppHost):
     @Property('QVariantMap', notify=archiveChanged)
     def archiveCatalog(self):
         return self._catalog
+
+    @Property(bool, notify=archiveChanged)
+    def archiveVerified(self):
+        return self._verified
+
+    @Slot(result=bool)
+    def verifyArchive(self):
+        if self.archiveBusy or self._mode != 'extract' or self._expected is None:
+            return False
+        source, expected = self._source, self._expected
+        self._verified = False
+        self._start('verify', lambda: verify_zip(source, expected, self._cancel, self._report))
+        return True
 
     @Property(str, notify=archiveChanged)
     def archiveStatus(self):
@@ -85,6 +99,7 @@ class ArchiveHost(AppHost):
         self._source = ''
         self._expected = None
         self._catalog = {}
+        self._verified = False
 
     @Slot(str)
     def setArchiveMode(self, mode):
@@ -140,7 +155,7 @@ class ArchiveHost(AppHost):
         self._report(0, 0)
         self._kind = kind
         self._future = self._pool.submit(work)
-        self._message('ZIP 목록 검사 중…' if kind == 'inspect' else '작업 중… 완성된 결과만 공개합니다.')
+        self._message('ZIP 목록 검사 중…' if kind == 'inspect' else 'ZIP 데이터 및 CRC 검사 중…' if kind == 'verify' else '작업 중… 완성된 결과만 공개합니다.')
         self._poll.start()
 
     @Slot(str, bool, result=bool)
@@ -179,6 +194,9 @@ class ArchiveHost(AppHost):
             if self._kind == 'inspect':
                 self._expected, self._catalog = value
                 self._message('목록 검사 완료 · 실제 데이터 무결성은 해제할 때 확인합니다.')
+            elif self._kind == 'verify':
+                self._verified = True
+                self._message(f'{value}개 항목 검사 완료 · 파일을 추출하지 않았습니다.')
             else:
                 self._message('작업 완료' if value else '결과는 공개됐지만 동기화 또는 정리를 확인하지 못했습니다. 자동 재시도하지 마세요.')
         except CopyCancelled:

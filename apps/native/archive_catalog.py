@@ -32,6 +32,39 @@ def inspect_zip(path, expected, cancel):
     return dict(rows=rows, total=total, count=count, directories=len(directories), packed=sum(r['packed'] for r in rows))
 
 
+def verify_zip(path, expected, cancel, progress=None):
+    """Read and CRC-check every member without writing extracted data."""
+    if expected[3] > MAX_ARCHIVE:
+        raise ValueError('ZIP input limit')
+    check_cancel(cancel)
+    with _source(path, expected) as pinned, open(f'/proc/self/fd/{pinned}', 'rb') as stream:
+        count = _central(stream, expected[3])
+        with zipfile.ZipFile(stream) as archive:
+            entries, _, total = _extract_plan(archive, count)
+            done = 0
+            if progress:
+                progress(0, total)
+            for _, info in entries:
+                check_cancel(cancel)
+                size = 0
+                with archive.open(info) as member:
+                    while True:
+                        check_cancel(cancel)
+                        chunk = member.read(256 * 1024)
+                        if not chunk:
+                            break
+                        size += len(chunk)
+                        if size > info.file_size:
+                            raise ValueError('ZIP size mismatch')
+                        if progress:
+                            progress(done + size, total)
+                if size != info.file_size:
+                    raise ValueError('ZIP size mismatch')
+                done += size
+            check_cancel(cancel)
+    return count
+
+
 def output_name(value, create):
     if type(value) is not str:
         raise ValueError('invalid name')

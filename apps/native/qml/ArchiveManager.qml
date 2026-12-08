@@ -14,6 +14,10 @@ MallowWindow {
     readonly property var catalog: host.archiveCatalog
     property string pendingName: ""
     property bool pendingStored: false
+    property string query: ""
+    property string sortMode: "name"
+    property bool filesOnly: false
+    readonly property var visibleRows: (catalog.rows || []).filter(r => (!filesOnly || !r.directory) && (!query || r.name.toLocaleLowerCase().includes(query.toLocaleLowerCase()))).sort((a,b) => sortMode === "size" ? b.size-a.size : sortMode === "packed" ? b.packed-a.packed : a.name.localeCompare(b.name))
     function bytes(value) {
         let number = Math.max(0, Number(value) || 0)
         const units = ["B", "KiB", "MiB", "GiB"]
@@ -45,7 +49,7 @@ MallowWindow {
         onAccepted: root.host.chooseArchiveDestination(selectedFolder)
     }
     Shortcut {
-        sequence: StandardKey.Open
+        sequences: [StandardKey.Open]
         enabled: !root.host.archiveBusy && !sourceDialog.visible && !sourceFolder.visible && !destinationDialog.visible && !confirm.visible
         onActivated: sourceDialog.open()
     }
@@ -150,6 +154,52 @@ MallowWindow {
                 : qsTr("%1개 항목 · 원본 크기 %2 · 압축 크기 %3").arg(root.catalog.count || 0)
                     .arg(root.bytes(root.catalog.total)).arg(root.bytes(root.catalog.packed))
         }
+        RowLayout {
+            Layout.fillWidth: true
+            visible: !root.creating
+            MallowField {
+                id: search
+                theme: root.theme
+                Layout.fillWidth: true
+                maximumLength: 128
+                placeholderText: qsTr("ZIP 내부 경로 검색")
+                Accessible.name: placeholderText
+                onTextEdited: if (!inputMethodComposing) root.query = text
+                onInputMethodComposingChanged: if (!inputMethodComposing) root.query = text
+            }
+            MallowButton {
+                theme: root.theme
+                text: root.filesOnly ? qsTr("파일만") : qsTr("전체")
+                primary: root.filesOnly
+                onClicked: root.filesOnly = !root.filesOnly
+            }
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            visible: !root.creating
+            ComboBox {
+                Layout.fillWidth: true
+                Layout.minimumHeight: root.theme.target
+                textRole: "label"
+                valueRole: "value"
+                model: [{label:qsTr("경로순"),value:"name"}, {label:qsTr("원본 크기순"),value:"size"}, {label:qsTr("압축 크기순"),value:"packed"}]
+                onActivated: root.sortMode = currentValue
+                Accessible.name: qsTr("ZIP 내용 정렬")
+            }
+            MallowButton {
+                theme: root.theme
+                objectName: "archiveVerify"
+                text: root.host.archiveVerified ? qsTr("다시 검사") : qsTr("무결성 검사")
+                enabled: !root.host.archiveBusy && !!root.catalog.rows
+                onClicked: root.host.verifyArchive()
+            }
+        }
+        MallowLabel {
+            theme: root.theme
+            Layout.fillWidth: true
+            visible: !root.creating && !!root.catalog.rows
+            text: qsTr("%1 / %2개 표시 · 목록에 표시되지 않은 파일도 전체 해제 대상입니다.").arg(root.visibleRows.length).arg(root.catalog.count || 0)
+        }
         ListView {
             id: list
             objectName: "archiveRows"
@@ -157,7 +207,7 @@ MallowWindow {
             Layout.fillWidth: true
             Layout.fillHeight: true
             Layout.minimumHeight: 80
-            model: root.catalog.rows || []
+            model: root.visibleRows
             clip: true
             spacing: 3
             reuseItems: true
@@ -179,7 +229,7 @@ MallowWindow {
                     theme: root.theme
                     Layout.fillWidth: true
                     font.pixelSize: root.theme.caption
-                    text: modelData.method + " · " + root.bytes(modelData.size) + " → " + root.bytes(modelData.packed)
+                    text: modelData.method + " · " + root.bytes(modelData.size) + " → " + root.bytes(modelData.packed) + (modelData.size ? " · " + (100 * modelData.packed / modelData.size).toFixed(1) + "%" : "")
                     wrapMode: Text.NoWrap
                     elide: Text.ElideRight
                 }
