@@ -9,9 +9,13 @@ Item {
     TestCase {
         name: "AppIconRefresh"
         when: windowShown
-        function finish(worker) {
+        function finish(request, payload, code, status) {
+            const worker = findChild(request, "bridgeWorker");
+            verify(worker);
+            worker.stdout.text = payload === undefined ? '{"ok":true,"value":{},"icons":{},"profiles":{}}' : payload;
+            worker.stdout.streamFinished();
             worker.running = false;
-            worker.exited(0, 0);
+            worker.exited(code === undefined ? 0 : code, status === undefined ? 0 : status);
         }
         function trigger(timer) {
             timer.stop();
@@ -27,6 +31,7 @@ Item {
             verify(original.running && override.running, "initial discovery still starts immediately");
             finish(original);
             finish(override);
+            tryVerify(() => !original.running && !override.running);
 
             // Actual catalogue signal path, not a separate implementation.
             for (let i = 0; i < 30; ++i) DesktopEntries.applicationsChanged();
@@ -52,7 +57,7 @@ Item {
             verify(!icons.refreshPending && !icons.overrideRefreshPending);
             finish(original);
             finish(override);
-            wait(0);
+            tryVerify(() => !original.running && !override.running);
             verify(!reload.running && !overrideReload.running);
             verify(!original.running && !override.running);
 
@@ -64,13 +69,47 @@ Item {
             icons.refreshOverrides();
             verify(icons.overrideRefreshPending);
             finish(override);
-            tryCompare(override, "running", true);
+            tryVerify(() => override.running && !icons.overrideRefreshPending);
             verify(!icons.overrideRefreshPending);
             finish(override);
             trigger(reload);
             finish(original);
-            wait(0);
+            tryVerify(() => !original.running && !override.running);
             verify(!override.running && !overrideReload.running && !reload.running);
+        }
+        function test_failed_scans_keep_confirmed_icons_and_wait_for_exit() {
+            const icons = Artwork.AppIcons;
+            const original = findChild(icons, "appIconOriginalScan");
+            const override = findChild(icons, "appIconOverrideScan");
+            verify(!original.running && !override.running);
+            icons.originals = ({old:"file:///old.svg"});
+            icons.overrides = ({old:"file:///override.svg"});
+            icons.profiles = ({old:"fixture"});
+            icons.refreshPending = true;
+            icons.flushOriginals();
+            icons.refreshOverrides();
+            const worker = findChild(original, "bridgeWorker");
+            worker.stdout.text = '{"ok":true,"value":{"new":"file:///new.svg"}}';
+            worker.stdout.streamFinished();
+            wait(10);
+            compare(icons.originals.old, "file:///old.svg");
+            verify(original.running);
+            worker.running = false;
+            worker.exited(1, 0);
+            finish(override, '{"ok":true,"icons":{"new":"file:///new.svg"},"profiles":{}}', 1, 0);
+            tryVerify(() => !original.running && !override.running);
+            compare(icons.originals.old, "file:///old.svg");
+            compare(icons.overrides.old, "file:///override.svg");
+            compare(icons.profiles.old, "fixture");
+            icons.refreshPending = true;
+            icons.flushOriginals();
+            icons.refreshOverrides();
+            finish(original, '{"ok":true,"value":{"new":"file:///new.svg"}}');
+            finish(override, '{"ok":true,"icons":{},"profiles":{}}');
+            tryVerify(() => !original.running && !override.running);
+            compare(icons.originals.new, "file:///new.svg");
+            compare(Object.keys(icons.overrides).length, 0);
+            compare(Object.keys(icons.profiles).length, 0);
         }
     }
 }
