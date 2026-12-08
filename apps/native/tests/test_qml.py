@@ -425,6 +425,39 @@ class QmlTests(unittest.TestCase):
             self.assertEqual(self.item("diskRows").property("count"), 1)
             self.assertFalse(self.warnings, self.warnings)
 
+    def test_disk_search_is_scoped_to_successful_folder_navigation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            sub = path / "subfolder"
+            sub.mkdir()
+            (sub / "content.txt").write_text("data")
+            (path / "other.txt").write_text("other")
+            self.load("disk")
+            self.window.resize(980, 720)
+            self.assertTrue(self.host.scanDisk(QUrl.fromLocalFile(str(path))))
+            self.wait_for_disk()
+            field = self.item("diskFilter")
+            field.forceActiveFocus()
+            for key in (Qt.Key.Key_S, Qt.Key.Key_U, Qt.Key.Key_B):
+                QTest.keyClick(self.window, key)
+            self.assertEqual(self.window.property("filterText").lower(), "sub")
+            self.assertEqual(self.item("diskRows").property("count"), 1)
+            self.click("diskCancel")  # Same-folder refresh retains search.
+            self.wait_for_disk()
+            self.assertEqual(self.window.property("filterText").lower(), "sub")
+            self.assertEqual(self.item("diskRows").property("count"), 1)
+            self.click("diskRow0")
+            self.wait_for_disk()
+            self.assertEqual(self.host.diskResult["path"], str(sub))
+            self.assertEqual(self.window.property("filterText"), "")
+            self.assertEqual(field.property("text"), "")
+            self.assertEqual(self.item("diskRows").property("count"), 1)
+            self.click("diskBack")
+            self.wait_for_disk()
+            self.assertEqual(self.host.diskResult["path"], str(path))
+            self.assertEqual(self.item("diskRows").property("count"), 2)
+            self.assertFalse(self.warnings, self.warnings)
+
     def test_disk_observation_and_replaced_root_keep_previous_result(self):
         from unittest.mock import patch
         from apps.native.disk_scan import scan
