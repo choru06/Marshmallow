@@ -85,22 +85,47 @@ Item {
         const entries = Policy.filterHistory(history.entries, selectedApp, terms,
             unreadOnly, arrivalOrder, readOrder);
         const keys = entries.map(entry => entry.key);
-        // A read acknowledgement from another output can remove the focused
-        // history card. Keep keyboard focus on the filter instead of losing it.
-        if (unreadOnly && list && list.activeFocus && unreadToggle && unreadToggle.visible) {
-            for (let item = page.Window.activeFocusItem; item && item !== list; item = item.parent) {
-                if (typeof item.noteKey === "string" && !keys.includes(item.noteKey)) {
-                    unreadToggle.forceActiveFocus(Qt.TabFocusReason);
-                    break;
-                }
-            }
-        }
+        // Restore focus before a disappearing delegate is removed. Keep a
+        // surviving card focused even when a new notification changes its index.
+        restoreRemovedHistoryFocus(keys);
         ListSync.syncKeyed(rows, "noteKey", keys);
+    }
+    function restoreRemovedHistoryFocus(keys) {
+        if (!historyReady || !visible || stateModel.page !== "notifications" || !list || !list.activeFocus) return false;
+        for (let item = page.Window.activeFocusItem; item && item !== list; item = item.parent) {
+            if (typeof item.noteKey !== "string") continue;
+            if (keys.includes(item.noteKey)) return false;
+            const target = searchOpen && searchField.visible && searchField.enabled ? searchField
+                : unreadOnly && unreadToggle.visible && unreadToggle.enabled ? unreadToggle : searchButton;
+            target.forceActiveFocus(Qt.TabFocusReason);
+            return true;
+        }
+        return false;
     }
     function openSearch() {
         clearButton.resetConfirmation();
         searchOpen = true;
         searchField.forceActiveFocus(Qt.TabFocusReason);
+    }
+    function focusHistoryRow(index) {
+        if (!Number.isInteger(index) || index < 0 || index >= list.count) return false;
+        // Resolve the current delegate after scrolling; never retain a row
+        // across filtering, a dismissal, or a delivery from another output.
+        list.positionViewAtIndex(index, ListView.Contain);
+        list.forceLayout();
+        const row = list.itemAtIndex(index);
+        return !!row && row.focusHistorySurface();
+    }
+    function stepHistoryRow(index, key, direction) {
+        // A delegate's index can change during a keyed model update. Never
+        // navigate from an index that no longer identifies the focused card.
+        if (!Number.isInteger(index) || index < 0 || index >= rows.count
+                || rows.get(index).noteKey !== key || (direction !== -1 && direction !== 1)) return false;
+        if (direction === -1 && index === 0 && searchOpen) {
+            searchField.forceActiveFocus(Qt.TabFocusReason);
+            return true;
+        }
+        return focusHistoryRow(index + direction);
     }
     function clearSearch() {
         if (searchField.inputMethodComposing) Qt.inputMethod.reset();
@@ -160,6 +185,16 @@ Item {
         syncRows();
     }
     Keys.onEscapePressed: event => page.handleEscape(event)
+    Shortcut {
+        sequence: "Ctrl+F"
+        autoRepeat: false
+        enabled: page.visible && page.stateModel.page === "notifications"
+            && !searchField.inputMethodComposing
+        onActivated: {
+            page.openSearch();
+            searchField.selectAll();
+        }
+    }
     Component.onCompleted: {
         syncHistory();
         historyReady = true;
@@ -231,6 +266,10 @@ Item {
                     placeholderText: "알림 검색"
                     onTextChanged: if (page.searchOpen) page.syncRows()
                     Keys.onEscapePressed: event => page.handleEscape(event)
+                    Keys.onDownPressed: event => {
+                        event.accepted = !inputMethodComposing && event.modifiers === Qt.NoModifier
+                            && page.focusHistoryRow(0);
+                    }
                 }
                 TouchButton {
                     objectName: "notificationClearSearch"
@@ -433,6 +472,15 @@ Item {
                 delegate: ToastCard {
                     id: historyCard
                     required property string noteKey
+                    required property int index
+                    Keys.onUpPressed: event => {
+                        event.accepted = historyCard.historySurfaceFocused && event.modifiers === Qt.NoModifier
+                            && page.stepHistoryRow(index, noteKey, -1);
+                    }
+                    Keys.onDownPressed: event => {
+                        event.accepted = historyCard.historySurfaceFocused && event.modifiers === Qt.NoModifier
+                            && page.stepHistoryRow(index, noteKey, 1);
+                    }
                     width: list.width
                     theme: page.theme
                     center: page.center
@@ -560,6 +608,7 @@ Item {
                 theme: page.theme
                 symbol: page.searchOpen ? "dismiss" : "search"
                 text: page.searchOpen ? "검색 닫기" : "검색"
+                label: page.searchOpen ? "검색 닫기" : "알림 검색 (Ctrl+F)"
                 onClicked: page.searchOpen ? page.closeSearch() : page.openSearch()
             }
             Text {

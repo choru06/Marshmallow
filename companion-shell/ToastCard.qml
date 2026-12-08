@@ -19,6 +19,12 @@ FocusScope {
     // Only history rows opt in; transient popup geometry stays unchanged.
     property bool historyCopyEnabled: false
     property bool historyReadEnabled: false
+    readonly property bool historySurfaceFocused: !floating && visual.activeFocus
+    function focusHistorySurface() {
+        if (floating || !visible || !enabled || dismissing || activationBlocked || swipe.active || !note) return false;
+        visual.forceActiveFocus(Qt.TabFocusReason);
+        return visual.activeFocus;
+    }
     // Keep the same delivery identity used for bulk acknowledgement. Never
     // mark a replacement or a recycled notification ID from an older press.
     readonly property string historyReadState: historyReadEnabled && !floating && center
