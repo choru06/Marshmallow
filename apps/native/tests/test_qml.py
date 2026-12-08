@@ -1506,6 +1506,100 @@ class QmlTests(unittest.TestCase):
             self.assertGreaterEqual(self.item("fileEntry0").width(), 48)
             self.assertFalse(self.warnings, self.warnings)
 
+    def test_files_asset_filter_controls_and_search_selection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            (path / "Folder.png").mkdir()
+            for name in ("Albedo.png", "albedo.exr", "scene.blend", "readme.txt", ".hidden.png"):
+                (path / name).write_bytes(b"fixture")
+            self.load("files", files_home=path)
+            self.window.resize(640, 900)
+            for _ in range(150):
+                if not self.host.busy:
+                    break
+                QTest.qWait(20)
+            self.assertFalse(self.host.busy)
+            QTest.qWait(50)
+
+            def choose(category):
+                self.click("filesFilterTools")
+                self.click("filesFilter_" + category)
+                self.assertEqual(self.host.filterCategory, category)
+
+            def search(value):
+                self.shortcut(Qt.Key.Key_F)
+                self.app.clipboard().setText(value)
+                self.shortcut(Qt.Key.Key_V)
+
+            def names():
+                return {row["name"] for row in self.host.rows}
+
+            selected = str(path / "Albedo.png")
+            self.click("fileEntry" + str(self.host.visibleRowIndex(selected)))
+            choose("image")
+            self.assertEqual(names(), {"Albedo.png", "albedo.exr"})
+            self.assertEqual(self.window.property("selectedPath"), selected)
+            self.assertEqual(self.host.scannedCount, 6)
+            self.assertIn("2 / 6", self.item("filesResultCount").property("text"))
+            search("albedo")
+            self.assertEqual(names(), {"Albedo.png", "albedo.exr"})
+            self.assertEqual(self.window.property("selectedPath"), selected)
+            listing = self.item("filesListing")
+            listing.forceActiveFocus()
+            QTest.keyClick(self.window, Qt.Key.Key_Escape)
+            self.assertTrue(self.item("filesSearch").hasActiveFocus())
+            self.assertEqual(self.host.searchQuery, "albedo")
+            search(".exr")
+            self.assertEqual(names(), {"albedo.exr"})
+            self.assertEqual(listing.property("currentIndex"), -1)
+            self.assertEqual(self.window.property("selectedPath"), "")
+            search("unmatched")
+            self.assertEqual(listing.property("count"), 0)
+            self.assertTrue(self.item("filesEmptyResetFilters").isVisible())
+            self.click("filesEmptyResetFilters")
+            self.assertEqual(self.host.filterCategory, "all")
+            self.assertEqual(self.host.searchQuery, "")
+            self.assertEqual(listing.property("count"), 5)
+            self.assertTrue(self.item("filesSearch").hasActiveFocus())
+
+            choose("3d")
+            self.assertEqual(names(), {"scene.blend"})
+            self.click("filesViewMode")
+            self.assertTrue(self.window.property("gridMode"))
+            self.click("filesNewTab")
+            self.assertEqual(self.host.filterCategory, "all")
+            self.assertEqual(listing.property("count"), 5)
+            self.click("filesTab0")
+            self.assertEqual(self.host.filterCategory, "3d")
+            self.assertEqual(names(), {"scene.blend"})
+            self.assertTrue(self.window.property("gridMode"))
+            self.assertFalse(self.host.filterFiles("", False, "invalid"))
+            self.assertEqual(self.host.filterCategory, "3d")
+
+            self.shortcut(Qt.Key.Key_L)
+            self.app.clipboard().setText(str(path / "not-committed"))
+            self.shortcut(Qt.Key.Key_V)
+            QTest.keyClick(self.window, Qt.Key.Key_Escape)
+            self.assertEqual(self.item("filesPath").property("text"), tmp)
+            self.assertEqual(self.host.currentPath, tmp)
+
+            self.window.resize(320, 700)
+            QTest.qWait(80)
+            self.click("filesFilterTools")
+            grid = self.item("filesFilterGrid")
+            scroll = self.item("filesFilterScroll")
+            self.assertIn(grid.property("columns"), (1, 2, 3))
+            self.assertLessEqual(scroll.height(), max(48, int(self.window.height() * 0.24)) + 1)
+            for category in ("all", "folder", "file", "3d", "image", "document",
+                             "media", "archive", "preview"):
+                button = self.item("filesFilter_" + category)
+                self.assertGreaterEqual(button.width(), 48)
+                self.assertGreaterEqual(button.height(), 48)
+            self.click("filesResetFilters")
+            self.assertEqual(self.host.filterCategory, "all")
+            self.assertEqual(self.host.searchQuery, "")
+            self.assertFalse(self.warnings, self.warnings)
+
     def test_files_visible_row_index_tracks_filtered_sorted_tabs(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
