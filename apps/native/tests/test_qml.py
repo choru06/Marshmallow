@@ -1086,6 +1086,95 @@ class QmlTests(unittest.TestCase):
                 finally:
                     release.set()
 
+    def test_files_preview_compact_details_pixel_filter_and_resize_anchor(self):
+        from PySide6.QtCore import QPointF
+        from PySide6.QtGui import QImage, QColor
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "texture.png"
+            image = QImage(512, 512, QImage.Format.Format_RGBA8888)
+            image.fill(QColor(32, 96, 192, 128))
+            self.assertTrue(image.save(str(source)))
+            original = source.read_bytes()
+            self.load("files", files_home=Path(tmp))
+            self.window.resize(760, 900)
+
+            def wait_until(condition):
+                for _ in range(150):
+                    if condition():
+                        return
+                    QTest.qWait(20)
+                self.assertTrue(condition())
+
+            wait_until(lambda: not self.host.busy)
+            QTest.qWait(50)
+            self.click("fileEntry0")
+            self.click("filesPreview")
+            wait_until(lambda: not self.host.previewBusy)
+            dialog = self.item("filesPreviewDialog")
+            viewport = self.item("filesPreviewViewport")
+            surface = self.item("filesPreviewSurface")
+            preview = self.item("filesPreviewImage")
+            channel = self.item("filesPreviewChannelImage")
+            refined = self.item("filesPreviewRefinedImage")
+            status = self.item("filesPreviewStatus")
+            summary = self.item("filesPreviewSummary")
+            wait_until(lambda: preview.property("previewReady"))
+            self.assertTrue(dialog.property("detailsExpanded"))
+            self.assertTrue(status.isVisible())
+            self.assertFalse(summary.isVisible())
+            source_url = preview.property("source")
+            self.click("filesPreviewPixelFilter")
+            for item in (preview, refined, channel):
+                self.assertFalse(item.property("smooth"))
+            self.assertTrue(dialog.property("pixelated"))
+            for _ in range(6):
+                self.click("filesPreviewZoomIn")
+            self.assertEqual(viewport.property("zoom"), 4)
+            viewport.setProperty("contentX", viewport.property("contentWidth") * 0.36 - viewport.width() / 2)
+            viewport.setProperty("contentY", viewport.property("contentHeight") * 0.62 - viewport.height() / 2)
+            QTest.qWait(50)
+
+            def center():
+                point = surface.mapFromItem(viewport, QPointF(viewport.width() / 2, viewport.height() / 2))
+                return point.x() / surface.width(), point.y() / surface.height()
+
+            before = center()
+            self.click("filesPreviewDetailsToggle")
+            QTest.qWait(80)
+            self.assertFalse(status.isVisible())
+            self.assertTrue(summary.isVisible())
+            self.assertIn("512", summary.property("text"))
+            after = center()
+            self.assertAlmostEqual(after[0], before[0], delta=0.025)
+            self.assertAlmostEqual(after[1], before[1], delta=0.025)
+            self.window.resize(320, 700)
+            QTest.qWait(100)
+            self.assertGreaterEqual(viewport.height(), 48)
+            self.assertEqual(viewport.property("zoom"), 4)
+            for name in ("filesPreviewDetailsToggle", "filesPreviewPixelFilter"):
+                item = self.item(name)
+                self.assertGreaterEqual(item.width(), 48)
+                self.assertGreaterEqual(item.height(), 48)
+            self.assertFalse(status.isVisible())
+            viewport.forceActiveFocus()
+            QTest.keyClick(self.window, Qt.Key.Key_P)
+            self.assertFalse(dialog.property("pixelated"))
+            self.assertTrue(preview.property("smooth"))
+            self.assertTrue(viewport.hasActiveFocus())
+            QTest.keyClick(self.window, Qt.Key.Key_R)
+            wait_until(lambda: not self.host.previewBusy)
+            self.assertEqual(self.host.preview["channelMode"], "r")
+            self.assertEqual(preview.property("source"), source_url)
+            self.assertEqual(viewport.property("zoom"), 4)
+            self.click("filesPreviewZoomFit")
+            self.assertEqual(viewport.property("zoom"), 1)
+            self.assertEqual(viewport.property("contentX"), 0)
+            self.assertEqual(viewport.property("contentY"), 0)
+            QTest.keyClick(self.window, Qt.Key.Key_Escape)
+            wait_until(lambda: not self.host.preview)
+            self.assertEqual(source.read_bytes(), original)
+            self.assertFalse(self.warnings, self.warnings)
+
     def test_files_open_explicit_local_url_and_stale_target(self):
         from unittest.mock import patch
         from threading import Event
