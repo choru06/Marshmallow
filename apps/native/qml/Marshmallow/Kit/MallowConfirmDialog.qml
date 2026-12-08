@@ -73,7 +73,10 @@ Dialog {
             : messageLabel.implicitHeight
         implicitWidth: 240
         implicitHeight: Math.min(messageLabel.implicitHeight, bodyBudget)
-        contentWidth: availableWidth
+        // Measure wrapped text from the dialog width, independent of the
+        // scroll view's content measurement and scrollbar visibility.
+        readonly property real readingWidth: Math.max(0, control.availableWidth - leftPadding - rightPadding)
+        contentWidth: readingWidth
         contentHeight: messageLabel.implicitHeight
         clip: true
         rightPadding: Math.max(8, messageScrollBar.implicitWidth)
@@ -115,7 +118,7 @@ Dialog {
         MallowLabel {
             id: messageLabel
             objectName: "mallowDialogMessage"
-            width: messageView.availableWidth
+            width: messageView.readingWidth
             theme: control.theme
             text: control.message
             wrapMode: Text.Wrap

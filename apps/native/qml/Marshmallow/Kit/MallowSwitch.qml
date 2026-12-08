@@ -25,6 +25,19 @@ Switch {
     readonly property real paintedPosition: Math.max(0, Math.min(1, thumbPosition))
     property real thumbPosition: 0
     property bool initialized: false
+    readonly property bool motionActive: enabled && visible
+        && Window.visibility !== Window.Hidden && Window.visibility !== Window.Minimized
+    property real thumbSpan: 20
+    readonly property real paintedThumbWidth: Math.max(18, Math.min(26, thumbSpan))
+    // A capsule with the area of the original 20px circle. Compression
+    // redistributes the silhouette instead of inflating a pill like a balloon.
+    readonly property real paintedThumbHeight: capsuleHeight(paintedThumbWidth)
+    function capsuleHeight(w) {
+        const area = 100 * Math.PI;
+        const corner = 1 - Math.PI / 4;
+        if (w < 20) return area / w + corner * w;
+        return 2 * area / (w + Math.sqrt(w * w - 4 * corner * area));
+    }
     Shell.MotionStyle {
         id: switchMotion
         theme: control.theme.pageMotionSettings || {animationsEnabled: false}
@@ -40,7 +53,7 @@ Switch {
         // A drag follows the actual Qt switch directly. A committed click,
         // keyboard action or programmatic change uses the shared settle curve.
         const dragging = pressed && Math.abs(position - (checked ? 1 : 0)) > 0.001;
-        if (immediate || dragging || !switchMotion.spatial || switchMotion.duration("settle") === 0) {
+        if (immediate || dragging || !motionActive || !switchMotion.spatial || switchMotion.duration("settle") === 0) {
             thumbClock.stop();
             thumbPosition = target;
         } else if (!thumbClock.running || thumbClock.to !== target) {
@@ -51,7 +64,8 @@ Switch {
             } else thumbPosition = target;
         }
     }
-    Component.onCompleted: { initialized = true; syncThumb(true); }
+    Component.onCompleted: { initialized = true; syncThumb(true); syncThumbWidth(true); }
+    onMotionActiveChanged: if (!motionActive) { syncThumb(true); syncThumbWidth(true); }
     onVisualPositionChanged: syncThumb(false)
     onPressedChanged: {
         syncThumb(false);
@@ -61,9 +75,10 @@ Switch {
     function syncThumbWidth(immediate) {
         if (!initialized) return;
         stretchClock.stop();
-        const target = pressed && switchMotion.spatial ? 26 : 20;
-        if (immediate || !stretchClock.duration) thumb.width = target;
-        else if (thumb.width !== target) {
+        const target = pressed && motionActive && switchMotion.spatial
+            ? 20 + 6 * Math.min(1, switchMotion.stretch / 0.035) : 20;
+        if (immediate || !motionActive || !switchMotion.spatial || !stretchClock.duration) thumbSpan = target;
+        else if (thumbSpan !== target) {
             stretchClock.to = target;
             stretchClock.start();
         }
@@ -76,7 +91,7 @@ Switch {
     }
     NumberAnimation {
         id: stretchClock
-        target: thumb; property: "width"
+        target: control; property: "thumbSpan"
         duration: switchMotion.duration(control.pressed ? "press" : "release")
         easing.bezierCurve: switchMotion.bezierCurve(control.pressed ? "press" : "release")
     }
@@ -92,13 +107,31 @@ Switch {
         border.color: control.enabled ? control.theme.accent : control.theme.muted
         Rectangle {
             id: thumb
-            width: 20
-            height: 20
-            radius: 10
-            y: 4
+            width: control.paintedThumbWidth
+            height: control.paintedThumbHeight
+            radius: Math.min(width, height) / 2
+            y: (parent.height - height) / 2
             objectName: "switchThumb"
             x: 4 + (parent.width - width - 8) * control.paintedPosition
             color: control.checked ? control.theme.onAccent : control.enabled ? control.theme.ink : control.theme.muted
+            // A tiny edge reflection follows the same capsule; its solid
+            // semantic fill and track boundary stay intact at all times.
+            Rectangle {
+                objectName: "switchSugarHighlight"
+                visible: control.enabled && control.theme.materialEffectsAllowed === true
+                    && control.theme.glossStrength > 0 && !control.visualFocus
+                enabled: false
+                Accessible.ignored: true
+                anchors.fill: parent
+                anchors.margins: 2
+                radius: Math.min(width, height) / 2
+                gradient: Gradient {
+                    GradientStop { position: 0; color: Qt.rgba(1, 1, 1, 0.20 * control.theme.glossStrength / 100) }
+                    GradientStop { position: 0.33; color: "transparent" }
+                    GradientStop { position: 0.78; color: "transparent" }
+                    GradientStop { position: 1; color: Qt.rgba(0, 0, 0, 0.12 * control.theme.glossStrength / 100) }
+                }
+            }
         }
     }
     contentItem: Text {
