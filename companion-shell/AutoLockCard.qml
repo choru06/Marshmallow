@@ -2,10 +2,13 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
+import "PolicySaveIntent.js" as Intent
 
 Group {
     id: card
     property var policy: null
+    readonly property bool presentationActive: visible && enabled
+        && Window.visibility !== Window.Hidden && Window.visibility !== Window.Minimized
     readonly property var durations: [{id:0,label:qsTr("사용 안 함")},{id:5,label:qsTr("5분")},
         {id:10,label:qsTr("10분")},{id:15,label:qsTr("15분")},{id:30,label:qsTr("30분")}]
     readonly property int savedMinutes: typeof theme.autoLockMinutes === "number" ? theme.autoLockMinutes : 0
@@ -14,34 +17,47 @@ Group {
     property bool submitted: false
     property int submittedMinutes: 0
     property string saveMessage: ""
-    onSavingChanged: {
-        if (!saving && submitted) {
-            saveMessage = savedMinutes === submittedMinutes ? qsTr("자동 잠금 설정을 저장했습니다.")
-                : qsTr("저장하지 못했습니다. 기존 설정이 유지됩니다.")
-            submitted = false;
-        }
+    readonly property bool canApply: presentationActive && !!policy && !saving && !submitted && !policy.busy
+        && selectedMinutes !== savedMinutes && durations.some(row=>row.id===selectedMinutes)
+        && (selectedMinutes===0 || policy.available) && theme.settingsWritable===true
+    readonly property var actionIntent: ({policy:policy,saved:savedMinutes,target:selectedMinutes,allowed:canApply})
+    function settle(accepted) {
+        if (!submitted) return;
+        const ok=Intent.saveOutcome(accepted,savedMinutes,submittedMinutes);
+        saveMessage=presentationActive ? (ok ? qsTr("자동 잠금 설정을 저장했습니다.")
+            : qsTr("저장하지 못했습니다. 현재 저장된 설정을 확인하세요.")) : "";
+        submitted=false;
     }
-    onSavedMinutesChanged: selectedMinutes = savedMinutes
-    onPolicyChanged: selectedMinutes = savedMinutes
-
+    // optionsSaving can become false before the commit/failure signal.
+    // Only the actual acknowledgement proves an asynchronous write.
+    Connections {
+        target: card.theme
+        function onOptionsSaved(snapshot) {
+            if (!card.submitted) return;
+            if (snapshot && snapshot.autoLockMinutes === card.submittedMinutes) card.settle(true);
+            else if (!card.saving) card.settle(false);
+        }
+        function onOptionsSaveFailed() { card.settle(false); }
+    }
+    onSavedMinutesChanged: {
+        selectedMinutes=savedMinutes;
+        if (!submitted) saveMessage="";
+    }
+    onPolicyChanged: { selectedMinutes=savedMinutes; saveMessage=""; submitted=false; }
+    onPresentationActiveChanged: if (!presentationActive) {
+        selectedMinutes=savedMinutes;
+        saveMessage="";
+        submitted=false;
+    }
     function apply() {
-        if (!policy || saving || policy.busy || selectedMinutes === savedMinutes
-                || !durations.some(row => row.id === selectedMinutes)
-                || (selectedMinutes !== 0 && !policy.available) || theme.settingsWritable !== true) return false;
-        submittedMinutes = selectedMinutes;
-        submitted = true;
-        saveMessage = "";
-        if (!theme.setOption("autoLockMinutes", selectedMinutes)) {
-            submitted = false;
-            saveMessage = qsTr("저장하지 못했습니다. 기존 설정이 유지됩니다.");
-            return false;
-        }
-        if (!saving && submitted) {
-            saveMessage = savedMinutes === submittedMinutes ? qsTr("자동 잠금 설정을 저장했습니다.")
-                : qsTr("저장하지 못했습니다. 기존 설정이 유지됩니다.");
-            submitted = false;
-        }
-        return true;
+        if (!canApply) return false;
+        submittedMinutes=selectedMinutes;
+        submitted=true;
+        saveMessage="";
+        const accepted=theme.setOption("autoLockMinutes",submittedMinutes);
+        if (!accepted) settle(false);
+        else if (!saving) settle(true);
+        return accepted;
     }
     ColumnLayout {
         Layout.fillWidth: true
@@ -67,17 +83,32 @@ Group {
             label: qsTr("잠금까지 기다리는 시간")
             model: card.durations
             currentIndex: Math.max(0, card.durations.findIndex(row => row.id === card.selectedMinutes))
-            enabled: !!card.policy && !card.policy.busy && !card.saving && card.theme.settingsWritable === true
-            onActivated: { card.selectedMinutes = currentValue; card.saveMessage = ""; }
+            enabled: card.presentationActive && !!card.policy && !card.policy.busy && !card.saving && !card.submitted && card.theme.settingsWritable === true
+            onActivated: if (enabled && visible) { card.selectedMinutes = currentValue; card.saveMessage = ""; }
+        }
+        ToolLabel {
+            objectName: "autoLockDraft"
+            theme: card.theme
+            visible: !card.submitted && card.selectedMinutes !== card.savedMinutes
+            text: qsTr("아직 저장하지 않음 · %1").arg(card.selectedMinutes===0 ? qsTr("사용 안 함") : qsTr("%1분").arg(card.selectedMinutes))
         }
         TouchButton {
             objectName: "autoLockApply"
             theme: card.theme
             Layout.fillWidth: true
-            text: qsTr("자동 잠금 설정 저장")
-            enabled: !!card.policy && !card.policy.busy && !card.saving && card.theme.settingsWritable === true
-                && card.selectedMinutes !== card.savedMinutes && (card.selectedMinutes === 0 || card.policy.available)
-            onClicked: card.apply()
+            text: card.submitted ? qsTr("저장 중…") : qsTr("자동 잠금 설정 저장")
+            enabled: card.canApply || (card.presentationActive && card.submitted)
+            property var heldIntent: null
+            property bool invalidated: false
+            readonly property var liveIntent: card.actionIntent
+            onLiveIntentChanged: if (heldIntent && !Intent.sameIntent(heldIntent,liveIntent)) invalidated = true
+            onPressed: { heldIntent=liveIntent; invalidated=!liveIntent.allowed; }
+            onCanceled: { heldIntent=null; invalidated=false; }
+            onClicked: {
+                const valid=!invalidated && (!heldIntent || Intent.sameIntent(heldIntent,liveIntent));
+                heldIntent=null; invalidated=false;
+                if (valid && liveIntent.allowed) card.apply();
+            }
         }
         ToolLabel {
             theme: card.theme
@@ -85,7 +116,7 @@ Group {
         }
         ToolLabel {
             theme: card.theme
-            visible: card.saving
+            visible: card.submitted
             text: qsTr("설정을 저장하는 중…")
         }
         ToolLabel {
@@ -105,8 +136,8 @@ Group {
             theme: card.theme
             Layout.fillWidth: true
             text: qsTr("잠금 도구 다시 확인")
-            enabled: !!card.policy && card.policy.canProbe && !card.policy.busy
-            onClicked: card.policy.refresh()
+            enabled: card.presentationActive && !!card.policy && card.policy.canProbe && !card.policy.busy
+            onClicked: if (enabled && visible && card.presentationActive) card.policy.refresh()
         }
     }
 }
