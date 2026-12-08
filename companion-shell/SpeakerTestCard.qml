@@ -19,6 +19,11 @@ ColumnLayout {
     property var target: null
     property string targetSerial: ""
     property bool targetStereo: false
+    property string targetChannel: ""
+    property string pendingChannel: ""
+    property var results: Logic.freshResults()
+    property int feedbackEpoch: 0
+    readonly property bool feedbackReady: eligible && !busy && pendingChannel !== ""
     property bool awaitingExit: false
     property bool cancelled: false
     property string message: ""
@@ -31,17 +36,51 @@ ColumnLayout {
 
     onValidTargetChanged: if (!validTarget && awaitingExit && !cancelled)
         stop(qsTr("출력 장치 상태가 바뀌어 테스트를 중지했습니다."))
-    onSinkChanged: if (!awaitingExit) message = ""
-    onSerialChanged: if (!awaitingExit) message = ""
-    onRequestedChanged: if (!requested) stop("")
-    onVisibleChanged: if (!visible) stop("")
-    onEnabledChanged: if (!enabled) stop("")
+    onSinkChanged: { resetFeedback(); if (!awaitingExit) message = ""; }
+    onSerialChanged: { resetFeedback(); if (!awaitingExit) message = ""; }
+    onStereoChanged: resetFeedback()
+    onRequestedChanged: if (!requested) { resetFeedback(); stop(""); }
+    onVisibleChanged: if (!visible) { resetFeedback(); stop(""); }
+    onEnabledChanged: if (!enabled) { resetFeedback(); stop(""); }
+
+    function resetFeedback() {
+        feedbackEpoch++;
+        pendingChannel = "";
+        results = Logic.freshResults();
+    }
+    function confirmHearing(outcome) {
+        if (!feedbackReady) return false;
+        const next = Logic.recordResult(results,pendingChannel,outcome,stereo);
+        if (next === results) return false;
+        results = next;
+        feedbackEpoch++;
+        pendingChannel = "";
+        return true;
+    }
+    function channelLabel(channel) {
+        switch (channel) {
+        case "left": return qsTr("왼쪽");
+        case "right": return qsTr("오른쪽");
+        default: return stereo ? qsTr("양쪽") : qsTr("일반 출력");
+        }
+    }
+    function outcomeLabel(outcome) {
+        switch (outcome) {
+        case "heard": return qsTr("들림");
+        case "not-heard": return qsTr("들리지 않음");
+        default: return qsTr("미확인");
+        }
+    }
 
     function start(channel) {
         if (!eligible || busy || !Logic.allowedMode(channel,stereo)) return false;
         target = sink;
         targetSerial = serial;
         targetStereo = stereo;
+        targetChannel = channel;
+        feedbackEpoch++;
+        pendingChannel = "";
+        results = Logic.clearResult(results,channel,stereo);
         cancelled = false;
         awaitingExit = true;
         message = qsTr("테스트 음 재생 요청 중…");
@@ -69,12 +108,18 @@ ColumnLayout {
         stopCheck.stop();
         const completed = !cancelled && validTarget && code === 0 && status === 0;
         const aborted = cancelled;
+        const completedChannel = targetChannel;
         const restore = stopButton.activeFocus;
         const previous = returnFocus;
         returnFocus = null;
         awaitingExit = false;
         target = null;
         targetSerial = "";
+        targetChannel = "";
+        if (completed) {
+            feedbackEpoch++;
+            pendingChannel = completedChannel;
+        }
         if (!aborted) message = completed
             ? qsTr("재생 요청이 끝났습니다. 실제로 소리가 들렸는지 확인하세요.")
             : qsTr("테스트 음을 재생하지 못했습니다. 장치 연결과 PipeWire 지원을 확인하세요.");
@@ -135,6 +180,26 @@ ColumnLayout {
             }
         }
     }
+    // A delayed release must not confirm a different playback result.
+    component FeedbackButton: TouchButton {
+        required property string outcome
+        property int pressedEpoch: -1
+        theme: card.theme
+        Layout.fillWidth: true
+        enabled: card.feedbackReady
+        onPressed: pressedEpoch = card.feedbackEpoch
+        onCanceled: pressedEpoch = -1
+        onClicked: {
+            const valid = pressedEpoch === card.feedbackEpoch;
+            pressedEpoch = -1;
+            if (valid && card.confirmHearing(outcome)) {
+                const next = card.stereo && outcome === "heard" && card.results.right === "untested"
+                    ? rightButton : bothButton;
+                if (next.visible && next.enabled) next.forceActiveFocus(Qt.TabFocusReason);
+            }
+        }
+    }
+
     Process {
         id: worker
         objectName: "speakerTestWorker"
@@ -186,6 +251,7 @@ ColumnLayout {
             text: qsTr("왼쪽 테스트")
         }
         TestButton {
+            id: rightButton
             objectName: "speakerTestRight"
             channel: "right"
             text: qsTr("오른쪽 테스트")
@@ -206,6 +272,40 @@ ColumnLayout {
         enabled: !card.cancelled
         text: card.cancelled ? qsTr("중지하는 중…") : qsTr("테스트 중지")
         onClicked: card.stop(qsTr("테스트를 중지했습니다."))
+    }
+    ToolLabel {
+        objectName: "speakerTestFeedbackPrompt"
+        theme: card.theme
+        visible: card.feedbackReady
+        text: qsTr("%1 테스트 음이 실제로 들렸나요?").arg(card.channelLabel(card.pendingChannel))
+    }
+    GridLayout {
+        Layout.fillWidth: true
+        columns: width >= 380 && card.theme.typeScale.control <= 18 ? 2 : 1
+        visible: card.feedbackReady
+        FeedbackButton {
+            objectName: "speakerTestHeard"
+            outcome: "heard"
+            text: qsTr("들렸어요")
+        }
+        FeedbackButton {
+            objectName: "speakerTestNotHeard"
+            outcome: "not-heard"
+            text: qsTr("들리지 않았어요")
+        }
+    }
+    ToolLabel {
+        objectName: "speakerTestResults"
+        theme: card.theme
+        visible: card.eligible
+        text: (card.stereo ? qsTr("왼쪽: %1 · 오른쪽: %2").arg(card.outcomeLabel(card.results.left))
+            .arg(card.outcomeLabel(card.results.right)) + "\n" : "")
+            + qsTr("%1: %2").arg(card.channelLabel("both")).arg(card.outcomeLabel(card.results.both))
+    }
+    ToolLabel {
+        theme: card.theme
+        visible: card.eligible && Object.values(card.results).includes("not-heard")
+        text: qsTr("들리지 않은 경우 출력 장치 선택, 음량, 케이블 또는 헤드폰 연결을 확인하고 다시 테스트하세요.")
     }
     ToolLabel {
         theme: card.theme
