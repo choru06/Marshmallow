@@ -17,6 +17,8 @@ usage: marshmallow-compositor [options]
   --exit-after SECONDS       quit after SECONDS
   --screenshot PATH          write the composited output to PATH (PNG)
   --screenshot-after SECONDS when to take the screenshot (default 3)
+  --probe-drm PATH           read cached DRM topology and print an advisory CRTC plan
+  --test-drm PATH CONNECTOR  run atomic TEST_ONLY for one connector on an idle DRM card
   -h, --help                 show this help
   -V, --version              show the version
 ";
@@ -61,6 +63,8 @@ impl Default for Options {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Command {
     Run(Options),
+    ProbeDrm(PathBuf),
+    TestDrm(PathBuf, String),
     Help,
     Version,
 }
@@ -102,7 +106,18 @@ where
     I: IntoIterator<Item = OsString>,
 {
     let mut options = Options::default();
-    let mut args = args.into_iter();
+    let mut args = args.into_iter().peekable();
+    if args.peek().is_some_and(|arg| arg == "--test-drm") {
+        args.next();
+        let device = args.next().filter(|value| !value.is_empty());
+        let connector = args.next().and_then(|value| value.into_string().ok());
+        return match (device, connector, args.next()) {
+            (Some(path), Some(connector), None) if !connector.is_empty() => {
+                Ok(Command::TestDrm(PathBuf::from(path), connector))
+            }
+            _ => Err("expected --test-drm PATH CONNECTOR".into()),
+        };
+    }
     while let Some(arg) = args.next() {
         let arg = arg
             .into_string()
@@ -116,6 +131,7 @@ where
         match arg.as_str() {
             "-h" | "--help" => return Ok(Command::Help),
             "-V" | "--version" => return Ok(Command::Version),
+            "--probe-drm" => return Ok(Command::ProbeDrm(PathBuf::from(value(&arg)?))),
             "--backend" => {
                 options.backend = match value(&arg)?.as_str() {
                     "winit" => BackendKind::Winit,
@@ -224,6 +240,31 @@ mod tests {
     fn unknown_option_is_an_error() {
         assert!(run(&["--frobnicate"]).is_err());
     }
+
+    #[test]
+    fn drm_probe_requires_a_path_and_is_a_separate_command() {
+        let fixture_card = "fixture/card0";
+        assert_eq!(
+            parse(["--probe-drm", fixture_card].iter().map(OsString::from)),
+            Ok(Command::ProbeDrm(PathBuf::from(fixture_card))),
+        );
+        assert!(parse(["--probe-drm"].iter().map(OsString::from)).is_err());
+    }
+
+    #[test]
+    fn test_drm_requires_an_explicit_device_and_connector() {
+        let parsed = parse(["--test-drm", "fixture/card0", "Virtual-1"].iter().map(OsString::from));
+        assert_eq!(
+            parsed,
+            Ok(Command::TestDrm(PathBuf::from("fixture/card0"), "Virtual-1".into()))
+        );
+        assert!(parse(["--test-drm", "fixture/card0"].iter().map(OsString::from)).is_err());
+        assert!(parse(["--test-drm"].iter().map(OsString::from)).is_err());
+        assert!(parse(["--test-drm", "fixture/card0", ""].iter().map(OsString::from)).is_err());
+        assert!(parse(["--test-drm", "fixture/card0", "Virtual-1", "--backend", "winit"].iter().map(OsString::from)).is_err());
+        assert!(parse(["--no-autostart", "--test-drm", "fixture/card0", "Virtual-1"].iter().map(OsString::from)).is_err());
+    }
+
 
     #[test]
     fn help_wins_over_other_options() {
