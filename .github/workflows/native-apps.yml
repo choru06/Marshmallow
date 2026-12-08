@@ -70,6 +70,10 @@ jobs:
           python3 -B -m unittest discover -s apps/native/tests -p test_notes_cache.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_notes_backup.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_notes_backup_bounds.py -v
+          python3 -B -m unittest discover -s apps/native/tests -p test_calendar_core.py -v
+          python3 -B -m unittest discover -s apps/native/tests -p test_calendar_series.py -v
+          python3 -B -m unittest discover -s apps/native/tests -p test_task_store.py -v
+          python3 -B -m unittest discover -s apps/native/tests -p test_planning_backup.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_notes_documents.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_notes_import_path.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_notes_terminal_export.py -v
@@ -112,7 +116,7 @@ jobs:
           QT_QUICK_BACKEND: software
         run: |
           "$RUNNER_TEMP/mallowkit-qt/bin/python" -B -m unittest discover -s apps/native/tests -p test_qml.py -v
-      - name: Installed standalone task manager smoke
+      - name: Installed standalone task manager and planning app smoke
         env:
           QT_QPA_PLATFORM: offscreen
           QT_QUICK_BACKEND: software
