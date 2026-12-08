@@ -42,17 +42,26 @@ def civil(value):
     return result
 
 
-def step_date(value, amount, weekly):
+def step_date(value, amount, weekly, preferred_day=None):
     day = civil(value)
     if type(amount) is not int or amount not in (-1, 1) or type(weekly) is not bool:
+        raise ValueError('invalid-step')
+    if preferred_day is not None and (type(preferred_day) is not int or not 1 <= preferred_day <= 31):
         raise ValueError('invalid-step')
     if weekly:
         target = day + timedelta(days=7 * amount)
     else:
         month = day.year * 12 + day.month - 1 + amount
         year, zero_month = divmod(month, 12)
-        target = date(year, zero_month + 1, min(day.day, calendar.monthrange(year, zero_month + 1)[1]))
+        target = date(year, zero_month + 1, min(preferred_day or day.day, calendar.monthrange(year, zero_month + 1)[1]))
     return min(MAX_DATE, max(MIN_DATE, target)).isoformat()
+
+
+def shift_day(value, amount):
+    day = civil(value)
+    if type(amount) is not int or amount not in (-7, -1, 1, 7):
+        raise ValueError('invalid-step')
+    return min(MAX_DATE, max(MIN_DATE, day + timedelta(days=amount))).isoformat()
 
 
 def view_days(value, weekly):

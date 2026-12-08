@@ -8145,6 +8145,32 @@ class QmlTests(unittest.TestCase):
         self.assertFalse(self.warnings, self.warnings)
 
 
+    def test_calendar_month_anchor_and_arrow_navigation(self):
+        self.load("calendar")
+        self.window.resize(1020, 760)
+        self.window.setProperty("selectedDay", "2024-01-31")
+        QTest.keyClick(self.window, Qt.Key.Key_F5)
+        self.click("calendarNext")
+        self.assertEqual(self.window.property("selectedDay"), "2024-02-29")
+        self.click("calendarNext")
+        self.assertEqual(self.window.property("selectedDay"), "2024-03-31")
+        self.click("calendarPrevious")
+        self.assertEqual(self.window.property("selectedDay"), "2024-02-29")
+        self.click("calendarPrevious")
+        self.assertEqual(self.window.property("selectedDay"), "2024-01-31")
+        self.item("calendarDay2024-01-31").forceActiveFocus()
+        QTest.keyClick(self.window, Qt.Key.Key_Right)
+        QTest.qWait(60)
+        self.assertEqual(self.window.property("selectedDay"), "2024-02-01")
+        self.assertTrue(self.item("calendarDay2024-02-01").hasActiveFocus())
+        QTest.keyClick(self.window, Qt.Key.Key_Down)
+        QTest.qWait(60)
+        self.assertEqual(self.window.property("selectedDay"), "2024-02-08")
+        self.assertTrue(self.item("calendarDay2024-02-08").hasActiveFocus())
+        self.click("calendarNext")
+        self.assertEqual(self.window.property("selectedDay"), "2024-03-08")
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_calendar_pressed_date_survives_refresh_until_release(self):
         from PySide6.QtCore import QMetaObject
         from shiboken6 import isValid
