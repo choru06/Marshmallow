@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import "icons/Fluent.js" as Fluent
+import "RowCapsule.js" as Capsule
 
 // A row inside a Group: an action with a chevron, or a switch when `toggle` is set.
 Button {
@@ -13,6 +14,16 @@ Button {
     property bool current: false
     property bool divider: true
     property bool snappingMotion: false
+    readonly property bool paintActive: visible && enabled && Window.visibility !== Window.Hidden && Window.visibility !== Window.Minimized
+    onPaintActiveChanged: if (!paintActive) settlePaint()
+    onMirroredChanged: settlePaint()
+    function settlePaint() {
+        if (!switchKnob || !knobMotion) return;
+        knobMotion.stop();
+        snappingMotion = true;
+        switchKnob.x = Qt.binding(() => switchKnob.targetX);
+        snappingMotion = false;
+    }
     MotionStyle {
         id: motion
         theme: row.theme
@@ -34,10 +45,10 @@ Button {
     topPadding: 0
     bottomPadding: 0
     focusPolicy: Qt.StrongFocus
-    opacity: enabled ? 1 : 0.48
+    opacity: enabled || theme.highContrast === true ? 1 : 0.48
     // Disabling eases the dim instead of snapping; an effect, so no overshoot.
     Behavior on opacity {
-        enabled: motion.enabled
+        enabled: motion.enabled && row.theme.highContrast !== true
         NumberAnimation { duration: motion.duration("fade"); easing.type: Easing.OutCubic }
     }
     z: (pressed || down || pull.activeMotion) ? 20 : 0
@@ -152,7 +163,7 @@ Button {
             visible: !row.toggle
             theme: row.theme
             tone: row.theme.secondary
-            source: Fluent.urlFor("next")
+            source: Fluent.urlFor(row.mirrored ? "go-previous" : "next")
             Layout.preferredWidth: 18
             Layout.preferredHeight: 18
         }
@@ -163,17 +174,19 @@ Button {
             Layout.preferredWidth: 52
             Layout.preferredHeight: 32
             radius: height / 2
+            border.width: row.theme.highContrast === true ? 2 : 0
+            border.color: row.current ? row.theme.paper : row.theme.berry
             readonly property color targetColor: row.current ? row.theme.berry : row.theme.secondary
             color: targetColor
             Behavior on color {
-                enabled: motion.enabled && !row.snappingMotion
+                enabled: motion.enabled && row.paintActive && row.theme.highContrast !== true && !row.snappingMotion
                 ColorAnimation { id: switchColorMotion; duration: motion.duration("fade") }
             }
             Item {
                 id: switchKnob
                 objectName: row.objectName + "Knob"
                 y: 4
-                readonly property real targetX: row.current ? parent.width - width - 4 : 4
+                readonly property real targetX: Capsule.target(parent.width, width, row.current, row.mirrored)
                 x: targetX
                 width: 24
                 height: 24
@@ -182,32 +195,36 @@ Button {
                 // deformation clock. Reversing a choice reverses the same
                 // continuous pose; there is no delayed second animation.
                 // Keep the logical knob, row layout and input plane unchanged.
-                readonly property bool elastic: motion.spatial && row.enabled && row.visible
-                function paintPose(position, trackWidth, diameter, stretch) {
-                    const travel = Math.max(0, trackWidth - diameter - 8);
-                    const phase = travel > 0 ? Math.max(0, Math.min(1, (position - 4) / travel)) : 0;
-                    const amount = Math.min(0.22, Math.max(0, stretch) * 4) * 4 * phase * (1 - phase);
-                    const safeX = Math.max(2, Math.min(trackWidth - diameter - 2, position));
-                    const center = safeX + diameter / 2;
-                    const maxWidth = 2 * Math.min(center - 2, trackWidth - center - 2);
-                    const scaleX = Math.max(1, Math.min(1 + amount, maxWidth / diameter));
-                    return {x: safeX, scaleX: scaleX, scaleY: 1 / scaleX};
-                }
-                readonly property var pose: paintPose(elastic ? x : targetX,
+                readonly property bool elastic: motion.spatial && row.paintActive
+                readonly property var pose: Capsule.pose(elastic ? x : targetX,
                     switchTrack.width, width, elastic ? motion.stretch : 0)
                 Rectangle {
                     objectName: row.objectName + "KnobFace"
-                    width: switchKnob.width * switchKnob.pose.scaleX
-                    height: switchKnob.height * switchKnob.pose.scaleY
-                    x: switchKnob.pose.x - switchKnob.x + (switchKnob.width - width) / 2
+                    width: switchKnob.pose.width
+                    height: switchKnob.pose.height
+                    x: switchKnob.pose.x - switchKnob.x
                     anchors.verticalCenter: parent.verticalCenter
                     radius: Math.min(width, height) / 2
                     color: row.theme.paper
                     antialiasing: true
                     Accessible.ignored: true
+                    // A static sugar lip stays clear of the semantic edge.
+                    Rectangle {
+                        id: glint
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        y: 3
+                        width: parent.width * 0.45
+                        height: 2
+                        radius: 1
+                        color: Qt.rgba(1, 1, 1, 0.25 * Math.max(0, Math.min(100, row.theme.glossStrength ?? 60)) / 100)
+                        visible: row.enabled && row.theme.highContrast !== true && row.theme.reduceTransparency !== true
+                            && (row.theme.effectiveGraphicsQuality || row.theme.graphicsQuality) !== "simple"
+                            && color.a > 0
+                        Accessible.ignored: true
+                    }
                 }
                 Behavior on x {
-                    enabled: motion.spatial && !row.snappingMotion
+                    enabled: motion.spatial && row.paintActive && !row.snappingMotion
                     NumberAnimation {
                         id: knobMotion
                         duration: motion.duration("settle")
