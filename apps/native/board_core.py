@@ -2,6 +2,7 @@
 from contextlib import contextmanager
 from io import BytesIO
 import os
+import math
 from pathlib import Path
 import re
 import sqlite3
@@ -94,6 +95,48 @@ def inspect_batch(paths):
 def geometry(x, y, size):
     if any(type(v) is not int for v in (x, y, size)) or not 120 <= size <= 720 or not 0 <= x <= WORLD-size or not 0 <= y <= WORLD-size:
         raise ValueError('invalid-geometry')
+
+
+def layout_positions(rows, mode, dx=0, dy=0):
+    """Compute positions without mutating cards, preserving their size and identity."""
+    if not rows or len(rows) > MAX_CARDS:
+        raise ValueError('layout-empty')
+    for row in rows:
+        geometry(row['x'], row['y'], row['size'])
+    if mode == 'move':
+        if type(dx) is not int or type(dy) is not int or max(abs(dx), abs(dy)) > WORLD:
+            raise ValueError('invalid-layout')
+        dx = max(-min(r['x'] for r in rows), min(WORLD-max(r['x']+r['size'] for r in rows), dx))
+        dy = max(-min(r['y'] for r in rows), min(WORLD-max(r['y']+r['size'] for r in rows), dy))
+        return [(r['x']+dx, r['y']+dy) for r in rows]
+    if mode == 'left':
+        left = min(r['x'] for r in rows)
+        return [(left, r['y']) for r in rows]
+    if mode == 'top':
+        top = min(r['y'] for r in rows)
+        return [(r['x'], top) for r in rows]
+    if mode not in ('grid', 'horizontal', 'vertical'):
+        raise ValueError('invalid-layout')
+    gap, margin = 24, 32
+    cell = max(r['size'] for r in rows) + gap
+    max_columns = (WORLD - 2*margin + gap) // cell
+    if mode == 'horizontal':
+        columns = len(rows)
+    elif mode == 'vertical':
+        columns = 1
+    else:
+        columns = min(max_columns, max(1, math.ceil(math.sqrt(len(rows)))))
+        # A square grid may exceed the finite canvas; widen until it fits.
+        while columns < max_columns and math.ceil(len(rows)/columns) > max_columns:
+            columns += 1
+    if columns > max_columns or math.ceil(len(rows)/columns) > max_columns:
+        raise ValueError('layout-too-large')
+    order = sorted(range(len(rows)), key=lambda i: (rows[i]['y'], rows[i]['x'], rows[i]['id']))
+    positions = [None] * len(rows)
+    for ordinal, i in enumerate(order):
+        positions[i] = margin + (ordinal % columns)*cell, margin + (ordinal//columns)*cell
+        geometry(*positions[i], rows[i]['size'])
+    return positions
 
 
 class BoardStore:
@@ -193,6 +236,62 @@ class BoardStore:
         with self.transaction():
             if self.db.execute('DELETE FROM cards WHERE board=? AND id=? AND revision=?', (board, card, revision)).rowcount != 1:
                 raise ValueError('conflict')
+
+    def rename(self, board, previous, name):
+        identity(board)
+        previous, name = label(previous, 80), label(name, 80)
+        with self.transaction():
+            rows = self.boards()
+            if not any(r['id'] == board and r['name'] == previous for r in rows):
+                raise ValueError('conflict')
+            if any(r['id'] != board and search_key(r['name']) == search_key(name) for r in rows):
+                raise ValueError('board-name-or-limit')
+            self.db.execute('UPDATE boards SET name=? WHERE id=?', (name, board))
+
+    def _layout_rows(self, board, expected):
+        identity(board)
+        if not 0 < len(expected) <= MAX_CARDS:
+            raise ValueError('layout-empty')
+        rows, seen = [], set()
+        for card, revision in expected:
+            identity(card)
+            if card in seen or type(revision) is not int or not 1 <= revision < 2**53-1:
+                raise ValueError('invalid-layout')
+            seen.add(card)
+            row = self.db.execute(
+                'SELECT id,revision,x,y,size FROM cards WHERE board=? AND id=? AND revision=?',
+                (board, card, revision)).fetchone()
+            if row is None:
+                raise ValueError('conflict')
+            rows.append(dict(row))
+        return rows
+
+    def _apply_positions(self, board, rows, positions):
+        # Validate every destination before any write; caller owns transaction.
+        for row, (x, y) in zip(rows, positions, strict=True):
+            geometry(x, y, row['size'])
+        undo = []
+        for row, (x, y) in zip(rows, positions, strict=True):
+            if (x, y) == (row['x'], row['y']):
+                continue
+            updated = self.db.execute(
+                'UPDATE cards SET revision=revision+1,x=?,y=? WHERE board=? AND id=? AND revision=?',
+                (x, y, board, row['id'], row['revision']))
+            if updated.rowcount != 1:
+                raise ValueError('conflict')
+            undo.append((row['id'], row['revision']+1, row['x'], row['y']))
+        return tuple(undo)
+
+    def arrange(self, board, expected, mode, dx=0, dy=0):
+        with self.transaction():
+            rows = self._layout_rows(board, expected)
+            positions = layout_positions(rows, mode, dx, dy)
+            return self._apply_positions(board, rows, positions)
+
+    def restore_layout(self, board, undo):
+        with self.transaction():
+            rows = self._layout_rows(board, [(card, revision) for card, revision, _, _ in undo])
+            return self._apply_positions(board, rows, [(x, y) for _, _, x, y in undo])
 
     def remove_board(self, board):
         identity(board)

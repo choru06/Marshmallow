@@ -34,11 +34,13 @@ Rectangle {
     Image {
         anchors.fill: parent
         anchors.margins: 3
+        anchors.bottomMargin: caption.visible ? caption.height + 3 : 3
         source: card.row.source
         fillMode: Image.PreserveAspectFit
         cache: false
     }
     Rectangle {
+        id: caption
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.bottom: parent.bottom
@@ -48,7 +50,7 @@ Rectangle {
         Text {
             anchors.fill: parent
             anchors.margins: 3
-            text: card.row.groupName || card.row.name
+            text: card.row.name + (card.row.groupName ? " · " + card.row.groupName : "")
             textFormat: Text.PlainText
             color: card.theme.ink
             font.pixelSize: card.theme.caption
