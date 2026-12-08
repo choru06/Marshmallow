@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Detect unresolved loss of unilateral changes inside newly introduced merges."""
+"""Detect unresolved loss of nonconflicting changes inside newly introduced merges."""
 import argparse
 import os
 from pathlib import Path
@@ -51,15 +51,23 @@ def inspect(git, base, head):
         ancestor = bases[0].decode('ascii')
         # A path changed on exactly one side but restored to the ancestor in
         # the merge. A later modification is left to review, not called lost.
-        candidates = (git.changed(ancestor, left) ^ git.changed(ancestor, right))
-        candidates -= git.changed(ancestor, commit)
-        candidates -= git.changed(commit, head)
-        if not candidates:
+        left_changes = git.changed(ancestor, left)
+        right_changes = git.changed(ancestor, right)
+        later = git.changed(commit, head)
+        unilateral = (left_changes ^ right_changes) - git.changed(ancestor, commit) - later
+        # Also detect a whole-file choice of one parent that silently loses
+        # the other's edits, if Git can combine both without a conflict.
+        shared = (left_changes & right_changes) - later
+        if shared:
+            shared &= git.changed(left, commit) ^ git.changed(right, commit)
+        if not unilateral and not shared:
             continue
         automatic, conflicts = git.automatic(left, right)
         # Only flag paths Git would preserve and does not report as conflicts.
-        # This includes new/deleted files, mode changes and ordinary edits.
-        for path in sorted(candidates & git.changed(ancestor, automatic) - conflicts):
+        lost = unilateral & git.changed(ancestor, automatic)
+        if shared:
+            lost |= shared & git.changed(left, automatic) & git.changed(right, automatic)
+        for path in sorted(lost - conflicts):
             losses.append((commit, path))
     return losses, skipped
 
@@ -81,11 +89,11 @@ def main(argv=None):
     for commit, reason in skipped:
         print(f'Manual review needed for {commit}: {reason}', file=sys.stderr)
     for commit, path in losses:
-        print(f'{commit}: unilateral change lost: {os.fsdecode(path)!r}', file=sys.stderr)
+        print(f'{commit}: nonconflicting change lost: {os.fsdecode(path)!r}', file=sys.stderr)
     if losses:
         print(f'{len(losses)} unresolved path losses; reconcile the merge before submission.', file=sys.stderr)
         return 1
-    print('No unresolved unilateral merge losses detected.')
+    print('No unresolved nonconflicting merge losses detected.')
     return 0
 
 

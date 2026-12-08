@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 """Exercise the integrity check with real Git objects and merge trees."""
-import os
 from pathlib import Path
 import subprocess
 import sys
@@ -124,6 +123,41 @@ class MergeIntegrityTests(unittest.TestCase):
         head = self.git('rev-parse', 'HEAD')
         self.assertEqual((self.root / 'renamed').read_text(), 'right\n')
         self.assertEqual(self.losses(left, head), [])
+
+    def test_same_file_disjoint_edits_are_not_silently_dropped(self):
+        lines = [f'line {i}\n' for i in range(30)]
+        self.write('shared', ''.join(lines))
+        base = self.commit('long file')
+        self.branch('left', base)
+        self.write('shared', 'left\n' + ''.join(lines[1:]))
+        left = self.commit('left edits start')
+        self.branch('right', base)
+        self.write('shared', ''.join(lines[:-1]) + 'right\n')
+        right = self.commit('right edits end')
+        for chosen in (left, right):
+            with self.subTest(chosen=chosen):
+                bad = self.make_merge(left, right, chosen)
+                self.assertEqual(self.losses(base, bad), [(bad, b'shared')])
+        self.git('switch', '-q', 'left')
+        self.git('merge', '--no-ff', '--no-edit', right)
+        self.assertEqual(self.losses(base, self.git('rev-parse', 'HEAD')), [])
+        self.assertEqual((self.root / 'shared').read_text(), 'left\n' + ''.join(lines[1:-1]) + 'right\n')
+
+    def test_same_file_conflict_or_identical_edits_are_not_flagged(self):
+        self.branch('left', self.base)
+        self.write('shared', 'left\n')
+        left = self.commit('left')
+        self.branch('right', self.base)
+        self.write('shared', 'right\n')
+        right = self.commit('right')
+        bad = self.make_merge(left, right, left)
+        self.assertEqual(self.losses(self.base, bad), [])
+        self.branch('same', self.base)
+        self.write('shared', 'left\n')
+        self.write('unrelated', 'keep\n')
+        same = self.commit('same edit')
+        merged = self.make_merge(left, same, same)
+        self.assertEqual(self.losses(self.base, merged), [])
 
     def test_ordinary_intentional_revert_not_flagged(self):
         self.write('shared', 'new\n')
