@@ -12,7 +12,7 @@ from pypdfium2 import PdfiumError
 from .host import AppHost
 from .notes_files import read_regular_file, publish_new_file
 from .notes_store import NotesError
-from .pdf_core import MAX_BYTES, load_document, append_document, render_page, search_pages, export_pdf, page_indices
+from .pdf_core import MAX_BYTES, load_document, append_document, render_page, search_pages, export_pdf, page_indices, PdfTextCache
 from .photo_history import EditHistory
 
 
@@ -70,6 +70,7 @@ class PdfHost(AppHost):
         self._dirty = False
         self._saved_layout = ((), ())
         self._history = EditHistory(((), (), -1), limit=32)
+        self._search_cache = PdfTextCache()
         self._matches = []
         self._match_cursor = -1
         self._status = 'PDF를 열어 문서를 읽어 보세요.'
@@ -140,6 +141,9 @@ class PdfHost(AppHost):
             # Update selection in the current history snapshot before recording.
             self._history.current = (self._documents, self._pages, self._index)
             self._history.push(snapshot)
+        # Publishing is owner-thread only, with no search worker in flight.
+        if documents is not self._documents:
+            self._search_cache.clear()
         self._documents, self._pages, self._index = snapshot
         self._dirty = (documents, pages) != self._saved_layout
         self._revision += 1
@@ -275,7 +279,7 @@ class PdfHost(AppHost):
                 self.select(result[0])
             self.searchChanged.emit()
 
-        self._start(lambda: search_pages(docs, pages, query), done, '문서를 검색하는 중입니다.')
+        self._start(lambda: search_pages(docs, pages, query, cache=self._search_cache), done, '문서를 검색하는 중입니다.')
 
     @Slot(int)
     def nextMatch(self, offset):
@@ -335,3 +339,4 @@ class PdfHost(AppHost):
     def wait_for_pdf(self):
         self._timer.stop()
         self._pool.shutdown(wait=True)
+        self._search_cache.clear()
