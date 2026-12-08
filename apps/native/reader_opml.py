@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 import uuid
 import xml.etree.ElementTree as ET
-from .reader_core import MAX_FEEDS, https_url, plain
+from .reader_core import MAX_FEEDS, https_url
 from .notes_files import read_regular_file
 
 MAX_OPML = 256 * 1024
@@ -36,7 +36,11 @@ def parse_opml(raw):
         seen.add(url)
         if len(rows) >= MAX_FEEDS:
             raise ValueError('feed-limit')
-        rows.append((url, plain(item.get('title') or item.get('text') or '', 256) or url))
+        # XML attributes are already decoded plain text, not HTML.
+        # A second HTML parse loses literal tags and double-decodes entities.
+        title = item.get('title', '')
+        label = title if title.strip() else item.get('text', '')
+        rows.append((url, label[:256] if label.strip() else url))
     if not rows:
         raise ValueError('empty-opml')
     return rows

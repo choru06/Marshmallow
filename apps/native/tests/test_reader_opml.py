@@ -59,6 +59,21 @@ class OpmlTests(unittest.TestCase):
             save_opml(link, data)
         self.assertFalse(list(self.root.glob('.mallow-opml-*')))
 
+    def test_opml_round_trip_preserves_literal_labels(self):
+        labels = ('A <B> C', 'A &amp; B', '<script>literal</script>',
+                  '한글 😀', 'line\nnext', 'a  b', 'a\tb', '  A  ', 'x'*256)
+        rows = [(f'https://example.org/{i}', label) for i, label in enumerate(labels)]
+        import_subscriptions(self.store, rows)
+        restored = parse_opml(encode_opml(self.store.feeds()))
+        self.assertEqual(dict(restored), dict(rows))
+
+    def test_opml_blank_title_fallback_and_length_limit(self):
+        raw = b'<opml><body><outline title=" " text="Other" xmlUrl="https://example.org/feed"/></body></opml>'
+        self.assertEqual(parse_opml(raw), [('https://example.org/feed', 'Other')])
+        url = 'https://example.org/feed'
+        for title, expected in (('x'*257, 'x'*256), (' ', url)):
+            self.assertEqual(parse_opml(encode_opml([dict(url=url, title=title)])), [(url, expected)])
+
     def test_export_parent_replacement_and_sync_failure(self):
         parent = self.root / 'destination'
         parent.mkdir()
