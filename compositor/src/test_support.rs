@@ -34,6 +34,7 @@ use wayland_client::{
         wl_output::WlOutput,
         wl_pointer::{self, WlPointer},
         wl_registry::{self, WlRegistry},
+        wl_region::WlRegion,
         wl_seat::{self, WlSeat},
         wl_shm::{self, WlShm},
         wl_shm_pool::WlShmPool,
@@ -47,6 +48,11 @@ use wayland_client::{
 use wayland_protocols::wp::relative_pointer::zv1::client::{
     zwp_relative_pointer_manager_v1::ZwpRelativePointerManagerV1,
     zwp_relative_pointer_v1::{self, ZwpRelativePointerV1},
+};
+use wayland_protocols::wp::pointer_constraints::zv1::client::{
+    zwp_confined_pointer_v1::{self, ZwpConfinedPointerV1},
+    zwp_locked_pointer_v1::{self, ZwpLockedPointerV1},
+    zwp_pointer_constraints_v1::ZwpPointerConstraintsV1,
 };
 use wayland_protocols::xdg::shell::client::{
     xdg_popup::{self, XdgPopup},
@@ -101,13 +107,21 @@ impl TestServer {
                 std::env::set_var("XDG_RUNTIME_DIR", std::env::temp_dir());
             }
         });
-        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-        let directory = std::env::temp_dir().join(format!("mm-unit-{}-{id}", std::process::id()));
-        fs::create_dir(&directory).expect("private test directory");
+        let directory = loop {
+            let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+            let directory = std::env::temp_dir().join(format!("mm-unit-{}-{id}", std::process::id()));
+            match fs::create_dir(&directory) {
+                Ok(()) => break directory,
+                // An aborted fixture can outlive its process; PID namespaces
+                // may reuse that PID on the next run. Never remove its files.
+                Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(err) => panic!("private test directory: {err}"),
+            }
+        };
         fs::set_permissions(&directory, fs::Permissions::from_mode(0o700)).expect("private permissions");
         let event_loop = EventLoop::try_new().expect("event loop");
         let (backend, output) = backend::headless::init((800, 600), 60_000).expect("pixman backend");
-        let state = State::new(InitParams {
+        let state = State::new_for_test(InitParams {
             display: Display::new().expect("Wayland display"),
             loop_handle: event_loop.handle(),
             loop_signal: event_loop.get_signal(),
@@ -302,6 +316,9 @@ pub(crate) struct TestClientState {
     pub pointer: Option<WlPointer>,
     pub relative_pointer: Option<ZwpRelativePointerManagerV1>,
     pub relative_motion: Vec<(f64, f64, f64, f64)>,
+    pub pointer_constraints: Option<ZwpPointerConstraintsV1>,
+    pub locked_events: Vec<(ZwpLockedPointerV1, bool)>,
+    pub confined_events: Vec<(ZwpConfinedPointerV1, bool)>,
     pub keyboard: Option<WlKeyboard>,
     pub touch: Option<WlTouch>,
     pub touch_events: Vec<wl_touch::Event>,
@@ -341,6 +358,7 @@ impl Dispatch<WlRegistry, ()> for TestClientState {
                 "wl_shm" => state.shm = Some(registry.bind(name, 1, qh, ())),
                 "wl_seat" => state.seat = Some(registry.bind(name, version.min(7), qh, ())),
                 "zwp_relative_pointer_manager_v1" => state.relative_pointer = Some(registry.bind(name, 1, qh, ())),
+                "zwp_pointer_constraints_v1" => state.pointer_constraints = Some(registry.bind(name, 1, qh, ())),
                 "xdg_wm_base" => state.wm_base = Some(registry.bind(name, version.min(5), qh, ())),
                 "xdg_activation_v1" => state.activation = Some(registry.bind(name, 1, qh, ())),
                 "zwlr_layer_shell_v1" => state.layer_shell = Some(registry.bind(name, version.min(4), qh, ())),
@@ -397,6 +415,30 @@ impl Dispatch<WlSeat, ()> for TestClientState {
 }
 
 delegate_noop!(TestClientState: ignore ZwpRelativePointerManagerV1);
+delegate_noop!(TestClientState: ignore ZwpPointerConstraintsV1);
+delegate_noop!(TestClientState: ignore WlRegion);
+
+impl Dispatch<ZwpLockedPointerV1, ()> for TestClientState {
+    fn event(state: &mut Self, object: &ZwpLockedPointerV1, event: zwp_locked_pointer_v1::Event,
+             _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        match event {
+            zwp_locked_pointer_v1::Event::Locked => state.locked_events.push((object.clone(), true)),
+            zwp_locked_pointer_v1::Event::Unlocked => state.locked_events.push((object.clone(), false)),
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<ZwpConfinedPointerV1, ()> for TestClientState {
+    fn event(state: &mut Self, object: &ZwpConfinedPointerV1, event: zwp_confined_pointer_v1::Event,
+             _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        match event {
+            zwp_confined_pointer_v1::Event::Confined => state.confined_events.push((object.clone(), true)),
+            zwp_confined_pointer_v1::Event::Unconfined => state.confined_events.push((object.clone(), false)),
+            _ => {}
+        }
+    }
+}
 
 impl Dispatch<ZwpRelativePointerV1, ()> for TestClientState {
     fn event(state: &mut Self, _: &ZwpRelativePointerV1, event: zwp_relative_pointer_v1::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {

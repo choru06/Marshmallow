@@ -26,6 +26,7 @@ use smithay::{
         content_type::ContentTypeState,
         cursor_shape::CursorShapeManagerState,
         relative_pointer::RelativePointerManagerState,
+        pointer_constraints::PointerConstraintsState,
         dmabuf::{DmabufGlobal, DmabufState},
         foreign_toplevel_list::ForeignToplevelListState,
         fractional_scale::FractionalScaleManagerState,
@@ -147,6 +148,7 @@ pub struct State {
     // Input
     pub seat: Seat<State>,
     pub cursor_status: CursorImageStatus,
+    pub(crate) constraint_cursor_paint: crate::render::CursorPaint,
     pub dnd_icon: Option<WlSurface>,
     /// Key codes whose press was consumed by a compositor binding; their
     /// release must not reach clients either.
@@ -157,6 +159,7 @@ pub struct State {
     pub discarded_overview_touches: Vec<smithay::backend::input::TouchSlot>,
     pub idle_inhibitors: HashMap<WlSurface, usize>,
     pub(crate) touch_input: crate::touch::TouchInputState,
+    pub(crate) pointer_constraint_state: crate::pointer_constraints::ConstraintState,
     pub activation_ledger: crate::activation::ActivationLedger<
         ClientId, WlSurface, smithay::wayland::xdg_activation::XdgActivationToken,
     >,
@@ -234,6 +237,22 @@ pub struct InitParams {
 
 impl State {
     pub fn new(params: InitParams) -> Result<Self, InitError> {
+        let socket_source = match &params.socket {
+            Some(name) => ListeningSocketSource::with_name(name),
+            None => ListeningSocketSource::new_auto(),
+        }
+        .map_err(|err| InitError::Socket(err.to_string()))?;
+        Self::new_with_listener(params, Some(socket_source))
+    }
+
+    /// In-process fixtures insert real clients through connected socket pairs.
+    /// They do not need a public filesystem listener or permission to bind one.
+    #[cfg(test)]
+    pub(crate) fn new_for_test(params: InitParams) -> Result<Self, InitError> {
+        Self::new_with_listener(params, None)
+    }
+
+    fn new_with_listener(params: InitParams, socket_source: Option<ListeningSocketSource>) -> Result<Self, InitError> {
         let InitParams {
             display,
             loop_handle,
@@ -246,22 +265,21 @@ impl State {
         let dh = display.handle();
         let clock = Clock::new();
 
-        let socket_source = match &socket {
-            Some(name) => ListeningSocketSource::with_name(name),
-            None => ListeningSocketSource::new_auto(),
+        let socket_name = socket_source.as_ref()
+            .map(|source| source.socket_name().to_os_string())
+            .unwrap_or_else(|| socket.unwrap_or_else(|| "marshmallow-test".into()).into());
+        if let Some(socket_source) = socket_source {
+            loop_handle
+                .insert_source(socket_source, |stream, _, state| {
+                    if let Err(err) = state
+                        .display_handle
+                        .insert_client(stream, Arc::new(ClientState::default()))
+                    {
+                        warn!(%err, "cannot add Wayland client");
+                    }
+                })
+                .map_err(|err| InitError::EventLoop(err.to_string()))?;
         }
-        .map_err(|err| InitError::Socket(err.to_string()))?;
-        let socket_name = socket_source.socket_name().to_os_string();
-        loop_handle
-            .insert_source(socket_source, |stream, _, state| {
-                if let Err(err) = state
-                    .display_handle
-                    .insert_client(stream, Arc::new(ClientState::default()))
-                {
-                    warn!(%err, "cannot add Wayland client");
-                }
-            })
-            .map_err(|err| InitError::EventLoop(err.to_string()))?;
         loop_handle
             .insert_source(
                 Generic::new(display, Interest::READ, Mode::Level),
@@ -303,6 +321,7 @@ impl State {
         SinglePixelBufferState::new::<Self>(&dh);
         CursorShapeManagerState::new::<Self>(&dh);
         RelativePointerManagerState::new::<Self>(&dh);
+        PointerConstraintsState::new::<Self>(&dh);
         TextInputManagerState::new::<Self>(&dh);
         InputMethodManagerState::new::<Self, _>(&dh, is_trusted);
         VirtualKeyboardManagerState::new::<Self, _>(&dh, is_trusted);
@@ -371,12 +390,14 @@ impl State {
             lock_surface: None,
             seat,
             cursor_status: CursorImageStatus::default_named(),
+            constraint_cursor_paint: Default::default(),
             dnd_icon: None,
             suppressed_keys: Vec::new(),
             discarded_overview_buttons: Vec::new(),
             discarded_overview_touches: Vec::new(),
             idle_inhibitors: HashMap::new(),
             touch_input: crate::touch::TouchInputState::default(),
+            pointer_constraint_state: Default::default(),
             activation_ledger: crate::activation::ActivationLedger::default(),
             needs_redraw: true,
             drag_snap: None,
@@ -440,6 +461,7 @@ impl State {
         }
         self.refresh_layer_surfaces();
         self.refresh_interactive_grabs();
+        self.refresh_pointer_constraints();
         self.refresh_activation_tokens();
         if self.config_reload.is_pending() {
             self.poll_config_reload();

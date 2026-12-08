@@ -8,23 +8,26 @@ use smithay::{
     backend::renderer::utils::with_renderer_surface_state,
     delegate_xdg_decoration, delegate_xdg_shell,
     desktop::{
-        find_popup_root_surface, get_popup_toplevel_coords, PopupKeyboardGrab, PopupKind,
-        PopupPointerGrab, PopupUngrabStrategy, Window,
+        find_popup_root_surface, get_popup_toplevel_coords, layer_map_for_output, PopupKeyboardGrab, PopupKind,
+        PopupManager, PopupPointerGrab, PopupUngrabStrategy, Window, WindowSurfaceType,
     },
-    input::{pointer::Focus, Seat},
+    input::{pointer::{ClickGrab, Focus}, touch::TouchDownGrab, Seat},
     reexports::{
         wayland_protocols::xdg::{
             decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode as DecorationMode,
             shell::server::xdg_toplevel,
         },
-        wayland_server::protocol::{wl_output::WlOutput, wl_seat, wl_surface::WlSurface},
+        wayland_server::{protocol::{wl_output::WlOutput, wl_seat, wl_surface::WlSurface}, Resource},
     },
-    utils::Serial,
+    utils::{Serial, SERIAL_COUNTER},
     wayland::{
         seat::WaylandFocus,
-        shell::xdg::{
-            decoration::XdgDecorationHandler, PopupSurface, PositionerState, ToplevelSurface,
-            XdgShellHandler, XdgShellState,
+        shell::{
+            wlr_layer::KeyboardInteractivity,
+            xdg::{
+                decoration::XdgDecorationHandler, PopupSurface, PositionerState, ToplevelSurface,
+                XdgShellHandler, XdgShellState,
+            },
         },
     },
 };
@@ -33,7 +36,7 @@ use tracing::warn;
 use crate::{
     grabs::{self, ResizeStart},
     state::State,
-    wm::geometry::Edges,
+    wm::{focus::FocusTarget, geometry::Edges},
 };
 
 impl XdgShellHandler for State {
@@ -70,42 +73,80 @@ impl XdgShellHandler for State {
 
     fn grab(&mut self, surface: PopupSurface, seat: wl_seat::WlSeat, serial: Serial) {
         if self.lock.is_locked() {
-            surface.send_popup_done();
+            self.reject_popup_grab(&surface);
             return;
         }
         let Some(seat) = Seat::<State>::from_resource(&seat) else {
+            self.reject_popup_grab(&surface);
             return;
         };
-        let kind = PopupKind::Xdg(surface);
+        let kind = PopupKind::Xdg(surface.clone());
         let Ok(root) = find_popup_root_surface(&kind) else {
+            self.reject_popup_grab(&surface);
             return;
         };
-        if self.surface_geometry(&root).is_none() {
+        if seat != self.seat || self.surface_geometry(&root).is_none() {
+            self.reject_popup_grab(&surface);
             return;
         }
-        let Ok(mut grab) = self.popups.grab_popup(root, kind, &seat, serial) else {
+        let blocked_by_layer = match &self.focus {
+            Some(FocusTarget::Layer(focused)) if focused != &root => {
+                layer_map_for_output(&self.output)
+                    .layer_for_surface(focused, WindowSurfaceType::TOPLEVEL)
+                    .is_some_and(|layer| layer.cached_state().keyboard_interactivity == KeyboardInteractivity::Exclusive)
+            }
+            _ => false,
+        };
+        if blocked_by_layer {
+            self.reject_popup_grab(&surface);
+            return;
+        }
+
+        let nested = self.popup_grab.as_ref().filter(|grab| !grab.has_ended())
+            .filter(|grab| grab.current_grab() == surface.get_parent_surface());
+        let inherited_trigger = nested.is_some_and(|grab| grab.serial() == serial);
+        let is_nested = nested.is_some();
+        let pointer = seat.get_pointer();
+        let keyboard = seat.get_keyboard();
+        let live_pointer = pointer.as_ref().and_then(|pointer| pointer.with_grab(|grab_serial, grab| {
+            grab_serial == serial && grab.is::<ClickGrab<Self>>()
+                && grab.start_data().focus.as_ref().is_some_and(|(focus, _)| self.surface_belongs_to_root(focus, &root))
+        })).unwrap_or(false);
+        let live_touch = seat.get_touch().and_then(|touch| touch.with_grab(|grab_serial, grab| {
+            grab_serial == serial && grab.is::<TouchDownGrab<Self>>()
+                && grab.start_data().focus.as_ref().is_some_and(|(focus, _)| self.surface_belongs_to_root(focus, &root))
+        })).unwrap_or(false);
+        let keyboard_available = keyboard.as_ref().and_then(|keyboard| keyboard.with_grab(|_, grab| {
+            is_nested && grab.is::<PopupKeyboardGrab<Self>>()
+        })).unwrap_or(true);
+        let pointer_available = pointer.as_ref().and_then(|pointer| pointer.with_grab(|_, grab| {
+            live_pointer || (is_nested && grab.is::<PopupPointerGrab<Self>>())
+        })).unwrap_or(true);
+
+        // Validate before PopupManager mutates the shared nested grab stack.
+        // Being mapped (or merely knowing a serial) is not input authority.
+        if !keyboard_available || !pointer_available
+            || !(inherited_trigger || live_pointer || live_touch || self.popup_has_recorded_input(&root, serial))
+        {
+            self.reject_popup_grab(&surface);
+            return;
+        }
+        let Ok(grab) = self.popups.grab_popup(root, kind, &seat, serial) else {
             return;
         };
-        if let Some(keyboard) = seat.get_keyboard() {
-            if keyboard.is_grabbed()
-                && !(keyboard.has_grab(serial)
-                    || keyboard.has_grab(grab.previous_serial().unwrap_or(serial)))
-            {
-                grab.ungrab(PopupUngrabStrategy::All);
-                return;
-            }
+
+        // Replacing PopupPointerGrab invokes its unset hook, which can revoke
+        // a matching keyboard grab. Retire the old keyboard grab first and
+        // install the new one last, including when nested menus reuse a serial.
+        if let Some(keyboard) = &keyboard {
+            if keyboard.is_grabbed() { keyboard.unset_grab(self); }
+        }
+        if let Some(pointer) = pointer {
+            pointer.set_grab(self, PopupPointerGrab::new(&grab), serial, Focus::Keep);
+        }
+        if let Some(keyboard) = keyboard {
             keyboard.set_focus(self, grab.current_grab(), serial);
             keyboard.set_grab(self, PopupKeyboardGrab::new(&grab), serial);
-        }
-        if let Some(pointer) = seat.get_pointer() {
-            if pointer.is_grabbed()
-                && !(pointer.has_grab(serial)
-                    || pointer.has_grab(grab.previous_serial().unwrap_or_else(|| grab.serial())))
-            {
-                grab.ungrab(PopupUngrabStrategy::All);
-                return;
-            }
-            pointer.set_grab(self, PopupPointerGrab::new(&grab), serial, Focus::Keep);
         }
         self.popup_grab = Some(grab);
     }
@@ -260,6 +301,63 @@ fn edges_from_xdg(edges: xdg_toplevel::ResizeEdge) -> Option<Edges> {
 }
 
 impl State {
+    fn reject_popup_grab(&self, surface: &PopupSurface) {
+        let kind = PopupKind::Xdg(surface.clone());
+        if let Ok(root) = find_popup_root_surface(&kind) {
+            // Sending popup_done alone leaves a tracked popup in the scene.
+            // Remove only the rejected subtree, preserving its parent's grab.
+            if root.is_alive() && PopupManager::popups_for_surface(&root)
+                .any(|(popup, _)| popup.wl_surface() == surface.wl_surface())
+                && PopupManager::dismiss_popup(&root, &kind).is_ok()
+            {
+                return;
+            }
+        }
+        // A missing root or an as-yet-untracked popup still needs the refusal.
+        surface.send_popup_done();
+    }
+
+    /// A hidden parent must not keep an invisible popup in charge of input.
+    /// Release the keyboard before draining pointer buttons so Smithay's
+    /// pointer unset hook cannot restore focus to the disappearing parent.
+    pub(crate) fn dismiss_root_popups(&mut self, root: &WlSurface) {
+        let owns_popup = self.popup_grab.as_ref().is_some_and(|grab| {
+            grab.keyboard_grab_start_data().focus.as_ref() == Some(root)
+        });
+        if owns_popup {
+            if let Some(mut grab) = self.popup_grab.take() {
+                grab.ungrab(PopupUngrabStrategy::All);
+            }
+            if let Some(keyboard) = self.seat.get_keyboard() {
+                let owns_grab = keyboard.with_grab(|_, grab| {
+                    grab.is::<PopupKeyboardGrab<Self>>() && grab.start_data().focus.as_ref() == Some(root)
+                }).unwrap_or(false);
+                if owns_grab { keyboard.unset_grab(self); }
+                // After dismissing, popup-tree lookup no longer recognizes a
+                // descendant. Ownership of the removed grab is sufficient.
+                if owns_grab || keyboard.current_focus().as_ref() == Some(root) {
+                    keyboard.set_focus(self, None, SERIAL_COUNTER.next_serial());
+                    self.focus = None;
+                }
+            }
+            if let Some(pointer) = self.seat.get_pointer() {
+                let start = pointer.with_grab(|_, grab| {
+                    (grab.is::<PopupPointerGrab<Self>>()
+                        && grab.start_data().focus.as_ref().is_some_and(|(focus, _)| focus == root))
+                        .then(|| grab.start_data().clone())
+                }).flatten();
+                if let Some(start) = start {
+                    let time = std::time::Duration::from(self.clock.now()).as_millis() as u32;
+                    self.drain_pointer_grab(start, SERIAL_COUNTER.next_serial(), time);
+                }
+            }
+        }
+        let popups: Vec<_> = PopupManager::popups_for_surface(root).collect();
+        for (popup, _) in popups {
+            let _ = PopupManager::dismiss_popup(root, &popup);
+        }
+    }
+
     /// Initial configure, mapping and unmapping of toplevels; popup configure.
     pub fn handle_xdg_commit(&mut self, surface: &WlSurface) {
         let unmapped = self
@@ -343,3 +441,7 @@ impl XdgDecorationHandler for State {
     }
 }
 delegate_xdg_decoration!(State);
+
+#[cfg(test)]
+#[path = "xdg/popup_tests.rs"]
+mod popup_tests;

@@ -103,8 +103,8 @@ impl CompositorHandler for State {
     fn destroyed(&mut self, surface: &WlSurface) {
         if matches!(&self.cursor_status, CursorImageStatus::Surface(cursor) if cursor == surface) {
             let status = CursorImageStatus::default_named();
-            self.backend.update_cursor(&status);
             self.cursor_status = status;
+            self.update_pointer_cursor();
             self.needs_redraw = true;
         }
         if self.dnd_icon.as_ref() == Some(surface) {

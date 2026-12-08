@@ -36,7 +36,7 @@ compositor/
   src/render.rs               렌더러 제네릭 장면 구성, 프레임 콜백, PNG 캡처
   src/backend/mod.rs          Backend 열거형, render_frame, take_screenshot
   src/backend/winit.rs        중첩 창, GLES, dmabuf
-  src/backend/headless.rs     창 없음, pixman CPU 렌더링, 16 ms 프레임 타이머
+  src/backend/headless.rs     창 없음, pixman CPU 렌더링, 요청 기반 프레임 시계
   src/spawn.rs                자식 프로세스 실행 (WAYLAND_DISPLAY 지정)
   tests/headless.rs           실제 Wayland 클라이언트로 하는 블랙박스 프로토콜 시험
 ```
@@ -54,7 +54,9 @@ compositor/
 
 ## 실제로 광고하는 프로토콜
 
-중첩 컴포지터 안에서 `wayland-info`를 클라이언트로 실행해 확인한 36개 전역(버전)입니다. headless 모드에는 `zwp_linux_dmabuf_v1`만 빠집니다(35개).
+아래는 현재 코드가 등록하는 전역과 버전입니다. 초기 `wayland-info` 실측의 36개 전역은
+[0단계 검증 기록](#검증-기록-0단계)에 남겨 두며, 이후 추가된 전역까지 같은 실행에서
+확인한 것으로 계산하지 않습니다. headless 모드에는 `zwp_linux_dmabuf_v1`이 없습니다.
 
 | 범주 | 전역 |
 | --- | --- |
@@ -62,10 +64,22 @@ compositor/
 | 셸 | `xdg_wm_base` 6(팝업 grab 포함), `zxdg_decoration_manager_v1` 1(항상 클라이언트 장식), `zwlr_layer_shell_v1` 4, `xdg_activation_v1` 1, `zxdg_exporter_v2`/`zxdg_importer_v2` 1, `xdg_toplevel_icon_manager_v1` 1, `xdg_toplevel_tag_manager_v1` 1, `xdg_system_bell_v1` 1 |
 | 클립보드 | `wl_data_device_manager` 3, `zwp_primary_selection_device_manager_v1` 1, `zwlr_data_control_manager_v1` 2, `ext_data_control_manager_v1` 1 |
 | 표시 | `wp_viewporter` 1, `wp_fractional_scale_manager_v1` 1, `wp_presentation` 2, `wp_single_pixel_buffer_manager_v1` 1, `wp_alpha_modifier_v1` 1, `wp_content_type_manager_v1` 1, `wp_cursor_shape_manager_v1` 2 |
+| 포인터 | `zwp_relative_pointer_manager_v1` 1, `zwp_pointer_constraints_v1` 1(위치 잠금·영역 제한, [동작·검증 범위](COMPOSITOR-RUNTIME-QUALITY.ko.md)) |
 | 입력기 | `zwp_text_input_manager_v3` 1, `zwp_input_method_manager_v2` 1, `zwp_virtual_keyboard_manager_v1` 1, `zwp_keyboard_shortcuts_inhibit_manager_v1` 1 |
 | 세션 | `ext_session_lock_manager_v1` 1, `ext_idle_notifier_v1` 2, `zwp_idle_inhibit_manager_v1` 1, `ext_foreign_toplevel_list_v1` 1, `wp_security_context_manager_v1` 1 |
 
-**광고하지 않는 것:** `relative-pointer`, `pointer-gestures`, `pointer-constraints`(winit은 상대 이동·제스처를 주지 않아 의미 없음 → 1단계 libinput과 함께), `tablet-v2`(2단계), `fifo`·`commit-timing`(장벽 신호 처리 전에는 클라이언트를 멈출 수 있음), `linux-drm-syncobj`(DRM 필요), `wlr-screencopy`·`ext-image-copy-capture`(4단계), `wlr-foreign-toplevel-management`, `ext-background-effect`(5단계), XWayland(3단계).
+**광고하지 않는 것:** `pointer-gestures`, `tablet-v2`(2단계), `fifo`·`commit-timing`(장벽 신호 처리 전에는 클라이언트를 멈출 수 있음), `linux-drm-syncobj`(DRM 필요), `wlr-screencopy`·`ext-image-copy-capture`(4단계), `wlr-foreign-toplevel-management`, `ext-background-effect`(5단계), XWayland(3단계).
+
+중첩 호스트의 위치 이벤트는 잠금 중 이전 호스트 위치와의 차이로 전달합니다.
+호스트 창 경계와 호스트 가속의 영향을 받으며, raw libinput 입력이나 무한 시점 회전을
+보장하지 않습니다. **Super+Escape**로 앱의 포인터 잠금·영역 제한을 해제할 수 있습니다.
+영역 제한 중에는 호스트 커서를 숨기고 제한된 내부 위치에 클라이언트 커서 표면 또는
+캐시된 기본 도형의 소프트웨어 커서를 표시합니다. 중첩 winit에서는 잠금 해제 위치 힌트를
+적용하지 않으며, headless에서는 초점·입력 영역·출력 경계를 검증한 힌트만 적용합니다.
+입력 영역과 제약 영역을 합쳐 사각형 연산이 1,024개를 넘으면 제약을 활성화하지 않거나
+해제합니다.
+다른 컴포지터와의 기능 차이 및 기존 미병합 PR 계열은
+[실행 품질과 호환성 개선 기록](COMPOSITOR-RUNTIME-QUALITY.ko.md)을 확인하세요.
 
 ## 빌드와 실행
 
@@ -135,6 +149,9 @@ env -u DISPLAY XDG_CURRENT_DESKTOP=marshmallow XDG_RUNTIME_DIR=$RT \
 
 ## 검증 기록 (0단계)
 
+아래 수치는 최초 0단계 구현 당시의 기록입니다. 이후 실행 품질 변경의 검증 항목과
+제약은 [실행 품질과 호환성 개선 기록](COMPOSITOR-RUNTIME-QUALITY.ko.md) 및 해당 PR을 따릅니다.
+
 **실행한 것**
 
 - 빌드: `cargo build --locked` 경고 0. 단위 테스트 68개(cli·config·spawn·wm), headless 프로토콜 시험 5개 통과.
@@ -163,9 +180,9 @@ KWin은 파일별로 GPL-2.0-or-later인 것만, labwc(GPL-2.0-only)는 클린�
 
 ## 1단계의 주요 위험
 
-1. **DRM 출력 관리와 렌더 루프 재구성.** 지금은 출력 하나와 winit 페이싱에 기대고 있고 버퍼 나이를 쓰지 않습니다. 출력별 vblank 일정, 손상 추적, 다중 GPU·modifier 협상, 핫플러그 시 창·레이어·잠금 화면 재배치를 한꺼번에 바꿔야 하며, 잘못되면 화면 찢김·멈춤이 실기기에서만 드러납니다.
+1. **DRM 출력 관리와 렌더 루프 재구성.** 지금은 단일 출력이며 중첩 winit은 60 Hz 요청 기반 페이싱과 유효한 EGL 버퍼 나이를 이용합니다. 실제 DRM에는 출력별 vblank 일정, 손상 추적, 다중 GPU·modifier 협상, 핫플러그 시 창·레이어·잠금 화면 재배치가 필요하며, 잘못되면 화면 찢김·멈춤이 실기기에서만 드러납니다.
 2. **세션·VT 전환과 잠금의 안전성.** libseat 일시 정지·재개 중 장치 재열기, 잠금 상태에서의 VT 전환, 잠금 클라이언트 사망 시 처리가 실제 보안 경계가 됩니다. 중첩 환경에서는 시험할 수 없어 별도 가상 머신·실기기 시험 경로가 필요합니다.
-3. **입력 장치와 분수 배율.** libinput의 상대 이동·제스처·터치·태블릿이 들어오면서 포인터 제약, 제스처 충돌, 좌표 변환(회전·배율 1.25 등)과 Qt 셸의 분수 배율 렌더 품질을 함께 맞춰야 합니다. 한글 입력기와 키 반복·단축키 억제의 상호작용도 이 단계에서 실제 키보드로 처음 확인합니다.
+3. **입력 장치와 분수 배율.** libinput의 상대 이동·제스처·터치·태블릿 경로에서 기존 포인터 제약의 수명, 제스처 충돌, 좌표 변환(회전·배율 1.25 등)과 Qt 셸의 분수 배율 렌더 품질을 함께 검증해야 합니다. 한글 입력기와 키 반복·단축키 억제의 상호작용도 실제 키보드로 확인해야 합니다.
 
 
 ## 자유 창 위치 정렬 (크기 유지)

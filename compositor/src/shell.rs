@@ -296,6 +296,9 @@ impl State {
 
     /// The client removed its buffer; it may map again later.
     pub fn unmap_window(&mut self, window: &Window) {
+        if let Some(surface) = window.wl_surface() {
+            self.dismiss_root_popups(&surface);
+        }
         self.cancel_window_touch(window);
         self.snap_groups.detach(window);
         self.clear_snap_assist_for(window);
@@ -323,6 +326,7 @@ impl State {
 
     pub fn remove_window(&mut self, window: &Window) {
         if let Some(surface) = window.wl_surface() {
+            self.dismiss_root_popups(&surface);
             self.cancel_touch_on_removed_root(&surface);
         }
         self.snap_groups.detach(window);
@@ -409,6 +413,9 @@ impl State {
     fn hide_workspace_window(&mut self, window: &Window) {
         // Move-and-follow remaps the moved window in the same transaction.
         if !self.stack.is_visible(window) {
+            if let Some(surface) = window.wl_surface() {
+                self.dismiss_root_popups(&surface);
+            }
             self.cancel_window_touch(window);
         }
         crate::grabs::clear_resize_tracking(window);
@@ -660,6 +667,14 @@ impl State {
         });
         if target == self.focus {
             return;
+        }
+        let target_surface = target.as_ref().map(|target| match target {
+            FocusTarget::Lock(surface) | FocusTarget::Layer(surface) | FocusTarget::Window(surface) => surface,
+        });
+        let popup_root = self.popup_grab.as_ref()
+            .and_then(|grab| grab.keyboard_grab_start_data().focus.clone());
+        if let Some(root) = popup_root.filter(|root| target_surface != Some(root)) {
+            self.dismiss_root_popups(&root);
         }
         debug!(?target, "keyboard focus");
         let keep_overview = self.overview_editing && self.overview.is_some()

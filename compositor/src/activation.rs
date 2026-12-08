@@ -94,16 +94,30 @@ impl<C: Clone + PartialEq, S: PartialEq, T: PartialEq> ActivationLedger<C, S, T>
         {
             return false;
         }
-        let Some(input) = self.inputs.iter().find(|input| input.serial == serial && &input.client == client) else {
-            return false;
-        };
-        if focus.for_input(input.kind) != Some(&input.source)
-            || requested_source.is_some_and(|source| source != &input.source)
-        {
+        if !self.authorizes_input(serial, client, requested_source, focus, now) {
             return false;
         }
         self.tokens.push_back(Grant { token, client: client.clone(), at: now });
         true
+    }
+
+    /// Checks an exact recently delivered press without minting an activation
+    /// token. Popup requests may arrive after the corresponding release.
+    pub fn authorizes_input(
+        &self,
+        serial: u32,
+        client: &C,
+        requested_source: Option<&S>,
+        focus: &FocusSources<S>,
+        now: Instant,
+    ) -> bool {
+        self.inputs.iter().any(|input| {
+            input.serial == serial
+                && &input.client == client
+                && fresh(now, input.at, INPUT_MAX_AGE)
+                && focus.for_input(input.kind) == Some(&input.source)
+                && requested_source.map_or(true, |source| source == &input.source)
+        })
     }
 
     /// Consumes a grant even if its eventual activation target is unsuitable.

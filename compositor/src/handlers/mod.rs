@@ -88,8 +88,8 @@ impl SeatHandler for State {
         // This callback may run inside Smithay's pointer lock. Do not query
         // pointer location here; the input/render path updates the gallery.
         if self.overview.is_some() { return; }
-        self.backend.update_cursor(&image);
         self.cursor_status = image;
+        self.update_pointer_cursor();
         self.needs_redraw = true;
     }
 }

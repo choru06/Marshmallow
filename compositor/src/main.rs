@@ -13,6 +13,7 @@ mod input;
 mod overview;
 mod overview_text;
 mod overview_skin;
+mod pointer_constraints;
 mod render;
 mod reload;
 mod shell;
@@ -151,8 +152,10 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
         None => backend::headless::register(&mut state)?,
     }
 
-    // A lightweight callback heartbeat, not a redraw timer. Smithay's
-    // per-surface throttle still controls the delivery frequency.
+    // A lightweight maintenance heartbeat, not a redraw timer. It also
+    // bounds background config/profile mailbox delivery and close-confirmation
+    // expiry to 250ms when there is no input or client activity. Smithay's
+    // per-surface throttle still controls callback delivery frequency.
     handle.insert_source(Timer::from_duration(Duration::from_millis(250)), |_, _, state| {
         state.service_occluded_frames();
         TimeoutAction::ToDuration(Duration::from_millis(250))
@@ -186,7 +189,13 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
         socket = ?state.socket_name,
         "compositor running"
     );
-    event_loop.run(Some(Duration::from_millis(16)), &mut state, |state| {
+    // Prime the output before blocking. Backend frame timers and protocol
+    // sources wake the loop on demand; an idle desktop need not poll at 60 Hz.
+    state.refresh();
+    if state.needs_redraw {
+        state.backend.schedule_redraw(&state.loop_handle);
+    }
+    event_loop.run(None, &mut state, |state| {
         state.refresh();
         if state.needs_redraw {
             state.backend.schedule_redraw(&state.loop_handle);

@@ -947,8 +947,8 @@ impl State {
             // Release the gallery cursor before the next real pointer enter;
             // the newly focused client may then request its own cursor.
             let status = CursorImageStatus::default_named();
-            self.backend.update_cursor(&status);
             self.cursor_status = status;
+            self.update_pointer_cursor();
             self.overview_pointer_press = None;
             self.overview_touch_press = None;
             self.needs_redraw = true;
@@ -1017,8 +1017,8 @@ impl State {
         let hit = self.overview_hit(pointer.current_location());
         let status = CursorImageStatus::Named(overview_cursor(hit, view.search.is_some(), view.drag.is_some()));
         if self.cursor_status != status {
-            self.backend.update_cursor(&status);
             self.cursor_status = status;
+            self.update_pointer_cursor();
             self.needs_redraw = true;
         }
     }

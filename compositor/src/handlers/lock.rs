@@ -8,7 +8,7 @@
 use smithay::{
     delegate_session_lock,
     desktop::PopupUngrabStrategy,
-    input::pointer::CursorImageStatus,
+    input::pointer::{CursorImageStatus, MotionEvent},
     reexports::wayland_server::protocol::{wl_output::WlOutput, wl_surface::WlSurface},
     utils::SERIAL_COUNTER,
     wayland::session_lock::{
@@ -79,10 +79,20 @@ impl State {
             let time = std::time::Duration::from(self.clock.now()).as_millis() as u32;
             self.drain_pointer_grab(start, serial, time);
         }
+        // End the actual desktop pointer focus before releasing capture.
+        // Smithay deactivates its constraint on leave; doing it in this order
+        // avoids a second unlocked event during the session-lock transition.
+        if let Some(pointer) = self.seat.get_pointer() {
+            let location = pointer.current_location();
+            let time = std::time::Duration::from(self.clock.now()).as_millis() as u32;
+            pointer.motion(self, None, &MotionEvent { location, serial, time });
+            pointer.frame(self);
+        }
+        self.release_pointer_constraint();
         self.cancel_touch_stream();
         self.dnd_icon = None;
         self.cursor_status = CursorImageStatus::default_named();
-        self.backend.update_cursor(&self.cursor_status);
+        self.update_pointer_cursor();
     }
 
     pub fn configure_lock_surface(&self, surface: &LockSurface) {

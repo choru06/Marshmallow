@@ -4,6 +4,8 @@
 // Adapted from Smithay's anvil `winit.rs` and smallvil `winit.rs` (MIT); see
 // PROVENANCE.md.
 
+use std::time::Instant;
+
 use smithay::{
     backend::{
         allocator::dmabuf::Dmabuf,
@@ -11,7 +13,7 @@ use smithay::{
         input::{ButtonState, InputEvent, KeyState, KeyboardKeyEvent, PointerButtonEvent},
         renderer::{
             damage::OutputDamageTracker, element::RenderElementStates, gles::GlesRenderer, ImportDma,
-            ImportMemWl,
+            Frame, ImportMemWl, Renderer,
         },
         winit::{self, WinitEvent, WinitEventLoop, WinitGraphicsBackend},
     },
@@ -19,18 +21,18 @@ use smithay::{
     input::{keyboard::Keycode, pointer::CursorImageStatus},
     output::{Mode, Output, PhysicalProperties, Scale, Subpixel},
     reexports::{
-        calloop::LoopHandle,
+        calloop::{timer::{TimeoutAction, Timer}, LoopHandle, RegistrationToken},
         winit::{dpi::LogicalSize, window::Window as WinitWindow},
     },
     utils::{Physical, Size, Transform},
     wayland::dmabuf::{DmabufFeedbackBuilder, DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier},
 };
-use tracing::{info, warn};
+use tracing::{info, trace, warn};
 
-use super::Backend;
+use super::{frame_clock::FrameScheduler, Backend};
 use crate::{render, state::State};
 
-/// Refresh rate reported for the nested output (the host paces real frames).
+/// Demand rate reported for the nested output; the host may deliver it slower.
 const REFRESH_MILLIHERTZ: i32 = 60_000;
 
 // Track only events actually forwarded to the nested seat. Duplicate downs
@@ -70,10 +72,16 @@ fn drawable_dimensions(width: i32, height: i32, scale: f64) -> bool {
     width > 0 && height > 0 && scale.is_finite() && scale > 0.0
 }
 
+fn frame_buffer_age(pending_lock: bool, observed: Option<usize>) -> usize {
+    if pending_lock { 0 } else { observed.unwrap_or(0) }
+}
+
 pub struct WinitBackend {
     graphics: WinitGraphicsBackend<GlesRenderer>,
     damage_tracker: OutputDamageTracker,
     drawable: bool,
+    frame_clock: FrameScheduler,
+    frame_timer: Option<RegistrationToken>,
 }
 
 impl WinitBackend {
@@ -81,10 +89,43 @@ impl WinitBackend {
         self.graphics.renderer()
     }
 
-    pub fn schedule_redraw(&mut self) {
-        if self.drawable {
-            self.graphics.window().request_redraw();
+    pub fn schedule_redraw(&mut self, handle: &LoopHandle<'static, State>) {
+        if !self.drawable {
+            return;
         }
+        let Some(delay) = self.frame_clock.request_at(Instant::now()) else {
+            return;
+        };
+        if delay.is_zero() {
+            self.graphics.window().request_redraw();
+            return;
+        }
+        // Winit's default EGL context has vsync disabled. A host redraw is a
+        // wakeup, not a frame clock: callback-only clients otherwise spin.
+        match handle.insert_source(Timer::from_duration(delay), |_, _, state| {
+            if let Backend::Winit(backend) = &mut state.backend {
+                backend.frame_timer = None;
+                if backend.drawable && state.needs_redraw {
+                    backend.graphics.window().request_redraw();
+                } else {
+                    backend.frame_clock.cancel();
+                }
+            }
+            TimeoutAction::Drop
+        }) {
+            Ok(token) => self.frame_timer = Some(token),
+            Err(err) => {
+                self.frame_clock.cancel();
+                warn!(%err, "cannot schedule nested frame");
+            }
+        }
+    }
+
+    fn cancel_redraw(&mut self, handle: &LoopHandle<'static, State>) {
+        if let Some(token) = self.frame_timer.take() {
+            handle.remove(token);
+        }
+        self.frame_clock.cancel();
     }
 
     pub fn update_cursor(&mut self, status: &CursorImageStatus) {
@@ -100,12 +141,35 @@ impl WinitBackend {
         }
     }
 
-    pub fn render(&mut self, scene: &render::Scene<'_>) -> Result<Option<RenderElementStates>, String> {
-        // Buffer age 0 = redraw everything that is damaged-or-not each frame.
-        // Smithay 0.7 binds GL targets lazily, so querying EGL_BUFFER_AGE before
-        // rendering fails with EGL_BAD_SURFACE on Mesa; a nested output is
-        // cheap enough to repaint fully. Stage 1's DRM backend tracks ages.
-        let age = 0;
+    pub fn render(&mut self, scene: &render::Scene<'_>, pending_lock: bool) -> Result<Option<RenderElementStates>, String> {
+        let result = self.render_inner(scene, pending_lock);
+        if result.is_err() {
+            // The damage tracker has already advanced when a swap fails.
+            // Its buffer history cannot describe the host's actual buffers.
+            self.damage_tracker = OutputDamageTracker::from_output(scene.output);
+        }
+        result
+    }
+
+    fn render_inner(&mut self, scene: &render::Scene<'_>, pending_lock: bool) -> Result<Option<RenderElementStates>, String> {
+        let size = scene.output.current_mode().ok_or("output has no mode")?.size;
+        if !drawable_size(size, scene.output.current_scale().fractional_scale()) {
+            return Ok(None);
+        }
+        // Smithay 0.7's Bind only constructs a target; Renderer::render makes
+        // its EGL surface current. An empty frame establishes that binding
+        // before the age query, including after a resize, screenshot or DMA
+        // import changed the current context. It does not change any pixels
+        // or swap buffers, and uses no raw EGL/unsafe context operations.
+        {
+            let (renderer, mut framebuffer) = self.graphics.bind().map_err(|err| err.to_string())?;
+            let _binding_sync = renderer.render(&mut framebuffer, size, Transform::Normal)
+                .and_then(Frame::finish).map_err(|err| err.to_string())?;
+        }
+        // A pending lock needs a new protected submission even if the
+        // previous output was black. Unknown age safely repaints everything.
+        let age = frame_buffer_age(pending_lock, self.graphics.buffer_age());
+        trace!(buffer_age = age, pending_lock, "nested buffer age");
         let (damage, states) = {
             let (renderer, mut framebuffer) = self.graphics.bind().map_err(|err| err.to_string())?;
             let elements = render::scene_elements(renderer, scene);
@@ -165,6 +229,8 @@ pub fn init(size: (i32, i32)) -> Result<(WinitBackend, WinitEventLoop, Output), 
             graphics,
             damage_tracker,
             drawable: true,
+            frame_clock: FrameScheduler::new(REFRESH_MILLIHERTZ).ok_or("invalid nested refresh rate")?,
+            frame_timer: None,
         },
         event_loop,
         output,
@@ -205,10 +271,14 @@ pub fn register(state: &mut State, event_loop: WinitEventLoop, handle: &LoopHand
     handle
         .insert_source(event_loop, move |event, _, state| match event {
             WinitEvent::Resized { size, scale_factor } => {
+                // Host absolute coordinates use the current output scale.
+                // Do not turn a resize/scale change into a relative delta.
+                state.pointer_constraint_state.last_host_position = None;
                 let Backend::Winit(backend) = &mut state.backend else {
                     return;
                 };
                 let was_drawable = backend.drawable;
+                backend.cancel_redraw(&state.loop_handle);
                 backend.drawable = drawable_size(size, scale_factor);
                 if !backend.drawable {
                     // A non-drawable host cannot safely receive a guest
@@ -221,9 +291,9 @@ pub fn register(state: &mut State, event_loop: WinitEventLoop, handle: &LoopHand
                     // invalid wl_output mode or spin on an unusable EGL target.
                     return;
                 }
-                if !was_drawable {
-                    backend.damage_tracker = OutputDamageTracker::from_output(&state.output);
-                }
+                // Size/scale and recovery may invalidate every host buffer,
+                // even when EGL reports a nonzero age for the new surface.
+                backend.damage_tracker = OutputDamageTracker::from_output(&state.output);
                 let mode = Mode {
                     size,
                     refresh: REFRESH_MILLIHERTZ,
@@ -255,7 +325,12 @@ pub fn register(state: &mut State, event_loop: WinitEventLoop, handle: &LoopHand
                 state.process_input_event(event);
             }
             WinitEvent::Redraw => {
-                if matches!(&state.backend, Backend::Winit(backend) if backend.drawable) {
+                if let Backend::Winit(backend) = &mut state.backend {
+                    backend.cancel_redraw(&state.loop_handle);
+                    if !backend.drawable {
+                        return;
+                    }
+                    backend.frame_clock.started_at(Instant::now());
                     state.render_frame();
                 }
             }
@@ -377,5 +452,65 @@ mod tests {
         assert!(!drawable_size((1920, 1080).into(), 0.0));
         assert!(!drawable_size((1920, 1080).into(), f64::NAN));
         assert!(!drawable_size((1920, 1080).into(), f64::INFINITY));
+    }
+
+    #[test]
+    fn nested_buffer_age_reuses_pixels_and_repaints_unknown_or_locked_frames() {
+        use smithay::{
+            backend::{allocator::Fourcc, renderer::{
+                damage::OutputDamageTracker,
+                element::{solid::SolidColorRenderElement, Id, Kind},
+                pixman::PixmanRenderer, utils::CommitCounter,
+                Bind, Color32F, ExportMem, Offscreen,
+            }},
+            reexports::pixman::Image,
+            utils::{Physical, Rectangle, Size, Transform},
+        };
+        let mut renderer = PixmanRenderer::new().unwrap();
+        let size: Size<i32, Physical> = (64, 64).into();
+        let mut a: Image<'static, 'static> = renderer.create_buffer(Fourcc::Abgr8888,
+            size.to_logical(1).to_buffer(1, Transform::Normal)).unwrap();
+        let mut b: Image<'static, 'static> = renderer.create_buffer(Fourcc::Abgr8888,
+            size.to_logical(1).to_buffer(1, Transform::Normal)).unwrap();
+        let mut tracker = OutputDamageTracker::new(size, 1.0, Transform::Normal);
+        let id = Id::new();
+        let tile = |x| vec![SolidColorRenderElement::new(id.clone(),
+            Rectangle::new((x, 4).into(), (8, 8).into()), CommitCounter::default(),
+            Color32F::new(0.0, 0.0, 0.0, 1.0), Kind::Unspecified)];
+        let white = Color32F::new(1.0, 1.0, 1.0, 1.0);
+        let first = tile(4);
+        // Both swapchain buffers initially contain the same scene.
+        for target in [&mut a, &mut b] {
+            let mut fb = renderer.bind(target).unwrap();
+            assert!(tracker.render_output(&mut renderer, &mut fb,
+                super::frame_buffer_age(false, None), &first, white).unwrap().damage.is_some());
+        }
+        let moved = tile(20);
+        {
+            let mut fb = renderer.bind(&mut a).unwrap();
+            let result = tracker.render_output(&mut renderer, &mut fb,
+                super::frame_buffer_age(false, Some(2)), &moved, white).unwrap();
+            let pixels: i32 = result.damage.unwrap().iter().map(|r| r.size.w * r.size.h).sum();
+            assert!(pixels < 64 * 64, "known age must preserve unchanged pixels");
+            let mapping = renderer.copy_framebuffer(&fb,
+                Rectangle::from_size(size.to_logical(1).to_buffer(1, Transform::Normal)), Fourcc::Abgr8888).unwrap();
+            let rgba = renderer.map_texture(&mapping).unwrap();
+            assert_eq!(&rgba[(6 * 64 + 6) * 4..(6 * 64 + 6) * 4 + 4], &[255, 255, 255, 255]);
+            assert_eq!(&rgba[(6 * 64 + 22) * 4..(6 * 64 + 22) * 4 + 4], &[0, 0, 0, 255]);
+        }
+        // The second old buffer must receive the previous frame's damage,
+        // even though there is no new surface damage in this frame.
+        {
+            let mut fb = renderer.bind(&mut b).unwrap();
+            assert!(tracker.render_output(&mut renderer, &mut fb,
+                super::frame_buffer_age(false, Some(2)), &moved, white).unwrap().damage.is_some());
+        }
+        let mut fb = renderer.bind(&mut b).unwrap();
+        assert!(tracker.render_output(&mut renderer, &mut fb,
+            super::frame_buffer_age(false, Some(1)), &moved, white).unwrap().damage.is_none());
+        assert!(tracker.render_output(&mut renderer, &mut fb,
+            super::frame_buffer_age(true, Some(1)), &moved, white).unwrap().damage.is_some());
+        assert!(tracker.render_output(&mut renderer, &mut fb,
+            super::frame_buffer_age(false, None), &moved, white).unwrap().damage.is_some());
     }
 }

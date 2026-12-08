@@ -72,6 +72,13 @@ impl State {
         FocusSources { keyboard, pointer, touch }
     }
 
+    pub(super) fn popup_has_recorded_input(&self, root: &WlSurface, serial: Serial) -> bool {
+        let Some(client) = root.client() else { return false; };
+        self.activation_ledger.authorizes_input(
+            serial.into(), &client.id(), Some(root), &self.activation_focus_sources(), Instant::now(),
+        )
+    }
+
     /// Revoke pre-lock or pre-host-focus-loss authority immediately. Clearing
     /// both stores also prevents tokens from reappearing after an unlock.
     pub(crate) fn invalidate_activation_tokens(&mut self) {
