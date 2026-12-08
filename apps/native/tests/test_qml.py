@@ -2342,6 +2342,68 @@ class QmlTests(unittest.TestCase):
             self.assertEqual(self.host.splitPath, str(right))
             self.assertFalse(self.warnings, self.warnings)
 
+    def test_files_split_keyboard_paging_keeps_search_and_left_selection(self):
+        from PySide6.QtGui import QInputMethodEvent
+
+        with tempfile.TemporaryDirectory() as tmp:
+            left = Path(tmp) / "left"
+            right = Path(tmp) / "right"
+            left.mkdir()
+            right.mkdir()
+            (left / "selected.txt").touch()
+            for index in range(60):
+                (right / f"match-{index:02d}.txt").touch()
+            (right / "other.txt").touch()
+            self.load("files", files_home=left)
+            self.window.resize(1220, 1100)
+            self.files_until(lambda: not self.host.busy)
+            self.click("fileEntry0")
+            self.click("filesSplit")
+            self.files_until(lambda: not self.host.busy)
+            folder = self.item("filesSplitPath")
+            folder.forceActiveFocus()
+            folder.setProperty("text", str(right))
+            QTest.keyClick(self.window, Qt.Key.Key_Return)
+            self.files_until(lambda: not self.host.busy and self.host.splitPath == str(right))
+
+            search = self.item("filesSplitSearch")
+            search.forceActiveFocus()
+            QTest.keyClick(self.window, Qt.Key.Key_M)
+            listing = self.item("filesSplitListing")
+            self.assertEqual(listing.property("count"), 60)
+            self.app.sendEvent(search, QInputMethodEvent("한", []))
+            self.assertTrue(search.property("inputMethodComposing"))
+            QTest.keyClick(self.window, Qt.Key.Key_Down)
+            self.assertTrue(search.hasActiveFocus())
+            self.app.sendEvent(search, QInputMethodEvent())
+            QTest.keyClick(self.window, Qt.Key.Key_Down)
+            self.assertTrue(listing.hasActiveFocus())
+            self.assertEqual(listing.property("currentIndex"), 0)
+
+            row_height = self.item("filesSplitEntry0").height()
+            spacing = listing.property("spacing")
+            page = max(1, int((listing.height() + spacing) / (row_height + spacing)))
+            self.assertGreater(page, 1, (listing.height(), row_height, self.window.height()))
+            QTest.keyClick(self.window, Qt.Key.Key_PageDown)
+            self.assertEqual(listing.property("currentIndex"), page)
+            QTest.keyClick(self.window, Qt.Key.Key_PageUp)
+            self.assertEqual(listing.property("currentIndex"), 0)
+            QTest.keyClick(self.window, Qt.Key.Key_End)
+            self.assertEqual(listing.property("currentIndex"), 59)
+            QTest.keyClick(self.window, Qt.Key.Key_PageDown)
+            self.assertEqual(listing.property("currentIndex"), 59)
+            QTest.keyClick(self.window, Qt.Key.Key_Home)
+            self.assertEqual(listing.property("currentIndex"), 0)
+            QTest.keyClick(self.window, Qt.Key.Key_Escape)
+            self.assertTrue(search.hasActiveFocus())
+            self.assertEqual(search.property("selectedText"), "m")
+            self.assertEqual(listing.property("count"), 60)
+            self.assertEqual(self.window.property("selectedPath"), str(left / "selected.txt"))
+            self.assertEqual(self.host.currentPath, str(left))
+            self.assertEqual(self.host.splitPath, str(right))
+            self.assertEqual(self.host.preview, {})
+            self.assertFalse(self.warnings, self.warnings)
+
     def test_files_reopen_failure_keeps_active_tab_and_retries(self):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
