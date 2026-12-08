@@ -34,6 +34,11 @@ def mat(matrix, values):
     # (including Python's version-specific float summation), without a
     # zip and generator for each row.
     x, y, z = values
+    if type(matrix) is tuple and len(matrix) == 3:
+        (a, b, c), (d, e, f), (g, h, i) = matrix
+        return (sum((a * x, b * y, c * z)),
+                sum((d * x, e * y, f * z)),
+                sum((g * x, h * y, i * z)))
     return tuple(sum((a * x, b * y, c * z)) for a, b, c in matrix)
 
 
@@ -91,7 +96,9 @@ def unadapt(value):
 
 
 def adapted_xyz(xyz):
-    return tuple(adapt(value * factor) for value, factor in zip(mat(XYZ_CONE, xyz), _RGB_D))
+    r, g, b = mat(XYZ_CONE, xyz)
+    dr, dg, db = _RGB_D
+    return adapt(r * dr), adapt(g * dg), adapt(b * db)
 
 
 _WHITE_A = adapted_xyz(D65)
@@ -100,7 +107,8 @@ _AW = (2 * _WHITE_A[0] + _WHITE_A[1] + .05 * _WHITE_A[2]) * _NBB
 
 def hct_from_rgb(rgb):
     """Return hue degrees, CAM16 chroma, and L* tone."""
-    xyz = mat(RGB_XYZ, tuple(linear(value) for value in rgb))
+    red, green, blue = rgb
+    xyz = mat(RGB_XYZ, (linear(red), linear(green), linear(blue)))
     r, g, b = adapted_xyz(xyz)
     opponent_a = (11 * r - 12 * g + b) / 11
     opponent_b = (r + g - 2 * b) / 9
@@ -141,7 +149,9 @@ def _xyz_from_jch(j, chroma, terms):
     responses = ((460 * p2 + 451 * a + 288 * b) / 1403,
                  (460 * p2 - 891 * a - 261 * b) / 1403,
                  (460 * p2 - 220 * a - 6300 * b) / 1403)
-    cones = tuple(unadapt(value) / factor for value, factor in zip(responses, _RGB_D))
+    r, g, b = responses
+    dr, dg, db = _RGB_D
+    cones = unadapt(r) / dr, unadapt(g) / dg, unadapt(b) / db
     return mat(CONE_XYZ, cones)
 
 
@@ -176,7 +186,7 @@ def _rgb_at_tone(chroma, target, j, terms):
         rgb = mat(XYZ_RGB, xyz)
         if abs(xyz[1] - target) > .005 or any(not -.001 <= value <= 100.001 for value in rgb):
             return None
-        return tuple(delinear(value) for value in rgb)
+        return delinear(rgb[0]), delinear(rgb[1]), delinear(rgb[2])
     except (OverflowError, ZeroDivisionError, ValueError):
         return None
 
