@@ -22,6 +22,13 @@ speaker = load('speaker_test')
 
 
 class AudioSuspendTests(unittest.TestCase):
+    def setUp(self):
+        # Synthetic BOOTTIME must not arm a real timer against the host clock.
+        # Keep the bounded-wait fallback regression independent of Python version.
+        timer = patch.object(meter.os, 'timerfd_create', side_effect=OSError('unsupported'), create=True)
+        timer.start()
+        self.addCleanup(timer.stop)
+
     def test_expired_microphone_does_not_start_recorder(self):
         now = [0.0]
         child = Mock()

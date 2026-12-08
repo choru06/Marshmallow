@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 """Explicit, short microphone peak measurement. Never writes audio to disk."""
+from contextlib import contextmanager
 import ctypes
 import json
 import os
@@ -14,6 +15,7 @@ import time
 
 DURATION = 10.0
 REAP_TIMEOUT = 0.2
+FALLBACK_WAIT = 0.25
 RATE = 16000
 BLOCK = RATE // 10 * 2
 MAX_SERIAL = 2**64 - 1
@@ -43,7 +45,36 @@ def audio_clock():
     return time.clock_gettime(time.CLOCK_BOOTTIME)
 
 
+@contextmanager
+def capture_timer(deadline):
+    # An absolute BOOTTIME timer expires across suspend and wakes select on
+    # resume, even if the recorder has not produced another audio block.
+    fd = None
+    try:
+        try:
+            fd = os.timerfd_create(time.CLOCK_BOOTTIME, flags=os.TFD_CLOEXEC)
+            os.timerfd_settime(fd, flags=os.TFD_TIMER_ABSTIME, initial=deadline)
+        except (AttributeError, OSError, ValueError):
+            if fd is not None:
+                os.close(fd)
+                fd = None
+        yield fd
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
 def measure(argv, control_fd, emit, *, duration=DURATION):
+    deadline = audio_clock() + duration
+    if select.select([control_fd], [], [], 0)[0]:
+        return "stopped"
+    with capture_timer(deadline) as timer:
+        if audio_clock() >= deadline:
+            return "no-samples"
+        return _measure(argv, control_fd, emit, deadline, timer)
+
+
+def _measure(argv, control_fd, emit, deadline, timer):
     # A killed shell/helper cannot leave pw-record running. The preexec
     # function runs in this single-threaded worker before exec on Linux.
     parent = os.getpid()
@@ -52,11 +83,6 @@ def measure(argv, control_fd, emit, *, duration=DURATION):
         if libc.prctl(1, signal.SIGKILL, 0, 0, 0) != 0 or os.getppid() != parent:
             os._exit(125)
 
-    deadline = audio_clock() + duration
-    if select.select([control_fd], [], [], 0)[0]:
-        return "stopped"
-    if audio_clock() >= deadline:
-        return "no-samples"
     process = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                stderr=subprocess.DEVNULL, preexec_fn=parent_death,
                                env={**os.environ, "LC_ALL": "C"})
@@ -64,21 +90,23 @@ def measure(argv, control_fd, emit, *, duration=DURATION):
     buffer = bytearray()
     try:
         fd = process.stdout.fileno()
+        watched = [control_fd, fd] if timer is None else [control_fd, fd, timer]
         while True:
             remaining = deadline - audio_clock()
             if remaining <= 0:
                 return "finished" if received else "no-samples"
-            # Relative select timeouts may pause during suspend. Recheck
-            # elapsed time after short waits even if no PCM arrives.
-            readable, _, _ = select.select([control_fd, fd], [], [], min(.25, remaining))
+            # Python <3.13 or restricted timerfd: bound the active capture
+            # wait so suspend expiry is still observed promptly after resume.
+            timeout = min(remaining, FALLBACK_WAIT) if timer is None else remaining
+            readable, _, _ = select.select(watched, [], [], timeout)
             if control_fd in readable:
                 # Any command or pipe EOF means stop, before consuming audio.
                 return "stopped"
+            # Check expiry before reading, even when no audio is ready.
+            if timer in readable or audio_clock() >= deadline:
+                return "finished" if received else "no-samples"
             if fd not in readable:
                 continue
-            # Readiness may be observed after the scheduler has delayed us.
-            if audio_clock() >= deadline:
-                return "finished" if received else "no-samples"
             chunk = os.read(fd, BLOCK - len(buffer))
             if audio_clock() >= deadline:
                 return "finished" if received else "no-samples"
