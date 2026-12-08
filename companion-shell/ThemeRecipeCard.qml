@@ -28,6 +28,8 @@ Item {
             card.snappingMotion = true;
             applyFace.color = Qt.binding(() => applyFace.targetColor);
             favoriteFace.color = Qt.binding(() => favoriteFace.targetColor);
+            applyFace.border.color = Qt.binding(() => applyFace.targetBorder);
+            favoriteFace.border.color = Qt.binding(() => favoriteFace.targetBorder);
             card.snappingMotion = false;
         }
     }
@@ -46,6 +48,7 @@ Item {
         Accessible.description: card.recipe.note
         Accessible.checkable: true
         Accessible.checked: card.chosen
+        Accessible.onPressAction: if (enabled) card.clicked()
         onClicked: card.clicked()
         PointerPull { id: applyPull; objectName: "recipePointerPull"; control: applyButton; theme: card.theme; pressed: applyButton.pressed || applyButton.down }
         background: Item {
@@ -61,7 +64,8 @@ Item {
                     : card.chosen ? card.theme.tint : applyButton.hovered ? card.theme.hover : card.theme.card
                 color: targetColor
                 border.width: card.theme.highContrast || card.chosen ? 2 : 1
-                border.color: card.chosen ? card.theme.berry : card.theme.stroke
+                readonly property color targetBorder: card.chosen ? card.theme.berry : card.theme.stroke
+                border.color: targetBorder
                 Behavior on border.color {
                     enabled: motion.enabled && !card.snappingMotion
                     ColorAnimation { duration: motion.duration("fade") }
@@ -96,17 +100,21 @@ Item {
             ColumnLayout {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                Layout.rightMargin: 50
+                Layout.leftMargin: applyButton.mirrored ? 50 : 0
+                Layout.rightMargin: applyButton.mirrored ? 0 : 50
                 spacing: 4
                 Text {
                     Layout.fillWidth: true
+                    objectName: "recipeTitle"
                     text: card.recipe.name
                     textFormat: Text.PlainText
                     font.family: card.theme.fontFamily
                     font.variableAxes: card.theme.fontAxes(Font.Bold)
                     font.weight: Font.Bold
-                    font.pixelSize: 14
+                    font.pixelSize: card.theme.typeScale.control
                     color: applyButton.strongPress ? card.theme.paper : card.theme.ink
+                    wrapMode: Text.Wrap
+                    maximumLineCount: 2
                     elide: Text.ElideRight
                     Layout.fillHeight: true
                     verticalAlignment: Text.AlignVCenter
@@ -132,6 +140,7 @@ Item {
         Accessible.description: "즐겨찾기만 바꾸고 현재 테마는 유지합니다."
         Accessible.checkable: true
         Accessible.checked: card.favorite
+        Accessible.onToggleAction: if (enabled) card.favoriteRequested()
         onClicked: card.favoriteRequested()
         ToolTip.visible: hovered
         ToolTip.delay: 700
@@ -151,7 +160,8 @@ Item {
                     : card.favorite ? card.theme.tint : favoriteButton.hovered ? card.theme.hover : card.theme.card
                 color: targetColor
                 border.width: card.theme.highContrast ? 2 : 1
-                border.color: card.favorite ? card.theme.berry : card.theme.stroke
+                readonly property color targetBorder: card.favorite ? card.theme.berry : card.theme.stroke
+                border.color: targetBorder
                 Behavior on border.color {
                     enabled: motion.enabled && !card.snappingMotion
                     ColorAnimation { duration: motion.duration("fade") }

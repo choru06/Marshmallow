@@ -6,17 +6,22 @@ import QtQuick.Layouts
 Rectangle {
     id: preview
     required property var theme
+    readonly property bool stacked: width < sample.implicitWidth + demo.implicitWidth + 40
     implicitHeight: content.implicitHeight + 24
     radius: Math.max(4, Math.min(theme.radius, 20))
     color: theme.card
 
-    RowLayout {
+    GridLayout {
+        columns: preview.stacked ? 1 : 2
+        rowSpacing: 8
+        columnSpacing: 12
         id: content
         anchors.fill: parent
         anchors.margins: 12
         anchors.leftMargin: 16
-        spacing: 12
         Text {
+            id: sample
+            objectName: "appearancePreviewSample"
             Layout.fillWidth: true
             text: "가나다 Aa 123"
             elide: Text.ElideRight
@@ -24,10 +29,12 @@ Rectangle {
             font.family: preview.theme.fontFamily
             font.variableAxes: preview.theme.fontAxes(Font.Bold)
             font.weight: Font.Bold
-            font.pixelSize: 20
+            font.pixelSize: preview.theme.typeScale.section
             Accessible.ignored: true
         }
         TouchButton {
+            id: demo
+            Layout.fillWidth: preview.stacked
             objectName: "appearancePreviewButton"
             theme: preview.theme
             Layout.alignment: Qt.AlignRight | Qt.AlignVCenter
