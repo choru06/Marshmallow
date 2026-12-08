@@ -127,7 +127,7 @@ python3 -B -m unittest discover -s apps/native/tests -p test_processes.py -v
 
 ### 작업 관리자 런처 등록 및 전역 단축키 (선택)
 
-소스 체크아웃을 이동하지 않을 위치에 두고 PySide6-Essentials가 설치된 Python 가상환경을 사용하세요. 경로는 절대 ASCII 경로(공백·특수문자 없음)여야 합니다. 기존 셸 번들 설치에는 native 앱이 포함되지 않으므로 이 경로는 별도의 실험적 사용자 등록입니다.
+소스 체크아웃을 이동하지 않을 위치에 두고 PySide6-Essentials가 설치된 Python 가상환경을 사용하세요. 작업 관리자 수동 등록은 절대 ASCII 경로를 사용하며 영문·숫자·공백·`/._-`를 지원합니다(그 외 특수문자 및 비ASCII 경로는 아직 지원하지 않습니다). 설치 관리자의 기존 경로 제한은 별도입니다. 기존 셸 번들 설치에는 native 앱이 포함되지 않으므로 이 경로는 별도의 실험적 사용자 등록입니다.
 
 ```sh
 python -c 'import PySide6.QtQuick'
@@ -163,7 +163,7 @@ python3 touch_session.py install --standalone --task-manager
 python3 touch_session.py install --standalone --task-manager --apply
 ```
 
-런처는 명시적 옵션이며 설치된 번들의 절대 경로를 사용합니다. 기본 설치는 앱 코드만 포함하고 앱 메뉴를 수정하지 않습니다. 기존 수동 등록 파일은 자동 인수하지 않으므로 먼저 원래 체크아웃·Python에서 직접 제거하세요. 관리 런처는 기존 영수증에 등록되며 update/remove/recover의 대상입니다. 사용자 변경은 보존됩니다. 기존 설치는 새 배포본으로 update 후 install --standalone --task-manager --apply를 실행합니다. 등록 자체는 Qt 의존성 설치 또는 GUI 실행 성공을 보장하지 않습니다. 설치 위치는 기존 Desktop Entry와 같은 절대 ASCII 경로 제한을 적용합니다. 설치된 네이티브 앱이 공유하는 디렉터리 잠금 때문에 실행 중에는 설치/업데이트/제거/복구 적용이 거절됩니다. 모든 앱을 종료한 뒤 다시 실행하세요. 소스 체크아웃 런처 및 기존 프로필의 단축키는 자동 변환하지 않습니다.
+런처는 명시적 옵션이며 설치된 번들의 절대 경로를 사용합니다. 기본 설치는 앱 코드만 포함하고 앱 메뉴를 수정하지 않습니다. 기존 수동 등록 파일은 자동 인수하지 않으므로 먼저 원래 체크아웃·Python에서 직접 제거하세요. 관리 런처는 기존 영수증에 등록되며 update/remove/recover의 대상입니다. 사용자 변경은 보존됩니다. 기존 설치는 새 배포본으로 update 후 install --standalone --task-manager --apply를 실행합니다. 등록 자체는 Qt 의존성 설치 또는 GUI 실행 성공을 보장하지 않습니다. 설치 위치는 기존 절대 ASCII 경로(공백·특수문자 없음) 제한을 적용합니다. 설치된 네이티브 앱이 공유하는 디렉터리 잠금 때문에 실행 중에는 설치/업데이트/제거/복구 적용이 거절됩니다. 모든 앱을 종료한 뒤 다시 실행하세요. 소스 체크아웃 런처 및 기존 프로필의 단축키는 자동 변환하지 않습니다.
 
 ### 설치 후 작업 관리자 런타임 확인
 
