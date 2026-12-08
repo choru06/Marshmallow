@@ -178,6 +178,127 @@ class SettingsRescue(unittest.TestCase):
             self.assertTrue(self.run_helper("quarantine")["ok"])
         self.assertEqual(unrelated.read_text(encoding="utf-8"), "keep")
 
+    def test_nonstandard_json_constants_never_replace_or_restore_backup(self):
+        backup = Path(str(self.path) + ".last-good")
+        for token in ("NaN", "Infinity", "-Infinity"):
+            with self.subTest(token=token):
+                invalid = '{"schemaVersion":5,"nested":[{"value":' + token + '}]}'
+                backup.write_text(GOOD, encoding="utf-8")
+                self.path.write_text(invalid, encoding="utf-8")
+                self.assertFalse(self.run_helper("backup")["ok"])
+                self.assertEqual(backup.read_text(encoding="utf-8"), GOOD)
+                backup.write_text(invalid, encoding="utf-8")
+                self.assertFalse(self.run_helper("status")["lastGood"])
+                self.path.write_text("damaged", encoding="utf-8")
+                self.assertFalse(self.run_helper("restore")["ok"])
+                self.assertEqual(self.path.read_text(encoding="utf-8"), "damaged")
+                self.assertEqual(self.broken(), [])
+                self.path.write_text(GOOD, encoding="utf-8")
+                self.assertTrue(self.run_helper("seed")["ok"])
+                self.assertEqual(backup.read_text(encoding="utf-8"), GOOD)
+        literal = '{"schemaVersion":5,"memo":"NaN Infinity -Infinity"}'
+        self.path.write_text(literal, encoding="utf-8")
+        self.assertTrue(self.run_helper("backup")["ok"])
+        self.assertEqual(backup.read_text(encoding="utf-8"), literal)
+
+    def test_quarantine_archives_backup_even_without_live_file(self):
+        backup = Path(str(self.path) + ".last-good")
+        backup.write_text(GOOD, encoding="utf-8")
+        reply = self.run_helper("quarantine")
+        self.assertTrue(reply["ok"])
+        self.assertEqual(reply["path"], "")
+        kept = Path(reply["lastGood"])
+        self.assertIn(kept, self.broken())
+        self.assertEqual(kept.read_text(encoding="utf-8"), GOOD)
+        self.assertEqual(self.mode(kept), 0o600)
+        self.assertFalse(backup.exists())
+        self.path.write_text('{"schemaVersion":5}', encoding="utf-8")
+        self.assertTrue(self.run_helper("seed")["ok"])
+        self.assertEqual(kept.read_text(encoding="utf-8"), GOOD)
+
+    def test_quarantine_backup_rename_failure_keeps_both_original_names(self):
+        import contextlib
+        import io
+        backup = Path(str(self.path) + ".last-good")
+        self.path.write_text("damaged", encoding="utf-8")
+        backup.write_text(GOOD, encoding="utf-8")
+        helper = {"__name__": "settings_rescue"}
+        exec(HELPER_SOURCE, helper)
+        rename = os.rename
+
+        def fail_backup(source, target):
+            if Path(source) == backup:
+                raise OSError("backup archive failed")
+            rename(source, target)
+
+        with patch.object(os, "rename", side_effect=fail_backup), contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(helper["main"](["helper", "quarantine", str(self.path), "5"]), 1)
+        self.assertFalse(json.loads(out.getvalue())["ok"])
+        self.assertEqual(self.path.read_text(encoding="utf-8"), "damaged")
+        self.assertEqual(backup.read_text(encoding="utf-8"), GOOD)
+        self.assertEqual(self.broken(), [])
+
+    def test_quarantine_live_rename_failure_restores_backup_name(self):
+        backup = Path(str(self.path) + ".last-good")
+        self.path.write_text("damaged", encoding="utf-8")
+        backup.write_text(GOOD, encoding="utf-8")
+        helper = {"__name__": "settings_rescue"}
+        exec(HELPER_SOURCE, helper)
+        rename = os.rename
+        calls = []
+
+        def fail_live(source, target):
+            calls.append((Path(source), Path(target)))
+            if Path(source) == self.path:
+                self.assertFalse(backup.exists())
+                self.assertEqual(self.broken()[0].read_text(encoding="utf-8"), GOOD)
+                raise OSError("live archive failed")
+            rename(source, target)
+
+        with patch.object(os, "rename", side_effect=fail_live):
+            self.assertEqual(helper["main"](["helper", "quarantine", str(self.path), "5"]), 1)
+        self.assertEqual([source for source, _ in calls], [backup, self.path])
+        self.assertEqual(self.path.read_text(encoding="utf-8"), "damaged")
+        self.assertEqual(backup.read_text(encoding="utf-8"), GOOD)
+        self.assertEqual(self.broken(), [])
+
+    def test_quarantine_rollback_does_not_overwrite_new_backup(self):
+        backup = Path(str(self.path) + ".last-good")
+        self.path.write_text("damaged", encoding="utf-8")
+        backup.write_text(GOOD, encoding="utf-8")
+        helper = {"__name__": "settings_rescue"}
+        exec(HELPER_SOURCE, helper)
+        rename = os.rename
+
+        def fail_live(source, target):
+            if Path(source) == self.path:
+                backup.write_text("new backup", encoding="utf-8")
+                raise OSError("live archive failed")
+            rename(source, target)
+
+        with patch.object(os, "rename", side_effect=fail_live):
+            self.assertEqual(helper["main"](["helper", "quarantine", str(self.path), "5"]), 1)
+        self.assertEqual(self.path.read_text(encoding="utf-8"), "damaged")
+        self.assertEqual(backup.read_text(encoding="utf-8"), "new backup")
+        self.assertEqual(len(self.broken()), 1)
+        self.assertEqual(self.broken()[0].read_text(encoding="utf-8"), GOOD)
+
+    def test_quarantine_inaccessible_folder_does_not_report_success(self):
+        if os.geteuid() == 0:
+            self.skipTest("root can inspect any folder")
+        backup = Path(str(self.path) + ".last-good")
+        self.path.write_text("damaged", encoding="utf-8")
+        backup.write_text(GOOD, encoding="utf-8")
+        folder = Path(self.folder.name)
+        folder.chmod(0o600)
+        try:
+            self.assertFalse(self.run_helper("quarantine")["ok"])
+        finally:
+            folder.chmod(0o700)
+        self.assertEqual(self.path.read_text(encoding="utf-8"), "damaged")
+        self.assertEqual(backup.read_text(encoding="utf-8"), GOOD)
+        self.assertEqual(self.broken(), [])
+
     def test_bad_usage_is_refused(self):
         result = subprocess.run([sys.executable, "-B", "-c", HELPER_SOURCE, "delete", str(self.path)],
                                 capture_output=True, text=True, timeout=20)
