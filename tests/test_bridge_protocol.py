@@ -1213,5 +1213,156 @@ class MagnifierTests(unittest.TestCase):
         self.assertEqual(self.writes, [])
 
 
+class NetworkAddressTests(unittest.TestCase):
+    def test_network_addresses_are_read_only_and_include_non_wifi_interfaces(self):
+        data = [
+            {"ifname": "lo", "flags": ["UP", "LOOPBACK"], "addr_info": []},
+            {"ifname": "enp2s0", "flags": ["UP"], "addr_info": [
+                {"family": "inet", "local": "192.0.2.5", "prefixlen": 24, "scope": "global"},
+                {"family": "inet6", "local": "2001:0db8::5", "prefixlen": 64, "scope": "global"},
+                {"family": "inet6", "local": "fe80::1", "prefixlen": 64, "scope": "link"},
+                {"family": "inet6", "local": "2001:db8::6", "prefixlen": 64, "scope": "global", "tentative": True}]},
+            {"ifname": "wg0", "flags": ["UP"], "addr_info": []},
+        ]
+        with patch.object(bridge.shutil, "which", return_value="/usr/bin/ip"), \
+                patch.object(bridge, "output", return_value=json.dumps(data)) as output:
+            self.assertEqual(bridge.main(["network-addresses"]), {"interfaces": [
+                {"name": "enp2s0", "linkState": "unknown", "addresses": [
+                    {"family": 4, "address": "192.0.2.5", "prefix": 24},
+                    {"family": 6, "address": "2001:db8::5", "prefix": 64},
+                    {"family": 6, "address": "fe80::1", "prefix": 64}]},
+                {"name": "wg0", "linkState": "unknown", "addresses": []}]})
+            output.assert_called_once_with(["ip", "-j", "address", "show", "up"], timeout=3)
+
+    def test_network_addresses_distinguish_empty_unsupported_and_failed(self):
+        with patch.object(bridge.shutil, "which", return_value=None), patch.object(bridge, "output") as output:
+            with self.assertRaises(bridge.BridgeError) as failure:
+                bridge.main(["network-addresses"])
+            self.assertEqual(failure.exception.code, "network-unavailable")
+            output.assert_not_called()
+        with patch.object(bridge.shutil, "which", return_value="/usr/bin/ip"):
+            with patch.object(bridge, "output", return_value="[]"):
+                self.assertEqual(bridge.main(["network-addresses"]), {"interfaces": []})
+            for raw in ("{}", "not json", json.dumps([{"ifname": "eth0", "flags": ["UP"], "addr_info": [
+                    {"family": "inet", "local": "::1", "prefixlen": 24, "scope": "global"}]}]),
+                    json.dumps([{"ifname": "eth0\n", "flags": ["UP"], "addr_info": []}]),
+                    " " * 524289):
+                with self.subTest(raw=raw[:80]), patch.object(bridge, "output", return_value=raw):
+                    with self.assertRaises(bridge.BridgeError) as failure:
+                        bridge.main(["network-addresses"])
+                    self.assertEqual(failure.exception.code, "network-unconfirmed")
+            with patch.object(bridge, "output", side_effect=subprocess.TimeoutExpired("ip", 3)):
+                with self.assertRaises(bridge.BridgeError) as failure:
+                    bridge.main(["network-addresses"])
+                self.assertEqual(failure.exception.code, "network-unconfirmed")
+
+
+    def test_network_link_state_is_independent_of_assigned_addresses(self):
+        data = [
+            {"ifname": "eth0", "flags": ["UP", "NO-CARRIER"], "operstate": "DOWN", "addr_info": [
+                {"family": "inet", "local": "192.0.2.5", "prefixlen": 24, "scope": "global"}]},
+            {"ifname": "wlan0", "flags": ["UP", "LOWER_UP"], "operstate": "UP", "addr_info": []},
+            {"ifname": "wg0", "flags": ["UP", "LOWER_UP"], "operstate": "UNKNOWN", "addr_info": []},
+            {"ifname": "vlan0", "flags": ["UP"], "operstate": "LOWERLAYERDOWN", "addr_info": []},
+            {"ifname": "wlan1", "flags": ["UP"], "operstate": "DORMANT", "addr_info": []},
+            {"ifname": "future0", "flags": ["UP"], "operstate": "FUTURE", "addr_info": []},
+        ]
+        with patch.object(bridge.shutil, "which", return_value="/usr/bin/ip"), \
+                patch.object(bridge, "output", return_value=json.dumps(data)):
+            rows = bridge.main(["network-addresses"])["interfaces"]
+        self.assertEqual({row["name"]: row.get("linkState") for row in rows}, {
+            "eth0": "down", "wlan0": "up", "wg0": "unknown", "vlan0": "down",
+            "wlan1": "pending", "future0": "unknown"})
+        self.assertEqual(rows[0]["addresses"][0]["address"], "192.0.2.5")
+
+
+class NetworkRoutingTests(unittest.TestCase):
+    def test_default_routes_include_direct_and_multiple_gateways(self):
+        v4 = [{"dst": "default", "gateway": "192.0.2.1", "dev": "eth0", "metric": 100},
+              {"dst": "default", "dev": "wg0"}]
+        v6 = [{"dst": "default", "metric": 50, "nexthops": [
+            {"gateway": "fe80::1", "dev": "eth0"}, {"gateway": "2001:db8::1", "dev": "eth1"}]}]
+        with patch.object(bridge.shutil, "which", return_value="/usr/bin/ip"), \
+                patch.object(bridge, "output", side_effect=[json.dumps(v4), json.dumps(v6)]) as output, \
+                patch.object(bridge, "network_dns_servers", return_value=["127.0.0.53"]):
+            result = bridge.main(["network-routing"])
+        self.assertEqual(result, {"ipv4": [
+            {"device": "eth0", "gateway": "192.0.2.1", "metric": 100},
+            {"device": "wg0", "gateway": None, "metric": None}], "ipv6": [
+            {"device": "eth0", "gateway": "fe80::1", "metric": 50},
+            {"device": "eth1", "gateway": "2001:db8::1", "metric": 50}], "dns": ["127.0.0.53"]})
+        self.assertEqual([call.args[0] for call in output.call_args_list], [
+            ["ip", "-j", "-4", "route", "show", "table", "main", "default"],
+            ["ip", "-j", "-6", "route", "show", "table", "main", "default"]])
+
+    def test_routing_sources_fail_independently(self):
+        with patch.object(bridge.shutil, "which", return_value="/usr/bin/ip"), \
+                patch.object(bridge, "output", side_effect=[subprocess.TimeoutExpired("ip", 1), "[]"]), \
+                patch.object(bridge, "network_dns_servers", return_value=None):
+            self.assertEqual(bridge.main(["network-routing"]), {"ipv4": None, "ipv6": [], "dns": None})
+        with patch.object(bridge.shutil, "which", return_value=None), \
+                patch.object(bridge, "network_dns_servers", return_value=["192.0.2.53"]):
+            self.assertEqual(bridge.main(["network-routing"]), {"ipv4": None, "ipv6": None, "dns": ["192.0.2.53"]})
+
+    def test_unsupported_route_is_not_reported_as_direct(self):
+        for row in ({"dst": "default", "nhid": 7, "dev": "eth0"},
+                    {"dst": "default", "type": "blackhole"},
+                    {"dst": "default", "gateway": "::1", "dev": "eth0"}):
+            with self.subTest(row=row), patch.object(bridge, "output", return_value=json.dumps([row])):
+                self.assertIsNone(bridge.network_default_routes(4))
+
+    def test_dns_reads_only_nameservers_and_distinguishes_empty_invalid_missing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "resolv.conf"
+            self.assertIsNone(bridge.network_dns_servers(path))
+            path.write_text("search private.example\noptions edns0\n# comment\n")
+            self.assertEqual(bridge.network_dns_servers(path), [])
+            path.write_text("nameserver 127.0.0.53 # stub\nnameserver 2001:0db8::53\nnameserver fe80::53%eth0\n")
+            self.assertEqual(bridge.network_dns_servers(path), ["127.0.0.53", "2001:db8::53", "fe80::53%eth0"])
+            path.write_text("nameserver not-an-address\n")
+            self.assertIsNone(bridge.network_dns_servers(path))
+            path.write_text("#" * 65537)
+            self.assertIsNone(bridge.network_dns_servers(path))
+
+
+class NetworkConnectivityTests(unittest.TestCase):
+    def test_explicit_check_reports_independent_results(self):
+        def observe(args, *, timeout):
+            if args[0] == "nmcli":
+                self.assertEqual(args, ["nmcli", "--wait", "8", "networking", "connectivity", "check"])
+                self.assertEqual(timeout, 9)
+                return "portal\n"
+            self.assertEqual(args, ["getent", "ahosts", "example.com."])
+            self.assertEqual(timeout, 5)
+            return "192.0.2.5 STREAM example.com\n"
+        with patch.object(bridge.shutil, "which", return_value="/usr/bin/tool"), \
+                patch.object(bridge, "output", side_effect=observe):
+            self.assertEqual(bridge.main(["network-connectivity-check"]),
+                             {"connectivity": "portal", "resolution": "resolved"})
+
+    def test_resolution_failure_does_not_hide_connectivity(self):
+        def observe(args, *, timeout):
+            if args[0] == "nmcli":
+                return "full\n"
+            raise subprocess.CalledProcessError(2, args)
+        with patch.object(bridge.shutil, "which", return_value="/usr/bin/tool"), \
+                patch.object(bridge, "output", side_effect=observe):
+            self.assertEqual(bridge.main(["network-connectivity-check"]),
+                             {"connectivity": "full", "resolution": "unresolved"})
+
+    def test_missing_timeout_and_invalid_results_are_unknown(self):
+        with patch.object(bridge.shutil, "which", return_value=None), \
+                patch.object(bridge, "output") as output:
+            self.assertEqual(bridge.main(["network-connectivity-check"]),
+                             {"connectivity": "unavailable", "resolution": "unavailable"})
+            output.assert_not_called()
+        for bad in ("unexpected\n", "", subprocess.TimeoutExpired("tool", 5)):
+            with self.subTest(bad=bad), patch.object(bridge.shutil, "which", return_value="/usr/bin/tool"), \
+                    patch.object(bridge, "output", side_effect=lambda *a, **k: (_ for _ in ()).throw(bad)
+                                 if isinstance(bad, Exception) else bad):
+                self.assertEqual(bridge.main(["network-connectivity-check"]),
+                                 {"connectivity": "unknown", "resolution": "unknown"})
+
+
 if __name__ == "__main__":
     unittest.main()

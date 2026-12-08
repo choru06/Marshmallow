@@ -9,6 +9,7 @@ import gettext
 import configparser
 import importlib.util
 import hashlib
+import ipaddress
 import json
 import os
 import pwd
@@ -281,6 +282,194 @@ def read_brightness(device):
 
 # A captive portal still has no usable internet until the user signs in.
 WIFI_CONNECTIVITY = {"full": "full", "limited": "limited", "portal": "portal", "none": "none", "unknown": "unknown"}
+
+
+def network_default_routes(family):
+    """Observe main-table defaults, not the policy route selected for a destination."""
+    try:
+        raw = output(["ip", "-j", f"-{family}", "route", "show", "table", "main", "default"], timeout=2)
+        if len(raw) > 262144:
+            raise ValueError("route snapshot limit")
+        routes = json.loads(raw)
+        if not isinstance(routes, list) or len(routes) > 32:
+            raise ValueError("invalid routes")
+        rows = []
+        for route in routes:
+            if (not isinstance(route, dict) or route.get("dst") not in ("default", "0.0.0.0/0", "::/0")
+                    or route.get("type", "unicast") != "unicast"):
+                raise ValueError("unsupported default route")
+            metric = route.get("metric")
+            if metric is not None and (type(metric) is not int or not 0 <= metric <= 4294967295):
+                raise ValueError("invalid metric")
+            hops = route.get("nexthops", [route])
+            if not isinstance(hops, list) or not hops or len(rows) + len(hops) > 32:
+                raise ValueError("route limit")
+            for hop in hops:
+                if not isinstance(hop, dict) or "via" in hop or "encap" in hop:
+                    raise ValueError("unsupported next hop")
+                device = hop.get("dev")
+                if (not isinstance(device, str) or not 1 <= len(device) <= 128
+                        or any(unicodedata.category(c) in ("Cc", "Cf", "Cs") for c in device)):
+                    raise ValueError("invalid route device")
+                gateway = hop.get("gateway")
+                if gateway is None:
+                    if "nhid" in hop or "nhid" in route:
+                        raise ValueError("unresolved next hop")
+                else:
+                    if not isinstance(gateway, str) or "%" in gateway or len(gateway) > 45:
+                        raise ValueError("invalid gateway")
+                    address = ipaddress.ip_address(gateway)
+                    if (address.version != family or address.is_unspecified or address.is_multicast
+                            or address.is_loopback):
+                        raise ValueError("invalid gateway family")
+                    gateway = str(address)
+                row = {"device": device, "gateway": gateway, "metric": metric}
+                if row not in rows:
+                    rows.append(row)
+        return rows
+    except (OSError, ValueError, TypeError, subprocess.SubprocessError):
+        return None
+
+
+def network_dns_servers(path=Path("/etc/resolv.conf")):
+    """Read configured nameservers only, including a possible local resolver stub."""
+    try:
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK), "rb") as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                return None
+            raw = stream.read(65537)
+        if len(raw) > 65536:
+            return None
+        servers = []
+        for line in raw.decode("utf-8").splitlines():
+            fields = re.split(r"[#;]", line, maxsplit=1)[0].split()
+            if not fields or fields[0] != "nameserver":
+                continue
+            if len(fields) != 2 or len(fields[1]) > 64:
+                return None
+            host, separator, zone = fields[1].partition("%")
+            address = ipaddress.ip_address(host)
+            if separator and (address.version != 6 or not re.fullmatch(r"[A-Za-z0-9_.-]{1,15}", zone)):
+                return None
+            if address.is_unspecified or address.is_multicast:
+                return None
+            server = str(address) + (separator + zone if separator else "")
+            if server not in servers:
+                servers.append(server)
+            if len(servers) > 16:
+                return None
+        return servers
+    except (OSError, ValueError):
+        return None
+
+
+def network_routing():
+    """Each source can fail without hiding the others or assigned addresses."""
+    available = bool(shutil.which("ip"))
+    return {"ipv4": network_default_routes(4) if available else None,
+            "ipv6": network_default_routes(6) if available else None,
+            "dns": network_dns_servers()}
+
+
+def network_connectivity_state():
+    if not shutil.which("nmcli"):
+        return "unavailable"
+    try:
+        state = output(["nmcli", "--wait", "8", "networking", "connectivity", "check"], timeout=9).strip()
+        return state if state in ("full", "limited", "portal", "none", "unknown") else "unknown"
+    except (OSError, subprocess.SubprocessError):
+        return "unknown"
+
+
+def network_name_resolution():
+    if not shutil.which("getent"):
+        return "unavailable"
+    try:
+        raw = output(["getent", "ahosts", "example.com."], timeout=5)
+        if len(raw) > 65536:
+            return "unknown"
+        for line in raw.splitlines():
+            fields = line.split()
+            if len(fields) < 2 or fields[1] not in ("STREAM", "DGRAM", "RAW"):
+                continue
+            try:
+                address = ipaddress.ip_address(fields[0])
+            except ValueError:
+                continue
+            if not address.is_unspecified and not address.is_multicast:
+                return "resolved"
+        return "unknown"
+    except subprocess.CalledProcessError as error:
+        return "unresolved" if error.returncode == 2 else "unknown"
+    except (OSError, subprocess.SubprocessError):
+        return "unknown"
+
+
+def network_connectivity_check():
+    """Explicit user action only; no fixed third-party HTTP probe or result logging."""
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        connectivity = pool.submit(network_connectivity_state)
+        resolution = pool.submit(network_name_resolution)
+        return {"connectivity": connectivity.result(), "resolution": resolution.result()}
+
+
+def network_addresses():
+    """Read assigned addresses, not Internet reachability or connection secrets."""
+    if not shutil.which("ip"):
+        raise BridgeError("network-unavailable", "네트워크 정보를 확인할 도구가 없습니다.")
+    try:
+        raw = output(["ip", "-j", "address", "show", "up"], timeout=3)
+        if len(raw) > 524288:
+            raise ValueError("network snapshot limit")
+        devices = json.loads(raw)
+        if not isinstance(devices, list) or len(devices) > 64:
+            raise ValueError("invalid interface list")
+        rows, names, count = [], set(), 0
+        for device in devices:
+            flags = device["flags"]
+            if not isinstance(flags, list) or any(not isinstance(flag, str) for flag in flags):
+                raise ValueError("invalid interface flags")
+            if "LOOPBACK" in flags or "UP" not in flags:
+                continue
+            name = device["ifname"]
+            if (not isinstance(name, str) or not 1 <= len(name) <= 128 or name in names
+                    or any(unicodedata.category(c) in ("Cc", "Cf", "Cs") for c in name)):
+                raise ValueError("invalid interface name")
+            names.add(name)
+            entries = device["addr_info"]
+            if not isinstance(entries, list) or len(entries) > 32:
+                raise ValueError("invalid address list")
+            addresses = set()
+            for entry in entries:
+                family = {"inet": 4, "inet6": 6}.get(entry["family"])
+                if family is None or entry["scope"] not in ("global", "link"):
+                    continue
+                if entry.get("tentative") or entry.get("dadfailed"):
+                    continue
+                local, prefix = entry["local"], entry["prefixlen"]
+                if not isinstance(local, str) or "%" in local or len(local) > 45:
+                    raise ValueError("invalid IP address")
+                address = ipaddress.ip_address(local)
+                if address.version != family or type(prefix) is not int or not 0 <= prefix <= address.max_prefixlen:
+                    raise ValueError("invalid IP prefix")
+                if address.is_loopback or address.is_unspecified or address.is_multicast:
+                    continue
+                addresses.add((family, str(address), prefix))
+            count += len(addresses)
+            if count > 128:
+                raise ValueError("network address limit")
+            # Administrative UP and an assigned address do not imply a usable link.
+            # Virtual interfaces often report UNKNOWN even when they work.
+            operstate = device.get("operstate")
+            link_state = {"UP": "up", "DOWN": "down", "LOWERLAYERDOWN": "down",
+                          "NOTPRESENT": "down", "DORMANT": "pending", "TESTING": "pending"}.get(
+                              operstate, "unknown") if isinstance(operstate, str) else "unknown"
+            rows.append({"name": name, "linkState": link_state, "addresses": [
+                {"family": family, "address": address, "prefix": prefix}
+                for family, address, prefix in sorted(addresses)]})
+        return {"interfaces": sorted(rows, key=lambda row: row["name"])}
+    except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as error:
+        raise BridgeError("network-unconfirmed", "네트워크 정보를 확인하지 못했습니다. 다시 확인하세요.") from error
 
 
 def wifi(*, for_write=False):
@@ -2341,6 +2530,12 @@ def main(args):
         return startup_request(args[1], args[2], args[3])
     if args == ["startup-apps-run"]:
         return startup_run()
+    if args == ["network-addresses"]:
+        return network_addresses()
+    if args == ["network-routing"]:
+        return network_routing()
+    if args == ["network-connectivity-check"]:
+        return network_connectivity_check()
     if args == ["storage"]:
         return home_storage()
     if args == ["storage-breakdown"]:
