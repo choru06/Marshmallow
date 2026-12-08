@@ -15,6 +15,8 @@ ToolPage {
     property int requestedWorkspace: 0
     property string pendingOperation: ""
     property string pendingTarget: ""
+    property int generation: 0
+    property int requestGeneration: -1
     signal profilesRequested()
 
     function clearPending() { pendingOperation=""; pendingTarget=""; }
@@ -23,6 +25,7 @@ ToolPage {
         clearPending();
         snapshot=null;
         requestKind="overview";
+        requestGeneration=generation;
         requestedWorkspace=workspace;
         message="작업 공간을 확인하고 있어요.";
         if (!bridge.start(["marshmallow-compositor","--group-control","overview",String(workspace),String(page)]))
@@ -43,6 +46,10 @@ ToolPage {
         if (!active||!visible||bridge.running||!Logic.command(snapshot,operation,target)) return;
         pendingOperation=operation;
         pendingTarget=target;
+        Qt.callLater(() => {
+            if (overview.active&&overview.visible&&overview.pendingOperation===operation&&overview.pendingTarget===target)
+                cancelConfirmation.forceActiveFocus(Qt.TabFocusReason);
+        });
     }
     function confirm() {
         const command=Logic.command(snapshot,pendingOperation,pendingTarget);
@@ -51,16 +58,18 @@ ToolPage {
         if (!active||!visible||bridge.running||!command) return;
         requestedWorkspace=snapshot.selected;
         requestKind=operation;
+        requestGeneration=generation;
         snapshot=null;
         if (!bridge.start(command)) message="이동 요청을 시작하지 못했어요.";
     }
     onActiveChanged: {
+        generation++;
         clearPending();
         snapshot=null;
         if (active&&visible&&!bridge.running) refresh(0,0);
     }
     onVisibleChanged: {
-        if (!visible) { clearPending(); snapshot=null; }
+        if (!visible) { generation++; clearPending(); snapshot=null; }
         else if (active&&!bridge.running&&!snapshot) refresh(0,0);
     }
     Component.onCompleted: if (active&&visible&&!bridge.running&&!snapshot) refresh(0,0)
@@ -69,6 +78,10 @@ ToolPage {
         timeoutMs: 5000
         onFinished: result => {
             if (!overview.active||!overview.visible) return;
+            if (overview.requestGeneration!==overview.generation) {
+                overview.refresh(0,0);
+                return;
+            }
             if (overview.requestKind==="overview") { overview.acceptInventory(result); return; }
             if (!Logic.matchesOutcome(result,overview.requestKind,overview.requestedWorkspace)) {
                 overview.message=Profiles.errorLabel(result.error);
@@ -221,13 +234,19 @@ ToolPage {
     ToolLabel {
         theme: overview.theme
         visible: overview.pendingOperation!==""
-        text: overview.pendingOperation==="group"?"그룹의 가시 창을 함께 전환할까요? 최소화된 창은 유지됩니다."
-            :overview.pendingOperation==="window"?"선택한 창으로 전환할까요?":"선택한 작업 공간으로 이동할까요?"
+        text: {
+            if (!overview.snapshot||!overview.pendingOperation) return "";
+            const row=overview.snapshot.windows.find(w=>w.id===overview.pendingTarget);
+            const name=row?Logic.safeLabel(row.title||row.app||"제목 없는 창"):"";
+            return overview.pendingOperation==="group"?name+"의 그룹을 함께 전환할까요? 최소화된 창은 유지됩니다."
+                :overview.pendingOperation==="window"?name+" 창으로 전환할까요?"
+                :"작업 공간 "+overview.snapshot.selected+"으로 이동할까요?";
+        }
     }
     RowLayout {
         visible: overview.pendingOperation!==""
         Layout.fillWidth: true
         TouchButton { objectName: "overviewConfirm"; theme: overview.theme; Layout.fillWidth: true; text: "확인"; onClicked: overview.confirm() }
-        TouchButton { theme: overview.theme; Layout.fillWidth: true; text: "취소"; onClicked: overview.clearPending() }
+        TouchButton { id: cancelConfirmation; theme: overview.theme; Layout.fillWidth: true; text: "취소"; onClicked: overview.clearPending() }
     }
 }

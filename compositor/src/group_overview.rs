@@ -14,14 +14,16 @@ fn marker<T:Hash>(value:&T)->String {
 
 fn group_marker(state:&State,window:&Window)->Option<String> {
     let group=state.snap_groups.group_of(window)?;
-    let mut members=group.members.iter().map(State::foreign_identifier).collect::<Option<Vec<_>>>()?;
+    let mut members=group.members.iter().map(|w| {
+        Some((State::foreign_identifier(w)?,state.stack.is_minimized(w)))
+    }).collect::<Option<Vec<_>>>()?;
     members.sort();
     Some(marker(&(group.workspace,members)))
 }
 
 fn window_marker(state:&State,window:&Window)->Option<String> {
     Some(marker(&(State::foreign_identifier(window)?,state.stack.workspace_of(window)?,
-        state.stack.is_minimized(window),group_marker(state,window))))
+        state.stack.is_minimized(window),group_marker(state,window),title_and_app_id(window))))
 }
 
 /// Clip offscreen rectangles and normalize against the current usable area.
@@ -75,7 +77,7 @@ pub fn inventory(state:&State,workspace:u32,page:u32)->String {
         let bounds=state.overview_geometry(window).and_then(|r|normalized(r,area))
             .map_or("null".into(),|[l,t,r,b]|format!("[{l},{t},{r},{b}]"));
         let group=group_marker(state,window).unwrap_or_default();
-        let group_visible=state.snap_groups.group_of(window).is_some_and(|g|g.members.iter().any(|w|!state.stack.is_minimized(w)));
+        let group_visible=!group.is_empty()&&state.snap_groups.group_of(window).is_some_and(|g|g.members.iter().any(|w|!state.stack.is_minimized(w)));
         format!("{{\"id\":{},\"title\":{},\"app\":{},\"hidden\":{},\"group\":{},\"groupVisible\":{},\"bounds\":{bounds}}}",
             quoted(&window_marker(state,window).unwrap_or_default()),quoted(&label(&title,80)),quoted(&label(&app,64)),
             state.stack.is_minimized(window),quoted(&group),group_visible)
