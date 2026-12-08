@@ -68,6 +68,7 @@ jobs:
           python3 -B -m unittest discover -s apps/native/tests -p test_notes.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_notes_initialize.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_notes_cache.py -v
+          python3 -B -m unittest discover -s apps/native/tests -p test_notes_record_bounds.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_notes_backup.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_notes_backup_bounds.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_calendar_core.py -v
