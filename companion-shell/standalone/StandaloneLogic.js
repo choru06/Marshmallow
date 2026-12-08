@@ -340,31 +340,60 @@ function layoutPreview(rows,width,height,padding) {
     return rows.map(r=>({name:r.name,x:x0+(r.x-left)*scale,y:y0+(r.y-top)*scale,
         width:r.width*scale,height:r.height*scale}));
 }
-function outputForGeometry(g, screens) {
-    if (!validGeometry(g)) return "";
-    const right=g.x+g.width, bottom=g.y+g.height;
-    const cx=g.x+g.width/2, cy=g.y+g.height/2;
+// Read each live QML screen once per batch. Preserve the centre tie-break
+// and the handling of unavailable individual rows. Duplicate valid names
+// cannot establish a unique output identity, even when geometry differs.
+function windowOutputTopology(screens) {
+    if (!Array.isArray(screens) || screens.length > 128) return null;
+    const rows=[], names=new Set();
+    for (const screen of screens) {
+        if (!screen) continue;
+        const name=screen.name, x=screen.x, y=screen.y, width=screen.width, height=screen.height;
+        if (typeof name !== "string" || !name || name.length>128
+                || /[\x00-\x1f\x7f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/.test(name)
+                || ![x,y,width,height].every(Number.isFinite) || width<=0 || height<=0) continue;
+        const right=x+width, bottom=y+height;
+        if (![right,bottom].every(Number.isFinite)) continue;
+        if (names.has(name)) return null;
+        names.add(name);
+        rows.push({name:name,left:x,top:y,right:right,bottom:bottom});
+    }
+    return rows;
+}
+
+function inferWindowOutput(g, topology) {
+    const rect=validGeometry(g);
+    if (!rect || !topology) return "";
+    const right=rect.x+rect.width, bottom=rect.y+rect.height;
+    const cx=rect.x+rect.width/2, cy=rect.y+rect.height/2;
     if (![right,bottom,cx,cy].every(Number.isFinite)) return "";
     let best="", area=0, centered=false, ambiguous=false;
-    for (const s of screens || []) {
-        if (!s || typeof s.name !== "string" || !s.name || !validGeometry(s)) continue;
-        const sr=s.x+s.width, sb=s.y+s.height;
-        if (![sr,sb].every(Number.isFinite)) continue;
-        const w=Math.max(0, Math.min(right,sr)-Math.max(g.x,s.x));
-        const h=Math.max(0, Math.min(bottom,sb)-Math.max(g.y,s.y));
+    for (const s of topology) {
+        const w=Math.max(0, Math.min(right,s.right)-Math.max(rect.x,s.left));
+        const h=Math.max(0, Math.min(bottom,s.bottom)-Math.max(rect.y,s.top));
         const overlap=w*h;
         if (!Number.isFinite(overlap) || overlap<=0) continue;
-        // Largest intersection wins. At an exact tie, use the half-open
-        // logical rectangle containing the window centre. Mirror/gap ties
-        // with no unique winner stay unknown rather than following list order.
-        const contains=cx>=s.x && cx<sr && cy>=s.y && cy<sb;
+        const contains=cx>=s.left && cx<s.right && cy>=s.top && cy<s.bottom;
         if (overlap>area || (overlap===area && contains && !centered)) {
             best=s.name; area=overlap; centered=contains; ambiguous=false;
-        } else if (overlap===area && contains===centered && s.name!==best) {
+        } else if (overlap===area && contains===centered) {
             ambiguous=true;
         }
     }
     return ambiguous ? "" : best;
+}
+
+function outputForGeometry(g, screens) {
+    return inferWindowOutput(g, windowOutputTopology(screens));
+}
+
+// Explicit compositor output always wins; no fallback means no screen reads.
+function windowsWithOutputs(windows, screens) {
+    const topology = windows.some(row => !row.output && row.geometry)
+        ? windowOutputTopology(screens) : null;
+    return windows.map(row => Object.assign({}, row, {
+        output: row.output || inferWindowOutput(row.geometry, topology)
+    }));
 }
 
 // Dock semantics: only a single currently active, explicitly minimizable window
