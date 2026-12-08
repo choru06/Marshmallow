@@ -373,8 +373,16 @@ Item {
             compare(findChild(button, "systemSparkline_cpu"), cpuCanvas, "CPU canvas survives all samples");
             compare(findChild(button, "systemSparkline_memory"), ramCanvas, "RAM canvas survives all samples");
             compare(cpuCanvas.samples.join(","), "80,70");
-            compare(ramCanvas.samples.join(","), "50,50");
-            compare(button.Accessible.description, "CPU 최근 1분 최저 70%, 최고 80%, RAM 최근 1분 최저 50%, 최고 50%");
+            compare(cpuCanvas.parent.objectName, "systemMetric_cpu");
+            compare(ramCanvas.parent.objectName, "systemMetric_memory");
+            reader.sampled({cpuPercent: 75, memPercent: 50}, 24000);
+            const points = cpuCanvas.points;
+            compare(points.length, 3);
+            fuzzyCompare(points[1].x - points[0].x, 3 * (points[2].x - points[1].x), 0.001);
+            reader.sampled({cpuPercent: 70, memPercent: 50}, 24000);
+            compare(cpuCanvas.points.length, 3);
+            compare(ramCanvas.samples.join(","), "50,50,50");
+            compare(button.Accessible.description, "CPU 관측 4초 최저 70%, 최고 80%, RAM 관측 4초 최저 50%, 최고 50%");
             board.presentationActive = false;
             verify(!reader.active);
             compare(button.cpuHistory.length, 0);
@@ -400,6 +408,7 @@ Item {
                 button.resetHistory();
                 reader.sample();
                 const display = reader.value;
+                wait(2); // distinct observation timestamp
                 reader.sample();
                 verify(reader.value === display, "display value stays deduplicated");
                 compare(button.memoryHistory.join(","), "50,50");
@@ -563,6 +572,29 @@ Item {
                 DesktopEntries.applications = original;
             }
         }
+        function test_shortcuts_mirror_physical_arrows_and_reject_hidden_launch() {
+            theme.pinnedApps = ["firefox", "org.kde.kate"];
+            showCards(["shortcuts"]);
+            const widget = findChild(board, "widgetShortcuts");
+            const first = findChild(widget,"widgetApp-firefox");
+            const second = findChild(widget,"widgetApp-org.kde.kate");
+            verify(first && second);
+            widget.LayoutMirroring.enabled = true;
+            widget.LayoutMirroring.childrenInherit = true;
+            tryCompare(widget,"mirroredGrid",true);
+            first.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Left);
+            tryCompare(second,"activeFocus",true);
+            keyClick(Qt.Key_Right);
+            tryCompare(first,"activeFocus",true);
+            const entry = first.modelData;
+            widget.visible = false;
+            verify(!widget.launchEntry(entry,first));
+            verify(!widget.launchEntry(entry,null));
+            widget.visible = true;
+            widget.LayoutMirroring.enabled = false;
+            tryCompare(widget,"mirroredGrid",false);
+        }
         function test_shortcuts_pages_preserve_live_delegate_and_guard_removed_pin() {
             const original = DesktopEntries.applications;
             const entries = Array.from({length: 8}, (_, i) => ({
@@ -630,6 +662,12 @@ Item {
             compare(theme.queuedHabitCount, 2);
             compare(count.text, "2 / 2");
             verify(achieved.visible);
+            compare(achieved.text, "목표 달성 · 저장 중");
+            const solid = findChild(card, "widgetHabitConfirmedFill");
+            const pending = findChild(card, "widgetHabitPendingFill");
+            verify(solid !== null && pending !== null);
+            compare(solid.width, 0);
+            verify(pending.visible && pending.width > 0);
             mouseClick(plus);
             compare(card.item.implicitHeight > 0, true);
             compare(findChild(card, "widgetHabitProgress").Accessible.name, "습관 진행률 100%");
@@ -666,6 +704,8 @@ Item {
             theme.finishHabitWrite(true);
             compare(count.text, "2 / 2");
             verify(!status.visible);
+            compare(findChild(card, "widgetHabitAchieved").text, "✓ 목표 달성");
+            verify(!findChild(card, "widgetHabitPendingFill").visible);
             // An unrelated failure cannot be presented as this card's failure.
             theme.optionsSaveFailed();
             verify(!status.visible);

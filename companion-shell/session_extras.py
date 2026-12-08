@@ -440,24 +440,43 @@ def image_palette(path):
         os.close(pinned)
 
 
-def paste_key(key):
+def paste_key(key, issued_at):
+    # The UI's two-second focus-return lease also bounds helper startup and
+    # execution. Check elapsed boot time as well as the wall-clock envelope
+    # once inside the helper, so a suspend during X11 validation cannot
+    # revive an expired request.
+    if not isinstance(issued_at, str) or not re.fullmatch(r"[1-9][0-9]{0,15}", issued_at):
+        raise ValueError("Invalid paste lease")
+    issued = int(issued_at)
+    boot = time.clock_gettime_ns(time.CLOCK_BOOTTIME)
+    wall = time.time_ns() // 1_000_000
+    if not issued <= wall < issued + 2000:
+        raise ValueError("Expired paste lease")
+    boot_deadline = boot + (issued + 2000 - wall) * 1_000_000
+
+    def remaining():
+        wall = time.time_ns() // 1_000_000
+        boot = time.clock_gettime_ns(time.CLOCK_BOOTTIME)
+        if wall < issued or wall >= issued + 2000 or boot >= boot_deadline:
+            raise ValueError("Expired paste lease")
+        return min(1, (issued + 2000 - wall) / 1000, (boot_deadline - boot) / 1_000_000_000)
     # Only an explicit QML focus-return gate invokes this helper. No clipboard
     # content is passed on argv, no new input daemon or elevated rights.
     if os.environ.get("XDG_SESSION_TYPE", "").lower() == "x11":
         if not re.fullmatch(r"[0-9]+|0x[0-9a-fA-F]+", key):
             raise ValueError("Invalid X11 window")
         expected = int(key, 16 if key.startswith("0x") else 10)
-        current = int(command(["xdotool", "getwindowfocus"], timeout=1).strip())
+        current = int(command(["xdotool", "getwindowfocus"], timeout=remaining()).strip())
         if expected != current:
             raise ValueError("Focus changed")
-        command(["xdotool", "key", "--window", str(expected), "ctrl+v"], timeout=1)
+        command(["xdotool", "key", "--window", str(expected), "ctrl+v"], timeout=remaining())
     elif os.environ.get("WAYLAND_DISPLAY"):
         if not re.fullmatch(r"\{?[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}\}?", key):
             raise ValueError("Invalid Wayland window")
         # ydotool is optional and uses an already configured input service.
         # It cannot target a window atomically; the QML gate is fail-closed
         # on observed focus changes, but a compositor race remains possible.
-        command(["ydotool", "key", "29:1", "47:1", "47:0", "29:0"], timeout=1)
+        command(["ydotool", "key", "29:1", "47:1", "47:0", "29:0"], timeout=remaining())
     else:
         raise ValueError("No supported session")
     return {"sent": True}
@@ -478,8 +497,8 @@ def pick_palette_image():
 
 
 def main(args):
-    if len(args) == 2 and args[0] == "paste-key":
-        return paste_key(args[1])
+    if len(args) == 3 and args[0] == "paste-key":
+        return paste_key(args[1], args[2])
     if args == ["power"]:
         return power_status()
     if len(args) == 2 and args[0] == "power-set":

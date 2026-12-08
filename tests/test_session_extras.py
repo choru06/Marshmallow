@@ -115,16 +115,18 @@ class SessionExtrasTests(unittest.TestCase):
                                  [["powerprofilesctl", "list"], ["powerprofilesctl", "set", "power-saver"],
                                   ["powerprofilesctl", "list"]])
 
-    def test_paste_refuses_wrong_focus_and_invalid_wayland_id(self):
+    @patch.object(extras.time, "time_ns", return_value=123_000_000_000)
+    @patch.object(extras.time, "clock_gettime_ns", return_value=42_000_000_000)
+    def test_paste_refuses_wrong_focus_and_invalid_wayland_id(self, _boot, _wall):
         with patch.dict(extras.os.environ, {"XDG_SESSION_TYPE": "x11"}, clear=True), \
                 patch.object(extras, "command", return_value="999\n") as command:
             with self.assertRaises(ValueError):
-                extras.paste_key("42")
+                extras.paste_key("42", "123000")
             command.assert_called_once_with(["xdotool", "getwindowfocus"], timeout=1)
         with patch.dict(extras.os.environ, {"WAYLAND_DISPLAY": "wayland-0"}, clear=True), \
                 patch.object(extras, "command") as command:
             with self.assertRaises(ValueError):
-                extras.paste_key("invalid")
+                extras.paste_key("invalid", "123000")
             command.assert_not_called()
 
     def test_local_image_only(self):
@@ -417,6 +419,61 @@ class PaletteIdentityTests(unittest.TestCase):
         alias = self.root / 'alias.png'
         alias.symlink_to(self.path)
         self.assertEqual(extras.image_palette(alias), extras.image_palette(self.path))
+
+
+class PasteLeaseTests(unittest.TestCase):
+    issued = 1700000000000
+    key = "12345678-1234-1234-1234-123456789abc"
+
+    def invoke(self, key=None, issued=None):
+        return extras.main(["paste-key", key or self.key, str(self.issued if issued is None else issued)])
+
+    def test_missing_lease_never_dispatches(self):
+        with patch.dict(os.environ, {"WAYLAND_DISPLAY": "wayland-1"}, clear=True), \
+                patch.object(extras, "command") as run:
+            with self.assertRaises(ValueError):
+                extras.main(["paste-key", self.key])
+            run.assert_not_called()
+
+    def test_expired_future_or_malformed_lease_never_dispatches(self):
+        for issued in (self.issued - 2000, self.issued - 60000, self.issued + 1, "nan", "0", "1e3"):
+            with self.subTest(issued=issued), \
+                    patch.dict(os.environ, {"WAYLAND_DISPLAY": "wayland-1"}, clear=True), \
+                    patch.object(time, "time_ns", return_value=self.issued * 1000000), \
+                    patch.object(time, "clock_gettime_ns", return_value=10000000000), \
+                    patch.object(extras, "command") as run:
+                with self.assertRaises(ValueError):
+                    self.invoke(issued=issued)
+                run.assert_not_called()
+
+    def test_helper_startup_and_x11_focus_lookup_consume_same_lease(self):
+        with patch.dict(os.environ, {"XDG_SESSION_TYPE": "x11"}, clear=True), \
+                patch.object(time, "time_ns", side_effect=[(self.issued + n) * 1000000 for n in (1000, 1100, 2000)]), \
+                patch.object(time, "clock_gettime_ns", side_effect=[10000000000, 10100000000, 11000000000]), \
+                patch.object(extras, "command", return_value="123") as run:
+            with self.assertRaises(ValueError):
+                self.invoke(key="123")
+            run.assert_called_once_with(["xdotool", "getwindowfocus"], timeout=0.9)
+
+    def test_suspend_during_focus_lookup_cannot_revive_lease_with_wall_rollback(self):
+        with patch.dict(os.environ, {"XDG_SESSION_TYPE": "x11"}, clear=True), \
+                patch.object(time, "time_ns", side_effect=[(self.issued + n) * 1000000 for n in (100, 200, 300)]), \
+                patch.object(time, "clock_gettime_ns", side_effect=[10000000000, 10100000000, 60000000000]), \
+                patch.object(extras, "command", return_value="123") as run:
+            with self.assertRaises(ValueError):
+                self.invoke(key="123")
+            run.assert_called_once_with(["xdotool", "getwindowfocus"], timeout=1)
+
+    def test_normal_wayland_and_x11_dispatch_keep_bounded_timeout(self):
+        for env, key, count in (({"WAYLAND_DISPLAY": "wayland-1"}, self.key, 1),
+                                ({"XDG_SESSION_TYPE": "x11"}, "123", 2)):
+            with self.subTest(env=env), patch.dict(os.environ, env, clear=True), \
+                    patch.object(time, "time_ns", return_value=(self.issued + 1750) * 1000000), \
+                    patch.object(time, "clock_gettime_ns", return_value=10000000000), \
+                    patch.object(extras, "command", return_value="123") as run:
+                self.assertEqual(self.invoke(key=key), {"sent": True})
+                self.assertEqual(run.call_count, count)
+                self.assertTrue(all(call.kwargs['timeout'] == 0.25 for call in run.call_args_list))
 
 
 if __name__ == "__main__":

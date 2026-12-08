@@ -611,7 +611,6 @@ test('explicit window search shares the window finder and preserves distinct doc
         {id:'2', title:'Other.blend — Blender', appId:'blender'},
         {id:'3', title:'시스템 설정', appId:'settings'},
         {id:'4', title:'Firefox', appId:'firefox'},
-        {id:'2', title:'duplicate', appId:'blender'},
         {id:'', title:'invalid'}, null
     ];
     assert.equal(logic.windowQuery('창:'), '');
@@ -770,7 +769,6 @@ test('window search ranks exact title and app identity before incidental matches
         {id:'other', title:'Other.blend', appId:'blender'},
         {id:'exact', title:'Blender', appId:'other'},
         {id:'icon', title:'Untitled', appId:'other', icon:'blender'},
-        {id:'scene', title:'duplicate', appId:'blender'},
         {id:'invalid', title:'Unrelated', appId:'other'}, null
     ];
     assert.deepEqual(ids(logic.windowMatches(rows,'  BLENDER  ')),
@@ -778,7 +776,7 @@ test('window search ranks exact title and app identity before incidental matches
     assert.deepEqual(ids(logic.windowMatches(rows,'  ')),
         ['notes','prefix','scene','other','exact','icon','invalid']);
     assert.equal(logic.windowMatches(rows,'blender')[1], rows[2]);
-    assert.deepEqual(ids(rows.filter(Boolean)), ['notes','prefix','scene','other','exact','icon','scene','invalid']);
+    assert.deepEqual(ids(rows.filter(Boolean)), ['notes','prefix','scene','other','exact','icon','invalid']);
 });
 
 test('window search ranks literal Hangul title matches before keyboard-layout recovery', () => {
@@ -799,4 +797,115 @@ test('network address information is discoverable without a Wi-Fi capability', (
         assert.equal(logic.settingFocusTarget(found), 'networkInfoToggle');
         assert.equal(found.page, 'controls');
     }
+});
+
+test('window search quarantines ambiguous IDs independently of query and ordering', () => {
+    const a = {id:'a', title:'Blender', appId:'blender'};
+    const b = {id:'b', title:'Editor', appId:'editor'};
+    const duplicate = {...a, title:'unrelated'};
+    for (const rows of [[a,b,duplicate], [duplicate,b,a], [a,b,{id:'a'}], [a,a,b]]) {
+        assert.deepEqual(ids(logic.windowMatches(rows,'')), ['b']);
+        assert.deepEqual(ids(logic.windowMatches(rows,'blender')), []);
+        assert.deepEqual(ids(logic.windowMatches(rows,'editor')), ['b']);
+    }
+});
+test('captured window identity survives row mutation but does not authorize it', () => {
+    const row = {id:'a', title:'Blender', appId:'blender', output:'DP-1'};
+    const captured = logic.captureWindowTarget(row);
+    assert.deepEqual(JSON.parse(JSON.stringify(captured)), {id:'a',title:'Blender',appId:'blender'});
+    assert.equal(logic.resolveWindowTarget(captured, [null,row]), row);
+    row.output = 'DP-2';
+    assert.equal(logic.resolveWindowTarget(captured, [row]), row);
+    assert.equal(logic.resolveWindowTarget(captured, [row,{...row}]), null);
+    assert.equal(logic.resolveWindowTarget(captured, [row,{id:'a'}]), null);
+    assert.equal(logic.resolveWindowTarget(captured, []), null);
+    row.title = 'Different project';
+    assert.equal(captured.title, 'Blender');
+    assert.equal(logic.resolveWindowTarget(captured, [row]), null);
+});
+test('incomplete window identity never produces an actionable search result', () => {
+    const rows = [{id:'a'}, {id:'b',title:'Blender'}, {id:'c',title:42,appId:'blender'}, {id:'d',title:'',appId:''}];
+    assert.deepEqual(ids(logic.windowMatches(rows,'')), ['d']);
+    assert.equal(logic.sameWindowTarget(rows[0],rows[0]), false);
+    assert.equal(logic.captureWindowTarget(rows[0]), null);
+    assert.equal(logic.resolveWindowTarget(rows[0],rows), null);
+});
+
+test('closed navigation indexes omit unused recovery data but preserve direct ranks', () => {
+    for (const [entries, lean] of [[logic.settingPages, logic.settingIndex],
+                                   [logic.filePlaces, logic.filePlaceIndex]]) {
+        const full = logic.buildIndex(entries);
+        const queries = new Set(['', 'missing', 'ㄱㄲ', 'ㄹㅑㄱㄷ래ㅌ', 'ＦＯＮＴ']);
+        for (const entry of entries)
+            for (const term of [entry.name, ...entry.keywords]) {
+                queries.add(term);
+                queries.add(term.slice(0, 3));
+            }
+        assert.ok(lean.every(record => !record.keyboardName && !record.compactName
+            && !record.acronym && !record.koreanName && !record.koreanWords.length
+            && !record.latinWords.length));
+        for (const query of queries) {
+            const project = rows => Array.from(rows, row => [row.entry.id, row.tier]);
+            assert.deepEqual(project(logic.ranked(lean, query, '', false)),
+                             project(logic.ranked(full, query, '', false)), query);
+        }
+    }
+    assert.equal(logic.buildIndex([{id:'k',name:'블렌더'}])[0].keyboardName, 'qmffpsej');
+});
+
+test('bounded setting suggestions preserve ranking, features and destination deduplication', () => {
+    const queries = new Set(['', '설정: 밝기', 'ㄱ ㄲ', 'ㅅㅅ', '화면', 'ＦＯＮＴ', '없는검색']);
+    for (const entry of logic.settingPages)
+        for (const term of [entry.name, ...entry.keywords, ...(entry.aliases || [])]) {
+            queries.add(term);
+            queries.add(term.slice(0, 3));
+        }
+    const features = Object.fromEntries(logic.settingPages.filter(e => e.feature).map(e => [e.feature,true]));
+    features.modules = Array.from(logic.inputSettingModules);
+    const full = logic.buildIndex(logic.settingPages);
+    // Reference the previous exhaustive predicate and destination pipeline.
+    function oldPredicate(entry, query, tier) {
+        const terms = [entry.name].concat(entry.keywords).map(logic.normalized);
+        if (terms.includes(query)) return true;
+        if (logic.isInitialsQuery(query)) {
+            const compact = query.replace(/\s+/g, '');
+            return compact.length >= 2 && (tier === 4 || (entry.aliases || []).some(
+                alias => logic.initials(logic.normalized(alias)).includes(compact)));
+        }
+        const starts = text => {
+            const words = text.split(/[\s\-_.·]+/).filter(Boolean);
+            return words.length > 0 && words.every(word => terms.some(term =>
+                (' ' + term.replace(/[\s\-_.·]+/g, ' ')).includes(' ' + word)));
+        };
+        if (query.length >= (/^[\x00-\x7f]*$/.test(query) ? 3 : 2) && starts(query)) return true;
+        const keys = logic.keyboardText(query);
+        return keys.length >= 3 && starts(keys);
+    }
+    function key(entry) {
+        return logic.destinationKey(entry.page, entry.section, logic.settingFocusTarget(entry));
+    }
+    function reference(text, available, taken) {
+        const query = logic.normalized(text).slice(0,120);
+        if (!query || logic.settingQuery(text) !== null) return [];
+        const listed = Array.from(taken || []);
+        return logic.ranked(full, query, '', false)
+            .filter(row => logic.settingAllowed(row.entry, available) && oldPredicate(row.entry, query, row.tier))
+            .map(row => row.entry).filter(entry => {
+                const destination = key(entry);
+                if (listed.includes(destination)) return false;
+                listed.push(destination);
+                return true;
+            }).slice(0,2);
+    }
+    for (const query of queries)
+        for (const available of [{}, features, {brightness:true, standalone:true}]) {
+            const first = reference(query, available, []);
+            const taken = first.length ? {0:key(first[0]), length:1} : {length:0};
+            for (const exclude of [[], taken]) {
+                const actual = logic.settingSuggestions(query, available, exclude);
+                const expected = reference(query, available, exclude);
+                assert.deepEqual(Array.from(actual, e => e.id), Array.from(expected, e => e.id), query);
+                for (let i=0;i<actual.length;i++) assert.equal(actual[i], expected[i]);
+            }
+        }
 });

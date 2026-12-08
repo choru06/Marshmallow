@@ -377,13 +377,13 @@ ColumnLayout {
     //   words ("날씨 정보"), or a prefix of three characters or more ("cal").
     // A one-syllable keyword ("비", "눈", "창", "색") counts only as the whole word:
     // "비디오" or "창원" are not about the weather or windows.
-    function activateWindowResult(row, monitor, epoch, query) {
+    function activateWindowResult(target, monitor, epoch, query) {
         // Do not activate an old result after a query, session or title change.
         if (!windowSearching || windowQuery !== query || stateModel.page !== "apps"
                 || !windowSearchReady || windowSearchBusy || windowMonitor !== monitor
                 || monitor.observedEpoch !== epoch) return false;
-        const current = Array.from(monitor.windows || []).find(candidate => candidate.id === row.id);
-        if (!Logic.sameWindowTarget(row, current)) return false;
+        const current = Logic.resolveWindowTarget(target, Array.from(monitor.windows || []));
+        if (!current) return false;
         if (!monitor.windowAction("activate", current.id, stateModel)) {
             if (typeof stateModel.showNotice === "function")
                 stateModel.showNotice("창 전환을 시작할 수 없습니다. 다시 시도하세요.");
@@ -398,12 +398,15 @@ ColumnLayout {
             const monitor = windowMonitor;
             const epoch = monitor.observedEpoch;
             const query = windowQuery;
-            return Logic.windowMatches(monitor.windows, query).map(row => ({
-                label: row.title || row.appId || qsTr("제목 없는 창"),
-                hint: row.appId || "",
-                symbol: "preferences-system-windows", exact: true, windowResult: true,
-                run: () => library.activateWindowResult(row, monitor, epoch, query)
-            }));
+            return Logic.windowMatches(monitor.windows, query).map(row => {
+                const target = Logic.captureWindowTarget(row);
+                return {
+                    label: target.title || target.appId || qsTr("제목 없는 창"),
+                    hint: target.appId || "",
+                    symbol: "preferences-system-windows", exact: true, windowResult: true,
+                    run: () => library.activateWindowResult(target, monitor, epoch, query)
+                };
+            });
         }
         if (settingsSearching) return Logic.settingMatches(settingQuery, settingFeatures).map(settingAction);
         if (folderQuery !== null) {

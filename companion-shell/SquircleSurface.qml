@@ -10,18 +10,26 @@ Item {
     property color stroke: "transparent"
     property real strokeWidth: 0
     property real radius: 18
-    readonly property real inset: strokeWidth / 2
-    readonly property real r: Math.max(0, Math.min(radius, (width - strokeWidth) / 2, (height - strokeWidth) / 2))
+    // Keep the outline inside the available geometry even during a collapse.
+    function safeStroke(requested, w, h) {
+        return Number.isFinite(requested) && Number.isFinite(w) && Number.isFinite(h)
+            ? Math.max(0, Math.min(requested, w, h)) : 0;
+    }
+    readonly property real effectiveStroke: safeStroke(strokeWidth, width, height)
+    readonly property real inset: effectiveStroke / 2
+    readonly property real r: Number.isFinite(radius) ? Math.max(0, Math.min(radius, (width - effectiveStroke) / 2, (height - effectiveStroke) / 2)) : 0
     readonly property real edgeLeft: inset
     readonly property real edgeRight: width - inset
     readonly property real edgeTop: inset
     readonly property real edgeBottom: height - inset
     Shape {
         anchors.fill: parent
+        visible: surface.width > 0 && surface.height > 0
+        Accessible.ignored: true
         ShapePath {
             fillColor: surface.color
-            strokeColor: surface.stroke
-            strokeWidth: surface.strokeWidth
+            strokeColor: surface.effectiveStroke > 0 ? surface.stroke : "transparent"
+            strokeWidth: surface.effectiveStroke > 0 ? surface.effectiveStroke : -1
             startX: surface.edgeLeft + surface.r; startY: surface.edgeTop
             PathLine { x: surface.edgeRight - surface.r; y: surface.edgeTop }
             PathCubic {

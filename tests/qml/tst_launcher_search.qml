@@ -293,6 +293,44 @@ Item {
             compare(model.page, "");
             compare(Quickshell.testLastLaunch, "");
         }
+        function test_window_search_revalidates_duplicate_ids_at_activation() {
+            model.standaloneMonitor = true;
+            model.taskMonitor = standalone;
+            const row = {id:"one", appId:"firefox", title:"First"};
+            standalone.windows = [row, {id:"two", appId:"firefox", title:"Second"}];
+            search.text = "window: first";
+            tryCompare(launcher, "enterTarget", "action");
+            const stale = launcher.actions[0];
+
+            standalone.windows = [row, {id:"one", appId:"editor", title:"Unrelated"}];
+            tryVerify(() => launcher.actions.length === 0);
+            verify(!stale.run());
+            search.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(standalone.requests.length, 0);
+            compare(model.page, "apps");
+            compare(Quickshell.testLastLaunch, "");
+        }
+        function test_window_search_captures_title_before_a_row_mutates() {
+            model.standaloneMonitor = true;
+            model.taskMonitor = standalone;
+            standalone.windows = [{id:"one", appId:"firefox", title:"First", output:"DP-1"}];
+            search.text = "window:";
+            tryCompare(launcher, "enterTarget", "action");
+            const stale = launcher.actions[0];
+            const live = standalone.windows[0];
+            live.title = "Replacement";
+            verify(!stale.run());
+            compare(standalone.requests.length, 0);
+            compare(model.page, "apps");
+
+            standalone.windows = [live];
+            tryVerify(() => launcher.actions[0].label === "Replacement");
+            const current = launcher.actions[0];
+            live.output = "HDMI-1";
+            verify(current.run());
+            compare(standalone.requests, [["activate", "one"]]);
+        }
         function test_window_search_rejects_stale_busy_and_unsupported_results() {
             launcher.searchScope = "";
             model.standaloneMode = true;

@@ -6,9 +6,14 @@
 // `pageSize` of them in a grid of `columns`. Moving past a page edge lands on
 // the neighbouring page, so the keyboard reaches every pin without the pager.
 // Returns -1 when the key does not move (first or last pin, unknown key).
-function target(move, index, count, pageSize, columns) {
-    if (!(count > 0) || !(pageSize > 0) || !(index >= 0) || index >= count) return -1;
-    const cols = Math.max(1, Math.min(Math.floor(columns) || 1, pageSize));
+function target(move, index, count, pageSize, columns, mirrored) {
+    if (![index, count, pageSize].every(Number.isSafeInteger) || count <= 0 || pageSize <= 0 || index < 0 || index >= count) return -1;
+    // The model order is logical; horizontal keys follow physical direction.
+    if (mirrored === true) {
+        if (move === "left") move = "right";
+        else if (move === "right") move = "left";
+    }
+    const cols = Math.max(1, Math.min(Number.isFinite(columns) ? Math.floor(columns) || 1 : 1, pageSize));
     const page = Math.floor(index / pageSize);
     const start = page * pageSize;
     const length = Math.min(pageSize, count - start);

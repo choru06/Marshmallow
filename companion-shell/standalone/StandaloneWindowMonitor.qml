@@ -32,7 +32,7 @@ QtObject {
     readonly property var appCounts: appCountMap
     // Apps with a window asking for attention, for the app bar.
     readonly property var attentionIds: attentionIdRows
-    readonly property var windows: ready ? snapshot.windows.map(row => Object.assign({}, row, {output: row.output || Logic.outputForGeometry(row.geometry, Quickshell.screens)})) : []
+    readonly property var windows: ready ? Logic.windowsWithOutputs(snapshot.windows, Array.from(Quickshell.screens)) : []
     readonly property var capabilities: ready ? snapshot.capabilities : []
     property var workspaceRows: []
     property var displayRows: []
