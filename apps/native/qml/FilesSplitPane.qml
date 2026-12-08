@@ -90,14 +90,16 @@ MallowCard {
                 onTextEdited: if (!inputMethodComposing) pane.refilter()
                 onInputMethodComposingChanged: if (!inputMethodComposing) pane.refilter()
                 function focusResults() {
-                    if (inputMethodComposing || entries.count === 0) return false
+                    if (!pane.available || pane.composing || entries.count === 0) return false
                     if (entries.currentIndex < 0) entries.currentIndex = 0
+                    entries.cancelFlick()
+                    entries.positionViewAtIndex(entries.currentIndex, ListView.Contain)
                     entries.forceActiveFocus(Qt.TabFocusReason)
                     return true
                 }
                 onAccepted: focusResults()
                 Keys.onDownPressed: event => {
-                    event.accepted = event.modifiers === Qt.NoModifier && focusResults()
+                    event.accepted = (event.modifiers & ~Qt.KeypadModifier) === Qt.NoModifier && focusResults()
                 }
             }
             MallowButton {
@@ -150,6 +152,32 @@ MallowCard {
             enabled: pane.available
             spacing: 4
             Accessible.name: qsTr("다른 폴더의 파일 및 폴더")
+            Accessible.description: qsTr("방향키, Home, End, Page Up, Page Down으로 이동합니다. 검색 중에는 Esc로 검색창에 돌아갑니다.")
+            Keys.onPressed: event => {
+                event.accepted = false
+                if (!pane.available || pane.composing
+                        || (event.modifiers & ~Qt.KeypadModifier) !== Qt.NoModifier) return
+                if (event.key === Qt.Key_Escape && splitSearch.text.length) {
+                    splitSearch.forceActiveFocus(Qt.TabFocusReason)
+                    splitSearch.selectAll()
+                    event.accepted = true
+                    return
+                }
+                if (count === 0) return
+                let target
+                if (event.key === Qt.Key_Home) target = 0
+                else if (event.key === Qt.Key_End) target = count - 1
+                else if (event.key === Qt.Key_PageUp || event.key === Qt.Key_PageDown) {
+                    const rowHeight = currentItem ? currentItem.height : pane.theme.target
+                    const page = Math.max(1, Math.floor((height + spacing) / (rowHeight + spacing)))
+                    const offset = event.key === Qt.Key_PageDown ? page : -page
+                    target = currentIndex < 0 ? 0 : Math.max(0, Math.min(count - 1, currentIndex + offset))
+                } else return
+                cancelFlick()
+                currentIndex = target
+                positionViewAtIndex(target, ListView.Contain)
+                event.accepted = true
+            }
             Keys.onReturnPressed: if (currentItem && pane.available) pane.host.activateSplit(currentItem.modelData.path)
             Keys.onEnterPressed: if (currentItem && pane.available) pane.host.activateSplit(currentItem.modelData.path)
             Keys.onSpacePressed: if (currentItem && pane.available) pane.host.activateSplit(currentItem.modelData.path)
