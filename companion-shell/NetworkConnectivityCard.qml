@@ -50,6 +50,26 @@ ColumnLayout {
         }
     }
 
+    function connectivityAdvice(state) {
+        switch (state) {
+        case "portal": return qsTr("공용 Wi-Fi 등에서 요구하는 네트워크 로그인 화면을 확인하세요.");
+        case "limited": return qsTr("기본 경로와 공유기의 인터넷 연결을 확인하세요.");
+        case "none": return qsTr("랜선이나 Wi-Fi 연결, 활성 장치의 IP 주소를 확인하세요.");
+        case "unavailable": return qsTr("NetworkManager가 설치된 환경에서 인터넷 검사를 사용할 수 있습니다.");
+        case "unknown": return qsTr("NetworkManager의 연결 검사 설정을 확인하거나 다시 시도하세요.");
+        default: return "";
+        }
+    }
+
+    function resolutionAdvice(state) {
+        switch (state) {
+        case "unresolved": return qsTr("위의 DNS 주소와 시스템 리졸버 설정을 확인하세요.");
+        case "unknown": return qsTr("이름 해석 검사 결과가 불확실합니다. 잠시 후 다시 시도하세요.");
+        case "unavailable": return qsTr("시스템 이름 해석 도구(getent)가 필요합니다.");
+        default: return "";
+        }
+    }
+
     function startCheck() {
         if (!requested || request.running) return false;
         reset();
@@ -103,9 +123,21 @@ ColumnLayout {
     }
     ToolLabel {
         theme: card.theme
+        objectName: "networkConnectivityAdvice"
+        visible: text !== ""
+        text: card.snapshot === null ? "" : card.connectivityAdvice(card.snapshot.connectivity)
+    }
+    ToolLabel {
+        theme: card.theme
         objectName: "networkResolutionStatus"
         visible: card.snapshot !== null
         text: card.snapshot === null ? "" : card.resolutionLabel(card.snapshot.resolution)
+    }
+    ToolLabel {
+        theme: card.theme
+        objectName: "networkResolutionAdvice"
+        visible: text !== ""
+        text: card.snapshot === null ? "" : card.resolutionAdvice(card.snapshot.resolution)
     }
     ToolLabel {
         theme: card.theme
