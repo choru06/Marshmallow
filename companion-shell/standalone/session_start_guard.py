@@ -128,6 +128,15 @@ def record_outcome(failures, start, end, code, interrupted):
     return (recent(failures, end) + [end])[-LIMIT:]
 
 
+def _unique_fields(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError('duplicate startup failure record field')
+        result[key] = value
+    return result
+
+
 def _load(directory, now):
     try:
         fd = os.open('state.json', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=directory)
@@ -141,7 +150,7 @@ def _load(directory, now):
         raw = stream.read(MAX_RECORD + 1)
     if len(raw) > MAX_RECORD:
         raise ValueError('oversized startup failure record')
-    value = json.loads(raw)
+    value = json.loads(raw, object_pairs_hook=_unique_fields)
     if not isinstance(value, dict) or type(value.get('version')) is not int:
         raise ValueError('invalid startup failure record')
     if value['version'] == 1 and set(value) == {'version', 'failures'}:

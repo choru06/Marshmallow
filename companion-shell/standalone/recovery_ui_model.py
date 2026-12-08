@@ -19,7 +19,13 @@ class RecoverySession:
         try:
             if session_key(self.display) != self.key:
                 return 'unavailable', None
-            return status(self.runtime, self.key)
+            result = status(self.runtime, self.key)
+            # The compositor may have replaced its socket while the guard
+            # read the old session's startup history. Do not publish that
+            # history or authorize retry for a retired session.
+            if session_key(self.display) != self.key:
+                return 'unavailable', None
+            return result
         except (OSError, ValueError, OverflowError):
             return 'unavailable', None
 
