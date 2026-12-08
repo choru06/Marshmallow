@@ -107,6 +107,18 @@ class ReaderHost(AppHost):
                 pass
         return dict(ok=False, rows=[], total=0, offset=0, pageSize=PAGE_SIZE)
 
+    @Slot(str, str, str, bool, bool, result='QVariantMap')
+    def readerMatchingUnread(self, feed, mode, query, body_search, oldest):
+        if self._store is not None:
+            try:
+                ids, limited = self._store.matching_unread_ids(feed, mode, query, body_search, oldest)
+                if not ids and not self.readerBusy:
+                    self._message('조건에 맞는 읽지 않은 기사가 없습니다.')
+                return dict(ok=True, ids=ids, limited=limited)
+            except (ValueError, sqlite3.Error):
+                self._message('읽지 않은 기사 목록을 확인하지 못했습니다.')
+        return dict(ok=False, ids=[], limited=False)
+
     @Slot('QVariantList', result=bool)
     def markReaderBatch(self, ids):
         if self._store is None:

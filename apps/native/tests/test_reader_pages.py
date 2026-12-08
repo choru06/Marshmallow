@@ -44,6 +44,32 @@ class ReaderPageTests(unittest.TestCase):
         self.assertEqual(self.store.article_page(feed, mode='starred', offset=100),
                          dict(rows=[], total=0, offset=0, pageSize=100))
 
+    def test_matching_unread_snapshot_honors_filters_and_caps_at_500(self):
+        first, _, _ = self.fill(feeds=3, count=400)
+        for oldest, order in ((False, 'DESC'), (True, 'ASC')):
+            expected = [row[0] for row in self.store.db.execute(
+                f'SELECT id FROM articles WHERE body=? ORDER BY seen {order},id', ('한글',))]
+            self.assertEqual(len(expected), 600)
+            ids, limited = self.store.matching_unread_ids(query='한글', body_search=True, oldest=oldest)
+            self.assertTrue(limited)
+            self.assertEqual(ids, expected[:500])
+
+        matching_feed = self.store.article_page(first, query='한글', body_search=True)['rows']
+        keep, already_read = (row['id'] for row in matching_feed[:2])
+        self.store.flag(keep, 'starred', True)
+        self.store.flag(already_read, 'starred', True)
+        self.store.flag(already_read, 'unread', False)
+        self.assertEqual(self.store.matching_unread_ids(first, mode='starred', query='한글', body_search=True),
+                         ([keep], False))
+        for feed, mode, search in ((first, 'all', '한글'), (first, 'starred', 'plain')):
+            self.assertEqual(self.store.matching_unread_ids(feed, mode=mode, query=search), ([], False))
+
+        ids, limited = self.store.matching_unread_ids(mode='unread', query='한글', body_search=True)
+        self.assertTrue(limited)
+        self.assertEqual(self.store.mark_read_batch(ids), 500)
+        self.assertEqual(self.store.article_page(mode='unread', query='한글', body_search=True)['total'], 99)
+        self.assertTrue(self.store.detail(already_read)['starred'])
+
     def test_count_and_page_same_read_snapshot(self):
         self.store.db.execute('PRAGMA journal_mode=WAL')
         feed = self.fill(feeds=1, count=1)[0]

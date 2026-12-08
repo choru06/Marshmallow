@@ -582,6 +582,76 @@ class QmlTests(unittest.TestCase):
             self.assertEqual(self.item("readerRows").property("count"), 0)
             self.assertFalse(self.warnings, self.warnings)
 
+    def test_reader_matching_batch_pins_ids_across_pages_and_invalidates_changed_search(self):
+        from apps.native.reader_core import ReaderStore
+
+        def article(key, title):
+            return dict(key=key, title=title, link="", body="", published="")
+
+        def search(text):
+            self.item("readerSearch").setProperty("text", text)
+            QTest.qWait(200)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "private" / "feeds.sqlite3"
+            url = "https://example.org/feed"
+            other = ReaderStore(path)
+            self.addCleanup(other.close)
+            other.merge(url, "Feed", [article(str(i), f"Matching {i}") for i in range(125)]
+                        + [article("excluded", "Excluded")])
+            starred = other.article_page(query="Matching")["rows"][0]["id"]
+            other.flag(starred, "starred", True)
+            self.load("reader", reader_path=path)
+            self.window.resize(1060, 760)
+            QTest.qWait(80)
+            self.shortcut(Qt.Key.Key_F)
+            self.assertTrue(self.item("readerSearch").hasActiveFocus())
+            for char in "matching":
+                QTest.keyClick(self.window, getattr(Qt.Key, f"Key_{char.upper()}"))
+            QTest.qWait(200)
+            self.assertEqual(self.window.property("pageTotal"), 125)
+            self.assertEqual(self.item("readerRows").property("count"), 100)
+            self.click("readerRow0")
+            self.assertEqual(self.window.property("selectedId"), starred)
+            search("Matching 0")
+            self.assertEqual(self.window.property("selectedId"), starred)
+            search("Excluded")
+            self.assertEqual(self.window.property("selectedId"), "")
+            search("Matching")
+            self.click("readerNextPage")
+            self.assertEqual(self.window.property("pageOffset"), 100)
+
+            self.click("readerMarkMatching")
+            self.assertIn("125", self.item("mallowDialogMessage").property("text"))
+            search("Excluded")
+            self.assertFalse(self.window.property("readerDialogVisible"))
+            self.assertEqual(other.article_page(mode="unread")["total"], 126)
+
+            search("Matching")
+            self.click("readerNextPage")
+            self.click("readerMarkMatching")
+            self.assertTrue(self.item("cancelButton").hasActiveFocus())
+            QTest.keyClick(self.window, Qt.Key.Key_Escape)
+            QTest.qWait(80)
+            self.assertFalse(self.window.property("readerDialogVisible"))
+            self.assertEqual(other.article_page(mode="unread")["total"], 126)
+
+            self.click("readerMarkMatching")
+            self.assertIn("125", self.item("mallowDialogMessage").property("text"))
+            other.merge(url, "Feed", [article("late", "Matching late")], existing=True)
+            self.host.reloadReader()
+            self.assertIn("125", self.item("mallowDialogMessage").property("text"))
+            self.click("confirmButton")
+            self.assertEqual(other.article_page(mode="unread")["total"], 2)
+            self.assertEqual(other.article_page(mode="unread", query="Matching")["rows"][0]["title"],
+                             "Matching late")
+            self.assertTrue(other.detail(starred)["starred"])
+            self.assertFalse(other.detail(starred)["unread"])
+            self.assertEqual(self.window.property("pageOffset"), 100)
+            self.click("readerPreviousPage")
+            self.assertEqual(self.item("readerRows").property("count"), 100)
+            self.assertFalse(self.warnings, self.warnings)
+
     def test_reader_batch_failure_and_stop(self):
         from threading import Event
         from PySide6.QtCore import QUrl
