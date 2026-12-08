@@ -67,6 +67,7 @@ class History:
     def __init__(self, clock):
         self.clock = clock
         self.deadline = None
+        self.generation = 0
         self.items = []
 
     def begin(self):
@@ -83,9 +84,21 @@ class History:
     def clear(self):
         self.items.clear()
         self.deadline = None
+        self.generation += 1
 
-    def add(self, kind, data):
+    def _check_generation(self, generation):
+        now = self.clock()
+        if self.deadline is not None and now >= self.deadline:
+            self.clear()
+        if generation != self.generation:
+            raise ValueError('session-expired')
+        return now
+
+    def add(self, kind, data, *, expected_generation=None):
         self.expire()
+        generation = self.generation if expected_generation is None else expected_generation
+        if generation != self.generation:
+            raise ValueError('session-expired')
         if type(data) is not bytes or not data or kind not in ('text', 'image'):
             raise ValueError('invalid-data')
         if kind == 'text':
@@ -96,6 +109,7 @@ class History:
         digest = hashlib.sha256(data).digest()
         old = next((e for e in self.items if e.kind == kind and e.digest == digest and e.data == data), None)
         if old is not None:
+            self._check_generation(generation)
             self.items.remove(old)
             self.items.insert(0, old)
             return old.id
@@ -106,8 +120,12 @@ class History:
             if index is None:
                 raise ValueError('history-full')
             size -= len(keep.pop(index).data)
-        self.begin()
         entry = Entry(uuid.uuid4().hex, kind, data, digest)
+        # Planning may span suspend or the session boundary. Never publish
+        # the saved list after clear/expiry, including pinned private items.
+        now = self._check_generation(generation)
+        if self.deadline is None:
+            self.deadline = now + SESSION_SECONDS
         self.items = [entry] + keep
         return entry.id
 

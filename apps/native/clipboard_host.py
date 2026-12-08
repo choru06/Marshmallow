@@ -42,10 +42,13 @@ class ClipboardHost(AppHost):
 
     def _expire(self):
         if self._history.expire():
-            self._timer.stop()
-            self._message('15분 보존 시간이 끝나 기록을 모두 지웠습니다.')
-            self.historyCleared.emit()
-            self.historyChanged.emit()
+            self._notify_expired()
+
+    def _notify_expired(self):
+        self._timer.stop()
+        self._message('15분 보존 시간이 끝나 기록을 모두 지웠습니다.')
+        self.historyCleared.emit()
+        self.historyChanged.emit()
 
     def _tick(self):
         self._expire()
@@ -90,6 +93,7 @@ class ClipboardHost(AppHost):
     def _capture(self):
         self._expire()
         deadline = self._history.deadline
+        generation = self._history.generation
         try:
             mime = self._clipboard.mimeData()
             if mime is None or sensitive(mime.formats()):
@@ -127,12 +131,18 @@ class ClipboardHost(AppHost):
                 kind, data = 'text', text.encode('utf-8')
             else:
                 raise ValueError('unsupported')
-            # If acquisition ran past the session deadline, do not resurrect it.
-            if deadline is not None and self._history.clock() >= deadline:
-                self._expire()
+            # A clipboard provider can reenter the event loop while acquiring
+            # data. An explicit clear or expiry retires the pending capture.
+            self._expire()
+            if generation != self._history.generation:
                 return ''
-            entry_id = self._history.add(kind, data)
+            entry_id = self._history.add(kind, data, expected_generation=generation)
         except (ValueError, RuntimeError, OverflowError) as error:
+            if str(error) == 'session-expired':
+                # The model may have expired during hashing or ID allocation.
+                if deadline is not None and self._history.deadline is None:
+                    self._notify_expired()
+                return ''
             messages = {'sensitive': '민감 정보 표시가 있는 클립보드는 가져오지 않습니다.',
                         'unsupported': '일반 텍스트 또는 이미지만 가져올 수 있습니다. 파일 목록은 제외합니다.',
                         'image-limit': '이미지는 최대 2048px, PNG 1MiB까지 보관합니다.',
