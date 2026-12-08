@@ -205,15 +205,20 @@ mod tests {
             utils::SERIAL_COUNTER,
         };
 
-        let file = ConfigFile::new("drag_snap = false\n[keyboard]\nlayout = 'us'\n\
+        let file = ConfigFile::new("drag_snap = false\n[keyboard]\nlayout = 'de'\n\
             repeat_rate = 37\nrepeat_delay = 450");
         let mut server = TestServer::new();
+        // Empty XKB layout defaults to US on many systems. Establish a
+        // concrete starting layout so this test requires a real keymap change.
+        let initial = config::parse("[keyboard]\nlayout = 'us'").unwrap();
+        server.state.apply_config(initial).expect("initial US keymap");
         let mut client = server.connect();
         let window = server.window(&mut client, 120, 80);
         assert_eq!(client.data.keyboard_focus.as_ref(), Some(&window.surface));
         let previous = server.state.config.clone();
         let previous_repeat = client.data.keyboard_repeat;
         let previous_keymaps = client.data.keymap_events;
+        assert!(previous_keymaps > 0, "client must receive the initial keymap");
         let keyboard = server.state.seat.get_keyboard().unwrap();
         let keycode = Keycode::new(38); // evdev KEY_A plus the XKB offset.
         let _ = keyboard.input(&mut server.state, keycode, KeyState::Pressed,
@@ -247,7 +252,7 @@ mod tests {
         assert!(keyboard.pressed_keys().is_empty());
         assert_eq!(client.data.keyboard_keys.len(), 2);
         assert!(!server.state.config.drag_snap);
-        assert_eq!(server.state.config.keyboard.layout, "us");
+        assert_eq!(server.state.config.keyboard.layout, "de");
         assert_eq!(client.data.keyboard_repeat, Some((37, 450)));
         assert!(client.data.keymap_events > previous_keymaps);
     }
