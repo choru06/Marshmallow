@@ -8,12 +8,12 @@ from .files_preview import (read_preview, channel_png, image_preview_info,
                             MAX_PREVIEW_EDGE, MAX_FULL_PIXELS, MAX_JPEG_EDGE,
                             preview_dimensions_allowed, jpeg_single_scan_dimensions)
 
-from .files_png_preview import png_dimensions, stream_png_preview
+from .files_png_preview import png_dimensions, progressive_png_preview
 
 MAX_EDGE = MAX_PREVIEW_EDGE
 
 
-def load_preview(path, expected):
+def load_preview(path, expected, *, publish=None, cancelled=None):
     result = read_preview(path, expected)
     if result['kind'] == 'text':
         return result
@@ -23,14 +23,19 @@ def load_preview(path, expected):
     if image_format == 'png':
         original_width, original_height = png_dimensions(data)
         if original_width * original_height > MAX_FULL_PIXELS:
-            encoded, width, height, alpha = stream_png_preview(data, sampling='box')
+            def image_result(decoded, sampling):
+                encoded, width, height, alpha = decoded
+                info = image_preview_info(original_width, original_height, width, height,
+                                          file_bytes, image_format, alpha, streamed_png=True)
+                info['sampling'] = sampling
+                return {'kind': 'image', 'width': original_width, 'height': original_height,
+                        'imageInfo': info,
+                        'source': 'data:image/png;base64,' + base64.b64encode(encoded).decode('ascii')}
+
+            fast_callback = (lambda decoded: publish(image_result(decoded, 'nearest'))) if publish is not None else None
+            decoded = progressive_png_preview(data, publish=fast_callback, cancelled=cancelled)
             del data
-            info = image_preview_info(original_width, original_height, width, height,
-                                      file_bytes, image_format, alpha, streamed_png=True)
-            info['sampling'] = 'box'
-            return {'kind': 'image', 'width': original_width, 'height': original_height,
-                    'imageInfo': info,
-                    'source': 'data:image/png;base64,' + base64.b64encode(encoded).decode('ascii')}
+            return image_result(decoded, 'box')
     raw = QByteArray(data)
     buffer = QBuffer(raw)
     if not buffer.open(QIODevice.OpenModeFlag.ReadOnly):
