@@ -5,14 +5,17 @@
 use std::cell::RefCell;
 
 use smithay::{
-    desktop::{layer_map_for_output, space::SpaceElement, Space, Window, WindowSurfaceType},
+    desktop::{
+        find_popup_root_surface, layer_map_for_output, space::SpaceElement, Space, Window,
+        WindowSurfaceType,
+    },
     reexports::{
         wayland_protocols::xdg::shell::server::xdg_toplevel,
         wayland_server::{protocol::wl_surface::WlSurface, Resource},
     },
     utils::{Logical, Point, Rectangle, SERIAL_COUNTER},
     wayland::{
-        compositor::with_states,
+        compositor::{get_parent, with_states},
         foreign_toplevel_list::ForeignToplevelHandle,
         keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitorSeat,
         seat::WaylandFocus,
@@ -31,7 +34,7 @@ use crate::{
         focus::{choose_focus, directional_focus, FocusDirection, FocusInputs, FocusTarget, Interactivity, LayerCandidate, LayerLevel},
         geometry::{drag_snap_target, drag_zone_target, fit_size, floating_anchor_origin, keep_reachable, place_new_window, smart_dialog_origin, smart_place_new_window, snap_rect, FloatingAnchor, PlacementMemory, SizeLimits, SnapSide, SMART_PLACEMENT_LIMIT},
         keyboard_geometry::{nudge, preset_geometry},
-        batch_layout::{layout_zones, BatchLayout, MAX_BATCH_WINDOWS},
+        batch_layout::{assign_zones, BatchLayout, MAX_BATCH_WINDOWS},
         stack::{raise_suffix_start, DesktopChange, WorkspaceTarget},
     },
 };
@@ -273,8 +276,27 @@ impl State {
         self.update_focus_after_window_lifecycle();
     }
 
+    /// Resolves ownership by surface tree, including popups and subsurfaces.
+    pub(crate) fn surface_belongs_to_root(&self, candidate: &WlSurface, root: &WlSurface) -> bool {
+        let mut surface = candidate.clone();
+        while let Some(parent) = get_parent(&surface) {
+            surface = parent;
+        }
+        surface == *root
+            || self.popups.find_popup(&surface)
+                .and_then(|popup| find_popup_root_surface(&popup).ok())
+                .as_ref() == Some(root)
+    }
+
+    fn cancel_window_touch(&mut self, window: &Window) {
+        if let Some(surface) = window.wl_surface() {
+            self.cancel_touch_on_hidden_root(&surface);
+        }
+    }
+
     /// The client removed its buffer; it may map again later.
     pub fn unmap_window(&mut self, window: &Window) {
+        self.cancel_window_touch(window);
         self.snap_groups.detach(window);
         self.clear_snap_assist_for(window);
         crate::grabs::clear_resize_tracking(window);
@@ -300,6 +322,9 @@ impl State {
     }
 
     pub fn remove_window(&mut self, window: &Window) {
+        if let Some(surface) = window.wl_surface() {
+            self.cancel_touch_on_removed_root(&surface);
+        }
         self.snap_groups.detach(window);
         self.clear_snap_assist_for(window);
         crate::grabs::clear_resize_tracking(window);
@@ -382,6 +407,10 @@ impl State {
 
     /// Hide a window in Space without changing its stack/minimized state.
     fn hide_workspace_window(&mut self, window: &Window) {
+        // Move-and-follow remaps the moved window in the same transaction.
+        if !self.stack.is_visible(window) {
+            self.cancel_window_touch(window);
+        }
         crate::grabs::clear_resize_tracking(window);
         if let Some(location) = self.space.element_location(window) {
             with_extra(window, |extra| extra.minimized_at = Some(location));
@@ -890,12 +919,11 @@ impl State {
         let mut windows: Vec<_> = self.stack.visible_bottom_to_top().rev()
             .take(MAX_BATCH_WINDOWS + 1).cloned().collect();
         let area = self.usable_area();
-        let sides = layout_zones(layout, windows.len(), area)?;
         let index = windows.iter().position(|window| window == &focused)?;
         let focused = windows.remove(index);
         windows.insert(0, focused);
 
-        for (window, &side) in windows.iter().zip(&sides) {
+        for window in &windows {
             let toplevel = window.toplevel()?;
             if !toplevel.wl_surface().is_alive() || toplevel.parent().is_some()
                 || self.space.element_geometry(window).is_none()
@@ -905,8 +933,9 @@ impl State {
             {
                 return None;
             }
-            snap_rect(area, side, window_size_limits(window))?;
         }
+        let limits: Vec<_> = windows.iter().map(window_size_limits).collect();
+        let sides = assign_zones(layout, area, &limits)?;
         Some(windows.into_iter().zip(sides).collect())
     }
 
@@ -1199,6 +1228,7 @@ impl State {
         match self.stack.toggle_desktop() {
             DesktopChange::Hidden(windows) => {
                 for window in windows {
+                    self.cancel_window_touch(&window);
                     let location = self.space.element_location(&window);
                     with_extra(&window, |extra| extra.minimized_at = location);
                     self.space.unmap_elem(&window);
