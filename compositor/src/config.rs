@@ -108,6 +108,8 @@ pub struct Config {
     pub auto_snap_assist: bool,
     /// Explicitly opt in to saving one app-ID-only snap group on disk.
     pub snap_group_session: bool,
+    /// Permit explicit profile operations from non-sandboxed Wayland clients.
+    pub snap_group_control: bool,
     pub snap_group_profiles: BTreeSet<String>,
     /// Trusted, profile-scoped application argv; never read from snapshots.
     pub snap_group_launch: BTreeMap<String, BTreeMap<String, Vec<String>>>,
@@ -128,6 +130,7 @@ impl Default for Config {
             drag_snap: true,
             auto_snap_assist: false,
             snap_group_session: false,
+            snap_group_control: false,
             snap_group_profiles: BTreeSet::new(),
             snap_group_launch: BTreeMap::new(),
             drag_snap_zones: false,
@@ -170,6 +173,8 @@ struct RawConfig {
     auto_snap_assist: bool,
     #[serde(default)]
     snap_group_session: bool,
+    #[serde(default)]
+    snap_group_control: bool,
     #[serde(default)]
     snap_group_profiles: Vec<String>,
     #[serde(default)]
@@ -275,6 +280,7 @@ pub fn parse(text: &str) -> Result<Config, ConfigError> {
         drag_snap: raw.drag_snap,
         auto_snap_assist: raw.auto_snap_assist,
         snap_group_session: raw.snap_group_session,
+        snap_group_control: raw.snap_group_control,
         snap_group_profiles: profiles,
         snap_group_launch: raw.snap_group_launch,
         drag_snap_zones: raw.drag_snap_zones,

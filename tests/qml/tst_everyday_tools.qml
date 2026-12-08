@@ -106,6 +106,18 @@ Item {
             widget.usePreset();
             compare(widget.rows.length,2);
         }
+        function test_group_control_requires_live_confirmation_and_clears_on_selection() {
+            create(profilesComponent);
+            const legacy={name:"",status:"missing",workspace:0,members:[],save:[],launch:[],restore:[],revision:"missing"};
+            const creative={name:"creative",status:"missing",workspace:0,members:[],save:[],launch:[],restore:[],revision:"missing"};
+            verify(widget.acceptReply({ok:true,enabled:true,profiles:[legacy,creative]}));
+            widget.live={ok:true,profile:"",workspace:1,target:"0123456789abcdef",summary:"one / two",count:2,revision:"missing",canLaunch:false};
+            widget.pendingOperation="save";
+            widget.selectedName="creative";
+            compare(widget.live,null);
+            compare(widget.pendingOperation,"");
+            verify(!child("groupControlConfirm").visible);
+        }
         function test_group_profile_inventory_preserves_selection_and_rejects_bad_refresh() {
             create(profilesComponent);
             const legacy={name:"",status:"missing",workspace:0,members:[],save:["Super+S"],launch:[],restore:[]};

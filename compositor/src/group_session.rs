@@ -102,7 +102,7 @@ impl Snapshot {
         Ok(Self{workspace,members})
     }
 
-    fn encode(&self)->String {
+    pub(crate) fn encode(&self)->String {
         let mut text=format!("version = 1\nworkspace = {}\n",self.workspace);
         for member in &self.members {
             let (side,bounds)=side_name(member.side);
@@ -147,6 +147,14 @@ pub fn fits(usable:Rect, placements:&[(SnapSide,SizeLimits)], occupied:&[Rect])-
         targets.push(rect);
     }
     true
+}
+
+/// A short optimistic concurrency marker, not an authentication secret.
+pub fn revision(snapshot:&Snapshot)->String {
+    use std::hash::{Hash,Hasher};
+    let mut hash=std::collections::hash_map::DefaultHasher::new();
+    snapshot.encode().hash(&mut hash);
+    format!("{:016x}",hash.finish())
 }
 
 pub fn load(path:&Path)->Result<Snapshot> {

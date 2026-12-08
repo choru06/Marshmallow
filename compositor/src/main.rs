@@ -16,6 +16,7 @@ mod wm;
 mod zone_profile;
 mod group_session;
 mod group_inventory;
+mod group_control_client;
 
 use std::{io::IsTerminal, process::ExitCode, time::Duration};
 
@@ -41,6 +42,10 @@ const DEFAULT_LOG_FILTER: &str = "warn,marshmallow_compositor=info";
 fn main() -> ExitCode {
     let options = match cli::parse(std::env::args_os().skip(1)) {
         Ok(Command::Run(options)) => options,
+        Ok(Command::GroupControl(request)) => {
+            println!("{}", group_control_client::run(request));
+            return ExitCode::SUCCESS;
+        }
         Ok(Command::GroupProfiles) => {
             println!("{}", group_inventory::default_inventory());
             return ExitCode::SUCCESS;
@@ -122,6 +127,10 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     if options.config.is_none() && main_valid && state.config.snap_group_session {
         state.group_session_path = config_path.as_deref().and_then(|p| p.parent())
             .filter(|p| p.is_absolute()).map(|p| p.join("snap-group-session.toml"));
+    }
+
+    if state.config.snap_group_control && state.group_session_path.is_some() {
+        state.display_handle.create_global::<State, handlers::group_control::Manager, _>(1, ());
     }
 
     match winit_events {

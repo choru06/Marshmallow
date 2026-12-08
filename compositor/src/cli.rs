@@ -17,6 +17,8 @@ usage: marshmallow-compositor [options]
   --screenshot PATH          write the composited output to PATH (PNG)
   --screenshot-after SECONDS when to take the screenshot (default 3)
   --group-profiles           read-only JSON inventory of default group profiles (standalone option)
+  --group-control inspect NAME | save|launch|restore NAME WORKSPACE TARGET REVISION
+                             explicit profile IPC; use '-' for the unnamed slot
   -h, --help                 show this help
   -V, --version              show the version
 ";
@@ -60,6 +62,7 @@ impl Default for Options {
 pub enum Command {
     Run(Options),
     GroupProfiles,
+    GroupControl(crate::group_control_client::Request),
     Help,
     Version,
 }
@@ -101,6 +104,9 @@ where
     I: IntoIterator<Item = OsString>,
 {
     let args: Vec<_> = args.into_iter().collect();
+    if args.first().is_some_and(|arg| arg == "--group-control") {
+        return crate::group_control_client::parse(&args[1..]).map(Command::GroupControl);
+    }
     if args.len() == 1 && args[0] == "--group-profiles" { return Ok(Command::GroupProfiles); }
     if args.iter().any(|arg| arg == "--group-profiles") {
         return Err("--group-profiles must be used alone".into());

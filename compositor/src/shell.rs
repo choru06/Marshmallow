@@ -931,12 +931,15 @@ impl State {
             && !self.seat.get_keyboard().is_some_and(|keyboard| keyboard.is_grabbed())
     }
 
-    fn group_actions_safe(&self) -> bool {
+    pub(crate) fn group_control_safe(&self) -> bool {
         self.can_toggle_desktop() && !self.seat.keyboard_shortcuts_inhibited()
             && self.drag_snap.is_none() && !self.assist_pointer.active()
             && !self.assist_touch.active() && self.client_touch_slots.is_empty()
             && !self.seat.get_touch().is_some_and(|touch| touch.is_grabbed())
-            && !matches!(self.focus.as_ref(), Some(FocusTarget::Layer(_)))
+    }
+
+    fn group_actions_safe(&self) -> bool {
+        self.group_control_safe() && !matches!(self.focus.as_ref(), Some(FocusTarget::Layer(_)))
     }
 
     pub fn can_snap_group_action(&self, action: &crate::config::Action) -> bool {
@@ -966,7 +969,11 @@ impl State {
 
     fn session_snapshot(&self) -> Option<Snapshot> {
         let anchor=self.focused_window()?;
-        let group=self.snap_groups.group_of(&anchor)?;
+        self.session_snapshot_for(&anchor)
+    }
+
+    fn session_snapshot_for(&self,anchor:&Window)->Option<Snapshot> {
+        let group=self.snap_groups.group_of(anchor)?;
         let workspace=self.stack.active_workspace();
         if group.workspace!=workspace || group.members.iter().any(|w| !self.stack.is_visible(w)) {
             return None;
@@ -988,7 +995,7 @@ impl State {
         Snapshot::new(workspace,members).ok()
     }
 
-    fn session_path(&self,name:Option<&str>)->Option<std::path::PathBuf> {
+    pub(crate) fn session_path(&self,name:Option<&str>)->Option<std::path::PathBuf> {
         if !self.config.snap_group_session { return None; }
         let legacy=self.group_session_path.as_deref()?;
         match name {
@@ -1011,6 +1018,28 @@ impl State {
         }
     }
 
+    /// Explicit IPC uses the top visible window under the shell layer. The
+    /// preview token binds workspace, every member identity and saved geometry.
+    pub(crate) fn group_control_target(&self)->Option<(String,Snapshot)> {
+        if !self.group_control_safe() || self.top_fullscreen_window().is_some() { return None; }
+        let anchor=self.stack.top_visible()?;
+        let snapshot=self.session_snapshot_for(anchor)?;
+        let group=self.snap_groups.group_of(anchor)?;
+        use std::hash::{Hash,Hasher};
+        let mut hash=std::collections::hash_map::DefaultHasher::new();
+        snapshot.encode().hash(&mut hash);
+        State::foreign_identifier(anchor)?.hash(&mut hash);
+        for window in &group.members { State::foreign_identifier(window)?.hash(&mut hash); }
+        Some((format!("{:016x}",hash.finish()),snapshot))
+    }
+
+    pub(crate) fn control_save_group(&mut self,path:&std::path::Path,target:&str)->Result<usize,&'static str> {
+        let (token,snapshot)=self.group_control_target().ok_or("no-group")?;
+        if token!=target { return Err("stale-target"); }
+        group_session::save(path,&snapshot).map_err(|_|"save-failed")?;
+        Ok(snapshot.members.len())
+    }
+
     pub fn restore_snap_group_session(&mut self,name:Option<&str>) {
         if !self.group_actions_safe() || !self.config.snap_group_session { return; }
         let Some(path)=self.session_path(name) else { return; };
@@ -1018,30 +1047,36 @@ impl State {
             Ok(snapshot)=>snapshot,
             Err(err)=>{ warn!(%err,"snap group session read failed"); return; }
         };
+        match self.control_restore_group(snapshot,false) {
+            Ok(count)=>info!(profile=name.unwrap_or("legacy"),count,"snap group session restored"),
+            Err(reason)=>warn!(reason,"snap group session restore rejected"),
+        }
+    }
+
+    pub(crate) fn control_restore_group(&mut self,snapshot:Snapshot,preserve_layer:bool)->Result<usize,&'static str> {
+        if !self.group_control_safe() { return Err("busy"); }
         if snapshot.workspace!=self.stack.active_workspace() || self.top_fullscreen_window().is_some() {
-            warn!("snap group session requires its original workspace and no fullscreen window");
-            return;
+            return Err("workspace-or-fullscreen");
         }
         let windows:Vec<_>=self.stack.all_with_workspace().map(|(w,_)| (title_and_app_id(w).1,w.clone())).collect();
         if self.profile_has_unmapped_member(&snapshot) {
-            warn!("snap group session has a matching window that is not mapped yet"); return;
+            return Err("pending-window");
         }
         let Some(matches)=snapshot.resolve(&windows) else {
-            warn!("snap group session has missing or ambiguous app ids");
-            return;
+            return Err("missing-or-ambiguous");
         };
         let mut placements=Vec::new();
         for (window,side) in &matches {
             if !self.can_move_floating(window) || window.toplevel().is_none() || self.snap_groups.group_of(window).is_some() {
-                warn!("snap group session requires visible ungrouped floating windows"); return;
+                return Err("window-ineligible");
             }
             placements.push((*side,window_size_limits(window)));
         }
         if !group_session::fits(self.usable_area(),&placements,&self.assist_occupied()) {
-            warn!("snap group session has conflicting or incompatible geometry"); return;
+            return Err("geometry-conflict");
         }
         let members:Vec<_>=matches.iter().map(|(w,_)| w.clone()).collect();
-        if !self.snap_groups.can_create(snapshot.workspace,&members) { return; }
+        if !self.snap_groups.can_create(snapshot.workspace,&members) { return Err("group-capacity"); }
         // All model/geometry checks precede the first mutation. No event
         // dispatch between members; app configure acknowledgements are async.
         self.clear_snap_assist();
@@ -1051,11 +1086,11 @@ impl State {
         }
         let created=self.snap_groups.create(snapshot.workspace,&members);
         debug_assert!(created);
-        self.requested_layer=None;
+        if !preserve_layer { self.requested_layer=None; }
         self.sync_space();
         self.update_focus();
         self.refresh_workspace_pointer();
-        info!(profile=name.unwrap_or("legacy"),count=members.len(),"snap group session restored");
+        Ok(members.len())
     }
 
     fn profile_has_unmapped_member(&self,snapshot:&Snapshot)->bool {
@@ -1070,47 +1105,55 @@ impl State {
     pub fn launch_snap_group_profile(&mut self,name:&str) {
         if !self.group_actions_safe() { return; }
         let Some(path)=self.session_path(Some(name)) else { return; };
-        let Some(allowed)=self.config.snap_group_launch.get(name) else { return; };
         let snapshot=match group_session::load(&path) {
             Ok(snapshot)=>snapshot,
             Err(err)=>{ warn!(%err,"group profile launch: cannot read snapshot"); return; }
         };
+        match self.control_launch_group(name,snapshot) {
+            Ok(count)=>info!(profile=name,count,"group profile launch requested"),
+            Err(reason)=>warn!(reason,"group profile launch rejected"),
+        }
+    }
+
+    pub(crate) fn control_launch_group(&mut self,name:&str,snapshot:Snapshot)->Result<usize,&'static str> {
+        if !self.group_control_safe() { return Err("busy"); }
+        let allowed=self.config.snap_group_launch.get(name).ok_or("no-allowlist")?;
         if snapshot.workspace!=self.stack.active_workspace() || self.top_fullscreen_window().is_some() {
-            warn!("group profile launch requires its original workspace and no fullscreen window"); return;
+            return Err("workspace-or-fullscreen");
         }
         let windows:Vec<_>=self.stack.all_with_workspace().map(|(w,_)| (title_and_app_id(w).1,w.clone())).collect();
         // Unmapped windows with a matching ID may already be starting. Do
         // not launch a duplicate, or proceed before those clients map.
         if self.profile_has_unmapped_member(&snapshot) {
-            warn!("group profile launch: matching window is not mapped yet"); return;
+            return Err("pending-window");
         }
         let ids:Vec<_>=windows.iter().map(|(id,_)| id.clone()).collect();
         let plan=match group_session::launch_plan(&snapshot,&ids,allowed) {
             Ok(plan)=>plan,
-            Err(err)=>{ warn!(%err,"group profile launch rejected"); return; }
+            Err(_)=>return Err("allowlist-or-ambiguous"),
         };
         let mut placements=Vec::new();
         for member in &snapshot.members {
             let limits=if let Some((_,window))=windows.iter().find(|(id,_)| id==&member.app_id) {
                 if !self.can_move_floating(window) || window.toplevel().is_none() || self.snap_groups.group_of(window).is_some() {
-                    warn!("group profile launch requires existing matching windows to be visible and floating"); return;
+                    return Err("window-ineligible");
                 }
                 window_size_limits(window)
             } else { SizeLimits::default() };
             placements.push((member.side,limits));
         }
         if !group_session::fits(self.usable_area(),&placements,&self.assist_occupied()) {
-            warn!("group profile launch has conflicting geometry"); return;
+            return Err("geometry-conflict");
         }
         let now=std::time::Instant::now();
         if !self.group_launch_throttle.ready(&plan,now) {
-            warn!("group profile launch already requested recently"); return;
+            return Err("launch-cooldown");
         }
         self.group_launch_throttle.record(&plan,now);
         for (_,argv) in &plan {
             crate::spawn::spawn(argv,&self.socket_name);
         }
-        info!(profile=name,count=plan.len(),"group profile launch requested; restore explicitly after windows map");
+        Ok(plan.len())
     }
 
     fn manual_group_members(&self, anchor: &Window) -> Vec<Window> {

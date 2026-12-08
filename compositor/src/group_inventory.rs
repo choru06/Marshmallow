@@ -6,7 +6,7 @@ use crate::{config::{self, Action, Config, KeyCombo}, group_session::{self, Snap
 
 // Only JSON strings need escaping; all other fields are numeric, boolean or
 // fixed tokens. Do not include config error contents or executable argv.
-fn quoted(value:&str)->String {
+pub(crate) fn quoted(value:&str)->String {
     let mut out=String::from("\"");
     for ch in value.chars() {
         match ch {
@@ -49,7 +49,7 @@ fn bounds(side:SnapSide)->[u16;4] {
     }
 }
 
-fn read_snapshot(path:&Path)->(&'static str,Option<Snapshot>) {
+pub(crate) fn read_snapshot(path:&Path)->(&'static str,Option<Snapshot>) {
     match fs::symlink_metadata(path) {
         Err(e) if e.kind()==io::ErrorKind::NotFound => ("missing",None),
         Err(_) => ("invalid",None),
@@ -62,6 +62,7 @@ fn read_snapshot(path:&Path)->(&'static str,Option<Snapshot>) {
 
 fn row(config:&Config, path:&Path, name:Option<&str>)->String {
     let (status,snapshot)=read_snapshot(path);
+    let revision=snapshot.as_ref().map_or_else(||status.to_owned(),group_session::revision);
     let (save,restore,launch)=match name {
         None=>(Action::SnapGroupSaveSession,Action::SnapGroupRestoreSession,None),
         Some(n)=>(Action::SnapGroupSaveProfile(n.into()),Action::SnapGroupRestoreProfile(n.into()),
@@ -75,8 +76,8 @@ fn row(config:&Config, path:&Path, name:Option<&str>)->String {
             quoted(&m.app_id),allowed.is_some_and(|a|a.contains_key(&m.app_id)))
     }).collect();
     let launch_keys=launch.filter(|_|allowed.is_some()).map_or("[]".into(),|a|keys(config,&a));
-    format!("{{\"name\":{},\"status\":\"{status}\",\"workspace\":{workspace},\"members\":[{}],\"save\":{},\"launch\":{},\"restore\":{}}}",
-        quoted(name.unwrap_or("")),members.join(","),keys(config,&save),launch_keys,keys(config,&restore))
+    format!("{{\"name\":{},\"status\":\"{status}\",\"workspace\":{workspace},\"members\":[{}],\"save\":{},\"launch\":{},\"restore\":{},\"revision\":{}}}",
+        quoted(name.unwrap_or("")),members.join(","),keys(config,&save),launch_keys,keys(config,&restore),quoted(&revision))
 }
 
 fn inventory(config:&Config, base:&Path)->String {

@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: MIT -->
+<protocol name="marshmallow_group_control_v1">
+  <interface name="marshmallow_group_control_v1" version="1">
+    <description summary="opt-in one-shot group profile control">
+      Each object accepts one inspect or execute request and emits one JSON
+      reply. Empty profile denotes the original unnamed slot. Execute must
+      echo the workspace, target and revision from inspect. Launch requests
+      use only compositor-configured argv; success is a request count, not
+      proof that apps mapped. No generic shell execution is provided.
+    </description>
+    <request name="destroy" type="destructor"/>
+    <request name="inspect"><arg name="profile" type="string"/></request>
+    <request name="execute">
+      <arg name="operation" type="string"/>
+      <arg name="profile" type="string"/>
+      <arg name="workspace" type="uint"/>
+      <arg name="target" type="string"/>
+      <arg name="revision" type="string"/>
+    </request>
+    <event name="reply"><arg name="json" type="string"/></event>
+  </interface>
+</protocol>
