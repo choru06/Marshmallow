@@ -376,3 +376,36 @@ class ResourceDetailTests(unittest.TestCase):
         self.assertIsNone(parse_swap('SwapTotal: 10 kB\nSwapFree: 20 kB'))
         self.assertEqual(parse_load('1.23 0.50 0.01 1/50 123'), [1.23,0.5,0.01])
         self.assertIsNone(parse_load('nan 0.00 0.00'))
+
+
+class CpuRowParsingTests(unittest.TestCase):
+    def test_counter_validation_including_guest_fields(self):
+        self.assertEqual(parse_cpu('cpu 001 2 3 4 5 6 7 8 9 10'),
+                         (1, 2, 3, 4, 5, 6, 7, 8))
+        for invalid in ('-1', '+1', '9'*21, '１２', '٠', '²', '1_2'):
+            with self.subTest(invalid=invalid):
+                self.assertIsNone(parse_cpu('cpu 1 2 3 4 5 6 7 8 9 ' + invalid))
+
+    def test_rows_are_parsed_once_and_preserve_cap(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            text = 'cpu 1 2 3 4\n' + ''.join(
+                f'cpu{i} 01 2 3 4 5 6 7 8 9 10\n' for i in range(300))
+            (root/'stat').write_text(text, encoding='ascii')
+            with patch.object(resources, 'parse_cpu', side_effect=AssertionError('reparse')):
+                rows = resources.read_cpu_rows(root)
+            self.assertEqual(len(rows), 257)
+            self.assertEqual(rows['cpu'], (1, 2, 3, 4, 0, 0, 0, 0))
+            self.assertEqual(rows['cpu255'], (1, 2, 3, 4, 5, 6, 7, 8))
+            self.assertNotIn('cpu256', rows)
+
+    def test_duplicate_invalid_and_non_cpu_rows(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            p = root/'stat'
+            for line in ('cpu 1 2 3 4\n', 'cpu0 1 2 3 -4\n',
+                         'cpu0 1 2 3 4 5 6 7 8 9 x\n'):
+                p.write_text('cpu 1 2 3 4\n' + line, encoding='ascii')
+                self.assertEqual(resources.read_cpu_rows(root), {})
+            p.write_text('cpu 1 2 3 4\nintr 0\ncpu0 1 2 3 4\n', encoding='ascii')
+            self.assertEqual(resources.read_cpu_rows(root), {'cpu': (1, 2, 3, 4, 0, 0, 0, 0)})
