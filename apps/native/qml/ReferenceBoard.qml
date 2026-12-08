@@ -83,7 +83,7 @@ MallowWindow {
         layoutMode.currentIndex = 0
         layoutDialog.open()
     }
-    onQueryChanged: if (!visibleCards.some(c => c.id === selectedId)) select("")
+    onVisibleCardsChanged: if (selectedId && !visibleCards.some(c => c.id === selectedId)) select("")
     Component.onCompleted: host.refreshBoard()
     onActiveChanged: if (active && !dragging && !groupField.activeFocus && !importDialog.visible && !createDialog.visible && !removeDialog.visible && !renameDialog.visible && !layoutDialog.visible && !searchField.activeFocus) host.refreshBoard()
     Connections {
@@ -111,13 +111,13 @@ MallowWindow {
     Shortcut {
         sequence: StandardKey.Undo
         enabled: root.editable && root.host.canUndoLayout && !searchField.activeFocus && !groupField.activeFocus
-                 && !layoutDialog.visible && !renameDialog.visible && !createDialog.visible
+                 && !layoutDialog.visible && !renameDialog.visible && !createDialog.visible && !removeDialog.visible
         onActivated: root.host.undoLayout()
     }
     Shortcut {
         sequence: StandardKey.Redo
         enabled: root.editable && root.host.canRedoLayout && !searchField.activeFocus && !groupField.activeFocus
-                 && !layoutDialog.visible && !renameDialog.visible && !createDialog.visible
+                 && !layoutDialog.visible && !renameDialog.visible && !createDialog.visible && !removeDialog.visible
         onActivated: root.host.redoLayout()
     }
     NativeDialogs.FileDialog {
@@ -364,10 +364,17 @@ MallowWindow {
                     z: 5
                     anchors.fill: parent
                     enabled: root.editable && !!root.host.activeBoard && root.cards.length < 64
-                    onEntered: drag => { if (!drag.hasUrls || drag.urls.length > 16) drag.accepted = false }
+                    onEntered: drag => {
+                        if (!drag.hasUrls || drag.urls.length > 16 || !(drag.supportedActions & Qt.CopyAction))
+                            drag.accepted = false
+                        else drag.accept(Qt.CopyAction)
+                    }
                     onDropped: drop => {
-                        if (drop.hasUrls && root.host.importBoardImages(root.host.activeBoard, Array.from(drop.urls)))
-                            drop.acceptProposedAction()
+                        // Import only copies previews; never acknowledge a MoveAction.
+                        if (drop.hasUrls && (drop.supportedActions & Qt.CopyAction)
+                                && root.host.importBoardImages(root.host.activeBoard, Array.from(drop.urls)))
+                            drop.accept(Qt.CopyAction)
+                        else drop.accepted = false
                     }
                 }
                 Flickable {
@@ -416,12 +423,20 @@ MallowWindow {
                     text: root.host.activeBoard ? qsTr("이미지를 가져오거나 다른 그룹을 선택하세요.") : qsTr("새 보드를 만들어 시작하세요.")
                 }
             }
-            ColumnLayout {
+            ScrollView {
+                id: inspectorScroll
                 visible: root.showInspector
-                Layout.fillWidth: true
-                Layout.preferredWidth: root.wide ? 260 : -1
+                Layout.fillWidth: !root.wide
+                Layout.fillHeight: root.wide
+                Layout.preferredWidth: root.wide ? 280 : -1
+                Layout.preferredHeight: root.wide ? -1 : Math.min(190, inspector.implicitHeight)
                 Layout.alignment: Qt.AlignTop
-                spacing: 4
+                contentWidth: availableWidth
+                clip: true
+                ColumnLayout {
+                    id: inspector
+                    width: inspectorScroll.availableWidth
+                    spacing: 4
                 MallowLabel {
                     theme: root.theme
                     Layout.fillWidth: true
@@ -519,6 +534,7 @@ MallowWindow {
                             onClicked: root.nudge(modelData.x,modelData.y)
                         }
                     }
+                }
                 }
             }
         }

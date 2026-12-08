@@ -80,6 +80,27 @@ class BoardQmlTests(unittest.TestCase):
                 self.assertEqual(host.boardCards[0]['groupName'], '캐릭터')
                 click('boardGrow')
                 self.assertEqual(host.boardCards[0]['size'], 280)
+                second = root / 'other.png'
+                Image.new('RGB', (240, 320), 'blue').save(second)
+                self.assertTrue(host.importBoardImages(board, [QUrl.fromLocalFile(str(second))]))
+                for _ in range(100):
+                    if not host.boardBusy:
+                        break
+                    QTest.qWait(50)
+                self.assertFalse(host.boardBusy)
+                self.assertEqual(len(host.boardCards), 2)
+                before = [(r['x'], r['y']) for r in host.boardCards]
+                expected = [{'id': r['id'], 'revision': r['revision']} for r in host.boardCards]
+                self.assertTrue(host.arrangeBoard(board, expected, 'vertical', 0, 0))
+                self.assertTrue(host.canUndoLayout)
+                self.assertEqual(host.boardCards[0]['x'], host.boardCards[1]['x'])
+                host.undoLayout()
+                self.assertEqual([(r['x'], r['y']) for r in host.boardCards], before)
+                self.assertTrue(host.canRedoLayout)
+                host.redoLayout()
+                self.assertEqual(host.boardCards[0]['x'], host.boardCards[1]['x'])
+                self.assertTrue(host.renameBoard(board, '작업 보드', '레퍼런스 작업'))
+                self.assertEqual(host.boardList[0]['name'], '레퍼런스 작업')
                 source.unlink()
                 host.refreshBoard()
                 self.assertTrue(Path(host.boardCards[0]['source'].toLocalFile()).is_file())
