@@ -92,6 +92,9 @@ def output_records(backend, data):
     if backend == "kwin" and isinstance(data, dict) and isinstance(data.get("outputs"), list):
         records = data["outputs"]
     elif backend == "niri" and isinstance(data, dict):
+        if any(not isinstance(item, dict) or item.get("name") != name
+               for name, item in data.items()):
+            raise ValueError("ambiguous Niri output identity")
         records = data.values()
     elif backend == "hyprland" and isinstance(data, list):
         records = data
@@ -125,6 +128,8 @@ def parse_outputs(backend, raw):
             for item in records:
                 if item["current_mode"] is None:
                     continue
+                if type(item["current_mode"]) is not int or item["current_mode"] < 0:
+                    raise ValueError("invalid Niri current mode")
                 logical = item["logical"]
                 if not isinstance(logical,dict):
                     raise ValueError("missing Niri logical state")
@@ -264,7 +269,82 @@ def open_output_lock(endpoint):
         raise
 
 
+def verify_niri_step(before, field, value):
+    """Confirm exactly one field changed, preserving the other observation."""
+    for _ in range(4):
+        state = single_output("niri", before["name"])
+        if state == before:
+            time.sleep(.2)
+            continue
+        if state != dict(before, **{field: state[field]}):
+            raise ValueError("Niri output changed externally during command")
+        if (abs(state[field] - value) < .015 if field == "scale" else state[field] == value):
+            return state
+        raise ValueError("Niri output changed externally during command")
+    raise ValueError("Niri output change not confirmed")
+
+
+def niri_step_command(before, field, value):
+    target = dict(before, **{field: value})
+    commands = plan("niri", before, target["scale"], target["rotation"])
+    return [commands[0 if field == "scale" else 1]]
+
+
+def require_niri_state(expected):
+    if single_output("niri", expected["name"]) != expected:
+        raise ValueError("Niri output changed before command; manual recovery required")
+
+
+def transact_niri(original, scale, rotation, confirm):
+    # Niri's scale and transform are separate IPC operations. A successful
+    # scale command is not permission to rotate a newly changed output.
+    # Track the last verified state and, on an interrupted command, only
+    # the exact attempted next state. Never claim an unattempted suffix.
+    owned = original
+    attempted = None
+    wrote = False
+    kept = False
+    desired = {"scale": scale, "rotation": rotation}
+    try:
+        for field in ("scale", "rotation"):
+            if owned[field] == desired[field]:
+                continue
+            require_niri_state(owned)
+            command = niri_step_command(owned, field, desired[field])
+            attempted = dict(owned, **{field: desired[field]})
+            wrote = True
+            apply_commands(command)
+            owned = verify_niri_step(owned, field, desired[field])
+            attempted = None
+        if not wrote:
+            require_niri_state(original)
+            return True
+        if confirm():
+            require_niri_state(owned)
+            kept = True
+            return True
+        return False
+    finally:
+        if wrote and not kept:
+            current = single_output("niri", original["name"])
+            if current != original:
+                if current != owned and current != attempted:
+                    raise ValueError("Niri output changed externally; automatic rollback skipped; manual recovery required")
+                # Restore in reverse order, issuing only changed fields and
+                # verifying each intermediate state before touching the next.
+                for field in ("rotation", "scale"):
+                    if current[field] == original[field]:
+                        continue
+                    require_niri_state(current)
+                    apply_commands(niri_step_command(current, field, original[field]))
+                    current = verify_niri_step(current, field, original[field])
+                if current != original:
+                    raise ValueError("Niri original output state not restored; manual recovery required")
+
+
 def transact(backend,original,scale,rotation,hypr_format,confirm):
+    if backend == "niri":
+        return transact_niri(original, scale, rotation, confirm)
     name=original["name"]
     commands=plan(backend,original,scale,rotation,hypr_format)
     restore=plan(backend,original,original["scale"],original["rotation"],hypr_format)
@@ -301,10 +381,8 @@ def transact(backend,original,scale,rotation,hypr_format,confirm):
                     # After verification, only undo the exact observed state.
                     safe=current==applied
                 else:
-                    # An interrupted write may have taken effect. Niri issues
-                    # scale before rotation, so that prefix is also reversible.
-                    safe=matches_settings(current,scale,rotation) or (
-                        backend=="niri" and matches_settings(current,scale,original["rotation"]))
+                    # An interrupted single command may have taken effect.
+                    safe=matches_settings(current,scale,rotation)
                 if not safe:
                     raise ValueError("output changed externally; automatic rollback skipped; manual recovery required")
                 apply_commands(restore)
