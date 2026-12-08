@@ -2654,12 +2654,13 @@ class QmlTests(unittest.TestCase):
             self.assertNotIn("channelSource", self.host.preview)
 
     def test_files_image_inspector_keyboard_and_resize(self):
+        from base64 import b64decode
         from PySide6.QtCore import QPointF
         from PySide6.QtGui import QImage, QWheelEvent
 
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
-            image = QImage(800, 600, QImage.Format.Format_RGBA8888)
+            image = QImage(1600, 1200, QImage.Format.Format_RGBA8888)
             image.fill(0x807F4020)
             texture = folder / "texture.png"
             self.assertTrue(image.save(str(texture)))
@@ -2671,18 +2672,65 @@ class QmlTests(unittest.TestCase):
             QTest.keyClick(self.window, Qt.Key.Key_Space)
             self.files_until(lambda: not self.host.previewBusy and self.host.preview.get("kind") == "image")
             self.files_until(lambda: self.item("filesPreviewImage").property("previewReady"))
-            self.assertEqual(self.host.preview["imageInfo"]["previewWidth"], 800)
+            info = self.host.preview["imageInfo"]
+            self.assertEqual((self.host.preview["width"], self.host.preview["height"]), (1600, 1200))
+            self.assertEqual((info["previewWidth"], info["previewHeight"]), (1024, 768))
+            self.assertEqual(info["aspectRatio"], "4:3")
+            self.assertEqual(info["format"], "PNG")
+            self.assertEqual(info["fileBytes"], len(original))
+            self.assertTrue(info["previewHasAlpha"])
+            self.assertFalse(info["powerOfTwo"])
+
+            preview = self.item("filesPreviewImage")
+            url = preview.property("source")
+            checkerboard = self.item("filesPreviewCheckerboard")
+            self.assertTrue(checkerboard.isVisible())
+            for color in ("#ffffff", "#202124"):
+                self.click("filesPreviewBackgroundMode")
+                self.assertFalse(checkerboard.isVisible())
+                self.assertEqual(self.item("filesPreviewBackdrop").property("color").name(), color)
+            self.click("filesPreviewBackgroundMode")
+            self.assertTrue(checkerboard.isVisible())
+            self.assertEqual(preview.property("source"), url)
+
             viewport = self.item("filesPreviewViewport")
+            surface = self.item("filesPreviewSurface")
+            self.assertFalse(viewport.property("interactive"))
             viewport.forceActiveFocus()
-            point = viewport.mapToScene(QPointF(viewport.width() * 0.7, viewport.height() * 0.4))
-            wheel = QWheelEvent(point, point, QPoint(), QPoint(0, 120), Qt.MouseButton.NoButton,
-                                Qt.KeyboardModifier.NoModifier, Qt.ScrollPhase.NoScrollPhase, False)
-            QGuiApplication.sendEvent(self.window, wheel)
+            anchor = QPointF(viewport.width() * 0.65, viewport.height() * 0.5)
+            cursor = viewport.mapToScene(anchor)
+            def scroll_step(delta):
+                wheel = QWheelEvent(cursor, cursor, QPoint(), QPoint(0, delta),
+                                    Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier,
+                                    Qt.ScrollPhase.NoScrollPhase, False)
+                QGuiApplication.sendEvent(self.window, wheel)
+
+            scroll_step(60)
+            self.assertEqual(viewport.property("zoom"), 1)
+            scroll_step(60)
             self.assertEqual(viewport.property("zoom"), 1.5)
-            for _ in range(4):
+            # The first increment can leave the image narrower than the view.
+            # Test the horizontal anchor on the step where panning is possible.
+            before_anchor = surface.mapFromItem(viewport, anchor)
+            scroll_step(120)
+            self.assertEqual(viewport.property("zoom"), 2)
+            self.assertGreater(viewport.property("contentWidth"), viewport.width())
+            after_anchor = surface.mapFromItem(viewport, anchor)
+            self.assertAlmostEqual(after_anchor.x(), before_anchor.x(), delta=1)
+            self.assertAlmostEqual(after_anchor.y(), before_anchor.y(), delta=1)
+            for _ in range(3):
                 QTest.keyClick(self.window, Qt.Key.Key_Equal)
             QTest.keyClick(self.window, Qt.Key.Key_Right)
             self.assertEqual(viewport.property("zoom"), 3.5)
+            scroll_before = viewport.property("contentX")
+            center = viewport.mapToScene(viewport.boundingRect().center()).toPoint()
+            QTest.mousePress(self.window, Qt.MouseButton.LeftButton, pos=center)
+            QTest.mouseMove(self.window, center - QPoint(40, 0), 30)
+            QTest.mouseMove(self.window, center - QPoint(90, 0), 30)
+            QTest.mouseRelease(self.window, Qt.MouseButton.LeftButton, pos=center - QPoint(90, 0))
+            self.files_until(lambda: not viewport.property("moving"))
+            self.assertGreater(viewport.property("contentX"), scroll_before)
+            viewport.forceActiveFocus()
 
             def normalized_x():
                 return (viewport.property("contentX") + viewport.width() / 2) / (
@@ -2696,6 +2744,22 @@ class QmlTests(unittest.TestCase):
             self.assertFalse(self.item("filesPreviewImage").isVisible())
             QTest.keyClick(self.window, Qt.Key.Key_P)
             self.assertFalse(channel.property("smooth"))
+
+            source = QImage.fromData(b64decode(self.host.preview["source"].split(",", 1)[1]))
+            color = source.pixelColor(3, 1)
+            for key, mode, value in ((Qt.Key.Key_R, "r", color.red()), (Qt.Key.Key_G, "g", color.green()),
+                                     (Qt.Key.Key_B, "b", color.blue()), (Qt.Key.Key_A, "a", color.alpha())):
+                if self.host.preview.get("channelMode") != mode:
+                    QTest.keyClick(self.window, key)
+                self.files_until(lambda: not self.host.previewBusy
+                                 and self.host.preview.get("channelMode") == mode)
+                encoded = self.host.preview["channelSource"].split(",", 1)[1]
+                pixels = QImage.fromData(b64decode(encoded))
+                self.assertEqual(pixels.size(), source.size())
+                self.assertEqual(pixels.pixelColor(3, 1).getRgb(), (value, value, value, 255))
+            self.assertEqual(self.host.preview["imageInfo"], info)
+            self.assertEqual(preview.property("source"), url)
+
             self.window.resize(320, 630)
             QTest.qWait(100)
             zoom_controls = self.item("filesPreviewZoomControls")
@@ -2703,7 +2767,10 @@ class QmlTests(unittest.TestCase):
             self.assertTrue(self.item("filesPreviewSummary").isVisible())
             self.assertAlmostEqual(normalized_x(), before, delta=0.02)
             self.click("filesPreviewDetailsToggle")
-            self.assertTrue(self.item("filesPreviewStatus").isVisible())
+            status = self.item("filesPreviewStatus")
+            self.assertTrue(status.isVisible())
+            for value in ("1600", "1200", "1024", "768", "PNG", "4:3"):
+                self.assertIn(value, status.property("text"))
             viewport.forceActiveFocus()
             QTest.keyClick(self.window, Qt.Key.Key_C)
             self.files_until(lambda: self.host.preview.get("channelMode") == "rgba")
