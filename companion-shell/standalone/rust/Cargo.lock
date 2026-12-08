@@ -448,6 +448,7 @@ dependencies = [
  "futures-util",
  "libc",
  "serde_json",
+ "socket2",
  "tokio",
  "wayland-backend",
  "wayland-client",
