@@ -54,3 +54,28 @@ test("bad input and unknown keys do not move", () => {
     assert.equal(nav.target("right", 0, 3, 0, 2), -1);
     assert.equal(nav.target("down", 0, 3, 2, 0), 1, "zero columns behaves as one column");
 });
+
+test("RTL mirrors only physical horizontal movement, including page edges", () => {
+    let checks = 0;
+    for (let count = 1; count <= 48; count++)
+        for (let size = 1; size <= 6; size++)
+            for (let cols = 1; cols <= 9; cols++)
+                for (let index = 0; index < count; index++) {
+                    assert.equal(nav.target("left", index, count, size, cols, true), nav.target("right", index, count, size, cols));
+                    assert.equal(nav.target("right", index, count, size, cols, true), nav.target("left", index, count, size, cols));
+                    for (const key of ["up","down","home","end"]) {
+                        const result = nav.target(key,index,count,size,cols,true);
+                        assert.equal(result,nav.target(key,index,count,size,cols));
+                        assert.ok(result === -1 || (result >= 0 && result < count && result !== index));
+                    }
+                    checks++;
+                }
+    assert.equal(checks,63504);
+});
+test("nonintegral and nonfinite model bounds cannot produce a focus index", () => {
+    for (const n of [NaN,Infinity,-Infinity,1.5,Number.MAX_SAFE_INTEGER+1]) {
+        assert.equal(nav.target("right",n,8,5,3),-1);
+        assert.equal(nav.target("right",0,n,5,3),-1);
+        assert.equal(nav.target("right",0,8,n,3),-1);
+    }
+});
