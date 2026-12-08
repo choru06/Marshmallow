@@ -35,6 +35,26 @@ class PhotosTests(unittest.TestCase):
         (self.folder / "notes.txt").touch()
         self.assertEqual(list_photos(self.folder), [self.path])
 
+    def test_scan_suffix_case_hidden_and_multidot_names(self):
+        from unittest.mock import patch
+        from apps.native import photos
+        names = ['A.JPG', 'a..JPEG', 'a.jpg.', '.jpg', '..jpg',
+                 '.hidden.jpg', 'a\\b.PNG', 'x.webp', '한글.BMP', 'noextension']
+        for name in names:
+            (self.folder / name).touch()
+        (self.folder / 'dir.jpg').mkdir()
+        (self.folder / 'link.jpg').symlink_to(self.path)
+        expected = sorted([self.path, *(self.folder / name for name in
+                          ['A.JPG', 'a..JPEG', 'a\\b.PNG', 'x.webp', '한글.BMP'])],
+                          key=lambda p: (p.name.casefold(), p.name))
+        self.assertEqual(list_photos(self.folder), expected)
+        with patch.object(photos, 'MAX_PHOTOS', len(expected) - 1):
+            with self.assertRaisesRegex(ValueError, 'photo-limit'):
+                list_photos(self.folder)
+        with patch.object(photos, 'MAX_ENTRIES', 2):
+            with self.assertRaisesRegex(ValueError, 'folder-limit'):
+                list_photos(self.folder)
+
     def test_edit_dimensions_and_alpha_and_original(self):
         original = read_photo(self.path)
         result = edit_photo(original, 1, "square", 50)

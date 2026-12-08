@@ -150,8 +150,12 @@ def inspect_folder(value):
             for index, entry in enumerate(entries):
                 if index >= MAX_FOLDER_ENTRIES:
                     raise ValueError('folder-limit')
-                if Path(entry.name).suffix.lower() in SUFFIXES and entry.is_file(follow_symlinks=False):
-                    paths.append(pinned / entry.name)
+                # A DirEntry name is one component. A leading-only dot
+                # is not a suffix; later dots have the same Path semantics.
+                name = entry.name
+                dot = name.rfind('.')
+                if dot > 0 and name[dot:].lower() in SUFFIXES and entry.is_file(follow_symlinks=False):
+                    paths.append(pinned / name)
                     if len(paths) > MAX_FOLDER_TRACKS:
                         raise ValueError('folder-limit')
         rows, skipped = inspect_batch(sorted(paths, key=lambda p: (p.name.casefold(), p.name)), MAX_FOLDER_TRACKS) if paths else ([], 0)

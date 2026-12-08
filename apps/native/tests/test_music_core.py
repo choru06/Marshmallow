@@ -134,3 +134,24 @@ class MusicTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'conflict'):
             self.library.update_playlist(row['id'], row['name'], row['trackIds'], '다른 이름')
         self.assertTrue(a.exists() and b.exists())
+
+
+    def test_folder_suffix_basename_semantics_and_limits(self):
+        from apps.native import music_core as core
+        names = ['a.WAV', '.wav', '..wav', '.hidden.wav', 'a.wav.',
+                 'a..wav', 'a\\b.WAV', '한글.wav', 'a.txt']
+        for name in names:
+            self.audio(name, tagged=False)
+        (self.root / 'dir.wav').mkdir()
+        (self.root / 'link.wav').symlink_to(self.root / 'a.WAV')
+        rows, skipped = inspect_folder(self.root)
+        expected = sorted(['a.WAV', '..wav', '.hidden.wav', 'a..wav',
+                           'a\\b.WAV', '한글.wav'], key=lambda name: (name.casefold(), name))
+        self.assertEqual([Path(row['path']).name for row in rows], expected)
+        self.assertEqual(skipped, 0)
+        with patch.object(core, 'MAX_FOLDER_TRACKS', len(expected) - 1):
+            with self.assertRaisesRegex(ValueError, 'folder-limit'):
+                inspect_folder(self.root)
+        with patch.object(core, 'MAX_FOLDER_ENTRIES', 2):
+            with self.assertRaisesRegex(ValueError, 'folder-limit'):
+                inspect_folder(self.root)
