@@ -554,7 +554,7 @@ function destinationKey(page, section, focusTarget) {
 function settingSuggestions(text, features, taken) {
     const query = normalized(text).slice(0, 120);
     if (!query || settingQuery(text) !== null) return [];
-    const listed = new Set(taken || []);
+    const listed = new Set(Array.from(taken || []));
     const plan = prepareSettingSuggestion(query);
     const matches = [];
     for (const result of ranked(settingIndex, query, "", false)) {
