@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!-- SPDX-License-Identifier: MIT -->
 <protocol name="marshmallow_group_control_v1">
-  <interface name="marshmallow_group_control_v1" version="1">
+  <interface name="marshmallow_group_control_v1" version="2">
     <description summary="opt-in one-shot group profile control">
       Each object accepts one inspect or execute request and emits one JSON
       reply. Empty profile denotes the original unnamed slot. Execute must
@@ -23,5 +23,18 @@
       <arg name="epoch" type="string"/>
     </request>
     <event name="reply"><arg name="json" type="string"/></event>
+    <request name="overview" since="2">
+      <description summary="paged workspace inventory">Workspace zero selects the active workspace. Page is zero based.</description>
+      <arg name="workspace" type="uint"/>
+      <arg name="page" type="uint"/>
+    </request>
+    <request name="navigate" since="2">
+      <description summary="explicit workspace, window or group selection">Echo the active source workspace and session epoch. Window and group selections use the target marker from overview.</description>
+      <arg name="operation" type="string"/>
+      <arg name="source" type="uint"/>
+      <arg name="destination" type="uint"/>
+      <arg name="target" type="string"/>
+      <arg name="epoch" type="string"/>
+    </request>
   </interface>
 </protocol>

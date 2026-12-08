@@ -1,0 +1,149 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Bounded overview pages over the live stack, not a screenshot or window cache.
+use std::{collections::BTreeSet,hash::{Hash,Hasher},time::{Duration,Instant}};
+use smithay::{desktop::Window,utils::{Logical,Rectangle}};
+use crate::{group_inventory::quoted,group_session,handlers::group_control::{epoch,error},shell::title_and_app_id,state::State,wm::stack::WORKSPACE_COUNT};
+const PAGE:usize=8;
+type Rect=Rectangle<i32,Logical>;
+
+fn marker<T:Hash>(value:&T)->String {
+    let mut h=std::collections::hash_map::DefaultHasher::new();
+    value.hash(&mut h);
+    format!("{:016x}",h.finish())
+}
+
+fn group_marker(state:&State,window:&Window)->Option<String> {
+    let group=state.snap_groups.group_of(window)?;
+    let mut members=group.members.iter().map(State::foreign_identifier).collect::<Option<Vec<_>>>()?;
+    members.sort();
+    Some(marker(&(group.workspace,members)))
+}
+
+fn window_marker(state:&State,window:&Window)->Option<String> {
+    Some(marker(&(State::foreign_identifier(window)?,state.stack.workspace_of(window)?,
+        state.stack.is_minimized(window),group_marker(state,window))))
+}
+
+/// Clip offscreen rectangles and normalize against the current usable area.
+/// Unknown or completely offscreen locations have no preview tile.
+fn normalized(rect:Rect,area:Rect)->Option<[i64;4]> {
+    let axis=|start:i32,size:i32,origin:i32,extent:i32| {
+        if size<=0||extent<=0 { return None; }
+        let x=i64::from(start)-i64::from(origin);
+        let n=i64::from(extent);
+        let a=x.clamp(0,n)*10000/n;
+        let b=(x+i64::from(size)).clamp(0,n)*10000/n;
+        (a<b).then_some((a,b))
+    };
+    let (l,r)=axis(rect.loc.x,rect.size.w,area.loc.x,area.size.w)?;
+    let (t,b)=axis(rect.loc.y,rect.size.h,area.loc.y,area.size.h)?;
+    Some([l,t,r,b])
+}
+
+fn page_range(total:usize,page:u32)->(usize,usize,usize) {
+    let pages=total.div_ceil(PAGE).max(1);
+    let index=(page as usize).min(pages-1);
+    (index,index*PAGE,((index+1)*PAGE).min(total))
+}
+
+fn label(value:&str,max:usize)->String {
+    value.chars().take(max).map(|c|if c.is_control()||matches!(c,'\u{061c}'|'\u{200e}'|'\u{200f}'|'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}') {'\u{fffd}'}else{c}).collect()
+}
+
+pub fn inventory(state:&State,workspace:u32,page:u32)->String {
+    if !state.group_control_safe() { return error("busy"); }
+    let active=state.stack.active_workspace();
+    let selected=if workspace==0 { active } else if (1..=u32::from(WORKSPACE_COUNT)).contains(&workspace) { workspace as u8 } else { return error("invalid-workspace"); };
+    let mut counts=[0usize;WORKSPACE_COUNT as usize];
+    let mut hidden=[0usize;WORKSPACE_COUNT as usize];
+    let mut groups:[BTreeSet<String>;WORKSPACE_COUNT as usize]=std::array::from_fn(|_|BTreeSet::new());
+    let mut selected_windows=Vec::new();
+    for (window,number) in state.stack.all_with_workspace() {
+        let index=usize::from(number-1);
+        counts[index]+=1;
+        hidden[index]+=if state.stack.is_minimized(window){1}else{0};
+        if let Some(group)=group_marker(state,window) { groups[index].insert(group); }
+        if number==selected { selected_windows.push(window); }
+    }
+    // Topmost first; page changes do not mutate the stack.
+    selected_windows.reverse();
+    let total=selected_windows.len();
+    let (page,start,end)=page_range(total,page);
+    let area=state.usable_area();
+    let rows:Vec<_>=selected_windows[start..end].iter().map(|window| {
+        let (title,app)=title_and_app_id(window);
+        let bounds=state.overview_geometry(window).and_then(|r|normalized(r,area))
+            .map_or("null".into(),|[l,t,r,b]|format!("[{l},{t},{r},{b}]"));
+        let group=group_marker(state,window).unwrap_or_default();
+        let group_visible=state.snap_groups.group_of(window).is_some_and(|g|g.members.iter().any(|w|!state.stack.is_minimized(w)));
+        format!("{{\"id\":{},\"title\":{},\"app\":{},\"hidden\":{},\"group\":{},\"groupVisible\":{},\"bounds\":{bounds}}}",
+            quoted(&window_marker(state,window).unwrap_or_default()),quoted(&label(&title,80)),quoted(&label(&app,64)),
+            state.stack.is_minimized(window),quoted(&group),group_visible)
+    }).collect();
+    let workspaces:Vec<_>=(1..=WORKSPACE_COUNT).map(|n| {
+        let i=usize::from(n-1);
+        format!("{{\"number\":{n},\"windows\":{},\"hidden\":{},\"groups\":{}}}",counts[i],hidden[i],groups[i].len())
+    }).collect();
+    let mut profiles=Vec::new();
+    for name in std::iter::once(None).chain(state.config.snap_group_profiles.iter().map(|name|Some(name.as_str()))) {
+        if let Some(path)=state.session_path(name) {
+            if group_session::load(&path).is_ok_and(|snapshot|snapshot.workspace==selected) {
+                profiles.push(quoted(name.unwrap_or("")));
+            }
+        }
+    }
+    format!("{{\"ok\":true,\"epoch\":{},\"active\":{active},\"selected\":{selected},\"page\":{page},\"total\":{total},\"workspaces\":[{}],\"windows\":[{}],\"profiles\":[{}]}}",
+        quoted(epoch()),workspaces.join(","),rows.join(","),profiles.join(","))
+}
+
+pub fn navigate(state:&mut State,operation:&str,source:u32,destination:u32,target:&str,expected_epoch:&str)->String {
+    if expected_epoch!=epoch() { return error("stale-session"); }
+    if !state.group_control_safe() { return error("busy"); }
+    if source!=u32::from(state.stack.active_workspace()) { return error("stale-workspace"); }
+    if !(1..=u32::from(WORKSPACE_COUNT)).contains(&destination) { return error("invalid-workspace"); }
+    let dest=destination as u8;
+    if !matches!(operation,"workspace"|"window"|"group") { return error("invalid-request"); }
+    if state.auto_restore.is_some() { return error("auto-in-progress"); }
+    let now=Instant::now();
+    if state.last_group_control.is_some_and(|last|now.saturating_duration_since(last)<Duration::from_millis(250)) { return error("rate-limited"); }
+    if operation=="workspace" {
+        if !target.is_empty() { return error("invalid-request"); }
+        if dest!=state.stack.active_workspace()&&!state.switch_workspace(dest) { return error("busy"); }
+    } else {
+        if target.len()!=16||!target.bytes().all(|b|b.is_ascii_hexdigit()) { return error("invalid-request"); }
+        let mut matches=state.stack.all_with_workspace().filter(|(w,n)|*n==dest&&window_marker(state,w).as_deref()==Some(target));
+        let Some((window,_))=matches.next() else { return error("stale-target"); };
+        let window=window.clone();
+        if matches.next().is_some() { return error("stale-target"); }
+        drop(matches);
+        if operation=="group" {
+            if !state.overview_activate_group(&window,dest) { return error("stale-target"); }
+        } else {
+            state.activate_window(&window);
+        }
+    }
+    state.last_group_control=Some(now);
+    format!("{{\"ok\":true,\"operation\":{},\"workspace\":{}}}",quoted(operation),state.stack.active_workspace())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn r(x:i32,y:i32,w:i32,h:i32)->Rect { Rect::new((x,y).into(),(w,h).into()) }
+    #[test]
+    fn geometry_is_clipped_with_negative_origins() {
+        let area=r(-100,40,1000,800);
+        assert_eq!(normalized(r(-200,40,600,400),area),Some([0,0,5000,5000]));
+        assert_eq!(normalized(r(900,40,100,100),area),None);
+        assert_eq!(normalized(r(-100,40,1000,800),area),Some([0,0,10000,10000]));
+        assert_eq!(normalized(r(0,0,0,100),area),None);
+    }
+    #[test]
+    fn pages_are_bounded_and_clamp_after_window_removal() {
+        assert_eq!(page_range(0,100),(0,0,0));
+        assert_eq!(page_range(9,100),(1,8,9));
+        assert_eq!(page_range(16,0),(0,0,8));
+        assert_eq!(page_range(16,1),(1,8,16));
+        assert_eq!(page_range(8,1),(0,0,8));
+    }
+}

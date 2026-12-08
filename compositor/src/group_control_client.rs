@@ -15,6 +15,8 @@ use protocol::marshmallow_group_control_v1::{Event,MarshmallowGroupControlV1 as 
 #[derive(Debug,Clone,PartialEq,Eq)]
 pub enum Request {
     Inspect(String),
+    Overview { workspace:u32, page:u32 },
+    Navigate { operation:String, source:u32, destination:u32, target:String, epoch:String },
     Execute { operation:String, profile:String, workspace:u32, target:String, revision:String, epoch:String },
 }
 pub fn parse(args:&[OsString])->Result<Request,String> {
@@ -27,6 +29,19 @@ pub fn parse(args:&[OsString])->Result<Request,String> {
     };
     match parts.as_slice() {
         ["inspect",p]=>Ok(Request::Inspect(profile(p)?)),
+        ["overview",w,p]=>{
+            let workspace=w.parse::<u32>().ok().filter(|w|*w<=9).ok_or("invalid workspace")?;
+            let page=p.parse::<u32>().ok().filter(|p|*p<=65535).ok_or("invalid page")?;
+            Ok(Request::Overview{workspace,page})
+        },
+        ["navigate",op,source,dest,target,epoch] if matches!(*op,"workspace"|"window"|"group")=>{
+            let number=|s:&str|s.parse::<u32>().ok().filter(|w|(1..=9).contains(w)).ok_or("invalid workspace");
+            let marker=|s:&str|s.len()==16&&s.bytes().all(|b|b.is_ascii_hexdigit());
+            if !marker(epoch)||(*op=="workspace"&&!target.is_empty())||(*op!="workspace"&&!marker(target)) {
+                return Err("invalid overview marker".into());
+            }
+            Ok(Request::Navigate{operation:(*op).into(),source:number(source)?,destination:number(dest)?,target:(*target).into(),epoch:(*epoch).into()})
+        },
         [op,p,w,target,revision,epoch] if matches!(*op,"save"|"launch"|"restore"|"auto-start"|"auto-poll"|"auto-cancel")=>{
             let workspace=w.parse::<u32>().ok().filter(|w|(1..=9).contains(w)).ok_or("invalid workspace")?;
             if target.len()>16||revision.len()>16||epoch.len()!=16||!epoch.bytes().all(|b|b.is_ascii_hexdigit()) { return Err("oversized marker".into()); }
@@ -44,7 +59,7 @@ impl Dispatch<WlRegistry,()> for Client {
     fn event(state:&mut Self,registry:&WlRegistry,event:wl_registry::Event,_:&(),_:&Connection,qh:&QueueHandle<Self>) {
         if let wl_registry::Event::Global{name,interface,version}=event {
             if interface==Manager::interface().name && version>=1 && state.manager.is_none() {
-                state.manager=Some(registry.bind(name,1,qh,()));
+                state.manager=Some(registry.bind(name,version.min(2),qh,()));
             }
         }
     }
@@ -67,8 +82,11 @@ fn exchange(request:Request)->Option<String> {
     let mut client=Client::default();
     queue.roundtrip(&mut client).ok()?;
     let manager=client.manager.clone()?;
+    if matches!(&request,Request::Overview{..}|Request::Navigate{..})&&manager.version()<2 { return None; }
     match request {
         Request::Inspect(profile)=>manager.inspect(profile),
+        Request::Overview{workspace,page}=>manager.overview(workspace,page),
+        Request::Navigate{operation,source,destination,target,epoch}=>manager.navigate(operation,source,destination,target,epoch),
         Request::Execute{operation,profile,workspace,target,revision,epoch}=>manager.execute(operation,profile,workspace,target,revision,epoch),
     }
     queue.roundtrip(&mut client).ok()?;
@@ -87,6 +105,10 @@ mod tests {
         let p=|args:&[&str]|parse(&args.iter().map(OsString::from).collect::<Vec<_>>());
         assert_eq!(p(&["inspect","-"]),Ok(Request::Inspect(String::new())));
         assert!(p(&["inspect","../escape"]).is_err());
+        assert_eq!(p(&["overview","0","0"]),Ok(Request::Overview{workspace:0,page:0}));
+        assert!(p(&["overview","10","0"]).is_err());
+        assert!(p(&["navigate","window","1","2","bad","0123456789abcdef"]).is_err());
+        assert!(p(&["navigate","workspace","1","2","","0123456789abcdef"]).is_ok());
         assert!(p(&["spawn","dev","1","","missing","fedcba9876543210"]).is_err());
         assert!(p(&["restore","dev","10","","missing","fedcba9876543210"]).is_err());
         assert!(p(&["restore","dev","3","","0123456789abcdef","fedcba9876543210"]).is_ok());

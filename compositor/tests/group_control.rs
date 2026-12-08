@@ -83,3 +83,18 @@ fn auto_restore_waits_for_windows_and_cancel_does_not_accept_stale_job() {
     assert!(session.cli(&["auto-cancel","creative","1",job,&rev,&epoch]).contains("\"status\":\"cancelled\""));
     assert!(session.cli(&["auto-poll","creative","1",job,&rev,&epoch]).contains("auto-ended"));
 }
+
+#[test]
+fn overview_lists_empty_workspaces_and_validates_navigation() {
+    let session=Session::start(true);
+    let reply=session.cli(&["overview","0","0"]);
+    assert!(reply.contains("\"active\":1"),"{reply}");
+    assert!(reply.contains("\"selected\":1"));
+    assert!(reply.contains("\"number\":9"));
+    assert!(reply.contains("\"total\":0"));
+    let epoch=reply.split("\"epoch\":\"").nth(1).unwrap().split('"').next().unwrap();
+    assert!(session.cli(&["navigate","workspace","2","3","",epoch]).contains("stale-workspace"));
+    assert!(session.cli(&["navigate","window","1","3","0000000000000000",epoch]).contains("stale-target"));
+    assert!(session.cli(&["navigate","workspace","1","3","",epoch]).contains("\"workspace\":3"));
+    assert!(session.cli(&["overview","0","0"]).contains("\"active\":3"));
+}

@@ -19,6 +19,8 @@ usage: marshmallow-compositor [options]
   --group-profiles           read-only JSON inventory of default group profiles (standalone option)
   --group-control inspect NAME | save|launch|restore|auto-start|auto-poll|auto-cancel NAME WORKSPACE TARGET REVISION EPOCH
                              explicit profile IPC; use '-' for the unnamed slot
+  --group-control overview WORKSPACE PAGE | navigate workspace|window|group SOURCE DEST TARGET EPOCH
+                             explicit workspace overview and navigation (protocol v2)
   -h, --help                 show this help
   -V, --version              show the version
 ";

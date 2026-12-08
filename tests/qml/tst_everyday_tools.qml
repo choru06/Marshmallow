@@ -11,6 +11,7 @@ Item {
     EverydayTheme { id: sampleTheme }
     EverydayState { id: sampleState; theme: sampleTheme }
     Component { id: toolsComponent; Shell.ToolsPanel { stateModel: sampleState; width: 400; height: 620 } }
+    Component { id: overviewComponent; Shell.WorkspaceOverviewTool { theme: sampleTheme; width: 400; height: 620 } }
     Component { id: profilesComponent; Shell.GroupProfileTool { theme: sampleTheme; width: 400; height: 620 } }
     Component { id: zonesComponent; Shell.SnapZoneEditor { theme: sampleTheme; width: 400; height: 620; ready: true } }
     Component { id: surfaceComponent; Shell.Surface { stateModel: sampleState; width: 800; height: 800 } }
@@ -113,6 +114,17 @@ Item {
             widget.selectedName="dev";
             verify(!widget.autoRunning);
             verify(!child("groupAutoCancel").visible);
+        }
+        function test_workspace_overview_invalid_inventory_clears_pending() {
+            create(overviewComponent);
+            const empty={ok:true,epoch:"0123456789abcdef",active:1,selected:2,page:0,total:0,
+                workspaces:Array.from({length:9},(_,i)=>({number:i+1,windows:0,hidden:0,groups:0})),windows:[],profiles:[]};
+            verify(widget.acceptInventory(empty));
+            widget.pendingOperation="workspace";
+            verify(!widget.acceptInventory({...empty,active:10}));
+            compare(widget.snapshot,null);
+            compare(widget.pendingOperation,"");
+            verify(!child("overviewConfirm").visible);
         }
         function test_group_control_requires_live_confirmation_and_clears_on_selection() {
             create(profilesComponent);

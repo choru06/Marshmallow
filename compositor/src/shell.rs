@@ -56,7 +56,7 @@ fn with_extra<T>(window: &Window, f: impl FnOnce(&mut WindowExtra) -> T) -> T {
     }
 }
 
-fn title_and_app_id(window: &Window) -> (String, String) {
+pub(crate) fn title_and_app_id(window: &Window) -> (String, String) {
     let Some(toplevel) = window.toplevel() else {
         return Default::default();
     };
@@ -381,6 +381,35 @@ impl State {
 
     /// Switch immediately among visible windows. Never take focus away from
     /// a lock or layer surface, and do not implicitly restore minimized apps.
+    /// Geometry in logical output coordinates, including inactive windows.
+    pub(crate) fn overview_geometry(&self,window:&Window)->Option<Rectangle<i32,Logical>> {
+        if let Some(side)=with_extra(window,|extra|extra.placement.side()) {
+            return snap_rect(self.usable_area(),side,window_size_limits(window));
+        }
+        self.space.element_geometry(window).or_else(|| {
+            let loc=with_extra(window,|extra|extra.minimized_at)?;
+            Some(Rectangle::new(loc,window.geometry().size))
+        })
+    }
+
+    /// Raise only the visible members of a group after explicit overview
+    /// selection; individually minimized members stay minimized.
+    pub(crate) fn overview_activate_group(&mut self,anchor:&Window,workspace:u8)->bool {
+        if !self.group_control_safe() { return false; }
+        let Some(group)=self.snap_groups.group_of(anchor) else { return false; };
+        if group.workspace!=workspace || group.members.iter().any(|w|self.stack.workspace_of(w)!=Some(workspace))
+            || group.members.iter().all(|w|self.stack.is_minimized(w)) { return false; }
+        let members=group.members.clone();
+        if workspace!=self.stack.active_workspace()&&!self.switch_workspace(workspace) { return false; }
+        let ordered:Vec<_>=self.stack.visible_bottom_to_top().filter(|w|members.contains(w)).cloned().collect();
+        for window in &ordered { self.stack.raise(window); }
+        self.requested_layer=None;
+        self.sync_space();
+        self.update_focus();
+        self.refresh_workspace_pointer();
+        true
+    }
+
     pub fn cycle_windows(&mut self, reverse: bool) {
         if self.lock.is_locked() || self.focused_window().is_none() {
             return;

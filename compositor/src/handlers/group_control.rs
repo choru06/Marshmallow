@@ -14,13 +14,13 @@ mod protocol {
 pub use protocol::marshmallow_group_control_v1::MarshmallowGroupControlV1 as Manager;
 use protocol::marshmallow_group_control_v1::Request;
 
-fn error(code:&str)->String { format!("{{\"ok\":false,\"error\":{}}}",quoted(code)) }
+pub(crate) fn error(code:&str)->String { format!("{{\"ok\":false,\"error\":{}}}",quoted(code)) }
 fn permitted(state:&State,client:&Client)->bool {
     state.config.snap_group_control && state.config.snap_group_session && state.group_session_path.is_some()
         && client.get_data::<ClientState>().is_some_and(|data|data.security_context.is_none())
 }
 /// Per-process freshness marker, not a client authentication token.
-fn epoch()->&'static str {
+pub(crate) fn epoch()->&'static str {
     use std::{hash::{Hash,Hasher},sync::OnceLock,time::SystemTime};
     static EPOCH:OnceLock<String>=OnceLock::new();
     EPOCH.get_or_init(|| {
@@ -153,6 +153,8 @@ impl Dispatch<Manager,AtomicBool> for State {
         if !permitted(state,client) { resource.reply(error("denied")); return; }
         let reply=match request {
             Request::Inspect{profile}=>inspect(state,&profile),
+            Request::Overview{workspace,page}=>crate::group_overview::inventory(state,workspace,page),
+            Request::Navigate{operation,source,destination,target,epoch}=>crate::group_overview::navigate(state,&operation,source,destination,&target,&epoch),
             Request::Execute{operation,profile,workspace,target,revision,epoch}=>execute(state,&operation,&profile,workspace,&target,&revision,&epoch),
             Request::Destroy=>return,
         };
