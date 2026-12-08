@@ -11,6 +11,7 @@ autostart = [
 # Keep the built-in bindings (Super+Q close, Super+Shift+E quit,
 # Super+Return kitty, Super+M minimize, Super+Shift+M restore,
 # Super+Up maximize, Super+F fullscreen, Alt+Tab/Alt+Shift+Tab cycle windows).
+# Super+Alt+H/J/K/L focus the window to the left/down/up/right, without moving it.
 # Super+D show desktop / restore the hidden windows.
 # Super+Tab window/workspace overview; 1..9 browse, Shift+1..9 move selected window.
 # Drag a card onto another numbered workspace tab with mouse or touch.
@@ -35,6 +36,9 @@ default_bindings = true
 
 # Disable edge-drop snapping independently of keyboard shortcuts.
 drag_snap = true
+# New floating windows find empty space; transient dialogs centre over their parent.
+# Set false to keep the previous centred cascade. Reload affects future launches only.
+smart_placement = true
 # Disable the short Overview thumbnail reveal for reduced motion.
 overview_animations = true
 # Optional: preview a suggested window immediately after snapping.

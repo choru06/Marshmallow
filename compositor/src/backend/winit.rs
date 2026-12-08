@@ -8,7 +8,7 @@ use smithay::{
     backend::{
         allocator::dmabuf::Dmabuf,
         egl::EGLDevice,
-        input::{InputEvent, KeyState, KeyboardKeyEvent},
+        input::{ButtonState, InputEvent, KeyState, KeyboardKeyEvent, PointerButtonEvent},
         renderer::{
             damage::OutputDamageTracker, element::RenderElementStates, gles::GlesRenderer, ImportDma,
             ImportMemWl,
@@ -33,16 +33,24 @@ use crate::{render, state::State};
 /// Refresh rate reported for the nested output (the host paces real frames).
 const REFRESH_MILLIHERTZ: i32 = 60_000;
 
-fn track_host_key(pressed: &mut Vec<Keycode>, key: Keycode, state: KeyState) -> bool {
-    let previous = pressed.iter().position(|&value| value == key);
-    match (state, previous) {
-        (KeyState::Pressed, None) => pressed.push(key),
-        (KeyState::Released, Some(index)) => {
-            pressed.remove(index);
-        }
+// Track only events actually forwarded to the nested seat. Duplicate downs
+// and orphan ups must not create an additional press/release pair.
+fn track_host_press<T: Copy + PartialEq>(pressed: &mut Vec<T>, value: T, down: bool) -> bool {
+    let previous = pressed.iter().position(|&old| old == value);
+    match (down, previous) {
+        (true, None) => pressed.push(value),
+        (false, Some(index)) => { pressed.remove(index); }
         _ => return false,
     }
     true
+}
+
+fn track_host_key(pressed: &mut Vec<Keycode>, key: Keycode, state: KeyState) -> bool {
+    track_host_press(pressed, key, state == KeyState::Pressed)
+}
+
+fn track_host_button(pressed: &mut Vec<u32>, button: u32, state: ButtonState) -> bool {
+    track_host_press(pressed, button, state == ButtonState::Pressed)
 }
 
 fn drawable_size(size: Size<i32, Physical>, scale: f64) -> bool {
@@ -183,6 +191,7 @@ pub fn register(state: &mut State, event_loop: WinitEventLoop, handle: &LoopHand
     state.dmabuf_global = Some(global);
 
     let mut host_pressed_keys = Vec::new();
+    let mut host_pressed_buttons = Vec::new();
     handle
         .insert_source(event_loop, move |event, _, state| match event {
             WinitEvent::Resized { size, scale_factor } => {
@@ -212,10 +221,18 @@ pub fn register(state: &mut State, event_loop: WinitEventLoop, handle: &LoopHand
                 state.output_layout_changed();
             }
             WinitEvent::Input(event) => {
-                if let InputEvent::Keyboard { event: key } = &event {
-                    if !track_host_key(&mut host_pressed_keys, key.key_code(), key.state()) {
-                        return;
+                match &event {
+                    InputEvent::Keyboard { event: key } => {
+                        if !track_host_key(&mut host_pressed_keys, key.key_code(), key.state()) {
+                            return;
+                        }
                     }
+                    InputEvent::PointerButton { event: button } => {
+                        if !track_host_button(&mut host_pressed_buttons, button.button_code(), button.state()) {
+                            return;
+                        }
+                    }
+                    _ => {}
                 }
                 state.process_input_event(event);
             }
@@ -229,15 +246,12 @@ pub fn register(state: &mut State, event_loop: WinitEventLoop, handle: &LoopHand
                 state.loop_signal.stop();
             }
             WinitEvent::Focus(false) => {
-                state.abandon_snap_assist();
-                state.invalidate_activation_tokens();
-                // Smithay filters winit's synthetic key events on host focus
-                // changes. Release the host keys through our shortcut filter.
+                // Host focus can move while a pointer button, touch contact or
+                // modifier is held. Never depend on the host delivering ups.
                 let time = std::time::Duration::from(state.clock.now()).as_millis() as u32;
-                for key in host_pressed_keys.drain(..) {
-                    state.on_key(key, KeyState::Released, time);
-                }
-                state.close_overview_on_host_focus_loss();
+                state.recover_host_input(&host_pressed_keys, &host_pressed_buttons, time);
+                host_pressed_keys.clear();
+                host_pressed_buttons.clear();
             }
             WinitEvent::Focus(true) => {}
         })
@@ -266,7 +280,7 @@ delegate_dmabuf!(State);
 
 #[cfg(test)]
 mod tests {
-    use super::{drawable_dimensions, drawable_size, track_host_key, KeyState, Keycode};
+    use super::{drawable_dimensions, drawable_size, track_host_button, track_host_key, ButtonState, KeyState, Keycode};
 
     #[test]
     fn nested_keyboard_recovers_after_losing_focus_with_keys_held() {
@@ -283,6 +297,20 @@ mod tests {
         assert!(!track_host_key(&mut pressed, letter, KeyState::Released));
         assert!(track_host_key(&mut pressed, letter, KeyState::Pressed));
         assert!(track_host_key(&mut pressed, letter, KeyState::Released));
+        assert!(pressed.is_empty());
+    }
+
+    #[test]
+    fn host_buttons_ignore_duplicate_and_orphan_events_after_recovery() {
+        let mut pressed = Vec::new();
+        assert!(track_host_button(&mut pressed, 0x110, ButtonState::Pressed));
+        assert!(!track_host_button(&mut pressed, 0x110, ButtonState::Pressed));
+        assert!(track_host_button(&mut pressed, 0x111, ButtonState::Pressed));
+        assert!(pressed.drain(..).eq([0x110, 0x111]));
+        assert!(!track_host_button(&mut pressed, 0x110, ButtonState::Released));
+        assert!(!track_host_button(&mut pressed, 0x111, ButtonState::Released));
+        assert!(track_host_button(&mut pressed, 0x110, ButtonState::Pressed));
+        assert!(track_host_button(&mut pressed, 0x110, ButtonState::Released));
         assert!(pressed.is_empty());
     }
 
