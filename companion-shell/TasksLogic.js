@@ -73,13 +73,31 @@ function searchTasks(items, query) {
     if (!terms.length) return list;
     // Reuse the launcher’s Hangul decomposition. Two or more consonants
     // are required for fuzzy matching; a lone consonant remains literal.
-    const initials = terms.map(term => term.length >= 2 && Launcher.isInitialsQuery(term));
+    if (terms.length === 1) {
+        const term = terms[0];
+        const fuzzy = term.length >= 2 && Launcher.isInitialsQuery(term);
+        return list.filter(item => {
+            if (!item || typeof item.text !== "string") return false;
+            const text = item.text.normalize("NFKC").toLocaleLowerCase();
+            return text.includes(term) || (fuzzy && Launcher.initials(text).includes(term));
+        });
+    }
+    const literal = [], fuzzy = [];
+    for (const term of terms)
+        (term.length >= 2 && Launcher.isInitialsQuery(term) ? fuzzy : literal).push(term);
     return list.filter(item => {
         if (!item || typeof item.text !== "string") return false;
         const text = item.text.normalize("NFKC").toLocaleLowerCase();
-        // Compute the initials only when this query needs them.
-        const leading = initials.some(Boolean) ? Launcher.initials(text) : "";
-        return terms.every((term, i) => text.includes(term) || (initials[i] && leading.includes(term)));
+        // All terms are required, so reject literal misses before doing any
+        // Hangul decomposition, even if the literal term was typed last.
+        if (!literal.every(term => text.includes(term))) return false;
+        let leading;
+        for (const term of fuzzy) {
+            if (text.includes(term)) continue;
+            if (leading === undefined) leading = Launcher.initials(text);
+            if (!leading.includes(term)) return false;
+        }
+        return true;
     });
 }
 
