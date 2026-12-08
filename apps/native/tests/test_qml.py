@@ -2730,6 +2730,114 @@ class QmlTests(unittest.TestCase):
             self.assertEqual(source.read_bytes(), b"original")
             self.assertFalse(self.warnings, self.warnings)
 
+    def test_files_search_workflow_page_navigation_and_path_copy(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            for n in range(120):
+                (path / f"texture {n:03d}.txt").touch()
+            (path / "다른 파일.txt").touch()
+            (path / ".hidden.txt").touch()
+            self.load("files", files_home=path)
+            self.window.resize(760, 900)
+            for _ in range(150):
+                if not self.host.busy:
+                    break
+                QTest.qWait(20)
+            self.assertFalse(self.host.busy)
+            QTest.qWait(50)
+            listing = self.item("filesListing")
+            search = self.item("filesSearch")
+            listing.forceActiveFocus()
+            QTest.keyClick(self.window, Qt.Key.Key_Home)
+            self.assertEqual(listing.property("currentIndex"), 0)
+            QTest.keyClick(self.window, Qt.Key.Key_PageDown)
+            self.assertGreater(listing.property("currentIndex"), 0)
+            QTest.keyClick(self.window, Qt.Key.Key_End)
+            self.assertEqual(listing.property("currentIndex"), listing.property("count") - 1)
+            self.assertFalse(self.host.previewBusy)
+            self.assertEqual(self.host.preview, {})
+            QTest.keyClick(self.window, Qt.Key.Key_Home)
+            selected = self.window.property("selectedPath")
+            self.assertTrue(selected.endswith("texture 000.txt"))
+            self.shortcut(Qt.Key.Key_F)
+            self.app.clipboard().setText("texture")
+            self.shortcut(Qt.Key.Key_V)
+            self.assertEqual(self.window.property("selectedPath"), selected)
+            self.assertEqual(listing.property("count"), 120)
+
+            # A preedit stays in the field until committed. Its navigation keys
+            # must not move focus to the listing or the location field.
+            from PySide6.QtGui import QInputMethodEvent
+            self.app.sendEvent(search, QInputMethodEvent("한", []))
+            self.assertTrue(search.property("inputMethodComposing"))
+            self.assertEqual(self.host.searchQuery, "texture")
+            QTest.keyClick(self.window, Qt.Key.Key_Down)
+            self.shortcut(Qt.Key.Key_L)
+            self.assertTrue(search.hasActiveFocus())
+            self.app.sendEvent(search, QInputMethodEvent())
+            self.assertFalse(search.property("inputMethodComposing"))
+
+            QTest.keyClick(self.window, Qt.Key.Key_Down)
+            self.assertTrue(listing.hasActiveFocus())
+            self.assertEqual(self.window.property("selectedPath"), selected)
+            QTest.keyClick(self.window, Qt.Key.Key_End)
+            self.assertTrue(self.window.property("selectedPath").endswith("texture 119.txt"))
+            QTest.keyClick(self.window, Qt.Key.Key_C,
+                           Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier)
+            self.assertEqual(self.app.clipboard().text(), str(path / "texture 119.txt"))
+            self.assertIn("복사", self.item("filesResultCount").property("text"))
+            QTest.keyClick(self.window, Qt.Key.Key_Escape)
+            self.assertTrue(search.hasActiveFocus())
+            self.assertEqual(self.host.searchQuery, "texture")
+            search.selectAll()
+            self.app.clipboard().setText("000")
+            self.shortcut(Qt.Key.Key_V)
+            self.assertEqual(listing.property("currentIndex"), -1)
+            self.assertEqual(listing.property("count"), 1)
+            QTest.keyClick(self.window, Qt.Key.Key_Return)
+            self.assertTrue(listing.hasActiveFocus())
+            self.assertEqual(self.window.property("selectedPath"), selected)
+            self.assertEqual(self.host.preview, {})
+            self.click("filesClearSearch")
+            self.assertEqual(self.host.searchQuery, "")
+            self.assertEqual(listing.property("count"), 121)
+            self.assertEqual(self.window.property("selectedPath"), selected)
+            self.assertTrue(search.hasActiveFocus())
+            self.click("filesHidden")
+            self.assertEqual(listing.property("count"), 122)
+            self.assertEqual(self.window.property("selectedPath"), selected)
+            self.click("filesHidden")
+            self.assertEqual(listing.property("count"), 121)
+            self.assertEqual(self.window.property("selectedPath"), selected)
+            search.forceActiveFocus()
+            self.app.clipboard().setText("no match")
+            self.shortcut(Qt.Key.Key_V)
+            self.assertEqual(listing.property("count"), 0)
+            QTest.keyClick(self.window, Qt.Key.Key_Down)
+            self.assertTrue(search.hasActiveFocus())
+            QTest.keyClick(self.window, Qt.Key.Key_Escape)
+            self.assertEqual(self.host.searchQuery, "")
+            self.assertEqual(listing.property("currentIndex"), -1)
+            listing.forceActiveFocus()
+            QTest.keyClick(self.window, Qt.Key.Key_C,
+                           Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier)
+            self.assertEqual(self.app.clipboard().text(), str(path))
+            self.click("filesViewMode")
+            listing.forceActiveFocus()
+            QTest.keyClick(self.window, Qt.Key.Key_Home)
+            QTest.keyClick(self.window, Qt.Key.Key_PageDown)
+            self.assertGreater(listing.property("currentIndex"), 0)
+            QTest.keyClick(self.window, Qt.Key.Key_PageUp)
+            self.assertEqual(listing.property("currentIndex"), 0)
+            QTest.keyClick(self.window, Qt.Key.Key_End)
+            self.assertEqual(listing.property("currentIndex"), listing.property("count") - 1)
+            self.assertEqual(self.host.preview, {})
+            self.window.resize(320, 700)
+            QTest.qWait(80)
+            self.assertGreaterEqual(self.item("filesClearSearch").width(), 48)
+            self.assertGreaterEqual(self.item("filesClearSearch").height(), 48)
+            self.assertFalse(self.warnings, self.warnings)
+
     def test_files_navigation_search_grid_and_failed_path(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
@@ -2784,6 +2892,169 @@ class QmlTests(unittest.TestCase):
             self.window.resize(320, 700)
             QTest.qWait(50)
             self.assertGreaterEqual(self.item("fileEntry0").width(), 48)
+            self.assertFalse(self.warnings, self.warnings)
+
+    def test_files_asset_filter_controls_and_search_selection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            (path / "Folder.png").mkdir()
+            for name in ("Albedo.png", "albedo.exr", "scene.blend", "readme.txt", ".hidden.png"):
+                (path / name).write_bytes(b"fixture")
+            self.load("files", files_home=path)
+            self.window.resize(640, 900)
+            for _ in range(150):
+                if not self.host.busy:
+                    break
+                QTest.qWait(20)
+            self.assertFalse(self.host.busy)
+            QTest.qWait(50)
+
+            def choose(category):
+                self.click("filesFilterTools")
+                self.click("filesFilter_" + category)
+                self.assertEqual(self.host.filterCategory, category)
+
+            def search(value):
+                self.shortcut(Qt.Key.Key_F)
+                self.app.clipboard().setText(value)
+                self.shortcut(Qt.Key.Key_V)
+
+            def names():
+                return {row["name"] for row in self.host.rows}
+
+            selected = str(path / "Albedo.png")
+            self.click("fileEntry" + str(self.host.visibleRowIndex(selected)))
+            choose("image")
+            self.assertEqual(names(), {"Albedo.png", "albedo.exr"})
+            self.assertEqual(self.window.property("selectedPath"), selected)
+            self.assertEqual(self.host.scannedCount, 6)
+            self.assertIn("2 / 6", self.item("filesResultCount").property("text"))
+            search("albedo")
+            self.assertEqual(names(), {"Albedo.png", "albedo.exr"})
+            self.assertEqual(self.window.property("selectedPath"), selected)
+            listing = self.item("filesListing")
+            listing.forceActiveFocus()
+            QTest.keyClick(self.window, Qt.Key.Key_Escape)
+            self.assertTrue(self.item("filesSearch").hasActiveFocus())
+            self.assertEqual(self.host.searchQuery, "albedo")
+            search(".exr")
+            self.assertEqual(names(), {"albedo.exr"})
+            self.assertEqual(listing.property("currentIndex"), -1)
+            self.assertEqual(self.window.property("selectedPath"), "")
+            search("unmatched")
+            self.assertEqual(listing.property("count"), 0)
+            self.assertTrue(self.item("filesEmptyResetFilters").isVisible())
+            self.click("filesEmptyResetFilters")
+            self.assertEqual(self.host.filterCategory, "all")
+            self.assertEqual(self.host.searchQuery, "")
+            self.assertEqual(listing.property("count"), 5)
+            self.assertTrue(self.item("filesSearch").hasActiveFocus())
+
+            choose("3d")
+            self.assertEqual(names(), {"scene.blend"})
+            self.click("filesViewMode")
+            self.assertTrue(self.window.property("gridMode"))
+            self.click("filesNewTab")
+            self.assertEqual(self.host.filterCategory, "all")
+            self.assertEqual(listing.property("count"), 5)
+            self.click("filesTab0")
+            self.assertEqual(self.host.filterCategory, "3d")
+            self.assertEqual(names(), {"scene.blend"})
+            self.assertTrue(self.window.property("gridMode"))
+            self.assertFalse(self.host.filterFiles("", False, "invalid"))
+            self.assertEqual(self.host.filterCategory, "3d")
+
+            self.shortcut(Qt.Key.Key_L)
+            self.app.clipboard().setText(str(path / "not-committed"))
+            self.shortcut(Qt.Key.Key_V)
+            QTest.keyClick(self.window, Qt.Key.Key_Escape)
+            self.assertEqual(self.item("filesPath").property("text"), tmp)
+            self.assertEqual(self.host.currentPath, tmp)
+
+            self.window.resize(320, 700)
+            QTest.qWait(80)
+            self.click("filesFilterTools")
+            grid = self.item("filesFilterGrid")
+            scroll = self.item("filesFilterScroll")
+            self.assertIn(grid.property("columns"), (1, 2, 3))
+            self.assertLessEqual(scroll.height(), max(48, int(self.window.height() * 0.24)) + 1)
+            for category in ("all", "folder", "file", "3d", "image", "document",
+                             "media", "archive", "preview"):
+                button = self.item("filesFilter_" + category)
+                self.assertGreaterEqual(button.width(), 48)
+                self.assertGreaterEqual(button.height(), 48)
+
+            preview_filter = self.item("filesFilter_preview")
+            self.item("filesFilterTools").forceActiveFocus()
+            for _ in range(12):
+                QTest.keyClick(self.window, Qt.Key.Key_Tab)
+                if preview_filter.hasActiveFocus():
+                    break
+            self.assertTrue(preview_filter.hasActiveFocus())
+            center = preview_filter.mapToScene(preview_filter.boundingRect().center())
+            self.assertTrue(scroll.boundingRect().contains(scroll.mapFromScene(center)))
+            QTest.keyClick(self.window, Qt.Key.Key_Return)
+            self.assertEqual(self.host.filterCategory, "preview")
+            self.assertTrue(self.item("filesFilterTools").hasActiveFocus())
+
+            self.click("filesFilterTools")
+            self.click("filesResetFilters")
+            self.assertEqual(self.host.filterCategory, "all")
+            self.assertEqual(self.host.searchQuery, "")
+            self.assertFalse(self.warnings, self.warnings)
+
+    def test_files_type_filter_scopes_actions_and_survives_in_place_save(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            shown = folder / "asset.png"
+            excluded = folder / "notes.txt"
+            shown.write_bytes(b"old")
+            excluded.touch()
+            self.load("files", files_home=folder)
+            self.window.resize(640, 900)
+
+            def until(predicate):
+                for _ in range(250):
+                    if predicate():
+                        return
+                    QTest.qWait(20)
+                self.assertTrue(predicate(), self.warnings)
+
+            until(lambda: not self.host.busy and self.host.currentPath == tmp)
+            previous_token = self.host.mutationToken
+            self.click("filesFilterTools")
+            self.click("filesFilter_image")
+            self.assertEqual([row["path"] for row in self.host.rows], [str(shown)])
+            self.assertFalse(self.host.mutateEntry(previous_token, str(shown), "renamed.png"))
+            self.assertFalse(self.host.mutateEntry(self.host.mutationToken, str(excluded), "renamed.txt"))
+            self.assertFalse(self.host.copyEntryPath(str(excluded)))
+            self.assertFalse(self.host.copyEntry(str(excluded)))
+
+            listing = self.item("filesListing")
+            listing.forceActiveFocus()
+            self.shortcut(Qt.Key.Key_A)
+            self.assertEqual(self.host.copySelectionPaths, [str(shown)])
+            QTest.keyClick(self.window, Qt.Key.Key_End)
+            self.assertEqual(self.host.copySelectionPaths, [str(shown)])
+            self.app.clipboard().setText("keep clipboard")
+            QTest.keyClick(self.window, Qt.Key.Key_C,
+                           Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier)
+            self.assertEqual(self.app.clipboard().text(), "keep clipboard")
+            QTest.keyClick(self.window, Qt.Key.Key_Escape)
+            self.assertFalse(self.host.copySelectionMode)
+            self.assertTrue(listing.hasActiveFocus())
+
+            # Type-only filtering also gives Esc a route back to the search field.
+            QTest.keyClick(self.window, Qt.Key.Key_Escape)
+            self.assertTrue(self.item("filesSearch").hasActiveFocus())
+            self.assertEqual(self.host.filterCategory, "image")
+            self.assertIsNotNone(self.host._write_watch)
+            shown.write_bytes(b"new content")
+            until(lambda: self.host.rows[0]["size"] == len(b"new content"))
+            self.assertEqual(self.host.filterCategory, "image")
+            self.assertEqual([row["path"] for row in self.host.rows], [str(shown)])
+            self.assertEqual(self.window.property("selectedPath"), "")
+            self.assertTrue(excluded.exists())
             self.assertFalse(self.warnings, self.warnings)
 
     def test_files_visible_row_index_tracks_filtered_sorted_tabs(self):
