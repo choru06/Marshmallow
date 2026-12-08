@@ -1,5 +1,6 @@
 import QtQuick
 import "motion.js" as Motion
+import "PointerPullLogic.js" as PullLogic
 
 MaterialSurface {
     id: surface
@@ -109,6 +110,11 @@ MaterialSurface {
         ? Math.max(responseHover, Math.max(0, Math.min(1, -effectivePressure * 2))) * (1 - rimPress) : 0
     readonly property real rimGloss: setting(glossOverride, "glossStrength", 60) / 100
     readonly property real rimTexture: setting(textureOverride, "textureStrength", 45) / 100
+    // Reuse the normalized contact frozen by PointerPull. The release uses
+    // the same location until the shared pressure reaches rest. Keyboard and
+    // synthetic presses use its centred fallback.
+    readonly property var rimPose: PullLogic.contactRimPose(pull.contactPosition.x,
+        pull.contactPosition.y, rimPress, rimLift, rimGloss, rimTexture)
     function rimTone(lightWeight, shadeWeight) {
         const light = theme.isDark ? theme.ink : theme.paper;
         const shade = theme.isDark ? theme.paper : theme.ink;
@@ -169,15 +175,41 @@ MaterialSurface {
         gradient: Gradient {
             GradientStop {
                 position: 0
-                color: surface.rimTone(0.45 * surface.rimGloss * surface.rimLift,
-                                       0.32 * surface.rimTexture * surface.rimPress)
+                color: surface.rimTone(surface.rimPose.topLight, surface.rimPose.topShade)
             }
             GradientStop { position: tactileRim.edgeFraction; color: "transparent" }
             GradientStop { position: 1 - tactileRim.edgeFraction; color: "transparent" }
             GradientStop {
                 position: 1
-                color: surface.rimTone(0.42 * surface.rimGloss * surface.rimPress,
-                                       0.20 * surface.rimTexture * surface.rimLift)
+                color: surface.rimTone(surface.rimPose.bottomLight, surface.rimPose.bottomShade)
+            }
+        }
+    }
+    // Cross-axis diffuse rim: same rounded boundary, transparent centre.
+    // The second gradient is invisible at rest and for centred contacts.
+    // No layer capture, Canvas repaint, pointer handler or animation.
+    Rectangle {
+        id: sideRim
+        objectName: "pressContactRim"
+        anchors.fill: tactileRim
+        radius: tactileRim.radius
+        antialiasing: true
+        enabled: false
+        Accessible.ignored: true
+        visible: tactileRim.visible && Math.max(surface.rimPose.leftLight,
+            surface.rimPose.leftShade, surface.rimPose.rightLight, surface.rimPose.rightShade) > 0.002
+        readonly property real edgeFraction: Math.min(0.16, 6 / Math.max(1, width))
+        gradient: Gradient {
+            orientation: Gradient.Horizontal
+            GradientStop {
+                position: 0
+                color: surface.rimTone(surface.rimPose.leftLight, surface.rimPose.leftShade)
+            }
+            GradientStop { position: sideRim.edgeFraction; color: "transparent" }
+            GradientStop { position: 1 - sideRim.edgeFraction; color: "transparent" }
+            GradientStop {
+                position: 1
+                color: surface.rimTone(surface.rimPose.rightLight, surface.rimPose.rightShade)
             }
         }
     }

@@ -111,7 +111,19 @@ impl CompositorHandler for State {
             self.dnd_icon = None;
             self.needs_redraw = true;
         }
-        self.cancel_touch_on_surface_destruction(surface);
+        if self.lock_wl_surface() == Some(surface) {
+            // Surface loss leaves the session locked with a black fallback.
+            self.lock_surface = None;
+            self.cancel_session_input();
+            self.update_focus();
+            self.refresh_workspace_pointer();
+            self.needs_redraw = true;
+        } else {
+            self.cancel_touch_on_surface_destruction(surface);
+            if self.lock_wl_surface().is_some_and(|root| self.surface_belongs_to_root(surface, root)) {
+                self.needs_redraw = true;
+            }
+        }
         // Smithay detaches subsurfaces after this callback. Layer cleanup must
         // still be able to recognize descendants when it cancels their grabs.
         self.remove_layer_surface(surface);
