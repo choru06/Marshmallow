@@ -920,7 +920,12 @@ Item {
     // The bridge re-reads UDisks and only opens a folder that is still this
     // device's automount; the shell never opens or runs the path itself.
     function openExternalStorage(row) {
-        if (row && row.url) startExternalStorage("open", ["open-external-storage", row.device], qsTr("폴더를 여는 중입니다."));
+        if (!infoExpanded || externalStorageRequest.running || externalUnmountToken || !externalStorage
+                || !row || !row.openToken) return;
+        const current = externalStorage.rows.find(item => item.device === row.device
+            && item.openToken === row.openToken && item.url === row.url && item.mounted);
+        if (!current) return;
+        startExternalStorage("open", ["open-external-storage", current.device, current.openToken], qsTr("폴더를 여는 중입니다."));
     }
     function mountExternalStorage(row) {
         if (!infoExpanded || stateModel.standaloneMode !== true || externalStorageRequest.running
@@ -4908,12 +4913,17 @@ Item {
                                 ActionButton {
                                     objectName: "externalStorageOpen-" + storageRow.index
                                     Layout.fillWidth: true
-                                    visible: storageRow.modelData.url !== ""
-                                    enabled: !externalStorageRequest.running
+                                    visible: !!storageRow.modelData.openToken
+                                    enabled: !externalStorageRequest.running && controls.externalUnmountToken === ""
                                     plain: true
                                     text: qsTr("폴더 열기")
                                     label: qsTr("%1 폴더 열기").arg(storageRow.modelData.label)
                                     onClicked: controls.openExternalStorage(storageRow.modelData)
+                                }
+                                ToolLabel {
+                                    theme: controls.theme
+                                    visible: storageRow.modelData.url !== "" && !storageRow.modelData.openToken
+                                    text: qsTr("장치 식별을 확인할 수 없습니다. 파일 관리자에서 폴더를 여세요.")
                                 }
                                 ActionButton {
                                     objectName: "externalStorageMount-" + storageRow.index
