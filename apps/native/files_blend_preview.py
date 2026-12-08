@@ -20,7 +20,7 @@ def _compress_rows(rgba, stride):
         return b''.join(b'\0' + rgba[y:y + stride] for y in range(start, stop, -stride))
 
     start = len(rgba) - stride
-    if len(rgba) <= 64 * stride:
+    if len(rgba) <= max(64 * stride, 128 * 128 * 4):
         return zlib.compress(rows(start, -1), 3)
     compressor = zlib.compressobj(3)
     chunks = []
