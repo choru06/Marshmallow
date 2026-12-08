@@ -1,6 +1,9 @@
 # SPDX-License-Identifier: MIT
 """Offline backup contract with small media and an image-copy fixture."""
 from dataclasses import replace
+import errno
+import os
+import time
 import fcntl
 import json
 from pathlib import Path
@@ -12,7 +15,7 @@ from unittest.mock import patch
 
 from apps.compat.vm import VMRequest, make_vm_plan
 from apps.compat.vm_profiles import VMProfiles
-from apps.compat.vm_backup import backup_vm, restore_vm, read_backup
+from apps.compat.vm_backup import backup_vm, restore_vm, read_backup, copy_bytes
 
 
 class VMBackupTests(unittest.TestCase):
@@ -52,6 +55,74 @@ class VMBackupTests(unittest.TestCase):
         import os
         Path(destination).write_bytes(os.pread(fd, evidence[5], 0))
         Path(destination).chmod(0o600)
+
+    def test_sparse_media_copy_preserves_contents_and_trailing_hole(self):
+        source = self.root / "sparse"
+        with source.open("wb") as stream:
+            stream.seek(4096)
+            stream.write(b"guest")
+            stream.truncate(8 * 1024**2)
+        with source.open("rb") as stream:
+            directory = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                copy_bytes(stream.fileno(), source.stat().st_size, directory,
+                           "sparse-copy", time.monotonic() + 10)
+                with patch("apps.compat.vm_backup.os.lseek", side_effect=OSError(errno.EINVAL, "unsupported")):
+                    copy_bytes(stream.fileno(), source.stat().st_size, directory,
+                               "dense-copy", time.monotonic() + 10)
+            finally:
+                os.close(directory)
+        self.assertEqual((self.root / "sparse-copy").read_bytes(), source.read_bytes())
+        self.assertEqual((self.root / "dense-copy").read_bytes(), source.read_bytes())
+
+    def test_seek_hole_enxio_never_discards_known_data(self):
+        source = self.root / "hole-source"
+        with source.open("wb") as stream:
+            stream.seek(4096)
+            stream.write(b"guest")
+            stream.truncate(8192)
+        original = os.lseek
+        def seek(fd, offset, whence):
+            if whence == os.SEEK_DATA:
+                return 4096
+            if whence == os.SEEK_HOLE:
+                raise OSError(errno.ENXIO, "fixture")
+            return original(fd, offset, whence)
+        with source.open("rb") as stream:
+            directory = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                with patch("apps.compat.vm_backup.os.lseek", side_effect=seek):
+                    copy_bytes(stream.fileno(), 8192, directory, "hole-copy", time.monotonic() + 10)
+            finally:
+                os.close(directory)
+        self.assertEqual((self.root / "hole-copy").read_bytes(), source.read_bytes())
+
+    def test_known_extents_skip_holes_without_reading_them(self):
+        source = self.root / "extent-source"
+        size = 8 * 1024**2
+        with source.open("wb") as stream:
+            stream.seek(4096)
+            stream.write(b"x" * 4096)
+            stream.truncate(size)
+        original = os.lseek
+        def seek(fd, offset, whence):
+            if whence == os.SEEK_DATA:
+                if offset >= 8192:
+                    raise OSError(errno.ENXIO, "end")
+                return 4096
+            if whence == os.SEEK_HOLE:
+                return 8192
+            return original(fd, offset, whence)
+        with source.open("rb") as stream:
+            directory = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                with patch("apps.compat.vm_backup.os.lseek", side_effect=seek), patch(
+                        "apps.compat.vm_backup.os.pread", wraps=os.pread) as read:
+                    copy_bytes(stream.fileno(), size, directory, "extent-copy", time.monotonic() + 10)
+                    read.assert_called_once_with(stream.fileno(), 4096, 4096)
+            finally:
+                os.close(directory)
+        self.assertEqual((self.root / "extent-copy").read_bytes(), source.read_bytes())
 
     def test_backup_and_restore_all_components_without_launch(self):
         with patch("apps.compat.vm.subprocess.run") as run:
