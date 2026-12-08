@@ -114,3 +114,38 @@ test("spoken summary is one sentence a screen reader can read", () => {
     ];
     for (const [value, expected] of entries) assert.equal(policy.spokenSummary(value), expected);
 });
+
+test("short validated runtime warns even when the percentage is high", () => {
+    const discharge = (percent, seconds) => ({...row(percent),state:"discharging",remainingSeconds:seconds});
+    let history = policy.initial();
+    const readings = [discharge(80,601), discharge(80,600), discharge(79,599),
+        discharge(78,180), discharge(77,181), discharge(77,180), row(76),
+        discharge(75,180), discharge(75,899), discharge(75,900), discharge(74,600)];
+    const events = readings.map(value => {
+        const result = policy.advance(history,value);
+        history = result.history;
+        return result.event;
+    });
+    assert.deepEqual(events, ["","low","","critical","","","","","","","low"]);
+});
+
+test("runtime and percentage warning levels share one escalation and recharge resets both", () => {
+    const discharge = (percent, seconds) => ({...row(percent),state:"discharging",remainingSeconds:seconds});
+    let history = policy.initial();
+    const readings = [row(19), discharge(19,180), row(5), row(5,true),
+        discharge(50,180), null, discharge(50,180), discharge(50,900), discharge(50,180)];
+    assert.deepEqual(readings.map(value => {
+        const result = policy.advance(history,value);
+        history = result.history;
+        return result.event;
+    }), ["low","critical","","plugged","critical","","","","critical"]);
+});
+
+test("runtime warning ignores missing, invalid or non-discharging estimates", () => {
+    const bad = [undefined, 0, -1, 1.5, "180", 604801, NaN];
+    for (const seconds of bad)
+        assert.equal(policy.advance(policy.initial(), {...row(80),state:"discharging",remainingSeconds:seconds}).event,"");
+    for (const state of ["charging","full","pending-discharge",undefined])
+        assert.equal(policy.advance(policy.initial(), {...row(80),state,remainingSeconds:60}).event,"");
+    assert.equal(policy.advance(policy.initial(), {...row(80,true),state:"charging",remainingSeconds:60}).event,"");
+});
