@@ -17,6 +17,7 @@ MallowWindow {
     property string pendingAction: ""
     property bool appendDocument: false
     property bool extractPage: false
+    property string extractRange: ""
 
     function openDocument(append) {
         appendDocument = append
@@ -27,6 +28,7 @@ MallowWindow {
     }
     function saveDocument(extract) {
         extractPage = extract
+        extractRange = ""
         exportWarning.open()
     }
     FileDialog {
@@ -41,7 +43,10 @@ MallowWindow {
         fileMode: FileDialog.SaveFile
         defaultSuffix: "pdf"
         nameFilters: [qsTr("PDF 문서 (*.pdf)")]
-        onAccepted: root.host.saveCopy(selectedFile, root.extractPage)
+        onAccepted: {
+            if (root.extractRange.length) root.host.saveRange(selectedFile, root.extractRange)
+            else root.host.saveCopy(selectedFile, root.extractPage)
+        }
     }
     MallowConfirmDialog {
         id: discard
@@ -74,6 +79,63 @@ MallowWindow {
         message: qsTr("선택한 페이지를 새 문서에서 제외할까요? 원본은 유지합니다.")
         confirmationText: qsTr("제외")
         onAccepted: root.host.removePage()
+    }
+    MallowConfirmDialog {
+        id: rangeDialog
+        theme: root.theme
+        width: Math.min(root.width - 24, 460)
+        title: qsTr("페이지 범위 추출")
+        message: qsTr("현재 문서의 페이지 번호를 쉼표로 구분해 입력하세요.")
+        confirmationText: qsTr("계속")
+        contentItem: ColumnLayout {
+            MallowLabel {
+                theme: root.theme
+                Layout.fillWidth: true
+                text: rangeDialog.message + "\n" + qsTr("예: 1-3, 5 · 입력 순서대로 저장")
+            }
+            MallowField {
+                id: rangeField
+                objectName: "pdfRange"
+                theme: root.theme
+                Layout.fillWidth: true
+                maximumLength: 1024
+                placeholderText: "1-3, 5"
+                Accessible.name: qsTr("추출할 페이지 범위")
+            }
+        }
+        onAccepted: {
+            if (root.host.validateRange(rangeField.text)) {
+                root.extractPage = true
+                root.extractRange = rangeField.text
+                exportWarning.open()
+            }
+        }
+    }
+    MallowConfirmDialog {
+        id: moveDialog
+        theme: root.theme
+        width: Math.min(root.width - 24, 420)
+        title: qsTr("페이지 이동")
+        message: qsTr("선택한 페이지의 새 위치를 입력하세요.")
+        confirmationText: qsTr("이동")
+        contentItem: ColumnLayout {
+            MallowLabel {
+                theme: root.theme
+                Layout.fillWidth: true
+                text: moveDialog.message
+            }
+            SpinBox {
+                id: movePosition
+                objectName: "pdfMovePosition"
+                Layout.fillWidth: true
+                Layout.minimumHeight: 48
+                from: 1
+                to: Math.max(1, root.host.count)
+                editable: true
+                Accessible.name: qsTr("새 페이지 위치")
+            }
+        }
+        onAccepted: root.host.moveTo(movePosition.value - 1)
     }
     onClosing: event => {
         if (host.busy || (host.dirty && !closeApproved)) {
@@ -108,6 +170,17 @@ MallowWindow {
         sequence: "PageUp"
         enabled: !root.host.busy && root.host.index > 0
         onActivated: root.host.select(root.host.index - 1)
+    }
+
+    Shortcut {
+        sequence: StandardKey.Undo
+        enabled: root.host.canUndo && !searchField.activeFocus && !rangeDialog.visible && !moveDialog.visible
+        onActivated: root.host.undo()
+    }
+    Shortcut {
+        sequence: StandardKey.Redo
+        enabled: root.host.canRedo && !searchField.activeFocus && !rangeDialog.visible && !moveDialog.visible
+        onActivated: root.host.redo()
     }
 
     ColumnLayout {
@@ -286,11 +359,24 @@ MallowWindow {
                 enabled: root.host.index > 0 && !root.host.busy
                 onClicked: root.host.select(root.host.index - 1)
             }
-            MallowLabel {
+            MallowField {
+                id: pageJump
+                objectName: "pdfPageJump"
                 theme: root.theme
                 Layout.fillWidth: true
-                horizontalAlignment: Text.AlignHCenter
-                text: root.host.count ? (root.host.index + 1) + " / " + root.host.count : "—"
+                Layout.minimumWidth: 48
+                text: root.host.count ? String(root.host.index + 1) : ""
+                placeholderText: "—"
+                maximumLength: 3
+                horizontalAlignment: TextInput.AlignHCenter
+                validator: IntValidator { bottom: 1; top: Math.max(1, root.host.count) }
+                Accessible.name: qsTr("이동할 페이지 번호, 전체 ") + root.host.count
+                enabled: root.host.count > 0 && !root.host.busy
+                onAccepted: if (acceptableInput) root.host.select(Number(text) - 1)
+                Connections {
+                    target: root.host
+                    function onSelectedChanged() { pageJump.text = root.host.count ? String(root.host.index + 1) : "" }
+                }
             }
             MallowButton {
                 theme: root.theme
@@ -325,14 +411,24 @@ MallowWindow {
             }
         }
 
-        PdfTools {
-            theme: root.theme
-            host: root.host
+        ScrollView {
+            id: organizeScroll
             Layout.fillWidth: true
+            Layout.preferredHeight: Math.min(organizeTools.implicitHeight, root.wide ? 120 : 110)
+            contentWidth: availableWidth
+            clip: true
             visible: root.organize && root.host.count > 0
-            onAddRequested: root.openDocument(true)
-            onRemoveRequested: removeDialog.open()
-            onExtractRequested: root.saveDocument(true)
+            PdfTools {
+                id: organizeTools
+                width: organizeScroll.availableWidth
+                theme: root.theme
+                host: root.host
+                onAddRequested: root.openDocument(true)
+                onRemoveRequested: removeDialog.open()
+                onExtractRequested: root.saveDocument(true)
+                onRangeRequested: { rangeField.text = String(root.host.index + 1); rangeDialog.open() }
+                onMoveRequested: { movePosition.value = root.host.index + 1; moveDialog.open() }
+            }
         }
         RowLayout {
             Layout.fillWidth: true

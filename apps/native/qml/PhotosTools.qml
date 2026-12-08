@@ -8,6 +8,8 @@ ScrollView {
     required property var theme
     required property var host
     required property bool compare
+    required property bool cropMode
+    signal cropRequested()
     signal compareRequested()
     signal editingRequested()
     signal saveRequested()
@@ -57,6 +59,22 @@ ScrollView {
             enabled: tools.host.ready && !tools.host.busy
             onClicked: { tools.editingRequested(); tools.host.rotate() }
         }
+        MallowButton {
+            theme: tools.theme
+            objectName: "photoFreeCrop"
+            text: tools.cropMode ? qsTr("자르기 취소") : qsTr("자유 자르기")
+            checkable: true
+            checked: tools.cropMode
+            Layout.fillWidth: true
+            enabled: tools.host.ready && !tools.host.busy
+            onClicked: tools.cropRequested()
+        }
+        MallowLabel {
+            theme: tools.theme
+            text: qsTr("사진에서 남길 영역을 드래그하세요. Esc로 취소.")
+            Layout.fillWidth: true
+            visible: tools.cropMode
+        }
         MallowLabel {
             theme: tools.theme
             text: qsTr("가운데 자르기")
@@ -91,13 +109,22 @@ ScrollView {
         Slider {
             Layout.fillWidth: true
             Layout.minimumHeight: 48
+            objectName: "photoBrightness"
             from: -100
             to: 100
             stepSize: 5
             value: tools.host.brightness
             enabled: tools.host.ready && !tools.host.busy
             Accessible.name: qsTr("밝기")
-            onMoved: { tools.editingRequested(); tools.host.setBrightness(Math.round(value)) }
+            onPressedChanged: {
+                if (pressed) tools.host.beginBrightness()
+                else tools.host.endBrightness()
+            }
+            onMoved: {
+                tools.editingRequested()
+                if (pressed) tools.host.previewBrightness(Math.round(value))
+                else tools.host.setBrightness(Math.round(value))
+            }
         }
         MallowButton {
             theme: tools.theme

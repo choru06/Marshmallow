@@ -1,5 +1,6 @@
 """Bounded, local-only photo decoding and non-destructive editing."""
 import os
+from math import isfinite
 from pathlib import Path
 
 from PySide6.QtCore import QByteArray, QBuffer, QIODevice, Qt
@@ -53,21 +54,57 @@ def read_photo(path, limit=None):
     return image
 
 
+def crop_bounds(width, height, ratio):
+    if isinstance(ratio, tuple):
+        if len(ratio) != 4 or not all(isinstance(v, (int, float)) and isfinite(v) for v in ratio):
+            raise ValueError("invalid-crop")
+        x, y, w, h = ratio
+        if min(x, y) < 0 or min(w, h) <= 0 or x + w > 1.000000001 or y + h > 1.000000001:
+            raise ValueError("invalid-crop")
+        left, top = min(width - 1, round(x * width)), min(height - 1, round(y * height))
+        right = min(width, max(left + 1, round((x + w) * width)))
+        bottom = min(height, max(top + 1, round((y + h) * height)))
+        return left, top, right - left, bottom - top
+    if ratio not in RATIOS:
+        raise ValueError("invalid-crop")
+    target = RATIOS[ratio]
+    if target is None:
+        return 0, 0, width, height
+    a, b = target
+    if width * b > height * a:
+        w, h = max(1, height * a // b), height
+    else:
+        w, h = width, max(1, width * b // a)
+    return (width - w) // 2, (height - h) // 2, w, h
+
+
+def compose_crop(width, height, ratio, x, y, w, h):
+    """Convert a drag on the current cropped preview into original coordinates."""
+    if not all(isfinite(v) for v in (x, y, w, h)):
+        raise ValueError("invalid-crop")
+    if min(x, y) < 0 or min(w, h) < .01 or x + w > 1.000000001 or y + h > 1.000000001:
+        raise ValueError("invalid-crop")
+    ox, oy, ow, oh = crop_bounds(width, height, ratio)
+    return ((ox + x * ow) / width, (oy + y * oh) / height,
+            w * ow / width, h * oh / height)
+
+
+def rotate_crop(ratio):
+    if not isinstance(ratio, tuple):
+        return ratio
+    x, y, w, h = ratio
+    return max(0., 1 - y - h), x, h, w
+
+
 def edit_photo(source, turns, ratio, brightness):
-    if ratio not in RATIOS or turns not in range(4) or not -100 <= brightness <= 100:
+    if turns not in range(4) or not -100 <= brightness <= 100:
         raise ValueError("invalid-edit")
     if source.isNull():
         raise ValueError("empty-photo")
     image = source.transformed(QTransform().rotate(turns * 90)) if turns else QImage(source)
-    target = RATIOS[ratio]
-    if target:
-        width, height = image.width(), image.height()
-        a, b = target
-        if width * b > height * a:
-            crop_w, crop_h = max(1, height * a // b), height
-        else:
-            crop_w, crop_h = width, max(1, width * b // a)
-        image = image.copy((width - crop_w) // 2, (height - crop_h) // 2, crop_w, crop_h)
+    bounds = crop_bounds(image.width(), image.height(), ratio)
+    if bounds != (0, 0, image.width(), image.height()):
+        image = image.copy(*bounds)
     if brightness:
         # SourceAtop keeps destination alpha, unlike an ordinary overlay.
         # This is a simple display-referred brightness blend, not RAW exposure.

@@ -4,6 +4,7 @@ from io import BytesIO
 from contextlib import closing
 from threading import RLock
 import math
+import re
 import unicodedata
 
 import pypdfium2 as pdfium
@@ -77,6 +78,27 @@ def search_pages(documents, pages, query):
                     if needle in haystack:
                         hits.append(index)
     return hits
+
+
+def page_indices(spec, count):
+    """1-based comma/range notation; retain requested order, reject duplicates."""
+    if not isinstance(spec, str) or not 1 <= count <= MAX_PAGES or not 1 <= len(spec) <= 1024:
+        raise ValueError('invalid-range')
+    result, seen = [], set()
+    for part in spec.split(','):
+        match = re.fullmatch(r'\s*([0-9]{1,3})(?:\s*[-–]\s*([0-9]{1,3}))?\s*', part)
+        if not match:
+            raise ValueError('invalid-range')
+        first = int(match[1])
+        last = int(match[2]) if match[2] is not None else first
+        if not 1 <= first <= last <= count:
+            raise ValueError('invalid-range')
+        for index in range(first - 1, last):
+            if index in seen:
+                raise ValueError('duplicate-page')
+            seen.add(index)
+            result.append(index)
+    return tuple(result)
 
 
 def export_pdf(documents, pages, target):

@@ -10,7 +10,7 @@ from PySide6.QtQuick import QQuickImageProvider
 from .host import AppHost
 from .photo_history import EditHistory
 from .notes_store import NotesError
-from .photos import list_photos, read_photo, edit_photo, save_copy, RATIOS
+from .photos import list_photos, read_photo, edit_photo, save_copy, RATIOS, compose_crop, rotate_crop
 
 
 class PhotoImages(QQuickImageProvider):
@@ -67,6 +67,7 @@ class PhotosHost(AppHost):
         self._brightness = 0
         self._saved = (0, "original", 0)
         self._history = EditHistory(self._saved)
+        self._brightness_drag = False
         self._revision = 0
         self._generation = 0
         self._status = "폴더를 열어 사진을 둘러보세요."
@@ -114,7 +115,7 @@ class PhotosHost(AppHost):
 
     @Property(str, notify=changed)
     def ratio(self):
-        return self._ratio
+        return 'custom' if isinstance(self._ratio, tuple) else self._ratio
 
     @Property(int, notify=changed)
     def brightness(self):
@@ -122,11 +123,11 @@ class PhotosHost(AppHost):
 
     @Property(bool, notify=changed)
     def canUndo(self):
-        return self.ready and not self.busy and self._history.can_undo
+        return self.ready and not self.busy and not self._brightness_drag and self._history.can_undo
 
     @Property(bool, notify=changed)
     def canRedo(self):
-        return self.ready and not self.busy and self._history.can_redo
+        return self.ready and not self.busy and not self._brightness_drag and self._history.can_redo
 
     @Property(str, notify=changed)
     def status(self):
@@ -136,6 +137,7 @@ class PhotosHost(AppHost):
         return self._turns, self._ratio, self._brightness
 
     def _apply_edit(self, recipe, *, record=True):
+        self.endBrightness()
         if record and not self._history.push(recipe):
             return
         self._turns, self._ratio, self._brightness = recipe
@@ -194,6 +196,7 @@ class PhotosHost(AppHost):
         self._turns, self._ratio, self._brightness = 0, "original", 0
         self._saved = self._edit()
         self._history.reset(self._saved)
+        self._brightness_drag = False
         if image.isNull():
             self._preview = QImage()
             with self.images.lock:
@@ -279,6 +282,7 @@ class PhotosHost(AppHost):
     def discardEdits(self):
         """Restore the last exported edit (or the original), not an unrelated image."""
         if self.ready and not self.busy and self.dirty:
+            self._brightness_drag = False
             self._history.reset(self._saved)
             self._status = "미저장 편집을 취소했습니다."
             self._apply_edit(self._saved, record=False)
@@ -286,12 +290,46 @@ class PhotosHost(AppHost):
     @Slot()
     def rotate(self):
         if self.ready and not self.busy:
-            self._apply_edit(((self._turns + 1) % 4, self._ratio, self._brightness))
+            self._apply_edit(((self._turns + 1) % 4, rotate_crop(self._ratio), self._brightness))
 
     @Slot(str)
     def setRatio(self, ratio):
         if self.ready and not self.busy and ratio in RATIOS and ratio != self._ratio:
             self._apply_edit((self._turns, ratio, self._brightness))
+
+    @Slot(float, float, float, float)
+    def crop(self, x, y, w, h):
+        if not self.ready or self.busy:
+            return
+        width, height = self._full.width(), self._full.height()
+        if self._turns % 2:
+            width, height = height, width
+        try:
+            ratio = compose_crop(width, height, self._ratio, x, y, w, h)
+        except ValueError:
+            self._status = "자를 영역을 충분히 크게 선택하세요."
+            self.changed.emit()
+            return
+        self._apply_edit((self._turns, ratio, self._brightness))
+
+    @Slot()
+    def beginBrightness(self):
+        if self.ready and not self.busy and not self._brightness_drag:
+            self._brightness_drag = True
+            self.changed.emit()
+
+    @Slot(int)
+    def previewBrightness(self, value):
+        if self._brightness_drag and self.ready and not self.busy and -100 <= value <= 100 and value != self._brightness:
+            self._brightness = value
+            self._refresh()
+
+    @Slot()
+    def endBrightness(self):
+        if self._brightness_drag:
+            self._brightness_drag = False
+            self._history.push(self._edit())
+            self.changed.emit()
 
     @Slot(int)
     def setBrightness(self, value):
@@ -309,6 +347,7 @@ class PhotosHost(AppHost):
     def saveCopy(self, url):
         if self.busy or not self.ready or not url.isLocalFile():
             return
+        self.endBrightness()
         path = Path(url.toLocalFile())
         original = QImage(self._full)
         edit = self._edit()

@@ -9,7 +9,9 @@ GridLayout {
     signal addRequested()
     signal removeRequested()
     signal extractRequested()
-    columns: width >= 680 ? 6 : 3
+    signal rangeRequested()
+    signal moveRequested()
+    columns: width >= 680 ? 5 : 3
     rowSpacing: 6
     columnSpacing: 6
     MallowButton {
@@ -56,5 +58,35 @@ GridLayout {
         Layout.fillWidth: true
         enabled: !tools.host.busy && tools.host.count > 1
         onClicked: tools.removeRequested()
+    }
+    MallowButton {
+        theme: tools.theme
+        objectName: "pdfUndo"
+        text: qsTr("실행 취소")
+        Layout.fillWidth: true
+        enabled: tools.host.canUndo
+        onClicked: tools.host.undo()
+    }
+    MallowButton {
+        theme: tools.theme
+        objectName: "pdfRedo"
+        text: qsTr("다시 실행")
+        Layout.fillWidth: true
+        enabled: tools.host.canRedo
+        onClicked: tools.host.redo()
+    }
+    MallowButton {
+        theme: tools.theme
+        text: qsTr("범위 추출")
+        Layout.fillWidth: true
+        enabled: !tools.host.busy && tools.host.count > 0
+        onClicked: tools.rangeRequested()
+    }
+    MallowButton {
+        theme: tools.theme
+        text: qsTr("위치 이동")
+        Layout.fillWidth: true
+        enabled: !tools.host.busy && tools.host.count > 1
+        onClicked: tools.moveRequested()
     }
 }

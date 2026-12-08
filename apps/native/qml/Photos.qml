@@ -11,21 +11,25 @@ MallowWindow {
     height: 760
     property bool showTools: false
     property bool compare: false
+    property bool cropMode: false
     property real zoom: 1.0
     property var pendingAction: null
     minimumHeight: 600
 
     function navigate(action) {
         if (host.busy) return
+        host.endBrightness()
+        cropMode = false
         if (!host.dirty) { action(); return }
         pendingAction = action
         discardDialog.open()
     }
     Connections {
         target: root.host
-        function onSelectionChanged() { root.compare = false; root.zoom = 1.0 }
+        function onSelectionChanged() { root.compare = false; root.cropMode = false; root.zoom = 1.0 }
     }
     readonly property bool wide: width >= 780
+    onShowToolsChanged: if (!showTools) cropMode = false
 
     FolderDialog {
         id: folderDialog
@@ -84,12 +88,12 @@ MallowWindow {
     Shortcut {
         sequence: StandardKey.Undo
         enabled: root.host.canUndo
-        onActivated: { root.compare = false; root.host.undo() }
+        onActivated: { root.compare = false; root.cropMode = false; root.host.undo() }
     }
     Shortcut {
         sequence: StandardKey.Redo
         enabled: root.host.canRedo
-        onActivated: { root.compare = false; root.host.redo() }
+        onActivated: { root.compare = false; root.cropMode = false; root.host.redo() }
     }
     Shortcut {
         sequence: StandardKey.SaveAs
@@ -105,6 +109,12 @@ MallowWindow {
         sequence: "Right"
         enabled: root.host.index + 1 < root.host.photos.length && !root.host.busy && !root.showTools
         onActivated: root.navigate(function() { root.host.select(root.host.index + 1) })
+    }
+
+    Shortcut {
+        sequence: "Escape"
+        enabled: root.cropMode && !discardDialog.visible
+        onActivated: root.cropMode = false
     }
 
     ColumnLayout {
@@ -165,12 +175,14 @@ MallowWindow {
                         visible: root.host.ready
                         contentWidth: width * root.zoom
                         contentHeight: height * root.zoom
-                        interactive: root.zoom > 1
+                        interactive: root.zoom > 1 && !root.cropMode
                         boundsBehavior: Flickable.StopAtBounds
                         onContentWidthChanged: contentX = Math.max(0, (contentWidth - width) / 2)
                         onContentHeightChanged: contentY = Math.max(0, (contentHeight - height) / 2)
 
                         Image {
+                            id: displayedPhoto
+                            objectName: "photoCanvasImage"
                             width: photoCanvas.contentWidth
                             height: photoCanvas.contentHeight
                             source: root.compare ? root.host.originalUrl : root.host.previewUrl
@@ -178,6 +190,47 @@ MallowWindow {
                             cache: false
                             Accessible.name: root.host.filename
                             Accessible.role: Accessible.Graphic
+                            MouseArea {
+                                id: cropInput
+                                objectName: "photoCropInput"
+                                anchors.centerIn: parent
+                                width: displayedPhoto.paintedWidth
+                                height: displayedPhoto.paintedHeight
+                                enabled: root.cropMode && root.host.ready && !root.host.busy
+                                visible: enabled
+                                preventStealing: true
+                                cursorShape: Qt.CrossCursor
+                                property real startX: 0
+                                property real startY: 0
+                                property real endX: 0
+                                property real endY: 0
+                                onPressed: mouse => {
+                                    startX = endX = mouse.x
+                                    startY = endY = mouse.y
+                                }
+                                onPositionChanged: mouse => {
+                                    endX = Math.max(0, Math.min(width, mouse.x))
+                                    endY = Math.max(0, Math.min(height, mouse.y))
+                                }
+                                onReleased: {
+                                    if (selection.width >= 8 && selection.height >= 8) {
+                                        root.host.crop(selection.x / width, selection.y / height,
+                                                       selection.width / width, selection.height / height)
+                                        root.cropMode = false
+                                    }
+                                }
+                                Rectangle {
+                                    id: selection
+                                    visible: cropInput.pressed
+                                    x: Math.min(cropInput.startX, cropInput.endX)
+                                    y: Math.min(cropInput.startY, cropInput.endY)
+                                    width: Math.abs(cropInput.endX - cropInput.startX)
+                                    height: Math.abs(cropInput.endY - cropInput.startY)
+                                    color: "#33FFFFFF"
+                                    border.color: "white"
+                                    border.width: 2
+                                }
+                            }
                         }
                     }
                     MallowLabel {
@@ -220,7 +273,7 @@ MallowWindow {
                         theme: root.theme
                         text: "−"
                         Accessible.name: qsTr("축소")
-                        enabled: root.host.ready && root.zoom > 1
+                        enabled: root.host.ready && root.zoom > 1 && !root.cropMode
                         onClicked: root.zoom = Math.max(1, root.zoom - 0.5)
                     }
                     MallowButton {
@@ -234,7 +287,7 @@ MallowWindow {
                         theme: root.theme
                         text: "+"
                         Accessible.name: qsTr("확대")
-                        enabled: root.host.ready && root.zoom < 3
+                        enabled: root.host.ready && root.zoom < 3 && !root.cropMode
                         onClicked: root.zoom = Math.min(3, root.zoom + 0.5)
                     }
                 }
@@ -296,8 +349,14 @@ MallowWindow {
                 theme: root.theme
                 host: root.host
                 compare: root.compare
-                onCompareRequested: root.compare = !root.compare
-                onEditingRequested: root.compare = false
+                cropMode: root.cropMode
+                onCropRequested: {
+                    root.compare = false
+                    root.zoom = 1
+                    root.cropMode = !root.cropMode
+                }
+                onCompareRequested: { root.cropMode = false; root.compare = !root.compare }
+                onEditingRequested: { root.cropMode = false; root.compare = false }
                 onSaveRequested: { root.compare = false; saveDialog.open() }
                 visible: root.showTools && root.host.ready
                 Layout.fillWidth: !root.wide

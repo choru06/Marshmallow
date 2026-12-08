@@ -2,7 +2,7 @@ import io
 from contextlib import closing
 import unittest
 from pypdfium2 import PdfDocument
-from apps.native.pdf_core import load_document, append_document, render_page, export_pdf, search_pages, Page
+from apps.native.pdf_core import load_document, append_document, render_page, export_pdf, search_pages, Page, page_indices
 
 
 def fixture(*sizes):
@@ -64,3 +64,21 @@ class PdfTests(unittest.TestCase):
         self.assertEqual(search_pages(docs, pages, 'mallow'), [0])
         self.assertEqual(search_pages(docs, pages, 'MARSHMALLOW'), [0])
         self.assertEqual(search_pages(docs, pages, 'missing'), [])
+
+    def test_range_order_validation_and_export(self):
+        document = load_document('range.pdf', fixture((100, 200), (200, 300), (300, 400), (400, 500)))
+        docs, pages = append_document((), (), document)
+        indices = page_indices('4, 1-2', len(pages))
+        self.assertEqual(indices, (3, 0, 1))
+        out = io.BytesIO()
+        export_pdf(docs, tuple(pages[i] for i in indices), out)
+        with PdfDocument(out.getvalue()) as result:
+            self.assertEqual(len(result), 3)
+            sizes = []
+            for index in range(len(result)):
+                with closing(result[index]) as page:
+                    sizes.append(page.get_size())
+            self.assertEqual(sizes, [(400, 500), (100, 200), (200, 300)])
+        for spec in ('', '0', '2-1', '1,1', '1-3,2', '5', '1,', '1e2', '1--2', '1' * 1025):
+            with self.subTest(spec=spec), self.assertRaises(ValueError):
+                page_indices(spec, 4)

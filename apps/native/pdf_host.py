@@ -12,7 +12,8 @@ from pypdfium2 import PdfiumError
 from .host import AppHost
 from .notes_files import read_regular_file, publish_new_file
 from .notes_store import NotesError
-from .pdf_core import MAX_BYTES, load_document, append_document, render_page, search_pages, export_pdf
+from .pdf_core import MAX_BYTES, load_document, append_document, render_page, search_pages, export_pdf, page_indices
+from .photo_history import EditHistory
 
 
 class PageImages(QQuickImageProvider):
@@ -67,6 +68,8 @@ class PdfHost(AppHost):
         self._index = -1
         self._revision = 0
         self._dirty = False
+        self._saved_layout = ((), ())
+        self._history = EditHistory(((), (), -1), limit=32)
         self._matches = []
         self._match_cursor = -1
         self._status = 'PDF를 열어 문서를 읽어 보세요.'
@@ -78,6 +81,14 @@ class PdfHost(AppHost):
     @Property(bool, notify=changed)
     def dirty(self):
         return self._dirty
+
+    @Property(bool, notify=changed)
+    def canUndo(self):
+        return not self.busy and self._history.can_undo
+
+    @Property(bool, notify=changed)
+    def canRedo(self):
+        return not self.busy and self._history.can_redo
 
     @Property(str, notify=changed)
     def status(self):
@@ -120,9 +131,17 @@ class PdfHost(AppHost):
         self._match_cursor = -1
         self.searchChanged.emit()
 
-    def _publish(self, documents, pages, index, dirty):
-        self._documents, self._pages, self._index = documents, pages, index
-        self._dirty = dirty
+    def _publish(self, documents, pages, index, *, record=True, reset=False):
+        snapshot = (documents, pages, index)
+        if reset:
+            self._saved_layout = (documents, pages)
+            self._history.reset(snapshot)
+        elif record:
+            # Update selection in the current history snapshot before recording.
+            self._history.current = (self._documents, self._pages, self._index)
+            self._history.push(snapshot)
+        self._documents, self._pages, self._index = snapshot
+        self._dirty = (documents, pages) != self._saved_layout
         self._revision += 1
         with self.images.lock:
             self.images.documents = documents
@@ -132,6 +151,20 @@ class PdfHost(AppHost):
         self.pagesChanged.emit()
         self.selectedChanged.emit()
         self.changed.emit()
+
+    @Slot()
+    def undo(self):
+        if self.canUndo:
+            self._history.current = (self._documents, self._pages, self._index)
+            self._status = '페이지 편집을 실행 취소했습니다.'
+            self._publish(*self._history.undo(), record=False)
+
+    @Slot()
+    def redo(self):
+        if self.canRedo:
+            self._history.current = (self._documents, self._pages, self._index)
+            self._status = '페이지 편집을 다시 실행했습니다.'
+            self._publish(*self._history.redo(), record=False)
 
     def _start(self, work, done, status):
         if self.busy:
@@ -179,7 +212,7 @@ class PdfHost(AppHost):
         def done(result):
             new_docs, new_pages = result
             self._status = '문서를 추가했습니다.' if append and pages else 'PDF를 열었습니다.'
-            self._publish(new_docs, new_pages, len(pages), bool(append and pages))
+            self._publish(new_docs, new_pages, len(pages), reset=not (append and pages))
 
         self._start(work, done, 'PDF를 여는 중입니다.')
 
@@ -194,10 +227,16 @@ class PdfHost(AppHost):
         target = self._index + offset
         if self.busy or offset not in (-1, 1) or not 0 <= target < len(self._pages) or self._index < 0:
             return
+        self.moveTo(target)
+
+    @Slot(int)
+    def moveTo(self, target):
+        if self.busy or self._index < 0 or not 0 <= target < len(self._pages) or target == self._index:
+            return
         pages = list(self._pages)
-        pages[self._index], pages[target] = pages[target], pages[self._index]
+        pages.insert(target, pages.pop(self._index))
         self._status = '페이지 순서를 변경했습니다.'
-        self._publish(self._documents, tuple(pages), target, True)
+        self._publish(self._documents, tuple(pages), target)
 
     @Slot()
     def rotate(self):
@@ -207,7 +246,7 @@ class PdfHost(AppHost):
         page = pages[self._index]
         pages[self._index] = replace(page, turns=(page.turns + 1) % 4)
         self._status = '페이지를 회전했습니다.'
-        self._publish(self._documents, tuple(pages), self._index, True)
+        self._publish(self._documents, tuple(pages), self._index)
 
     @Slot()
     def removePage(self):
@@ -215,7 +254,7 @@ class PdfHost(AppHost):
             return
         pages = self._pages[:self._index] + self._pages[self._index + 1:]
         self._status = '페이지를 구성에서 제외했습니다. 원본은 유지합니다.'
-        self._publish(self._documents, pages, min(self._index, len(pages) - 1), True)
+        self._publish(self._documents, pages, min(self._index, len(pages) - 1))
 
     @Slot(str)
     def search(self, query):
@@ -245,9 +284,34 @@ class PdfHost(AppHost):
             self.select(self._matches[self._match_cursor])
             self.searchChanged.emit()
 
+    @Slot(str, result=bool)
+    def validateRange(self, spec):
+        if self.busy:
+            return False
+        try:
+            page_indices(spec, len(self._pages))
+        except ValueError:
+            self._status = '페이지 범위를 확인하세요 (예: 1-3, 5). 중복 페이지는 허용하지 않습니다.'
+            self.changed.emit()
+            return False
+        return True
+
+    @Slot(QUrl, str)
+    def saveRange(self, url, spec):
+        if not self.validateRange(spec):
+            return
+        pages = tuple(self._pages[i] for i in page_indices(spec, len(self._pages)))
+        self._save(url, pages, True)
+
     @Slot(QUrl, bool)
     def saveCopy(self, url, extract):
-        if self.busy or self._index < 0 or not url.isLocalFile():
+        if self._index < 0:
+            return
+        pages = (self._pages[self._index],) if extract else self._pages
+        self._save(url, pages, extract)
+
+    def _save(self, url, pages, extract):
+        if self.busy or not pages or not url.isLocalFile():
             return
         path = Path(url.toLocalFile())
         if path.suffix.lower() != '.pdf':
@@ -255,7 +319,6 @@ class PdfHost(AppHost):
             self.changed.emit()
             return
         docs = self._documents
-        pages = (self._pages[self._index],) if extract else self._pages
 
         def work():
             with publish_new_file(path) as target:
@@ -263,6 +326,7 @@ class PdfHost(AppHost):
 
         def done(_):
             if not extract:
+                self._saved_layout = (docs, pages)
                 self._dirty = False
             self._status = '새 PDF를 저장했습니다: ' + path.name
 

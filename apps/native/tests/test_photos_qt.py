@@ -12,7 +12,7 @@ from PySide6.QtQuickControls2 import QQuickStyle
 from PySide6.QtTest import QTest
 
 from apps.native.host import make_host, create_engine
-from apps.native.photos import list_photos, read_photo, edit_photo, save_copy
+from apps.native.photos import list_photos, read_photo, edit_photo, save_copy, compose_crop, rotate_crop, crop_bounds
 
 
 class PhotosTests(unittest.TestCase):
@@ -185,3 +185,46 @@ class PhotosTests(unittest.TestCase):
             host.wait_for_photos()
             engine.deleteLater()
             QTest.qWait(30)
+
+    def test_custom_crop_and_rotation(self):
+        image = read_photo(self.path)
+        crop = compose_crop(120, 80, 'square', .25, .25, .5, .5)
+        result = edit_photo(image, 0, crop, 0)
+        self.assertEqual((result.width(), result.height()), (40, 40))
+        rotated = edit_photo(image, 1, rotate_crop(crop), 0)
+        self.assertEqual(rotated.size(), result.size())
+        self.assertEqual(result.pixelColor(0, 0).alpha(), 128)
+        with self.assertRaises(ValueError):
+            compose_crop(120, 80, 'original', .9, .9, .2, .2)
+
+    def test_brightness_drag_and_custom_crop_history(self):
+        host = make_host("photos", reduced_motion=True)
+        try:
+            host.openFile(QUrl.fromLocalFile(str(self.path)))
+            for _ in range(200):
+                if not host.busy:
+                    break
+                QTest.qWait(20)
+            self.assertTrue(host.ready)
+            host.beginBrightness()
+            host.previewBrightness(10)
+            host.previewBrightness(35)
+            self.assertFalse(host.canUndo)
+            host.endBrightness()
+            self.assertTrue(host.canUndo)
+            host.undo()
+            self.assertEqual(host.brightness, 0)
+            self.assertFalse(host.canUndo)
+            host.redo()
+            self.assertEqual(host.brightness, 35)
+            host.crop(.1, .1, .5, .5)
+            self.assertEqual(host.ratio, 'custom')
+            host.undo()
+            self.assertEqual(host.ratio, 'original')
+            host.redo()
+            self.assertEqual(host.ratio, 'custom')
+            host.discardEdits()
+            self.assertFalse(host.dirty)
+            self.assertEqual(host.ratio, 'original')
+        finally:
+            host.wait_for_photos()
