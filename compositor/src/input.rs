@@ -299,6 +299,10 @@ impl State {
             },
         );
         pointer.frame(self);
+        if button_state == ButtonState::Released {
+            // Finish the current drop before the next move in this dispatch.
+            self.poll_zone_profile();
+        }
         if button_state == ButtonState::Pressed
             && pointer.with_grab(|_, grab| grab.is::<smithay::input::pointer::ClickGrab<Self>>()).unwrap_or(false)
         {
@@ -403,6 +407,37 @@ mod activation_tests {
         app.data.activation.as_ref().unwrap().activate(token, &target.surface);
         server.roundtrip(&mut app);
         assert_eq!(server.state.focused_window().as_ref(), Some(&source.window));
+    }
+
+    #[test]
+    fn release_applies_a_ready_profile_before_the_next_drag_without_a_refresh() {
+        let mut server = TestServer::new();
+        let mut client = server.connect();
+        let window = server.window(&mut client, 300, 200);
+        let state = &mut server.state;
+        state.config.drag_snap_zones = true;
+        state.config.snap_zones = crate::config::parse_zone_profile(
+            "version = 1\n[snap_zones]\nbefore = [0, 0, 6000, 10000]",
+        ).unwrap();
+
+        let seat = state.seat.clone();
+        let geometry = state.space.element_geometry(&window.window).unwrap();
+        let location = (geometry.loc.x as f64 + 30.0, geometry.loc.y as f64 + 30.0).into();
+        let start = GrabStartData { focus: None, button: BTN_LEFT, location };
+        state.start_move(&seat, window.window.clone(), start.clone(), SERIAL_COUNTER.next_serial());
+        state.on_pointer_button(BTN_LEFT, ButtonState::Pressed, 1);
+        assert!(state.drag_snap.is_some());
+        state.zone_profile_monitor = Some(crate::zone_profile::Monitor::with_sample(
+            "version = 1\n[snap_zones]\nafter = [0, 0, 7000, 10000]",
+        ));
+        state.refresh();
+        assert!(state.config.snap_zones.contains_key("before"));
+
+        state.on_pointer_button(BTN_LEFT, ButtonState::Released, 2);
+        state.start_move(&seat, window.window, start, SERIAL_COUNTER.next_serial());
+
+        assert!(state.drag_snap.is_some());
+        assert!(state.config.snap_zones.contains_key("after"));
     }
 
     #[test]
