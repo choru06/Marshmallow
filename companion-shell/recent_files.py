@@ -68,6 +68,8 @@ def read_bookmarks(path):
             raw = stream.read(min(info.st_size, MAX_BYTES) + 1)
             if len(raw) > info.st_size and len(raw) <= MAX_BYTES:
                 raw += stream.read(MAX_BYTES + 1 - len(raw))
+            if preview_signature(info) != preview_signature(os.fstat(stream.fileno())):
+                raise RecentError('최근 파일 기록이 변경되었습니다. 다시 시도하세요.')
         if len(raw) > MAX_BYTES or b'\0' in raw:
             raise RecentError('최근 파일 기록의 크기나 형식을 확인하세요.')
         text = raw.decode('utf-8-sig')
@@ -76,6 +78,10 @@ def read_bookmarks(path):
         root = ET.fromstring(text)
         if root.tag != 'xbel':
             raise RecentError('지원하지 않는 최근 파일 기록 형식입니다.')
+        # Atomic replacement can leave a perfectly readable but obsolete inode.
+        # In particular, never publish a pre-replacement privacy decision.
+        if preview_signature(info) != preview_signature(path.lstat()):
+            raise RecentError('최근 파일 기록이 변경되었습니다. 다시 시도하세요.')
         return root.findall('bookmark')
     except (OSError, UnicodeError, ET.ParseError) as error:
         raise RecentError('최근 파일 기록을 읽지 못했습니다.') from error

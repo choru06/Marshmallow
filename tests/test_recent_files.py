@@ -902,6 +902,27 @@ class RecentImageBufferTests(unittest.TestCase):
 
 
 class BookmarkReadAllocationTests(unittest.TestCase):
+    def test_replaced_or_modified_bookmarks_never_publish_old_privacy_state(self):
+        target = self.file('private.txt')
+        public = self.bookmark(target.as_uri())
+        private = self.bookmark(target.as_uri(), extra='<private/>')
+        parse = recent.ET.fromstring
+        for replace in (False, True):
+            with self.subTest(replace=replace):
+                self.write(public)
+                def change_after_read(text):
+                    if replace:
+                        replacement = self.root / 'replacement.xbel'
+                        replacement.write_text('<xbel>' + private + '</xbel>')
+                        replacement.replace(self.db)
+                    else:
+                        self.write(private)
+                    return parse(text)
+                with patch.object(recent.ET, 'fromstring', side_effect=change_after_read):
+                    with self.assertRaises(recent.RecentError):
+                        recent.list_recent(self.db)
+                self.assertEqual(recent.list_recent(self.db), [])
+
     def test_size_hint_and_underreported_data_keep_existing_bounds(self):
         from contextlib import contextmanager
         from types import SimpleNamespace
@@ -927,9 +948,15 @@ class BookmarkReadAllocationTests(unittest.TestCase):
 
             def underreported(fd):
                 info = fstat(fd)
-                return SimpleNamespace(st_mode=info.st_mode, st_uid=info.st_uid, st_size=0)
+                return SimpleNamespace(st_mode=info.st_mode, st_uid=info.st_uid, st_size=0,
+                                       st_dev=info.st_dev, st_ino=info.st_ino,
+                                       st_mtime_ns=info.st_mtime_ns, st_ctime_ns=info.st_ctime_ns)
 
-            with patch.object(recent.os, 'fstat', side_effect=underreported):
+            with patch.object(recent.os, 'fstat', side_effect=underreported), \
+                    patch.object(Path, 'lstat', return_value=SimpleNamespace(
+                        st_mode=path.stat().st_mode, st_uid=path.stat().st_uid, st_size=0,
+                        st_dev=path.stat().st_dev, st_ino=path.stat().st_ino,
+                        st_mtime_ns=path.stat().st_mtime_ns, st_ctime_ns=path.stat().st_ctime_ns)):
                 with patch.object(recent, 'MAX_BYTES', len(raw)):
                     self.assertEqual(len(recent.read_bookmarks(path)), 1)
                 with patch.object(recent, 'MAX_BYTES', len(raw) - 1):
