@@ -144,6 +144,30 @@ class PackageReadinessTests(unittest.TestCase):
         self.assertEqual(result['matches'], [])
         self.assertIsNone(result['suggested_route'])
 
+    def test_exact_scope_skips_unselected_installation_and_worker(self):
+        for scope in ('user', 'system'):
+            with self.subTest(scope=scope):
+                self.calls.clear()
+                selected = ('list', '--app', '--' + scope, '--columns=ref:full')
+                info = ('info', '--' + scope, '--show-runtime', APP)
+                runtimes = ('list', '--runtime', '--' + scope, '--columns=ref:full')
+                responses = {selected: ('ok', APP), info: ('ok', RUNTIME), runtimes: ('ok', RUNTIME)}
+                with patch('apps.compat.inventory.ThreadPoolExecutor', side_effect=AssertionError('extra worker')):
+                    result = self.query('flatpak-' + scope, APP, responses)
+                self.assertEqual(result['status'], 'reported-ref')
+                self.assertEqual(list(result['sources']), [scope])
+                self.assertEqual(result['runtime']['status'], 'reported-in-selected-scope')
+                self.assertEqual(self.calls, [selected, info, runtimes])
+
+    def test_exact_scope_absence_or_failure_never_queries_other_scope(self):
+        selected = ('list', '--app', '--system', '--columns=ref:full')
+        for status, expected in (('ok', 'not-in-reported-refs'), ('timeout', 'incomplete-scope-observation')):
+            self.calls.clear()
+            result = self.query('flatpak-system', APP, {selected: (status, '')})
+            self.assertEqual(result['status'], expected)
+            self.assertEqual(self.calls, [selected])
+            self.assertEqual(list(result['sources']), ['system'])
+
     def test_runtime_malformed_never_implies_absence(self):
         rows = self.flat_responses()
         rows[('info', '--user', '--show-runtime', APP)] = ('ok', '--bad\n')

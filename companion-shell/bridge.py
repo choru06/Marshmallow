@@ -602,17 +602,29 @@ def wifi_snapshot():
 def connect_wifi(name):
     if not valid_wifi_name(name):
         raise BridgeError("wifi-invalid-name", "저장된 Wi-Fi 이름을 확인하세요.")
+    from wifi_nearby import wifi_profiles
     try:
-        # nmcli consumes the single argument after "id" literally, even a
-        # leading dash. A "--" here would be consumed as the profile name.
-        output(["nmcli", "connection", "up", "id", name], timeout=20)
+        candidates = [uuid for uuid, label in wifi_profiles(output).items() if label == name]
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        raise BridgeError("wifi-connect-failed", "저장된 Wi-Fi를 확인하지 못했습니다. 목록을 다시 확인하세요.") from error
+    if not candidates:
+        raise BridgeError("wifi-connect-failed", "선택한 저장된 Wi-Fi가 사라졌습니다. 목록을 다시 확인하세요.")
+    if len(candidates) != 1:
+        raise BridgeError("wifi-connect-failed", "같은 이름의 Wi-Fi가 여러 개 있습니다. 인터넷 설정에서 선택하세요.")
+    target = candidates[0]
+    try:
+        # Match the standalone daemon's unique-profile policy. Never let
+        # nmcli choose a profile by an ambiguous display name.
+        output(["nmcli", "connection", "up", "uuid", target], timeout=20)
     except (OSError, subprocess.SubprocessError) as error:
         raise BridgeError("wifi-connect-failed", "Wi-Fi에 연결하지 못했습니다. 인터넷 설정에서 네트워크를 확인하세요.") from error
     current, profiles = wifi_snapshot()
-    # With multiple adapters the first connected profile in wifi() can be
-    # different from the newly activated one.
-    if not current or not current["enabled"] or (current["name"] != name
-            and not any(profile["name"] == name and profile["active"] for profile in profiles)):
+    # Reuse the active UUID/path identity already validated for disconnect.
+    # A matching name (including on another adapter) is not confirmation.
+    confirmed = any(profile["name"] == name and profile["active"]
+                    and (token := WIFI_DISCONNECT_ID.fullmatch(profile.get("disconnectId", "")))
+                    and token[1].lower() == target for profile in profiles)
+    if not current or not current["enabled"] or not confirmed:
         raise BridgeError("wifi-connect-failed", "Wi-Fi 연결을 확인하지 못했습니다.", value={"wifi": current, "wifiList": profiles})
     return {"wifi": current, "wifiList": profiles}
 

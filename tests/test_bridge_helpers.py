@@ -14,6 +14,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 BRIDGE = ROOT / "companion-shell/bridge.py"
+sys.path.insert(0, str(BRIDGE.parent))
 
 
 def fake(folder, name, body):
@@ -688,51 +689,62 @@ esac'''
                 self.assertEqual(reply["value"]["wifiList"],
                                  [{"name": name, "active": name == "Active"} for name in names])
 
-    def test_wifi_connect_passes_one_literal_name_then_verifies_the_connection(self):
+    def test_wifi_connect_resolves_literal_name_then_verifies_exact_uuid(self):
         tools = {"nmcli": r"""
 [ -n "$PROFILE" ] || PROFILE='--ask\:집 네트워크'
+UUID=11111111-1111-4111-8111-111111111111
 case "$*" in
-"connection up id --ask:집 네트워크")
-    [ "$#" = 4 ] && [ "$4" = "--ask:집 네트워크" ] && [ -z "$FAIL" ];;
+"-t -e yes -f UUID,TYPE,NAME connection show") printf '%s\n' "$UUID:802-11-wireless:$PROFILE";;
+"connection up uuid $UUID")
+    [ "$#" = 4 ] && [ "$4" = "$UUID" ] && [ -z "$FAIL" ];;
 *radio) echo enabled:enabled;;
 *device) printf '%s\n' "wifi:connected:$PROFILE";;
-*show) printf '%s\n' "$PROFILE:802-11-wireless:yes";;
+*NAME,TYPE,ACTIVE,UUID,ACTIVE-PATH*) printf '%s\n' "$PROFILE:802-11-wireless:yes:$UUID:/org/freedesktop/NetworkManager/ActiveConnection/7";;
 *) exit 99;;
 esac
 """}
         args = ("wifi-connect", "--ask:집 네트워크")
+        target = "11111111-1111-4111-8111-111111111111"
         reply, calls = self.bridge(tools, *args)
         self.assertEqual(reply, {"ok": True, "value": {
             "wifi": {"enabled": True, "name": args[1], "state": "connected"},
-            "wifiList": [{"name": args[1], "active": True}]
+            "wifiList": [{"name": args[1], "active": True, "disconnectId": target + "@7"}]
         }})
-        self.assertEqual(calls[0], "nmcli connection up id " + args[1])
+        self.assertEqual(calls[:2], ["nmcli -t -e yes -f UUID,TYPE,NAME connection show",
+                                     "nmcli connection up uuid " + target])
         radio_calls = ["nmcli -t -f WIFI-HW,WIFI radio",
                        "nmcli -t -f TYPE,STATE,CONNECTION device",
                        "nmcli -t -f CONNECTIVITY general status"]
-        self.assertEqual([call for call in calls[1:] if call in radio_calls], radio_calls)
-        self.assertCountEqual(calls[1:], radio_calls + [
+        self.assertEqual([call for call in calls[2:] if call in radio_calls], radio_calls)
+        self.assertCountEqual(calls[2:], radio_calls + [
             "nmcli -t -f NAME,TYPE,ACTIVE,UUID,ACTIVE-PATH connection show",
             "nmcli -t -f SSID,SIGNAL device wifi list --rescan no"])
         for env in ({"PROFILE": "Other"}, {"FAIL": "1"}):
             with self.subTest(env=env):
-                reply, _ = self.bridge(tools, *args, env=env)
+                reply, calls = self.bridge(tools, *args, env=env)
                 self.assertFalse(reply["ok"])
                 self.assertEqual(reply["error"], "wifi-connect-failed")
                 self.assertIn("Wi-Fi", reply["message"])
+                self.assertEqual(len(calls), 1 if "PROFILE" in env else 2)
 
     def test_connect_refresh_reads_overlap_only_after_write(self):
         import threading
         spec = importlib.util.spec_from_file_location("bridge_wifi_refresh", BRIDGE)
         bridge = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(bridge)
+        from wifi_nearby import PROFILES
+        target = "11111111-1111-4111-8111-111111111111"
         barrier = threading.Barrier(2)
         written = threading.Event()
         radio = {"enabled": True, "name": "Other", "state": "connected"}
-        profiles = [{"name": "Home", "active": True}]
+        profiles = [{"name": "Home", "active": True, "disconnectId": target + "@7"}]
 
         def write(args, *, timeout):
-            self.assertEqual(args, ["nmcli", "connection", "up", "id", "Home"])
+            if args == PROFILES:
+                self.assertEqual(timeout, 3)
+                self.assertFalse(written.is_set())
+                return target + ":802-11-wireless:Home\n"
+            self.assertEqual(args, ["nmcli", "connection", "up", "uuid", target])
             self.assertEqual(timeout, 20)
             written.set()
 
@@ -748,7 +760,7 @@ esac
                 patch.object(bridge, "wifi", side_effect=lambda: read(radio)) as current, \
                 patch.object(bridge, "wifi_list", side_effect=lambda: read(profiles)) as saved:
             self.assertEqual(bridge.connect_wifi("Home"), {"wifi": radio, "wifiList": profiles})
-            command.assert_called_once()
+            self.assertEqual(command.call_count, 2)
             current.assert_called_once_with()
             saved.assert_called_once_with()
 
@@ -756,12 +768,13 @@ esac
         spec = importlib.util.spec_from_file_location("bridge_wifi_write_failure", BRIDGE)
         bridge = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(bridge)
-        with patch.object(bridge, "output", side_effect=subprocess.TimeoutExpired("nmcli", 20)) as command, \
+        target = "11111111-1111-4111-8111-111111111111"
+        with patch.object(bridge, "output", side_effect=[target + ":802-11-wireless:Home\n", subprocess.TimeoutExpired("nmcli", 20)]) as command, \
                 patch.object(bridge, "wifi") as current, patch.object(bridge, "wifi_list") as saved:
             with self.assertRaises(bridge.BridgeError) as caught:
                 bridge.connect_wifi("Home")
             self.assertEqual(caught.exception.code, "wifi-connect-failed")
-            command.assert_called_once()
+            self.assertEqual(command.call_count, 2)
             current.assert_not_called()
             saved.assert_not_called()
 
@@ -769,10 +782,11 @@ esac
         spec = importlib.util.spec_from_file_location("bridge_wifi_unconfirmed", BRIDGE)
         bridge = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(bridge)
+        target = "11111111-1111-4111-8111-111111111111"
         radio = {"enabled": True, "name": "Other", "state": "connected"}
         profiles = [{"name": "Home", "active": False}]
-        with patch.object(bridge, "output"), patch.object(bridge, "wifi", return_value=radio), \
-                patch.object(bridge, "wifi_list", return_value=profiles):
+        with patch.object(bridge, "output", side_effect=[target + ":802-11-wireless:Home\n", ""]), \
+                patch.object(bridge, "wifi", return_value=radio), patch.object(bridge, "wifi_list", return_value=profiles):
             with self.assertRaises(bridge.BridgeError) as caught:
                 bridge.connect_wifi("Home")
             self.assertEqual(caught.exception.code, "wifi-connect-failed")

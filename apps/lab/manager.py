@@ -11,7 +11,7 @@ import time
 from . import catalog
 from .file_io import read_regular
 from .icon_renderer import IconError, load_icon, render_icon, validate_rendered_svg
-from .storage import LabError, Store, atomic_write, checked_path, digest, json_bytes, private_dir
+from .storage import LabError, Store, atomic_write, checked_path, digest, json_bytes, private_dir, strict_json
 from .theme_adapter import build_launch_plan, profile_support, recommend_engine, validate_profile
 
 STYLES = (("badge", "원래 로고"), ("engraved", "단색 각인"), ("monogram", "이니셜"))
@@ -258,7 +258,7 @@ class Manager:
         folder = checked_path(self.store.cache / "previews")
         manifest, source = folder / (token + ".json"), folder / (token + ".svg")
         try:
-            record = json.loads(read_regular(manifest, 4096).decode("utf-8"))
+            record = strict_json(read_regular(manifest, 4096).decode("utf-8"))
             svg = read_regular(source, 4 * 1024 * 1024)
             if not isinstance(record, dict) or record.get("appId") != entry["id"] or record.get("sha256") != digest(svg) \
                     or record.get("style") not in dict(STYLES) \

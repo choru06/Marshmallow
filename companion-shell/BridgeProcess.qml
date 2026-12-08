@@ -3,6 +3,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import Quickshell
 import Quickshell.Io
+import "BridgeRequestLogic.js" as Logic
 
 // A JSON reply is usable only after its helper exits successfully. EOF can
 // precede exit, and a failed executable start does not emit Process.exited.
@@ -19,16 +20,18 @@ Scope {
     // Some helpers take private payloads through their environment, not argv.
     // Reset it for every accepted request and release it before completion.
     function startWithEnvironment(command, environment) {
-        if (running || !Array.isArray(command) || !command.length
-                || !environment || typeof environment !== "object" || Array.isArray(environment)) return false;
+        if (running) return false;
+        let launch;
+        try { launch = Logic.copyLaunch(command, environment); } catch (_) { return false; }
+        if (!launch) return false;
         active = true;
         timedOut = false;
         worker.reply = "";
         worker.outputDone = false;
         worker.exitDone = false;
         worker.ticket = ++serial;
-        worker.command = command;
-        worker.environment = environment;
+        worker.command = launch.command;
+        worker.environment = launch.environment;
         worker.running = true;
         launchCheck.restart();
         deadline.restart();
@@ -66,14 +69,14 @@ Scope {
         property int resultStatus: 0
         stdout: StdioCollector {
             onStreamFinished: {
-                if (!request.active) return;
+                if (!request.active || worker.outputDone) return;
                 worker.reply = text;
                 worker.outputDone = true;
                 if (worker.exitDone) request.finishWhenReady();
             }
         }
         onExited: (exitCode, exitStatus) => {
-            if (!request.active) return;
+            if (!request.active || worker.exitDone) return;
             worker.resultCode = exitCode;
             worker.resultStatus = exitStatus;
             worker.exitDone = true;

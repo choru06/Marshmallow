@@ -185,6 +185,19 @@ function calendarDate(value) {
     var date = new Date(value + "T00:00:00Z");
     return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value ? value : "";
 }
+// Task text is bounded in UTF-16 units (the QML editor's length scale),
+// but never split a valid surrogate pair. Replace already malformed legacy
+// units explicitly so a recovered task is valid Unicode, not silently lost.
+function taskText(value) {
+    if (typeof value !== "string") return "";
+    let result = "";
+    for (const character of value.trim()) {
+        if (result.length + character.length > 160) break;
+        const code = character.charCodeAt(0);
+        result += character.length === 1 && code >= 0xd800 && code <= 0xdfff ? "\uFFFD" : character;
+    }
+    return result.trim();
+}
 function normalizeTasks(values) {
     if (!Array.isArray(values)) return [];
     var result = [], ids = [];
@@ -192,7 +205,7 @@ function normalizeTasks(values) {
         var item = values[index];
         if (!isObject(item) || typeof item.id !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(item.id)
             || ids.indexOf(item.id) >= 0 || typeof item.text !== "string") continue;
-        var text = item.text.trim().slice(0, 160);
+        var text = taskText(item.text);
         if (!text) continue;
         result.push({id: item.id, text: text, done: flag(item.done, false)});
         ids.push(item.id);

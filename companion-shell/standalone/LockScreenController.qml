@@ -31,6 +31,8 @@ QtObject {
     // The field whose text answers PAM's next prompt. An item, not its text.
     property var responder: null
     property bool authenticating: false
+    // A PAM conversation belongs to this lock and is settled exactly once.
+    property bool attemptOpen: false
     // PAM asked for something other than the first password (an OTP, say).
     property bool secondaryPrompt: false
     property string message: ""
@@ -40,6 +42,7 @@ QtObject {
     property int retrySeconds: 0
     readonly property bool waiting: retrySeconds > 0
     readonly property bool canSubmit: locked && !authenticating && !waiting
+        && (!pam.active || attemptOpen)
     // Bumped after every finished attempt: surfaces clear and refocus fields.
     property int attempt: 0
     property bool unlockRequested: false
@@ -58,14 +61,16 @@ QtObject {
 
     function submit(field) {
         if (!field || !canSubmit) return false;
-        if (pam.active === true && pam.responseRequired === true) {
-            return answer(field);
+        if (attemptOpen) {
+            return pam.active === true && pam.responseRequired === true && answer(field);
         }
+        if (pam.active === true) return false;
         if (String(field.text).length === 0) {
             showMessage("비밀번호를 입력하세요.", false);
             return false;
         }
         responder = field;
+        attemptOpen = true;
         authenticating = true;
         secondaryPrompt = false;
         showMessage("확인하는 중…", false);
@@ -77,14 +82,17 @@ QtObject {
     }
     function answer(field) {
         const target = field || responder;
+        if (!locked || !attemptOpen || !target || pam.active !== true || pam.responseRequired !== true)
+            return false;
         responder = null;
         secondaryPrompt = false;
-        if (!target) return false;
         authenticating = true;
         deadline.restart();
-        try { pam.respond(target.text); }
+        let sent = false;
+        try { pam.respond(target.text); sent = true; } catch (_) {}
         finally { target.text = ""; }
-        return true;
+        if (!sent) finishAttempt("인증 응답을 보내지 못했습니다. 다시 시도하세요.", true, false);
+        return sent;
     }
     function clearField(field) {
         if (field && !authenticating) field.text = "";
@@ -93,6 +101,7 @@ QtObject {
 
     // ---- PamContext signals (forwarded by LockScreen.qml) --------------------
     function pamMessage() {
+        if (!locked || !attemptOpen) return;
         if (pam.responseRequired === true) {
             if (responder && String(responder.text).length > 0) {
                 answer(responder);
@@ -109,6 +118,7 @@ QtObject {
         if (pam.message) showMessage(String(pam.message), pam.messageIsError === true);
     }
     function pamCompleted(result) {
+        if (!locked || !attemptOpen) return;
         const outcome = Logic.lockAuthOutcome(result);
         if (outcome.unlock) {
             failures = 0;
@@ -123,15 +133,22 @@ QtObject {
         finishAttempt(Logic.lockPamErrorMessage(error), true, false);
     }
 
-    function finishAttempt(text, isError, delayed) {
+    function closeAttempt() {
+        // Retire the conversation before abort: error/completed can be
+        // delivered together or reentrantly during cancellation.
+        attemptOpen = false;
         deadline.stop();
         if (responder) responder.text = "";
         responder = null;
-        authenticating = false;
         secondaryPrompt = false;
         if (pam && pam.active === true) {
             try { pam.abort(); } catch (_) {}
         }
+        authenticating = false;
+    }
+    function finishAttempt(text, isError, delayed) {
+        if (!locked || !attemptOpen) return;
+        closeAttempt();
         const delay = delayed ? Math.max(Logic.lockRetryDelayMs(failures), failures >= 3 ? 2000 : 0) : 0;
         if (delay > 0) {
             retryAt = Date.now() + delay;
@@ -159,12 +176,7 @@ QtObject {
     // logind's Unlock signal for this session (loginctl unlock-session).
     function sessionUnlockRequested() {
         if (!locked) return false;
-        if (pam.active === true) {
-            try { pam.abort(); } catch (_) {}
-        }
-        if (responder) responder.text = "";
-        responder = null;
-        authenticating = false;
+        closeAttempt();
         finishUnlock();
         return true;
     }
@@ -175,6 +187,14 @@ QtObject {
         if (locked) return;
         const confirmed = wasSecure;
         wasSecure = false;
+        // No conversation, timeout or retry penalty survives a retired lock.
+        closeAttempt();
+        retryTick.stop();
+        retryAt = 0;
+        retrySeconds = 0;
+        failures = 0;
+        message = "";
+        messageIsError = false;
         if (unlockRequested) { unlockRequested = false; return; }
         // The compositor ended or refused the lock: nothing was unlocked here.
         if (confirmed) lockEnded();

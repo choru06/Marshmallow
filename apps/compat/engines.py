@@ -157,6 +157,13 @@ def publish_binding(root_fd, root, name, prefix_path, prefix_fd, bin_dir):
         raise CompatError("Wine 엔진 연결 정보가 너무 큽니다.")
     temp = ".tmp-engine-" + uuid.uuid4().hex
     created = False
+    child = None
+    path = Path(root) / record_name(name)
+
+    def stamp(info):
+        return (str(path), info.st_dev, info.st_ino, info.st_uid, info.st_mode,
+                info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
     try:
         # Publish the fail-closed marker first. An interrupted binding
         # deliberately leaves an unusable empty prefix rather than fallback.
@@ -170,16 +177,33 @@ def publish_binding(root_fd, root, name, prefix_path, prefix_fd, bin_dir):
         child = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
                         0o600, dir_fd=root_fd)
         created = True
-        with os.fdopen(child, "wb") as stream:
+        with os.fdopen(child, "wb", closefd=False) as stream:
             stream.write(raw)
             stream.flush()
+            written = stamp(os.fstat(child))
             os.fsync(stream.fileno())
-        os.link(temp, record_name(name), src_dir_fd=root_fd, dst_dir_fd=root_fd, follow_symlinks=False)
-        os.unlink(temp, dir_fd=root_fd)
+        if (stamp(os.fstat(child)) != written
+                or stamp(os.stat(temp, dir_fd=root_fd, follow_symlinks=False)) != written):
+            raise CompatError("Wine 엔진 임시 정보가 변경되었습니다.")
+        os.link(f"/proc/self/fd/{child}", record_name(name), dst_dir_fd=root_fd, follow_symlinks=True)
+        cleanup_error = None
+        try:
+            if not os.path.samestat(os.stat(temp, dir_fd=root_fd, follow_symlinks=False), os.fstat(child)):
+                raise CompatError("Wine 엔진 임시 정보가 변경되었습니다.")
+            os.unlink(temp, dir_fd=root_fd)
+        except (OSError, CompatError) as exc:
+            cleanup_error = exc
         created = False
+        linked = stamp(os.fstat(child))
         os.fsync(root_fd)
+        if (cleanup_error is not None or linked[:-1] != written[:-1]
+                or stamp(os.fstat(child)) != linked or os.fstat(child).st_nlink != 1
+                or stamp(os.stat(record_name(name), dir_fd=root_fd, follow_symlinks=False)) != linked
+                or optional_fingerprint(path) != linked):
+            raise CompatError("Wine 엔진 연결 정보가 공개 중 변경되었습니다.")
         binding = read_binding(root_fd, root, name, prefix_path, prefix_fd)
-        if binding is None:
+        if (binding is None or binding.folder != folder
+                or binding.identities != entries + ((str(path), False, linked),)):
             raise CompatError("Wine 엔진 연결 정보를 다시 확인해 주세요.")
         return binding
     except FileExistsError as exc:
@@ -189,6 +213,9 @@ def publish_binding(root_fd, root, name, prefix_path, prefix_fd, bin_dir):
     finally:
         if created:
             try:
-                os.unlink(temp, dir_fd=root_fd)
+                if os.path.samestat(os.stat(temp, dir_fd=root_fd, follow_symlinks=False), os.fstat(child)):
+                    os.unlink(temp, dir_fd=root_fd)
             except OSError:
                 pass
+        if child is not None:
+            os.close(child)

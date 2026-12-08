@@ -56,5 +56,20 @@ class Cam16Tests(unittest.TestCase):
             hct.solve_hct(math.nan, 48, 40)
 
 
+    def test_fixed_channel_transforms_preserve_generic_matrix_semantics(self):
+        rng = random.Random(717)
+        for values in [hct.D65, (1e16, 1., -1e16)] + [
+                tuple(rng.uniform(-100, 100) for _ in range(3)) for _ in range(1024)]:
+            expected = tuple(hct.adapt(value * factor) for value, factor in
+                             zip(tuple(sum(a*b for a,b in zip(row, values))
+                                       for row in hct.XYZ_CONE), hct._RGB_D))
+            self.assertEqual(hct.adapted_xyz(values), expected)
+            for matrix in (hct.XYZ_CONE[:2], list(hct.XYZ_CONE), hct.XYZ_CONE):
+                rows = tuple(matrix)
+                self.assertEqual(hct.mat(matrix, values),
+                                 tuple(sum(a*b for a,b in zip(row, values)) for row in rows))
+        for rgb in [(0, 0, 0), (255, 255, 255), (12.5, 50.5, 249.25), (1, 2, 3)]:
+            self.assertEqual(hct.hct_from_rgb(iter(rgb)), hct.hct_from_rgb(rgb))
+
 if __name__ == '__main__':
     unittest.main()

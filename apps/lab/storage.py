@@ -5,6 +5,7 @@ from pathlib import Path
 import fcntl
 import hashlib
 import json
+import math
 import os
 import re
 import stat
@@ -49,7 +50,7 @@ def digest(data):
 
 
 def json_bytes(data):
-    return (json.dumps(data, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
+    return (json.dumps(data, ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
 
 
 def _unique_object(pairs):
@@ -59,6 +60,40 @@ def _unique_object(pairs):
             raise ValueError("Duplicate app-lab state key.")
         result[key] = value
     return result
+
+
+def _reject_constant(token):
+    raise ValueError("Nonstandard JSON constant.")
+
+
+def _finite_float(token):
+    value = float(token)
+    if not math.isfinite(value):
+        raise ValueError("Nonfinite JSON number.")
+    return value
+
+
+def _validate_strings(value):
+    # Depth is checked first; walk keys and values without a wide work queue.
+    if isinstance(value, str):
+        value.encode("utf-8")
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            key.encode("utf-8")
+            _validate_strings(item)
+    elif isinstance(value, list):
+        for item in value:
+            _validate_strings(item)
+
+
+def strict_json(text):
+    """Use the same unambiguous UTF-8 JSON boundary for requests and state."""
+    value = json.loads(text, object_pairs_hook=_unique_object,
+                       parse_constant=_reject_constant, parse_float=_finite_float)
+    if too_deep(value):
+        raise ValueError("JSON nesting limit.")
+    _validate_strings(value)
+    return value
 
 
 def checked_path(path):
@@ -148,14 +183,11 @@ class Store:
     def read(self):
         checked_path(self.path)
         try:
-            state = json.loads(read_regular(self.path, 2 * 1024 * 1024).decode("utf-8"),
-                               object_pairs_hook=_unique_object)
+            state = strict_json(read_regular(self.path, 2 * 1024 * 1024).decode("utf-8"))
         except FileNotFoundError:
             return {"version": 1, "icons": {}, "profiles": {}}
         except (OSError, UnicodeError, ValueError, RecursionError) as exc:
             raise LabError("state-invalid", "저장된 실험실 설정을 읽을 수 없습니다. 기존 파일은 유지했습니다.") from exc
-        if too_deep(state):
-            raise LabError("state-invalid", "저장된 실험실 설정을 읽을 수 없습니다. 기존 파일은 유지했습니다.")
         if not isinstance(state, dict) or state.get("version") != 1 or type(state.get("version")) is not int:
             raise LabError("state-version", "다른 버전의 실험실 설정입니다. 파일을 바꾸지 않았습니다.")
         if any(not isinstance(state.get(key), dict) or len(state[key]) > 4096 for key in ("icons", "profiles")):
@@ -163,7 +195,12 @@ class Store:
         return state
 
     def write(self, state):
-        raw = json_bytes(state)
+        try:
+            if too_deep(state):
+                raise ValueError("JSON nesting limit.")
+            raw = json_bytes(state)
+        except (ValueError, TypeError, RecursionError) as exc:
+            raise LabError("state-invalid", "실험실 설정 형식을 확인해 주세요. 기존 파일은 유지했습니다.") from exc
         if len(raw) > 2 * 1024 * 1024 or any(len(state[key]) > 4096 for key in ("icons", "profiles")):
             raise LabError("state-full", "앱 설정 저장 공간이 가득 찼습니다. 사용하지 않는 프로필을 원복해 주세요.")
         atomic_write(self.path, raw)

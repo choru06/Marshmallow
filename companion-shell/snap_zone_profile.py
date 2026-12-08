@@ -139,38 +139,62 @@ def save(path, rows, expected):
             if revision != expected:
                 raise ValueError("conflict")
             temporary = ".snap-zones-" + uuid.uuid4().hex
-            fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+            fd = os.open(temporary, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
                          0o600, dir_fd=directory)
             try:
-                with os.fdopen(fd, "wb") as handle:
-                    handle.write(data)
-                    handle.flush()
-                    os.fsync(handle.fileno())
-                _check_directory(path, directory)
-                # A replaced lock no longer coordinates editors opening this name.
-                _check_lock(lock, directory, lock_name)
-                if _stamp_at(directory, path.name) != stamp:
-                    raise ValueError("conflict")
-                if stamp is None:
-                    # First publication must never clobber a competing file.
-                    try:
-                        os.link(temporary, path.name, src_dir_fd=directory, dst_dir_fd=directory,
-                                follow_symlinks=False)
-                    except FileExistsError as error:
-                        raise ValueError("conflict") from error
-                else:
-                    # The lock coordinates editor instances; this is not a
-                    # compare-and-swap against non-cooperating external writers.
-                    os.replace(temporary, path.name, src_dir_fd=directory, dst_dir_fd=directory)
-            finally:
                 try:
-                    os.unlink(temporary, dir_fd=directory)
-                except FileNotFoundError:
-                    pass
-            # The file is already synced. Persist its directory entry and
-            # the removal of the temporary name before reporting success.
-            os.fsync(directory)
-            return rows, hashlib.sha256(data).hexdigest()
+                    # Retain the exact staged inode through publication and
+                    # directory sync; the name alone is not an identity.
+                    with os.fdopen(fd, "wb", closefd=False) as handle:
+                        handle.write(data)
+                        handle.flush()
+                        written = _stamp(os.fstat(fd))
+                        os.fsync(handle.fileno())
+                    _check_directory(path, directory)
+                    _check_lock(lock, directory, lock_name)
+                    if (_stamp_at(directory, path.name) != stamp
+                            or os.pread(fd, len(data) + 1, 0) != data
+                            or _stamp(os.fstat(fd)) != written
+                            or _stamp_at(directory, temporary) != written):
+                        raise ValueError("conflict")
+                    if stamp is None:
+                        # Publish the verified inode, never a substituted
+                        # staging name, without replacing a competing file.
+                        try:
+                            os.link(f"/proc/self/fd/{fd}", path.name, dst_dir_fd=directory,
+                                    follow_symlinks=True)
+                        except FileExistsError as error:
+                            raise ValueError("conflict") from error
+                        named = _stamp_at(directory, temporary)
+                        if named is None or named[:2] != written[:2]:
+                            raise ValueError("conflict")
+                    else:
+                        # The lock coordinates editor instances; this is not a
+                        # compare-and-swap against external writers.
+                        os.replace(temporary, path.name, src_dir_fd=directory, dst_dir_fd=directory)
+                finally:
+                    # Never knowingly unlink another inode at the staging name.
+                    named = _stamp_at(directory, temporary)
+                    if named is not None and named[:2] == _stamp(os.fstat(fd))[:2]:
+                        try:
+                            os.unlink(temporary, dir_fd=directory)
+                        except FileNotFoundError:
+                            pass
+                # Link/rename/unlink can legitimately change ctime. Establish
+                # a fresh receipt and then verify its complete stamp after sync.
+                receipt = _stamp(os.fstat(fd))
+                if receipt[:-1] != written[:-1] or _stamp_at(directory, path.name) != receipt:
+                    raise ValueError("conflict")
+                os.fsync(directory)
+                _check_directory(path, directory)
+                _check_lock(lock, directory, lock_name)
+                if (os.pread(fd, len(data) + 1, 0) != data
+                        or _stamp(os.fstat(fd)) != receipt
+                        or _stamp_at(directory, path.name) != receipt):
+                    raise ValueError("conflict")
+                return rows, hashlib.sha256(data).hexdigest()
+            finally:
+                os.close(fd)
         finally:
             os.close(lock)
     finally:
