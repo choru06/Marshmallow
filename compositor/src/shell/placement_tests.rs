@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Real xdg-shell map requests exercise the placement policy, not just math.
 
-use super::*;
 use crate::test_support::TestServer;
 
 #[test]
