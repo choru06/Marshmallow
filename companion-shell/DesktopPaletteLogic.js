@@ -93,8 +93,9 @@ function windowRows(reply) {
     }));
 }
 function combinedRows(query,category,profiles,reply) {
+    if (!validQuery(query)||!categories.includes(category)) return [];
     const local=localRows(query,category,profiles);
-    const windows=category==="all"||category==="window"?windowRows(reply):[];
+    const windows=(category==="all"||category==="window")&&reply&&reply.query===query.trim()?windowRows(reply):[];
     // The remote search has its own relevance order. Do not pretend that
     // scores from different engines are comparable.
     return query.trim()?[...windows,...local]:[...local,...windows];
@@ -110,7 +111,7 @@ function moveSelection(rows,key,delta) {
 function route(row,query) {
     if (!row) return null;
     if (row.kind==="tool"&&tools.some(t=>t[0]===row.tab)) {
-        return row.tab==="window-search"&&validQuery(query)?{kind:"search",query:query.trim()}:{kind:"tool",tab:row.tab};
+        return row.tab==="window-search"?{kind:"search",query:""}:{kind:"tool",tab:row.tab};
     }
     if (row.kind==="workspace"&&Number.isInteger(row.workspace)&&row.workspace>=1&&row.workspace<=9)
         return {kind:"workspace",workspace:row.workspace};

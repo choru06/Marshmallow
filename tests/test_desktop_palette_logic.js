@@ -6,7 +6,7 @@ const logic=vm.createContext({});
 vm.runInContext(fs.readFileSync(path.join(__dirname,"../companion-shell/DesktopPaletteLogic.js"),"utf8").replace(/^\.pragma library\s*/m,""),logic);
 const sample=()=>[{name:"creative",status:"saved",workspace:3,members:[{appId:"org.blender.Blender"},{appId:"org.kde.krita"}]},
     {name:"",status:"missing",workspace:0,members:[]}];
-const live=()=>({windows:[{id:"1111111111111111",title:"Blender",app:"blender",workspace:3,hidden:false,group:"",groupSize:0}]});
+const live=()=>({query:"blender",windows:[{id:"1111111111111111",title:"Blender",app:"blender",workspace:3,hidden:false,group:"",groupSize:0}]});
 test("rank exact, prefix, Korean initials, AND and delimiters",()=>{
     assert.equal(logic.rank("색상",["색상"])>logic.rank("색상",["색상 도구"]),true);
     assert.equal(logic.rank("ㅈㅇㅎㄱ",["작업환경"])>0,true);
@@ -38,10 +38,12 @@ test("combined results and key identity withstand late profile arrival",()=>{
     assert.equal(logic.moveSelection(rows,"profile:creative",1),"profile:creative");
     assert.equal(logic.selection([],"profile:creative"),"");
     assert.equal(logic.combinedRows("blender","profile",sample(),live()).length,1);
+    assert.equal(logic.combinedRows("krita","all",sample(),live()).some(r=>r.kind==="window"),false);
+    assert.equal(logic.combinedRows("x".repeat(129),"all",sample(),live()).length,0);
     assert.equal(logic.safeLabel("a\u202eb"),"a\ufffdb");
 });
 test("only allowlisted routes with bounded targets are emitted",()=>{
-    assert.equal(logic.route({kind:"tool",tab:"window-search"},"blender").query,"blender");
+    assert.equal(logic.route({kind:"tool",tab:"window-search"},"blender").query,"");
     assert.equal(logic.route({kind:"tool",tab:"color"},"").tab,"color");
     assert.equal(logic.route({kind:"tool",tab:"exec"},""),null);
     assert.equal(logic.route({kind:"workspace",workspace:10},""),null);

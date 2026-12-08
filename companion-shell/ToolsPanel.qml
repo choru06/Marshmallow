@@ -184,7 +184,7 @@ ColumnLayout {
         }
         ToolPane {
             index: 9
-            form: Component { WorkspaceOverviewTool { theme: tools.theme; active: tools.currentTool === "overview"; entryIntent: tools.overviewIntent; onProfilesRequested: tools.stateModel.toolTab = "profiles"; onSearchRequested: tools.stateModel.toolTab = "window-search" } }
+            form: Component { WorkspaceOverviewTool { theme: tools.theme; active: tools.currentTool === "overview"; entryIntent: tools.overviewIntent; onProfilesRequested: tools.stateModel.toolTab = "profiles"; onProfileRequested: name => tools.openRoute({kind:"profile",name:name}); onSearchRequested: tools.stateModel.toolTab = "window-search"; onPaletteRequested: tools.stateModel.toolTab = "palette" } }
         }
         ToolPane {
             index: 10

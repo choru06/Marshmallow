@@ -46,3 +46,16 @@ test("relocation preserves active and origin separately and rejects same workspa
     assert.equal(logic.matchesRelocation({ok:true,operation:"group",workspace:1,destination:2},"group",1,2),true);
     assert.equal(logic.matchesRelocation({ok:true,operation:"group",workspace:2,destination:2},"group",1,2),false);
 });
+
+test("drag edge scrolling is bounded and stops outside the viewport",()=>{
+    assert.equal(logic.dragScrollDelta(-1,200),0);
+    assert.equal(logic.dragScrollDelta(200,200),0);
+    assert.equal(logic.dragScrollDelta(100,200),0);
+    assert.equal(logic.dragScrollDelta(0,200),-16);
+    assert.equal(logic.dragScrollDelta(199,200),16);
+    assert.equal(logic.dragScrollDelta(28,200),-8);
+    assert.equal(logic.dragScrollDelta(172,200),8);
+    assert.equal(logic.dragScrollDelta(15,30),0);
+    assert.equal(logic.dragScrollDelta(1,0),0);
+    assert.equal(logic.dragScrollDelta(NaN,200),0);
+});

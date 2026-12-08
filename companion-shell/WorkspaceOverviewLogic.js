@@ -64,3 +64,13 @@ function groupNumber(rows,id) {
 function safeLabel(text) {
     return text.replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g,"\ufffd");
 }
+
+// Edge acceleration in logical pixels per 16ms tick. Outside the viewport
+// never scrolls, and short viewports split the edge bands evenly.
+function dragScrollDelta(y,height) {
+    if (!Number.isFinite(y)||!Number.isFinite(height)||height<=0||y<0||y>=height) return 0;
+    const edge=Math.min(56,height/3);
+    if (y<edge) return -Math.ceil(16*(edge-y)/edge);
+    if (y>height-edge) return Math.ceil(16*(y-height+edge)/edge);
+    return 0;
+}

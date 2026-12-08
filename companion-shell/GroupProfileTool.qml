@@ -14,6 +14,7 @@ ToolPage {
     property var requestedProfile: null
     property int viewGeneration: 0
     property int inspectGeneration: -1
+    property int readerGeneration: -1
     property bool ready: false
     property bool enabledProfiles: false
     property var profiles: []
@@ -27,13 +28,14 @@ ToolPage {
     property var autoContext: null
     readonly property bool autoRunning: autoContext!==null
     readonly property bool controlBusy: controller.running
-    readonly property int selectedIndex: requestedProfile!==null?profiles.findIndex(p=>p.name===requestedProfile):Logic.selectIndex(profiles,selectedName)
+    readonly property int selectedIndex: profiles.findIndex(p=>p.name===(requestedProfile!==null?requestedProfile:selectedName))
     readonly property var selected: selectedIndex>=0?profiles[selectedIndex]:null
     signal copyRequested(string text)
 
     function consumeIntent() {
         if (!active||!visible||!entryIntent||entryIntent.serial===consumedIntent) return false;
         consumedIntent=entryIntent.serial;
+        viewGeneration++;
         requestedProfile=entryIntent.name;
         live=null; pendingOperation="";
         return true;
@@ -47,6 +49,7 @@ ToolPage {
         profiles=[];
         enabledProfiles=false;
         // Read-only subcommand; no fallback to arbitrary command execution.
+        readerGeneration=viewGeneration;
         if (!reader.start(["marshmallow-compositor","--group-profiles"]))
             message="프로필 조회를 시작하지 못했어요.";
     }
@@ -61,7 +64,7 @@ ToolPage {
         profiles=reply.profiles;
         enabledProfiles=reply.enabled;
         ready=true;
-        if (requestedProfile!==null&&selectedIndex<0) {
+        if (enabledProfiles&&selectedIndex<0) {
             message="요청한 작업 환경을 찾지 못했어요. 다른 프로필을 직접 선택하세요.";
             return true;
         }
@@ -89,7 +92,9 @@ ToolPage {
         id: reader
         timeoutMs: 5000
         onFinished: result => {
-            if (manager.active&&manager.visible) manager.acceptReply(result);
+            if (!manager.active||!manager.visible) return;
+            if (manager.readerGeneration!==manager.viewGeneration) { manager.refresh(); return; }
+            manager.acceptReply(result);
         }
     }
 
@@ -163,9 +168,15 @@ ToolPage {
         timeoutMs: 5000
         onFinished: result => {
             const operation=manager.sentOperation;
-            if (operation.startsWith("auto-")) { manager.acceptAuto(result,operation); return; }
+            if (operation.startsWith("auto-")) {
+                if (!manager.autoContext&&manager.active&&manager.visible) manager.refresh();
+                else manager.acceptAuto(result,operation);
+                return;
+            }
             if (operation==="inspect") {
-                if (!manager.active||!manager.visible||manager.inspectGeneration!==manager.viewGeneration||!manager.selected||manager.selected.name!==manager.sentName) return;
+                if (!manager.active||!manager.visible) return;
+                if (manager.inspectGeneration!==manager.viewGeneration) { manager.refresh(); return; }
+                if (!manager.selected||manager.selected.name!==manager.sentName) return;
                 if (!Logic.validControl(result,manager.sentName)) {
                     manager.controlMessage=Logic.errorLabel(result.error);
                     return;

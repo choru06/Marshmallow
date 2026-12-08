@@ -27,8 +27,11 @@ ToolPage {
     property int dragDestination: 0
     property point dragStart: Qt.point(0,0)
     property bool dragging: false
+    property point dragPoint: Qt.point(0,0)
     signal profilesRequested()
+    signal profileRequested(string name)
     signal searchRequested()
+    signal paletteRequested()
 
     function clearPending() { pendingOperation=""; pendingTarget=""; pendingDestination=0; }
     function clearDrag() { dragTarget=""; dragOperation=""; dragDestination=0; dragging=false; }
@@ -40,12 +43,16 @@ ToolPage {
         dragTarget=target;
         dragOperation=operation;
         dragStart=point;
+        dragPoint=point;
+        scroller.cancelFlick();
     }
     function updateDrag(point) {
         if (!dragTarget||!active||!visible||bridge.running) { clearDrag(); return; }
+        dragPoint=point;
         const dx=point.x-dragStart.x,dy=point.y-dragStart.y;
         if (!dragging&&dx*dx+dy*dy<64) return;
         dragging=true;
+        followFocus=false;
         dragDestination=0;
         const scrollPoint=overview.mapToItem(overview.scroller,point.x,point.y);
         if (scrollPoint.x<0||scrollPoint.y<0||scrollPoint.x>=overview.scroller.width||scrollPoint.y>=overview.scroller.height) return;
@@ -54,6 +61,23 @@ ToolPage {
             if (!item||!item.visible||!snapshot||i+1===snapshot.selected) continue;
             const pos=overview.mapToItem(item,point.x,point.y);
             if (pos.x>=0&&pos.y>=0&&pos.x<item.width&&pos.y<item.height) { dragDestination=i+1; break; }
+        }
+    }
+    Timer {
+        interval: 16
+        repeat: true
+        running: overview.dragging&&overview.active&&overview.visible&&!bridge.running
+        onTriggered: {
+            const p=overview.mapToItem(overview.scroller,overview.dragPoint.x,overview.dragPoint.y);
+            if (p.x<0||p.x>=overview.scroller.width) return;
+            const dy=Logic.dragScrollDelta(p.y,overview.scroller.height);
+            const before=overview.scroller.contentY;
+            const maxY=Math.max(0,overview.scroller.contentHeight-overview.scroller.height);
+            const next=Math.max(0,Math.min(maxY,before+dy));
+            if (next!==before) {
+                overview.scroller.contentY=next;
+                overview.updateDrag(overview.dragPoint);
+            }
         }
     }
     function finishDrag(point) {
@@ -174,7 +198,11 @@ ToolPage {
         }
     }
     ToolLabel { theme: overview.theme; heading: true; text: "작업 공간 Overview" }
-    TouchButton { theme: overview.theme; Layout.fillWidth: true; text: "전체 작업 공간 창 검색"; onClicked: overview.searchRequested() }
+    RowLayout {
+        Layout.fillWidth: true
+        TouchButton { theme: overview.theme; Layout.fillWidth: true; text: "창 검색"; onClicked: overview.searchRequested() }
+        TouchButton { theme: overview.theme; Layout.fillWidth: true; text: "통합 검색"; onClicked: overview.paletteRequested() }
+    }
     ToolLabel { theme: overview.theme; text: "9개 작업 공간의 창과 그룹, 저장된 작업 환경을 한눈에 확인하세요. 실제 화면 캡처가 아닌 상대 배치 미리보기입니다." }
     TouchButton {
         theme: overview.theme; Layout.fillWidth: true
@@ -362,7 +390,17 @@ ToolPage {
     ToolLabel {
         theme: overview.theme
         visible: !!overview.snapshot
-        text: overview.snapshot?(overview.snapshot.profiles.map(n=>n||"기본 슬롯").join(" · ")||"저장된 프로필 없음"):""
+        text: overview.snapshot?(overview.snapshot.profiles.length?"저장된 프로필 "+overview.snapshot.profiles.length+"개":"저장된 프로필 없음"):""
+    }
+    Repeater {
+        model: overview.snapshot?overview.snapshot.profiles:[]
+        TouchButton {
+            required property string modelData
+            theme: overview.theme
+            Layout.fillWidth: true
+            text: (modelData||"기본 슬롯")+" 열기"
+            onClicked: overview.profileRequested(modelData)
+        }
     }
     TouchButton { theme: overview.theme; Layout.fillWidth: true; text: "작업 환경 관리자 열기"; onClicked: overview.profilesRequested() }
     ToolLabel {

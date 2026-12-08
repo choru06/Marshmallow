@@ -184,6 +184,19 @@ Item {
             compare(widget.pendingOperation,"");
             verify(!child("groupControlConfirm").visible);
         }
+        function test_profile_route_never_substitutes_missing_slot() {
+            create(profilesComponent);
+            const legacy={name:"",status:"missing",workspace:0,members:[],save:[],launch:[],restore:[]};
+            const dev={...legacy,name:"dev"};
+            widget.requestedProfile="dev";
+            verify(widget.acceptReply({ok:true,enabled:true,profiles:[legacy]}));
+            compare(widget.selectedIndex,-1);
+            compare(widget.selected,null);
+            verify(widget.acceptReply({ok:true,enabled:true,profiles:[legacy,dev]}));
+            compare(widget.selectedName,"dev");
+            verify(widget.acceptReply({ok:true,enabled:true,profiles:[legacy]}));
+            compare(widget.selected,null);
+        }
         function test_group_profile_inventory_preserves_selection_and_rejects_bad_refresh() {
             create(profilesComponent);
             const legacy={name:"",status:"missing",workspace:0,members:[],save:["Super+S"],launch:[],restore:[]};

@@ -16,6 +16,7 @@ ToolPage {
     property var windowReply: null
     property var windowSpec: null
     property string selectedKey: ""
+    property bool explicitSelection: false
     property string pendingKey: ""
     property string pendingOperation: ""
     property string windowMessage: ""
@@ -29,7 +30,7 @@ ToolPage {
     property var requestAction: null
     readonly property bool actionBusy: !!requestAction&&windowBridge.running
     readonly property var rows: field.inputMethodComposing?[]:Palette.combinedRows(query,category,profileRows,windowReply)
-    readonly property var selected: rows.find(r=>r.key===selectedKey)||null
+    readonly property var selected: rows?rows.find(r=>r.key===selectedKey)||null:null
     signal routeRequested(var route)
 
     function cancelPending() { pendingKey=""; pendingOperation=""; }
@@ -41,6 +42,7 @@ ToolPage {
     function wantsWindows() { return category==="all"||category==="window"; }
     function wantsProfiles() { return category==="all"||category==="profile"; }
     function schedule() {
+        explicitSelection=false;
         resetWindows();
         debounce.stop();
         if (!active||!visible||field.inputMethodComposing) return;
@@ -86,6 +88,7 @@ ToolPage {
         return true;
     }
     function select(key) {
+        explicitSelection=true;
         cancelPending();
         selectedKey=Palette.selection(rows,key);
     }
@@ -101,6 +104,7 @@ ToolPage {
     function chooseWindow(operation) {
         if (!active||!visible||windowBridge.running||field.inputMethodComposing||!selected||selected.kind!=="window") return;
         if (!Windows.actionCommand(windowReply,windowSpec,selected.index,operation,0)) return;
+        explicitSelection=true;
         pendingKey=selected.key; pendingOperation=operation;
         const key=pendingKey,token=generation;
         Qt.callLater(()=> {
@@ -130,8 +134,8 @@ ToolPage {
         profileRows=[]; actionMessage=""; profileMessage=""; selectedKey="";
     }
     onRowsChanged: {
-        const next=Palette.selection(rows,selectedKey);
-        if (next!==selectedKey) select(next);
+        const next=Palette.selection(rows,explicitSelection?selectedKey:"");
+        if (next!==selectedKey) { cancelPending(); selectedKey=next; }
     }
     onQueryChanged: schedule()
     onCategoryChanged: schedule()
@@ -160,7 +164,7 @@ ToolPage {
             if (palette.requestAction) {
                 const action=palette.requestAction;
                 palette.requestAction=null;
-                palette.actionMessage=Windows.matchesAction(reply,action)?"전환을 요청했어요.":Profiles.errorLabel(reply.error);
+                palette.actionMessage=Windows.matchesAction(reply,action)?"전환을 요청했어요.":Profiles.errorLabel(reply?reply.error:"invalid-response");
                 palette.schedule();
                 return;
             }
