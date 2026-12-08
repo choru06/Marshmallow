@@ -35,6 +35,10 @@ Item {
     }
 
     Component {
+        id: recipePreview
+        Shell.ThemePreview { theme: config; width: 264; height: 172 }
+    }
+    Component {
         id: appearanceComponent
         Shell.AppearanceSettings { width: 720; theme: config }
     }
@@ -152,6 +156,34 @@ Item {
                 }
             }
             compare(store.writeCount, 0, "reading draft palettes never persists a preview");
+        }
+        function test_high_contrast_glass_and_press_colors_match_live_and_partial_recipe() {
+            const options = config.normalized({colorMode: "palette", appearanceMode: "light",
+                material: "glass", highContrast: true, reduceTransparency: true,
+                pressColorMode: "custom", customPressColor: "#226688", animationsEnabled: true});
+            config.applyOptions(options);
+            studioPreview.samplePalette = config.lightPalettes.Strawberry;
+            studioPreview.dark = false;
+            studioPreview.themeOptions = options;
+            compare(studioPreview.glassInk, false);
+            compare(studioPreview.resolvedAccent, config.berry);
+            compare(studioPreview.resolvedSecondary, config.secondary);
+            compare(findChild(studioPreview, "accentPreviewSelection").color, config.tint);
+            compare(findChild(studioPreview, "accentPreviewSelectionInk").color, config.berry);
+            const samplePreview = createTemporaryObject(recipePreview, root, {values: {flavour: "Strawberry",
+                material: "glass", colorMode: "palette", appearanceMode: "light",
+                pressColorMode: "custom", customPressColor: "#226688"}});
+            verify(samplePreview !== null);
+            const sample = samplePreview.sampleTheme;
+            compare(sample.highContrast, true);
+            compare(sample.reduceTransparency, true);
+            compare(sample.glassInk, false);
+            compare(sample.berry, config.berry);
+            compare(sample.stroke, config.stroke);
+            compare(sample.pressed, config.pressed);
+            compare(sample.pressedStrong, config.pressedStrong);
+            compare(sample.pressRippleColor, config.pressRippleColor);
+            studioPreview.themeOptions = null;
         }
         function test_legacy_complete_draft_uses_the_same_accent_only_glass_resolver() {
             const draft = {accentMode: "custom", customColorsEnabled: false, customAccent: "#FFFF00",

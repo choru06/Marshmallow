@@ -79,3 +79,35 @@ function trendSummary(history, label) {
     return label + " 최근 1분 최저 " + Math.round(Math.min.apply(null, history)) + "%, 최고 "
         + Math.round(Math.max.apply(null, history)) + "%";
 }
+
+// Timed graph observations, independently cleared on invalid samples.
+// Same-timestamp updates replace the last sample, never invent a duration.
+function timedSample(history, value, at, windowMs, limit) {
+    if (!Number.isFinite(value) || value < 0 || value > 100
+            || !Number.isFinite(at) || at < 0 || !(windowMs > 0) || !(limit > 0)) return [];
+    var list = Array.isArray(history) ? history.filter(sample =>
+        sample.at >= at - windowMs && sample.at < at) : [];
+    if (history && history.length && history[history.length - 1].at > at) list = [];
+    list.push({at: at, value: value});
+    return list.slice(-Math.max(1, Math.floor(limit)));
+}
+function sparkPoints(history, end, windowMs, width, height) {
+    if (!Array.isArray(history) || !Number.isFinite(end) || !(windowMs > 0)
+            || !Number.isFinite(width) || !Number.isFinite(height) || width < 2 || height < 2) return [];
+    return history.map(sample => ({
+        x: 1 + (width - 2) * Math.max(0, Math.min(1, 1 - (end - sample.at) / windowMs)),
+        y: 1 + (height - 2) * (1 - sample.value / 100)
+    }));
+}
+
+// Describe the observed interval, not the maximum configured window.
+function timedTrendSummary(points, label) {
+    if (!Array.isArray(points) || points.length < 2) return "";
+    var elapsed = points[points.length - 1].at - points[0].at;
+    if (!Number.isFinite(elapsed) || elapsed <= 0) return "";
+    var values = points.map(point => point.value);
+    if (!values.every(value => Number.isFinite(value) && value >= 0 && value <= 100)) return "";
+    return label + " 관측 " + (elapsed < 1000 ? elapsed + "밀리초" : elapsed / 1000 + "초")
+        + " 최저 " + Math.round(Math.min.apply(null, values)) + "%, 최고 "
+        + Math.round(Math.max.apply(null, values)) + "%";
+}

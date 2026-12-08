@@ -179,6 +179,35 @@ Item {
             paste.activeKey = "123";
             verify(paste.worker.running, "a readable matching clipboard passes the existing final gate");
         }
+        function test_paste_gate_rejects_elapsed_or_rolled_back_clock_before_timer_delivery() {
+            const paste = createTemporaryObject(gate, root);
+            verify(paste !== null);
+            paste.allowed = true;
+            Quickshell.clipboardText = "old";
+            for (const offset of [-5000, 5000]) {
+                paste.activeKey = "";
+                paste.shellFocused = true;
+                verify(paste.arm("123", "old"));
+                paste.armedAt = Date.now() + offset;
+                paste.shellFocused = false;
+                paste.activeKey = "123";
+                verify(!paste.pending);
+                verify(!paste.worker.running);
+                compare(paste.armedAt, 0);
+                verify(paste.message.includes("시간"));
+            }
+            paste.activeKey = "";
+            paste.shellFocused = true;
+            verify(paste.arm("123", "old"));
+            const armed = paste.armedAt;
+            paste.shellFocused = false;
+            paste.activeKey = "123";
+            verify(paste.worker.running);
+            compare(paste.armedAt, 0);
+            // The helper receives the original lease, not a refreshed timestamp.
+            verify(armed > 0);
+        }
+
         function test_paste_gate_cancels_on_focus_or_clipboard_change() {
             const paste = createTemporaryObject(gate, root);
             paste.allowed = true;

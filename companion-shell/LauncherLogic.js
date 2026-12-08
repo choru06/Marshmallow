@@ -70,7 +70,7 @@ function keyboardText(text) {
     return hangul ? result.toLocaleLowerCase().trim() : "";
 }
 
-function buildIndex(applications) {
+function buildIndex(applications, recoverNames = true) {
     const seen = Object.create(null);
     const records = [];
     for (const entry of applications) {
@@ -79,7 +79,7 @@ function buildIndex(applications) {
         const name = normalized(entry.name || entry.id);
         const search = normalized([entry.name, entry.genericName, entry.id]
             .concat(Array.from(entry.keywords || [])).join(" "));
-        const nameWords = name.split(/[\s\-_.·]+/).filter(Boolean);
+        const nameWords = recoverNames ? name.split(/[\s\-_.·]+/).filter(Boolean) : [];
         records.push({
             entry: entry,
             name: name,
@@ -89,9 +89,9 @@ function buildIndex(applications) {
                 ? nameWords.map(word => word[0]).join("") : "",
             // Word starts: "visual studio code" is found by "code", "kde-connect" by "connect".
             words: " " + name.replace(/[\s\-_.·]+/g, " "),
-            keyboardName: keyboardText(name).replace(/[\s\-_.·]+/g, " "),
-            latinWords: name.split(/[^a-z]+/).filter(word => word.length >= 4 && word.length <= 33),
-            koreanName: koreanSpelling(nameWords.join("")),
+            keyboardName: recoverNames ? keyboardText(name).replace(/[\s\-_.·]+/g, " ") : "",
+            latinWords: recoverNames ? name.split(/[^a-z]+/).filter(word => word.length >= 4 && word.length <= 33) : [],
+            koreanName: recoverNames ? koreanSpelling(nameWords.join("")) : "",
             koreanWords: nameWords.map(koreanSpelling).filter(Boolean),
             search: search,
             nameInitials: initials(name),
@@ -462,7 +462,8 @@ settingPages = settingPages.concat([
     {id:"mouse-settings", name:"마우스 설정", keywords:["마우스","포인터 속도","마우스 감도","왼손잡이","mouse","pointer speed","mouse sensitivity"], page:"controls", hint:"제어 센터 · 기기 설정 · 마우스", module:"kcm_mouse", focusTarget:"kcm_mouse"},
     {id:"touchpad-settings", name:"터치패드 설정", keywords:["터치패드","트랙패드","탭 클릭","자연스러운 스크롤","touchpad","trackpad","tap to click","natural scrolling"], page:"controls", hint:"제어 센터 · 기기 설정 · 터치패드", module:"kcm_touchpad", focusTarget:"kcm_touchpad"}
 ]);
-var settingIndex = buildIndex(settingPages);
+// Closed navigation catalogs never invoke app-name typo/layout recovery.
+var settingIndex = buildIndex(settingPages, false);
 
 // Whole aliases give accessibility controls a direct navigation result.
 // This is a closed catalog; no setting is written by a search.
@@ -499,23 +500,39 @@ function settingMatches(query, features) {
 // a whole name or keyword, the start of their words (three Latin letters or two
 // other characters at least), two or more 초성 of a name, or the same word
 // starts typed with the Korean input method left on.
-function startsSettingWords(terms, text) {
-    const words = text.split(/[\s\-_.·]+/).filter(Boolean);
-    return words.length > 0 && words.every(word => terms.some(term =>
-        (" " + term.replace(/[\s\-_.·]+/g, " ")).includes(" " + word)));
+function prepareSettingSuggestion(query) {
+    const initial = isInitialsQuery(query);
+    const compact = initial ? query.replace(/\s+/g, "") : "";
+    const direct = !initial && query.length >= (/^[\x00-\x7f]*$/.test(query) ? 3 : 2)
+        ? query.split(/[\s\-_.·]+/).filter(Boolean) : [];
+    let keyWords;
+    return {
+        query, initial, compact, direct,
+        fallbackWords() {
+            if (keyWords === undefined) {
+                const keys = keyboardText(query);
+                keyWords = keys.length >= 3 ? keys.split(/[\s\-_.·]+/).filter(Boolean) : [];
+            }
+            return keyWords;
+        }
+    };
 }
-function suggestsSetting(entry, query, tier) {
+function suggestsPreparedSetting(entry, plan, tier) {
     const terms = [entry.name].concat(entry.keywords).map(normalized);
-    if (terms.includes(query)) return true;
-    if (isInitialsQuery(query)) {
-        const compact = query.replace(/\s+/g, "");
+    if (terms.includes(plan.query)) return true;
+    if (plan.initial) {
         // Former names count like the name, so their 초성 still finds them.
-        return compact.length >= 2 && (tier === 4
-            || (entry.aliases || []).some(alias => initials(normalized(alias)).includes(compact)));
+        return plan.compact.length >= 2 && (tier === 4
+            || (entry.aliases || []).some(alias => initials(normalized(alias)).includes(plan.compact)));
     }
-    if (query.length >= (/^[\x00-\x7f]*$/.test(query) ? 3 : 2) && startsSettingWords(terms, query)) return true;
-    const keys = keyboardText(query);
-    return keys.length >= 3 && startsSettingWords(terms, keys);
+    let boundaries;
+    function starts(words) {
+        if (!words.length) return false;
+        if (boundaries === undefined)
+            boundaries = terms.map(term => " " + term.replace(/[\s\-_.·]+/g, " "));
+        return words.every(word => boundaries.some(term => term.includes(" " + word)));
+    }
+    return starts(plan.direct) || starts(plan.fallbackWords());
 }
 // Where opening something lands: a page, its section and the control focused
 // there. The appearance page without a section is its appearance section.
@@ -527,16 +544,19 @@ function destinationKey(page, section, focusTarget) {
 function settingSuggestions(text, features, taken) {
     const query = normalized(text).slice(0, 120);
     if (!query || settingQuery(text) !== null) return [];
-    const listed = Array.from(taken || []);
-    return ranked(settingIndex, query, "", false)
-        .filter(result => settingAllowed(result.entry, features) && suggestsSetting(result.entry, query, result.tier))
-        .map(result => result.entry)
-        .filter(entry => {
-            const key = destinationKey(entry.page, entry.section, settingFocusTarget(entry));
-            if (listed.indexOf(key) >= 0) return false;
-            listed.push(key);
-            return true;
-        }).slice(0, 2);
+    const listed = new Set(Array.from(taken || []));
+    const plan = prepareSettingSuggestion(query);
+    const matches = [];
+    for (const result of ranked(settingIndex, query, "", false)) {
+        const entry = result.entry;
+        if (!settingAllowed(entry, features)) continue;
+        const key = destinationKey(entry.page, entry.section, settingFocusTarget(entry));
+        if (listed.has(key) || !suggestsPreparedSetting(entry, plan, result.tier)) continue;
+        listed.add(key);
+        matches.push(entry);
+        if (matches.length === 2) break;
+    }
+    return matches;
 }
 
 // The only controls a settings result may ask the destination page to focus.
@@ -560,7 +580,7 @@ var filePlaces = [
     {id:"music",name:"음악 폴더",keywords:["음악","music"]},
     {id:"videos",name:"동영상 폴더",keywords:["동영상","비디오","videos","video"]}
 ];
-var filePlaceIndex = buildIndex(filePlaces);
+var filePlaceIndex = buildIndex(filePlaces, false);
 function fileQuery(text) {
     const value = normalized(text);
     if (value === "파일 위치" || value === "file locations") return "";
@@ -696,20 +716,45 @@ function windowMatches(rows, query) {
     if (!Array.isArray(rows) || typeof query !== "string") return [];
     const wanted = normalized(query);
     const terms = wanted.split(/\s+/);
-    const seen = new Set();
-    const tiers = [[], [], [], [], [], []];
+    // Quarantine every repeated ID, even when only one row matches.
+    const unique = new Map();
     for (const row of rows) {
-        if (!row || typeof row.id !== "string" || !row.id || seen.has(row.id)) continue;
-        seen.add(row.id);
+        if (!row || typeof row.id !== "string" || !row.id) continue;
+        unique.set(row.id, unique.has(row.id) ? null : row);
+    }
+    const tiers = [[], [], [], [], [], []];
+    for (const row of unique.values()) {
+        if (!validWindowTarget(row)) continue;
         if (matchesWindow(row, wanted)) tiers[windowMatchTier(row, wanted, terms)].push(row);
     }
     return [].concat.apply([], tiers);
 }
+function validWindowTarget(row) {
+    return !!row && typeof row.id === "string" && row.id.length > 0
+        && typeof row.appId === "string" && typeof row.title === "string";
+}
+
+// Copy identity fields so a mutable monitor row cannot rewrite captured intent.
+function captureWindowTarget(row) {
+    return validWindowTarget(row) ? {id: row.id, appId: row.appId, title: row.title} : null;
+}
+
 // A title or app change invalidates a captured result. Moving the same window
 // to another screen does not invalidate it.
 function sameWindowTarget(before, after) {
-    return !!before && !!after && before.id === after.id
+    return validWindowTarget(before) && validWindowTarget(after) && before.id === after.id
         && before.appId === after.appId && before.title === after.title;
+}
+
+function resolveWindowTarget(before, rows) {
+    if (!validWindowTarget(before) || !Array.isArray(rows)) return null;
+    let current = null;
+    for (const row of rows) {
+        if (!row || row.id !== before.id) continue;
+        if (current !== null) return null;
+        current = row;
+    }
+    return sameWindowTarget(before, current) ? current : null;
 }
 
 // A search result is a snapshot of intent, not permission to replace a timer

@@ -106,4 +106,35 @@ test("sparkline history keeps a fixed window and skips invalid samples", () => {
     assert.equal(metrics.trendSummary([5], "CPU"), "");
     assert.equal(metrics.trendSummary([12.4, 80, 40], "CPU"), "CPU 최근 1분 최저 12%, 최고 80%");
 });
+test("sparkline uses elapsed time, clips history and replaces equal timestamps", () => {
+    let h = [];
+    for (const [at,value] of [[1000,0],[2000,100],[5000,50],[5000,60]]) h=metrics.timedSample(h,value,at,60000,60);
+    assert.equal(h.length,3);
+    assert.equal(h[2].value,60);
+    const p=metrics.sparkPoints(h,5000,60000,62,22);
+    assert.equal(p[2].x,61);
+    assert.ok(Math.abs((p[2].x-p[1].x)-3)<1e-10);
+    assert.ok(Math.abs((p[1].x-p[0].x)-1)<1e-10);
+    assert.equal(p[0].y,21);
+    assert.equal(p[1].y,1);
+    assert.equal(p[2].y,9);
+    h=metrics.timedSample(h,10,65001,60000,60);
+    assert.equal(h.length,1);
+    assert.equal(metrics.timedSample(h,null,66000,60000,60).length,0);
+    assert.equal(metrics.timedSample(h,10,1000,60000,60).length,1);
+});
+test("timed samples remain bounded and pixel positions are finite over resize", () => {
+    let h=[];
+    for(let i=0;i<1000;i++){
+        h=metrics.timedSample(h,i%101,i*1000,60000,60);
+        assert.ok(h.length<=60);
+        for(const width of [2,40,200]){
+            const p=metrics.sparkPoints(h,i*1000,60000,width,18);
+            for(let j=0;j<p.length;j++){
+                assert.ok(p[j].x>=1&&p[j].x<=width-1&&p[j].y>=1&&p[j].y<=17);
+                if(j)assert.ok(p[j].x>p[j-1].x || width===2);
+            }
+        }
+    }
+});
 console.log(count + " system metrics tests passed");

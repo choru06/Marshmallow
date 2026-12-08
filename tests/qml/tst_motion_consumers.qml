@@ -14,6 +14,7 @@ Item {
     Shell.Config { id: theme }
     Shell.MotionStyle { id: motion; theme: theme; channel: "controls" }
     Column {
+        id: controlsColumn
         x: 40
         y: 40
         width: 400
@@ -57,6 +58,7 @@ Item {
             TestFileStore.reset();
             theme.applyOptions(theme.normalized({animationsEnabled: false}));
             button.enabled = true;
+            button.visible = true;
             row.current = false;
             segmented.current = "a";
             level.level = 20;
@@ -110,6 +112,68 @@ Item {
             verify(motion.duration("release") >= 1000, "uncapped test fixture retains a long real release");
         }
 
+        function test_hidden_press_face_drops_inflight_paint_and_keeps_fixed_input() {
+            longRelease();
+            theme.setMotionOption("pressRipple", 1);
+            settleSettings();
+            const face = button.background;
+            const pull = part(face, "pressPointerPull");
+            const origin = button.mapToItem(root,0,0);
+            pressButton();
+            mouseMove(button,140,36,20);
+            tryVerify(() => pull.offset.x > 0);
+            releaseButton(140,36);
+            wait(40);
+            verify(face.pressure > 0.2);
+            button.visible = false;
+            verify(!face.paintActive && !face.animatePress);
+            compare(face.pressure,0);
+            compare(face.hoverPresence,0);
+            compare(face.rippleRunning,false);
+            compare(pull.activeMotion,false);
+            compare(pull.holding,false);
+            wait(80);
+            button.visible = true;
+            compare(face.pressure,0);
+            compare(pull.offset.x,0);
+            controlsColumn.forceLayout();
+            verify(waitForRendering(button));
+            compare(button.mapToItem(root,0,0),origin);
+            const previousClicks = clicks.count;
+            mouseClick(button, 40, 36);
+            compare(clicks.count, previousClicks + 1);
+        }
+        function test_feedback_policy_disables_decoration_not_interaction() {
+            theme.applyOptions(theme.normalized({material:"milk", animationsEnabled:true,
+                reducedMotion:false, motionStrength:1, motionDistance:12, graphicsQuality:"balanced"}));
+            theme.setMotionOption("pressRipple",1);
+            settleSettings();
+            const face = button.background;
+            const rim = part(face,"pressTactileRim");
+            pressButton();
+            tryVerify(() => face.rimPress > 0.9);
+            verify(rim.visible);
+            theme.setOption("reduceTransparency",true);
+            settleSettings();
+            compare(face.decorativeFeedbackAllowed,false);
+            compare(rim.visible,false);
+            compare(face.rippleRunning,false);
+            verify(face.animatePress, "reduce transparency does not disable spatial motion");
+            releaseButton();
+            compare(clicks.count,1);
+            theme.setOption("reduceTransparency",false);
+            theme.setOption("highContrast",true);
+            settleSettings();
+            compare(face.decorativeFeedbackAllowed,false);
+            mouseClick(button);
+            compare(clicks.count,2);
+            theme.setOption("highContrast",false);
+            theme.setOption("graphicsQuality","simple");
+            settleSettings();
+            compare(face.decorativeFeedbackAllowed,false);
+            mouseClick(button);
+            compare(clicks.count,3);
+        }
         function test_profile_change_during_release_finishes_the_real_behavior() {
             longRelease();
             pressButton();
@@ -369,6 +433,27 @@ Item {
             compare(button.background.transform[1].yScale, 1);
         }
 
+        function test_row_capsule_mirrors_and_keeps_its_input_plane() {
+            longRelease();
+            const knob = part(row, "motionToggleKnob");
+            const face = part(row, "motionToggleKnobFace");
+            const track = part(row, "motionToggleTrack");
+            const old = row.mapToItem(root, 0, 0);
+            const before = row.current;
+            row.LayoutMirroring.enabled = true;
+            tryCompare(row, "mirrored", true);
+            tryCompare(knob, "x", before ? 4 : 24, 2000);
+            fuzzyCompare(face.width, 24, 0.001);
+            fuzzyCompare(face.height, 24, 0.001);
+            mouseClick(row);
+            tryCompare(knob, "x", before ? 24 : 4, 2000);
+            compare(row.current, !before);
+            compare(row.mapToItem(root, 0, 0), old);
+            verify(face.x + knob.x >= 2);
+            verify(face.x + knob.x + face.width <= track.width - 2);
+            row.LayoutMirroring.enabled = false;
+            tryCompare(row, "mirrored", false);
+        }
         function test_selection_animations_finish_on_recipe_and_accessibility_changes() {
             longRelease();
             const knob = part(row, "motionToggleKnob");
