@@ -211,6 +211,20 @@ Item {
             compare(d.completions.length,1);
             compare(m.requests.length,1);
         }
+        function test_epoch_loss_and_recovery_before_deferred_release() {
+            const f = createTemporaryObject(fixture,root);
+            const p = f.policy, m = f.monitor, d = f.devices;
+            tryVerify(() => p.baseline !== null);
+            m.power(false,"balanced");
+            tryVerify(() => p.busy);
+            m.observedEpoch++;
+            m.observedEpoch--;
+            m.finish(true,"power-saver");
+            tryVerify(() => !p.busy);
+            compare(d.completions.length,1);
+            compare(d.completions[0],null);
+            compare(m.requests.length,1);
+        }
         function test_no_replay_after_loss_or_busy_transition() {
             const f = createTemporaryObject(fixture,root);
             const p = f.policy, m = f.monitor, d = f.devices;

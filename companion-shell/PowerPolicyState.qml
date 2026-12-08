@@ -17,6 +17,7 @@ Scope {
     property var pendingDeviceState: null
     property int pendingEpoch: 0
     property var pendingOwner: null
+    property bool pendingRetired: false
     property string message: ""
     property bool started: false
     signal notice(string message)
@@ -69,17 +70,19 @@ Scope {
         pendingDeviceState = d;
         pendingEpoch = epoch;
         pendingOwner = owner;
+        pendingRetired = false;
         pendingTarget = next.target;
         token = lease;
         message = qsTr("전원 모드 변경 중…");
-        if (!m.sendRadio("power-profile", next.target, owner))
+        if (pendingRetired || pendingOwner !== owner) return;
+        if (!m.sendRadio("power-profile", next.target, owner) && pendingOwner === owner && !pendingRetired)
             finish({ok:false,message:qsTr("전원 모드를 변경하지 못했습니다. 직접 선택하세요.")});
     }
     function finish(result) {
         if (!token) return;
         const lease = token, d = pendingDeviceState;
         const target = pendingTarget;
-        const current = pendingMonitor === monitor && d === deviceState
+        const current = !pendingRetired && pendingMonitor === monitor && d === deviceState
             && pendingEpoch === input.epoch && Logic.eligible(input);
         pendingOwner = null;
         pendingTarget = "";
@@ -87,6 +90,7 @@ Scope {
         pendingDeviceState = null;
         pendingEpoch = 0;
         token = 0;
+        pendingRetired = false;
         const confirmed = current && !!result && result.ok === true && !!result.value && result.value.powerProfile === target;
         if (d) d.finishMutation(lease, confirmed ? result : current ? {ok:false,message:result && result.message || ""} : null);
         message = confirmed ? (target === "balanced" ? qsTr("균형 모드로 변경했습니다.") : qsTr("절전 모드로 변경했습니다."))
@@ -94,9 +98,17 @@ Scope {
         notice(message);
     }
     function retireChangedRequest() {
-        if (token && (pendingMonitor !== monitor || pendingDeviceState !== deviceState
-                || pendingEpoch !== input.epoch || !Logic.eligible(input)))
-            finish({ok:false,message:qsTr("전원 서비스 연결이 변경되었습니다.")});
+        if (!token || pendingRetired || (pendingMonitor === monitor && pendingDeviceState === deviceState
+                && pendingEpoch === input.epoch && Logic.eligible(input))) return;
+        // Invalidate immediately, even if eligibility returns before the next
+        // turn. Releasing the lease mutates input.busy; doing that from
+        // onInputChanged recursively reevaluates the binding.
+        pendingRetired = true;
+        const owner = pendingOwner;
+        Qt.callLater(() => {
+            if (started && token && pendingRetired && pendingOwner === owner)
+                finish({ok:false,message:qsTr("전원 서비스 연결이 변경되었습니다.")});
+        });
     }
     onInputChanged: {
         // Losing a service/active login resets the baseline even if it returns
@@ -129,7 +141,7 @@ Scope {
     Connections {
         target: policy.monitor
         function onDeviceActionFinished(owner, verb, result) {
-            if (policy.busy && owner === policy.pendingOwner && verb === "power-profile" && policy.pendingMonitor === policy.monitor)
+            if (policy.busy && !policy.pendingRetired && owner === policy.pendingOwner && verb === "power-profile" && policy.pendingMonitor === policy.monitor)
                 policy.finish(result);
         }
     }
