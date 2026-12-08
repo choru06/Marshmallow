@@ -24,7 +24,8 @@ use smithay::{
     delegate_single_pixel_buffer, delegate_text_input_manager, delegate_viewporter,
     delegate_virtual_keyboard_manager, delegate_xdg_foreign, delegate_xdg_system_bell,
     delegate_xdg_toplevel_icon, delegate_xdg_toplevel_tag,
-    desktop::{PopupKind, PopupManager},
+    backend::renderer::utils::RendererSurfaceStateUserData,
+    desktop::{layer_map_for_output, PopupKind, PopupManager},
     input::{pointer::CursorImageStatus, Seat, SeatHandler, SeatState},
     reexports::wayland_server::{
         protocol::{wl_data_source::WlDataSource, wl_surface::WlSurface},
@@ -224,18 +225,50 @@ delegate_idle_notify!(State);
 
 impl IdleInhibitHandler for State {
     fn inhibit(&mut self, surface: WlSurface) {
-        self.idle_inhibitors.insert(surface);
-        self.idle_notifier_state.set_is_inhibited(true);
+        let count = self.idle_inhibitors.entry(surface).or_default();
+        *count = count.saturating_add(1);
+        self.refresh_idle_inhibition();
     }
 
     fn uninhibit(&mut self, surface: WlSurface) {
-        self.idle_inhibitors.remove(&surface);
-        self.idle_inhibitors.retain(|surface| surface.is_alive());
-        let inhibited = !self.idle_inhibitors.is_empty();
-        self.idle_notifier_state.set_is_inhibited(inhibited);
+        if let Some(count) = self.idle_inhibitors.get_mut(&surface) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                self.idle_inhibitors.remove(&surface);
+            }
+        }
+        self.refresh_idle_inhibition();
     }
 }
 delegate_idle_inhibit!(State);
+
+impl State {
+    /// Only mapped surfaces in the active workspace may inhibit idle.
+    /// Reconcile dead clients even without an explicit inhibitor destroy.
+    pub(crate) fn refresh_idle_inhibition(&mut self) {
+        self.idle_inhibitors.retain(|surface, count| surface.is_alive() && *count > 0);
+        if self.idle_inhibitors.is_empty() || self.lock.is_locked() {
+            self.idle_notifier_state.set_is_inhibited(false);
+            return;
+        }
+
+        let mut inhibited = false;
+        let mut visit = |surface: &WlSurface, data: &smithay::wayland::compositor::SurfaceData| {
+            if !inhibited && self.idle_inhibitors.contains_key(surface) {
+                inhibited = data.data_map.get::<RendererSurfaceStateUserData>()
+                    .and_then(|state| state.lock().ok())
+                    .is_some_and(|state| state.buffer().is_some());
+            }
+        };
+        for window in self.stack.visible_bottom_to_top() {
+            window.with_surfaces(&mut visit);
+        }
+        for layer in layer_map_for_output(&self.output).layers() {
+            layer.with_surfaces(&mut visit);
+        }
+        self.idle_notifier_state.set_is_inhibited(inhibited);
+    }
+}
 
 impl ForeignToplevelListHandler for State {
     fn foreign_toplevel_list_state(&mut self) -> &mut ForeignToplevelListState {

@@ -183,6 +183,7 @@ impl State {
     }
 
     fn after_render(&self, scene: &Scene<'_>, states: &RenderElementStates, time: Duration) {
+        // The same submitted scene supplies both attribution and presentation feedback.
         render::update_primary_outputs(scene, states);
         let mut feedback = render::take_presentation_feedback(scene, states);
         let refresh = self
