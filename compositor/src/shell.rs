@@ -28,7 +28,7 @@ use crate::{
     state::State,
     wm::{
         focus::{choose_focus, FocusInputs, FocusTarget, Interactivity, LayerCandidate, LayerLevel},
-        geometry::{drag_snap_target, drag_zone_target, fit_size, keep_reachable, place_new_window, snap_rect, PlacementMemory, SizeLimits, SnapSide},
+        geometry::{drag_snap_target, drag_zone_target, fit_size, floating_anchor_origin, keep_reachable, place_new_window, snap_rect, FloatingAnchor, PlacementMemory, SizeLimits, SnapSide},
         stack::DesktopChange,
     },
 };
@@ -227,6 +227,7 @@ impl State {
 
     /// The client removed its buffer; it may map again later.
     pub fn unmap_window(&mut self, window: &Window) {
+        crate::grabs::clear_resize_tracking(window);
         self.clear_drag_snap_for(window);
         if self.is_snapped(window) {
             with_extra(window, |extra| { extra.placement = PlacementMemory::default(); });
@@ -246,6 +247,7 @@ impl State {
     }
 
     pub fn remove_window(&mut self, window: &Window) {
+        crate::grabs::clear_resize_tracking(window);
         self.clear_drag_snap_for(window);
         self.space.unmap_elem(window);
         self.stack.remove(window);
@@ -312,6 +314,7 @@ impl State {
 
     /// Hide a window in Space without changing its stack/minimized state.
     fn hide_workspace_window(&mut self, window: &Window) {
+        crate::grabs::clear_resize_tracking(window);
         if let Some(location) = self.space.element_location(window) {
             with_extra(window, |extra| extra.minimized_at = Some(location));
         }
@@ -552,6 +555,39 @@ impl State {
             && !has_state(window, xdg_toplevel::State::Fullscreen)
     }
 
+    /// Shared eligibility and target calculation for key filtering and execution.
+    /// Never change placement of a fixed, hidden or grabbed window.
+    pub(crate) fn floating_anchor_target(
+        &self,
+        anchor: FloatingAnchor,
+    ) -> Option<(Window, Point<i32, Logical>)> {
+        if !self.can_toggle_desktop() || self.seat.keyboard_shortcuts_inhibited() {
+            return None;
+        }
+        let window = self.focused_window()?;
+        if !self.can_move_floating(&window) {
+            return None;
+        }
+        let origin = floating_anchor_origin(self.usable_area(), window.geometry().size, anchor)?;
+        Some((window, origin))
+    }
+
+    pub(crate) fn place_focused_floating(&mut self, anchor: FloatingAnchor) {
+        let Some((window, origin)) = self.floating_anchor_target(anchor) else {
+            return;
+        };
+        // An outstanding final resize commit must not pull the window back
+        // towards the previous resize origin.
+        crate::grabs::clear_resize_tracking(&window);
+        if self.space.element_location(&window) == Some(origin) {
+            return;
+        }
+        self.clear_drag_snap_for(&window);
+        self.space.map_element(window, origin, false);
+        self.sync_space();
+        self.refresh_workspace_pointer();
+    }
+
     pub fn clear_drag_snap(&mut self) {
         if self.drag_snap.take().is_some() {
             self.needs_redraw = true;
@@ -683,6 +719,7 @@ impl State {
             toplevel.send_pending_configure();
             return;
         }
+        crate::grabs::clear_resize_tracking(window);
         if maximized {
             self.clear_drag_snap_for(window);
             let usable = self.usable_area();
@@ -717,6 +754,7 @@ impl State {
             toplevel.send_pending_configure();
             return;
         }
+        crate::grabs::clear_resize_tracking(window);
         if fullscreen {
             self.clear_drag_snap_for(window);
             let output = self.output_geometry();

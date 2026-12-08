@@ -5,6 +5,79 @@ from pathlib import Path
 from apps.native.core import calculate, theme_snapshot, FLAVOURS, contrast, shell_preferences, shader_pack_ready, material_opacity, on_battery, effective_graphics_quality, accessible_palette
 
 
+class NativeBatteryPolicyTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+
+    def supply(self, name, **properties):
+        entry = self.root / name
+        entry.mkdir()
+        for key, value in properties.items():
+            (entry / key).write_text(value + '\n', encoding='ascii')
+        return entry
+
+    def test_peripheral_battery_does_not_simplify_desktop_graphics(self):
+        self.supply('mouse', type='Battery', scope='Device', status='Discharging', present='1')
+        # Some peripheral drivers do not expose status at all.
+        self.supply('keyboard', type='Battery', scope='Device')
+        self.supply('AC', type='Mains', online='1')
+        self.assertFalse(on_battery(self.root))
+        self.assertEqual(effective_graphics_quality('detail', True, on_battery(self.root)), 'detail')
+
+    def test_absent_system_battery_is_not_a_power_source(self):
+        self.supply('BAT0', type='Battery', scope='System', present='0')
+        self.assertFalse(on_battery(self.root))
+        self.supply('BAT1', type='Battery', scope='System', present='1', status='Charging')
+        self.assertFalse(on_battery(self.root))
+
+    def test_real_system_discharge_still_simplifies(self):
+        self.supply('mouse', type='Battery', scope='Device', status='Full')
+        first = self.supply('BAT0', type='Battery', scope='System', present='1', status='Charging')
+        second = self.supply('BAT1', type='Battery', scope='System', present='1', status='Discharging')
+        self.assertTrue(on_battery(self.root))
+        self.assertEqual(effective_graphics_quality('detail', True, on_battery(self.root)), 'simple')
+        self.assertEqual(effective_graphics_quality('detail', False, on_battery(self.root)), 'detail')
+        (second / 'status').write_text('Full')
+        self.assertFalse(on_battery(self.root))
+        (first / 'status').write_text('Unknown')
+        self.assertTrue(on_battery(self.root))
+
+    def test_legacy_and_unknown_scope_keep_status_fallback(self):
+        battery = self.supply('BAT0', type='Battery', status='Discharging')
+        self.assertTrue(on_battery(self.root))
+        (battery / 'status').write_text('Charging')
+        self.assertFalse(on_battery(self.root))
+        (battery / 'scope').write_text('Unknown')
+        self.assertFalse(on_battery(self.root))
+        (battery / 'present').write_text('0')
+        (battery / 'status').unlink()
+        self.assertFalse(on_battery(self.root))
+        (battery / 'present').write_text('1')
+        self.assertTrue(on_battery(self.root))
+
+    def test_unknown_or_failed_system_observation_remains_conservative(self):
+        from unittest.mock import patch
+        self.assertFalse(on_battery(self.root))
+        self.assertTrue(on_battery(self.root / 'missing'))
+        battery = self.supply('BAT0', type='Battery', scope='System', present='1', status='Full')
+        original = Path.read_text
+        for name in ('type', 'scope', 'present', 'status'):
+            with self.subTest(name=name):
+                def read(path, *args, **kwargs):
+                    if path == battery / name:
+                        raise PermissionError('unreadable fixture')
+                    return original(path, *args, **kwargs)
+                with patch.object(Path, 'read_text', read):
+                    self.assertTrue(on_battery(self.root))
+        (battery / 'present').write_text('invalid')
+        self.assertTrue(on_battery(self.root))
+        (battery / 'present').write_text('1')
+        (battery / 'scope').write_text('invalid')
+        self.assertTrue(on_battery(self.root))
+
+
 class CalculatorTests(unittest.TestCase):
     def test_arithmetic(self):
         for expression, expected in [
@@ -104,6 +177,100 @@ def reference_luminance(color):
     channels = [int(color[i:i+2], 16) / 255 for i in (1, 3, 5)]
     linear = [x / 12.92 if x <= 0.04045 else ((x + 0.055) / 1.055) ** 2.4 for x in channels]
     return sum(x * w for x, w in zip(linear, (0.2126, 0.7152, 0.0722)))
+
+
+class ShellPreferenceReadTests(unittest.TestCase):
+    def setUp(self):
+        import os
+        self.os = os
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.path = self.root / 'settings.json'
+        self.path.write_text('{"schemaVersion":5,"flavour":"Mint"}')
+
+    def test_fifo_settings_never_block_native_app(self):
+        import subprocess
+        import sys
+        self.path.unlink()
+        self.os.mkfifo(self.path)
+        # A real FIFO with no writer. Isolate the old blocking read so a
+        # regression fails rather than hanging the entire test suite.
+        code = ('import sys; from apps.native.core import shell_preferences; '
+                'assert shell_preferences(sys.argv[1], strict=True) is None; '
+                'assert shell_preferences(sys.argv[1]) == {}')
+        subprocess.run([sys.executable, '-B', '-c', code, str(self.path)],
+                       cwd=Path(__file__).resolve().parents[3], check=True, timeout=2)
+
+    def test_regular_symlink_still_follows_theme(self):
+        link = self.root / 'linked.json'
+        link.symlink_to(self.path)
+        self.assertEqual(shell_preferences(link, strict=True), shell_preferences(self.path, strict=True))
+        self.assertEqual(shell_preferences(link)['flavour'], 'Mint')
+        self.path.unlink()
+        self.assertIsNone(shell_preferences(link, strict=True))
+
+    def test_changed_read_is_rejected_without_parsing(self):
+        from contextlib import contextmanager
+        from unittest.mock import Mock, patch
+        from apps.native import core
+        path_open, fdopen = Path.open, self.os.fdopen
+        original = self.path.read_bytes()
+
+        @contextmanager
+        def changing(stream):
+            with stream as source:
+                def read(size):
+                    raw = source.read(size)
+                    # The old bytes are valid JSON but no longer current.
+                    # Change size as well as contents, without relying on mtime resolution.
+                    with path_open(self.path, 'wb') as writer:
+                        writer.write(original.replace(b'Mint', b'Lavender'))
+                    return raw
+                wrapper = Mock(wraps=source)
+                wrapper.read.side_effect = read
+                yield wrapper
+
+        with patch.object(Path, 'open', lambda path, *a, **kw: changing(path_open(path, *a, **kw))), \
+                patch.object(self.os, 'fdopen', lambda fd, *a, **kw: changing(fdopen(fd, *a, **kw))), \
+                patch.object(core.json, 'loads', wraps=json.loads) as parse:
+            self.assertIsNone(shell_preferences(self.path, strict=True))
+            parse.assert_not_called()
+        self.assertEqual(shell_preferences(self.path, strict=True)['flavour'], 'Lavender')
+
+    def test_oversized_file_never_opened_for_reading(self):
+        from unittest.mock import patch
+        with self.path.open('wb') as stream:
+            stream.truncate(1024 * 1024 + 1)
+        with patch.object(Path, 'open', side_effect=AssertionError('content opened')), \
+                patch.object(self.os, 'fdopen', side_effect=AssertionError('content opened')):
+            self.assertIsNone(shell_preferences(self.path, strict=True))
+
+    def test_repointed_symlink_is_rejected_then_reloads(self):
+        from contextlib import contextmanager
+        from unittest.mock import Mock, patch
+        other = self.root / 'other.json'
+        other.write_text('{"schemaVersion":5,"flavour":"Cream"}')
+        link = self.root / 'linked.json'
+        link.symlink_to(self.path)
+        path_open, fdopen = Path.open, self.os.fdopen
+
+        @contextmanager
+        def changing(stream):
+            with stream as source:
+                def read(size):
+                    raw = source.read(size)
+                    link.unlink()
+                    link.symlink_to(other)
+                    return raw
+                wrapper = Mock(wraps=source)
+                wrapper.read.side_effect = read
+                yield wrapper
+
+        with patch.object(Path, 'open', lambda path, *a, **kw: changing(path_open(path, *a, **kw))), \
+                patch.object(self.os, 'fdopen', lambda fd, *a, **kw: changing(fdopen(fd, *a, **kw))):
+            self.assertIsNone(shell_preferences(link, strict=True))
+        self.assertEqual(shell_preferences(link, strict=True)['flavour'], 'Cream')
 
 
 class ThemeTests(unittest.TestCase):

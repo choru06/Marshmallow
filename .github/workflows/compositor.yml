@@ -34,7 +34,7 @@ jobs:
       - run: cargo test --locked --manifest-path compositor/Cargo.toml
       - name: Verify keyboard recovery on nested focus loss
         run: bash compositor/tests/winit-focus.sh compositor/target/debug/marshmallow-compositor
-      - name: Verify Shift-drag preview and drop
+      - name: Verify nested window placement
         timeout-minutes: 2
         run: >-
           xvfb-run --auto-servernum --server-args="-screen 0 1280x800x24 -nolisten tcp"
