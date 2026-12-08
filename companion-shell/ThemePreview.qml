@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import "ThemeCatalog.js" as ThemeCatalog
+import "PreviewPolicy.js" as Policy
 
 // A small, real material composition. It uses the same renderer as shell surfaces.
 Item {
@@ -18,12 +19,13 @@ Item {
         const palettes = dark && theme.darkPalettes ? theme.darkPalettes : theme.lightPalettes;
         return palettes[values.flavour] || palettes.Strawberry;
     }
-    readonly property var samplePalette: ThemeCatalog.resolvePalette(basePalette, values, dark)
+    readonly property var previewOptions: Policy.options(values, theme.highContrast, theme.reduceTransparency)
+    readonly property var samplePalette: ThemeCatalog.resolvePalette(basePalette, previewOptions, dark)
     function colorForMaterial(material) { return ThemeCatalog.surfaceTone(samplePalette, material); }
-    function materialForRole(role) { return ThemeCatalog.effectiveMaterial(values, role); }
+    function materialForRole(role) { return ThemeCatalog.effectiveMaterial(previewOptions, role); }
     readonly property alias sampleTheme: sample
-    // Palette swaps glide instead of snapping; colour stays on a monotone curve.
-    MotionStyle { id: motion; theme: preview.theme; channel: "controls" }
+    // Semantic colors and their specimen update atomically. The live
+    // press specimen still owns its own interaction animation.
     implicitWidth: 264
     implicitHeight: compact ? 116 : 172
     clip: true
@@ -35,20 +37,20 @@ Item {
         readonly property color paper: preview.samplePalette.paper
         readonly property color card: preview.samplePalette.card
         readonly property color tint: preview.samplePalette.tint
-        readonly property string colorMode: preview.values.colorMode || (preview.values.customColorsEnabled === true
-            ? "custom" : preview.values.accentMode === "custom" ? "accent" : "palette")
+        readonly property string colorMode: Policy.mode(preview.previewOptions)
         readonly property bool customColorsEnabled: preview.values.customColorsEnabled === true
-        readonly property bool glassInk: [undefined].concat(ThemeCatalog.surfaceRoles)
-            .some(role => ThemeCatalog.isTranslucent(preview.materialForRole(role)))
+        readonly property bool glassInk: Policy.glassInk(preview.previewOptions)
         readonly property color berry: colorMode === "palette" && glassInk
             ? Qt.tint(preview.samplePalette.berry, Qt.rgba(ink.r, ink.g, ink.b, 0.57)) : preview.samplePalette.berry
         readonly property color ink: preview.samplePalette.ink
         readonly property color secondary: colorMode === "palette" && glassInk
             ? Qt.tint(preview.samplePalette.secondary, Qt.rgba(ink.r, ink.g, ink.b, 0.65)) : preview.samplePalette.secondary
         readonly property color wallpaper: preview.samplePalette.wallpaper
-        readonly property color stroke: Qt.tint(paper, Qt.rgba(berry.r, berry.g, berry.b, 0.24))
+        readonly property color stroke: highContrast ? berry : Qt.tint(paper, Qt.rgba(berry.r, berry.g, berry.b, 0.24))
         readonly property color hover: Qt.tint(paper, Qt.rgba(berry.r, berry.g, berry.b, 0.08))
-        readonly property color pressed: Qt.tint(tint, Qt.rgba(berry.r, berry.g, berry.b, 0.15))
+        readonly property color pressed: preview.samplePalette.pressed
+        readonly property color pressedStrong: preview.samplePalette.pressedStrong
+        readonly property color pressRippleColor: preview.samplePalette.pressRippleColor
         readonly property string graphicsQuality: preview.theme.onBatteryPower === true
             && (preview.values.graphicsOnBattery === undefined ? preview.theme.graphicsOnBattery === true : preview.values.graphicsOnBattery === true)
             ? "simple" : (preview.values.graphicsQuality || preview.theme.graphicsQuality || "balanced")
@@ -78,8 +80,8 @@ Item {
         readonly property string motionBase: preview.values.motionBase || "house"
         readonly property string motionDessert: preview.specimenDessert || preview.values.motionDessert || "marshmallow"
         readonly property var motionOverrides: Object.assign({}, preview.values.motionOverrides || {}, {ambientEnabled: false})
-        readonly property bool highContrast: preview.theme.highContrast === true || preview.values.highContrast === true
-        readonly property bool reduceTransparency: preview.theme.reduceTransparency === true || preview.values.reduceTransparency === true
+        readonly property bool highContrast: preview.previewOptions.highContrast
+        readonly property bool reduceTransparency: preview.previewOptions.reduceTransparency
         readonly property var typeScale: preview.theme.typeScale
         readonly property string fontFamily: preview.theme.fontFamily
         function duration(ms) { return motionEnabled ? Math.round(Math.max(0, ms) / Math.max(0.5, speed)) : 0; }
@@ -93,7 +95,6 @@ Item {
         anchors.fill: parent
         radius: preview.compact ? 14 : 20
         color: sample.wallpaper
-        Behavior on color { enabled: motion.enabled; ColorAnimation { duration: motion.duration("fade") } }
     }
     Rectangle {
         width: parent.width * 0.66
@@ -102,7 +103,6 @@ Item {
         x: parent.width * 0.56
         y: -height * 0.62
         color: sample.tint
-        Behavior on color { enabled: motion.enabled; ColorAnimation { duration: motion.duration("fade") } }
         opacity: 0.72
     }
     Rectangle {
@@ -112,7 +112,6 @@ Item {
         x: -width * 0.42
         y: parent.height * 0.54
         color: sample.paper
-        Behavior on color { enabled: motion.enabled; ColorAnimation { duration: motion.duration("fade") } }
         opacity: 0.34
     }
     MaterialSurface {
