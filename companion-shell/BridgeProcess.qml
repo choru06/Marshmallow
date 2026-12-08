@@ -77,7 +77,10 @@ Scope {
             worker.resultCode = exitCode;
             worker.resultStatus = exitStatus;
             worker.exitDone = true;
+            // The execution deadline no longer owns a completed process.
+            // Its final stdout may still be delivered during the bounded drain.
             launchCheck.stop();
+            deadline.stop();
             if (worker.outputDone || request.timedOut || exitStatus !== 0) request.finishWhenReady();
             else drain.restart();
         }
@@ -100,6 +103,8 @@ Scope {
         id: deadline
         interval: request.timeoutMs
         onTriggered: {
+            // Ignore a deadline already queued when exit was observed.
+            if (!request.active || worker.exitDone) return;
             request.timedOut = true;
             if (worker.running) worker.signal(9);
             else request.complete(worker.ticket, -1, 0);

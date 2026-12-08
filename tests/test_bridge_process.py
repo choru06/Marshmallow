@@ -214,6 +214,34 @@ QtObject {
         self.finish('{"ok":true}')
         self.assertTrue(self.results[-1]["ok"])
 
+    def test_exit_before_execution_deadline_keeps_late_stdout(self):
+        self.request.setProperty("timeoutMs", 40)
+        self.start()
+        call(self.worker, "finish", 0, 0)
+        QTest.qWait(90)
+        self.assertEqual(self.results, [])
+        self.assertTrue(self.request.property("running"))
+        self.assertFalse(self.request.property("timedOut"))
+        self.assertEqual(variant(self.worker.property("kills")), [])
+        call(self.worker, "output", '{"ok":true,"value":"committed"}')
+        QTest.qWait(10)
+        self.assertEqual(self.results, [{"ok": True, "value": "committed"}])
+
+    def test_exit_before_deadline_preserves_specific_failure_and_bounded_drain(self):
+        self.request.setProperty("timeoutMs", 40)
+        self.start()
+        call(self.worker, "finish", 1, 0)
+        QTest.qWait(90)
+        self.assertEqual(self.results, [])
+        call(self.worker, "output", '{"ok":false,"error":"specific"}')
+        QTest.qWait(10)
+        self.assertEqual(self.results, [{"ok": False, "error": "specific"}])
+        self.start()
+        call(self.worker, "finish", 0, 0)
+        QTest.qWait(650)
+        self.assertEqual(self.results[-1], {"ok": False, "error": "invalid-response"})
+        self.assertFalse(self.request.property("running"))
+
     def test_next_request_never_reuses_previous_stdout(self):
         self.start()
         self.finish('{"ok":true,"value":"old"}')
