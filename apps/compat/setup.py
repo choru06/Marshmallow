@@ -8,7 +8,9 @@ import shlex
 import shutil
 import stat
 
-from .core import RUNTIMES, QEMU_ELF, command_status, probe
+from .core import CompatError, RUNTIMES, QEMU_ELF, command_status, probe, routes
+from .identity import optional_fingerprint
+from .inventory import bounded_query
 from .prefixes import valid_name
 
 MAX_RELEASE_BYTES = 65536
@@ -25,6 +27,15 @@ PACKAGES = {
     "java": ("default-jre", "java-latest-openjdk", "jre-openjdk"),
     "python": ("python3", "python3", "python"),
     "node": ("nodejs", "nodejs", "nodejs"),
+    "ruby": ("ruby", "ruby", "ruby"),
+    "perl": ("perl", "perl", "perl"),
+    "lua": ("lua5.4", "lua", "lua"),
+    "php": ("php-cli", "php-cli", "php"),
+    "tcl": ("tcl", "tcl", "tcl"),
+    "r": ("r-base-core", None, None),
+    "mono": ("mono-runtime", None, None),
+    "love": ("love", "love", "love"),
+    "scummvm": ("scummvm", "scummvm", "scummvm"),
     "dosbox": ("dosbox", None, "dosbox"),
     "qemu-user": ("qemu-user", "qemu-user", "qemu-user"),
     "waydroid": (None, "waydroid", None),
@@ -110,6 +121,25 @@ def read_os_release(primary=Path("/etc/os-release"), fallback=Path("/usr/lib/os-
     return dict(UNKNOWN)
 
 
+# Only known version-only commands. Steam, DOSBox, Bottles, Tcl, FEX and
+# other unsupported CLI contracts are deliberately not invoked.
+VERSION_RULES = {
+    "wine": (("--version",), r"wine-[0-9][A-Za-z0-9._+~() /-]{0,155}", False),
+    "waydroid": (("--version",), r"(?:[Ww]aydroid[ -])?[0-9][A-Za-z0-9. +_-]{0,100}", False),
+    "flatpak": (("--version",), r"Flatpak [0-9][A-Za-z0-9. +_-]{0,100}", False),
+    "python": (("--version",), r"Python [0-9][A-Za-z0-9. +_-]{0,100}", False),
+    "node": (("--version",), r"v[0-9][A-Za-z0-9. +_-]{0,100}", False),
+    "ruby": (("--version",), r"ruby [0-9][ -~]{0,180}", False),
+    "php": (("--version",), r"PHP [0-9][ -~]{0,180}", True),
+    "mono": (("--version",), r"Mono JIT compiler version [0-9][ -~]{0,180}", True),
+    "dotnet": (("--version",), r"[0-9][A-Za-z0-9. +_-]{0,100}", False),
+    "java": (("--version",), r"(?:openjdk|java) [0-9][ -~]{0,180}", True),
+    "wasmtime": (("--version",), r"wasmtime [0-9][ -~]{0,180}", False),
+    "love": (("--version",), r"L(?:Ö|O)VE [0-9][ -~]{0,180}", False),
+    "qemu-user": (("--version",), r"qemu-[a-z0-9_]+ version [0-9][ -~]{0,180}", True),
+}
+
+
 def setup_report(*, distro=None, machine=None, lookup=shutil.which, immutable=None):
     distro = read_os_release() if distro is None else distro
     machine = (machine or platform.machine()).lower()
@@ -135,10 +165,13 @@ def setup_report(*, distro=None, machine=None, lookup=shutil.which, immutable=No
                 install = ["sudo", manager, "-S" if manager == "pacman" else "install", package]
         rows.append({"engine": engine, "command": spec.command, "status": status,
                      "preparation": preparation, "documentation": doc,
+                     "group": group, "version_supported": group in VERSION_RULES,
                      "install_argv": install, "install_command": shlex.join(install) if install else ""})
     return {"distribution": dict(distro), "architecture": machine,
             "package_manager": manager, "package_guidance": "curated-hints" if supported else "manual-only",
-            "engines": rows, "system_vm": {"command": "qemu-system-x86_64",
+            "engines": rows, "summary": {status: sum(row["status"] == status for row in rows)
+                                           for status in ("command-found", "command-missing", "file-required")},
+            "system_vm": {"command": "qemu-system-x86_64",
                 "status": command_status("qemu-system-x86_64", lookup),
                 "documentation": "https://www.qemu.org/docs/master/system/invocation.html",
                 "preparation": "앱 센터 가상 머신에서 별도로 KVM API와 미디어를 확인하세요."},
@@ -151,3 +184,87 @@ def prefix_commands(name):
     base = ["python3", "-B", "-m", "apps.compat", "prefix"]
     return {"create": base + ["create", name], "plan": base + ["plan-init", name],
             "initialize": base + ["init", name]}
+
+
+def install_plan(engines, report=None):
+    """Deduplicated, curated installation preview; never invoke a manager."""
+    if (not isinstance(engines, (list, tuple)) or not 0 < len(engines) <= 64
+            or any(not isinstance(engine, str) or engine not in RUNTIMES for engine in engines)):
+        raise CompatError("등록된 실행 엔진을 1~64개 선택해 주세요.")
+    report = setup_report() if report is None else report
+    rows = {row["engine"]: row for row in report["engines"]}
+    manager = report["package_manager"]
+    index = {"apt": 0, "dnf": 1, "pacman": 2}.get(manager)
+    prefix = ["sudo", manager, "-S" if manager == "pacman" else "install"]
+    packages, present, manual, planned = set(), [], [], []
+    for engine in sorted(set(engines)):
+        row = rows.get(engine)
+        if row is None:
+            raise CompatError("런타임 진단을 다시 실행해 주세요.")
+        if row["status"] == "command-found":
+            present.append(engine)
+            continue
+        group = ALIASES.get(engine, engine)
+        package = PACKAGES[group][index] if index is not None and group in PACKAGES else None
+        if (report["package_guidance"] == "curated-hints" and row["status"] == "command-missing"
+                and package and row["install_argv"] == prefix + [package]):
+            packages.add(package)
+            planned.append(engine)
+        else:
+            manual.append(engine)
+    packages = sorted(packages)
+    argv = prefix + packages if packages else []
+    return {"engines": sorted(set(engines)), "planned": planned, "present": present,
+            "manual": manual, "packages": packages, "argv": argv,
+            "command": shlex.join(argv) if argv else "", "requires_user_action": True,
+            "verification": "plan-only",
+            "warning": "패키지 이름은 후보입니다. 배포판 저장소와 의존성을 확인하고 직접 실행하세요. 자동 설치·업데이트는 하지 않습니다."}
+
+
+def runtime_version(engine, *, lookup=shutil.which, runner=bounded_query):
+    """Explicit bounded query of one known command; not a readiness check."""
+    if not isinstance(engine, str) or engine not in RUNTIMES:
+        raise CompatError("등록된 실행 엔진을 선택해 주세요.")
+    group = ALIASES.get(engine, engine)
+    def result(status, version=None):
+        return {"engine": engine, "status": status, "version": version,
+                "verification": "reported-version-only"}
+    if os.geteuid() == 0:
+        return result("root-refused")
+    if group not in VERSION_RULES:
+        return result("unsupported")
+    binary = lookup(RUNTIMES[engine].command)
+    if not isinstance(binary, str) or not os.path.isabs(binary):
+        return result("command-missing")
+    before = optional_fingerprint(binary)
+    if before is None or not os.access(binary, os.X_OK):
+        return result("command-unavailable")
+    args, pattern, multiline = VERSION_RULES[group]
+    # Strip language startup flags and loader injection from this diagnostic.
+    # The installed executable itself is still trusted user-selected code.
+    env = {"PATH": os.defpath, "HOME": str(Path.home())}
+    status, raw = runner((binary, *args), timeout=3.0, limit=4096, env=env)
+    if optional_fingerprint(binary) != before:
+        return result("engine-changed")
+    if status != "ok":
+        return result(status)
+    if not isinstance(raw, str) or len(raw) > 4096:
+        return result("unrecognized-version")
+    lines = raw.strip(" \r\n").splitlines()
+    if not lines or (not multiline and len(lines) != 1):
+        return result("unrecognized-version")
+    version = lines[0]
+    if not re.fullmatch(pattern, version):
+        return result("unrecognized-version")
+    return result("ok", version)
+
+
+def target_setup(target, report=None, *, lookup=shutil.which):
+    """Link read-only routing evidence to preparation for the suggested route."""
+    report = setup_report(lookup=lookup) if report is None else report
+    result = routes(target, lookup=lookup)
+    engine = result["recommendation"]["engine"]
+    rows = {row["engine"]: row for row in report["engines"]}
+    return {**result, "preparation": rows.get(engine),
+            "install_plan": install_plan([engine], report) if engine is not None else None,
+            "verification": "hints-only"}

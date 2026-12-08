@@ -9,6 +9,19 @@ MallowConfirmDialog {
     readonly property var info: host.setupInfo
     readonly property var distro: info.distribution || ({})
     property bool winePage: false
+    property var selectedEngines: []
+    readonly property var summary: info.summary || ({})
+    readonly property var installPlan: info.install_plan || ({})
+    function clearSelection() {
+        selectedEngines = []
+        host.clearInstallPlan()
+    }
+    function toggleEngine(engine) {
+        selectedEngines = selectedEngines.includes(engine)
+            ? selectedEngines.filter(value => value !== engine)
+            : selectedEngines.concat([engine])
+        host.clearInstallPlan()
+    }
     objectName: "compatSetupDialog"
     width: Math.min(680, parent.width - 24)
     height: Math.min(640, parent.height - 24)
@@ -17,6 +30,8 @@ MallowConfirmDialog {
     confirmationVisible: false
     onOpened: {
         winePage = false
+        clearSelection()
+        runtimeSearch.clear()
         host.diagnoseRuntimes()
     }
 
@@ -31,6 +46,7 @@ MallowConfirmDialog {
                 enabled: !dialog.host.busy
                 onClicked: {
                     dialog.winePage = false
+                    dialog.clearSelection()
                     dialog.host.diagnoseRuntimes()
                 }
             }
@@ -41,6 +57,7 @@ MallowConfirmDialog {
                 enabled: !dialog.host.busy
                 onClicked: {
                     dialog.winePage = true
+                    dialog.clearSelection()
                     dialog.host.refreshPrefixes()
                 }
             }
@@ -67,6 +84,32 @@ MallowConfirmDialog {
             visible: !dialog.winePage && dialog.info.package_guidance === "manual-only"
             text: qsTr("이 호스트에는 자동 생성한 설치 후보 명령이 없습니다. 공식 안내를 확인하세요.")
             wrapMode: Text.Wrap
+        }
+        MallowLabel {
+            theme: dialog.theme
+            Layout.fillWidth: true
+            visible: !dialog.winePage && !!dialog.info.summary
+            text: qsTr("발견 %1 · 누락 %2 · 파일 기반 %3")
+                .arg(dialog.summary["command-found"] || 0)
+                .arg(dialog.summary["command-missing"] || 0)
+                .arg(dialog.summary["file-required"] || 0)
+            wrapMode: Text.Wrap
+        }
+        MallowField {
+            id: runtimeSearch
+            objectName: "compatRuntimeSearch"
+            theme: dialog.theme
+            Layout.fillWidth: true
+            visible: !dialog.winePage
+            placeholderText: qsTr("엔진 또는 명령 검색")
+            Accessible.name: placeholderText
+        }
+        MallowSwitch {
+            id: missingOnly
+            theme: dialog.theme
+            Layout.fillWidth: true
+            visible: !dialog.winePage
+            text: qsTr("누락 엔진만 보기")
         }
         MallowField {
             id: prefixName
@@ -95,7 +138,9 @@ MallowConfirmDialog {
             Layout.fillWidth: true
             Layout.fillHeight: true
             visible: !dialog.winePage
-            model: visible ? (dialog.info.engines || []) : []
+            model: visible ? (dialog.info.engines || []).filter(row =>
+                (!missingOnly.checked || row.status === "command-missing")
+                && (row.engine + " " + row.command).toLowerCase().includes(runtimeSearch.text.trim().toLowerCase())) : []
             clip: true
             spacing: 8
             delegate: MallowCard {
@@ -124,6 +169,25 @@ MallowConfirmDialog {
                     MallowLabel {
                         theme: dialog.theme
                         Layout.fillWidth: true
+                        visible: !!(dialog.info.versions || {})[runtimeCard.modelData.engine]
+                        text: {
+                            const result = (dialog.info.versions || {})[runtimeCard.modelData.engine]
+                            return result ? (result.version || qsTr("버전 확인 불가: %1").arg(result.status)) : ""
+                        }
+                        textFormat: Text.PlainText
+                        wrapMode: Text.WrapAnywhere
+                    }
+                    MallowButton {
+                        theme: dialog.theme
+                        Layout.fillWidth: true
+                        visible: runtimeCard.modelData.version_supported === true && runtimeCard.modelData.status === "command-found"
+                        enabled: !dialog.host.busy
+                        text: qsTr("버전 확인")
+                        onClicked: dialog.host.queryRuntimeVersion(runtimeCard.modelData.engine)
+                    }
+                    MallowLabel {
+                        theme: dialog.theme
+                        Layout.fillWidth: true
                         text: runtimeCard.modelData.preparation
                         wrapMode: Text.Wrap
                     }
@@ -142,6 +206,15 @@ MallowConfirmDialog {
                         text: qsTr("설치 후보 명령 복사")
                         onClicked: dialog.host.copyInstallHint(runtimeCard.modelData.engine)
                     }
+                    MallowSwitch {
+                        theme: dialog.theme
+                        Layout.fillWidth: true
+                        visible: !!runtimeCard.modelData.install_command
+                        enabled: !dialog.host.busy
+                        checked: dialog.selectedEngines.includes(runtimeCard.modelData.engine)
+                        text: qsTr("묶음 설치 후보에 추가")
+                        onToggled: dialog.toggleEngine(runtimeCard.modelData.engine)
+                    }
                     MallowButton {
                         theme: dialog.theme
                         Layout.fillWidth: true
@@ -151,6 +224,33 @@ MallowConfirmDialog {
                 }
             }
             ScrollBar.vertical: ScrollBar {}
+        }
+        MallowButton {
+            objectName: "compatPreviewBatch"
+            theme: dialog.theme
+            Layout.fillWidth: true
+            visible: !dialog.winePage
+            enabled: !dialog.host.busy && dialog.selectedEngines.length > 0
+            text: qsTr("선택 %1개 · 설치 후보 계획 확인").arg(dialog.selectedEngines.length)
+            onClicked: dialog.host.previewInstallPlan(dialog.selectedEngines)
+        }
+        MallowLabel {
+            theme: dialog.theme
+            Layout.fillWidth: true
+            visible: !dialog.winePage && !!dialog.installPlan.command
+            text: dialog.installPlan.command || ""
+            textFormat: Text.PlainText
+            wrapMode: Text.WrapAnywhere
+            maximumLineCount: 3
+            elide: Text.ElideRight
+        }
+        MallowButton {
+            theme: dialog.theme
+            Layout.fillWidth: true
+            visible: !dialog.winePage && !!dialog.installPlan.command
+            enabled: !dialog.host.busy
+            text: qsTr("묶음 설치 후보 명령 전체 복사")
+            onClicked: dialog.host.copyBatchInstallHint()
         }
         ListView {
             id: prefixList

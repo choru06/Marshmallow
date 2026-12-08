@@ -12,7 +12,7 @@ from .catalog import Catalog
 from .inventory import android_inventory, flatpak_inventory, waydroid_status
 from .prefixes import PrefixManager
 from .recipes import DEBUG, GRAPHICS, HUD
-from .setup import setup_report
+from .setup import setup_report, install_plan, runtime_version, target_setup
 from .vm import VMRequest, create_disk, copy_disk, make_vm_plan, execute_vm, vm_status
 from .vm_profiles import VMProfiles
 from .firmware import create_vars
@@ -43,7 +43,11 @@ def main(argv=None):
     for name, help_text in FEATURES.items():
         sub.add_parser(name, help=help_text, add_help=False)
     sub.add_parser("doctor", help="read-only executable discovery")
-    sub.add_parser("setup", help="read-only runtime preparation guidance")
+    setup = sub.add_parser("setup", help="runtime preparation, explicit version query and installation preview")
+    setup_options = setup.add_mutually_exclusive_group()
+    setup_options.add_argument("--version", dest="runtime_version", choices=RUNTIMES)
+    setup_options.add_argument("--install-plan", nargs="+", choices=RUNTIMES)
+    setup_options.add_argument("--target", help="read-only preparation for a selected file")
     vm = sub.add_parser("vm", help="explicit local x86-64 PC system emulation")
     vm_sub = vm.add_subparsers(dest="vm_action", required=True)
     vm_sub.add_parser("status")
@@ -138,7 +142,15 @@ def main(argv=None):
             print(json.dumps(probe(), ensure_ascii=False, indent=2))
             return 0
         if args.action == "setup":
-            print(json.dumps(setup_report(), ensure_ascii=False, indent=2))
+            if args.runtime_version:
+                result = runtime_version(args.runtime_version)
+            elif args.install_plan:
+                result = install_plan(args.install_plan)
+            elif args.target is not None:
+                result = target_setup(args.target)
+            else:
+                result = setup_report()
+            print(json.dumps(result, ensure_ascii=False, indent=2))
             return 0
         if args.action == "vm":
             if args.vm_action == "status":

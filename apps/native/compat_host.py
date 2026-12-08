@@ -7,7 +7,7 @@ from PySide6.QtGui import QGuiApplication
 
 from apps.compat.catalog import Catalog
 from apps.compat.core import CompatError
-from apps.compat.setup import setup_report, prefix_commands
+from apps.compat.setup import setup_report, prefix_commands, install_plan, runtime_version
 from apps.compat.prefixes import PrefixManager
 from apps.compat.vm import VMRequest, make_vm_plan, vm_status, create_disk, copy_disk
 from apps.compat.vm_profiles import VMProfiles
@@ -232,6 +232,44 @@ class CompatHost(AppHost):
         self.changed.emit()
         return True
 
+    @Slot(str, result=bool)
+    def queryRuntimeVersion(self, engine):
+        row = next((item for item in self._setup.get("engines", []) if item["engine"] == engine), None)
+        if not row or not row.get("version_supported") or row["status"] != "command-found":
+            return False
+        return self._submit("runtime-version", runtime_version, engine)
+
+    @Slot("QVariantList", result=bool)
+    def previewInstallPlan(self, engines):
+        if self._closed or self.busy or not self._setup.get("engines"):
+            return False
+        try:
+            plan = install_plan(engines, self._setup)
+        except CompatError:
+            return False
+        self._setup = dict(self._setup, install_plan=plan)
+        self._status = "설치 후보 계획을 확인하세요. 자동으로 설치하지 않습니다."
+        self.changed.emit()
+        return True
+
+    @Slot()
+    def clearInstallPlan(self):
+        if "install_plan" in self._setup:
+            self._setup = {key: value for key, value in self._setup.items() if key != "install_plan"}
+            self.changed.emit()
+
+    @Slot(result=bool)
+    def copyBatchInstallHint(self):
+        if self._closed or self.busy:
+            return False
+        plan = self._setup.get("install_plan", {})
+        if not plan.get("command"):
+            return False
+        QGuiApplication.clipboard().setText(plan["command"])
+        self._status = "묶음 설치 후보 명령을 복사했습니다. 직접 검토 후 터미널에서 실행하세요."
+        self.changed.emit()
+        return True
+
     @Slot(result=bool)
     def refreshPrefixes(self):
         return self._submit("prefixes", lambda: PrefixManager().list())
@@ -424,6 +462,11 @@ class CompatHost(AppHost):
             elif self._action == "setup":
                 self._setup = result
                 self._status = "런타임 명령 존재 여부를 확인했습니다."
+            elif self._action == "runtime-version":
+                versions = dict(self._setup.get("versions", {}))
+                versions[result["engine"]] = result
+                self._setup = dict(self._setup, versions=versions)
+                self._status = "엔진 버전 조회를 마쳤습니다. 앱 준비 상태는 미검증입니다."
             elif self._action == "prefixes":
                 self._prefixes = result
                 self._status = "Wine 관리 환경 구조를 조회했습니다."

@@ -22,6 +22,8 @@ jobs:
       - name: Read-only discovery smoke
         run: |
           python3 -B -m apps.compat doctor
+          python3 -B -m apps.compat setup
+          python3 -B -m apps.compat setup --install-plan wine flatpak-user flatpak-system
           python3 -B -m apps.compat budget
           profile=$(mktemp -d)
           trap 'rm -rf -- "$profile"' EXIT

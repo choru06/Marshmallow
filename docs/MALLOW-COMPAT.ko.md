@@ -313,3 +313,17 @@ CPU 경로는 ELF machine/class/byte order의 일치를 요구하고 AppImage/PE
 - 스크립트 확장자 및 ZIP+JAR/LÖVE 확장자는 약한 힌트로만 표시한다. 불명확한 MZ, 헤더와 확장자 불일치, 유효한 형식 힌트가 없는 구조화 실행 파일은 추천을 보류한다. 기존 명시적 후보 목록은 수정하지 않는다.
 - `recommendation`의 `engine`은 보류 시 null이며, `basis`(none/header-hint/cpu-header-hint/extension-hint), `reason`, 표시용 `message`를 제공한다. 추천 엔진이 있으면 기존 후보의 `operation/status/requires_prefix`도 전달한다. AppImage의 실행 권한 누락은 별도 이유로 표시한다.
 - 추천은 서명, 신뢰성, 준비 상태, 성능, 호환성, 파일·네트워크 접근 격리를 보장하지 않는다. 기존 명시 실행·승인·identity 확인·자동 fallback 금지 계약을 유지한다.
+
+
+## 통합 런타임 관리자: 준비 계획 및 버전 진단
+
+앱 센터 **런타임 준비**에서 발견/누락/파일 기반 개수, 엔진 검색과 누락 필터를 확인할 수 있다. 명시적으로 선택한 엔진의 버전만 조회하며, 설치 후보를 여러 개 선택한 뒤 묶음 계획을 확인하고 명령 전체를 복사한다. 동일 패키지(Flatpak user/system, QEMU user-mode 등)는 하나로 합친다. 선택 변경 시 기존 계획을 폐기한다. Ruby, Perl, Lua, PHP CLI, Tcl, 일부 R/Mono, LÖVE, ScummVM 배포판별 후보를 추가했다.
+
+    python3 -B -m apps.compat setup
+    python3 -B -m apps.compat setup --version wine
+    python3 -B -m apps.compat setup --install-plan wine flatpak-user flatpak-system ruby
+    python3 -B -m apps.compat setup --target "/path/to/program.rb"
+
+`--target`은 파일 분석의 추천 경로와 해당 엔진의 준비 조건/설치 후보를 함께 제공한다. 추천을 보류한 경우 임의로 다른 엔진을 선택하거나 설치하지 않는다. `--install-plan`은 1~64개 정확한 엔진 ID, 고정 배포판/패키지 allowlist를 사용한다. 이미 명령이 발견된 대상은 재설치하지 않으며, 설치 후보가 없는 대상은 manual 목록으로 분리한다. 명령은 계획/복사 전용이며 실행하지 않는다. Arch 등에서는 기존 패키지 관리자 업데이트 정책을 먼저 확인해야 하며 부분 업데이트를 권장하지 않는다. 배포판/버전별 패키지 존재 여부는 저장소에서 직접 확인해야 한다.
+
+`--version`은 고정된 일부 version-only 명령만 사용자 계정에서 실행한다. 3초, stdout 4096바이트 한도, stderr 폐기, 실행 전후 파일 identity 확인, 언어 시작 옵션을 포함하지 않는 최소 환경, 엄격한 버전 첫 줄 형식 검증을 적용한다. 다중 줄 출력을 사용하는 일부 엔진만 첫 줄을 사용한다. Wine 연결 번들의 정확한 버전은 기존 `prefix version NAME`으로 별도 확인한다. 명령 누락/지원하지 않는 CLI/출력 미인식/시간 초과/변경은 별도 상태이며 준비 완료를 뜻하지 않는다. 자동 설치, 업데이트, 버전 다운로드·전환, 저장소 변경, 권한 상승, 의존성 해결, 모든 런타임의 버전 조회는 미구현이다.
