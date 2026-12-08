@@ -982,3 +982,22 @@ test("workspace move requires the source and destination in the live list", () =
     assert.equal(context.canMoveToWorkspace(source,[{id:"niri:99"}],"niri:1",caps),false);
     assert.equal(context.canMoveToWorkspace(source,[{id:"niri:99"},{id:"niri:1"}],"niri:1",caps),true);
 });
+
+test("display move indexes large topology once instead of rescanning per output", () => {
+    let reads=0;
+    const workspaces=Array.from({length:1000},(_,i)=>({
+        get id() { ++reads; return "niri:"+(i+1); },
+        index:i%255+1,output:i<31?"DP-"+(i+1):"DP-0",active:i<31||i===999,name:"W"+i
+    }));
+    const screens=Array.from({length:32},(_,i)=>({name:"DP-"+i}));
+    const source={id:"niri:50",appId:"editor",output:"DP-0",workspaceRef:"niri:1000"};
+    const caps=["workspace-list","window-move-workspace-ref"];
+    const choices=context.outputMoveChoices(source,workspaces,screens,caps,7);
+    assert.equal(choices.length,31);
+    assert.equal(new Set(choices.map(choice=>choice.output)).size,31);
+    assert.ok(choices.every(choice=>choice.from===source.workspaceRef && choice.output!=="DP-0"));
+    assert.ok(reads<=workspaces.length+2*choices.length, "workspace id reads: "+reads);
+    const target=choices.find(choice=>choice.output==="DP-31");
+    assert.equal(context.validOutputMove(source,target,workspaces,screens,caps,7),true);
+    assert.equal(context.validOutputMove(source,target,workspaces,screens.filter(screen=>screen.name!=="DP-31"),caps,7),false);
+});
