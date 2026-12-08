@@ -40,7 +40,7 @@ REQUIRED = COMPAT_RUNTIME | frozenset({
     'apps/native/qml/Marshmallow/Kit/qmldir', 'source/design.json',
     *('apps/native/qml/Marshmallow/Kit/' + name for name in (
         'MallowWindow.qml', 'MallowLabel.qml', 'MallowButton.qml', 'MallowCard.qml',
-        'MallowConfirmDialog.qml', 'MallowField.qml', 'MallowMaterialSurface.qml',
+        'MallowConfirmDialog.qml', 'MallowField.qml', 'MallowInputWell.qml', 'MallowMaterialSurface.qml',
         'MallowLocalBlur.qml', 'MallowPageMotion.qml', 'MallowPressMotion.qml', 'MallowKeys.js',
     )),
 })

@@ -14,3 +14,4 @@ MallowPageMotion 1.0 MallowPageMotion.qml
 MallowMaterialSurface 1.0 MallowMaterialSurface.qml
 internal MallowLocalBlur MallowLocalBlur.qml
 internal MallowPressMotion MallowPressMotion.qml
+internal MallowInputWell MallowInputWell.qml

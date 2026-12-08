@@ -14,10 +14,9 @@ TextArea {
     textFormat: TextEdit.PlainText
     selectByMouse: true
     padding: 12
-    background: Rectangle {
-        color: control.theme.view
-        radius: Math.min(control.theme.radius, width / 2, height / 2)
-        border.width: control.activeFocus ? 2 : 1
-        border.color: control.activeFocus ? control.theme.accent : control.theme.tint
+    background: MallowInputWell {
+        theme: control.theme
+        focused: control.activeFocus
+        interactive: control.enabled && !control.readOnly
     }
 }
