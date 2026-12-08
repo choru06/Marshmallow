@@ -437,7 +437,7 @@ mod tests {
                 let start = desired.len() - planned_raises(current, desired);
                 assert_eq!(replay(current, desired, start), replay(current, desired, 0));
                 for shorter in start + 1..=desired.len() {
-                    assert_ne!(replay(current, desired, shorter), desired);
+                    assert_ne!(replay(current, desired, shorter).as_slice(), &*desired);
                 }
                 return;
             }
