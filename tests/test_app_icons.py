@@ -70,6 +70,14 @@ class OriginalIconTests(unittest.TestCase):
         self.assertEqual(result[str(korean)], korean.as_uri())
         self.assertNotIn(str(action), result)
 
+    def test_icon_parser_skips_non_icon_keys_without_changing_escapes(self):
+        desktop = self.desktop("metadata.desktop", "[Desktop Entry]\n"
+            "Name=Ignored\nIconTheme=ignored\nIcon[]=ignored\nicon=ignored\n"
+            " Icon = plain.svg \nIcon[ko_KR]=한글\\sname.svg\nIcon[en]=a=b.svg\n"
+            "[Desktop Action New]\nIcon=ignored\n[Desktop Entry]\nIcon=last.svg\n")
+        self.assertEqual(list(icons.desktop_icon_names(desktop)),
+                         ["plain.svg", "한글 name.svg", "a=b.svg", "last.svg"])
+
     def test_percent_encoded_local_uri_is_preserved(self):
         image = self.image(self.home / "name with space.svg")
         self.desktop("uri.desktop", f"[Desktop Entry]\nIcon={image.as_uri()}\n")

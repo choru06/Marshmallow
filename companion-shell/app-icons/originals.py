@@ -174,11 +174,13 @@ def desktop_icon_names(desktop):
         if line.startswith("["):
             main = line == "[Desktop Entry]"
             continue
-        if not main or line.startswith("#"):
+        # Most desktop keys are localized names/comments, not icon keys.
+        if not main or not line.startswith("Icon"):
             continue
         key, separator, value = line.partition("=")
         if separator and re.fullmatch(r"Icon(?:\[[^\]]+\])?", key.strip()):
-            yield re.sub(r"\\([sntr\\])", lambda match: escapes[match[1]], value.strip())
+            value = value.strip()
+            yield re.sub(r"\\([sntr\\])", lambda match: escapes[match[1]], value) if "\\" in value else value
 
 
 def desktop_files(folder):

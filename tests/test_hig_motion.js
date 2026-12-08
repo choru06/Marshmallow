@@ -5,7 +5,7 @@ const path = require("node:path");
 const test = require("node:test");
 const source = fs.readFileSync(path.join(__dirname, "../companion-shell/motion.js"), "utf8");
 const motion = new Function(source.replace(/^\s*\.pragma library\s*$/m, "")
-    + "\nreturn {resolve,channels,bases,desserts,islandOverlayHeight,frameReportJSON,pressResponsePose,controls,choices,definition,value};")();
+    + "\nreturn {resolve,channels,bases,desserts,islandOverlayHeight,frameReportJSON,pressResponsePose,controls,choices,definition,value,normalizeRecipes,recipe,kineticCurve};")();
 
 test("indexed motion definitions preserve every numeric and choice default", () => {
     for (const control of motion.controls) {
@@ -313,4 +313,28 @@ test("surface lighting uses bounded shared geometry and stable palette tones", (
     assert.equal(lighting.alphaAt(-10,20,100),0);
     assert.equal(lighting.alphaAt(20,20,100),0);
     assert.equal(lighting.alphaAt(120,20,100),1);
+});
+
+test("motion recipe normalization retains first four names and last values", () => {
+    const long = "x".repeat(39) + " suffix";
+    const input = [{name:long,speed:0.5},{name:"a"},{name:"b"},{name:"c"},
+        {name:"ignored",motionOverrides:{timelineTime1:0.2}},
+        {name:long,speed:1.5},{name:" a ",speed:2}];
+    const expected = [motion.recipe(input[5],long),motion.recipe(input[6]," a "),
+        motion.recipe(input[2],"b"),motion.recipe(input[3],"c")];
+    assert.deepEqual(motion.normalizeRecipes(input),expected);
+    assert.equal(expected[0].name,"x".repeat(39)+" ");
+    let reads = 0;
+    const ignored = {name:"ignored",get motionOverrides(){++reads;return {};}};
+    motion.normalizeRecipes(input.concat(ignored));
+    assert.equal(reads,0);
+});
+test("kinetic segments reuse shared endpoints without changing control points", () => {
+    const points=motion.kineticCurve(0.7,1,0.35,1);
+    assert.equal(points.length,144);
+    for(let i=6;i<points.length;i+=6) {
+        const left=points[i-1]-points[i-3],right=points[i+1]-points[i-1];
+        assert.ok(Math.abs(left-right)<1e-12);
+    }
+    assert.deepEqual(points.slice(-2),[1,1]);
 });

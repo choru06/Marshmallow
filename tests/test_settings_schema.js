@@ -435,4 +435,16 @@ rejects(() => schema.importProfile(JSON.stringify({...backup, settings: {lockPro
 for (const id of ["soft", "focus", "evening", "minimal"]) equal(Object.hasOwn(schema.preset(id) || {}, "lockProvider"), false);
 equal(schema.preset("__proto__"), null);
 equal(schema.preset("unknown"), null);
+// Ignore everything after the eighth valid customization without reading it.
+let profileReads = 0;
+const manyProfiles = Array.from({length: 1000}, (_, i) => ({name: "p"+i, settings:{}}));
+const measuredProfiles = new Proxy(manyProfiles,{get(target,key,receiver){
+    if (/^\d+$/.test(String(key))) ++profileReads;
+    return Reflect.get(target,key,receiver);
+}});
+equal(schema.normalizeProfiles(measuredProfiles).length,8);
+equal(profileReads,8);
+equal(schema.normalizeTasks([{id:"__proto__",text:" "},{id:"__proto__",text:"valid"},
+    {id:"__proto__",text:"duplicate"},{id:"constructor",text:"second"}]),
+    [{id:"__proto__",text:"valid",done:false},{id:"constructor",text:"second",done:false}]);
 console.log(`PASS settings schema: ${assertions} migration, validation, privacy, schedule, and preset assertions`);

@@ -463,14 +463,17 @@ function snapshot(settings) {
 function normalizeRecipes(input) {
     var result = [];
     if (!Array.isArray(input)) return result;
+    // The first four distinct names own the slots; the last matching
+    // entry wins. Normalize only the final entries that can survive.
+    var selected = new Map();
     input.forEach(function(item) {
         if (!record(item)) return;
-        var next = recipe(item, item.name);
-        if (!next.name) return;
-        var existing = result.findIndex(function(saved) { return saved.name === next.name; });
-        if (existing >= 0) result[existing] = next;
-        else if (result.length < 4) result.push(next);
+        var name = typeof item.name === "string" ? item.name.trim().slice(0, 40) : "";
+        if (!name || (!selected.has(name) && selected.size >= 4)) return;
+        selected.set(name, item);
     });
+    // Use the original name: a truncated name can end in whitespace.
+    selected.forEach(function(item) { result.push(recipe(item, item.name)); });
     return result;
 }
 
@@ -536,14 +539,16 @@ function kineticCurve(initialSlope, rebound, damping, frequency) {
     }
     var points = [];
     var segments = 24;
+    var left = sample(0);
     for (var i = 0; i < segments; ++i) {
         var a = i / segments, z = (i + 1) / segments;
-        var left = sample(a), right = sample(z);
+        var right = sample(z);
         var h = (z - a) / 3;
         // x is linear in each segment; y control tangents preserve C1.
         points.push(a + h, left[0] + h * left[1], z - h,
                     i === segments - 1 ? 1 : right[0] - h * right[1],
                     z, i === segments - 1 ? 1 : right[0]);
+        left = right;
     }
     return points;
 }

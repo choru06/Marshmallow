@@ -143,7 +143,7 @@ function appIds(values, fallback, limit) {
     var seen = Object.create(null), result = [];
     for (var index = 0; index < values.length; ++index) {
         var id = values[index];
-        if (typeof id !== "string" || !/^[\w.-]{1,120}$/.test(id) || seen[id]) continue;
+        if (typeof id !== "string" || seen[id] || !/^[\w.-]{1,120}$/.test(id)) continue;
         seen[id] = true;
         result.push(id);
         if (result.length >= limit) break;
@@ -187,15 +187,15 @@ function calendarDate(value) {
 }
 function normalizeTasks(values) {
     if (!Array.isArray(values)) return [];
-    var result = [], ids = [];
+    var result = [], ids = Object.create(null);
     for (var index = 0; index < values.length && result.length < 100; index++) {
         var item = values[index];
         if (!isObject(item) || typeof item.id !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(item.id)
-            || ids.indexOf(item.id) >= 0 || typeof item.text !== "string") continue;
+            || ids[item.id] || typeof item.text !== "string") continue;
         var text = item.text.trim().slice(0, 160);
         if (!text) continue;
         result.push({id: item.id, text: text, done: flag(item.done, false)});
-        ids.push(item.id);
+        ids[item.id] = true;
     }
     return result;
 }
@@ -425,14 +425,16 @@ function normalizeProfiles(values, design) {
     if (!Array.isArray(values)) return [];
     var names = [];
     var result = [];
-    values.forEach(function (entry) {
-        if (result.length >= 8 || !isObject(entry) || typeof entry.name !== "string" || !isObject(entry.settings)) return;
+    for (var index = 0; index < values.length && result.length < 8; ++index) {
+        var entry = values[index];
+        if (!isObject(entry) || typeof entry.name !== "string" || !isObject(entry.settings)) continue;
         var name = entry.name.trim().slice(0, 32);
-        if (!name || names.indexOf(name.toLocaleLowerCase()) >= 0) return;
+        var key = name.toLocaleLowerCase();
+        if (!name || names.indexOf(key) >= 0) continue;
         // profile() removes nested profiles before normalization, so imports cannot recurse.
         result.push({name: name, settings: profile(normalize(profile(entry.settings), design))});
-        names.push(name.toLocaleLowerCase());
-    });
+        names.push(key);
+    }
     return result;
 }
 // look: leave out behaviourKeys, as the undo of a preset or reset does.
