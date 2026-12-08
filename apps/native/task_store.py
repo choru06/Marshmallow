@@ -64,22 +64,29 @@ class TaskStore:
         self.db.row_factory = sqlite3.Row
         try:
             self.db.execute('PRAGMA trusted_schema=OFF')
-            with self.transaction():
-                version = self.db.execute('PRAGMA user_version').fetchone()[0]
-                objects = self.db.execute("SELECT type,name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'").fetchall()
-                if version == 0 and not objects:
-                    self.db.execute(SCHEMA)
-                    self.db.execute('PRAGMA user_version=1')
-                elif (version != 1 or len(objects) != 1 or objects[0]['type'] != 'table' or objects[0]['name'] != 'tasks'
-                      or ' '.join((objects[0]['sql'] or '').split()) != ' '.join(SCHEMA.split())):
-                    raise ValueError('unsupported-schema')
+            # A current database needs only a consistent read snapshot. Do
+            # not compete with another window's writer just to open it.
+            # If creation is needed, release the read transaction and recheck
+            # under the writer lock; another connection may have created it.
+            for write in (False, True):
+                with self.transaction(write=write):
+                    version = self.db.execute('PRAGMA user_version').fetchone()[0]
+                    objects = self.db.execute("SELECT type,name,sql FROM sqlite_master WHERE name NOT GLOB 'sqlite_*' LIMIT 2").fetchall()
+                    if (version == 1 and len(objects) == 1 and objects[0]['type'] == 'table' and objects[0]['name'] == 'tasks'
+                            and ' '.join((objects[0]['sql'] or '').split()) == ' '.join(SCHEMA.split())):
+                        break
+                    if version != 0 or objects:
+                        raise ValueError('unsupported-schema')
+                    if write:
+                        self.db.execute(SCHEMA)
+                        self.db.execute('PRAGMA user_version=1')
         except BaseException:
             self.db.close()
             raise
 
     @contextmanager
-    def transaction(self):
-        self.db.execute('BEGIN IMMEDIATE')
+    def transaction(self, *, write=True):
+        self.db.execute('BEGIN IMMEDIATE' if write else 'BEGIN')
         try:
             yield
             self.db.execute('COMMIT')

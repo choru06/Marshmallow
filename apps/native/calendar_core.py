@@ -159,31 +159,39 @@ class CalendarStore:
         self.db.row_factory = sqlite3.Row
         try:
             self.db.execute('PRAGMA trusted_schema=OFF')
-            with self.transaction():
-                version = self.db.execute('PRAGMA user_version').fetchone()[0]
-                objects = self.db.execute("SELECT type,name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'").fetchall()
-                def matches(schema):
-                    return (len(objects) == 1 and objects[0]['type'] == 'table'
-                            and objects[0]['name'] == 'events'
-                            and ' '.join((objects[0]['sql'] or '').split()) == ' '.join(schema.split()))
-                if version == 0 and not objects:
-                    self.db.execute(SCHEMA_V2)
-                    self.db.execute('PRAGMA user_version=2')
-                elif version == 1 and matches(SCHEMA):
-                    self.db.execute('ALTER TABLE events RENAME TO events_v1')
-                    self.db.execute(SCHEMA_V2)
-                    self.db.execute("INSERT INTO events SELECT *,day,'none','' FROM events_v1")
-                    self.db.execute('DROP TABLE events_v1')
-                    self.db.execute('PRAGMA user_version=2')
-                elif version != 2 or not matches(SCHEMA_V2):
-                    raise ValueError('unsupported-schema')
+            # Verify current schemas under a read lock. Only creation or
+            # migration needs a writer, and its decision must be rechecked
+            # after the read transaction has been released.
+            for write in (False, True):
+                with self.transaction(write=write):
+                    version = self.db.execute('PRAGMA user_version').fetchone()[0]
+                    objects = self.db.execute("SELECT type,name,sql FROM sqlite_master WHERE name NOT GLOB 'sqlite_*' LIMIT 2").fetchall()
+                    def matches(schema):
+                        return (len(objects) == 1 and objects[0]['type'] == 'table'
+                                and objects[0]['name'] == 'events'
+                                and ' '.join((objects[0]['sql'] or '').split()) == ' '.join(schema.split()))
+                    if version == 2 and matches(SCHEMA_V2):
+                        break
+                    if version == 0 and not objects:
+                        if write:
+                            self.db.execute(SCHEMA_V2)
+                            self.db.execute('PRAGMA user_version=2')
+                    elif version == 1 and matches(SCHEMA):
+                        if write:
+                            self.db.execute('ALTER TABLE events RENAME TO events_v1')
+                            self.db.execute(SCHEMA_V2)
+                            self.db.execute("INSERT INTO events SELECT *,day,'none','' FROM events_v1")
+                            self.db.execute('DROP TABLE events_v1')
+                            self.db.execute('PRAGMA user_version=2')
+                    else:
+                        raise ValueError('unsupported-schema')
         except BaseException:
             self.db.close()
             raise
 
     @contextmanager
-    def transaction(self):
-        self.db.execute('BEGIN IMMEDIATE')
+    def transaction(self, *, write=True):
+        self.db.execute('BEGIN IMMEDIATE' if write else 'BEGIN')
         try:
             yield
             self.db.execute('COMMIT')

@@ -89,3 +89,120 @@ class DailyWorkflowTests(unittest.TestCase):
                 self.assertEqual(store.view('2026-12-08', 'upcoming')['counts']['upcoming'], 2)
             finally:
                 store.close()
+
+
+class PlanningInitializationTests(unittest.TestCase):
+    def test_current_schema_can_open_during_reserved_writer_lock(self):
+        import sqlite3
+        from apps.native.calendar_core import CalendarStore
+
+        for store_type, table in ((TaskStore, 'tasks'), (CalendarStore, 'events')):
+            with self.subTest(table=table), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / 'private' / 'data.sqlite3'
+                first = store_type(path)
+                try:
+                    # A RESERVED lock permits reads of committed state but
+                    # not a second BEGIN IMMEDIATE.
+                    with first.transaction():
+                        first.db.execute('UPDATE ' + table + ' SET title=title')
+                        second = store_type(path)
+                        try:
+                            self.assertFalse(second.db.in_transaction)
+                            self.assertEqual(second.db.execute('SELECT count(*) FROM ' + table).fetchone()[0], 0)
+                            with self.assertRaises(sqlite3.OperationalError):
+                                with second.transaction():
+                                    pass
+                        finally:
+                            second.close()
+                finally:
+                    first.close()
+
+    def test_sqlite_like_wildcard_does_not_hide_foreign_schema(self):
+        import sqlite3
+        from apps.native.calendar_core import CalendarStore
+
+        for store_type, table, version in ((TaskStore, 'tasks', 1), (CalendarStore, 'events', 2)):
+            for initialized in (False, True):
+                with self.subTest(table=table, initialized=initialized), tempfile.TemporaryDirectory() as tmp:
+                    path = Path(tmp) / 'private' / 'data.sqlite3'
+                    path.parent.mkdir(mode=0o700)
+                    if initialized:
+                        store_type(path).close()
+                    db = sqlite3.connect(path)
+                    path.chmod(0o600)
+                    try:
+                        db.execute('CREATE TABLE sqliteXforeign(value TEXT)')
+                        db.execute("INSERT INTO sqliteXforeign VALUES ('preserve')")
+                        db.commit()
+                    finally:
+                        db.close()
+                    with self.assertRaisesRegex(ValueError, 'unsupported-schema'):
+                        store_type(path)
+                    with sqlite3.connect(path) as check:
+                        self.assertEqual(check.execute('PRAGMA user_version').fetchone()[0], version if initialized else 0)
+                        self.assertEqual(check.execute('SELECT value FROM sqliteXforeign').fetchone()[0], 'preserve')
+                        self.assertEqual(bool(check.execute('SELECT 1 FROM sqlite_master WHERE name=?', (table,)).fetchone()), initialized)
+
+    def test_new_database_and_legacy_calendar_migration_preserve_records(self):
+        import sqlite3
+        from apps.native.calendar_core import CalendarStore, SCHEMA
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'private' / 'calendar.sqlite3'
+            path.parent.mkdir(mode=0o700)
+            db = sqlite3.connect(path)
+            path.chmod(0o600)
+            db.execute(SCHEMA)
+            db.execute('PRAGMA user_version=1')
+            db.execute('INSERT INTO events VALUES (?,7,?,?,1,?,?,?)', ('a'*32, '2026-12-08', '원본', '', '', '메모'))
+            db.commit()
+            db.close()
+            store = CalendarStore(path)
+            try:
+                row = store.view('2026-12-08', False)['events'][0]
+                self.assertEqual((row['id'], row['revision'], row['title'], row['endDay'], row['repeat']),
+                                 ('a'*32, 7, '원본', '2026-12-08', 'none'))
+                self.assertEqual(store.db.execute('PRAGMA user_version').fetchone()[0], 2)
+            finally:
+                store.close()
+            task = TaskStore(path.with_name('tasks.sqlite3'))
+            try:
+                self.assertEqual(task.db.execute('PRAGMA user_version').fetchone()[0], 1)
+                self.assertTrue(task.quick_add('새 작업'))
+            finally:
+                task.close()
+
+    def test_creation_rechecks_after_another_connection_initializes(self):
+        from contextlib import contextmanager
+        import sqlite3
+        from apps.native.calendar_core import CalendarStore, SCHEMA_V2
+        from apps.native.task_store import SCHEMA
+
+        for store_type, schema, version in ((TaskStore, SCHEMA, 1), (CalendarStore, SCHEMA_V2, 2)):
+            with self.subTest(store=store_type.__name__), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / 'private' / 'data.sqlite3'
+                original = store_type.transaction
+                initialized = []
+
+                @contextmanager
+                def transaction(store, *, write=True):
+                    if write and not initialized:
+                        db = sqlite3.connect(path)
+                        try:
+                            db.execute(schema)
+                            db.execute('PRAGMA user_version=' + str(version))
+                            db.commit()
+                        finally:
+                            db.close()
+                        initialized.append(True)
+                    with original(store, write=write):
+                        yield
+
+                with patch.object(store_type, 'transaction', transaction):
+                    store = store_type(path)
+                try:
+                    self.assertEqual(initialized, [True])
+                    self.assertEqual(store.db.execute('PRAGMA user_version').fetchone()[0], version)
+                    self.assertFalse(store.db.in_transaction)
+                finally:
+                    store.close()
