@@ -1325,5 +1325,44 @@ class NetworkRoutingTests(unittest.TestCase):
             self.assertIsNone(bridge.network_dns_servers(path))
 
 
+class NetworkConnectivityTests(unittest.TestCase):
+    def test_explicit_check_reports_independent_results(self):
+        def observe(args, *, timeout):
+            if args[0] == "nmcli":
+                self.assertEqual(args, ["nmcli", "--wait", "8", "networking", "connectivity", "check"])
+                self.assertEqual(timeout, 9)
+                return "portal\n"
+            self.assertEqual(args, ["getent", "ahosts", "example.com."])
+            self.assertEqual(timeout, 5)
+            return "192.0.2.5 STREAM example.com\n"
+        with patch.object(bridge.shutil, "which", return_value="/usr/bin/tool"), \
+                patch.object(bridge, "output", side_effect=observe):
+            self.assertEqual(bridge.main(["network-connectivity-check"]),
+                             {"connectivity": "portal", "resolution": "resolved"})
+
+    def test_resolution_failure_does_not_hide_connectivity(self):
+        def observe(args, *, timeout):
+            if args[0] == "nmcli":
+                return "full\n"
+            raise subprocess.CalledProcessError(2, args)
+        with patch.object(bridge.shutil, "which", return_value="/usr/bin/tool"), \
+                patch.object(bridge, "output", side_effect=observe):
+            self.assertEqual(bridge.main(["network-connectivity-check"]),
+                             {"connectivity": "full", "resolution": "unresolved"})
+
+    def test_missing_timeout_and_invalid_results_are_unknown(self):
+        with patch.object(bridge.shutil, "which", return_value=None), \
+                patch.object(bridge, "output") as output:
+            self.assertEqual(bridge.main(["network-connectivity-check"]),
+                             {"connectivity": "unavailable", "resolution": "unavailable"})
+            output.assert_not_called()
+        for bad in ("unexpected\n", "", subprocess.TimeoutExpired("tool", 5)):
+            with self.subTest(bad=bad), patch.object(bridge.shutil, "which", return_value="/usr/bin/tool"), \
+                    patch.object(bridge, "output", side_effect=lambda *a, **k: (_ for _ in ()).throw(bad)
+                                 if isinstance(bad, Exception) else bad):
+                self.assertEqual(bridge.main(["network-connectivity-check"]),
+                                 {"connectivity": "unknown", "resolution": "unknown"})
+
+
 if __name__ == "__main__":
     unittest.main()
