@@ -102,6 +102,16 @@ def supervise(command, runtime, *, stop_timeout=8):
                 if stop_requested:
                     return 0
                 child = subprocess.Popen(command, env={**os.environ, "MARSHMALLOW_SESSION_CONTROL": endpoint})
+                # pidfd readiness is independent of the inherited SIGCHLD mask.
+                if poll_timeout is not None:
+                    try:
+                        pidfd = os.pidfd_open(child.pid)
+                    except (AttributeError, OSError):
+                        pass
+                    else:
+                        stack.callback(os.close, pidfd)
+                        selector.register(pidfd, selectors.EVENT_READ)
+                        poll_timeout = None
                 while child.poll() is None:
                     if stop_requested:
                         terminate()

@@ -136,3 +136,30 @@ class PreviewStyleCacheTests(unittest.TestCase):
             self.assertEqual(preview.safe_preview_html('<body>' + ''.join(fragments) + fragments[0] + '</body>'),
                              expected + '<p style="font-weight:bold">0</p>')
             self.assertEqual(sanitize.call_count, 301)
+
+
+class PreviewTagReuseTests(unittest.TestCase):
+    def test_only_attributed_allowed_tags_allocate_attribute_maps(self):
+        from builtins import dict as real_dict
+        source = ('<body><p>text<br/></p><ul><li>plain</li>'
+                  '<li class="checked" style="font-weight:700">done</li></ul>'
+                  '<img/><img alt="&lt;private&gt;"/><script>hidden</script></body>')
+        with patch.object(preview, 'dict', wraps=real_dict, create=True) as attrs:
+            self.assertEqual(safe_preview_html(source),
+                             '<p>text<br></p><ul><li>plain</li><li style="font-weight:bold">☑ done</li></ul>'
+                             '[이미지][이미지: &lt;private&gt;]')
+            self.assertEqual(attrs.call_count, 2)
+
+    def test_duplicate_attributes_keep_last_value_and_never_emit_resources(self):
+        source = ('<body><li class="checked" class="unchecked" style="font-style:italic" '
+                  'style="background-image:url(file:///private)">todo</li>'
+                  '<img alt="first" alt="&lt;last&gt;" src="file:///private"/>'
+                  '<li class="checked" class>plain</li></body>')
+        self.assertEqual(safe_preview_html(source),
+                         '<li>☐ todo</li>[이미지: &lt;last&gt;]<li>plain</li>')
+
+    def test_all_allowed_tags_preserve_void_and_closing_rules(self):
+        for tag in preview.TAGS:
+            with self.subTest(tag=tag):
+                expected = f'<{tag}>한글' + ('' if tag in preview.VOID else f'</{tag}>')
+                self.assertEqual(safe_preview_html(f'<body><{tag}>한글</{tag}></body>'), expected)

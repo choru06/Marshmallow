@@ -36,7 +36,49 @@ def nonempty(value):
 
 
 def metric(value):
-    return type(value) in (int, float) and math.isfinite(value) and value >= 0
+    if type(value) not in (int, float) or value < 0:
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
+
+
+def finite_median(values):
+    # Keep the standard median (and integer precision for odd sample counts).
+    # For two very large finite nonnegative values their sum may overflow.
+    result = statistics.median(values)
+    if math.isfinite(result):
+        return result
+    ordered = sorted(values)
+    middle = len(ordered) // 2
+    low, high = ordered[middle - 1], ordered[middle]
+    return low + (high - low) / 2
+
+
+def unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate evidence key: " + key)
+        result[key] = value
+    return result
+
+
+def reject_constant(value):
+    raise ValueError("nonfinite JSON number: " + value)
+
+
+def finite_float(value):
+    number = float(value)
+    if not math.isfinite(number):
+        raise ValueError("nonfinite JSON number")
+    return number
+
+
+def load_evidence(text):
+    return json.loads(text, object_pairs_hook=unique_object,
+                      parse_constant=reject_constant, parse_float=finite_float)
 
 
 def measurement_summary(samples):
@@ -55,14 +97,14 @@ def measurement_summary(samples):
                 and sample["frameP99Ms"] < sample["frameP95Ms"]):
             raise ValueError("frame p99 cannot be below p95")
     counts = {key: sum(sample.get(key) is not None for sample in samples) for key in METRICS}
-    medians = {key: statistics.median([sample[key] for sample in samples if sample.get(key) is not None])
+    medians = {key: finite_median([sample[key] for sample in samples if sample.get(key) is not None])
                if counts[key] >= 3 else None for key in METRICS}
     return {"sampleCount": len(samples), "counts": counts, "medians": medians,
             "complete": len(samples) >= 3 and all(count >= 3 for count in counts.values())}
 
 
 def evaluate(data):
-    if not isinstance(data, dict) or data.get("schema") != 1:
+    if not isinstance(data, dict) or type(data.get("schema")) is not int or data["schema"] != 1:
         raise ValueError("unsupported evidence schema")
     context = data.get("context")
     if not isinstance(context, dict):
@@ -131,11 +173,12 @@ def main(argv=None):
     group.add_argument("--evaluate", type=Path)
     args = parser.parse_args(argv)
     try:
-        value = template() if args.template else evaluate(json.loads(args.evaluate.read_text(encoding="utf-8")))
-    except (OSError, ValueError) as error:
+        value = template() if args.template else evaluate(load_evidence(args.evaluate.read_text(encoding="utf-8")))
+        encoded = json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False)
+    except (OSError, ValueError, OverflowError, RecursionError) as error:
         print("evidence error: " + str(error), file=sys.stderr)
         return 1
-    print(json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False))
+    print(encoded)
     return 0
 
 

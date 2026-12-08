@@ -46,11 +46,14 @@ class RecentFilesTests(unittest.TestCase):
         a = self.file('블렌더.blend')
         b = self.file('other.txt')
         self.write(self.bookmark(a.as_uri()), self.bookmark(b.as_uri()))
-        with patch.object(recent, 'initial_rank', wraps=recent.initial_rank) as fallback:
+        with patch.object(recent, '_initial_rank', wraps=recent._initial_rank) as fallback, \
+                patch.object(recent, 'initial_terms', wraps=recent.initial_terms) as plan:
             self.assertEqual(recent.search_recent(self.db, 'missing'), [])
             self.assertEqual(fallback.call_count, 0)
+            self.assertEqual(plan.call_count, 0)
             self.assertEqual([row['name'] for row in recent.search_recent(self.db, 'ㅂㄹㄷ')], [a.name])
             self.assertGreater(fallback.call_count, 0)
+            self.assertEqual(plan.call_count, 1)
 
     def test_order_dedup_and_original_unicode(self):
         a = self.file('한글 #.blend')
@@ -896,6 +899,51 @@ class RecentImageBufferTests(unittest.TestCase):
                         self.assertEqual(result.size, expected.size)
                         self.assertEqual(result.tobytes(), pixels)
                         self.assertFalse(result.info)
+
+
+class BookmarkReadAllocationTests(unittest.TestCase):
+    def test_size_hint_and_underreported_data_keep_existing_bounds(self):
+        from contextlib import contextmanager
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'recently-used.xbel'
+            raw = b'<xbel><bookmark href="file:///tmp/a.txt"/></xbel>'
+            path.write_bytes(raw)
+            fdopen = os.fdopen
+            requests = []
+
+            @contextmanager
+            def observe(fd, mode):
+                with fdopen(fd, mode) as stream:
+                    with patch.object(stream, 'read', wraps=stream.read) as read:
+                        yield stream
+                        requests.extend(call.args[0] for call in read.call_args_list)
+
+            with patch.object(recent.os, 'fdopen', side_effect=observe):
+                self.assertEqual(recent.read_bookmarks(path)[0].get('href'), 'file:///tmp/a.txt')
+            self.assertEqual(requests, [len(raw) + 1])
+            fstat = os.fstat
+
+            def underreported(fd):
+                info = fstat(fd)
+                return SimpleNamespace(st_mode=info.st_mode, st_uid=info.st_uid, st_size=0)
+
+            with patch.object(recent.os, 'fstat', side_effect=underreported):
+                with patch.object(recent, 'MAX_BYTES', len(raw)):
+                    self.assertEqual(len(recent.read_bookmarks(path)), 1)
+                with patch.object(recent, 'MAX_BYTES', len(raw) - 1):
+                    with self.assertRaises(recent.RecentError):
+                        recent.read_bookmarks(path)
+            with patch.object(recent, 'MAX_BYTES', len(raw) - 1):
+                with self.assertRaises(recent.RecentError):
+                    recent.read_bookmarks(path)
+            path.write_bytes(b'<!DOCTYPE xbel><xbel/>')
+            with self.assertRaises(recent.RecentError):
+                recent.read_bookmarks(path)
+            path.write_bytes(b'<xbel/>\0')
+            with self.assertRaises(recent.RecentError):
+                recent.read_bookmarks(path)
 
 
 if __name__ == '__main__':

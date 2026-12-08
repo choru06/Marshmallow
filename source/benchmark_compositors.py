@@ -3,6 +3,7 @@
 """Read-only Linux process CPU/PSS benchmark for a fixed set of session PIDs."""
 import argparse
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -22,7 +23,12 @@ def parse_stat(text):
 
 def sample(pid, proc=Path("/proc")):
     directory = proc / str(pid)
-    ticks, started = parse_stat((directory / "stat").read_text())
+    before = time.monotonic_ns()
+    stat_text = (directory / "stat").read_text()
+    after = time.monotonic_ns()
+    ticks, started = parse_stat(stat_text)
+    # Timestamp the CPU counter read, not the slower PSS/identity checks.
+    sampled_at = before + (after - before) // 2
     pss = None
     try:
         for line in (directory / "smaps_rollup").read_text().splitlines():
@@ -35,18 +41,23 @@ def sample(pid, proc=Path("/proc")):
     # Reject a PID recycled during the PSS read.
     if parse_stat((directory / "stat").read_text())[1] != started:
         raise ValueError("PID changed while sampling")
-    return {"ticks": ticks, "started": started, "pssKiB": pss}
+    return {"ticks": ticks, "started": started, "pssKiB": pss, "sampledAtNs": sampled_at}
 
 def report(label, roles, first, last, elapsed, hz):
-    if elapsed <= 0 or hz <= 0:
+    if not math.isfinite(elapsed) or elapsed <= 0 or hz <= 0:
         raise ValueError("invalid measurement interval")
     rows = []
     for role, pid in roles.items():
         a, b = first[role], last[role]
         if a["started"] != b["started"] or b["ticks"] < a["ticks"]:
             raise ValueError("process exited or PID reused: " + role)
+        start, end = a.get("sampledAtNs"), b.get("sampledAtNs")
+        if type(start) is not int or type(end) is not int or start < 0 or end <= start:
+            raise ValueError("invalid CPU sample interval: " + role)
+        cpu_elapsed = (end - start) / 1_000_000_000
         rows.append({"role": role, "pid": pid,
-                     "cpuPercent": round(100 * (b["ticks"] - a["ticks"]) / hz / elapsed, 3),
+                     "cpuElapsedSeconds": round(cpu_elapsed, 9),
+                     "cpuPercent": round(100 * (b["ticks"] - a["ticks"]) / hz / cpu_elapsed, 3),
                      "pssStartKiB": a["pssKiB"], "pssEndKiB": b["pssKiB"]})
     pss = [row["pssEndKiB"] for row in rows]
     return {"schema": 1, "label": label, "elapsedSeconds": round(elapsed, 3),

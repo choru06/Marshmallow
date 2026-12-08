@@ -130,6 +130,7 @@ Item {
     readonly property var wifiPresentation: Standalone.wifiConnectivityPresentation(wifi, wifiState)
     readonly property bool wifiOffline: wifiPresentation.needsHelp
     readonly property string wifiStatusText: wifiPresentation.status
+    property bool networkInfoExpanded: false
     // The saved profile a tap in the network list is activating.
     property string wifiConnecting: ""
     property string nearbyJoining: ""
@@ -920,7 +921,12 @@ Item {
     // The bridge re-reads UDisks and only opens a folder that is still this
     // device's automount; the shell never opens or runs the path itself.
     function openExternalStorage(row) {
-        if (row && row.url) startExternalStorage("open", ["open-external-storage", row.device], qsTr("폴더를 여는 중입니다."));
+        if (!infoExpanded || externalStorageRequest.running || externalUnmountToken || !externalStorage
+                || !row || !row.openToken) return;
+        const current = externalStorage.rows.find(item => item.device === row.device
+            && item.openToken === row.openToken && item.url === row.url && item.mounted);
+        if (!current) return;
+        startExternalStorage("open", ["open-external-storage", current.device, current.openToken], qsTr("폴더를 여는 중입니다."));
     }
     function mountExternalStorage(row) {
         if (!infoExpanded || stateModel.standaloneMode !== true || externalStorageRequest.running
@@ -1066,6 +1072,7 @@ Item {
     readonly property real cardRadius: typeof theme.surfaceRoundness === "number" ? theme.surfaceRoundness : theme.radius
 
     onVisibleChanged: if (!visible) {
+        networkInfoExpanded = false;
         radioDrawer.expanded = false;
         closeSessionConfirmation(false);
         diagnosticsExpanded = false;
@@ -3013,6 +3020,28 @@ Item {
                 }
             }
 
+            // This is independent of the Wi-Fi tile: wired and virtual
+            // interfaces are visible even without a wireless adapter.
+            DisclosureRow {
+                id: networkInfoToggle
+                objectName: "networkInfoToggle"
+                text: qsTr("네트워크 정보")
+                label: controls.networkInfoExpanded ? qsTr("네트워크 정보 접기") : qsTr("네트워크 정보 열기")
+                symbol: "configure"
+                filled: false
+                expanded: controls.networkInfoExpanded
+                onClicked: controls.networkInfoExpanded = !controls.networkInfoExpanded
+            }
+            Reveal {
+                expanded: controls.networkInfoExpanded
+                opener: () => { controls.networkInfoExpanded = true; }
+                NetworkInfoCard {
+                    objectName: "networkInfoCard"
+                    theme: controls.theme
+                    requested: controls.visible && controls.networkInfoExpanded
+                }
+            }
+
             // ── Tier 2: 지금 ────────────────────────────────────────────
             SectionHeader {
                 objectName: "nowHeader"
@@ -3079,6 +3108,18 @@ Item {
                             if (target.stop) target.target.stop();
                             else target.target.start();
                         }
+                    }
+                    ToolLabel {
+                        theme: controls.theme
+                        Layout.fillWidth: true
+                        text: "최대 30분 · 약 2 GiB까지 녹화합니다."
+                        visible: !!controls.recording && !controls.recording.busy
+                    }
+                    ToolLabel {
+                        theme: controls.theme
+                        Layout.fillWidth: true
+                        text: "마지막으로 저장한 영상"
+                        visible: !!controls.recording && controls.recording.lastPath !== "" && !controls.recording.busy
                     }
                     GridLayout {
                         Layout.fillWidth: true
@@ -4908,12 +4949,17 @@ Item {
                                 ActionButton {
                                     objectName: "externalStorageOpen-" + storageRow.index
                                     Layout.fillWidth: true
-                                    visible: storageRow.modelData.url !== ""
-                                    enabled: !externalStorageRequest.running
+                                    visible: !!storageRow.modelData.openToken
+                                    enabled: !externalStorageRequest.running && controls.externalUnmountToken === ""
                                     plain: true
                                     text: qsTr("폴더 열기")
                                     label: qsTr("%1 폴더 열기").arg(storageRow.modelData.label)
                                     onClicked: controls.openExternalStorage(storageRow.modelData)
+                                }
+                                ToolLabel {
+                                    theme: controls.theme
+                                    visible: storageRow.modelData.url !== "" && !storageRow.modelData.openToken
+                                    text: qsTr("장치 식별을 확인할 수 없습니다. 파일 관리자에서 폴더를 여세요.")
                                 }
                                 ActionButton {
                                     objectName: "externalStorageMount-" + storageRow.index

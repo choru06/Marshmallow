@@ -9,7 +9,12 @@ Dialog {
     required property var theme
     required property var host
     readonly property var dataSnapshot: host.resources
+    property bool liveRefresh: false
+    signal liveRequested(bool enabled)
+    readonly property var io: dataSnapshot.io || ({})
     readonly property var memory: dataSnapshot.memory || ({})
+    readonly property var swap: dataSnapshot.swap || ({})
+    property bool showCores: false
     readonly property var gpu: dataSnapshot.gpu || ({ status: "unavailable", devices: [] })
     readonly property var processGpu: dataSnapshot.processGpu || ({})
     readonly property var processNvidia: processGpu.nvidia || ({})
@@ -50,6 +55,7 @@ Dialog {
     }
     contentItem: ScrollView {
         id: scroll
+        objectName: "resourceScroll"
         contentWidth: availableWidth
         clip: true
 
@@ -62,23 +68,38 @@ Dialog {
                 Layout.fillWidth: true
                 text: panel.host.busy ? qsTr("조회 중… · 직전 측정값") : qsTr("호스트 전체 자원 · 조회 시점의 값")
             }
-            ResourceGraph {
-                objectName: "systemCpuGraph"
+            MallowSwitch {
                 theme: panel.theme
+                objectName: "resourceLiveRefresh"
                 Layout.fillWidth: true
-                samples: panel.host.resourceHistory
-                metric: "cpu"
-                metricName: qsTr("CPU 전체")
-                currentText: panel.percent(panel.dataSnapshot.cpuPercent)
+                text: qsTr("자동 갱신 · 2초")
+                checked: panel.liveRefresh
+                enabled: !panel.host.failed && !panel.host.stopPending
+                onToggled: panel.liveRequested(checked)
             }
-            ResourceGraph {
-                objectName: "systemMemoryGraph"
-                theme: panel.theme
+            GridLayout {
                 Layout.fillWidth: true
-                samples: panel.host.resourceHistory
-                metric: "memory"
-                metricName: qsTr("RAM")
-                currentText: panel.percent(panel.memory.percent)
+                columns: width >= 560 ? 2 : 1
+                columnSpacing: 8
+                rowSpacing: 6
+                ResourceGraph {
+                    objectName: "systemCpuGraph"
+                    theme: panel.theme
+                    Layout.fillWidth: true
+                    samples: panel.host.resourceHistory
+                    metric: "cpu"
+                    metricName: qsTr("CPU 전체")
+                    currentText: panel.percent(panel.dataSnapshot.cpuPercent)
+                }
+                ResourceGraph {
+                    objectName: "systemMemoryGraph"
+                    theme: panel.theme
+                    Layout.fillWidth: true
+                    samples: panel.host.resourceHistory
+                    metric: "memory"
+                    metricName: qsTr("RAM")
+                    currentText: panel.percent(panel.memory.percent)
+                }
             }
             MallowLabel {
                 theme: panel.theme
@@ -86,6 +107,74 @@ Dialog {
                 Layout.fillWidth: true
                 text: qsTr("RAM 사용 %1 / 전체 %2").arg(panel.memorySize(panel.memory.usedBytes))
                     .arg(panel.memorySize(panel.memory.totalBytes))
+            }
+            MallowLabel {
+                theme: panel.theme
+                Layout.fillWidth: true
+                text: panel.swap.totalBytes === 0 ? qsTr("스왑 없음") : qsTr("스왑 사용 %1 / 전체 %2 · %3").arg(panel.memorySize(panel.swap.usedBytes)).arg(panel.memorySize(panel.swap.totalBytes)).arg(panel.percent(panel.swap.percent))
+            }
+            MallowLabel {
+                theme: panel.theme
+                Layout.fillWidth: true
+                text: qsTr("평균 부하 (1 / 5 / 15분): %1").arg(panel.dataSnapshot.load ? panel.dataSnapshot.load.map(v => v.toFixed(2)).join(" / ") : qsTr("미확인"))
+            }
+            MallowButton {
+                theme: panel.theme
+                Layout.fillWidth: true
+                text: panel.showCores ? qsTr("논리 CPU 접기") : qsTr("논리 CPU %1개 보기").arg((panel.dataSnapshot.cores || []).length)
+                enabled: (panel.dataSnapshot.cores || []).length > 0
+                onClicked: panel.showCores = !panel.showCores
+            }
+            GridLayout {
+                Layout.fillWidth: true
+                columns: width >= 560 ? 4 : width >= 280 ? 2 : 1
+                visible: panel.showCores
+                Repeater {
+                    model: panel.showCores ? (panel.dataSnapshot.cores || []) : []
+                    delegate: ColumnLayout {
+                        required property var modelData
+                        Layout.fillWidth: true
+                        spacing: 2
+                        MallowLabel { theme: panel.theme; Layout.fillWidth: true; text: modelData.name.toUpperCase() + " · " + panel.percent(modelData.percent); font.pixelSize: panel.theme.caption }
+                        Rectangle {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 6
+                            radius: 3
+                            color: panel.theme.view
+                            Rectangle {
+                                height: parent.height
+                                width: typeof modelData.percent === "number" ? parent.width * Math.max(0, Math.min(1, modelData.percent/100)) : 0
+                                radius: 3
+                                color: panel.theme.accent
+                            }
+                        }
+                    }
+                }
+            }
+            ResourceIoPanel {
+                theme: panel.theme
+                Layout.fillWidth: true
+                snapshot: panel.io.disk || ({})
+                history: panel.host.resourceHistory
+                group: "disk"
+                label: qsTr("디스크 I/O")
+                firstName: qsTr("읽기")
+                secondName: qsTr("쓰기")
+            }
+            ResourceIoPanel {
+                theme: panel.theme
+                Layout.fillWidth: true
+                snapshot: panel.io.network || ({})
+                history: panel.host.resourceHistory
+                group: "network"
+                label: qsTr("네트워크")
+                firstName: qsTr("수신")
+                secondName: qsTr("송신")
+            }
+            MallowLabel {
+                theme: panel.theme
+                Layout.fillWidth: true
+                text: qsTr("장치별 전송량입니다. 파티션·가상 장치를 합산하지 않습니다. 첫 조회 또는 5초 초과 중단 시 미확인으로 표시합니다.")
             }
             MallowLabel {
                 theme: panel.theme

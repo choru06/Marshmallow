@@ -247,7 +247,7 @@ impl State {
                 .cards
                 .iter()
                 .find(|current| **current == card)
-                .map(|current| current.choice.clone())
+                .map(|current| (session.anchor.window.clone(), current.choice.clone()))
         });
         self.accept_assist_choice(selected);
     }
@@ -255,18 +255,19 @@ impl State {
     pub(crate) fn accept_snap_assist(&mut self) {
         let selected = self
             .valid_snap_assist()
-            .map(|session| session.selected.clone());
+            .map(|session| (session.anchor.window.clone(), session.selected.clone()));
         self.accept_assist_choice(selected);
     }
 
-    fn accept_assist_choice(&mut self, selected: Option<Suggestion<Window>>) {
+    fn accept_assist_choice(&mut self, choice: Option<(Window, Suggestion<Window>)>) {
         self.clear_snap_assist();
-        let Some(selected) = selected else {
+        let Some((anchor, selected)) = choice else {
             return;
         };
         // The shared snap path records the original floating geometry.
-        self.apply_snap(&selected.window, selected.side, None);
-        if self.is_snapped(&selected.window) {
+        if self.apply_snap(&selected.window, selected.side, None) {
+            self.snap_groups
+                .link(self.stack.active_workspace(), &anchor, &selected.window);
             self.activate_window(&selected.window);
             self.refresh_workspace_pointer();
         }

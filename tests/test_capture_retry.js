@@ -9,14 +9,14 @@ const source = fs.readFileSync(path.join(__dirname, "../companion-shell/CaptureS
 // boundaries replaced. Qt binding and input tests live in test_capture_qml.py.
 function fixture() {
     const timer = () => ({running:false, interval:0, start(){this.running=true;}, stop(){this.running=false;}, restart(){this.running=true;}});
-    const worker = {running:false}, opener = {running:false, editSource:null};
-    const state = {available:true, standaloneMode:true, portalMode:false,
+    const worker = {running:false, kills:[], signal(number){this.kills.push(number);}}, opener = {running:false, editSource:null};
+    const state = {available:true, sessionAllowed:true, standaloneMode:true, portalMode:false,
         mode:"full", delaySeconds:0, includePointer:false, outputName:"DP-1", captureOutput:"",
         phase:"idle", opening:false, serial:0, remainingSeconds:0, statusText:"", errorMessage:"",
-        scheduledAt:0, cancelRequested:false, timedOut:false, activeRequest:null, failedRequest:null,
+        scheduledAt:0, lastClockAt:0, cancelRequested:false, timedOut:false, activeRequest:null, failedRequest:null,
         recentCaptures:[], surfaces:[], worker, opener, helper:"capture.py", busyMessage:"busy",
         hideRequested(){}, completed(){}, countdown:timer(), settle:timer(), preparationDeadline:timer(),
-        launchCheck:timer(), deadline:timer(), openLaunchCheck:timer(), openDeadline:timer(),
+        launchCheck:timer(), deadline:timer(), cancellation:timer(), openLaunchCheck:timer(), openDeadline:timer(),
         Format:{validCaptureDelay: n => Number.isInteger(n) && n >= 0 && n <= 60},
         History:{remember:(rows,value)=>[value,...rows],find:(rows,key)=>rows.find(row=>row.path===key)},
         Quickshell:{clipboardText:""}
@@ -70,4 +70,77 @@ test("backend change before dispatch fails without running another capture mode"
     const f=fixture();f.start();f.state.portalMode=true;f.state.prepareCapture(true);f.state.beginCapture();
     assert.equal(f.worker.running,false);assert.equal(f.state.phase,"idle");
     assert.equal(f.state.canRetry("current",3,true,"DP-1"),false);
+});
+
+test("an overdue delayed capture never starts after the event loop resumes",()=>{
+    const f=fixture();f.start("full",3,false);
+    f.state.scheduledAt=Date.now()-120000;
+    f.state.prepareCapture(true);
+    f.state.beginCapture();
+    assert.equal(f.worker.running,false);
+    assert.equal(f.state.phase,"idle");
+    assert.equal(f.state.canRetry("full",3,false,"DP-1"),true);
+    assert.equal(f.state.countdown.running,false);
+});
+test("a capture that becomes stale during surface preparation is not dispatched",()=>{
+    const f=fixture();f.start("full",0,false);
+    assert.equal(f.state.phase,"settling");
+    f.state.scheduledAt=Date.now()-120000;
+    f.state.beginCapture();
+    assert.equal(f.worker.running,false);
+    assert.equal(f.state.phase,"idle");
+    assert.equal(f.state.preparationDeadline.running,false);
+});
+test("waiting display also retires an expired request without a late timer callback",()=>{
+    const f=fixture();f.start("full",5,false);
+    f.state.tickWaiting(f.state.scheduledAt+2001);
+    assert.equal(f.state.phase,"idle");
+    assert.equal(f.state.countdown.running,false);
+    assert.equal(f.worker.running,false);
+});
+test("clock rollback rejects a waiting request, small corrections do not grow the countdown",()=>{
+    const f=fixture();f.start("full",5,false);
+    const at=f.state.lastClockAt;
+    f.state.tickWaiting(at+2000);
+    assert.equal(f.state.remainingSeconds,3);
+    f.state.tickWaiting(at+1500);
+    assert.equal(f.state.remainingSeconds,3);
+    f.state.tickWaiting(at-2000);
+    assert.equal(f.state.phase,"idle");
+    assert.equal(f.worker.running,false);
+});
+test("locking or deactivating a session retires waiting and settling requests",()=>{
+    for(const delay of [0,3]){
+        const f=fixture();f.start("full",delay,false);
+        f.state.sessionAllowed=false;
+        f.state.revokeCapture();
+        assert.equal(f.state.phase,"idle");
+        assert.equal(f.state.canRetry("full",delay,false,"DP-1"),false);
+        assert.equal(f.state.startForOutput("full",0,false,"DP-1"),false);
+        f.state.sessionAllowed=true;
+        f.state.prepareCapture(true);f.state.beginCapture();
+        assert.equal(f.worker.running,false);
+        assert.equal(f.state.canRetry("full",delay,false,"DP-1"),true);
+        assert.equal(f.state.retryFailed("full",delay,false,"DP-1"),true);
+        if(delay)f.state.prepareCapture(true);
+        f.state.beginCapture();
+        assert.equal(f.worker.running,true);
+    }
+});
+test("session policy is rechecked at both dispatch boundaries",()=>{
+    for(const delay of [0,3]){
+        const f=fixture();f.start("full",delay,false);
+        f.state.sessionAllowed=false;
+        if(delay)f.state.prepareCapture(true);
+        f.state.beginCapture();
+        assert.equal(f.worker.running,false);
+        assert.equal(f.state.phase,"idle");
+    }
+});
+test("revocation during an active capture requests normal helper cancellation",()=>{
+    const f=fixture();f.start("full",0,false);f.state.beginCapture();
+    assert.equal(f.worker.running,true);
+    f.state.sessionAllowed=false;f.state.revokeCapture();
+    assert.equal(f.state.phase,"cancelling");
+    assert.deepEqual(f.worker.kills,[15]);
 });

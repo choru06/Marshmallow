@@ -189,6 +189,33 @@ class RecoveryQmlTests(unittest.TestCase):
         self.assertEqual(json.loads(self.settings.read_text()), {'schemaVersion': 5, 'flavour': 'Mint', 'memo': 'private'})
         self.assertEqual(self.warnings, [])
 
+    def test_snapshot_chooser_label_tracks_selection_and_refresh(self):
+        chooser = self.item('snapshotChooser')
+        placeholder = '복원할 시점 선택'
+        self.assertEqual(chooser.property('displayText'), placeholder)
+        self.host.createSnapshot()
+        self.wait_snapshot()
+        self.host.refreshSnapshots()
+        self.wait_snapshot()
+        self.app.processEvents()
+        self.assertEqual(chooser.property('count'), 1)
+        self.assertEqual(chooser.property('displayText'), placeholder)
+        self.host.selectSnapshot(0)
+        self.app.processEvents()
+        self.assertEqual(chooser.property('displayText'), self.host.snapshotRows[0]['label'])
+        self.host.selectSnapshot(99)
+        self.app.processEvents()
+        self.assertEqual(chooser.property('displayText'), placeholder)
+        self.host.selectSnapshot(0)
+        self.host.refreshSnapshots()
+        self.app.processEvents()
+        self.assertEqual(chooser.property('displayText'), placeholder)
+        self.wait_snapshot()
+        self.app.processEvents()
+        self.assertEqual(self.host.snapshotIndex, -1)
+        self.assertEqual(chooser.property('displayText'), placeholder)
+        self.assertEqual(self.warnings, [])
+
     def test_active_session_revokes_preview(self):
         self.host.createSnapshot()
         self.wait_snapshot()

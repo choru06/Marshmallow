@@ -2,7 +2,7 @@
 pragma Singleton
 import QtQuick
 import Quickshell
-import Quickshell.Io
+import ".." as Shell
 
 Scope {
     id: icons
@@ -67,7 +67,7 @@ Scope {
         overrideReload.stop();
         if (labScan.running) { overrideRefreshPending = true; return; }
         overrideRefreshPending = false;
-        labScan.running = true;
+        labScan.start(["python3", Quickshell.shellPath("../apps/lab/cli.py"), "--request", '{"op":"overrides"}']);
     }
     function queueCatalogRefresh() {
         refreshPending = true;
@@ -77,7 +77,7 @@ Scope {
     function flushOriginals() {
         if (!refreshPending || scan.running) return;
         refreshPending = false;
-        scan.running = true;
+        startOriginals();
     }
     function resumeOriginals() {
         if (refreshPending && !scan.running && !reload.running) reload.start();
@@ -85,37 +85,42 @@ Scope {
     function resumeOverrides() {
         if (overrideRefreshPending && !labScan.running) refreshOverrides();
     }
-    Process {
+    function startOriginals() {
+        scan.start(["python3", Quickshell.shellPath("app-icons/originals.py"), "--bridge-reply"]);
+    }
+    function mapValue(value) {
+        return value !== null && typeof value === "object" && !Array.isArray(value);
+    }
+    function acceptOriginals(result) {
+        if (result.ok === true && mapValue(result.value)) originals = result.value;
+    }
+    function acceptOverrides(result) {
+        if (result.ok === true && mapValue(result.icons) && mapValue(result.profiles)) {
+            overrides = result.icons;
+            profiles = result.profiles;
+        }
+    }
+    // Share the existing EOF/exit/deadline transaction. A failed scan must
+    // not publish partial output or erase the last confirmed catalogue.
+    Shell.BridgeProcess {
         id: labScan
         objectName: "appIconOverrideScan"
-        command: ["python3", Quickshell.shellPath("../apps/lab/cli.py"), "--request", '{"op":"overrides"}']
-        running: true
-        stdout: StdioCollector {
-            onStreamFinished: {
-                try {
-                    const result = JSON.parse(text);
-                    if (result.ok && result.icons && result.profiles) {
-                        icons.overrides = result.icons;
-                        icons.profiles = result.profiles;
-                    }
-                } catch (_) {}
-            }
+        onFinished: result => {
+            icons.acceptOverrides(result);
+            if (icons.overrideRefreshPending) Qt.callLater(icons.resumeOverrides);
         }
-        onExited: if (icons.overrideRefreshPending) Qt.callLater(icons.resumeOverrides)
     }
-
-    Process {
+    Shell.BridgeProcess {
         id: scan
         objectName: "appIconOriginalScan"
-        command: ["python3", Quickshell.shellPath("app-icons/originals.py")]
-        running: true
-        stdout: StdioCollector {
-            onStreamFinished: {
-                try { icons.originals = JSON.parse(text); }
-                catch (_) { icons.originals = ({}); }
-            }
+        onFinished: result => {
+            icons.acceptOriginals(result);
+            if (icons.refreshPending) Qt.callLater(icons.resumeOriginals);
         }
-        onExited: if (icons.refreshPending) Qt.callLater(icons.resumeOriginals)
+    }
+    Component.onCompleted: {
+        startOriginals();
+        refreshOverrides();
     }
     Connections {
         target: DesktopEntries

@@ -18,6 +18,8 @@ UINT = struct.Struct("=I")
 HEADER = struct.Struct("=II")
 PROTOCOL = b"ext_session_lock_manager_v1"
 PROBE_TIMEOUT = 2
+# A registry is normally tiny. Bound total work independently of wall time.
+MAX_MESSAGES = 8192
 PAM_DIRECTORY = "/etc/pam.d"
 # Same order as StandaloneLogic.lockPamServices.
 PAM_SERVICES = ("swaylock", "login")
@@ -36,6 +38,7 @@ def remaining_time(deadline):
 
 def messages(connection, deadline):
     buffer = bytearray()
+    received = 0
     while True:
         connection.settimeout(remaining_time(deadline))
         chunk = connection.recv(65536)
@@ -50,6 +53,9 @@ def messages(connection, deadline):
                 raise ValueError("Malformed Wayland message")
             if len(buffer) < length:
                 break
+            received += 1
+            if received > MAX_MESSAGES:
+                raise ValueError("Wayland registry message limit exceeded")
             payload = bytes(buffer[HEADER.size:length])
             del buffer[:length]
             yield sender, opcode, payload
@@ -64,7 +70,10 @@ def registry_global(payload):
     if (length < 2 or len(payload) != version_offset + UINT.size
             or payload[8 + length - 1] != 0 or UINT.unpack_from(payload, version_offset)[0] == 0):
         raise ValueError("Malformed registry global")
-    return name, bytes(payload[8:8 + length - 1])
+    interface = bytes(payload[8:8 + length - 1])
+    if b"\0" in interface:
+        raise ValueError("Malformed registry interface")
+    return name, interface
 
 
 def session_lock_advertised(connection, *, deadline=None):
@@ -75,22 +84,27 @@ def session_lock_advertised(connection, *, deadline=None):
     request(connection, 1, 1, UINT.pack(2))  # wl_display.get_registry -> 2
     connection.settimeout(remaining_time(deadline))
     request(connection, 1, 0, UINT.pack(3))  # wl_display.sync -> callback 3
-    found = set()
+    # Registry names are unique among currently advertised globals. A
+    # duplicate announcement without a removal is contradictory. Track all
+    # active names, not only lock managers, so stale support cannot survive.
+    active = {}
     for sender, opcode, payload in messages(connection, deadline):
         if sender == 1 and opcode == 0:  # wl_display.error
             raise ValueError("Wayland protocol error")
         if sender == 2 and opcode == 0:  # wl_registry.global
             name, interface = registry_global(payload)
-            if interface == PROTOCOL:
-                found.add(name)
+            if name in active:
+                raise ValueError("Duplicate registry global")
+            active[name] = interface == PROTOCOL
         elif sender == 2 and opcode == 1:  # wl_registry.global_remove
             if len(payload) != UINT.size:
                 raise ValueError("Malformed registry removal")
-            found.discard(UINT.unpack(payload)[0])
+            active.pop(UINT.unpack(payload)[0], None)
         elif sender == 3 and opcode == 0:  # wl_callback.done: every global was sent
             if len(payload) != UINT.size:
                 raise ValueError("Malformed sync callback")
-            return bool(found)
+            remaining_time(deadline)
+            return any(active.values())
     return False
 
 

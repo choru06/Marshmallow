@@ -305,6 +305,11 @@ impl State {
             if binding.action == Action::ToggleDesktop && !state.can_toggle_desktop() {
                 return FilterResult::Forward;
             }
+            if let Action::SnapGroup(action) = &binding.action {
+                if !state.can_snap_group_action(*action) {
+                    return FilterResult::Forward;
+                }
+            }
             if binding.action == Action::SnapAssistNext && !state.can_offer_snap_assist() {
                 return FilterResult::Forward;
             }
@@ -436,6 +441,7 @@ impl State {
             Action::SnapAssistNext => self.next_snap_assist(),
             Action::SnapAssistAccept => self.accept_snap_assist(),
             Action::SnapAssistCancel => self.clear_snap_assist(),
+            Action::SnapGroup(action) => self.snap_group_action(action),
             Action::PlaceFloating(anchor) => self.place_focused_floating(anchor),
             action @ (Action::NudgeFloating { .. } | Action::PresetFloating(_)) => self.apply_keyboard_geometry(action),
             Action::ArrangeWindows(layout) => self.arrange_windows(layout),
