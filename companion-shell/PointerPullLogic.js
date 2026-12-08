@@ -26,3 +26,33 @@ function followOffset(anchorX, anchorY, dx, dy, limit) {
     return boundedOffset(anchor.x * (1 - weight) + (dx / length) * cap * weight,
         anchor.y * (1 - weight) + (dy / length) * cap * weight, cap);
 }
+
+
+// Paint-only sugar skin. A contact near an edge compresses that edge into
+// shade and exposes the opposite edge to diffuse light. Centre/keyboard
+// contacts retain the original gravity-lit rim. No new clock or hit geometry.
+function contactRimPose(x, y, pressure, hover, gloss, texture) {
+    function unit(value, fallback) {
+        return Number.isFinite(value) ? Math.max(0, Math.min(1, value)) : fallback;
+    }
+    function ease(value) {
+        return value * value * (3 - 2 * value);
+    }
+    var p = unit(pressure, 0), h = unit(hover, 0);
+    var g = unit(gloss, 0), t = unit(texture, 0);
+    var dx = 2 * unit(x, 0.5) - 1, dy = 2 * unit(y, 0.5) - 1;
+    // Only a bottom contact reverses the default vertical light direction.
+    // A smooth, limited crossfade avoids a hard seam at the centre.
+    var bottom = 0.8 * ease(Math.max(0, dy));
+    var side = ease(Math.abs(dx)) * p;
+    return {
+        topLight: g * (0.45 * h + 0.42 * p * bottom),
+        topShade: t * 0.32 * p * (1 - bottom),
+        bottomLight: g * 0.42 * p * (1 - bottom),
+        bottomShade: t * (0.20 * h + 0.32 * p * bottom),
+        leftLight: dx > 0 ? g * 0.26 * side : 0,
+        leftShade: dx < 0 ? t * 0.24 * side : 0,
+        rightLight: dx < 0 ? g * 0.26 * side : 0,
+        rightShade: dx > 0 ? t * 0.24 * side : 0
+    };
+}
