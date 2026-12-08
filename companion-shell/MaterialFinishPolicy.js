@@ -11,11 +11,12 @@ function glass(quality, highContrast, reduceTransparency, preserve, alpha) {
     return allowed(quality, highContrast, preserve, alpha)
         && reduceTransparency !== true && alpha < 1;
 }
-function raster(quality, highContrast, preserve, alpha, material, gloss, texture,
-                decoration, ornaments, effects, strength, width, height) {
-    if (!allowed(quality, highContrast, preserve, alpha) || !(width > 0 && height > 0)) return false;
+// Keep a selected recipe's Canvas alive across strength edits. Qt's Canvas
+// has an asynchronous backing store; clearing a disabled channel while the
+// item is visible is safer than hiding/revealing it on every slider update.
+function raster(quality, highContrast, preserve, alpha, material, decoration, effects) {
+    if (!allowed(quality, highContrast, preserve, alpha)) return false;
     const base = ["pudding","glass","jelly","marshmallow","porcelain","paper","honey",
-        "sorbet","knit","sticker","pearl"].includes(material) && (gloss > 0 || texture > 0);
-    const ornament = width >= 100 && height >= 72 && decoration !== "none" && ornaments > 0;
-    return base || ornament || (effects > 0 && strength > 0);
+        "sorbet","knit","sticker","pearl"].includes(material);
+    return base || decoration !== "none" || effects > 0;
 }

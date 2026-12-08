@@ -93,7 +93,6 @@ Rectangle {
         // Fallbacks are Config's defaults (SettingsSchema).
         ornaments: surface.setting(surface.decorationStrengthOverride, "decorationStrength", 40) / 100
         visible: FinishPolicy.raster(surface.finishQuality, surface.theme.highContrast, surface.preserveContentColor,
-            surface.color.a, material, gloss, texture, decoration, ornaments, effectLayers.length, effectStrength,
-            surface.width, surface.height)
+            surface.color.a, material, decoration, effectLayers.length)
     }
 }

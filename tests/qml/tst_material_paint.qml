@@ -38,6 +38,7 @@ Item {
         function test_finish_policy_is_live_and_noop_recipes_do_not_paint() {
             const surface = make();
             const finish = findChild(surface, "materialFinish");
+            surface.materialOverride = "milk";
             surface.glossOverride = 0;
             surface.textureOverride = 0;
             surface.decorationOverride = "none";
@@ -47,6 +48,7 @@ Item {
             surface.width += 50;
             wait(100);
             compare(finish.width, oldWidth);
+            surface.materialOverride = "marshmallow";
             surface.glossOverride = 60;
             tryCompare(finish, "visible", true);
             tryCompare(finish, "width", surface.width);
