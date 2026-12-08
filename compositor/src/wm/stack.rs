@@ -14,11 +14,25 @@ struct Entry<T> {
 /// Numbered workspaces are available on demand; no windows are persisted.
 pub const WORKSPACE_COUNT: u8 = 9;
 
+/// Resolve navigation against the live stack, not stale shell state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkspaceTarget {
+    Number(u8),
+    Previous,
+    Next,
+    Last,
+    PreviousOccupied,
+    NextOccupied,
+    NextEmpty,
+}
+
 /// Bottom-to-top list of windows. The last visible entry is the topmost one.
 #[derive(Debug, Clone)]
 pub struct Stack<T> {
     entries: Vec<Entry<T>>,
     active_workspace: u8,
+    /// Last successfully departed workspace, including empty ones.
+    previous_workspace: Option<u8>,
     /// Minimized windows, most recently minimized last.
     minimize_order: Vec<T>,
     /// Windows hidden by the last show-desktop action, bottom to top.
@@ -39,6 +53,7 @@ impl<T> Default for Stack<T> {
         Self {
             entries: Vec::new(),
             active_workspace: 1,
+            previous_workspace: None,
             minimize_order: Vec::new(),
             desktop_hidden: Vec::new(),
             isolation_hidden: Vec::new(),
@@ -70,11 +85,40 @@ impl<T: Clone + PartialEq> Stack<T> {
         })
     }
 
+    /// Numeric navigation wraps. Occupied means any mapped toplevel,
+    /// including minimized ones and those temporarily hidden by show desktop.
+    /// The active workspace is never returned.
+    pub fn resolve_workspace(&self, target: WorkspaceTarget) -> Option<u8> {
+        use WorkspaceTarget::*;
+        let current = self.active_workspace;
+        let offset = |distance: u8, reverse: bool| {
+            let delta = if reverse { WORKSPACE_COUNT - distance } else { distance };
+            (current - 1 + delta) % WORKSPACE_COUNT + 1
+        };
+        match target {
+            Number(number) => ((1..=WORKSPACE_COUNT).contains(&number) && number != current).then_some(number),
+            Previous => Some(offset(1, true)),
+            Next => Some(offset(1, false)),
+            Last => self.previous_workspace.filter(|number| *number != current),
+            PreviousOccupied | NextOccupied | NextEmpty => {
+                let mut occupied = [false; WORKSPACE_COUNT as usize + 1];
+                for entry in &self.entries {
+                    occupied[usize::from(entry.workspace)] = true;
+                }
+                let reverse = target == PreviousOccupied;
+                let want_occupied = target != NextEmpty;
+                (1..WORKSPACE_COUNT).map(|distance| offset(distance, reverse))
+                    .find(|number| occupied[usize::from(*number)] == want_occupied)
+            }
+        }
+    }
+
     /// Switching never changes the minimized state or z-order of any entry.
     pub fn switch_workspace(&mut self, workspace: u8) -> bool {
         if !(1..=WORKSPACE_COUNT).contains(&workspace) || workspace == self.active_workspace {
             return false;
         }
+        self.previous_workspace = Some(self.active_workspace);
         self.active_workspace = workspace;
         true
     }
@@ -658,6 +702,77 @@ mod tests {
         assert_eq!(stack.toggle_desktop(), DesktopChange::Hidden(vec![1]));
     }
 
+
+    #[test]
+    fn workspace_history_only_records_successful_switches_and_toggles() {
+        use super::WorkspaceTarget::*;
+        let mut stack = stack_of(&[1]);
+        assert_eq!(stack.resolve_workspace(Last), None);
+        assert!(stack.switch_workspace(5));
+        assert!(!stack.switch_workspace(5));
+        assert!(!stack.switch_workspace(0));
+        assert!(!stack.switch_workspace(10));
+        assert_eq!(stack.resolve_workspace(Last), Some(1));
+        assert!(stack.switch_workspace(1));
+        assert_eq!(stack.resolve_workspace(Last), Some(5));
+        assert!(stack.switch_workspace(9));
+        assert_eq!(stack.resolve_workspace(Last), Some(1));
+    }
+
+    #[test]
+    fn workspace_neighbors_wrap_and_never_select_current() {
+        use super::WorkspaceTarget::*;
+        let mut stack = stack_of(&[]);
+        assert_eq!(stack.resolve_workspace(Previous), Some(9));
+        assert_eq!(stack.resolve_workspace(Next), Some(2));
+        assert_eq!(stack.resolve_workspace(Number(1)), None);
+        assert_eq!(stack.resolve_workspace(Number(0)), None);
+        assert_eq!(stack.resolve_workspace(Number(10)), None);
+        assert!(stack.switch_workspace(9));
+        assert_eq!(stack.resolve_workspace(Next), Some(1));
+        assert_eq!(stack.resolve_workspace(Previous), Some(8));
+    }
+
+    #[test]
+    fn occupied_navigation_includes_minimized_windows_and_skips_empty_spaces() {
+        use super::WorkspaceTarget::*;
+        let mut stack = stack_of(&[1]);
+        assert_eq!(stack.resolve_workspace(NextOccupied), None);
+        assert!(stack.switch_workspace(4));
+        stack.push(4);
+        assert!(stack.minimize(&4));
+        assert!(stack.switch_workspace(7));
+        stack.push(7);
+        assert!(stack.switch_workspace(1));
+        assert_eq!(stack.resolve_workspace(NextOccupied), Some(4));
+        assert_eq!(stack.resolve_workspace(PreviousOccupied), Some(7));
+        assert!(stack.remove(&4));
+        assert_eq!(stack.resolve_workspace(NextOccupied), Some(7));
+        assert!(stack.move_to_workspace(&7, 2));
+        assert_eq!(stack.resolve_workspace(NextOccupied), Some(2));
+    }
+
+    #[test]
+    fn empty_workspace_search_respects_minimized_and_show_desktop_windows() {
+        use super::WorkspaceTarget::*;
+        let mut stack = stack_of(&[1]);
+        stack.switch_workspace(2);
+        stack.push(2);
+        stack.toggle_desktop();
+        stack.switch_workspace(3);
+        stack.push(3);
+        stack.minimize(&3);
+        stack.switch_workspace(1);
+        assert_eq!(stack.resolve_workspace(NextEmpty), Some(4));
+        for ws in 4..=9 {
+            stack.switch_workspace(ws);
+            stack.push(u32::from(ws));
+        }
+        stack.switch_workspace(1);
+        assert_eq!(stack.resolve_workspace(NextEmpty), None);
+        assert!(stack.remove(&9));
+        assert_eq!(stack.resolve_workspace(NextEmpty), Some(9));
+    }
 
     #[test]
     fn isolation_restores_only_the_windows_it_hid_without_raising_them() {

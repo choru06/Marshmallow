@@ -419,6 +419,40 @@ Overview, 입력 grab, 터치 접촉, 단축키 억제 중에도 실행하지 �
 `arrange-main-left`, `arrange-main-right`, `restore-arranged-windows`로 키를
 재지정할 수 있습니다.
 
+## 빠른 작업 공간 탐색과 창 이동
+
+번호를 기억하거나 Overview를 열지 않고도 작업 공간을 순환하고, 직전
+작업으로 복귀하거나 새 작업을 위한 빈 공간을 찾을 수 있습니다.
+
+| 단축키 | 동작 |
+| --- | --- |
+| Super+Page Up / Page Down | 이전 / 다음 번호 (1↔9 순환) |
+| Super+Alt+Page Up / Page Down | 창이 있는 이전 / 다음 공간 |
+| Super+grave (백틱) | 직전에 떠난 공간으로 돌아가기 |
+| Super+Alt+N | 다음 빈 공간 찾기 |
+| Super+Shift+Page Up / Page Down | 현재 창을 이전 / 다음 공간으로 옮기고 함께 이동 |
+| Super+Ctrl+Shift+1..9 | 현재 창을 지정 번호로 옮기고 함께 이동 |
+
+창이 있는 공간은 최소화되었거나 바탕 화면 표시로 숨긴 창도 포함합니다.
+빈 공간 탐색은 실제 창이 하나도 없는 공간만 찾으며, 조건에 맞는 다른
+공간이 없으면 키를 클라이언트에 전달합니다. 마지막 공간은 성공한 실제
+전환만 기록하며 두 공간을 반복해서 왕복할 수 있습니다. 세션 재시작 시
+기록은 초기화됩니다.
+
+함께 이동할 때는 현재 창 하나의 작업 공간 소속을 먼저 변경하고, 이전
+공간의 매핑을 내린 후 대상 공간을 한 번에 표시합니다. 이전 공간에 남은
+창으로 잠시 포커스가 넘어가지 않도록 중간 활성화는 하지 않습니다.
+기존 출력 보정, 레이어 포커스 정책 및 크기·스냅 상태 보존 경로를 재사용합니다.
+기존 Super+Shift+1..9는 창만 옮기고 현재 공간에 남는 동작 그대로입니다.
+다른 공간의 최소화 창을 자동 복원하지 않습니다.
+
+잠금, Overview, 키보드 단축키 억제, 레이어 포커스, 입력 grab 중에는
+새 명령을 실행하지 않으며, 함께 이동은 포커스된 일반 toplevel이 필요합니다.
+`[[binding]]`의 액션 이름은 `workspace-previous`, `workspace-next`,
+`workspace-last`, `workspace-previous-occupied`, `workspace-next-occupied`,
+`workspace-next-empty`, `move-follow-previous`, `move-follow-next`,
+`move-follow-workspace-1`부터 `move-follow-workspace-9`입니다.
+
 ## 집중 모드: 현재 창만 남기기
 
 **Super+Alt+M**을 누르면 현재 포커스된 창은 그대로 두고 현재 작업 공간의
