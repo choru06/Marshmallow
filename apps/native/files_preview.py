@@ -92,10 +92,12 @@ def read_exact(fd, count, *, offset=None, cancelled=None):
     remaining = count
     while remaining:
         check_preview_cancel(cancelled)
+        # A complete first read can be returned directly. After a short
+        # read, or when checking cancellation, request at most one chunk.
+        read_size = min(remaining, 65536) if cancelled is not None or chunks else remaining
         if offset is None:
-            chunk = os.read(fd, min(remaining, 65536))
+            chunk = os.read(fd, read_size)
         else:
-            read_size = min(remaining, 65536) if cancelled is not None else remaining
             chunk = os.pread(fd, read_size, offset + (count - remaining))
         if not chunk:
             raise ValueError('file ended before expected read boundary')
