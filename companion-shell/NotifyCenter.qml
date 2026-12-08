@@ -91,12 +91,17 @@ Scope {
     }
     function pruneHistory() {
         const live = server.trackedNotifications.values.slice();
-        popups = popups.filter(note => live.includes(note));
+        const retainedPopups = popups.filter(note => live.includes(note));
+        if (retainedPopups.length !== popups.length) popups = retainedPopups;
         for (const note of Policy.expiredHistory(live, popups, historyLimit, NotificationUrgency.Critical, arrivalOrder))
             note.expire();
-        arrived = Policy.retainedTimes(server.trackedNotifications.values, arrived);
-        arrivalOrder = Policy.retainedTimes(server.trackedNotifications.values, arrivalOrder);
-        readOrder = Policy.retainedTimes(list, readOrder);
+        // Expiry can synchronously change trackedNotifications; read again.
+        const nextArrived = Policy.retainedTimes(server.trackedNotifications.values, arrived);
+        if (nextArrived !== arrived) arrived = nextArrived;
+        const nextOrder = Policy.retainedTimes(server.trackedNotifications.values, arrivalOrder);
+        if (nextOrder !== arrivalOrder) arrivalOrder = nextOrder;
+        const nextRead = Policy.retainedTimes(list, readOrder);
+        if (nextRead !== readOrder) readOrder = nextRead;
     }
     function age(note, now) {
         const since = arrived[note.id];
