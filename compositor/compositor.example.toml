@@ -18,6 +18,9 @@ autostart = [
 # Ctrl+M: minimize/restore selected window; Ctrl+Q twice within 4s: request graceful close; Esc cancels confirmation.
 # Super+Left/Right snap to a half; Super+Down restores floating geometry.
 # Super+Ctrl+C centers a floating window without resizing it.
+# Super+Alt+F5/F6/F7: arrange visible windows in grid/columns/rows.
+# Super+Alt+F8/F9: focused window in left/right 60%, others stacked.
+# Super+Alt+F10: restore only the batch-arranged visible windows.
 # Super+Alt+Up/Down snap to the top/bottom half, on any output.
 # Super+Shift+Left/Right snap to the top corners; Super+Ctrl+Left/Right bottom corners.
 # Super+1..9 switch workspace; Super+Shift+1..9 move focused window without following.

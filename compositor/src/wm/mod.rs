@@ -6,6 +6,7 @@
 
 pub mod focus;
 pub mod geometry;
+pub mod batch_layout;
 pub mod stack;
 
 pub mod snap_assist;

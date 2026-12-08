@@ -21,7 +21,7 @@ use smithay::input::keyboard::{
     Keysym, ModifiersState,
 };
 
-use crate::wm::{geometry::{FloatingAnchor, SnapSide, SnapZone}, stack::WORKSPACE_COUNT};
+use crate::wm::{batch_layout::BatchLayout, geometry::{FloatingAnchor, SnapSide, SnapZone}, stack::WORKSPACE_COUNT};
 
 const MAX_ZONE_PROFILE_BYTES: usize = 8192;
 
@@ -55,6 +55,8 @@ pub enum Action {
     SnapAssistCancel,
     RestoreFloating,
     PlaceFloating(FloatingAnchor),
+    ArrangeWindows(BatchLayout),
+    RestoreArrangedWindows,
     SwitchWorkspace(u8),
     MoveToWorkspace(u8),
 }
@@ -452,6 +454,12 @@ fn parse_binding(raw: &RawBinding, zones: &BTreeMap<String, SnapZone>) -> Result
         "place-floating-top-right" => Action::PlaceFloating(FloatingAnchor::TopRight),
         "place-floating-left" => Action::PlaceFloating(FloatingAnchor::Left),
         "place-floating-center" => Action::PlaceFloating(FloatingAnchor::Center),
+        "arrange-grid" => Action::ArrangeWindows(BatchLayout::Grid),
+        "arrange-columns" => Action::ArrangeWindows(BatchLayout::Columns),
+        "arrange-rows" => Action::ArrangeWindows(BatchLayout::Rows),
+        "arrange-main-left" => Action::ArrangeWindows(BatchLayout::MainLeft),
+        "arrange-main-right" => Action::ArrangeWindows(BatchLayout::MainRight),
+        "restore-arranged-windows" => Action::RestoreArrangedWindows,
         "place-floating-right" => Action::PlaceFloating(FloatingAnchor::Right),
         "place-floating-bottom-left" => Action::PlaceFloating(FloatingAnchor::BottomLeft),
         "place-floating-bottom" => Action::PlaceFloating(FloatingAnchor::Bottom),
@@ -564,6 +572,12 @@ fn default_bindings() -> Vec<Binding> {
         ("Super+Alt+Return", Action::SnapAssistAccept),
         ("Super+Alt+Escape", Action::SnapAssistCancel),
         ("Super+Ctrl+C", Action::PlaceFloating(FloatingAnchor::Center)),
+        ("Super+Alt+F5", Action::ArrangeWindows(BatchLayout::Grid)),
+        ("Super+Alt+F6", Action::ArrangeWindows(BatchLayout::Columns)),
+        ("Super+Alt+F7", Action::ArrangeWindows(BatchLayout::Rows)),
+        ("Super+Alt+F8", Action::ArrangeWindows(BatchLayout::MainLeft)),
+        ("Super+Alt+F9", Action::ArrangeWindows(BatchLayout::MainRight)),
+        ("Super+Alt+F10", Action::RestoreArrangedWindows),
     ];
     let mut bindings: Vec<_> = table
         .into_iter()
@@ -822,6 +836,23 @@ mod tests {
         let overridden = parse("[[binding]]\nkeys = \"Super+Ctrl+C\"\naction = \"close\"").unwrap();
         assert_eq!(action_for(&overridden, "Super+Ctrl+C"), Some(Action::CloseWindow));
         assert!(parse("[[binding]]\nkeys = \"Alt+F1\"\naction = \"place-floating-unknown\"").is_err());
+    }
+
+    #[test]
+    fn batch_arrangement_bindings_can_be_reassigned_and_disabled() {
+        for (key, name, action) in [
+            ("Super+Alt+F5", "arrange-grid", Action::ArrangeWindows(BatchLayout::Grid)),
+            ("Super+Alt+F6", "arrange-columns", Action::ArrangeWindows(BatchLayout::Columns)),
+            ("Super+Alt+F7", "arrange-rows", Action::ArrangeWindows(BatchLayout::Rows)),
+            ("Super+Alt+F8", "arrange-main-left", Action::ArrangeWindows(BatchLayout::MainLeft)),
+            ("Super+Alt+F9", "arrange-main-right", Action::ArrangeWindows(BatchLayout::MainRight)),
+            ("Super+Alt+F10", "restore-arranged-windows", Action::RestoreArrangedWindows),
+        ] {
+            assert_eq!(action_for(&Config::default(), key), Some(action.clone()));
+            let custom = parse(&format!("default_bindings = false\n[[binding]]\nkeys = \"Alt+F1\"\naction = \"{name}\"")).unwrap();
+            assert_eq!(action_for(&custom, "Alt+F1"), Some(action));
+            assert_eq!(action_for(&custom, key), None);
+        }
     }
 
     #[test]
