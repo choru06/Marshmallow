@@ -108,6 +108,20 @@ with socket.socket(fileno=int(sys.argv[1])) as server:
             with self.assertRaises(ValueError):
                 qmp.action("human-monitor-command")
 
+    def test_mixed_event_reply_invalidates_channel(self):
+        for mixed in ({"event": "STOP", "return": {}},
+                      {"event": "STOP", "id": 2, "return": {"status": "running", "running": True}},
+                      {"event": None}, {"event": "STOP", "error": {}}):
+            with self.subTest(mixed=mixed):
+                def handle(peer, receive, reply):
+                    req = receive()
+                    peer.sendall(json.dumps(mixed).encode() + b"\\r\\n")
+                    reply(req, {"status": "running", "running": True})
+                qmp = self.fixture(handle)
+                with self.assertRaises(QMPError):
+                    qmp.action("status")
+                self.assertTrue(qmp.closed)
+
     def test_wrong_response_id_invalidates_channel(self):
         def handle(peer, receive, reply):
             receive()
