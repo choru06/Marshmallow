@@ -111,3 +111,15 @@ class ReaderIndexTests(unittest.TestCase):
             self.assertEqual(store.detail(aid)['starred'], 1)
             store.remove(feed)
             self.assertEqual(store.article_page()['total'], 0)
+
+    def test_partial_index_tracks_read_flags_and_counts(self):
+        with closing(reader.ReaderStore(self.path)) as store:
+            first = store.merge(URL, 'Feed', [item(i) for i in range(200)])
+            second = store.merge(URL + '/other', 'Other', [item(i) for i in range(20)])
+            ids = [row['id'] for row in store.article_page(first, mode='unread')['rows']]
+            self.assertEqual(store.mark_read_batch(ids), 100)
+            self.assertEqual(store.unread_counts(), {first: 100, second: 20})
+            self.assertEqual(store.article_page(mode='unread')['total'], 120)
+            store.flag(ids[0], 'unread', True)
+            self.assertEqual(store.unread_counts(), {first: 101, second: 20})
+            self.assertEqual(store.article_page(first, mode='unread')['total'], 101)

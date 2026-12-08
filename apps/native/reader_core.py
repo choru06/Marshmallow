@@ -29,6 +29,7 @@ SCHEMAS = {
 INDEXES = {
     'articles_feed_seen': 'CREATE INDEX articles_feed_seen ON articles(feed, seen DESC, id)',
     'articles_seen': 'CREATE INDEX articles_seen ON articles(seen DESC, id)',
+    'articles_unread_feed': 'CREATE INDEX articles_unread_feed ON articles(feed) WHERE unread=1',
 }
 
 
@@ -139,7 +140,7 @@ class ReaderStore:
     def _schema_state(self):
         version = self.db.execute('PRAGMA user_version').fetchone()[0]
         objects = self.db.execute(
-            "SELECT type,name,sql FROM sqlite_master WHERE name NOT GLOB 'sqlite_*' LIMIT 5").fetchall()
+            "SELECT type,name,sql FROM sqlite_master WHERE name NOT GLOB 'sqlite_*' LIMIT 6").fetchall()
         return version, objects
 
     @staticmethod
