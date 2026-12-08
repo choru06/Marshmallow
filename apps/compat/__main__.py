@@ -8,11 +8,14 @@ import sys
 from .core import CompatError, RUNTIMES, execute, make_plan, probe, routes
 from .resources import assess_budget, read_host_memory
 from .inspect import inspect_file
-from .catalog import Catalog
+from .catalog import Catalog, ENGINES
+from .launch_profile import parse_profile_json, profiled_plan
+from .experience import History, VERDICTS, recorded_execute
 from .inventory import android_inventory, flatpak_inventory, waydroid_status
 from .prefixes import PrefixManager
 from .recipes import DEBUG, GRAPHICS, HUD
-from .setup import setup_report
+from .setup import setup_report, install_plan, runtime_version, target_setup
+from .runtime_manager import build_install_plan, apply_install, package_version
 from .vm import VMRequest, create_disk, copy_disk, make_vm_plan, execute_vm, vm_status
 from .vm_profiles import VMProfiles
 from .firmware import create_vars
@@ -24,6 +27,7 @@ from .vm_backup import backup_vm, restore_vm, read_backup
 # avoids loading optional diagnostics/backup modules for ordinary launches.
 FEATURES = {
     "graphics": "inspect and compare graphics DLLs; preview only",
+    "components": "reviewed Winetricks components with offline backup",
     "backup": "explicit offline backup and new-prefix restore",
     "pressure": "one-shot visible cgroup/PSI diagnostics",
     "energy": "explicit whole-device battery energy measurement",
@@ -43,7 +47,23 @@ def main(argv=None):
     for name, help_text in FEATURES.items():
         sub.add_parser(name, help=help_text, add_help=False)
     sub.add_parser("doctor", help="read-only executable discovery")
-    sub.add_parser("setup", help="read-only runtime preparation guidance")
+    setup = sub.add_parser("setup", help="runtime preparation, explicit version query and installation preview")
+    setup_options = setup.add_mutually_exclusive_group()
+    setup_options.add_argument("--version", dest="runtime_version", choices=RUNTIMES)
+    setup_options.add_argument("--install-plan", nargs="+", choices=RUNTIMES)
+    setup_options.add_argument("--target", help="read-only preparation for a selected file")
+    runtime = sub.add_parser("runtime", help="reviewed package transactions and guest loader diagnostics")
+    runtime_sub = runtime.add_subparsers(dest="runtime_action", required=True)
+    runtime_sub.add_parser("plan", help="preview and digest a batch install").add_argument(
+        "engines", nargs="+", choices=RUNTIMES)
+    runtime_sub.add_parser("package-version", help="query installed package metadata").add_argument(
+        "engine", choices=RUNTIMES)
+    sysroot_check = runtime_sub.add_parser("check-sysroot", help="read-only guest ELF loader preflight")
+    sysroot_check.add_argument("target")
+    sysroot_check.add_argument("sysroot")
+    apply = runtime_sub.add_parser("apply", help="apply a matching plan in an interactive user terminal")
+    apply.add_argument("engines", nargs="+", choices=RUNTIMES)
+    apply.add_argument("--digest", required=True)
     vm = sub.add_parser("vm", help="explicit local x86-64 PC system emulation")
     vm_sub = vm.add_subparsers(dest="vm_action", required=True)
     vm_sub.add_parser("status")
@@ -110,11 +130,32 @@ def main(argv=None):
     catalog = sub.add_parser("catalog", help="explicit local app registrations")
     catalog_sub = catalog.add_subparsers(dest="catalog_action", required=True)
     catalog_sub.add_parser("list")
+    catalog_sub.add_parser("audit", help="read-only registration identity audit")
+    catalog_sub.add_parser("repair-info", help="read registration even when the target changed").add_argument("app_id")
+    for action in ("repair-plan", "repair-apply"):
+        repair = catalog_sub.add_parser(action, help="review or explicitly update a registration")
+        repair.add_argument("app_id")
+        repair.add_argument("engine", choices=sorted(ENGINES))
+        repair.add_argument("target")
+        repair.add_argument("--prefix")
+        repair.add_argument("--sysroot")
+        repair.add_argument("--profile-json", help="explicit args/cwd/venv JSON; omit to preserve")
+        if action == "repair-apply":
+            repair.add_argument("--digest", required=True)
+    catalog_sub.add_parser("diagnose", help="read-only registered app preparation and dependencies").add_argument("app_id")
+    catalog_sub.add_parser("history", help="read private local invocation observations").add_argument("app_id")
+    rating = catalog_sub.add_parser("rate", help="explicitly rate a recorded invocation")
+    rating.add_argument("app_id")
+    rating.add_argument("run_id")
+    rating.add_argument("verdict", choices=VERDICTS)
+    catalog_sub.add_parser("clear-history", help="delete this registered app's local history").add_argument("app_id")
     add = catalog_sub.add_parser("add")
     add.add_argument("name")
     add.add_argument("engine", choices=["auto", *RUNTIMES])
     add.add_argument("target")
     add.add_argument("--prefix")
+    add.add_argument("--sysroot", help="existing QEMU guest interpreter prefix")
+    add.add_argument("--profile-json", help="explicit args/cwd/venv JSON")
     catalog_sub.add_parser("recipe", help="show saved Wine recipe and revision").add_argument("app_id")
     configure = catalog_sub.add_parser("configure", help="replace a Wine recipe explicitly")
     configure.add_argument("app_id")
@@ -130,6 +171,8 @@ def main(argv=None):
         cmd.add_argument("engine", choices=["auto", *RUNTIMES])
         cmd.add_argument("target")
         cmd.add_argument("--prefix", help="existing user-owned Wine prefix")
+        cmd.add_argument("--sysroot", help="existing QEMU guest interpreter prefix")
+        cmd.add_argument("--profile-json", help="explicit args/cwd/venv JSON")
     args = parser.parse_args(argv)
     if args.action in FEATURES:
         parser.error("optional command must be the first argument")
@@ -138,7 +181,28 @@ def main(argv=None):
             print(json.dumps(probe(), ensure_ascii=False, indent=2))
             return 0
         if args.action == "setup":
-            print(json.dumps(setup_report(), ensure_ascii=False, indent=2))
+            if args.runtime_version:
+                result = runtime_version(args.runtime_version)
+            elif args.install_plan:
+                result = install_plan(args.install_plan)
+            elif args.target is not None:
+                result = target_setup(args.target)
+            else:
+                result = setup_report()
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+            return 0
+        if args.action == "runtime":
+            if args.runtime_action == "apply":
+                code = apply_install(args.engines, args.digest)
+                return code if code >= 0 else 128 - code
+            if args.runtime_action == "check-sysroot":
+                from .elf_launch import sysroot_report
+                result = sysroot_report(args.target, args.sysroot)
+            else:
+                report = setup_report()
+                result = (build_install_plan(report, args.engines) if args.runtime_action == "plan"
+                          else package_version(report, args.engine))
+            print(json.dumps(result, ensure_ascii=False, indent=2))
             return 0
         if args.action == "vm":
             if args.vm_action == "status":
@@ -223,10 +287,33 @@ def main(argv=None):
             action = args.catalog_action
             if action == "list":
                 result = store.list()
+            elif action == "audit":
+                result = store.audit()
+            elif action == "repair-info":
+                result = store.repair_info(args.app_id)
+            elif action in ("repair-plan", "repair-apply"):
+                repair = store.preview_repair if action == "repair-plan" else store.apply_repair
+                options = {"sysroot": args.sysroot}
+                if args.profile_json is not None:
+                    options["profile"] = parse_profile_json(args.profile_json)
+                if action == "repair-apply":
+                    options["digest"] = args.digest
+                result = repair(args.app_id, args.engine, args.target, args.prefix, **options)
             elif action == "add":
-                result = store.add(args.name, args.engine, args.target, args.prefix)
+                options = {"sysroot": args.sysroot} if args.sysroot is not None else {}
+                if args.profile_json is not None:
+                    options["profile"] = parse_profile_json(args.profile_json)
+                result = store.add(args.name, args.engine, args.target, args.prefix, **options)
             elif action == "remove":
                 result = store.remove(args.app_id)
+            elif action == "diagnose":
+                result = store.diagnose(args.app_id)
+            elif action == "history":
+                result = History(store).view(args.app_id)
+            elif action == "rate":
+                result = History(store).rate(args.app_id, args.run_id, args.verdict)
+            elif action == "clear-history":
+                result = History(store).clear(args.app_id)
             elif action == "recipe":
                 result = store.recipe(args.app_id)
             elif action == "configure":
@@ -236,12 +323,13 @@ def main(argv=None):
             else:
                 plan = store.plan(args.app_id)
                 if action == "run":
-                    returncode = execute(plan)
+                    returncode = recorded_execute(store, args.app_id, plan, execute)
                     return returncode if returncode >= 0 else 128 - returncode
                 result = plan.public()
             print(json.dumps(result, ensure_ascii=False, indent=2))
             return 0
-        plan = make_plan(args.engine, args.target, args.prefix)
+        plan = profiled_plan(make_plan, args.engine, args.target, args.prefix,
+                             sysroot=args.sysroot, profile=parse_profile_json(args.profile_json))
         if args.action == "plan":
             print(json.dumps(plan.public(), ensure_ascii=False, indent=2))
             return 0

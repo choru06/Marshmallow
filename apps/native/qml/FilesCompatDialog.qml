@@ -9,8 +9,12 @@ MallowConfirmDialog {
     readonly property var info: host.compatInfo
     readonly property var inspection: info.inspection || ({})
     readonly property var candidates: info.candidates || []
+    readonly property var recommendation: info.recommendation || ({})
+    readonly property var preparation: info.preparation || ({})
+    readonly property var installPlan: info.install_plan || ({})
     readonly property var plan: info.plan || null
     readonly property bool hasWine: candidates.some(item => item.requires_prefix)
+    readonly property bool hasQemu: candidates.some(item => item.supports_sysroot === true)
     objectName: "filesCompatDialog"
     width: Math.min(620, parent.width - 32)
     height: Math.min(560, parent.height - 32)
@@ -19,7 +23,10 @@ MallowConfirmDialog {
     confirmationVisible: !!plan && !host.busy && !host.compatRunning
     confirmationText: plan && plan.operation === "install" ? qsTr("설치 요청") : qsTr("실행 요청")
     onAccepted: host.confirmCompat()
-    onOpened: prefixField.text = ""
+    onOpened: {
+        prefixField.text = ""
+        sysrootField.text = ""
+    }
 
     contentItem: ScrollView {
         id: scroll
@@ -62,6 +69,47 @@ MallowConfirmDialog {
                 wrapMode: Text.Wrap
             }
             MallowLabel {
+                objectName: "filesCompatRecommendation"
+                theme: dialog.theme
+                Layout.fillWidth: true
+                visible: !!dialog.recommendation.message && !dialog.plan
+                text: dialog.recommendation.engine
+                    ? qsTr("추천 검토 경로: %1\n%2").arg(dialog.recommendation.engine).arg(dialog.recommendation.message || "")
+                    : qsTr("추천 보류: %1").arg(dialog.recommendation.message || "")
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+            }
+            CompatDependencySummary {
+                theme: dialog.theme
+                Layout.fillWidth: true
+                visible: !dialog.plan && !!dialog.inspection.dependencies
+                details: dialog.inspection.dependencies || ({})
+            }
+            MallowLabel {
+                objectName: "filesCompatPreparation"
+                theme: dialog.theme
+                Layout.fillWidth: true
+                visible: !!dialog.preparation.preparation && !dialog.plan
+                text: qsTr("추가 준비: %1").arg(dialog.preparation.preparation || "")
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+            }
+            MallowLabel {
+                theme: dialog.theme
+                Layout.fillWidth: true
+                visible: !!dialog.installPlan.command && !dialog.plan
+                text: qsTr("설치 후보 (직접 검토 후 터미널에서 실행): %1").arg(dialog.installPlan.command || "")
+                textFormat: Text.PlainText
+                wrapMode: Text.WrapAnywhere
+            }
+            MallowButton {
+                theme: dialog.theme
+                Layout.fillWidth: true
+                visible: !!dialog.preparation.documentation && !dialog.plan
+                text: qsTr("추천 엔진 공식 준비 안내")
+                onClicked: Qt.openUrlExternally(dialog.preparation.documentation)
+            }
+            MallowLabel {
                 theme: dialog.theme
                 Layout.fillWidth: true
                 visible: dialog.hasWine && !dialog.plan
@@ -77,6 +125,17 @@ MallowConfirmDialog {
                 enabled: !dialog.host.busy
                 placeholderText: qsTr("Wine prefix 경로")
                 Accessible.name: qsTr("Wine 환경 경로")
+            }
+            MallowField {
+                id: sysrootField
+                objectName: "filesCompatGuestSysroot"
+                theme: dialog.theme
+                Layout.fillWidth: true
+                visible: dialog.hasQemu && !dialog.plan
+                enabled: !dialog.host.busy
+                placeholderText: qsTr("QEMU 게스트 sysroot 절대 경로 (선택)")
+                Accessible.name: placeholderText
+                maximumLength: 4096
             }
             Repeater {
                 model: dialog.plan ? [] : dialog.candidates
@@ -115,10 +174,12 @@ MallowConfirmDialog {
                             enabled: !dialog.host.busy && !dialog.host.compatRunning
                                 && (candidateCard.modelData.status !== "command-missing" || candidateCard.modelData.engine === "wine")
                                 && (!candidateCard.modelData.requires_prefix || prefixField.text.trim().length > 0)
+                                && (!candidateCard.modelData.supports_sysroot || !sysrootField.inputMethodComposing)
                             text: qsTr("계획 확인")
                             Accessible.name: qsTr("%1 계획 확인").arg(candidateCard.modelData.engine)
                             onClicked: dialog.host.planCompat(candidateCard.modelData.engine,
-                                candidateCard.modelData.requires_prefix ? prefixField.text : "")
+                                candidateCard.modelData.requires_prefix ? prefixField.text : "",
+                                candidateCard.modelData.supports_sysroot ? sysrootField.text : "")
                         }
                     }
                 }

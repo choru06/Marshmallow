@@ -1141,6 +1141,19 @@ class QmlTests(unittest.TestCase):
                 self.assertEqual(self.host.setupInfo["distribution"]["id"], "ubuntu")
                 self.assertTrue(self.host.copyInstallHint("wine"))
                 self.assertEqual(self.app.clipboard().text(), "sudo apt install wine")
+                self.assertTrue(self.host.previewInstallPlan(["wine", "flatpak-user", "flatpak-system"]))
+                self.assertEqual(self.host.setupInfo["install_plan"]["packages"], ["flatpak", "wine"])
+                reviewed = self.host.setupInfo["install_plan"]["reviewed"]
+                self.assertEqual(reviewed["packages"], ["flatpak", "wine"])
+                if reviewed["can_apply"]:
+                    self.assertTrue(self.host.copyReviewedInstall())
+                    self.assertIn("runtime apply", self.app.clipboard().text())
+                    self.assertIn("--digest", self.app.clipboard().text())
+                self.assertTrue(self.host.copyBatchInstallHint())
+                self.assertEqual(self.app.clipboard().text(), "sudo apt install flatpak wine")
+                self.host.clearInstallPlan()
+                self.assertFalse(self.host.copyBatchInstallHint())
+                self.assertFalse(self.host.copyReviewedInstall())
                 self.assertTrue(self.host.refreshPrefixes())
                 settled()
                 self.assertTrue(self.host.createPrefix("Creative"))
@@ -1153,6 +1166,174 @@ class QmlTests(unittest.TestCase):
                 self.assertTrue(self.app.clipboard().text().endswith("plan-init Creative"))
                 self.assertFalse(self.host.copyPrefixHint("Creative;sh", "initialize"))
                 self.assertFalse(self.host.copyInstallHint("dotnet"))
+                run.assert_not_called()
+                QTest.keyClick(self.window, Qt.Key.Key_Escape)
+                QTest.qWait(100)
+            self.assertFalse(self.warnings, self.warnings)
+
+    def test_compat_register_guest_sysroot_and_plan(self):
+        from unittest.mock import patch
+        from apps.compat.catalog import Catalog
+        from apps.compat.core import make_plan
+        from apps.compat.tests.test_elf_launch import elf
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            engine = root / "engine"
+            engine.write_bytes(b"fixture")
+            engine.chmod(0o700)
+            target = root / "arm.elf"
+            target.write_bytes(elf(183, interpreter="/lib/ld.so"))
+            guest = root / "guest"
+            (guest / "lib").mkdir(parents=True)
+            (guest / "lib/ld.so").write_bytes(elf(183))
+            store = Catalog(root / "registry",
+                            planner=lambda e, t, p=None, **kw: make_plan(e, t, p, lookup=lambda _: str(engine), **kw))
+            self.load("compat", compat_store=store)
+
+            def settled():
+                for _ in range(150):
+                    if not self.host.busy:
+                        break
+                    QTest.qWait(20)
+                self.assertFalse(self.host.busy)
+                QTest.qWait(40)
+
+            settled()
+            with patch("apps.native.compat_host.start_catalog_approved") as spawn, patch(
+                    "apps.compat.core.subprocess.run") as run:
+                self.assertTrue(self.host.registerApp("Guest", "qemu-aarch64", str(target), "", str(guest)))
+                settled()
+                app_id = self.host.apps[0]["id"]
+                self.assertTrue(self.host.prepareLaunch(app_id))
+                settled()
+                self.assertEqual(self.host.plan["argv"][1:3], ["-L", str(guest)])
+                self.assertEqual(self.host.plan["environment"]["QEMU_LD_PREFIX"], str(guest))
+                self.host.discardPlan()
+                spawn.assert_not_called()
+                run.assert_not_called()
+            self.assertFalse(self.warnings, self.warnings)
+
+    def test_compat_registered_app_diagnostics_never_launch(self):
+        from PySide6.QtCore import QObject
+        from unittest.mock import patch
+        from apps.compat.catalog import Catalog
+        from apps.compat.core import make_plan
+        from apps.compat.tests.test_binary_details import pe
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            engine = root / "engine"
+            engine.write_bytes(b"fixture")
+            engine.chmod(0o700)
+            prefix = root / "prefix"
+            prefix.mkdir(mode=0o700)
+            target = root / "app.exe"
+            target.write_bytes(pe())
+            store = Catalog(root / "registry",
+                            planner=lambda e, t, p=None: make_plan(e, t, p, lookup=lambda _: str(engine)))
+            app = store.add("Example", "wine", str(target), str(prefix))
+            self.load("compat", compat_store=store)
+            self.window.resize(640, 820)
+
+            def settled():
+                for _ in range(150):
+                    if not self.host.busy:
+                        break
+                    QTest.qWait(20)
+                self.assertFalse(self.host.busy)
+                QTest.qWait(40)
+
+            settled()
+            with patch("apps.native.compat_host.start_catalog_approved") as spawn, patch(
+                    "apps.compat.core.subprocess.run") as run:
+                self.click("compatDiagnostic0")
+                settled()
+                result = self.host.appDiagnostic
+                self.assertEqual(result["id"], app["id"])
+                self.assertEqual(result["inspection"]["dependencies"]["status"], "parsed")
+                self.assertIn("dxvk", {row["id"] for row in result["inspection"]["dependencies"]["hints"]})
+                self.assertIn("dxvk", {row["verb"] for row in result["inspection"]["dependencies"]["component_candidates"]})
+                self.assertEqual(result["components"]["status"], "manual-only")
+                self.assertFalse(self.host.previewComponentPlan(app["id"], "saved", ["dxvk"]))
+                self.assertFalse(self.host.copyComponentApproval(app["id"], "saved", ["dxvk"]))
+                self.assertFalse(self.host.plan.get("engine"))
+                dialog = self.window.findChild(QObject, "compatDiagnosticDialog")
+                self.assertIsNotNone(dialog)
+                self.assertTrue(dialog.property("visible"))
+                self.assertEqual(result["experience"]["runs"], [])
+                from apps.compat.experience import History, plan_digest
+                with patch("apps.compat.experience.os.geteuid", return_value=1000):
+                    observation = History(store).append(app["id"], plan_digest(store.plan(app["id"])), 0, 120)
+                    self.assertTrue(self.host.diagnoseApp(app["id"]))
+                    settled()
+                    self.assertTrue(self.host.rateAppRun(app["id"], observation["id"], "partial"))
+                    settled()
+                    result = self.host.appDiagnostic
+                    self.assertEqual(result["experience"]["runs"][0]["verdict"], "partial")
+                    self.assertTrue(result["experience"]["runs"][0]["current_plan"])
+                rev = result["wine_recipe"]["revision"]
+                self.assertTrue(self.host.saveWineRecipe(app["id"], rev, "builtin", "quiet", "fps", 60))
+                settled()
+                updated = self.host.appDiagnostic["wine_recipe"]
+                self.assertNotEqual(updated["revision"], rev)
+                self.assertEqual(store.recipe(app["id"])["recipe"]["graphics"], "builtin")
+                self.assertFalse(self.host.saveWineRecipe(app["id"], rev, "default", "default", "default", 0))
+                self.assertFalse(self.host.appDiagnostic["experience"]["runs"][0]["current_plan"])
+                with patch("apps.compat.experience.os.geteuid", return_value=1000):
+                    self.assertTrue(self.host.clearAppHistory(app["id"]))
+                    settled()
+                    self.assertEqual(self.host.appDiagnostic["experience"]["runs"], [])
+                QTest.keyClick(self.window, Qt.Key.Key_Escape)
+                QTest.qWait(100)
+                spawn.assert_not_called()
+                run.assert_not_called()
+            self.assertFalse(self.warnings, self.warnings)
+
+    def test_compat_component_approval_copies_only_current_selection(self):
+        from unittest.mock import patch
+        from apps.compat.catalog import Catalog
+        from apps.compat.core import make_plan
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            engine = root / "engine"
+            engine.write_bytes(b"fixture")
+            engine.chmod(0o700)
+            prefix = root / "prefix"
+            prefix.mkdir(mode=0o700)
+            target = root / "app.exe"
+            target.write_bytes(b"fixture")
+            store = Catalog(root / "registry",
+                            planner=lambda e, t, p=None: make_plan(e, t, p, lookup=lambda _: str(engine)))
+            app = store.add("Example", "wine", str(target), str(prefix))
+            report = store.diagnose(app["id"])
+            report["components"] = {"status": "reviewable", "prefix": "work", "prefix_path": str(prefix),
+                                    "tools_present": {"wine": True, "wineserver": True, "winetricks": True},
+                                    "components": [{"verb": "dxvk", "label": "DXVK"}], "log": {"status": "absent"}}
+            plan = {"prefix": "work", "prefix_path": str(prefix), "backup": "saved", "verbs": ["dxvk"],
+                    "argv": ["/usr/bin/winetricks", "dxvk"], "apply_command": "approved-command", "warning": "review"}
+            self.load("compat", compat_store=store)
+            def settled():
+                for _ in range(150):
+                    if not self.host.busy:
+                        break
+                    QTest.qWait(20)
+                self.assertFalse(self.host.busy)
+                QTest.qWait(40)
+            settled()
+            with patch.object(store, "diagnose", return_value=report), patch(
+                    "apps.native.compat_host.ComponentManager") as manager, patch(
+                    "apps.compat.core.subprocess.run") as run:
+                manager.return_value.plan.return_value = plan
+                self.click("compatDiagnostic0")
+                settled()
+                self.assertTrue(self.host.previewComponentPlan(app["id"], "saved", ["dxvk"]))
+                settled()
+                manager.return_value.plan.assert_called_once_with("work", "saved", ["dxvk"])
+                self.assertFalse(self.host.copyComponentApproval(app["id"], "other", ["dxvk"]))
+                self.assertFalse(self.host.copyComponentApproval(app["id"], "saved", ["vkd3d"]))
+                self.assertTrue(self.host.copyComponentApproval(app["id"], "saved", ["dxvk"]))
+                self.assertEqual(self.app.clipboard().text(), "approved-command")
+                self.host.clearComponentPlan()
+                self.assertFalse(self.host.copyComponentApproval(app["id"], "saved", ["dxvk"]))
                 run.assert_not_called()
                 QTest.keyClick(self.window, Qt.Key.Key_Escape)
                 QTest.qWait(100)
@@ -1228,6 +1409,83 @@ class QmlTests(unittest.TestCase):
                 register.assert_called_once()
                 QTest.keyClick(self.window, Qt.Key.Key_Escape)
                 QTest.qWait(100)
+            self.assertFalse(self.warnings, self.warnings)
+
+    def test_compat_catalog_recovery_keeps_id_and_never_launches(self):
+        from PySide6.QtCore import QObject
+        from unittest.mock import patch
+        from apps.compat.catalog import Catalog
+        from apps.compat.core import make_plan
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            engine = root / "engine"
+            engine.write_bytes(b"fixture")
+            engine.chmod(0o700)
+            app = root / "tool.py"
+            app.write_text("print(1)")
+            store = Catalog(root / "registry",
+                            planner=lambda e, t, p=None: make_plan(e, t, p, lookup=lambda _: str(engine)))
+            item = store.add("Tool", "python", str(app),
+                             profile={"args": ["before"], "cwd": str(root), "venv": None})
+            app.write_text("print(200)")
+            self.load("compat", compat_store=store)
+            self.window.resize(640, 820)
+
+            def settled():
+                for _ in range(150):
+                    if not self.host.busy:
+                        break
+                    QTest.qWait(20)
+                self.assertFalse(self.host.busy)
+                QTest.qWait(40)
+
+            settled()
+            with patch("apps.native.compat_host.start_catalog_approved") as spawn, patch(
+                    "apps.compat.core.subprocess.run") as run, patch("apps.compat.catalog.os.geteuid", return_value=1000):
+                self.assertTrue(self.host.auditRegistrations())
+                settled()
+                self.assertEqual(self.host.auditInfo["counts"]["needs-repair"], 1)
+                self.click("compatRepair0")
+                settled()
+                dialog = self.window.findChild(QObject, "compatRepairDialog")
+                self.assertIsNotNone(dialog)
+                self.assertTrue(dialog.property("visible"))
+                self.assertEqual(self.host.repairInfo["checks"]["target"], "changed")
+                self.assertEqual(self.item("compatRepairTarget").property("text"), str(app))
+                self.assertEqual(self.item("compatRepairProfileArguments").property("text"), '["before"]')
+                self.assertEqual(self.item("compatRepairProfileCwd").property("text"), str(root))
+                self.assertTrue(self.host.previewRepair(item["id"], "python", str(app), "", ""))
+                settled()
+                self.assertTrue(self.host.repairPlan["changed"])
+                self.host.cancelRepair()
+                self.assertFalse(self.host.applyRepair(item["id"]))
+                self.assertTrue(self.host.openRepair(item["id"]))
+                settled()
+                self.assertTrue(self.host.previewRepair(item["id"], "python", str(app), "", ""))
+                settled()
+                self.host.discardRepairPlan()
+                self.assertFalse(self.host.applyRepair(item["id"]))
+                import json
+                profile = json.dumps({"args": ["after", "한글 path", ""], "cwd": str(root), "venv": None})
+                self.assertTrue(self.host.previewRepair(item["id"], "python", str(app), "", "", profile))
+                settled()
+                self.assertTrue(self.host.applyRepair(item["id"]))
+                self.assertFalse(self.host.applyRepair(item["id"]))
+                settled()
+                self.assertEqual(self.host.apps, [item])
+                self.assertEqual(self.host.auditInfo, {})
+                self.assertEqual(store.plan(item["id"]).argv[-1], str(app))
+                self.assertEqual(store.plan(item["id"]).arguments, ("after", "한글 path", ""))
+                self.assertEqual(store.plan(item["id"]).cwd, str(root))
+                self.assertTrue(self.host.prepareLaunch(item["id"]))
+                settled()
+                self.assertEqual(self.host.plan["argv"][-3:], ["after", "한글 path", ""])
+                self.assertEqual(self.host.plan["cwd"], str(root))
+                self.host.discardPlan()
+                QTest.keyClick(self.window, Qt.Key.Key_Escape)
+                QTest.qWait(100)
+                spawn.assert_not_called()
+                run.assert_not_called()
             self.assertFalse(self.warnings, self.warnings)
 
     def test_compat_center_catalog_and_single_use_approval(self):
@@ -1753,6 +2011,8 @@ class QmlTests(unittest.TestCase):
                 self.click("filesCompat")
                 settled()
                 self.assertEqual(self.host.compatInfo["auto_engine"], "wine")
+                self.assertIsNone(self.host.compatInfo["recommendation"]["engine"])
+                self.assertIn("추천 보류", self.item("filesCompatRecommendation").property("text"))
                 self.assertIn("wine", {c["engine"] for c in self.host.compatInfo["candidates"]})
                 self.assertFalse(self.host.setCopySelectionMode(True))
                 self.assertFalse(self.host.newTab())

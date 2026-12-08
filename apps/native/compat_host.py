@@ -6,8 +6,12 @@ from PySide6.QtCore import Property, QTimer, Signal, Slot
 from PySide6.QtGui import QGuiApplication
 
 from apps.compat.catalog import Catalog
+from apps.compat.components import ComponentManager
+from apps.compat.experience import History
+from apps.compat.launch_profile import LaunchProfile, parse_profile_json
 from apps.compat.core import CompatError
-from apps.compat.setup import setup_report, prefix_commands
+from apps.compat.setup import setup_report, prefix_commands, install_plan, runtime_version
+from apps.compat.runtime_manager import build_install_plan, package_version
 from apps.compat.prefixes import PrefixManager
 from apps.compat.vm import VMRequest, make_vm_plan, vm_status, create_disk, copy_disk
 from apps.compat.vm_profiles import VMProfiles
@@ -33,6 +37,12 @@ class CompatHost(AppHost):
         self._apps = []
         self._discovery = {}
         self._setup = {}
+        self._app_diagnostic = {}
+        self._audit = {}
+        self._repair_id = ""
+        self._repair_info = {}
+        self._repair_plan = {}
+        self._component_wanted = False
         self._vm_info = {}
         self._vm_profiles = {}
         self._vm_plan = None
@@ -213,6 +223,97 @@ class CompatHost(AppHost):
     def prefixInfo(self):
         return self._prefixes
 
+    @Property("QVariantMap", notify=changed)
+    def appDiagnostic(self):
+        return self._app_diagnostic
+
+    @Slot(str, result=bool)
+    def diagnoseApp(self, app_id):
+        if self._closed or self.busy or self._plan is not None or self._vm_plan is not None or not self._known(app_id):
+            return False
+        self._app_diagnostic = {}
+        return self._submit("app-diagnostic", self._store.diagnose, app_id)
+
+    def _diagnostic_selected(self, app_id):
+        return (not self._closed and not self.busy and not self.running
+                and self._app_diagnostic.get("id") == app_id and self._known(app_id))
+
+    @Slot(str, str, "QVariantList", result=bool)
+    def previewComponentPlan(self, app_id, backup, verbs):
+        if not self._diagnostic_selected(app_id):
+            return False
+        info = self._app_diagnostic.get("components", {})
+        if info.get("status") != "reviewable":
+            return False
+        self.clearComponentPlan()
+        self._component_wanted = True
+        def prepare():
+            fresh = self._store.diagnose(app_id).get("components", {})
+            if fresh.get("status") != "reviewable" or fresh.get("prefix_path") != info.get("prefix_path"):
+                raise CompatError("등록 환경이 변경되었습니다.")
+            plan = ComponentManager().plan(fresh["prefix"], backup, verbs)
+            if plan["prefix_path"] != fresh["prefix_path"]:
+                raise CompatError("등록 환경이 변경되었습니다.")
+            return {key: plan[key] for key in ("prefix", "backup", "verbs", "argv", "apply_command", "warning")}
+        if not self._submit("component-plan", prepare):
+            self._component_wanted = False
+            return False
+        return True
+
+    @Slot(str, str, "QVariantList", result=bool)
+    def copyComponentApproval(self, app_id, backup, verbs):
+        if not self._diagnostic_selected(app_id):
+            return False
+        plan = self._app_diagnostic.get("component_plan", {})
+        if (not plan.get("apply_command") or plan["backup"] != backup
+                or not isinstance(verbs, list) or any(not isinstance(v, str) for v in verbs)
+                or sorted(set(verbs)) != sorted(plan["verbs"])):
+            return False
+        QGuiApplication.clipboard().setText(plan["apply_command"])
+        self._status = "검토된 설치 명령을 복사했습니다. 모든 Wine 앱을 종료한 후 일반 사용자 터미널에서 실행하세요."
+        self.changed.emit()
+        return True
+
+    @Slot()
+    def clearComponentPlan(self):
+        self._component_wanted = False
+        if "component_plan" in self._app_diagnostic:
+            self._app_diagnostic = {key: value for key, value in self._app_diagnostic.items()
+                                    if key != "component_plan"}
+            self.changed.emit()
+
+    @Slot(str, str, str, result=bool)
+    def rateAppRun(self, app_id, run_id, verdict):
+        if not self._diagnostic_selected(app_id):
+            return False
+        if not any(row["id"] == run_id for row in self._app_diagnostic.get("experience", {}).get("runs", [])):
+            return False
+        def update():
+            History(self._store).rate(app_id, run_id, verdict)
+            return self._store.experience(app_id)
+        return self._submit("experience-rate", update)
+
+    @Slot(str, result=bool)
+    def clearAppHistory(self, app_id):
+        if not self._diagnostic_selected(app_id):
+            return False
+        def update():
+            History(self._store).clear(app_id)
+            return self._store.experience(app_id)
+        return self._submit("experience-clear", update)
+
+    @Slot(str, str, str, str, str, int, result=bool)
+    def saveWineRecipe(self, app_id, revision, graphics, debug, hud, fps):
+        if not self._diagnostic_selected(app_id):
+            return False
+        if self._app_diagnostic.get("wine_recipe", {}).get("revision") != revision:
+            return False
+        def update():
+            result = self._store.configure(app_id, revision, {"graphics": graphics, "debug": debug,
+                                                            "hud": hud, "dxvk_fps": fps})
+            return result, self._store.experience(app_id)
+        return self._submit("recipe-save", update)
+
     @Slot(result=bool)
     def diagnoseRuntimes(self):
         if self._closed or self.busy or self._plan is not None:
@@ -229,6 +330,69 @@ class CompatHost(AppHost):
             return False
         QGuiApplication.clipboard().setText(row["install_command"])
         self._status = "설치 후보 명령을 복사했습니다. 직접 검토 후 터미널에서 실행하세요."
+        self.changed.emit()
+        return True
+
+    @Slot(str, result=bool)
+    def queryRuntimeVersion(self, engine):
+        row = next((item for item in self._setup.get("engines", []) if item["engine"] == engine), None)
+        if not row or not row.get("version_supported") or row["status"] != "command-found":
+            return False
+        return self._submit("runtime-version", runtime_version, engine)
+
+    @Slot(str, result=bool)
+    def queryPackageVersion(self, engine):
+        row = next((item for item in self._setup.get("engines", []) if item["engine"] == engine), None)
+        if not row or not row.get("package"):
+            return False
+        return self._submit("package-version", package_version, self._setup, engine)
+
+    @Slot("QVariantList", result=bool)
+    def previewInstallPlan(self, engines):
+        if self._closed or self.busy or not self._setup.get("engines"):
+            return False
+        try:
+            plan = install_plan(engines, self._setup)
+            reviewed = build_install_plan(self._setup, engines)
+            # The tool fingerprints and digest are retained in Python. Expose
+            # only displayable values to QML (no lossy JS nanosecond numbers).
+            plan["reviewed"] = {key: reviewed[key] for key in
+                                ("can_apply", "apply_command", "blocked", "skipped", "packages")}
+            plan["reviewed"]["command"] = shlex.join(reviewed["argv"]) if reviewed["argv"] else ""
+        except CompatError:
+            return False
+        self._setup = dict(self._setup, install_plan=plan)
+        self._status = "설치 후보 계획을 확인하세요. 자동으로 설치하지 않습니다."
+        self.changed.emit()
+        return True
+
+    @Slot()
+    def clearInstallPlan(self):
+        if "install_plan" in self._setup:
+            self._setup = {key: value for key, value in self._setup.items() if key != "install_plan"}
+            self.changed.emit()
+
+    @Slot(result=bool)
+    def copyBatchInstallHint(self):
+        if self._closed or self.busy:
+            return False
+        plan = self._setup.get("install_plan", {})
+        if not plan.get("command"):
+            return False
+        QGuiApplication.clipboard().setText(plan["command"])
+        self._status = "묶음 설치 후보 명령을 복사했습니다. 직접 검토 후 터미널에서 실행하세요."
+        self.changed.emit()
+        return True
+
+    @Slot(result=bool)
+    def copyReviewedInstall(self):
+        if self._closed or self.busy:
+            return False
+        reviewed = self._setup.get("install_plan", {}).get("reviewed", {})
+        if not reviewed.get("can_apply") or not reviewed.get("apply_command"):
+            return False
+        QGuiApplication.clipboard().setText(reviewed["apply_command"])
+        self._status = "승인용 명령을 복사했습니다. 신뢰하는 체크아웃 또는 설치 번들의 대화형 터미널에서 검토 후 실행하세요."
         self.changed.emit()
         return True
 
@@ -303,6 +467,80 @@ class CompatHost(AppHost):
         self.changed.emit()
         return True
 
+    @Property("QVariantMap", notify=changed)
+    def auditInfo(self):
+        return self._audit
+
+    @Property("QVariantMap", notify=changed)
+    def repairInfo(self):
+        return self._repair_info
+
+    @Property("QVariantMap", notify=changed)
+    def repairPlan(self):
+        return self._repair_plan
+
+    @Slot(result=bool)
+    def auditRegistrations(self):
+        if self._closed or self.busy or self._plan is not None or self._vm_plan is not None:
+            return False
+        self._audit = {}
+        return self._submit("catalog-audit", self._store.audit)
+
+    @Slot(str, result=bool)
+    def openRepair(self, app_id):
+        if (self._closed or self.busy or self.running or self._plan is not None
+                or self._vm_plan is not None or not self._known(app_id)):
+            return False
+        self._repair_id = app_id
+        self._repair_info = {}
+        self._repair_plan = {}
+        return self._submit("repair-info", self._store.repair_info, app_id)
+
+    @Slot(str, str, str, str, str, result=bool)
+    @Slot(str, str, str, str, str, str, result=bool)
+    def previewRepair(self, app_id, engine, target, prefix, sysroot, profile_json=None):
+        if (self._closed or self.busy or self.running or self._repair_id != app_id
+                or self._repair_info.get("id") != app_id or not self._known(app_id)):
+            return False
+        self._repair_plan = {}
+        def review():
+            return self._store.preview_repair(app_id, engine, target, prefix or None, sysroot=sysroot or None,
+                                              profile=parse_profile_json(profile_json))
+        return self._submit("repair-plan", review)
+
+    @Slot()
+    def discardRepairPlan(self):
+        if not self.busy and self._repair_plan:
+            self._repair_plan = {}
+            self.changed.emit()
+
+    @Slot(str, result=bool)
+    def applyRepair(self, app_id):
+        if (self._closed or self.busy or self.running or self._plan is not None
+                or self._vm_plan is not None or self._repair_id != app_id or not self._known(app_id)
+                or self._repair_plan.get("id") != app_id or not self._repair_plan.get("changed")):
+            return False
+        review, self._repair_plan = self._repair_plan, {}
+        self._repair_info = {}
+        def save():
+            new = review["proposed"]
+            result = self._store.apply_repair(app_id, new["engine"], new["target"], new["prefix"],
+                                              sysroot=new["sysroot"], digest=review["digest"],
+                                              profile=new.get("profile") or LaunchProfile().public())
+            try:
+                listing = self._store.list()
+            except (OSError, ValueError, RuntimeError):
+                listing = None
+            return result, listing
+        return self._submit("repair-apply", save)
+
+    @Slot()
+    def cancelRepair(self):
+        self._repair_id = ""
+        self._repair_info = {}
+        self._repair_plan = {}
+        self.changed.emit()
+
     @Slot(result=bool)
     def refresh(self):
         return self._submit("refresh", self._store.list)
@@ -346,13 +584,15 @@ class CompatHost(AppHost):
         return self._submit("discovered", self._register_discovered,
                             self._discovery["source"], engine, target)
 
-    def _register(self, name, engine, target, prefix):
-        add_app(self._store, name, engine, target, prefix)
+    def _register(self, name, engine, target, prefix, sysroot="", profile_json=None):
+        add_app(self._store, name, engine, target, prefix, sysroot, parse_profile_json(profile_json))
         return self._store.list()
 
     @Slot(str, str, str, str, result=bool)
-    def registerApp(self, name, engine, target, prefix):
-        return self._submit("register", self._register, name, engine, target, prefix)
+    @Slot(str, str, str, str, str, result=bool)
+    @Slot(str, str, str, str, str, str, result=bool)
+    def registerApp(self, name, engine, target, prefix, sysroot="", profile_json=None):
+        return self._submit("register", self._register, name, engine, target, prefix, sysroot, profile_json)
 
     def _unregister(self, app_id):
         self._store.remove(app_id)
@@ -385,6 +625,16 @@ class CompatHost(AppHost):
         except (OSError, ValueError, RuntimeError) as exc:
             self._status = str(exc) if isinstance(exc, CompatError) else "앱 정보를 다시 확인해 주세요."
             self._plan_id = ""
+            if self._action in ("repair-info", "repair-plan", "repair-apply"):
+                self._repair_plan = {}
+                if self._action == "repair-apply":
+                    self._audit = {}
+                    self._app_diagnostic = {}
+            if self._action == "recipe-save":
+                # CAS failure must not silently overwrite a newer edit.
+                self._app_diagnostic = {key: value for key, value in self._app_diagnostic.items()
+                                        if key != "wine_recipe"}
+                self._status = "Wine 설정을 저장하지 못했습니다. 진단을 닫고 다시 조회해 주세요."
             if self._action == "vm-control" and self._managed_vm is not None:
                 self._vm_control = {"status": "unavailable"}
         else:
@@ -421,9 +671,58 @@ class CompatHost(AppHost):
                 if self._vm_wanted:
                     self._vm_plan = result
                     self._status = "가상 머신 실행 계획을 확인해 주세요."
+            elif self._action == "catalog-audit":
+                self._audit = result
+                self._status = "등록 파일과 환경의 식별 정보를 점검했습니다. 런타임 및 호환성은 미검증입니다."
+            elif self._action == "repair-info":
+                if self._repair_id == result["id"]:
+                    self._repair_info = result
+                    self._status = "현재 등록 정보를 확인했습니다. 변경할 경로 또는 엔진을 선택하세요."
+            elif self._action == "repair-plan":
+                if self._repair_id == result["id"]:
+                    self._repair_plan = result
+                    self._status = "변경 전후 실행 경로를 검토하세요." if result["changed"] else "등록 변경 사항이 없습니다."
+            elif self._action == "repair-apply":
+                saved, listing = result
+                self._audit = {}
+                self._app_diagnostic = {}
+                self._repair_info = {}
+                self._repair_id = ""
+                self._status = "등록 정보를 갱신했습니다. 앱 ID와 실행 이력은 유지됩니다. 프로그램은 실행하지 않았습니다."
+                if listing is not None:
+                    self._apps = listing["apps"]
+                    self._invalid = listing["invalid_count"]
+                else:
+                    self._status += " 앱 목록 새로고침에 실패했습니다. 직접 새로고침해 주세요."
+            elif self._action == "app-diagnostic":
+                self._app_diagnostic = result
+                self._status = "앱의 준비 조건을 진단했습니다. 실제 실행 여부는 미검증입니다."
+            elif self._action == "component-plan":
+                if self._component_wanted:
+                    self._app_diagnostic = dict(self._app_diagnostic, component_plan=result)
+                    self._status = "구성요소 설치 계획을 확인하세요. 백업 또는 설치는 시작하지 않았습니다."
+                self._component_wanted = False
+            elif self._action in ("experience-rate", "experience-clear"):
+                self._app_diagnostic = dict(self._app_diagnostic, experience=result)
+                self._status = ("사용자 평가를 저장했습니다." if self._action == "experience-rate"
+                                else "이 앱의 로컬 실행 이력을 지웠습니다.")
+            elif self._action == "recipe-save":
+                recipe, experience = result
+                self._app_diagnostic = dict(self._app_diagnostic, wine_recipe=recipe, experience=experience)
+                self._status = "Wine 실행 설정을 저장했습니다. 앱을 실행하거나 DLL을 설치하지 않았습니다."
             elif self._action == "setup":
                 self._setup = result
                 self._status = "런타임 명령 존재 여부를 확인했습니다."
+            elif self._action == "runtime-version":
+                versions = dict(self._setup.get("versions", {}))
+                versions[result["engine"]] = result
+                self._setup = dict(self._setup, versions=versions)
+                self._status = "엔진 버전 조회를 마쳤습니다. 앱 준비 상태는 미검증입니다."
+            elif self._action == "package-version":
+                versions = dict(self._setup.get("package_versions", {}))
+                versions[result["engine"]] = result
+                self._setup = dict(self._setup, package_versions=versions)
+                self._status = "배포판 패키지 정보를 조회했습니다. 실제 실행 파일의 버전과는 다를 수 있습니다."
             elif self._action == "prefixes":
                 self._prefixes = result
                 self._status = "Wine 관리 환경 구조를 조회했습니다."
@@ -445,6 +744,7 @@ class CompatHost(AppHost):
                 if self._action == "discovered":
                     result, registration = result
                     existing = registration.get("existing", False)
+                self._audit = {}
                 self._apps = result["apps"]
                 self._invalid = result["invalid_count"]
                 self._status = {"refresh": "", "register": "앱 등록을 완료했습니다.",
@@ -507,6 +807,9 @@ class CompatHost(AppHost):
         self._plan = None
         self._vm_plan = None
         self._vm_wanted = False
+        self._repair_id = ""
+        self._repair_info = {}
+        self._repair_plan = {}
         if self._managed_vm is not None:
             self._managed_vm.detach()
             self._managed_vm = None

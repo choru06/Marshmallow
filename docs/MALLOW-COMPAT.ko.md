@@ -277,3 +277,150 @@ QMP 제어 요청 직전에는 GUI의 이전 상태와 별도로 query-status를
 독립 세션 파일 관리자의 최신 자동 새로고침, 파일 변경/복사/이동, 썸네일 기능 및 명시적 Wine 엔진 연결·진단을 유지하면서 호환 실행과 VM 관리 기능을 통합한다. 호환 실행 확인 중 자동 새로고침 및 다른 파일 작업을 제한하고 파일 식별 정보가 변경되면 새 승인 계획을 요구한다.
 
 파일 관리자의 Wine 실행 승인은 main의 명시적 Wine 엔진 연결을 포함하여 재검증한다. PATH에서 Wine을 찾지 못하더라도 사용자가 연결된 관리 prefix를 선택했다면 해당 엔진을 계획할 수 있다. 연결 파일 및 실행 엔진이 변경되면 재승인을 요구하며 임의 argv는 실행하지 않는다.
+
+## 추가 런타임 및 레거시 CPU 실행 경로 (통합 후보 후속)
+
+기존 명시적 실행 계획에 다음 16개 어댑터를 추가한다. 모두 시스템에 이미 설치된 엔진만 호출한다. 기존 `doctor`, `setup`, `routes`, `plan`, `run`, `catalog` 및 앱 센터의 공통 엔진 목록을 사용한다. 새 엔진은 자동 실행 대상이 아니며 파일 관리자에서 후보 확인 → 계획 미리보기 → 명시적 승인 흐름을 따른다.
+
+| 엔진 ID | 선택 대상 | 추가 준비 |
+| --- | --- | --- |
+| ruby / perl / lua | .rb / .pl / .lua | 해당 언어 버전 및 의존성 |
+| php / tcl / r | .php / .tcl / .r | PHP CLI / tclsh / Rscript 및 모듈 |
+| ruffle | .swf | Ruffle 데스크톱, ActionScript 호환 범위 확인 |
+| love | .love | 게임에 맞는 LÖVE 버전 |
+| wasmtime | .wasm | 독립 실행 가능한 WebAssembly/WASI 모듈; 브라우저 전용 모듈 제외 |
+| qemu-ppc / qemu-ppc64 / qemu-ppc64le | PowerPC 32비트 BE / 64비트 BE / 64비트 LE ELF | 게스트 Linux ABI 및 라이브러리 |
+| qemu-s390x / qemu-m68k / qemu-sparc64 | IBM Z 64비트 / Motorola 68k 32비트 / SPARC 64비트 BE ELF | 게스트 Linux ABI 및 라이브러리 |
+| qemu-loongarch64 | LoongArch 64비트 LE ELF | 해당 버전 QEMU 및 게스트 라이브러리 |
+
+    python3 -B -m apps.compat routes "/path/to/game.swf"
+    python3 -B -m apps.compat plan ruffle "/path/to/game.swf"
+    python3 -B -m apps.compat plan wasmtime "/path/to/tool.wasm"
+    python3 -B -m apps.compat plan qemu-ppc64le "/path/to/guest-binary"
+    python3 -B -m apps.compat catalog add "Flash 게임" ruffle "/path/to/game.swf"
+
+CPU 경로는 ELF machine/class/byte order의 일치를 요구하고 AppImage/PE/APK를 거절한다. 호스트와 게스트의 ABI, 동적 링커, sysroot, GPU, 실제 실행 가능성은 검사하지 않는다. QEMU user-mode는 전체 게스트 OS가 아니다. 언어 및 콘텐츠 파일 경로는 확장자 힌트이며 파일의 유효성이나 서명을 증명하지 않는다. 자동 fallback, 패키지 다운로드·설치, 임의 옵션, 호스트 디렉터리 매핑을 추가하지 않는다. 각 런타임 자체의 정상 동작 및 파일/네트워크 접근은 해당 엔진에 의존한다. GUI supervisor는 기존처럼 표준 입출력을 폐기하므로 상호작용형 CLI 앱은 터미널의 명시적 `run`을 사용한다.
+
+참고: [QEMU user-mode](https://www.qemu.org/docs/master/user/main.html), [Linux ELF machine](https://github.com/torvalds/linux/blob/master/include/uapi/linux/elf-em.h), [Ruffle](https://ruffle.rs/), [LÖVE](https://love2d.org/wiki/Getting_Started), [Wasmtime CLI](https://docs.wasmtime.dev/cli.html).
+
+## 실행 경로 추천 (통합 후보 후속)
+
+`routes FILE`의 기존 후보 목록 및 `auto_engine`은 그대로 유지하고, 별도 `recommendation`을 추가한다. 파일 관리자에서도 **추천 검토 경로** 또는 **추천 보류**를 표시한다. 추천은 계획을 만들거나 엔진을 실행하지 않는다. 사용자는 기존 후보에서 엔진을 직접 선택하고 계획을 확인한 뒤 별도로 승인한다.
+
+- PE/MSI 후보, APK 후보, AppImage, Flash SWF 헤더(FWS/CWS/ZWS), WebAssembly v1 모듈 헤더가 확장자와 일치하면 해당 엔진을 검토 경로로 표시한다. SWF/Wasm 헤더는 최소한의 매직/버전 힌트이며 콘텐츠 검증, WASI import 해석이나 실제 실행 검사는 하지 않는다.
+- Windows PE에 Wine이 없더라도 Mono 또는 DOSBox를 설치 여부만 보고 대체 추천하지 않는다. Wine prefix 및 APK 설치 작업을 구분한다. 관리 Wine 환경의 연결 엔진은 별도 확인하며 PATH 누락이 연결 엔진의 부재를 뜻하지 않는다.
+- ELF는 CPU/class/byte order 및 알려진 호스트 CPU 계열을 비교한다. 같은 CPU 계열에서는 먼저 기본 Linux 실행 조건을 확인하도록 하고, 다른 CPU 계열에서는 발견된 정확한 QEMU user-mode 경로를 검토한다. ARM64 호스트에서 QEMU가 없고 발견된 특화 엔진이 하나일 때만 FEX/Box64 후보를 제시한다. 여러 후보 또는 불명 호스트에서는 보류한다. 이 순서는 성능 순위나 실제 ABI 검증이 아니다.
+- 스크립트 확장자 및 ZIP+JAR/LÖVE 확장자는 약한 힌트로만 표시한다. 불명확한 MZ, 헤더와 확장자 불일치, 유효한 형식 힌트가 없는 구조화 실행 파일은 추천을 보류한다. 기존 명시적 후보 목록은 수정하지 않는다.
+- `recommendation`의 `engine`은 보류 시 null이며, `basis`(none/header-hint/cpu-header-hint/extension-hint), `reason`, 표시용 `message`를 제공한다. 추천 엔진이 있으면 기존 후보의 `operation/status/requires_prefix`도 전달한다. AppImage의 실행 권한 누락은 별도 이유로 표시한다.
+- 추천은 서명, 신뢰성, 준비 상태, 성능, 호환성, 파일·네트워크 접근 격리를 보장하지 않는다. 기존 명시 실행·승인·identity 확인·자동 fallback 금지 계약을 유지한다.
+
+
+## 통합 런타임 관리자: 준비 계획 및 버전 진단
+
+앱 센터 **런타임 준비**에서 발견/누락/파일 기반 개수, 엔진 검색과 누락 필터를 확인할 수 있다. 명시적으로 선택한 엔진의 버전만 조회하며, 설치 후보를 여러 개 선택한 뒤 묶음 계획을 확인하고 명령 전체를 복사한다. 동일 패키지(Flatpak user/system, QEMU user-mode 등)는 하나로 합친다. 선택 변경 시 기존 계획을 폐기한다. Ruby, Perl, Lua, PHP CLI, Tcl, 일부 R/Mono, LÖVE, ScummVM 배포판별 후보를 추가했다.
+
+    python3 -B -m apps.compat setup
+    python3 -B -m apps.compat setup --version wine
+    python3 -B -m apps.compat setup --install-plan wine flatpak-user flatpak-system ruby
+    python3 -B -m apps.compat setup --target "/path/to/program.rb"
+
+`--target`은 파일 분석의 추천 경로와 해당 엔진의 준비 조건/설치 후보를 함께 제공한다. 추천을 보류한 경우 임의로 다른 엔진을 선택하거나 설치하지 않는다. `--install-plan`은 1~64개 정확한 엔진 ID, 고정 배포판/패키지 allowlist를 사용한다. 이미 명령이 발견된 대상은 재설치하지 않으며, 설치 후보가 없는 대상은 manual 목록으로 분리한다. 명령은 계획/복사 전용이며 실행하지 않는다. Arch 등에서는 기존 패키지 관리자 업데이트 정책을 먼저 확인해야 하며 부분 업데이트를 권장하지 않는다. 배포판/버전별 패키지 존재 여부는 저장소에서 직접 확인해야 한다.
+
+`--version`은 고정된 일부 version-only 명령만 사용자 계정에서 실행한다. 3초, stdout 4096바이트 한도, stderr 폐기, 실행 전후 파일 identity 확인, 언어 시작 옵션을 포함하지 않는 최소 환경, 엄격한 버전 첫 줄 형식 검증을 적용한다. 다중 줄 출력을 사용하는 일부 엔진만 첫 줄을 사용한다. Wine 연결 번들의 정확한 버전은 기존 `prefix version NAME`으로 별도 확인한다. 명령 누락/지원하지 않는 CLI/출력 미인식/시간 초과/변경은 별도 상태이며 준비 완료를 뜻하지 않는다. 자동 설치, 업데이트, 버전 다운로드·전환, 저장소 변경, 권한 상승, 의존성 해결, 모든 런타임의 버전 조회는 미구현이다.
+
+파일 관리자에서도 추천 경로의 준비 조건, 설치 후보 명령 및 공식 문서를 확인할 수 있다. 후보 검사와 승인 payload는 분리하며, 추가 안내가 실행 또는 패키지 설치 승인으로 사용되지 않는다.
+
+## 재검증된 배포판 패키지 설치 및 설치 버전 (후속 통합 후보)
+
+기존 `setup`은 계속 읽기 전용이다. `setup --version`의 실행 파일 보고 버전과 별개로 `runtime package-version ENGINE`은 고정 패키지 매핑을 통해 배포판 로컬 DB를 조회한다(apt/dpkg-query, dnf/rpm, pacman). 명령 존재 여부와 패키지 버전은 별개이며 다중 아키텍처 버전은 개별 표시한다. 4초/16KiB 한도, 실패 및 빈 결과는 미확인으로 표시한다. 사용자 PATH의 패키지 도구를 실행하지 않으며 자동 서비스 시작, 저장소 네트워크 조회, 설치/업데이트는 하지 않는다.
+
+    python3 -B -m apps.compat runtime package-version wine
+    python3 -B -m apps.compat runtime plan wine flatpak-user flatpak-system
+
+`runtime plan`은 기존 고정 패키지 후보를 사용하고 같은 패키지를 중복 제거한다. 명령이 이미 발견된 엔진은 건너뛰고, 선택한 대상 중 수동 준비가 하나라도 있으면 자동 적용 경로를 만들지 않는다. Debian/Ubuntu의 apt-get 및 Fedora의 dnf만 재검증 적용을 허용한다(기존 x86-64 및 mutable 배포판 gate 유지). Arch는 부분 업그레이드 위험 때문에 수동 경로만 유지한다.
+
+명령, 배포판, CPU, 선택 엔진의 상태, 패키지 목록 및 root 소유 비공유 쓰기 불가 /usr/bin 도구의 파일 identity를 포함한 SHA-256 계획을 생성한다. 앱 센터의 **재검증 설치 승인 명령 복사**는 이 계획의 명령만 복사하며 권한을 상승하거나 실행하지 않는다. 신뢰하는 checkout/설치 번들의 일반 사용자 대화형 터미널에서 사용자가 복사된 `runtime apply ENGINE ... --digest DIGEST`를 직접 실행한다. apply는 새 진단 및 계획의 digest와 도구 identity를 다시 비교하며 root/non-TTY/변경·잘못된 선택은 거절한다. sudo와 패키지 관리자는 고정 argv로 직접 호출하고 환경을 제한한다. apt-get은 --no-remove, apt/dnf는 assume-yes를 끈다. 사용자의 sudo 정책과 패키지 관리자 자체의 인증/설치 절차를 따른다.
+
+이는 패키지 해결 결과, 저장소 서명/네트워크/의존성, 정확한 설치 버전, 설치 성공 또는 앱 실행 준비를 보장하지 않는다. OS 패키지 DB·저장소 상태는 승인 시점 이후에도 변할 수 있고 일반 패키지 관리자의 의존성 변경은 발생할 수 있다. 실패 후 자동 재시도·업데이트·삭제·롤백·저장소 추가·Wine prefix/Waydroid 초기화는 하지 않는다. 설치 후 엔진 진단을 다시 실행한다.
+
+## 직접 의존성 진단 (후속 통합 후보)
+
+`inspect FILE`, `routes FILE`, `setup --target FILE`에서 기존 포맷/CPU 정보 외에 PE import DLL, CLR 헤더 힌트, ELF PT_INTERP 및 DT_NEEDED, APK ABI 준비 힌트를 제공한다. 파일 관리자와 앱 센터의 **호환성 및 의존성 진단**에서도 같은 정보를 표시한다.
+
+    python3 -B -m apps.compat catalog diagnose APP_ID
+
+등록 진단은 실행 엔진 명령이 없더라도 가능하다. 등록 정보 및 파일/prefix identity를 전후 비교하고, 변경되면 진단을 거절한다. 설치된 앱 ID의 경우 준비 조건만 표시한다.
+
+PE32/PE32+ 및 ELF32/64 little/big endian의 제한된 직접 메타데이터만 읽는다. DLL import에서 DXVK/Direct3D 8–11, VKD3D-Proton/Direct3D 12, 레거시 DirectX, Visual C++ 및 .NET 검토 항목을 표시한다. ELF는 게스트 로더/sysroot, Vulkan/OpenGL 검토 항목을 표시하고 APK는 네이티브 ABI와 호스트 CPU 계열의 불일치 가능성을 안내한다. 이는 필요 패키지 설치 명령 또는 최적 엔진 확정이 아니다.
+
+섹션 96개, ELF program header 256개, 직접 import 256개, dynamic entry 4096개, 이름 256바이트 한도를 적용한다. 읽을 수 없는 구조는 unavailable로 표시한다. 지연 import, 런타임 동적 로딩, 전이 의존성, .NET 메타데이터 상세, 라이브러리 존재 여부, Vulkan 드라이버, 실제 호환성은 검증하지 않는다. `ldd`, 프로그램 자체, 설치기, 임의 DLL을 실행하지 않으며 자동 설치/설정/그래픽 DLL 교체는 하지 않는다. UI에서 라이브러리 이름은 처음 16개를 표시하고 전체 직접 목록은 JSON에서 확인할 수 있다.
+
+## 로컬 실행 이력 및 Wine 앱별 프로필 (후속 통합 후보)
+
+앱 센터에서 승인한 등록 앱 실행과 `catalog run APP_ID`에서 실행 호출이 반환된 경우에만 최근 20건을 사용자 전용 등록 폴더의 `.experience`에 저장한다. 시작 실패, 승인 거절, 종료되지 않은 앱, VM, 일반 파일 직접 실행, scope 별도 실행은 기록하지 않는다. 반환 코드(0 포함)는 정상 앱 사용의 증거가 아니며 실행 시간은 호출 반환까지의 시간이다. 실제 사용자 평가(미평가/정상 사용/부분 작동/작동 실패)를 해당 실행에 명시적으로 저장한다.
+
+    python3 -B -m apps.compat catalog history APP_ID
+    python3 -B -m apps.compat catalog rate APP_ID RUN_ID partial
+    python3 -B -m apps.compat catalog clear-history APP_ID
+
+전체 실행 계획의 SHA-256과 현재 계획을 비교한다. 파일/엔진/등록 설정 등 계획이 바뀌면 이전 이력으로 표시하고, 현재 계획 작성 실패 시 비교 불가로 표시한다. 동일 digest도 외부 라이브러리, 게스트 환경이나 모든 런타임 상태의 동일성을 입증하지 않는다. 계획/명령/경로/환경값/로그/출력은 저장하지 않으며 네트워크 공유도 없다. 기록에는 시간, 지속시간, 반환 코드, 평가, 로컬 ID와 계획 digest만 포함한다. 0700/0600 권한 및 한도, 중복 JSON 항목 검사, 기존 등록 쓰기 잠금 및 atomic replace를 사용한다. 기록 실패는 실행의 반환 코드를 변경하지 않으며 자동 재시도하지 않는다. 이력 삭제 이후 진행 중인 실행이 끝나면 새 이력이 생길 수 있다. 등록 해제는 해당 이력을 함께 지우며 원본 프로그램은 보존한다.
+
+앱 진단에서 Wine 그래픽 DLL 우선순위, debug, DXVK HUD, FPS(0 또는 15–240)를 편집할 수 있다. 저장은 현재 revision CAS를 사용하고 앱 센터가 실행 중이면 거절한다. 기존 앱 등록과 대상 identity는 유지하며 실행/초기화/설치 없이 레시피만 저장한다. DLL, DXVK, VKD3D 설치 및 실제 적용 여부는 별도 검증 대상이다. 사용자 평가나 과거 기록으로 자동 실행 경로를 변경하지 않는다.
+
+## Windows 구성요소 준비 및 백업 포함 승인 설치
+
+Winetricks의 고정 13개 verb를 지원한다: Visual C++ 2005/2008/2010/2012/2013/2015–2022, D3DX9, D3DCompiler 47, XInput, Core Fonts, DXVK, VKD3D, .NET Framework 4.8(별도 수동 선택). PE 직접 import에서 구체적인 VC DLL 세대·DirectX 구성요소·그래픽 계층 검토 후보를 표시한다. CLR import는 .NET 버전을 확정하지 못하므로 자동 후보에 넣지 않는다. 실제 누락 여부나 적합한 그래픽 버전/드라이버는 별도 확인 대상이다.
+
+    python3 -B -m apps.compat components status Creative
+    python3 -B -m apps.compat components plan Creative before-creative vcrun2022 dxvk
+
+앱 진단 화면에서 관리 환경의 후보와 선택지를 검토하고 새 백업 이름을 입력한 뒤 승인 명령을 복사할 수 있다. GUI는 다운로드·설치·백업을 시작하지 않는다. `plan`은 이름, 선택한 고정 verb, 시스템 Wine/Winetricks 도구 identity, prefix/주요 registry metadata 및 제한된 winetricks.log의 digest를 계산한다. `apply`는 이 digest가 일치하고 일반 사용자 대화형 터미널에서 `--confirm-offline`이 명시된 경우에만 실행한다.
+
+설치 전 협력적 prefix lock, wineserver --wait (4초) 및 계획 재검사, 기존 BackupManager의 새 오프라인 백업 생성/내용 해시 검증, 전체 트리 metadata의 백업 전후 비교를 수행한다. 백업 실패 또는 변화 발견 시 설치하지 않는다. 백업 후 설치 직전 다시 exclusive lock을 잡으며 외부 프로세스의 완전한 배제나 원자적 스냅샷을 보장하지 않는다. 설치기는 `--no-isolate --optout`과 고정 verb로 실행하며 sudo, shell, --force, --unattended, 임의 스크립트를 전달하지 않는다. Winetricks 자체의 다운로드·라이선스·설치 및 구성 변경은 사용자 확인 및 해당 도구에 위임된다. 버전은 설치된 Winetricks 릴리스에 종속되며 최신 버전으로 강제하지 않는다.
+
+초기화 구조가 있는 비공유 관리 환경 중 시스템 Wine만 지원한다. 명시적 Wine 번들, 외부 prefix, Proton/Bottles 환경은 미지원이다. 동일 prefix를 공유하는 모든 앱에 영향을 줄 수 있으므로 별도 환경을 권장한다. `winetricks.log`의 기록은 설치 증명이 아니고 DLL 실제 바이트 및 렌더러 검증은 기존 `graphics` 기능에서 별도 확인한다. 백업은 실패 후에도 보존하며 자동 재시도/롤백/삭제하지 않는다. 기존 `backup restore`로 새 이름에 복원하는 경로를 사용한다. 설치 결과의 반환 코드도 호환성 증명이 아니다.
+
+공식 verb 및 옵션 참조: https://github.com/Winetricks/winetricks/blob/master/files/verbs/all.txt , https://github.com/Winetricks/winetricks/blob/master/src/winetricks.1
+
+## Linux 네이티브 ELF 및 게스트 sysroot (후속 통합 후보)
+
+`native-elf` 엔진은 호스트 CPU/ELF class/byte order가 정확히 일치하는 일반 ELF를 직접 실행한다. ET_EXEC/ET_DYN, entry point 및 bounded program header(최대 256개), PT_INTERP 경로, 실행 권한, setuid/setgid 및 파일 capability를 확인한다. AppImage, 공유 객체의 일반적인 entry=0, 불완전한 헤더, 다른 CPU, 로더 불일치는 거절한다. native-elf는 확장자 auto 경로를 변경하지 않는다. routes 및 파일 관리자에서 구조가 맞는 ELF에만 후보를 표시한다. 64비트 호스트의 32비트 실행 지원 여부는 별도이며 자동 추정하지 않는다. 기존 엔진 경로는 유지한다.
+
+    python3 -B -m apps.compat plan native-elf /absolute/path/program
+    python3 -B -m apps.compat catalog add "Linux app" native-elf /absolute/path/program
+
+동적 게스트 실행에는 기존 QEMU user-mode 13개 엔진에 선택적인 `--sysroot`를 사용할 수 있다. 게스트 ELF의 PT_INTERP를 선택한 root 아래에서 찾고 CPU/class/byte order를 비교한다. root 자체 및 로더 identity를 실행 계획에 포함하고, 로더가 root 밖으로 해석되는 심볼릭 링크를 거절한다. root는 /가 아닌 현재 사용자 또는 root 소유이며 그룹/기타 쓰기가 불가능한 디렉터리여야 한다. -L 및 QEMU_LD_PREFIX를 동일한 경로로 지정한다. 등록 앱에서는 V3 레코드로 해당 root의 디렉터리 identity를 보존하고, 등록/계획/승인/진단 모두 같은 검증을 사용한다. 기존 V1/V2 및 sysroot 미지정 QEMU 동작은 유지한다.
+
+    python3 -B -m apps.compat plan qemu-aarch64 /absolute/path/program --sysroot /usr/aarch64-linux-gnu
+    python3 -B -m apps.compat catalog add "ARM app" qemu-aarch64 /absolute/path/program --sysroot /usr/aarch64-linux-gnu
+
+파일 관리자와 앱 센터에서 경로를 직접 지정할 수 있다. 설치/다운로드/변경은 하지 않는다. 검증은 ELF 구조·로더와 파일 identity 수준이며 전이 라이브러리/ABI 세부 변형/호스트 CPU 확장 명령어/그래픽/실제 앱 호환성을 입증하지 않는다. sysroot는 chroot, 컨테이너 또는 보안 샌드박스가 아니며 QEMU는 일부 경로를 호스트로 전달할 수 있다. 반드시 신뢰하는 파일과 게스트 라이브러리를 선택한다. 문서: https://www.qemu.org/docs/master/user/main.html , https://man7.org/linux/man-pages/man5/elf.5.html .
+
+QEMU 명령이 설치되지 않은 경우에도 `python3 -B -m apps.compat runtime check-sysroot FILE ROOT`로 게스트 로더를 먼저 확인할 수 있다. 반환된 status는 PT_INTERP/로더 메타데이터 상태이며 실행 확인이 아니다.
+
+## 앱 등록 점검과 복구 (후속 통합 후보)
+
+앱 센터의 **등록 상태 점검** 또는 `catalog audit`로 기존 카탈로그의 최대 등록 수 한도 내에서 파일/prefix/sysroot 식별 정보가 일치하는지 확인한다. 등록 일치/복구 필요/읽기 오류를 구분한다. 목록에는 경로나 실행 인수 없이 이름·ID·엔진·상태만 제공한다. 엔진을 실행하거나 설치하지 않으며 명령 존재, 앱 ID 설치 상태, 라이브러리 및 실제 호환성을 검사하지 않는다. 결과는 점검 시점의 관찰이며 자동 갱신/자동 복구는 하지 않는다.
+
+    python3 -B -m apps.compat catalog audit
+    python3 -B -m apps.compat catalog repair-info APP_ID
+    python3 -B -m apps.compat catalog repair-plan APP_ID python /absolute/path/tool.py
+    python3 -B -m apps.compat catalog repair-apply APP_ID python /absolute/path/tool.py --digest REVIEWED_DIGEST
+
+프로그램이 업데이트되거나 이동하거나 Wine prefix/QEMU sysroot가 교체되면 기존 승인과 실행 계획은 계속 거절된다. **등록 복구 / 실행 경로 변경**에서 기존 등록을 삭제하지 않고 새 파일, 기존 prefix 또는 sysroot, 명시적 엔진을 선택할 수 있다. 미리보기는 읽기 전용이며 전체 새 실행 계획과 이전 레코드 및 식별 정보에 묶인 SHA-256 digest를 생성한다. 적용은 일반 사용자로만 허용하며 기존 디렉터리 쓰기 잠금에서 계획을 다시 작성·비교하고 최신 파일/환경/등록을 검증한다. 앱 ID·이름·메뉴 런처·이력을 보존하며 변경하지 않은 등록은 다시 쓰지 않는다. Wine→Wine 전환에서는 레시피 보존과 새 revision, Wine→다른 엔진 전환에서는 Wine 레시피 제거를 명시한다. 실제 프로그램, Wine 환경, sysroot 및 데이터는 이동/삭제/설치하지 않으며 실행하지 않는다. 변경 이후에는 별도의 새로운 실행 승인이 필요하다.
+
+등록 파일은 Linux O_PATH로 일반 파일 inode를 먼저 고정하고 소유권·권한·링크 수·크기를 확인하며, 읽기 전후와 현재 이름의 stamp를 비교한다. 등록 디렉터리 교체 및 오래된 파일 관찰을 거부한다. 저장은 기존 0600 임시 파일 fsync와 atomic replace를 사용한다. 외부 동일 UID 작성자에 대한 보안 경계 또는 완전한 스냅샷은 아니다. 복구 적용 직후 fsync 실패는 변경 여부를 다시 조회하도록 안내한다. 전체 카탈로그 audit는 파일시스템 메타데이터만 확인하며 손상 레코드는 자동 삭제하지 않는다.
+
+## 앱별 실행 인수, 작업 폴더 및 Python 가상환경
+
+앱 등록과 등록 복구 화면에서 선택형 실행 프로필을 구성할 수 있다. CLI의 plan/run/catalog add/repair-plan/repair-apply에서도 `--profile-json`으로 같은 구조를 전달한다.
+
+    python3 -B -m apps.compat plan python /absolute/tool.py --profile-json '{"args":["--project","my file"],"cwd":"/absolute/work","venv":"/absolute/venv"}'
+
+    python3 -B -m apps.compat catalog add Tool python /absolute/tool.py --profile-json '{"args":[],"cwd":"/absolute/work","venv":"/absolute/venv"}'
+
+native-elf, Wine(EXE 실행), Java, .NET, Mono, Python, Node, Ruby, Perl, Lua, Tcl, R 및 QEMU user-mode에서 명시적 앱 실행 인수와 작업 폴더를 지원한다. 설치 작업과 auto, 나머지 어댑터에는 비기본 프로필을 적용하지 않는다. 인수는 최대 32개(개별 2048자, 합계 UTF-8 8192바이트) 문자열로 전달하고 제어/형식 문자와 NUL을 거절한다. 셸 파싱·환경 변수 확장·명령 치환을 하지 않는다. 앱 자체의 인수 해석 및 파일 접근은 별도이며 보안 격리가 아니다. 비밀번호/토큰은 등록에 저장하거나 인수에 전달하지 않는다.
+
+Python에서는 기존 venv의 비공유 root/bin 및 pyvenv.cfg, bin/python 실행 파일 식별 정보를 확인하고 원래 bin/python 경로로 -E -s 옵션을 붙여 실행한다. 일반 venv의 시스템 Python 심볼릭 링크를 지원하며 활성화 스크립트, pip, 설치, 인터넷 조회, 임의 환경 변수 설정은 실행하지 않는다. PATH/VIRTUAL_ENV를 활성화 상태로 변경하지 않으며 venv 내부의 패키지 설치 여부, 전체 트리 무결성, 신뢰성과 실제 호환성은 미검증이다. 문서: https://docs.python.org/3/library/venv.html .
+
+기존 V1/V2/V3 등록은 유지하고 비기본 프로필만 V4로 저장한다. 등록 복구 계획은 기존/새 프로필과 해당 디렉터리·인터프리터 식별 정보를 포함한다. 같은 엔진 복구에서 생략한 프로필은 유지, 엔진 변경 시 비기본 기존 프로필은 명시적인 재검토를 요구한다. 빈 프로필 `{"args":[],"cwd":null,"venv":null}`로 초기화한다. 프로필 변경은 기존 실행 승인을 무효화하며 ID·메뉴·이력·Wine 레시피(Wine→Wine)는 유지한다. 작업 폴더 또는 venv 식별 정보가 바뀌면 새 복구 검토가 필요하다. 동일한 기본 설정 실행 이력의 기존 digest는 유지한다.
