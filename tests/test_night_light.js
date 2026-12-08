@@ -304,3 +304,17 @@ test("status text says what will happen next", () => {
     assert.equal(logic.statusText(logic.evaluate(settings({}), now), settings({}), now), "켜짐 · 3500K");
     assert.match(logic.statusText(logic.evaluate(settings({nightLightSchedule: "sun"}), now), settings({nightLightSchedule: "sun"}), now), /날씨 지역/);
 });
+
+test("precise custom time edits validate both fields and produce one settings patch", () => {
+    assert.equal(logic.parseClock("２１：０７"),1267);
+    const s = settings({nightLightSchedule:"custom",nightLightStartMinute:1260,nightLightEndMinute:420});
+    assert.deepEqual(plain(logic.scheduleTimePatch("22:07","06:43",s)),{nightLightStartMinute:1327,nightLightEndMinute:403});
+    assert.deepEqual(plain(logic.scheduleTimePatch("","23:59",s)),{nightLightEndMinute:1439});
+    assert.deepEqual(plain(logic.scheduleTimePatch("00:00","",s)),{nightLightStartMinute:0});
+    for (const [a,b] of [["",""],["24:00","07:00"],["21:01","06:60"],["12",""],["","x"],[null,"07:00"]])
+        assert.equal(logic.scheduleTimePatch(a,b,s),null);
+    assert.equal(logic.scheduleTimePatch("21:00","07:00",settings({nightLightSchedule:"sun"})),null);
+    assert.deepEqual(plain(logic.scheduleTimePatch("07:00","07:00",s)),{nightLightStartMinute:420,nightLightEndMinute:420});
+    assert.equal(s.startMinute,1260);
+    assert.equal(s.endMinute,420);
+});

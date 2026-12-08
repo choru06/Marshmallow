@@ -2232,6 +2232,14 @@ Item {
             compare(status.text,"50% · 배터리 사용");
             compare(estimate.text,"약 1시간 2분 사용 가능");
             verify(estimate.visible);
+            verify(controls.focusControl("batteryInfoStatus"));
+            verify(status.activeFocus);
+            verify(!status.activeFocusOnTab);
+            verify(findChild(status, "batteryInfoFocusRing").visible);
+            verify(!controls.infoExpanded);
+            scene.batteryState = {reading:{present:true,plugged:false,percent:80,state:"discharging",remainingSeconds:180}};
+            compare(status.color, config.berry);
+            compare(estimate.text, "약 3분 사용 가능");
             scene.batteryState = {reading:{present:true,plugged:true,percent:51,state:"charging",remainingSeconds:60}};
             compare(status.text,"51% · 충전 중");
             compare(estimate.text,"완충까지 약 1분");

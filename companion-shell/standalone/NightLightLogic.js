@@ -38,11 +38,24 @@ function clockLabel(minute) {
 }
 // "21:30" or "9:05" -> minutes, otherwise -1.
 function parseClock(text) {
-    var match = /^\s*(\d{1,2}):(\d{2})\s*$/.exec(typeof text === "string" ? text : "");
+    var match = /^\s*(\d{1,2}):(\d{2})\s*$/.exec(typeof text === "string" ? text.replace(/[０-９：]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0xfee0)) : "");
     if (!match) return -1;
     var h = Number(match[1]), m = Number(match[2]);
     return h < 24 && m < 60 ? h * 60 + m : -1;
 }
+// Blank fields keep the current value. Invalid input never partially saves.
+function scheduleTimePatch(start, end, settings) {
+    if (!settings || settings.schedule !== "custom" || typeof start !== "string" || typeof end !== "string") return null;
+    const patch = {};
+    for (const [key, text] of [["nightLightStartMinute", start], ["nightLightEndMinute", end]]) {
+        if (!text.trim()) continue;
+        const minute = parseClock(text);
+        if (minute < 0) return null;
+        patch[key] = minute;
+    }
+    return Object.keys(patch).length ? patch : null;
+}
+
 // A temperature people can picture, for the preview label next to the slider.
 function warmthLabel(kelvin) {
     var t = clampTemperature(kelvin);

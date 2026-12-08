@@ -118,7 +118,7 @@ FocusScope {
         : primaryKind === "notice" ? notice
         : primaryKind === "timer" ? (timer.paused === true ? "일시 정지 · " : "") + clock(timer.remaining)
         : primaryKind === "media" ? (media.playing ? "" : "일시 정지 · ") + media.title : ""
-    readonly property string liveSymbol: primaryKind === "volume" ? "speaker"
+    readonly property string liveSymbol: primaryKind === "finished" ? "check" : primaryKind === "volume" ? "speaker"
         : primaryKind === "notice" ? "bell" : primaryKind === "media" ? (media.playing ? "play" : "pause") : "timer"
     // When the last activity ends, the pill fades out showing what it showed,
     // at the same width, instead of switching to an older notice mid-fade.
@@ -1118,9 +1118,12 @@ FocusScope {
                                     font.pixelSize: island.timer && island.timer.finished ? 23 : 32
                                 }
                                 ProgressTrack {
+                                    objectName: "islandTimerProgress"
                                     Layout.fillWidth: true
-                                    visible: !!island.timer && Number.isFinite(island.timer.progress)
-                                    progress: island.timer && Number.isFinite(island.timer.progress) ? island.timer.progress : 0
+                                    visible: !!island.timer && (island.timer.finished || Number.isFinite(island.timer.progress))
+                                    // Completion is an explicit state, not a stale sampled percentage.
+                                    progress: !island.timer ? 0 : island.timer.finished ? 1
+                                        : Number.isFinite(island.timer.progress) ? island.timer.progress : 0
                                 }
                                 GridLayout {
                                     Layout.fillWidth: true

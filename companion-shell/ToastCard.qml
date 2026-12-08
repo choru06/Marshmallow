@@ -142,6 +142,13 @@ FocusScope {
     readonly property real iconLag: notificationMotion.layerLag(dragOffset, paintedVelocity, 5)
     readonly property point entranceOffset: Qt.point(notificationMotion.entryX * (1 - entranceProgress), notificationMotion.entryY * (1 - entranceProgress))
     readonly property real swipeProgress: Math.min(1, Math.abs(dragOffset) / swipe.effectiveCommitDistance)
+    // Action intent belongs to the recognizer, not the decorative position.
+    // This also works with reduced motion, a flick, and an optional hold.
+    readonly property string swipeAction: keepsInHistory ? "보관" : floating ? "닫기" : "지우기"
+    readonly property bool swipeReady: swipe.active && swipe.releaseCandidate !== 0
+    readonly property string swipeFeedback: !swipe.active ? swipeAction
+        : swipeReady ? "놓아 " + swipeAction
+        : swipe.awaitingHold ? "잠시 유지" : "밀어 " + swipeAction
     property real restingOffset: 0
     property real layoutY: 0
     property real stackOffsetY: 0
@@ -320,6 +327,8 @@ FocusScope {
         color: card.theme.tint
         opacity: Math.min(1, Math.abs(card.dragOffset) / 64) * card.dismissalOpacity
         visible: opacity > 0
+        Accessible.ignored: true
+        enabled: false
         Row {
             anchors.verticalCenter: parent.verticalCenter
             x: card.dragOffset >= 0 ? 18 : parent.width - width - 18
@@ -330,11 +339,11 @@ FocusScope {
                 height: 20
                 theme: card.theme
                 tone: card.theme.berry
-                source: Fluent.urlFor(card.keepsInHistory ? "notifications" : "window-close")
+                source: Fluent.urlFor(card.swipeReady ? "check" : card.keepsInHistory ? "notifications" : "window-close")
             }
             Text {
                 objectName: "swipeHint"
-                text: card.keepsInHistory ? "보관" : card.floating ? "닫기" : "지우기"
+                text: card.swipeFeedback
                 color: card.theme.berry
                 font.family: card.theme.fontFamily
                 font.variableAxes: card.theme.fontAxes(Font.DemiBold)
@@ -669,6 +678,46 @@ FocusScope {
                     }
                 }
             }
+        }
+    }
+    // With spatial motion disabled the back face is never exposed. Paint a
+    // temporary static feedback card over the stationary notification instead.
+    // It exists only during a claimed gesture and has no input or spoken role.
+    Rectangle {
+        objectName: "notificationStaticSwipeFeedback"
+        anchors.fill: parent
+        radius: visual.radius
+        visible: swipe.active && !card.moving && !card.dismissing
+        enabled: false
+        Accessible.ignored: true
+        color: card.theme.paper
+        border.width: card.swipeReady || card.theme.highContrast === true ? 3 : 2
+        border.color: card.swipeReady ? card.theme.berry : card.theme.secondary
+        RowLayout {
+            anchors.centerIn: parent
+            width: Math.max(0, parent.width - 32)
+            spacing: 8
+            Item { Layout.fillWidth: true }
+            ShellGlyph {
+                theme: card.theme
+                tone: card.theme.berry
+                source: Fluent.urlFor(card.swipeReady ? "check" : card.keepsInHistory ? "notifications" : "window-close")
+                Layout.preferredWidth: 22
+                Layout.preferredHeight: 22
+            }
+            Text {
+                objectName: "notificationStaticSwipeLabel"
+                text: card.swipeFeedback
+                textFormat: Text.PlainText
+                font.family: card.theme.fontFamily
+                font.variableAxes: card.theme.fontAxes(Font.DemiBold)
+                font.weight: Font.DemiBold
+                font.pixelSize: card.theme.typeScale.control
+                color: card.theme.ink
+                elide: Text.ElideRight
+                Layout.maximumWidth: Math.max(0, parent.width - 30)
+            }
+            Item { Layout.fillWidth: true }
         }
     }
     // Only a real pointer pauses the reading time: touch can leave a synthesized

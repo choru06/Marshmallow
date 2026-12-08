@@ -79,6 +79,31 @@ function presentation(value) {
     return result;
 }
 
+// A fixed gauge can only display a validated system battery reading. Share the
+// same runtime/percentage warning with the summary and the control center.
+function indicator(value) {
+    if (!valid(value)) return null;
+    return {fraction: value.percent / 100, plugged: value.plugged, warningLevel: warningLevel(value)};
+}
+
+function estimateParts(value) {
+    if (!valid(value) || (value.plugged ? value.state !== "charging" : value.state !== "discharging"))
+        return null;
+    const minutes = estimateMinutes(value.remainingSeconds);
+    return minutes ? {hours: Math.floor(minutes / 60), minutes: minutes % 60, charging: value.plugged} : null;
+}
+
+function estimateLabel(value) {
+    const parts = estimateParts(value);
+    if (!parts) return "";
+    const {hours, minutes} = parts;
+    // Retain the translation context of the existing Control Center strings.
+    const duration = hours && minutes ? qsTranslate("Controls", "%1시간 %2분").arg(hours).arg(minutes)
+        : hours ? qsTranslate("Controls", "%1시간").arg(hours) : qsTranslate("Controls", "%1분").arg(minutes);
+    return parts.charging ? qsTranslate("Controls", "완충까지 약 %1").arg(duration)
+        : qsTranslate("Controls", "약 %1 사용 가능").arg(duration);
+}
+
 function initial() { return {stage: 0, timeStage: 0, plugged: null}; }
 
 // One shared escalation for percent and runtime warnings. Independently
