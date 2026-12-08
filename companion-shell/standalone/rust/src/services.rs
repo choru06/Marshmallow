@@ -1401,7 +1401,7 @@ mod tests {
             };
             // The first Wi-Fi is deliberately slower than the second. The
             // selected name must still follow GetDevices order.
-            builder = builder.serve_at(device.as_str(), ObservedDevice {
+            builder = builder.serve_at(device.clone(), ObservedDevice {
                 kind, connection: path(connection),
                 delay: Duration::from_millis(if index == 0 { 80 } else { 35 }),
                 concurrent: concurrent.clone(), peak: peak.clone(),
