@@ -229,7 +229,6 @@ ToolPage {
         enabled: !tool.composing
         text: tool.actionText
         label: tool.actionText + (tool.result ? ", 다시" : "")
-        enabled: !tool.composing
         onClicked: tool.draw()
     }
 
