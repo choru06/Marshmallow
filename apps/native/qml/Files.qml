@@ -143,7 +143,8 @@ MallowWindow {
                     && !!root.host.preview.imageInfo.sampling
                 wrapMode: Text.NoWrap
                 elide: Text.ElideRight
-                text: root.host.preview.refining ? qsTr("최근접 · 품질 개선 중…")
+                text: root.host.preview.refining || refinedImage.status === Image.Loading
+                    ? qsTr("최근접 · 품질 개선 중…")
                     : root.host.preview.refinementFailed ? qsTr("최근접 · 품질 개선 실패")
                     : refinedImage.status === Image.Error ? qsTr("최근접 · 고품질 표시 실패")
                     : root.host.preview.imageInfo && root.host.preview.imageInfo.sampling === "box"
@@ -170,6 +171,7 @@ MallowWindow {
                 Layout.fillWidth: true
                 visible: root.host.preview.kind === "image" && !root.host.preview.blendVersion
                 enabled: previewImage.previewReady && !root.host.previewBusy
+                    && (!root.host.preview.refinedSource || refinedImage.status === Image.Ready)
                 readonly property var modes: ["rgba", "r", "g", "b", "a"]
                 readonly property var names: [qsTr("컬러 (RGBA)"), "R", "G", "B", qsTr("알파 (A)")]
                 readonly property int modeIndex: Math.max(0, modes.indexOf(root.host.preview.channelMode || "rgba"))
