@@ -1,5 +1,6 @@
 """Bounded ZIP creation/extraction with no-replace publication (Linux)."""
 import os
+import errno
 import shutil
 import stat
 import struct
@@ -11,6 +12,8 @@ from contextlib import contextmanager
 
 from .archive_fs import (CHUNK, check_cancel, _plan, FLAGS, MAX_ENTRIES, MAX_DEPTH,
                          _rename_noreplace, directory_identity, entry_identity)
+from .notes_files import publish_new_file
+from .notes_store import NotesError
 
 MAX_BYTES = 2 * 1024**3
 MAX_ARCHIVE = 3 * 1024**3
@@ -127,7 +130,7 @@ def create_zip(source, expected, destination, destination_id, name, cancel, prog
     if folder and os.path.commonpath([os.path.realpath(source), os.path.realpath(destination)]) == os.path.realpath(source):
         raise ValueError('destination inside source')
 
-    def build(target):
+    def build(out):
         with _source(source, expected, folder) as pinned:
             if folder:
                 root = os.open('.', FLAGS, dir_fd=pinned)
@@ -150,32 +153,29 @@ def create_zip(source, expected, destination, destination_id, name, cancel, prog
             if progress:
                 progress(0, total)
             done = 0
-            with open(target, 'x+b') as out:
-                os.fchmod(out.fileno(), 0o600)
-                with zipfile.ZipFile(out, 'w', compression=compression, allowZip64=False) as archive:
-                    for relative, is_dir, identity in plan:
-                        check_cancel(cancel)
-                        arcname = root_name + ('/' + relative if relative else '')
-                        info = zipfile.ZipInfo(arcname + ('/' if is_dir else ''))
-                        info.create_system = 3
-                        info.external_attr = ((stat.S_IFDIR | 0o700) if is_dir else (stat.S_IFREG | 0o600)) << 16
-                        if is_dir:
-                            archive.writestr(info, b'')
-                            continue
-                        info.compress_type = compression
-                        info.file_size = identity[3]
-                        path = f'/proc/self/fd/{pinned}/{relative}' if folder else source
-                        with _source(path, identity) as item:
-                            with open(f'/proc/self/fd/{item}', 'rb') as src, archive.open(info, 'w') as dst:
-                                _transfer(src, dst, identity[3], cancel,
-                                          lambda n: progress(done + n, total) if progress else None)
-                        done += identity[3]
-                out.flush()
-                size = os.fstat(out.fileno()).st_size
-                if size > MAX_ARCHIVE:
-                    raise ValueError('ZIP output limit')
-                _central(out, size)
-                os.fsync(out.fileno())
+            with zipfile.ZipFile(out, 'w', compression=compression, allowZip64=False) as archive:
+                for relative, is_dir, identity in plan:
+                    check_cancel(cancel)
+                    arcname = root_name + ('/' + relative if relative else '')
+                    info = zipfile.ZipInfo(arcname + ('/' if is_dir else ''))
+                    info.create_system = 3
+                    info.external_attr = ((stat.S_IFDIR | 0o700) if is_dir else (stat.S_IFREG | 0o600)) << 16
+                    if is_dir:
+                        archive.writestr(info, b'')
+                        continue
+                    info.compress_type = compression
+                    info.file_size = identity[3]
+                    path = f'/proc/self/fd/{pinned}/{relative}' if folder else source
+                    with _source(path, identity) as item:
+                        with open(f'/proc/self/fd/{item}', 'rb') as src, archive.open(info, 'w') as dst:
+                            _transfer(src, dst, identity[3], cancel,
+                                      lambda n: progress(done + n, total) if progress else None)
+                    done += identity[3]
+            out.flush()
+            size = os.fstat(out.fileno()).st_size
+            if size > MAX_ARCHIVE:
+                raise ValueError('ZIP output limit')
+            _central(out, size)
             if folder:
                 root = os.open('.', FLAGS, dir_fd=pinned)
                 try:
@@ -184,10 +184,27 @@ def create_zip(source, expected, destination, destination_id, name, cancel, prog
                 finally:
                     os.close(root)
 
+    _component(name)
+    if not os.path.isabs(destination):
+        raise ValueError('absolute destination required')
+    check_cancel(cancel)
     try:
-        return _publish(destination, destination_id, name, cancel, build)
+        with publish_new_file(os.path.join(destination, name), nofollow_parent=True,
+                              expected_directory=destination_id, readable=True,
+                              prefix='.mallow-zip-') as out:
+            build(out)
+            check_cancel(cancel)
+    except NotesError as error:
+        if error.code == 'export-sync-failed':
+            return False
+        raise
+    except OSError as error:
+        if error.errno == errno.ESTALE:
+            raise ValueError('destination or staging changed') from error
+        raise
     except zipfile.LargeZipFile as error:
         raise ValueError('ZIP64 unsupported') from error
+    return True
 
 
 def _central(stream, size):
@@ -279,6 +296,11 @@ def extract_zip(source, expected, destination, destination_id, name, cancel, pro
                 for parts, info in entries:
                     check_cancel(cancel)
                     if info.is_dir():
+                        # Directory entries are zero-length but still have a
+                        # local header and CRC that must match their catalog.
+                        with archive.open(info) as member:
+                            if member.read(1):
+                                raise ValueError('nonempty ZIP directory')
                         continue
                     with archive.open(info) as src, open(os.path.join(target, *parts), 'xb') as dst:
                         os.fchmod(dst.fileno(), 0o600)

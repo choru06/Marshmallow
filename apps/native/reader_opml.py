@@ -1,12 +1,11 @@
 """Bounded OPML exchange, with no network access or overwrite."""
 import hashlib
-import os
 from pathlib import Path
 import re
-import stat
-import uuid
 import xml.etree.ElementTree as ET
 from .reader_core import MAX_FEEDS, https_url, plain
+from .notes_files import publish_new_file, read_regular_file
+from .notes_store import NotesError
 
 MAX_OPML = 256 * 1024
 MAX_OUTLINES = 1024
@@ -45,15 +44,7 @@ def load_opml(path):
     path = Path(path)
     if not path.is_absolute():
         raise ValueError('invalid-path')
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
-    with os.fdopen(fd, 'rb') as stream:
-        before = os.fstat(stream.fileno())
-        if not stat.S_ISREG(before.st_mode) or not 0 < before.st_size <= MAX_OPML:
-            raise ValueError('opml-limit')
-        raw = stream.read(MAX_OPML + 1)
-        after = os.fstat(stream.fileno())
-        if (before.st_size, before.st_mtime_ns, before.st_ctime_ns) != (after.st_size, after.st_mtime_ns, after.st_ctime_ns) or len(raw) != before.st_size:
-            raise ValueError('changed-file')
+    raw = read_regular_file(path, MAX_OPML, 'opml-limit', 'opml-limit')
     return parse_opml(raw)
 
 
@@ -91,33 +82,11 @@ def save_opml(path, data):
     path = Path(path)
     if not path.is_absolute() or path.suffix.lower() != '.opml' or len(data) > MAX_OPML:
         raise ValueError('invalid-path')
-    parent = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
-    name = '.mallow-opml-' + uuid.uuid4().hex
-    created = published = False
-    durable = True
     try:
-        fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=parent)
-        created = True
-        with os.fdopen(fd, 'wb') as stream:
+        with publish_new_file(path, nofollow_parent=True, prefix='.mallow-opml-') as stream:
             stream.write(data)
-            stream.flush()
-            os.fsync(stream.fileno())
-        actual = os.stat(path.parent, follow_symlinks=False)
-        pinned = os.fstat(parent)
-        if (actual.st_dev, actual.st_ino) != (pinned.st_dev, pinned.st_ino):
-            raise ValueError('changed-directory')
-        os.link(name, path.name, src_dir_fd=parent, dst_dir_fd=parent, follow_symlinks=False)
-        published = True
-    finally:
-        try:
-            if created:
-                os.unlink(name, dir_fd=parent)
-            if published:
-                os.fsync(parent)
-        except OSError:
-            if not published:
-                raise
-            durable = False
-        finally:
-            os.close(parent)
-    return durable
+    except NotesError as error:
+        if error.code == 'export-sync-failed':
+            return False
+        raise
+    return True

@@ -181,3 +181,32 @@ class ZipTests(unittest.TestCase):
                                   directory_identity(self.dest.stat()), 'project.zip', self.cancel))
         self.assertTrue(self.extract())
         self.assertEqual((self.output / source.name).read_bytes(), source.read_bytes())
+
+    def test_created_zip_does_not_publish_or_delete_replaced_stage(self):
+        real = os.fsync
+        moved = self.dest / 'verified.zip'
+
+        def replace(fd):
+            real(fd)
+            if stat.S_ISREG(os.fstat(fd).st_mode):
+                stage = next(self.dest.glob('.mallow-zip-*'))
+                stage.rename(moved)
+                stage.write_bytes(b'foreign')
+
+        with patch('os.fsync', side_effect=replace), self.assertRaises(ValueError):
+            self.create()
+        self.assertFalse(self.archive.exists())
+        self.assertTrue(zipfile.is_zipfile(moved))
+        self.assertEqual(next(self.dest.glob('.mallow-zip-*')).read_bytes(), b'foreign')
+
+    def test_extract_rejects_invalid_crc_on_empty_directory(self):
+        self.write_zip([('empty/', b'')])
+        raw = bytearray(self.archive.read_bytes())
+        central = raw.index(b'PK\x01\x02')
+        struct.pack_into('<L', raw, central + 16, 123)
+        struct.pack_into('<L', raw, 14, 123)
+        self.archive.write_bytes(raw)
+        with self.assertRaises(ValueError):
+            self.extract()
+        self.assertFalse(self.output.exists())
+        self.assertEqual(list(self.dest.iterdir()), [self.archive])

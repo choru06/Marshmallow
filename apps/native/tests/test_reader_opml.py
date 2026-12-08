@@ -1,3 +1,5 @@
+import os
+import stat
 import tempfile
 import unittest
 from pathlib import Path
@@ -56,3 +58,43 @@ class OpmlTests(unittest.TestCase):
         with self.assertRaises(FileExistsError):
             save_opml(link, data)
         self.assertFalse(list(self.root.glob('.mallow-opml-*')))
+
+    def test_export_parent_replacement_and_sync_failure(self):
+        parent = self.root / 'destination'
+        parent.mkdir()
+        moved = self.root / 'moved'
+        path = parent / 'feeds.opml'
+        data = b'<opml><body/></opml>'
+        sync = os.fsync
+
+        def replace(fd):
+            sync(fd)
+            if stat.S_ISREG(os.fstat(fd).st_mode):
+                parent.rename(moved)
+                parent.mkdir()
+                path.write_bytes(b'keep')
+
+        with patch('os.fsync', side_effect=replace), self.assertRaises(OSError):
+            save_opml(path, data)
+        self.assertEqual(path.read_bytes(), b'keep')
+        self.assertEqual(list(moved.iterdir()), [])
+        path.unlink()
+
+        def fail_directory(fd):
+            if stat.S_ISDIR(os.fstat(fd).st_mode):
+                raise OSError('sync failed')
+            sync(fd)
+
+        with patch('os.fsync', side_effect=fail_directory):
+            self.assertFalse(save_opml(path, data))
+        self.assertEqual(path.read_bytes(), data)
+        self.assertFalse(list(parent.glob('.mallow-opml-*')))
+
+    def test_export_rejects_symlink_parent(self):
+        alias = self.root / 'alias'
+        target = self.root / 'target'
+        target.mkdir()
+        alias.symlink_to(target, target_is_directory=True)
+        with self.assertRaises(OSError):
+            save_opml(alias / 'feeds.opml', b'example')
+        self.assertEqual(list(target.iterdir()), [])
