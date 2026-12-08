@@ -72,7 +72,7 @@ class RuntimeManagerTests(unittest.TestCase):
 
     def test_version_rejects_controls_wrong_output_and_changed_engine(self):
         with patch("apps.compat.setup.os.geteuid", return_value=1000):
-            for raw in ("hello", "Python 3.12\x1b[0m", "Python 3.12\nother", "Python " + "1" * 300):
+            for raw in ("hello", "Python 3.12\x1b[0m", "Python 3.12\nother", "Python 3.12\x0b", "Python 3.12\u202e", "Python " + "1" * 300):
                 result = runtime_version("python", lookup=lambda _: str(self.binary),
                                          runner=lambda *a, **k: ("ok", raw))
                 self.assertIsNone(result["version"])

@@ -82,6 +82,9 @@ class FilesCompatTests(unittest.TestCase):
             result = inspect_compat(str(path), expected, lookup=lambda _: "/usr/bin/wasmtime")
         self.assertEqual(result["recommendation"]["engine"], "wasmtime")
         self.assertEqual(result["recommendation"]["basis"], "header-hint")
+        self.assertEqual(result["preparation"]["engine"], "wasmtime")
+        self.assertTrue(result["preparation"]["documentation"].startswith("https://"))
+        self.assertEqual(result["install_plan"]["present"], ["wasmtime"])
         self.assertNotIn("plan", result)
         run.assert_not_called()
 

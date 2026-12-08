@@ -234,15 +234,28 @@ MallowConfirmDialog {
             text: qsTr("선택 %1개 · 설치 후보 계획 확인").arg(dialog.selectedEngines.length)
             onClicked: dialog.host.previewInstallPlan(dialog.selectedEngines)
         }
+        ScrollView {
+            id: planPreview
+            Layout.fillWidth: true
+            Layout.preferredHeight: visible ? Math.min(112, planText.implicitHeight + 8) : 0
+            visible: !dialog.winePage && !!dialog.installPlan.command
+            contentWidth: availableWidth
+            clip: true
+            MallowLabel {
+                id: planText
+                theme: dialog.theme
+                width: planPreview.availableWidth
+                text: dialog.installPlan.command || ""
+                textFormat: Text.PlainText
+                wrapMode: Text.WrapAnywhere
+            }
+        }
         MallowLabel {
             theme: dialog.theme
             Layout.fillWidth: true
             visible: !dialog.winePage && !!dialog.installPlan.command
-            text: dialog.installPlan.command || ""
-            textFormat: Text.PlainText
-            wrapMode: Text.WrapAnywhere
-            maximumLineCount: 3
-            elide: Text.ElideRight
+            text: qsTr("배포판의 저장소·업데이트 정책을 확인한 후 직접 실행하세요.")
+            wrapMode: Text.Wrap
         }
         MallowButton {
             theme: dialog.theme

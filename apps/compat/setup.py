@@ -7,6 +7,7 @@ import re
 import shlex
 import shutil
 import stat
+import unicodedata
 
 from .core import CompatError, RUNTIMES, QEMU_ELF, command_status, probe, routes
 from .identity import optional_fingerprint
@@ -248,9 +249,11 @@ def runtime_version(engine, *, lookup=shutil.which, runner=bounded_query):
         return result("engine-changed")
     if status != "ok":
         return result(status)
-    if not isinstance(raw, str) or len(raw) > 4096:
+    if (not isinstance(raw, str) or len(raw) > 4096
+            or any(unicodedata.category(ch) in ("Cc", "Cf", "Cs", "Zl", "Zp")
+                   and ch not in "\r\n\t" for ch in raw)):
         return result("unrecognized-version")
-    lines = raw.strip(" \r\n").splitlines()
+    lines = raw.replace("\r\n", "\n").strip(" \n").split("\n")
     if not lines or (not multiline and len(lines) != 1):
         return result("unrecognized-version")
     version = lines[0]
@@ -259,12 +262,16 @@ def runtime_version(engine, *, lookup=shutil.which, runner=bounded_query):
     return result("ok", version)
 
 
-def target_setup(target, report=None, *, lookup=shutil.which):
-    """Link read-only routing evidence to preparation for the suggested route."""
-    report = setup_report(lookup=lookup) if report is None else report
-    result = routes(target, lookup=lookup)
+def route_preparation(result, report):
+    """Attach preparation to an existing routing snapshot; never invoke tools."""
     engine = result["recommendation"]["engine"]
     rows = {row["engine"]: row for row in report["engines"]}
     return {**result, "preparation": rows.get(engine),
             "install_plan": install_plan([engine], report) if engine is not None else None,
             "verification": "hints-only"}
+
+
+def target_setup(target, report=None, *, lookup=shutil.which):
+    """Link read-only routing evidence to preparation for the suggested route."""
+    report = setup_report(lookup=lookup) if report is None else report
+    return route_preparation(routes(target, lookup=lookup), report)

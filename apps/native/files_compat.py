@@ -11,6 +11,7 @@ from dataclasses import asdict
 
 from apps.compat.core import (CompatError, FILE_RUNTIME_ARGS, SUFFIXES, execute,
                               make_plan, routes, validate_plan_identity)
+from apps.compat.setup import route_preparation, setup_report
 from .files_preview import file_identity
 
 COMPAT_SUFFIXES = frozenset(SUFFIXES) | frozenset(
@@ -45,7 +46,9 @@ def inspect_compat(path, expected, lookup=shutil.which):
     if (not compat_candidate(path, after.st_mode) or file_identity(after) != expected
             or str(Path(path).resolve(strict=True)) != path):
         raise ValueError("file changed during inspection")
-    return result
+    # Enrich only after the file identity checks. PATH/package hints are
+    # advisory, and do not become part of the executable approval payload.
+    return route_preparation(result, setup_report(lookup=lookup))
 
 
 MAX_APPROVAL_BYTES = 65536

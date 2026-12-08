@@ -10,6 +10,8 @@ MallowConfirmDialog {
     readonly property var inspection: info.inspection || ({})
     readonly property var candidates: info.candidates || []
     readonly property var recommendation: info.recommendation || ({})
+    readonly property var preparation: info.preparation || ({})
+    readonly property var installPlan: info.install_plan || ({})
     readonly property var plan: info.plan || null
     readonly property bool hasWine: candidates.some(item => item.requires_prefix)
     objectName: "filesCompatDialog"
@@ -72,6 +74,30 @@ MallowConfirmDialog {
                     : qsTr("추천 보류: %1").arg(dialog.recommendation.message || "")
                 textFormat: Text.PlainText
                 wrapMode: Text.Wrap
+            }
+            MallowLabel {
+                objectName: "filesCompatPreparation"
+                theme: dialog.theme
+                Layout.fillWidth: true
+                visible: !!dialog.preparation.preparation && !dialog.plan
+                text: qsTr("추가 준비: %1").arg(dialog.preparation.preparation || "")
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+            }
+            MallowLabel {
+                theme: dialog.theme
+                Layout.fillWidth: true
+                visible: !!dialog.installPlan.command && !dialog.plan
+                text: qsTr("설치 후보 (직접 검토 후 터미널에서 실행): %1").arg(dialog.installPlan.command || "")
+                textFormat: Text.PlainText
+                wrapMode: Text.WrapAnywhere
+            }
+            MallowButton {
+                theme: dialog.theme
+                Layout.fillWidth: true
+                visible: !!dialog.preparation.documentation && !dialog.plan
+                text: qsTr("추천 엔진 공식 준비 안내")
+                onClicked: Qt.openUrlExternally(dialog.preparation.documentation)
             }
             MallowLabel {
                 theme: dialog.theme
