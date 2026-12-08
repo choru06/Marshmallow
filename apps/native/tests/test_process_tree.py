@@ -269,3 +269,26 @@ class CollapseTests(unittest.TestCase):
         self.assertEqual(current_collapses({key}, {1:before}), {key})
         self.assertEqual(current_collapses({key}, {1:dict(before, startTicks=2)}), set())
         self.assertEqual(current_collapses({key}, {}), set())
+
+    def test_large_collapsed_tree_skips_hidden_sort_keys(self):
+        from unittest.mock import patch
+        from apps.native import processes
+        rows = [row(1, name='root')] + [row(i, 1, 'Ｃａｆｅ\u0301') for i in range(2, 4097)]
+        with patch.object(processes, 'search_text', wraps=processes.search_text) as normalize:
+            got = tree_rows(rows, identities(rows), '', 'name', collapsed={1})
+            self.assertEqual(len(got), 1)
+            self.assertEqual(got[0]['treeChildren'], 4095)
+            self.assertTrue(got[0]['treeCollapsed'])
+            normalize.assert_not_called()
+        # Search still exposes the matching children and ignores collapse.
+        self.assertEqual([r['pid'] for r in tree_rows(rows, identities(rows), 'pid:42',
+                                                     'name', collapsed={1})], [1, 42])
+
+    def test_lazy_sibling_order_and_visible_budget(self):
+        rows = [row(1, rss=10), row(2, 1, rss=100), row(3, 1, rss=90),
+                row(4, 3, rss=999), row(5, 3, rss=998)]
+        rows.extend(row(i, 2, rss=9999) for i in range(6, 1025))
+        got = tree_rows(list(reversed(rows)), identities(rows), '', 'memory', limit=4, collapsed={2})
+        self.assertEqual([r['pid'] for r in got], [1, 2, 3, 4])
+        self.assertEqual([r['treeChildren'] for r in got], [2, 1019, 2, 0])
+        self.assertEqual([r['treeDepth'] for r in got], [0, 1, 1, 2])

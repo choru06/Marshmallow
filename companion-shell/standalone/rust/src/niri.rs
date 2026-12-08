@@ -26,7 +26,7 @@ impl NiriBackend {
 
     fn exchange(&self, request: &Value) -> io::Result<(Value, BufReader<DeadlineSocket>)> {
         let start = Instant::now();
-        let mut socket = UnixStream::connect(&self.path)?;
+        let mut socket = crate::unix_connect::connect(&self.path)?;
         socket.set_read_timeout(Some(TIMEOUT))?;
         socket.set_write_timeout(Some(TIMEOUT))?;
         serde_json::to_writer(&mut socket, request).map_err(io::Error::other)?;

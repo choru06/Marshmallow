@@ -10,7 +10,7 @@
 use smithay::{
     backend::renderer::utils::with_renderer_surface_state,
     delegate_layer_shell,
-    desktop::{find_popup_root_surface, layer_map_for_output, LayerSurface, PopupKind, PopupManager},
+    desktop::{layer_map_for_output, LayerSurface, PopupKind, PopupManager},
     output::Output,
     reexports::{
         wayland_protocols_wlr::layer_shell::v1::server::zwlr_layer_surface_v1,
@@ -18,7 +18,7 @@ use smithay::{
     },
     utils::{IsAlive, Logical, Serial, Size, SERIAL_COUNTER},
     wayland::{
-        compositor::{get_parent, with_states, BufferAssignment, SurfaceAttributes},
+        compositor::{with_states, BufferAssignment, SurfaceAttributes},
         shell::{
             wlr_layer::{
                 Anchor, ExclusiveZone, KeyboardInteractivity, Layer, LayerSurface as WlrLayerSurface,
@@ -205,15 +205,6 @@ impl State {
         }
     }
 
-    fn surface_belongs_to_layer(&self, candidate: &WlSurface, layer: &WlSurface) -> bool {
-        let mut root = candidate.clone();
-        while let Some(parent) = get_parent(&root) {
-            root = parent;
-        }
-        root == *layer || self.popups.find_popup(&root)
-            .and_then(|popup| find_popup_root_surface(&popup).ok()).as_ref() == Some(layer)
-    }
-
     fn release_layer_input(&mut self, surface: &WlSurface) {
         if self.requested_layer.as_ref() == Some(surface) {
             self.requested_layer = None;
@@ -222,9 +213,9 @@ impl State {
         // leaves the layer map. Release only grabs rooted in this layer.
         if let Some(keyboard) = self.seat.get_keyboard() {
             let owns_grab = keyboard.grab_start_data().and_then(|start| start.focus)
-                .is_some_and(|focus| self.surface_belongs_to_layer(&focus, surface));
+                .is_some_and(|focus| self.surface_belongs_to_root(&focus, surface));
             let owns_focus = keyboard.current_focus()
-                .is_some_and(|focus| self.surface_belongs_to_layer(&focus, surface));
+                .is_some_and(|focus| self.surface_belongs_to_root(&focus, surface));
             if owns_grab {
                 keyboard.unset_grab(self);
             }
@@ -235,19 +226,13 @@ impl State {
         }
         if let Some(pointer) = self.seat.get_pointer() {
             let owned_start = pointer.grab_start_data().filter(|start| start.focus.as_ref()
-                .is_some_and(|(focus, _)| self.surface_belongs_to_layer(focus, surface)));
+                .is_some_and(|(focus, _)| self.surface_belongs_to_root(focus, surface)));
             if let Some(start) = owned_start {
                 let time = std::time::Duration::from(self.clock.now()).as_millis() as u32;
                 self.drain_pointer_grab(start, SERIAL_COUNTER.next_serial(), time);
             }
         }
-        if let Some(touch) = self.seat.get_touch() {
-            let owns_grab = touch.grab_start_data().and_then(|start| start.focus)
-                .is_some_and(|(focus, _)| self.surface_belongs_to_layer(&focus, surface));
-            if owns_grab {
-                self.cancel_touch_stream();
-            }
-        }
+        self.cancel_touch_on_hidden_root(surface);
         let popups: Vec<_> = PopupManager::popups_for_surface(surface).collect();
         for (popup, _) in popups {
             let _ = PopupManager::dismiss_popup(surface, &popup);
