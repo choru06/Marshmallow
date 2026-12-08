@@ -3,6 +3,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import Quickshell
 import "TextTools.js" as TextTools
 
 ToolPage {
@@ -50,7 +51,41 @@ ToolPage {
         input.forceActiveFocus(Qt.TabFocusReason);
         return true;
     }
-    onVisibleChanged: if (!visible) forgetCleared()
+    property var transformResult: null
+    property string transformMessage: ""
+    readonly property string transformSource: hasSelection ? selectedRange : input.text
+    readonly property string transformMode: transformChoice.currentValue || ""
+    readonly property bool canTransform: visible && enabled && !input.inputMethodComposing
+        && transformSource.length > 0 && transformSource.length <= TextTools.transformLimit
+    readonly property bool canCopyTransform: canTransform && transformResult !== null && transformResult.length > 0
+    onTransformSourceChanged: invalidateTransform()
+    onTransformModeChanged: invalidateTransform()
+    onHasSelectionChanged: invalidateTransform()
+    onCanTransformChanged: if (!canTransform) invalidateTransform()
+    onVisibleChanged: if (!visible) { forgetCleared(); invalidateTransform(); }
+    onEnabledChanged: if (!enabled) invalidateTransform()
+
+    function invalidateTransform() {
+        transformResult = null;
+        transformMessage = "";
+    }
+    function previewTransform() {
+        invalidateTransform();
+        if (!canTransform) return false;
+        const value = TextTools.transform(transformSource, transformMode);
+        if (value === null) {
+            transformMessage = qsTr("변환 결과가 최대 길이를 넘었거나 변환을 지원하지 않습니다.");
+            return false;
+        }
+        transformResult = value;
+        return true;
+    }
+    function copyTransform() {
+        if (!canCopyTransform) return false;
+        Quickshell.clipboardText = transformResult;
+        transformMessage = qsTr("변환 결과 전체를 복사했습니다.");
+        return true;
+    }
 
     ToolLabel { theme: tool.theme; text: "글 붙여넣기" }
     TextArea {
@@ -76,7 +111,13 @@ ToolPage {
         font.variableAxes: tool.theme.fontAxes(Font.Normal)
         font.pixelSize: tool.theme.typeScale.body
         Accessible.name: "글자 수를 셀 글"
-        onTextChanged: if (text.length > 0) tool.forgetCleared()
+        onTextChanged: {
+            if (text.length > 0) tool.forgetCleared();
+            tool.invalidateTransform();
+        }
+        onSelectionStartChanged: tool.invalidateTransform()
+        onSelectionEndChanged: tool.invalidateTransform()
+        onInputMethodComposingChanged: if (inputMethodComposing) tool.invalidateTransform()
         background: Rectangle {
             radius: 14
             color: tool.theme.card
@@ -142,5 +183,87 @@ ToolPage {
         detail: valid ? tool.statsDetail(tool.selectionStats) : ""
         Accessible.name: "선택한 글의 통계"
         onCopyRequested: text => tool.copyRequested(text)
+    }
+    ToolLabel {
+        theme: tool.theme
+        heading: true
+        text: qsTr("텍스트 정리")
+    }
+    ToolLabel {
+        theme: tool.theme
+        text: qsTr("원문은 바꾸지 않습니다. 변환할 종류를 고르고 결과를 확인한 뒤 복사하세요.")
+    }
+    ToolChoice {
+        id: transformChoice
+        objectName: "textTransformMode"
+        theme: tool.theme
+        label: qsTr("텍스트 변환 종류")
+        model: [
+            {id:"upper",label:qsTr("대문자로")},
+            {id:"lower",label:qsTr("소문자로")},
+            {id:"trim-lines",label:qsTr("줄 앞뒤 공백 제거")},
+            {id:"remove-empty",label:qsTr("빈 줄 제거")},
+            {id:"unique-lines",label:qsTr("같은 줄 중복 제거")},
+            {id:"sort-lines",label:qsTr("줄 정렬 (코드 순서)")},
+            {id:"lf",label:qsTr("줄바꿈 LF로 통일")},
+            {id:"nfc",label:qsTr("유니코드 NFC 정규화")}
+        ]
+    }
+    ToolLabel {
+        theme: tool.theme
+        text: (tool.hasSelection ? qsTr("대상: 선택한 글") : qsTr("대상: 전체 글"))
+            + (tool.transformSource.length > TextTools.transformLimit ? qsTr(" · 최대 100,000 UTF-16 단위 초과") : "")
+    }
+    ToolLabel {
+        theme: tool.theme
+        visible: ["trim-lines","remove-empty","unique-lines","sort-lines"].includes(tool.transformMode)
+        text: qsTr("줄바꿈은 LF로 통일합니다. 중복 제거는 글자가 정확히 같은 줄만 대상으로 합니다.")
+    }
+    TouchButton {
+        objectName: "textTransformPreview"
+        theme: tool.theme
+        Layout.fillWidth: true
+        text: qsTr("변환 미리보기")
+        enabled: tool.canTransform
+        disabledReason: qsTr("입력이 없거나 조합 중이거나 최대 길이를 넘었습니다.")
+        onClicked: tool.previewTransform()
+    }
+    ToolLabel {
+        theme: tool.theme
+        heading: true
+        visible: tool.transformResult !== null
+        text: qsTr("변환 결과")
+    }
+    ToolLabel {
+        objectName: "textTransformResult"
+        theme: tool.theme
+        visible: tool.transformResult !== null
+        wrapMode: Text.WrapAnywhere
+        text: tool.transformResult === null ? "" : TextTools.previewText(tool.transformResult)
+    }
+    ToolLabel {
+        theme: tool.theme
+        visible: tool.transformResult === ""
+        text: qsTr("변환 결과가 비어 있습니다.")
+    }
+    ToolLabel {
+        theme: tool.theme
+        visible: tool.transformResult !== null && tool.transformResult.length > 2000
+        text: qsTr("앞부분만 표시합니다. 복사하면 변환 결과 전체를 복사합니다.")
+    }
+    TouchButton {
+        objectName: "textTransformCopy"
+        theme: tool.theme
+        Layout.fillWidth: true
+        plain: true
+        enabled: tool.canCopyTransform
+        text: qsTr("변환 결과 복사")
+        onClicked: tool.copyTransform()
+    }
+    ToolLabel {
+        theme: tool.theme
+        visible: tool.transformMessage !== ""
+        text: tool.transformMessage
+        Accessible.role: Accessible.AlertMessage
     }
 }
