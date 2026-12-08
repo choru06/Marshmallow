@@ -564,6 +564,92 @@ Item {
             compare(root.defaultCalls, 0);
             compare(swiped.count, 0);
         }
+        function test_read_seal_distinguishes_current_delivery_and_critical_status() {
+            const value = root.note(90);
+            value.urgency = 2;
+            notificationCenter.list = [value];
+            notificationCenter.arrivalOrder = ({90:1});
+            notificationCenter.readOrder = ({});
+            const row = makeCard({historyReadEnabled:true});
+            row.note = value;
+            const seal = findChild(row,"notificationReadSeal");
+            const meta = findChild(row,"notificationHeaderMeta");
+            const surface = findChild(row,"notificationSurface");
+            verify(seal && meta && surface);
+            tryVerify(() => seal.visible && !seal.acknowledged);
+            verify(meta.text.startsWith("중요"));
+            verify(surface.Accessible.name.includes("중요 알림"));
+            const badgeSize = Qt.size(seal.width,seal.height);
+            notificationCenter.readOrder = ({90:1});
+            tryVerify(() => seal.visible && seal.acknowledged);
+            verify(surface.Accessible.name.includes("읽은 알림"));
+            compare(Qt.size(seal.width,seal.height),badgeSize);
+            notificationCenter.arrivalOrder = ({90:2});
+            tryVerify(() => seal.visible && !seal.acknowledged);
+            notificationCenter.readOrder = null;
+            tryCompare(seal,"visible",false);
+            notificationCenter.readOrder = ({90:2});
+            tryVerify(() => seal.visible && seal.acknowledged);
+            notificationCenter.list = [root.note(90)];
+            tryCompare(seal,"visible",false);
+            row.floating = true;
+            compare(seal.visible,false);
+            compare(root.dismissCalls,0);
+            compare(root.defaultCalls,0);
+        }
+        function test_copy_feedback_resets_for_same_content_redelivery_and_hide() {
+            const value = root.note(94);
+            notificationCenter.list = [value];
+            notificationCenter.arrivalOrder = ({94:1});
+            const row = makeCard({historyCopyEnabled:true});
+            row.note = value;
+            const button = findChild(row,"notificationCopyText");
+            verify(row.copyContents());
+            compare(button.text,"복사했습니다");
+            const copiedText = Quickshell.clipboardText;
+            notificationCenter.arrivalOrder = ({94:2});
+            tryCompare(button,"text","내용 복사");
+            compare(Quickshell.clipboardText,copiedText);
+            verify(row.copyContents());
+            row.visible = false;
+            compare(row.copied,false);
+            verify(!row.copyContents());
+            row.visible = true;
+            compare(button.text,"내용 복사");
+            compare(root.defaultCalls,0);
+            compare(root.dismissCalls,0);
+        }
+        function test_empty_history_hints_fit_and_follow_existing_filters() {
+            notificationTheme.reducedMotion = true;
+            const history = createTemporaryObject(historyComponent,root,{width:400,height:680});
+            verify(!!history);
+            const hint = findChild(history,"notificationEmptyHint");
+            const message = findChild(history,"notificationEmptyMessage");
+            const list = findChild(history,"notificationHistory");
+            verify(hint && message && list);
+            compare(hint.text,"");
+            history.openSearch();
+            const field = findChild(history,"notificationSearch");
+            field.text = "없음";
+            tryVerify(() => hint.visible && hint.text.includes("검색어"));
+            verify(hint.y >= message.y + message.height);
+            verify(hint.y + hint.height <= list.height);
+            history.height = 170;
+            tryCompare(hint,"visible",false);
+            history.height = 680;
+            tryCompare(hint,"visible",true);
+            history.closeSearch();
+            compare(hint.text,"");
+            const value = root.note(91);
+            notificationCenter.list = [value];
+            notificationCenter.arrivalOrder = ({91:1});
+            notificationCenter.readOrder = ({91:1});
+            history.unreadOnly = true;
+            tryVerify(() => hint.visible && hint.text.includes("새 알림만"));
+            compare(list.count,0);
+            compare(notificationCenter.list.length,1);
+            compare(root.dismissCalls,0);
+        }
         function test_history_copy_full_text_without_activation_or_dismissal() {
             const value = root.note(93);
             value.summary = "<b>제목</b>";
