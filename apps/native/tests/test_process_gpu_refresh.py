@@ -1,6 +1,8 @@
 """Exercise independent resource/GPU reads and the snapshot identity boundary."""
 import threading
 import unittest
+from unittest.mock import patch
+from apps.native import process_gpu_refresh as gpu
 
 from apps.native.process_gpu_refresh import refresh_with_gpu_detail
 
@@ -72,6 +74,60 @@ class GpuRefreshTests(unittest.TestCase):
         with self.assertRaisesRegex(OSError, 'resource read failed'):
             refresh_with_gpu_detail(fail, TARGET, detail)
         self.assertTrue(completed.is_set())
+
+
+DRM = dict(pid=42, name='worker', status='ok', clients=[{'driver': 'amdgpu'}])
+NVIDIA = dict(status='ok', devices=[{'pci': '0000:01:00.0'}])
+
+
+class CombinedGpuTests(unittest.TestCase):
+    def test_explicit_nvidia_and_drm_overlap(self):
+        started = threading.Event()
+        released = threading.Event()
+        owner = threading.get_ident()
+
+        def nvidia(target):
+            self.assertEqual(target, TARGET)
+            self.assertNotEqual(threading.get_ident(), owner)
+            started.set()
+            self.assertTrue(released.wait(1))
+            return NVIDIA
+
+        def drm(target):
+            self.assertEqual(target, TARGET)
+            self.assertEqual(threading.get_ident(), owner)
+            try:
+                self.assertTrue(started.wait(1), 'NVIDIA must start before DRM completes')
+                return dict(DRM)
+            finally:
+                released.set()
+
+        self.assertEqual(gpu.read_process_gpu_detail(TARGET, drm, nvidia), dict(DRM, nvidia=NVIDIA))
+        self.assertNotIn('nvidia', DRM)
+
+    def test_drm_only_does_not_create_extra_worker(self):
+        with patch.object(gpu, 'ThreadPoolExecutor', side_effect=AssertionError('extra worker')):
+            self.assertEqual(gpu.read_process_gpu_detail(TARGET, lambda target: dict(DRM)), DRM)
+
+    def test_drm_failure_joins_nvidia(self):
+        finished = threading.Event()
+
+        def nvidia(target):
+            finished.set()
+            return NVIDIA
+
+        def drm(target):
+            raise OSError('DRM failed')
+
+        with self.assertRaisesRegex(OSError, 'DRM failed'):
+            gpu.read_process_gpu_detail(TARGET, drm, nvidia)
+        self.assertTrue(finished.is_set())
+
+    def test_nvidia_failure_does_not_return_partial_detail(self):
+        def nvidia(target):
+            raise OSError('NVIDIA failed')
+        with self.assertRaisesRegex(OSError, 'NVIDIA failed'):
+            gpu.read_process_gpu_detail(TARGET, lambda target: dict(DRM), nvidia)
 
 
 if __name__ == '__main__':

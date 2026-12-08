@@ -4,6 +4,19 @@ from concurrent.futures import ThreadPoolExecutor
 from .process_tree import identity_key
 
 
+def read_process_gpu_detail(target, read_drm, read_nvidia=None):
+    """Overlap explicitly requested, independently identity-checked GPU reads."""
+    if read_nvidia is None:
+        return read_drm(target)
+    # DRM fdinfo and NVIDIA pmon use independent read-only interfaces. Keep
+    # DRM on the detail worker; join NVIDIA before returning or propagating
+    # an error. The caller still validates the fresh process snapshot.
+    with ThreadPoolExecutor(max_workers=1, thread_name_prefix='mallow-nvidia-detail') as pool:
+        nvidia = pool.submit(read_nvidia, target)
+        detail = read_drm(target)
+        return dict(detail, nvidia=nvidia.result())
+
+
 def refresh_with_gpu_detail(reader, target, read_detail):
     # The resource sampler owns a mutable baseline and stays on its existing
     # worker. Only the explicit, independent GPU read gets a temporary worker.
