@@ -10,6 +10,7 @@ MAX_TEXT = 32768
 MAX_IMAGE = 1024 * 1024
 MAX_BYTES = 8 * 1024 * 1024
 SESSION_SECONDS = 900
+_ASCII_SUMMARY = bytes(i if 32 <= i <= 126 else 32 for i in range(256))
 SENSITIVE_MARKERS = frozenset({
     'application/x-kde-passwordmanagerhint', 'x-kde-passwordmanagerhint',
     'application/x-keepassxc', 'application/x-keepassxc-password',
@@ -58,6 +59,9 @@ class Entry:
     def summary(self):
         if self.kind == 'text':
             # Valid UTF-8 was checked on capture; 480 bytes cover 120 code points.
+            prefix = self.data[:120]
+            if prefix.isascii():
+                return prefix.translate(_ASCII_SUMMARY).decode('ascii')
             text = self.data[:480].decode('utf-8', errors='ignore')
             return ''.join(c if c.isprintable() else ' ' for c in text[:120])
         return 'PNG 이미지'
@@ -134,6 +138,8 @@ class History:
         if type(query) is not str or len(query) > 128 or kind not in ('all', 'text', 'image'):
             raise ValueError('invalid-filter')
         terms = [] if concealed or not query else [query] if literal else fold(query).split()
+        ascii_terms = ([term.encode('ascii') for term in terms]
+                       if terms and all(term.isascii() for term in terms) else None)
         rows = []
         for e in sorted(self.items, key=lambda item: not item.pinned):
             if (kind != 'all' and kind != e.kind) or (pinned and not e.pinned):
@@ -142,9 +148,18 @@ class History:
                 rows.append(dict(id=e.id, kind=e.kind, pinned=e.pinned))
                 continue
             if terms:
-                text = e.data.decode('utf-8') if e.kind == 'text' else e.summary()
-                target = text if literal else fold(text)
-                if not all(term in target for term in terms):
-                    continue
+                # ASCII casefold equals bytes.lower. No decoded or folded
+                # clipboard payload is retained beyond this view.
+                if e.kind == 'text' and e.data.isascii():
+                    if ascii_terms is None:
+                        continue
+                    target = e.data if literal else e.data.lower()
+                    if not all(term in target for term in ascii_terms):
+                        continue
+                else:
+                    text = e.data.decode('utf-8') if e.kind == 'text' else e.summary()
+                    target = text if literal else fold(text)
+                    if not all(term in target for term in terms):
+                        continue
             rows.append(dict(id=e.id, kind=e.kind, pinned=e.pinned, summary=e.summary(), size=len(e.data)))
         return rows

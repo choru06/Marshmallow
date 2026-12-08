@@ -79,3 +79,39 @@ class TextTransformTests(unittest.TestCase):
         self.assertEqual(history.get(entry).data, source)
         with self.assertRaises(ValueError):
             transform_text(source, 'unsupported')
+
+
+class ASCIIFastPathTests(unittest.TestCase):
+    def test_summary_and_search_preserve_unicode_and_ascii_controls(self):
+        from apps.native.clipboard_history import Entry
+        for pos in range(200):
+            raw = bytes(range(128)) * 3
+            raw = raw[:pos] + 'é'.encode() + raw[pos:]
+            expected = ''.join(c if c.isprintable() else ' '
+                               for c in raw[:480].decode('utf-8', errors='ignore')[:120])
+            self.assertEqual(Entry('id', 'text', raw, b'').summary(), expected)
+        history = History(lambda: 0)
+        a = history.add('text', b'Alpha K SS\t\x7f')
+        b = history.add('text', '한글 Cafe\u0301 K ß'.encode())
+        self.assertEqual([row['id'] for row in history.view('K')], [b, a])
+        self.assertEqual([row['id'] for row in history.view('ß')], [b, a])
+        self.assertEqual([row['id'] for row in history.view('CAFÉ')], [b])
+        self.assertEqual(history.view('alpha', literal=True), [])
+        self.assertEqual(history.view('Alpha', literal=True)[0]['id'], a)
+        self.assertEqual(history.view('\ud800'), [])
+        self.assertEqual(history.view('Alpha')[0]['summary'], 'Alpha K SS  ')
+
+    def test_ascii_search_skips_payload_fold_and_concealment_reads_no_summary(self):
+        from apps.native import clipboard_history as core
+        history = History(lambda: 0)
+        a = history.add('text', b'Alpha ' * 5000)
+        with patch.object(core, 'fold', wraps=core.fold) as fold:
+            self.assertEqual(history.view('alpha')[0]['id'], a)
+            self.assertEqual(fold.call_count, 1)
+        with patch.object(core.Entry, 'summary', side_effect=AssertionError('hidden summary')), \
+                patch.object(core, 'fold', side_effect=AssertionError('hidden fold')):
+            self.assertEqual(history.view('alpha', concealed=True),
+                             [dict(id=a, kind='text', pinned=False)])
+        self.assertEqual(set(vars(history)), {'clock', 'deadline', 'items'})
+        history.clear()
+        self.assertEqual(history.view('alpha'), [])
