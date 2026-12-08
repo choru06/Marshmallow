@@ -8,6 +8,11 @@ def disk(read, written, name='sda', major=8, minor=0):
     return f'{major} {minor} {name} 1 0 {read} 0 2 0 {written} 0 0 0 0\n'
 
 
+HEADER = ('Inter-| Receive | Transmit\n'
+          ' face |bytes packets errs drop fifo frame compressed multicast|'
+          'bytes packets errs drop fifo colls carrier compressed\n')
+
+
 def net(rx, tx, name='eth0'):
     return f'{name}: {rx} 0 0 0 0 0 0 0 {tx} 0 0 0 0 0 0 0\n'
 
@@ -22,8 +27,8 @@ class IoTests(unittest.TestCase):
         self.assertEqual(rows[1]['first'], 1024)
 
     def test_network_bytes_and_real_zero(self):
-        first = _parse('header\nheader\n' + net(100, 200), False)
-        second = _parse('header\nheader\n' + net(100, 240), False)
+        first = _parse(HEADER + net(100, 200), False)
+        second = _parse(HEADER + net(100, 240), False)
         row = rates(first, second, 2)['devices'][0]
         self.assertEqual((row['first'], row['second']), (0, 20))
 
@@ -40,7 +45,7 @@ class IoTests(unittest.TestCase):
         self.assertIsNone(_parse(disk(1, 1) * 2, True))
         self.assertIsNone(_parse(disk(-1, 1), True))
         self.assertIsNone(_parse('a' * 262145, True))
-        self.assertIsNone(_parse('header\nheader\n' + net(2**64, 1), False))
+        self.assertIsNone(_parse(HEADER + net(2**64, 1), False))
 
     def test_bounded_device_rows(self):
         rows = _parse(''.join(disk(1, 2, f'd{i}', minor=i) for i in range(40)), True)
@@ -54,13 +59,22 @@ class IoTests(unittest.TestCase):
             (root / 'net').mkdir()
             (root / 'diskstats').write_text(disk(1, 2))
             path = root / 'net/dev'
-            path.write_text('header\nheader\n' + net(10, 20))
+            path.write_text(HEADER + net(10, 20))
             sample = IoSampler()
             self.assertIsNone(sample(root, lambda: 1)['network']['devices'][0]['first'])
             (root / 'diskstats').unlink()
-            path.write_text('header\nheader\n' + net(20, 40))
+            path.write_text(HEADER + net(20, 40))
             result = sample(root, lambda: 3)
             self.assertEqual(result['disk']['status'], 'unavailable')
             self.assertEqual(result['network']['devices'][0]['first'], 5)
             (root / 'diskstats').write_text(disk(10, 20))
             self.assertIsNone(sample(root, lambda: 5)['disk']['devices'][0]['first'])
+
+    def test_network_headers_are_not_optional(self):
+        first_header = HEADER.splitlines(keepends=True)[0]
+        for raw in ('', net(1, 2), net(1, 2) + net(3, 4, 'eth1'),
+                    'broken\nheader\n' + net(1, 2), first_header,
+                    first_header + 'broken\n' + net(1, 2)):
+            with self.subTest(raw=raw):
+                self.assertIsNone(_parse(raw, False))
+        self.assertEqual(_parse(HEADER, False), {})
