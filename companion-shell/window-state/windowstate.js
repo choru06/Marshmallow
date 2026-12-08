@@ -43,7 +43,7 @@ function counts(window) {
 }
 
 function snapshot() {
-    const screens = {};
+    const screens = Object.create(null);
     for (const output of workspace.screens || [])
         screens[String(output.name)] = { maximized: false, fullscreen: false, windows: 0 };
     for (const window of workspace.windowList()) {
