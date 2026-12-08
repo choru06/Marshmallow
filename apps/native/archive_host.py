@@ -1,0 +1,213 @@
+"""Explicit local archive jobs; never overwrite an existing target."""
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from threading import Event, Lock
+import zipfile
+from PySide6.QtCore import Property, Signal, Slot, QTimer, QUrl
+from .host import AppHost
+from .archive_catalog import capture, inspect_zip, verify_zip, output_name
+from .archive_fs import CopyCancelled
+from .archive_zip import create_zip, extract_zip
+
+
+def local(url):
+    if not url.isLocalFile() or url.host() or url.hasQuery() or url.hasFragment():
+        raise ValueError('local path required')
+    return url.toLocalFile()
+
+
+class ArchiveHost(AppHost):
+    archiveChanged = Signal()
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._mode = 'create'
+        self._source = ''
+        self._expected = None
+        self._destination = ''
+        self._destination_id = None
+        self._catalog = {}
+        self._verified = False
+        self._status = ''
+        self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='mallow-archive')
+        self._future = None
+        self._kind = ''
+        self._cancel = Event()
+        self._lock = Lock()
+        self._progress = (0, 0)
+        self._poll = QTimer(self)
+        self._poll.setInterval(80)
+        self._poll.timeout.connect(self._finish)
+
+    @Property(str, notify=archiveChanged)
+    def archiveMode(self):
+        return self._mode
+
+    @Property(str, notify=archiveChanged)
+    def archiveSource(self):
+        return self._source
+
+    @Property(str, notify=archiveChanged)
+    def archiveDestination(self):
+        return self._destination
+
+    @Property('QVariantMap', notify=archiveChanged)
+    def archiveCatalog(self):
+        return self._catalog
+
+    @Property(bool, notify=archiveChanged)
+    def archiveVerified(self):
+        return self._verified
+
+    @Slot(result=bool)
+    def verifyArchive(self):
+        if self.archiveBusy or self._mode != 'extract' or self._expected is None:
+            return False
+        source, expected = self._source, self._expected
+        self._verified = False
+        self._start('verify', lambda: verify_zip(source, expected, self._cancel, self._report))
+        return True
+
+    @Property(str, notify=archiveChanged)
+    def archiveStatus(self):
+        return self._status
+
+    @Property(bool, notify=archiveChanged)
+    def archiveBusy(self):
+        return self._future is not None
+
+    @Property(bool, notify=archiveChanged)
+    def archiveReady(self):
+        return self._expected is not None and self._destination_id is not None and not self.archiveBusy
+
+    @Property(float, notify=archiveChanged)
+    def archiveProgress(self):
+        with self._lock:
+            done, total = self._progress
+        return min(0.99, done / total) if total else 0
+
+    @Property(bool, notify=archiveChanged)
+    def archiveDeterminate(self):
+        with self._lock:
+            return self._progress[1] > 0
+
+    def _message(self, value):
+        self._status = value
+        self.archiveChanged.emit()
+
+    def _reset_source(self):
+        self._source = ''
+        self._expected = None
+        self._catalog = {}
+        self._verified = False
+
+    @Slot(str)
+    def setArchiveMode(self, mode):
+        if self.archiveBusy or mode not in ('create', 'extract') or mode == self._mode:
+            return
+        self._mode = mode
+        self._reset_source()
+        self._message('')
+
+    @Slot(QUrl, result=bool)
+    def chooseArchiveSource(self, url):
+        if self.archiveBusy:
+            return False
+        self._reset_source()
+        try:
+            source = local(url)
+            expected = capture(source, False if self._mode == 'extract' else None)
+            if self._mode == 'extract' and Path(source).suffix.lower() != '.zip':
+                raise ValueError('ZIP required')
+        except (OSError, ValueError):
+            self._message('지원하는 로컬 파일 또는 폴더를 선택하세요.')
+            return False
+        self._source = source
+        if self._mode == 'create':
+            self._expected = expected
+            self._message('')
+        else:
+            self._start('inspect', lambda: (expected, inspect_zip(source, expected, self._cancel)))
+        return True
+
+    @Slot(QUrl, result=bool)
+    def chooseArchiveDestination(self, url):
+        if self.archiveBusy:
+            return False
+        self._destination = ''
+        self._destination_id = None
+        try:
+            path = local(url)
+            expected = capture(path, True)
+        except (OSError, ValueError):
+            self._message('일반 로컬 대상 폴더를 선택하세요.')
+            return False
+        self._destination, self._destination_id = path, expected
+        self._message('')
+        return True
+
+    def _report(self, done, total):
+        with self._lock:
+            self._progress = (done, total)
+
+    def _start(self, kind, work):
+        self._cancel.clear()
+        self._report(0, 0)
+        self._kind = kind
+        self._future = self._pool.submit(work)
+        self._message('ZIP 목록 검사 중…' if kind == 'inspect' else 'ZIP 데이터 및 CRC 검사 중…' if kind == 'verify' else '작업 중… 완성된 결과만 공개합니다.')
+        self._poll.start()
+
+    @Slot(str, bool, result=bool)
+    def runArchive(self, name, stored):
+        if not self.archiveReady:
+            return False
+        create = self._mode == 'create'
+        try:
+            name = output_name(name, create)
+        except (ValueError, UnicodeError):
+            self._message('출력 이름을 확인하세요. 생성 파일은 .zip으로 끝나야 합니다.')
+            return False
+        source, expected = self._source, self._expected
+        destination, dest_id = self._destination, self._destination_id
+        args = (source, expected, destination, dest_id, name, self._cancel, self._report)
+        self._start('operation', lambda: create_zip(*args, compression=zipfile.ZIP_STORED if stored else zipfile.ZIP_DEFLATED)
+                    if create else extract_zip(*args))
+        return True
+
+    @Slot()
+    def cancelArchive(self):
+        if self.archiveBusy:
+            self._cancel.set()
+            self._message('중단 요청… 이미 공개된 결과는 유지됩니다.')
+
+    def _finish(self):
+        if self._future is None:
+            return
+        if not self._future.done():
+            self.archiveChanged.emit()
+            return
+        self._poll.stop()
+        future, self._future = self._future, None
+        try:
+            value = future.result()
+            if self._kind == 'inspect':
+                self._expected, self._catalog = value
+                self._message('목록 검사 완료 · 실제 데이터 무결성은 해제할 때 확인합니다.')
+            elif self._kind == 'verify':
+                self._verified = True
+                self._message(f'{value}개 항목 검사 완료 · 파일을 추출하지 않았습니다.')
+            else:
+                self._message('작업 완료' if value else '결과는 공개됐지만 동기화 또는 정리를 확인하지 못했습니다. 자동 재시도하지 마세요.')
+        except CopyCancelled:
+            self._message('작업을 중단했습니다.')
+        except FileExistsError:
+            self._message('같은 이름의 대상이 있습니다. 기존 파일은 덮어쓰지 않았습니다.')
+        except Exception:
+            self._message('작업 실패 · 경로, 권한, 원본 변경, ZIP 형식 및 용량 한도를 확인하세요. 자동 재시도하지 마세요.')
+
+    def close_archive(self):
+        self._poll.stop()
+        self._cancel.set()
+        self._pool.shutdown(wait=True, cancel_futures=True)
+        self._future = None

@@ -28,6 +28,9 @@ class InstalledNativeTests(unittest.TestCase):
             layout.bundle.parent.mkdir(parents=True)
             session.copy_payload(payloads["bundle"], layout.bundle)
             self.assertTrue((layout.bundle / "apps/native/qml/Processes.qml").is_file())
+            for relative in ("archive_catalog.py", "archive_fs.py", "archive_host.py", "archive_zip.py",
+                             "qml/ArchiveManager.qml"):
+                self.assertTrue((layout.bundle / "apps/native" / relative).is_file(), relative)
             self.assertFalse((layout.bundle / "apps/native/tests").exists())
             self.assertTrue((layout.bundle / "apps/compat/core.py").is_file())
             self.assertTrue((layout.bundle / "apps/native/qml/FilesCompatDialog.qml").is_file())
@@ -66,6 +69,10 @@ class InstalledNativeTests(unittest.TestCase):
                                     capture_output=True, text=True, timeout=30)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn("runtime check: ok", result.stdout)
+            archive = subprocess.run([*argv[:-2], "archive", "--check-runtime"],
+                                     cwd=layout.bundle, env=env, capture_output=True, text=True, timeout=30)
+            self.assertEqual(archive.returncode, 0, archive.stdout + archive.stderr)
+            self.assertIn("runtime check: ok", archive.stdout)
             for app_name, data_file in (("calendar", "calendar/events.sqlite3"),
                                         ("tasks", "tasks/tasks.sqlite3")):
                 check = subprocess.run([*argv[:-2], app_name, "--check-runtime"],

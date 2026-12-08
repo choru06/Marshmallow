@@ -96,6 +96,48 @@ class QmlTests(unittest.TestCase):
         QTest.mouseClick(self.window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, QPoint(round(p.x()), round(p.y())))
         QTest.qWait(30)
 
+    def test_archive_manager_round_trip(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "작업.txt"
+            source.write_bytes(b"hello")
+            self.load("archive")
+            self.window.resize(900, 720)
+
+            def settle():
+                for _ in range(100):
+                    if not self.host.archiveBusy:
+                        break
+                    QTest.qWait(40)
+                self.assertFalse(self.host.archiveBusy)
+                QTest.qWait(80)
+
+            self.assertFalse(self.host.chooseArchiveSource(QUrl("https://example.invalid/")))
+            self.assertTrue(self.host.chooseArchiveSource(QUrl.fromLocalFile(str(source))))
+            self.assertTrue(self.host.chooseArchiveDestination(QUrl.fromLocalFile(str(root))))
+            self.item("archiveOutput").setProperty("text", "작업.zip")
+            self.click("archiveRun")
+            self.click("confirmButton")
+            settle()
+            archive = root / "작업.zip"
+            self.assertTrue(archive.is_file())
+            self.click("archiveExtract")
+            self.assertTrue(self.host.chooseArchiveSource(QUrl.fromLocalFile(str(archive))))
+            settle()
+            self.assertEqual(self.item("archiveRows").property("count"), 1)
+            self.click("archiveVerify")
+            settle()
+            self.assertTrue(self.host.archiveVerified)
+            self.assertFalse((root / "unpacked").exists())
+            self.item("archiveOutput").setProperty("text", "unpacked")
+            self.click("archiveRun")
+            self.click("confirmButton")
+            settle()
+            self.assertEqual((root / "unpacked/작업.txt").read_bytes(), b"hello")
+            self.window.resize(320, 700)
+            QTest.qWait(80)
+            self.assertFalse(self.warnings, self.warnings)
+
     def test_files_live_refresh_preserves_exact_selection_and_preview(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)

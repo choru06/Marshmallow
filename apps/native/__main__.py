@@ -22,7 +22,7 @@ def _main_locked(argv):
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("app", choices=("calculator", "gallery", "notes", "processes", "files", "compat",
-                                                "calendar", "tasks"))
+                                                "calendar", "tasks", "archive"))
     parser.add_argument("--flavour", choices=FLAVOURS)
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--dark", action="store_true")
@@ -43,8 +43,8 @@ def _main_locked(argv):
             from tempfile import TemporaryDirectory
             with TemporaryDirectory(prefix="mallow-planning-check-") as tmp:
                 return _run(options, **{options.app + "_path": Path(tmp) / "private/store.sqlite3"})
-        if options.app != "processes":
-            parser.error("--check-runtime은 작업 관리자, 캘린더, 할 일 앱 전용입니다.")
+        if options.app not in ("processes", "archive"):
+            parser.error("--check-runtime은 작업 관리자, 캘린더, 할 일, 압축 앱 전용입니다.")
     return _run(options)
 
 

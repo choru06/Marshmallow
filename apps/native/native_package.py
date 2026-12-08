@@ -25,6 +25,8 @@ REQUIRED = COMPAT_RUNTIME | frozenset({
     'apps/native/__init__.py', 'apps/native/__main__.py', 'apps/native/core.py',
     'apps/native/host.py', 'apps/native/process_host.py', 'apps/native/native_package.py',
     'apps/native/task_launcher.py', 'apps/native/processes.py', 'apps/native/process_stop.py',
+    'apps/native/archive_catalog.py', 'apps/native/archive_fs.py',
+    'apps/native/archive_host.py', 'apps/native/archive_zip.py', 'apps/native/qml/ArchiveManager.qml',
     'apps/native/calendar_core.py', 'apps/native/calendar_host.py',
     'apps/native/qml/Calendar.qml', 'apps/native/qml/CalendarEditor.qml',
     'apps/native/task_store.py', 'apps/native/tasks_host.py',
