@@ -31,7 +31,7 @@ ColumnLayout {
     }
     onSuggestionChanged: if (pressedSuggestion && !samePair(pressedSuggestion, suggestion)) invalidatedPress = true
     onVisibleChanged: if (!visible) {
-        if (reader.running) requestHidden = true;
+        if (reader && reader.running) requestHidden = true;
         if (pressedSuggestion) invalidatedPress = true;
     }
     function finishApply(ok) {
@@ -199,7 +199,9 @@ ColumnLayout {
             theme: picker.theme
             Layout.fillWidth: true
             objectName: "paletteApply"
-            enabled: picker.canApply
+            // Keep the focused action in the tab order during its own save;
+            // canApply still rejects all repeat activations.
+            enabled: picker.canApply || picker.saving
             text: picker.saving ? "추천 색 저장 중…" : "추천 색 적용"
             onPressed: {
                 picker.pressedSuggestion = picker.suggestion;

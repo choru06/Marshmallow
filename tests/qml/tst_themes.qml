@@ -97,14 +97,15 @@ Item {
             compare(String(swatch.color).toUpperCase(), "#934358");
             picker.selectedIndex = 0;
             compare(String(swatch.color).toUpperCase(), "#226688");
-            apply.pressed();
+            waitForRendering(picker);
+            mousePress(apply, apply.width / 2, apply.height / 2);
             picker.selectedIndex = 1;
-            apply.clicked();
+            mouseRelease(apply, apply.width / 2, apply.height / 2);
             compare(store.writeCount, 0, "a changed candidate invalidates the held action");
             picker.selectedIndex = 0;
             verify(picker.applySuggestion());
             verify(picker.saving);
-            verify(!apply.enabled);
+            verify(apply.enabled && !picker.canApply, "busy control retains its focus target");
             compare(picker.message, "추천 색 저장 중…");
             verify(!picker.applySuggestion());
             store.failSave();
