@@ -58,8 +58,11 @@ MallowWindow {
         else next[row.id] = row.revision
         selectedRows = next
     }
-    function scheduleSelected(planned) {
-        const rows = Object.keys(selectedRows).map(id => ({id:id, revision:selectedRows[id]}))
+    function selectionSnapshot() {
+        return Object.keys(selectedRows).map(id => ({id:id, revision:selectedRows[id]}))
+    }
+    function scheduleSelected(planned, savedRows) {
+        const rows = savedRows || selectionSnapshot()
         const result = host.rescheduleTasks(rows, planned)
         refresh()
         if (result.ok) { selectedRows = ({}); selecting = false; status = qsTr("%1개 일정 변경").arg(result.value) }
@@ -67,7 +70,9 @@ MallowWindow {
     }
     function addQuick() {
         if (!quickTitle.text.trim() || quickTitle.inputMethodComposing) return
-        const result = host.quickAddTask(quickTitle.text, mode === "projects" ? project : "", mode === "today" ? today : "")
+        if (mode === "projects" && !project) return
+        const planned = mode === "today" ? host.taskDateOffset(0) : mode === "upcoming" ? host.taskDateOffset(1) : ""
+        const result = host.quickAddTask(quickTitle.text, mode === "projects" ? project : "", planned)
         if (!result.ok) { status = result.error; return }
         quickTitle.clear()
         refresh()
@@ -96,7 +101,7 @@ MallowWindow {
         if (!result.ok) status = result.error
     }
     Component.onCompleted: refresh()
-    onActiveChanged: if (active && !editor.visible) refresh()
+    onActiveChanged: if (active && !editor.visible && !scheduleDialog.visible) refresh()
     Timer {
         id: debounce
         interval: 180
@@ -106,7 +111,7 @@ MallowWindow {
         interval: 60000
         running: root.visible
         repeat: true
-        onTriggered: if (root.today !== root.host.taskToday() && !editor.visible) root.refresh()
+        onTriggered: if (root.today !== root.host.taskToday() && !editor.visible && !scheduleDialog.visible) root.refresh()
     }
     TaskEditor {
         id: editor
@@ -117,6 +122,7 @@ MallowWindow {
     }
     MallowConfirmDialog {
         id: scheduleDialog
+        property var savedRows: []
         parent: Overlay.overlay
         theme: root.theme
         width: Math.min(420, parent.width - 24)
@@ -126,21 +132,21 @@ MallowWindow {
             MallowLabel { theme: root.theme; Layout.fillWidth: true; text: qsTr("날짜 YYYY-MM-DD · 비우면 날짜 없음") }
             MallowField { id: batchDate; theme: root.theme; Layout.fillWidth: true; maximumLength: 10; Accessible.name: qsTr("선택한 할 일 예정일") }
         }
-        onAccepted: root.scheduleSelected(batchDate.text.trim())
+        onAccepted: root.scheduleSelected(batchDate.text.trim(), savedRows)
     }
     Shortcut {
         sequence: StandardKey.New
-        enabled: !editor.visible && root.host.tasksAvailable
+        enabled: !editor.visible && !scheduleDialog.visible && root.host.tasksAvailable
         onActivated: root.newTask()
     }
     Shortcut {
         sequence: StandardKey.Find
-        enabled: !editor.visible
+        enabled: !editor.visible && !scheduleDialog.visible
         onActivated: search.forceActiveFocus()
     }
     Shortcut {
         sequence: "F5"
-        enabled: !editor.visible
+        enabled: !editor.visible && !scheduleDialog.visible
         onActivated: root.refresh()
     }
     ColumnLayout {
@@ -233,11 +239,12 @@ MallowWindow {
                         theme: root.theme
                         Layout.fillWidth: true
                         maximumLength: 160
-                        placeholderText: qsTr("할 일 바로 추가")
+                        placeholderText: root.mode === "projects" && !root.project ? qsTr("프로젝트 먼저 선택") : qsTr("할 일 바로 추가")
+                        enabled: root.mode !== "projects" || !!root.project
                         Accessible.name: placeholderText
                         onAccepted: root.addQuick()
                     }
-                    MallowButton { theme: root.theme; text: "+"; Accessible.name: qsTr("할 일 바로 추가"); enabled: !!quickTitle.text.trim() && !quickTitle.inputMethodComposing; onClicked: root.addQuick() }
+                    MallowButton { theme: root.theme; text: "+"; Accessible.name: qsTr("할 일 바로 추가"); enabled: quickTitle.enabled && !!quickTitle.text.trim() && !quickTitle.inputMethodComposing; onClicked: root.addQuick() }
                     MallowButton {
                         theme: root.theme
                         objectName: "taskSelectMode"
@@ -258,7 +265,7 @@ MallowWindow {
                     } }
                     MallowButton { theme: root.theme; text: qsTr("오늘"); Layout.fillWidth: true; enabled: root.selectedCount > 0; onClicked: root.scheduleSelected(root.host.taskDateOffset(0)) }
                     MallowButton { theme: root.theme; text: qsTr("내일"); Layout.fillWidth: true; enabled: root.selectedCount > 0; onClicked: root.scheduleSelected(root.host.taskDateOffset(1)) }
-                    MallowButton { theme: root.theme; text: qsTr("날짜…"); Layout.fillWidth: true; enabled: root.selectedCount > 0; onClicked: { batchDate.text = root.today; scheduleDialog.open() } }
+                    MallowButton { theme: root.theme; text: qsTr("날짜…"); Layout.fillWidth: true; enabled: root.selectedCount > 0; onClicked: { scheduleDialog.savedRows = root.selectionSnapshot(); batchDate.text = root.today; scheduleDialog.open() } }
                 }
                 MallowButton {
                     theme: root.theme
@@ -297,7 +304,7 @@ MallowWindow {
                             theme: root.theme
                             objectName: "taskDone" + row.index
                             text: root.selecting ? (root.selectedRows[row.modelData.id] !== undefined ? "✓" : "□") : row.modelData.done ? "✓" : "○"
-                            Accessible.name: row.modelData.done ? qsTr("완료 취소: %1").arg(row.modelData.title) : qsTr("완료: %1").arg(row.modelData.title)
+                            Accessible.name: root.selecting ? qsTr("선택: %1").arg(row.modelData.title) : row.modelData.done ? qsTr("완료 취소: %1").arg(row.modelData.title) : qsTr("완료: %1").arg(row.modelData.title)
                             enabled: !root.selecting || !row.modelData.done
                             onClicked: root.selecting ? root.toggleSelection(row.modelData) : root.changeDone(row.modelData)
                         }
