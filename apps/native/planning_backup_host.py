@@ -13,6 +13,8 @@ from .notes_store import NotesError
 
 
 def _work(kind, store_path, action, path, expected, cancel):
+    if cancel.is_set():
+        raise PlanningCancelled('cancelled')
     if action == 'inspect':
         return inspect_backup(kind, path, cancel=cancel)
     with closing(STORES[kind](store_path)) as store:
@@ -133,6 +135,10 @@ class PlanningBackupHost(QObject):
         try:
             value = future.result()
             if action == 'inspect':
+                # Inspection has no durable side effect. A cancellation before
+                # the result is presented must never authorize a restore.
+                if self._cancel.is_set():
+                    raise PlanningCancelled('cancelled')
                 self._preview = (path, value)
                 self._status = f"{value['count']}개 항목의 형식과 체크섬을 확인했습니다."
             elif action == 'export':
