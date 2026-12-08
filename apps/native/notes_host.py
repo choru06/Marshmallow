@@ -172,8 +172,11 @@ class NotesHost(AppHost):
             return {"ok": False, "error": self._draft_status}
         try:
             value = method(*args)
-        except (NotesError, OSError, sqlite3.Error, OverflowError, UnicodeError):
-            self._draft_status = "복구용 초안을 갱신하지 못했습니다. 이전 복구본은 유지됩니다. 직접 저장하세요."
+        except (NotesError, OSError, sqlite3.Error, OverflowError, UnicodeError) as error:
+            if getattr(error, "code", None) == "unsafe-storage":
+                self._draft_status = "복구용 저장소가 변경되어 초안 상태를 확인하지 못했습니다. 현재 내용을 직접 저장하고 메모를 다시 여세요."
+            else:
+                self._draft_status = "복구용 초안을 갱신하지 못했습니다. 이전 복구본은 유지됩니다. 직접 저장하세요."
             self.draftChanged.emit()
             return {"ok": False, "error": self._draft_status}
         self._draft_status = success
