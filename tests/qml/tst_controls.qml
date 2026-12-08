@@ -2674,6 +2674,52 @@ Item {
             verify(clock.snapshot===null);
             verify(!clock.start("ntp","off"));
         }
+        function test_system_time_localized_search_preserves_exact_zone_and_explicit_apply() {
+            scene.standaloneMode = true;
+            const request = findChild(controls,"systemTimeRequest");
+            const card = findChild(controls,"systemTimeCard");
+            const worker = findChild(request,"bridgeWorker");
+            const state = {zone:"UTC",canNtp:true,ntp:true,synchronized:true,
+                zones:["UTC","Asia/Seoul","America/New_York","Asia/Tokyo"]};
+            activate("systemTimeToggle");
+            tryVerify(() => request.running);
+            finishRequest(request,state);
+            const field = findChild(controls,"systemTimeZoneSearch");
+            const choice = findChild(controls,"systemTimeZoneChoice");
+            field.text = "뉴욕";
+            compare(card.visibleZones,["America/New_York"]);
+            compare(choice.model[1].label,"뉴욕 · America/New_York");
+            compare(findChild(controls,"systemTimeZoneSearchCount").text,"검색 결과 1개 / 4개");
+            choice.activated(1);
+            compare(card.chosen,"America/New_York");
+            verify(findChild(controls,"systemTimeZoneSelected").text.includes("America/New_York"));
+            verify(!request.running,"search and selection never apply");
+            field.text = "";
+            card.chosen = "Asia/Tokyo";
+            verify(!card.start("zone","America/New_York"),"a visible but unselected target cannot be applied");
+            field.text = "서울";
+            compare(card.chosen,"");
+            verify(!button("systemTimeApply").enabled);
+            verify(!card.start("zone","America/New_York"),"hidden target cannot be applied");
+            field.text = " ＳＥＯＵＬ ";
+            compare(card.visibleZones,["Asia/Seoul"]);
+            choice.activated(1);
+            compare(card.chosen,"Asia/Seoul");
+            activate("systemTimeApply");
+            compare(worker.command.slice(-4),["time-settings","zone","Asia/Seoul","UTC"]);
+            finishRequest(request,Object.assign({},state,{zone:"Asia/Seoul"}));
+            field.text = "없는 도시";
+            verify(findChild(controls,"systemTimeZoneSearchCount").text.includes("없습니다"));
+            field.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Escape);
+            compare(field.text,"");
+            verify(controls.systemTimeExpanded);
+            field.text = "한국";
+            activate("systemTimeClearSearch");
+            compare(field.text,"");
+            verify(field.activeFocus);
+            controls.systemTimeExpanded = false;
+        }
         function test_system_time_only_writes_on_explicit_apply_and_checks_observed_state() {
             const request = findChild(controls, "systemTimeRequest");
             const card = findChild(controls, "systemTimeCard");
