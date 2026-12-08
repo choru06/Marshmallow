@@ -640,29 +640,64 @@ MallowWindow {
                 onClicked: root.toggleTools("filter")
             }
         }
-        GridLayout {
-            objectName: "filesFilterGrid"
+        ScrollView {
+            id: filterScroll
+            objectName: "filesFilterScroll"
             visible: root.toolPanel === "filter" && !root.showingCompactPlaces
             Layout.fillWidth: true
-            columns: width >= Math.max(240, root.theme.body * 15) ? 3 : 2
-            columnSpacing: 4
-            rowSpacing: 4
-            Repeater {
-                model: root.filterChoices
-                MallowButton {
-                    required property var modelData
-                    objectName: "filesFilter_" + modelData.category
-                    theme: root.theme
-                    Layout.fillWidth: true
-                    enabled: !searchField.inputMethodComposing
-                    primary: root.host.filterCategory === modelData.category
-                    text: modelData.label
-                    Accessible.name: qsTr("%1 항목 필터").arg(modelData.label)
-                    Accessible.role: Accessible.RadioButton
-                    Accessible.checkable: true
-                    Accessible.checked: primary
-                    Accessible.onToggleAction: if (enabled) root.chooseCategory(modelData.category)
-                    onClicked: root.chooseCategory(modelData.category)
+            Layout.preferredHeight: Math.min(filterGrid.implicitHeight,
+                Math.max(root.theme.target, Math.floor(root.height * 0.24)))
+            contentWidth: availableWidth
+            contentHeight: filterGrid.implicitHeight
+            clip: true
+            ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+            GridLayout {
+                id: filterGrid
+                objectName: "filesFilterGrid"
+                width: filterScroll.availableWidth
+                height: implicitHeight
+                columnSpacing: 4
+                rowSpacing: 4
+                FontMetrics {
+                    id: filterMetrics
+                    font: filterButton.font
+                }
+                readonly property real choiceWidth: {
+                    let widest = 0
+                    for (const choice of root.filterChoices)
+                        widest = Math.max(widest, filterMetrics.advanceWidth(choice.label))
+                    return Math.max(root.theme.target, Math.ceil(widest)
+                        + filterButton.leftPadding + filterButton.rightPadding)
+                }
+                columns: width >= 3 * choiceWidth + 2 * columnSpacing ? 3
+                    : width >= 2 * choiceWidth + columnSpacing ? 2 : 1
+                Repeater {
+                    model: root.filterChoices
+                    MallowButton {
+                        id: choiceButton
+                        required property var modelData
+                        objectName: "filesFilter_" + modelData.category
+                        theme: root.theme
+                        Layout.fillWidth: true
+                        enabled: !searchField.inputMethodComposing
+                        primary: root.host.filterCategory === modelData.category
+                        text: modelData.label
+                        Accessible.name: qsTr("%1 항목 필터").arg(modelData.label)
+                        Accessible.description: modelData.category === "preview"
+                            ? qsTr("지원 확장자 기준 미리보기 후보. 실제 파일 내용은 열 때 검증합니다.") : ""
+                        Accessible.role: Accessible.RadioButton
+                        Accessible.checkable: true
+                        Accessible.checked: primary
+                        Accessible.onToggleAction: if (enabled) root.chooseCategory(modelData.category)
+                        onClicked: root.chooseCategory(modelData.category)
+                        onActiveFocusChanged: {
+                            if (!activeFocus || !filterScroll.visible) return
+                            const view = filterScroll.contentItem
+                            if (y < view.contentY) view.contentY = y
+                            else if (y + height > view.contentY + view.height)
+                                view.contentY = Math.max(0, y + height - view.height)
+                        }
+                    }
                 }
             }
         }
@@ -1057,6 +1092,12 @@ MallowWindow {
                             : qsTr("방향키로 이동하고 Enter 또는 Space로 폴더를 열거나 지원 파일을 미리 봅니다.")
                         ScrollBar.vertical: ScrollBar {}
                         function handleActivationKey(event) {
+                            if (event.key === Qt.Key_Escape && (event.modifiers & ~Qt.KeypadModifier) === Qt.NoModifier
+                                    && root.filtersActive && !root.host.copySelectionMode) {
+                                searchField.forceActiveFocus()
+                                event.accepted = true
+                                return
+                            }
                             if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space)
                                     && (event.modifiers & ~Qt.KeypadModifier) === Qt.NoModifier) {
                                 event.accepted = true
