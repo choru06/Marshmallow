@@ -221,26 +221,33 @@ pub fn connected_members<T: Clone + Eq>(anchor: &T, candidates: &[(&T, Rect)]) -
     // Each candidate's eligibility changes monotonically as the group grows:
     // touching any chosen rectangle connects it, overlapping any chosen
     // rectangle (or sharing its identity) permanently excludes it.
-    // Inspect each newly chosen member exactly once per surviving candidate.
-    let mut status = vec![(false, false); candidates.len()]; // (connected, blocked)
+    // Cache the evaluated prefix; candidates below the first eligible row
+    // need not be visited until a later pass.
+    let mut status = vec![(0usize, false, false); candidates.len()];
     let mut chosen = vec![seed];
     while chosen.len() < MAX_MEMBERS {
-        let (selected, geometry) = candidates[*chosen.last().expect("seed exists")];
-        for ((item, rect), (connected, blocked)) in candidates.iter().zip(&mut status) {
-            if *blocked {
-                continue;
-            }
-            if *item == selected || overlaps(geometry, *rect) {
-                *blocked = true;
-            } else if !*connected {
-                *connected = shares_edge(geometry, *rect);
-            }
-        }
+        let next = candidates.iter().zip(&mut status).position(
+            |((item, rect), (checked, connected, blocked))| {
+                if *blocked {
+                    return false;
+                }
+                for &member in &chosen[*checked..] {
+                    let (selected, geometry) = candidates[member];
+                    if *item == selected || overlaps(geometry, *rect) {
+                        *blocked = true;
+                        return false;
+                    }
+                    if !*connected {
+                        *connected = shares_edge(geometry, *rect);
+                    }
+                }
+                *checked = chosen.len();
+                *connected
+            },
+        );
         // First eligible index is still the topmost candidate, including one
         // that only became connected through the most recent addition.
-        let Some(index) = status.iter().position(|(connected, blocked)| *connected && !*blocked) else {
-            break;
-        };
+        let Some(index) = next else { break; };
         chosen.push(index);
     }
     if chosen.len() < 2 {
