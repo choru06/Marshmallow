@@ -59,6 +59,11 @@ Item {
             swipe.flickSensitivity = 1;
             swipe.deviceFactors = {};
             swipe.holdDuration = 0;
+            swipe.commitDistance = 88;
+            swipe.minimumFlickDistance = 28;
+            swipe.flickVelocity = 650;
+            swipe.dragThreshold = 12;
+            swipe.acceptedDevices = PointerDevice.Mouse | PointerDevice.TouchScreen | PointerDevice.TouchPad;
             area.width = 480;
             area.height = 200;
             list.cancelFlick();
@@ -240,6 +245,82 @@ Item {
             touch.release(0, area, 230, 80).commit();
             compare(committed.count, 1);
         }
+
+        function test_abnormal_passive_grab_retirement_preserves_next_press() {
+            dragTo(230);
+            verify(swipe.active);
+            swipe.enabled = false;
+            compare(committed.count, 0);
+            mouseRelease(area, 230, 80);
+            swipe.enabled = true;
+            tryCompare(swipe, "tracking", false);
+            compare(swipe.rejected, false);
+            compare(swipe.primaryPoint, null);
+            compare(canceled.count, 1);
+            dragTo(230);
+            verify(swipe.active);
+            mouseRelease(area, 230, 80);
+            compare(committed.count, 1);
+            compare(canceled.count, 1);
+        }
+
+        function test_rejected_sequence_waits_for_all_observers() {
+            const touch = touchEvent(area);
+            touch.press(0, area, 100, 80).commit();
+            wait(20);
+            touch.move(0, area, 140, 80).commit();
+            wait(20);
+            touch.move(0, area, 230, 80).commit();
+            wait(20);
+            verify(swipe.active);
+            touch.stationary(0).press(1, area, 180, 130).commit();
+            wait(20);
+            if (swipe.pressed) verify(swipe.rejected);
+            touch.release(0, area, 230, 80).stationary(1).commit();
+            wait(20);
+            compare(committed.count, 0);
+            if (swipe.pressed) verify(swipe.rejected, "the remaining observer is quarantined");
+            touch.release(1, area, 180, 130).commit();
+            wait(20);
+            tryCompare(swipe, "tracking", false);
+            compare(swipe.rejected, false);
+            compare(committed.count, 0);
+            compare(canceled.count, 1);
+            const next = touchEvent(area);
+            next.press(0, area, 100, 80).commit();
+            wait(20);
+            next.move(0, area, 140, 80).commit();
+            wait(20);
+            next.move(0, area, 230, 80).commit();
+            wait(20);
+            verify(swipe.active);
+            next.release(0, area, 230, 80).commit();
+            wait(20);
+            compare(committed.count, 1);
+        }
+
+        function test_base_input_contract_changes_cancel_held_drag_data() {
+            return [
+                {tag:"distance", property:"commitDistance", value:160},
+                {tag:"minimum-flick", property:"minimumFlickDistance", value:40},
+                {tag:"flick-velocity", property:"flickVelocity", value:800},
+                {tag:"drag-threshold", property:"dragThreshold", value:20},
+                {tag:"accepted-devices", property:"acceptedDevices", value:PointerDevice.TouchScreen}
+            ];
+        }
+
+        function test_base_input_contract_changes_cancel_held_drag(data) {
+            dragTo(230);
+            verify(swipe.active);
+            swipe[data.property] = data.value;
+            verify(!swipe.active);
+            mouseRelease(area, 230, 80);
+            compare(committed.count, 0);
+            compare(canceled.count, 1);
+            tryCompare(swipe, "tracking", false);
+            compare(swipe.rejected, false);
+        }
+
         function test_resize_cancels_an_active_drag() {
             dragTo(230);
             verify(swipe.active);

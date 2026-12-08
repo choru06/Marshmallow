@@ -367,6 +367,168 @@ class PortalPickerTests(unittest.TestCase):
             picker.pick_image('unknown')
         portal.assert_not_called()
 
+    def test_malformed_discovery_never_queries_unpinned_owner(self):
+        for reply in (None, ':1.7', (), ('org.example.Other',), (123,)):
+            with self.subTest(reply=reply):
+                bus = FakeBus()
+                original = bus.call_sync
+
+                def call(*args):
+                    result = original(*args)
+                    return Variant('(s)', reply) if args[3] == 'GetNameOwner' else result
+
+                bus.call_sync = call
+                with self.assertRaises(picker.PortalUnavailable):
+                    self.request(bus)
+                self.assertEqual([c[3] for c in bus.calls], ['GetNameOwner'])
+                self.assertIsNone(bus.callback)
+
+    def test_malformed_version_is_discovery_failure(self):
+        for reply in (None, (), (4, 5), (True,), ('4',)):
+            with self.subTest(reply=reply):
+                bus = FakeBus()
+                original = bus.call_sync
+
+                def call(*args):
+                    result = original(*args)
+                    return Variant('(v)', reply) if args[3] == 'Get' else result
+
+                bus.call_sync = call
+                with self.assertRaises(picker.PortalUnavailable):
+                    self.request(bus)
+                self.assertEqual([c[3] for c in bus.calls], ['GetNameOwner', 'Get'])
+
+    def test_malformed_terminal_signal_closes_only_own_request_without_fallback(self):
+        for payload in (None, (), 7, (0,), (0, [], None), (0, []), (True, {}), (9, {})):
+            for immediate in (True, False):
+                with self.subTest(payload=payload, immediate=immediate):
+                    bus = FakeBus((0, {}))
+                    bus.immediate = immediate
+                    original = bus.deliver
+
+                    def deliver():
+                        bus.response = payload
+                        original()
+                        # Even a queued valid reply cannot undo a malformed terminal signal.
+                        bus.response = (0, {'uris': ['file:///tmp/late.png']})
+                        original()
+
+                    bus.deliver = deliver
+                    with patch.object(picker, 'portal_select', side_effect=lambda kind: self.request(bus)), \
+                            patch.object(picker.subprocess, 'run') as fallback, \
+                            self.assertRaisesRegex(ValueError, 'Invalid portal response'):
+                        picker.pick_image('palette')
+                    fallback.assert_not_called()
+                    self.assertTrue(bus.quit_called)
+                    self.assertIsNone(bus.callback)
+                    self.assertIsNone(bus.owner_callback)
+                    self.assertEqual(bus.calls[-1][:4], (':1.7', bus.path, picker.REQUEST, 'Close'))
+
+    def test_unpack_error_in_signal_is_terminal_but_foreign_signal_is_ignored(self):
+        class BrokenVariant:
+            def unpack(self):
+                raise TypeError('unsupported response')
+
+        for foreign in (True, False):
+            with self.subTest(foreign=foreign):
+                bus = FakeBus()
+                original = bus.deliver
+
+                def deliver():
+                    bus.callback(bus, ':1.99' if foreign else ':1.7', bus.path,
+                                 picker.REQUEST, 'Response', BrokenVariant(), None)
+                    original()
+
+                bus.deliver = deliver
+                if foreign:
+                    self.assertEqual(self.request(bus), Path('/tmp/my photo.png'))
+                else:
+                    with self.assertRaisesRegex(ValueError, 'Invalid portal response'):
+                        self.request(bus)
+                    self.assertEqual(bus.calls[-1][3], 'Close')
+                self.assertIsNone(bus.callback)
+                self.assertIsNone(bus.owner_callback)
+
+    def test_malformed_owner_signal_cannot_allow_queued_selection(self):
+        for payload in (None, (), (picker.PORTAL, ':1.7', 8)):
+            with self.subTest(payload=payload):
+                bus = FakeBus()
+                original = bus.deliver
+
+                def deliver():
+                    bus.owner_callback(bus, picker.BUS, picker.BUS_PATH, picker.BUS,
+                                       'NameOwnerChanged', Variant('(sss)', payload), None)
+                    original()
+
+                bus.deliver = deliver
+                with self.assertRaisesRegex(ValueError, 'Portal service changed'):
+                    self.request(bus)
+                self.assertTrue(bus.quit_called)
+                self.assertEqual(bus.calls[-1][3], 'Close')
+                self.assertIsNone(bus.callback)
+                self.assertIsNone(bus.owner_callback)
+
+    def test_malformed_handle_after_submission_never_falls_back(self):
+        for reply in (None, (), 'not-a-tuple', (123,)):
+            with self.subTest(reply=reply):
+                bus = FakeBus(None)
+                original = bus.call_sync
+
+                def call(*args):
+                    result = original(*args)
+                    return Variant('(o)', reply) if args[3] == 'OpenFile' else result
+
+                bus.call_sync = call
+                with patch.object(picker, 'portal_select', side_effect=lambda kind: self.request(bus)), \
+                        patch.object(picker.subprocess, 'run') as fallback, self.assertRaises(ValueError):
+                    picker.pick_image('palette')
+                fallback.assert_not_called()
+                self.assertEqual(bus.calls[-1][3], 'Close')
+                self.assertIsNone(bus.callback)
+                self.assertIsNone(bus.owner_callback)
+
+    def test_malformed_final_owner_reply_rejects_completed_response_without_close(self):
+        bus = FakeBus()
+        original = bus.call_sync
+
+        def call(*args):
+            reply = original(*args)
+            if args[3] == 'GetNameOwner' and bus.owner_reads == 3:
+                return Variant('(s)', None)
+            return reply
+
+        bus.call_sync = call
+        with self.assertRaises(ValueError):
+            self.request(bus)
+        self.assertEqual(bus.calls[-1][3], 'GetNameOwner')
+        self.assertIsNone(bus.callback)
+        self.assertIsNone(bus.owner_callback)
+
+    def test_close_unpack_failure_does_not_mask_terminal_error(self):
+        class BrokenVariant:
+            def unpack(self):
+                raise NotImplementedError('unsupported Close reply')
+
+        bus = FakeBus((9, {}))
+        original = bus.call_sync
+
+        def call(*args):
+            reply = original(*args)
+            return BrokenVariant() if args[3] == 'Close' else reply
+
+        bus.call_sync = call
+        with self.assertRaisesRegex(ValueError, 'Invalid portal response'):
+            self.request(bus)
+        self.assertEqual(bus.calls[-1][:4], (':1.7', bus.path, picker.REQUEST, 'Close'))
+        self.assertIsNone(bus.callback)
+        self.assertIsNone(bus.owner_callback)
+
+    def test_direct_parsers_reject_malformed_shape_with_value_error(self):
+        for parse in (picker.selected_uri, picker.screenshot_uri):
+            for payload in (None, 3, (), (0,), (True, {}), (0, [])):
+                with self.subTest(parse=parse.__name__, payload=payload), self.assertRaises(ValueError):
+                    parse(payload)
+
 
 if __name__ == '__main__':
     unittest.main()

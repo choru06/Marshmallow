@@ -768,6 +768,31 @@ Item {
             click(child("copyColorRGBA"));
             compare(Quickshell.clipboardText, "rgba(0, 0, 0, 0.255)");
         }
+        function test_color_preview_discloses_quantized_contrast_and_matches_swatches() {
+            create(toolsComponent,{width:300,height:320});
+            click(child("toolTab_color"));
+            typeInto("colorForeground","#000");
+            typeInto("colorBackground","#fff");
+            typeInto("colorOpacity","41.62");
+            const warning=child("colorPreviewContrast");
+            verify(warning.visible);
+            verify(warning.text.includes("큰 글자 AA 미달"));
+            verify(warning.text.includes("판정은 수학적 합성값과 다릅니다"));
+            verify(child("colorContrastLevels").text.includes("큰 글자 AA 충족"));
+            compare(child("colorPreviewText").color, child("colorPreviewNormalText").color);
+            compare(child("colorPreviewText").color, child("colorSwatchComposite").color);
+            fuzzyCompare(child("colorSwatchComposite").color.r,149/255,0.0001);
+            fuzzyCompare(child("colorSwatchSource").color.r,0,0.0001);
+            fuzzyCompare(child("colorSwatchBackground").color.r,1,0.0001);
+            click(child("copyColorComposite"));
+            compare(Quickshell.clipboardText,"#959595");
+            typeInto("colorOpacity","100");
+            verify(!warning.visible);
+            typeInto("colorBackground","oops");
+            verify(!child("colorSwatchGrid").visible);
+            verify(!child("copyColorComposite").enabled);
+            verify(child("copyColorHEX").enabled);
+        }
         function test_color_rounded_boundary_is_explained_without_passing() {
             create(toolsComponent);
             click(child("toolTab_color"));

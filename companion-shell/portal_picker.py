@@ -50,9 +50,23 @@ def local_selection(value):
     return path
 
 
+def response_pair(response):
+    if (not isinstance(response, (tuple, list)) or len(response) != 2
+            or type(response[0]) is not int or response[0] not in (0, 1, 2)
+            or not isinstance(response[1], dict)):
+        raise ValueError('Invalid portal response')
+    return response[0], response[1]
+
+
+def single_value(reply):
+    if not isinstance(reply, (tuple, list)) or len(reply) != 1:
+        raise ValueError('Invalid portal reply')
+    return reply[0]
+
+
 def selected_uri(response):
-    code, results = response
-    if type(code) is not int or code != 0 or not isinstance(results, dict):
+    code, results = response_pair(response)
+    if code != 0:
         raise ValueError('Selection cancelled or denied')
     uris = results.get('uris')
     if not isinstance(uris, (list, tuple)) or len(uris) != 1 or not isinstance(uris[0], str):
@@ -85,15 +99,16 @@ def probe_interface(connection, Gio, GLib, interface, minimum):
     # Pin the running owner, not the well-known name that may be reassigned.
     # Probe the interface before asking the user to select a file.
     try:
-        owner, = call(BUS, BUS_PATH, BUS, 'GetNameOwner', '(s)', (PORTAL,), '(s)')
-        version, = call(owner, DESKTOP, 'org.freedesktop.DBus.Properties', 'Get',
-                        '(ss)', (interface, 'version'), '(v)')
-    except GLib.Error as error:
+        owner = single_value(call(BUS, BUS_PATH, BUS, 'GetNameOwner', '(s)', (PORTAL,), '(s)'))
+        sender = connection.get_unique_name()
+        if (not isinstance(owner, str) or not re.fullmatch(r':[0-9]+\.[0-9]+', owner)
+                or not isinstance(sender, str) or not re.fullmatch(r':[0-9]+\.[0-9]+', sender)):
+            raise PortalUnavailable()
+        version = single_value(call(owner, DESKTOP, 'org.freedesktop.DBus.Properties', 'Get',
+                                    '(ss)', (interface, 'version'), '(v)'))
+    except (GLib.Error, TypeError, ValueError, NotImplementedError) as error:
         raise PortalUnavailable() from error
-    sender = connection.get_unique_name()
-    if (not isinstance(owner, str) or not re.fullmatch(r':[0-9]+\.[0-9]+', owner)
-            or type(version) is not int or version < minimum
-            or not isinstance(sender, str) or not re.fullmatch(r':[0-9]+\.[0-9]+', sender)):
+    if type(version) is not int or version < minimum:
         raise PortalUnavailable()
     return owner, sender
 
@@ -117,20 +132,37 @@ def request_portal(connection, Gio, GLib, interface, minimum, method, signature,
     submitted = False
     owner_subscription = None
     owner_lost = False
+    malformed = False
 
     def owner_changed(_connection, name, object_path, interface, member, parameters, _data):
         nonlocal owner_lost
         if (name, object_path, interface, member) != (BUS, BUS_PATH, BUS, 'NameOwnerChanged'):
             return
-        service, old, new = parameters.unpack()
+        try:
+            values = parameters.unpack()
+            if (not isinstance(values, (tuple, list)) or len(values) != 3
+                    or not all(isinstance(value, str) for value in values)):
+                raise ValueError('Invalid owner change')
+            service, old, new = values
+        except (GLib.Error, TypeError, ValueError, NotImplementedError):
+            # Exceptions escaping a GLib callback may not stop the main loop.
+            owner_lost = True
+            loop.quit()
+            return
         if service == PORTAL and old == owner and new != owner:
             owner_lost = True
             loop.quit()
 
     def received(_connection, name, object_path, interface, member, parameters, _data):
-        if (not owner_lost and name == owner and object_path == path and interface == REQUEST
-                and member == 'Response' and not responses):
-            responses.append(parameters.unpack())
+        nonlocal malformed
+        if (not owner_lost and not malformed and name == owner and object_path == path
+                and interface == REQUEST and member == 'Response' and not responses):
+            try:
+                responses.append(response_pair(parameters.unpack()))
+            except (GLib.Error, TypeError, ValueError, NotImplementedError):
+                # Reject an invalid terminal signal immediately. Do not allow
+                # a later response to turn this request into a success.
+                malformed = True
             loop.quit()
 
     def poll():
@@ -153,7 +185,7 @@ def request_portal(connection, Gio, GLib, interface, minimum, method, signature,
         owner_subscription = connection.signal_subscribe(
             BUS, BUS, 'NameOwnerChanged', BUS_PATH, PORTAL,
             Gio.DBusSignalFlags.NONE, owner_changed, None)
-        current, = call(BUS, BUS_PATH, BUS, 'GetNameOwner', '(s)', (PORTAL,), '(s)')
+        current = single_value(call(BUS, BUS_PATH, BUS, 'GetNameOwner', '(s)', (PORTAL,), '(s)'))
         if current != owner or owner_lost:
             raise ValueError('Portal service changed')
         if cancelled is not None and cancelled():
@@ -161,13 +193,13 @@ def request_portal(connection, Gio, GLib, interface, minimum, method, signature,
         options = {**options, 'handle_token': GLib.Variant('s', token)}
         deadline = time.clock_gettime(time.CLOCK_BOOTTIME) + REQUEST_TIMEOUT
         submitted = True
-        handle, = call(owner, DESKTOP, interface, method, signature,
-                       (*prefix, options), '(o)', timeout=2000 if cancelled is not None else 4000)
+        handle = single_value(call(owner, DESKTOP, interface, method, signature,
+                                   (*prefix, options), '(o)', timeout=2000 if cancelled is not None else 4000))
         if cancelled is not None and cancelled():
             raise PortalCancelled()
         if handle != path:
             raise ValueError('Unexpected portal request handle')
-        if (not responses and not owner_lost
+        if (not responses and not owner_lost and not malformed
                 and time.clock_gettime(time.CLOCK_BOOTTIME) < deadline):
             timer = GLib.timeout_add(100 if cancelled is not None else 1000, poll)
             loop.run()
@@ -175,11 +207,13 @@ def request_portal(connection, Gio, GLib, interface, minimum, method, signature,
             raise PortalCancelled()
         if owner_lost:
             raise ValueError('Portal service changed')
+        if malformed:
+            raise ValueError('Invalid portal response')
         if not responses or time.clock_gettime(time.CLOCK_BOOTTIME) >= deadline:
             raise ValueError('Portal selection timed out')
         # A response and a name change can be queued together. Do not return
         # a selection from an owner that has already been replaced.
-        current, = call(BUS, BUS_PATH, BUS, 'GetNameOwner', '(s)', (PORTAL,), '(s)')
+        current = single_value(call(BUS, BUS_PATH, BUS, 'GetNameOwner', '(s)', (PORTAL,), '(s)'))
         if current != owner or owner_lost:
             raise ValueError('Portal service changed')
         if cancelled is not None and cancelled():
@@ -187,7 +221,7 @@ def request_portal(connection, Gio, GLib, interface, minimum, method, signature,
         if time.clock_gettime(time.CLOCK_BOOTTIME) >= deadline:
             raise ValueError('Portal selection timed out')
         return parse(responses[0])
-    except GLib.Error as error:
+    except (GLib.Error, TypeError, NotImplementedError) as error:
         # A request may already be displayed even if OpenFile raised.
         raise ValueError('Portal selection failed') from error
     finally:
@@ -199,7 +233,7 @@ def request_portal(connection, Gio, GLib, interface, minimum, method, signature,
         if submitted and not responses:
             try:
                 call(owner, path, REQUEST, 'Close', None, None, '()', timeout=1000)
-            except GLib.Error:
+            except (GLib.Error, TypeError, ValueError, NotImplementedError):
                 pass
 
 
@@ -214,10 +248,10 @@ def request_file(connection, Gio, GLib, kind):
 
 
 def screenshot_uri(response):
-    code, results = response
-    if type(code) is int and code == 1:
+    code, results = response_pair(response)
+    if code == 1:
         raise PortalCancelled()
-    if type(code) is not int or code != 0 or not isinstance(results, dict):
+    if code != 0:
         raise ValueError('Screenshot denied or failed')
     return selected_uri((0, {'uris': [results.get('uri')]}))
 

@@ -13,6 +13,7 @@ Item {
     // Sliders already move with the finger: they only need the hold.
     property bool follows: true
     readonly property bool usable: !!control && control.enabled && control.visible
+        && (!hostWindow || (hostWindow.visibility !== Window.Hidden && hostWindow.visibility !== Window.Minimized))
     // A preview may paint a button as pressed without anyone holding it.
     readonly property bool contact: pressed && !!control && control.down !== false
     // Lasts as long as the finger stays down, even after it slides off the button.
@@ -20,7 +21,7 @@ Item {
     property var lockedViews: []
     MotionStyle { id: motion; theme: pull.theme; channel: "controls"; onSignatureChanged: if (rebound) pull.reset() }
     readonly property real limit: Math.min(6, motion.follow)
-    readonly property bool available: control && control.enabled && control.visible && motion.spatial && limit > 0
+    readonly property bool available: usable && motion.spatial && limit > 0
     readonly property var boundedPose: PullLogic.boundedOffset(displacement.x * fraction, displacement.y * fraction,
         available && !suppressed ? limit : 0)
     readonly property point offset: Qt.point(boundedPose.x, boundedPose.y)
@@ -63,7 +64,10 @@ Item {
         if (usable && contact) hold();
         else if (!usable || !pointer.active) unhold();
     }
-    onUsableChanged: updateHold()
+    onUsableChanged: {
+        updateHold();
+        if (!usable && rebound) cancel();
+    }
     onContactChanged: updateHold()
     Component.onCompleted: updateHold()
     Component.onDestruction: unhold()
@@ -75,6 +79,7 @@ Item {
         fraction = 1;
     }
     function beginContact(localX, localY) {
+        if (!usable) return;
         // Snapshot the live pose before stopping its animation. Repressing
         // while the old contact rebounds must not teleport the surface.
         const prior = offset;

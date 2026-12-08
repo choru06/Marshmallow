@@ -17,7 +17,7 @@ def _check_destination_directory(path, directory):
 
 
 @contextmanager
-def publish_new_file(path):
+def publish_new_file(path, *, before_publish=None):
     """Write a private temporary file and publish without replacing a name."""
     path = Path(path)
     directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
@@ -34,6 +34,8 @@ def publish_new_file(path):
                     target.flush()
                     written = _read_stamp(os.fstat(fd))
                     os.fsync(target.fileno())
+                if before_publish is not None:
+                    before_publish()
                 _check_destination_directory(path, directory)
                 if _read_stamp(os.fstat(fd)) != written:
                     raise OSError(errno.ESTALE, os.strerror(errno.ESTALE), path)

@@ -153,6 +153,24 @@ Item {
             tryCompare(field,"text","Super+E");
         }
 
+        function test_long_chords_wrap_inside_narrow_rows() {
+            guide.width = 180;
+            palette.typeScale = {caption: 20, control: 23, body: 24};
+            tryVerify(() => row("global","switch-back").stacked);
+            const target = row("global","switch-back");
+            const keys = findChild(target,"shortcutKeys");
+            wait(30);
+            function check(item) {
+                if (item.objectName === "shortcutKeyCap") {
+                    const pos = item.mapToItem(target,0,0);
+                    verify(pos.x >= 15 && pos.x + item.width <= target.width - 15);
+                    verify(pos.y + item.height <= target.height + 1);
+                }
+                for (const child of item.children) check(child);
+            }
+            check(keys);
+            palette.typeScale = {caption:13,control:15,body:16};
+        }
         function test_narrow_width_stacks_keys_under_the_action() {
             guide.width = 300;
             wait(20);

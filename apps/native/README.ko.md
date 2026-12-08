@@ -218,3 +218,17 @@ UEFI 환경에서 선택적으로 swtpm TPM 2.0 상태 폴더를 지정할 수 �
 종료된 VM 전체 구성 백업은 `python3 -B -m apps.compat vm backup PROFILE_ID NEW_DIRECTORY --offline`, 조회는 `vm inspect-backup DIRECTORY`, 새 환경 복구는 `vm restore BACKUP NEW_DIRECTORY NAME --offline`을 사용합니다. 디스크·ISO·CODE·NVRAM·TPM 영구 상태 및 설정을 보존하지만 메모리나 실행 중 상태는 포함하지 않습니다. 0700 전용 폴더의 기존 파일은 덮어쓰지 않으며 등록만 수행하고 자동 부팅하지 않습니다. 부분 실패 파일은 직접 확인하세요. 백업은 서명/암호화되지 않으며 TPM 비밀 데이터 보호가 필요합니다.
 
 가상 머신 화면의 **전체 백업 / 복구**에서도 동일 작업을 수행할 수 있습니다. 백업할 저장 프로필 또는 기존 백업 폴더, 새로운 대상 폴더 및 복구할 이름을 입력하고 관련 VM 종료를 확인한 뒤 실행합니다.
+
+### 캘린더·할 일 백업 및 복구
+
+`python -m apps.native calendar` 또는 `python -m apps.native tasks`로 앱을 열고 상단 **백업** 버튼을 선택합니다. 백업을 새 파일에 저장하거나, 기존 파일을 검사한 뒤 **검사한 백업 복원**을 누를 수 있습니다. 작업은 별도 SQLite 연결과 작업 스레드에서 실행되며 취소할 수 있습니다. 복원은 검사 때 확인한 내용과 일치할 때만 완료됩니다.
+
+```sh
+python -m apps.native.planning_backup export calendar /path/events.jsonl
+python -m apps.native.planning_backup inspect calendar /path/events.jsonl
+python -m apps.native.planning_backup restore calendar /path/events.jsonl --merge
+```
+
+할 일에는 `calendar` 대신 `tasks`를 사용합니다. `inspect`는 저장소를 열지 않고 형식과 건수, SHA-256을 확인합니다. 복원은 없는 ID만 추가하고 기존 ID의 항목을 유지합니다. 검증이나 저장 중 오류가 발생하면 복원 트랜잭션 전체를 롤백합니다. 반복·다일 일정, 완료 상태, 체크리스트 및 ID·revision을 보존합니다.
+
+백업은 최대 2,000개 레코드, 총 96 MiB, 줄당 64 KiB의 UTF-8 JSONL입니다. 새 파일은 0600 권한으로 만들며 같은 이름의 파일이 있으면 저장을 거부합니다. 백업은 평문이며 SHA-256은 전송·저장 중의 손상 검사에 쓰입니다.

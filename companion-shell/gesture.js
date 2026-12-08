@@ -131,7 +131,9 @@ function tripleUpdate(previous, points, sensitivity) {
     if(n>3||old.stage==="blocked") return pairBlocked();
     if(!points.every(function(p){return Number.isFinite(p.id)&&Number.isFinite(p.x)&&Number.isFinite(p.y);}))
         return pairBlocked();
-    var ids=points.map(function(p){return p.id;}).sort(function(a,b){return a-b;});
+    // Sort contacts once: their IDs and coordinates must share this order.
+    var sorted=points.slice().sort(function(a,b){return a.id-b.id;});
+    var ids=sorted.map(function(p){return p.id;});
     if(ids.some(function(id,i){return i>0&&id===ids[i-1];})) return pairBlocked();
     if(old.stage==="tracking"||old.stage==="releasing"){
         if(!ids.every(function(id){return old.ids.indexOf(id)>=0;})) return pairBlocked();
@@ -145,23 +147,25 @@ function tripleUpdate(previous, points, sensitivity) {
         if(!old.ids.every(function(id){return ids.indexOf(id)>=0;})) return pairBlocked();
     }
     if(n<3) return Object.assign(pairIdle(),{stage:"waiting",ids:ids});
-    var sorted=points.slice().sort(function(a,b){return a.id-b.id;});
     if(old.stage!=="tracking"){
         for(var i=0;i<3;i++) for(var j=i+1;j<3;j++)
             if(Math.hypot(sorted[i].x-sorted[j].x,sorted[i].y-sorted[j].y)<18) return pairBlocked();
         return Object.assign(pairIdle(),{stage:"tracking",ids:ids,origin:sorted.map(function(p){return {x:p.x,y:p.y};})});
     }
-    var dx=[],dy=[];
-    for(var i=0;i<3;i++){dx.push(sorted[i].x-old.origin[i].x);dy.push(sorted[i].y-old.origin[i].y);}
-    var x=(dx[0]+dx[1]+dx[2])/3,y=(dy[0]+dy[1]+dy[2])/3;
+    // The three contacts have fixed arity; avoid two arrays per event.
+    var dx0=sorted[0].x-old.origin[0].x, dx1=sorted[1].x-old.origin[1].x, dx2=sorted[2].x-old.origin[2].x;
+    var dy0=sorted[0].y-old.origin[0].y, dy1=sorted[1].y-old.origin[1].y, dy2=sorted[2].y-old.origin[2].y;
+    var x=(dx0+dx1+dx2)/3,y=(dy0+dy1+dy2)/3;
     if(!Number.isFinite(x)||!Number.isFinite(y)) return pairBlocked();
     // Every contact must travel coherently. A rotation, pinch, or drift
     // cannot trigger this swipe; the candidate can return to neutral.
-    var coherent=dx.every(function(v,i){return Math.abs(v-x)<=18&&Math.abs(dy[i]-y)<=18;});
+    var coherent=Math.abs(dx0-x)<=18&&Math.abs(dy0-y)<=18
+        &&Math.abs(dx1-x)<=18&&Math.abs(dy1-y)<=18
+        &&Math.abs(dx2-x)<=18&&Math.abs(dy2-y)<=18;
     var horizontal=Math.abs(y)<=Math.max(16,Math.abs(x)*0.45);
     var detents=localDetents("three",sensitivity),sign=x<0?-1:1;
     var candidate=coherent&&horizontal&&Math.abs(x)>=detents.distance
-        && dx.every(function(v){return v*sign>=detents.individual;})?sign:0;
+        && dx0*sign>=detents.individual&&dx1*sign>=detents.individual&&dx2*sign>=detents.individual?sign:0;
     return Object.assign({},old,{progress:Math.max(-1,Math.min(1,x/detents.distance)),candidate:candidate,action:0});
 }
 

@@ -6,7 +6,7 @@ import unittest
 import tempfile
 import json
 from pathlib import Path
-from PySide6.QtCore import QEventLoop, QPoint, QTimer, Qt
+from PySide6.QtCore import QEventLoop, QPoint, QTimer, Qt, QUrl
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtQuickControls2 import QQuickStyle
 from PySide6.QtTest import QTest
@@ -32,6 +32,10 @@ class QmlTests(unittest.TestCase):
             favorites_temp = tempfile.TemporaryDirectory()
             self.addCleanup(favorites_temp.cleanup)
             options["favorites_path"] = Path(favorites_temp.name) / "private/favorites.json"
+        if name in ("calendar", "tasks") and name + "_path" not in options:
+            planning_temp = tempfile.TemporaryDirectory()
+            self.addCleanup(planning_temp.cleanup)
+            options[name + "_path"] = Path(planning_temp.name) / "private/store.sqlite3"
         self.host = make_host(name, reduced_motion=options.pop("reduced_motion", True), **options,
                               notes_path=Path(self.notes_temp.name) / "notes.sqlite3" if self.notes_temp else None)
         self.engine, url = create_engine(name, self.host)
@@ -5315,6 +5319,193 @@ class QmlTests(unittest.TestCase):
         self.assertFalse(self.host.selectTheme("invalid", False, 16, False))
         self.assertEqual(self.host.theme, previous)
         self.assertFalse(self.warnings, self.warnings)
+
+
+    def test_tasks_planner_create_complete_restore(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.load("tasks", tasks_path=Path(tmp) / "private/tasks.sqlite3")
+            self.window.resize(900, 720)
+            QTest.qWait(100)
+            self.click("taskNew")
+            self.item("taskTitle").setProperty("text", "캐릭터 제작")
+            checklist = self.item("taskChecklist")
+            checklist.setProperty("text", "- [ ] UV\n- [x] 메시")
+            checklist.setProperty("cursorPosition", 0)
+            self.click("taskToggleCheck")
+            self.assertEqual(checklist.property("text"), "- [x] UV\n- [x] 메시")
+            self.click("taskSave")
+            self.assertEqual(self.item("taskList").property("count"), 1)
+            self.assertEqual(self.host.taskView("inbox", "", "")["value"]["rows"][0]["checked"], 2)
+            self.click("taskDone0")
+            self.assertEqual(self.item("taskList").property("count"), 0)
+            self.click("taskMode_done")
+            self.assertEqual(self.item("taskList").property("count"), 1)
+            self.click("taskDone0")
+            self.click("taskMode_inbox")
+            self.assertEqual(self.item("taskList").property("count"), 1)
+            self.window.resize(320, 700)
+            QTest.qWait(100)
+            self.assertEqual(self.item("taskList").property("count"), 1)
+            self.assertFalse(self.warnings, self.warnings)
+
+    def test_calendar_series_view_and_editor(self):
+        self.load("calendar")
+        self.window.resize(1020, 760)
+        QTest.qWait(100)
+        result = self.host.saveEventSeries("", 0, "2026-12-07", "반복 작업", True, "", "", "",
+                                           "", "daily", "2026-12-09")
+        self.assertTrue(result["ok"], result)
+        self.window.setProperty("selectedDay", "2026-12-08")
+        QTest.keyClick(self.window, Qt.Key.Key_F5)
+        QTest.qWait(100)
+        self.click("calendarEvent0")
+        self.assertEqual(self.item("calendarDate").property("text"), "2026-12-07")
+        self.assertEqual(self.item("calendarRepeatUntil").property("text"), "2026-12-09")
+        self.click("calendarCancel")
+        self.click("calendarWeek")
+        self.assertEqual(self.item("calendarAgenda").property("count"), 3)
+        self.assertFalse(self.warnings, self.warnings)
+
+    def test_calendar_create_edit_week_and_delete(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "private/events.sqlite3"
+            self.load("calendar", calendar_path=path)
+            self.window.resize(1020, 760)
+            QTest.qWait(100)
+            self.click("calendarNew")
+            self.item("calendarTitle").setProperty("text", "프로젝트 회의")
+            self.item("calendarDate").setProperty("text", "2026-12-07")
+            self.click("calendarAllDay")
+            self.item("calendarStart").setProperty("text", "10:00")
+            self.item("calendarEnd").setProperty("text", "09:00")
+            self.click("calendarSave")
+            self.assertTrue(self.item("calendarEditStatus").property("visible"))
+            self.item("calendarEnd").setProperty("text", "11:00")
+            self.click("calendarSave")
+            self.assertEqual(self.window.property("selectedDay"), "2026-12-07")
+            self.assertEqual(self.item("calendarAgenda").property("count"), 1)
+            self.click("calendarWeek")
+            self.assertTrue(self.window.property("weekly"))
+            self.click("calendarEvent0")
+            self.item("calendarTitle").setProperty("text", "수정된 회의")
+            self.click("calendarSave")
+            self.assertEqual(self.host.calendarView("2026-12-07", True)["value"]["events"][0]["title"], "수정된 회의")
+            self.click("calendarPeriod")
+            self.item("calendarJumpDate").setProperty("text", "2027-01-01")
+            self.click("confirmButton")
+            self.assertEqual(self.window.property("selectedDay"), "2027-01-01")
+            self.click("calendarPeriod")
+            self.item("calendarJumpDate").setProperty("text", "2026-12-07")
+            self.click("confirmButton")
+            self.window.resize(320, 700)
+            QTest.qWait(100)
+            self.click("calendarEvent0")
+            self.click("calendarAskDelete")
+            self.click("calendarCancel")
+            self.assertTrue(self.item("calendarAskDelete").property("visible"))
+            self.click("calendarAskDelete")
+            self.click("calendarConfirmDelete")
+            self.assertEqual(self.item("calendarAgenda").property("count"), 0)
+            self.assertFalse(self.warnings, self.warnings)
+
+    def test_planning_quick_event_preview(self):
+        self.load("calendar")
+        result = self.host.previewQuickEvent("내일 오후 3시 작업")
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["value"]["start"], "15:00")
+        self.assertEqual(result["value"]["end"], "16:00")
+        self.assertFalse(self.host.previewQuickEvent("오늘 오후 15시 작업")["ok"])
+        self.assertEqual(self.host.searchCalendar("작업")["value"], [])
+        self.assertFalse(self.warnings, self.warnings)
+
+    def test_planning_quick_task_and_batch_schedule(self):
+        self.load("tasks")
+        self.assertTrue(self.host.quickAddTask("텍스처 작업", "", "")["ok"])
+        row = self.host.taskView("inbox", "", "")["value"]["rows"][0]
+        self.assertTrue(self.host.rescheduleTasks([{"id": row["id"], "revision": row["revision"]}], "2027-01-02")["ok"])
+        self.assertFalse(self.host.rescheduleTasks([{"id": row["id"], "revision": row["revision"]}], "")["ok"])
+        self.assertEqual(self.host.taskView("all", "", "")["value"]["rows"][0]["planned"], "2027-01-02")
+        self.assertFalse(self.warnings, self.warnings)
+
+
+
+    def test_calendar_jump_validity_and_initial_focus(self):
+        self.load("calendar")
+        self.window.resize(1020, 760)
+        QTest.qWait(100)
+        self.click("calendarPeriod")
+        field = self.item("calendarJumpDate")
+        self.assertTrue(field.property("activeFocus"))
+        field.setProperty("text", "2026-02-30")
+        QTest.qWait(30)
+        self.assertFalse(self.item("confirmButton").property("enabled"))
+        QTest.keyClick(self.window, Qt.Key.Key_Return)
+        QTest.qWait(30)
+        self.assertTrue(field.property("visible"))
+        field.setProperty("text", "2027-01-02")
+        QTest.qWait(30)
+        self.assertTrue(self.item("confirmButton").property("enabled"))
+        QTest.keyClick(self.window, Qt.Key.Key_Return)
+        QTest.qWait(100)
+        self.assertEqual(self.window.property("selectedDay"), "2027-01-02")
+        self.assertFalse(self.warnings, self.warnings)
+
+    def wait_for_planning_backup(self):
+        backup = self.host.planningBackup
+        for _ in range(200):
+            if not backup.busy:
+                return
+            QTest.qWait(20)
+        self.fail("Planning backup worker timed out")
+
+    def exercise_planning_backup(self, button, list_name, path, remove):
+        self.click(button)
+        backup = self.host.planningBackup
+        url = QUrl.fromLocalFile(str(path))
+        self.assertFalse(backup.restoreInspected())
+        self.assertTrue(backup.exportFile(url))
+        self.wait_for_planning_backup()
+        self.assertTrue(path.is_file(), backup.status)
+        self.assertTrue(remove()["ok"])
+        QTest.keyClick(self.window, Qt.Key.Key_Escape)
+        QTest.qWait(100)
+        QTest.keyClick(self.window, Qt.Key.Key_F5)
+        QTest.qWait(100)
+        self.assertEqual(self.item(list_name).property("count"), 0)
+
+        self.click(button)
+        self.assertTrue(backup.inspectFile(url))
+        self.wait_for_planning_backup()
+        self.assertEqual(backup.preview["count"], 1)
+        self.click("planningRestoreInspected")
+        self.wait_for_planning_backup()
+        self.assertEqual(self.item(list_name).property("count"), 1)
+        self.assertFalse(backup.preview)
+        self.assertIn("1개 추가", backup.status)
+        self.click("planningBackupClose")
+        self.assertFalse(self.warnings, self.warnings)
+
+    def test_tasks_planning_backup_dialog_and_worker(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.load("tasks")
+            self.window.resize(320, 700)
+            result = self.host.quickAddTask("백업할 할 일", "", "")
+            self.assertTrue(result["ok"], result)
+            row = self.host.taskView("inbox", "", "")["value"]["rows"][0]
+            self.exercise_planning_backup("taskBackup", "taskList", Path(tmp) / "tasks.jsonl",
+                                          lambda: self.host.removeTask(row["id"], row["revision"]))
+
+    def test_calendar_planning_backup_dialog_and_worker(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.load("calendar")
+            self.window.resize(1020, 560)
+            day = self.window.property("selectedDay")
+            result = self.host.saveEventSeries("", 0, day, "백업할 일정", True, "", "", "",
+                                               "", "daily", day)
+            self.assertTrue(result["ok"], result)
+            row = self.host.calendarView(day, False)["value"]["events"][0]
+            self.exercise_planning_backup("calendarBackup", "calendarAgenda", Path(tmp) / "calendar.jsonl",
+                                          lambda: self.host.removeEvent(row["id"], row["revision"]))
 
 
 if __name__ == "__main__":

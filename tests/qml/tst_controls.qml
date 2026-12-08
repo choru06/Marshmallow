@@ -1776,6 +1776,7 @@ Item {
             keyPress(Qt.Key_A);
             compare(card.observation.held,["a"]);
             compare(card.observation.seen,["a"]);
+            fuzzyCompare(findChild(card,"inputCheckKeyboardCoverage").fraction,1/16,0.0001);
             keyRelease(Qt.Key_A);
             compare(card.observation.held,[]);
             keyClick(Qt.Key_B);
@@ -1801,6 +1802,21 @@ Item {
             mouseClick(pad,pad.width/2,pad.height/2,Qt.MiddleButton);
             mouseWheel(pad,pad.width/2,pad.height/2,0,120);
             compare(card.observation.pointer,["left-click","right-click","middle-click","wheel-up"]);
+            fuzzyCompare(findChild(card,"inputCheckPointerCoverage").fraction,4/9,0.0001);
+            // A pointer contact from the old test cannot confirm a target in
+            // the new test when the reset occurs before release.
+            mousePress(pad,pad.width/2,pad.height/2,Qt.LeftButton);
+            const oldGeneration=card.sessionGeneration;
+            verify(card.start());
+            verify(card.sessionGeneration!==oldGeneration);
+            mouseRelease(pad,pad.width/2,pad.height/2,Qt.LeftButton);
+            compare(card.observation.pointer,[]);
+            compare(findChild(card,"inputCheckPointerCoverage").fraction,0);
+            keyClick(Qt.Key_A); keyClick(Qt.Key_Left);
+            mouseClick(pad,pad.width/2,pad.height/2,Qt.LeftButton);
+            mouseClick(pad,pad.width/2,pad.height/2,Qt.RightButton);
+            mouseClick(pad,pad.width/2,pad.height/2,Qt.MiddleButton);
+            mouseWheel(pad,pad.width/2,pad.height/2,0,120);
             for (const key of [Qt.Key_Delete,Qt.Key_Home,Qt.Key_End,Qt.Key_PageUp,Qt.Key_PageDown]) keyClick(key);
             compare(card.observation.seen,["a","left","delete","home","end","page-up","page-down"]);
             for (const key of [Qt.Key_Tab,Qt.Key_Escape]) {

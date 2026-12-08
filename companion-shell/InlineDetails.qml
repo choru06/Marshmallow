@@ -20,6 +20,8 @@ ColumnLayout {
         id: pose
         style: motion
         shown: details.open
+        presentationActive: details.visible && details.enabled
+            && Window.visibility !== Window.Hidden && Window.visibility !== Window.Minimized
     }
     TouchButton {
         objectName: details.name + "Toggle"
@@ -40,6 +42,7 @@ ColumnLayout {
         implicitHeight: caption.implicitHeight * progress
         visible: pose.paintVisible
         enabled: details.open
+        Accessible.ignored: !details.open
         clip: progress < 1
         Text {
             id: caption

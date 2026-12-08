@@ -214,6 +214,34 @@ Item {
             tryVerify(() => selectedDay().activeFocus);
             compareDate(calendar.selectedDate, 2000, 1, 29);
         }
+        function test_calendar_markers_and_civil_grid_are_independent() {
+            calendar.select(new Date(2024, 1, 29, 12), true);
+            tryVerify(() => selectedDay().activeFocus);
+            const today = findChild(calendar, "calendarDay_" + (calendar.leadingDays + 27));
+            const mark = findChild(today, "calendarTodayMark_" + today.index);
+            verify(mark !== null && mark.visible && today.currentDay && !today.selected);
+            verify(selectedDay().selected && !selectedDay().currentDay);
+            verify(selectedDay().Accessible.checked);
+            const seen = new Set();
+            for (let index = 0; index < 42; ++index) {
+                const cell = findChild(calendar, "calendarDay_" + index);
+                verify(cell.iso && !seen.has(cell.iso));
+                seen.add(cell.iso);
+                compare(cell.contentItem.opacity, 1);
+            }
+            calendar.select(calendar.dateAtNoon(1, 0, 1), false);
+            for (let index = 0; index < calendar.leadingDays; ++index) {
+                const cell = findChild(calendar, "calendarDay_" + index);
+                compare(cell.contentItem.text, "");
+                verify(!cell.enabled && cell.Accessible.ignored);
+            }
+            calendar.select(calendar.dateAtNoon(9999, 11, 31), false);
+            for (let index = calendar.selectedIndex + 1; index < 42; ++index) {
+                const cell = findChild(calendar, "calendarDay_" + index);
+                compare(cell.contentItem.text, "");
+                verify(!cell.enabled);
+            }
+        }
         function test_calendar_month_navigation_clamps_leap_and_year_boundaries() {
             calendar.select(new Date(2024, 0, 31, 12), false);
             mouseClick(findChild(calendar, "calendarNext"));

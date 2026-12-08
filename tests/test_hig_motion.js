@@ -167,7 +167,8 @@ test("tool tabs and media picker retain outgoing content on the shared motion en
     const media = qml("MediaCard.qml");
     assert.match(media, /id: pickerPose\s+objectName: "mediaPickerTransition"\s+style: pickerMotion/);
     assert.match(media, /pickerOpen \|\| \(pickerPose && pickerPose\.retained\)/);
-    assert.match(media, /enabled: card\.pickerOpen && card\.canPick/);
+    assert.match(media, /pickerAvailable: visible && enabled && canPick/);
+    assert.match(media, /enabled: card\.pickerOpen && card\.pickerAvailable/);
     assert.match(media, /if \(!card\.pickerRetaining\) card\.syncPicker\(\)/);
 });
 

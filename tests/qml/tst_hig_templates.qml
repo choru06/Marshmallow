@@ -105,6 +105,102 @@ Item {
             tryCompare(bar, "effectProgress", 0, 1000);
             verify(!face.visible && actions.enabled);
         }
+        function test_hidden_confirmation_cannot_reappear_or_commit() {
+            const bar = createTemporaryObject(confirmFixture, root);
+            let accepts = 0, cancels = 0;
+            bar.confirmed.connect(() => accepts++);
+            bar.canceled.connect(() => cancels++);
+            verify(bar.ask(null));
+            const epoch = bar.confirmationEpoch;
+            verify(!bar.ask(null));
+            compare(bar.confirmationEpoch, epoch);
+            tryVerify(() => bar.transition.running);
+            bar.visible = false;
+            verify(!bar.confirming);
+            compare(cancels, 1);
+            verify(!bar.accept() && !bar.ask(null));
+            tryCompare(bar.transition, "running", false);
+            bar.visible = true;
+            verify(!bar.confirming);
+            verify(bar.ask(null));
+            verify(bar.confirmationEpoch !== epoch);
+            bar.enabled = false;
+            compare(cancels, 2);
+            verify(!bar.accept());
+            bar.enabled = true;
+            verify(bar.ask(null));
+            verify(bar.accept());
+            compare(accepts, 1);
+            compare(cancels, 2);
+        }
+        function test_confirmation_contact_does_not_survive_cancel_and_reask() {
+            config.applyOptions(config.normalized({animationsEnabled:false}));
+            const bar = createTemporaryObject(confirmFixture, root);
+            let accepted = 0;
+            bar.confirmed.connect(() => accepted++);
+            verify(bar.ask(null));
+            waitForRendering(bar);
+            const button = bar.confirmButton;
+            mousePress(button, button.width / 2, button.height / 2);
+            verify(button.pressed);
+            const oldEpoch = bar.confirmationEpoch;
+            bar.cancelConfirmation(false);
+            verify(bar.ask(null));
+            verify(bar.confirmationEpoch !== oldEpoch);
+            mouseRelease(button, button.width / 2, button.height / 2);
+            compare(accepted, 0);
+            verify(bar.confirming);
+            mouseClick(button, button.width / 2, button.height / 2);
+            compare(accepted, 1);
+            verify(!bar.confirming);
+        }
+        function test_disclosure_chevron_matches_reading_direction() {
+            config.applyOptions(config.normalized({animationsEnabled:false}));
+            const drawer = createTemporaryObject(drawerFixture, root);
+            const chevron = findChild(drawer, "disclosureChevron");
+            compare(chevron.rotation, 0);
+            drawer.LayoutMirroring.enabled = true;
+            compare(chevron.rotation, 180);
+            drawer.open();
+            compare(chevron.rotation, 90);
+            drawer.close(false);
+            compare(chevron.rotation, 180);
+            drawer.LayoutMirroring.enabled = false;
+            compare(chevron.rotation, 0);
+        }
+        function test_narrow_confirmation_preserves_both_action_targets() {
+            config.applyOptions(config.normalized({animationsEnabled:false, textScale:1.3}));
+            const bar = createTemporaryObject(confirmFixture, root, {width:260,
+                cancelText:"변경하지 않고 닫기", confirmText:"저장한 내용 모두 지우기"});
+            verify(bar.ask(null));
+            const grid = findChild(bar, "confirmationActionGrid");
+            tryCompare(grid, "columns", 1);
+            verify(bar.confirmButton.y > bar.cancelButton.y);
+            verify(bar.confirmButton.height >= 48 && bar.cancelButton.height >= 48);
+            verify(bar.cancelButton.activeFocus);
+            bar.width = 600;
+            tryCompare(grid, "columns", 2);
+            compare(bar.confirmButton.y, bar.cancelButton.y);
+            verify(bar.cancelButton.activeFocus);
+        }
+        function test_hidden_disclosure_settles_without_rebuilding_open_content() {
+            const drawer = createTemporaryObject(drawerFixture, root);
+            const pose = findChild(drawer, "disclosureTransition");
+            drawer.open();
+            tryVerify(() => pose.running);
+            drawer.visible = false;
+            tryCompare(pose, "running", false);
+            compare(drawer.reveal, 1);
+            const loader = findChild(drawer, "trayDrawerContentLoader");
+            tryVerify(() => loader.item !== null);
+            const content = loader.item;
+            drawer.visible = true;
+            compare(loader.item, content);
+            drawer.close(false);
+            drawer.visible = false;
+            tryCompare(pose, "running", false);
+            tryVerify(() => loader.item === null);
+        }
         function test_tray_loader_survives_close_and_reversal() {
             const drawer = createTemporaryObject(drawerFixture, root);
             verify(drawer !== null);
