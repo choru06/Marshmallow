@@ -421,7 +421,7 @@ async fn private_bus_wifi_join_bounded_parallel_target_and_profile_reads() {
             let start=Instant::now();
             let result=wifi_join::inspect_for_test(&client,&owner,target,limit).await.unwrap();
             let elapsed=start.elapsed().as_secs_f64()*1000.0;
-            assert_eq!(result,(FAKE_WIFI.into(),POINTS[0].0.into(),"wpa-psk",vec![],1+EXTRA_READS));
+            assert_eq!(result,(FAKE_WIFI.to_owned(),POINTS[0].0.to_owned(),"wpa-psk",Vec::<OwnedObjectPath>::new(),1+EXTRA_READS));
             assert_eq!(state.ap_reads.count.load(Ordering::SeqCst),POINTS.len()+EXTRA_READS);
             assert_eq!(state.profile_reads.count.load(Ordering::SeqCst),1+EXTRA_READS);
             for meter in [&state.ap_reads,&state.profile_reads] {
