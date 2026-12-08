@@ -561,8 +561,7 @@ QtObject {
         pendingVerb = "move-workspace-ref";
         pending = requestId;
         const request = {version:1,requestId:requestId,verb:"move-workspace-ref",
-            targets:[{id:row.id,appId:row.appId}],workspaceRef:id};
-        if (snapshot.backend === "ext-toplevel") request.sourceWorkspaceRef = row.workspaceRef;
+            targets:[{id:row.id,appId:row.appId}],workspaceRef:id,sourceWorkspaceRef:row.workspaceRef};
         if (snapshot.sessionEpoch) request.sessionEpoch = snapshot.sessionEpoch;
         deadline.restart();
         try { helper.write(JSON.stringify(request) + "\n"); }
