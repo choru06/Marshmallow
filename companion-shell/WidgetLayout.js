@@ -39,10 +39,13 @@ function pack(heights, limit, maxColumns, gap) {
 // Fit ids with heights[id]. Cards that can never fit go first; after that the
 // last cards in the user's order are left out until the rest fit.
 // Returns {shown: [id], omitted: [id], columns, positions: {id: {column, y}}, height}.
-function fit(ids, heights, limit, maxColumns, gap) {
+function fit(ids, heights, limit, maxColumns, gap, firstHeights) {
     var eligible = [], sizes = [];
     for (const id of ids) {
-        const height = heights[id] || 0;
+        // The settings affordance belongs to the first placed card. Decide
+        // its height before selecting that card, never from last frame\u0027s owner.
+        const height = eligible.length === 0 && firstHeights && Number.isFinite(firstHeights[id])
+            ? firstHeights[id] : heights[id] || 0;
         if (height <= limit) {
             eligible.push(id);
             sizes.push(height);
@@ -52,14 +55,18 @@ function fit(ids, heights, limit, maxColumns, gap) {
     // prefix can fit either. Keep the placed prefix instead of repacking.
     var result = flow(sizes, limit, Math.max(1, Math.floor(maxColumns)), gap, true);
     var shown = eligible.slice(0, result.positions.length);
-    var positions = {};
-    shown.forEach(function (id, index) { positions[id] = result.positions[index]; });
+    var positions = {}, placedHeights = {};
+    shown.forEach(function (id, index) {
+        positions[id] = result.positions[index];
+        placedHeights[id] = sizes[index];
+    });
     var shownKeys = new Set(shown);
     return {
         shown: shown,
         omitted: ids.filter(function (id) { return !shownKeys.has(id); }),
         columns: result.columns,
         positions: positions,
+        heights: placedHeights,
         height: result.height
     };
 }

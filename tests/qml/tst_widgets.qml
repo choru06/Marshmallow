@@ -1321,6 +1321,30 @@ Item {
                 compare(fitBoard.implicitHeight <= fitBoard.fitHeight + 0.5, true);
             }
         }
+        function test_settings_header_cannot_oscillate_at_fit_boundary() {
+            theme.widgetOrder = ["clock", "timer", "memo", "media"];
+            theme.widgetEnabled = ["clock"];
+            theme.widgetSize = "compact";
+            fitBoard.fitWidth = 380;
+            fitBoard.fitHeight = 1000;
+            settle();
+            const frame = card("clock").item;
+            const gear = findChild(frame, "widgetSettings");
+            verify(gear.visible);
+            verify(frame.heightWithSettings > frame.heightWithoutSettings);
+            const limit = (frame.heightWithSettings + frame.heightWithoutSettings) / 2;
+            fitBoard.fitHeight = limit;
+            for (let i = 0; i < 8; i++) {
+                wait(30);
+                compare(fitBoard.shownIds.length, 0);
+                compare(fitBoard.omittedIds.join(), "clock");
+            }
+            fitBoard.fitHeight = frame.heightWithSettings + 1;
+            settle();
+            compare(fitBoard.shownIds.join(), "clock");
+            verify(gear.visible && gear.height >= 48);
+            assertWhole();
+        }
         function test_room_to_spare_keeps_one_comfortable_column() {
             fitBoard.fitWidth = 1200;
             fitBoard.fitHeight = 2000;
