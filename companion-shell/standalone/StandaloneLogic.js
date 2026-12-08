@@ -328,14 +328,30 @@ function layoutPreview(rows,width,height,padding) {
         width:r.width*scale,height:r.height*scale}));
 }
 function outputForGeometry(g, screens) {
-    if (!g) return "";
-    let best="", area=0;
-    for (const s of screens) {
-        const w=Math.max(0, Math.min(g.x+g.width,s.x+s.width)-Math.max(g.x,s.x));
-        const h=Math.max(0, Math.min(g.y+g.height,s.y+s.height)-Math.max(g.y,s.y));
-        if (w*h>area) {best=s.name;area=w*h;}
+    if (!validGeometry(g)) return "";
+    const right=g.x+g.width, bottom=g.y+g.height;
+    const cx=g.x+g.width/2, cy=g.y+g.height/2;
+    if (![right,bottom,cx,cy].every(Number.isFinite)) return "";
+    let best="", area=0, centered=false, ambiguous=false;
+    for (const s of screens || []) {
+        if (!s || typeof s.name !== "string" || !s.name || !validGeometry(s)) continue;
+        const sr=s.x+s.width, sb=s.y+s.height;
+        if (![sr,sb].every(Number.isFinite)) continue;
+        const w=Math.max(0, Math.min(right,sr)-Math.max(g.x,s.x));
+        const h=Math.max(0, Math.min(bottom,sb)-Math.max(g.y,s.y));
+        const overlap=w*h;
+        if (!Number.isFinite(overlap) || overlap<=0) continue;
+        // Largest intersection wins. At an exact tie, use the half-open
+        // logical rectangle containing the window centre. Mirror/gap ties
+        // with no unique winner stay unknown rather than following list order.
+        const contains=cx>=s.x && cx<sr && cy>=s.y && cy<sb;
+        if (overlap>area || (overlap===area && contains && !centered)) {
+            best=s.name; area=overlap; centered=contains; ambiguous=false;
+        } else if (overlap===area && contains===centered && s.name!==best) {
+            ambiguous=true;
+        }
     }
-    return best;
+    return ambiguous ? "" : best;
 }
 
 // Dock semantics: only a single currently active, explicitly minimizable window
