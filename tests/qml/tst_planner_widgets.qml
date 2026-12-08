@@ -1331,6 +1331,63 @@ Item {
             finishWrites();
             compare(Object.prototype.hasOwnProperty.call(config.customProfiles[0].settings, "tasks"), false);
         }
+        function test_task_completion_feedback_waits_for_saved_state() {
+            config.applyOptions(config.normalized({animationsEnabled: false, tasksShowCompleted: true,
+                tasks: [{id: "a", text: "첫째", done: true}, {id: "b", text: "둘째", done: false}]}));
+            root.panel = "tasks";
+            wait(20);
+            const bar = findChild(tasks, "tasksProgress");
+            const fill = findChild(tasks, "tasksProgressFill");
+            const label = findChild(tasks, "tasksCount");
+            const mark = findChild(tasks, "tasksCompletionMark");
+            compare(fill.displayedRatio, 0.5);
+            compare(mark.visible, false);
+            mouseClick(findChild(tasks, "taskToggle_b"));
+            verify(config.optionsSaving);
+            compare(tasks.progressPending, true);
+            compare(label.text, "저장 중 · 2/2");
+            compare(fill.displayedRatio, 0.5);
+            compare(mark.visible, false);
+            verify(bar.Accessible.name.includes("1/2 완료"));
+            store.failSave();
+            tryCompare(tasks, "progressPending", false);
+            compare(mark.visible, false);
+            compare(fill.displayedRatio, 0.5);
+            verify(label.text.includes("1/2 완료"));
+            mouseClick(findChild(tasks, "taskToggle_b"));
+            finishWrites();
+            compare(mark.visible, true);
+            compare(fill.displayedRatio, 1);
+            compare(label.text, "2/2 완료");
+            verify(label.Accessible.name.includes("모든 할 일 완료"));
+            verify(firstScreen.toggle("b"), "a change from another screen is still provisional");
+            compare(tasks.progressPending, true);
+            compare(mark.visible, false);
+            finishWrites();
+            compare(fill.displayedRatio, 0.5);
+            compare(mark.visible, false);
+        }
+        function test_task_progress_remains_visible_while_last_delete_is_pending() {
+            config.applyOptions(config.normalized({animationsEnabled: false, tasksShowCompleted: true,
+                tasks: [{id: "a", text: "첫째", done: true}]}));
+            root.panel = "tasks";
+            wait(20);
+            const row = findChild(tasks, "tasksProgressRow");
+            const mark = findChild(tasks, "tasksCompletionMark");
+            const label = findChild(tasks, "tasksCount");
+            verify(mark.visible);
+            verify(firstScreen.remove("a"));
+            compare(row.visible, true);
+            compare(mark.visible, false);
+            compare(label.text, "저장 중 · 0/0");
+            store.failSave();
+            tryCompare(tasks, "progressPending", false);
+            compare(mark.visible, true);
+            verify(firstScreen.remove("a"));
+            finishWrites();
+            compare(row.visible, false);
+            compare(mark.visible, false);
+        }
         function test_task_progress_and_empty_guidance() {
             config.applyOptions(config.normalized({animationsEnabled: false, tasksShowCompleted: true,
                 tasks: [{id: "a", text: "하나", done: true}, {id: "b", text: "둘", done: true}, {id: "c", text: "셋", done: true},

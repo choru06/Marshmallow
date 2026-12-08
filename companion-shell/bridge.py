@@ -119,9 +119,15 @@ def windows():
             seen.add(ident)
             result.append({"id": ident, "title": title, "icon": icon})
         if result:
-            for row in result:
-                if not row["icon"]:
-                    row["appId"] = window_app_id(row["id"])
+            missing = [row for row in result if not row["icon"]]
+            if len(missing) == 1:
+                missing[0]["appId"] = window_app_id(missing[0]["id"])
+            elif missing:
+                # Independent read-only lookups. Bound simultaneous busctl
+                # children and associate each reply with its original UUID.
+                with ThreadPoolExecutor(max_workers=min(4, len(missing))) as pool:
+                    for row, app_id in zip(missing, pool.map(window_app_id, (row["id"] for row in missing))):
+                        row["appId"] = app_id
             return sorted(result, key=lambda item: item["title"].casefold())
     return []
 
@@ -537,6 +543,14 @@ def wifi_list():
     return rows
 
 
+def wifi_snapshot():
+    """Refresh independent read-only Wi-Fi views after a completed action."""
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        current = pool.submit(wifi)
+        profiles = pool.submit(wifi_list)
+        return current.result(), profiles.result()
+
+
 def connect_wifi(name):
     if not valid_wifi_name(name):
         raise BridgeError("wifi-invalid-name", "저장된 Wi-Fi 이름을 확인하세요.")
@@ -546,8 +560,7 @@ def connect_wifi(name):
         output(["nmcli", "connection", "up", "id", name], timeout=20)
     except (OSError, subprocess.SubprocessError) as error:
         raise BridgeError("wifi-connect-failed", "Wi-Fi에 연결하지 못했습니다. 인터넷 설정에서 네트워크를 확인하세요.") from error
-    current = wifi()
-    profiles = wifi_list()
+    current, profiles = wifi_snapshot()
     # With multiple adapters the first connected profile in wifi() can be
     # different from the newly activated one.
     if not current or not current["enabled"] or (current["name"] != name
@@ -600,7 +613,8 @@ def disconnect_wifi(identifier):
         raise BridgeError("wifi-disconnect-unconfirmed", "Wi-Fi 연결 해제를 확인하지 못했습니다. 연결 상태를 확인하세요.") from error
     if any(token.startswith(uuid + "@") for token in active_wifi_ids()):
         raise BridgeError("wifi-disconnect-unconfirmed", "Wi-Fi 연결 해제를 확인하지 못했습니다. 연결 상태를 확인하세요.")
-    return {"wifi": wifi(), "wifiList": wifi_list()}
+    current, profiles = wifi_snapshot()
+    return {"wifi": current, "wifiList": profiles}
 
 
 def bluetooth():
@@ -624,8 +638,13 @@ def bt_devices():
     if not shutil.which("bluetoothctl"):
         return []
     try:
-        paired = bluetooth_addresses("Paired")
-        connected = bluetooth_addresses("Connected")
+        # Both are independent, read-only BlueZ observations, as in wifi_list.
+        # Keep the existing per-command timeout and reject incomplete results.
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            paired_read = pool.submit(bluetooth_addresses, "Paired")
+            connected_read = pool.submit(bluetooth_addresses, "Connected")
+            paired = paired_read.result()
+            connected = connected_read.result()
     except (OSError, subprocess.SubprocessError) as error:
         raise BridgeError("bt-list-failed", "페어링된 블루투스 기기를 읽지 못했습니다.") from error
     return [{"address": address, "name": paired[address], "connected": address in connected}
@@ -2056,6 +2075,8 @@ def startup_catalog(api, *, selected=None):
     # the same visibility/executable rules as the settings catalog.
     wanted = None if selected is None else set(selected)
     apps = {}
+    if wanted == set():
+        return apps
     for app in api.AppInfo.get_all():
         key = app.get_id()
         if not startup_valid_id(key) or (wanted is not None and key not in wanted):
@@ -2064,6 +2085,10 @@ def startup_catalog(api, *, selected=None):
             desktop = api.DesktopAppInfo.new(key)
             if desktop is not None and desktop.should_show() and desktop.get_executable():
                 apps[key] = desktop
+                # Keep searching for missing/ineligible IDs, but once every
+                # selected app has passed validation no other row can matter.
+                if wanted is not None and len(apps) == len(wanted):
+                    break
     return apps
 
 
@@ -2075,10 +2100,14 @@ def startup_label(app, key):
 
 
 def startup_snapshot(ids, apps):
-    candidates = sorted(apps, key=lambda key: (startup_label(apps[key], key).casefold(), key))
-    return {"selected": [{"id": key, "label": startup_label(apps.get(key), key), "available": key in apps} for key in ids],
-            "apps": [{"id": key, "label": startup_label(apps[key], key)} for key in candidates if key not in ids][:300],
-            "truncated": len(candidates) - sum(key in apps for key in ids) > 300}
+    # A snapshot uses one sanitized label per app for both sorting and display.
+    labels = {key: startup_label(app, key) for key, app in apps.items()}
+    selected = set(ids)
+    candidates = sorted((key for key in apps if key not in selected),
+                        key=lambda key: (labels[key].casefold(), key))
+    return {"selected": [{"id": key, "label": labels.get(key, key), "available": key in apps} for key in ids],
+            "apps": [{"id": key, "label": labels[key]} for key in candidates[:300]],
+            "truncated": len(candidates) > 300}
 
 
 def startup_save(config, ids):
@@ -2237,13 +2266,25 @@ def settings_modules():
 def capabilities():
     if os.environ.get("MARSHMALLOW_STANDALONE") == "1":
         kwin = os.environ.get("MARSHMALLOW_COMPOSITOR") == "kwin"
-        pairing = pairing_available() if kwin else False
-        managed = managed_session_request("probe")
-        # Share only this read-only observation. Execution paths resolve and
-        # validate the current session again when the user confirms an action.
-        context = local_session()
-        locker = standalone_locker(session_probe=lambda: context)
-        allowed = capability_power_actions(context, include_suspend=managed)
+        # Independent read-only probes can overlap. Keep the portal's Gio
+        # connection on the caller thread, and retain the session dependency
+        # chain (one context, managed permission before suspend checks).
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            managed_read = pool.submit(managed_session_request, "probe")
+
+            def read_session():
+                context = local_session()
+                managed = managed_read.result()
+                locker = standalone_locker(session_probe=lambda: context)
+                allowed = capability_power_actions(context, include_suspend=managed)
+                return managed, locker, allowed
+
+            session_read = pool.submit(read_session)
+            pairing_read = pool.submit(pairing_available) if kwin else None
+            capture = capture_available()
+            managed, locker, allowed = session_read.result()
+            pairing = pairing_read.result() if pairing_read is not None else False
+        # Actual actions still resolve and validate the session at confirmation.
         session = (["lock"] if locker else []) + (["logout"] if managed else [])
         # The Marshmallow lock (LockRouter.qml) needs the same managed-session
         # suspend permission, without swaylock.
@@ -2253,7 +2294,7 @@ def capabilities():
             session.append("suspend")
         session.extend(action for action in allowed if action != "suspend")
         return {"shortcuts": [], "homeAction": "", "session": session, "nativeSuspend": native_suspend,
-                "capture": capture_available(),
+                "capture": capture,
                 "modules": [], "pairing": pairing is True, "notifications": False,
                 "windowState": False, "pending": ["pairing"] if pairing is None else []}
     # At login this can run before kglobalaccel or KWin's scripting answer on the bus.
@@ -2413,11 +2454,11 @@ def main(args):
             value = None
             if error.code == "wifi-open-autoconnect":
                 # The join may have changed the network: report it with the warning.
-                current = wifi()
-                value = {"wifiList": wifi_list(), **({"wifi": current} if current is not None else {})}
+                current, profiles = wifi_snapshot()
+                value = {"wifiList": profiles, **({"wifi": current} if current is not None else {})}
             raise BridgeError(error.code, error.message, value=value) from error
-        current = wifi()
-        result = {"wifiList": wifi_list()}
+        current, profiles = wifi_snapshot()
+        result = {"wifiList": profiles}
         if current is not None:
             result["wifi"] = current
         return result

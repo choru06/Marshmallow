@@ -180,6 +180,29 @@ function effectiveMaterial(options, role) {
     if (candidate !== "inherit" && materials.some(function (entry) { return entry.id === candidate; })) return candidate;
     return materials.some(function (entry) { return entry.id === options.material; }) ? options.material : "milk";
 }
+// A suggestion, not a setting: recipes remain appearance-only. Pair with
+// the actual control material, including a per-role override.
+function motionPair(options) {
+    var material = effectiveMaterial(options, "control");
+    var pairs = {
+        milk: ["marshmallow", "우유빛 표면의 폭신한 복귀"],
+        wallpaper: ["souffle", "배경빛처럼 가볍게 떠오르는 움직임"],
+        translucent: ["sorbet", "맑은 표면에 어울리는 빠른 정착"],
+        pudding: ["pudding", "묵직한 층과 둥근 탄성"],
+        glass: ["sorbet", "유리처럼 가볍고 또렷한 정착"],
+        jelly: ["jelly", "탱글한 늘어남과 선명한 탄성"],
+        marshmallow: ["marshmallow", "보송한 표면과 폭신한 복귀"],
+        porcelain: ["macaron", "단단한 유약과 짧고 또렷한 눌림"],
+        paper: ["macaron", "종이처럼 간결한 눌림"],
+        honey: ["caramel", "꿀처럼 느리게 이어지는 감속"],
+        sorbet: ["sorbet", "차갑고 가벼운 미끄러짐"],
+        knit: ["mochi", "실의 쫀득한 복원감"],
+        sticker: ["macaron", "스티커처럼 작고 또렷한 눌림"],
+        pearl: ["souffle", "은은한 빛과 공기처럼 느긋한 움직임"]
+    };
+    var pair = pairs[material];
+    return {material: material, dessert: pair[0], note: pair[1]};
+}
 function isTranslucent(material) { return material === "glass" || material === "translucent"; }
 // A seeded generator makes surprises reproducible in tests and shareable as a
 // saved recipe. Palette and material recipes stay within one visual family.
@@ -233,12 +256,19 @@ function mix(from, to, amount) {
     var t = Math.max(0, Math.min(1, amount));
     return hex(a.map(function (channel, index) { return channel + (b[index] - channel) * t; }));
 }
-function luminance(colour) {
-    var channels = rgb(colour).map(function (channel) {
+// Every colour channel is an 8-bit integer. Share the fixed sRGB transfer
+// table rather than repeating exponentiation for every contrast comparison.
+var linearChannels = (function () {
+    var values = [];
+    for (var channel = 0; channel < 256; ++channel) {
         var c = channel / 255;
-        return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
-    });
-    return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2];
+        values.push(c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4));
+    }
+    return values;
+})();
+function luminance(colour) {
+    var channels = rgb(colour);
+    return 0.2126 * linearChannels[channels[0]] + 0.7152 * linearChannels[channels[1]] + 0.0722 * linearChannels[channels[2]];
 }
 function contrast(a, b) {
     var first = luminance(a), second = luminance(b);
@@ -268,17 +298,26 @@ function surfaceTone(palette, material) {
 }
 // Text can appear on cards, highlighted controls, and the wallpaper-tinted
 // panel. For translucent panels, check both worst-case desktop extremes.
-function textBackgrounds(palette, options) {
+function staticTextBackgrounds(palette, options) {
     var panel = mix(palette.paper, palette.wallpaper, 0.32);
-    var backgrounds = [palette.paper, palette.card, palette.tint, panel,
-        mix(palette.paper, palette.berry, 0.08), mix(palette.tint, palette.berry, 0.15)];
+    var backgrounds = [palette.paper, palette.card, palette.tint, panel];
     var opacity = options && typeof options.opacityPercent === "number" ? Math.max(82, Math.min(96, options.opacityPercent)) / 100 : 0.9;
     [undefined].concat(surfaceRoles).forEach(function (role) {
         var material = effectiveMaterial(options, role), body = surfaceTone(palette, material);
         backgrounds.push(body);
         if (!(options && options.reduceTransparency) && isTranslucent(material)) backgrounds.push(mix("#000000", body, opacity), mix("#FFFFFF", body, opacity));
     });
+    return backgrounds;
+}
+// Only the two highlighted backgrounds depend on berry during a shade search.
+// Keep their original positions and de-duplication for callers of textBackgrounds.
+function textBackgroundsWithStatic(palette, fixed) {
+    var backgrounds = fixed.slice(0, 4).concat(
+        [mix(palette.paper, palette.berry, 0.08), mix(palette.tint, palette.berry, 0.15)], fixed.slice(4));
     return backgrounds.filter(function (colour, index) { return backgrounds.indexOf(colour) === index; });
+}
+function textBackgrounds(palette, options) {
+    return textBackgroundsWithStatic(palette, staticTextBackgrounds(palette, options));
 }
 // Accent and custom colours search for readable shades against every
 // surface, which takes milliseconds. The live theme and each preview ask
@@ -307,11 +346,12 @@ function resolveInteractionColors(result, base, options, dark) {
         result.tint = mix(result.paper, result.tint, 0.65);
         // Hover and tint mixes depend on berry. Check them after each adjustment.
         var accent = result.berry;
+        var fixed = staticTextBackgrounds(result, options);
         for (var step = 0; step <= 100; ++step) {
             result.berry = mix(accent, dark ? "#FFFFFF" : "#000000", step / 100);
-            if (textBackgrounds(result, options).every(function (bg) { return contrast(result.berry, bg) >= minimum; })) break;
+            if (textBackgroundsWithStatic(result, fixed).every(function (bg) { return contrast(result.berry, bg) >= minimum; })) break;
         }
-        var grounds = textBackgrounds(result, options);
+        var grounds = textBackgroundsWithStatic(result, fixed);
         result.ink = readable(result.ink, grounds, dark, minimum);
         result.secondary = readable(result.secondary, grounds, dark, minimum);
     }
@@ -344,11 +384,12 @@ function computePalette(base, options, dark) {
     result.wallpaper = mix(dark ? "#211A28" : "#FFFFFF", tint, dark ? 0.10 : 0.34);
     // Pressed backgrounds include the accent, so evaluate them for each shade.
     var target = dark ? "#FFFFFF" : "#000000";
+    var fixed = staticTextBackgrounds(result, options);
     for (var step = 0; step <= 100; ++step) {
         result.berry = mix(accent, target, step / 100);
-        if (textBackgrounds(result, options).every(function (background) { return contrast(result.berry, background) >= 4.5; })) break;
+        if (textBackgroundsWithStatic(result, fixed).every(function (background) { return contrast(result.berry, background) >= 4.5; })) break;
     }
-    var backgrounds = textBackgrounds(result, options);
+    var backgrounds = textBackgroundsWithStatic(result, fixed);
     result.ink = readable(base.ink, backgrounds, dark);
     result.secondary = readable(base.secondary, backgrounds, dark);
     return result;
@@ -361,11 +402,12 @@ function resolveAccentPalette(base, options, dark) {
     var accent = validHex(options.customAccent) ? options.customAccent.toUpperCase() : "#934358";
     result.tint = mix(base.paper, accent, luminance(base.paper) < 0.35 ? 0.20 : 0.16);
     var target = dark ? "#FFFFFF" : "#000000";
+    var fixed = staticTextBackgrounds(result, options);
     for (var step = 0; step <= 255; ++step) {
         result.berry = mix(accent, target, step / 255);
-        if (textBackgrounds(result, options).every(function (background) { return contrast(result.berry, background) >= 4.5; })) break;
+        if (textBackgroundsWithStatic(result, fixed).every(function (background) { return contrast(result.berry, background) >= 4.5; })) break;
     }
-    var backgrounds = textBackgrounds(result, options);
+    var backgrounds = textBackgroundsWithStatic(result, fixed);
     result.ink = readable(base.ink, backgrounds, dark);
     result.secondary = readable(base.secondary, backgrounds, dark);
     return result;

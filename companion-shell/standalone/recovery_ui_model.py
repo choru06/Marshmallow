@@ -59,3 +59,9 @@ def parse_report(raw, code):
         raise ValueError('inconsistent diagnostic status')
     return (f"필수 확인 {counts['fail']}개 · 선택 확인 {counts['warn']}개 · 미확인 {counts['skip']}개\n\n"
             + '\n\n'.join(lines))
+
+def report_copy_text(report, expected, ready):
+    """Copy only the exact, successfully decoded report the user saw."""
+    if ready is not True or not isinstance(report, str) or not report or expected != report:
+        return None
+    return report

@@ -34,3 +34,7 @@ prefix wait는 초기화/일반 실행과 같은 exclusive flock을 잡아 협�
 실제 Wine 버전별 wineboot, 32/64비트/WoW64, 기존 prefix 동시 접근, GPU/IME/파일 접근, 초기화 완료 신호 및 실제 메모리/전력 실측은 별도. 백업/복원은 외부 앱이 쓰는 동안 손상된 스냅샷을 만들지 않도록 실제 idle 검증 및 보존 계약을 먼저 확보해야 한다. 이 단계에서는 삭제/백업/복원/자동 종료를 제공하지 않는다. 전용 테스트는 임시 파일/디렉터리, 실제 flock과 mock subprocess를 사용한다. 별도 resident process가 없다.
 
 공개 명세: https://man.archlinux.org/man/wineboot.1.en ; https://manpages.debian.org/trixie/wine/wineboot-stable.1.en.html
+
+## Phase 0.7 엔진 연결
+
+빈 새 관리 환경에 [명시적 Wine 엔진 연결](MALLOW-COMPAT-ENGINES.ko.md)을 설정하면 init/run/wait는 선택한 번들 entrypoint를 사용한다. 기존 연결 없는 환경은 시스템 경로 방식을 유지한다. 연결 변경이나 마이그레이션은 지원하지 않는다.

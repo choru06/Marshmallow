@@ -10,7 +10,7 @@ ColumnLayout {
     required property var stateModel
     readonly property var theme: stateModel.theme
     readonly property string currentTool: stateModel.toolTab || "units"
-    readonly property var tabs: [["units", "단위"], ["ratio", "비율"], ["color", "색상"], ["date", "날짜"], ["text", "글자"], ["world", "세계"], ["split", "정산"], ["random", "뽑기"]]
+    readonly property var tabs: [["units", "단위"], ["ratio", "비율"], ["color", "색상"], ["date", "날짜"], ["text", "글자"], ["world", "세계"], ["split", "정산"], ["zones", "창 배치"], ["random", "뽑기"]]
     readonly property int currentIndex: Math.max(0, tabs.findIndex(row => row[0] === currentTool))
     property string copyMessage: ""
     implicitHeight: 620
@@ -157,6 +157,10 @@ ColumnLayout {
         }
         ToolPane {
             index: 7
+            form: Component { SnapZoneEditor { theme: tools.theme; active: tools.currentTool === "zones" } }
+        }
+        ToolPane {
+            index: 8
             form: Component { RandomTool { theme: tools.theme; onCopyRequested: text => tools.copy(text) } }
         }
     }

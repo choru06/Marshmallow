@@ -120,10 +120,15 @@ function normalizePatch(values) {
     }
     return result;
 }
-function unique(values, allowed) {
-    return values.filter(function (value, index) {
-        return typeof value === "string" && allowed.indexOf(value) >= 0 && values.indexOf(value) === index;
-    });
+function unique(values, allowed, limit = allowed.length) {
+    var seen = Object.create(null), result = [];
+    for (var index = 0; index < values.length && result.length < limit; index++) {
+        var value = values[index];
+        if (typeof value !== "string" || seen[value] || allowed.indexOf(value) < 0) continue;
+        seen[value] = true;
+        result.push(value);
+    }
+    return result;
 }
 function isLegacyWidgetOrder(order) {
     return Array.isArray(order) && [legacyWidgetIds, plannerWidgetIds, weatherWidgetIds].some(function (ids) {
@@ -202,10 +207,17 @@ function surfaceOverrides(value) {
     return result;
 }
 function favoriteIds(values) {
-    return Array.isArray(values) ? values.filter(function (id, index) {
-        return typeof id === "string" && id.length <= 80 && id.trim() === id
-            && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(id) && values.indexOf(id) === index;
-    }).slice(0, 32) : [];
+    if (!Array.isArray(values)) return [];
+    var seen = Object.create(null), result = [];
+    // As with appIds(), only the retained IDs need duplicate tracking.
+    for (var index = 0; index < values.length && result.length < 32; index++) {
+        var id = values[index];
+        if (typeof id !== "string" || seen[id] || id.length > 80 || id.trim() !== id
+                || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(id)) continue;
+        seen[id] = true;
+        result.push(id);
+    }
+    return result;
 }
 function isNightHour(hour, start, end) {
     if (start === end) return false;
@@ -294,7 +306,7 @@ function normalize(data, design) {
         highContrast: flag(data.highContrast, false),
         reduceTransparency: flag(data.reduceTransparency, false),
         customTint: colour(data.customTint, "#F5CEDB"),
-        effectLayers: Array.isArray(data.effectLayers) ? unique(data.effectLayers, effectIds).slice(0, 2) : [],
+        effectLayers: Array.isArray(data.effectLayers) ? unique(data.effectLayers, effectIds, 2) : [],
         effectStrength: Math.round(bounded(data.effectStrength, 55, 0, 100)),
         graphicsQuality: choice(data.graphicsQuality, ["simple", "balanced", "detail"], "balanced"),
         graphicsOnBattery: flag(data.graphicsOnBattery, false),
@@ -350,6 +362,8 @@ function normalize(data, design) {
         lockProvider: choice(data.lockProvider, lockProviders, "swaylock"),
         focusMinutes: Math.round(bounded(data.focusMinutes, 25, 5, 120)),
         breakMinutes: Math.round(bounded(data.breakMinutes, 5, 1, 30)),
+        // Local auditory preference, never imported or exported by look profiles.
+        timerCompletionSound: flag(data.timerCompletionSound, false),
         autoPowerMode: flag(data.autoPowerMode, false),
         // A security policy is private, not part of exported appearance presets.
         autoLockMinutes: choice(data.autoLockMinutes, [0, 5, 10, 15, 30], 0),

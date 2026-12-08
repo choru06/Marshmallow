@@ -127,3 +127,24 @@ test('shortcut search uses only the effective session bindings and preserves cat
     assert.equal(found[0].entries[0],custom[0].entries[0]);
     assert.ok(custom[0].entries.length>1);
 });
+
+test('shortcut search accepts familiar key names and unordered complete chords', () => {
+    const visible = catalog.visibleGroups({standalone:true,profileShortcuts:true});
+    const ids = query => Array.from(catalog.filterGroups(visible,query).flatMap(g=>g.entries.map(e=>g.id+'/'+e.id)));
+    assert.deepEqual(ids('Win + E'), ['global/files']);
+    assert.deepEqual(ids('윈도우 + V'), ['global/clipboard']);
+    assert.deepEqual(ids('Shift + Windows + S'), ['global/capture-region']);
+    assert.deepEqual(ids('Control + F'), ['apps/find']);
+    assert.deepEqual(ids('PrintScreen'), ['global/capture-full']);
+    assert.deepEqual(ids('Ctrl + Left'), ['island/track']);
+    assert.deepEqual(ids('Shift + Alt + Tab'), ['global/switch-back']);
+    assert.deepEqual(ids('Win + Win + E'), []);
+    assert.deepEqual(ids('Win + Alt + Tab'), []);
+    assert.deepEqual(ids('Shift + Super'), []);
+    assert.deepEqual(ids('Win +'), []);
+    const plasma = catalog.visibleGroups({standalone:false,profileShortcuts:false});
+    assert.equal(catalog.filterGroups(plasma, 'Win + E').length, 0);
+    const custom = catalog.visibleGroups({standalone:true,profileShortcuts:true,profileKeymap:{files:'Super+Ctrl+F'}});
+    assert.equal(catalog.filterGroups(custom,'Win+E').length,0);
+    assert.equal(catalog.filterGroups(custom,'Control+Win+F')[0].entries[0].id,'files');
+});

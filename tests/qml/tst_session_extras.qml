@@ -68,6 +68,46 @@ Item {
             stop(watcher);
             compare(extras.recordingReady, false);
         }
+        function test_clipboard_restart_waits_for_previous_exit() {
+            card = cardComponent.createObject(root, {extras: extras});
+            verify(card !== null);
+            const watcher = process("clipboardWatcher");
+            const toggle = findChild(card, "clipboardRecordingToggle");
+            verify(extras.setRecording(true));
+            verify(!extras.setRecording(true));
+            send(watcher, {ready: true});
+            send(watcher, {text: "private old session"});
+            extras.togglePin("private old session");
+            extras.automaticPaste = true;
+            Quickshell.clipboardText = "live selection";
+            verify(extras.setRecording(false));
+            verify(extras.recordingStopping && !extras.recording && !extras.recordingReady);
+            verify(!extras.automaticPaste);
+            compare(extras.history.length, 0);
+            compare(Quickshell.clipboardText, "live selection");
+            verify(!toggle.enabled);
+            compare(toggle.text, "기록 종료 중…");
+            verify(!extras.setRecording(false));
+            verify(!extras.setRecording(true));
+            compare(watcher.sentSignals, [15]);
+            // Process.running may clear before the exit signal.
+            watcher.running = false;
+            verify(!extras.setRecording(true));
+            send(watcher, {ready: true});
+            send(watcher, {text: "late old session"});
+            compare(extras.history.length, 0);
+            verify(!toggle.enabled);
+            watcher.exited(0, 0);
+            verify(!extras.recordingStopping && toggle.enabled);
+            compare(toggle.text, "기록 시작");
+            verify(extras.setRecording(true));
+            send(watcher, {ready: true});
+            send(watcher, {text: "new session"});
+            compare(extras.history, ["new session"]);
+            verify(extras.setRecording(false));
+            stop(watcher);
+        }
+
         function test_clipboard_expiry_clears_history_and_blocks_late_copies() {
             const watcher = process("clipboardWatcher");
             extras.recordingMinutes = 15;

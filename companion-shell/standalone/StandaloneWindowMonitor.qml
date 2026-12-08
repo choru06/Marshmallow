@@ -23,10 +23,15 @@ QtObject {
     property var nativeFields: ({})
     // Observations only; lockedHint must never authorize a power action.
     readonly property var sessionLifecycle: nativeFields.sessionLifecycle || null
-    readonly property var appIds: ready ? snapshot.appIds : []
-    readonly property var appCounts: ready ? snapshot.appCounts : ({})
+    // Publish each app summary field independently. Focus, titles and
+    // geometry can change without changing the running apps or their badges.
+    property var appIdRows: []
+    property var appCountMap: ({})
+    property var attentionIdRows: []
+    readonly property var appIds: appIdRows
+    readonly property var appCounts: appCountMap
     // Apps with a window asking for attention, for the app bar.
-    readonly property var attentionIds: ready ? snapshot.attentionIds : []
+    readonly property var attentionIds: attentionIdRows
     readonly property var windows: ready ? snapshot.windows.map(row => Object.assign({}, row, {output: row.output || Logic.outputForGeometry(row.geometry, Quickshell.screens)})) : []
     readonly property var capabilities: ready ? snapshot.capabilities : []
     property var workspaceRows: []
@@ -37,10 +42,19 @@ QtObject {
     property bool idleInhibitAvailable: false
     property bool idleNotifyAvailable: false
     onSnapshotChanged: {
+        publishAppSummary();
         publishAuxiliary();
         observeWorkspaceUndo();
     }
     onDisplayRecordsChanged: publishAuxiliary()
+    function publishAppSummary() {
+        const ids = snapshot ? snapshot.appIds : [];
+        const counts = snapshot ? snapshot.appCounts : ({});
+        const attention = snapshot ? snapshot.attentionIds : [];
+        if (!Logic.sameAppIds(appIdRows, ids)) appIdRows = ids;
+        if (!Logic.sameAppCounts(appCountMap, counts)) appCountMap = counts;
+        if (!Logic.sameAppIds(attentionIdRows, attention)) attentionIdRows = attention;
+    }
     function publishAuxiliary() {
         const nextWorkspaces=snapshot ? (snapshot.workspaces || []) : [];
         const nextDisplays=Logic.mergeDisplayRows(snapshot ? (snapshot.displays || []) : [],displayRecords);
