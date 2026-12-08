@@ -42,8 +42,9 @@ autostart = [
 # Super+Shift+R reloads this file without restarting the compositor or autostart.
 # Invalid, missing or oversized reloads keep the current settings. Application
 # waits until the session is unlocked and held keys/grabs are released.
-# A binding below with the same keys
-# replaces the default one.
+# A binding below with the same canonical keys replaces the earlier one.
+# Limits: 1 MiB total, 1024 user bindings and 128 nonempty autostart commands.
+# Commands need a nonempty executable and cannot contain NUL; empty arguments are allowed.
 default_bindings = true
 # Hold Shift alone during a drag to preview and select a custom zone.
 # drag_snap_zones = true
