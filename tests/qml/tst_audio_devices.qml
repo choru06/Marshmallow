@@ -189,6 +189,51 @@ Item {
             compare(micAudio.volume,0.4);
             verify(!micAudio.muted);
         }
+        function test_microphone_meter_peak_marker_and_stale_toggle() {
+            live();
+            const panel=createTemporaryObject(panelComponent,root,{width:260});
+            const card=findChild(panel,"microphoneTestCard");
+            const worker=findChild(card,"microphoneTestWorker");
+            const toggle=findChild(card,"microphoneTestToggle");
+            micAudio.muted=false;
+            tryVerify(()=>card.eligible);
+            verify(card.start());
+            function report(record) {
+                worker.stdout.read(JSON.stringify(Object.assign({},record,{run:String(card.runId)})));
+            }
+            report({event:"level",peak:80});
+            report({event:"level",peak:20});
+            const track=findChild(card,"microphoneSignalTrack");
+            const fill=findChild(card,"microphoneSignalFill");
+            const marker=findChild(card,"microphoneSignalMaximum");
+            tryVerify(()=>track.width>30 && marker.visible);
+            fuzzyCompare(fill.width,fill.parent.width*0.2,0.01);
+            verify(marker.x>fill.x+fill.width);
+            card.LayoutMirroring.enabled=true;
+            tryVerify(()=>fill.x>0 && marker.x<fill.x);
+            // A stop contact that outlives completion cannot become Start.
+            toggle.forceActiveFocus(Qt.TabFocusReason);
+            keyPress(Qt.Key_Space);
+            report({event:"end",reason:"finished"});
+            worker.running=false;
+            worker.exited(0,0);
+            const run=card.runId;
+            keyRelease(Qt.Key_Space);
+            compare(card.runId,run);
+            verify(!worker.running);
+            verify(card.measurementReady);
+            panel.visible=false;
+            verify(!card.measurementReady);
+            verify(!card.start());
+            panel.visible=true;
+            verify(card.start());
+            panel.visible=false;
+            tryCompare(card,"accepting",false);
+            verify(worker.sentSignals.includes(15));
+            worker.running=false;
+            worker.exited(0,0);
+            verify(!card.hasSample);
+        }
         function test_unanswered_choice_fails_honestly() {
             live();
             state.verifyTimeout = 60;

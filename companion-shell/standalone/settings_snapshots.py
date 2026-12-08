@@ -120,9 +120,30 @@ def _read(folder, name, *, private=False):
         raw = stream.read(min(info.st_size, LIMIT) + 1)
         if len(raw) > info.st_size and len(raw) <= LIMIT:
             raw += stream.read(LIMIT + 1 - len(raw))
-        if len(raw) > LIMIT or _stamp(info) != _stamp(os.fstat(stream.fileno())):
+        if (len(raw) > LIMIT or _stamp(info) != _stamp(os.fstat(stream.fileno()))
+                or _stamp(info) != _stamp(os.stat(name, dir_fd=folder, follow_symlinks=False))):
             raise ValueError('settings changed during read')
     return raw, _stamp(info)
+
+
+def _verify_stage(folder, name, fd, written):
+    if (_stamp(os.fstat(fd)) != written
+            or _stamp(os.stat(name, dir_fd=folder, follow_symlinks=False)) != written):
+        raise ValueError('staged settings changed')
+
+
+def _sync_published(folder, name, fd, written):
+    # Publication and cleanup can change ctime, but not the content stamp.
+    # Sync even if observing the new receipt fails after publication.
+    try:
+        receipt = _stamp(os.fstat(fd))
+    finally:
+        os.fsync(folder)
+    if (receipt[:4] != written[:4] or receipt[5] != written[5]
+            or _stamp(os.fstat(fd)) != receipt
+            or _stamp(os.stat(name, dir_fd=folder, follow_symlinks=False)) != receipt):
+        raise ValueError('published settings changed')
+    return receipt
 
 
 @contextmanager
@@ -130,18 +151,35 @@ def _stage(folder, raw):
     name = '.stage-' + uuid.uuid4().hex
     fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
                  0o600, dir_fd=folder)
+    removed = False
+
+    def remove():
+        nonlocal removed
+        if removed:
+            return
+        removed = True
+        try:
+            named = os.stat(name, dir_fd=folder, follow_symlinks=False)
+        except FileNotFoundError:
+            return
+        if not os.path.samestat(os.fstat(fd), named):
+            raise ValueError('staged settings replaced; not removed')
+        os.unlink(name, dir_fd=folder)
+
     try:
-        with os.fdopen(fd, 'wb') as stream:
+        with os.fdopen(fd, 'wb', closefd=False) as stream:
             os.fchmod(stream.fileno(), 0o600)
             stream.write(raw)
             stream.flush()
-            os.fsync(stream.fileno())
-        yield name
+            written = _stamp(os.fstat(fd))
+            os.fsync(fd)
+        _verify_stage(folder, name, fd, written)
+        yield name, fd, written, remove
     finally:
         try:
-            os.unlink(name, dir_fd=folder)
-        except FileNotFoundError:
-            pass
+            remove()
+        finally:
+            os.close(fd)
 
 
 def _no_live_shell():
@@ -164,7 +202,8 @@ def _no_live_shell():
 class Store:
     def __init__(self, config, runtime):
         self.runtime = Path(runtime)
-        if not Path(config).is_absolute():
+        self.config = Path(config)
+        if not self.config.is_absolute():
             raise ValueError('config directory must be absolute')
         self.fd = os.open(config, DIR_FLAGS)
         info = os.fstat(self.fd)
@@ -177,8 +216,22 @@ class Store:
             os.close(self.fd)
             self.fd = None
 
+    def _verify_config(self):
+        info = os.fstat(self.fd)
+        if (not os.path.samestat(info, self.config.lstat())
+                or info.st_uid != os.getuid() or info.st_mode & 0o022):
+            raise ValueError('config directory changed')
+
+    def _verify_folder(self, folder):
+        self._verify_config()
+        info = os.fstat(folder)
+        if (not os.path.samestat(info, os.stat(FOLDER, dir_fd=self.fd, follow_symlinks=False))
+                or info.st_uid != os.getuid() or info.st_mode & 0o077):
+            raise ValueError('snapshot directory changed or not private')
+
     @contextmanager
     def _folder(self, create=False):
+        self._verify_config()
         if create:
             try:
                 os.mkdir(FOLDER, mode=0o700, dir_fd=self.fd)
@@ -193,10 +246,9 @@ class Store:
             yield None
             return
         try:
-            info = os.fstat(folder)
-            if info.st_uid != os.getuid() or info.st_mode & 0o077:
-                raise ValueError('snapshot folder must be private')
+            self._verify_folder(folder)
             yield folder
+            self._verify_folder(folder)
         finally:
             os.close(folder)
 
@@ -223,17 +275,37 @@ class Store:
             if len(self._list(folder)) >= MAX_SNAPSHOTS:
                 raise ValueError('snapshot limit reached; archive copies manually before retrying')
             name = 'snap-' + uuid.uuid4().hex + '.json'
-            with _stage(folder, raw) as temp:
-                os.link(temp, name, src_dir_fd=folder, dst_dir_fd=folder, follow_symlinks=False)
-                os.fsync(folder)
-            return name
+            with _stage(folder, raw) as (temp, fd, written, remove):
+                self._verify_folder(folder)
+                _verify_stage(folder, temp, fd, written)
+                # Use the existing pinned-inode publication pattern. The
+                # archive must never link a replacement staging pathname.
+                os.link(f'/proc/self/fd/{fd}', name, dst_dir_fd=folder, follow_symlinks=True)
+                try:
+                    remove()
+                finally:
+                    receipt = _sync_published(folder, name, fd, written)
+                self._verify_folder(folder)
+                info = os.fstat(folder)
+                return name, (info.st_dev, info.st_ino), receipt
+
+    def _verify_archive(self, archive):
+        name, folder_id, receipt = archive
+        with self._folder() as folder:
+            if folder is None:
+                raise ValueError('rollback snapshot disappeared')
+            info = os.fstat(folder)
+            if ((info.st_dev, info.st_ino) != folder_id
+                    or _stamp(os.stat(name, dir_fd=folder, follow_symlinks=False)) != receipt):
+                raise ValueError('rollback snapshot changed')
 
     def create(self):
         with settings_lock(self.runtime, exclusive=True):
             _no_live_shell()
+            self._verify_config()
             raw, _ = _read(self.fd, SETTINGS)
             parse(raw)
-            return self._archive(raw)
+            return self._archive(raw)[0]
 
     def _plan(self, name, groups):
         if not NAME.fullmatch(name) or not groups or len(groups) != len(set(groups)) or set(groups) - GROUPS.keys():
@@ -243,6 +315,7 @@ class Store:
                 raise ValueError('no snapshots')
             source, _ = _read(folder, name, private=True)
         raw, stamp = _read(self.fd, SETTINGS)
+        self._verify_config()
         current, saved = parse(raw), parse(source)
         changed = {}
         for group in sorted(groups):
@@ -277,14 +350,23 @@ class Store:
                 raise ValueError('preview is stale; preview again')
             if not plan['changed']:
                 return {'changed': [], 'before': None}
-            with _stage(self.fd, payload) as temp:
-                before = self._archive(raw)
+            with _stage(self.fd, payload) as (temp, fd, written, remove):
+                archive = self._archive(raw)
                 _no_live_shell()
+                self._verify_config()
                 if _read(self.fd, SETTINGS) != (raw, stamp):
                     raise ValueError('settings changed; original preserved')
+                self._verify_archive(archive)
+                _verify_stage(self.fd, temp, fd, written)
+                # Rename still requires a pathname. Recheck the published
+                # receipt after syncing; never undo a concurrent replacement.
                 os.replace(temp, SETTINGS, src_dir_fd=self.fd, dst_dir_fd=self.fd)
-                os.fsync(self.fd)
-            return {'changed': plan['changed'], 'before': before}
+                try:
+                    remove()
+                finally:
+                    _sync_published(self.fd, SETTINGS, fd, written)
+                self._verify_archive(archive)
+            return {'changed': plan['changed'], 'before': archive[0]}
 
 
 def main(argv=None):

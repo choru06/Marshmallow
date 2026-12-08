@@ -2,6 +2,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls
 import QtQml.Models
+import "FocusGeometry.js" as Geometry
 
 // Keep keyboard targets reachable when a sheet or desktop widget board scrolls.
 // This observes focus; editors keep all of their own key and cursor handling.
@@ -38,9 +39,12 @@ ScrollView {
     function suspendFocusFollowing() {
         followFocus = false;
         revealPending = false;
+        alignTallOnReveal = false;
     }
+    property bool alignTallOnReveal: false
     function resumeFocusFollowing() {
         followFocus = true;
+        alignTallOnReveal = true;
         const scroll = flickable;
         if (scroll && focusedItem) {
             let item = focusedItem;
@@ -97,65 +101,28 @@ ScrollView {
         }
     }
 
-    function scheduleReveal() { Qt.callLater(view.ensureFocusVisible); }
+    function scheduleReveal() {
+        if (visible && revealTimer) revealTimer.restart();
+    }
+    Timer { id: revealTimer; interval: 0; onTriggered: view.ensureFocusVisible() }
     function scrollToTop() {
         if (!flickable) return;
         flickable.cancelFlick();
         followFocus = true;
+        alignTallOnReveal = false;
+        revealTimer.stop();
         flickable.contentY = flickable.originY;
-    }
-    // Map all four corners explicitly for rotation and nested transforms.
-    function verticalBounds(item, target) {
-        const corners = [item.mapToItem(target, 0, 0),
-                         item.mapToItem(target, item.width, 0),
-                         item.mapToItem(target, 0, item.height),
-                         item.mapToItem(target, item.width, item.height)];
-        const ys = corners.map(point => point.y);
-        return {top: Math.min(...ys), bottom: Math.max(...ys)};
     }
     function ensureFocusVisible() {
         const scroll = flickable;
-        const focused = focusedItem;
         if (!visible || !scroll || scroll.height <= 0) return;
         if (interactionLocked) { revealPending = true; return; }
-        const low = scroll.originY;
-        const high = low + Math.max(0, scroll.contentHeight - scroll.height);
-        const bounded = Math.max(low, Math.min(high, scroll.contentY));
-        if (Math.abs(scroll.contentY - bounded) > 0.5) {
-            scroll.cancelFlick();
-            scroll.contentY = bounded;
-        }
-        // Always clamp after content shrinks, even when the user owns the
-        // viewport; only automatic focus following is suspended.
-        if (!followFocus || verticalBar.pressed || !focused || !focused.visible) return;
-        const canvas = scroll.contentItem;
-        let ancestor = focused;
-        while (ancestor && ancestor !== canvas) ancestor = ancestor.parent;
-        // Ignore focus in another surface, in this view's scrollbar, or in its frame.
-        if (ancestor !== canvas || focused === canvas) return;
-
-        // Map the full rectangle: a scaled or rotated control's painted bounds
-        // are not its untransformed height (e.g. an animated widget card).
-        const position = verticalBounds(focused, canvas);
-        let top = position.top;
-        let bottom = position.bottom;
-        // A nested editor has its own scrolling. Reveal its visible viewport,
-        // not the entire JSON document inside it, and leave its cursor alone.
-        for (ancestor = focused.parent; ancestor && ancestor !== canvas; ancestor = ancestor.parent) {
-            if (ancestor.clip && ancestor.height > 0) {
-                const bounds = verticalBounds(ancestor, canvas);
-                top = Math.max(top, bounds.top);
-                bottom = Math.min(bottom, bounds.bottom);
-            }
-        }
-        if (!Number.isFinite(top) || !Number.isFinite(bottom) || bottom <= top) return;
-        const inset = Math.max(0, Math.min(focusPadding, scroll.height / 4));
-        let next = scroll.contentY;
-        if (bottom - top > scroll.height - 2 * inset || top < next + inset)
-            next = top - inset;
-        else if (bottom > next + scroll.height - inset)
-            next = bottom - scroll.height + inset;
-        next = Math.max(low, Math.min(high, next));
+        const bounds = followFocus && !verticalBar.pressed
+            ? Geometry.visibleBounds(focusedItem, scroll.contentItem) : null;
+        const next = Geometry.reveal(scroll.contentY, scroll.originY, scroll.contentHeight,
+            scroll.height, bounds ? bounds.top : NaN, bounds ? bounds.bottom : NaN,
+            focusPadding, alignTallOnReveal);
+        alignTallOnReveal = false;
         if (Math.abs(scroll.contentY - next) > 0.5) {
             scroll.cancelFlick();
             scroll.contentY = next;
@@ -165,7 +132,10 @@ ScrollView {
     onAvailableHeightChanged: scheduleReveal()
     onAvailableWidthChanged: scheduleReveal()
     onContentHeightChanged: scheduleReveal()
-    onVisibleChanged: if (visible) resumeFocusFollowing()
+    onVisibleChanged: {
+        if (visible) resumeFocusFollowing();
+        else { if (revealTimer) revealTimer.stop(); revealPending = false; alignTallOnReveal = false; }
+    }
     onContentItemChanged: resumeFocusFollowing()
     Component.onCompleted: scheduleReveal()
     onFocusPathChanged: scheduleReveal()

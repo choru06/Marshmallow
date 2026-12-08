@@ -370,6 +370,19 @@ Item {
             tallScroll.scrollToTop();
             compare(tallScroll.flickable.contentY, tallScroll.flickable.originY);
         }
+        function test_tall_focus_preserves_visible_slice_during_layout_updates() {
+            root.panel = "tall";
+            wait(20);
+            tallEditor.forceActiveFocus(Qt.TabFocusReason);
+            tryVerify(() => Math.abs(tallEditor.mapToItem(tallScroll, 0, 0).y - tallScroll.focusPadding) < 1);
+            const flick = tallScroll.flickable;
+            flick.contentY = 250;
+            tallScroll.height = 200;
+            wait(30);
+            fuzzyCompare(flick.contentY, 250, 1);
+            tallScroll.height = 240;
+            tallScroll.scrollToTop();
+        }
         function test_transformed_focus_reveals_painted_bounds() {
             root.panel = "transformed";
             wait(20);
