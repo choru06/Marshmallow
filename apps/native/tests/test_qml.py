@@ -986,6 +986,106 @@ class QmlTests(unittest.TestCase):
                 close_preview()
             self.assertFalse(self.warnings, self.warnings)
 
+    def test_files_preview_channel_keys_and_adaptive_controls(self):
+        from PySide6.QtGui import QImage, QColor
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "texture.png"
+            image = QImage(32, 32, QImage.Format.Format_RGBA8888)
+            image.fill(QColor(32, 96, 192, 128))
+            self.assertTrue(image.save(str(path)))
+            self.load("files", files_home=Path(tmp))
+            self.window.resize(760, 900)
+
+            def wait_until(condition):
+                for _ in range(150):
+                    if condition():
+                        return
+                    QTest.qWait(20)
+                self.assertTrue(condition())
+
+            wait_until(lambda: not self.host.busy)
+            QTest.qWait(50)
+            self.click("fileEntry0")
+            self.click("filesPreview")
+            wait_until(lambda: not self.host.previewBusy)
+            viewport = self.item("filesPreviewViewport")
+            image_item = self.item("filesPreviewImage")
+            wait_until(lambda: image_item.property("previewReady"))
+            controls = self.item("filesPreviewAppearanceControls")
+            self.assertEqual(controls.property("columns"), 2)
+            self.assertGreaterEqual(viewport.height(), 48)
+            viewport.forceActiveFocus()
+            for key, mode in ((Qt.Key.Key_A, "a"), (Qt.Key.Key_R, "r"),
+                              (Qt.Key.Key_B, "b"), (Qt.Key.Key_G, "g"),
+                              (Qt.Key.Key_C, "rgba")):
+                QTest.keyClick(self.window, key)
+                wait_until(lambda: not self.host.previewBusy)
+                self.assertEqual(self.host.preview["channelMode"], mode)
+                self.assertTrue(viewport.hasActiveFocus())
+            QTest.keyClick(self.window, Qt.Key.Key_R, Qt.KeyboardModifier.ControlModifier)
+            self.assertEqual(self.host.preview["channelMode"], "rgba")
+            self.window.resize(320, 700)
+            QTest.qWait(100)
+            self.assertGreaterEqual(viewport.height(), 48)
+            for name in ("filesPreviewChannelMode", "filesPreviewBackgroundMode"):
+                button = self.item(name)
+                self.assertGreaterEqual(button.width(), 48)
+                self.assertGreaterEqual(button.height(), 48)
+            # A derived channel must not continue displaying a replaced file.
+            path.write_bytes(b"replacement")
+            viewport.forceActiveFocus()
+            QTest.keyClick(self.window, Qt.Key.Key_A)
+            wait_until(lambda: not self.host.previewBusy)
+            self.assertEqual(self.host.preview["kind"], "error")
+            self.assertNotIn("source", self.host.preview)
+            self.assertNotIn("channelSource", self.host.preview)
+            QTest.keyClick(self.window, Qt.Key.Key_Escape)
+            wait_until(lambda: not self.host.preview)
+            self.assertFalse(self.warnings, self.warnings)
+
+    def test_files_preview_stop_work_keeps_exit_pose_and_rejects_late_update(self):
+        from threading import Event
+        from unittest.mock import patch
+        started, release, stopped = Event(), Event(), Event()
+
+        def delayed(path, expected, *, cancelled):
+            started.set()
+            if not release.wait(10):
+                raise RuntimeError("test worker not released")
+            if cancelled():
+                stopped.set()
+            return {"kind": "text", "text": "late"}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "a.txt"
+            path.write_text("fixture")
+            self.load("files", files_home=Path(tmp))
+            for _ in range(150):
+                if not self.host.busy:
+                    break
+                QTest.qWait(20)
+            self.assertFalse(self.host.busy)
+            with patch("apps.native.files_host.load_preview", side_effect=delayed):
+                try:
+                    self.assertTrue(self.host.requestPreview(str(path)))
+                    self.assertTrue(started.wait(2))
+                    before = dict(self.host.preview)
+                    self.host.stopPreviewWork()
+                    self.assertEqual(self.host.preview, before)
+                    release.set()
+                    for _ in range(150):
+                        if not self.host.previewBusy:
+                            break
+                        QTest.qWait(20)
+                    self.assertFalse(self.host.previewBusy)
+                    self.assertTrue(stopped.is_set())
+                    self.assertEqual(self.host.preview, before)
+                    self.assertFalse(self.host.requestPreview(str(path)))
+                    self.host.cancelPreview()
+                    self.assertEqual(self.host.preview, {})
+                finally:
+                    release.set()
+
     def test_files_open_explicit_local_url_and_stale_target(self):
         from unittest.mock import patch
         from threading import Event
