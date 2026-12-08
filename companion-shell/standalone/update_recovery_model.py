@@ -27,11 +27,21 @@ def status_command(root, python):
             'recovery-status', '--standalone']
 
 
+def _unique_fields(pairs):
+    # JSON's default last-wins behavior can hide contradictory status fields.
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError('duplicate JSON field')
+        result[key] = value
+    return result
+
+
 def decode_status(raw):
     if not 0 < len(raw) <= MAX_STATUS:
         raise ValueError('invalid status size')
     try:
-        data = json.loads(raw.decode('utf-8'))
+        data = json.loads(raw.decode('utf-8'), object_pairs_hook=_unique_fields)
     except (ValueError, RecursionError) as error:
         raise ValueError('invalid status JSON') from error
     if (not isinstance(data, dict) or set(data) != {'schemaVersion', 'journal', 'installation',
