@@ -75,6 +75,26 @@ Item {
             for (const value of [reveal.barY, reveal.dockY, reveal.widgetsY])
                 compare(value, 0);
         }
+        function test_startup_recipe_change_finishes_without_replaying() {
+            testTheme.speed = 0.5;
+            const reveal = createTemporaryObject(sequence, root);
+            verify(reveal !== null);
+            verify(!reveal.finished);
+            testTheme.speed = 1;
+            tryCompare(reveal, "finished", true);
+            compare(reveal.stage, 3);
+            compare(reveal.tick.running, false);
+            compare(reveal.completion.running, false);
+            compare(reveal.deadline.running, false);
+            compare(reveal.barPose.running, false);
+            compare(reveal.dockPose.running, false);
+            compare(reveal.widgetsPose.running, false);
+            wait(200);
+            compare(reveal.stage, 3);
+            compare(reveal.bar, 1);
+            compare(reveal.dock, 1);
+            compare(reveal.widgets, 1);
+        }
         function test_paste_gate_waits_and_fires_only_once() {
             const paste = createTemporaryObject(gate, root);
             verify(paste !== null);

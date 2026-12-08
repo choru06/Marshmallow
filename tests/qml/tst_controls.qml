@@ -116,6 +116,7 @@ Item {
         property bool sinkSelectionBusy: false
         property string sinkSelectionMessage: ""
         property var requestedSink: null
+        readonly property var pendingSink: requestedSink
         function selectOutputNode(node) {
             if (!outputNodes.includes(node) || sinkSelectionBusy) return false;
             requestedSink = node;
@@ -3856,6 +3857,7 @@ Item {
             verify(picker.expanded);
             verify(picker.activeFocus);
             compare(picker.note, "내장 스피커");
+            compare(row.status, "전환 중…");
             verify(!row.enabled);
             verify(!findChild(controls, "volumeSlider").enabled);
             verify(!button("muteToggle").enabled);
@@ -3883,6 +3885,11 @@ Item {
             pipewire.sinkSelectionMessage = "출력 전환을 확인하지 못했어요.";
             verify(status.visible);
             compare(status.text, pipewire.sinkSelectionMessage);
+            const replacement = pipewire.outputNodes[1];
+            activate("audioOutput_62");
+            compare(pipewire.requestedSink, replacement);
+            verify(picker.expanded);
+            verify(!button("audioOutput_62").enabled);
         }
         function test_audio_picker_can_load_outputs_from_a_basic_status() {
             scene.device = {sound: {value: 42, muted: false}};

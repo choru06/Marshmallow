@@ -59,7 +59,7 @@ function dialogShown(registered, flow) {
 }
 
 function canSubmit(flow, response, waiting) {
-    return !!flow && flow.isResponseRequired === true && flow.isCompleted !== true
+    return dialogShown(true, flow) && flow.isResponseRequired === true
         && waiting !== true && String(response || "").length > 0;
 }
 

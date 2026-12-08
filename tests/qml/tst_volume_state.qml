@@ -114,6 +114,10 @@ Item {
             verify(state.sinkSelectionBusy);
             compare(state.sink, first);
             verify(!state.selectSink(61));
+            compare(state.requestSound("volume", "80"), null);
+            compare(state.requestSound("sound", "mute"), null);
+            compare(outputAudio.volume, 0.7);
+            compare(outputAudio.muted, false);
             Pipewire.defaultAudioSink = null;
             verify(state.sinkSelectionBusy);
             Pipewire.defaultAudioSink = second;

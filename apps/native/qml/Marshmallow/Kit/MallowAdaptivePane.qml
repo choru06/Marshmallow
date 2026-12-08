@@ -11,6 +11,10 @@ Item {
     property real paneGap: 12
     property bool mirroredLayout: LayoutMirroring.enabled
     property bool detailSelected: false
+    // Keep the navigation slot and the editor alive in an explicit detail-only view.
+    property bool detailOnly: false
+    readonly property bool navigationShown: !detailOnly && (!compact || !detailSelected)
+    readonly property bool detailShown: detailOnly || !compact || detailSelected
     readonly property var paneGeometry: Geometry.geometry(width, breakpoint, navigationWidth,
         minimumNavigationWidth, minimumDetailWidth, paneGap, mirroredLayout)
     readonly property bool compact: paneGeometry.compact
@@ -25,14 +29,14 @@ Item {
         objectName: "adaptiveNavigationMotion"
         theme: pane.theme
         animate: pane.compact && pane.presentationActive
-        active: !pane.compact || !pane.detailSelected
+        active: pane.navigationShown
     }
     MallowPageMotion {
         id: detailMotion
         objectName: "adaptiveDetailMotion"
         theme: pane.theme
         animate: pane.compact && pane.presentationActive
-        active: !pane.compact || pane.detailSelected
+        active: pane.detailShown
     }
 
     // Both slots retain their objects when hidden. Rotating or resizing a
@@ -43,8 +47,8 @@ Item {
         Item {
             id: navigationSlot
             objectName: "mallowNavigationSlot"
-            visible: !pane.compact || !pane.detailSelected || navMotion.running
-            enabled: !pane.compact || !pane.detailSelected
+            visible: !pane.detailOnly && (pane.navigationShown || navMotion.running)
+            enabled: pane.navigationShown
             Accessible.ignored: !enabled
             z: enabled ? 1 : 0
             x: pane.paneGeometry.navX
@@ -58,12 +62,12 @@ Item {
         Item {
             id: detailSlot
             objectName: "mallowDetailSlot"
-            visible: !pane.compact || pane.detailSelected || detailMotion.running
-            enabled: !pane.compact || pane.detailSelected
+            visible: pane.detailShown || detailMotion.running
+            enabled: pane.detailShown
             Accessible.ignored: !enabled
             z: enabled ? 1 : 0
-            x: pane.paneGeometry.detailX
-            width: pane.paneGeometry.detailWidth
+            x: pane.detailOnly ? 0 : pane.paneGeometry.detailX
+            width: pane.detailOnly ? pane.width : pane.paneGeometry.detailWidth
             height: parent.height
             opacity: detailMotion.opacity
             scale: detailMotion.scale
