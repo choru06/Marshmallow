@@ -157,3 +157,31 @@ class SearchIndexTests(unittest.TestCase):
         first.commit(make_snapshot('/work', updated), 'refresh')
         self.assertEqual(first.visible_rows('name'), updated)
         self.assertEqual(second.visible_rows('modified'), rows[2:])
+
+
+class AssetFilterTests(unittest.TestCase):
+    def test_category_is_tab_local_and_composes_with_sorted_cache(self):
+        rows = [row('a.png', size=2, modified=1), row('b.EXR', size=8, modified=2),
+                row('c.blend', size=10, modified=3), row('folder', 'directory')]
+        tabs = BrowserTabs()
+        first = tabs.active
+        first.commit(make_snapshot('/work', rows), 'open')
+        first.category = 'image'
+        with patch('apps.native.files_tabs.filter_rows', wraps=filter_rows) as filtered:
+            self.assertEqual(first.visible_rows('size'), [rows[1], rows[0]])
+            first.query = 'a'
+            self.assertEqual(first.visible_rows('size'), rows[:1])
+            first.query, first.category = '', '3d'
+            self.assertEqual(first.visible_rows('size'), rows[2:3])
+            self.assertEqual(len([call for call in filtered.call_args_list
+                                  if call.args[3] == 'size']), 1)
+        self.assertTrue(tabs.new())
+        second = tabs.active
+        self.assertEqual(second.category, 'all')
+        self.assertEqual(second.visible_rows('name'), rows)
+        self.assertTrue(tabs.select(0))
+        self.assertEqual(first.category, '3d')
+        replacement = [row('new.obj', size=20, modified=4), row('new.png', size=4, modified=5)]
+        first.commit(make_snapshot('/work', replacement), 'refresh')
+        self.assertEqual(first.visible_rows('size'), replacement[:1])
+        self.assertEqual(second.visible_rows('name'), rows)
