@@ -414,10 +414,7 @@ impl State {
             return;
         }
         // Keep preview and drop rules stable for a grabbed interaction.
-        let safe = self.zone_profile_monitor.is_some()
-            && self.drag_snap.is_none()
-            && self.can_toggle_desktop()
-            && !self.seat.get_touch().is_some_and(|touch| touch.is_grabbed());
+        let safe = self.zone_profile_monitor.is_some() && self.configuration_grabs_idle();
         if let Some(monitor) = &mut self.zone_profile_monitor {
             if monitor.poll(&mut self.config, safe) {
                 self.validate_snap_assist();

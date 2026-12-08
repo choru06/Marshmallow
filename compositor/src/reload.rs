@@ -89,14 +89,22 @@ impl State {
         }
     }
 
+    /// Configuration changes must not split either a Smithay-owned grab or
+    /// a compositor-owned press. Modal picks do not install a Smithay grab;
+    /// cancelled client touch streams may still have physical contacts.
+    pub(crate) fn configuration_grabs_idle(&self) -> bool {
+        self.drag_snap.is_none() && self.can_toggle_desktop()
+            && !self.seat.get_touch().is_some_and(|touch| touch.is_grabbed())
+            && !self.touch_input.has_contacts()
+            && !self.assist_pointer.active() && !self.assist_touch.active()
+            && self.overview_buttons.is_empty() && self.overview_touches.is_empty()
+    }
+
     /// Called after dispatch. A result waits until lock/grab/held-key activity
     /// is over so changing a keymap cannot split an input interaction.
     pub fn poll_config_reload(&mut self) {
-        if self.drag_snap.is_some() || self.lock.is_locked()
-            || self.seat.get_keyboard().is_some_and(|keyboard|
-                keyboard.is_grabbed() || !keyboard.pressed_keys().is_empty())
-            || self.seat.get_pointer().is_some_and(|pointer| pointer.is_grabbed())
-            || self.seat.get_touch().is_some_and(|touch| touch.is_grabbed())
+        if !self.configuration_grabs_idle()
+            || self.seat.get_keyboard().is_some_and(|keyboard| !keyboard.pressed_keys().is_empty())
         {
             return;
         }
@@ -337,6 +345,44 @@ mod tests {
         assert_eq!(server.state.config.keyboard.layout, "us");
         assert_eq!(client.data.keyboard_repeat, Some((37, 450)));
         assert!(client.data.keymap_events > previous_keymaps);
+    }
+
+    #[test]
+    fn ready_reload_waits_for_compositor_owned_pointer_and_touch_picks() {
+        use crate::wm::{geometry::SnapSide, snap_assist::{Card, Rect, Suggestion}};
+        for kind in 0..4 {
+            let mut server = TestServer::new();
+            let mut client = server.connect();
+            let window = server.window(&mut client, 120, 80).window;
+            let rect = Rect::new((0, 0).into(), (100, 100).into());
+            let card = Card { choice: Suggestion { window, side: SnapSide::Left,
+                target: rect, source: rect }, rect, selected: true };
+            let slot = Some(0).into();
+            match kind {
+                0 => server.state.assist_pointer.begin(0x110, card, (10.0, 10.0).into()),
+                1 => server.state.assist_touch.begin(slot, card, (10.0, 10.0).into()),
+                2 => server.state.overview_buttons.push(0x110),
+                _ => server.state.overview_touches.push(slot),
+            }
+            // A completed worker must be deferred, not merely a slow reader.
+            let (sender, receiver) = mpsc::sync_channel(1);
+            sender.send(Ok(ReloadedConfig {
+                config: config::parse("drag_snap = false").unwrap(), zone_source: None,
+            })).unwrap();
+            server.state.config_reload.receiver = Some(receiver);
+            server.state.poll_config_reload();
+            assert!(server.state.config.drag_snap, "case {kind} published during a press");
+            assert!(server.state.config_reload.is_pending());
+            match kind {
+                0 => { let _ = server.state.assist_pointer.release(0x110); }
+                1 => { let _ = server.state.assist_touch.release(slot); }
+                2 => server.state.overview_buttons.clear(),
+                _ => server.state.overview_touches.clear(),
+            }
+            server.state.poll_config_reload();
+            assert!(!server.state.config.drag_snap);
+            assert!(!server.state.config_reload.is_pending());
+        }
     }
 
     #[test]

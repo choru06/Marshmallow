@@ -276,16 +276,37 @@ pub fn smart_place_new_window(
     ys.sort_unstable();
     ys.dedup();
 
+    // Intersection area is separable. Compute each horizontal span once
+    // per candidate column, and each vertical span once per row. A clipped
+    // top strip has exactly the same horizontal bounds as its window.
+    // The fixed-size cache is bounded by SMART_PLACEMENT_LIMIT; the common
+    // free-center path above does not allocate it.
+    let span = |start: i64, length: i64, low: i64, high: i64| {
+        ((start + length).min(high) - start.max(low)).max(0)
+    };
+    let horizontal: Vec<_> = xs.iter().map(|&x| {
+        let mut spans = [0i64; SMART_PLACEMENT_LIMIT];
+        for (value, (bounds, _, _, _)) in spans.iter_mut().zip(&obstacles) {
+            *value = span(x, width, bounds.left, bounds.right);
+        }
+        spans
+    }).collect();
     let mut best = None;
     for y in ys {
-        for &x in &xs {
-            let candidate = footprint(x, y);
+        let mut vertical = [(0i64, 0i64); SMART_PLACEMENT_LIMIT];
+        for (value, (bounds, strip, _, _)) in vertical.iter_mut().zip(&obstacles) {
+            *value = (span(y, height, bounds.top, bounds.bottom),
+                strip.map_or(0, |strip| span(y, height, strip.top, strip.bottom)));
+        }
+        for (&x, horizontal) in xs.iter().zip(&horizontal) {
             let mut overlap = 0i128;
             let mut top_overlap = 0i128;
             let mut same_origin = 0usize;
-            for (bounds, strip, old_x, old_y) in &obstacles {
-                overlap += candidate.overlap(*bounds);
-                top_overlap += strip.map_or(0, |strip| candidate.overlap(strip));
+            for ((&dx, &(dy, top_dy)), (_, _, old_x, old_y)) in horizontal.iter()
+                .zip(&vertical).zip(&obstacles)
+            {
+                overlap += i128::from(dx) * i128::from(dy);
+                top_overlap += i128::from(dx) * i128::from(top_dy);
                 same_origin += usize::from(x == *old_x && y == *old_y);
             }
             let distance = i128::from(x - center_x).pow(2) + i128::from(y - center_y).pow(2);
@@ -1179,6 +1200,108 @@ mod tests {
             assert!(result.x >= area.loc.x && result.x + w <= area.loc.x + area.size.w);
             assert!(result.y >= area.loc.y && result.y + h <= area.loc.y + area.size.h);
         }
+    }
+
+
+    // Previous exact scoring algorithm retained as a regression oracle.
+    fn reference_smart_placement(
+        usable: Rectangle<i32, Logical>,
+        size: Size<i32, Logical>,
+        occupied: &[Rectangle<i32, Logical>],
+    ) -> Point<i32, Logical> {
+        let Some((area, width, height)) = placement_domain(usable, size) else {
+            return usable.loc;
+        };
+        let (center_x, center_y) = clamp_origin(
+            area, width, height,
+            area.left + (area.right - area.left - width) / 2,
+            area.top + (area.bottom - area.top - height) / 2,
+        );
+        let obstacles: Vec<_> = occupied.iter().take(SMART_PLACEMENT_LIMIT)
+            .filter_map(|rect| {
+                let bounds = PlacementBounds::from_rect(*rect)?;
+                Some((bounds.intersection(area)?, bounds.top_strip().intersection(area), bounds.left, bounds.top))
+            })
+            .collect();
+        let footprint = |x: i64, y: i64| PlacementBounds {
+            left: x, top: y, right: x + width, bottom: y + height,
+        };
+        let center = footprint(center_x, center_y);
+        if obstacles.iter().all(|(bounds, _, _, _)| center.overlap(*bounds) == 0) {
+            return Point::from((center_x as i32, center_y as i32));
+        }
+
+        let max_x = (area.right - width).min(i64::from(i32::MAX));
+        let max_y = (area.bottom - height).min(i64::from(i32::MAX));
+        let mut xs = vec![area.left, center_x, max_x];
+        let mut ys = vec![area.top, center_y, max_y];
+        for (bounds, strip, _, _) in &obstacles {
+            for edge in [bounds.left, bounds.right] {
+                xs.extend([edge.clamp(area.left, max_x), (edge - width).clamp(area.left, max_x)]);
+            }
+            for edge in [bounds.top, bounds.bottom] {
+                ys.extend([edge.clamp(area.top, max_y), (edge - height).clamp(area.top, max_y)]);
+            }
+            // A top strip's lower edge is a secondary-cost breakpoint.
+            if let Some(strip) = strip {
+                ys.extend([strip.bottom.clamp(area.top, max_y), (strip.bottom - height).clamp(area.top, max_y)]);
+            }
+        }
+        xs.sort_unstable();
+        xs.dedup();
+        ys.sort_unstable();
+        ys.dedup();
+
+        let mut best = None;
+        for y in ys {
+            for &x in &xs {
+                let candidate = footprint(x, y);
+                let mut overlap = 0i128;
+                let mut top_overlap = 0i128;
+                let mut same_origin = 0usize;
+                for (bounds, strip, old_x, old_y) in &obstacles {
+                    overlap += candidate.overlap(*bounds);
+                    top_overlap += strip.map_or(0, |strip| candidate.overlap(strip));
+                    same_origin += usize::from(x == *old_x && y == *old_y);
+                }
+                let distance = i128::from(x - center_x).pow(2) + i128::from(y - center_y).pow(2);
+                let score = (overlap, top_overlap, same_origin, distance, y, x);
+                if best.map_or(true, |previous| score < previous) {
+                    best = Some(score);
+                }
+            }
+        }
+        let (_, _, _, _, y, x) = best.unwrap_or((0, 0, 0, 0, center_y, center_x));
+        Point::from((x as i32, y as i32))
+    }
+
+    #[test]
+    fn cached_placement_matches_previous_full_score_and_ties() {
+        let mut seed = 0x19ea_2345u32;
+        let mut random = |n: u32| {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            (seed % n) as i32
+        };
+        for case in 0..400 {
+            let area = rect(random(500) - 250, random(500) - 250,
+                1 + random(1200), 1 + random(900));
+            let size = (1 + random(1500), 1 + random(1200)).into();
+            let count = random(40);
+            let mut occupied = Vec::new();
+            for _ in 0..count {
+                occupied.push(rect(area.loc.x + random(1800) - 300,
+                    area.loc.y + random(1500) - 300, random(1200), random(900)));
+            }
+            assert_eq!(smart_place_new_window(area, size, &occupied),
+                reference_smart_placement(area, size, &occupied), "case {case}");
+        }
+        // Large coordinates and a top strip fully clipped off the work area.
+        let area = rect(-1_000_000_000, -500_000_000, 2_000_000_000, 1_000_000_000);
+        let occupied = [rect(-1_500_000_000, -600_000_000, 1_700_000_000, 800_000_000),
+            rect(-100_000_000, -100_000_000, 900_000_000, 500_000_000)];
+        let size = (1_100_000_000, 600_000_000).into();
+        assert_eq!(smart_place_new_window(area, size, &occupied),
+            reference_smart_placement(area, size, &occupied));
     }
 
     #[test]
