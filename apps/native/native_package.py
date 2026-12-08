@@ -31,6 +31,7 @@ REQUIRED = COMPAT_RUNTIME | REQUIRED_QML | frozenset({
     'apps/native/__init__.py', 'apps/native/__main__.py', 'apps/native/core.py',
     'apps/native/diagnostic.py',
     'apps/native/host.py', 'apps/native/process_host.py', 'apps/native/native_package.py',
+    'apps/native/future_delivery.py',
     'apps/native/music_core.py', 'apps/native/music_host.py',
     'apps/native/video_core.py', 'apps/native/video_host.py',
     'apps/native/qml/VideoReview.js',

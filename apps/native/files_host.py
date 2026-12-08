@@ -10,6 +10,7 @@ from PySide6.QtCore import Property, Signal, Slot, QTimer, QUrl, QFileSystemWatc
 from PySide6.QtGui import QGuiApplication, QDesktopServices
 
 from .host import AppHost
+from .future_delivery import FutureDelivery
 from .files import FILTER_CATEGORIES, SORT_ORDERS, scan_directory
 from .files_open import validate_open, verify_open_dispatch
 from .files_open_request import OpenDispatch
@@ -132,10 +133,9 @@ class FilesHost(AppHost):
         self._thumbnail_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='mallow-thumbnail')
         self._poll = QTimer(self)
         self._poll.setInterval(30)
-        self._poll.timeout.connect(self._finish)
-        self._preview_poll = QTimer(self)
-        self._preview_poll.setInterval(30)
-        self._preview_poll.timeout.connect(self._finish_preview)
+        self._poll.timeout.connect(self._progress_tick)
+        self._completion = FutureDelivery(self, self._finish)
+        self._preview_completion = FutureDelivery(self, self._finish_preview)
         self._compat_poll = QTimer(self)
         self._compat_poll.setInterval(250)
         self._compat_poll.timeout.connect(self._poll_compat_process)
@@ -160,9 +160,7 @@ class FilesHost(AppHost):
         self._refresh_delay.setSingleShot(True)
         self._refresh_delay.setInterval(350)
         self._refresh_delay.timeout.connect(self._start_auto_refresh)
-        self._auto_poll = QTimer(self)
-        self._auto_poll.setInterval(30)
-        self._auto_poll.timeout.connect(self._finish_auto_refresh)
+        self._auto_completion = FutureDelivery(self, self._finish_auto_refresh)
         self.busyChanged.connect(self._schedule_refresh)
         self.previewChanged.connect(self._schedule_refresh)
         self.compatChanged.connect(self._schedule_refresh)
@@ -478,7 +476,7 @@ class FilesHost(AppHost):
         self._auto_token = token
         # A slow passive scan must not queue foreground navigation behind it.
         self._auto_future = self._refresh_pool.submit(scan_directory, token[1])
-        self._auto_poll.start()
+        self._auto_completion.watch(self._auto_future)
 
     @Slot(str, result=bool)
     def retainsRefreshSelection(self, path):
@@ -518,7 +516,6 @@ class FilesHost(AppHost):
             return
         future, self._auto_future = self._auto_future, None
         token, self._auto_token = self._auto_token, None
-        self._auto_poll.stop()
         if not self._closed and self._refresh.current(token):
             if not self._can_auto_refresh():
                 self._refresh.request(token[1])
@@ -598,7 +595,7 @@ class FilesHost(AppHost):
         self._action = action
         self._future = self._pool.submit(scan_directory, path)
         self.busyChanged.emit()
-        self._poll.start()
+        self._completion.watch(self._future)
 
     def _finish_aux_scan(self, future):
         split = self._action == 'split-scan'
@@ -641,17 +638,19 @@ class FilesHost(AppHost):
         self._tab.refresh_error = ''
         self.snapshotChanged.emit()
         self.busyChanged.emit()
-        self._poll.start()
+        self._completion.watch(self._future)
+
+    def _progress_tick(self):
+        if (self._future is not None and not self._future.done()
+                and self._action in ('copy-file', 'copy-batch', 'copy-folder')
+                and self._copy_progress is not None):
+            percent = self._copy_progress.percent
+            if percent != self._last_progress:
+                self._last_progress = percent
+                self.copyChanged.emit()
 
     def _finish(self):
-        if self._future is None:
-            return
-        if not self._future.done():
-            if self._action in ('copy-file', 'copy-batch', 'copy-folder') and self._copy_progress is not None:
-                percent = self._copy_progress.percent
-                if percent != self._last_progress:
-                    self._last_progress = percent
-                    self.copyChanged.emit()
+        if self._future is None or not self._future.done():
             return
         future, self._future = self._future, None
         self._poll.stop()
@@ -797,7 +796,7 @@ class FilesHost(AppHost):
         self._future = self._pool.submit(validate_open, path, expected)
         self._set_open_message('파일을 확인하는 중…')
         self.busyChanged.emit()
-        self._poll.start()
+        self._completion.watch(self._future)
         return True
 
     def _finish_open(self, future):
@@ -844,7 +843,7 @@ class FilesHost(AppHost):
         self._future = self._pool.submit(inspect_compat, path, expected)
         self.compatChanged.emit()
         self.busyChanged.emit()
-        self._poll.start()
+        self._completion.watch(self._future)
         return True
 
     def _finish_compat(self, future):
@@ -883,7 +882,7 @@ class FilesHost(AppHost):
         self._future = self._pool.submit(apk_readiness, self._compat_target, self._compat_expected)
         self.compatChanged.emit()
         self.busyChanged.emit()
-        self._poll.start()
+        self._completion.watch(self._future)
         return True
 
     def _finish_apk_readiness(self, future):
@@ -912,7 +911,7 @@ class FilesHost(AppHost):
                                          self._compat_expected, sysroot or None)
         self.compatChanged.emit()
         self.busyChanged.emit()
-        self._poll.start()
+        self._completion.watch(self._future)
         return True
 
     def _finish_elf_libraries(self, future):
@@ -947,7 +946,7 @@ class FilesHost(AppHost):
                                          **({"sysroot": sysroot} if sysroot else {}))
         self.compatChanged.emit()
         self.busyChanged.emit()
-        self._poll.start()
+        self._completion.watch(self._future)
         return True
 
     def _finish_compat_plan(self, future):
@@ -1071,7 +1070,7 @@ class FilesHost(AppHost):
         self._set_mutation_message('파일 작업 중…')
         self.snapshotChanged.emit()
         self.busyChanged.emit()
-        self._poll.start()
+        self._completion.watch(self._future)
         return True
 
     def _finish_mutation(self, future):
@@ -1118,7 +1117,7 @@ class FilesHost(AppHost):
         self._trash_message = '휴지통 확인 중…' if action == 'trash-list' else '휴지통 작업 중…'
         self.trashChanged.emit()
         self.busyChanged.emit()
-        self._poll.start()
+        self._completion.watch(self._future)
 
     @Property(str, notify=trashChanged)
     def trashStore(self):
@@ -1579,7 +1578,9 @@ class FilesHost(AppHost):
                                '%s개 파일을 복사하는 중…' % len(plan.items) if plan.kind == 'batch' else
                                '파일을 복사하는 중…')
         self.busyChanged.emit()
-        self._poll.start()
+        if self._copy_progress is not None:
+            self._poll.start()
+        self._completion.watch(self._future)
         return True
 
     @Slot()
@@ -1782,8 +1783,8 @@ class FilesHost(AppHost):
         self._preview_future = self._preview_pool.submit(
             self._preview_cache.load, path, expected, load_preview,
             cancelled=self._preview_cancel.is_set)
-        self._preview_poll.start()
         self.previewChanged.emit()
+        self._preview_completion.watch(self._preview_future)
         return True
 
     @Slot(str, result=bool)
@@ -1797,8 +1798,8 @@ class FilesHost(AppHost):
         self._preview_future = self._preview_pool.submit(
             self._preview_cache.load_channel, *self._preview_request, self._preview['source'],
             mode, load_preview_channel, cancelled=self._preview_cancel.is_set)
-        self._preview_poll.start()
         self.previewChanged.emit()
+        self._preview_completion.watch(self._preview_future)
         return True
 
     def _finish_preview_channel(self, future, mode):
@@ -1822,7 +1823,6 @@ class FilesHost(AppHost):
         if self._preview_future is None or not self._preview_future.done():
             return
         future, self._preview_future = self._preview_future, None
-        self._preview_poll.stop()
         self._preview_cancel = None
         mode, self._preview_channel = self._preview_channel, None
         if self._preview_request is not None and not self._closed:
@@ -1861,13 +1861,14 @@ class FilesHost(AppHost):
     def closeBrowser(self):
         if not self._closed:
             self._closed = True
+            self._completion.close()
+            self._preview_completion.close()
+            self._auto_completion.close()
             self._poll.stop()
-            self._preview_poll.stop()
             self._compat_poll.stop()
             if self._compat_process is not None:
                 self._compat_process.poll()
             self.cancelCompat()
-            self._auto_poll.stop()
             self._refresh_delay.stop()
             self._refresh.reset('')
             self._close_write_watch()

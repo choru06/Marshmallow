@@ -5,6 +5,7 @@ from threading import Event, Lock
 import zipfile
 from PySide6.QtCore import Property, Signal, Slot, QTimer, QUrl
 from .host import AppHost
+from .future_delivery import FutureDelivery
 from .archive_catalog import capture, inspect_zip, verify_zip, output_name
 from .archive_fs import CopyCancelled
 from .archive_zip import create_zip, extract_zip
@@ -37,7 +38,8 @@ class ArchiveHost(AppHost):
         self._progress = (0, 0)
         self._poll = QTimer(self)
         self._poll.setInterval(80)
-        self._poll.timeout.connect(self._finish)
+        self._poll.timeout.connect(self._progress_tick)
+        self._completion = FutureDelivery(self, self._finish)
 
     @Property(str, notify=archiveChanged)
     def archiveMode(self):
@@ -157,6 +159,7 @@ class ArchiveHost(AppHost):
         self._future = self._pool.submit(work)
         self._message('ZIP 목록 검사 중…' if kind == 'inspect' else 'ZIP 데이터 및 CRC 검사 중…' if kind == 'verify' else '작업 중… 완성된 결과만 공개합니다.')
         self._poll.start()
+        self._completion.watch(self._future)
 
     @Slot(str, bool, result=bool)
     def runArchive(self, name, stored):
@@ -181,11 +184,12 @@ class ArchiveHost(AppHost):
             self._cancel.set()
             self._message('중단 요청… 이미 공개된 결과는 유지됩니다.')
 
-    def _finish(self):
-        if self._future is None:
-            return
-        if not self._future.done():
+    def _progress_tick(self):
+        if self._future is not None and not self._future.done():
             self.archiveChanged.emit()
+
+    def _finish(self):
+        if self._future is None or not self._future.done():
             return
         self._poll.stop()
         future, self._future = self._future, None
@@ -207,6 +211,7 @@ class ArchiveHost(AppHost):
             self._message('작업 실패 · 경로, 권한, 원본 변경, ZIP 형식 및 용량 한도를 확인하세요. 자동 재시도하지 마세요.')
 
     def close_archive(self):
+        self._completion.close()
         self._poll.stop()
         self._cancel.set()
         self._pool.shutdown(wait=True, cancel_futures=True)
