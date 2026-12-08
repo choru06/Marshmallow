@@ -5,7 +5,7 @@ const path = require("node:path");
 const vm = require("node:vm");
 const {test} = require("node:test");
 const logic = vm.runInNewContext(fs.readFileSync(path.join(__dirname,"../companion-shell/OutputTestLogic.js"),"utf8")
-    .replace(/^\.pragma library\s*$/m,"")+"\n({target,stereo,allowedMode,freshResults,recordResult,clearResult})");
+    .replace(/^\.pragma library\s*$/m,"")+"\n({target,stereo,allowedMode,freshResults,recordResult,clearResult, playbackTargetMatches: typeof playbackTargetMatches === 'function' ? playbackTargetMatches : undefined})");
 const sink = {ready:true,isSink:true,isStream:false,audio:{muted:false},
     properties:{"media.class":"Audio/Sink","device.api":"alsa","object.serial":"18446744073709551615",
         "audio.position":"[ FL, FR ]","audio.channels":"2"}};
@@ -50,4 +50,22 @@ test("only a completed, supported channel may record explicit hearing feedback",
     assert.equal(retry.right,"not-heard");
     assert.equal(logic.clearResult(retry,"right",false),retry);
     assert.equal(logic.recordResult(retry,"both","heard",false).both,"heard");
+});
+
+test("a hardware serial must identify exactly one output in the live inventory",()=>{
+    const other={...sink,properties:{...sink.properties,"object.serial":"42"}};
+    const alias={...other,properties:{...other.properties,"object.serial":42}};
+    assert.equal(logic.target(true,[other,sink],other,false),"42");
+    for(const outputs of [[other,alias],[alias,other],[other,other]])
+        assert.equal(logic.target(true,outputs,other,false),"");
+    assert.equal(logic.target(true,[other,{...alias,ready:false}],other,false),"");
+    assert.equal(logic.target(true,[other],other,true),"");
+});
+test("a playback target must retain both its live object and serial",()=>{
+    const serial=sink.properties["object.serial"];
+    assert.equal(logic.playbackTargetMatches(sink,serial,sink,serial),true);
+    assert.equal(logic.playbackTargetMatches(sink,serial,{...sink},serial),false);
+    assert.equal(logic.playbackTargetMatches(sink,serial,sink,"42"),false);
+    assert.equal(logic.playbackTargetMatches(sink,serial,null,serial),false);
+    assert.equal(logic.playbackTargetMatches(null,"",null,""),false);
 });
