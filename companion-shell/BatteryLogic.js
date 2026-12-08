@@ -37,10 +37,23 @@ function copy(value) {
     }
     return result;
 }
+// Quickshell exposes the UPower Device.State enum (0 = unknown, 1–6 =
+// charging through pending discharge) and separate estimates in seconds.
+// Translate at the provider boundary, then apply the same validation as the
+// daemon. Never merge fields from two different providers.
+function nativeReading(value) {
+    if (!Object.prototype.hasOwnProperty.call(value, "deviceState")) return copy(value);
+    const states = ["", "charging", "discharging", "empty", "full", "pending-charge", "pending-discharge"];
+    const state = Number.isInteger(value.deviceState) ? states[value.deviceState] : undefined;
+    const remainingSeconds = state === "charging" ? value.timeToFull
+        : state === "discharging" ? value.timeToEmpty : undefined;
+    return copy({present: value.present, plugged: value.plugged, percent: value.percent,
+        state: state, remainingSeconds: remainingSeconds});
+}
 function reading(native, daemon) {
     if (daemon === null) return null;
     if (valid(daemon)) return copy(daemon);
-    return valid(native) ? copy(native) : null;
+    return valid(native) ? nativeReading(native) : null;
 }
 
 // One full sentence for screen readers ("배터리 42%, 충전 중"); the chip itself
