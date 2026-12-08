@@ -3091,15 +3091,20 @@ Item {
                                 required property var modelData
                                 objectName: "audioOutput_" + modelData.id
                                 text: modelData.name || "출력 장치 " + modelData.id
+                                readonly property var liveNode: controls.outputChoiceNode(modelData)
                                 current: controls.nativeOutputSelection
-                                    ? !!controls.outputChoiceNode(modelData) && controls.outputChoiceNode(modelData) === controls.outputState.sink
+                                    ? !!liveNode && liveNode === controls.outputState.sink
                                     : modelData.id === controls.activeSinkId
                                 enabled: !controls.sinkSelectionBusy
                                     && (controls.nativeOutputSelection || modelData.revision !== undefined
-                                        ? !!controls.outputChoiceNode(modelData) : true)
-                                status: current ? "사용 중" : ""
+                                        ? !!liveNode : true)
+                                status: current ? "사용 중" : liveNode && controls.sinkSelectionBusy
+                                    && liveNode === controls.outputState.pendingSink ? "전환 중…" : ""
+                                Accessible.role: Accessible.RadioButton
+                                Accessible.checkable: true
+                                Accessible.checked: current
                                 onClicked: {
-                                    if (controls.sinkSelectionBusy) return;
+                                    if (!outputPicker.expanded || controls.sinkSelectionBusy) return;
                                     const id = modelData.id;
                                     if (activeFocus) outputPicker.forceActiveFocus(focusReason);
                                     // A vanished native provider must not turn a stale row into a CLI write.
