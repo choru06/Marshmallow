@@ -110,6 +110,45 @@ test("removed, capture and disconnected nodes reject all writes; a live playback
     assert.equal(f.stream.audio.volume, 0.5);
     assert.equal(f.capture.audio.muted, false);
 });
+test("quick output choice can retry after a failed preference write", () => {
+    const qml = fs.readFileSync(path.join(__dirname, "../companion-shell/VolumeState.qml"), "utf8");
+    const names = ["requestSound", "finishSinkSelection", "observeSinkSelection", "selectOutputNode"];
+    const functions = names.map(name => {
+        const start = qml.indexOf("    function " + name + "(");
+        const end = qml.indexOf("\n    }", start);
+        assert.ok(start >= 0 && end > start);
+        return qml.slice(start, end + 6);
+    });
+    const speaker = node(101), headset = node(102);
+    const Pipewire = {};
+    Object.defineProperty(Pipewire, "preferredDefaultAudioSink", {
+        configurable: true,
+        set() { throw Error("provider rejected the write"); }
+    });
+    const timer = {running: false, restart() { this.running = true; }, stop() { this.running = false; }};
+    const state = {Pipewire, sink: speaker, sinkReady: true, outputSelectionAvailable: true,
+        outputNodes: [speaker, headset], sinkSelectionBusy: false, pendingSink: null,
+        sinkSelectionMessage: "", sinkSelectionDeadline: timer};
+    Object.assign(state, new Function("state", "with (state) {\n" + functions.join("\n")
+        + "\nreturn {" + names.join(",") + "}; }")(state));
+    assert.equal(state.selectOutputNode(headset), false);
+    assert.equal(state.sinkSelectionBusy, false);
+    assert.equal(state.pendingSink, null);
+    assert.equal(timer.running, false);
+    assert.match(state.sinkSelectionMessage, /실패/);
+
+    Object.defineProperty(Pipewire, "preferredDefaultAudioSink", {value: null, writable: true});
+    assert.equal(state.selectOutputNode(headset), true);
+    assert.equal(Pipewire.preferredDefaultAudioSink, headset);
+    assert.equal(state.requestSound("volume", "80"), null);
+    assert.equal(speaker.audio.volume, 0.5);
+    state.sink = headset;
+    state.observeSinkSelection();
+    assert.equal(state.sinkSelectionBusy, false);
+    assert.equal(state.sinkSelectionMessage, "");
+    assert.equal(state.requestSound("volume", "80").node, headset);
+});
+
 test("deadline uses the latest observed default rather than reporting an already completed change as failure", () => {
     const f = fixture();
     assert.ok(f.state.select(true, f.headset));
