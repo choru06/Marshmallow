@@ -70,6 +70,21 @@ Item {
         when: windowShown
         property var launcher: null
 
+        function test_unused_file_helpers_are_not_constructed() {
+            compare(launcher.recentRequest, null);
+            compare(launcher.trashRequest, null);
+            verify(!launcher.recentSearchBusy);
+            const field = findChild(launcher, "appSearch");
+            verify(field !== null);
+            field.text = "firefox";
+            compare(launcher.recentRequest, null);
+            field.text = "휴지통";
+            compare(launcher.trashRequest, null);
+            verify(launcher.openTrash());
+            verify(launcher.trashRequest !== null);
+            compare(launcher.recentRequest, null);
+        }
+
         function catalog() {
             const result = [];
             for (let i = 0; i < 40; ++i)

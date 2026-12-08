@@ -515,7 +515,12 @@ ColumnLayout {
     property int recentGeneration: 0
     property bool recentLoaded: false
     property bool recentFailed: false
-    readonly property bool recentSearchBusy: recentDelay.running || recentRequest.running
+    property var recentRequest: null
+    readonly property bool recentSearchBusy: recentDelay.running || !!(recentRequest && recentRequest.running)
+    function ensureRecentRequest() {
+        if (!recentRequest) recentRequest = recentRequestComponent.createObject(library);
+        return recentRequest;
+    }
     property var openRecentUri: uri => Qt.openUrlExternally(uri)
 
     function resetRecentSearch() {
@@ -534,11 +539,16 @@ ColumnLayout {
         }
         if (search.inputMethodComposing) return;
         recentMessage = "최근 파일을 찾는 중…";
-        if (!recentRequest.running) recentDelay.restart();
+        if (!recentRequest || !recentRequest.running) recentDelay.restart();
     }
     function startRecentSearch() {
         if (recentQuery === null || !recentQuery || stateModel.page !== "apps"
-                || search.inputMethodComposing || recentRequest.running) return false;
+                || search.inputMethodComposing || (recentRequest && recentRequest.running)) return false;
+        if (!ensureRecentRequest()) {
+            recentFailed = true;
+            recentMessage = "검색을 시작하지 못했습니다. 다시 검색하세요.";
+            return false;
+        }
         recentRequest.generation = recentGeneration;
         recentRequest.kind = "search";
         if (recentRequest.start(["python3", "-B", Quickshell.shellPath("recent_files.py"), "search", recentQuery]))
@@ -550,6 +560,11 @@ ColumnLayout {
     function selectRecent(row, generation) {
         if (!recentSearching || stateModel.page !== "apps" || generation !== recentGeneration
                 || recentSearchBusy || search.inputMethodComposing || !recentRows.includes(row)) return false;
+        if (!ensureRecentRequest()) {
+            recentFailed = true;
+            recentMessage = "열기 요청을 시작하지 못했습니다. 다시 검색하세요.";
+            return false;
+        }
         recentRequest.generation = recentGeneration;
         recentRequest.kind = "resolve";
         recentFailed = false;
@@ -565,43 +580,47 @@ ColumnLayout {
         interval: 350
         onTriggered: library.startRecentSearch()
     }
-    BridgeProcess {
-        id: recentRequest
-        objectName: "launcherRecentRequest"
-        timeoutMs: 5000
-        property int generation: -1
-        property string kind: ""
-        onFinished: result => {
-            if (!library.recentSearching || library.stateModel.page !== "apps") return;
-            if (generation !== library.recentGeneration) {
-                if (library.recentQuery && !search.inputMethodComposing) recentDelay.restart();
-                return;
-            }
-            if (!result.ok || !result.value) {
-                library.recentFailed = true;
-                library.recentMessage = result.message || "최근 파일을 확인하지 못했습니다. 다시 검색하세요.";
-                return;
-            }
-            if (kind === "search") {
-                if (!Logic.validRecentRows(result.value.rows)) {
-                    library.recentFailed = true;
-                    library.recentMessage = "최근 파일 기록을 확인하지 못했습니다. 다시 검색하세요.";
+    Component {
+        id: recentRequestComponent
+        BridgeProcess {
+            id: recentRequestTransport
+            objectName: "launcherRecentRequest"
+            timeoutMs: 5000
+            property int generation: -1
+            property string kind: ""
+            onFinished: result => {
+                if (!library.recentSearching || library.stateModel.page !== "apps") return;
+                if (generation !== library.recentGeneration) {
+                    if (library.recentQuery && !search.inputMethodComposing) recentDelay.restart();
                     return;
                 }
-                library.recentRows = result.value.rows;
-                library.recentLoaded = true;
-                library.recentMessage = library.recentRows.length === 20 ? "최근 파일 · 최대 20개 표시"
-                    : "최근 파일 · " + library.recentRows.length + "개";
-            } else if (kind === "resolve") {
-                if (!Logic.validRecentUri(result.value.uri) || !library.openRecentUri(result.value.uri)) {
+                if (!result.ok || !result.value) {
                     library.recentFailed = true;
-                    library.recentMessage = "파일을 열지 못했습니다. 다시 검색하세요.";
+                    library.recentMessage = result.message || "최근 파일을 확인하지 못했습니다. 다시 검색하세요.";
                     return;
                 }
-                library.stateModel.page = "";
+                if (kind === "search") {
+                    if (!Logic.validRecentRows(result.value.rows)) {
+                        library.recentFailed = true;
+                        library.recentMessage = "최근 파일 기록을 확인하지 못했습니다. 다시 검색하세요.";
+                        return;
+                    }
+                    library.recentRows = result.value.rows;
+                    library.recentLoaded = true;
+                    library.recentMessage = library.recentRows.length === 20 ? "최근 파일 · 최대 20개 표시"
+                        : "최근 파일 · " + library.recentRows.length + "개";
+                } else if (kind === "resolve") {
+                    if (!Logic.validRecentUri(result.value.uri) || !library.openRecentUri(result.value.uri)) {
+                        library.recentFailed = true;
+                        library.recentMessage = "파일을 열지 못했습니다. 다시 검색하세요.";
+                        return;
+                    }
+                    library.stateModel.page = "";
+                }
             }
         }
     }
+    property var trashRequest: null
     property bool trashPending: false
     property string trashMessage: ""
     readonly property bool trashQuery: !settingsSearching && Logic.isTrashQuery(search.text)
@@ -621,27 +640,31 @@ ColumnLayout {
         }
     }
     function openTrash() {
-        if (!trashQuery || trashRequest.running || stateModel.page !== "apps") return false;
+        if (!trashQuery || (trashRequest && trashRequest.running) || stateModel.page !== "apps") return false;
+        if (!trashRequest) trashRequest = trashRequestComponent.createObject(library);
         trashPending = true;
         trashMessage = qsTr("휴지통을 여는 중입니다.");
-        if (!trashRequest.start(["python3","-B",Quickshell.shellPath("bridge.py"),"open-trash"])) {
+        if (!trashRequest || !trashRequest.start(["python3","-B",Quickshell.shellPath("bridge.py"),"open-trash"])) {
             trashPending = false;
             trashMessage = qsTr("휴지통 열기 요청에 실패했습니다. 다시 시도하세요.");
             return false;
         }
         return true;
     }
-    BridgeProcess {
-        id: trashRequest
-        objectName: "trashRequest"
-        timeoutMs: 8000
-        onFinished: result => {
-            if (!library.trashPending || !library.trashQuery || library.stateModel.page !== "apps") return;
-            library.trashPending = false;
-            if (result.ok && result.value && result.value.requested === true) {
-                library.stateModel.page = "";
-            } else {
-                library.trashMessage = qsTr("휴지통을 열지 못했습니다. 파일 관리자에서 확인하거나 다시 시도하세요.");
+    Component {
+        id: trashRequestComponent
+        BridgeProcess {
+            id: trashRequestTransport
+            objectName: "trashRequest"
+            timeoutMs: 8000
+            onFinished: result => {
+                if (!library.trashPending || !library.trashQuery || library.stateModel.page !== "apps") return;
+                library.trashPending = false;
+                if (result.ok && result.value && result.value.requested === true) {
+                    library.stateModel.page = "";
+                } else {
+                    library.trashMessage = qsTr("휴지통을 열지 못했습니다. 파일 관리자에서 확인하거나 다시 시도하세요.");
+                }
             }
         }
     }
