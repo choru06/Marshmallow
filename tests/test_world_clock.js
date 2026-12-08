@@ -199,4 +199,10 @@ test("world-clock rows reuse bounded UTC transition windows across ticks and yea
     assert.equal(fresh.offsetAt("london", edge), 60);
     assert.equal(fresh.offsetAt("london", Infinity), null);
     assert.equal(fresh.dstActive(new String("eu"), 0, Date.UTC(2026, 5, 1)), false);
+    assert.equal(fresh.dstActive(Symbol("eu"), 0, Date.UTC(2026, 5, 1)), false);
+    for (let base=0; base<32; base++)
+        fresh.dstActive("us", base, Date.UTC(2026, 5, 1));
+    assert.ok(vm.runInContext("dstTransitionCache.size", fresh) <= 16);
+    assert.equal(fresh.offsetAt("london", edge-1), 0);
+    assert.equal(fresh.offsetAt("london", edge), 60);
 });
