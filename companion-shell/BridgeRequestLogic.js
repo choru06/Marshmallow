@@ -14,14 +14,17 @@ function copyLaunch(command, environment) {
         if (typeof arg !== "string" || (i === 0 && !arg) || arg.includes("\0")) return null;
         args.push(arg);
     }
-    const entries = [];
+    const copiedEnvironment = {};
     for (const name of Object.keys(environment)) {
         const value = environment[name];
         // POSIX names must be nonempty, without '=' or NUL. Quickshell also
         // supports null to remove a variable; empty strings are distinct.
         if (!name || name.includes("=") || name.includes("\0")
                 || (value !== null && (typeof value !== "string" || value.includes("\0")))) return null;
-        entries.push([name, value]);
+        // Define an own key even when a literal environment name is __proto__.
+        Object.defineProperty(copiedEnvironment, name, {
+            value: value, enumerable: true, configurable: true, writable: true
+        });
     }
-    return {command: args, environment: Object.fromEntries(entries)};
+    return {command: args, environment: copiedEnvironment};
 }
