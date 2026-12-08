@@ -68,7 +68,7 @@ class VideoQmlTests(unittest.TestCase):
                 click('videoPlayPause')
                 self.assertFalse(player.property('playing'))
                 srt = Path(tmp) / 'clip.srt'
-                srt.write_text('1\n00:00:00,000 --> 00:00:04,000\n한글 <b>평문</b>\n', encoding='utf-8')
+                srt.write_text('1\n00:00:00,000 --> 00:00:04,000\n한글 <b>평문</b>\n\n2\n00:00:02,000 --> 00:00:03,000\n겹치는 자막\n', encoding='utf-8')
                 result = host.openSubtitles(QUrl.fromLocalFile(str(srt)))
                 self.assertTrue(result['ok'], result)
                 # Exercise the same rendered text binding with the validated host result.
@@ -76,6 +76,9 @@ class VideoQmlTests(unittest.TestCase):
                 window.setProperty('subtitleRevision', window.property('subtitleRevision') + 1)
                 QTest.qWait(50)
                 self.assertEqual(item('videoExternalSubtitle').property('text'), '한글 <b>평문</b>')
+                player.setProperty('position', 2200)
+                QTest.qWait(100)
+                self.assertEqual(item('videoExternalSubtitle').property('text'), '한글 <b>평문</b>\n겹치는 자막')
                 click('videoReview')
                 click('videoDelayLater')
                 self.assertEqual(window.property('subtitleDelay'), 500)

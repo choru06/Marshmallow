@@ -583,13 +583,16 @@ MallowWindow {
                     anchors.bottom: parent.bottom
                     anchors.bottomMargin: 12
                     width: Math.min(parent.width - 20, subtitle.implicitWidth + 24)
-                    height: subtitle.implicitHeight + 12
+                    height: Math.max(0, Math.min(parent.height - 24, subtitle.implicitHeight + 12))
+                    clip: true
                     radius: 6
                     color: "#D9000000"
                     visible: root.loaded && root.subtitleName.length > 0 && subtitle.text.length > 0
                     Text {
                         id: subtitle
                         objectName: "videoExternalSubtitle"
+                        maximumLineCount: Math.max(1, Math.floor((screen.height - 36) / (font.pixelSize * 1.25)))
+                        elide: Text.ElideRight
                         anchors.fill: parent
                         anchors.margins: 6
                         horizontalAlignment: Text.AlignHCenter

@@ -1,5 +1,6 @@
 """Bounded local video queue and plain-text SubRip parsing, without Qt."""
 from bisect import bisect_right
+from itertools import groupby
 from pathlib import Path
 import os
 import re
@@ -8,7 +9,12 @@ import stat
 MAX_QUEUE = 128
 MAX_SUBTITLE_BYTES = 2 * 1024 * 1024
 MAX_CUES = 5000
+MAX_ACTIVE_CUES = 4
 VIDEO_SUFFIXES = frozenset({'.mp4', '.m4v', '.mkv', '.webm', '.mov', '.avi', '.mpeg', '.mpg'})
+
+
+def identity(info):
+    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
 
 
 def regular(path, suffixes):
@@ -18,7 +24,7 @@ def regular(path, suffixes):
     info = path.lstat()
     if not stat.S_ISREG(info.st_mode):
         raise ValueError('file-type')
-    return path, (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
+    return path, identity(info)
 
 
 class VideoQueue:
@@ -89,29 +95,49 @@ class Subtitles:
             if end <= start or not body.strip() or len(body) > 1000:
                 raise ValueError('subtitle-format')
             self.cues.append((start, end, body))
-        self.cues.sort()
-        if any(a[1] > b[0] for a, b in zip(self.cues, self.cues[1:])):
-            raise ValueError('subtitle-overlap')
-        self.starts = [cue[0] for cue in self.cues]
+        # Build a bounded interval index once. End boundaries are exclusive;
+        # simultaneous starts retain the original file order.
+        self.cues.sort(key=lambda cue: cue[0])
+        edges = sorted((time, kind, index) for index, (start, end, _) in enumerate(self.cues)
+                       for time, kind in ((start, 1), (end, 0)))
+        self.starts = []
+        self.active = []
+        active = set()
+        for time, changes in groupby(edges, key=lambda edge: edge[0]):
+            for _, kind, index in changes:
+                if kind:
+                    active.add(index)
+                else:
+                    active.remove(index)
+            if len(active) > MAX_ACTIVE_CUES:
+                raise ValueError('subtitle-overlap-limit')
+            self.starts.append(time)
+            self.active.append(tuple(sorted(active)))
 
     def at(self, position):
         i = bisect_right(self.starts, position) - 1
-        if i >= 0 and position < self.cues[i][1]:
-            return self.cues[i][2]
-        return ''
+        if i < 0:
+            return ''
+        return '\n'.join(self.cues[index][2] for index in self.active[i])
 
 
 def load_subtitles(value):
-    path, identity = regular(value, {'.srt'})
-    if identity[2] > MAX_SUBTITLE_BYTES:
+    path, expected = regular(value, {'.srt'})
+    if expected[2] > MAX_SUBTITLE_BYTES:
         raise ValueError('subtitle-limit')
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
-    with os.fdopen(fd, 'rb') as stream:
-        info = os.fstat(stream.fileno())
-        if (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns) != identity or not stat.S_ISREG(info.st_mode):
+    pinned = os.open(path, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        info = os.fstat(pinned)
+        if not stat.S_ISREG(info.st_mode) or identity(info) != expected:
             raise ValueError('changed-file')
-        raw = stream.read(MAX_SUBTITLE_BYTES + 1)
-        after = os.fstat(stream.fileno())
-        if (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns) != identity:
-            raise ValueError('changed-file')
+        fd = os.open(f'/proc/self/fd/{pinned}', os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+        with os.fdopen(fd, 'rb') as stream:
+            if identity(os.fstat(stream.fileno())) != expected:
+                raise ValueError('changed-file')
+            raw = stream.read(expected[2] + 1)
+            if (len(raw) != expected[2] or identity(os.fstat(stream.fileno())) != expected
+                    or identity(path.lstat()) != expected):
+                raise ValueError('changed-file')
+    finally:
+        os.close(pinned)
     return Subtitles(raw)

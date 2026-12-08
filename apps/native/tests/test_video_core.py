@@ -59,8 +59,8 @@ class VideoTests(unittest.TestCase):
         self.assertEqual(subs.at(3000), '둘째')
         self.assertEqual(subs.at(4000), '')
 
-    def test_subtitle_invalid_and_overlap(self):
-        for raw in (b'\xff', b'1\n00:00:02,000 --> 00:00:01,000\nx', b'1\n00:00:00,000 --> 00:00:02,000\nx\n\n2\n00:00:01,000 --> 00:00:03,000\ny', b''):
+    def test_subtitle_invalid(self):
+        for raw in (b'\xff', b'1\n00:00:02,000 --> 00:00:01,000\nx', b''):
             with self.assertRaises(ValueError):
                 Subtitles(raw)
         with patch('apps.native.video_core.MAX_SUBTITLE_BYTES', 2):

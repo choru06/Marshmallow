@@ -32,7 +32,7 @@ class VideoHost(AppHost):
                     'queue-limit': '재생 목록은 최대 128개입니다.',
                     'changed-file': '파일이 변경되었습니다. 목록에서 제거한 뒤 다시 추가하세요.',
                     'subtitle-limit': '자막은 2 MiB, 5000개 구간까지 지원합니다.',
-                    'subtitle-overlap': '시간이 겹치는 외부 자막은 지원하지 않습니다.',
+                    'subtitle-overlap-limit': '동시에 표시할 외부 자막은 최대 4개입니다.',
                     'subtitle-format': 'UTF-8 SRT 자막 형식을 확인하세요.'}
         return {'ok': False, 'error': messages.get(str(error), '파일을 읽지 못했습니다. 경로와 형식을 확인하세요.')}
 
