@@ -126,6 +126,47 @@ class TaskStore:
             if self.db.execute('DELETE FROM tasks WHERE id=? AND revision=?', (task_id, revision)).rowcount != 1:
                 raise ValueError('conflict')
 
+    def reschedule(self, expected, planned):
+        planned = civil(planned) if planned else ''
+        if not 0 < len(expected) <= MAX_TASKS:
+            raise ValueError('invalid-content')
+        seen = set()
+        with self.transaction():
+            for task_id, revision in expected:
+                identity(task_id, revision)
+                if task_id in seen:
+                    raise ValueError('invalid-content')
+                seen.add(task_id)
+                row = self.db.execute('SELECT planned,done FROM tasks WHERE id=? AND revision=?',
+                                      (task_id, revision)).fetchone()
+                if row is None or row['done']:
+                    raise ValueError('conflict')
+                if row['planned'] != planned:
+                    self.db.execute('UPDATE tasks SET planned=?,revision=revision+1 WHERE id=? AND revision=?',
+                                    (planned, task_id, revision))
+        return len(seen)
+
+    def quick_add(self, title, project='', planned=''):
+        return self.save('', 0, title, project, planned, '', '')
+
+    def toggle_item(self, task_id, revision, index):
+        identity(task_id, revision)
+        if type(index) is not int or index < 0:
+            raise ValueError('invalid-checklist')
+        with self.transaction():
+            row = self.db.execute('SELECT checklist FROM tasks WHERE id=? AND revision=?',
+                                  (task_id, revision)).fetchone()
+            if row is None:
+                raise ValueError('conflict')
+            items = checklist_items(row['checklist'])
+            if index >= len(items):
+                raise ValueError('invalid-checklist')
+            items[index]['done'] = not items[index]['done']
+            value = '\n'.join('- [' + ('x' if item['done'] else ' ') + '] ' + item['title'] for item in items)
+            self.db.execute('UPDATE tasks SET checklist=?,revision=revision+1 WHERE id=? AND revision=?',
+                            (value, task_id, revision))
+        return True
+
     def view(self, today, mode, project='', query=''):
         today = civil(today)
         if mode not in ('inbox', 'today', 'upcoming', 'projects', 'done', 'all'):
@@ -155,10 +196,12 @@ class TaskStore:
                 counts[group] += 1
             if mode not in groups or (mode == 'projects' and project and project != row['project']):
                 continue
-            key = search_key(' '.join(row[k] for k in ('title', 'project', 'details', 'checklist')))
-            if not all(term in key for term in terms):
-                continue
+            if terms:
+                key = search_key(' '.join(row[k] for k in ('title', 'project', 'details', 'checklist')))
+                if not all(term in key for term in terms):
+                    continue
             items = checklist_items(row['checklist'])
+            row['items'] = items
             row['checked'] = sum(item['done'] for item in items)
             row['total'] = len(items)
             visible.append(row)

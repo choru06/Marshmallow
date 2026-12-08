@@ -119,6 +119,13 @@ Dialog {
                 MallowButton {
                     theme: panel.theme
                     Layout.fillWidth: true
+                    text: qsTr("내일")
+                    enabled: !panel.composing
+                    onClicked: dateField.text = panel.host.taskDateOffset(1)
+                }
+                MallowButton {
+                    theme: panel.theme
+                    Layout.fillWidth: true
                     text: qsTr("날짜 없음")
                     enabled: !panel.composing
                     onClicked: dateField.clear()

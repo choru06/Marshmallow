@@ -1,5 +1,5 @@
 """Qt adapter for the independent task planner."""
-from datetime import date
+from datetime import date, timedelta
 import sqlite3
 from PySide6.QtCore import Property, Slot
 from .host import AppHost
@@ -52,6 +52,26 @@ class TasksHost(AppHost):
     @Slot(str, 'QVariant', bool, result='QVariantMap')
     def completeTask(self, task_id, revision, done):
         return self._call('set_done', task_id, self._revision(revision), done)
+
+    @Slot(int, result=str)
+    def taskDateOffset(self, days):
+        return (date.today() + timedelta(days=days)).isoformat() if 0 <= days <= 365 else ''
+
+    @Slot(str, str, str, result='QVariantMap')
+    def quickAddTask(self, title, project, planned):
+        return self._call('quick_add', title, project, planned)
+
+    @Slot('QVariantList', str, result='QVariantMap')
+    def rescheduleTasks(self, snapshots, planned):
+        try:
+            expected = [(row['id'], self._revision(row['revision'])) for row in snapshots]
+        except (KeyError, TypeError):
+            return {'ok': False, 'error': '선택한 항목을 확인하세요.'}
+        return self._call('reschedule', expected, planned)
+
+    @Slot(str, 'QVariant', int, result='QVariantMap')
+    def toggleTaskItem(self, task_id, revision, index):
+        return self._call('toggle_item', task_id, self._revision(revision), index)
 
     @Slot(str, 'QVariant', result='QVariantMap')
     def removeTask(self, task_id, revision):
