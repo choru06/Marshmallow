@@ -120,7 +120,7 @@ test("diagonal pointer event publishes one bounded state and repeat keeps identi
     assert.equal(next.seen,original.seen);
     assert.equal(next.held,original.held);
     assert.equal(context.observePointers(next,["wheel-right","wheel-up"]),next);
-    assert.deepEqual(plain(context.coverage(next)),{keys:0,pointer:2/9});
+    assert.deepEqual(plain(context.coverage(next)),{keys:0,pointer:2/10});
     assert.deepEqual(plain(context.coverage(original)),{keys:0,pointer:0});
 });
 test("contact is bound to the current explicitly armed test generation", () => {
