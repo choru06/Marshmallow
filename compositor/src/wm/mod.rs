@@ -6,6 +6,7 @@
 
 pub mod focus;
 pub mod geometry;
+pub mod magnet;
 pub mod stack;
 
 pub mod snap_assist;

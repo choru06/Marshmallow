@@ -32,6 +32,8 @@ default_bindings = true
 
 # Disable edge-drop snapping independently of keyboard shortcuts.
 drag_snap = true
+# Optional size-preserving magnetic window alignment (0 disables, 1..32 logical px).
+# window_magnet_distance = 12
 # Disable the short Overview thumbnail reveal for reduced motion.
 overview_animations = true
 # Optional: preview a suggested window immediately after snapping.
