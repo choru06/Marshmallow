@@ -13,10 +13,12 @@ Item {
         property string graphicsQuality: "balanced"
         property int glossStrength: 60
         property int textureStrength: 45
+        property bool reduceTransparency: false
     }
     Item {
         id: host
         anchors.fill: parent
+        LayoutMirroring.childrenInherit: true
         Shell.LevelBar {
             id: bar
             x: 20; y: 20; width: 400
@@ -38,6 +40,8 @@ Item {
             theme.graphicsQuality = "balanced";
             theme.glossStrength = 60;
             theme.textureStrength = 45;
+            theme.reduceTransparency = false;
+            host.LayoutMirroring.enabled = false;
             bar.adaptiveLabel = false;
             bar.width = 400;
             root.forceActiveFocus(Qt.OtherFocusReason);
@@ -87,6 +91,9 @@ Item {
             theme.highContrast = true;
             compare(fill.syrupFinish, false);
             theme.highContrast = false;
+            theme.reduceTransparency = true;
+            compare(fill.syrupFinish, false);
+            theme.reduceTransparency = false;
             theme.graphicsQuality = "simple";
             compare(fill.syrupFinish, false);
             theme.graphicsQuality = "balanced";
@@ -101,6 +108,43 @@ Item {
             compare(fill.syrupFinish, false);
             bar.level = 0;
             compare(fill.visible, false);
+            compare(writes.count, 0);
+        }
+        function test_mirrored_fill_and_input_agree() {
+            host.LayoutMirroring.enabled = true;
+            tryCompare(bar, "mirrored", true);
+            const fill = findChild(bar, "levelFill");
+            const grip = findChild(bar, "grip");
+            for (const amount of [0, 1, 50, 100]) {
+                bar.level = amount;
+                fuzzyCompare(fill.width, bar.width * amount / 100, 0.01);
+                fuzzyCompare(fill.x, bar.width - fill.width, 0.01);
+                if (grip.visible) fuzzyCompare(grip.x, fill.x + 9, 0.01);
+            }
+            bar.level = 30;
+            mouseClick(bar, 100, bar.height / 2);
+            compare(writes.count, 1);
+            compare(writes.signalArguments[0][0], 75);
+            host.LayoutMirroring.enabled = false;
+            tryCompare(bar, "mirrored", false);
+        }
+        function test_contact_owns_keyboard_wheel_and_direct_paint() {
+            const fill = findChild(bar, "levelFill");
+            bar.wheelRemainder = 0.5;
+            mousePress(bar, 280, bar.height / 2);
+            verify(bar.held);
+            compare(bar.wheelRemainder, 0);
+            const value = bar.value;
+            keyClick(Qt.Key_End);
+            keyClick(Qt.Key_Left);
+            bar.stepBy(1);
+            compare(bar.value, value);
+            compare(writes.count, 0);
+            fuzzyCompare(fill.width, bar.width * bar.position, 0.01);
+            bar.width = 360;
+            fuzzyCompare(fill.width, bar.width * bar.position, 0.01);
+            bar.cancelGesture();
+            mouseRelease(bar, 280, bar.height / 2);
             compare(writes.count, 0);
         }
         function test_interrupted_track_press_data() {
