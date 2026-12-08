@@ -214,3 +214,16 @@ test('shared preview content validation is independent of recent identity', () =
     assert.equal(validate({kind:'text',text:'plain',truncated:false},'pdf'),false);
     assert.equal(validate({kind:'unknown'},'unknown'),false);
 });
+
+test('normalized equal names retain recency and case-sensitive folders retain identity', () => {
+    const source = [
+        {id:'a',name:'Ｃａｆｅ́.txt',folder:'/Work'},
+        {id:'b',name:'CAFÉ.txt',folder:'/Work'},
+        {id:'c',name:'café.txt',folder:'/work'},
+        {id:'d',name:'Alpha.txt',folder:'/Work'}
+    ];
+    assert.deepEqual(ids(visibleRows(source,'','','name')), ['d','a','b','c']);
+    assert.deepEqual(ids(visibleRows(source,'','','folder')), ['d','a','b','c']);
+    assert.deepEqual(ids(visibleRows(source,'café','/Work','name','.txt')), ['a','b']);
+    assert.equal(visibleRows(source,'','','name')[1],source[0]);
+});

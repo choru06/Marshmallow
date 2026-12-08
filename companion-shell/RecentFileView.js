@@ -34,12 +34,22 @@ function visibleRows(rows, query, folder, sort, extension) {
     const result = rows.filter(row => {
         if (folder && row.folder !== folder) return false;
         if (extension && extensionOf(row.name) !== extension) return false;
+        if (!words.length) return true;
         const searchable = normalized(row.name + " " + row.folder);
         return words.every(word => searchable.includes(word));
     });
     // Stable sort preserves the provider's recency order for equal keys.
-    if (sort === "name") result.sort((a, b) => compareText(a.name, b.name));
-    else if (sort === "folder") result.sort((a, b) => comparePath(a.folder, b.folder) || compareText(a.name, b.name));
+    if (sort === "name" || sort === "folder") {
+        // Normalize each sort key once, not on every comparator invocation.
+        const byFolder = sort === "folder";
+        const keyed = result.map(row => ({
+            row, name: normalized(row.name), folder: byFolder ? normalized(row.folder) : ""
+        }));
+        const compareKey = (a, b) => a < b ? -1 : a > b ? 1 : 0;
+        keyed.sort((a, b) => (byFolder ? compareKey(a.folder, b.folder)
+            || compareKey(a.row.folder, b.row.folder) : 0) || compareKey(a.name, b.name));
+        return keyed.map(item => item.row);
+    }
     else if (metadataSort(sort) && validMetadataRows(result)) {
         const direction = sort.endsWith("-desc") ? -1 : 1;
         result.sort((a, b) => direction * (sort.startsWith("size-")

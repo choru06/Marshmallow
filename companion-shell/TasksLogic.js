@@ -111,8 +111,13 @@ function reopenCompleted(items, snapshot) {
 }
 
 function reopenConfirmed(items, snapshot) {
-    return Array.isArray(items) && Array.isArray(snapshot) && snapshot.length > 0
-        && snapshot.every(target => target && items.some(item => item.id === target.id && item.done === false));
+    if (!Array.isArray(items) || !Array.isArray(snapshot) || !snapshot.length) return false;
+    const reopened = new Set();
+    items.forEach(item => {
+        // Strict equality in the original predicate never matched NaN.
+        if (item.done === false && item.id === item.id) reopened.add(item.id);
+    });
+    return snapshot.every(target => target && reopened.has(target.id));
 }
 
 // Undo follows the original next surviving neighbour, then the preceding

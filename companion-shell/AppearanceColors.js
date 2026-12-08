@@ -14,8 +14,7 @@ function channels(value) {
     var text = normalizeHex(String(value));
     return text ? [parseInt(text.slice(1, 3), 16), parseInt(text.slice(3, 5), 16), parseInt(text.slice(5, 7), 16)] : null;
 }
-function luminance(value) {
-    var rgb = channels(value);
+function luminanceChannels(rgb) {
     if (!rgb) return 0;
     var linear = rgb.map(function (channel) {
         var s = channel / 255;
@@ -23,11 +22,24 @@ function luminance(value) {
     });
     return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2];
 }
+function luminance(value) { return luminanceChannels(channels(value)); }
 function contrast(first, second) {
-    if (!channels(first) || !channels(second)) return 1;
-    var a = luminance(first), b = luminance(second);
-    return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+    var a = channels(first), b = channels(second);
+    if (!a || !b) return 1;
+    var x = luminanceChannels(a), y = luminanceChannels(b);
+    return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
 }
 function minimumContrast(color, surfaces) {
-    return Math.min.apply(null, surfaces.map(function (surface) { return contrast(color, surface); }));
+    // Empty surfaces historically return Infinity, including invalid colors.
+    var foreground = channels(color), light = luminanceChannels(foreground);
+    var minimum = Infinity;
+    for (var i = 0; i < surfaces.length; ++i) {
+        if (!(i in surfaces)) { minimum = NaN; continue; }
+        var background = channels(surfaces[i]);
+        var other = luminanceChannels(background);
+        var ratio = foreground && background
+            ? (Math.max(light, other) + 0.05) / (Math.min(light, other) + 0.05) : 1;
+        minimum = Math.min(minimum, ratio);
+    }
+    return minimum;
 }

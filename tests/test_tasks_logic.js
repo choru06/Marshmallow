@@ -146,3 +146,12 @@ test("undo uses surviving neighbours rather than an obsolete numeric position", 
     assert.equal(logic.restoreIndex(items("x"),{index:-1}),0);
     assert.equal(logic.restoreIndex(items("x"),{}),1);
 });
+
+test("reopen confirmation uses exact unfinished IDs, including duplicate and sparse inputs", () => {
+    const items = [{id:"a",done:true},{id:"a",done:false},{id:1,done:false},{id:NaN,done:false}];
+    assert.equal(logic.reopenConfirmed(items,[{id:"a"},{id:1},{id:"a"}]),true);
+    assert.equal(logic.reopenConfirmed(items,[{id:"1"}]),false);
+    assert.equal(logic.reopenConfirmed(items,[{id:NaN}]),false);
+    assert.equal(logic.reopenConfirmed(items,[null]),false);
+    assert.equal(logic.reopenConfirmed([,{id:"a",done:false}],[{id:"a"}]),true);
+});
