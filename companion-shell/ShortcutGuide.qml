@@ -10,6 +10,7 @@ Item {
     id: guide
     required property var stateModel
     readonly property var theme: stateModel.theme
+    readonly property bool mirroredLayout: LayoutMirroring.enabled
     readonly property var groups: Catalog.visibleGroups({
         standalone: stateModel.standaloneMode !== false,
         profileShortcuts: stateModel.profileShortcuts === true,
@@ -127,13 +128,13 @@ Item {
                                 id: row
                                 required property var modelData
                                 required property int index
-                                readonly property real inner: width - 32
+                                readonly property real inner: Math.max(0, width - 32)
                                 // Natural width of the key caps on one line.
                                 readonly property real keysNatural: {
                                     let total = 0;
                                     for (let i = 0; i < chords.count; i++) {
                                         const chord = chords.itemAt(i);
-                                        if (chord) total += chord.implicitWidth + (i > 0 ? keys.spacing : 0);
+                                        if (chord) total += chord.naturalWidth + (i > 0 ? keys.spacing : 0);
                                     }
                                     return total;
                                 }
@@ -170,7 +171,7 @@ Item {
                                 }
                                 Text {
                                     id: label
-                                    x: 16
+                                    x: !row.stacked && guide.mirroredLayout ? 16 + keys.width + 16 : 16
                                     y: row.stacked ? 10 : (row.height - height) / 2
                                     width: row.stacked ? row.inner : Math.max(0, row.inner - keys.width - 16)
                                     text: row.modelData.label
@@ -184,22 +185,33 @@ Item {
                                 Flow {
                                     id: keys
                                     objectName: "shortcutKeys"
-                                    x: row.stacked ? 16 : 16 + row.inner - width
+                                    x: row.stacked || guide.mirroredLayout ? 16 : 16 + row.inner - width
                                     y: row.stacked ? label.y + label.height + 8 : (row.height - height) / 2
                                     width: Math.min(row.inner, row.keysNatural)
                                     spacing: 6
+                                    layoutDirection: guide.mirroredLayout ? Qt.RightToLeft : Qt.LeftToRight
                                     Accessible.ignored: true
                                     Repeater {
                                         id: chords
                                         model: row.modelData.keys
-                                        Row {
+                                        Flow {
                                             id: chord
+                                            objectName: "shortcutChord"
+                                            width: Math.min(row.inner, naturalWidth)
+                                            readonly property real naturalWidth: {
+                                                let total = alternative.visible ? alternative.implicitWidth + spacing : 0;
+                                                for (let i = 0; i < caps.count; i++) {
+                                                    const item = caps.itemAt(i);
+                                                    if (item) total += item.naturalWidth + (i > 0 ? spacing : 0);
+                                                }
+                                                return total;
+                                            }
                                             required property var modelData
                                             required property int index
                                             spacing: 4
                                             Text {
+                                                id: alternative
                                                 visible: chord.index > 0
-                                                anchors.verticalCenter: parent.verticalCenter
                                                 text: "또는"
                                                 color: guide.theme.secondary
                                                 font.family: guide.theme.fontFamily
@@ -207,13 +219,16 @@ Item {
                                                 font.pixelSize: guide.theme.typeScale.caption
                                             }
                                             Repeater {
+                                                id: caps
                                                 model: chord.modelData
                                                 Row {
                                                     id: cap
                                                     required property string modelData
                                                     required property int index
                                                     spacing: 4
+                                                    readonly property real naturalWidth: Math.max(keyFace.height, capText.implicitWidth + 16) + (plus.visible ? plus.implicitWidth + spacing : 0)
                                                     Text {
+                                                        id: plus
                                                         visible: cap.index > 0
                                                         anchors.verticalCenter: parent.verticalCenter
                                                         text: "+"
@@ -223,22 +238,32 @@ Item {
                                                     }
                                                     // A key cap: the stroke shows below the face like a key's edge.
                                                     Rectangle {
+                                                        id: keyFace
                                                         objectName: "shortcutKeyCap"
-                                                        width: Math.max(height, capText.implicitWidth + 16)
+                                                        width: Math.max(0, Math.min(Math.max(height, capText.implicitWidth + 16), chord.width - (plus.visible ? plus.implicitWidth + cap.spacing : 0)))
                                                         height: capText.implicitHeight + 10
-                                                        radius: 8
+                                                        radius: Math.min(8, width / 2, height / 2)
                                                         color: guide.theme.stroke
                                                         Rectangle {
                                                             anchors.fill: parent
                                                             anchors.bottomMargin: 2
                                                             radius: parent.radius
                                                             color: guide.theme.tint
+                                                            gradient: guide.theme.highContrast === true || guide.theme.reduceTransparency === true || (guide.theme.effectiveGraphicsQuality || guide.theme.graphicsQuality) === "simple" ? null : sugarFinish
+                                                            Gradient {
+                                                                id: sugarFinish
+                                                                GradientStop { position: 0; color: Qt.tint(guide.theme.tint, Qt.rgba(1,1,1,0.10)) }
+                                                                GradientStop { position: 1; color: guide.theme.tint }
+                                                            }
                                                         }
                                                         Text {
                                                             id: capText
                                                             anchors.centerIn: parent
                                                             anchors.verticalCenterOffset: -1
                                                             text: cap.modelData
+                                                            width: Math.max(0, keyFace.width - 8)
+                                                            horizontalAlignment: Text.AlignHCenter
+                                                            elide: Text.ElideRight
                                                             color: guide.theme.ink
                                                             font.family: guide.theme.fontFamily
                                                             font.variableAxes: guide.theme.fontAxes(Font.Bold)
