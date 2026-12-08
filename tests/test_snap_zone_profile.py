@@ -7,6 +7,8 @@ import sys
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
+import stat
 
 spec = importlib.util.spec_from_file_location("snap_zone_profile", Path(__file__).resolve().parents[1] / "companion-shell" / "snap_zone_profile.py")
 profile = importlib.util.module_from_spec(spec)
@@ -117,6 +119,102 @@ class ZoneProfileTests(unittest.TestCase):
             with self.assertRaises(OSError):
                 profile.read(path)
             self.assertEqual(target.read_text(), "private")
+
+    def test_save_syncs_directory_after_atomic_publication(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "profile.toml"
+            rows = [{"name": "main", "bounds": [0, 0, 7000, 10000]}]
+            events = []
+            fsync, replace = os.fsync, os.replace
+
+            def sync(fd):
+                events.append("directory" if stat.S_ISDIR(os.fstat(fd).st_mode) else "file")
+                fsync(fd)
+
+            def publish(source, target):
+                events.append("replace")
+                replace(source, target)
+
+            with patch.object(os, "fsync", side_effect=sync), patch.object(os, "replace", side_effect=publish):
+                _, revision = profile.save(path, rows, "missing")
+            self.assertEqual(events, ["file", "replace", "directory"])
+            self.assertEqual(profile.read(path), (rows, revision))
+
+    def test_save_preserves_external_change_during_staging(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "profile.toml"
+            rows = [{"name": "main", "bounds": [0, 0, 7000, 10000]}]
+            other = [{"name": "other", "bounds": [0, 0, 5000, 10000]}]
+            _, revision = profile.save(path, rows, "missing")
+            fsync = os.fsync
+
+            def sync(fd):
+                fsync(fd)
+                if stat.S_ISREG(os.fstat(fd).st_mode):
+                    path.write_bytes(profile.encode(other))
+
+            with patch.object(os, "fsync", side_effect=sync):
+                with self.assertRaisesRegex(ValueError, "conflict"):
+                    profile.save(path, [], revision)
+            self.assertEqual(path.read_bytes(), profile.encode(other))
+            self.assertEqual(list(Path(root).glob(".snap-zones-*")), [])
+
+    def test_lock_must_be_private_single_link_and_not_replaced(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "profile.toml"
+            lock = path.with_suffix(".lock")
+            lock.touch(mode=0o600)
+            lock.chmod(0o644)
+            with self.assertRaisesRegex(ValueError, "invalid profile lock"):
+                profile.save(path, [], "missing")
+            lock.chmod(0o600)
+            alias = lock.with_name("alias")
+            os.link(lock, alias)
+            with self.assertRaisesRegex(ValueError, "invalid profile lock"):
+                profile.save(path, [], "missing")
+            alias.unlink()
+            fsync = os.fsync
+
+            def sync(fd):
+                fsync(fd)
+                if stat.S_ISREG(os.fstat(fd).st_mode):
+                    replacement = lock.with_name("replacement")
+                    replacement.touch(mode=0o600)
+                    os.replace(replacement, lock)
+
+            with patch.object(os, "fsync", side_effect=sync):
+                with self.assertRaisesRegex(ValueError, "invalid profile lock"):
+                    profile.save(path, [], "missing")
+            self.assertFalse(path.exists())
+            self.assertEqual(list(Path(root).glob(".snap-zones-*")), [])
+
+    def test_sync_failure_is_not_reported_as_success(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "profile.toml"
+            rows = [{"name": "main", "bounds": [0, 0, 7000, 10000]}]
+            _, revision = profile.save(path, rows, "missing")
+            fsync = os.fsync
+            for failure in ("file", "directory"):
+                with self.subTest(failure=failure):
+                    descriptors = []
+
+                    def sync(fd):
+                        kind = "directory" if stat.S_ISDIR(os.fstat(fd).st_mode) else "file"
+                        if kind == failure:
+                            descriptors.append(fd)
+                            raise OSError("sync failed")
+                        fsync(fd)
+
+                    with patch.object(os, "fsync", side_effect=sync):
+                        with self.assertRaisesRegex(OSError, "sync failed"):
+                            profile.save(path, [], revision)
+                    self.assertEqual(list(Path(root).glob(".snap-zones-*")), [])
+                    self.assertEqual(len(descriptors), 1)
+                    with self.assertRaises(OSError):
+                        os.fstat(descriptors[0])
+                    # A directory sync error can occur after publication;
+                    # the helper reports failure and a fresh read sees reality.
+                    self.assertEqual(profile.read(path)[0], rows if failure == "file" else [])
 
 
 if __name__ == "__main__":

@@ -69,17 +69,26 @@ def read(path):
     return decode(data), hashlib.sha256(data).hexdigest()
 
 
+def checked_lock(fd, path):
+    info = os.fstat(fd)
+    if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+            or info.st_nlink != 1 or info.st_mode & 0o077
+            or not os.path.samestat(info, path.lstat())):
+        raise ValueError("invalid profile lock")
+
+
 def save(path, rows, expected):
     data = encode(rows)
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    lock = os.open(path.with_suffix(".lock"), os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    lock_path = path.with_suffix(".lock")
+    lock = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
     try:
-        if not stat.S_ISREG(os.fstat(lock).st_mode):
-            raise ValueError("not a regular lock")
+        checked_lock(lock, lock_path)
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         _, revision = read(path)
         if revision != expected:
             raise ValueError("conflict")
+        directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
         temporary = None
         try:
             with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".snap-zones-", delete=False) as handle:
@@ -87,11 +96,21 @@ def save(path, rows, expected):
                 handle.write(data)
                 handle.flush()
                 os.fsync(handle.fileno())
+            # Recheck the lock and revision after staging: an external editor
+            # may have replaced the profile without taking our advisory lock.
+            checked_lock(lock, lock_path)
+            if read(path)[1] != expected:
+                raise ValueError("conflict")
             os.replace(temporary, path)
             temporary = None
+            # The file data alone does not make the new directory entry durable.
+            os.fsync(directory)
         finally:
-            if temporary is not None:
-                temporary.unlink(missing_ok=True)
+            try:
+                if temporary is not None:
+                    temporary.unlink(missing_ok=True)
+            finally:
+                os.close(directory)
         return rows, hashlib.sha256(data).hexdigest()
     finally:
         os.close(lock)
