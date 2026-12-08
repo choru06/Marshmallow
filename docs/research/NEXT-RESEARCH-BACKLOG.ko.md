@@ -2,7 +2,7 @@
 
 2026-12-04 · [상위 전략](../OS-TECHNOLOGY-STRATEGY.ko.md) · [연구 목록](README.ko.md)
 
-현재까지 47개 후속 연구는 공개 자료와 기존 소스, 제한된 산술/합성/로컬 fixture를 비교했다. 본 문서는 다음 연구 후보와 착수/중단 기준이며, 아래 진행 기록으로 완료 수준을 구분한다. 실제 구현·벤치마크를 완료했다고 표시하지 않는다.
+현재까지 목차의 72개 후속 연구는 공개 자료와 기존 소스, 제한된 산술/합성/로컬 fixture를 비교했다. 본 문서는 다음 연구 후보와 착수/중단 기준이며, 아래 진행 기록으로 완료 수준을 구분한다. 실제 구현·벤치마크를 완료했다고 표시하지 않는다.
 
 ## 1. 다음 연구 순위 — REA 없이 진행 가능
 
@@ -109,6 +109,74 @@
 | [D-Bus 신호](DBUS-NAME-OWNER-SIGNAL-FIXTURE.ko.md) | private bus에서 실제 NameOwnerChanged 4개 관측 | 실제 late reply와 bus restart, typed library subscription |
 
 다음 권고 순서: (1) #10/#12의 공통 수정 후보를 실제 통합 후보에서 검증하고 QML binding cycle 원인 파악, (2) #18 compatibility planner와 앱 인벤토리의 identity/version/실제 상태 계약 및 engine별 테스트, (3) cgroup v2 ancestor/read-only resource capability와 supervisor lease, (4) #15/#16 typed request/response async 장애 복구, (5) 검색 다중 scope와 scan 중 mutation/reconciliation, (6) theme staging fault injection 및 TUF 검증 라이브러리, (7) 최신 #14 head의 실제 diff와 capability 및 기존 연구 대조. 공통 CI 실패를 해결하는 production PR의 작업은 #17 연구 문서와 분리한다. 실제 hardware/Wayland/IME/강제 격리 및 실제 호환 엔진 환경은 여전히 별도 gate다.
+
+## 2.7. 10차 연구: #17 병합 이후 최신 기준 (2026-12-07)
+
+이전 12월 4일 우선순위는 당시 #9~#18을 대상으로 한 역사적 기록이다. 자체 compositor와 앱 개발이 진행된 현재에는 다음 순위를 우선한다. [새 통합 기준점](INTEGRATION-REFRESH-20261207.ko.md)에서 main 366e7d9 및 관심 PR 9개를 재조회했다. 기존 기능을 다시 기획하기보다 통합 및 증거 수준을 올린다.
+
+| 연구 | 실제 확보한 증거 | 다음 gate |
+| --- | --- | --- |
+| [EGL readback](EGL-READBACK-BASELINE-20261207.ko.md) | Mesa llvmpipe pbuffer 실제 RGBA/방향, 1080p 1.668ms, 4K 7.253ms 중앙값 | #432 실제 Smithay render/map/convert/copy/present 계측 및 물리 GPU/GBM |
+| [VKMS](VKMS-PRESENTATION-STATE-RESEARCH.ko.md) | #424/#401 정적 비교, 독립 2380 상태 전이 | 실제 completion/lock epoch, hotplug/VT, 최신 통합 head |
+| [파일 handoff](FILE-OPEN-DESCRIPTOR-HANDOFF.ko.md) | #442 경계 정적 확인, 실제 descriptor vs pathname 교체 및 symlink pinning | 외부 앱/Portal FD·경로 비교, 요청 결과/실제 open 구분 |
+| [통합 재기준](INTEGRATION-REFRESH-20261207.ko.md) | #17 merged, 관심 PR 9개 파일 교집합, 7개 기준 check-runs | stack 선행 병합 순서, 실제 통합 CI, 최신 실패 로그 |
+
+다음 연구 우선순위: (1) 자체 compositor의 실제 render/DRM output lifecycle, libseat/VT 및 잠금 불변식, (2) 녹화/capture의 frame lease·encoder backpressure, (3) 다중 출력 geometry/scale 및 adaptive tiling과 창 복원, (4) native 파일 관리자 통합 및 preview/외부 앱 handoff, (5) GPU/메모리 자원 관리와 실제 제작 앱, (6) 최신 main의 AI/Compat/네이티브 앱 구현 재검토. Rust/DRM/실제 Qt/물리 GPU는 현재 연구 환경에 없으므로 별도 증거 gate. 기존 #17의 병합된 기록은 유지한다.
+
+## 2.8. 11차 연구: DMA-BUF 직접 합성·녹화·파일 쓰기·세션 감독
+
+#455는 open 상태이고 기준 main 366e7d9 유지 확인. 신규 #444/#456/#449와 #412를 대조하여 이전 연구 이후 등장한 구현을 다시 제안하지 않는다.
+
+| 연구 | 실제 증거 | 다음 gate |
+| --- | --- | --- |
+| [DMA-BUF·fence](DMABUF-FENCE-CAPABILITY-PROBE.ko.md) | Mesa EGL import/modifier 광고, native fence/export 미광고, device 1개 software, render node null | 실제 VKMS buffer/format/bind, explicit fence, wait fallback 및 physical GPU |
+| [녹화 timeline](RECORDING-ENCODER-TIMELINE-FIXTURE.ko.md) | 실제 VP8 15fps·15 frames·1초, 색 순서 유지, Linux pipe 64KiB partial write/EAGAIN | 실제 #412 worker/encoder stall/lock/capture, full desktop benchmark |
+| [파일 쓰기 dirfd](FILE-MUTATION-DIRFD-LIFETIME.ko.md) | 실제 dirfd는 이동된 원래 폴더를 참조, no-replace EEXIST 및 기존 내용 보존 | #456/#454/#443 통합·사용자 snapshot·postcondition |
+| [세션 SIGCHLD](SESSION-SIGCHLD-PIDFD-PROBE.ko.md) | 일반 Python 10 threads에서 기대 실패 기록, -S 1 thread에서 blocked/unblocked와 pidfd readiness/exit 7 확인 | #449 conditional poll CI, 선택적 pidfd 및 실제 로그인 세션 |
+
+다음 연구 순서: (1) #444의 DMA-BUF 및 producer fence/scanout ownership을 실제 지원 장치에서 검증, 대기 시간을 stage별 분리. (2) #412 녹화의 bounded worker, encoder kill 및 incomplete file publish 회귀, capture와 display resource lifetime. (3) #445/#448 타일링 순서와 크기 hint 변경, 다중 출력 좌표·회전·scale. (4) #453의 lock/session sleep guard 및 #449 supervision 실제 통합. (5) #451/#454/#456 파일 탐색 상태와 no-clobber·검색·탭별 generation; #452 Wine 환경 초기화 정책. (6) DRM/libseat/libinput/VT/hotplug 및 실제 GPU/Wayland/Qt/IME. 각 항목은 최신 PR과 중복을 점검하고 필요한 fixture만 추가한다.
+
+## 2.9. 12차 연구: 다중 출력·페이지 타일링·물리 DRM Lease·인코더·복사
+
+기준 main 366e7d9 및 #455 open 확인. #460/#464/#461/#463의 새 구현을 반영한다. 특히 #461/#463은 같은 9개 경로를 수정하는 두 파일 복사 후보이므로 하나의 계약을 통합하고 중복 병합을 피한다.
+
+| 연구 | 확보한 증거 | 다음 gate |
+| --- | --- | --- |
+| [다중 출력 clock](MULTI-OUTPUT-FRAME-CLOCK-MODEL.ko.md) | #392 source, 실제 산술·독립 60/144Hz scheduler 2/5ms 모델 | per-output actual present 및 shared resource fairness |
+| [viewport 경계](VIEWPORT-OUTPUT-CLIPPING-FIXTURE.ko.md) | 59697개 rounding 경우 및 parked/popup overlap 모델 | #464 popup/subsurface/다중 출력 실제 Wayland |
+| [DRM Lease](DRM-LEASE-REVOCATION-CONTRACT.ko.md) | #460 실제 source 정적 grant/revoke 검토 | fake host, 실제 idle connector 및 pending flip/철회 |
+| [encoder probe](HARDWARE-ENCODER-RUNTIME-PROBE.ko.md) | FFmpeg hardware encoder 3종 발견·실제 실패, VP8 성공 | 실제 지원 GPU 및 encode+decode, 색 공간/버퍼 수명 |
+| [파일 복사 후보](FILE-COPY-PUBLICATION-CANDIDATES.ko.md) | #461/#463 실제 source 비교, anonymous publish/EEXIST/close, sparse 16MiB의 allocation 4KiB→16MiB | 통합 API, directory fsync, fallback 및 fault injection |
+
+다음 우선순위: (1) #461/#463 중복 통합 및 #454/#456/#443 상태 계약, 실제 metadata/sparse·cross-filesystem·fault injection. (2) #460 DRM lease host mock과 실제 장치 grant/revoke, #444 fence 및 VT/libseat 별도 native backend. (3) #464 viewport popup/subsurface 및 capture/hit test, mixed scale/hotplug/refresh. (4) #453 session sleep/lock 및 #449 실제 감독 통합. (5) #452 최신 Wine prefix 생성/초기화와 실제 filesystem isolation, #450 clipboard idle 이벤트 및 #462 launcher 검색 상태를 최신 구현에 맞춰 검토. (6) GPU encoder 실기기, XWayland/IME/접근성 및 성능. 현재 연구 환경에서는 cargo, 실제 DRM 노드와 하드웨어 encoder runtime이 없다. 모델·OS syscall·실제 제품/장치 검증을 구분한다.
+
+## 2.10. 13차 연구: 파일 복사 최적화·클립보드·Wine·Damage·독립 세션
+
+최신 main a976818e, #450/#452 merged, #455 open 확인. #475는 #456/#463 기반 통합 후보로 #461 및 #454는 미포함. #468 move는 #461 기반이므로 통합 API 선정 후 재검증. #471은 #460 기반의 opt-in native libseat/libinput 후보이며 기존 lease와 구분.
+
+| 연구 | 실제 증거 | 다음 gate |
+| --- | --- | --- |
+| [희소 복사](SPARSE-COPY-STRATEGY-FIXTURE.ko.md) | 32MiB 실제 파일, SHA-256 일치, sparse 8KiB 보존 vs dense/range 32MiB, FICLONE EOPNOTSUPP, 실제 EXDEV | #475/468 통합 및 sparse/reflink/metadata/fault tests |
+| [클립보드 timer](CLIPBOARD-BOOTTIME-TIMER-FIXTURE.ko.md) | BOOTTIME absolute timer 약 80ms, count 1, periodic count 6, disarm | #450 실제 helper 및 suspend/lock/privacy |
+| [Wine flock](WINE-PREFIX-FLOCK-LIFETIME.ko.md) | 독립 child 7개 관측, shared/exclusive/dup 및 비협력 writer | #452 실제 Wine·detached child, 안전 backup 조건 |
+| [Damage History](DAMAGE-HISTORY-BUFFER-AGE-FIXTURE.ko.md) | 2/3-buffer 독립 100-frame model, current-only 98/97 mismatch, history 0 | #444/#460/#471 actual renderer pixel reference 및 lock/lease |
+| [독립 seat](NATIVE-SEAT-DEVICE-LIFETIME.ko.md) | #471 actual source, dup flag 및 pipe FD lifetime, libseat/device unavailable | native feature/MSRV 및 실제 VT/pause/DRM/input |
+
+다음 우선순위: (1) #475와 #468의 파일 작업 상태/탭/복사·이동·휴지통 통합, filesystem별 실제 최적화 및 metadata 계약. (2) #471과 #460의 권한 owner 및 session pause, physical KMS/GBM/hotplug 통합. (3) #467 viewport 밀도/직접 페이지 탐색 및 gesture physics, popup/subsurface/lock. (4) #476 ProcessHost generation 캐시와 #431 종료 보호의 실제 최신 상태, 큰 process tree의 비용 및 stale row/token. (5) #462/#474 launcher 검색/preview 및 #465 파일 종류 검증, 다중 scope freshness. (6) Wine lifecycle/clipboard sleep·lock 및 실제 앱 호환성. (7) Damage History의 actual pixel correctness, shader sampling/blur/HDR 및 실제 GPU/encoder stage timing. 이번 환경에는 cargo/libseat/DRM/evdev 및 물리 GPU가 없어 실제 통합/장치 검증은 별도 gate로 유지한다.
+
+## 2.11. 14차 연구: 휴지통 복구·썸네일·프로세스·제스처·효과 damage
+
+main a976818e 및 #455 open 확인. #514는 #475 이후 최신 탐색 탭 통합 후보, #484와 #486은 휴지통 대체 저장소, #486→#495→#505는 표준 형식/GUI/일괄 이동 stack. #490→#509 썸네일, #485→#492→#512 viewport swipe 및 #476의 최신 cache generation 변경을 반영한다.
+
+| 연구 | 확보한 증거 | 다음 gate |
+| --- | --- | --- |
+| [휴지통 복구](TRASH-RECOVERY-STATE-FIXTURE.ko.md) | 실제 child 중단 5지점, 원본/휴지통 payload 중 하나 및 inode 보존; info-only 모호성 | 한 저장소 통합, orphan/충돌/실제 power-loss |
+| [썸네일·탭](THUMBNAIL-TAB-SOURCE-VERIFICATION.ko.md) | 실제 두 Python blob 일치, 14/14, PNG URL 87742 bytes | Qt/Blender/host worker 및 읽기/쓰기 identity |
+| [프로세스 캐시](PROCESS-CACHE-IDENTITY-FIXTURE.ko.md) | #476 원본 정적 검토, 실제 공백/괄호 comm과 starttime, child pidfd exit | #431 통합/신원·권한·Qt notify 및 실제 성능 |
+| [swipe cadence](VIEWPORT-GESTURE-SAMPLING-RESEARCH.ko.md) | 동일 -1410px/40ms 합성 입력에서 cadence별 settle page 2/2/2/1 | 실제 libinput timestamp, time-based smoothing 비교 |
+| [blur halo](BLUR-DAMAGE-HALO-FIXTURE.ko.md) | 실제 SciPy 128² filter, dirty-only 612 mismatch, radius+halo bitwise 일치 | 실제 GPU sampling/효과 graph 및 lock generation |
+
+다음 우선순위: (1) #483 GBM modifier negotiation, #491 udev/hotplug, #502 VT resume 및 #511 stale event drain의 최신 stack 통합/실제 장치 lifetime. (2) #513 cgroup/PSI 진단의 실제 scope/ancestor 및 resource budget. (3) #503 Wine backup/restore와 #480 고정 엔진, #487 DXVK/VKD3D 검사 및 실제 사용자 환경 보호. (4) #490/#509 Blender thumbnail/visible queue 및 #514/#505 파일 작업 통합, 자연 정렬 #515의 Unicode/숫자 비교. (5) #506/#508 clipboard worker 및 #510 Portal 병렬 진단의 실제 bounded IO/latency. (6) #493/#494 메모 검색 batch 및 restore JSON budget, #498 통합 검색 공정성. (7) 실제 shader/VT/Qt/Wayland/IME/접근성 및 전체 CI. 기존 12~13차 미검증 gate는 그대로 유지한다.
 
 ## 3. 공개 소스 연구의 깊이를 올리는 방식
 

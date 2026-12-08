@@ -291,7 +291,15 @@ impl State {
                     return FilterResult::Forward;
                 }
             }
+            if let Action::AppWindow(action) = &binding.action {
+                if !state.can_app_window_action(*action) {
+                    return FilterResult::Forward;
+                }
+            }
             if binding.action == Action::ToggleOverview && !state.can_open_overview() {
+                return FilterResult::Forward;
+            }
+            if binding.action == Action::ToggleFocusIsolation && !state.can_toggle_focus_isolation() {
                 return FilterResult::Forward;
             }
             if binding.action == Action::ToggleDesktop && !state.can_toggle_desktop() {
@@ -314,8 +322,21 @@ impl State {
             {
                 return FilterResult::Forward;
             }
+            if let Action::ArrangeWindows(layout) = &binding.action {
+                if state.batch_layout_plan(*layout).is_none() {
+                    return FilterResult::Forward;
+                }
+            }
+            if binding.action == Action::RestoreArrangedWindows && !state.can_restore_arranged_windows() {
+                return FilterResult::Forward;
+            }
             if let Action::PlaceFloating(anchor) = &binding.action {
                 if state.floating_anchor_target(*anchor).is_none() {
+                    return FilterResult::Forward;
+                }
+            }
+            if let Action::NavigateWorkspace { target, follow } = &binding.action {
+                if state.workspace_navigation_target(*target, *follow).is_none() {
                     return FilterResult::Forward;
                 }
             }
@@ -389,7 +410,9 @@ impl State {
             }
             Action::CycleWindows { reverse } => self.cycle_windows(reverse),
             Action::FocusDirection(direction) => self.focus_direction(direction),
+            Action::AppWindow(action) => self.app_window_action(action),
             Action::ToggleDesktop => self.toggle_desktop(),
+            Action::ToggleFocusIsolation => self.toggle_focus_isolation(),
             Action::ToggleOverview => self.toggle_overview(),
             Action::OverviewStep { reverse, page } => self.step_overview(reverse, page),
             Action::OverviewConfirm => self.confirm_overview(),
@@ -402,6 +425,7 @@ impl State {
             Action::OverviewSearchEdit(edit) => self.edit_overview_search(edit),
             Action::SwitchWorkspace(workspace) => { self.switch_workspace(workspace); }
             Action::MoveToWorkspace(workspace) => self.move_focused_to_workspace(workspace),
+            Action::NavigateWorkspace { target, follow } => self.navigate_workspace(target, follow),
             Action::Snap(side) => {
                 if self.can_toggle_desktop() {
                     if let Some(window) = self.focused_window() {
@@ -414,6 +438,8 @@ impl State {
             Action::SnapAssistCancel => self.clear_snap_assist(),
             Action::PlaceFloating(anchor) => self.place_focused_floating(anchor),
             action @ (Action::NudgeFloating { .. } | Action::PresetFloating(_)) => self.apply_keyboard_geometry(action),
+            Action::ArrangeWindows(layout) => self.arrange_windows(layout),
+            Action::RestoreArrangedWindows => self.restore_arranged_windows(),
             Action::RestoreFloating => {
                 if self.can_toggle_desktop() {
                     if let Some(window) = self.focused_window() {

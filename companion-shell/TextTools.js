@@ -63,14 +63,16 @@ function isControl(cp) {
         || cp === 0x2028 || cp === 0x2029;
 }
 
-// ASCII has no combining marks, jamo or emoji. CRLF is its only
-// multi-code-unit cluster. Count directly without allocating code-point
-// strings or classifying each character with the Unicode rules below.
-function scanAscii(text) {
-    let characters = text.length, nonSpace = 0, words = 0;
+// ASCII and precomposed Hangul syllables cannot join one another.
+// CRLF is the only multi-code-unit cluster in this restricted alphabet.
+// Count directly; other Unicode text uses the full boundary rules below.
+function scanSimple(text) {
+    let characters = text.length, nonSpace = 0, words = 0, bytes = text.length;
     let lines = text.length ? 1 : 0, last = -1, inWord = false;
     for (let i = 0; i < text.length; ++i) {
         const cp = text.charCodeAt(i);
+        // Hangul syllables are non-whitespace, three-byte UTF-8 scalars.
+        if (cp > 0x7F) bytes += 2;
         // Exactly the ASCII subset of ECMAScript \s, including VT and FF.
         const whitespace = cp === 32 || (cp >= 9 && cp <= 13);
         if (!whitespace) {
@@ -82,14 +84,14 @@ function scanAscii(text) {
         else if (cp === 13 || cp === 10) lines++;
         last = cp;
     }
-    return {characters, nonSpace, words, lines, bytes: text.length};
+    return {characters, nonSpace, words, lines, bytes};
 }
 
 // Simplified UAX #29 extended grapheme clusters, enough for Korean, emoji
 // and combining marks without depending on Intl.Segmenter in QML's engine.
 function scan(text) {
     text = String(text);
-    if (!/[^\x00-\x7F]/.test(text)) return scanAscii(text);
+    if (!/[^\x00-\x7F\uAC00-\uD7A3]/.test(text)) return scanSimple(text);
     let characters = 0, nonSpace = 0, words = 0, lines = 0, bytes = 0;
     let base = -1, zwjBase = -1, last = -1, regionalRun = 0, inWord = false, clusterHasText = false;
     // Iterate directly: live counting need not allocate a code-point array.
