@@ -4,6 +4,7 @@
 No Fcitx configuration edits, replacement/queue of an existing panel, or
 persistent candidate text. The name is released when this connection closes.
 """
+from itertools import islice
 import json
 import os
 import re
@@ -50,8 +51,7 @@ def candidate_rows(labels, texts):
     if len(labels) != len(texts):
         return []
     return [{"index": index, "label": bounded(label, 20), "text": bounded(text)}
-            for index, (label, text) in enumerate(zip(labels, texts))
-            if index < MAX_CANDIDATES]
+            for index, (label, text) in enumerate(islice(zip(labels, texts), MAX_CANDIDATES))]
 
 
 def method_label(value):

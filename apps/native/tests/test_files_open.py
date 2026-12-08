@@ -70,3 +70,25 @@ class OpenTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     validate_open(str(path), identity)
             self.assertEqual(path.read_text(), 'replacement')
+
+    def test_candidate_path_character_policy(self):
+        import stat
+        mode = stat.S_IFREG | 0o600
+        blocked = set(range(32)) | set(range(127, 160)) | {
+            0x061c, 0x200e, 0x200f, *range(0x202a, 0x202f), *range(0x2066, 0x206a)}
+        for code in sorted(set(range(256)) | blocked | {0x200d, 0x2028, 0x2029, 0x202f, 0x2065, 0x206a, 0xac00, 0x1f600}):
+            with self.subTest(code=code):
+                self.assertEqual(open_candidate('/root/' + chr(code) + 'name.BLEND', mode), code not in blocked)
+        self.assertFalse(open_candidate('relative.txt', mode))
+        self.assertFalse(open_candidate('/root/unsupported.exe', mode))
+        self.assertFalse(open_candidate('/root/scene.blend', mode | 0o100))
+        self.assertFalse(open_candidate('/root/scene.blend', stat.S_IFDIR | 0o700))
+
+    def test_candidate_does_not_loop_over_path_characters_in_python(self):
+        import stat
+        from unittest.mock import patch
+        path = '/root/' + '장면 Scene 01/' * 40 + 'model.blend'
+        with patch('apps.native.files_open.ord', wraps=ord, create=True) as codepoint:
+            self.assertTrue(open_candidate(path, stat.S_IFREG | 0o600))
+            self.assertFalse(open_candidate(path + '\u202e.blend', stat.S_IFREG | 0o600))
+            codepoint.assert_not_called()

@@ -18,8 +18,12 @@ var TRAILING_KEYS = ["r", "R", "rt", "s", "sw", "sg", "e", "f", "fr", "fa", "fq"
 // The leading consonant (초성) of each Hangul syllable, ignoring everything else:
 // "시스템 설정" → "ᄉᄉᄐᄉᄌ".
 function initials(text) {
+    const source = String(text || "");
+    // Most application metadata has no modern Hangul. Skip the JS loop
+    // when none of the code points that contribute initials are present.
+    if (!/[\u1100-\u1112\uac00-\ud7a3]/.test(source)) return "";
     let result = "";
-    for (const character of String(text || "")) {
+    for (const character of source) {
         const code = character.codePointAt(0);
         if (code >= HANGUL_FIRST && code <= HANGUL_LAST)
             result += String.fromCharCode(LEADING_FIRST + Math.floor((code - HANGUL_FIRST) / 588));
@@ -39,8 +43,12 @@ function isInitialsQuery(query) {
 // on: "ㄹㅑㄱㄷ래ㅌ" or "략ㄷ랱" → "firefox", "ㅊㅐㅇㄷ" → "code". Other characters
 // are kept. Returns "" when the text contains no Hangul at all.
 function keyboardText(text) {
+    const source = String(text || "").normalize("NFKC");
+    // Test after normalization: compatibility jamo and enclosed Hangul
+    // can become modern syllables or jamo even if the input has none.
+    if (!/[\u1100-\u1112\u1161-\u1175\u11a8-\u11c2\uac00-\ud7a3]/.test(source)) return "";
     let result = "", hangul = false;
-    for (const character of String(text || "").normalize("NFKC")) {
+    for (const character of source) {
         const code = character.codePointAt(0);
         if (code >= HANGUL_FIRST && code <= HANGUL_LAST) {
             const offset = code - HANGUL_FIRST;
@@ -328,6 +336,11 @@ function calculate(text) {
         offset += operator[0].length;
     }
     let at = 0;
+    // Reject invalid intermediate values before another operation can hide them.
+    function finite(value) {
+        if (!Number.isFinite(value)) throw new Error("Non-finite result");
+        return value;
+    }
     function primary() {
         const token = tokens[at++];
         if (typeof token === "number") return token;
@@ -340,7 +353,7 @@ function calculate(text) {
         const base = primary();
         if (tokens[at] !== "^" && tokens[at] !== "**") return base;
         at++;
-        return Math.pow(base, unary());
+        return finite(Math.pow(base, unary()));
     }
     function unary() {
         if (tokens[at] === "+") { at++; return unary(); }
@@ -352,7 +365,7 @@ function calculate(text) {
         while (["*", "/", "%"].includes(tokens[at])) {
             const operation = tokens[at++];
             const right = unary();
-            value = operation === "*" ? value * right : operation === "/" ? value / right : value % right;
+            value = finite(operation === "*" ? value * right : operation === "/" ? value / right : value % right);
         }
         return value;
     }
@@ -361,7 +374,7 @@ function calculate(text) {
         while (tokens[at] === "+" || tokens[at] === "-") {
             const operation = tokens[at++];
             const right = product();
-            value = operation === "+" ? value + right : value - right;
+            value = finite(operation === "+" ? value + right : value - right);
         }
         return value;
     }
@@ -643,14 +656,32 @@ function windowQuery(text) {
     const match = /^(?:창|window|windows)\s*:\s*(.*)$/.exec(normalized(text));
     return match ? match[1].trim().slice(0, 120) : null;
 }
+// Exact window titles and app identities beat incidental mentions. Keep the
+// monitor's order inside each tier (and for an empty query).
+function windowMatchTier(row, query, terms) {
+    if (!query) return 0;
+    const title = normalized(row.title);
+    const appId = normalized(row.appId).replace(/\.desktop$/, "");
+    if (title === query) return 0;
+    if (appId === query || appId.split(".").pop() === query) return 1;
+    if (title.startsWith(query)) return 2;
+    if (terms.every(term => title.includes(term))) return 3;
+    const fields = normalized(title + " " + (row.appId || "") + " " + (row.icon || ""));
+    if (terms.every(term => fields.includes(term))) return 4;
+    return 5; // Existing Hangul initials, spacing and keyboard-layout recovery.
+}
 function windowMatches(rows, query) {
     if (!Array.isArray(rows) || typeof query !== "string") return [];
+    const wanted = normalized(query);
+    const terms = wanted.split(/\s+/);
     const seen = new Set();
-    return rows.filter(row => {
-        if (!row || typeof row.id !== "string" || !row.id || seen.has(row.id)) return false;
+    const tiers = [[], [], [], [], [], []];
+    for (const row of rows) {
+        if (!row || typeof row.id !== "string" || !row.id || seen.has(row.id)) continue;
         seen.add(row.id);
-        return matchesWindow(row, query);
-    });
+        if (matchesWindow(row, wanted)) tiers[windowMatchTier(row, wanted, terms)].push(row);
+    }
+    return [].concat.apply([], tiers);
 }
 // A title or app change invalidates a captured result. Moving the same window
 // to another screen does not invalidate it.

@@ -5,6 +5,79 @@ from pathlib import Path
 from apps.native.core import calculate, theme_snapshot, FLAVOURS, contrast, shell_preferences, shader_pack_ready, material_opacity, on_battery, effective_graphics_quality, accessible_palette
 
 
+class NativeBatteryPolicyTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+
+    def supply(self, name, **properties):
+        entry = self.root / name
+        entry.mkdir()
+        for key, value in properties.items():
+            (entry / key).write_text(value + '\n', encoding='ascii')
+        return entry
+
+    def test_peripheral_battery_does_not_simplify_desktop_graphics(self):
+        self.supply('mouse', type='Battery', scope='Device', status='Discharging', present='1')
+        # Some peripheral drivers do not expose status at all.
+        self.supply('keyboard', type='Battery', scope='Device')
+        self.supply('AC', type='Mains', online='1')
+        self.assertFalse(on_battery(self.root))
+        self.assertEqual(effective_graphics_quality('detail', True, on_battery(self.root)), 'detail')
+
+    def test_absent_system_battery_is_not_a_power_source(self):
+        self.supply('BAT0', type='Battery', scope='System', present='0')
+        self.assertFalse(on_battery(self.root))
+        self.supply('BAT1', type='Battery', scope='System', present='1', status='Charging')
+        self.assertFalse(on_battery(self.root))
+
+    def test_real_system_discharge_still_simplifies(self):
+        self.supply('mouse', type='Battery', scope='Device', status='Full')
+        first = self.supply('BAT0', type='Battery', scope='System', present='1', status='Charging')
+        second = self.supply('BAT1', type='Battery', scope='System', present='1', status='Discharging')
+        self.assertTrue(on_battery(self.root))
+        self.assertEqual(effective_graphics_quality('detail', True, on_battery(self.root)), 'simple')
+        self.assertEqual(effective_graphics_quality('detail', False, on_battery(self.root)), 'detail')
+        (second / 'status').write_text('Full')
+        self.assertFalse(on_battery(self.root))
+        (first / 'status').write_text('Unknown')
+        self.assertTrue(on_battery(self.root))
+
+    def test_legacy_and_unknown_scope_keep_status_fallback(self):
+        battery = self.supply('BAT0', type='Battery', status='Discharging')
+        self.assertTrue(on_battery(self.root))
+        (battery / 'status').write_text('Charging')
+        self.assertFalse(on_battery(self.root))
+        (battery / 'scope').write_text('Unknown')
+        self.assertFalse(on_battery(self.root))
+        (battery / 'present').write_text('0')
+        (battery / 'status').unlink()
+        self.assertFalse(on_battery(self.root))
+        (battery / 'present').write_text('1')
+        self.assertTrue(on_battery(self.root))
+
+    def test_unknown_or_failed_system_observation_remains_conservative(self):
+        from unittest.mock import patch
+        self.assertFalse(on_battery(self.root))
+        self.assertTrue(on_battery(self.root / 'missing'))
+        battery = self.supply('BAT0', type='Battery', scope='System', present='1', status='Full')
+        original = Path.read_text
+        for name in ('type', 'scope', 'present', 'status'):
+            with self.subTest(name=name):
+                def read(path, *args, **kwargs):
+                    if path == battery / name:
+                        raise PermissionError('unreadable fixture')
+                    return original(path, *args, **kwargs)
+                with patch.object(Path, 'read_text', read):
+                    self.assertTrue(on_battery(self.root))
+        (battery / 'present').write_text('invalid')
+        self.assertTrue(on_battery(self.root))
+        (battery / 'present').write_text('1')
+        (battery / 'scope').write_text('invalid')
+        self.assertTrue(on_battery(self.root))
+
+
 class CalculatorTests(unittest.TestCase):
     def test_arithmetic(self):
         for expression, expected in [
@@ -12,6 +85,22 @@ class CalculatorTests(unittest.TestCase):
             ("−２×３", "-6"), ("3/-2", "-1.5"), ("2--3", "5"),
             ("2026-12-03", "2011"), ("  4  /  2  ", "2"), ("1e3+1", "1001"),
             ("-0", "0"), ("0.0000001", "1E-7"), ("1e30", "1E+30"),
+        ]:
+            with self.subTest(expression=expression):
+                self.assertEqual(calculate(expression), dict(ok=True, text=expected, error=""))
+
+    def test_compatibility_digits_are_not_silently_reinterpreted(self):
+        for expression in ["2²", "2³", "①2", "₁₂", "⑩+1", "1⁰", "𝟚+1", "½"]:
+            with self.subTest(expression=expression):
+                result = calculate(expression)
+                self.assertFalse(result["ok"])
+                self.assertEqual(result["text"], "")
+
+    def test_fullwidth_arithmetic_and_unicode_spaces(self):
+        for expression, expected in [
+            ("（１２＋３）×２", "30"), ("１．５Ｅ＋２", "150"),
+            ("１，０００÷２", "500"), ("１　＋　２", "3"),
+            ("1\u00a0+\u202f2", "3"), ("２５％", "0.25"),
         ]:
             with self.subTest(expression=expression):
                 self.assertEqual(calculate(expression), dict(ok=True, text=expected, error=""))
@@ -125,6 +214,34 @@ class ThemeTests(unittest.TestCase):
                     with patch.object(core, "luminance", reference_luminance):
                         expected = resolve()
                     self.assertEqual(resolve(), expected)
+
+    def test_palette_reuses_luminance_within_one_resolution(self):
+        from unittest.mock import patch
+        from apps.native import core
+        roles = ("window", "view", "card", "controlSurface", "tint", "ink",
+                 "muted", "accent", "pressed", "pressedStrong")
+        palette = dict.fromkeys(roles, "#777777")
+        with patch.object(core, "luminance", wraps=core.luminance) as measure:
+            first = core.accessible_palette(palette, False, 7)
+            calls = [call.args[0] for call in measure.call_args_list]
+            self.assertEqual(calls.count("#FFFFFF"), 1)
+            self.assertEqual(calls.count("#000000"), 1)
+            measure.reset_mock()
+            self.assertEqual(core.accessible_palette(palette, False, 7), first)
+            self.assertGreater(measure.call_count, 0, "cache must not survive a resolution")
+        for invalid in ([], {}, None, "red"):
+            with self.assertRaises(ValueError):
+                core.accessible_palette(dict(palette, window=invalid), False, 7)
+
+    def test_opacity_reuses_ink_luminance_without_changing_result(self):
+        from unittest.mock import patch
+        from apps.native import core
+        with patch.object(core, "luminance", wraps=core.luminance) as measure:
+            result = core.material_opacity("#FFFFFF", ("#777777", "#000000"))
+            self.assertEqual(result, 0.0)
+            self.assertEqual(sum(call.args[0] == "#777777" for call in measure.call_args_list), 1)
+        with self.assertRaises(ValueError):
+            core.material_opacity("#FFFFFF", ([],))
 
     def test_shell_preferences_are_read_only_and_whitelisted(self):
         with tempfile.TemporaryDirectory() as directory:

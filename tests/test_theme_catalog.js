@@ -105,6 +105,26 @@ equal(catalog.effectiveMaterial(personalized, "unknown"), personalized.material)
 equal(catalog.effectiveMaterial({material: "pearl", surfaceMaterials: {panel: "inherit"}}, "panel"), "pearl");
 equal(catalog.effectiveMaterial({material: "pearl", surfaceMaterials: {panel: "unknown"}}, "panel"), "pearl");
 equal(catalog.effectiveMaterial({material: "unknown", surfaceMaterials: {panel: "unknown"}}, "panel"), "milk");
+// All material suggestions name valid modifiers; never mutate options or
+// make appearance recipes implicitly change the motion selection.
+const motion = load("motion.js");
+for (const material of catalog.materials) {
+    const options = schema.normalize({material: material.id, motionDessert: "mochi", reducedMotion:true});
+    const before = JSON.stringify(options);
+    const pair = catalog.motionPair(options);
+    equal(pair.material, material.id);
+    check(motion.desserts.some(item => item.id === pair.dessert), "valid dessert " + material.id);
+    check(!!pair.note, "explained suggestion");
+    equal(JSON.stringify(options), before);
+    for (const entry of catalog.materials) {
+        const override = catalog.motionPair({...options, surfaceMaterials: {control: entry.id, panel: "paper"}});
+        equal(override.material, entry.id);
+        equal(override.dessert, catalog.motionPair({material: entry.id}).dessert);
+    }
+}
+equal(catalog.motionPair({material:"honey"}).dessert, "caramel");
+equal(catalog.motionPair({material:"jelly"}).dessert, "jelly");
+equal(catalog.motionPair({material:"invalid",surfaceMaterials:{control:"__proto__"}}).dessert,"marshmallow");
 equal(catalog.isTranslucent("glass"), true);
 equal(catalog.isTranslucent("translucent"), true);
 equal(catalog.isTranslucent("pearl"), false);

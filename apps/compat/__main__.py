@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
-"""Usage: python3 -m apps.compat {doctor,budget,inspect,inventory,catalog,prefix,plan,run}."""
+"""Unified Mallow Compat CLI; optional modules load only when requested."""
 import argparse
+from importlib import import_module
 import json
 import sys
 
@@ -13,9 +14,28 @@ from .prefixes import PrefixManager
 from .recipes import DEBUG, GRAPHICS, HUD
 
 
+# Fixed module map, not a user-supplied import path. Keeping imports lazy
+# avoids loading optional diagnostics/backup modules for ordinary launches.
+FEATURES = {
+    "graphics": "inspect and compare graphics DLLs; preview only",
+    "backup": "explicit offline backup and new-prefix restore",
+    "pressure": "one-shot visible cgroup/PSI diagnostics",
+    "energy": "explicit whole-device battery energy measurement",
+    "measurement": "explicit process-set PSS/CPU observation",
+    "scopes": "opt-in systemd user scope launch and accounting",
+}
+
+
 def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] in FEATURES:
+        # The delegated module owns its full parser, validation and exit
+        # status. No shell, fallback, or reinterpretation of arguments.
+        return import_module("." + argv[0], __package__).main(argv[1:])
     parser = argparse.ArgumentParser(description="Mallow Compat — optional app runtime adapters")
     sub = parser.add_subparsers(dest="action", required=True)
+    for name, help_text in FEATURES.items():
+        sub.add_parser(name, help=help_text, add_help=False)
     sub.add_parser("doctor", help="read-only executable discovery")
     budget = sub.add_parser("budget", help="one-shot host memory advisory, no limits applied")
     budget.add_argument("--peak-mib", type=int, help="measured or explicitly estimated incremental peak")
@@ -27,9 +47,12 @@ def main(argv=None):
     prefix = sub.add_parser("prefix", help="manage explicit private Wine environments")
     prefix_sub = prefix.add_subparsers(dest="prefix_action", required=True)
     prefix_sub.add_parser("list")
-    for action in ("create", "detail", "plan-init", "init"):
+    for action in ("create", "detail", "plan-init", "init", "engine", "version"):
         prefix_sub.add_parser(action).add_argument("name")
-    wait = prefix_sub.add_parser("wait", help="bounded wait for system wineserver; never stop it")
+    bind = prefix_sub.add_parser("bind", help="bind an installed Wine bundle to an empty managed prefix")
+    bind.add_argument("name")
+    bind.add_argument("bin_dir")
+    wait = prefix_sub.add_parser("wait", help="bounded wait for selected wineserver; never stop it")
     wait.add_argument("name")
     wait.add_argument("--seconds", type=int, default=4)
     catalog = sub.add_parser("catalog", help="explicit local app registrations")
@@ -56,6 +79,8 @@ def main(argv=None):
         cmd.add_argument("target")
         cmd.add_argument("--prefix", help="existing user-owned Wine prefix")
     args = parser.parse_args(argv)
+    if args.action in FEATURES:
+        parser.error("optional command must be the first argument")
     try:
         if args.action == "doctor":
             print(json.dumps(probe(), ensure_ascii=False, indent=2))
@@ -85,6 +110,12 @@ def main(argv=None):
                 result = manager.plan_init(args.name).public()
             elif action == "wait":
                 result = manager.wait(args.name, args.seconds)
+            elif action == "bind":
+                result = manager.bind(args.name, args.bin_dir)
+            elif action == "engine":
+                result = manager.engine(args.name)
+            elif action == "version":
+                result = manager.version(args.name)
             else:
                 result = manager.initialize(args.name)
             print(json.dumps(result, ensure_ascii=False, indent=2))

@@ -40,6 +40,9 @@ Item {
         property var surfaceMaterials: ({})
         property int surfaceRoundness: 16
         property int shadowStrength: 100
+        property int glossStrength: 60
+        property bool highContrast: false
+        property string graphicsQuality: "balanced"
         property var typeScale: ({caption: 13, control: 15, body: 16})
         function fontAxes(weight) { return {}; }
         function duration(ms) { return motionEnabled ? Math.min(ms, durationLimit) : 0; }
@@ -94,6 +97,9 @@ Item {
         function init() {
             theme.motionEnabled = true;
             theme.reducedMotion = false;
+            theme.glossStrength = 60;
+            theme.highContrast = false;
+            theme.graphicsQuality = "balanced";
             theme.touchGesturesEnabled = true;
             theme.motionBase = "house";
             theme.motionDessert = "marshmallow";
@@ -317,6 +323,28 @@ Item {
             compare(findChild(shadow, "shadowSceneGraph").visible, false);
             shadow.sceneGraphEnabled = false;
             tryVerify(() => findChild(shadow, "shadowRaster") !== null);
+        }
+        function test_shadow_bands_fit_fixed_padding_at_every_elevation() {
+            const fixture = createTemporaryObject(shadowFixture, root);
+            const shadow = findChild(fixture, "fixtureShadow");
+            shadow.paddingDepth = 1;
+            const padding = shadow.padding;
+            shadow.sceneGraphEnabled = true;
+            tryVerify(() => findChild(shadow,"shadowGeometryLayer-0") !== null);
+            for (const depth of [0.25,0.55,1,1.35,1.5]) {
+                shadow.depth = depth;
+                compare(shadow.padding,padding);
+                for (let i=0; i<9; ++i) {
+                    const band = findChild(shadow,"shadowGeometryLayer-"+i);
+                    verify(band.x >= 0 && band.y >= 0);
+                    verify(band.x + band.width <= shadow.width + 0.01);
+                    verify(band.y + band.height <= shadow.height + 0.01);
+                    verify(band.opacity >= 0 && band.opacity <= 1);
+                }
+            }
+            shadow.sceneGraphEnabled = false;
+            tryVerify(() => findChild(shadow,"shadowRaster") !== null);
+            compare(shadow.padding,padding);
         }
         function test_handle_closes_from_keyboard_and_assistive_press() {
             const handle = createTemporaryObject(standaloneHandle, root, {theme: theme});
@@ -767,6 +795,65 @@ Item {
             state.pullProgress = 0;
             state.pullVelocity = 0;
             state.pullActive = true;
+        }
+        function test_backdrop_follows_the_ordinary_sheet_and_reversal() {
+            theme.durationLimit = 1200;
+            theme.motionOverrides = {sheetFactor: 2};
+            const pose = closeToRest();
+            const backdrop = findChild(surface, "sheetBackdropPaint");
+            const rim = findChild(surface, "sheetArrivalRim");
+            verify(backdrop !== null && rim !== null);
+            compare(backdrop.opacity, 0);
+            compare(rim.visible, false);
+            state.openPage("controls");
+            tryVerify(() => backdrop.opacity > 0.1 && backdrop.opacity < 0.9);
+            fuzzyCompare(backdrop.opacity, surface.backdropProgress, 0.001);
+            verify(rim.visible);
+            const before = backdrop.opacity;
+            state.page = "";
+            fuzzyCompare(backdrop.opacity, before, 0.01, "reversing does not flash the backdrop");
+            tryCompare(pose, "running", false, 3000);
+            compare(backdrop.opacity, 0);
+            compare(rim.visible, false);
+            state.openPage("controls");
+            tryCompare(pose, "running", false, 3000);
+            compare(backdrop.opacity, 1);
+            compare(rim.visible, false);
+        }
+        function test_backdrop_and_rim_follow_live_chip_and_preferences() {
+            const pose = closeToRest();
+            surface.sheetOrigin = "status";
+            surface.sharedSourceRect = Qt.rect(850, 6, 130, 32);
+            surface.sharedSourceRadius = 16;
+            beginPull("controls");
+            const backdrop = findChild(surface, "sheetBackdropPaint");
+            const rim = findChild(surface, "sheetArrivalRim");
+            for (const progress of [0.2, 0.6, 0.35]) {
+                state.pullProgress = progress;
+                fuzzyCompare(backdrop.opacity, progress, 0.001);
+                verify(rim.visible);
+            }
+            const bounds = snapshotBounds();
+            theme.highContrast = true;
+            compare(rim.visible, false);
+            theme.highContrast = false;
+            theme.graphicsQuality = "simple";
+            compare(rim.visible, false);
+            theme.graphicsQuality = "balanced";
+            theme.glossStrength = 0;
+            compare(rim.visible, false);
+            theme.glossStrength = 60;
+            compare(rim.visible, true);
+            compare(surface.panelBounds, bounds);
+            state.pullActive = false;
+            state.openPage("controls");
+            theme.reducedMotion = true;
+            tryCompare(pose, "running", false);
+            compare(backdrop.opacity, 1);
+            compare(rim.visible, false);
+            theme.motionEnabled = false;
+            state.page = "";
+            compare(backdrop.opacity, 0);
         }
         function test_control_center_drops_from_the_top_by_a_clear_distance() {
             verify(surface.fromTop);
