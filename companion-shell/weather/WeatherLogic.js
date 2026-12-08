@@ -207,3 +207,15 @@ function detailLine(reading, units) {
         parts.push("눈 " + amountText(reading.snowfall, "cm", units));
     return parts.join(" · ");
 }
+
+// An unobserved sky is not a cloudy sky; use only observed day/night.
+function observationGlyph(reading) {
+    if (!reading || !Number.isInteger(reading.code) || !Object.prototype.hasOwnProperty.call(labels, reading.code)) return "";
+    var scene = sceneForCode(reading.code);
+    if (scene === "clear") return reading.isDay === true ? "☀" : reading.isDay === false ? "☾" : "";
+    return ({cloudy:"☁", rain:"☂", snow:"❄", storm:"ϟ", fog:"≋"})[scene] || "";
+}
+function observationSummary(place, reading, units, stale) {
+    var summary = spokenSummary(place, reading, units);
+    return summary ? (stale ? "이전 날씨, " : "") + summary : "날씨 정보 없음";
+}
