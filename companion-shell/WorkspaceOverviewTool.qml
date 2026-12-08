@@ -9,6 +9,9 @@ ToolPage {
     id: overview
     required property var theme
     property bool active: false
+    property var entryIntent: null
+    property int consumedIntent: 0
+    property int entryWorkspace: 0
     property var snapshot: null
     property string message: ""
     property string requestKind: ""
@@ -78,6 +81,20 @@ ToolPage {
                 cancelConfirmation.forceActiveFocus(Qt.TabFocusReason);
         });
     }
+    function consumeIntent() {
+        if (entryIntent&&entryIntent.serial!==consumedIntent) {
+            consumedIntent=entryIntent.serial;
+            entryWorkspace=entryIntent.workspace;
+        }
+        return entryWorkspace;
+    }
+    function openEntry() {
+        if (!active||!visible||bridge.running) return;
+        const workspace=consumeIntent();
+        entryWorkspace=0;
+        refresh(workspace,0);
+    }
+    onEntryIntentChanged: if (active&&visible) { generation++; consumeIntent(); openEntry(); }
     function refresh(workspace,page) {
         if (!active||!visible||bridge.running) return;
         clearPending();
@@ -129,20 +146,20 @@ ToolPage {
         clearPending();
         clearDrag();
         snapshot=null;
-        if (active&&visible&&!bridge.running) refresh(0,0);
+        if (active&&visible&&!bridge.running) openEntry();
     }
     onVisibleChanged: {
         if (!visible) { generation++; clearPending(); clearDrag(); snapshot=null; }
-        else if (active&&!bridge.running&&!snapshot) refresh(0,0);
+        else if (active&&!bridge.running&&!snapshot) openEntry();
     }
-    Component.onCompleted: if (active&&visible&&!bridge.running&&!snapshot) refresh(0,0)
+    Component.onCompleted: if (active&&visible&&!bridge.running&&!snapshot) openEntry()
     BridgeProcess {
         id: bridge
         timeoutMs: 5000
         onFinished: result => {
             if (!overview.active||!overview.visible) return;
             if (overview.requestGeneration!==overview.generation) {
-                overview.refresh(0,0);
+                overview.openEntry();
                 return;
             }
             if (overview.requestKind==="overview") { overview.acceptInventory(result); return; }

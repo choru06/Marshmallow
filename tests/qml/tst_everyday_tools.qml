@@ -11,6 +11,7 @@ Item {
     EverydayTheme { id: sampleTheme }
     EverydayState { id: sampleState; theme: sampleTheme }
     Component { id: toolsComponent; Shell.ToolsPanel { stateModel: sampleState; width: 400; height: 620 } }
+    Component { id: paletteComponent; Shell.DesktopPaletteTool { theme: sampleTheme; width: 400; height: 620 } }
     Component { id: windowSearchComponent; Shell.WindowSearchTool { theme: sampleTheme; width: 400; height: 620 } }
     Component { id: overviewComponent; Shell.WorkspaceOverviewTool { theme: sampleTheme; width: 400; height: 620 } }
     Component { id: profilesComponent; Shell.GroupProfileTool { theme: sampleTheme; width: 400; height: 620 } }
@@ -128,6 +129,20 @@ Item {
             verify(!widget.acceptInventory({ok:false,error:"busy"}));
             compare(widget.pendingDestination,0);
             compare(widget.dragTarget,"");
+        }
+        function test_palette_offline_routes_and_selection() {
+            create(paletteComponent);
+            widget.query="색상";
+            widget.category="tool";
+            compare(widget.rows.length,1);
+            compare(widget.selectedKey,"tool:color");
+            widget.move(1);
+            compare(widget.selectedKey,"tool:color");
+            widget.query="workspace 3";
+            widget.category="workspace";
+            compare(widget.selected.workspace,3);
+            verify(!widget.acceptProfiles({ok:false,error:"invalid-response"}));
+            compare(widget.selected.workspace,3);
         }
         function test_window_search_rejects_old_reply_and_clears_pending() {
             create(windowSearchComponent);

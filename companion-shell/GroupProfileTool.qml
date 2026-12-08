@@ -9,6 +9,11 @@ ToolPage {
     id: manager
     required property var theme
     property bool active: false
+    property var entryIntent: null
+    property int consumedIntent: 0
+    property var requestedProfile: null
+    property int viewGeneration: 0
+    property int inspectGeneration: -1
     property bool ready: false
     property bool enabledProfiles: false
     property var profiles: []
@@ -22,10 +27,18 @@ ToolPage {
     property var autoContext: null
     readonly property bool autoRunning: autoContext!==null
     readonly property bool controlBusy: controller.running
-    readonly property int selectedIndex: Logic.selectIndex(profiles,selectedName)
+    readonly property int selectedIndex: requestedProfile!==null?profiles.findIndex(p=>p.name===requestedProfile):Logic.selectIndex(profiles,selectedName)
     readonly property var selected: selectedIndex>=0?profiles[selectedIndex]:null
     signal copyRequested(string text)
 
+    function consumeIntent() {
+        if (!active||!visible||!entryIntent||entryIntent.serial===consumedIntent) return false;
+        consumedIntent=entryIntent.serial;
+        requestedProfile=entryIntent.name;
+        live=null; pendingOperation="";
+        return true;
+    }
+    onEntryIntentChanged: if (consumeIntent()) refresh()
     function refresh() {
         if (reader.running||controller.running||autoRunning) return;
         live=null;
@@ -48,29 +61,43 @@ ToolPage {
         profiles=reply.profiles;
         enabledProfiles=reply.enabled;
         ready=true;
+        if (requestedProfile!==null&&selectedIndex<0) {
+            message="요청한 작업 환경을 찾지 못했어요. 다른 프로필을 직접 선택하세요.";
+            return true;
+        }
         if (selected) selectedName=selected.name;
+        requestedProfile=null;
         message=enabledProfiles?"기본 설정과 저장 파일을 읽었어요. 실행 중인 세션의 확인 응답은 아닙니다.":"기본 설정에서 작업 그룹 저장 기능이 꺼져 있어요.";
         return true;
     }
-    onSelectedNameChanged: { live=null; pendingOperation=""; abandonAuto(); }
+    onSelectedNameChanged: { viewGeneration++; live=null; pendingOperation=""; abandonAuto(); }
     onActiveChanged: {
+        viewGeneration++;
         live=null;
         pendingOperation="";
         if (!active) abandonAuto();
-        if (active&&!reader.running&&!controller.running) refresh();
+        if (active&&visible) { consumeIntent(); refresh(); }
     }
-    onVisibleChanged: if (!visible) abandonAuto()
-    Component.onCompleted: if (active&&!reader.running&&!ready) refresh()
+    onVisibleChanged: {
+        viewGeneration++;
+        live=null; pendingOperation="";
+        if (!visible) abandonAuto();
+        else if (active) { consumeIntent(); refresh(); }
+    }
+    Component.onCompleted: if (active&&visible&&!reader.running&&!ready) { consumeIntent(); refresh(); }
     BridgeProcess {
         id: reader
         timeoutMs: 5000
-        onFinished: result => manager.acceptReply(result)
+        onFinished: result => {
+            if (manager.active&&manager.visible) manager.acceptReply(result);
+        }
     }
 
     function inspectControl() {
         if (!active||!visible||!selected||reader.running||controller.running||autoRunning) return;
         live=null;
         pendingOperation="";
+        inspectGeneration=viewGeneration;
         sentOperation="inspect";
         sentName=selected.name;
         controlMessage="";
@@ -138,7 +165,7 @@ ToolPage {
             const operation=manager.sentOperation;
             if (operation.startsWith("auto-")) { manager.acceptAuto(result,operation); return; }
             if (operation==="inspect") {
-                if (!manager.active||!manager.selected||manager.selected.name!==manager.sentName) return;
+                if (!manager.active||!manager.visible||manager.inspectGeneration!==manager.viewGeneration||!manager.selected||manager.selected.name!==manager.sentName) return;
                 if (!Logic.validControl(result,manager.sentName)) {
                     manager.controlMessage=Logic.errorLabel(result.error);
                     return;
@@ -176,7 +203,7 @@ ToolPage {
         currentIndex: manager.selectedIndex
         onModelChanged: currentIndex=Qt.binding(()=>manager.selectedIndex)
         onActivated: index => {
-            if (manager.profiles[index]) manager.selectedName=manager.profiles[index].name;
+            if (manager.profiles[index]) { manager.selectedName=manager.profiles[index].name; manager.requestedProfile=null; }
             currentIndex=Qt.binding(()=>manager.selectedIndex);
         }
     }

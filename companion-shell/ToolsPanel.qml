@@ -10,9 +10,28 @@ ColumnLayout {
     required property var stateModel
     readonly property var theme: stateModel.theme
     readonly property string currentTool: stateModel.toolTab || "units"
-    readonly property var tabs: [["units", "단위"], ["ratio", "비율"], ["color", "색상"], ["date", "날짜"], ["text", "글자"], ["world", "세계"], ["split", "정산"], ["zones", "창 배치"], ["profiles", "작업 환경"], ["overview", "작업 공간"], ["window-search", "창 검색"], ["random", "뽑기"]]
+    readonly property var tabs: [["units", "단위"], ["ratio", "비율"], ["color", "색상"], ["date", "날짜"], ["text", "글자"], ["world", "세계"], ["split", "정산"], ["zones", "창 배치"], ["profiles", "작업 환경"], ["overview", "작업 공간"], ["window-search", "창 검색"], ["palette", "통합 검색"], ["random", "뽑기"]]
     readonly property int currentIndex: Math.max(0, tabs.findIndex(row => row[0] === currentTool))
     property string copyMessage: ""
+    property int routeSerial: 0
+    property var profileIntent: null
+    property var overviewIntent: null
+    property var searchIntent: null
+    function openRoute(route) {
+        if (!route) return;
+        if (route.kind==="profile"&&typeof route.name==="string"&&(route.name===""||/^[a-z0-9_-]{1,32}$/.test(route.name))) {
+            profileIntent={serial:++routeSerial,name:route.name};
+            stateModel.toolTab="profiles";
+        } else if (route.kind==="workspace"&&Number.isInteger(route.workspace)&&route.workspace>=1&&route.workspace<=9) {
+            overviewIntent={serial:++routeSerial,workspace:route.workspace};
+            stateModel.toolTab="overview";
+        } else if (route.kind==="search"&&typeof route.query==="string"&&route.query.length<=256) {
+            searchIntent={serial:++routeSerial,query:route.query};
+            stateModel.toolTab="window-search";
+        } else if (route.kind==="tool"&&tabs.some(row=>row[0]===route.tab)&&route.tab!=="palette") {
+            stateModel.toolTab=route.tab;
+        }
+    }
     implicitHeight: 620
     spacing: 12
     function copy(text) {
@@ -161,18 +180,22 @@ ColumnLayout {
         }
         ToolPane {
             index: 8
-            form: Component { GroupProfileTool { theme: tools.theme; active: tools.currentTool === "profiles"; onCopyRequested: text => tools.copy(text) } }
+            form: Component { GroupProfileTool { theme: tools.theme; active: tools.currentTool === "profiles"; entryIntent: tools.profileIntent; onCopyRequested: text => tools.copy(text) } }
         }
         ToolPane {
             index: 9
-            form: Component { WorkspaceOverviewTool { theme: tools.theme; active: tools.currentTool === "overview"; onProfilesRequested: tools.stateModel.toolTab = "profiles"; onSearchRequested: tools.stateModel.toolTab = "window-search" } }
+            form: Component { WorkspaceOverviewTool { theme: tools.theme; active: tools.currentTool === "overview"; entryIntent: tools.overviewIntent; onProfilesRequested: tools.stateModel.toolTab = "profiles"; onSearchRequested: tools.stateModel.toolTab = "window-search" } }
         }
         ToolPane {
             index: 10
-            form: Component { WindowSearchTool { theme: tools.theme; active: tools.currentTool === "window-search"; onOverviewRequested: tools.stateModel.toolTab = "overview" } }
+            form: Component { WindowSearchTool { theme: tools.theme; active: tools.currentTool === "window-search"; entryIntent: tools.searchIntent; onOverviewRequested: tools.stateModel.toolTab = "overview" } }
         }
         ToolPane {
             index: 11
+            form: Component { DesktopPaletteTool { theme: tools.theme; active: tools.currentTool === "palette"; onRouteRequested: route => tools.openRoute(route) } }
+        }
+        ToolPane {
+            index: 12
             form: Component { RandomTool { theme: tools.theme; onCopyRequested: text => tools.copy(text) } }
         }
     }
