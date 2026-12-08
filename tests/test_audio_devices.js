@@ -7,7 +7,7 @@ const { test } = require('node:test');
 const source = fs.readFileSync(path.join(__dirname, '../companion-shell/AudioDeviceLogic.js'), 'utf8');
 const logic = vm.runInNewContext(source.replace(/^\.pragma library\s*$/m, '')
     + '\n({deviceCandidates, hardwareDevices, playbackStreams, isVirtual, deviceLabel, deviceKind, kindText,'
-    + ' kindSymbol, streamLabel, streamDisplayLabel, streamIconKeys, percent, liveNode, adjustableNode, microphoneTestSerial, microphoneTestLevel})');
+    + ' kindSymbol, streamLabel, streamDisplayLabel, streamIconKeys, percent, liveNode, adjustableNode, microphoneTestSerial, microphoneTestLevel, filterStreams})');
 
 // Arrays made inside the vm context have another Array prototype.
 const plain = value => JSON.parse(JSON.stringify(value));
@@ -167,4 +167,27 @@ test('real zero and amplified audio retain their values', () => {
         assert.equal(logic.percent(node(1, {audio: {volume}})), expected);
     assert.equal(logic.percent(node(1, {ready:false, audio:{volume:0.5}})), -1);
     assert.equal(logic.percent(node(1, {audio:null})), -1);
+});
+
+test('app volume search matches app and safe media names while preserving node identity and order', () => {
+    const a=node(1,{properties:{'application.name':'Firefox','media.name':'회의 PDF'}}),
+        b=node(2,{properties:{'application.name':'Firefox','media.name':'음악'}}),
+        c=node(3,{name:'ＭＰＶ',properties:{'media.name':'회의 영상'}});
+    const rows=[a,b,c];
+    assert.deepEqual(Array.from(logic.filterStreams(rows,' ＦＩＲＥＦＯＸ ')),[a,b]);
+    assert.equal(logic.filterStreams(rows,'firefox PDF')[0],a);
+    assert.deepEqual(Array.from(logic.filterStreams(rows,'회의')),[a,c]);
+    assert.deepEqual(Array.from(logic.filterStreams(rows,'mpv 영상')),[c]);
+    assert.deepEqual(Array.from(logic.filterStreams(rows,'  ')),rows);
+    assert.deepEqual(Array.from(logic.filterStreams(rows,'unknown')),[]);
+    assert.deepEqual(Array.from(logic.filterStreams(null,'x')),[]);
+});
+test('app volume search never interprets unsafe media metadata or merges recycled ids', () => {
+    const a=node(7,{name:'player',properties:{'media.name':'unsafe\u202e title'}}),
+        b=node(7,{name:'other',properties:{'media.name':'safe title'}}),
+        c=node(8,{name:'player',properties:{'media.name':'x'.repeat(161)}});
+    assert.deepEqual(Array.from(logic.filterStreams([a,b,c],'unsafe')),[]);
+    assert.deepEqual(Array.from(logic.filterStreams([a,b,c],'xxx')),[]);
+    assert.deepEqual(Array.from(logic.filterStreams([a,b,c],'player')),[a,c]);
+    assert.equal(logic.filterStreams([a,b,c],'safe title')[0],b);
 });
