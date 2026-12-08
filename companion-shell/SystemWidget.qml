@@ -26,29 +26,33 @@ TouchButton {
         cpu ? "CPU " + cpu : "",
         memory ? "RAM " + memory : ""
     ].filter(value => value !== "")
-    // About one minute of the existing 3 s samples; no timer of its own.
-    readonly property int historyLimit: 20
+    // A fixed time axis, not an assumed 3 s spacing. The provider can sample
+    // early during startup or late after scheduling delays.
+    readonly property int historyLimit: 60
+    readonly property int historyWindowMs: 60000
     property double lastSampleAt: -1
-    property var cpuHistory: []
-    property var memoryHistory: []
+    property var cpuSamples: []
+    property var memorySamples: []
+    readonly property var cpuHistory: cpuSamples.map(sample => sample.value)
+    readonly property var memoryHistory: memorySamples.map(sample => sample.value)
     readonly property string trendDescription: [Metrics.trendSummary(cpuHistory, "CPU"),
         Metrics.trendSummary(memoryHistory, "RAM")].filter(value => value).join(", ")
     function resetHistory() {
         lastSampleAt = -1;
-        cpuHistory = [];
-        memoryHistory = [];
+        cpuSamples = [];
+        memorySamples = [];
     }
     // Only actual local observations advance the graph, not changes to a
     // fallback snapshot. Never join two segments across a pause or clock jump.
     function recordSample(reading, timestamp) {
-        if (!Number.isFinite(timestamp)) return;
+        if (!Number.isFinite(timestamp) || timestamp < 0) return;
         if (lastSampleAt >= 0 && (timestamp < lastSampleAt || timestamp - lastSampleAt > 4500))
             resetHistory();
         lastSampleAt = timestamp;
-        cpuHistory = reading && percent(reading.cpuPercent)
-            ? Metrics.pushSample(cpuHistory, reading.cpuPercent, historyLimit) : [];
-        memoryHistory = reading && percent(reading.memPercent)
-            ? Metrics.pushSample(memoryHistory, reading.memPercent, historyLimit) : [];
+        cpuSamples = Metrics.timedSample(cpuSamples, reading ? reading.cpuPercent : null,
+            timestamp, historyWindowMs, historyLimit);
+        memorySamples = Metrics.timedSample(memorySamples, reading ? reading.memPercent : null,
+            timestamp, historyWindowMs, historyLimit);
     }
     Accessible.description: trendDescription
     readonly property string usageMessage: !cpu && !memory ? "사용량 정보 없음" : ""
@@ -83,15 +87,18 @@ TouchButton {
             Canvas {
                 id: spark
                 required property string modelData
-                readonly property var samples: modelData === "cpu" ? widget.cpuHistory : widget.memoryHistory
-                readonly property color lineColor: widget.theme.secondary
+                readonly property var timedSamples: modelData === "cpu" ? widget.cpuSamples : widget.memorySamples
+                readonly property var samples: timedSamples.map(sample => sample.value)
+                readonly property var points: Metrics.sparkPoints(timedSamples, widget.lastSampleAt,
+                    widget.historyWindowMs, width, height)
+                readonly property color lineColor: widget.theme.highContrast === true ? widget.theme.ink : widget.theme.secondary
                 objectName: "systemSparkline_" + modelData
                 visible: samples.length >= 2
                 width: 40
                 height: widget.theme.typeScale.control
                 renderStrategy: Canvas.Cooperative
                 function repaintVisible() { if (available && visible && widget.visible) requestPaint(); }
-                onSamplesChanged: repaintVisible()
+                onPointsChanged: repaintVisible()
                 onVisibleChanged: repaintVisible()
                 onAvailableChanged: repaintVisible()
                 onLineColorChanged: repaintVisible()
@@ -100,15 +107,15 @@ TouchButton {
                 onPaint: {
                     const context = getContext("2d");
                     context.reset();
-                    if (samples.length < 2) return;
+                    if (points.length < 2) return;
                     context.strokeStyle = lineColor;
                     context.lineWidth = 1.5;
                     context.lineJoin = "round";
                     context.beginPath();
-                    for (let index = 0; index < samples.length; index++) {
-                        const x = index * (width - 2) / (widget.historyLimit - 1) + 1 + (widget.historyLimit - samples.length) * (width - 2) / (widget.historyLimit - 1);
-                        const y = 1 + (height - 2) * (1 - samples[index] / 100);
-                        if (index === 0) context.moveTo(x, y); else context.lineTo(x, y);
+                    for (let index = 0; index < points.length; index++) {
+                        const point = points[index];
+                        if (index === 0) context.moveTo(point.x, point.y);
+                        else context.lineTo(point.x, point.y);
                     }
                     context.stroke();
                 }
