@@ -63,8 +63,8 @@ FocusScope {
     }
     onCopyableTextChanged: resetCopyFeedback()
     onVisibleChanged: if (!visible) resetCopyFeedback()
-    function copyContents() {
-        if (!visible || !historyCopyEnabled || floating || !copyableText || dismissing || activationBlocked || swipe.active
+    function copyContents(expected) {
+        if (!deliveryAllowed(expected) || !historyCopyEnabled || floating || !copyableText
                 || !center || !center.list || !center.list.includes(note)) return false;
         Quickshell.clipboardText = copyableText;
         copied = true;
@@ -264,11 +264,33 @@ FocusScope {
     }
     implicitHeight: content.implicitHeight + 28
 
-    function activate() {
-        if (activationBlocked || dismissing || swipe.active) return;
-        const main = note.actions.find(action => action.identifier === "default");
+    function defaultAction() {
+        return note && note.actions ? Array.from(note.actions).find(action => action && action.identifier === "default") || null : null;
+    }
+    function deliveryTarget(action = null) {
+        return Policy.deliveryActionTarget(note, presentationRevision, action);
+    }
+    function deliveryAllowed(expected, action = null) {
+        if (!visible || !enabled || !note || activationBlocked || dismissing || swipe.active) return false;
+        // Production owners expose live lists. Standalone card previews and
+        // tests without a tracked notification retain their local behavior.
+        if (center && Array.isArray(center.tracked) && !center.tracked.includes(note)) return false;
+        const current = deliveryTarget(action);
+        return current !== null && (expected === undefined
+            || Policy.sameDeliveryActionTarget(expected, current));
+    }
+    function activate(expected) {
+        const main = defaultAction();
+        if (!deliveryAllowed(expected, main)) return false;
         if (main) main.invoke();
         activated();
+        return true;
+    }
+    function invokeAction(action, expected) {
+        if (!action || !deliveryAllowed(expected, action)) return false;
+        action.invoke();
+        activated();
+        return true;
     }
     function returnToRest(velocity) {
         if (dismissing || rebound.running) return;
@@ -297,8 +319,8 @@ FocusScope {
         departurePlan = notificationMotion.gesturePlan(restingOffset, destination, velocity, "exit", gesture);
         if (departurePlan.duration === 0) restingOffset = destination;
     }
-    function requestClose() {
-        if (dismissing || activationBlocked || swipe.active) return;
+    function requestClose(expected) {
+        if (!deliveryAllowed(expected)) return;
         activationBlocked = true;
         rebound.stop();
         dismissing = true;
@@ -387,7 +409,7 @@ FocusScope {
         // Same request and guards as the close button, without tabbing to it.
         Keys.onDeletePressed: event => {
             event.accepted = true;
-            if (!card.activationBlocked && !card.dismissing) card.closeRequested();
+            if (!event.isAutoRepeat && card.deliveryAllowed()) card.closeRequested();
         }
 
         Loader {
@@ -419,13 +441,22 @@ FocusScope {
             anchors.fill: parent
             property point pressPosition: Qt.point(0, 0)
             property bool moved: false
-            onPressed: mouse => { pressPosition = Qt.point(mouse.x, mouse.y); moved = false; }
+            property var pressedTarget: null
+            onPressed: mouse => {
+                pressPosition = Qt.point(mouse.x, mouse.y);
+                moved = false;
+                pressedTarget = card.deliveryTarget(card.defaultAction());
+            }
             onPositionChanged: mouse => {
                 if (pressed && Math.hypot(mouse.x - pressPosition.x, mouse.y - pressPosition.y) > 12)
                     moved = true;
             }
-            onCanceled: moved = true
-            onClicked: if (!moved) card.activate()
+            onCanceled: { moved = true; pressedTarget = null; }
+            onClicked: {
+                const target = pressedTarget;
+                pressedTarget = null;
+                if (!moved) card.activate(target);
+            }
         }
         ColumnLayout {
             id: content
@@ -583,7 +614,14 @@ FocusScope {
                     iconSize: 16
                     symbol: "window-close"
                     label: card.floating ? "팝업 닫기" : "알림 지우기"
-                    onClicked: card.requestClose()
+                    property var pressedTarget: undefined
+                    onPressed: pressedTarget = card.deliveryTarget()
+                    onCanceled: pressedTarget = undefined
+                    onClicked: {
+                        const target = pressedTarget === undefined ? card.deliveryTarget() : pressedTarget;
+                        pressedTarget = undefined;
+                        card.requestClose(target);
+                    }
                 }
             }
             TouchButton {
@@ -610,7 +648,14 @@ FocusScope {
                 accent: card.copied
                 text: card.copied ? "복사했습니다" : "내용 복사"
                 label: card.copied ? "알림 내용을 복사했습니다" : "알림 제목과 전체 본문 복사"
-                onClicked: card.copyContents()
+                property var pressedTarget: undefined
+                onPressed: pressedTarget = card.deliveryTarget()
+                onCanceled: pressedTarget = undefined
+                onClicked: {
+                    const target = pressedTarget === undefined ? card.deliveryTarget() : pressedTarget;
+                    pressedTarget = undefined;
+                    card.copyContents(target);
+                }
             }
             TouchButton {
                 id: markOneRead
@@ -670,10 +715,13 @@ FocusScope {
                         filled: card.floating
                         baseHeight: 48
                         text: modelData.text
+                        property var pressedTarget: undefined
+                        onPressed: pressedTarget = card.deliveryTarget(modelData)
+                        onCanceled: pressedTarget = undefined
                         onClicked: {
-                            if (card.activationBlocked || card.dismissing) return;
-                            modelData.invoke();
-                            card.activated();
+                            const target = pressedTarget === undefined ? card.deliveryTarget(modelData) : pressedTarget;
+                            pressedTarget = undefined;
+                            card.invokeAction(modelData, target);
                         }
                     }
                 }
@@ -738,6 +786,7 @@ FocusScope {
                 card.activationBlocked = true;
         }
     }
+    property var swipeTarget: null
     SwipeGesture {
         id: swipe
         visualSmoothing: notificationMotion.resolved.gestureVelocitySmoothing
@@ -755,6 +804,7 @@ FocusScope {
         flickVelocity: 800
         onPressedChanged: {
             if (pressed) {
+                card.swipeTarget = card.deliveryTarget();
                 rebound.stop();
                 card.gestureStartOffset = card.restingOffset;
                 card.activationBlocked = false;
@@ -766,8 +816,19 @@ FocusScope {
             if (active) card.activationBlocked = true;
             else card.restingOffset = card.liveOffset;
         }
-        onCanceled: card.returnToRest(swipe.visualVelocity * card.dragResponse.gain)
-        onCommitted: direction => card.dismissWithSwipe(direction)
+        onCanceled: {
+            card.swipeTarget = null;
+            card.returnToRest(swipe.visualVelocity * card.dragResponse.gain);
+        }
+        onCommitted: direction => {
+            const target = card.swipeTarget;
+            card.swipeTarget = null;
+            // A committed user dismissal retains the existing animation
+            // policy. An uncommitted old gesture cannot dismiss a new delivery.
+            if (Policy.sameDeliveryActionTarget(target, card.deliveryTarget()))
+                card.dismissWithSwipe(direction);
+            else card.returnToRest(swipe.visualVelocity * card.dragResponse.gain);
+        }
     }
     Timer {
         id: activationReset

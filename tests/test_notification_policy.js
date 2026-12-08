@@ -457,3 +457,21 @@ test('unread mutation rejects stale deliveries, recycled IDs, transient and unkn
     a.body="replacement";
     assert.equal(policy.markUnread([a],order,read,[target]),read);
 });
+
+test("delivery action targets reject redelivery, recycled IDs and action-only replacement", () => {
+    const action = {identifier:"reply",text:"Reply",invoke(){}};
+    const note = {id:8,appName:"Mail",summary:"subject",body:"old",urgency:1,actions:[action]};
+    const target = policy.deliveryActionTarget(note,1,action);
+    assert.equal(policy.sameDeliveryActionTarget(target,policy.deliveryActionTarget(note,1,action)),true);
+    assert.equal(policy.sameDeliveryActionTarget(target,policy.deliveryActionTarget(note,2,action)),false);
+    assert.equal(policy.sameDeliveryActionTarget(target,policy.deliveryActionTarget({...note},1,action)),false);
+    action.text="Delete";
+    assert.equal(policy.sameDeliveryActionTarget(target,policy.deliveryActionTarget(note,1,action)),false);
+    action.text="Reply";
+    note.actions=[{...action}];
+    assert.equal(policy.deliveryActionTarget(note,1,action),null);
+    assert.equal(policy.sameDeliveryActionTarget(target,policy.deliveryActionTarget(note,1,note.actions[0])),false);
+    const delivery=policy.deliveryActionTarget(note,1);
+    note.body="new";
+    assert.equal(policy.sameDeliveryActionTarget(delivery,policy.deliveryActionTarget(note,1)),false);
+});

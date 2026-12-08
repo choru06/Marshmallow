@@ -603,6 +603,59 @@ Item {
             compare(root.dismissCalls,0);
             compare(root.defaultCalls,0);
         }
+        function test_held_notification_actions_do_not_cross_delivery_revision() {
+            notificationTheme.motionEnabled = false;
+            const value=root.note(94);
+            notificationCenter.list=[value];
+            notificationCenter.arrivalOrder=({94:1});
+            const row=makeCard({historyCopyEnabled:true,note:value});
+            const copy=findChild(row,"notificationCopyText");
+            const close=findChild(row,"notificationClose");
+            const action=findChild(row,"notificationAction");
+            mousePress(copy);
+            notificationCenter.arrivalOrder=({94:2});
+            mouseRelease(copy);
+            compare(Quickshell.clipboardText,"");
+            mousePress(action);
+            notificationCenter.arrivalOrder=({94:3});
+            mouseRelease(action);
+            compare(root.actionCalls,0);
+            mousePress(close);
+            notificationCenter.arrivalOrder=({94:4});
+            mouseRelease(close);
+            compare(closeRequested.count,0);
+            mousePress(row,100,34);
+            notificationCenter.arrivalOrder=({94:5});
+            mouseRelease(row,100,34);
+            compare(root.defaultCalls,0);
+            mouseClick(copy);
+            verify(Quickshell.clipboardText.length>0);
+            mouseClick(action);
+            compare(root.actionCalls,1);
+            mouseClick(close);
+            tryCompare(closeRequested,"count",1);
+        }
+
+        function test_uncommitted_swipe_cannot_dismiss_replacement() {
+            notificationTheme.motionEnabled = false;
+            const value=root.note(95);
+            notificationCenter.arrivalOrder=({95:1});
+            const row=makeCard({note:value});
+            const seq=touchEvent(row);
+            seq.press(0,row,50,34).commit();
+            seq.move(0,row,180,34).commit();
+            wait(35);
+            notificationCenter.arrivalOrder=({95:2});
+            seq.move(0,row,330,34).commit();
+            wait(35);
+            seq.release(0,row,330,34).commit();
+            compare(swiped.count,0);
+            compare(root.defaultCalls,0);
+            tryCompare(row,"restingOffset",0);
+            horizontalDrag(row,50,330);
+            tryCompare(swiped,"count",1);
+        }
+
         function test_copy_feedback_resets_for_same_content_redelivery_and_hide() {
             const value = root.note(94);
             notificationCenter.list = [value];

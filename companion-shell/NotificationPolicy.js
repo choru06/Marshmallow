@@ -40,6 +40,23 @@ function sameClearTargets(a, b) {
     return a.every(target => sameClearTarget(target, byKey[target.key]));
 }
 
+// Press-time consent belongs to the visible delivery and, where applicable,
+// the exact action object and label. A replacement can retain the note ID
+// and object, or change only its actions without changing its summary.
+function deliveryActionTarget(note, revision, action = null) {
+    if (!note || !noteKey(note) || !Number.isFinite(revision)) return null;
+    if (action !== null && (!Array.from(note.actions || []).includes(action)
+            || typeof action.invoke !== "function")) return null;
+    return {key: noteKey(note), app: note.appName || "", note, revision,
+        summary: note.summary, body: note.body, urgency: note.urgency,
+        action, identifier: action ? action.identifier : "", label: action ? action.text : ""};
+}
+
+function sameDeliveryActionTarget(expected, current) {
+    return sameClearTarget(expected, current) && expected.action === current.action
+        && expected.identifier === current.identifier && expected.label === current.label;
+}
+
 // App names are display groups supplied by the notification sender, not
 // authenticated application identities. Never use a summary as a mute key.
 var mutedAppLimit = 32;
