@@ -84,3 +84,41 @@ class FilesTests(unittest.TestCase):
             self.assertEqual(snapshot['parent'], str(path))
             self.assertEqual(snapshot['rows'][0]['path'], str(path / ' a ' / '한글'))
             self.assertEqual(scan_directory('/', limit=1)['parent'], '/')
+
+    def test_asset_categories_compose_with_literal_search_and_hidden(self):
+        from apps.native.files import FILTER_CATEGORIES, filter_rows, index_names
+        def row(name, kind='file', preview=''):
+            return {'name': name, 'kind': kind, 'hidden': name.startswith('.'),
+                    'previewKind': preview, 'size': 0, 'modifiedMs': 0}
+        rows = [row('folder.png', 'directory'), row('scene.BLEND', preview='blend'),
+                row('scene.FBX'), row('Cafe\u0301_Albedo.PNG', preview='image'),
+                row('scene.exr'), row('readme.MD', preview='text'),
+                row('report.PDF'), row('clip.MP4'), row('song.WAV'),
+                row('pack.ZIP'), row('image.png', 'link'), row('pipe.obj', 'other'),
+                row('.hidden.png', preview='image'), row('.png'), row('README')]
+        expected = {
+            'all': [r['name'] for r in rows if not r['hidden']],
+            'folder': ['folder.png'],
+            'file': ['scene.BLEND', 'scene.FBX', 'Cafe\u0301_Albedo.PNG', 'scene.exr',
+                     'readme.MD', 'report.PDF', 'clip.MP4', 'song.WAV', 'pack.ZIP', 'README'],
+            '3d': ['scene.BLEND', 'scene.FBX'],
+            'image': ['Cafe\u0301_Albedo.PNG', 'scene.exr'],
+            'document': ['readme.MD', 'report.PDF'],
+            'media': ['clip.MP4', 'song.WAV'],
+            'archive': ['pack.ZIP'],
+            'preview': ['scene.BLEND', 'Cafe\u0301_Albedo.PNG', 'readme.MD'],
+        }
+        self.assertEqual(set(FILTER_CATEGORIES), set(expected))
+        keys = index_names(rows)
+        for category, names in expected.items():
+            with self.subTest(category=category):
+                self.assertEqual([r['name'] for r in filter_rows(rows, '', False,
+                    category=category, name_keys=keys)], names)
+        self.assertEqual([r['name'] for r in filter_rows(rows, 'CAFÉ', False, category='image')],
+                         ['Cafe\u0301_Albedo.PNG'])
+        self.assertEqual([r['name'] for r in filter_rows(rows, '', True, category='image')],
+                         ['Cafe\u0301_Albedo.PNG', 'scene.exr', '.hidden.png'])
+        self.assertEqual(filter_rows(rows, 'scene FBX', False, category='3d'), [])
+        self.assertEqual(filter_rows(rows, '', False, category='archive'), rows[9:10])
+        with self.assertRaises(ValueError):
+            filter_rows(rows, '', False, category='invalid')
