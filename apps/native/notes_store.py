@@ -30,6 +30,9 @@ PIN_COLUMN = "pinned INTEGER NOT NULL DEFAULT 0 CHECK(pinned IN (0,1))"
 SCHEMA_V2 = SCHEMA[:-1] + ", " + PIN_COLUMN + ")"
 MAX_TAGS = 8
 MAX_TAG_LENGTH = 24
+MAX_TAG_TEXT = MAX_TAGS * MAX_TAG_LENGTH + 2 * (MAX_TAGS - 1)
+# Four UTF-8 bytes per code point, plus SQLite record/header overhead.
+MAX_NOTE_ROW_BYTES = 4 * (MAX_TITLE + MAX_BODY + MAX_TAG_TEXT + 32) + 1024
 TAG_COLUMN = "tags TEXT NOT NULL DEFAULT '' CHECK(length(tags)<=206)"
 SCHEMA_V3 = SCHEMA_V2[:-1] + ", " + TAG_COLUMN + ")"
 SORT_MODES = ("recent", "oldest", "title")
@@ -76,8 +79,7 @@ def search_key(value):
     return unicodedata.normalize("NFC", unicodedata.normalize("NFC", value).casefold())
 
 
-def normalize_tags(value):
-    """Canonical comma-separated labels, preserving the first spelling."""
+def _tag_labels(value):
     if (type(value) is not str or len(value) > 1024
             or any(unicodedata.category(ch) in ("Cc", "Cs", "Zl", "Zp") for ch in value)):
         raise NotesError("invalid-tags")
@@ -91,7 +93,12 @@ def normalize_tags(value):
         labels.setdefault(search_key(label), label)
         if len(labels) > MAX_TAGS:
             raise NotesError("invalid-tags")
-    return ", ".join(labels.values())
+    return labels
+
+
+def normalize_tags(value):
+    """Canonical comma-separated labels, preserving the first spelling."""
+    return ", ".join(_tag_labels(value).values())
 
 
 class NotesStore:
@@ -102,9 +109,10 @@ class NotesStore:
         self._last_search = None
         self.path = private_path(path)
         self.db = sqlite3.connect(self.path, timeout=0.2, isolation_level=None)
-        self.db.row_factory = sqlite3.Row
-        self.db.execute("PRAGMA trusted_schema=OFF")
         try:
+            self.db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, MAX_NOTE_ROW_BYTES)
+            self.db.row_factory = sqlite3.Row
+            self.db.execute("PRAGMA trusted_schema=OFF")
             self._initialize()
         except BaseException:
             self.db.close()
@@ -198,7 +206,9 @@ class NotesStore:
         bodies = dict(self.db.execute(
             "SELECT id,body FROM notes WHERE id IN (" + placeholders + ")", ids))
         for note, missing in pending:
-            body_key = self._body_search_key(note, bodies[note["id"]], cacheable)
+            body = bodies[note["id"]]
+            self._content("", body)
+            body_key = self._body_search_key(note, body, cacheable)
             if all(term in body_key for term in missing):
                 yield note["id"]
 
@@ -229,6 +239,28 @@ class NotesStore:
         except UnicodeError:
             raise NotesError("invalid-content") from None
 
+    @classmethod
+    def _validate_metadata(cls, row, tag_keys):
+        # SQLite CHECK constraints and affinity do not exclude every invalid
+        # stored value (e.g. embedded NUL, BLOB in a TEXT column, real revision).
+        note_id, tags = row["id"], row["tags"]
+        if (type(note_id) is not str or not NOTE_ID.fullmatch(note_id)
+                or type(tags) is not str or len(tags) > MAX_TAG_TEXT):
+            raise NotesError("invalid-content")
+        cls._content(row["title"], "")
+        for key, low, high in (("revision", 1, MAX_REVISION), ("updated", 0, 2**63 - 1),
+                               ("trashed", 0, 1), ("pinned", 0, 1)):
+            if type(row[key]) is not int or not low <= row[key] <= high:
+                raise NotesError("invalid-content")
+        if tags not in tag_keys:
+            try:
+                labels = _tag_labels(tags)
+            except NotesError as exc:
+                raise NotesError("invalid-content") from exc
+            if ", ".join(labels.values()) != tags:
+                raise NotesError("invalid-content")
+            tag_keys[tags] = frozenset(labels)
+
     def list(self, query="", trashed=False, sort="recent", tag=""):
         if (type(query) is not str or len(query) > MAX_TITLE or type(trashed) is not bool
                 or type(sort) is not str or sort not in SORT_MODES):
@@ -248,12 +280,15 @@ class NotesStore:
             self._clear_search_cache()
         self.db.execute("SAVEPOINT notes_list")
         try:
-            rows = self.db.execute(
-                "SELECT id,title,revision,updated,trashed,pinned,tags FROM notes "
-                "WHERE trashed=? ORDER BY updated DESC,id LIMIT ?",
-                (int(trashed), MAX_NOTES + 1)).fetchall()
-            if len(rows) > MAX_NOTES:
-                raise NotesError("limit")
+            rows, tag_keys = [], {}
+            for row in self.db.execute(
+                    "SELECT id,title,revision,updated,trashed,pinned,tags FROM notes "
+                    "WHERE trashed=? ORDER BY updated DESC,id LIMIT ?",
+                    (int(trashed), MAX_NOTES + 1)):
+                if len(rows) >= MAX_NOTES:
+                    raise NotesError("limit")
+                self._validate_metadata(row, tag_keys)
+                rows.append(row)
             if cacheable:
                 self._prepare_search_cache()
             # A refined AND query can only match a subset of the previous
@@ -266,14 +301,9 @@ class NotesStore:
                 if (old_trashed == trashed and old_tag == tag_key
                         and all(any(old in new for new in terms) for old in old_terms)):
                     candidates = old_ids
-            tag_matches = {}
-
             def matches_tag(labels):
-                # Cache only within this read snapshot, never across writes.
-                if labels not in tag_matches:
-                    tag_matches[labels] = any(search_key(label) == tag_key
-                                              for label in labels.split(", "))
-                return tag_matches[labels]
+                # Reuse canonical keys from validation in this read snapshot.
+                return tag_key in tag_keys[labels]
 
             if not terms:
                 # Browsing and tag-only views need neither a match-ID set nor
@@ -307,6 +337,12 @@ class NotesStore:
                 # sqlite3.Row supplies the metadata keys used by search and
                 # body batches; only public results require a dictionary.
                 found = [dict(note) for note in rows if note["id"] in matched]
+        except sqlite3.DataError as exc:
+            self._clear_search_cache()
+            raise NotesError("invalid-content") from exc
+        except BaseException:
+            self._clear_search_cache()
+            raise
         finally:
             # Read-only savepoint: release on failures without disturbing an
             # outer transaction, if any.
@@ -330,10 +366,15 @@ class NotesStore:
 
     def get(self, note_id):
         self._id(note_id)
-        row = self.db.execute(
-            "SELECT id,title,body,revision,updated,trashed,pinned,tags FROM notes WHERE id=?", (note_id,)).fetchone()
+        try:
+            row = self.db.execute(
+                "SELECT id,title,body,revision,updated,trashed,pinned,tags FROM notes WHERE id=?", (note_id,)).fetchone()
+        except sqlite3.DataError as exc:
+            raise NotesError("invalid-content") from exc
         if row is None:
             raise NotesError("not-found")
+        self._validate_metadata(row, {})
+        self._content("", row["body"])
         return dict(row)
 
     def save(self, note_id, revision, title, body):
