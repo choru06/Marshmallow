@@ -159,6 +159,36 @@ impl State {
         self.close_overview();
     }
 
+    /// Recover the nested seat when the host withdraws focus. Cancel
+    /// compositor-owned selections before synthesizing releases, so losing
+    /// focus cannot select an Overview card or commit an edge snap.
+    /// Ordinary client presses still receive matching releases via their grab.
+    pub(crate) fn recover_host_input(&mut self, keys: &[smithay::input::keyboard::Keycode], buttons: &[u32], time: u32) {
+        self.abandon_snap_assist();
+        self.invalidate_activation_tokens();
+        self.close_overview_on_host_focus_loss();
+        self.cancel_overview_exit();
+        self.clear_drag_snap();
+
+        if self.touch_input.has_contacts() {
+            // Host focus loss terminates the stream: future Ups may never
+            // arrive. Treat it like device cancellation, not policy draining.
+            self.on_touch_cancel();
+        }
+        // Modal contacts were not routed through the regular touch stream.
+        // Their late Ups are ignored because there is no active contact.
+        self.discarded_overview_touches.clear();
+        self.assist_touch.reset();
+
+        for &key in keys {
+            self.on_key(key, KeyState::Released, time);
+        }
+        for &button in buttons {
+            self.on_pointer_button(button, ButtonState::Released, time);
+        }
+        self.refresh_workspace_pointer();
+    }
+
     pub(crate) fn on_key(&mut self, keycode: smithay::input::keyboard::Keycode, key_state: KeyState, time: u32) {
         let Some(keyboard) = self.seat.get_keyboard() else {
             return;
@@ -279,6 +309,11 @@ impl State {
             {
                 return FilterResult::Forward;
             }
+            if matches!(&binding.action, Action::NudgeFloating { .. } | Action::PresetFloating(_))
+                && state.keyboard_geometry_target(binding.action.clone()).is_none()
+            {
+                return FilterResult::Forward;
+            }
             if let Action::PlaceFloating(anchor) = &binding.action {
                 if state.floating_anchor_target(*anchor).is_none() {
                     return FilterResult::Forward;
@@ -378,6 +413,7 @@ impl State {
             Action::SnapAssistAccept => self.accept_snap_assist(),
             Action::SnapAssistCancel => self.clear_snap_assist(),
             Action::PlaceFloating(anchor) => self.place_focused_floating(anchor),
+            action @ (Action::NudgeFloating { .. } | Action::PresetFloating(_)) => self.apply_keyboard_geometry(action),
             Action::RestoreFloating => {
                 if self.can_toggle_desktop() {
                     if let Some(window) = self.focused_window() {

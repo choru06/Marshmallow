@@ -25,10 +25,12 @@ use smithay::{
 use tracing::debug;
 
 use crate::{
+    config::Action,
     state::State,
     wm::{
         focus::{choose_focus, directional_focus, FocusDirection, FocusInputs, FocusTarget, Interactivity, LayerCandidate, LayerLevel},
         geometry::{drag_snap_target, drag_zone_target, fit_size, floating_anchor_origin, keep_reachable, place_new_window, smart_dialog_origin, smart_place_new_window, snap_rect, FloatingAnchor, PlacementMemory, SizeLimits, SnapSide, SMART_PLACEMENT_LIMIT},
+        keyboard_geometry::{nudge, preset_geometry},
         stack::DesktopChange,
     },
 };
@@ -659,6 +661,48 @@ impl State {
         self.refresh_workspace_pointer();
     }
 
+    /// The same eligibility and geometry policy applies to key filtering
+    /// and execution. Fixed placements and modal input retain ownership.
+    pub(crate) fn keyboard_geometry_target(&self, action: Action) -> Option<(Window, Rectangle<i32, Logical>)> {
+        if !self.can_toggle_desktop() || self.seat.keyboard_shortcuts_inhibited() || self.overview.is_some() {
+            return None;
+        }
+        let window = self.focused_window()?;
+        if !self.can_move_floating(&window) {
+            return None;
+        }
+        let current = self.space.element_geometry(&window)?;
+        let area = self.usable_area();
+        let target = match action {
+            Action::NudgeFloating { direction, fine } => nudge(current, area, direction, if fine { 8 } else { 32 })?,
+            Action::PresetFloating(preset) => preset_geometry(current, area, preset, window_size_limits(&window))?,
+            _ => return None,
+        };
+        Some((window, target))
+    }
+
+    pub(crate) fn apply_keyboard_geometry(&mut self, action: Action) {
+        let resize = matches!(&action, Action::PresetFloating(_));
+        let Some((window, target)) = self.keyboard_geometry_target(action) else {
+            return;
+        };
+        crate::grabs::clear_resize_tracking(&window);
+        self.clear_drag_snap_for(&window);
+        if resize {
+            if let Some(toplevel) = window.toplevel() {
+                // Absolute sizes, not deltas from a possibly stale client buffer.
+                // A new preset can supersede one that has not been committed.
+                toplevel.with_pending_state(|pending| pending.size = Some(target.size));
+                toplevel.send_pending_configure();
+            }
+        }
+        if self.space.element_location(&window) != Some(target.loc) {
+            self.space.map_element(window, target.loc, false);
+        }
+        self.sync_space();
+        self.refresh_workspace_pointer();
+    }
+
     pub fn clear_drag_snap(&mut self) {
         if self.drag_snap.take().is_some() {
             self.needs_redraw = true;
@@ -1023,3 +1067,6 @@ mod placement_tests;
 
 #[cfg(test)]
 mod directional_focus_tests;
+
+#[cfg(test)]
+mod keyboard_geometry_tests;
