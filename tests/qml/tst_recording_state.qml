@@ -37,6 +37,12 @@ Item {
             verify(recording.stop());
             verify(watchdog.running);
             line({phase:"stopping",reason:"manual"});
+            // A single-shot timer becomes inactive after firing. Simulate that
+            // state without killing the fixture process; later progress must
+            // not establish another deadline.
+            watchdog.stop();
+            line({phase:"stopping",reason:"manual"});
+            verify(!watchdog.running);
             worker().running=false;
             worker().exited(0,0);
             verify(!watchdog.running);

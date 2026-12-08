@@ -25,6 +25,7 @@ Scope {
         return stopReason === "time-limit" ? "30분 녹화 제한" : stopReason === "size-limit" ? "녹화 용량 제한" : "";
     }
     property bool aborting: false
+    property bool shutdownArmed: false
     property bool exitSeen: false
     property int exitCode: -1
     property int exitStatus: -1
@@ -38,6 +39,7 @@ Scope {
         stopReason="";
         aborting=false;
         exitSeen=false;
+        shutdownArmed=false;
         exitCode=-1;
         exitStatus=-1;
         elapsed=0;
@@ -75,7 +77,9 @@ Scope {
     function armShutdown() {
         // The first stop owns the deadline. Progress and terminal lines may
         // not extend it or recreate it after process exit.
-        if (!exitSeen && !shutdown.running) shutdown.start();
+        if (exitSeen || shutdownArmed) return;
+        shutdownArmed=true;
+        shutdown.start();
     }
     function validPath(path) {
         if (typeof path!=="string" || path.length>4096 || !path.startsWith("/")
