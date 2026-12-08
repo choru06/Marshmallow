@@ -658,6 +658,33 @@ class QmlTests(unittest.TestCase):
             self.assertFalse(self.window.property("gridMode"))
             self.assertFalse(self.warnings, self.warnings)
 
+    def test_files_blend_thumbnail_passthrough_and_scaled_qt_output(self):
+        import base64
+        import gzip
+        from PySide6.QtGui import QImage
+        from apps.native.files_image_preview import load_thumbnail
+        from apps.native.files_preview import file_identity
+        from test_files_blend_preview import fixture
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "scene.blend"
+            path.write_bytes(gzip.compress(fixture()))
+            result = load_thumbnail(str(path), file_identity(path.stat()))
+            picture = QImage.fromData(base64.b64decode(result["source"].split(",", 1)[1]))
+            self.assertFalse(picture.isNull())
+            self.assertEqual((picture.width(), picture.height()), (1, 2))
+            self.assertEqual(picture.pixelColor(0, 0).getRgb(), (0, 0, 255, 255))
+            self.assertEqual(picture.pixelColor(0, 1).getRgb(), (255, 0, 0, 255))
+
+            # Oversized embedded images still take the existing Qt scaling path.
+            path.write_bytes(fixture(width=256, height=128, pixels=b"\x12\x34\x56\xff" * (256 * 128)))
+            result = load_thumbnail(str(path), file_identity(path.stat()))
+            picture = QImage.fromData(base64.b64decode(result["source"].split(",", 1)[1]))
+            self.assertFalse(picture.isNull())
+            self.assertEqual((result["width"], result["height"]), (256, 128))
+            self.assertEqual((picture.width(), picture.height()), (128, 64))
+            self.assertEqual(picture.pixelColor(0, 0).getRgb(), (18, 52, 86, 255))
+
     def test_files_blend_preview_cached_and_changed(self):
         from test_files_blend_compressed import zstd
         from test_files_blend_preview import fixture
