@@ -14,6 +14,44 @@ MallowWindow {
     readonly property bool gridMode: host.gridMode
     property bool restoringTab: false
     property string refreshSelectionPath: ""
+    readonly property var filterChoices: [
+        {category: "all", label: qsTr("전체")},
+        {category: "folder", label: qsTr("폴더")},
+        {category: "file", label: qsTr("파일")},
+        {category: "3d", label: qsTr("3D 에셋")},
+        {category: "image", label: qsTr("이미지")},
+        {category: "document", label: qsTr("문서")},
+        {category: "media", label: qsTr("미디어")},
+        {category: "archive", label: qsTr("압축")},
+        {category: "preview", label: qsTr("미리보기")}
+    ]
+    readonly property string filterLabel: {
+        for (const choice of filterChoices)
+            if (choice.category === host.filterCategory) return choice.label
+        return qsTr("전체")
+    }
+    readonly property bool filtersActive: host.searchQuery.length > 0 || host.filterCategory !== "all"
+    function applyFilters(query, hidden, category) {
+        if (restoringTab || searchField.inputMethodComposing) return false
+        const path = selectedPath
+        if (!host.filterFiles(query, hidden, category)) return false
+        restoreSelection(path)
+        if (listing.currentIndex < 0) listing.positionViewAtBeginning()
+        return true
+    }
+    function chooseCategory(category) {
+        if (searchField.inputMethodComposing) return
+        applyFilters(searchField.text, hiddenSwitch.checked, category)
+        closeTools()
+        filterButton.forceActiveFocus()
+    }
+    function resetFilters() {
+        if (searchField.inputMethodComposing) return
+        searchField.clear()
+        applyFilters("", hiddenSwitch.checked, "all")
+        closeTools()
+        searchField.forceActiveFocus()
+    }
     readonly property bool automaticRefreshBlocked: previewDialog.visible || nameDialog.visible || moveDialog.visible
     onAutomaticRefreshBlockedChanged: host.setAutoRefreshBlocked(automaticRefreshBlocked)
     readonly property bool thumbnailsEnabled: root.visible && listing.visible && gridMode
@@ -534,6 +572,14 @@ MallowWindow {
                 Layout.fillWidth: true
                 enabled: !root.host.busy
                 onAccepted: if (!inputMethodComposing) root.host.openDirectory(text)
+                Keys.onEscapePressed: event => {
+                    if (inputMethodComposing || text === root.host.currentPath) {
+                        event.accepted = false
+                        return
+                    }
+                    text = root.host.currentPath
+                    event.accepted = true
+                }
             }
             MallowButton {
                 objectName: "filesGo"
@@ -553,12 +599,13 @@ MallowWindow {
                 Accessible.name: qsTr("이 폴더의 이름 검색")
                 Layout.fillWidth: true
                 maximumLength: 256
-                onTextEdited: if (!root.restoringTab && !inputMethodComposing) root.host.filterFiles(text, hiddenSwitch.checked)
-                onInputMethodComposingChanged: if (!root.restoringTab && !inputMethodComposing) root.host.filterFiles(text, hiddenSwitch.checked)
+                onTextEdited: root.applyFilters(text, hiddenSwitch.checked, root.host.filterCategory)
+                onInputMethodComposingChanged: if (!inputMethodComposing)
+                    root.applyFilters(text, hiddenSwitch.checked, root.host.filterCategory)
                 Keys.onEscapePressed: event => {
                     if (inputMethodComposing || !text.length) { event.accepted = false; return }
                     clear()
-                    root.host.filterFiles("", hiddenSwitch.checked)
+                    root.applyFilters("", hiddenSwitch.checked, root.host.filterCategory)
                     event.accepted = true
                 }
             }
@@ -570,13 +617,63 @@ MallowWindow {
                 onClicked: root.toggleViewMode()
             }
         }
-        MallowSwitch {
-            id: hiddenSwitch
-            objectName: "filesHidden"
-            theme: root.theme
-            text: qsTr("숨김 파일 표시")
+        RowLayout {
             Layout.fillWidth: true
-            onToggled: if (!root.restoringTab) root.host.filterFiles(searchField.text, checked)
+            spacing: 4
+            MallowSwitch {
+                id: hiddenSwitch
+                objectName: "filesHidden"
+                theme: root.theme
+                text: qsTr("숨김 파일 표시")
+                Layout.fillWidth: true
+                enabled: !searchField.inputMethodComposing
+                onToggled: root.applyFilters(searchField.text, checked, root.host.filterCategory)
+            }
+            MallowButton {
+                id: filterButton
+                objectName: "filesFilterTools"
+                theme: root.theme
+                text: qsTr("유형: %1").arg(root.filterLabel)
+                primary: root.toolPanel === "filter" || root.host.filterCategory !== "all"
+                enabled: !searchField.inputMethodComposing && !root.showingCompactPlaces
+                Accessible.name: qsTr("파일 유형 필터, 현재 %1").arg(root.filterLabel)
+                onClicked: root.toggleTools("filter")
+            }
+        }
+        GridLayout {
+            objectName: "filesFilterGrid"
+            visible: root.toolPanel === "filter" && !root.showingCompactPlaces
+            Layout.fillWidth: true
+            columns: width >= Math.max(240, root.theme.body * 15) ? 3 : 2
+            columnSpacing: 4
+            rowSpacing: 4
+            Repeater {
+                model: root.filterChoices
+                MallowButton {
+                    required property var modelData
+                    objectName: "filesFilter_" + modelData.category
+                    theme: root.theme
+                    Layout.fillWidth: true
+                    enabled: !searchField.inputMethodComposing
+                    primary: root.host.filterCategory === modelData.category
+                    text: modelData.label
+                    Accessible.name: qsTr("%1 항목 필터").arg(modelData.label)
+                    Accessible.role: Accessible.RadioButton
+                    Accessible.checkable: true
+                    Accessible.checked: primary
+                    Accessible.onToggleAction: if (enabled) root.chooseCategory(modelData.category)
+                    onClicked: root.chooseCategory(modelData.category)
+                }
+            }
+        }
+        MallowButton {
+            objectName: "filesResetFilters"
+            theme: root.theme
+            Layout.fillWidth: true
+            visible: root.filtersActive && root.toolPanel === "filter"
+            enabled: !searchField.inputMethodComposing
+            text: qsTr("검색·유형 초기화")
+            onClicked: root.resetFilters()
         }
         MallowLabel {
             theme: root.theme
@@ -1094,8 +1191,17 @@ MallowWindow {
                         Layout.fillWidth: true
                         visible: root.host.busy || listing.count === 0
                         text: root.host.busy ? qsTr("폴더를 읽는 중…")
-                            : searchField.text.length ? qsTr("검색 결과가 없습니다.")
+                            : root.filtersActive ? qsTr("검색·유형 조건에 맞는 항목이 없습니다.")
                             : qsTr("표시할 항목이 없습니다.")
+                    }
+                    MallowButton {
+                        objectName: "filesEmptyResetFilters"
+                        theme: root.theme
+                        Layout.fillWidth: true
+                        visible: !root.host.busy && listing.count === 0 && root.filtersActive
+                        enabled: !searchField.inputMethodComposing
+                        text: qsTr("검색·유형 초기화")
+                        onClicked: root.resetFilters()
                     }
                 }
             }
@@ -1132,7 +1238,13 @@ MallowWindow {
             MallowLabel {
                 theme: root.theme
                 Layout.fillWidth: true
-                text: root.copyStatus || qsTr("%1개 항목").arg(listing.count)
+                objectName: "filesResultCount"
+                text: root.copyStatus || (root.filtersActive
+                    ? qsTr("%1 / %2개 (조회)").arg(listing.count).arg(root.host.scannedCount)
+                    : qsTr("%1개 항목").arg(listing.count))
+                Accessible.name: root.copyStatus || (root.filtersActive
+                    ? qsTr("조회한 %2개 항목 중 %1개 표시").arg(listing.count).arg(root.host.scannedCount)
+                    : qsTr("%1개 항목").arg(listing.count))
                 color: root.theme.muted
             }
             MallowButton {
