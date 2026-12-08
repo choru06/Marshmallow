@@ -25,6 +25,7 @@ ColumnLayout {
     property int sampleCount: 0
     property int nearFullCount: 0
     property bool completedMeasurement: false
+    property bool measurementCopied: false
     readonly property bool measurementReady: eligible && !busy && completedMeasurement && hasSample
     property string message: ""
     property string endReason: ""
@@ -48,6 +49,7 @@ ColumnLayout {
         sampleCount = 0;
         nearFullCount = 0;
         completedMeasurement = false;
+        measurementCopied = false;
     }
     function start() {
         if (!eligible || busy) return false;
@@ -81,6 +83,18 @@ ColumnLayout {
         }
         if (launchCheck && !awaitingExit) launchCheck.stop();
         if (deadline) deadline.stop();
+    }
+    function measurementText() {
+        if (!measurementReady) return "";
+        return qsTr("수신한 0.1초 신호 구간: %1개").arg(sampleCount) + "\n"
+            + qsTr("최대 신호: %1%").arg(maximum) + "\n"
+            + qsTr("95% 이상 구간: %1개").arg(nearFullCount);
+    }
+    function copyMeasurement() {
+        if (!measurementReady) return false;
+        Quickshell.clipboardText = qsTr("Marshmallow 마이크 신호 점검") + "\n" + measurementText();
+        measurementCopied = true;
+        return true;
     }
     function measurementAdvice() {
         if (!measurementReady) return "";
@@ -218,14 +232,30 @@ ColumnLayout {
         objectName: "microphoneMeasurementSummary"
         theme: meter.theme
         visible: meter.measurementReady
-        text: qsTr("수신한 0.1초 신호 구간 %1개 · 최대 신호 %2% · 최대치 근접 구간 %3개")
-            .arg(meter.sampleCount).arg(meter.maximum).arg(meter.nearFullCount)
+        text: meter.measurementText()
     }
     ToolLabel {
         objectName: "microphoneMeasurementAdvice"
         theme: meter.theme
         visible: meter.measurementReady
         text: meter.measurementAdvice()
+    }
+    TouchButton {
+        objectName: "microphoneMeasurementCopy"
+        theme: meter.theme
+        Layout.fillWidth: true
+        visible: meter.measurementReady
+        enabled: meter.measurementReady
+        plain: true
+        text: qsTr("측정 결과 복사")
+        label: qsTr("장치 이름 없이 마이크 신호 측정 결과 복사")
+        onClicked: meter.copyMeasurement()
+    }
+    ToolLabel {
+        theme: meter.theme
+        visible: meter.measurementReady && meter.measurementCopied
+        text: qsTr("측정 결과를 복사했습니다.")
+        Accessible.role: Accessible.AlertMessage
     }
     ToolLabel {
         objectName: "microphoneTestMessage"
