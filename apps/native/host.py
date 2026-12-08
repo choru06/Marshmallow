@@ -409,7 +409,7 @@ class CalculatorHost(AppHost):
 
 
 def make_host(app_name, *args, ai_demo=False, notes_path=None, process_reader=None, files_home=None, favorites_path=None, compat_store=None, compat_app_id=None, calendar_path=None, tasks_path=None,
-              music_path=None, reader_path=None, reader_fetcher=None, board_path=None, **kwargs):
+              music_path=None, reader_path=None, reader_fetcher=None, board_path=None, fonts_path=None, **kwargs):
     if app_name == "calculator":
         return CalculatorHost(*args, ai_demo=ai_demo, **kwargs)
     if app_name == "notes":
@@ -451,6 +451,9 @@ def make_host(app_name, *args, ai_demo=False, notes_path=None, process_reader=No
     if app_name == "disk":
         from .disk_host import DiskHost
         return DiskHost(*args, **kwargs)
+    if app_name == "fonts":
+        from .fonts_host import FontsHost
+        return FontsHost(*args, fonts_path=fonts_path, **kwargs)
     if app_name == "gallery":
         return AppHost(*args, **kwargs)
     raise ValueError("Unknown application")
@@ -463,7 +466,7 @@ def create_engine(app_name, host):
                 "calculator": "Calculator.qml", "gallery": "Gallery.qml", "notes": "Notes.qml", "processes": "Processes.qml", "files": "Files.qml", "compat": "CompatCenter.qml",
                 "calendar": "Calendar.qml", "tasks": "Tasks.qml", "video": "VideoPlayer.qml",
                 "music": "Music.qml", "reader": "Reader.qml", "archive": "ArchiveManager.qml",
-                "reference": "ReferenceBoard.qml", "disk": "DiskAnalyzer.qml"}[app_name]
+                "reference": "ReferenceBoard.qml", "disk": "DiskAnalyzer.qml", "fonts": "Fonts.qml"}[app_name]
     engine = QQmlApplicationEngine()
     engine.addImportPath(str(directory))
     engine.setInitialProperties({"host": host})
