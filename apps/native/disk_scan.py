@@ -22,6 +22,19 @@ TYPE_SUFFIXES = {
 SUFFIX_TYPE = {suffix: category for category, suffixes in TYPE_SUFFIXES.items() for suffix in suffixes.split()}
 
 
+def file_category(name):
+    # scandir supplies a single filename, not a path. Keep pathlib's
+    # version-specific leading-dot semantics for names consisting of dots
+    # before the suffix. A trailing dot cannot match any known extension.
+    dot = name.rfind('.')
+    if dot <= 0 or dot == len(name) - 1:
+        return 'other'
+    if name.startswith('.') and not name[:dot].strip('.'):
+        suffix = Path(name).suffix
+    else:
+        suffix = name[dot:]
+    return SUFFIX_TYPE.get(suffix.lower(), 'other')
+
 
 def open_directory(path):
     path = Path(path)
@@ -80,17 +93,21 @@ def scan(path, cancelled=lambda: False, clock=boot_clock, progress=None):
     def keep(heap, row, metric):
         nonlocal sequence
         sequence += 1
-        value = (row[metric], sequence, row)
+        score = row[metric]
         if len(heap) < MAX_ROWS:
-            heapq.heappush(heap, value)
-        elif value[:2] > heap[0][:2]:
-            heapq.heapreplace(heap, value)
+            heapq.heappush(heap, (score, sequence, row))
+        elif score >= heap[0][0]:
+            # Sequence increases on every visit: equal scores retain the
+            # same newest-first tie break as the original tuple comparison.
+            heapq.heapreplace(heap, (score, sequence, row))
 
     def walk(folder, absolute, depth, before):
         allocated = logical = 0
         if depth > MAX_DEPTH:
             counters['depth'] += 1
             return allocated, logical
+        # The path is display-only; directory traversal remains fd-relative.
+        prefix = absolute if absolute.endswith('/') else absolute + '/'
         try:
             with os.scandir(folder) as entries:
                 for entry in entries:
@@ -102,7 +119,7 @@ def scan(path, cancelled=lambda: False, clock=boot_clock, progress=None):
                     try:
                         info = entry.stat(follow_symlinks=False)
                         name = entry.name
-                        target = absolute / name
+                        target = prefix + name
                         if len(os.fsencode(target)) > 4096:
                             counters['errors'] += 1
                             continue
@@ -135,12 +152,14 @@ def scan(path, cancelled=lambda: False, clock=boot_clock, progress=None):
                                     continue
                                 visited.add(ident)
                             a, l = info.st_blocks * 512, info.st_size
-                            category = SUFFIX_TYPE.get(Path(name).suffix.lower(), 'other')
-                            aggregate = by_type.setdefault(category, dict(name=category, allocated=0, logical=0, count=0))
+                            category = file_category(name)
+                            aggregate = by_type.get(category)
+                            if aggregate is None:
+                                aggregate = by_type[category] = dict(name=category, allocated=0, logical=0, count=0)
                             aggregate['allocated'] += a
                             aggregate['logical'] += l
                             aggregate['count'] += 1
-                            row = dict(path=str(target), name=name, allocated=a, logical=l, directory=False)
+                            row = dict(path=target, name=name, allocated=a, logical=l, directory=False)
                             keep(files, row, 'allocated')
                             keep(logical_files, row, 'logical')
                         else:
@@ -149,7 +168,7 @@ def scan(path, cancelled=lambda: False, clock=boot_clock, progress=None):
                         allocated += a
                         logical += l
                         if depth == 0:
-                            row = dict(path=str(target), name=name, allocated=a, logical=l, directory=is_dir)
+                            row = dict(path=target, name=name, allocated=a, logical=l, directory=is_dir)
                             keep(children, row, 'allocated')
                             keep(logical_children, row, 'logical')
                     except OSError:
@@ -164,7 +183,7 @@ def scan(path, cancelled=lambda: False, clock=boot_clock, progress=None):
         return allocated, logical
 
     try:
-        allocated, logical = (0, 0) if stop() else walk(fd, path, 0, root)
+        allocated, logical = (0, 0) if stop() else walk(fd, str(path), 0, root)
         # A cancellation/deadline can arrive during the final entry. Do not
         # label that observation complete merely because iteration ended.
         if not reason:
