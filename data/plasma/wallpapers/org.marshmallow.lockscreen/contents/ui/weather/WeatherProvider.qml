@@ -32,7 +32,9 @@ QtObject {
     readonly property string attribution: "Open-Meteo · 기상 모델 기반"
     readonly property bool locationValid: locationName.trim() !== "" && Logic.validCoordinates(latitude, longitude)
     readonly property string locationKey: locationValid ? latitude.toFixed(5) + "," + longitude.toFixed(5) + ":" + locationName : ""
-    readonly property bool stale: dataValid && (error !== "" || clockNow - data.fetchedAt > 60 * 60 * 1000 || clockNow - data.updatedAt > 90 * 60 * 1000)
+    property bool previousReadingStale: false
+    // A refresh clears the error message, not the reliability of its old reading.
+    readonly property bool stale: dataValid && (previousReadingStale || error !== "" || clockNow - data.fetchedAt > 60 * 60 * 1000 || clockNow - data.updatedAt > 90 * 60 * 1000)
     property double clockNow: Date.now()
     // Automatic refresh cadence. QTimer runs on the monotonic clock, which
     // stops during suspend, so due-ness is judged on the wall clock instead.
@@ -88,6 +90,7 @@ QtObject {
         resetBackoff();
         lastSuccessAt = 0;
         data = null;
+        previousReadingStale = false;
         error = "";
         loadedLocation = "";
     }
@@ -114,6 +117,7 @@ QtObject {
         if (loading) return false;
         const key = locationKey;
         const token = ++forecastToken;
+        previousReadingStale = stale;
         loading = true;
         error = "";
         wakeRetryTimer.stop();
@@ -129,6 +133,7 @@ QtObject {
                 const parsed = status >= 200 && status < 300 ? Logic.parseCurrent(body, weather.clockNow) : null;
                 if (parsed) {
                     weather.data = parsed;
+                    weather.previousReadingStale = false;
                     weather.storeReading(key, parsed);
                     weather.lastSuccessAt = weather.clockNow;
                     weather.error = "";

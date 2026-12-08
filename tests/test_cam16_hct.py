@@ -26,7 +26,7 @@ class Cam16Tests(unittest.TestCase):
                                ((142, 22, 92), (214, 240, 201)),
                                ((270, 48, 40), (58, 91, 169)),
                                ((0, 150, 50), None)):
-            with self.subTest(args=args), patch.object(hct, 'xyz_from_jch', wraps=hct.xyz_from_jch) as convert:
+            with self.subTest(args=args), patch.object(hct, '_xyz_from_jch', wraps=hct._xyz_from_jch) as convert:
                 self.assertEqual(hct.rgb_at_tone(*args), expected)
                 self.assertNotEqual(convert.call_args_list[-1], convert.call_args_list[-2])
 
@@ -36,7 +36,7 @@ class Cam16Tests(unittest.TestCase):
         # Never converge within the 12 steps; the thirteenth observation is
         # valid and in gamut. Reusing step 12 would incorrectly return None.
         final = tuple(v * target / 100 for v in hct.D65)
-        with patch.object(hct, 'xyz_from_jch', side_effect=[(0., target * 1.01, 0.)] * 12 + [final]) as convert:
+        with patch.object(hct, '_xyz_from_jch', side_effect=[(0., target * 1.01, 0.)] * 12 + [final]) as convert:
             self.assertEqual(hct.rgb_at_tone(0, 20, tone), (119, 119, 119))
             self.assertEqual(convert.call_count, 13)
             self.assertNotEqual(convert.call_args_list[-1], convert.call_args_list[-2])
