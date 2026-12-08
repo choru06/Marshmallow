@@ -128,14 +128,19 @@ def read_preview(path, expected, *, cancelled=None):
         raise ValueError('unsupported preview')
     with verified_file(path, expected) as (fd, before):
         if kind == 'blend':
-            return read_blend_thumbnail(
-                lambda offset, count: read_exact(fd, count, offset=offset, cancelled=cancelled), before.st_size)
-        if kind == 'image' and before.st_size > IMAGE_LIMIT:
-            raise ValueError('image too large')
-        limit = TEXT_LIMIT if kind == 'text' else IMAGE_LIMIT
-        available = glb_json_length(fd, before.st_size) if glb else before.st_size
-        data = read_exact(fd, min(limit + 1, available), cancelled=cancelled)
+            check_cancel = None if cancelled is None else lambda: check_preview_cancel(cancelled)
+            result = read_blend_thumbnail(
+                lambda offset, count: read_exact(fd, count, offset=offset, cancelled=cancelled),
+                before.st_size, check_cancel=check_cancel)
+        else:
+            if kind == 'image' and before.st_size > IMAGE_LIMIT:
+                raise ValueError('image too large')
+            limit = TEXT_LIMIT if kind == 'text' else IMAGE_LIMIT
+            available = glb_json_length(fd, before.st_size) if glb else before.st_size
+            data = read_exact(fd, min(limit + 1, available), cancelled=cancelled)
     check_preview_cancel(cancelled)
+    if kind == 'blend':
+        return result
     if kind == 'image':
         if len(data) > IMAGE_LIMIT:
             raise ValueError('image too large')
