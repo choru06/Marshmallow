@@ -72,6 +72,7 @@ pub mod ext_toplevel;
 mod ext_workspace;
 mod window_workspace;
 mod wayland_outputs;
+mod unix_connect;
 pub use wayland_outputs::stream_displays;
 
 pub trait WindowBackend: Send + Sync {
@@ -208,7 +209,7 @@ impl HyprlandBackend {
     }
 
     fn event_reader(&self) -> io::Result<BufReader<UnixStream>> {
-        let socket = UnixStream::connect(self.path.join(".socket2.sock"))?;
+        let socket = crate::unix_connect::connect(self.path.join(".socket2.sock"))?;
         // An address is scoped to the event connection. Do not inherit
         // urgency across a disconnect/reconnect or compositor restart.
         self.urgent.lock().map_err(|_| invalid())?.clear();
@@ -246,7 +247,7 @@ impl HyprlandBackend {
 
     fn request_bytes(&self, command: &str) -> io::Result<Vec<u8>> {
         let start = Instant::now();
-        let mut socket = UnixStream::connect(self.path.join(".socket.sock"))?;
+        let mut socket = crate::unix_connect::connect(self.path.join(".socket.sock"))?;
         socket.set_write_timeout(Some(TIMEOUT))?;
         socket.write_all(command.as_bytes())?;
         let mut data = Vec::new();

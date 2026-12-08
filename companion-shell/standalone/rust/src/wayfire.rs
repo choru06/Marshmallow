@@ -44,7 +44,7 @@ impl WayfireBackend {
         if !path.is_absolute(){return Err(invalid());} Ok(Self{path})
     }
     fn request(&self,method:&str,data:Value)->io::Result<Value>{
-        request_on(&mut UnixStream::connect(&self.path)?,method,data)
+        request_on(&mut crate::unix_connect::connect(&self.path)?,method,data)
     }
 }
 fn normalize(views:&Value,outputs:&Value,focused:&Value,methods:&Value)->io::Result<Value>{
@@ -94,7 +94,7 @@ fn success(reply:&Value)->bool{reply["result"]=="ok"}
 impl WindowBackend for WayfireBackend {
     fn name(&self)->&'static str{"wayfire"}
     fn snapshot(&self)->io::Result<Value>{
-        let mut socket=UnixStream::connect(&self.path)?;
+        let mut socket=crate::unix_connect::connect(&self.path)?;
         let methods=request_on(&mut socket,"list-methods",json!({}))?;
         let views=request_on(&mut socket,"window-rules/list-views",json!({}))?;
         let outputs=request_on(&mut socket,"window-rules/list-outputs",json!({}))?;
@@ -102,7 +102,7 @@ impl WindowBackend for WayfireBackend {
         normalize(&views,&outputs,&focused,&methods)
     }
     fn subscribe(&self)->io::Result<Box<dyn BufRead>>{
-        let mut socket=UnixStream::connect(&self.path)?;
+        let mut socket=crate::unix_connect::connect(&self.path)?;
         let reply=request_on(&mut socket,"window-rules/events/watch",json!({}))?;
         if !success(&reply){return Err(invalid());}
         socket.set_read_timeout(None)?;
