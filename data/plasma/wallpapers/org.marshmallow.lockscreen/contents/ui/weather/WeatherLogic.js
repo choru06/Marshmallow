@@ -29,6 +29,17 @@ function sceneForCode(code) {
 function resolveScene(mode, data) {
     return scenes.indexOf(mode) >= 0 ? mode : data ? sceneForCode(data.code) : "clear";
 }
+// Illustrative local-clock lighting, not astronomical sunrise/sunset.
+// A real observation (including false) always wins over the local clock,
+// since the selected weather location may be in a different time zone.
+function daylightForMinute(minute, observedDay) {
+    if (typeof observedDay === "boolean") return observedDay ? 1 : 0;
+    if (!Number.isFinite(minute) || minute < 0 || minute >= 1440) return 0;
+    const rising = Math.max(0, Math.min(1, (minute - 300) / 120));
+    const falling = Math.max(0, Math.min(1, (1200 - minute) / 120));
+    const t = Math.min(rising, falling);
+    return t * t * (3 - 2 * t);
+}
 function conditionLabel(code) { return labels[code] || "날씨 정보 없음"; }
 function temperature(value, units) {
     if (!finite(value, -150, 100)) return null;

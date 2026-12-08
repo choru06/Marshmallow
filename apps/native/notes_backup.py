@@ -1,5 +1,6 @@
 """Explicit, bounded JSON backup and non-destructive restore of saved notes."""
 import json
+import re
 from .notes_files import publish_new_file, read_regular_file
 
 from .notes_store import MAX_NOTES, MAX_REVISION, NotesError, normalize_tags
@@ -60,10 +61,53 @@ def _unique_object(pairs):
     return result
 
 
+# Scan only JSON delimiters and string boundaries, without constructing
+# the potentially much larger Python object graph.
+STRUCTURE = re.compile(r'["{}\[\],:]')
+
+
+def _check_structure(text):
+    # The only supported containers are root object, notes array, note
+    # object. A v2 note has at most 30 tokens (including its array comma);
+    # the root envelope needs at most 14. Version 1 uses fewer tokens.
+    budget = 30 * MAX_NOTES + 14
+    stack = []
+    commas = 0
+    position = 0
+    decoder = json.JSONDecoder()
+    while match := STRUCTURE.search(text, position):
+        token = match.group()
+        position = match.end()
+        budget -= 1
+        if token == ',' and stack == ['{', '[']:
+            commas += 1
+            if commas >= MAX_NOTES:
+                raise NotesError("limit")
+        if budget < 0:
+            raise NotesError("invalid-backup")
+        if token == '"':
+            # Decode just this string, not an array or object. Reuse the
+            # standard decoder's escape handling and discard the value.
+            position = decoder.raw_decode(text, match.start())[1]
+        elif token in ('{', '['):
+            if len(stack) >= 3 or token != ('{', '[', '{')[len(stack)]:
+                raise NotesError("invalid-backup")
+            stack.append(token)
+        elif token in ('}', ']'):
+            if not stack or stack.pop() != ('{' if token == '}' else '['):
+                raise NotesError("invalid-backup")
+    if stack:
+        raise NotesError("invalid-backup")
+
+
 def _read(store, path):
     raw = read_regular_file(path, MAX_BACKUP_BYTES, "invalid-backup", "backup-limit")
     try:
-        data = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_object)
+        text = raw.decode("utf-8")
+        _check_structure(text)
+        data = json.loads(text, object_pairs_hook=_unique_object)
+    except NotesError:
+        raise
     except (ValueError, RecursionError) as exc:
         raise NotesError("invalid-backup") from exc
     if (type(data) is not dict or set(data) != {"format", "version", "notes"}

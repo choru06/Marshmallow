@@ -1,0 +1,318 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Drive the actual nested compositor using a private Xvfb host. Check the
+//! host framebuffer so a preview change must have been rendered, and use
+//! Wayland configure events to verify the final window size.
+
+use super::*;
+
+const RED: [u8; 3] = [255, 0, 0];
+const WHITE: [u8; 3] = [255, 255, 255];
+const BLUE: [u8; 3] = [0, 0, 255];
+// Probe the white inset of each preview, away from the moving red window.
+const CUSTOM_OUTLINE: (u32, u32) = (770, 250);
+const EDGE_OUTLINE: (u32, u32) = (642, 80);
+
+fn xdotool(args: &[&str]) -> String {
+    let result = Command::new("xdotool")
+        .args(args)
+        .output()
+        .expect("run xdotool");
+    assert!(
+        result.status.success(),
+        "xdotool {args:?}: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    String::from_utf8(result.stdout).unwrap()
+}
+
+fn pixel(host_window: &str, (x, y): (u32, u32)) -> [u8; 3] {
+    let frame = Command::new("import")
+        .args([
+            "-window",
+            host_window,
+            "-crop",
+            &format!("1x1+{x}+{y}"),
+            "-depth",
+            "8",
+            "rgb:-",
+        ])
+        .output()
+        .expect("read Xvfb framebuffer with ImageMagick");
+    assert!(
+        frame.status.success(),
+        "read host frame: {:?}",
+        frame.stderr
+    );
+    frame.stdout.try_into().expect("one RGB pixel")
+}
+
+fn wait_pixel(host_window: &str, point: (u32, u32), expected: [u8; 3], change: &str) {
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        let actual = pixel(host_window, point);
+        if actual == expected {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "{change} at {point:?}: expected {expected:?}, got {actual:?}"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn start_nested(setup: impl FnOnce(&Path, &mut Command)) -> (Compositor, String) {
+    let compositor = Compositor::start_with(&["--backend", "winit"], |runtime, command| {
+        command.env("LIBGL_ALWAYS_SOFTWARE", "1");
+        setup(runtime, command);
+    });
+    let host_window = xdotool(&[
+        "search",
+        "--sync",
+        "--onlyvisible",
+        "--name",
+        "^Marshmallow compositor \\(nested\\)$",
+    ])
+    .trim()
+    .to_owned();
+    assert!(
+        !host_window.contains('\n'),
+        "expected one nested window on the private display"
+    );
+    xdotool(&["windowfocus", "--sync", &host_window]);
+    (compositor, host_window)
+}
+
+fn start_nested_with_manual_config() -> (Compositor, String) {
+    start_nested(|runtime, command| {
+        let config = runtime.join("compositor.toml");
+        fs::write(
+            &config,
+            r#"
+            drag_snap_zones = true
+            [keyboard]
+            layout = "us"
+            [snap_zones]
+            tools = [6000, 2500, 10000, 7500]
+        "#,
+        )
+        .expect("write nested compositor configuration");
+        command.arg("--config").arg(config);
+    })
+}
+
+fn prepare_drag(
+    queue: &mut EventQueue<Client>,
+    client: &mut Client,
+    host_window: &str,
+) -> Toplevel {
+    create_bar(queue, client, BAR_HEIGHT, 0xff_00_00_ff);
+    let window = create_toplevel(client, &queue.handle(), "shift drag");
+    map_toplevel(queue, client, &window, (300, 200), 0xff_ff_00_00);
+    wait_until(queue, client, "window keyboard focus", |c| {
+        c.keyboard_focus.as_ref() == Some(&window.surface)
+    });
+
+    wait_pixel(host_window, (640, 420), RED, "floating window mapped");
+    wait_pixel(host_window, (10, 10), BLUE, "exclusive top bar mapped");
+    window
+}
+
+fn begin_edge_drag(host_window: &str) {
+    xdotool(&[
+        "mousemove",
+        "--window",
+        host_window,
+        "640",
+        "420",
+        "keydown",
+        "Super_L",
+        "mousedown",
+        "1",
+        "keyup",
+        "Super_L",
+        "mousemove",
+        "--window",
+        host_window,
+        "1270",
+        "420",
+    ]);
+    wait_pixel(host_window, EDGE_OUTLINE, WHITE, "ordinary edge preview");
+}
+
+#[test]
+#[ignore = "requires a private 1280x800x24 Xvfb, xdotool and ImageMagick import"]
+fn shift_drag_uses_the_saved_editor_profile_for_preview_and_drop() {
+    let (compositor, host_window) = start_nested(|runtime, _| {
+        let config_dir = runtime.join("marshmallow");
+        fs::create_dir(&config_dir).expect("create user config directory");
+        fs::write(config_dir.join("compositor.toml"), "[keyboard]\nlayout = \"us\"\n")
+            .expect("write default compositor configuration");
+        let writer = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../companion-shell/snap_zone_profile.py");
+        let result = Command::new("python3")
+            .arg("-B")
+            .arg(writer)
+            .arg("save")
+            .env("XDG_CONFIG_HOME", runtime)
+            .env(
+                "MARSHMALLOW_ZONE_DRAFT",
+                r#"{"rows":[{"name":"tools","bounds":[6000,2500,10000,7500]}],"revision":"missing"}"#,
+            )
+            .output()
+            .expect("save the snap zone with the shell helper");
+        assert!(
+            result.status.success() && runtime.join("marshmallow-snap-zones.toml").is_file(),
+            "save profile: {result:?}"
+        );
+    });
+    let (_connection, mut queue, mut client) = compositor.connect();
+    let window = prepare_drag(&mut queue, &mut client, &host_window);
+    begin_edge_drag(&host_window);
+    // The custom border probe lies inside the ordinary preview's fill.
+    let edge_fill = pixel(&host_window, CUSTOM_OUTLINE);
+
+    xdotool(&["keydown", "Shift_L"]);
+    wait_pixel(
+        &host_window,
+        CUSTOM_OUTLINE,
+        WHITE,
+        "Shift selects the custom zone",
+    );
+    xdotool(&["keydown", "Control_L"]);
+    wait_pixel(
+        &host_window,
+        CUSTOM_OUTLINE,
+        edge_fill,
+        "Shift and Ctrl leave custom mode",
+    );
+    wait_pixel(
+        &host_window,
+        EDGE_OUTLINE,
+        WHITE,
+        "ordinary edge preview returns",
+    );
+    xdotool(&["keyup", "Control_L"]);
+    wait_pixel(
+        &host_window,
+        CUSTOM_OUTLINE,
+        WHITE,
+        "Shift alone selects the custom zone again",
+    );
+    xdotool(&["keyup", "Shift_L"]);
+    wait_pixel(
+        &host_window,
+        CUSTOM_OUTLINE,
+        edge_fill,
+        "Shift release clears the custom preview",
+    );
+    xdotool(&["keydown", "Shift_L"]);
+    wait_pixel(
+        &host_window,
+        CUSTOM_OUTLINE,
+        WHITE,
+        "custom preview before drop",
+    );
+
+    client.xdg_configure = None;
+    xdotool(&["mouseup", "1", "keyup", "Shift_L"]);
+    wait_until(&mut queue, &mut client, "custom-zone drop configure", |c| {
+        c.toplevel_size == Some((512, 380)) && c.xdg_configure.is_some()
+    });
+    commit_toplevel_buffer(
+        &mut client,
+        &queue.handle(),
+        &window,
+        (512, 380),
+        0xff_ff_00_00,
+    );
+    queue.roundtrip(&mut client).expect("draw snapped window");
+    wait_pixel(
+        &host_window,
+        (768, 230),
+        RED,
+        "window starts at its custom zone origin",
+    );
+    assert_ne!(pixel(&host_window, (767, 230)), RED);
+    assert_ne!(pixel(&host_window, (768, 229)), RED);
+
+    xdotool(&["key", "Super_L+Down"]);
+    wait_until(&mut queue, &mut client, "floating restore configure", |c| {
+        c.toplevel_size == Some((300, 200)) && c.xdg_configure.is_some()
+    });
+}
+
+#[test]
+#[ignore = "requires a private 1280x800x24 Xvfb, xdotool and ImageMagick import"]
+fn shift_drag_repaints_when_the_focused_client_toggles_shortcut_inhibition() {
+    let (compositor, host_window) = start_nested_with_manual_config();
+    let (_connection, mut queue, mut client) = compositor.connect();
+    let window = prepare_drag(&mut queue, &mut client, &host_window);
+    let background = pixel(&host_window, CUSTOM_OUTLINE);
+    begin_edge_drag(&host_window);
+    xdotool(&["keydown", "Shift_L"]);
+    wait_pixel(
+        &host_window,
+        CUSTOM_OUTLINE,
+        WHITE,
+        "custom preview before inhibition",
+    );
+
+    let manager = Client::global(
+        &client.shortcuts_inhibit_manager,
+        "keyboard shortcuts inhibitor",
+    );
+    let seat = Client::global(&client.seat, "wl_seat");
+    let inhibitor = manager.inhibit_shortcuts(&window.surface, &seat, &queue.handle(), ());
+    queue
+        .roundtrip(&mut client)
+        .expect("activate the client shortcut inhibitor");
+    wait_pixel(
+        &host_window,
+        CUSTOM_OUTLINE,
+        background,
+        "active inhibition hides the stationary preview",
+    );
+    inhibitor.destroy();
+    queue
+        .roundtrip(&mut client)
+        .expect("destroy the client shortcut inhibitor");
+    wait_pixel(
+        &host_window,
+        CUSTOM_OUTLINE,
+        WHITE,
+        "stationary preview returns after inhibition",
+    );
+    xdotool(&["keyup", "Shift_L", "mouseup", "1"]);
+    wait_until(
+        &mut queue,
+        &mut client,
+        "ordinary edge drop after Shift release",
+        |c| c.toplevel_size == Some((640, 760)),
+    );
+}
+
+#[test]
+#[ignore = "requires a private 1280x800x24 Xvfb, xdotool and ImageMagick import"]
+fn floating_anchor_centers_the_window_without_resizing_it() {
+    let (compositor, host_window) = start_nested_with_manual_config();
+    let (_connection, mut queue, mut client) = compositor.connect();
+    prepare_drag(&mut queue, &mut client, &host_window);
+    xdotool(&[
+        "mousemove", "--window", &host_window, "640", "420", "keydown", "Super_L",
+        "mousedown", "1", "keyup", "Super_L", "mousemove", "--window", &host_window,
+        "400", "500", "mouseup", "1",
+    ]);
+    wait_pixel(&host_window, (251, 401), RED, "window moved away from center");
+    assert_ne!(pixel(&host_window, (789, 519)), RED);
+    queue.roundtrip(&mut client).expect("drain move events");
+    client.xdg_configure = None;
+
+    xdotool(&["key", "Super_L+Control_L+c"]);
+    wait_pixel(&host_window, (490, 320), RED, "window re-centered under the panel");
+    assert_eq!(pixel(&host_window, (789, 519)), RED);
+    assert_ne!(pixel(&host_window, (489, 320)), RED);
+    assert_ne!(pixel(&host_window, (790, 519)), RED);
+    queue.roundtrip(&mut client).expect("check centering events");
+    assert!(client.xdg_configure.is_none(), "centering must not configure a new size");
+}

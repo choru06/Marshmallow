@@ -28,6 +28,40 @@
 | `src/wm/stack.rs`, `src/wm/geometry.rs` | 마시멜로의 떠 있는 창 규칙(이 문서와 docs/COMPOSITOR.ko.md) |
 | `src/handlers/lock.rs`, `src/backend/mod.rs`의 `locked` 시점 | ext-session-lock-v1 XML(`locked`는 일반 내용이 더 보이지 않을 때 보냄, 잠금 클라이언트가 죽어도 잠금 유지) |
 | `src/shell.rs`, `src/config.rs`, `src/cli.rs`, `src/spawn.rs`, `src/backend/headless.rs`, `tests/headless.rs` | 위 규칙과 Smithay 0.7 API 문서 |
+| `src/wm/geometry.rs`, `src/shell.rs`, `src/config.rs`, `src/input.rs` (자유 창 위치 정렬) | [Apple 창 배치 단축키 공식 문서](https://support.apple.com/en-gb/guide/mac-help/mchl9674d0b0/26/mac/26)의 중앙 정렬 동작을 참고해 마시멜로의 기존 논리 좌표·사용 영역·포커스 규칙 위에서 독자 작성. 외부 구현 코드를 읽거나 복사하지 않음. |
+| `src/wm/geometry.rs`, `src/config.rs` (사용자 정의 스냅 영역) | 마시멜로의 기존 스냅 정책 및 상대 좌표 명세. [Microsoft PowerToys FancyZones 공개 사용 문서](https://learn.microsoft.com/en-us/windows/powertoys/fancyzones)의 사용자 지정 영역 개념을 참고; 외부 코드 복사 없음. |
+
+## 입력·수명·설정 개선의 근거
+
+`activation.rs`, `handlers/activation.rs`, `reload.rs`, `touch.rs`와 입력·layer·resize 정책 및
+회귀 테스트는 이 프로젝트에서 작성했습니다. Niri·Sway·Hyprland·KWin은 공식 기능
+문서로 비교했으며 구현 코드를 복사하지 않았습니다. 비교와 범위는
+[`docs/COMPOSITOR-INTERACTION-QUALITY.ko.md`](../docs/COMPOSITOR-INTERACTION-QUALITY.ko.md)에 기록합니다.
+
+API와 상태 수명은 Smithay **v0.7.0**의 고정 커밋
+`a166cf4c94b5aedc332a65aa1dd753e8148829c3`(MIT)에서 확인했습니다.
+
+- `src/wayland/xdg_activation/mod.rs`: 토큰은 명시적으로 제거해야 하며 source surface는 선택 사항입니다.
+- `src/wayland/shell/wlr_layer/{mod.rs,handlers.rs}`, `src/desktop/wayland/layer.rs`:
+  configure 상태와 실제 버퍼 매핑은 컴포지터가 구분해야 합니다.
+- `src/wayland/shell/xdg/mod.rs`: `current_serial`은 해당 commit에 적용된 configure를 나타냅니다.
+- `src/input/{pointer,keyboard,touch}/`: implicit grab 확인, 키맵 교체의 실패 시점과 입력 정리 API.
+- `src/input/touch/{mod.rs,grab.rs}`, `src/wayland/seat/touch.rs`: 완료된 frame 뒤의 기본
+  touch grab 취소와 클라이언트별 cancel 전달. 마지막 실제 입력 샘플 보관 및 취소 후
+  남은 물리적 접점 폐기 정책은 이 프로젝트에서 작성했습니다.
+
+Smithay [#2174](https://github.com/Smithay/smithay/pull/2174)의 수정 커밋
+`ed563d93679ffde1c9707d07041de370c6297d0c`는 이미 파괴된 역할의 pre-commit 검증을
+건너뜁니다. Smithay 0.7을 사용하는 동안은 `use_system_lib`를 켜서 libwayland가 파괴된
+역할에 대한 오류를 버리도록 합니다. 파괴된 터치 표면의 클라이언트는 libwayland 객체에서
+다시 조회할 수 없으므로, 최초 press 때 기록한 클라이언트와 좌석의 살아 있는 `wl_touch`에
+취소를 전달합니다. 두 변경에 upstream 코드 복사는 없습니다.
+
+프로토콜 동작의 근거는 upstream
+[xdg-shell XML](https://gitlab.freedesktop.org/wayland/wayland-protocols/-/blob/main/stable/xdg-shell/xdg-shell.xml),
+[xdg-activation XML](https://gitlab.freedesktop.org/wayland/wayland-protocols/-/blob/main/staging/xdg-activation/xdg-activation-v1.xml),
+[wlr-layer-shell XML](https://gitlab.freedesktop.org/wlroots/wlr-protocols/-/blob/master/unstable/wlr-layer-shell-unstable-v1.xml)입니다.
+기존 Smithay 유래 핸들러의 MIT 고지는 유지합니다.
 
 ## 클린룸 구현
 

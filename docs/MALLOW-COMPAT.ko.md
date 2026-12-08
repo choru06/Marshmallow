@@ -19,6 +19,10 @@ backup/pre-author-rewrite는 복구용이며 기능의 base로 사용하지 않�
 - [#15 AI](https://github.com/choru06/Marshmallow/pull/15)와 [#16 MallowKit](https://github.com/choru06/Marshmallow/pull/16)의 승인형 intent 및 UI 계약을 사용한다. AI에 임의 명령, 파일 실행, 패키지 설치 권한을 주지 않는다. UI 연결 전에는 native intent 제공 없음.
 - 기존 [AppLauncher](../companion-shell/app-launch/integration.md)의 native DesktopEntry 실행 및 Qt/GTK3 외형 경로를 보존한다. 외형 프로필과 실행 환경 프로필을 별개 데이터로 유지한다.
 
+## Phase 1 통합 후보
+
+이 브랜치는 #480, #487, #503, #513, #522, #525, #533, #541의 정확한 head 이력을 포함하는 통합 검증 후보이다. main에 병합되었다는 뜻은 아니다. 개별 기능의 실행 조건과 한계는 아래 [통합 사용 계약](MALLOW-COMPAT-INTEGRATION.ko.md)을 따른다.
+
 ## 현재 구현: 명시적으로 선택한 로컬 런타임 호출
 
 Linux + Python 3.9 이상. 필요한 엔진을 배포판 또는 신뢰하는 upstream 경로에서 별도로 설치한다.
@@ -85,7 +89,11 @@ Waydroid status는 session/container의 보고 상태만 보여 주며 앱이 �
 
 `catalog recipe APP_ID`로 설정과 리비전을 조회하고 `catalog configure APP_ID --revision REVISION --graphics native-first --hud fps --dxvk-fps 40`으로 명시적으로 설정한다. DLL load order, Wine debug, DXVK HUD 및 최신 DXVK FPS 제한 설정을 자식 프로세스에 전달한다. 기존 v1 등록을 읽고 변경할 때만 v2로 저장하며, 실제 DXVK 사용/호환성/전력 개선은 미검증이다. [레시피 계약](MALLOW-COMPAT-RECIPES.ko.md) 참조.
 
-## 실행 엔진 확장과 파일별 경로 조회 (Phase 0.7)
+## 명시적 Wine 엔진 연결 (Phase 0.7)
+
+새 빈 관리 환경에 `prefix bind NAME /absolute/wine/bin`으로 설치된 Wine 번들을 연결한다. `prefix engine NAME`으로 확인하고 초기화·앱 실행·자연 종료 대기에 동일한 entrypoint를 사용한다. 실제 버전/ABI 확인이나 자동 설치·업그레이드는 아니다. [엔진 연결 계약](MALLOW-COMPAT-ENGINES.ko.md) 참조.
+
+## 실행 엔진 확장과 파일별 경로 조회 (확장 Phase 0.7)
 
 기존 Wine·Waydroid·Flatpak·Snap·Steam·AppImage 경로와 명시적 실행 계약을 유지하며 설치된 엔진에 다음 경로를 추가한다. 추가 런타임은 기본 번들에 포함하지 않고 필요한 경우에만 사용한다.
 
@@ -263,3 +271,7 @@ QMP 제어 요청 직전에는 GUI의 이전 상태와 별도로 query-status를
 `vm backup PROFILE_ID NEW_DIRECTORY --offline`은 등록된 종료 VM의 디스크, 선택 ISO, UEFI CODE/VARS, TPM 영구 상태 및 설정을 0700 새 폴더에 복제한다. 협력 disk/NVRAM/TPM 잠금을 모두 확보한 후 복사를 시작하고 끝에서 원본 identity를 다시 확인한다. qemu-img의 기존 300초 디스크 복제 계약을 재사용하며 다른 미디어 복사에는 추가 300초 제한을 적용한다. TPM의 임시 .lock 파일은 제외한다. 상대 경로가 고정된 manifest를 마지막에 배타적으로 기록하며 실패한 부분 폴더에는 정상 manifest가 없다. `vm inspect-backup DIRECTORY`는 경로/schema/폴더 구조를 확인하고 `vm restore BACKUP NEW_DIRECTORY NAME --offline`은 원본 백업을 보존하며 새 미디어와 새 프로필을 생성한다. 등록 실패 시 새 파일을 보존한다. 원본 및 기존 경로 덮어쓰기, 자동 실행, live RAM, 외부 비협력 작성자 차단, 백업 서명/암호화 및 게스트 애플리케이션 일관성 보장은 제공하지 않는다. 복구 호스트에 동일하게 필요한 QEMU/펌웨어/TPM 실행 환경이 있어야 한다. TPM 상태에는 게스트의 비밀 데이터가 포함될 수 있으므로 사용자가 전용 백업 폴더를 보호해야 한다. 앱 센터 가상 머신 화면에서도 저장 VM 선택 후 전체 백업 및 복구를 명시적으로 확인하며, worker 완료 시 등록 목록을 갱신한다.
 
 전체 백업 round-trip의 실제 RAW 이미지 복제·비교와 NVRAM/TPM/ISO 내용 비교는 qemu-utils CI 작업에 포함한다. 백업 manifest는 링크가 아닌 일반 파일로 pin하여 읽으며, 허용된 상대 미디어 이름 외의 파일을 거절한다.
+
+## main 동기화
+
+독립 세션 파일 관리자의 최신 자동 새로고침, 파일 변경/복사/이동, 썸네일 기능 및 명시적 Wine 엔진 연결·진단을 유지하면서 호환 실행과 VM 관리 기능을 통합한다. 호환 실행 확인 중 자동 새로고침 및 다른 파일 작업을 제한하고 파일 식별 정보가 변경되면 새 승인 계획을 요구한다.

@@ -199,7 +199,19 @@ ColumnLayout {
         }
     }
     readonly property var progress: Logic.progress(tasks.items)
-    MotionStyle { id: taskMotion; theme: widget.theme; channel: "controls" }
+    readonly property var savedProgress: Logic.progress(tasks.savedItems)
+    // The list stays responsive using the queued snapshot, but a filled
+    // progress track and its final check must describe the durable snapshot.
+    readonly property bool progressPending: progress.done !== savedProgress.done
+        || progress.total !== savedProgress.total
+    readonly property bool allTasksConfirmed: !progressPending && savedProgress.total > 0
+        && savedProgress.done === savedProgress.total
+    MotionStyle {
+        id: taskMotion
+        theme: widget.theme
+        channel: "controls"
+        onSignatureChanged: if (progressFill) progressFill.snap()
+    }
     signal showAllRequested()
     spacing: 10
     Timer {
@@ -472,11 +484,13 @@ ColumnLayout {
         }
     }
     RowLayout {
+        id: progressRow
         objectName: "tasksProgressRow"
         Layout.fillWidth: true
-        visible: widget.progress.total > 0
+        visible: widget.progress.total > 0 || widget.savedProgress.total > 0
         spacing: 10
         Rectangle {
+            id: progressTrack
             objectName: "tasksProgress"
             Layout.fillWidth: true
             Layout.minimumWidth: 48
@@ -485,24 +499,57 @@ ColumnLayout {
             radius: height / 2
             color: widget.theme.tint
             Accessible.role: Accessible.ProgressBar
-            Accessible.name: "할 일 진행 " + widget.progress.done + "/" + widget.progress.total + " 완료"
+            Accessible.name: "할 일 진행 " + widget.savedProgress.done + "/" + widget.savedProgress.total + " 완료"
+                + (widget.progressPending ? ", 변경 저장 중" : "")
             Rectangle {
-                width: parent.width * widget.progress.ratio
+                id: progressFill
+                objectName: "tasksProgressFill"
+                readonly property real targetRatio: widget.savedProgress.ratio
+                property real displayedRatio: targetRatio
+                property bool snapping: false
+                function snap() {
+                    snapping = true;
+                    displayedRatio = Qt.binding(() => targetRatio);
+                    snapping = false;
+                }
+                onVisibleChanged: if (!visible) snap()
+                width: parent.width * displayedRatio
                 height: parent.height
                 radius: Math.min(width, height) / 2
                 color: widget.theme.berry
+                Behavior on displayedRatio {
+                    enabled: taskMotion.spatial && progressFill.visible && !progressFill.snapping
+                    // Never imply more completion than the committed target
+                    // through a spring overshoot. Resize with the track.
+                    NumberAnimation { duration: taskMotion.duration("settle"); easing.type: Easing.OutCubic }
+                }
             }
         }
         Text {
+            id: completionMark
+            objectName: "tasksCompletionMark"
+            visible: widget.allTasksConfirmed
+            text: "✓"
+            color: widget.theme.berry
+            font.family: widget.theme.fontFamily
+            font.weight: Font.Bold
+            font.pixelSize: widget.theme.typeScale.caption + 2
+            Accessible.ignored: true
+        }
+        Text {
             objectName: "tasksCount"
-            text: Logic.progressLabel(widget.progress)
+            text: widget.progressPending ? "저장 중 · " + widget.progress.done + "/" + widget.progress.total
+                : Logic.progressLabel(widget.progress)
             textFormat: Text.PlainText
-            color: widget.theme.secondary
+            Layout.maximumWidth: Math.max(0, progressRow.width - progressTrack.Layout.minimumWidth
+                - progressRow.spacing - (completionMark.visible ? completionMark.implicitWidth + progressRow.spacing : 0))
+            wrapMode: Text.Wrap
+            color: widget.allTasksConfirmed ? widget.theme.berry : widget.theme.secondary
             font.family: widget.theme.fontFamily
             font.pixelSize: widget.theme.typeScale.caption + 1
             font.features: ({"tnum": 1})
             Accessible.role: Accessible.StaticText
-            Accessible.name: text
+            Accessible.name: widget.allTasksConfirmed ? "모든 할 일 완료, " + text : text
         }
     }
     Segmented {

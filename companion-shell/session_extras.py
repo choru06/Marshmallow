@@ -19,9 +19,9 @@ import sys
 import time
 from urllib.parse import unquote, urlsplit
 from portal_picker import pick_image
+from clipboard_event import clipboard_event as _clipboard_event
 
 PROFILES = ("power-saver", "balanced", "performance")
-MAX_TEXT = 32768
 
 
 def emit(value):
@@ -81,19 +81,8 @@ def set_power(name):
 
 
 def clipboard_event():
-    # Fail closed for unknown, nil, clear and sensitive states. Not all apps
-    # mark passwords as sensitive: the UI explicitly warns before recording.
-    if os.environ.get("CLIPBOARD_STATE") != "data":
-        return
-    raw = sys.stdin.buffer.read(MAX_TEXT + 1)
-    if not raw or len(raw) > MAX_TEXT or b"\x00" in raw:
-        return
-    try:
-        value = raw.decode("utf-8")
-    except UnicodeDecodeError:
-        return
-    if value.strip():
-        emit({"text": value})
+    # Preserve the original CLI and reuse the minimal worker's validation.
+    _clipboard_event(emit)
 
 
 class StopRequested(BaseException):
@@ -189,7 +178,7 @@ def watch_clipboard(minutes=30):
     try:
         child = subprocess.Popen(
             ["wl-paste", "--type", "text", "--watch", sys.executable, "-B",
-             str(Path(__file__).resolve()), "clipboard-event"],
+             str(Path(__file__).resolve().with_name("clipboard_event.py"))],
             stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
         if not stopping:
             emit({"ready": True})
@@ -374,8 +363,14 @@ def palette_from_pixels(pixels):
     bins = Counter()
     vectors = {}
     neutral_weight = 0.
+    # HCT depends on RGB only. Keep the RGBA iteration and individual alpha
+    # weights unchanged so floating-point accumulation and ranking stay exact.
+    converted = {}
     for (r, g, b, a), count in histogram.items():
-        hue, chroma, tone = hct_from_rgb((r, g, b))
+        rgb = (r, g, b)
+        if rgb not in converted:
+            converted[rgb] = hct_from_rgb(rgb)
+        hue, chroma, tone = converted[rgb]
         opacity = a / 255 * count
         if chroma < 8 or tone < 5 or tone > 97:
             neutral_weight += .1 * opacity

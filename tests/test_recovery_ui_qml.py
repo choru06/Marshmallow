@@ -100,6 +100,46 @@ class RecoveryQmlTests(unittest.TestCase):
         self.assertEqual(spy.count(), 1)
         self.assertEqual(self.warnings, [])
 
+    def test_copy_report_requires_completed_diagnosis_and_explicit_action(self):
+        clipboard = QGuiApplication.clipboard()
+        previous = clipboard.text()
+        self.addCleanup(clipboard.setText, previous)
+        clipboard.setText('unchanged')
+        copy = self.item('copyRecoveryReport')
+        self.assertFalse(copy.property('enabled'))
+        self.assertFalse(self.host.copyReport(self.host.report))
+        self.host.diagnose()
+        self.assertFalse(copy.property('enabled'))
+        for _ in range(100):
+            if not self.host.busy:
+                break
+            QTest.qWait(20)
+        self.assertTrue(self.host.reportReady)
+        self.assertTrue(copy.property('enabled'))
+        self.assertGreaterEqual(copy.height(), 48)
+        self.assertEqual(clipboard.text(), 'unchanged')
+        self.assertFalse(self.host.copyReport('stale report'))
+        self.assertEqual(clipboard.text(), 'unchanged')
+        copy.forceActiveFocus()
+        QTest.keyClick(self.window, Qt.Key.Key_Space)
+        QTest.qWait(20)
+        self.assertEqual(clipboard.text(), self.host.report)
+        self.assertTrue(self.host.reportCopied)
+        self.assertIn('복사됨', copy.property('text'))
+        self.host.doctor.write_text("print('invalid report')")
+        self.host.diagnose()
+        self.assertFalse(self.host.reportReady)
+        self.assertFalse(self.host.reportCopied)
+        for _ in range(100):
+            if not self.host.busy:
+                break
+            QTest.qWait(20)
+        self.assertFalse(self.host.reportReady)
+        self.assertFalse(copy.property('enabled'))
+        self.assertFalse(self.host.copyReport(self.host.report))
+        self.assertIn('필수 확인 1', clipboard.text())
+        self.assertEqual(self.warnings, [])
+
     def wait_snapshot(self):
         # Pump Qt completion timers while explicitly yielding the GIL to the
         # Python snapshot worker. Use a wall-clock deadline on loaded runners.
