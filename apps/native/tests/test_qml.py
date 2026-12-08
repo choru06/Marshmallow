@@ -5348,6 +5348,33 @@ class QmlTests(unittest.TestCase):
             self.assertEqual(self.item("taskList").property("count"), 1)
             self.assertFalse(self.warnings, self.warnings)
 
+    def test_calendar_date_controls_keep_focus_and_identity_on_refresh(self):
+        from shiboken6 import isValid
+        self.load("calendar")
+        self.window.resize(1020, 760)
+        self.window.setProperty("selectedDay", "2026-12-07")
+        QTest.keyClick(self.window, Qt.Key.Key_F5)
+        QTest.qWait(100)
+        day = self.item("calendarDay2026-12-08")
+        day.forceActiveFocus()
+        QTest.keyClick(self.window, Qt.Key.Key_Return)
+        QTest.qWait(50)
+        self.assertEqual(self.window.property("selectedDay"), "2026-12-08")
+        self.assertTrue(isValid(day))
+        self.assertIs(self.item("calendarDay2026-12-08"), day)
+        self.assertTrue(day.property("activeFocus"))
+        self.assertTrue(day.property("primary"))
+        result = self.host.saveEvent("", 0, "2026-12-08", "새 일정", True, "", "", "")
+        self.assertTrue(result["ok"], result)
+        QTest.keyClick(self.window, Qt.Key.Key_F5)
+        QTest.qWait(50)
+        self.assertIs(self.item("calendarDay2026-12-08"), day)
+        self.assertTrue(day.property("activeFocus"))
+        self.assertEqual(day.property("eventCount"), 1)
+        self.assertEqual(self.item("calendarAgenda").property("count"), 1)
+        self.click("calendarWeek")
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_calendar_series_view_and_editor(self):
         self.load("calendar")
         self.window.resize(1020, 760)

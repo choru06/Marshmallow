@@ -83,6 +83,34 @@ class SeriesTests(unittest.TestCase):
         self.assertEqual(len(result['events']), 2)
         self.assertEqual(sum(d['count'] for d in result['days']), 7)
 
+    def test_month_counts_do_not_cross_scan_each_day(self):
+        from apps.native.calendar_core import occurs_on
+        store = self.store()
+        self.add(store, '2025-01-01', repeat='daily', until='2027-12-31')
+        self.add(store, '2026-11-30', '2026-12-02')
+        self.add(store, '2026-12-01', repeat='weekly', until='2027-01-12')
+        self.add(store, '2026-01-31', repeat='monthly', until='2027-01-31')
+        with patch('apps.native.calendar_core.occurs_on', wraps=occurs_on) as calls:
+            result = store.view('2026-12-08', False)
+        counts = {day['iso']: day['count'] for day in result['days']}
+        self.assertEqual(counts['2026-11-30'], 2)
+        self.assertEqual(counts['2026-12-01'], 3)
+        self.assertEqual(counts['2026-12-02'], 2)
+        self.assertEqual(counts['2026-12-08'], 2)
+        self.assertEqual(counts['2026-12-31'], 2)
+        self.assertEqual(counts['2027-01-05'], 2)
+        self.assertEqual(len(result['events']), 2)
+        self.assertFalse(result['limited'])
+        self.assertLessEqual(calls.call_count, 4)
+
+    def test_month_counts_respect_supported_date_bounds(self):
+        store = self.store()
+        self.add(store, '2100-12-25', repeat='daily', until='2100-12-31')
+        result = store.view('2100-12-31', False)
+        self.assertEqual(sum(day['count'] for day in result['days']), 7)
+        self.assertTrue(all(day['count'] == 0 for day in result['days'] if not day['allowed']))
+        self.assertEqual(len(result['events']), 1)
+
     def test_quick_event_preview_and_search(self):
         preview = parse_quick_event('내일 오후 3시 치과', '2026-12-08')
         self.assertEqual((preview['day'], preview['start'], preview['end'], preview['title']), ('2026-12-09', '15:00', '16:00', '치과'))

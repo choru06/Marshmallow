@@ -253,6 +253,36 @@ class CalendarStore:
             repeat = row['repeat']
             schedules.append((row, civil(row['day']),
                               civil(row['endDay'] if repeat == 'none' else row['repeatUntil']), repeat))
+        if not weekly:
+            # Month counts need not test every event against every day. Use
+            # range increments for continuous events and step weekly events.
+            grid_start = date.fromisoformat(first)
+            selected = civil(value)
+            deltas = [0] * (len(days) + 1)
+            for row, start, end, repeat in schedules:
+                offset = (start - grid_start).days
+                lo = max(0, offset)
+                hi = min(len(days) - 1, (end - grid_start).days)
+                if lo > hi:
+                    continue
+                if repeat in ('none', 'daily'):
+                    deltas[lo] += 1
+                    deltas[hi + 1] -= 1
+                elif repeat in ('weekly', 'monthly'):
+                    indices = (range(lo + (offset - lo) % 7, hi + 1, 7)
+                               if repeat == 'weekly' else
+                               (i for i in range(lo, hi + 1) if days[i]['number'] == start.day))
+                    for i in indices:
+                        deltas[i] += 1
+                        deltas[i + 1] -= 1
+                if occurs_on(start, end, repeat, selected):
+                    agenda.append(dict(row, occurrenceDay=value))
+            count = 0
+            for i, day in enumerate(days):
+                count += deltas[i]
+                day['count'] = count if day['allowed'] else 0
+            # At most one occurrence per original event on the selected day.
+            return {'days': days, 'events': agenda, 'limited': False, 'label': value[:7]}
         for day in days:
             target = date.fromisoformat(day['iso'])
             day['count'] = 0
