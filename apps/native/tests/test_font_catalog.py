@@ -57,3 +57,57 @@ class FontCatalogTests(unittest.TestCase):
         link.symlink_to(self.path)
         with self.assertRaises(ValueError):
             Favorites(link)
+
+    def test_open_existing_store_during_reserved_writer_lock(self):
+        self.store.set('Alpha', True)
+        self.store.db.execute('BEGIN IMMEDIATE')
+        try:
+            self.store.db.execute("INSERT INTO favorites VALUES ('Beta')")
+            second = Favorites(self.path)
+            try:
+                self.assertFalse(second.db.in_transaction)
+                self.assertEqual(second.names(), {'Alpha'})
+                self.store.db.execute('COMMIT')
+                self.assertEqual(second.names(), {'Alpha', 'Beta'})
+            finally:
+                second.close()
+        finally:
+            if self.store.db.in_transaction:
+                self.store.db.execute('ROLLBACK')
+
+    def test_foreign_schema_with_sqlite_like_prefix_is_not_ignored(self):
+        for initialized in (False, True):
+            with self.subTest(initialized=initialized):
+                path = self.path.parent / f'foreign-{initialized}.sqlite3'
+                if initialized:
+                    Favorites(path).close()
+                db = sqlite3.connect(path)
+                db.execute('CREATE TABLE sqliteXforeign(value TEXT)')
+                db.execute("INSERT INTO sqliteXforeign VALUES ('keep')")
+                db.commit()
+                db.close()
+                path.chmod(0o600)
+                with self.assertRaisesRegex(ValueError, 'unsupported-schema'):
+                    Favorites(path)
+                db = sqlite3.connect(path)
+                try:
+                    self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], int(initialized))
+                    self.assertEqual(db.execute('SELECT value FROM sqliteXforeign').fetchall(), [('keep',)])
+                finally:
+                    db.close()
+
+    def test_concurrent_initialization(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        path = self.path.parent / 'new.sqlite3'
+
+        def create():
+            store = Favorites(path)
+            try:
+                return store.names()
+            finally:
+                store.close()
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            futures = [pool.submit(create) for _ in range(2)]
+            self.assertEqual([future.result() for future in futures], [set(), set()])
