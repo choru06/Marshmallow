@@ -18,9 +18,48 @@ pub enum BatchLayout {
     MainRight,
 }
 
-/// Plan normalized regions, not client sizes. Shared boundaries are rounded
-/// by SnapZone using the same endpoint on both sides. In portrait orientation
-/// the grid is transposed.
+fn edge(index: usize, divisions: usize) -> u16 {
+    (index * BASIS / divisions) as u16
+}
+
+fn zone(usable: Rectangle<i32, Logical>, bounds: [u16; 4]) -> Option<SnapSide> {
+    let side = SnapSide::Zone(SnapZone::new(bounds)?);
+    // Reject tiny outputs that round a region to zero logical pixels.
+    snap_rect(usable, side, SizeLimits::default()).map(|_| side)
+}
+
+fn preferred_grid_bands(count: usize) -> usize {
+    let columns = (1..count).find(|&n| n * n >= count).unwrap_or(count);
+    count.div_ceil(columns)
+}
+
+fn grid_zones(
+    usable: Rectangle<i32, Logical>,
+    count: usize,
+    bands: usize,
+    transpose: bool,
+) -> Option<Vec<SnapSide>> {
+    let mut zones = Vec::with_capacity(count);
+    for band in 0..bands {
+        // Distribute extra cells across the first bands so each band is filled.
+        let cells = count / bands + usize::from(band < count % bands);
+        let start = edge(band, bands);
+        let end = edge(band + 1, bands);
+        for cell in 0..cells {
+            let left = edge(cell, cells);
+            let right = edge(cell + 1, cells);
+            let bounds = if transpose {
+                [start, left, end, right]
+            } else {
+                [left, start, right, end]
+            };
+            zones.push(zone(usable, bounds)?);
+        }
+    }
+    Some(zones)
+}
+
+/// Plan normalized regions with shared rounded boundaries.
 fn layout_zones(
     layout: BatchLayout,
     count: usize,
@@ -33,13 +72,9 @@ fn layout_zones(
     {
         return None;
     }
-    let edge = |index: usize, divisions: usize| (index * BASIS / divisions) as u16;
     let mut zones = Vec::with_capacity(count);
     let mut push = |bounds| {
-        let side = SnapSide::Zone(SnapZone::new(bounds)?);
-        // Reject tiny outputs that round a region to zero logical pixels.
-        snap_rect(usable, side, SizeLimits::default())?;
-        zones.push(side);
+        zones.push(zone(usable, bounds)?);
         Some(())
     };
     match layout {
@@ -55,23 +90,12 @@ fn layout_zones(
             }
         }
         BatchLayout::Grid => {
-            let cols = (1..=count).find(|&n| n * n >= count)?;
-            let rows = (count + cols - 1) / cols;
-            // Balance rows so the last row is filled, not an empty cell.
-            for row in 0..rows {
-                let cells = count / rows + usize::from(row < count % rows);
-                for col in 0..cells {
-                    let x1 = edge(col, cells);
-                    let x2 = edge(col + 1, cells);
-                    let y1 = edge(row, rows);
-                    let y2 = edge(row + 1, rows);
-                    push(if usable.size.w >= usable.size.h {
-                        [x1, y1, x2, y2]
-                    } else {
-                        [y1, x1, y2, x2]
-                    })?;
-                }
-            }
+            return grid_zones(
+                usable,
+                count,
+                preferred_grid_bands(count),
+                usable.size.h > usable.size.w,
+            );
         }
         BatchLayout::MainLeft | BatchLayout::MainRight => {
             let (main_l, main_r, other_l, other_r) = if layout == BatchLayout::MainLeft {
@@ -90,16 +114,53 @@ fn layout_zones(
 
 /// Match every window to a unique compatible region before changing any
 /// window. The input is focused-first, then top-to-bottom stack order.
-/// Preserve that order whenever possible. For main/stack layouts region zero
-/// belongs exclusively to the focused window; other layouts can relocate it
-/// if necessary. Memoizing failed subsets bounds the search to 2^8 states.
+/// Preserve the preferred layout whenever every window can be matched to it.
+/// The grid can try other band counts and both orientations if matching fails.
 pub fn assign_zones(
     layout: BatchLayout,
     usable: Rectangle<i32, Logical>,
     limits: &[SizeLimits],
 ) -> Option<Vec<SnapSide>> {
-    let zones = layout_zones(layout, limits.len(), usable)?;
+    let count = limits.len();
+    if !(2..=MAX_BATCH_WINDOWS).contains(&count) {
+        return None;
+    }
     let main = matches!(layout, BatchLayout::MainLeft | BatchLayout::MainRight);
+    let preferred = layout_zones(layout, count, usable)
+        .and_then(|zones| match_zones(&zones, usable, limits, main));
+    if preferred.is_some() || layout != BatchLayout::Grid {
+        return preferred;
+    }
+
+    let portrait = usable.size.h > usable.size.w;
+    let preferred_bands = preferred_grid_bands(count);
+    // One band in the opposite orientation already covers the count-band case.
+    let mut band_counts: Vec<_> = (1..count).collect();
+    band_counts.sort_unstable_by_key(|&bands| (count.abs_diff(bands * bands), bands));
+    for bands in band_counts {
+        for transpose in [portrait, !portrait] {
+            if bands == preferred_bands && transpose == portrait {
+                continue; // Already tried above.
+            }
+            if let Some(plan) = grid_zones(usable, count, bands, transpose)
+                .and_then(|zones| match_zones(&zones, usable, limits, false))
+            {
+                return Some(plan);
+            }
+        }
+    }
+    None
+}
+
+/// Preserve focused-first order when possible. Main/stack layouts reserve
+/// region zero for the focused window. Failed subsets bound each candidate
+/// search to 2^8 states.
+fn match_zones(
+    zones: &[SnapSide],
+    usable: Rectangle<i32, Logical>,
+    limits: &[SizeLimits],
+    main: bool,
+) -> Option<Vec<SnapSide>> {
     let allowed: Vec<usize> = limits
         .iter()
         .enumerate()
@@ -304,8 +365,62 @@ mod assignment_tests {
     }
 
     #[test]
+    fn grid_falls_back_to_transposed_bands_on_odd_outputs() {
+        for (usable, min, first_size) in [
+            (
+                Rectangle::new((-20, 40).into(), (1001, 701).into()),
+                (450, 200),
+                (500, 233),
+            ),
+            (
+                Rectangle::new((40, -20).into(), (701, 1001).into()),
+                (200, 450),
+                (233, 500),
+            ),
+            (
+                Rectangle::new((-20, 40).into(), (1001, 701).into()),
+                (700, 130),
+                (1001, 140),
+            ),
+        ] {
+            let limits = SizeLimits {
+                min: min.into(),
+                ..SizeLimits::default()
+            };
+            let zones = assign_zones(BatchLayout::Grid, usable, &[limits; 5])
+                .expect("an alternative grid fits all five clients");
+            let rects: Vec<_> = zones
+                .into_iter()
+                .map(|side| snap_rect(usable, side, limits).unwrap())
+                .collect();
+            let mut covered = 0;
+            for (index, rect) in rects.iter().enumerate() {
+                assert!(rect.loc.x >= usable.loc.x && rect.loc.y >= usable.loc.y);
+                assert!(rect.loc.x + rect.size.w <= usable.loc.x + usable.size.w);
+                assert!(rect.loc.y + rect.size.h <= usable.loc.y + usable.size.h);
+                for other in &rects[..index] {
+                    assert!(
+                        rect.loc.x + rect.size.w <= other.loc.x
+                            || other.loc.x + other.size.w <= rect.loc.x
+                            || rect.loc.y + rect.size.h <= other.loc.y
+                            || other.loc.y + other.size.h <= rect.loc.y
+                    );
+                }
+                covered += rect.size.w * rect.size.h;
+            }
+            assert_eq!(rects.len(), 5);
+            assert_eq!(rects[0].size, first_size.into());
+            assert_eq!(covered, usable.size.w * usable.size.h);
+        }
+    }
+
+    #[test]
     fn impossible_matching_is_rejected_without_reusing_a_region() {
-        let limits = [min_width(700), min_width(700), SizeLimits::default()];
+        let large = SizeLimits {
+            min: (700, 250).into(),
+            ..SizeLimits::default()
+        };
+        let limits = [large, large, SizeLimits::default()];
         assert!(assign_zones(BatchLayout::Grid, area(), &limits).is_none());
         let limits = [SizeLimits::default(); MAX_BATCH_WINDOWS + 1];
         assert!(assign_zones(BatchLayout::Grid, area(), &limits).is_none());
