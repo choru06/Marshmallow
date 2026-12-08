@@ -152,6 +152,29 @@ class EnergyTests(unittest.TestCase):
         self.assertEqual(result["status"], "suspend-or-clock-discontinuity")
         self.assertIsNone(result["discharged_wh"])
 
+    def test_suspend_during_initial_observation(self):
+        boot = [0]
+        def reader():
+            boot[0] += 30
+            return self.sample(40000000)
+        result = energy.measure(10, 5, reader=reader, clock=lambda: (0, boot[0]),
+                                sleep=lambda _: self.fail("must not sleep"))
+        self.assertEqual(result["status"], "suspend-or-clock-discontinuity")
+        self.assertEqual(result["samples"], 0)
+        self.assertIsNone(result["average_w"])
+
+    def test_suspend_after_sleep_avoids_expensive_observation(self):
+        now = [0]
+        boot = [0]
+        def sleep(delta):
+            now[0] += delta
+            boot[0] += delta + 30
+        with patch("apps.compat.energy.observe", return_value=self.sample(40000000)) as reader:
+            result = energy.measure(10, 5, reader=reader, clock=lambda: (now[0], boot[0]), sleep=sleep)
+        self.assertEqual(result["status"], "suspend-or-clock-discontinuity")
+        self.assertEqual(result["samples"], 1)
+        self.assertEqual(reader.call_count, 1)
+
     def test_invalid_ranges_no_read(self):
         for duration, interval in ((9, 5), (3601, 5), (10, 11), (10, 4), (True, 5)):
             with self.assertRaises(CompatError):
