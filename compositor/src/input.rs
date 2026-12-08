@@ -309,6 +309,19 @@ impl State {
             {
                 return FilterResult::Forward;
             }
+            if matches!(&binding.action, Action::NudgeFloating { .. } | Action::PresetFloating(_))
+                && state.keyboard_geometry_target(binding.action.clone()).is_none()
+            {
+                return FilterResult::Forward;
+            }
+            if let Action::ArrangeWindows(layout) = &binding.action {
+                if state.batch_layout_plan(*layout).is_none() {
+                    return FilterResult::Forward;
+                }
+            }
+            if binding.action == Action::RestoreArrangedWindows && !state.can_restore_arranged_windows() {
+                return FilterResult::Forward;
+            }
             if let Action::PlaceFloating(anchor) = &binding.action {
                 if state.floating_anchor_target(*anchor).is_none() {
                     return FilterResult::Forward;
@@ -408,6 +421,9 @@ impl State {
             Action::SnapAssistAccept => self.accept_snap_assist(),
             Action::SnapAssistCancel => self.clear_snap_assist(),
             Action::PlaceFloating(anchor) => self.place_focused_floating(anchor),
+            action @ (Action::NudgeFloating { .. } | Action::PresetFloating(_)) => self.apply_keyboard_geometry(action),
+            Action::ArrangeWindows(layout) => self.arrange_windows(layout),
+            Action::RestoreArrangedWindows => self.restore_arranged_windows(),
             Action::RestoreFloating => {
                 if self.can_toggle_desktop() {
                     if let Some(window) = self.focused_window() {
