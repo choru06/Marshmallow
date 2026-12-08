@@ -122,3 +122,30 @@ test("checkpoint capture indexes a large workspace topology once and preserves a
     assert.equal(logic.capture(noApp),null);
     assert.equal(reads,0);
 });
+
+test("restore queue freezes the original sources without changing saved checkpoints",()=>{
+    const p=logic.capture(first);
+    const third=ws("niri:3","DP-2");
+    const changed={...first,workspaces:[...first.workspaces,third],
+        windows:[{...a,workspaceRef:b.workspaceRef},{...b,workspaceRef:a.workspaceRef}]};
+    const queue=logic.restoreQueue(p,changed);
+    assert.deepEqual(plain(queue),plain([{...p.entries[0],sourceWorkspaceRef:b.workspaceRef},
+        {...p.entries[1],sourceWorkspaceRef:a.workspaceRef}]));
+    assert.equal(p.entries[0].sourceWorkspaceRef,undefined);
+    assert.equal(logic.restoreStep(queue[0],changed),"move");
+    const external={...changed,windows:[{...a,workspaceRef:third.id},changed.windows[1]]};
+    assert.equal(logic.restoreStep(queue[0],external),"stale");
+    const done={...changed,windows:[a,changed.windows[1]]};
+    assert.equal(logic.restoreStep(queue[0],done),"done");
+    assert.equal(logic.restoreStep(queue[1],done),"move");
+});
+test("queued moves fail closed for ambiguous sources, targets and replaced windows",()=>{
+    const p=logic.capture(first);
+    const changed={...first,windows:[{...a,workspaceRef:b.workspaceRef},b]};
+    const entry=logic.restoreQueue(p,changed)[0];
+    assert.equal(logic.restoreStep(entry,{...changed,windows:[...changed.windows,{...a,appId:"other"}]}),"stale");
+    assert.equal(logic.restoreStep(entry,{...changed,workspaces:[...changed.workspaces,changed.workspaces[1]]}),"stale");
+    assert.equal(logic.restoreStep(entry,{...changed,workspaces:[...changed.workspaces,changed.workspaces[0]]}),"stale");
+    assert.equal(logic.restoreStep(entry,{...changed,windows:[{...changed.windows[0],appId:"other"},b]}),"stale");
+    assert.equal(logic.restoreStep(entry,{...changed,workspaces:[{...first.workspaces[0],output:"DP-9"},first.workspaces[1]]}),"stale");
+});
