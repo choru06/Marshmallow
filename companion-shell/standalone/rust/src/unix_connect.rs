@@ -18,7 +18,7 @@ pub(crate) fn connect(path: impl AsRef<Path>) -> io::Result<UnixStream> {
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
-    use std::{fs, io::{Read, Write}, path::PathBuf, sync::{atomic::{AtomicU64, Ordering}, mpsc}, thread, time::Duration};
+    use std::{fs, io::{Read, Write}, path::PathBuf, sync::{atomic::{AtomicU64, Ordering}, mpsc}, thread, time::{Duration, Instant}};
 
     static NEXT: AtomicU64 = AtomicU64::new(0);
     struct TestDir(PathBuf);
@@ -68,7 +68,9 @@ mod tests {
         let (mut server, _) = listener.accept().unwrap();
         client.set_read_timeout(Some(Duration::from_millis(100))).unwrap();
         let mut bytes = [0u8; 2];
+        let start = Instant::now();
         assert!(matches!(client.read(&mut bytes).unwrap_err().kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut));
+        assert!(start.elapsed() >= Duration::from_millis(50), "stream unexpectedly remained nonblocking");
         server.write_all(b"ok").unwrap();
         client.read_exact(&mut bytes).unwrap();
         assert_eq!(&bytes, b"ok");
