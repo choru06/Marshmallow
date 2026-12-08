@@ -13,3 +13,6 @@
 - #1218의 CI 로그에서 2개 실제 실패 원인 확인. optional bool 21개 조합을 V8로 확인. 생산 fixture에 import 및 새로운 WinIdList 역할 추가.
 - 신규 생산 geometry 함수가 없는 기준판에서 실패 확인, 수정본 V8 1112개 조합 통과.
 - 기존 Node 테스트 및 Qt surface/island/theme_lab 회귀 확장. 실제 Qt/Wayland 및 실기기 성능은 CI/별도 실행 필요.
+
+## 증거 수집
+`tests/render_sugar_detents.py`는 동일한 fixture로 main/PR을 각각 실제 Qt에서 렌더한다. 시트의 press/drag/release는 생산 recognizer의 tracking/releaseCandidate/dismissals를 확인하며, 타이머의 실제 경과 0/50/100%와 테마 선택 및 즐겨찾기 독립성은 실제 QML 장면의 PNG로 남긴다. 별도 패스에서 QTest 입력→tracking 읽기와 frameSwapped 간격 분포, grip MP4를 수집한다. `.github/workflows/sugar-detents-evidence.yml`의 artifact를 확인하기 전에는 통과를 단정하지 않는다. 이전 #1218 artifact에서 light p95 20.4032→20.3387ms/dark 20.3765→20.3604ms였으며, 이번 변경의 측정값은 아니다.
