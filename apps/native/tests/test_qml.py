@@ -2237,6 +2237,53 @@ class QmlTests(unittest.TestCase):
         self.assertFalse(dialog.property("visible"))
         self.assertEqual(self.warnings, [])
 
+    def test_process_io_dashboard_device_selection_and_failure(self):
+        state = {"failed": False, "count": 0}
+        def reader():
+            if state["failed"]:
+                raise OSError("fixture")
+            state["count"] += 1
+            count = state["count"]
+            return {"rows": [], "skipped": 0, "limited": False,
+                    "resources": {"cpuPercent": 20.0,
+                                  "memory": {"percent": 50.0},
+                                  "io": {"disk": {"status": "ok", "devices": [
+                                      {"id": "8:0:sda", "name": "sda", "first": 0, "second": 1024 * count},
+                                      {"id": "8:16:sdb", "name": "sdb", "first": None, "second": 2048}]},
+                                      "network": {"status": "ok", "devices": [
+                                          {"id": "eth0", "name": "eth0", "first": 1048576, "second": 0}]}}}}
+        self.load("processes", process_reader=reader)
+        self.window.resize(1000, 950)
+        def settle():
+            for _ in range(100):
+                if not self.host.busy:
+                    break
+                QTest.qWait(20)
+            self.assertFalse(self.host.busy)
+            QTest.qWait(80)
+        settle()
+        self.click("openResources")
+        QTest.qWait(100)
+        self.assertEqual(self.item("diskFirstGraph").property("currentText"), "0 B/s")
+        self.assertEqual(self.item("networkFirstGraph").property("currentText"), "1.00 MiB/s")
+        self.click("diskNextDevice")
+        self.assertEqual(self.item("diskFirstGraph").property("currentText"), "미확인")
+        self.assertEqual(self.item("diskSecondGraph").property("currentText"), "2.0 KiB/s")
+        self.host.refreshProcesses()
+        settle()
+        self.assertTrue(self.item("diskDeviceName").property("text").startswith("sdb"))
+        self.assertEqual(len(self.host.resourceHistory), 2)
+        self.window.resize(320, 700)
+        QTest.qWait(80)
+        self.assertTrue(self.item("diskDeviceName").property("text").startswith("sdb"))
+        state["failed"] = True
+        self.host.refreshProcesses()
+        settle()
+        self.assertFalse(self.item("diskFirstGraph").property("visible"))
+        self.assertEqual(self.host.resourceHistory[-1]["io"], {})
+        QTest.keyClick(self.window, Qt.Key.Key_Escape)
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_process_tree_view_and_context_stop_guard(self):
         from unittest.mock import patch
         rows = [{"pid": 42, "parentPid": 1, "name": "parent", "rssBytes": 4096,
