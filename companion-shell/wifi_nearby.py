@@ -187,7 +187,7 @@ PROFILE_UUID = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}
 
 def wifi_profiles(run, *, active=False):
     """Exact observed Wi-Fi UUID/name pairs; ambiguity is not an empty list."""
-    rows = {}
+    rows, other_ids = {}, set()
     for line in run(PROFILES + (["--active"] if active else []), timeout=3).split("\n"):
         if not line:
             continue
@@ -195,10 +195,13 @@ def wifi_profiles(run, *, active=False):
         if not values or len(values) != 3 or not PROFILE_UUID.fullmatch(values[0]) or not values[1]:
             raise ValueError("invalid connection profile")
         profile_id, kind, name = values
-        if kind != "802-11-wireless":
-            continue
         profile_id = profile_id.lower()
-        if not name or profile_id in rows:
+        if kind != "802-11-wireless":
+            if profile_id in rows:
+                raise ValueError("ambiguous Wi-Fi profile")
+            other_ids.add(profile_id)
+            continue
+        if not name or profile_id in rows or profile_id in other_ids:
             raise ValueError("ambiguous Wi-Fi profile")
         rows[profile_id] = name
     return rows
