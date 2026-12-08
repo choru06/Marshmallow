@@ -32,3 +32,16 @@ test('subtitle sync is signed and clamps to ten seconds', () => {
     assert.equal(context.subtitlePosition(100,500),-400);
     assert.equal(context.subtitlePosition(100,10001),-1);
 });
+
+
+test('timecode and session markers are bounded and sorted', () => {
+    assert.equal(context.parseTimecode('00:01:02.345', 100000), 62345);
+    assert.equal(context.parseTimecode('01:02.3', 100000), 62300);
+    assert.equal(context.parseTimecode('00:61:00', 10000000), -1);
+    assert.equal(context.parseTimecode('00:01:02.345', 1000), -1);
+    const first = context.insertMarker([], 500, 1000, 'B');
+    const second = context.insertMarker(first, 100, 1000, 'A');
+    assert.equal(second[0].label, 'A');
+    assert.equal(first.length, 1);
+    assert.equal(context.insertMarker(second, 100, 1000, 'dup'), null);
+});

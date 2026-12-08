@@ -30,6 +30,10 @@ MallowWindow {
     property double loopEnd: -1
     property bool loopPending: false
     property int subtitleDelay: 0
+    property var markers: []
+    property int fitMode: 0
+    property bool autoNext: true
+    property int subtitleSizeOffset: 0
     readonly property bool loopActive: loaded && player.seekable && Review.validLoop(loopStart, loopEnd, player.duration)
     readonly property string currentName: loaded && currentIndex < queue.length ? queue[currentIndex].name : ""
 
@@ -79,6 +83,7 @@ MallowWindow {
     }
     function unload() {
         generation += 1
+        markers = []
         clearLoop()
         currentIndex = -1
         player.stop()
@@ -90,6 +95,7 @@ MallowWindow {
         const result = host.videoSource(index)
         if (!result.ok) { statusText = result.error; return false }
         generation += 1
+        markers = []
         clearLoop()
         player.stop()
         player.source = ""
@@ -225,8 +231,8 @@ MallowWindow {
             Qt.callLater(() => {
                 if (token !== root.generation || player.mediaStatus !== MediaPlayer.EndOfMedia) return
                 if (root.loopActive) { root.restartLoop(true); return }
-                if (root.currentIndex + 1 < root.queue.length) root.playIndex(root.currentIndex + 1)
-                else root.statusText = qsTr("재생 목록이 끝났습니다.")
+                if (root.autoNext && root.currentIndex + 1 < root.queue.length) root.playIndex(root.currentIndex + 1)
+                else root.statusText = root.autoNext ? qsTr("재생 목록이 끝났습니다.") : qsTr("재생이 끝났습니다.")
             })
         }
     }
@@ -348,6 +354,82 @@ MallowWindow {
                     text: root.statusText
                     textFormat: Text.PlainText
                 }
+                MallowLabel { theme: root.theme; heading: true; Layout.fillWidth: true; text: qsTr("검토 마커 · 현재 영상에서만 유지") }
+                RowLayout {
+                    Layout.fillWidth: true
+                    MallowField {
+                        id: markerLabel
+                        theme: root.theme
+                        Layout.fillWidth: true
+                        maximumLength: 80
+                        placeholderText: qsTr("검토 메모")
+                        Accessible.name: placeholderText
+                    }
+                    MallowButton {
+                        theme: root.theme
+                        text: qsTr("마커 추가")
+                        enabled: root.loaded && player.seekable && !markerLabel.inputMethodComposing && !!markerLabel.text.trim()
+                        onClicked: {
+                            const next = Review.insertMarker(root.markers, player.position, player.duration, markerLabel.text)
+                            if (next) { root.markers = next; markerLabel.clear() }
+                            else root.statusText = qsTr("중복 위치 또는 마커 한도(128개)를 확인하세요.")
+                        }
+                    }
+                }
+                Repeater {
+                    model: root.markers
+                    delegate: RowLayout {
+                        required property var modelData
+                        required property int index
+                        Layout.fillWidth: true
+                        MallowButton {
+                            theme: root.theme
+                            Layout.fillWidth: true
+                            text: root.timeText(modelData.position, true) + " · " + modelData.label
+                            onClicked: root.seekTo(modelData.position)
+                        }
+                        MallowButton {
+                            theme: root.theme
+                            text: "×"
+                            Accessible.name: qsTr("마커 삭제")
+                            onClicked: root.markers = root.markers.filter((m,i) => i !== index)
+                        }
+                    }
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    MallowField {
+                        id: timecodeField
+                        theme: root.theme
+                        Layout.fillWidth: true
+                        maximumLength: 16
+                        placeholderText: "00:01:23.500"
+                        Accessible.name: qsTr("이동할 타임코드")
+                    }
+                    MallowButton {
+                        theme: root.theme
+                        text: qsTr("이동")
+                        enabled: root.loaded && player.seekable && !timecodeField.inputMethodComposing
+                        onClicked: {
+                            const ms = Review.parseTimecode(timecodeField.text, player.duration)
+                            if (ms >= 0) root.seekTo(ms)
+                            else root.statusText = qsTr("영상 범위 안의 HH:MM:SS.mmm 값을 입력하세요.")
+                        }
+                    }
+                }
+                MallowButton {
+                    theme: root.theme
+                    Layout.fillWidth: true
+                    text: root.fitMode === 0 ? qsTr("화면: 맞춤") : root.fitMode === 1 ? qsTr("화면: 채우기") : qsTr("화면: 늘이기")
+                    onClicked: root.fitMode = (root.fitMode + 1) % 3
+                }
+                MallowSwitch { theme: root.theme; Layout.fillWidth: true; text: qsTr("자동 다음 영상"); checked: root.autoNext; onToggled: root.autoNext = checked }
+                RowLayout {
+                    Layout.fillWidth: true
+                    MallowButton { theme: root.theme; text: "A−"; Accessible.name: qsTr("외부 자막 축소"); enabled: root.subtitleSizeOffset > -12; onClicked: root.subtitleSizeOffset -= 2 }
+                    MallowLabel { theme: root.theme; Layout.fillWidth: true; text: qsTr("외부 자막 크기"); horizontalAlignment: Text.AlignHCenter }
+                    MallowButton { theme: root.theme; text: "A+"; Accessible.name: qsTr("외부 자막 확대"); enabled: root.subtitleSizeOffset < 16; onClicked: root.subtitleSizeOffset += 2 }
+                }
                 MallowLabel {
                     theme: root.theme
                     Layout.fillWidth: true
@@ -411,7 +493,7 @@ MallowWindow {
     }
 
     Shortcut {
-        sequence: StandardKey.Open
+        sequences: [StandardKey.Open]
         enabled: !openDialog.visible && !subtitleDialog.visible && !reviewDialog.visible
         onActivated: openDialog.open()
     }
@@ -482,7 +564,7 @@ MallowWindow {
                     id: output
                     objectName: "videoOutput"
                     anchors.fill: parent
-                    fillMode: VideoOutput.PreserveAspectFit
+                    fillMode: root.fitMode === 1 ? VideoOutput.PreserveAspectCrop : root.fitMode === 2 ? VideoOutput.Stretch : VideoOutput.PreserveAspectFit
                     endOfStreamPolicy: VideoOutput.KeepLastFrame
                 }
                 Text {
@@ -511,7 +593,7 @@ MallowWindow {
                         anchors.fill: parent
                         anchors.margins: 6
                         horizontalAlignment: Text.AlignHCenter
-                        font.pixelSize: Math.max(16, Math.min(32, screen.width / 32))
+                        font.pixelSize: Math.max(12, Math.min(48, screen.width / 32 + root.subtitleSizeOffset))
                         color: "white"
                         textFormat: Text.PlainText
                         wrapMode: Text.Wrap
