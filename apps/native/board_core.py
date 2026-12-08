@@ -97,6 +97,60 @@ def geometry(x, y, size):
         raise ValueError('invalid-geometry')
 
 
+def _compact_layout(rows, order, mode, gap, margin):
+    """Fallback to actual card sizes; preserve the existing reading order."""
+    sizes = [rows[i]['size'] for i in order]
+    limit = WORLD - 2*margin
+    positions = [None] * len(rows)
+    if mode != 'grid':
+        if sum(sizes) + gap*(len(sizes)-1) > limit:
+            raise ValueError('layout-too-large')
+        offset = margin
+        for i, size in zip(order, sizes):
+            positions[i] = (offset, margin) if mode == 'horizontal' else (margin, offset)
+            offset += size + gap
+        return positions
+
+    # Partition the ordered cards into shelves. Dynamic programming finds
+    # the minimum height of any contiguous shelf arrangement for each width.
+    # Try compact widths first, then the full canvas; at most 64**2 per width.
+    candidates = []
+    for width in (limit//2, limit*3//4, limit):
+        count = len(sizes)
+        height = [math.inf] * (count+1)
+        height[count] = 0
+        ends = [0] * count
+        for start in range(count-1, -1, -1):
+            used = -gap
+            tallest = 0
+            for end in range(start, count):
+                used += gap + sizes[end]
+                if used > width:
+                    break
+                tallest = max(tallest, sizes[end])
+                cost = tallest + (gap + height[end+1] if end+1 < count else 0)
+                if cost < height[start]:
+                    height[start], ends[start] = cost, end+1
+        if height[0] > limit:
+            continue
+        arranged = [None] * count
+        y, start, used_width = margin, 0, 0
+        while start < count:
+            end = ends[start]
+            x = margin
+            for ordinal in range(start, end):
+                arranged[order[ordinal]] = (x, y)
+                x += sizes[ordinal] + gap
+            used_width = max(used_width, x-margin-gap)
+            y += max(sizes[start:end]) + gap
+            start = end
+        # Prefer a balanced grid rather than always using the widest shelf.
+        candidates.append((max(used_width, height[0]), abs(used_width-height[0]), arranged))
+    if not candidates:
+        raise ValueError('layout-too-large')
+    return min(candidates, key=lambda item: item[:2])[2]
+
+
 def layout_positions(rows, mode, dx=0, dy=0):
     """Compute positions without mutating cards, preserving their size and identity."""
     if not rows or len(rows) > MAX_CARDS:
@@ -129,9 +183,12 @@ def layout_positions(rows, mode, dx=0, dy=0):
         # A square grid may exceed the finite canvas; widen until it fits.
         while columns < max_columns and math.ceil(len(rows)/columns) > max_columns:
             columns += 1
-    if columns > max_columns or math.ceil(len(rows)/columns) > max_columns:
-        raise ValueError('layout-too-large')
     order = sorted(range(len(rows)), key=lambda i: (rows[i]['y'], rows[i]['x'], rows[i]['id']))
+    if columns > max_columns or math.ceil(len(rows)/columns) > max_columns:
+        positions = _compact_layout(rows, order, mode, gap, margin)
+        for row, position in zip(rows, positions):
+            geometry(*position, row['size'])
+        return positions
     positions = [None] * len(rows)
     for ordinal, i in enumerate(order):
         positions[i] = margin + (ordinal % columns)*cell, margin + (ordinal//columns)*cell

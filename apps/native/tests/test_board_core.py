@@ -136,3 +136,26 @@ class BoardTests(unittest.TestCase):
         rows = [dict(id=str(i), x=0, y=0, size=720) for i in range(64)]
         with self.assertRaisesRegex(ValueError, 'layout-too-large'):
             layout_positions(rows, 'grid')
+
+    def test_mixed_sizes_fallback_preserves_order_gap_and_margin(self):
+        rows = [dict(id=f'{i:03}', x=0, y=0, size=720 if i == 0 else 120)
+                for i in range(64)]
+        for mode, selected in [('grid', rows), ('horizontal', rows[:20]), ('vertical', rows[:20])]:
+            with self.subTest(mode=mode):
+                positions = layout_positions(selected, mode)
+                self.assertEqual(positions, layout_positions(selected, mode))
+                self.assertEqual(positions, sorted(positions, key=lambda point: (point[1], point[0])))
+                for i, ((x, y), row) in enumerate(zip(positions, selected)):
+                    size = row['size']
+                    self.assertTrue(32 <= x <= 4096-32-size)
+                    self.assertTrue(32 <= y <= 4096-32-size)
+                    for (other_x, other_y), other in zip(positions[:i], selected[:i]):
+                        other_size = other['size']
+                        self.assertTrue(x+size+24 <= other_x or other_x+other_size+24 <= x
+                                        or y+size+24 <= other_y or other_y+other_size+24 <= y)
+
+    def test_uniform_layout_unchanged_and_oversize_still_rejected(self):
+        rows = [dict(id=f'{i:03}', x=0, y=0, size=120) for i in range(4)]
+        self.assertEqual(layout_positions(rows, 'grid'), [(32,32), (176,32), (32,176), (176,176)])
+        with self.assertRaisesRegex(ValueError, 'layout-too-large'):
+            layout_positions([dict(id=str(i), x=0, y=0, size=720) for i in range(64)], 'grid')
