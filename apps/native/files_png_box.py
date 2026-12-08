@@ -1,5 +1,8 @@
 """Bounded integer-bin area reduction for 8-bit PNG scanlines."""
+from collections import OrderedDict
 from operator import mul
+
+STRIP_CACHE_LIMIT = 4
 
 
 class BoxSampler:
@@ -31,8 +34,7 @@ class BoxSampler:
         self.rows = []
         self.input_y = 0
         self.output_y = 0
-        self.last_strip = None
-        self.last_output = None
+        self.cache = OrderedDict()
 
     def push(self, row):
         if len(row) != self.width * self.channels or self.input_y >= self.height:
@@ -44,19 +46,22 @@ class BoxSampler:
         strip = tuple(self.rows)
         self.rows.clear()
         self.output_y += 1
-        if strip == self.last_strip:
-            return self.last_output
+        if strip in self.cache:
+            self.cache.move_to_end(strip)
+            return self.cache[strip]
         # Repeated rows carry identical weight and need only be averaged once.
         effective = strip[:1] if all(row == strip[0] for row in strip[1:]) else strip
         result = self._reduce(effective)
-        self.last_strip = strip
-        self.last_output = result
+        self.cache[strip] = result
+        if len(self.cache) > STRIP_CACHE_LIMIT:
+            self.cache.popitem(last=False)
         return result
 
     def _reduce(self, rows):
         bpp = self.channels
         first = rows[0][:bpp]
-        if all(row == first * self.width for row in rows):
+        uniform = first * self.width
+        if all(row == uniform for row in rows):
             return first * self.out_width
         if len(rows) == 1 and self.width == self.out_width:
             return rows[0]
