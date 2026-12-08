@@ -29,7 +29,7 @@ use crate::{
     wm::{
         focus::{choose_focus, FocusInputs, FocusTarget, Interactivity, LayerCandidate, LayerLevel},
         geometry::{drag_snap_target, drag_zone_target, fit_size, floating_anchor_origin, keep_reachable, place_new_window, snap_rect, FloatingAnchor, PlacementMemory, SizeLimits, SnapSide},
-        stack::DesktopChange,
+        stack::{DesktopChange, WorkspaceTarget},
     },
 };
 
@@ -356,6 +356,14 @@ impl State {
         if !self.stack.switch_workspace(workspace) {
             return false;
         }
+        self.finish_workspace_switch(workspace, old);
+        true
+    }
+
+    /// Commit one visible-set change after the stack transaction is complete.
+    /// Move-and-follow passes the pre-move snapshot so no intermediate source
+    /// focus or membership notification is emitted.
+    fn finish_workspace_switch(&mut self, workspace: u8, old: Vec<Window>) {
         self.clear_drag_snap();
         for window in old {
             self.hide_workspace_window(&window);
@@ -372,7 +380,39 @@ impl State {
         self.update_focus();
         self.refresh_workspace_pointer();
         debug!(workspace, "workspace switched");
-        true
+    }
+
+    /// New navigation actions share eligibility between key filtering and
+    /// execution. Existing workspace shortcuts retain their behavior.
+    pub(crate) fn workspace_navigation_target(&self, target: WorkspaceTarget, follow: bool) -> Option<u8> {
+        if !self.can_toggle_desktop() || self.seat.keyboard_shortcuts_inhibited()
+            || self.overview.is_some()
+            || matches!(self.focus.as_ref(), Some(FocusTarget::Layer(_) | FocusTarget::Lock(_)))
+        {
+            return None;
+        }
+        if follow && !self.focused_window().is_some_and(|window| self.stack.is_visible(&window)) {
+            return None;
+        }
+        self.stack.resolve_workspace(target)
+    }
+
+    pub(crate) fn navigate_workspace(&mut self, target: WorkspaceTarget, follow: bool) {
+        let Some(workspace) = self.workspace_navigation_target(target, follow) else { return; };
+        if !follow {
+            self.switch_workspace(workspace);
+            return;
+        }
+        let Some(window) = self.focused_window() else { return; };
+        let old: Vec<_> = self.stack.visible_bottom_to_top().cloned().collect();
+        if !self.stack.move_visible_to_workspace(&window, workspace) {
+            return;
+        }
+        // The resolver and move policy both guarantee a different valid
+        // workspace. No external event can interleave these stack mutations.
+        self.stack.switch_workspace(workspace);
+        self.finish_workspace_switch(workspace, old);
+        self.refresh_membership_subscribers();
     }
 
     pub fn move_focused_to_workspace(&mut self, workspace: u8) {
@@ -981,3 +1021,6 @@ impl State {
 
 #[cfg(test)]
 mod snap_assist_tests;
+
+#[cfg(test)]
+mod workspace_navigation_tests;
