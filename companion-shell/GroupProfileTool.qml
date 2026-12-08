@@ -19,13 +19,15 @@ ToolPage {
     property string pendingOperation: ""
     property string sentOperation: ""
     property string sentName: ""
+    property var autoContext: null
+    readonly property bool autoRunning: autoContext!==null
     readonly property bool controlBusy: controller.running
     readonly property int selectedIndex: Logic.selectIndex(profiles,selectedName)
     readonly property var selected: selectedIndex>=0?profiles[selectedIndex]:null
     signal copyRequested(string text)
 
     function refresh() {
-        if (reader.running||controller.running) return;
+        if (reader.running||controller.running||autoRunning) return;
         live=null;
         pendingOperation="";
         ready=false;
@@ -50,12 +52,14 @@ ToolPage {
         message=enabledProfiles?"기본 설정과 저장 파일을 읽었어요. 실행 중인 세션의 확인 응답은 아닙니다.":"기본 설정에서 작업 그룹 저장 기능이 꺼져 있어요.";
         return true;
     }
-    onSelectedNameChanged: { live=null; pendingOperation=""; }
+    onSelectedNameChanged: { live=null; pendingOperation=""; abandonAuto(); }
     onActiveChanged: {
         live=null;
         pendingOperation="";
+        if (!active) abandonAuto();
         if (active&&!reader.running&&!controller.running) refresh();
     }
+    onVisibleChanged: if (!visible) abandonAuto()
     Component.onCompleted: if (active&&!reader.running&&!ready) refresh()
     BridgeProcess {
         id: reader
@@ -64,7 +68,7 @@ ToolPage {
     }
 
     function inspectControl() {
-        if (!active||!selected||reader.running||controller.running) return;
+        if (!active||!visible||!selected||reader.running||controller.running||autoRunning) return;
         live=null;
         pendingOperation="";
         sentOperation="inspect";
@@ -74,25 +78,65 @@ ToolPage {
             controlMessage="제어 조회를 시작하지 못했어요.";
     }
     function chooseOperation(operation) {
-        if (active&&!reader.running&&!controller.running&&Logic.canControl(selected,live,operation))
+        if (active&&visible&&!autoRunning&&!reader.running&&!controller.running&&Logic.canControl(selected,live,operation))
             pendingOperation=operation;
     }
     function executeControl() {
         const operation=pendingOperation;
         pendingOperation="";
-        if (!active||reader.running||controller.running||!Logic.canControl(selected,live,operation)) return;
+        if (!active||!visible||autoRunning||reader.running||controller.running||!Logic.canControl(selected,live,operation)) return;
         sentName=selected.name;
         sentOperation=operation;
         const args=["marshmallow-compositor","--group-control",operation,sentName||"-",
             String(live.workspace),live.target,live.revision,live.epoch];
+        if (operation==="auto-start") autoContext={profile:sentName,workspace:live.workspace,revision:live.revision,
+            epoch:live.epoch,total:selected.members.length,job:""};
         live=null;
-        if (!controller.start(args)) controlMessage="요청을 시작하지 못했어요.";
+        if (!controller.start(args)) { autoContext=null; controlMessage="요청을 시작하지 못했어요."; }
+    }
+    function abandonAuto() {
+        if (!autoContext) return;
+        autoContext=null;
+        controlMessage="자동 복원 확인을 중단했어요. 이미 보낸 요청은 적용됐을 수 있으며 실행된 앱은 유지됩니다.";
+    }
+    function sendAuto(operation) {
+        if (!autoContext||!autoContext.job||controller.running||!active||!visible) return;
+        const ctx=autoContext;
+        sentOperation=operation;
+        sentName=ctx.profile;
+        if (!controller.start(["marshmallow-compositor","--group-control",operation,ctx.profile||"-",
+                String(ctx.workspace),ctx.job,ctx.revision,ctx.epoch])) abandonAuto();
+    }
+    function acceptAuto(result,operation) {
+        const ctx=autoContext;
+        if (!ctx||!active||!visible) return;
+        if (!Logic.autoReply(result,ctx,operation)) {
+            autoContext=null;
+            controlMessage=Logic.errorLabel(result.error)+" 실행된 앱은 자동 종료하지 않습니다.";
+            return;
+        }
+        if (result.status==="waiting") {
+            autoContext=Object.assign({},ctx,{job:result.job,launched:result.launched,ready:result.ready});
+            controlMessage="창 준비 중 "+result.ready+" / "+result.total+" · 앱 실행 요청 "+result.launched+"개";
+            return;
+        }
+        autoContext=null;
+        controlMessage=result.status==="restored"?"창 "+result.total+"개의 자동 배치를 요청했어요. 앱의 크기 변경 응답은 별도입니다."
+            :"자동 복원을 취소했어요. 실행된 앱은 그대로 유지됩니다.";
+        if (result.status==="restored") refresh();
+    }
+    Timer {
+        interval: 900
+        repeat: true
+        running: manager.active&&manager.visible&&manager.autoRunning&&!!manager.autoContext.job&&!controller.running
+        onTriggered: manager.sendAuto("auto-poll")
     }
     BridgeProcess {
         id: controller
         timeoutMs: 5000
         onFinished: result => {
             const operation=manager.sentOperation;
+            if (operation.startsWith("auto-")) { manager.acceptAuto(result,operation); return; }
             if (operation==="inspect") {
                 if (!manager.active||!manager.selected||manager.selected.name!==manager.sentName) return;
                 if (!Logic.validControl(result,manager.sentName)) {
@@ -120,14 +164,14 @@ ToolPage {
 
     ToolLabel { theme: manager.theme; heading: true; text: "작업 환경 관리자" }
     ToolLabel { theme: manager.theme; text: "저장된 앱 구성과 배치를 확인하세요. 제어 기능을 허용한 자체 컴포지터에서는 직접 요청할 수도 있어요." }
-    TouchButton { objectName: "groupProfilesRefresh"; theme: manager.theme; Layout.fillWidth: true; enabled: !reader.running&&!manager.controlBusy; text: reader.running?"읽는 중…":"새로고침"; onClicked: manager.refresh() }
+    TouchButton { objectName: "groupProfilesRefresh"; theme: manager.theme; Layout.fillWidth: true; enabled: !reader.running&&!manager.controlBusy&&!manager.autoRunning; text: reader.running?"읽는 중…":"새로고침"; onClicked: manager.refresh() }
     ToolLabel { theme: manager.theme; text: manager.message; visible: text!==""; Accessible.role: Accessible.AlertMessage }
     ToolChoice {
         objectName: "groupProfileChoice"
         theme: manager.theme
         label: "작업 환경 선택"
         visible: manager.ready&&manager.enabledProfiles
-        enabled: !manager.controlBusy
+        enabled: !manager.controlBusy&&!manager.autoRunning
         model: manager.profiles.map(p=>({id:p.name,label:(p.name||"기본 슬롯")+" · "+Logic.statusLabel(p.status)}))
         currentIndex: manager.selectedIndex
         onModelChanged: currentIndex=Qt.binding(()=>manager.selectedIndex)
@@ -197,7 +241,7 @@ ToolPage {
         objectName: "groupControlInspect"
         theme: manager.theme; Layout.fillWidth: true
         visible: !!manager.selected
-        enabled: manager.active&&!reader.running&&!manager.controlBusy
+        enabled: manager.active&&!reader.running&&!manager.controlBusy&&!manager.autoRunning
         text: manager.controlBusy?"확인 중…":"현재 세션 확인"
         onClicked: manager.inspectControl()
     }
@@ -208,14 +252,14 @@ ToolPage {
             +(manager.live.count?" · "+Logic.displayId(manager.live.summary):""):""
     }
     Repeater {
-        model: [{op:"save",label:"현재 그룹 저장"},{op:"launch",label:"필요한 앱 실행"},{op:"restore",label:"창 배치 복원"}]
+        model: [{op:"auto-start",label:"작업 환경 자동 복원"},{op:"save",label:"현재 그룹 저장"},{op:"launch",label:"필요한 앱 실행"},{op:"restore",label:"창 배치 복원"}]
         TouchButton {
             required property var modelData
             objectName: "groupControl_"+modelData.op
             theme: manager.theme
             Layout.fillWidth: true
             visible: !!manager.live
-            enabled: manager.active&&!manager.controlBusy&&Logic.canControl(manager.selected,manager.live,modelData.op)
+            enabled: manager.active&&!manager.controlBusy&&!manager.autoRunning&&Logic.canControl(manager.selected,manager.live,modelData.op)
             text: modelData.label
             onClicked: manager.chooseOperation(modelData.op)
         }
@@ -223,7 +267,8 @@ ToolPage {
     ToolLabel {
         theme: manager.theme
         visible: manager.pendingOperation!==""
-        text: manager.pendingOperation==="save"?"표시된 그룹으로 선택한 저장 슬롯을 교체할까요?"
+        text: manager.pendingOperation==="auto-start"?"필요한 앱을 실행하고 모든 창이 준비되면 자동으로 배치할까요? 최대 30초 동안 확인합니다."
+            :manager.pendingOperation==="save"?"표시된 그룹으로 선택한 저장 슬롯을 교체할까요?"
             :manager.pendingOperation==="launch"?"허용 목록에 등록된 필요한 앱의 실행을 요청할까요?"
             :"저장된 배치로 창을 이동할까요?"
     }
@@ -232,6 +277,15 @@ ToolPage {
         visible: manager.pendingOperation!==""
         TouchButton { objectName: "groupControlConfirm"; theme: manager.theme; Layout.fillWidth: true; text: "확인"; onClicked: manager.executeControl() }
         TouchButton { theme: manager.theme; Layout.fillWidth: true; text: "취소"; onClicked: manager.pendingOperation="" }
+    }
+    TouchButton {
+        objectName: "groupAutoCancel"
+        theme: manager.theme
+        Layout.fillWidth: true
+        visible: manager.autoRunning
+        enabled: manager.autoRunning&&!!manager.autoContext.job&&!manager.controlBusy
+        text: "자동 복원 취소"
+        onClicked: manager.sendAuto("auto-cancel")
     }
     ToolLabel { theme: manager.theme; heading: true; visible: !!manager.selected; text: "작업 단축키" }
     Repeater {

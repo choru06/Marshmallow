@@ -106,6 +106,14 @@ Item {
             widget.usePreset();
             compare(widget.rows.length,2);
         }
+        function test_auto_restore_abandons_context_on_selection() {
+            create(profilesComponent);
+            widget.autoContext={profile:"creative",job:"0000000000000001",total:2,ready:1,launched:1};
+            verify(widget.autoRunning);
+            widget.selectedName="dev";
+            verify(!widget.autoRunning);
+            verify(!child("groupAutoCancel").visible);
+        }
         function test_group_control_requires_live_confirmation_and_clears_on_selection() {
             create(profilesComponent);
             const legacy={name:"",status:"missing",workspace:0,members:[],save:[],launch:[],restore:[],revision:"missing"};

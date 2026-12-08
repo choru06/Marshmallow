@@ -55,3 +55,23 @@ test("control checks live workspace, revision, target and operation",()=>{
     assert.equal(logic.validOutcome({ok:true,operation:"save",count:0},"save"),false);
     assert.equal(logic.validOutcome({ok:true,operation:"save",count:2},"restore"),false);
 });
+
+test("auto restore progress binds profile and job, never treats waiting as completion",()=>{
+    const profile=sample().profiles[1];
+    profile.revision="0123456789abcdef";
+    const live={ok:true,profile:"creative",workspace:3,target:"",summary:"",count:0,revision:profile.revision,canLaunch:true,epoch:"1122334455667788"};
+    assert.equal(logic.canControl(profile,live,"auto-start"),true);
+    assert.equal(logic.canControl(profile,{...live,canLaunch:false},"auto-start"),false);
+    const ctx={profile:"creative",job:"",total:2};
+    const waiting={ok:true,profile:"creative",job:"0000000000000001",total:2,ready:1,launched:2,status:"waiting"};
+    assert.equal(logic.autoReply(waiting,ctx,"auto-start"),true);
+    const active={...ctx,job:waiting.job,launched:2};
+    assert.equal(logic.autoReply(waiting,active,"auto-poll"),true);
+    assert.equal(logic.autoReply({...waiting,job:"0000000000000002"},active,"auto-poll"),false);
+    assert.equal(logic.autoReply({...waiting,launched:1},active,"auto-poll"),false);
+    assert.equal(logic.autoReply({...waiting,status:"restored"},active,"auto-poll"),false);
+    assert.equal(logic.autoReply({...waiting,status:"restored",ready:2},active,"auto-poll"),true);
+    assert.equal(logic.autoReply({...waiting,status:"cancelled",ready:0},active,"auto-cancel"),true);
+    assert.equal(logic.autoReply({...waiting,profile:"dev"},active,"auto-poll"),false);
+    assert.equal(logic.autoReply({...waiting,status:"restored",ready:2},ctx,"auto-start"),false);
+});

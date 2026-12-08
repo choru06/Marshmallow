@@ -7,7 +7,10 @@
       reply. Empty profile denotes the original unnamed slot. Execute must
       echo the session epoch, workspace, target and revision from inspect. Launch requests
       use only compositor-configured argv; success is a request count, not
-      proof that apps mapped. No generic shell execution is provided.
+      proof that apps mapped. Auto-start requests launch once, then auto-poll
+      with the returned job marker advances only while the client polls.
+      Auto-cancel abandons a pending job; it never terminates launched apps.
+      No generic shell execution is provided.
     </description>
     <request name="destroy" type="destructor"/>
     <request name="inspect"><arg name="profile" type="string"/></request>

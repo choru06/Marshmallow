@@ -67,7 +67,7 @@ function canControl(profile,live,operation) {
     if (!profile||!validControl(live,profile.name)||profile.revision!==live.revision
             ||live.revision==="invalid") return false;
     if (operation==="save") return live.count>=2;
-    if (operation==="launch") return profile.name!==""&&live.canLaunch
+    if (operation==="launch"||operation==="auto-start") return profile.name!==""&&live.canLaunch
         &&profile.status==="saved"&&profile.workspace===live.workspace;
     if (operation==="restore") return profile.status==="saved"&&profile.workspace===live.workspace;
     return false;
@@ -76,6 +76,18 @@ function validOutcome(reply,operation) {
     return !!reply&&reply.ok===true&&reply.operation===operation
         &&Number.isInteger(reply.count)&&reply.count>=0&&reply.count<=32
         &&(operation==="launch"||reply.count>=2);
+}
+function autoReply(reply,context,operation) {
+    if (!context||!reply||reply.ok!==true||reply.profile!==context.profile
+            ||!validMarker(reply.job)|| (context.job!==""&&context.job!==reply.job)
+            ||!Number.isInteger(reply.total)||reply.total!==context.total
+            ||!Number.isInteger(reply.ready)||reply.ready<0||reply.ready>reply.total
+            ||!Number.isInteger(reply.launched)||reply.launched<0||reply.launched>reply.total
+            ||(context.launched!==undefined&&context.launched!==reply.launched)) return false;
+    if (operation==="auto-start") return reply.status==="waiting";
+    if (operation==="auto-poll") return reply.status==="waiting"||(reply.status==="restored"&&reply.ready===reply.total);
+    if (operation==="auto-cancel") return reply.status==="cancelled";
+    return false;
 }
 function errorLabel(code) {
     const labels={
@@ -92,6 +104,11 @@ function errorLabel(code) {
         "window-ineligible":"현재 작업 공간에 가시 자유 창이 필요해요.",
         "workspace-or-fullscreen":"저장된 작업 공간에서 전체화면을 종료한 뒤 요청하세요.",
         "allowlist-or-ambiguous":"허용 목록에 없는 앱 또는 중복 앱 ID가 있어요.",
+        "auto-in-progress":"다른 작업 환경 복원이 진행 중이에요. 먼저 완료하거나 취소하세요.",
+        "auto-ended":"자동 복원 요청이 종료됐어요. 작업 공간, 잠금 또는 시간 제한을 확인하세요.",
+        "stale-job":"이전 복원 요청이에요. 다시 확인하세요.",
+        "auto-timeout":"30초 안에 창이 준비되지 않았어요. 실행된 앱은 그대로 유지됩니다.",
+        "ambiguous-window":"같은 앱 ID의 창이 여러 개 발견되어 자동 복원을 중단했어요.",
         "launch-cooldown":"최근에 이미 실행을 요청했어요.",
         "timeout":"응답 시간이 초과됐어요. 작업이 적용됐을 수도 있으니 먼저 상태를 확인하세요."
     };

@@ -55,4 +55,7 @@ fn control_is_opt_in_and_rejects_stale_session_and_missing_profile() {
     let old=if epoch=="0000000000000000" {"1111111111111111"} else {"0000000000000000"};
     assert!(session.cli(&["restore","creative","1","","missing",old]).contains("stale-session"));
     assert!(session.cli(&["restore","creative","1","","missing",epoch]).contains("missing-profile"));
+    thread::sleep(Duration::from_millis(300));
+    assert!(session.cli(&["auto-start","creative","1","","missing",epoch]).contains("missing-profile"));
+    assert!(session.cli(&["auto-poll","creative","1","0000000000000001","missing",epoch]).contains("auto-ended"));
 }

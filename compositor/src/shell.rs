@@ -317,6 +317,7 @@ impl State {
         if !self.stack.switch_workspace(workspace) {
             return false;
         }
+        self.auto_restore=None;
         self.clear_drag_snap();
         for window in old {
             self.hide_workspace_window(&window);
@@ -1051,6 +1052,39 @@ impl State {
             Ok(count)=>info!(profile=name.unwrap_or("legacy"),count,"snap group session restored"),
             Err(reason)=>warn!(reason,"snap group session restore rejected"),
         }
+    }
+
+    /// Inspect all mapped and known unmapped windows; missing is retryable,
+    /// but ambiguity or an ineligible mapped window ends the transaction.
+    pub(crate) fn auto_restore_readiness(&self,snapshot:&Snapshot)->Result<(usize,Vec<String>),&'static str> {
+        if !self.group_control_safe() { return Err("busy"); }
+        if snapshot.workspace!=self.stack.active_workspace() || self.top_fullscreen_window().is_some() {
+            return Err("workspace-or-fullscreen");
+        }
+        let mapped:Vec<_>=self.stack.all_with_workspace().map(|(w,_)|(title_and_app_id(w).1,w)).collect();
+        let unmapped:Vec<_>=self.unmapped.iter().map(|w|title_and_app_id(w).1).collect();
+        let mut ids=Vec::new();
+        let mut placements=Vec::new();
+        for member in &snapshot.members {
+            let mut matches=mapped.iter().filter(|(id,_)|id==&member.app_id);
+            let first=matches.next();
+            let pending=unmapped.iter().filter(|id|*id==&member.app_id).count();
+            if matches.next().is_some() || pending+usize::from(first.is_some())>1 {
+                return Err("ambiguous-window");
+            }
+            let limits=if let Some((_,window))=first {
+                if !self.can_move_floating(window)||window.toplevel().is_none()||self.snap_groups.group_of(window).is_some() {
+                    return Err("window-ineligible");
+                }
+                ids.push(State::foreign_identifier(window).ok_or("window-ineligible")?);
+                window_size_limits(window)
+            } else { SizeLimits::default() };
+            placements.push((member.side,limits));
+        }
+        if !group_session::fits(self.usable_area(),&placements,&self.assist_occupied()) {
+            return Err("geometry-conflict");
+        }
+        Ok((ids.len(),ids))
     }
 
     pub(crate) fn control_restore_group(&mut self,snapshot:Snapshot,preserve_layer:bool)->Result<usize,&'static str> {

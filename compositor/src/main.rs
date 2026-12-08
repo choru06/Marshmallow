@@ -17,6 +17,7 @@ mod zone_profile;
 mod group_session;
 mod group_inventory;
 mod group_control_client;
+mod group_auto_restore;
 
 use std::{io::IsTerminal, process::ExitCode, time::Duration};
 
@@ -172,6 +173,9 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
             // different preview and drop rules midway through an interaction.
             let safe = state.drag_snap.is_none() && state.can_toggle_desktop();
             monitor.poll(&mut state.config, safe);
+        }
+        if state.auto_restore.as_ref().is_some_and(|job| job.expired(std::time::Instant::now())) {
+            state.auto_restore=None;
         }
         state.refresh();
         if state.needs_redraw {

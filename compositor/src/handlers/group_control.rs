@@ -2,7 +2,7 @@
 //! Opt-in, one-shot profile control; no caller-supplied argv.
 use std::{sync::atomic::{AtomicBool,Ordering},time::{Duration,Instant}};
 use smithay::reexports::wayland_server::{Client,DataInit,Dispatch,DisplayHandle,GlobalDispatch,New};
-use crate::{group_inventory::{quoted,read_snapshot},group_session,state::{ClientState,State}};
+use crate::{group_auto_restore::{Job,Observation},group_inventory::{quoted,read_snapshot},group_session,state::{ClientState,State}};
 mod protocol {
     use wayland_server;
     pub mod __interfaces {
@@ -53,8 +53,11 @@ fn inspect(state:&State,profile:&str)->String {
         quoted(profile),quoted(&target),quoted(&summary),quoted(&revision),name.is_some_and(|n|state.config.snap_group_launch.contains_key(n)),quoted(epoch()))
 }
 fn execute(state:&mut State,operation:&str,profile:&str,workspace:u32,target:&str,revision:&str,expected_epoch:&str)->String {
+    if matches!(operation,"auto-poll"|"auto-cancel") {
+        return advance(state,operation,profile,workspace,target,revision,expected_epoch);
+    }
     if !state.group_control_safe() { return error("busy"); }
-    if !matches!(operation,"save"|"launch"|"restore") || !(1..=9).contains(&workspace)
+    if !matches!(operation,"save"|"launch"|"restore"|"auto-start") || !(1..=9).contains(&workspace)
         || !(marker(revision)||revision=="missing") || (operation=="save"&&!marker(target)) {
         return error("invalid-request");
     }
@@ -63,6 +66,10 @@ fn execute(state:&mut State,operation:&str,profile:&str,workspace:u32,target:&st
     let Some(name)=name(profile) else { return error("invalid-profile"); };
     let Some(path)=state.session_path(name) else { return error("unknown-profile"); };
     let now=Instant::now();
+    if state.auto_restore.as_ref().is_some_and(|job| !job.expired(now)) {
+        return error("auto-in-progress");
+    }
+    state.auto_restore=None;
     if state.last_group_control.is_some_and(|last|now.saturating_duration_since(last)<Duration::from_millis(250)) {
         return error("rate-limited");
     }
@@ -70,6 +77,15 @@ fn execute(state:&mut State,operation:&str,profile:&str,workspace:u32,target:&st
     let (status,snapshot)=read_snapshot(&path);
     let current=snapshot.as_ref().map_or_else(||status.to_owned(),group_session::revision);
     if current!=revision { return error("stale-profile"); }
+    if operation=="auto-start" {
+        let (Some(name),Some(snapshot))=(name,snapshot) else { return error("missing-profile"); };
+        let (ready,_)=match state.auto_restore_readiness(&snapshot) { Ok(value)=>value,Err(code)=>return error(code) };
+        let count=match state.control_launch_group(name,snapshot.clone()) { Ok(value)=>value,Err(code)=>return error(code) };
+        let job=Job::new(name,snapshot,revision,count,Instant::now());
+        let reply=progress(&job,ready,"waiting");
+        state.auto_restore=Some(job);
+        return reply;
+    }
     let result=match operation {
         "save"=>state.control_save_group(&path,target),
         "restore"=>match snapshot { Some(snapshot)=>state.control_restore_group(snapshot,true),None=>Err("missing-profile") },
@@ -82,6 +98,45 @@ fn execute(state:&mut State,operation:&str,profile:&str,workspace:u32,target:&st
     match result {
         Ok(count)=>format!("{{\"ok\":true,\"operation\":{},\"count\":{count}}}",quoted(operation)),
         Err(code)=>error(code),
+    }
+}
+
+fn progress(job:&Job,ready:usize,status:&str)->String {
+    format!("{{\"ok\":true,\"status\":{},\"job\":{},\"profile\":{},\"ready\":{ready},\"total\":{},\"launched\":{}}}",
+        quoted(status),quoted(&job.token),quoted(&job.profile),job.snapshot.members.len(),job.launched)
+}
+
+fn advance(state:&mut State,operation:&str,profile:&str,workspace:u32,target:&str,revision:&str,expected_epoch:&str)->String {
+    if expected_epoch!=epoch() { return error("stale-session"); }
+    let Some(job)=state.auto_restore.as_ref() else { return error("auto-ended"); };
+    // A stale or unrelated request cannot cancel someone else's active job.
+    if !job.matches(profile,workspace,target,revision) { return error("stale-job"); }
+    let Some(mut job)=state.auto_restore.take() else { return error("auto-ended"); };
+    if operation=="auto-cancel" { return progress(&job,0,"cancelled"); }
+    let now=Instant::now();
+    if job.expired(now) { return error("auto-timeout"); }
+    if !state.group_control_safe() { return error("busy"); }
+    if workspace!=u32::from(state.stack.active_workspace()) { return error("stale-workspace"); }
+    if !job.poll_due(now) {
+        state.auto_restore=Some(job);
+        return error("rate-limited");
+    }
+    let Some(path)=state.session_path(Some(profile)) else { return error("unknown-profile"); };
+    // Exact snapshot comparison, not just the UI's optimistic hash.
+    if group_session::load(&path).ok().as_ref()!=Some(&job.snapshot) { return error("stale-profile"); }
+    let (ready,ids)=match state.auto_restore_readiness(&job.snapshot) {
+        Ok(value)=>value, Err(code)=>return error(code),
+    };
+    match job.observe(now,ids) {
+        Observation::Waiting=>{
+            let reply=progress(&job,ready,"waiting");
+            state.auto_restore=Some(job);
+            reply
+        }
+        Observation::Ready=>match state.control_restore_group(job.snapshot.clone(),true) {
+            Ok(count)=>progress(&job,count,"restored"),
+            Err(code)=>error(code),
+        }
     }
 }
 

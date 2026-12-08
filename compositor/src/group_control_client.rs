@@ -27,7 +27,7 @@ pub fn parse(args:&[OsString])->Result<Request,String> {
     };
     match parts.as_slice() {
         ["inspect",p]=>Ok(Request::Inspect(profile(p)?)),
-        [op,p,w,target,revision,epoch] if matches!(*op,"save"|"launch"|"restore")=>{
+        [op,p,w,target,revision,epoch] if matches!(*op,"save"|"launch"|"restore"|"auto-start"|"auto-poll"|"auto-cancel")=>{
             let workspace=w.parse::<u32>().ok().filter(|w|(1..=9).contains(w)).ok_or("invalid workspace")?;
             if target.len()>16||revision.len()>16||epoch.len()!=16||!epoch.bytes().all(|b|b.is_ascii_hexdigit()) { return Err("oversized marker".into()); }
             Ok(Request::Execute{operation:(*op).into(),profile:profile(p)?,workspace,target:(*target).into(),revision:(*revision).into(),epoch:(*epoch).into()})
@@ -90,5 +90,8 @@ mod tests {
         assert!(p(&["spawn","dev","1","","missing","fedcba9876543210"]).is_err());
         assert!(p(&["restore","dev","10","","missing","fedcba9876543210"]).is_err());
         assert!(p(&["restore","dev","3","","0123456789abcdef","fedcba9876543210"]).is_ok());
+        for op in ["auto-start","auto-poll","auto-cancel"] {
+            assert!(p(&[op,"dev","3","0011223344556677","0123456789abcdef","fedcba9876543210"]).is_ok());
+        }
     }
 }
