@@ -12,10 +12,14 @@ pub(super) struct FrameClock {
 
 impl FrameClock {
     pub(super) fn new(refresh_millihertz: i32) -> Option<Self> {
+        Some(Self { interval: Self::interval_for(refresh_millihertz)?, last_start: None })
+    }
+
+    /// Use the same conservative period for demand pacing and protocol feedback.
+    /// A rounded-up nanosecond avoids advertising a faster rate than the output.
+    pub(super) fn interval_for(refresh_millihertz: i32) -> Option<Duration> {
         let rate = u64::try_from(refresh_millihertz).ok().filter(|rate| *rate > 0)?;
-        // Round up so repeated requests cannot run faster than the mode rate.
-        let interval = Duration::from_nanos(1_000_000_000_000_u64.div_ceil(rate));
-        Some(Self { interval, last_start: None })
+        Some(Duration::from_nanos(1_000_000_000_000_u64.div_ceil(rate)))
     }
 
     pub(super) fn delay_at(&self, now: Instant) -> Duration {
@@ -46,6 +50,19 @@ mod tests {
         }
         assert!(FrameClock::new(0).is_none());
         assert!(FrameClock::new(-1).is_none());
+    }
+
+    #[test]
+    fn presentation_interval_matches_pacing_at_fractional_rates() {
+        for rate in [1, 59_940, 60_000, 144_000, 240_000, 1_000_000] {
+            let clock = FrameClock::new(rate).unwrap();
+            assert_eq!(FrameClock::interval_for(rate), Some(clock.interval));
+            let nanos = clock.interval.as_nanos();
+            assert!(nanos * u128::try_from(rate).unwrap() >= 1_000_000_000_000);
+            assert!((nanos - 1) * u128::try_from(rate).unwrap() < 1_000_000_000_000);
+        }
+        assert_eq!(FrameClock::interval_for(0), None);
+        assert_eq!(FrameClock::interval_for(-1), None);
     }
 
     #[test]
