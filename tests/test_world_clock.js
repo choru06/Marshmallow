@@ -206,3 +206,29 @@ test("world-clock rows reuse bounded UTC transition windows across ticks and yea
     assert.equal(fresh.offsetAt("london", edge-1), 0);
     assert.equal(fresh.offsetAt("london", edge), 60);
 });
+
+test("system time zone search accepts Korean and normalized English city names", () => {
+    const zones=["UTC","Asia/Seoul","Asia/Tokyo","Asia/Shanghai","Europe/London","America/New_York","America/Los_Angeles","Etc/GMT+5"];
+    for(const [query,expected] of [
+        ["서울",["Asia/Seoul"]],["한국",["Asia/Seoul"]],["대한민국",["Asia/Seoul"]],
+        [" ＳＥＯＵＬ ",["Asia/Seoul"]],["Asia 서울",["Asia/Seoul"]],
+        ["뉴욕",["America/New_York"]],["new york",["America/New_York"]],
+        ["new_york",["America/New_York"]],["newyork",["America/New_York"]],
+        ["America/Los Angeles",["America/Los_Angeles"]],["베이징",["Asia/Shanghai"]],
+        ["상하이",["Asia/Shanghai"]],["GMT+5",["Etc/GMT+5"]],["America",["America/New_York","America/Los_Angeles"]],
+        ["서울 런던",[]],["없는 도시",[]],[" ",zones]
+    ]) assert.deepEqual(Array.from(clock.systemZoneFilter(zones,query)),expected,query);
+    assert.deepEqual(Array.from(clock.systemZoneFilter(["UTC","Asia/Tokyo"],"서울")),[]);
+    assert.deepEqual(Array.from(clock.systemZoneFilter(null,"서울")),[]);
+    assert.deepEqual(Array.from(clock.systemZoneFilter([null,{}, "UTC"],"")),["UTC"]);
+});
+test("localized time zone labels retain exact provider identifiers and no invented zones", () => {
+    assert.equal(clock.systemZoneLabel("Asia/Seoul"),"서울 · Asia/Seoul");
+    assert.equal(clock.systemZoneLabel("America/New_York"),"뉴욕 · America/New_York");
+    assert.equal(clock.systemZoneLabel("America/Argentina/Buenos_Aires"),"America/Argentina/Buenos_Aires");
+    assert.equal(clock.systemZoneLabel("UTC"),"UTC");
+    assert.equal(clock.systemZoneLabel("asia/seoul"),"asia/seoul");
+    assert.equal(clock.systemZoneLabel(null),"");
+    const zones=["America/New_York","Asia/Seoul","America/Los_Angeles"];
+    assert.deepEqual(Array.from(clock.systemZoneFilter(zones,"")),zones);
+});

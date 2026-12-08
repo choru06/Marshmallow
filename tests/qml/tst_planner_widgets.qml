@@ -169,6 +169,42 @@ Item {
             verify(!calendar.askDday());
             verify(!button.enabled);
         }
+        function test_calendar_external_goal_change_does_not_steal_date_input_focus() {
+            config.settingsLoaded = true;
+            config.applyOptions(config.normalized({animationsEnabled:false,ddayDate:"2024-02-28",ddayTitle:"납품"}));
+            calendar.select(new Date(2024, 1, 29, 12), false);
+            const bar = findChild(calendar, "calendarDdayConfirmation");
+            const button = findChild(calendar, "calendarSetDday");
+            tryVerify(() => button.visible && button.enabled);
+            button.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            verify(bar.confirming);
+            // The confirmation may stay open while the user edits a date.
+            calendar.openJump();
+            const field = findChild(calendar, "calendarJumpDate");
+            field.text = "2028-02-";
+            tryVerify(() => field.activeFocus);
+            config.ddayTitle = "새 목표";
+            verify(!bar.confirming);
+            wait(20);
+            verify(field.activeFocus);
+            compare(field.text, "2028-02-");
+            compare(store.writeCount, 0);
+            verify(!calendar.acceptDday());
+            field.text = "2028-02-29";
+            keyClick(Qt.Key_Return);
+            tryVerify(() => selectedDay().activeFocus);
+            compareDate(calendar.selectedDate, 2028, 1, 29);
+            // If cancellation removes the focused confirmation itself,
+            // the opener still receives focus.
+            verify(calendar.askDday());
+            tryVerify(() => bar.cancelButton.activeFocus);
+            config.ddayTitle = "다른 목표";
+            verify(!bar.confirming);
+            tryVerify(() => button.activeFocus);
+            compare(store.writeCount, 0);
+        }
+
         function test_calendar_jump_to_typed_date_and_cancel_without_selection() {
             const month = findChild(calendar, "calendarMonth");
             const field = findChild(calendar, "calendarJumpDate");
@@ -435,6 +471,32 @@ Item {
             keyClick(Qt.Key_Tab);
             verify(findChild(calendar, "calendarToday").activeFocus, "Tab leaves the date grid after one date");
         }
+        function test_calendar_deferred_reveal_does_not_steal_new_focus() {
+            const month = findChild(calendar, "calendarMonth");
+            const field = findChild(calendar, "calendarJumpDate");
+            verify(calendar.select(new Date(2024, 8, 2, 12), true));
+            month.forceActiveFocus(Qt.TabFocusReason);
+            wait(20);
+            verify(month.activeFocus, "a queued selection reveal must not pull focus back");
+            calendar.gridViewport.forceActiveFocus(Qt.TabFocusReason);
+            calendar.openJump();
+            tryVerify(() => field.activeFocus);
+            field.text = "2028-02-";
+            wait(20);
+            verify(field.activeFocus, "queued grid focus must not interrupt date entry");
+            compare(field.text, "2028-02-");
+            calendar.closeJump(true);
+            selectedDay().forceActiveFocus(Qt.TabFocusReason);
+            config.calendarWeekStart = config.calendarWeekStart === "monday" ? "sunday" : "monday";
+            calendar.openJump();
+            field.text = "2028-02-29";
+            wait(20);
+            verify(field.activeFocus, "week-start relayout must not interrupt input");
+            keyClick(Qt.Key_Return);
+            tryVerify(() => selectedDay().activeFocus);
+            compareDate(calendar.selectedDate, 2028, 1, 29);
+        }
+
         function test_calendar_fits_a_control_centre_week_and_offers_today_only_when_away() {
             calendarScroll.width = 330;
             wait(20);
@@ -976,6 +1038,48 @@ Item {
             verify(!firstScreen.clearCompleted(updated));
             verify(!firstScreen.clearCompleted([]));
         }
+        function test_external_completed_change_preserves_task_draft_focus() {
+            config.applyOptions(config.normalized({animationsEnabled:false, tasksShowCompleted:false,
+                tasks:[{id:"a", text:"완료", done:true}, {id:"b", text:"진행", done:false}]}));
+            root.panel = "tasks";
+            const action = findChild(tasks, "taskClearCompleted");
+            const bar = findChild(tasks, "taskClearConfirmation");
+            tryVerify(() => action.visible && action.enabled);
+            action.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            verify(bar.confirming);
+            entry.forceActiveFocus(Qt.TabFocusReason);
+            entry.text = "작성 중인 새 할 일";
+            verify(secondScreen.toggle("b"));
+            tryVerify(() => !bar.confirming);
+            verify(entry.activeFocus);
+            compare(entry.text, "작성 중인 새 할 일");
+            compare(tasks.clearTarget.length, 0);
+            bar.accept();
+            compare(tasks.state.items.length, 2);
+            finishWrites();
+            compare(config.tasks.length, 2);
+        }
+
+        function test_last_completed_task_invalidation_restores_safe_input() {
+            config.applyOptions(config.normalized({animationsEnabled:false, tasksShowCompleted:false,
+                tasks:[{id:"a", text:"완료", done:true}, {id:"b", text:"진행", done:false}]}));
+            root.panel = "tasks";
+            const action = findChild(tasks, "taskClearCompleted");
+            const bar = findChild(tasks, "taskClearConfirmation");
+            tryVerify(() => action.visible && action.enabled);
+            entry.text = "새 할 일 초안";
+            action.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            verify(bar.confirming && bar.cancelButton.activeFocus);
+            verify(secondScreen.toggle("a"));
+            tryVerify(() => !bar.confirming && !action.enabled);
+            tryVerify(() => entry.activeFocus);
+            compare(entry.text, "새 할 일 초안");
+            finishWrites();
+            compare(config.tasks.length, 2);
+        }
+
         function test_clear_completed_confirmation_and_failure_retry() {
             config.applyOptions(config.normalized({animationsEnabled:false, tasksShowCompleted:false,
                 tasks:[{id:"a", text:"완료", done:true}, {id:"b", text:"진행", done:false}]}));

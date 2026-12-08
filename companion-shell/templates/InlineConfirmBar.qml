@@ -39,6 +39,9 @@ Item {
     signal canceled()
 
     property var opener: null
+    // Optional stable control to receive focus if the original action has
+    // disappeared or become disabled. Never use it to steal unrelated focus.
+    property Item focusFallback: null
     property bool ready: false
     property int confirmationEpoch: 0
     readonly property bool available: visible && enabled
@@ -76,13 +79,16 @@ Item {
         return true;
     }
     function close(restoreFocus) {
+        const wasAvailable = available;
         const hadFocus = cancel.activeFocus || confirm.activeFocus;
         const origin = opener;
         confirming = false;
         opener = null;
         deadline.stop();
-        if (available && (restoreFocus || hadFocus) && origin && origin.visible && origin.enabled)
-            origin.forceActiveFocus(Qt.TabFocusReason);
+        if (!wasAvailable || !(restoreFocus || hadFocus)) return;
+        const target = origin && origin.visible && origin.enabled ? origin : focusFallback;
+        if (target && target.visible && target.enabled)
+            target.forceActiveFocus(Qt.TabFocusReason);
     }
     function cancelConfirmation(restoreFocus) {
         if (!confirming) return false;

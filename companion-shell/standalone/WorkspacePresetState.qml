@@ -9,8 +9,17 @@ QtObject {
     property var slots: [null,null,null]
     property int selectedSlot: 0
     readonly property var preset: slots[selectedSlot]
-    readonly property var slotChoices: slots.map((entry,index)=>({id:index,
-        label:"배치 " + (index+1) + " · " + (entry ? "창 " + entry.entries.length + "개" : "비어 있음")}))
+    readonly property var slotChoices: slots.map((entry,index)=>({id:index,label:Logic.slotLabel(entry,index)}))
+    readonly property string presetName: Logic.slotName(preset)
+    readonly property bool canRename: !busy && !backend.actionBusy && preset!==null
+        && Logic.plan(preset,backend.snapshot)!==null
+    function validName(name) { return Logic.normalizedName(name)!==null; }
+    function rename(index,expected,name) {
+        if (!canRename || index!==selectedSlot || expected!==preset || !validName(name)) return false;
+        slots=Logic.renameSlot(slots,index,expected,name);
+        message=presetName ? "배치 이름을 바꿨어요." : "기본 배치 이름을 사용해요.";
+        return true;
+    }
     readonly property var summary: Logic.slotSummary(preset,backend.snapshot)
     readonly property bool canForget: !busy && preset!==null
     property bool busy: false
@@ -43,6 +52,7 @@ QtObject {
         if (!canSave) return false;
         const candidate=Logic.capture(backend.snapshot);
         if (!candidate) return false;
+        candidate.name=Logic.slotName(preset);
         slots=Logic.replaceSlot(slots,selectedSlot,candidate);
         message="창 " + savedCount + "개의 작업 공간을 기억했어요.";
         return true;

@@ -377,6 +377,7 @@ ColumnLayout {
         audioOutput: settingHasOutput, audioInput: settingHasInput,
         audioDevices: settingHasOutput || settingAudio?.sourceReady === true || stateModel.device?.mic?.available === true,
         keepAwake: (stateModel.standaloneMode === true && !!stateModel.idleInhibit) || !!stateModel.sessionExtras,
+        doNotDisturb: !!stateModel.notify || (!!stateModel.device && !!stateModel.device.dnd),
         autoLock: stateModel.standaloneMode === true && !!stateModel.autoLockState,
         startupApps: stateModel.startupAppsAvailable === true,
         nightLight: stateModel.standaloneMode === true && !!stateModel.nightLight && stateModel.nightLight.hidden === false,
@@ -509,6 +510,8 @@ ColumnLayout {
         }
         const typed = search.text.trim().toLocaleLowerCase();
         if (typed.length === 0) return [];
+        const quietSetting = Logic.doNotDisturbNavigation(typed, settingFeatures);
+        if (quietSetting) return [settingAction(quietSetting)];
         if (stateModel.standaloneMode === true && ["최근 파일", "recent files", "recent file"].includes(Logic.normalized(typed)))
             return [{label: "최근 파일 찾기", hint: "파일 이름으로 검색", symbol: "search", exact: true,
                 run: () => library.setSearchScope("recent", "")}];
@@ -542,7 +545,7 @@ ColumnLayout {
             timerAction(amount + "분 타이머 시작", "타이머", "timer", timer => timer.start(amount));
         else if (["타이머", "timer"].includes(typed))
             timerAction("5분 타이머 시작", "타이머", "timer", timer => timer.start(5));
-        if (["집중", "focus", "방해 금지", "방해금지", "dnd"].includes(typed))
+        if (["집중", "focus"].includes(typed))
             timerAction(theme.focusMinutes + "분 집중 시작",
                 theme.shellNotifications ? "알림 팝업을 숨깁니다" : "설정한 집중 시간", "moon", timer => timer.startFocus());
         if (["휴식", "break"].includes(typed))

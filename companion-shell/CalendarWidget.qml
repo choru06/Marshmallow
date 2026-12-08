@@ -77,7 +77,7 @@ FocusScope {
         ddayMessage = savedDday === expected ? "디데이 설정됨 · " + expected : "목표 날짜를 저장하지 못했습니다. 다시 시도하세요.";
     }
     function cancelDday() {
-        if (ddayBar && ddayBar.confirming) ddayBar.cancelConfirmation();
+        if (ddayBar && ddayBar.confirming) ddayBar.cancelConfirmation(false);
         ddayTarget = null;
     }
     onSelectedIsoChanged: cancelDday()
@@ -142,8 +142,12 @@ FocusScope {
         copyMessage = "";
         followingToday = false;
         selectedDate = dateAtNoon(value.getFullYear(), value.getMonth(), value.getDate());
+        // The 42 date delegates are stable across month changes. Transfer
+        // focus now, while the user's request still owns it. Defer only the
+        // scroll correction so a subsequent Tab or text-field focus wins.
+        if (focusDate === true) revealSelected(true);
         dateSelected(selectedDate);
-        Qt.callLater(() => calendar.revealSelected(focusDate === true));
+        Qt.callLater(() => calendar.revealSelected(false));
         return true;
     }
     function openJump() {
@@ -257,7 +261,7 @@ FocusScope {
     onTodayChanged: if (followingToday && !sameDate(selectedDate, today)) showToday()
     onFirstWeekdayChanged: {
         const focusDate = dayHasFocus();
-        Qt.callLater(() => calendar.revealSelected(focusDate));
+        Qt.callLater(() => calendar.revealSelected(focusDate && calendar.dayHasFocus()));
     }
     Component.onCompleted: Qt.callLater(() => calendar.revealSelected(false))
 
@@ -379,7 +383,9 @@ FocusScope {
             boundsBehavior: Flickable.StopAtBounds
             Accessible.name: "달력 날짜"
             Accessible.description: "방향키로 날짜 이동, Home과 End로 주의 처음과 끝, Ctrl+Home과 Ctrl+End로 월의 처음과 끝, Page Up과 Page Down으로 월 변경, Shift와 함께 누르면 연도 변경"
-            onActiveFocusChanged: if (activeFocus) Qt.callLater(() => calendar.revealSelected(true))
+            onActiveFocusChanged: if (activeFocus) Qt.callLater(() => {
+                if (dates.activeFocus) calendar.revealSelected(true);
+            })
             Keys.onPressed: event => calendar.handleDateKey(event)
             onWidthChanged: Qt.callLater(() => calendar.revealSelected(false))
             ScrollBar.horizontal: ScrollBar { policy: ScrollBar.AsNeeded }
@@ -584,6 +590,7 @@ FocusScope {
             id: ddayBar
             objectName: "calendarDdayConfirmation"
             theme: calendar.theme
+            focusFallback: monthButton
             visible: calendar.browsing && calendar.ddayAvailable
             message: !calendar.ddayTarget ? "" : calendar.ddayTarget.previous
                 ? calendar.ddayTarget.title + " 목표 날짜를 " + calendar.ddayTarget.previous + "에서 " + calendar.ddayTarget.next + "로 변경합니다."

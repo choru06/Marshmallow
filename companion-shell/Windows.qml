@@ -343,7 +343,7 @@ Item {
             if (event.key === Qt.Key_Escape && leavePairing()) event.accepted = true;
             return;
         }
-        if (filterField.activeFocus && filterField.inputMethodComposing) return;
+        if ((filterField.activeFocus && filterField.inputMethodComposing) || presetNameField.activeFocus) return;
         const command = event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier);
         if (event.key === Qt.Key_Escape) {
             if (clearFilter()) event.accepted = true;
@@ -1107,6 +1107,36 @@ Item {
             Layout.fillWidth: true
             visible: !!page.workspacePreset && page.workspacePreset.supported
             spacing: 4
+            property var editTarget: null
+            readonly property bool editingName: page.visible && visible && !!page.workspacePreset && !!editTarget
+                && page.workspacePreset.canRename === true
+                && page.workspacePreset.selectedSlot === editTarget.slot
+                && page.workspacePreset.preset === editTarget.preset
+            onEditingNameChanged: if (!editingName && editTarget) {
+                const expired = editTarget;
+                expired.invalidated = true;
+                Qt.callLater(() => {
+                    if (editTarget === expired) editTarget = null;
+                });
+            }
+            function beginNameEdit() {
+                if (!page.workspacePreset || page.workspacePreset.canRename !== true) return;
+                presetNameField.text = page.workspacePreset.presetName;
+                editTarget = {slot:page.workspacePreset.selectedSlot, preset:page.workspacePreset.preset};
+                presetNameField.forceActiveFocus(Qt.TabFocusReason);
+                presetNameField.selectAll();
+            }
+            function cancelNameEdit() {
+                if (presetNameField.inputMethodComposing) Qt.inputMethod.reset();
+                editTarget = null;
+                presetChoice.forceActiveFocus(Qt.OtherFocusReason);
+            }
+            function commitNameEdit() {
+                const target = editTarget;
+                if (!editingName || target.invalidated || presetNameField.inputMethodComposing) return;
+                if (page.workspacePreset.rename(target.slot, target.preset, presetNameField.text))
+                    cancelNameEdit();
+            }
             ToolChoice {
                 id: presetChoice
                 objectName: "workspacePresetChoice"
@@ -1119,6 +1149,59 @@ Item {
                 onActivated: index => {
                     if (page.workspacePreset) page.workspacePreset.selectSlot(index);
                     currentIndex = Qt.binding(() => page.workspacePreset ? page.workspacePreset.selectedSlot : -1);
+                }
+            }
+            TouchButton {
+                objectName: "workspacePresetRename"
+                theme: page.theme
+                Layout.fillWidth: true
+                visible: !!page.workspacePreset && page.workspacePreset.savedCount > 0 && !presetBar.editingName
+                enabled: !!page.workspacePreset && page.workspacePreset.canRename === true
+                text: qsTr("배치 이름 바꾸기")
+                onClicked: presetBar.beginNameEdit()
+            }
+            ColumnLayout {
+                Layout.fillWidth: true
+                visible: presetBar.editingName
+                ToolField {
+                    id: presetNameField
+                    objectName: "workspacePresetName"
+                    theme: page.theme
+                    label: qsTr("작업 공간 배치 이름")
+                    placeholderText: qsTr("예: 3D 작업 (비우면 기본 이름)")
+                    maximumLength: 32
+                    Keys.onEscapePressed: event => {
+                        if (inputMethodComposing) { event.accepted = false; return; }
+                        presetBar.cancelNameEdit();
+                        event.accepted = true;
+                    }
+                    onAccepted: presetBar.commitNameEdit()
+                }
+                ToolLabel {
+                    theme: page.theme
+                    visible: presetBar.editingName && !page.workspacePreset.validName(presetNameField.text)
+                    text: qsTr("이름은 줄바꿈이나 제어 문자 없이 32자 이내로 입력하세요.")
+                }
+                GridLayout {
+                    Layout.fillWidth: true
+                    columns: width >= 240 ? 2 : 1
+                    uniformCellWidths: true
+                    TouchButton {
+                        objectName: "workspacePresetNameSave"
+                        theme: page.theme
+                        Layout.fillWidth: true
+                        text: qsTr("이름 적용")
+                        enabled: presetBar.editingName && !presetNameField.inputMethodComposing
+                            && page.workspacePreset.validName(presetNameField.text)
+                        onClicked: presetBar.commitNameEdit()
+                    }
+                    TouchButton {
+                        objectName: "workspacePresetNameCancel"
+                        theme: page.theme
+                        Layout.fillWidth: true
+                        text: qsTr("취소")
+                        onClicked: presetBar.cancelNameEdit()
+                    }
                 }
             }
             ToolLabel {

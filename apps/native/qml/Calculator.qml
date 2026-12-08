@@ -65,6 +65,18 @@ MallowWindow {
             item.open()
         }
     }
+    CalculatorNotebook {
+        id: notebook
+        parent: Overlay.overlay
+        theme: root.theme
+        host: root.host
+        onReturnRequested: if (root.visible) expression.forceActiveFocus()
+    }
+    Shortcut {
+        sequence: "Ctrl+Shift+N"
+        enabled: !notebook.visible && !historyLoader.active && !expression.inputMethodComposing
+        onActivated: notebook.open()
+    }
     function openHistory(search) {
         if (expression.inputMethodComposing) return
         historyLoader.searchOnOpen = search
@@ -150,13 +162,29 @@ MallowWindow {
                     heading: true
                     text: qsTr("계산기")
                     Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    wrapMode: Text.NoWrap
+                    elide: Text.ElideRight
                 }
                 MallowLabel {
                     theme: root.theme
                     objectName: "copyFeedback"
                     Accessible.role: Accessible.AlertMessage
+                    Accessible.name: text
                     visible: text.length > 0
+                    Layout.minimumWidth: 0
+                    Layout.preferredWidth: Math.min(implicitWidth, Math.max(48, scroll.availableWidth - 200))
+                    wrapMode: Text.NoWrap
+                    elide: Text.ElideRight
                     text: root.copyStatus
+                }
+                MallowButton {
+                    theme: root.theme
+                    objectName: "openCalculationNotebook"
+                    text: qsTr("노트")
+                    Accessible.name: qsTr("계산 노트 열기")
+                    enabled: !historyLoader.active && !expression.inputMethodComposing
+                    onClicked: notebook.open()
                 }
                 MallowButton {
                     id: historyButton

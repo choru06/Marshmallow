@@ -26,7 +26,7 @@ Item {
             theme: config
             message: "저장한 내용을 지웁니다."
             confirmText: "지우기"
-            Shell.TouchButton { theme: config; text: "지우기" }
+            Shell.TouchButton { objectName: "testConfirmOpener"; theme: config; text: "지우기" }
         }
     }
     Component {
@@ -36,7 +36,7 @@ Item {
             height: 500
             theme: config
             emptyMessage: "아직 내용이 없어요"
-            Shell.TouchButton { theme: config; text: "열기" }
+            Shell.TouchButton { objectName: "testFocusFallback"; theme: config; text: "열기" }
         }
     }
     Component {
@@ -213,6 +213,34 @@ Item {
             tryCompare(pose, "running", false);
             tryVerify(() => loader.item === null);
         }
+
+        function test_inline_confirmation_unavailable_opener_uses_safe_fallback() {
+            config.applyOptions(config.normalized({animationsEnabled:false}));
+            const bar = createTemporaryObject(confirmFixture, root);
+            const fallback = createTemporaryObject(pageFixture, root, {x: 100, y: 120});
+            const button = findChild(bar, "testConfirmOpener");
+            // Use the actual button by name rather than a layout child.
+            verify(button !== null);
+            const safe = findChild(fallback, "testFocusFallback");
+            verify(safe !== null);
+            bar.focusFallback = safe;
+            button.forceActiveFocus(Qt.TabFocusReason);
+            bar.ask(button);
+            verify(bar.cancelButton.activeFocus);
+            button.enabled = false;
+            bar.cancelConfirmation(false);
+            tryVerify(() => safe.activeFocus);
+            verify(!bar.confirming);
+            button.enabled = true;
+            bar.ask(button);
+            safe.forceActiveFocus(Qt.TabFocusReason);
+            bar.cancelConfirmation(false);
+            verify(safe.activeFocus, "automatic cancellation must not steal unrelated focus");
+            bar.ask(button);
+            bar.cancelConfirmation();
+            tryVerify(() => button.activeFocus);
+        }
+
         function test_tray_loader_survives_close_and_reversal() {
             const drawer = createTemporaryObject(drawerFixture, root);
             verify(drawer !== null);

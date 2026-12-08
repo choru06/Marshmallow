@@ -40,6 +40,33 @@ function city(id) {
     return null;
 }
 
+// Localized system time-zone search reuses the world-clock city catalog.
+// Only the provider's actual zone identifiers can be returned. These names
+// are display/search aliases, never an offset or a system mutation target.
+function systemZoneCity(zone) {
+    return cities.find(entry => entry.zone === zone) || null;
+}
+function systemZoneLabel(zone) {
+    if (typeof zone !== "string") return "";
+    const entry = systemZoneCity(zone);
+    return entry ? entry.name + " · " + zone : zone;
+}
+function systemZoneFilter(zones, query) {
+    if (!Array.isArray(zones)) return [];
+    const needle = typeof query === "string" ? query.normalize("NFKC").toLowerCase().trim() : "";
+    const terms = needle.split(/[\s/_-]+/).filter(Boolean);
+    return zones.filter(zone => {
+        if (typeof zone !== "string" || !zone) return false;
+        if (!needle) return true;
+        const canonical = zone.toLowerCase();
+        if (canonical.includes(needle)) return true;
+        const entry = systemZoneCity(zone);
+        const aliases = zone === "Asia/Seoul" ? " 한국 대한민국" : zone === "Asia/Shanghai" ? " 상하이" : "";
+        const searchable = canonical.replace(/[_/]/g, " ") + (entry ? " " + entry.name + " " + entry.id : "") + aliases;
+        return terms.length > 0 && terms.every(term => searchable.includes(term));
+    });
+}
+
 // Day of month of the nth (1-based) or last (n = -1) weekday in a month (0-based).
 function nthWeekday(year, month, weekday, n) {
     if (n > 0) {
