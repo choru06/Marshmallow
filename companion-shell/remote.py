@@ -17,7 +17,6 @@ from pathlib import Path
 import re
 import shutil
 import signal
-import socket
 import stat
 import subprocess
 import sys
@@ -854,15 +853,34 @@ def server_endpoint(server):
     return (host, int(port)) if separator else (server, 3389)
 
 
-def require_reachable(server, timeout=5):
-    """Fail before FreeRDP starts (and before the screen is dimmed) when nothing listens.
+_REACHABILITY_PROBE = """\
+import signal
+import socket
+import sys
 
-    FreeRDP can take several seconds to give up on a refused or unreachable
-    host, long enough for the helper to announce a connection that never existed.
-    """
+host, port, timeout = sys.argv[1:]
+timeout = float(timeout)
+signal.signal(signal.SIGALRM, signal.SIG_DFL)
+signal.setitimer(signal.ITIMER_REAL, timeout)
+with socket.create_connection((host, int(port)), timeout=timeout):
+    pass
+"""
+
+
+def require_reachable(server, timeout=5):
+    """Bound the entire DNS and TCP preflight, before FreeRDP or dimming."""
     try:
-        socket.create_connection(server_endpoint(server), timeout=timeout).close()
-    except (OSError, ValueError) as error:
+        host, port = server_endpoint(server)
+        # A socket timeout alone does not cover getaddrinfo(), and each
+        # resolved address can consume another full connection timeout.
+        # A disposable process gives the caller an aggregate deadline. Its
+        # own real-time alarm also prevents orphaning a stuck resolver if
+        # this launcher disappears before subprocess.run can reap it.
+        subprocess.run([sys.executable, "-I", "-B", "-c", _REACHABILITY_PROBE,
+                        host, str(port), str(timeout)],
+                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL, timeout=timeout, check=True)
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
         raise RemoteError("connect-failed",
                           "원격 PC에 연결하지 못했습니다. 주소·포트와 네트워크를 확인하세요.") from error
 

@@ -536,7 +536,7 @@ class ReachabilityTests(unittest.TestCase):
         body = {"profile": {"server": "127.0.0.1:3391", "username": "tester"}, "password": "pw"}
         with patch.object(remote.shutil, "which", return_value="/usr/bin/sdl-freerdp3"), \
              patch.object(remote, "read_stdin_json", return_value=body), \
-             patch.object(remote.socket, "create_connection", side_effect=ConnectionRefusedError) as connect, \
+             patch.object(remote.subprocess, "run", side_effect=subprocess.CalledProcessError(1, ["probe"])) as connect, \
              patch.object(remote, "detect_monitors", return_value=[monitor]) as monitors, \
              patch.object(remote, "set_output_brightness") as brightness, \
              patch.object(remote, "emit") as emit, \
@@ -544,17 +544,50 @@ class ReachabilityTests(unittest.TestCase):
             with self.assertRaises(remote.RemoteError) as caught:
                 remote.cmd_connect()
         self.assertEqual(caught.exception.code, "connect-failed")
-        self.assertEqual(connect.call_args.args[0], ("127.0.0.1", 3391))
+        self.assertEqual(connect.call_args.args[0][-3:], ["127.0.0.1", "3391", "5"])
         popen.assert_not_called()
         brightness.assert_not_called()
         monitors.assert_not_called()
         emit.assert_not_called()
 
     def test_reachable_server_closes_the_probe_socket(self):
-        with patch.object(remote.socket, "create_connection") as connect:
-            remote.require_reachable("pc.local")
-        connect.assert_called_once_with(("pc.local", 3389), timeout=5)
-        connect.return_value.close.assert_called_once_with()
+        import socket
+        with socket.socket() as listener:
+            listener.bind(('127.0.0.1', 0))
+            listener.listen()
+            listener.settimeout(2)
+            remote.require_reachable('127.0.0.1:' + str(listener.getsockname()[1]), timeout=2)
+            conn, _ = listener.accept()
+            with conn:
+                conn.settimeout(2)
+                self.assertEqual(conn.recv(1), b'')
+
+    def test_refusal(self):
+        import socket
+        with socket.socket() as closed:
+            closed.bind(('127.0.0.1', 0))
+            with self.assertRaises(remote.RemoteError) as caught:
+                remote.require_reachable('127.0.0.1:' + str(closed.getsockname()[1]), timeout=2)
+            self.assertEqual(caught.exception.code, 'connect-failed')
+
+    def test_aggregate_deadline_kills_stalled_probe(self):
+        import time
+        with patch.object(remote, '_REACHABILITY_PROBE', 'import time; time.sleep(30)'):
+            start = time.monotonic()
+            with self.assertRaises(remote.RemoteError) as caught:
+                remote.require_reachable('localhost', timeout=.2)
+            self.assertEqual(caught.exception.code, 'connect-failed')
+            self.assertLess(time.monotonic() - start, 3)
+
+    def test_worker_alarm(self):
+        import signal
+        # Simulate a stuck DNS operation after installing the real-time alarm.
+        code = remote._REACHABILITY_PROBE.replace(
+            'with socket.create_connection((host, int(port)), timeout=timeout):\n    pass',
+            'import time\ntime.sleep(30)')
+        run = subprocess.run([sys.executable, '-I', '-B', '-c', code,
+                              'localhost', '3389', '.2'], timeout=3)
+        self.assertEqual(run.returncode, -signal.SIGALRM)
 
 
 class RemoteCredentialTests(unittest.TestCase):
