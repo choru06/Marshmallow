@@ -42,7 +42,10 @@ MallowConfirmDialog {
                 theme: dialog.theme
                 Layout.fillWidth: true
                 visible: !!dialog.report.engine
-                text: qsTr("등록 엔진: %1 · %2").arg(dialog.report.engine || "").arg(dialog.preparation.status || "")
+                text: qsTr("등록 엔진: %1 · %2").arg(dialog.report.engine || "").arg(
+                    dialog.preparation.status === "command-found" ? qsTr("명령 발견")
+                    : dialog.preparation.status === "command-missing" ? qsTr("명령 없음")
+                    : dialog.preparation.status === "file-required" ? qsTr("파일 기반") : qsTr("상태 불명"))
                 textFormat: Text.PlainText
                 wrapMode: Text.WrapAnywhere
             }
@@ -81,7 +84,9 @@ MallowConfirmDialog {
                 theme: dialog.theme
                 Layout.fillWidth: true
                 visible: !!dialog.recommendation.message
-                text: dialog.recommendation.message || ""
+                text: dialog.recommendation.engine
+                    ? qsTr("추천 검토 경로: %1\n%2").arg(dialog.recommendation.engine).arg(dialog.recommendation.message || "")
+                    : qsTr("추천 보류: %1").arg(dialog.recommendation.message || "")
                 textFormat: Text.PlainText
                 wrapMode: Text.Wrap
             }

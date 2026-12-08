@@ -1043,6 +1043,51 @@ class QmlTests(unittest.TestCase):
                 QTest.qWait(100)
             self.assertFalse(self.warnings, self.warnings)
 
+    def test_compat_registered_app_diagnostics_never_launch(self):
+        from unittest.mock import patch
+        from apps.compat.catalog import Catalog
+        from apps.compat.core import make_plan
+        from apps.compat.tests.test_binary_details import pe
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            engine = root / "engine"
+            engine.write_bytes(b"fixture")
+            engine.chmod(0o700)
+            prefix = root / "prefix"
+            prefix.mkdir(mode=0o700)
+            target = root / "app.exe"
+            target.write_bytes(pe())
+            store = Catalog(root / "registry",
+                            planner=lambda e, t, p=None: make_plan(e, t, p, lookup=lambda _: str(engine)))
+            app = store.add("Example", "wine", str(target), str(prefix))
+            self.load("compat", compat_store=store)
+            self.window.resize(640, 820)
+
+            def settled():
+                for _ in range(150):
+                    if not self.host.busy:
+                        break
+                    QTest.qWait(20)
+                self.assertFalse(self.host.busy)
+                QTest.qWait(40)
+
+            settled()
+            with patch("apps.native.compat_host.start_catalog_approved") as spawn, patch(
+                    "apps.compat.core.subprocess.run") as run:
+                self.click("compatDiagnostic0")
+                settled()
+                result = self.host.appDiagnostic
+                self.assertEqual(result["id"], app["id"])
+                self.assertEqual(result["inspection"]["dependencies"]["status"], "parsed")
+                self.assertIn("dxvk", {row["id"] for row in result["inspection"]["dependencies"]["hints"]})
+                self.assertFalse(self.host.plan.get("engine"))
+                self.assertTrue(self.item("compatDiagnosticDialog").property("visible"))
+                QTest.keyClick(self.window, Qt.Key.Key_Escape)
+                QTest.qWait(100)
+                spawn.assert_not_called()
+                run.assert_not_called()
+            self.assertFalse(self.warnings, self.warnings)
+
     def test_compat_app_launcher_opens_plan_without_invocation(self):
         from unittest.mock import patch
         from apps.compat.catalog import Catalog
