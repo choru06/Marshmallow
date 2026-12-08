@@ -4,10 +4,10 @@ use crate::test_support::TestServer;
 use smithay::backend::input::KeyState;
 
 fn shortcut(server: &mut TestServer) {
-    for key in [125, 56, 50] {
+    for key in [125u32, 56, 50] {
         server.state.on_key((key + 8).into(), KeyState::Pressed, 0);
     }
-    for key in [50, 56, 125] {
+    for key in [50u32, 56, 125] {
         server.state.on_key((key + 8).into(), KeyState::Released, 0);
     }
 }
