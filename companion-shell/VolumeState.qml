@@ -112,7 +112,7 @@ QtObject {
             node.audio.volume = level / 100;
             return {source: true, node: node, id: node.id, level: level};
         }
-        if (!sinkReady) return null;
+        if (!sinkReady || sinkSelectionBusy) return null;
         const node = sink;
         let level = Math.round(node.audio.volume * 100);
         let mute = node.audio.muted === true;
