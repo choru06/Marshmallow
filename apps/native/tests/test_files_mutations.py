@@ -89,3 +89,63 @@ class MutationTests(unittest.TestCase):
             self.assertEqual(error.exception.errno, errno.ENOSYS)
         self.assertEqual((self.root / 'source').read_text(), 'original')
         self.assertFalse((self.root / 'new').exists())
+
+    def test_create_rejects_parent_replacement_after_mkdir(self):
+        selected = self.root / 'selected'
+        selected.mkdir()
+        expected = directory_identity(selected.lstat())
+        displaced = self.root / 'displaced'
+        mkdir = os.mkdir
+
+        def replace_after_mkdir(name, mode=0o777, *, dir_fd=None):
+            mkdir(name, mode, dir_fd=dir_fd)
+            selected.rename(displaced)
+            mkdir(selected)
+
+        with patch('apps.native.files_mutations.os.mkdir', side_effect=replace_after_mkdir):
+            with self.assertRaises(ValueError):
+                create_folder(str(selected), expected, 'new')
+        self.assertTrue((displaced / 'new').is_dir())
+        self.assertFalse((selected / 'new').exists())
+
+    def test_create_rejects_replaced_new_directory(self):
+        mkdir = os.mkdir
+
+        def replace_after_mkdir(name, mode=0o777, *, dir_fd=None):
+            mkdir(name, mode, dir_fd=dir_fd)
+            os.rename(name, 'displaced', src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+            (self.root / name).write_text('foreign')
+
+        with patch('apps.native.files_mutations.os.mkdir', side_effect=replace_after_mkdir):
+            with self.assertRaises(ValueError):
+                self.create('new')
+        self.assertEqual((self.root / 'new').read_text(), 'foreign')
+        self.assertTrue((self.root / 'displaced').is_dir())
+
+    def test_rename_rejects_observed_source_or_destination_replacement(self):
+        import ctypes
+        from unittest.mock import Mock
+        real = ctypes.CDLL(None, use_errno=True).renameat2
+        for when in ('before', 'after'):
+            with self.subTest(when=when):
+                source = self.root / ('source-' + when)
+                target = self.root / ('target-' + when)
+                displaced = self.root / ('displaced-' + when)
+                source.write_text('original')
+
+                def race(*args):
+                    if when == 'before':
+                        source.rename(displaced)
+                        source.write_text('foreign')
+                    result = real(*args)
+                    if result == 0 and when == 'after':
+                        target.rename(displaced)
+                        target.write_text('foreign')
+                    return result
+
+                library = Mock(renameat2=Mock(side_effect=race))
+                with patch('ctypes.CDLL', return_value=library):
+                    with self.assertRaises(ValueError):
+                        self.rename(source.name, target.name)
+                self.assertEqual(displaced.read_text(), 'original')
+                self.assertEqual(target.read_text(), 'foreign')
