@@ -14,6 +14,62 @@ class SearchCacheTests(unittest.TestCase):
         self.store = notes_store.NotesStore(Path(folder.name) / "notes.sqlite3")
         self.addCleanup(self.store.close)
 
+    def test_lists_convert_only_returned_metadata_once(self):
+        from collections import Counter
+
+        a = self.store.save("", 0, "프로젝트 Café", "private")
+        b = self.store.save("", 0, "다른 메모", "프로젝트 CAFE\u0301")
+        c = self.store.save("", 0, "제외", "other")
+        self.store.set_tags(a["id"], 1, "Work")
+        self.store.set_tags(b["id"], 1, "Work")
+        self.store.set_pinned(a["id"], 2, True)
+        counts = Counter()
+
+        class Measured(sqlite3.Row):
+            def keys(self):
+                if len(self) == 7:
+                    counts[self["id"]] += 1
+                return super().keys()
+
+        self.store.db.row_factory = Measured
+        for query, tag, expected in (("", "", [a, c, b]),
+                                     ("", "work", [a, b]),
+                                     ("프로젝트 CAFÉ", "", [a, b]),
+                                     ("없는말", "", [])):
+            for sort in ("recent", "oldest", "title"):
+                with self.subTest(query=query, tag=tag, sort=sort):
+                    counts.clear()
+                    found = self.store.list(query, sort=sort, tag=tag)
+                    self.assertCountEqual([note["id"] for note in found], [note["id"] for note in expected])
+                    self.assertEqual(counts, Counter(note["id"] for note in expected))
+                    self.assertTrue(all(type(note) is dict and "body" not in note for note in found))
+                    if expected:
+                        self.assertEqual(found[0]["id"], a["id"])
+
+    def test_browse_and_tag_only_clear_private_search_cache_without_reading_bodies(self):
+        a = self.store.save("", 0, "기록", "secret needle")
+        self.store.set_tags(a["id"], 1, "Work")
+        self.assertEqual(len(self.store.list("needle")), 1)
+        self.assertTrue(self.store._search_cache)
+        self.assertIsNotNone(self.store._last_search)
+
+        def deny_body(action, table, column, *_):
+            if action == sqlite3.SQLITE_READ and table == "notes" and column == "body":
+                return sqlite3.SQLITE_DENY
+            return sqlite3.SQLITE_OK
+
+        self.store.db.set_authorizer(deny_body)
+        try:
+            for query, tag in (("", ""), (" ", "work"), ("", "없는 태그")):
+                with self.subTest(query=query, tag=tag):
+                    found = self.store.list(query, tag=tag)
+                    self.assertEqual([note["id"] for note in found], [] if tag == "없는 태그" else [a["id"]])
+                    self.assertEqual(self.store._search_cache, {})
+                    self.assertIsNone(self.store._last_search)
+                    self.assertFalse(self.store.db.in_transaction)
+        finally:
+            self.store.db.set_authorizer(None)
+
     def test_repeated_queries_reuse_normalized_bodies(self):
         body = "한글 CAFE\u0301 Straße 렌더링 " * 100
         note = self.store.save("", 0, "기록", body)
