@@ -927,3 +927,58 @@ test("Wi-Fi connectivity distinguishes sign-in, limited access and unknown witho
         assert.equal(context.wifiConnectivityPresentation({...connected,connectivity:"portal"},state).needsHelp,false);
     assert.equal(context.wifiConnectivityPresentation({enabled:true,name:""},"connected").status,"연결됨");
 });
+
+test("dock selection scans app identity once and preserves global multi-window policy", () => {
+    let reads = 0;
+    const windows = Array.from({length:1000}, (_,i) => ({
+        get appId() { ++reads; return i%2 ? "other" : "editor"; },
+        id:String(i), output:i%4===0?"DP-1":"DP-2", active:i===0, minimized:false
+    }));
+    const action = context.dockAction(windows,"editor","DP-1",["window-focus","window-minimize"]);
+    assert.equal(action.row.id,"4");
+    assert.equal(action.verb,"activate");
+    assert.equal(reads,windows.length);
+});
+test("single-pass selection matches the previous policy across output and focus permutations", () => {
+    function reference(windows, appId, output) {
+        const all = windows.filter(row=>row.appId===appId);
+        const local = all.filter(row=>row.output===output);
+        const rows = local.length ? local : all;
+        return rows.length ? rows[(rows.findIndex(row=>row.active)+1)%rows.length] : null;
+    }
+    for (let mask=0;mask<256;++mask) {
+        for (let active=-1;active<4;++active) {
+            const rows = Array.from({length:4},(_,i)=>({
+                id:String(i), appId:mask&(1<<i)?"editor":"other",
+                output:mask&(16<<i)?"DP-1":"DP-2",active:i===active,minimized:false
+            }));
+            for (const output of ["DP-1","DP-2","absent"]) {
+                assert.equal(context.chooseWindow(rows,"editor",output),reference(rows,"editor",output));
+                const action = context.dockAction(rows,"editor",output,["window-focus","window-minimize"]);
+                const expected = reference(rows,"editor",output);
+                assert.equal(action && action.row,expected);
+                if (expected) assert.equal(action.verb,expected.active && rows.filter(r=>r.appId==="editor").length===1?"minimize":"activate");
+            }
+        }
+    }
+});
+test("a known workspace list never exposes dangling window membership", () => {
+    for (const backend of ["hyprland","niri"]) {
+        const ws = {id:backend+":1",index:1,name:"Work",output:"DP-1",active:true,focused:true};
+        const window = {...row,id:backend==="niri"?"niri:1":"0x1",...(backend==="niri"?{workspaceRef:"niri:99"}:{workspace:99})};
+        const value = {...base,backend,windows:[window],workspaces:[ws],capabilities:["window-list","workspace-list","window-move-workspace-ref"]};
+        const result = decode(value);
+        assert.equal(result.windows[0].workspaceRef,undefined);
+        assert.equal(result.workspaces.length,1);
+        assert.equal(context.canMoveToWorkspace(result.windows[0],result.workspaces,ws.id,result.capabilities),false);
+        if (backend==="hyprland") assert.equal(result.windows[0].workspace,99);
+        const known = decode({...value,windows:[{...window,...(backend==="niri"?{workspaceRef:ws.id}:{workspace:1})}]});
+        assert.equal(known.windows[0].workspaceRef,ws.id);
+    }
+});
+test("workspace move requires the source and destination in the live list", () => {
+    const caps=["window-move-workspace-ref"], source={workspaceRef:"niri:99"};
+    assert.equal(context.canMoveToWorkspace(source,[{id:"niri:1"}],"niri:1",caps),false);
+    assert.equal(context.canMoveToWorkspace(source,[{id:"niri:99"}],"niri:1",caps),false);
+    assert.equal(context.canMoveToWorkspace(source,[{id:"niri:99"},{id:"niri:1"}],"niri:1",caps),true);
+});
