@@ -55,10 +55,12 @@ function planWithLookup(p,s,lookup, captureSource = false) {
     const changes=[];
     for (const entry of p.entries) {
         const row=lookup(s.windows,entry.id), dest=lookup(s.workspaces,entry.workspaceRef);
-        if (!row || row.appId!==entry.appId || !lookup(s.workspaces,row.workspaceRef)
+        const source=row && lookup(s.workspaces,row.workspaceRef);
+        if (!row || row.appId!==entry.appId || !source
                 || !dest || dest.output!==entry.output) return null;
         if (row.workspaceRef!==entry.workspaceRef)
-            changes.push(captureSource ? Object.assign({},entry,{sourceWorkspaceRef:row.workspaceRef}) : entry);
+            changes.push(captureSource ? Object.assign({},entry,{sourceWorkspaceRef:row.workspaceRef,
+                sourceOutput:source.output}) : entry);
     }
     return changes;
 }
@@ -75,7 +77,8 @@ function restoreStep(entry,s) {
     const row=unique(s.windows,entry.id), dest=unique(s.workspaces,entry.workspaceRef);
     if (!row || row.appId!==entry.appId || !dest || dest.output!==entry.output) return "stale";
     if (row.workspaceRef===entry.workspaceRef) return "done";
-    return row.workspaceRef===entry.sourceWorkspaceRef && !!unique(s.workspaces,row.workspaceRef)
+    const source=unique(s.workspaces,row.workspaceRef);
+    return row.workspaceRef===entry.sourceWorkspaceRef && !!source && source.output===entry.sourceOutput
         ? "move" : "stale";
 }
 function observed(entry,s) {

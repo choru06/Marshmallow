@@ -129,8 +129,8 @@ test("restore queue freezes the original sources without changing saved checkpoi
     const changed={...first,workspaces:[...first.workspaces,third],
         windows:[{...a,workspaceRef:b.workspaceRef},{...b,workspaceRef:a.workspaceRef}]};
     const queue=logic.restoreQueue(p,changed);
-    assert.deepEqual(plain(queue),plain([{...p.entries[0],sourceWorkspaceRef:b.workspaceRef},
-        {...p.entries[1],sourceWorkspaceRef:a.workspaceRef}]));
+    assert.deepEqual(plain(queue),plain([{...p.entries[0],sourceWorkspaceRef:b.workspaceRef,sourceOutput:"DP-2"},
+        {...p.entries[1],sourceWorkspaceRef:a.workspaceRef,sourceOutput:"DP-1"}]));
     assert.equal(p.entries[0].sourceWorkspaceRef,undefined);
     assert.equal(logic.restoreStep(queue[0],changed),"move");
     const external={...changed,windows:[{...a,workspaceRef:third.id},changed.windows[1]]};
@@ -148,4 +148,15 @@ test("queued moves fail closed for ambiguous sources, targets and replaced windo
     assert.equal(logic.restoreStep(entry,{...changed,workspaces:[...changed.workspaces,changed.workspaces[0]]}),"stale");
     assert.equal(logic.restoreStep(entry,{...changed,windows:[{...changed.windows[0],appId:"other"},b]}),"stale");
     assert.equal(logic.restoreStep(entry,{...changed,workspaces:[{...first.workspaces[0],output:"DP-9"},first.workspaces[1]]}),"stale");
+});
+
+test("queued source output is frozen, while arrival at the destination is sufficient",()=>{
+    const p=logic.capture(first);
+    const third=ws("niri:3","DP-3");
+    const initial={...first,workspaces:[...first.workspaces,third],windows:[{...a,workspaceRef:third.id},b]};
+    const step=logic.restoreQueue(p,initial)[0];
+    assert.equal(step.sourceOutput,"DP-3");
+    const changed={...initial,workspaces:[...first.workspaces,ws(third.id,"DP-4")]};
+    assert.equal(logic.restoreStep(step,changed),"stale");
+    assert.equal(logic.restoreStep(step,{...changed,windows:[a,b]}),"done");
 });
