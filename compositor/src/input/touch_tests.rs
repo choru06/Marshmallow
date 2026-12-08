@@ -273,6 +273,30 @@ fn pending_up_is_framed_before_cancel_and_never_leaks_afterwards() {
 }
 
 #[test]
+fn host_focus_loss_cancels_touch_and_releases_slots_for_the_next_gesture() {
+    let mut server = TestServer::new();
+    let mut client = server.connect();
+    let window = server.window(&mut client, 800, 600);
+    completed_contacts(&mut server, &mut client, &window.surface);
+    server.state.recover_host_input(&[], &[], 25);
+    server.roundtrip(&mut client);
+    assert_last_samples_then_cancel(&client);
+    assert!(!server.state.touch_input.has_contacts());
+    assert!(!server.state.seat.get_touch().unwrap().is_grabbed());
+    client.data.touch_events.clear();
+    send(&mut server, InputEvent::TouchUp { event: sample(0, 0.0, 0.0, 26) });
+    send(&mut server, InputEvent::TouchUp { event: sample(1, 0.0, 0.0, 27) });
+    frame(&mut server);
+    server.roundtrip(&mut client);
+    assert!(client.data.touch_events.is_empty());
+    send(&mut server, InputEvent::TouchDown { event: sample(0, 100.0, 100.0, 28) });
+    frame(&mut server);
+    server.roundtrip(&mut client);
+    assert!(client.data.touch_events.iter().any(|event| matches!(event,
+        wl_touch::Event::Down { surface, id: 0, .. } if surface == &window.surface)));
+}
+
+#[test]
 fn window_destruction_cancels_touch_and_drains_until_device_cancel() {
     let mut server = TestServer::new();
     let mut client = server.connect();
