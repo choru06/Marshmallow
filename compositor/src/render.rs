@@ -56,8 +56,7 @@ pub struct Scene<'a> {
     /// Client cursor surface and the position of its top-left corner.
     pub cursor: Option<(&'a WlSurface, Point<i32, Logical>)>,
     pub dnd_icon: Option<(&'a WlSurface, Point<i32, Logical>)>,
-    pub snap_preview: Option<(Rectangle<i32, Logical>, &'a PreviewPaint)>,
-    pub assist_preview: Option<((Rectangle<i32, Logical>, &'a PreviewPaint), (Rectangle<i32, Logical>, &'a PreviewPaint))>,
+    pub previews: [Option<(Rectangle<i32, Logical>, &'a PreviewPaint)>; 2],
 }
 
 impl Scene<'_> {
@@ -266,12 +265,8 @@ where
     }
     elements.extend(layer_elements(renderer, output, Layer::Top, scale).into_iter().map(SceneElement::Surface));
     // Above normal windows, below shell overlays, top layers and fullscreen.
-    if let Some((rect, paint)) = scene.snap_preview {
+    for (rect, paint) in scene.previews.into_iter().flatten() {
         elements.extend(paint.elements::<R>(rect, scale));
-    }
-    if let Some(((source, source_paint), (target, target_paint))) = scene.assist_preview {
-        elements.extend(source_paint.elements::<R>(source, scale));
-        elements.extend(target_paint.elements::<R>(target, scale));
     }
     for window in scene.windows.iter().rev() {
         if Some(*window) != scene.fullscreen {
