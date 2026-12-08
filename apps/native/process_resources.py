@@ -22,14 +22,20 @@ def _read(path, limit):
         return None
 
 
-def parse_cpu(text):
-    fields = (text or '').split()
-    if not 5 <= len(fields) <= 11 or fields[0] != 'cpu':
+def _parse_cpu_fields(fields):
+    # Linux counters are ASCII decimal, including leading zeroes. Check all
+    # fields (even guest counters) before excluding guest time from the result.
+    if not 5 <= len(fields) <= 11:
         return None
-    if any(not re.fullmatch(r'[0-9]{1,20}', v) for v in fields[1:]):
+    if any(len(v) > 20 or not v.isascii() or not v.isdecimal() for v in fields[1:]):
         return None
     values = tuple(map(int, fields[1:9]))
     return values + (0,) * (8 - len(values))
+
+
+def parse_cpu(text):
+    fields = (text or '').split()
+    return _parse_cpu_fields(fields) if fields and fields[0] == 'cpu' else None
 
 
 def read_cpu(root=Path('/proc')):
@@ -53,7 +59,7 @@ def read_cpu_rows(root=Path('/proc')):
         if len(result) >= 257:
             break
         key = fields[0]
-        values = parse_cpu('cpu ' + ' '.join(fields[1:]))
+        values = _parse_cpu_fields(fields)
         if key in result or values is None:
             return {}
         result[key] = values
