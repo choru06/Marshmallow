@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 from apps.compat.catalog import Catalog
 from apps.compat.core import make_plan
+from apps.compat.experience import History
 from apps.native.compat_center import add_app, prepare_app, catalog_payload, run_catalog_approved
 
 
@@ -47,14 +48,48 @@ class CompatCenterTests(unittest.TestCase):
         app = add_app(self.store, "App", "java", str(self.file("app.jar")), "")
         plan = prepare_app(self.store, app["id"])
         payload = catalog_payload(app["id"], plan)
-        with patch("apps.native.compat_center.execute", return_value=8) as run:
+        with patch("apps.native.compat_center.execute", return_value=8) as run, patch(
+                "apps.compat.experience.os.geteuid", return_value=1000):
             self.assertEqual(run_catalog_approved(payload, self.store), 8)
             self.assertEqual(run.call_args.args[0], plan)
+            rows = History(self.store).view(app["id"])["runs"]
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]["returncode"], 8)
+            self.assertEqual(rows[0]["verdict"], "untested")
             run.reset_mock()
             self.engine.write_bytes(b"changed")
             with self.assertRaises(ValueError):
                 run_catalog_approved(payload, self.store)
             run.assert_not_called()
+            self.assertEqual(len(History(self.store).view(app["id"])["runs"]), 1)
+            self.store.remove(app["id"])
+            self.assertFalse((self.store.root / ".experience" / (app["id"] + ".json")).exists())
+
+    def test_profile_approval_binds_arguments_cwd_and_registry(self):
+        target = self.file("app.jar")
+        work = self.root / "work"
+        work.mkdir()
+        profile = {"args": ["--flag", "space value", ""], "cwd": str(work), "venv": None}
+        app = add_app(self.store, "App", "java", str(target), "", profile=profile)
+        plan = prepare_app(self.store, app["id"])
+        payload = catalog_payload(app["id"], plan)
+        with patch("apps.native.compat_center.execute", return_value=0) as run, patch(
+                "os.geteuid", return_value=1000):
+            self.assertEqual(run_catalog_approved(payload, self.store), 0)
+            run.assert_called_once_with(plan)
+            run.reset_mock()
+            for key, value in (("arguments", ["--other"]), ("cwd", str(self.root)), ("python_venv", str(self.root))):
+                tampered = json.loads(payload)
+                tampered["plan"][key] = value
+                with self.assertRaises(ValueError):
+                    run_catalog_approved(json.dumps(tampered), self.store)
+            changed = dict(profile, args=["new"])
+            review = self.store.preview_repair(app["id"], "java", str(target), profile=changed)
+            self.store.apply_repair(app["id"], "java", str(target), profile=changed, digest=review["digest"])
+            with self.assertRaises(ValueError):
+                run_catalog_approved(payload, self.store)
+            run.assert_not_called()
+            self.assertFalse(History(self.store).view(app["id"])["runs"][0]["current_plan"])
 
     def test_tampered_argv_and_removed_record_rejected(self):
         target = self.file("app.jar")

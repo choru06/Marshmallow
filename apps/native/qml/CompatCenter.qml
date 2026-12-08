@@ -9,6 +9,13 @@ MallowWindow {
     width: 680
     height: 720
     readonly property bool hasPlan: !!host.plan.engine
+    readonly property var audit: host.auditInfo || ({})
+    readonly property var auditRows: {
+        const rows = {}
+        for (const row of (audit.apps || []))
+            rows[row.id] = row.status
+        return rows
+    }
     Component.onCompleted: host.refresh()
     onClosing: host.closeCenter()
 
@@ -83,6 +90,32 @@ MallowWindow {
                     vmDialog.open()
             }
         }
+        RowLayout {
+            Layout.fillWidth: true
+            MallowButton {
+                objectName: "compatAudit"
+                theme: root.theme
+                Layout.fillWidth: true
+                enabled: !root.host.busy && !root.hasPlan
+                text: qsTr("등록 상태 점검")
+                onClicked: root.host.auditRegistrations()
+            }
+            CheckBox {
+                id: repairOnly
+                enabled: !!root.audit.counts
+                text: qsTr("복구 필요만")
+                onEnabledChanged: if (!enabled) checked = false
+            }
+        }
+        MallowLabel {
+            objectName: "compatAuditSummary"
+            theme: root.theme
+            Layout.fillWidth: true
+            visible: !!root.audit.counts
+            text: root.audit.counts ? qsTr("등록 일치 %1 · 복구 필요 %2 · 읽기 오류 %3 (점검 시점)")
+                .arg(root.audit.counts.matched).arg(root.audit.counts["needs-repair"]).arg(root.audit.counts.invalid) : ""
+            wrapMode: Text.Wrap
+        }
         ListView {
             id: listing
             Layout.fillWidth: true
@@ -90,7 +123,8 @@ MallowWindow {
             clip: true
             spacing: 8
             model: root.host.apps.filter(row => (row.name + " " + row.engine)
-                .toLocaleLowerCase().includes(search.text.toLocaleLowerCase()))
+                .toLocaleLowerCase().includes(search.text.toLocaleLowerCase())
+                && (!repairOnly.checked || root.auditRows[row.id] === "needs-repair"))
             delegate: MallowCard {
                 id: card
                 required property var modelData
@@ -113,6 +147,30 @@ MallowWindow {
                         theme: root.theme
                         Layout.fillWidth: true
                         text: card.modelData.engine
+                            + (root.auditRows[card.modelData.id] === "needs-repair" ? qsTr(" · 복구 필요")
+                            : root.auditRows[card.modelData.id] === "matched" ? qsTr(" · 등록 정보 일치") : "")
+                    }
+                    MallowButton {
+                        objectName: "compatRepair" + card.index
+                        theme: root.theme
+                        Layout.fillWidth: true
+                        text: qsTr("등록 복구 / 실행 경로 변경")
+                        enabled: !root.host.busy && !root.host.running && !root.hasPlan
+                        onClicked: {
+                            if (root.host.openRepair(card.modelData.id))
+                                repairDialog.open()
+                        }
+                    }
+                    MallowButton {
+                        objectName: "compatDiagnostic" + card.index
+                        theme: root.theme
+                        Layout.fillWidth: true
+                        text: qsTr("호환성 및 의존성 진단")
+                        enabled: !root.host.busy && !root.hasPlan
+                        onClicked: {
+                            if (root.host.diagnoseApp(card.modelData.id))
+                                diagnosticDialog.open()
+                        }
                     }
                     MallowButton {
                         objectName: "compatMenu" + card.index
@@ -198,6 +256,18 @@ MallowWindow {
         theme: root.theme
         host: root.host
     }
+    CompatRepairDialog {
+        id: repairDialog
+        parent: Overlay.overlay
+        theme: root.theme
+        host: root.host
+    }
+    CompatDiagnosticDialog {
+        id: diagnosticDialog
+        parent: Overlay.overlay
+        theme: root.theme
+        host: root.host
+    }
     CompatSetupDialog {
         id: setupDialog
         parent: Overlay.overlay
@@ -221,20 +291,25 @@ MallowWindow {
         confirmationVisible: nameField.text.trim().length > 0 && targetField.text.length > 0
             && engineBox.currentIndex >= 0 && (!needsPrefix || prefixField.text.length > 0)
             && !nameField.inputMethodComposing && !targetField.inputMethodComposing
-            && !prefixField.inputMethodComposing && !root.host.busy
+            && !prefixField.inputMethodComposing && !sysrootField.inputMethodComposing && !root.host.busy
+            && profileFields.valid
         readonly property var engine: engineBox.currentIndex >= 0
             ? root.host.engines[engineBox.currentIndex] : null
         readonly property bool needsPrefix: !!engine && engine.prefix
+        readonly property bool supportsSysroot: !!engine && engine.supports_sysroot
         onOpened: {
             nameField.text = ""
             targetField.text = ""
             prefixField.text = ""
+            sysrootField.text = ""
+            profileFields.reset(null)
             engineBox.currentIndex = -1
         }
         onAccepted: {
             if (engine)
                 root.host.registerApp(nameField.text, engine.id, targetField.text,
-                                      needsPrefix ? prefixField.text : "")
+                                      needsPrefix ? prefixField.text : "",
+                                      supportsSysroot ? sysrootField.text : "", profileFields.profileJson)
         }
         contentItem: ScrollView {
             id: addScroll
@@ -289,6 +364,26 @@ MallowWindow {
                     Accessible.name: placeholderText
                     maximumLength: 4096
                 }
+                MallowField {
+                    id: sysrootField
+                    objectName: "compatGuestSysroot"
+                    theme: root.theme
+                    Layout.fillWidth: true
+                    visible: addDialog.supportsSysroot
+                    placeholderText: qsTr("QEMU 게스트 sysroot 절대 경로 (선택)")
+                    Accessible.name: placeholderText
+                    maximumLength: 4096
+                }
+                CompatLaunchProfileFields {
+                    id: profileFields
+                    objectPrefix: "compatAddProfile"
+                    theme: root.theme
+                    Layout.fillWidth: true
+                    supported: !!addDialog.engine && addDialog.engine.supports_profile
+                    python: !!addDialog.engine && addDialog.engine.id === "python"
+                    enabled: !root.host.busy
+                    visible: supported
+                }
             }
         }
     }
@@ -319,12 +414,23 @@ MallowWindow {
                     theme: root.theme
                     Layout.fillWidth: true
                     text: (root.host.plan.argv || []).map(arg => JSON.stringify(arg)).join("\n")
+                    textFormat: Text.PlainText
                     wrapMode: Text.WrapAnywhere
                 }
                 MallowLabel {
                     theme: root.theme
                     Layout.fillWidth: true
                     text: JSON.stringify(root.host.plan.environment || ({}), null, 2)
+                    textFormat: Text.PlainText
+                    wrapMode: Text.WrapAnywhere
+                }
+                MallowLabel {
+                    theme: root.theme
+                    Layout.fillWidth: true
+                    visible: !!root.host.plan.cwd || !!root.host.plan.python_venv
+                    text: qsTr("작업 폴더: %1\nPython 가상환경: %2").arg(root.host.plan.cwd || qsTr("기본"))
+                        .arg(root.host.plan.python_venv || qsTr("기본"))
+                    textFormat: Text.PlainText
                     wrapMode: Text.WrapAnywhere
                 }
                 MallowLabel {
