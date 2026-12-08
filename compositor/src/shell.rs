@@ -25,14 +25,14 @@ use smithay::{
 use tracing::debug;
 
 use crate::{
-    config::Action,
+    config::{Action, AppWindowAction},
     state::State,
     wm::{
         focus::{choose_focus, directional_focus, FocusDirection, FocusInputs, FocusTarget, Interactivity, LayerCandidate, LayerLevel},
         geometry::{drag_snap_target, drag_zone_target, fit_size, floating_anchor_origin, keep_reachable, place_new_window, smart_dialog_origin, smart_place_new_window, snap_rect, FloatingAnchor, PlacementMemory, SizeLimits, SnapSide, SMART_PLACEMENT_LIMIT},
         keyboard_geometry::{nudge, preset_geometry},
         batch_layout::{assign_zones, BatchLayout, MAX_BATCH_WINDOWS},
-        stack::DesktopChange,
+        stack::{DesktopChange, WorkspaceTarget},
     },
 };
 
@@ -376,6 +376,14 @@ impl State {
         if !self.stack.switch_workspace(workspace) {
             return false;
         }
+        self.finish_workspace_switch(workspace, old);
+        true
+    }
+
+    /// Commit one visible-set change after the stack transaction is complete.
+    /// Move-and-follow passes the pre-move snapshot so no intermediate source
+    /// focus or membership notification is emitted.
+    fn finish_workspace_switch(&mut self, workspace: u8, old: Vec<Window>) {
         self.clear_drag_snap();
         for window in old {
             self.hide_workspace_window(&window);
@@ -392,7 +400,39 @@ impl State {
         self.update_focus();
         self.refresh_workspace_pointer();
         debug!(workspace, "workspace switched");
-        true
+    }
+
+    /// New navigation actions share eligibility between key filtering and
+    /// execution. Existing workspace shortcuts retain their behavior.
+    pub(crate) fn workspace_navigation_target(&self, target: WorkspaceTarget, follow: bool) -> Option<u8> {
+        if !self.can_toggle_desktop() || self.seat.keyboard_shortcuts_inhibited()
+            || self.overview.is_some()
+            || matches!(self.focus.as_ref(), Some(FocusTarget::Layer(_) | FocusTarget::Lock(_)))
+        {
+            return None;
+        }
+        if follow && !self.focused_window().is_some_and(|window| self.stack.is_visible(&window)) {
+            return None;
+        }
+        self.stack.resolve_workspace(target)
+    }
+
+    pub(crate) fn navigate_workspace(&mut self, target: WorkspaceTarget, follow: bool) {
+        let Some(workspace) = self.workspace_navigation_target(target, follow) else { return; };
+        if !follow {
+            self.switch_workspace(workspace);
+            return;
+        }
+        let Some(window) = self.focused_window() else { return; };
+        let old: Vec<_> = self.stack.visible_bottom_to_top().cloned().collect();
+        if !self.stack.move_visible_to_workspace(&window, workspace) {
+            return;
+        }
+        // The resolver and move policy both guarantee a different valid
+        // workspace. No external event can interleave these stack mutations.
+        self.stack.switch_workspace(workspace);
+        self.finish_workspace_switch(workspace, old);
+        self.refresh_membership_subscribers();
     }
 
     pub fn move_focused_to_workspace(&mut self, workspace: u8) {
@@ -469,6 +509,88 @@ impl State {
             self.activate_window(&target);
             self.refresh_workspace_pointer();
         }
+    }
+
+    /// Collect targets from live xdg app IDs on the current workspace.
+    /// App IDs are client-supplied grouping labels, never security identities.
+    /// Empty IDs deliberately do not form a group.
+    fn app_window_targets(&self, action: AppWindowAction) -> Option<(Window, Vec<Window>)> {
+        if !self.can_toggle_desktop() || self.seat.keyboard_shortcuts_inhibited() || self.overview.is_some() {
+            return None;
+        }
+        let anchor = self.focused_window()?;
+        if !self.stack.is_visible(&anchor) {
+            return None;
+        }
+        let (_, app_id) = title_and_app_id(&anchor);
+        if app_id.is_empty() {
+            return None;
+        }
+        let same = |window: &Window| title_and_app_id(window).1 == app_id;
+        let targets: Vec<Window> = match action {
+            AppWindowAction::Cycle { .. } => {
+                let windows: Vec<_> = self.stack.visible_bottom_to_top().filter(|w| same(w)).cloned().collect();
+                if windows.len() < 2 { return None; }
+                windows
+            }
+            AppWindowAction::SwitchOther => self.stack.visible_bottom_to_top().rev()
+                .find(|w| {
+                    let (_, candidate) = title_and_app_id(w);
+                    !candidate.is_empty() && candidate != app_id
+                }).cloned().into_iter().collect(),
+            AppWindowAction::MinimizePeers => self.stack.visible_bottom_to_top()
+                .filter(|w| *w != &anchor && same(w)).cloned().collect(),
+            AppWindowAction::RestoreRecent => self.stack.minimized_recent_first()
+                .find(|w| same(w)).cloned().into_iter().collect(),
+            AppWindowAction::RestoreAll => self.stack.minimized_recent_first()
+                .filter(|w| same(w)).cloned().collect(),
+        };
+        (!targets.is_empty()).then_some((anchor, targets))
+    }
+
+    pub(crate) fn can_app_window_action(&self, action: AppWindowAction) -> bool {
+        self.app_window_targets(action).is_some()
+    }
+
+    pub(crate) fn app_window_action(&mut self, action: AppWindowAction) {
+        let Some((anchor, targets)) = self.app_window_targets(action) else { return; };
+        self.clear_snap_assist();
+        match action {
+            AppWindowAction::Cycle { reverse } => {
+                if self.stack.cycle_visible_matching(reverse, |window| targets.contains(window)) {
+                    self.sync_space();
+                    self.update_focus();
+                }
+            }
+            AppWindowAction::SwitchOther => self.activate_window(&targets[0]),
+            AppWindowAction::MinimizePeers => {
+                for window in &targets {
+                    self.clear_drag_snap_for(window);
+                    if self.stack.minimize(window) {
+                        self.hide_workspace_window(window);
+                    }
+                }
+                self.needs_redraw = true;
+                self.update_focus();
+            }
+            AppWindowAction::RestoreRecent => self.restore(&targets[0]),
+            AppWindowAction::RestoreAll => {
+                let usable = self.usable_area();
+                // Restore least recent first, and keep the original active
+                // window on top. No intermediate keyboard focus changes.
+                for window in targets.into_iter().rev() {
+                    if self.stack.restore(&window) {
+                        let location = with_extra(&window, |extra| extra.minimized_at.take())
+                            .unwrap_or_else(|| place_new_window(usable, window.geometry().size, &[]));
+                        self.space.map_element(window, location, false);
+                    }
+                }
+                self.stack.raise(&anchor);
+                self.refit_windows();
+                self.update_focus();
+            }
+        }
+        self.refresh_workspace_pointer();
     }
 
     /// Re-evaluates the focus policy and applies the result if it changed.
@@ -1049,6 +1171,45 @@ impl State {
         self.update_focus();
     }
 
+    /// Focus isolation is a reversible local window batch, not a modal input
+    /// grab. Refuse it while a layer, lock, overview or client grab owns input.
+    pub(crate) fn can_toggle_focus_isolation(&self) -> bool {
+        self.can_toggle_desktop() && !self.seat.keyboard_shortcuts_inhibited()
+            && self.overview.is_none()
+            && !matches!(self.focus.as_ref(), Some(FocusTarget::Layer(_) | FocusTarget::Lock(_)))
+            && self.stack.can_toggle_isolation(self.focused_window().as_ref())
+    }
+
+    pub(crate) fn toggle_focus_isolation(&mut self) {
+        if !self.can_toggle_focus_isolation() {
+            return;
+        }
+        let keep = self.focused_window();
+        self.clear_snap_assist();
+        self.clear_drag_snap();
+        match self.stack.toggle_isolation(keep.as_ref()) {
+            DesktopChange::Hidden(windows) => {
+                for window in windows {
+                    self.hide_workspace_window(&window);
+                }
+                self.needs_redraw = true;
+            }
+            DesktopChange::Restored(windows) => {
+                let usable = self.usable_area();
+                for window in windows {
+                    let location = with_extra(&window, |extra| extra.minimized_at.take())
+                        .unwrap_or_else(|| place_new_window(usable, window.geometry().size, &[]));
+                    self.space.map_element(window, location, false);
+                }
+                // Refit only after the entire batch is back; the stack still
+                // determines stacking and focus, not the remapping order.
+                self.refit_windows();
+            }
+        }
+        self.update_focus();
+        self.refresh_workspace_pointer();
+    }
+
     pub fn minimize(&mut self, window: &Window) {
         self.clear_drag_snap_for(window);
         if !self.stack.minimize(window) {
@@ -1170,3 +1331,12 @@ mod keyboard_geometry_tests;
 
 #[cfg(test)]
 mod batch_layout_tests;
+
+#[cfg(test)]
+mod workspace_navigation_tests;
+
+#[cfg(test)]
+mod app_window_tests;
+
+#[cfg(test)]
+mod focus_isolation_tests;
