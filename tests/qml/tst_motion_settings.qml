@@ -1289,6 +1289,40 @@ Item {
             verify(preview.visible);
             verify(before.x + preview.width <= part("motionSettingsScroll").x);
         }
+        function test_compact_preview_is_created_only_when_opened_and_retained() {
+            root.width = 320;
+            root.height = 400;
+            const fresh = createTemporaryObject(studioComponent, root, {theme: config});
+            verify(fresh !== null);
+            compare(fresh.wideLayout, false);
+            const loader = findChild(fresh, "motionPreviewLoader");
+            verify(loader !== null);
+            compare(loader.active, false);
+            compare(loader.item, null);
+            compare(findChild(fresh, "motionPreview"), null);
+            fresh.showPreview();
+            tryVerify(() => loader.item !== null);
+            const sample = loader.item;
+            compare(sample.objectName, "motionPreview");
+            sample.mode = "press";
+            fresh.returnToAdjustments();
+            compare(loader.item, sample);
+            compare(sample.visible, false);
+            fresh.showPreview();
+            compare(loader.item, sample);
+            compare(sample.mode, "press");
+            tryCompare(sample, "visible", true);
+        }
+
+        function test_fresh_wide_layout_loads_preview_without_a_request() {
+            const loader = findChild(studio, "motionPreviewLoader");
+            verify(loader !== null);
+            compare(studio.wideLayout, true);
+            verify(loader.active);
+            tryVerify(() => loader.item !== null);
+            compare(loader.item.objectName, "motionPreview");
+        }
+
         function test_compact_preview_returns_to_the_exact_adjustment_position() {
             root.width = 272;
             root.height = 300;

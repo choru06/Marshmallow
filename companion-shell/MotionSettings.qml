@@ -69,7 +69,10 @@ Item {
             compactPreviewOpen = true;
             previewScroll.contentY = 0;
         }
-        Qt.callLater(() => preview.replay());
+        Qt.callLater(() => {
+            if (previewLoader.item && (studio.wideLayout || studio.compactPreviewOpen))
+                previewLoader.item.replay();
+        });
     }
     function returnToAdjustments() {
         compactPreviewOpen = false;
@@ -491,12 +494,21 @@ Item {
                 width: previewScroll.width
                 spacing: 16
                 RecipeHeading {}
-                MotionPreview {
-                    id: preview
-                    objectName: "motionPreview"
-                    theme: studio.theme
-                    compact: previewScroll.height < 540
+                Loader {
+                    id: previewLoader
+                    objectName: "motionPreviewLoader"
+                    // On compact screens the adjustment page is initially
+                    // shown. Keep an opened preview alive to retain its mode
+                    // and comparison state when returning to adjustments.
+                    property bool retained: false
+                    active: studio.wideLayout || studio.compactPreviewOpen || retained
+                    onLoaded: retained = true
                     Layout.fillWidth: true
+                    sourceComponent: MotionPreview {
+                        objectName: "motionPreview"
+                        theme: studio.theme
+                        compact: previewScroll.height < 540
+                    }
                 }
             }
         }
