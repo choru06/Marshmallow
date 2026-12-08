@@ -267,6 +267,49 @@ Item {
             fresh.visible = false;
             verify(routing.snapshot === null);
         }
+        function test_network_connectivity_requires_explicit_action_and_discards_stale_reply() {
+            scene.standaloneMode = true;
+            scene.device = null;
+            const fresh = createTemporaryObject(freshControlsFactory, root, {width: 300});
+            verify(fresh !== null);
+            const card = findChild(fresh, "networkInfoCard");
+            const check = findChild(card, "networkConnectivityCard");
+            const request = findChild(check, "networkConnectivityRequest");
+            const worker = findChild(request, "bridgeWorker");
+            const button = findChild(check, "networkConnectivityStart");
+            fresh.networkInfoExpanded = true;
+            verify(!request.running);
+            verify(check.snapshot === null);
+            tryVerify(() => button.visible && button.enabled);
+            verify(button.width >= 48 && button.height >= 48);
+            verify(fresh.focusControl(button.objectName));
+            keyClick(Qt.Key_Return);
+            tryVerify(() => request.running);
+            compare(worker.command.slice(-1), ["network-connectivity-check"]);
+            verify(!button.enabled);
+            function reply(value) {
+                worker.stdout.text = JSON.stringify({ok: true, value: value});
+                worker.stdout.streamFinished();
+                worker.running = false;
+                worker.exited(0, 0);
+            }
+            fresh.networkInfoExpanded = false;
+            fresh.networkInfoExpanded = true;
+            reply({connectivity: "full", resolution: "resolved"});
+            tryVerify(() => !request.running);
+            verify(check.snapshot === null);
+            verify(check.startCheck());
+            reply({connectivity: "portal", resolution: "unresolved"});
+            tryVerify(() => check.snapshot !== null);
+            compare(findChild(check, "networkConnectivityStatus").text, "인터넷 검사 · 로그인 필요");
+            compare(findChild(check, "networkResolutionStatus").text, "이름 해석 · 확인 실패");
+            verify(check.validatedSnapshot({connectivity: "invented", resolution: "resolved"}) === null);
+            check.reset();
+            verify(check.snapshot === null);
+            verify(!request.running);
+            fresh.visible = false;
+            verify(!check.startCheck());
+        }
         function test_recent_folder_favorite_uses_existing_writer_and_keeps_list_open() {
             tryCompare(config,"settingsLoaded",true);
             const store = findChild(config,"settingsStore");
