@@ -128,6 +128,48 @@ class NearbyWifiTests(unittest.TestCase):
             ["nmcli", "connection", "up", "uuid", NEW, "ap", A], wifi.scan_command(False),
             wifi.PROFILES + ["--active"]])
 
+    def test_external_profile_created_during_activation_is_untouched(self):
+        concurrent = "f0000000-1111-4222-8333-444455556666"
+        saved = {SAVED: ("Office", True)}
+        modified = []
+        connected = False
+
+        def run(args, *, timeout):
+            nonlocal connected
+            if args[-1] == "radio":
+                return "enabled:enabled"
+            if args == wifi.scan_command(False):
+                return row(active=connected)
+            if args[1:3] == ["connection", "add"]:
+                profile_id = args[args.index("connection.uuid") + 1]
+                name = args[args.index("ssid") + 1]
+                auto = args[args.index("connection.autoconnect") + 1] == "yes"
+                saved[profile_id] = (name, auto)
+                return ""
+            if args[1:3] == ["connection", "up"]:
+                self.assertEqual(args, ["nmcli", "connection", "up", "uuid", NEW, "ap", A])
+                connected = True
+                saved[concurrent] = ("Other app", True)
+                return ""
+            if args[1:3] == ["connection", "modify"]:
+                profile_id = args[4]
+                modified.append(profile_id)
+                saved[profile_id] = (saved[profile_id][0], False)
+                return ""
+            if args[1:3] == ["-g", "connection.autoconnect"]:
+                return "yes\n" if saved[args[-1]][1] else "no\n"
+            if "UUID,TYPE,NAME" in args:
+                selected = {NEW: saved[NEW]} if "--active" in args else saved
+                return profiles(*[(key, value[0]) for key, value in selected.items()])
+            self.fail("Unexpected command: " + repr(args))
+
+        with patch("uuid.uuid4", return_value=NEW):
+            wifi.join_open(run, A, "Cafe")
+        self.assertEqual(saved[concurrent], ("Other app", True))
+        self.assertEqual(saved[SAVED], ("Office", True))
+        self.assertEqual(saved[NEW], ("Cafe", False))
+        self.assertEqual(modified, [])
+
     def test_existing_same_name_refuses_new_profile(self):
         run = Mock(side_effect=["enabled:enabled", row(), profiles((SAVED, "Cafe"))])
         with self.assertRaises(wifi.WifiError) as caught:
