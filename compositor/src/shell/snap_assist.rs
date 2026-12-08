@@ -2,7 +2,9 @@
 //! Seat and window lifecycle for explicitly accepted snap suggestions.
 
 use smithay::{
-    desktop::Window, reexports::wayland_server::Resource,
+    desktop::Window,
+    reexports::wayland_server::Resource,
+    utils::{Logical, Point},
     wayland::keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitorSeat,
 };
 
@@ -10,11 +12,11 @@ use crate::{
     state::State,
     wm::{
         geometry::{snap_rect, SizeLimits, SnapSide},
-        snap_assist::{self, Candidate, Rect, Suggestion},
+        snap_assist::{self, Candidate, Card, Rect, Suggestion},
     },
 };
 
-use super::{window_size_limits, with_extra};
+use super::{window_size_limits, with_extra, Hit};
 
 #[derive(PartialEq, Eq)]
 struct Anchor {
@@ -27,10 +29,13 @@ struct Anchor {
 pub(crate) struct SnapAssist {
     anchor: Anchor,
     selected: Suggestion<Window>,
+    cards: Vec<Card<Window>>,
 }
 
 impl State {
     pub(crate) fn clear_snap_assist(&mut self) {
+        self.assist_pointer.cancel();
+        self.assist_touch.cancel();
         if self.snap_assist.take().is_some() {
             self.needs_redraw = true;
         }
@@ -38,7 +43,12 @@ impl State {
 
     pub(super) fn clear_snap_assist_for(&mut self, window: &Window) {
         if self.snap_assist.as_ref().is_some_and(|session| {
-            &session.anchor.window == window || &session.selected.window == window
+            &session.anchor.window == window
+                || &session.selected.window == window
+                || session
+                    .cards
+                    .iter()
+                    .any(|card| &card.choice.window == window)
         }) {
             self.clear_snap_assist();
         }
@@ -49,6 +59,11 @@ impl State {
             || self.seat.keyboard_shortcuts_inhibited()
             || self.drag_snap.is_some()
             || self.top_fullscreen_window().is_some()
+            || self.touch_input.has_contacts()
+            || self
+                .seat
+                .get_touch()
+                .is_some_and(|touch| touch.is_grabbed())
         {
             return None;
         }
@@ -124,10 +139,15 @@ impl State {
                     .position(|choice| choice == &session.selected)
             });
         let index = previous.map_or(0, |index| (index + 1) % choices.len());
-        self.snap_assist = choices
-            .into_iter()
-            .nth(index)
-            .map(|selected| SnapAssist { anchor, selected });
+        self.assist_pointer.cancel();
+        self.assist_touch.cancel();
+        let selected = choices[index].clone();
+        let cards = snap_assist::cards(&choices, &selected);
+        self.snap_assist = Some(SnapAssist {
+            anchor,
+            selected,
+            cards,
+        });
         self.needs_redraw = true;
     }
 
@@ -138,7 +158,6 @@ impl State {
             return None;
         }
         let selected = &session.selected;
-        let candidate = self.assist_candidate(&selected.window, anchor.usable)?;
         // A live editor profile can remove an offered zone without moving the anchor.
         let target_exists = match selected.side {
             SnapSide::Zone(zone) => self
@@ -149,15 +168,31 @@ impl State {
             _ => true,
         };
         if !target_exists
-            || candidate.source != selected.source
-            || snap_rect(anchor.usable, selected.side, candidate.limits) != Some(selected.target)
             || self
                 .assist_occupied(anchor.usable)
                 .any(|rect| snap_assist::overlaps(selected.target, rect))
         {
             return None;
         }
-        Some(session)
+        // Cards on the active page all share this destination. Check the
+        // selected window even if the target is too small to show cards.
+        let valid = std::iter::once(selected)
+            .chain(
+                session
+                    .cards
+                    .iter()
+                    .filter(|card| !card.selected)
+                    .map(|card| &card.choice),
+            )
+            .all(|choice| {
+                self.assist_candidate(&choice.window, anchor.usable)
+                    .is_some_and(|candidate| {
+                        candidate.source == choice.source
+                            && snap_rect(anchor.usable, choice.side, candidate.limits)
+                                == Some(choice.target)
+                    })
+            });
+        valid.then_some(session)
     }
 
     pub(crate) fn validate_snap_assist(&mut self) {
@@ -166,16 +201,56 @@ impl State {
         }
     }
 
-    /// Source and destination overlays are purely visual; no input is grabbed.
+    #[cfg(test)]
     pub(crate) fn snap_assist_preview(&self) -> Option<(Rect, Rect)> {
-        let selected = &self.valid_snap_assist()?.selected;
-        Some((selected.source, selected.target))
+        self.snap_assist_scene()
+            .map(|(source, target, _)| (source, target))
+    }
+
+    pub(crate) fn snap_assist_scene(&self) -> Option<(Rect, Rect, &[Card<Window>])> {
+        let session = self.valid_snap_assist()?;
+        Some((
+            session.selected.source,
+            session.selected.target,
+            &session.cards,
+        ))
+    }
+
+    /// Shell layers sit above the chooser in both rendering and hit testing.
+    pub(crate) fn assist_card_at(&self, point: Point<f64, Logical>) -> Option<Card<Window>> {
+        let card = self
+            .valid_snap_assist()?
+            .cards
+            .iter()
+            .find(|card| snap_assist::contains(card.rect, point))?;
+        if self
+            .hit_test(point)
+            .is_some_and(|(hit, _, _)| matches!(hit, Hit::Layer(_) | Hit::Lock))
+        {
+            return None;
+        }
+        Some(card.clone())
+    }
+
+    pub(crate) fn accept_assist_card(&mut self, card: Card<Window>) {
+        let selected = self.valid_snap_assist().and_then(|session| {
+            session
+                .cards
+                .iter()
+                .find(|current| **current == card)
+                .map(|current| current.choice.clone())
+        });
+        self.accept_assist_choice(selected);
     }
 
     pub(crate) fn accept_snap_assist(&mut self) {
         let selected = self
             .valid_snap_assist()
             .map(|session| session.selected.clone());
+        self.accept_assist_choice(selected);
+    }
+
+    fn accept_assist_choice(&mut self, selected: Option<Suggestion<Window>>) {
         self.clear_snap_assist();
         let Some(selected) = selected else {
             return;

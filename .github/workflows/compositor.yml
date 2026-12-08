@@ -34,6 +34,9 @@ jobs:
       - run: cargo test --locked --manifest-path compositor/Cargo.toml
       - name: Verify keyboard recovery on nested focus loss
         run: bash compositor/tests/winit-focus.sh compositor/target/debug/marshmallow-compositor
+      - name: Verify Snap Assist cards and nested pointer input
+        timeout-minutes: 2
+        run: bash compositor/tests/winit-snap-cards.sh compositor/target/debug/marshmallow-compositor
       - name: Verify nested window placement
         timeout-minutes: 2
         run: >-

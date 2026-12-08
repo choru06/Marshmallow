@@ -78,6 +78,8 @@ fn keyboard_snap_assist_requires_fresh_consent() {
     let offer = capture(&mut server);
     assert_eq!(pixel(&offer, 202, 160), [255, 184, 51, 255]);
     assert_eq!(pixel(&offer, 402, 80), [255, 255, 255, 255]);
+    assert!(pixel(&offer, 500, 300)[0] > 200, "white client buffer is visible inside the card");
+    assert!(pixel(&offer, 500, 100)[0] < 90, "the rest of the card has a dark backing");
     shortcut(&mut server, 30, true);
     assert_eq!(
         server.state.snap_assist_preview().unwrap().0.loc,

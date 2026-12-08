@@ -247,7 +247,10 @@ impl State {
         let Some(pointer) = self.seat.get_pointer() else {
             return;
         };
-        let under = self.hit_test(location).map(|(_, surface, loc)| (surface, loc));
+        if self.assist_pointer.active() { self.assist_pointer.motion(location); }
+        let under = if self.assist_pointer.active() || (!pointer.is_grabbed() && self.assist_card_at(location).is_some()) {
+            None
+        } else { self.hit_test(location).map(|(_, surface, loc)| (surface, loc)) };
         pointer.motion(
             self,
             under,
@@ -264,10 +267,40 @@ impl State {
     }
 
     fn on_pointer_button(&mut self, button: u32, button_state: ButtonState, time: u32) {
-        if button_state == ButtonState::Pressed { self.clear_snap_assist(); }
         let Some(pointer) = self.seat.get_pointer() else {
             return;
         };
+        if self.assist_pointer.forget_orphan(button) && button_state == ButtonState::Released { return; }
+        if self.assist_pointer.active() {
+            if button_state == ButtonState::Pressed { self.assist_pointer.extra(button); }
+            else {
+                let location = pointer.current_location();
+                self.assist_pointer.motion(location);
+                if let Some(card) = self.assist_pointer.release(button) {
+                    if self.assist_card_at(location).as_ref() == Some(&card) { self.accept_assist_card(card); }
+                }
+                if !self.assist_pointer.active() { self.refresh_workspace_pointer(); }
+            }
+            return;
+        }
+        if button_state == ButtonState::Pressed {
+            let modified = self.seat.get_keyboard().is_some_and(|keyboard| {
+                let mods = keyboard.modifier_state();
+                mods.logo || mods.ctrl || mods.alt || mods.shift
+            });
+            if button == BTN_LEFT && !modified && !pointer.is_grabbed() && !self.assist_touch.active()
+                && !self.touch_input.has_contacts() {
+                if let Some(card) = self.assist_card_at(pointer.current_location()) {
+                    self.assist_pointer.begin(button,card,pointer.current_location());
+                    self.refresh_workspace_pointer();
+                    return;
+                }
+            }
+            self.clear_snap_assist();
+            // Hover over a card had no client focus. Refresh before a normal
+            // outside/secondary click so its press and release stay paired.
+            self.refresh_workspace_pointer();
+        }
         let serial = SERIAL_COUNTER.next_serial();
         if button_state == ButtonState::Pressed && !pointer.is_grabbed() {
             let location = pointer.current_location();
@@ -327,6 +360,11 @@ impl State {
     }
 
     fn on_pointer_axis<B: InputBackend>(&mut self, event: &B::PointerAxisEvent) {
+        if self.assist_pointer.active() { return; }
+        if self.snap_assist.is_some() {
+            self.clear_snap_assist();
+            self.refresh_workspace_pointer();
+        }
         let Some(pointer) = self.seat.get_pointer() else {
             return;
         };
@@ -351,10 +389,21 @@ impl State {
     }
 
     fn on_touch_down(&mut self, slot: smithay::backend::input::TouchSlot, location: Point<f64, Logical>, time: u32) {
-        self.clear_snap_assist();
+        self.assist_touch.forget_orphan(slot);
         let Some(touch) = self.seat.get_touch() else {
             return;
         };
+        if self.assist_touch.active() {
+            self.assist_touch.extra(slot);
+            return;
+        }
+        if !self.touch_input.has_contacts() && !touch.is_grabbed() && !self.assist_pointer.active() {
+            if let Some(card) = self.assist_card_at(location) {
+                self.assist_touch.begin(slot,card,location);
+                return;
+            }
+        }
+        self.clear_snap_assist();
         if !self.touch_input.begin(TouchMotionEvent { slot, location, time }) {
             return;
         }

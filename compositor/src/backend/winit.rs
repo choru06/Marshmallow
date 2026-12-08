@@ -228,6 +228,8 @@ pub fn register(state: &mut State, event_loop: WinitEventLoop, handle: &LoopHand
             }
             WinitEvent::Focus(false) => {
                 state.clear_snap_assist();
+                state.assist_pointer.abandon();
+                state.assist_touch.abandon();
                 state.invalidate_activation_tokens();
                 // Smithay filters winit's synthetic key events on host focus
                 // changes. Release the host keys through our shortcut filter.
