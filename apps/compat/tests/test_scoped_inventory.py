@@ -125,6 +125,25 @@ class ScopedInventoryTests(unittest.TestCase):
         with patch.object(self, 'runner', side_effect=changed_tool):
             self.assertEqual(self.query('bottles')['status'], 'command-changed')
 
+    def test_real_child_registry_and_exact_launch_plan(self):
+        from apps.compat.catalog import Catalog
+        from apps.compat.core import make_plan
+        binary = self.binary
+        binary.write_text("#!/usr/bin/python3\nimport json,sys\na=sys.argv[1:]\n"
+                          "if a==['--json','list','bottles']: print(json.dumps({'Work':{'Name':'Work'}}))\n"
+                          "elif a==['--json','programs','-b','Work']: print(json.dumps([{'name':'Editor','path':'C:/Editor.exe'}]))\n"
+                          "else: raise SystemExit(93)\n")
+        query = lambda e, s=None: discover_scopes(e, s, lookup=lambda _: str(binary))
+        store = Catalog(binary.parent / 'catalog', planner=lambda e, t, p=None: make_plan(e, t, p, lookup=lambda _: str(binary)))
+        snapshot = query('bottles', 'Work')
+        self.assertEqual(snapshot['status'], 'snapshot')
+        self.assertEqual(store.list()['apps'], [])
+        first = register_scoped(store, snapshot, 'Work/Editor', query=query)
+        second = register_scoped(store, snapshot, 'Work/Editor', query=query)
+        self.assertEqual(first['id'], second['id'])
+        self.assertEqual(store.plan(first['id']).argv, (str(binary), 'run', '-b', 'Work', '-p', 'Editor'))
+        self.assertEqual(len(store.list()['apps']), 1)
+
     def test_root_and_invalid_never_query(self):
         with patch('os.geteuid', return_value=0):
             self.assertEqual(self.query('distrobox')['status'], 'root-refused')

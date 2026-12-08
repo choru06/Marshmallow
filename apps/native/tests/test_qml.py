@@ -1411,6 +1411,73 @@ class QmlTests(unittest.TestCase):
                 QTest.qWait(100)
             self.assertFalse(self.warnings, self.warnings)
 
+    def test_compat_scoped_discovery_registers_exact_candidate_and_clears_on_close(self):
+        from unittest.mock import patch
+        from threading import Event
+        from apps.compat.catalog import Catalog
+        from apps.compat.core import make_plan
+        from apps.compat.scoped_inventory import register_scoped
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            engine = root / "engine"
+            engine.write_bytes(b"fixture")
+            engine.chmod(0o700)
+            store = Catalog(root / "registry", planner=lambda e, t, p=None: make_plan(e, t, p, lookup=lambda _: str(engine)))
+            row = {"name": "Work", "state": "reported", "evidence": "scope-evidence"}
+            app = {"name": "Editor", "engine": "bottles", "target": "Work/Editor", "evidence": "program-evidence"}
+            report = {"engine": "bottles", "selected": "Work", "status": "snapshot",
+                      "environments": [row], "apps": [app], "tool_evidence": "tool", "invalid_count": 0}
+            listing = dict(report, selected=None, apps=[])
+            self.load("compat", compat_store=store)
+            self.window.resize(640, 820)
+            def settled():
+                for _ in range(150):
+                    if not self.host.busy:
+                        break
+                    QTest.qWait(20)
+                self.assertFalse(self.host.busy)
+                QTest.qWait(40)
+            settled()
+            with patch("apps.native.compat_host.discover_scopes",
+                       side_effect=lambda engine, scope: report if scope else listing) as read, patch(
+                    "apps.native.compat_host.register_scoped",
+                    side_effect=lambda store, snapshot, target: register_scoped(store, snapshot, target, query=lambda *a: report)) as register, patch(
+                    "apps.native.compat_host.start_catalog_approved") as spawn:
+                self.assertFalse(self.host.registerScoped("Work/Editor"))
+                self.click("compatDiscoverScopes")
+                read.assert_not_called()
+                self.click("compatScopeList")
+                settled()
+                self.assertEqual(self.host.scopedDiscovery["environments"][0]["name"], "Work")
+                self.assertNotIn("evidence", self.host.scopedDiscovery["environments"][0])
+                self.assertFalse(self.host.registerScoped("Work/Editor"))
+                self.assertTrue(self.host.discoverScopes("bottles", "Work"))
+                settled()
+                self.assertFalse(self.host.registerScoped("Work/Other"))
+                self.assertTrue(self.host.registerScoped("Work/Editor"))
+                settled()
+                self.assertEqual(len(self.host.apps), 1)
+                register.assert_called_once()
+                spawn.assert_not_called()
+                QTest.keyClick(self.window, Qt.Key.Key_Escape)
+                QTest.qWait(100)
+                self.assertFalse(self.host.scopedDiscovery.get("engine"))
+                self.assertFalse(self.host.registerScoped("Work/Editor"))
+                release = Event()
+                def delayed(*args):
+                    release.wait(2)
+                    return listing
+                read.side_effect = delayed
+                self.assertTrue(self.host.discoverScopes("bottles", ""))
+                try:
+                    self.host.clearScopedDiscovery()
+                finally:
+                    release.set()
+                settled()
+                self.assertFalse(self.host.scopedDiscovery.get("engine"))
+                spawn.assert_not_called()
+            self.assertFalse(self.warnings, self.warnings)
+
     def test_compat_catalog_recovery_keeps_id_and_never_launches(self):
         from PySide6.QtCore import QObject
         from unittest.mock import patch
