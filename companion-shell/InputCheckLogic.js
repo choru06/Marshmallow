@@ -3,12 +3,29 @@
 
 // Fixed test targets only. No text, timestamps, event history or device IDs.
 var keys = ["a","left","right","up","down","space","enter","backspace","shift","ctrl","alt","delete","home","end","page-up","page-down"];
-var pointer = ["left-click","right-click","middle-click","wheel-up","wheel-down","wheel-left","wheel-right","back-click","forward-click"];
+// Basic mode preserves the compact original test. Other groups are opt-in.
+var letters = "abcdefghijklmnopqrstuvwxyz".split("");
+var numbers = "0123456789".split("").concat("0123456789".split("").map(digit => "num-" + digit));
+var functions = Array.from({length:12}, (_, index) => "f" + (index + 1));
+var allKeys = keys.concat(letters.filter(key => !keys.includes(key)), numbers, functions);
+var pointer = ["left-click","right-click","middle-click","wheel-up","wheel-down","wheel-left","wheel-right","back-click","forward-click","double-click"];
+function keyTargets(group) {
+    switch (group) {
+    case "basic": return keys;
+    case "letters": return letters;
+    case "numbers": return numbers;
+    case "functions": return functions;
+    default: return [];
+    }
+}
+function seenCount(state, group) {
+    return keyTargets(group).filter(key => state.seen.includes(key)).length;
+}
 function fresh() { return {seen:[], held:[], pointer:[]}; }
-function keyDown(state,id,repeat) {
-    if (!keys.includes(id) || repeat || state.held.includes(id)) return state;
-    return {seen:keys.filter(key=>key===id || state.seen.includes(key)),
-        held:keys.filter(key=>key===id || state.held.includes(key)),pointer:state.pointer};
+function keyDown(state,id,repeat,group="basic") {
+    if (!keyTargets(group).includes(id) || repeat || state.held.includes(id)) return state;
+    return {seen:allKeys.filter(key=>key===id || state.seen.includes(key)),
+        held:allKeys.filter(key=>key===id || state.held.includes(key)),pointer:state.pointer};
 }
 function keyUp(state,id,repeat) {
     if (repeat || !state.held.includes(id)) return state;
