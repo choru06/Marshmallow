@@ -29,6 +29,7 @@ from .files_folder_copy import copy_folder
 from .files_copy_selection import CopySelection, make_plan
 from .files_operation_tabs import invalidate_operation_snapshots
 from .files_write_watch import DirectoryWriteWatch
+from .files_trash import TrashStore, trash_path
 
 
 _AUTO_REFRESH_ERROR = '폴더 변경을 확인하지 못했습니다. 새로고침하거나 다른 폴더를 여세요.'
@@ -49,6 +50,7 @@ class FilesHost(AppHost):
     thumbnailsChanged = Signal()
     _thumbnail_ready = Signal()
     mutationChanged = Signal()
+    trashChanged = Signal()
     copyChanged = Signal()
     copySelectionChanged = Signal()
     splitChanged = Signal()
@@ -57,10 +59,14 @@ class FilesHost(AppHost):
     autoRefreshApplied = Signal()
     manualRefreshApplied = Signal(str)
 
-    def __init__(self, *args, files_home=None, favorites_path=None, **kwargs):
+    def __init__(self, *args, files_home=None, favorites_path=None, trash_root=None, **kwargs):
         super().__init__(*args, **kwargs)
         self._home = str(Path.home() if files_home is None else files_home)
         self._tabs = BrowserTabs()
+        self._trash = TrashStore(trash_path() if trash_root is None else trash_root)
+        self._trash_records = []
+        self._trash_message = ''
+        self._trash_restore_id = ''
         self._tab_restore_failed = False
         self._rows = []
         self._order = 'name'
@@ -654,6 +660,9 @@ class FilesHost(AppHost):
         if self._action in ('copy-file', 'move-file', 'copy-folder'):
             self._finish_copy(future)
             return
+        if self._action in ('trash-list', 'trash-put', 'trash-restore'):
+            self._finish_trash(future, self._action)
+            return
         if self._action in ('mkdir', 'rename'):
             self._finish_mutation(future)
             return
@@ -1074,6 +1083,97 @@ class FilesHost(AppHost):
         invalidate_operation_snapshots(self._tabs.tabs)
         self._mutation_serial += 1
         self._start(self.currentPath, action)
+
+    @Property('QVariantList', notify=trashChanged)
+    def trashRows(self):
+        return [{field: row[field] for field in ('id', 'path', 'name', 'time', 'size')}
+                for row in self._trash_records]
+
+    @Property(str, notify=trashChanged)
+    def trashMessage(self):
+        return self._trash_message
+
+    def _trash_ready(self):
+        return not (self._closed or self.busy or self.copySelectionMode or self.previewBusy
+                    or self._preview_request or self._preview or self._compat_target)
+
+    def _start_trash(self, action, job, *args):
+        self._invalidate_auto_refresh()
+        self._action = action
+        self._future = self._pool.submit(job, *args)
+        self._trash_message = '휴지통 확인 중…' if action == 'trash-list' else '휴지통 작업 중…'
+        self.trashChanged.emit()
+        self.busyChanged.emit()
+        self._poll.start()
+
+    @Slot(str, str, result=bool)
+    def trashEntry(self, token, path):
+        if not self._trash_ready() or not token or token != self.mutationToken:
+            return False
+        snapshot = self._tab.snapshot
+        expected = snapshot.get('mutationIdentities', {}).get(path)
+        if expected is None or not any(row['path'] == path and row.get('canTrash') is True for row in self._rows):
+            return False
+        self._mutation_serial += 1
+        self._start_trash('trash-put', self._trash.put, path, expected, snapshot['directoryIdentity'])
+        self.snapshotChanged.emit()
+        return True
+
+    @Slot(result=bool)
+    def listTrash(self):
+        if not self._trash_ready():
+            return False
+        self._trash_records = []
+        self._start_trash('trash-list', self._trash.list)
+        return True
+
+    @Slot(str, result=bool)
+    def restoreTrash(self, key):
+        if not self._trash_ready():
+            return False
+        record = next((row for row in self._trash_records if row['id'] == key), None)
+        if record is None:
+            return False
+        self._trash_restore_id = key
+        self._start_trash('trash-restore', self._trash.restore, record)
+        return True
+
+    def _finish_trash(self, future, action):
+        restored_id, self._trash_restore_id = self._trash_restore_id, ''
+        try:
+            result = future.result()
+        except FileExistsError:
+            self._trash_message = ('원래 위치에 같은 이름이 있습니다. 휴지통 파일을 유지했습니다.'
+                                   if action == 'trash-restore' else '휴지통 저장 이름이 충돌했습니다.')
+        except OSError as error:
+            if error.errno == errno.EXDEV:
+                self._trash_message = '같은 파일시스템에서만 휴지통을 쓸 수 있습니다.'
+            elif error.errno in (errno.ENOSYS, errno.EOPNOTSUPP):
+                self._trash_message = '이 파일시스템에서는 덮어쓰기 없는 이동을 지원하지 않습니다.'
+            else:
+                self._trash_message = '휴지통 작업에 실패했습니다. 경로와 권한을 확인하세요.'
+        except (ValueError, RuntimeError):
+            self._trash_message = '파일이나 복구 기록이 변경됐거나 휴지통 한도에 도달했습니다.'
+        else:
+            if action == 'trash-list':
+                self._trash_records, skipped = result
+                self._trash_message = (f'확인할 수 없는 기록 {skipped}개를 보존했습니다.' if skipped
+                                       else ('' if self._trash_records else '휴지통이 비어 있습니다.'))
+            else:
+                if restored_id:
+                    self._trash_records = [row for row in self._trash_records if row['id'] != restored_id]
+                if result.endswith('-unconfirmed'):
+                    self._trash_message = '이동 후 파일 상태를 확인하지 못했습니다. 원래 위치와 휴지통을 확인하세요.'
+                else:
+                    self._trash_message = ('원래 위치에 복원했습니다.' if restored_id
+                                           else '휴지통으로 이동했습니다.')
+                    if result.endswith('-unsynced'):
+                        self._trash_message += ' 저장 또는 복구 기록 정리를 확인하지 못했습니다.'
+        if action == 'trash-list':
+            self.busyChanged.emit()
+        else:
+            self._refresh_after_operation('mutation-refresh')
+        self.trashChanged.emit()
 
     @Property(str, notify=copyChanged)
     def copiedName(self):

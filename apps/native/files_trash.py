@@ -1,0 +1,303 @@
+"""Private file trash with recovery metadata persisted before exclusive rename."""
+import ctypes
+import errno
+import fcntl
+import json
+import os
+import re
+import stat
+import time
+import uuid
+from contextlib import contextmanager
+from pathlib import Path
+
+from .files_mutations import (
+    directory_identity, entry_identity, open_directory, verify_published_entry,
+)
+
+MAX_ITEMS = 512
+MAX_META = 32768
+ID = re.compile(r'[0-9a-f]{32}')
+DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+PIN_FLAGS = os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC
+
+
+def trash_path():
+    value = os.environ.get('XDG_DATA_HOME', '')
+    root = Path(value) if os.path.isabs(value) else Path.home() / '.local/share'
+    return root / 'marshmallow' / 'files-trash'
+
+
+def rename_noreplace(src, old, dst, new):
+    rename = getattr(ctypes.CDLL(None, use_errno=True), 'renameat2', None)
+    if rename is None:
+        raise OSError(errno.ENOSYS, 'exclusive rename unavailable')
+    rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+    rename.restype = ctypes.c_int
+    if rename(src, os.fsencode(old), dst, os.fsencode(new), 1):
+        code = ctypes.get_errno()
+        raise OSError(code, os.strerror(code))
+
+
+def valid_path(path):
+    return (type(path) is str and path.startswith('/') and not path.startswith('//')
+            and path != '/' and '\0' not in path and os.path.normpath(path) == path
+            and len(path.encode('utf-8')) <= 4096)
+
+
+def private_directory(fd):
+    info = os.fstat(fd)
+    if info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise ValueError('unsafe trash directory')
+
+
+def open_root(path, create):
+    if not valid_path(str(path)):
+        raise ValueError('invalid trash root')
+    fd = os.open('/', DIR_FLAGS)
+    try:
+        components = path.parts[1:]
+        for index, part in enumerate(components):
+            if create:
+                created = False
+                try:
+                    os.mkdir(part, mode=0o700, dir_fd=fd)
+                    created = True
+                except FileExistsError:
+                    pass
+                if created or index == len(components) - 1:
+                    os.fsync(fd)
+            child = os.open(part, DIR_FLAGS, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        private_directory(fd)
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def unique_keys(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError('duplicate trash metadata key')
+        result[key] = value
+    return result
+
+
+def single_owned_file(info):
+    return stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and info.st_nlink == 1
+
+
+def sync_all(*fds):
+    success = True
+    for fd in fds:
+        try:
+            os.fsync(fd)
+        except OSError:
+            success = False
+    return success
+
+
+@contextmanager
+def pin_entry(directory, name, expected):
+    fd = os.open(name, PIN_FLAGS, dir_fd=directory)
+    try:
+        info = os.fstat(fd)
+        if not single_owned_file(info) or entry_identity(info) != expected:
+            raise ValueError('trash source changed or unsupported')
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def verify_moved(pinned, expected, dst, path, name):
+    info = os.fstat(pinned)
+    actual = entry_identity(info)
+    # Rename updates ctime. Compare the remaining identity and the actual new name.
+    if not single_owned_file(info) or actual[:-1] != expected[:-1]:
+        raise ValueError('moved file changed')
+    verify_published_entry(dst, path, directory_identity(os.fstat(dst)), name, actual)
+
+
+class TrashStore:
+    def __init__(self, path):
+        self.path = Path(path)
+
+    @contextmanager
+    def _root(self, *, write=False, create=False):
+        fd = open_root(self.path, create)
+        try:
+            fcntl.flock(fd, (fcntl.LOCK_EX if write else fcntl.LOCK_SH) | fcntl.LOCK_NB)
+            yield fd
+        finally:
+            os.close(fd)
+
+    @contextmanager
+    def _item(self, root, key):
+        if type(key) is not str or not ID.fullmatch(key):
+            raise ValueError('invalid trash id')
+        fd = os.open(key, DIR_FLAGS, dir_fd=root)
+        try:
+            private_directory(fd)
+            yield fd
+        finally:
+            os.close(fd)
+
+    @staticmethod
+    def _names(root):
+        with os.scandir(root) as entries:
+            result = []
+            for entry in entries:
+                if len(result) == MAX_ITEMS:
+                    raise ValueError('trash capacity exceeded')
+                result.append(entry.name)
+        return result
+
+    def _parent(self, path):
+        if not valid_path(path):
+            raise ValueError('invalid trash path')
+        parent, name = os.path.split(path)
+        if os.path.realpath(parent) != parent or Path(parent).is_relative_to(self.path):
+            raise ValueError('trash path is not an original location')
+        return parent, name
+
+    def _record(self, item, key):
+        pinned = os.open('meta.json', PIN_FLAGS, dir_fd=item)
+        try:
+            info = os.fstat(pinned)
+            meta_id = entry_identity(info)
+            if not single_owned_file(info) or info.st_mode & 0o077 or info.st_size > MAX_META:
+                raise ValueError('unsafe trash metadata')
+            fd = os.open(f'/proc/self/fd/{pinned}', os.O_RDONLY | os.O_CLOEXEC | os.O_NONBLOCK)
+            with os.fdopen(fd, 'rb') as stream:
+                data = stream.read(MAX_META + 1)
+                if (len(data) > MAX_META or entry_identity(os.fstat(fd)) != meta_id
+                        or entry_identity(os.stat('meta.json', dir_fd=item, follow_symlinks=False)) != meta_id):
+                    raise ValueError('trash metadata changed')
+        finally:
+            os.close(pinned)
+        meta = json.loads(data, object_pairs_hook=unique_keys)
+        if (type(meta) is not dict or set(meta) != {'v', 'path', 'parent', 'identity', 'time'}
+                or type(meta['v']) is not int or meta['v'] != 1 or not valid_path(meta['path'])
+                or type(meta['time']) is not int or not 0 <= meta['time'] <= 2**53 - 1):
+            raise ValueError('invalid trash metadata')
+        for field, length in (('parent', 3), ('identity', 6)):
+            values = meta[field]
+            if type(values) is not list or len(values) != length or any(type(v) is not int for v in values):
+                raise ValueError('invalid trash identity')
+        if meta['parent'][2] != stat.S_IFDIR or meta['parent'][0] != meta['identity'][0]:
+            raise ValueError('invalid original directory')
+        payload = os.stat('payload', dir_fd=item, follow_symlinks=False)
+        payload_id = entry_identity(payload)
+        if not single_owned_file(payload) or payload_id[:-1] != tuple(meta['identity'][:-1]):
+            raise ValueError('trash payload changed')
+        return {'id': key, 'path': meta['path'], 'name': os.path.basename(meta['path']),
+                'time': meta['time'], 'size': payload.st_size, 'identity': payload_id,
+                'parent': tuple(meta['parent']), 'metadata': meta_id,
+                'item': directory_identity(os.fstat(item))}
+
+    def list(self):
+        rows, skipped = [], 0
+        try:
+            with self._root() as root:
+                for key in self._names(root):
+                    try:
+                        with self._item(root, key) as item:
+                            rows.append(self._record(item, key))
+                    except (OSError, ValueError, RecursionError):
+                        skipped += 1
+        except FileNotFoundError:
+            return [], 0
+        rows.sort(key=lambda row: (-row['time'], row['id']))
+        return rows, skipped
+
+    @staticmethod
+    def _remove_empty(root, item, key, meta_id):
+        # Never unlink a payload or remove a different item's recovery record.
+        try:
+            if directory_identity(os.stat(key, dir_fd=root, follow_symlinks=False)) != directory_identity(os.fstat(item)):
+                return False
+            with os.scandir(item) as entries:
+                first = next(entries, None)
+                if first is None or first.name != 'meta.json' or next(entries, None) is not None:
+                    return False
+            if entry_identity(os.stat('meta.json', dir_fd=item, follow_symlinks=False)) != meta_id:
+                return False
+            os.unlink('meta.json', dir_fd=item)
+            os.rmdir(key, dir_fd=root)
+            return sync_all(root)
+        except OSError:
+            return False
+
+    def put(self, path, expected, expected_parent):
+        parent, name = self._parent(path)
+        with (open_directory(parent, expected_parent) as source,
+              pin_entry(source, name, expected) as pinned,
+              self._root(write=True, create=True) as root):
+            if os.fstat(root).st_dev != expected_parent[0]:
+                raise OSError(errno.EXDEV, 'different filesystems')
+            if len(self._names(root)) == MAX_ITEMS:
+                raise ValueError('trash full')
+            key = uuid.uuid4().hex
+            os.mkdir(key, 0o700, dir_fd=root)
+            item_path = str(self.path / key)
+            with self._item(root, key) as item:
+                meta = {'v': 1, 'path': path, 'parent': list(expected_parent),
+                        'identity': list(expected), 'time': time.time_ns() // 1_000_000}
+                data = json.dumps(meta, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+                meta_id = None
+                try:
+                    fd = os.open('meta.json', os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+                                 0o600, dir_fd=item)
+                    with os.fdopen(fd, 'wb') as stream:
+                        stream.write(data)
+                        stream.flush()
+                        meta_id = entry_identity(os.fstat(fd))
+                        os.fsync(fd)
+                    # Recovery information becomes durable before the payload moves.
+                    os.fsync(item)
+                    os.fsync(root)
+                    verify_published_entry(item, item_path, directory_identity(os.fstat(item)), 'meta.json', meta_id)
+                    verify_published_entry(source, parent, expected_parent, name, expected)
+                    rename_noreplace(source, name, item, 'payload')
+                except (OSError, ValueError):
+                    if meta_id is not None:
+                        self._remove_empty(root, item, key, meta_id)
+                    raise
+                synced = sync_all(item, root, source)
+                try:
+                    verify_moved(pinned, expected, item, item_path, 'payload')
+                    if directory_identity(os.lstat(parent)) != expected_parent:
+                        raise ValueError('original directory moved')
+                except (OSError, ValueError):
+                    return 'moved-unconfirmed'
+                return 'moved' if synced else 'moved-unsynced'
+
+    def restore(self, record):
+        key = record['id']
+        with self._root(write=True) as root, self._item(root, key) as item:
+            current = self._record(item, key)
+            if current != record:
+                raise ValueError('trash entry changed')
+            parent, name = self._parent(current['path'])
+            expected_parent = current['parent']
+            expected = current['identity']
+            item_path = str(self.path / key)
+            with open_directory(parent, expected_parent) as dst, pin_entry(item, 'payload', expected) as pinned:
+                verify_published_entry(item, item_path, current['item'], 'meta.json', current['metadata'])
+                if directory_identity(os.lstat(parent)) != expected_parent:
+                    raise ValueError('original directory changed')
+                verify_published_entry(item, item_path, current['item'], 'payload', expected)
+                rename_noreplace(item, 'payload', dst, name)
+                synced = sync_all(dst, item, root)
+                try:
+                    verify_moved(pinned, expected, dst, parent, name)
+                    if directory_identity(os.lstat(item_path)) != current['item']:
+                        raise ValueError('trash directory moved')
+                except (OSError, ValueError):
+                    return 'restored-unconfirmed'
+            if synced and self._remove_empty(root, item, key, current['metadata']):
+                return 'restored'
+            return 'restored-unsynced'

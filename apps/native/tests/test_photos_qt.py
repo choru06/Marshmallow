@@ -6,7 +6,7 @@ os.environ.setdefault("QT_QUICK_BACKEND", "software")
 from pathlib import Path
 import tempfile
 import unittest
-from PySide6.QtCore import QUrl, Qt, QPoint
+from PySide6.QtCore import QObject, QMetaObject, QUrl, Qt, QPoint
 from PySide6.QtGui import QGuiApplication, QImage, QColor, QKeySequence
 from PySide6.QtQuickControls2 import QQuickStyle
 from PySide6.QtTest import QTest
@@ -198,6 +198,94 @@ class PhotosTests(unittest.TestCase):
             for width, height in ((320, 700), (1000, 700)):
                 window.resize(width, height)
                 QTest.qWait(100)
+            self.assertFalse(warnings, warnings)
+        finally:
+            window.close()
+            dispose_native_host(host, engine)
+
+    def test_cancelled_open_picker_keeps_unsaved_edit_and_undo(self):
+        another = self.folder / "another photo.png"
+        self.assertTrue(read_photo(self.path).save(str(another)))
+        host = make_host("photos", reduced_motion=True)
+        engine, url = create_engine("photos", host)
+        warnings = []
+        engine.warnings.connect(lambda errors: warnings.extend(e.toString() for e in errors))
+        engine.load(url)
+        self.assertTrue(engine.rootObjects(), warnings)
+        window = engine.rootObjects()[0]
+
+        def settle_photo():
+            for _ in range(200):
+                if not host.busy:
+                    break
+                QTest.qWait(20)
+            self.assertFalse(host.busy)
+
+        try:
+            host.openFile(QUrl.fromLocalFile(str(self.path)))
+            settle_photo()
+            host.rotate()
+            self.assertTrue(host.dirty)
+            window.requestActivate()
+            QTest.qWait(60)
+            open_file = QKeySequence.keyBindings(QKeySequence.StandardKey.Open)[0]
+            open_folder = QKeySequence("Ctrl+Shift+O")
+            for title, shortcut in (("사진 열기", open_file), ("사진 폴더 열기", open_folder)):
+                picker = next(obj for obj in window.findChildren(QObject)
+                              if obj.property("title") == title and obj.metaObject().indexOfMethod("reject()") >= 0)
+                QTest.keySequence(window, shortcut)
+                QTest.qWait(60)
+                self.assertTrue(picker.property("visible"), title)
+                self.assertTrue(QMetaObject.invokeMethod(picker, "reject"))
+                QTest.qWait(60)
+                self.assertFalse(picker.property("visible"))
+                self.assertEqual(host.filename, self.path.name)
+                self.assertTrue(host.dirty)
+                self.assertTrue(host.canUndo)
+
+            # Select the real filename in Qt's offscreen file picker.
+            file_dialog = next(obj for obj in window.findChildren(QObject)
+                               if obj.property("title") == "사진 열기"
+                               and obj.metaObject().indexOfMethod("accept()") >= 0)
+            file_dialog.setProperty("currentFolder", QUrl.fromLocalFile(str(self.folder)))
+            QTest.keySequence(window, open_file)
+            popup = next(w for w in self.app.allWindows() if w.title() == "사진 열기" and w.isVisible())
+
+            def visible_item(parent, matches):
+                items = [parent.contentItem()]
+                while items:
+                    item = items.pop()
+                    if item.isVisible() and matches(item):
+                        return item
+                    items.extend(item.childItems())
+                return None
+
+            for _ in range(40):
+                filename = visible_item(popup, lambda item: item.property("text") == another.name)
+                if filename is not None:
+                    break
+                QTest.qWait(20)
+            self.assertIsNotNone(filename)
+            center = filename.mapToScene(filename.boundingRect().center())
+            point = QPoint(round(center.x()), round(center.y()))
+            QTest.mouseClick(popup, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, point)
+            QTest.mouseDClick(popup, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, point)
+            QTest.qWait(80)
+            self.assertFalse(file_dialog.property("visible"))
+            confirm = visible_item(window, lambda item: item.objectName() == "confirmButton")
+            self.assertIsNotNone(confirm)
+            self.assertTrue(host.dirty)
+            self.assertEqual(host.filename, self.path.name)
+            # The offscreen platform leaves focus on the closed transient window.
+            window.requestActivate()
+            QTest.qWait(30)
+            confirm.forceActiveFocus()
+            self.assertTrue(confirm.hasActiveFocus())
+            QTest.keyClick(window, Qt.Key.Key_Return)
+            QTest.qWait(40)
+            settle_photo()
+            self.assertEqual(host.filename, another.name)
+            self.assertFalse(host.dirty)
             self.assertFalse(warnings, warnings)
         finally:
             window.close()

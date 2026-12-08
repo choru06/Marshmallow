@@ -359,23 +359,35 @@ MallowWindow {
                 enabled: root.host.index > 0 && !root.host.busy
                 onClicked: root.host.select(root.host.index - 1)
             }
-            MallowField {
-                id: pageJump
-                objectName: "pdfPageJump"
-                theme: root.theme
+            RowLayout {
                 Layout.fillWidth: true
-                Layout.minimumWidth: 48
-                text: root.host.count ? String(root.host.index + 1) : ""
-                placeholderText: "—"
-                maximumLength: 3
-                horizontalAlignment: TextInput.AlignHCenter
-                validator: IntValidator { bottom: 1; top: Math.max(1, root.host.count) }
-                Accessible.name: qsTr("이동할 페이지 번호, 전체 ") + root.host.count
-                enabled: root.host.count > 0 && !root.host.busy
-                onAccepted: if (acceptableInput) root.host.select(Number(text) - 1)
-                Connections {
-                    target: root.host
-                    function onSelectedChanged() { pageJump.text = root.host.count ? String(root.host.index + 1) : "" }
+                spacing: 6
+                MallowField {
+                    id: pageJump
+                    objectName: "pdfPageJump"
+                    theme: root.theme
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 48
+                    text: root.host.count ? String(root.host.index + 1) : ""
+                    placeholderText: "—"
+                    maximumLength: 3
+                    horizontalAlignment: TextInput.AlignHCenter
+                    validator: IntValidator { bottom: 1; top: Math.max(1, root.host.count) }
+                    Accessible.name: qsTr("이동할 페이지 번호, 전체 ") + root.host.count
+                    enabled: root.host.count > 0 && !root.host.busy
+                    onAccepted: if (acceptableInput) root.host.select(Number(text) - 1)
+                    Connections {
+                        target: root.host
+                        function onSelectedChanged() { pageJump.text = root.host.count ? String(root.host.index + 1) : "" }
+                    }
+                }
+                MallowLabel {
+                    theme: root.theme
+                    objectName: "pdfPageTotal"
+                    visible: root.host.count > 0
+                    text: qsTr("/ %1").arg(root.host.count)
+                    wrapMode: Text.NoWrap
+                    Accessible.ignored: true
                 }
             }
             MallowButton {

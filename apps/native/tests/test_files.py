@@ -7,6 +7,49 @@ from apps.native.files import scan_directory, filter_rows
 
 
 class FilesTests(unittest.TestCase):
+    def test_trash_eligible_scan_row_roundtrips_using_existing_mutation_identity(self):
+        from unittest.mock import patch
+
+        from apps.native.files_mutations import directory_identity, entry_identity
+        from apps.native.files_trash import TrashStore
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            folder = root / "source"
+            folder.mkdir()
+            file = folder / " 작업 <scene>.blend "
+            file.write_bytes(b"model")
+            shared = folder / "shared"
+            shared.touch()
+            os.link(shared, folder / "alias")
+            (folder / "link").symlink_to(file)
+            (folder / "directory").mkdir()
+            os.mkfifo(folder / "fifo")
+
+            snapshot = scan_directory(str(folder))
+            rows = {row["name"]: row["canTrash"] for row in snapshot["rows"]}
+            self.assertEqual(rows, {file.name: True, "shared": False, "alias": False,
+                                    "link": False, "directory": False, "fifo": False})
+            with patch("apps.native.files.os.getuid", return_value=os.getuid() + 1):
+                self.assertFalse(any(row["canTrash"] for row in scan_directory(str(folder))["rows"]))
+
+            identities = snapshot["mutationIdentities"]
+            self.assertEqual(identities[str(shared)], entry_identity(shared.stat()))
+            self.assertEqual(identities[str(file)], entry_identity(file.stat()))
+            self.assertEqual(snapshot["directoryIdentity"], directory_identity(folder.stat()))
+            store = TrashStore(root / "trash")
+            before = file.stat()
+            self.assertEqual(store.put(str(file), identities[str(file)], snapshot["directoryIdentity"]), "moved")
+            self.assertNotIn(str(file), [row["path"] for row in scan_directory(str(folder))["rows"]])
+            records, skipped = store.list()
+            self.assertEqual(skipped, 0)
+            self.assertEqual(len(records), 1)
+            self.assertEqual(store.restore(records[0]), "restored")
+            self.assertEqual(file.read_bytes(), b"model")
+            self.assertEqual(file.stat().st_ino, before.st_ino)
+            restored = next(row for row in scan_directory(str(folder))["rows"] if row["path"] == str(file))
+            self.assertTrue(restored["canTrash"])
+
     def test_order_hidden_and_links(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
