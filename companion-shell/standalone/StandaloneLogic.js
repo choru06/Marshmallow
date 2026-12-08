@@ -661,6 +661,20 @@ function nearbyWifiBandOptions(rows) {
     if (rows.some(row => !nearbyWifiBand(row))) bands.push("unknown");
     return bands;
 }
+// Saved profiles use exact names for actions; normalization is search-only.
+function savedWifiFilter(rows, query) {
+    const needle = String(query || "").normalize("NFKC").toLowerCase().trim();
+    return (Array.isArray(rows) ? rows : []).filter(row => row && typeof row.name === "string"
+        && row.name !== "" && row.name.normalize("NFKC").toLowerCase().includes(needle));
+}
+function savedWifiTarget(rows, candidate) {
+    if (!Array.isArray(rows) || !candidate || typeof candidate.name !== "string"
+            || candidate.name === "" || typeof candidate.active !== "boolean") return null;
+    const matches = rows.filter(row => row && row.name === candidate.name);
+    if (matches.length !== 1) return null;
+    const row = matches[0];
+    return row.active === candidate.active && row.disconnectId === candidate.disconnectId ? row : null;
+}
 function nearbyWifiFilter(rows, band, query) {
     const needle = String(query || "").normalize("NFKC").toLowerCase().trim();
     return rows.filter(row => (!band || (band === "unknown" ? !nearbyWifiBand(row) : nearbyWifiBand(row) === band))
