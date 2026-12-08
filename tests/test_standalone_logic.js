@@ -927,3 +927,28 @@ test("Wi-Fi connectivity distinguishes sign-in, limited access and unknown witho
         assert.equal(context.wifiConnectivityPresentation({...connected,connectivity:"portal"},state).needsHelp,false);
     assert.equal(context.wifiConnectivityPresentation({enabled:true,name:""},"connected").status,"연결됨");
 });
+
+
+test("geometry fallback is independent of screen order and does not guess mirrored outputs", () => {
+    const left = {name:"left",x:-1000,y:0,width:1000,height:1000};
+    const right = {name:"right",x:0,y:0,width:1000,height:1000};
+    const centered = {x:-200,y:100,width:400,height:200};
+    for (const screens of [[left,right],[right,left]]) {
+        assert.equal(context.outputForGeometry(centered,screens),"right");
+        assert.equal(context.outputForGeometry({...centered,x:-201},screens),"left");
+        assert.equal(context.outputForGeometry({...centered,x:-199},screens),"right");
+    }
+    const mirror = {...right,name:"mirror"};
+    for (const screens of [[left,right,mirror],[mirror,right,left],[right,left,mirror]]) {
+        assert.equal(context.outputForGeometry(centered,screens),"");
+        assert.equal(context.outputForGeometry({x:-900,y:100,width:100,height:100},screens),"left");
+    }
+    const above = {name:"above",x:0,y:-1000,width:1000,height:1000};
+    assert.equal(context.outputForGeometry({x:100,y:-200,width:200,height:400},[above,right]),"right");
+    assert.equal(context.outputForGeometry({x:100,y:100,width:100,height:100},[null,{...right,name:"",width:2000},right]),"right");
+    assert.equal(context.outputForGeometry({x:100,y:100,width:0,height:100},[right]),"");
+    assert.equal(context.outputForGeometry({x:1000,y:1000,width:100,height:100},[right]),"");
+    // Equal intersections with a gap at the window centre are ambiguous.
+    const spaced = {...right,x:100};
+    assert.equal(context.outputForGeometry({x:-100,y:10,width:300,height:100},[left,spaced]),"");
+});
