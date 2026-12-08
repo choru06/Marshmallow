@@ -785,7 +785,7 @@ fn append_card_controls<R: Renderer + ImportAll + ImportMem>(
     let ink = Color32F::new(0.98, 0.95, 0.98, 1.0);
     let dark = Color32F::new(0.23, 0.19, 0.27, 1.0);
     let close = controls.close;
-    let (cx, cy) = (close.loc.x + 16, close.loc.y + 16);
+    let (cx, cy) = (close.loc.x + close.size.w / 2, close.loc.y + close.size.h / 2);
     // A small vector X, drawn in front of its opaque button background.
     for (n, step) in (-3i32..=3).enumerate() {
         let a = Rectangle::new((cx + step * 2 - 1, cy + step * 2 - 1).into(), (2, 2).into());
@@ -802,7 +802,7 @@ fn append_card_controls<R: Renderer + ImportAll + ImportMem>(
     }
 
     let rect = controls.minimize;
-    let (x, y) = (rect.loc.x + 9, rect.loc.y + 9);
+    let (x, y) = (rect.loc.x + (rect.size.w - 14) / 2, rect.loc.y + (rect.size.h - 14) / 2);
     if minimized {
         // Restore: outlined square; distinct ID from the minus glyph.
         for (n, (dx, dy, w, h)) in [(0, 0, 14, 2), (0, 12, 14, 2), (0, 2, 2, 10), (12, 2, 2, 10)].into_iter().enumerate() {
