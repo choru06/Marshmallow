@@ -2434,32 +2434,38 @@ def capabilities():
     # At login this can run before kglobalaccel or KWin's scripting answer on the bus.
     # "pending" lists probes that could not be answered yet, as opposed to a feature
     # that is absent, so the shell can ask again instead of hiding it for the session.
+    # These read-only D-Bus calls are independent. Start the potentially slow
+    # scripting introspection before querying shortcuts; keep the caller's
+    # capture/module probes and all result assembly on the original thread.
     pending = []
-    try:
-        shortcuts = shortcut_names()
-    except (OSError, subprocess.SubprocessError):
-        shortcuts = []
-        pending.append("shortcuts")
-    except ValueError:
-        shortcuts = []
-    # Same XDG rules as settings_modules(): empty means the default, relative entries are ignored.
-    roots = (os.environ.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share").split(":")
-    roots = [root for root in roots if os.path.isabs(root)]
-    modules = settings_modules()
-    notification_module = all((SHELL_DIR / file).is_file() for file in (
-        "NotificationAction.qml", "notification-center/NotificationCenter.qml"))
-    window_state_module = all((SHELL_DIR / file).is_file() for file in (
-        "ClockWindowState.qml", "window-state/ActiveWindowState.qml"))
-    home = next((name for name in ("Show Desktop", "Overview") if name in shortcuts), "")
-    session = [name for name, ready in (
-        ("lock", bool(shutil.which("loginctl"))),
-        *((name, any(os.path.isfile(os.path.join(root, "dbus-1/services/org.kde.LogoutPrompt.service")) for root in roots))
-          for name in ("logout", "reboot", "shutdown"))) if ready]
-    pairing = pairing_available()
+    with ThreadPoolExecutor(max_workers=1, thread_name_prefix="mallow-plasma-capability") as pool:
+        pairing_read = pool.submit(pairing_available)
+        try:
+            shortcuts = shortcut_names()
+        except (OSError, subprocess.SubprocessError):
+            shortcuts = []
+            pending.append("shortcuts")
+        except ValueError:
+            shortcuts = []
+        # Same XDG rules as settings_modules(): empty means the default, relative entries are ignored.
+        roots = (os.environ.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share").split(":")
+        roots = [root for root in roots if os.path.isabs(root)]
+        modules = settings_modules()
+        notification_module = all((SHELL_DIR / file).is_file() for file in (
+            "NotificationAction.qml", "notification-center/NotificationCenter.qml"))
+        window_state_module = all((SHELL_DIR / file).is_file() for file in (
+            "ClockWindowState.qml", "window-state/ActiveWindowState.qml"))
+        home = next((name for name in ("Show Desktop", "Overview") if name in shortcuts), "")
+        session = ["lock"] if shutil.which("loginctl") else []
+        # All three prompt actions depend on exactly the same service file.
+        if any(os.path.isfile(os.path.join(root, "dbus-1/services/org.kde.LogoutPrompt.service")) for root in roots):
+            session.extend(("logout", "reboot", "shutdown"))
+        capture = capture_available()
+        pairing = pairing_read.result()
     if pairing is None:
         pending.append("pairing")
     return {"shortcuts": [name for name in SHORTCUTS if name in shortcuts], "homeAction": home, "session": session,
-            "capture": capture_available(),
+            "capture": capture,
             "modules": modules, "pairing": pairing is True, "notifications": notification_module,
             "windowState": window_state_module, "pending": pending}
 
