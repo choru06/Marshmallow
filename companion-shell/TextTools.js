@@ -151,3 +151,42 @@ function count(text) {
     const value = text === null || text === undefined ? "" : String(text);
     return scan(value);
 }
+
+// Explicit, bounded transformations. Null denotes an unsupported operation
+// or a size limit; an empty string is a valid result. No external I/O.
+var transformLimit = 100000;
+function transform(text, operation) {
+    if (typeof text !== "string" || text.length > transformLimit) return null;
+    let result;
+    switch (operation) {
+    case "upper": result = text.toUpperCase(); break;
+    case "lower": result = text.toLowerCase(); break;
+    case "nfc": result = text.normalize("NFC"); break;
+    case "lf": result = text.replace(/\r\n|\r/g, "\n"); break;
+    case "trim-lines":
+    case "remove-empty":
+    case "unique-lines":
+    case "sort-lines": {
+        const normalized = text.replace(/\r\n|\r/g, "\n");
+        if (!normalized) return "";
+        const trailing = normalized.endsWith("\n");
+        let lines = normalized.split("\n");
+        if (trailing) lines.pop();
+        if (operation === "trim-lines") lines = lines.map(line => line.trim());
+        else if (operation === "remove-empty") lines = lines.filter(line => line.trim() !== "");
+        else if (operation === "unique-lines") lines = Array.from(new Set(lines));
+        else lines.sort();
+        result = lines.length ? lines.join("\n") + (trailing ? "\n" : "") : "";
+        break;
+    }
+    default: return null;
+    }
+    return result.length <= transformLimit ? result : null;
+}
+function previewText(text) {
+    if (text.length <= 2000) return text;
+    // Do not cut between the two UTF-16 code units of a non-BMP character.
+    const last = text.charCodeAt(1999);
+    const next = text.charCodeAt(2000);
+    return text.slice(0, last >= 0xD800 && last <= 0xDBFF && next >= 0xDC00 && next <= 0xDFFF ? 1999 : 2000);
+}
