@@ -43,8 +43,7 @@ class BrowserTab:
             # Sorting is independent of the search and hidden-file filter.
             # Cache only the two supported non-name orders for this snapshot.
             if order not in self._ordered_rows:
-                self._ordered_rows[order] = filter_rows(
-                    rows, '', True, order, name_ordered=self.snapshot.get('nameOrdered', False))
+                self._ordered_rows[order] = filter_rows(rows, '', True, order)
             rows = self._ordered_rows[order]
         # Build only on the first nonempty search, not on ordinary navigation.
         if self.query and self._name_keys is None:

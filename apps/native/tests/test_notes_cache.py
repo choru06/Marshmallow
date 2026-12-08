@@ -180,55 +180,5 @@ class SearchCacheTests(unittest.TestCase):
         self.assertEqual([r["id"] for r in self.store.list("needlework")], [note["id"]])
 
 
-    def test_list_converts_only_returned_metadata_rows(self):
-        from builtins import dict as real_dict
-
-        notes = [self.store.save("", 0, "needle" if i == 0 else "other",
-                                 "needle" if i == 1 else "unrelated") for i in range(8)]
-        self.store.set_tags(notes[0]["id"], 1, "Work")
-        self.store.set_tags(notes[1]["id"], 1, "Work")
-        converted = []
-
-        class MeasuredDict(real_dict):
-            def __init__(self, *args, **kwargs):
-                if args and isinstance(args[0], sqlite3.Row):
-                    converted.append(args[0]["id"])
-                super().__init__(*args, **kwargs)
-
-        with patch.object(notes_store, "dict", MeasuredDict, create=True):
-            for query, tag, count in (("", "", 8), ("", "work", 2),
-                                      ("needle", "", 2), ("absent", "", 0)):
-                with self.subTest(query=query, tag=tag):
-                    self.store._clear_search_cache()
-                    converted.clear()
-                    rows = self.store.list(query, tag=tag)
-                    self.assertEqual(len(rows), count)
-                    self.assertCountEqual(converted, [row["id"] for row in rows])
-                    self.assertTrue(all("body" not in row for row in rows))
-
-    def test_tag_match_is_reused_only_within_current_listing(self):
-        notes = [self.store.save("", 0, "needle", "private") for _ in range(10)]
-        for note in notes:
-            self.store.set_tags(note["id"], 1, "Work, Café")
-        with patch.object(notes_store, "search_key", wraps=notes_store.search_key) as normalize:
-            for query in ("", "needle"):
-                normalize.reset_mock()
-                self.assertEqual(len(self.store.list(query, tag="work")), 10)
-                self.assertEqual(sum(call.args == ("Work",) for call in normalize.call_args_list), 1)
-        # Another connection changes the tag; no cached decision survives a list.
-        with closing(notes_store.NotesStore(self.store.path)) as other:
-            other.set_tags(notes[0]["id"], 2, "Personal")
-        self.assertEqual(len(self.store.list("needle", tag="work")), 9)
-        self.assertEqual([row["id"] for row in self.store.list(tag="personal")], [notes[0]["id"]])
-
-    def test_ascii_search_key_skips_unicode_normalization(self):
-        import unicodedata
-        values = ("", "CAFÉ", "CAFE\u0301", "한글", "Straße", "İ", "ABC-123\t", "\x00\x7f")
-        expected = [unicodedata.normalize("NFC", unicodedata.normalize("NFC", value).casefold())
-                    for value in values]
-        with patch.object(unicodedata, "normalize", wraps=unicodedata.normalize) as normalize:
-            self.assertEqual([notes_store.search_key(value) for value in values], expected)
-            self.assertEqual(normalize.call_count, 2 * sum(not value.isascii() for value in values))
-
 if __name__ == "__main__":
     unittest.main()

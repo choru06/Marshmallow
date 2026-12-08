@@ -46,35 +46,6 @@ Item {
             finish(0,0);
             compare(recording.lastPath,path);
         }
-        function test_automatic_stop_explains_reason_only_after_verified_save() {
-            const path="/tmp/Recordings/marshmallow-20261207-123456-"+"a".repeat(32)+".webm";
-            for (const [reason, label] of [["time-limit","30분"],["size-limit","용량"]]) {
-                verify(recording.start());
-                line({phase:"connecting"});
-                line({phase:"recording"});
-                line({phase:"stopping",reason:reason});
-                verify(recording.message.includes(label));
-                line({phase:"saved",path:path});
-                verify(!recording.message.includes("저장했습니다"));
-                finish(0,0);
-                compare(recording.lastPath,path);
-                verify(recording.message.includes(label) && recording.message.includes("저장했습니다"));
-            }
-            verify(recording.start());
-            line({phase:"connecting"});
-            line({phase:"recording"});
-            line({phase:"stopping",reason:"time-limit"});
-            line({phase:"saved",path:path});
-            finish(1,0);
-            verify(!recording.message.includes("저장했습니다"));
-            verify(recording.start());
-            line({phase:"connecting"});
-            line({phase:"recording"});
-            line({phase:"stopping",reason:"untrusted reason"});
-            line({phase:"saved",path:path});
-            finish(0,0);
-            compare(recording.message,"녹화 영상을 저장했습니다.");
-        }
         function test_lock_aborts_and_rejects_late_saved() {
             verify(recording.start());
             line({phase:"connecting"});

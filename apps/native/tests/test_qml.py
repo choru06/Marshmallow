@@ -10,7 +10,7 @@ from PySide6.QtCore import Qt, QPoint
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtQuickControls2 import QQuickStyle
 from PySide6.QtTest import QTest
-from apps.native.host import make_host, create_engine, dispose_native_host
+from apps.native.host import make_host, create_engine
 from apps.native.core import FLAVOURS, contrast
 
 
@@ -47,27 +47,15 @@ class QmlTests(unittest.TestCase):
 
     def close(self):
         self.window.close()
-        dispose_native_host(self.host, self.engine)
+        if hasattr(self.host, "wait_for_monitor"):
+            self.host.wait_for_monitor()
+        if hasattr(self.host, "wait_for_scan"):
+            self.host.wait_for_scan()
+        self.engine.deleteLater()
         QTest.qWait(30)
         if self.notes_temp:
+            self.host.close_store()
             self.notes_temp.cleanup()
-
-    def test_native_teardown_destroys_engine_before_host_on_owner_thread(self):
-        from threading import get_ident
-        from shiboken6 import isValid
-
-        host = make_host("gallery")
-        engine, url = create_engine("gallery", host)
-        engine.load(url)
-        self.assertTrue(engine.rootObjects())
-        events = []
-        owner = get_ident()
-        engine.destroyed.connect(lambda: events.append(("engine", get_ident())))
-        host.destroyed.connect(lambda: events.append(("host", get_ident())))
-        dispose_native_host(host, engine)
-        self.assertFalse(isValid(engine))
-        self.assertFalse(isValid(host))
-        self.assertEqual(events, [("engine", owner), ("host", owner)])
 
     def item(self, name):
         # Repeater delegates are visual children of the layout, not necessarily
@@ -487,7 +475,7 @@ class QmlTests(unittest.TestCase):
                 Path(path).touch()
             host = make_host('files', files_home=root,
                              favorites_path=root / '.private/favorites.json')
-            self.addCleanup(dispose_native_host, host)
+            self.addCleanup(host.wait_for_scan)
             host._tab.commit(scan_directory(tmp), 'open')
             host._activate_tab()
             host.setGridMode(True)
@@ -627,7 +615,7 @@ class QmlTests(unittest.TestCase):
 
     def test_files_grid_thumbnails_only_visible_and_reset(self):
         import gzip
-        from PySide6.QtCore import QEventLoop, QMetaObject, QTimer
+        from PySide6.QtCore import QMetaObject
         from test_files_blend_compressed import zstd
         from test_files_blend_preview import fixture
         with tempfile.TemporaryDirectory() as tmp:
@@ -639,13 +627,10 @@ class QmlTests(unittest.TestCase):
             self.window.resize(640, 760)
 
             def until(predicate):
-                loop = QEventLoop()
                 for _ in range(200):
                     if predicate():
                         return
-                    # Let the Python thumbnail worker run while Qt pumps events.
-                    QTimer.singleShot(20, loop.quit)
-                    loop.exec()
+                    QTest.qWait(20)
                 self.assertTrue(predicate())
 
             until(lambda: not self.host.busy)

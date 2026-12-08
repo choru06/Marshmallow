@@ -105,18 +105,12 @@ function retainedTimes(notes, times) {
 // Notification markup reduced to plain text. GLib's g_markup_escape_text and
 // many apps send numeric references such as &#39; next to the named ones.
 function cleanText(text) {
-    let plain = String(text || "");
-    const firstTag = plain.indexOf("<");
-    // Plain notifications (and unmatched angle brackets) need no markup pass.
-    if (firstTag >= 0 && plain.lastIndexOf(">") > firstTag) {
-        const withBreaks = plain.replace(/<br\s*\/?>/gi, "\n");
-        // A tag cannot end after the last '>'. Keep that literal suffix out of
-        // the regex: repeated unmatched '<' otherwise retry the same scan.
-        const end = withBreaks.lastIndexOf(">") + 1;
-        plain = end ? withBreaks.slice(0, end).replace(/<[^>]*>/g, "") + withBreaks.slice(end) : withBreaks;
-    }
-    if (!plain.includes("&")) return plain;
     const named = {lt: "<", gt: ">", quot: "\"", apos: "'", amp: "&", nbsp: " "};
+    const withBreaks = String(text || "").replace(/<br\s*\/?>/gi, "\n");
+    // A tag cannot end after the last '>'. Keep that literal suffix out of
+    // the regex: repeated unmatched '<' otherwise retry the same scan.
+    const end = withBreaks.lastIndexOf(">") + 1;
+    const plain = end ? withBreaks.slice(0, end).replace(/<[^>]*>/g, "") + withBreaks.slice(end) : withBreaks;
     return plain.replace(/&(?:#(\d{1,7})|#[xX]([0-9a-fA-F]{1,6})|([a-zA-Z]+));/g, (whole, decimal, hex, name) => {
             if (name !== undefined)
                 return Object.prototype.hasOwnProperty.call(named, name) ? named[name] : whole;

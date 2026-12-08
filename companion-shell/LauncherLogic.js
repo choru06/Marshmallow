@@ -212,24 +212,18 @@ function recoverApps(index, query, category) {
 
 // Match a contiguous Korean name fragment with complete syllables and leading
 // consonants mixed together. A consonant stands for exactly one syllable.
-// Compile each leading consonant into its contiguous 588-syllable range.
-// Every token still consumes exactly one UTF-16 code unit, as before.
-function mixedNamePattern(query) {
-    let pattern = "";
-    for (let at = 0; at < query.length; at++) {
-        const character = query[at];
-        const code = query.charCodeAt(at);
-        if (code >= LEADING_FIRST && code < LEADING_FIRST + LEADING_KEYS.length) {
-            const first = HANGUL_FIRST + (code - LEADING_FIRST) * 588;
-            pattern += "[" + character + String.fromCharCode(first) + "-" + String.fromCharCode(first + 587) + "]";
-        } else pattern += character.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+function mixedNameTier(name, query) {
+    for (let start = 0; start <= name.length - query.length; start++) {
+        let at = 0;
+        for (; at < query.length; at++) {
+            const character = query[at];
+            const initial = character >= "\u1100" && character <= "\u1112";
+            if (initial ? initials(name[start + at]) !== character : name[start + at] !== character) break;
+        }
+        if (at === query.length)
+            return start === 0 ? (name.length === query.length ? 0 : 1) : 2;
     }
-    return new RegExp(pattern);
-}
-
-function mixedNameTier(name, query, pattern = mixedNamePattern(query)) {
-    const start = name.search(pattern);
-    return start < 0 ? -1 : start === 0 ? (name.length === query.length ? 0 : 1) : 2;
+    return -1;
 }
 
 // Recover only from displayed app names, never keywords, IDs, arbitrary paths
@@ -240,13 +234,12 @@ function recoverNameForms(index, query, category) {
             || !/^[a-z0-9가-힣\u1100-\u1112]+$/.test(compact) || !/[a-z가-힣]/.test(compact))
         return [];
     const mixed = /^[가-힣\u1100-\u1112]+$/.test(compact) && /[\u1100-\u1112]/.test(compact);
-    const pattern = mixed ? mixedNamePattern(compact) : null;
     const groups = [[], [], []];
     const acronymQuery = /^[a-z]{3,8}$/.test(query);
     for (const record of index) {
         if (category && !record.categories.includes(category)) continue;
         let tier = -1;
-        if (mixed) tier = mixedNameTier(record.compactName, compact, pattern);
+        if (mixed) tier = mixedNameTier(record.compactName, compact);
         else if (record.compactName === compact) tier = 0;
         else if (record.compactName.startsWith(compact)) tier = 1;
         else if (acronymQuery && record.acronym === query) tier = 2;
@@ -421,7 +414,6 @@ var settingPages = [
     {id:"display", name:"화면 설정", keywords:["화면","배율","모니터","display","screen","scale","rotation"], page:"controls", hint:"제어 센터 · 화면"},
     {id:"sound", name:"소리와 마이크", keywords:["음량","볼륨","음소거","오디오","마이크","volume","audio","sound","microphone"], page:"controls", hint:"제어 센터 · 소리", focusTarget:"volumeSlider"},
     {id:"network", name:"인터넷과 Wi-Fi", keywords:["네트워크","무선","와이파이","wifi","wi-fi","network","internet"], page:"controls", hint:"제어 센터 · 인터넷", focusTarget:"wifiToggle"},
-    {id:"network-addresses", name:"네트워크 정보", keywords:["IP 주소","IPv4","IPv6","유선 연결","랜 주소","ip address","ethernet","network details","게이트웨이","기본 게이트웨이","기본 경로","DNS","DNS 서버","default gateway","default route","nameserver","연결 진단","인터넷 연결 검사","connectivity check"], page:"controls", hint:"제어 센터 · 네트워크 정보", focusTarget:"networkInfoToggle"},
     {id:"bluetooth", name:"블루투스", keywords:["블루투스","이어폰","bluetooth"], page:"controls", hint:"제어 센터 · 블루투스", focusTarget:"bluetoothToggle"},
     {id:"appearance", name:"테마와 색상", keywords:["모양","테마","색상","다크 모드","밝은 모드","강조색","theme","color","appearance","dark mode","light mode","accent"], page:"appearance", section:"appearance", hint:"모양 · 테마 공방"},
     {id:"materials", name:"재질과 장식", keywords:["재질","토핑","광택","질감","효과","material","texture","effect"], page:"appearance", section:"appearance", hint:"모양 · 직접 조합"},
@@ -540,7 +532,7 @@ function settingSuggestions(text, features, taken) {
 }
 
 // The only controls a settings result may ask the destination page to focus.
-var settingFocusTargets = ["wifiToggle", "networkInfoToggle", "brightnessSlider", "volumeSlider", "bluetoothToggle",
+var settingFocusTargets = ["wifiToggle", "brightnessSlider", "volumeSlider", "bluetoothToggle",
     "fontSelector", "backupSection", "highContrastToggle", "reduceTransparencyToggle", "textScaleSelector", "reducedMotionToggle", "defaultAppsToggle", "magnifierToggle", "autoPowerModeToggle", "autoLockToggle", "systemTimeToggle", "startupAppsToggle",
     "homeStorageRefresh", "externalStorageRefresh", "recentFilesToggle", "deviceInfoToggle", "standaloneDiagnosticsToggle"];
 function settingFocusTarget(entry) {

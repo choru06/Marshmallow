@@ -15,17 +15,6 @@ def entry_identity(info):
             info.st_mtime_ns, info.st_ctime_ns)
 
 
-def verify_published_entry(directory, path, expected_directory, name, expected):
-    """Check the published name on the pinned directory and its selected path.
-
-    Publication may already have happened. Callers must not roll back or
-    delete an observed replacement; this is an observation, not a lease.
-    """
-    if (entry_identity(os.stat(name, dir_fd=directory, follow_symlinks=False)) != expected
-            or directory_identity(os.lstat(path)) != expected_directory):
-        raise ValueError('published entry or destination changed')
-
-
 def validate_name(name):
     if (type(name) is not str or not name or name in ('.', '..')
             or name != name.strip() or '/' in name

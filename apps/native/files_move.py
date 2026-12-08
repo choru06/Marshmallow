@@ -5,7 +5,7 @@ import os
 import stat
 
 from .files_copy import check_cancel
-from .files_mutations import directory_identity, entry_identity, verify_published_entry
+from .files_mutations import directory_identity, entry_identity
 
 
 def _rename_noreplace(source_fd, name, destination_fd):
@@ -53,23 +53,12 @@ def move_file(source, expected, source_directory, destination, destination_id, c
             # The destination is atomically protected; source stat and rename
             # remain separate syscalls, so external writers may race them.
             _rename_noreplace(source_fd, name, destination_fd)
-            # Rename may race a source replacement; observe the moved
-            # identity before the barriers and verify it again afterward.
-            try:
-                receipt = entry_identity(os.stat(name, dir_fd=destination_fd, follow_symlinks=False))
-            except OSError:
-                receipt = None
             synced = True
             for fd in (destination_fd, source_fd):
                 try:
                     os.fsync(fd)
                 except OSError:
                     synced = False
-            if receipt is None or receipt[:-1] != expected[:-1]:
-                raise ValueError('moved file changed')
-            verify_published_entry(destination_fd, destination, destination_id, name, receipt)
-            if directory_identity(os.lstat(parent)) != source_directory:
-                raise ValueError('source directory changed after move')
             return synced
         finally:
             os.close(destination_fd)
