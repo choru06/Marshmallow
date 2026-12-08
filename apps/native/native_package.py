@@ -31,6 +31,8 @@ REQUIRED = COMPAT_RUNTIME | frozenset({
     'apps/native/reader_opml.py', 'apps/native/qml/Reader.qml', 'apps/native/qml/ReaderArticle.qml',
     'apps/native/notes_files.py', 'apps/native/notes_store.py',
     'apps/native/task_launcher.py', 'apps/native/processes.py', 'apps/native/process_stop.py',
+    'apps/native/archive_catalog.py', 'apps/native/archive_fs.py',
+    'apps/native/archive_host.py', 'apps/native/archive_zip.py', 'apps/native/qml/ArchiveManager.qml',
     'apps/native/calendar_core.py', 'apps/native/calendar_host.py',
     'apps/native/qml/Calendar.qml', 'apps/native/qml/CalendarEditor.qml',
     'apps/native/task_store.py', 'apps/native/tasks_host.py',

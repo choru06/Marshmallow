@@ -9,40 +9,77 @@ import uuid
 from .notes_store import NotesError
 
 
-def _check_destination_directory(path, directory):
+def _check_destination_directory(path, directory, nofollow_parent=False):
     # A pinned directory can survive a rename. Do not report that the
     # selected pathname was saved if it now refers to a different directory.
-    if not os.path.samestat(os.fstat(directory), path.parent.stat()):
+    if not os.path.samestat(os.fstat(directory), path.parent.stat(follow_symlinks=not nofollow_parent)):
         raise OSError(errno.ESTALE, os.strerror(errno.ESTALE), path.parent)
 
 
 @contextmanager
-def publish_new_file(path, *, before_publish=None):
+def publish_new_file(path, *, nofollow_parent=False, expected_directory=None, readable=False,
+                     prefix=".mallow-notes-", before_publish=None):
     """Write a private temporary file and publish without replacing a name."""
     path = Path(path)
-    directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC
+    if nofollow_parent:
+        flags |= os.O_NOFOLLOW
+    directory = os.open(path.parent, flags)
     try:
-        temporary = ".mallow-notes-" + uuid.uuid4().hex
-        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+        info = os.fstat(directory)
+        if expected_directory is not None and (info.st_dev, info.st_ino, stat.S_IFMT(info.st_mode)) != expected_directory:
+            raise OSError(errno.ESTALE, os.strerror(errno.ESTALE), path.parent)
+        _check_destination_directory(path, directory, nofollow_parent)
+        # Avoid writing a large export when the name already exists. The
+        # final fd-based link remains exclusive if a name appears later.
+        try:
+            os.stat(path.name, dir_fd=directory, follow_symlinks=False)
+        except FileNotFoundError:
+            pass
+        else:
+            raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), path)
+        if prefix not in (".mallow-notes-", ".mallow-zip-"):
+            raise ValueError("invalid staging prefix")
+        temporary = prefix + uuid.uuid4().hex
+        mode = os.O_RDWR if readable else os.O_WRONLY
+        fd = os.open(temporary, mode | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
                      0o600, dir_fd=directory)
+        published = False
+        cleanup_error = None
         try:
             try:
                 # Keep the written inode pinned until the published name is
                 # verified, even after the buffered writer has closed.
-                with os.fdopen(fd, "wb", closefd=False) as target:
+                with os.fdopen(fd, "w+b" if readable else "wb", closefd=False) as target:
                     yield target
                     target.flush()
                     written = _read_stamp(os.fstat(fd))
                     os.fsync(target.fileno())
+                # The caller may revalidate its source/cancellation after a
+                # potentially slow fsync, before the irreversible link.
                 if before_publish is not None:
                     before_publish()
-                _check_destination_directory(path, directory)
-                if _read_stamp(os.fstat(fd)) != written:
+                _check_destination_directory(path, directory, nofollow_parent)
+                if (_read_stamp(os.fstat(fd)) != written
+                        or _read_stamp(os.stat(temporary, dir_fd=directory, follow_symlinks=False)) != written):
                     raise OSError(errno.ESTALE, os.strerror(errno.ESTALE), path)
-                os.link(temporary, path.name, src_dir_fd=directory, dst_dir_fd=directory,
-                        follow_symlinks=False)
+                # Linux linkat with AT_SYMLINK_FOLLOW publishes the pinned
+                # inode, not a potentially replaced staging pathname.
+                os.link(f'/proc/self/fd/{fd}', path.name, dst_dir_fd=directory,
+                        follow_symlinks=True)
+                published = True
             finally:
-                os.unlink(temporary, dir_fd=directory)
+                try:
+                    # Link/unlink changes ctime. Compare identity, not the
+                    # pre-publication content stamp, before removing our name.
+                    named = os.stat(temporary, dir_fd=directory, follow_symlinks=False)
+                    if not os.path.samestat(os.fstat(fd), named):
+                        raise OSError(errno.ESTALE, os.strerror(errno.ESTALE), path)
+                    os.unlink(temporary, dir_fd=directory)
+                except OSError as exc:
+                    if not published:
+                        raise
+                    cleanup_error = exc
             # File fsync alone does not persist the new directory entry. Sync
             # after publishing and removing the temporary name, on the same fd.
             try:
@@ -50,13 +87,15 @@ def publish_new_file(path, *, before_publish=None):
                 # content metadata across publication, then compare the full
                 # stamp during the directory sync, including ctime.
                 linked = _read_stamp(os.fstat(fd))
+                os.fsync(directory)
                 if linked[:4] != written[:4]:
                     raise OSError(errno.ESTALE, os.strerror(errno.ESTALE), path)
-                os.fsync(directory)
-                _check_destination_directory(path, directory)
-                published = os.stat(path.name, dir_fd=directory, follow_symlinks=False)
-                if _read_stamp(published) != linked:
+                _check_destination_directory(path, directory, nofollow_parent)
+                published_info = os.stat(path.name, dir_fd=directory, follow_symlinks=False)
+                if _read_stamp(published_info) != linked:
                     raise OSError(errno.ESTALE, os.strerror(errno.ESTALE), path)
+                if cleanup_error is not None:
+                    raise cleanup_error
             except OSError as exc:
                 # Publication already happened. Never remove the completed file
                 # or claim a durable export when the filesystem cannot confirm it.
