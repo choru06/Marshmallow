@@ -133,6 +133,8 @@ class PlacesStore:
             temporary = '.favorites-' + uuid.uuid4().hex
             fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
                          0o600, dir_fd=directory)
+            committed = False
+            cleanup_error = None
             try:
                 try:
                     with os.fdopen(fd, 'wb', closefd=False) as file:
@@ -146,8 +148,9 @@ class PlacesStore:
                         raise ValueError('favorites staging changed before save')
                     if stamp is None:
                         # First publication must not replace a newly created file.
-                        os.link(temporary, self.path.name, src_dir_fd=directory, dst_dir_fd=directory,
-                                follow_symlinks=False)
+                        # Link the verified inode, not a second lookup of the staging name.
+                        os.link(f'/proc/self/fd/{fd}', self.path.name, dst_dir_fd=directory,
+                                follow_symlinks=True)
                     else:
                         # Other Marshmallow windows honor the lock. Refuse an
                         # observed external edit rather than overwrite its content.
@@ -155,20 +158,28 @@ class PlacesStore:
                         if self._current_stamp(directory) != stamp:
                             raise ValueError('favorites changed before save')
                         os.replace(temporary, self.path.name, src_dir_fd=directory, dst_dir_fd=directory)
+                    committed = True
                 finally:
                     # A replacement at the staging name belongs to someone else.
-                    current = self._current_stamp(directory, temporary)
-                    if current is not None and current[:2] == _stamp(os.fstat(fd))[:2]:
-                        os.unlink(temporary, dir_fd=directory)
+                    try:
+                        current = self._current_stamp(directory, temporary)
+                        if current is not None:
+                            if current[:2] != _stamp(os.fstat(fd))[:2]:
+                                raise ValueError('favorites staging replaced')
+                            os.unlink(temporary, dir_fd=directory)
+                    except (OSError, ValueError) as exc:
+                        if not committed:
+                            raise
+                        cleanup_error = exc
                 # Link/rename and cleanup may change ctime and link count. The
                 # written inode, mode, owner, size and mtime must remain intact.
                 published = _stamp(os.fstat(fd))
-                if (published[:4] != written[:4] or published[4] != 1
+                # Even if a completed publication needs inspection, attempt durability.
+                os.fsync(directory)
+                if (cleanup_error is not None or published[:4] != written[:4] or published[4] != 1
                         or published[5:7] != written[5:7]
                         or self._current_stamp(directory) != published):
                     raise ValueError('favorites publication changed')
-                # Persist publication and removal of the temporary name together.
-                os.fsync(directory)
                 self._check_directory(directory)
                 if (_stamp(os.fstat(fd)) != published
                         or self._current_stamp(directory) != published):
