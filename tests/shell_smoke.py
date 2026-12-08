@@ -244,7 +244,7 @@ def main(argv=None):
             time.sleep(1.5)
             # Exercise the actual native window, not the extracted QML fixture.
             # Virtual KWin timing is deliberately not a physical FPS threshold.
-            armed = ipc("call", target, "beginIslandMotionProbe", "60") == "armed"
+            armed = ipc("call", target, "beginIslandMotionProbe", "59.94") == "armed"
             valid = False
             if armed:
                 for _ in range(4):
@@ -252,7 +252,10 @@ def main(argv=None):
                     time.sleep(0.85)
                 try:
                     report = one_report(json.loads(ipc("call", target, "endIslandMotionProbe")))
-                    valid = island_geometry_pass(report) and island_finish_cache_pass(report)
+                    valid = (island_geometry_pass(report) and island_finish_cache_pass(report)
+                             and report["targetHz"] == 59.94
+                             and report["context"]["graphicsQuality"] in ("simple", "balanced", "precise")
+                             and json.loads(ipc("call", target, "endIslandMotionProbe")).get("error") == "no-frame-samples")
                     print("Qt 창 치수", report.get("ownerGeometry"), "콜백", report["statistics"]["count"])
                     print("Qt 장식 캐시", report.get("finishRaster"))
                 except (ValueError, KeyError, TypeError):
