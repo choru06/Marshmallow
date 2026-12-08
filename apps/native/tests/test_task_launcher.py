@@ -1,5 +1,8 @@
 """User-scoped desktop entry ownership and non-destructive lifecycle."""
 import os
+import stat
+from unittest.mock import patch
+from apps.native import task_launcher as launcher
 from pathlib import Path
 import tempfile
 import unittest
@@ -75,3 +78,113 @@ class LauncherTests(unittest.TestCase):
         with self.assertRaises(OSError):
             manage_entry(self.data, self.entry, 'register')
         self.assertFalse((target/DESKTOP_ID).exists())
+
+    def test_unsafe_matching_entry_is_not_claimed_or_removed(self):
+        manage_entry(self.data, self.entry, 'register')
+        other = self.data / 'other.desktop'
+        for change in ('writable', 'hardlink'):
+            with self.subTest(change=change):
+                if change == 'writable':
+                    self.path.chmod(0o666)
+                else:
+                    os.link(self.path, other)
+                for action in ('status', 'register', 'remove'):
+                    self.assertEqual(manage_entry(self.data, self.entry, action), 'conflict')
+                    self.assertEqual(self.path.read_bytes(), self.entry)
+                if change == 'writable':
+                    self.path.chmod(0o644)
+                else:
+                    other.unlink()
+
+    def test_registration_syncs_after_staging_cleanup(self):
+        sync = os.fsync
+        observed = []
+
+        def record(fd):
+            if stat.S_ISDIR(os.fstat(fd).st_mode):
+                observed.append(sorted(p.name for p in self.path.parent.iterdir()))
+            sync(fd)
+
+        with patch.object(launcher.os, 'fsync', side_effect=record):
+            self.assertEqual(manage_entry(self.data, self.entry, 'register'), 'registered')
+        self.assertEqual(observed, [[DESKTOP_ID]])
+
+    def test_directory_replacement_during_register_is_not_success(self):
+        sync = os.fsync
+        retired = self.data / 'retired'
+
+        def replace(fd):
+            sync(fd)
+            if stat.S_ISREG(os.fstat(fd).st_mode):
+                self.path.parent.rename(retired)
+                self.path.parent.mkdir()
+                self.path.write_text('custom')
+
+        with patch.object(launcher.os, 'fsync', side_effect=replace):
+            with self.assertRaises(PermissionError):
+                manage_entry(self.data, self.entry, 'register')
+        self.assertEqual(self.path.read_text(), 'custom')
+        self.assertEqual(list(retired.iterdir()), [])
+
+    def test_directory_replacement_during_inspect_never_removes_retired_entry(self):
+        manage_entry(self.data, self.entry, 'register')
+        original = launcher._inspect
+        retired = self.data / 'retired'
+
+        def replace(*args):
+            result = original(*args)
+            self.path.parent.rename(retired)
+            self.path.parent.mkdir()
+            self.path.write_text('custom')
+            return result
+
+        with patch.object(launcher, '_inspect', side_effect=replace):
+            with self.assertRaises(PermissionError):
+                manage_entry(self.data, self.entry, 'remove')
+        self.assertEqual(self.path.read_text(), 'custom')
+        self.assertEqual((retired / DESKTOP_ID).read_bytes(), self.entry)
+
+    def test_staging_replacement_is_not_published_or_deleted(self):
+        sync = os.fsync
+        replacements = []
+
+        def replace(fd):
+            sync(fd)
+            if stat.S_ISREG(os.fstat(fd).st_mode):
+                stage, = self.path.parent.glob('.mallow-task-*')
+                stage.unlink()
+                stage.write_text('external')
+                replacements.append(stage)
+
+        with patch.object(launcher.os, 'fsync', side_effect=replace):
+            with self.assertRaises(ValueError):
+                manage_entry(self.data, self.entry, 'register')
+        self.assertFalse(self.path.exists())
+        self.assertEqual(replacements[0].read_text(), 'external')
+
+    def test_concurrent_custom_registration_is_preserved(self):
+        sync = os.fsync
+
+        def create(fd):
+            sync(fd)
+            if stat.S_ISREG(os.fstat(fd).st_mode):
+                self.path.write_text('external')
+
+        with patch.object(launcher.os, 'fsync', side_effect=create):
+            self.assertEqual(manage_entry(self.data, self.entry, 'register'), 'conflict')
+        self.assertEqual(self.path.read_text(), 'external')
+        self.assertEqual(list(self.path.parent.iterdir()), [self.path])
+
+    def test_replaced_publication_is_not_reported_registered(self):
+        sync = os.fsync
+
+        def replace(fd):
+            sync(fd)
+            if stat.S_ISDIR(os.fstat(fd).st_mode):
+                other = self.path.with_suffix('.new')
+                other.write_text('external')
+                other.replace(self.path)
+
+        with patch.object(launcher.os, 'fsync', side_effect=replace):
+            self.assertEqual(manage_entry(self.data, self.entry, 'register'), 'conflict')
+        self.assertEqual(self.path.read_text(), 'external')
