@@ -33,6 +33,8 @@ use crate::{
     },
 };
 
+pub(crate) mod snap_assist;
+
 /// Compositor-side bookkeeping attached to each window's user data.
 #[derive(Debug, Default)]
 struct WindowExtra {
@@ -237,6 +239,7 @@ impl State {
 
     /// The client removed its buffer; it may map again later.
     pub fn unmap_window(&mut self, window: &Window) {
+        self.clear_snap_assist_for(window);
         crate::grabs::clear_resize_tracking(window);
         self.clear_drag_snap_for(window);
         if self.is_snapped(window) {
@@ -257,6 +260,7 @@ impl State {
     }
 
     pub fn remove_window(&mut self, window: &Window) {
+        self.clear_snap_assist_for(window);
         crate::grabs::clear_resize_tracking(window);
         self.clear_drag_snap_for(window);
         self.space.unmap_elem(window);
@@ -451,6 +455,7 @@ impl State {
         debug!(?target, "keyboard focus");
         let keep_overview = self.overview_editing && self.overview.is_some()
             && !self.lock.is_locked() && !matches!(&target, Some(FocusTarget::Layer(_) | FocusTarget::Lock(_)));
+        self.clear_snap_assist();
         self.focus = target.clone();
         if !keep_overview { self.close_overview(); }
         if self.drag_snap.as_ref().is_some_and(|drag| self.focused_window().as_ref() != Some(&drag.window)) {
@@ -486,6 +491,7 @@ impl State {
     pub fn layers_changed(&mut self) {
         let usable = self.usable_area();
         if usable != self.usable_area {
+            self.clear_snap_assist();
             self.usable_area = usable;
             self.refit_windows();
         }
@@ -495,6 +501,7 @@ impl State {
 
     /// The output changed size.
     pub fn output_layout_changed(&mut self) {
+        self.clear_snap_assist();
         self.close_overview();
         layer_map_for_output(&self.output).arrange();
         if let Some(surface) = &self.lock_surface {
@@ -667,12 +674,23 @@ impl State {
     }
 
     pub fn snap_window(&mut self, window: &Window, side: SnapSide) {
-        self.apply_snap(window, side, None);
+        self.snap_window_with_assist(window, side, None);
     }
 
     pub fn snap_window_from_drag(&mut self, window: &Window, side: SnapSide, original: Rectangle<i32, Logical>) {
         if self.can_move_floating(window) && self.focused_window().as_ref() == Some(window) {
-            self.apply_snap(window, side, Some(original));
+            self.snap_window_with_assist(window, side, Some(original));
+        }
+    }
+
+    fn snap_window_with_assist(&mut self, window: &Window, side: SnapSide, original: Option<Rectangle<i32, Logical>>) {
+        self.clear_snap_assist();
+        self.apply_snap(window, side, original);
+        if self.config.auto_snap_assist
+            && with_extra(window, |extra| extra.placement.side()) == Some(side)
+            && self.focused_window().as_ref() == Some(window)
+        {
+            self.next_snap_assist();
         }
     }
 
@@ -960,3 +978,6 @@ impl State {
         }
     }
 }
+
+#[cfg(test)]
+mod snap_assist_tests;

@@ -60,6 +60,22 @@ test('arrival timestamps are pruned when a notification closes', () => {
     assert.deepEqual(times, {1: 100, 2: 200, 3: 300});
 });
 
+test('no-op pruning preserves map identity and skips unnecessary history sorting', () => {
+    const notes = [{id: 1, urgency: 1}, {id: 2, urgency: 1}];
+    const times = {1: 100, 2: 200};
+    assert.equal(policy.retainedTimes(notes, times), times);
+    assert.equal(policy.retainedTimes(notes.concat({id: 3}), times), times);
+    const empty = {};
+    assert.equal(policy.retainedTimes(notes, empty), empty);
+    const next = policy.retainedTimes(notes.slice(1), times);
+    assert.notEqual(next, times);
+    assert.equal(next[2], 200);
+    assert.equal(next[1], undefined);
+    assert.equal(times[1], 100);
+    const order = new Proxy({}, {get() { throw Error('sorted below retention limit'); }});
+    assert.equal(policy.expiredHistory(notes, [], 2, 2, order).length, 0);
+});
+
 test('popup timeouts use milliseconds and preserve the no-expiry hint', () => {
     assert.equal(policy.popupDuration(5000), 5000);
     assert.equal(policy.popupDuration(0), 0);

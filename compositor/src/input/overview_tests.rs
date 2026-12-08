@@ -6,6 +6,38 @@ use smithay::output::{Mode, Scale};
 use wayland_client::{protocol::wl_pointer, WEnum};
 
 #[test]
+fn overview_cancels_snap_assist_pointer_pick_and_drains_its_release() {
+    let mut server = TestServer::new();
+    let mut client = server.connect();
+    let candidate = server.window(&mut client, 240, 160);
+    let anchor = server.window(&mut client, 240, 160);
+    server.state.snap_window(&anchor.window, crate::wm::geometry::SnapSide::Left);
+    server.state.next_snap_assist();
+    server.state.on_pointer_motion((600.0, 300.0).into(), 1);
+    server.state.on_pointer_button(BTN_LEFT, ButtonState::Pressed, 2);
+    assert!(server.state.assist_pointer.active());
+
+    server.state.run_action(Action::ToggleOverview);
+    assert!(server.state.overview.is_some());
+    assert!(server.state.snap_assist.is_none());
+    assert!(!server.state.assist_pointer.active());
+    assert!(server.state.assist_pointer.is_orphaned(BTN_LEFT));
+
+    server.state.on_pointer_button(BTN_LEFT, ButtonState::Released, 3);
+    assert!(server.state.overview.is_some());
+    assert!(!server.state.assist_pointer.is_orphaned(BTN_LEFT));
+    assert!(!server.state.is_snapped(&candidate.window));
+    server.state.close_overview();
+
+    let location = server.state.space.element_location(&anchor.window).unwrap().to_f64();
+    server.state.on_pointer_motion(location + Point::<f64, Logical>::from((50.0, 50.0)), 4);
+    server.state.on_pointer_button(BTN_LEFT, ButtonState::Pressed, 5);
+    server.state.on_pointer_button(BTN_LEFT, ButtonState::Released, 6);
+    server.roundtrip(&mut client);
+    assert_eq!(client.data.pointer_buttons.len(), 2, "the first desktop click must arrive as a pair");
+}
+
+#[test]
 fn overview_lock_hides_entry_and_exit_previews_before_acknowledgment() {
     for exiting in [false, true] {
         let mut server = TestServer::new();

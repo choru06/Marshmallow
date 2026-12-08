@@ -813,6 +813,7 @@ impl State {
     fn overview_allowed(&self) -> bool {
         self.can_toggle_desktop()
             && !self.seat.keyboard_shortcuts_inhibited()
+            && !self.touch_input.has_contacts()
             && !self.seat.get_touch().is_some_and(|touch| touch.is_grabbed())
             && !matches!(&self.focus, Some(FocusTarget::Layer(_) | FocusTarget::Lock(_)))
     }
@@ -886,14 +887,15 @@ impl State {
             let entries = self.stack.overview_entries().rev().map(|(window, workspace, minimized)| Entry {
                 window: window.clone(), workspace, minimized
             }).collect::<Vec<Entry<Window>>>();
-            self.overview = Overview::new(entries, self.stack.active_workspace())
-                .filter(|view| view.layout(self.output_geometry()).is_some());
-            if let Some(view) = &mut self.overview {
+            if let Some(mut view) = Overview::new(entries, self.stack.active_workspace())
+                .filter(|view| view.layout(self.output_geometry()).is_some()) {
+                self.abandon_snap_assist();
                 for index in 0..view.entries.len() {
                     let (title, app_id) = crate::shell::title_and_app_id(&view.entries[index].window);
                     view.set_metadata(index, &title, &app_id);
                 }
                 view.start_entry_reveal(self.config.overview_animations, Instant::now());
+                self.overview = Some(view);
                 self.clear_drag_snap();
                 // Virtual keyboard events can bypass process_input_event;
                 // remove actual client keyboard focus while the modal owns it.

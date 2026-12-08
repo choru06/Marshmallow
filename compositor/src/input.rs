@@ -90,6 +90,7 @@ impl State {
                 let output = self.output_geometry();
                 let location = event.position_transformed(output.size) + output.loc.to_f64();
                 let slot = event.slot();
+                self.assist_touch.forget_orphan(slot);
                 self.discarded_overview_touches.retain(|old| *old != slot);
                 if self.overview.is_some() || !self.overview_touches.is_empty() || !self.overview_buttons.is_empty() {
                     if self.overview.is_some() && self.overview_touches.is_empty() && self.overview_buttons.is_empty() {
@@ -105,7 +106,9 @@ impl State {
             InputEvent::TouchMotion { event } => {
                 let output = self.output_geometry();
                 let location = event.position_transformed(output.size) + output.loc.to_f64();
-                if self.discarded_overview_touches.contains(&event.slot()) { return; }
+                if self.assist_touch.is_orphaned(event.slot()) || self.discarded_overview_touches.contains(&event.slot()) {
+                    return;
+                }
                 if self.overview_touches.contains(&event.slot()) {
                     if let Some((slot, mut press)) = self.overview_touch_press.filter(|(slot, _)| *slot == event.slot()) {
                         press.advance(location, self.overview_hit(location));
@@ -117,6 +120,7 @@ impl State {
                 self.on_touch_motion(event.slot(), location, event.time_msec());
             }
             InputEvent::TouchUp { event } => {
+                if self.assist_touch.forget_orphan(event.slot()) { return; }
                 if consume_discarded(&mut self.discarded_overview_touches, event.slot(), false) { return; }
                 if self.overview_touches.contains(&event.slot()) {
                     self.overview_touches.retain(|slot| *slot != event.slot());
@@ -258,6 +262,13 @@ impl State {
             if binding.action == Action::ToggleDesktop && !state.can_toggle_desktop() {
                 return FilterResult::Forward;
             }
+            if binding.action == Action::SnapAssistNext && !state.can_offer_snap_assist() {
+                return FilterResult::Forward;
+            }
+            if matches!(&binding.action, Action::SnapAssistAccept | Action::SnapAssistCancel)
+                && (state.snap_assist.is_none() || !state.can_toggle_desktop()) {
+                return FilterResult::Forward;
+            }
             if matches!(&binding.action, Action::Snap(_) | Action::RestoreFloating)
                 && (!state.can_toggle_desktop() || state.focused_window().is_none())
             {
@@ -299,6 +310,9 @@ impl State {
     }
 
     pub fn run_action(&mut self, action: Action) {
+        if !matches!(&action, Action::SnapAssistNext | Action::SnapAssistAccept | Action::SnapAssistCancel) {
+            self.clear_snap_assist();
+        }
         debug!(?action, "keybinding");
         match action {
             Action::ReloadConfig => self.request_config_reload(),
@@ -354,6 +368,9 @@ impl State {
                     }
                 }
             }
+            Action::SnapAssistNext => self.next_snap_assist(),
+            Action::SnapAssistAccept => self.accept_snap_assist(),
+            Action::SnapAssistCancel => self.clear_snap_assist(),
             Action::PlaceFloating(anchor) => self.place_focused_floating(anchor),
             Action::RestoreFloating => {
                 if self.can_toggle_desktop() {
@@ -391,7 +408,11 @@ impl State {
             self.overview_pointer_press = Some((button, press));
             self.set_overview_drag(Some(press));
         }
-        let under = if self.overview.is_some() { None } else { self.hit_test(location).map(|(_, surface, loc)| (surface, loc)) };
+        if self.assist_pointer.active() { self.assist_pointer.motion(location); }
+        let under = if self.overview.is_some() || self.assist_pointer.active()
+            || (!pointer.is_grabbed() && self.assist_card_at(location).is_some()) {
+            None
+        } else { self.hit_test(location).map(|(_, surface, loc)| (surface, loc)) };
         pointer.motion(
             self,
             under,
@@ -412,6 +433,7 @@ impl State {
         let Some(pointer) = self.seat.get_pointer() else {
             return;
         };
+        if self.assist_pointer.forget_orphan(button) && button_state == ButtonState::Released { return; }
         if consume_discarded(&mut self.discarded_overview_buttons, button, button_state == ButtonState::Pressed) {
             return;
         }
@@ -435,6 +457,36 @@ impl State {
                 if !self.overview_buttons.contains(&button) { self.overview_buttons.push(button); }
             }
             return;
+        }
+        if self.assist_pointer.active() {
+            if button_state == ButtonState::Pressed { self.assist_pointer.extra(button); }
+            else {
+                let location = pointer.current_location();
+                self.assist_pointer.motion(location);
+                if let Some(card) = self.assist_pointer.release(button) {
+                    if self.assist_card_at(location).as_ref() == Some(&card) { self.accept_assist_card(card); }
+                }
+                if !self.assist_pointer.active() { self.refresh_workspace_pointer(); }
+            }
+            return;
+        }
+        if button_state == ButtonState::Pressed {
+            let modified = self.seat.get_keyboard().is_some_and(|keyboard| {
+                let mods = keyboard.modifier_state();
+                mods.logo || mods.ctrl || mods.alt || mods.shift
+            });
+            if button == BTN_LEFT && !modified && !pointer.is_grabbed() && !self.assist_touch.active()
+                && !self.touch_input.has_contacts() {
+                if let Some(card) = self.assist_card_at(pointer.current_location()) {
+                    self.assist_pointer.begin(button,card,pointer.current_location());
+                    self.refresh_workspace_pointer();
+                    return;
+                }
+            }
+            self.clear_snap_assist();
+            // Hover over a card had no client focus. Refresh before a normal
+            // outside/secondary click so its press and release stay paired.
+            self.refresh_workspace_pointer();
         }
         let serial = SERIAL_COUNTER.next_serial();
         if button_state == ButtonState::Pressed && !pointer.is_grabbed() {
@@ -509,6 +561,11 @@ impl State {
         }
         // A consumed drag may have closed the modal but still own contacts.
         if !self.overview_buttons.is_empty() || !self.overview_touches.is_empty() { return; }
+        if self.assist_pointer.active() { return; }
+        if self.snap_assist.is_some() {
+            self.clear_snap_assist();
+            self.refresh_workspace_pointer();
+        }
         let Some(pointer) = self.seat.get_pointer() else {
             return;
         };
@@ -536,6 +593,17 @@ impl State {
         let Some(touch) = self.seat.get_touch() else {
             return;
         };
+        if self.assist_touch.active() {
+            self.assist_touch.extra(slot);
+            return;
+        }
+        if !self.touch_input.has_contacts() && !touch.is_grabbed() && !self.assist_pointer.active() {
+            if let Some(card) = self.assist_card_at(location) {
+                self.assist_touch.begin(slot,card,location);
+                return;
+            }
+        }
+        self.clear_snap_assist();
         if !self.touch_input.begin(TouchMotionEvent { slot, location, time }) {
             return;
         }

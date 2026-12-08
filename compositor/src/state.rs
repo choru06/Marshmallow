@@ -171,6 +171,11 @@ pub struct State {
     pub overview_pointer_press: Option<(u32, crate::overview::Press)>,
     pub overview_touches: Vec<smithay::backend::input::TouchSlot>,
     pub overview_touch_press: Option<(smithay::backend::input::TouchSlot, crate::overview::Press)>,
+    pub snap_assist: Option<crate::shell::snap_assist::SnapAssist>,
+    pub assist_candidate_paint: crate::render::PreviewPaint,
+    pub assist_thumbnail_paint: crate::render::ThumbnailPaint,
+    pub assist_pointer: crate::wm::snap_assist::Pick<u32, Window>,
+    pub assist_touch: crate::wm::snap_assist::Pick<smithay::backend::input::TouchSlot, Window>,
 
     // Smithay protocol states that handler traits need access to
     pub compositor_state: CompositorState,
@@ -377,6 +382,11 @@ impl State {
             overview_pointer_press: None,
             overview_touches: Vec::new(),
             overview_touch_press: None,
+            snap_assist: None,
+            assist_candidate_paint: crate::render::PreviewPaint::candidate(),
+            assist_thumbnail_paint: crate::render::ThumbnailPaint::default(),
+            assist_pointer: Default::default(),
+            assist_touch: Default::default(),
             compositor_state,
             xdg_shell_state,
             layer_shell_state,
@@ -407,7 +417,9 @@ impl State {
             && self.can_toggle_desktop()
             && !self.seat.get_touch().is_some_and(|touch| touch.is_grabbed());
         if let Some(monitor) = &mut self.zone_profile_monitor {
-            monitor.poll(&mut self.config, safe);
+            if monitor.poll(&mut self.config, safe) {
+                self.validate_snap_assist();
+            }
         }
     }
 
@@ -415,6 +427,7 @@ impl State {
     pub fn refresh(&mut self) {
         self.space.refresh();
         self.validate_overview();
+        self.validate_snap_assist();
         self.popups.cleanup();
         self.refresh_layer_surfaces();
         self.refresh_interactive_grabs();

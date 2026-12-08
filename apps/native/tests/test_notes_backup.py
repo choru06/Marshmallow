@@ -1,12 +1,15 @@
+from contextlib import contextmanager
 import json
 import os
 import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 from apps.native.notes_store import NotesStore, NotesError
 from apps.native.notes_backup import export_notes, import_notes
+from apps.native.notes_files import read_regular_file
 
 
 class NotesBackupTests(unittest.TestCase):
@@ -205,3 +208,88 @@ class NotesImportSnapshotTests(unittest.TestCase):
                 with self.changing_read(path, b"abcdefgh", split):
                     with self.assertRaisesRegex(NotesError, "document-limit"):
                         read_regular_file(path, 4, "invalid-document", "document-limit")
+
+
+class NotesFileReadAllocationTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = Path(folder.name) / "backup.json"
+        self.limit = 32 * 1024 * 1024
+
+    def read(self, limit=None):
+        return read_regular_file(self.path, self.limit if limit is None else limit,
+                                 "invalid-backup", "backup-limit")
+
+    def test_stable_files_request_only_observed_size_plus_one(self):
+        fdopen = os.fdopen
+        requests = []
+
+        @contextmanager
+        def observe(fd, mode):
+            with fdopen(fd, mode) as source:
+                with patch.object(source, "read", wraps=source.read) as read:
+                    yield source
+                    requests.extend(call.args[0] for call in read.call_args_list)
+
+        for size in (0, 1, 1024, 65536, self.limit):
+            with self.subTest(size=size):
+                data = b"a" * size
+                self.path.write_bytes(data)
+                requests.clear()
+                with patch("apps.native.notes_files.os.fdopen", side_effect=observe):
+                    self.assertEqual(self.read(), data)
+                self.assertEqual(requests, [size + 1])
+
+    def test_underreported_size_is_a_hint_not_a_truncation_limit(self):
+        # Some regular files (e.g. procfs) advertise zero size but return data.
+        # Simulate that metadata using a real readable file and descriptor.
+        actual_fstat = os.fstat
+
+        def underreported(fd):
+            info = actual_fstat(fd)
+            return SimpleNamespace(st_mode=info.st_mode, st_dev=info.st_dev,
+                                   st_ino=info.st_ino, st_size=0,
+                                   st_mtime_ns=info.st_mtime_ns, st_ctime_ns=info.st_ctime_ns)
+
+        self.path.write_bytes(b"abcdef")
+        with patch("apps.native.notes_files.os.fstat", side_effect=underreported):
+            self.assertEqual(self.read(6), b"abcdef")
+            with self.assertRaisesRegex(NotesError, "backup-limit"):
+                self.read(5)
+
+    def test_growth_and_same_size_mutation_are_still_rejected(self):
+        fdopen = os.fdopen
+        for replacement, limit, expected in ((b"abcdefghi", 8, "backup-limit"),
+                                             (b"abcdef", 8, "import-file-changed"),
+                                             (b"WXYZ", 8, "import-file-changed"),
+                                             (b"", 8, "import-file-changed")):
+            with self.subTest(replacement=replacement):
+                self.path.write_bytes(b"abcd")
+                before = self.path.stat()
+                changed = False
+
+                @contextmanager
+                def mutate(fd, mode):
+                    with fdopen(fd, mode, buffering=0) as source:
+                        original = source.read
+
+                        def read(size):
+                            nonlocal changed
+                            if not changed:
+                                changed = True
+                                # Cross the timestamp tick for the same-size case.
+                                if len(replacement) == before.st_size:
+                                    import time
+                                    time.sleep(.02)
+                                self.path.write_bytes(replacement)
+                                os.utime(self.path, ns=(before.st_atime_ns, before.st_mtime_ns))
+                            return original(size)
+
+                        with patch.object(source, "read", side_effect=read):
+                            yield source
+
+                with patch("apps.native.notes_files.os.fdopen", side_effect=mutate):
+                    with self.assertRaisesRegex(NotesError, expected):
+                        self.read(limit)
+                self.assertEqual(self.path.read_bytes(), replacement)
