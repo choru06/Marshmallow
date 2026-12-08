@@ -302,7 +302,7 @@ Item {
             verify(viewport.visible && action.visible && action.enabled);
             compare(action.opacity,1);
             compare(action.scale,1);
-            verify(message.lineCount > 2);
+            tryVerify(() => message.lineCount > 2);
             tryVerify(() => viewport.contentHeight > viewport.availableHeight);
             action.forceActiveFocus(Qt.TabFocusReason);
             tryVerify(() => viewport.flickable.contentY > viewport.flickable.originY);
