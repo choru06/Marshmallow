@@ -142,19 +142,31 @@ def read_blend_thumbnail(read_at, size):
     if chunks is None:
         return extract_thumbnail(read_at, size)
     with closing(chunks):
-        prefix = bytearray()
+        # extract_thumbnail reads strictly forward, skipping REND payloads.
+        # Retain only the current decompressed chunk and requested bytes.
+        position = cursor = 0
+        chunk = b''
 
         def decoded(offset, count):
+            nonlocal position, cursor, chunk
             end = offset + count
-            if offset < 0 or count < 0 or end > MAX_PREFIX:
+            if offset < position or count < 0 or end > MAX_PREFIX:
                 raise ValueError('decoded prefix limit')
-            while len(prefix) < end:
-                try:
-                    chunk = next(chunks)
-                except StopIteration as error:
-                    raise ValueError('truncated compressed blend') from error
-                prefix.extend(chunk[:MAX_PREFIX - len(prefix)])
-            return bytes(prefix[offset:end])
+            result = bytearray()
+            while position < end:
+                if cursor == len(chunk):
+                    try:
+                        chunk = next(chunks)
+                    except StopIteration as error:
+                        raise ValueError('truncated compressed blend') from error
+                    cursor = 0
+                take = min(len(chunk) - cursor, end - position)
+                start = max(0, offset - position)
+                if start < take:
+                    result.extend(memoryview(chunk)[cursor + start:cursor + take])
+                cursor += take
+                position += take
+            return bytes(result)
 
         result = extract_thumbnail(decoded, MAX_PREFIX)
         result['blendCompression'] = compression
