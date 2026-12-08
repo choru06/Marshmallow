@@ -229,6 +229,64 @@ Item {
             touch.release(0,pad,x-10,y).release(1,pad,x+10,y).commit();
             compare(state.page,"appearance");
         }
+
+        function test_local_pad_cancel_retires_contact_ownership() {
+            const pad=findChild(surface,"sheetPairPad");
+            const area=findChild(surface,"sheetContactTouchArea");
+            verify(area !== null);
+            theme.reducedMotion=true;
+            theme.motionOverrides={sheetPinchInAction:"close"};
+            tryCompare(pad,"ready",true);
+            const x=pad.width/2,y=pad.height/2;
+            // Exercise the canceled signal and the following empty update.
+            const start=[{pointId:0,x:x-30,y:y},{pointId:1,x:x+30,y:y}];
+            const moved=[{pointId:0,x:x-10,y:y},{pointId:1,x:x+10,y:y}];
+            pad.update(start);
+            pad.update(moved);
+            compare(pad.candidate,-1);
+            area.canceled([]);
+            compare(pad.session.stage,"idle");
+            pad.update([]);
+            compare(state.page,"controls");
+            let touch=touchEvent(pad);
+            touch.press(0,pad,x-30,y).press(1,pad,x+30,y).commit();
+            touch.move(0,pad,x-10,y).move(1,pad,x+10,y).commit();
+            tryCompare(pad,"candidate",-1);
+            touch.release(0,pad,x-10,y).release(1,pad,x+10,y).commit();
+            tryCompare(state,"page","");
+        }
+
+        function test_local_pad_disabled_terminal_update_cannot_commit_or_stick() {
+            const pad=findChild(surface,"sheetPairPad");
+            theme.reducedMotion=true;
+            theme.motionOverrides={sheetPinchInAction:"close"};
+            tryCompare(pad,"ready",true);
+            const x=pad.width/2,y=pad.height/2;
+            const start=[{pointId:0,x:x-30,y:y},{pointId:1,x:x+30,y:y}];
+            const moved=[{pointId:0,x:x-10,y:y},{pointId:1,x:x+10,y:y}];
+            pad.update(start);
+            pad.update(moved);
+            compare(pad.candidate,-1);
+            theme.motionOverrides={};
+            tryCompare(pad,"ready",false);
+            pad.update(moved);
+            compare(pad.session.stage,"blocked");
+            pad.update([]);
+            compare(pad.session.stage,"idle");
+            compare(state.page,"controls");
+            theme.motionOverrides={sheetPinchInAction:"close"};
+            tryCompare(pad,"ready",true);
+            pad.update(start);
+            pad.update(moved);
+            compare(pad.candidate,-1);
+            pad.abort();
+            pad.update(moved);
+            compare(pad.session.stage,"blocked");
+            pad.update([]);
+            compare(pad.session.stage,"idle");
+            compare(state.page,"controls");
+        }
+
         function test_local_pair_sensitivity_is_live_and_cancels_old_session() {
             const pad=findChild(surface,"sheetPairPad");
             theme.reducedMotion=true;
