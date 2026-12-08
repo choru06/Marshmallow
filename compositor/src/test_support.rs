@@ -90,7 +90,7 @@ impl TestServer {
         fs::create_dir(&directory).expect("private test directory");
         fs::set_permissions(&directory, fs::Permissions::from_mode(0o700)).expect("private permissions");
         let event_loop = EventLoop::try_new().expect("event loop");
-        let (backend, output) = backend::headless::init((800, 600)).expect("pixman backend");
+        let (backend, output) = backend::headless::init((800, 600), 60_000).expect("pixman backend");
         let state = State::new(InitParams {
             display: Display::new().expect("Wayland display"),
             loop_handle: event_loop.handle(),
@@ -165,10 +165,19 @@ impl TestServer {
     }
 
     pub fn window(&mut self, client: &mut TestClient, width: i32, height: i32) -> TestWindow {
+        self.window_with_parent(client, width, height, None)
+    }
+
+    pub fn window_with_parent(
+        &mut self, client: &mut TestClient, width: i32, height: i32, parent: Option<&XdgToplevel>,
+    ) -> TestWindow {
         let qh = client.queue.handle();
         let surface = client.data.compositor.as_ref().expect("wl_compositor").create_surface(&qh, ());
         let xdg = client.data.wm_base.as_ref().expect("xdg_wm_base").get_xdg_surface(&surface, &qh, ());
         let toplevel = xdg.get_toplevel(&qh, ());
+        if let Some(parent) = parent {
+            toplevel.set_parent(Some(parent));
+        }
         surface.commit();
         self.roundtrip(client);
         xdg.ack_configure(client.latest_configure(&xdg));

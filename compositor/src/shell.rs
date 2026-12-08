@@ -25,10 +25,12 @@ use smithay::{
 use tracing::debug;
 
 use crate::{
+    config::Action,
     state::State,
     wm::{
-        focus::{choose_focus, FocusInputs, FocusTarget, Interactivity, LayerCandidate, LayerLevel},
-        geometry::{drag_snap_target, drag_zone_target, fit_size, floating_anchor_origin, keep_reachable, place_new_window, snap_rect, FloatingAnchor, PlacementMemory, SizeLimits, SnapSide},
+        focus::{choose_focus, directional_focus, FocusDirection, FocusInputs, FocusTarget, Interactivity, LayerCandidate, LayerLevel},
+        geometry::{drag_snap_target, drag_zone_target, fit_size, floating_anchor_origin, keep_reachable, place_new_window, smart_dialog_origin, smart_place_new_window, snap_rect, FloatingAnchor, PlacementMemory, SizeLimits, SnapSide, SMART_PLACEMENT_LIMIT},
+        keyboard_geometry::{nudge, preset_geometry},
         stack::DesktopChange,
     },
 };
@@ -191,13 +193,10 @@ impl State {
     pub fn map_window(&mut self, window: Window) {
         self.unmapped.retain(|other| other != &window);
         let (title, app_id) = title_and_app_id(&window);
-        let parent_workspace = if self.config.app_workspaces.is_empty() {
-            None
-        } else {
-            window.toplevel().and_then(|toplevel| toplevel.parent())
-                .map(|surface| self.window_for_surface(&surface)
-                    .and_then(|parent| self.stack.workspace_of(&parent)))
-        };
+        let parent_surface = window.toplevel().and_then(|toplevel| toplevel.parent());
+        let parent = parent_surface.as_ref().and_then(|surface| self.window_for_surface(surface));
+        let parent_workspace = parent_surface.as_ref()
+            .map(|_| parent.as_ref().and_then(|parent| self.stack.workspace_of(parent)));
         let active = self.stack.active_workspace();
         let workspace = self.config.initial_workspace(&app_id, parent_workspace, active);
         let output = self.output_geometry();
@@ -206,6 +205,21 @@ impl State {
             output.loc
         } else if has_state(&window, xdg_toplevel::State::Maximized) {
             usable.loc
+        } else if self.config.smart_placement {
+            let size = window.geometry().size;
+            let dialog_origin = parent.as_ref()
+                .filter(|parent| self.stack.workspace_of(parent) == Some(workspace)
+                    && !self.stack.is_minimized(parent))
+                .and_then(|parent| self.window_geometry_for_restore(parent))
+                .and_then(|geometry| smart_dialog_origin(usable, size, geometry));
+            dialog_origin.unwrap_or_else(|| {
+                let occupied: Vec<_> = self.stack.non_minimized_in_workspace(workspace)
+                    .rev()
+                    .filter_map(|other| self.window_geometry_for_restore(other))
+                    .take(SMART_PLACEMENT_LIMIT)
+                    .collect();
+                smart_place_new_window(usable, size, &occupied)
+            })
         } else {
             let occupied: Vec<_> = self
                 .stack
@@ -428,6 +442,29 @@ impl State {
         }
     }
 
+    /// Shared eligibility and target calculation for key filtering and execution.
+    /// Do not escape modal input ownership, fullscreen, or the current workspace.
+    pub(crate) fn directional_focus_target(&self, direction: FocusDirection) -> Option<Window> {
+        if !self.can_toggle_desktop() || self.seat.keyboard_shortcuts_inhibited()
+            || self.overview.is_some() || self.top_fullscreen_window().is_some()
+        {
+            return None;
+        }
+        let source = self.focused_window()?;
+        let geometry = self.space.element_geometry(&source)?;
+        let candidates = self.stack.visible_bottom_to_top().rev()
+            .filter(|window| *window != &source)
+            .filter_map(|window| self.space.element_geometry(window).map(|rect| (window.clone(), rect)));
+        directional_focus(geometry, self.output_geometry(), candidates, direction)
+    }
+
+    pub(crate) fn focus_direction(&mut self, direction: FocusDirection) {
+        if let Some(target) = self.directional_focus_target(direction) {
+            self.activate_window(&target);
+            self.refresh_workspace_pointer();
+        }
+    }
+
     /// Re-evaluates the focus policy and applies the result if it changed.
     pub fn update_focus(&mut self) {
         let layers: Vec<LayerCandidate<WlSurface>> = layer_map_for_output(&self.output)
@@ -620,6 +657,48 @@ impl State {
         }
         self.clear_drag_snap_for(&window);
         self.space.map_element(window, origin, false);
+        self.sync_space();
+        self.refresh_workspace_pointer();
+    }
+
+    /// The same eligibility and geometry policy applies to key filtering
+    /// and execution. Fixed placements and modal input retain ownership.
+    pub(crate) fn keyboard_geometry_target(&self, action: Action) -> Option<(Window, Rectangle<i32, Logical>)> {
+        if !self.can_toggle_desktop() || self.seat.keyboard_shortcuts_inhibited() || self.overview.is_some() {
+            return None;
+        }
+        let window = self.focused_window()?;
+        if !self.can_move_floating(&window) {
+            return None;
+        }
+        let current = self.space.element_geometry(&window)?;
+        let area = self.usable_area();
+        let target = match action {
+            Action::NudgeFloating { direction, fine } => nudge(current, area, direction, if fine { 8 } else { 32 })?,
+            Action::PresetFloating(preset) => preset_geometry(current, area, preset, window_size_limits(&window))?,
+            _ => return None,
+        };
+        Some((window, target))
+    }
+
+    pub(crate) fn apply_keyboard_geometry(&mut self, action: Action) {
+        let resize = matches!(&action, Action::PresetFloating(_));
+        let Some((window, target)) = self.keyboard_geometry_target(action) else {
+            return;
+        };
+        crate::grabs::clear_resize_tracking(&window);
+        self.clear_drag_snap_for(&window);
+        if resize {
+            if let Some(toplevel) = window.toplevel() {
+                // Absolute sizes, not deltas from a possibly stale client buffer.
+                // A new preset can supersede one that has not been committed.
+                toplevel.with_pending_state(|pending| pending.size = Some(target.size));
+                toplevel.send_pending_configure();
+            }
+        }
+        if self.space.element_location(&window) != Some(target.loc) {
+            self.space.map_element(window, target.loc, false);
+        }
         self.sync_space();
         self.refresh_workspace_pointer();
     }
@@ -1020,6 +1099,16 @@ impl State {
 
 #[cfg(test)]
 mod snap_assist_tests;
+
+#[cfg(test)]
+#[path = "shell/placement_tests.rs"]
+mod placement_tests;
+
+#[cfg(test)]
+mod directional_focus_tests;
+
+#[cfg(test)]
+mod keyboard_geometry_tests;
 
 #[cfg(test)]
 mod focus_isolation_tests;

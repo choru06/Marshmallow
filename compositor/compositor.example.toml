@@ -11,6 +11,7 @@ autostart = [
 # Keep the built-in bindings (Super+Q close, Super+Shift+E quit,
 # Super+Return kitty, Super+M minimize, Super+Shift+M restore,
 # Super+Up maximize, Super+F fullscreen, Alt+Tab/Alt+Shift+Tab cycle windows).
+# Super+Alt+H/J/K/L focus the window to the left/down/up/right, without moving it.
 # Super+D show desktop / restore the hidden windows.
 # Super+Alt+M minimize all other visible windows / restore just that batch.
 # Super+Tab window/workspace overview; 1..9 browse, Shift+1..9 move selected window.
@@ -19,6 +20,10 @@ autostart = [
 # Ctrl+M: minimize/restore selected window; Ctrl+Q twice within 4s: request graceful close; Esc cancels confirmation.
 # Super+Left/Right snap to a half; Super+Down restores floating geometry.
 # Super+Ctrl+C centers a floating window without resizing it.
+# Super+Shift+H/J/K/L moves a floating window left/down/up/right by 32 logical px.
+# Add Ctrl for fine movement (8 logical px).
+# Super+Ctrl+1/2/3 requests 50/75/90% of usable width and height.
+# Super+Ctrl+W/H fits width/height only (subject to client limits).
 # Super+Alt+Up/Down snap to the top/bottom half, on any output.
 # Super+Shift+Left/Right snap to the top corners; Super+Ctrl+Left/Right bottom corners.
 # Super+1..9 switch workspace; Super+Shift+1..9 move focused window without following.
@@ -33,6 +38,9 @@ default_bindings = true
 
 # Disable edge-drop snapping independently of keyboard shortcuts.
 drag_snap = true
+# New floating windows find empty space; transient dialogs centre over their parent.
+# Set false to keep the previous centred cascade. Reload affects future launches only.
+smart_placement = true
 # Disable the short Overview thumbnail reveal for reduced motion.
 overview_animations = true
 # Optional: preview a suggested window immediately after snapping.
