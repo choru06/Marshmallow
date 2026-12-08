@@ -95,4 +95,8 @@ def identity_key(identity):
 
 
 def current_collapses(saved, identities):
-    return {key for row in identities.values() if (key := identity_key(row)) in saved}
+    # No collapsed branches is the default, including in flat-list mode.
+    # Otherwise only the previously collapsed PIDs can survive this refresh.
+    if not saved:
+        return set()
+    return {key for key in saved if identity_key(identities.get(key[0])) == key}

@@ -196,6 +196,30 @@ class CollapseTests(unittest.TestCase):
         self.assertTrue(got[0]['treeCollapsed'])
         self.assertEqual([r['pid'] for r in tree_rows(rows, ids, 'target', 'memory', collapsed={1})], [1,2,3])
 
+    def test_collapse_refresh_checks_only_saved_pids(self):
+        from apps.native.process_tree import identity_key, current_collapses
+        class Measured(dict):
+            def __init__(self, rows):
+                super().__init__(rows)
+                self.reads = []
+
+            def values(self):
+                raise AssertionError('unrelated identities must not be traversed')
+
+            def get(self, pid):
+                self.reads.append(pid)
+                return super().get(pid)
+
+        ids = Measured({pid: dict(pid=pid, uid=1000, startTicks=pid, device=2,
+                                  inode=pid, name='worker') for pid in range(1, 4097)})
+        saved = {identity_key(ids[1]), identity_key(ids[2]), identity_key(ids[3])}
+        ids[2] = dict(ids[2], inode=999)
+        del ids[3]
+        self.assertEqual(current_collapses(set(), ids), set())
+        self.assertEqual(ids.reads, [])
+        self.assertEqual(current_collapses(saved, ids), {identity_key(ids[1])})
+        self.assertCountEqual(ids.reads, [1, 2, 3])
+
     def test_identity_change_drops_collapse(self):
         from apps.native.process_tree import identity_key, current_collapses
         before = dict(pid=1, uid=1000, startTicks=1, device=2, inode=3, name='test')

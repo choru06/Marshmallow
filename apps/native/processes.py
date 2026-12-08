@@ -20,7 +20,8 @@ def parse_stat(text, pid, page_size, *, include_cpu=False):
     if len(fields) < 22 or fields[0] not in ("R", "S", "D", "Z", "T", "t", "X", "x", "K", "W", "P", "I"):
         raise ValueError("invalid process stat")
     rss = int(fields[21])
-    if rss < 0 or rss > (2**53 - 1) // page_size or int(fields[19]) < 0:
+    start = int(fields[19])
+    if rss < 0 or rss > (2**53 - 1) // page_size or start < 0:
         raise ValueError("invalid process counters")
     # Sanitization replaces one code point with one code point, so the
     # display limit can be applied first. Printable ASCII needs no repair.
@@ -29,7 +30,7 @@ def parse_stat(text, pid, page_size, *, include_cpu=False):
         name = "".join(" " if unicodedata.category(c).startswith("C") else c for c in name)
     row = {"pid": pid, "name": name, "state": fields[0], "rssBytes": rss * page_size}
     if include_cpu:
-        user, system, start = (int(fields[i]) for i in (11, 12, 19))
+        user, system = int(fields[11]), int(fields[12])
         if min(user, system, start) < 0 or max(user, system, start) > 2**64 - 1:
             raise ValueError("invalid CPU counters")
         parent, threads = int(fields[1]), int(fields[17])
@@ -37,6 +38,17 @@ def parse_stat(text, pid, page_size, *, include_cpu=False):
             raise ValueError("invalid process details")
         row.update(cpuTicks=user + system, startTicks=start, parentPid=parent, threads=threads)
     return row
+
+
+def _read_stat(fd):
+    """Read through EOF or the existing size cap without a buffered file wrapper."""
+    raw = os.read(fd, MAX_STAT + 1)
+    while len(raw) <= MAX_STAT:
+        chunk = os.read(fd, MAX_STAT + 1 - len(raw))
+        if not chunk:
+            break
+        raw += chunk
+    return raw
 
 
 def _read_snapshot(root=Path("/proc"), *, uid=None, page_size=None,
@@ -70,8 +82,7 @@ def _read_snapshot(root=Path("/proc"), *, uid=None, page_size=None,
                         stat_fd = os.open("stat", os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK,
                                           dir_fd=fd)
                         try:
-                            with os.fdopen(stat_fd, "rb", closefd=False) as source:
-                                raw = source.read(MAX_STAT + 1)
+                            raw = _read_stat(stat_fd)
                             if len(raw) > MAX_STAT or os.fstat(fd).st_uid != uid:
                                 raise ValueError("invalid stat snapshot")
                             row = parse_stat(raw.decode("utf-8", errors="replace"), pid, page_size,
@@ -106,7 +117,8 @@ def cpu_percent(before, after, clock_ticks):
     """One logical CPU = 100%; unknown is None, never a fabricated zero."""
     if before is None or clock_ticks <= 0 or before["pid"] != after["pid"] or before["startTicks"] != after["startTicks"]:
         return None
-    if any(before.get(key) != after.get(key) for key in ("uid", "device", "inode")):
+    if (before.get("uid") != after.get("uid") or before.get("device") != after.get("device")
+            or before.get("inode") != after.get("inode")):
         return None
     elapsed = after["sampledNs"] - before["sampledNs"]
     ticks = after["cpuTicks"] - before["cpuTicks"]
@@ -129,12 +141,16 @@ def combine_process_samples(before, after, clock_ticks, *, include_details=False
     previous = {row["pid"]: row for row in before["rows"]}
     rows, identities = [], {}
     for row in after["rows"]:
-        public = {key: row[key] for key in ("pid", "name", "state", "rssBytes")}
-        public["cpuPercent"] = cpu_percent(previous.get(row["pid"]), row, clock_ticks)
+        pid = row["pid"]
+        public = {"pid": pid, "name": row["name"], "state": row["state"],
+                  "rssBytes": row["rssBytes"],
+                  "cpuPercent": cpu_percent(previous.get(pid), row, clock_ticks)}
         if include_details:
             public.update(parentPid=row["parentPid"], threads=row["threads"])
-            identities[row["pid"]] = {key: row[key] for key in ("pid", "uid", "name", "state", "startTicks",
-                                                                "device", "inode", "parentPid", "threads")}
+            identities[pid] = {"pid": pid, "uid": row["uid"], "name": row["name"],
+                               "state": row["state"], "startTicks": row["startTicks"],
+                               "device": row["device"], "inode": row["inode"],
+                               "parentPid": row["parentPid"], "threads": row["threads"]}
         rows.append(public)
     result = {"rows": rows, "skipped": after["skipped"],
               "limited": before["limited"] or after["limited"]}
