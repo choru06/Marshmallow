@@ -33,7 +33,7 @@ test('a synced model keeps surviving rows and updates their other roles in place
         get: index => rows[index],
         remove: (index, count) => rows.splice(index, count),
         move: (from, to, count) => rows.splice(to, 0, ...rows.splice(from, count)),
-        insert: (index, row) => rows.splice(index, 0, Object.assign({}, row)),
+        insert: (index, row) => rows.splice(index, 0, ...(Array.isArray(row) ? row : [row]).map(item => Object.assign({}, item))),
         setProperty: (index, name, value) => { rows[index][name] = value; },
     };
     sync.syncKeyed(model, 'key', ['a', 'b'], {a: {running: ''}, b: {running: 'b'}});
@@ -164,4 +164,55 @@ test('duplicate existing keys recover to unique rows while retaining first deleg
         for (const key of next) if (current.includes(key))
             assert.equal(rows.find(row => row.key === key), original[current.indexOf(key)]);
     }
+});
+
+test('contiguous insertions use one model call per run and preserve surviving rows', () => {
+    const rows = [], calls = [];
+    const model = {
+        get count() { return rows.length; },
+        get: index => rows[index],
+        remove: (index, count) => rows.splice(index, count),
+        move: (from, to, count) => rows.splice(to, 0, ...rows.splice(from, count)),
+        insert: (index, value) => {
+            const items = Array.isArray(value) ? value : [value];
+            calls.push([index, items.length]);
+            rows.splice(index, 0, ...items.map(row => Object.assign({}, row)));
+        },
+        setProperty: (index, name, value) => { rows[index][name] = value; }
+    };
+    sync.syncKeyed(model, 'key', ['a', 'b', 'c', 'a'], {b: {label: 'B'}});
+    assert.deepEqual(calls, [[0, 3]]);
+    assert.deepEqual(rows.map(row => row.key), ['a', 'b', 'c']);
+    const [a, b, c] = rows;
+    calls.length = 0;
+    sync.syncKeyed(model, 'key', ['x', 'y', 'c', 'm', 'n', 'a', 'b', 'z', 'w'],
+        {x: {label: 'X'}, b: {label: 'Updated'}, w: {label: 'W'}});
+    assert.equal(calls.length, 3);
+    assert.deepEqual(calls.map(call => call[1]), [2, 2, 2]);
+    assert.deepEqual(rows.map(row => row.key), ['x', 'y', 'c', 'm', 'n', 'a', 'b', 'z', 'w']);
+    assert.equal(rows[2], c);
+    assert.equal(rows[5], a);
+    assert.equal(rows[6], b);
+    assert.equal(rows[0].label, 'X');
+    assert.equal(b.label, 'Updated');
+    assert.equal(rows[8].label, 'W');
+    calls.length = 0;
+    sync.syncKeyed(model, 'key', rows.map(row => row.key));
+    assert.deepEqual(calls, []);
+});
+
+test('a long insertion run needs only one anchor lookup', () => {
+    const measured = vm.createContext({});
+    vm.runInContext(code.replace(/^\.pragma library\s*/, ''), measured);
+    vm.runInContext(`var searches = 0;
+        const originalIndexOf = Array.prototype.indexOf;
+        Array.prototype.indexOf = function (...args) {
+            ++searches;
+            return originalIndexOf.apply(this, args);
+        };`, measured);
+    const added = Array.from({length: 4096}, (_, i) => `new-${i}`);
+    const steps = measured.keyedPatch(['left', 'right'], ['left', ...added, 'right']);
+    assert.equal(steps.length, added.length);
+    assert.ok(steps.every(step => step.op === 'insert' && step.index === 1));
+    assert.equal(measured.searches, 1);
 });
