@@ -126,8 +126,6 @@ MallowWindow {
                         ? qsTr("원본(저장 방향) %1 × %2 px · %3")
                             .arg(root.host.preview.width).arg(root.host.preview.height).arg(info.aspectRatio)
                             + "\n" + qsTr("미리보기 %1 × %2 px").arg(info.previewWidth).arg(info.previewHeight)
-                            + (info.sampling === "box" ? qsTr(" · 영역 평균")
-                                : info.sampling === "nearest" ? qsTr(" · 최근접 샘플링") : "")
                             + "\n" + (info.fileBytes < 1000
                                 ? qsTr("%1 · %2").arg(info.format).arg(info.fileSizeLabel)
                                 : qsTr("%1 · %2 (%3 B)").arg(info.format).arg(info.fileSizeLabel).arg(info.fileBytes))
@@ -136,6 +134,20 @@ MallowWindow {
                     : root.host.preview.kind === "image" ? qsTr("%1 × %2 px · 축소 미리보기").arg(root.host.preview.width).arg(root.host.preview.height)
                     : root.host.preview.truncated ? qsTr("앞부분 64 KiB만 표시합니다.") : ""
                 Accessible.description: info ? qsTr("POT는 원본의 두 변이 모두 2의 거듭제곱임을 뜻합니다. 알파 채널 유무는 미리보기 기준입니다.") : ""
+            }
+            MallowLabel {
+                objectName: "filesPreviewQuality"
+                theme: root.theme
+                Layout.fillWidth: true
+                visible: root.host.preview.kind === "image" && !!root.host.preview.imageInfo
+                    && !!root.host.preview.imageInfo.sampling
+                wrapMode: Text.NoWrap
+                elide: Text.ElideRight
+                text: root.host.preview.refining ? qsTr("최근접 · 품질 개선 중…")
+                    : root.host.preview.refinementFailed ? qsTr("최근접 · 품질 개선 실패")
+                    : refinedImage.status === Image.Error ? qsTr("최근접 · 고품질 표시 실패")
+                    : root.host.preview.imageInfo && root.host.preview.imageInfo.sampling === "box"
+                        ? qsTr("영역 평균") : qsTr("최근접 샘플링")
             }
             ScrollView {
                 visible: root.host.preview.kind === "text"
@@ -161,7 +173,7 @@ MallowWindow {
                 readonly property var modes: ["rgba", "r", "g", "b", "a"]
                 readonly property var names: [qsTr("컬러 (RGBA)"), "R", "G", "B", qsTr("알파 (A)")]
                 readonly property int modeIndex: Math.max(0, modes.indexOf(root.host.preview.channelMode || "rgba"))
-                text: root.host.previewBusy ? qsTr("채널 준비 중…") : qsTr("채널: %1").arg(names[modeIndex])
+                text: root.host.previewBusy && !root.host.preview.refining ? qsTr("채널 준비 중…") : qsTr("채널: %1").arg(names[modeIndex])
                 Accessible.description: qsTr("컬러와 개별 R, G, B, 알파 채널을 순서대로 표시합니다.")
                 onClicked: root.host.requestPreviewChannel(modes[(modeIndex + 1) % modes.length])
             }
@@ -397,7 +409,18 @@ MallowWindow {
                         fillMode: Image.PreserveAspectFit
                         source: root.host.preview.source || ""
                         cache: false
+                        visible: !refinedImage.visible
                         Accessible.name: qsTr("이미지 미리보기")
+                    }
+                    Image {
+                        id: refinedImage
+                        objectName: "filesPreviewRefinedImage"
+                        anchors.fill: parent
+                        fillMode: Image.PreserveAspectFit
+                        source: root.host.preview.refinedSource || ""
+                        cache: false
+                        visible: status === Image.Ready && source.toString().length > 0
+                        Accessible.name: qsTr("고품질 이미지 미리보기")
                     }
                     Image {
                         objectName: "filesPreviewChannelImage"
