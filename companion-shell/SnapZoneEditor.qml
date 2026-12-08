@@ -86,6 +86,7 @@ ToolPage {
     }
     function beginDraw() {
         if (!editable||rows.length>=32) return;
+        if (current && !applyFields()) return;
         select(-1);
         drawing=true;
         message="미리보기에서 사각형을 드래그하세요.";
@@ -95,6 +96,7 @@ ToolPage {
         startPoint=null;
         draftBounds=null;
         if (!editable||!bounds) return;
+        if (current && !applyFields()) return;
         const next=Logic.put(rows,-1,Logic.nextName(rows),bounds);
         if (next) {
             rows=next;
@@ -280,7 +282,11 @@ ToolPage {
         model: editor.rows.map((row,index)=>({id:index,label:row.name}))
         currentIndex: editor.selected
         onModelChanged: currentIndex=Qt.binding(()=>editor.selected)
-        onActivated: index => { editor.select(index); currentIndex=Qt.binding(()=>editor.selected); }
+        onActivated: index => {
+            if (index !== editor.selected && (!editor.current || editor.applyFields()))
+                editor.select(index);
+            currentIndex = Qt.binding(() => editor.selected);
+        }
     }
     ColumnLayout {
         Layout.fillWidth: true

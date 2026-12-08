@@ -169,7 +169,7 @@ Button {
                 enabled: motion.enabled && !row.snappingMotion
                 ColorAnimation { id: switchColorMotion; duration: motion.duration("fade") }
             }
-            Rectangle {
+            Item {
                 id: switchKnob
                 objectName: row.objectName + "Knob"
                 y: 4
@@ -177,8 +177,35 @@ Button {
                 x: targetX
                 width: 24
                 height: 24
-                radius: 12
-                color: row.theme.paper
+
+                // Use the actual position of the existing spring as the
+                // deformation clock. Reversing a choice reverses the same
+                // continuous pose; there is no delayed second animation.
+                // Keep the logical knob, row layout and input plane unchanged.
+                readonly property bool elastic: motion.spatial && row.enabled && row.visible
+                function paintPose(position, trackWidth, diameter, stretch) {
+                    const travel = Math.max(0, trackWidth - diameter - 8);
+                    const phase = travel > 0 ? Math.max(0, Math.min(1, (position - 4) / travel)) : 0;
+                    const amount = Math.min(0.22, Math.max(0, stretch) * 4) * 4 * phase * (1 - phase);
+                    const safeX = Math.max(2, Math.min(trackWidth - diameter - 2, position));
+                    const center = safeX + diameter / 2;
+                    const maxWidth = 2 * Math.min(center - 2, trackWidth - center - 2);
+                    const scaleX = Math.max(1, Math.min(1 + amount, maxWidth / diameter));
+                    return {x: safeX, scaleX: scaleX, scaleY: 1 / scaleX};
+                }
+                readonly property var pose: paintPose(elastic ? x : targetX,
+                    switchTrack.width, width, elastic ? motion.stretch : 0)
+                Rectangle {
+                    objectName: row.objectName + "KnobFace"
+                    width: switchKnob.width * switchKnob.pose.scaleX
+                    height: switchKnob.height * switchKnob.pose.scaleY
+                    x: switchKnob.pose.x - switchKnob.x + (switchKnob.width - width) / 2
+                    anchors.verticalCenter: parent.verticalCenter
+                    radius: Math.min(width, height) / 2
+                    color: row.theme.paper
+                    antialiasing: true
+                    Accessible.ignored: true
+                }
                 Behavior on x {
                     enabled: motion.spatial && !row.snappingMotion
                     NumberAnimation {

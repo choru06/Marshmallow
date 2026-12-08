@@ -53,12 +53,14 @@ function changeMutedApps(apps, app, muted) {
     if (muted) return apps.includes(key) || apps.length >= mutedAppLimit ? apps : apps.concat([key]);
     return apps.includes(key) ? apps.filter(value=>value !== key) : apps;
 }
-// A temporary quiet period is session-only and bounded to one hour. A
-// clock change that would put the deadline more than an hour away ends it.
-function temporaryQuietMinutes(until, now) {
-    if (!Number.isSafeInteger(until) || !Number.isSafeInteger(now) || until <= 0) return 0;
+// A temporary quiet period is session-only, with a small set of explicit
+// choices. A clock change beyond the originally selected duration ends it.
+var temporaryQuietDurations = [15, 30, 60, 120];
+function temporaryQuietMinutes(until, now, duration = 60) {
+    if (!temporaryQuietDurations.includes(duration) || !Number.isSafeInteger(until)
+            || !Number.isSafeInteger(now) || until <= 0) return 0;
     const remaining = until - now;
-    return remaining > 0 && remaining <= 60 * 60000 ? Math.ceil(remaining / 60000) : 0;
+    return remaining > 0 && remaining <= duration * 60000 ? Math.ceil(remaining / 60000) : 0;
 }
 
 function popupAllowed(note, criticalUrgency, quiet, mutedApps) {
@@ -198,9 +200,15 @@ function unreadCount(notes, order, readOrder) {
     return notes.filter(note => isUnread(note, order, readOrder)).length;
 }
 function markRead(notes, order, readOrder, targets) {
+    if (!targets.length) return readOrder;
+    const byKey = new Map();
+    for (const note of notes) {
+        const key = noteKey(note);
+        if (!byKey.has(key)) byKey.set(key, note);
+    }
     let next = readOrder;
     for (const target of targets) {
-        const note = notes.find(item => noteKey(item) === target.key);
+        const note = byKey.get(target.key);
         if (!isUnread(note, order, next)) continue;
         const current = {key: noteKey(note), app: target.app, note: note,
             revision: order[note.id], summary: note.summary, body: note.body, urgency: note.urgency};

@@ -180,6 +180,29 @@ function effectiveMaterial(options, role) {
     if (candidate !== "inherit" && materials.some(function (entry) { return entry.id === candidate; })) return candidate;
     return materials.some(function (entry) { return entry.id === options.material; }) ? options.material : "milk";
 }
+// A suggestion, not a setting: recipes remain appearance-only. Pair with
+// the actual control material, including a per-role override.
+function motionPair(options) {
+    var material = effectiveMaterial(options, "control");
+    var pairs = {
+        milk: ["marshmallow", "우유빛 표면의 폭신한 복귀"],
+        wallpaper: ["souffle", "배경빛처럼 가볍게 떠오르는 움직임"],
+        translucent: ["sorbet", "맑은 표면에 어울리는 빠른 정착"],
+        pudding: ["pudding", "묵직한 층과 둥근 탄성"],
+        glass: ["sorbet", "유리처럼 가볍고 또렷한 정착"],
+        jelly: ["jelly", "탱글한 늘어남과 선명한 탄성"],
+        marshmallow: ["marshmallow", "보송한 표면과 폭신한 복귀"],
+        porcelain: ["macaron", "단단한 유약과 짧고 또렷한 눌림"],
+        paper: ["macaron", "종이처럼 간결한 눌림"],
+        honey: ["caramel", "꿀처럼 느리게 이어지는 감속"],
+        sorbet: ["sorbet", "차갑고 가벼운 미끄러짐"],
+        knit: ["mochi", "실의 쫀득한 복원감"],
+        sticker: ["macaron", "스티커처럼 작고 또렷한 눌림"],
+        pearl: ["souffle", "은은한 빛과 공기처럼 느긋한 움직임"]
+    };
+    var pair = pairs[material];
+    return {material: material, dessert: pair[0], note: pair[1]};
+}
 function isTranslucent(material) { return material === "glass" || material === "translucent"; }
 // A seeded generator makes surprises reproducible in tests and shareable as a
 // saved recipe. Palette and material recipes stay within one visual family.

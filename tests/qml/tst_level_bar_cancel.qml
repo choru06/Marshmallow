@@ -7,7 +7,13 @@ Item {
     id: root
     width: 480
     height: 300
-    EverydayTheme { id: theme }
+    EverydayTheme {
+        id: theme
+        property bool highContrast: false
+        property string graphicsQuality: "balanced"
+        property int glossStrength: 60
+        property int textureStrength: 45
+    }
     Item {
         id: host
         anchors.fill: parent
@@ -28,9 +34,74 @@ Item {
             failOnWarning(/.*/);
             host.enabled = true;
             host.visible = true;
+            theme.highContrast = false;
+            theme.graphicsQuality = "balanced";
+            theme.glossStrength = 60;
+            theme.textureStrength = 45;
+            bar.adaptiveLabel = false;
+            bar.width = 400;
+            root.forceActiveFocus(Qt.OtherFocusReason);
             bar.level = 30;
             bar.resetTarget();
             writes.clear();
+        }
+        function test_fill_represents_exact_amount_even_at_zero_and_near_zero() {
+            const fill = findChild(bar, "levelFill");
+            verify(fill !== null);
+            for (const percent of [0, 1, 5, 10, 50, 100]) {
+                bar.level = percent;
+                fuzzyCompare(fill.width, bar.width * percent / 100, 0.01);
+                compare(fill.visible, percent > 0);
+                verify(fill.radius <= fill.width / 2);
+                verify(fill.radius <= fill.height / 2);
+                compare(bar.Accessible.description, percent + "%");
+                compare(bar.height, 48);
+            }
+            compare(writes.count, 0, "device updates never write back");
+        }
+        function test_grip_does_not_cover_the_numeric_readout() {
+            const grip = findChild(bar, "grip");
+            const reading = findChild(bar, "levelValueLabel");
+            verify(grip !== null && reading !== null);
+            bar.level = 50;
+            compare(grip.visible, true);
+            for (let percent = 50; percent <= 100; ++percent) {
+                bar.level = percent;
+                if (grip.visible)
+                    verify(grip.x + grip.width + 6 <= reading.x
+                        || grip.x >= reading.x + reading.width + 6, "grip overlaps " + percent + "%");
+            }
+            bar.adaptiveLabel = true;
+            bar.width = 240;
+            tryCompare(bar, "stackedLabel", true);
+            tryCompare(grip, "visible", true);
+            compare(writes.count, 0);
+        }
+        function test_syrup_finish_preserves_accessibility_and_graphics_settings() {
+            const fill = findChild(bar, "levelFill");
+            bar.level = 50;
+            compare(fill.syrupFinish, true);
+            verify(fill.syrupEdgeFraction * fill.height <= 5.001);
+            compare(fill.gradient.stops[1].color, fill.color);
+            compare(fill.gradient.stops[2].color, fill.color);
+            theme.highContrast = true;
+            compare(fill.syrupFinish, false);
+            theme.highContrast = false;
+            theme.graphicsQuality = "simple";
+            compare(fill.syrupFinish, false);
+            theme.graphicsQuality = "balanced";
+            compare(fill.syrupFinish, true);
+            theme.glossStrength = 0;
+            theme.textureStrength = 0;
+            compare(fill.syrupFinish, false);
+            theme.glossStrength = 60;
+            theme.textureStrength = 45;
+            bar.forceActiveFocus(Qt.TabFocusReason);
+            tryCompare(bar, "visualFocus", true);
+            compare(fill.syrupFinish, false);
+            bar.level = 0;
+            compare(fill.visible, false);
+            compare(writes.count, 0);
         }
         function test_interrupted_track_press_data() {
             return [{tag: "disabled", property: "enabled"}, {tag: "hidden", property: "visible"}];

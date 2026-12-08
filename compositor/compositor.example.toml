@@ -19,6 +19,9 @@ autostart = [
 # A binding below with the same keys
 # replaces the default one.
 default_bindings = true
+# Hold Shift alone during a drag to preview and select a custom zone.
+# drag_snap_zones = true
+
 # Disable edge-drop snapping independently of keyboard shortcuts.
 drag_snap = true
 # Opt in only in a trusted local Wayland session; all connected clients can request moves.
@@ -40,10 +43,13 @@ keys = "Ctrl+Alt+BackSpace"
 action = "quit"
 
 
-# Optional: hold Shift alone while dragging to preview and select a custom zone.
-# Put this top-level key before any TOML table or [[binding]].
-# drag_snap_zones = true
-#
+# Optional exact xdg_toplevel app ID -> initial numbered workspace rules.
+# Matching apps open on the target workspace without switching to it.
+# Quote dotted IDs to keep them as a single TOML key. Empty table disables rules.
+# [app_workspaces]
+# "blender" = 3
+# "org.example.Editor" = 2
+
 # Optional custom snap zones: [left, top, right, bottom] in 0..10000.
 # Values are relative to the area remaining after dock/panel reservations.
 # [snap_zones]

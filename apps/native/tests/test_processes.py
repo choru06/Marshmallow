@@ -73,6 +73,31 @@ class Improvements(unittest.TestCase):
         for query in ('pid:', 'pid:42x', 'pid:0', 'pid:0042', 'pid:42 pid:142', 'pid:999'):
             self.assertEqual(filter_processes(rows, query), [], query)
 
+    def test_state_filters_compose_with_name_pid_and_sort(self):
+        rows = [dict(pid=i+1, name='Blender' if i < 6 else 'state:zombie', state=code, rssBytes=i)
+                for i, code in enumerate(('R','S','D','Z','T','t','I','X','x','K','W','P'))]
+        for query, pids in [('state:running',[1]),('상태:대기',[2]),('state:io',[3]),
+                            ('ＳＴＡＴＥ：ＺＯＭＢＩＥ',[4]),('상태:정지',[5,6]),
+                            ('state:idle',[7]),('state:other',[8,9,10,11,12]),
+                            ('blender state:stopped pid:6',[6]),('state:t',[5,6]),
+                            ('state:running state:zombie',[]),('state:',[]),('state:unknown',[]),
+                            ('state:zom',[]),('상태:입출력대기',[3]),('상태:종료대기',[4])]:
+            self.assertEqual([r['pid'] for r in filter_processes(rows, query)],pids,query)
+        self.assertEqual([r['pid'] for r in select_processes(rows,'state:stopped','memory')],[6,5])
+        self.assertIs(filter_processes(rows,'state:zombie')[0],rows[3])
+        self.assertEqual(filter_processes([dict(pid=1,name='state:zombie')],'state:zombie'),[])
+        self.assertEqual(filter_processes([dict(pid=1,name='other',state=None)],'state:other'),[])
+        self.assertEqual(filter_processes(rows,'Blender'),rows[:6])
+
+    def test_state_search_tree_keeps_ancestors_as_context(self):
+        rows = [dict(pid=1, parentPid=0, name='root', state='S', rssBytes=1),
+                dict(pid=2, parentPid=1, name='Blender', state='D', rssBytes=2),
+                dict(pid=3, parentPid=1, name='Blender', state='R', rssBytes=3)]
+        ids = {row['pid']: dict(uid=1000, startTicks=row['pid']) for row in rows}
+        result = tree_rows(rows, ids, 'Blender 상태:입출력대기', 'memory', collapsed={1})
+        self.assertEqual([(r['pid'], r['contextOnly']) for r in result], [(1,True),(2,False)])
+        self.assertEqual([r['treeDepth'] for r in result], [0,1])
+
     def test_name_pid_sort_and_limit(self):
         rows = [dict(pid=10, name='zeta', rssBytes=99), dict(pid=3, name='Ｃａｆｅ\u0301', rssBytes=1),
                 dict(pid=2, name='Café', rssBytes=3), dict(pid=1, name='Blender', rssBytes=1)]
