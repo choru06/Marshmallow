@@ -93,7 +93,7 @@ function dstActive(rule, base, utcMs) {
     // Date.UTC is independent of the system time zone. Invalid or
     // nonnumeric offsets do not participate in the cache.
     const cacheable = typeof rule === "string" && typeof base === "number" && Number.isFinite(base);
-    const key = rule + ":" + base;
+    const key = cacheable ? rule + ":" + base : "";
     let entry = cacheable ? dstTransitionCache.get(key) : null;
     if (!entry || entry.year !== year) {
         const transitions = dstTransitions(rule, base, year);
