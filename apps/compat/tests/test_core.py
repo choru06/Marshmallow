@@ -178,6 +178,16 @@ class CompatTests(unittest.TestCase):
             self.assertEqual(json.loads(output.getvalue())["status"], "unknown")
             run.assert_not_called()
 
+    def test_cli_scoped_inventory_is_explicit(self):
+        with patch("apps.compat.scoped_inventory.discover_scopes", return_value={"status": "snapshot"}) as read, \
+                patch("apps.compat.__main__.execute") as run, contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(main(["inventory", "bottles-flatpak", "--environment", "Work"]), 0)
+            read.assert_called_once_with("bottles-flatpak", "Work")
+            self.assertEqual(json.loads(output.getvalue())["status"], "snapshot")
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(main(["inventory", "flatpak", "--environment", "Work"]), 2)
+            run.assert_not_called()
+
     def test_cli_explicit_run_and_failure(self):
         with patch("apps.compat.__main__.make_plan", return_value=self.plan("steam", "123")), \
                 patch("apps.compat.__main__.execute", return_value=9) as run:

@@ -189,6 +189,20 @@ class CatalogTests(Fixture):
             self.store.plan(app_id)
             read.assert_not_called()
 
+    def test_diagnose_scoped_registration_without_entering_guest(self):
+        app_id = self.store.add("Editor", "distrobox", "dev/editor")["id"]
+        with patch("apps.compat.scoped_inventory.diagnose_scope", return_value={
+                "engine": "distrobox", "status": "scope-reported-command-unchecked"}) as read:
+            with patch("apps.compat.core.subprocess.run") as run:
+                result = self.store.diagnose(app_id, lookup=lambda _: None)
+                run.assert_not_called()
+            self.assertEqual(result["scoped_inventory"]["status"], "scope-reported-command-unchecked")
+            self.assertEqual(read.call_args.args, ("distrobox", "dev/editor"))
+        with patch("apps.compat.scoped_inventory.diagnose_scope") as read:
+            self.store.list()
+            self.store.plan(app_id)
+            read.assert_not_called()
+
     def test_diagnose_native_library_metadata_only_on_explicit_query(self):
         from apps.compat.tests.test_elf_launch import elf
         import platform

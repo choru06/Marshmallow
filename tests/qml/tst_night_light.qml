@@ -244,6 +244,36 @@ Item {
             compare(state.override, null);
         }
 
+        function test_tile_uses_the_schedule_at_tap_time_not_the_last_clock_tick() {
+            const state = make({compositor: "niri"});
+            answerProbe(state, [false, false, true, false]);
+            const stamp = new Date();
+            const minute = stamp.getHours() * 60 + stamp.getMinutes();
+            // Current time is well inside a 2-hour window. The deliberately
+            // stale clock sample is outside it, as after a delayed timer.
+            enable({nightLightSchedule: "custom", nightLightStartMinute: (minute + 1380) % 1440,
+                nightLightEndMinute: (minute + 60) % 1440});
+            const stale = new Date(stamp);
+            stale.setHours(stale.getHours() - 3);
+            state.now = stale.getTime();
+            verify(!state.plan.wanted);
+            compare(state.toggle(), "");
+            verify(state.override !== null);
+            compare(state.override.on, false);
+            verify(state.override.until > state.now);
+            verify(!state.on);
+
+            // A previously active override has expired since the last tick.
+            // Tapping now must create a new override, not clear the old one.
+            state.now = stale.getTime();
+            state.override = {on:true, until:stamp.getTime() - 60000};
+            compare(state.plan.reason, "override");
+            compare(state.toggle(), "");
+            verify(state.override !== null);
+            compare(state.override.on, false);
+            verify(state.override.until > state.now);
+        }
+
         function test_disabling_schedule_retires_temporary_override() {
             const state = make({compositor: "niri"});
             answerProbe(state, [false, false, true, false]);

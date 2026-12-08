@@ -1463,6 +1463,73 @@ class QmlTests(unittest.TestCase):
                 spawn.assert_not_called()
             self.assertFalse(self.warnings, self.warnings)
 
+    def test_compat_scoped_discovery_registers_exact_candidate_and_clears_on_close(self):
+        from unittest.mock import patch
+        from threading import Event
+        from apps.compat.catalog import Catalog
+        from apps.compat.core import make_plan
+        from apps.compat.scoped_inventory import register_scoped
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            engine = root / "engine"
+            engine.write_bytes(b"fixture")
+            engine.chmod(0o700)
+            store = Catalog(root / "registry", planner=lambda e, t, p=None: make_plan(e, t, p, lookup=lambda _: str(engine)))
+            row = {"name": "Work", "state": "reported", "evidence": "scope-evidence"}
+            app = {"name": "Editor", "engine": "bottles", "target": "Work/Editor", "evidence": "program-evidence"}
+            report = {"engine": "bottles", "selected": "Work", "status": "snapshot",
+                      "environments": [row], "apps": [app], "tool_evidence": "tool", "invalid_count": 0}
+            listing = dict(report, selected=None, apps=[])
+            self.load("compat", compat_store=store)
+            self.window.resize(640, 820)
+            def settled():
+                for _ in range(150):
+                    if not self.host.busy:
+                        break
+                    QTest.qWait(20)
+                self.assertFalse(self.host.busy)
+                QTest.qWait(40)
+            settled()
+            with patch("apps.native.compat_host.discover_scopes",
+                       side_effect=lambda engine, scope: report if scope else listing) as read, patch(
+                    "apps.native.compat_host.register_scoped",
+                    side_effect=lambda store, snapshot, target: register_scoped(store, snapshot, target, query=lambda *a: report)) as register, patch(
+                    "apps.native.compat_host.start_catalog_approved") as spawn:
+                self.assertFalse(self.host.registerScoped("Work/Editor"))
+                self.click("compatDiscoverScopes")
+                read.assert_not_called()
+                self.click("compatScopeList")
+                settled()
+                self.assertEqual(self.host.scopedDiscovery["environments"][0]["name"], "Work")
+                self.assertNotIn("evidence", self.host.scopedDiscovery["environments"][0])
+                self.assertFalse(self.host.registerScoped("Work/Editor"))
+                self.assertTrue(self.host.discoverScopes("bottles", "Work"))
+                settled()
+                self.assertFalse(self.host.registerScoped("Work/Other"))
+                self.assertTrue(self.host.registerScoped("Work/Editor"))
+                settled()
+                self.assertEqual(len(self.host.apps), 1)
+                register.assert_called_once()
+                spawn.assert_not_called()
+                QTest.keyClick(self.window, Qt.Key.Key_Escape)
+                QTest.qWait(100)
+                self.assertFalse(self.host.scopedDiscovery.get("engine"))
+                self.assertFalse(self.host.registerScoped("Work/Editor"))
+                release = Event()
+                def delayed(*args):
+                    release.wait(2)
+                    return listing
+                read.side_effect = delayed
+                self.assertTrue(self.host.discoverScopes("bottles", ""))
+                try:
+                    self.host.clearScopedDiscovery()
+                finally:
+                    release.set()
+                settled()
+                self.assertFalse(self.host.scopedDiscovery.get("engine"))
+                spawn.assert_not_called()
+            self.assertFalse(self.warnings, self.warnings)
+
     def test_compat_catalog_recovery_keeps_id_and_never_launches(self):
         from PySide6.QtCore import QObject
         from unittest.mock import patch
@@ -4854,9 +4921,17 @@ class QmlTests(unittest.TestCase):
         settle = self.host.theme["releaseMs"]
         QTest.qWait(settle + 100)
         self.assertGreater(thumb.width(), 20)
+        self.assertLess(thumb.height(), 20)
+        from math import pi
+        w, h = max(thumb.width(), thumb.height()), min(thumb.width(), thumb.height())
+        self.assertAlmostEqual((w-h)*h + pi*h*h/4, 100*pi, delta=0.01)
+        self.assertAlmostEqual(thumb.y() + thumb.height()/2, 14, delta=0.01)
+        self.assertGreaterEqual(thumb.x(), 4)
+        self.assertLessEqual(thumb.x() + thumb.width(), 44)
         QTest.mouseRelease(self.window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, switch_pos)
         QTest.qWait(settle + 100)
         self.assertEqual(thumb.width(), 20)
+        self.assertAlmostEqual(thumb.height(), 20, delta=0.001)
         tab = self.item("tabDialogs")
         point = tab.mapToScene(tab.boundingRect().center())
         pos = QPoint(round(point.x()), round(point.y()))
@@ -4869,6 +4944,43 @@ class QmlTests(unittest.TestCase):
         self.assertEqual(tab.property("paintedScaleY"), 1)
         self.assertEqual(tab.property("paintedY"), 0)
         QTest.mouseRelease(self.window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, pos)
+        self.assertFalse(self.warnings, self.warnings)
+
+    def test_tactile_rim_preserves_input_and_obeys_accessibility(self):
+        from PySide6.QtQuick import QQuickItem
+        self.load("gallery", reduced_motion=False, motion_settings={"speed": 0.5},
+                  appearance_settings={"graphicsQuality": "detail", "graphicsOnBattery": False,
+                                       "glossStrength": 60, "textureStrength": 45})
+        self.window.resize(560, 760)
+        QTest.qWait(150)
+        button = self.item("sampleNormalButton")
+        face = button.property("background")
+        rim = face.findChild(QQuickItem, "mallowTactileRim")
+        self.assertIsNotNone(rim)
+        primary = self.item("samplePrimaryButton").property("background")
+        self.assertFalse(primary.findChild(QQuickItem, "mallowTactileRim").isVisible())
+        origin = button.mapToScene(button.boundingRect().topLeft())
+        size = (button.width(), button.height())
+        point = button.mapToScene(button.boundingRect().center())
+        pos = QPoint(round(point.x()), round(point.y()))
+        QTest.mouseMove(self.window, pos)
+        QTest.qWait(self.host.theme["pressMs"] + 80)
+        self.assertTrue(button.property("hovered"))
+        self.assertTrue(rim.isVisible())
+        QTest.mousePress(self.window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, pos)
+        try:
+            QTest.qWait(self.host.theme["pressMs"] + 80)
+            self.assertTrue(button.property("down"))
+            self.assertTrue(rim.isVisible())
+            self.assertEqual(button.mapToScene(button.boundingRect().topLeft()), origin)
+            self.assertEqual((button.width(), button.height()), size)
+            self.assertTrue(self.host.selectTheme("Mint", False, 16, True))
+            self.assertFalse(rim.isVisible())
+            self.assertEqual(button.property("paintedScaleX"), 1)
+            self.assertEqual(button.property("paintedScaleY"), 1)
+        finally:
+            QTest.mouseRelease(self.window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, pos)
+        self.assertFalse(button.property("down"))
         self.assertFalse(self.warnings, self.warnings)
 
     def test_page_transition_retains_field_and_settles_on_reduction(self):
@@ -5297,6 +5409,27 @@ class QmlTests(unittest.TestCase):
         self.assertEqual(foreground.upper(), theme["onAccent"].upper())
         self.assertGreaterEqual(contrast(background, theme["view"]), minimum)
         self.assertGreaterEqual(contrast(foreground, background), minimum)
+
+    def test_input_well_focus_and_accessibility_are_immediate(self):
+        self.load("gallery", reduced_motion=False,
+                  appearance_settings={"graphicsQuality": "detail", "graphicsOnBattery": False})
+        field = self.item("sampleField")
+        field.setProperty("text", "한글 ABC")
+        field.forceActiveFocus()
+        self.shortcut(Qt.Key.Key_A)
+        well = field.property("background")
+        self.assertEqual(well.property("objectName"), "mallowInputWell")
+        self.assertTrue(well.property("focused"))
+        self.assertEqual(well.property("outlineWidth"), 2)
+        self.host._appearance_settings.update(highContrast=True)
+        self.assertTrue(self.host.selectTheme("Mint", True, 16, True))
+        self.assertFalse(well.property("finishAllowed"))
+        self.assertFalse(well.property("animateFinish"))
+        self.assertEqual(field.property("selectedText"), "한글 ABC")
+        self.item("sampleNormalButton").forceActiveFocus()
+        self.assertFalse(well.property("focused"))
+        self.assertEqual(well.property("outlineWidth"), 2)
+        self.assertFalse(self.warnings, self.warnings)
 
     def test_field_selection_visible_across_live_themes(self):
         self.load("gallery")

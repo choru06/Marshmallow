@@ -46,6 +46,8 @@ class NativePackageTests(unittest.TestCase):
         self.assertIn('apps/compat/elf_libraries.py', files)
         self.assertIn('apps/native/qml/CompatElfLibrariesPanel.qml', files)
         self.assertIn('apps/compat/launch_profile.py', files)
+        self.assertIn('apps/compat/scoped_inventory.py', files)
+        self.assertIn('apps/native/qml/CompatScopedDialog.qml', files)
         self.assertIn('apps/compat/package_readiness.py', files)
         self.assertIn('apps/native/qml/CompatPackageReadinessPanel.qml', files)
         self.assertIn('apps/native/qml/CompatLaunchProfileFields.qml', files)

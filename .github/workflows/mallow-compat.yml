@@ -22,6 +22,7 @@ jobs:
       - name: Read-only discovery smoke
         run: |
           python3 -B -m apps.compat doctor
+          python3 -B -m apps.compat inventory --help
           python3 -B -m apps.compat inspect /bin/ls
           python3 -B -m apps.compat runtime plan wine flatpak-user flatpak-system
           python3 -B -m apps.compat runtime package-version python
@@ -183,6 +184,41 @@ jobs:
           python3 -B -m apps.compat runtime readiness android com.example.app > "$root/android.json"
           python3 -B -m apps.compat runtime readiness flatpak org.example.App > "$root/flatpak.json"
           python3 -c 'import json,sys; root=sys.argv[1]; a=json.load(open(root+"/android.json")); f=json.load(open(root+"/flatpak.json")); assert a["status"]=="reported-app"; assert f["status"]=="single-reported-ref" and f["runtime"]["status"]=="reported-in-selected-scope"' "$root"
+
+  scoped-inventory-integration:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Verify scoped discovery public CLI with bounded real fixture children
+        run: |
+          root=$(mktemp -d)
+          trap 'rm -rf -- "$root"' EXIT
+          cat > "$root/bottles-cli" <<'PY'
+          #!/usr/bin/python3
+          import json, sys
+          args = sys.argv[1:]
+          if args[:3] == ['run', '--command=bottles-cli', 'com.usebottles.bottles']:
+              args = args[3:]
+          if args == ['--json','list','bottles']:
+              print(json.dumps({'Work':{'Name':'Work'}}))
+          elif args == ['--json','programs','-b','Work']:
+              print(json.dumps([{'name':'Editor','path':'C:/Editor.exe','arguments':'private-token'}]))
+          elif args == ['list','--no-color']:
+              print('ID | NAME | STATUS | IMAGE\n123456789abc | dev | Exited | ubuntu:24.04')
+          else:
+              raise SystemExit(93)
+          PY
+          chmod 755 "$root/bottles-cli"
+          cp "$root/bottles-cli" "$root/flatpak"
+          cp "$root/bottles-cli" "$root/distrobox"
+          export PATH="$root:$PATH"
+          python3 -B -m apps.compat inventory bottles --environment Work > "$root/bottles.json"
+          python3 -B -m apps.compat inventory bottles-flatpak --environment Work > "$root/flatpak.json"
+          python3 -B -m apps.compat inventory distrobox --environment dev > "$root/distrobox.json"
+          python3 -c 'import json,sys,pathlib; root=pathlib.Path(sys.argv[1]); a=json.loads((root/"bottles.json").read_text()); b=json.loads((root/"flatpak.json").read_text()); c=json.loads((root/"distrobox.json").read_text()); assert a["apps"][0]["target"]==b["apps"][0]["target"]=="Work/Editor"; assert c["environments"][0]["state"]=="stopped" and not c["apps"]; assert all("private-token" not in (root/name).read_text() for name in ("bottles.json","flatpak.json"))' "$root"
 
   real-elf-library-graph:
     runs-on: ubuntu-24.04

@@ -57,3 +57,17 @@ test("other identities cycle and the output in use is preferred", () => {
     assert.equal(logic.screenFor(screens, "gone"), screens[0]);
     assert.equal(logic.screenFor([], "DP-2"), null);
 });
+
+
+test("live authentication stays pinned until its screen disappears", () => {
+    const a = {name:"eDP-1"}, b = {name:"DP-2"}, c = {name:"DP-3"};
+    assert.equal(logic.screenFor([a,b,c], "DP-3", b), b);
+    assert.equal(logic.screenFor([c,b,a], "eDP-1", b), b);
+    assert.equal(logic.screenFor([a,c], "DP-3", b), c);
+    assert.equal(logic.screenFor([a,c], "missing", b), a);
+    assert.equal(logic.screenFor([], "DP-2", b), null);
+    const replacement = {name:"DP-2"};
+    assert.equal(logic.screenFor([a,replacement], "DP-2", b), replacement);
+    assert.equal(logic.screenFor([null,a], "missing", b), a);
+    assert.equal(logic.screenFor([null], "missing", b), null);
+});

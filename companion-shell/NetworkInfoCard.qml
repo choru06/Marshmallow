@@ -3,17 +3,21 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
 import Quickshell
+import "NetworkObservation.js" as Observation
 
 ColumnLayout {
     id: card
     required property var theme
     property bool requested: false
+    property bool presentationReady: false
+    readonly property bool presentationActive: requested && visible && enabled
+        && Window.visibility !== Window.Hidden && Window.visibility !== Window.Minimized
     property bool acceptReply: false
     property var rows: null
     property string message: ""
     property string copyMessage: ""
     property bool summaryCopied: false
-    readonly property bool summaryReady: requested && !request.running && !routing.busy && !connectivity.busy
+    readonly property bool summaryReady: presentationActive && !request.running && !routing.busy && !connectivity.busy
         && (rows !== null || routing.snapshot !== null || connectivity.snapshot !== null)
     onSummaryReadyChanged: if (!summaryReady) summaryCopied = false
     spacing: 8
@@ -21,8 +25,10 @@ ColumnLayout {
 
     // A closed disclosure owns no address snapshot. A reply from an earlier
     // visit must not reappear when the user opens it again.
-    onRequestedChanged: {
-        if (requested) refresh();
+    Component.onCompleted: { presentationReady = true; if (presentationActive) refresh(); }
+    onPresentationActiveChanged: {
+        if (!presentationReady) return;
+        if (presentationActive) refresh();
         else {
             acceptReply = false;
             rows = null;
@@ -46,8 +52,7 @@ ColumnLayout {
             for (const entry of row.addresses) {
                 if (!entry || ![4, 6].includes(entry.family)
                         || typeof entry.address !== "string" || entry.address.length > 45
-                        || !(entry.family === 4 ? /^(?:\d{1,3}\.){3}\d{1,3}$/.test(entry.address)
-                            : /^[0-9a-f:]+$/i.test(entry.address) && entry.address.includes(":"))
+                        || !Observation.validIp(entry.address,entry.family,false)
                         || !Number.isInteger(entry.prefix) || entry.prefix < 0
                         || entry.prefix > (entry.family === 4 ? 32 : 128)) return null;
             }
@@ -65,7 +70,7 @@ ColumnLayout {
     }
 
     function refresh() {
-        if (!requested) return false;
+        if (!presentationActive) return false;
         if (request.running) {
             if (!acceptReply) message = qsTr("이전 확인이 끝나면 새로 확인합니다.");
             return false;
@@ -81,7 +86,7 @@ ColumnLayout {
     }
 
     function copyAddress(name, address, family, prefix) {
-        if (!requested || request.running || rows === null || !rows.some(row => row.name === name
+        if (!presentationActive || request.running || rows === null || !rows.some(row => row.name === name
                 && row.addresses.some(entry => entry.address === address && entry.family === family
                     && entry.prefix === prefix))) return false;
         Quickshell.clipboardText = address;
@@ -141,7 +146,7 @@ ColumnLayout {
         objectName: "networkInfoRequest"
         timeoutMs: 5000
         onFinished: result => {
-            if (!card.requested) return;
+            if (!card.presentationActive) return;
             if (!card.acceptReply) {
                 // The disclosure was reopened while the previous read was
                 // draining. Start a new read only after that read has ended.
@@ -164,9 +169,10 @@ ColumnLayout {
         objectName: "networkInfoRefresh"
         theme: card.theme
         Layout.fillWidth: true
-        enabled: card.requested && !request.running && !routing.busy
+        enabled: card.presentationActive && !request.running && !routing.busy && !connectivity.busy
         text: qsTr("다시 확인")
         onClicked: {
+            if (!enabled || !card.presentationActive) return;
             card.refresh();
             routing.refresh();
             connectivity.reset();
@@ -179,7 +185,7 @@ ColumnLayout {
         text: card.message
     }
     Repeater {
-        model: card.requested && card.rows !== null ? card.rows : []
+        model: card.presentationActive && card.rows !== null ? card.rows : []
         ColumnLayout {
             id: deviceRow
             required property var modelData
@@ -197,6 +203,7 @@ ColumnLayout {
                 theme: card.theme
                 objectName: "networkLinkState_" + deviceRow.modelData.name
                 text: card.linkStateLabel(deviceRow.modelData.linkState)
+                color: deviceRow.modelData.linkState === "up" ? card.theme.ink : card.theme.secondary
             }
             ToolLabel {
                 theme: card.theme
@@ -226,7 +233,7 @@ ColumnLayout {
                         text: qsTr("복사")
                         label: qsTr("%1의 IPv%2 주소 %3 복사").arg(deviceRow.modelData.name)
                             .arg(addressRow.modelData.family).arg(addressRow.modelData.address)
-                        enabled: card.requested && !request.running
+                        enabled: card.presentationActive && !request.running
                         onClicked: card.copyAddress(deviceRow.modelData.name, addressRow.modelData.address,
                             addressRow.modelData.family, addressRow.modelData.prefix)
                     }
@@ -243,13 +250,13 @@ ColumnLayout {
         id: routing
         objectName: "networkRoutingCard"
         theme: card.theme
-        requested: card.requested
+        requested: card.presentationActive
     }
     NetworkConnectivityCard {
         id: connectivity
         objectName: "networkConnectivityCard"
         theme: card.theme
-        requested: card.requested
+        requested: card.presentationActive
     }
     ToolLabel {
         theme: card.theme

@@ -103,6 +103,22 @@ MallowConfirmDialog {
                 textFormat: Text.PlainText
                 wrapMode: Text.WrapAnywhere
             }
+            MallowLabel {
+                theme: dialog.theme
+                Layout.fillWidth: true
+                visible: !!dialog.report.scoped_inventory
+                readonly property var scope: dialog.report.scoped_inventory || ({})
+                text: qsTr("환경 대상: %1\n%2\n환경 상태: %3 · 조회: %4")
+                    .arg(scope.target || "—")
+                    .arg(scope.status === "reported-program" ? qsTr("프로그램 이름이 보고됨")
+                         : scope.status === "scope-reported-command-unchecked" ? qsTr("환경 보고됨 · 내부 명령 미검증")
+                         : scope.status === "not-in-reported-programs" ? qsTr("조회된 프로그램 목록에 없음")
+                         : scope.status === "scope-not-reported" ? qsTr("조회된 환경 목록에 없음")
+                         : qsTr("확인 불가"))
+                    .arg(scope.environment_state || "—").arg(scope.observation || "—")
+                textFormat: Text.PlainText
+                wrapMode: Text.WrapAnywhere
+            }
             CompatElfLibrariesPanel {
                 theme: dialog.theme
                 Layout.fillWidth: true

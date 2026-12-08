@@ -590,8 +590,18 @@ FocusScope {
         function abort() {
             session = (engaged || session.stage==="blocked") ? Gesture.pairBlocked() : Gesture.pairIdle();
         }
+        // Qt cancellation terminates ownership of all points, unlike a
+        // policy edit during a held gesture which must quarantine contacts.
+        function resetContactSession() {
+            session = Gesture.pairIdle();
+        }
         function update(points) {
-            if (!ready) { abort(); return; }
+            if (!ready) {
+                // A terminal empty update may arrive after disable. It
+                // cannot commit an action and must retire the old sequence.
+                session = points.length ? Gesture.pairBlocked() : Gesture.pairIdle();
+                return;
+            }
             const contacts=Array.from(points,p=>({id:p.pointId,x:p.x,y:p.y}));
             const next=corner ? Gesture.cornerUpdate(session,contacts,useLeft?1:-1,width,height,sensitivity)
                 : triple ? Gesture.tripleUpdate(session,contacts,sensitivity) : Gesture.pairUpdate(session,contacts,sensitivity);
@@ -647,15 +657,14 @@ FocusScope {
         // Keep mouse clicks transparent. Touch is explicitly owned by this
         // pad, so a single tap inside it cannot trigger the backdrop close.
         MultiPointTouchArea {
+            objectName: "sheetContactTouchArea"
             anchors.fill: parent
             enabled: pairPad.ready
             mouseEnabled: false
             minimumTouchPoints: 1
             onTouchUpdated: points => pairPad.update(points)
-            onCanceled: points => pairPad.abort()
-            onEnabledChanged: {
-                if (!enabled) pairPad.session = Gesture.pairIdle();
-            }
+            onCanceled: points => pairPad.resetContactSession()
+            onEnabledChanged: if (!enabled) pairPad.resetContactSession()
         }
     }
     // A painted surface connects the caller to the actual panel without

@@ -630,6 +630,9 @@ class Catalog:
         if record["file_identity"] is not None:
             details = target_setup(record["target"], report, lookup=lookup)
             result.update(inspection=details["inspection"], recommendation=details["recommendation"])
+        if record["engine"] in SCOPED_ENGINES:
+            from .scoped_inventory import diagnose_scope
+            result["scoped_inventory"] = diagnose_scope(record["engine"], record["target"], lookup=lookup)
         if record.get("sysroot"):
             from .elf_launch import sysroot_identities
             result["sysroot"] = {"path": record["sysroot"], "status": "loader-unavailable",
