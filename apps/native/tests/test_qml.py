@@ -2437,6 +2437,181 @@ class QmlTests(unittest.TestCase):
             self.assertFalse(self.host.canReopenTab)
             self.assertFalse(self.warnings, self.warnings)
 
+    def test_files_reopen_rejects_redirect_and_skips_only_failed_entry(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            older = home / "older"
+            closed = home / "closed"
+            target = home / "redirect"
+            for folder in (older, closed, target):
+                folder.mkdir()
+            (home / "active.txt").touch()
+            self.load("files", files_home=home)
+            self.window.resize(360, 760)
+            self.files_until(lambda: not self.host.busy)
+            for folder in (older, closed):
+                self.assertTrue(self.host.newTab())
+                self.host.openDirectory(str(folder))
+                self.files_until(lambda: not self.host.busy and self.host.currentPath == str(folder))
+                self.assertTrue(self.host.closeTab())
+            self.assertTrue(self.host.filterFiles("active", False, "document"))
+            listing = self.item("filesListing")
+            listing.setProperty("currentIndex", 0)
+            self.assertEqual(self.window.property("selectedPath"), str(home / "active.txt"))
+
+            closed.rmdir()
+            closed.symlink_to(target, target_is_directory=True)
+            self.assertTrue(self.host.reopenTab())
+            self.files_until(lambda: not self.host.busy)
+            self.assertEqual(self.host.currentPath, str(home))
+            self.assertEqual(len(self.host.tabs), 1)
+            self.assertTrue(self.host.tabRestoreFailed)
+            self.assertEqual(self.window.property("selectedPath"), str(home / "active.txt"))
+            self.click("filesTabActions")
+            self.click("filesDiscardFailedTab")
+            self.assertFalse(self.host.tabRestoreFailed)
+            self.assertTrue(self.host.canReopenTab)
+            self.assertEqual(self.host.searchQuery, "active")
+            self.assertEqual(self.window.property("selectedPath"), str(home / "active.txt"))
+            self.assertTrue(self.host.reopenTab())
+            self.files_until(lambda: not self.host.busy and self.host.currentPath == str(older))
+            self.assertFalse(self.host.canReopenTab)
+            self.assertEqual(self.host.searchQuery, "")
+            self.assertFalse(self.warnings, self.warnings)
+
+    def test_files_pending_reopen_locks_left_filters_and_view(self):
+        from threading import Event
+        from unittest.mock import patch
+        from apps.native.files import scan_directory
+
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            closed = home / "closed"
+            closed.mkdir()
+            (home / "active.txt").touch()
+            self.load("files", files_home=home)
+            self.window.resize(640, 820)
+            self.files_until(lambda: not self.host.busy)
+            self.assertTrue(self.host.newTab())
+            self.host.openDirectory(str(closed))
+            self.files_until(lambda: not self.host.busy and self.host.currentPath == str(closed))
+            self.assertTrue(self.host.closeTab())
+            self.assertTrue(self.host.filterFiles("active", False, "document"))
+            self.click("filesFilterTools")
+            entered, release = Event(), Event()
+
+            def scan(path):
+                if path == str(closed):
+                    entered.set()
+                    if not release.wait(8):
+                        raise RuntimeError("reopen test was not released")
+                return scan_directory(path)
+
+            with patch("apps.native.files_host.scan_directory", side_effect=scan):
+                try:
+                    self.assertTrue(self.host.reopenTab())
+                    self.files_until(entered.is_set)
+                    self.assertFalse(self.item("filesSearch").isEnabled())
+                    for name in ("filesClearSearch", "filesViewMode", "filesHidden",
+                                 "filesFilterTools", "filesFilter_all", "filesResetFilters"):
+                        self.assertFalse(self.item(name).isEnabled(), name)
+                    self.assertFalse(self.host.filterFiles("changed", True, "all"))
+                    self.host.setGridMode(True)
+                    self.assertEqual(self.host.searchQuery, "active")
+                    self.assertFalse(self.host.gridMode)
+                finally:
+                    release.set()
+                self.files_until(lambda: not self.host.busy and self.host.currentPath == str(closed))
+            self.assertTrue(self.item("filesSearch").isEnabled())
+            self.assertTrue(self.host.selectTab(0))
+            self.assertEqual(self.host.searchQuery, "active")
+            self.assertEqual(self.host.filterCategory, "document")
+            self.assertFalse(self.host.showHidden)
+            self.assertFalse(self.host.gridMode)
+            self.assertFalse(self.warnings, self.warnings)
+
+    def test_files_passive_scan_does_not_queue_foreground_navigation(self):
+        from threading import Event
+        from unittest.mock import patch
+        from apps.native.files import scan_directory
+
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "home"
+            other = Path(tmp) / "other"
+            home.mkdir()
+            other.mkdir()
+            (other / "destination.txt").touch()
+            self.load("files", files_home=home)
+            self.files_until(lambda: not self.host.busy)
+            entered, release, navigated = Event(), Event(), Event()
+
+            def scan(path):
+                result = scan_directory(path)
+                if path == str(home):
+                    entered.set()
+                    if not release.wait(8):
+                        raise RuntimeError("passive scan test was not released")
+                elif path == str(other):
+                    navigated.set()
+                return result
+
+            with patch("apps.native.files_host.scan_directory", side_effect=scan):
+                try:
+                    (home / "arrived.txt").touch()
+                    self.files_until(entered.is_set)
+                    self.assertFalse(self.host.busy)
+                    self.host.openDirectory(str(other))
+                    self.files_until(navigated.is_set)
+                    self.files_until(lambda: not self.host.busy and self.host.currentPath == str(other))
+                    self.assertFalse(release.is_set())
+                finally:
+                    release.set()
+                self.files_until(lambda: self.host._auto_future is None)
+            self.assertEqual(self.host.currentPath, str(other))
+            self.assertEqual([row["name"] for row in self.host.rows], ["destination.txt"])
+            self.assertFalse(self.warnings, self.warnings)
+
+    def test_files_passive_refresh_keeps_manual_navigation_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            self.load("files", files_home=home)
+            self.files_until(lambda: not self.host.busy)
+            self.host.openDirectory(str(home / "missing"))
+            self.files_until(lambda: not self.host.busy)
+            manual_error = self.host.error
+            self.assertTrue(manual_error)
+            self.assertEqual(self.host.currentPath, str(home))
+            (home / "arrived.txt").touch()
+            self.files_until(lambda: any(row["name"] == "arrived.txt" for row in self.host.rows))
+            self.assertEqual(self.host.error, manual_error)
+            self.host.refreshFiles()
+            self.files_until(lambda: not self.host.busy)
+            self.assertEqual(self.host.error, "")
+            self.assertFalse(self.warnings, self.warnings)
+
+    def test_files_tab_switch_catches_up_once_when_watch_registration_fails(self):
+        from unittest.mock import patch
+        from apps.native.files import scan_directory
+
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "home"
+            other = Path(tmp) / "other"
+            home.mkdir()
+            other.mkdir()
+            self.load("files", files_home=home)
+            self.files_until(lambda: not self.host.busy)
+            self.assertTrue(self.host.newTab())
+            self.host.openDirectory(str(other))
+            self.files_until(lambda: not self.host.busy and self.host.currentPath == str(other))
+            (home / "missed.txt").touch()
+            with patch.object(self.host._watcher, "addPath", return_value=False), patch(
+                    "apps.native.files_host.scan_directory", wraps=scan_directory) as read:
+                self.assertTrue(self.host.selectTab(0))
+                self.files_until(lambda: [row["name"] for row in self.host.rows] == ["missed.txt"])
+                self.assertFalse(self.host._refresh.pending)
+                self.assertFalse(self.host._refresh_delay.isActive())
+                read.assert_called_once_with(str(home))
+            self.assertFalse(self.warnings, self.warnings)
     def test_files_channel_delivery_rejects_replacement_after_cache_hit(self):
         from unittest.mock import patch
         from PySide6.QtGui import QImage
