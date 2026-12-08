@@ -13,7 +13,6 @@ fn ipc_args(path: &Path, method: &str) -> Option<Vec<OsString>> {
               "call".into(), "marshmallow".into(), action.into()])
 }
 
-
 const QUEUE_CAPACITY: usize = 8;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(3);
 const CHILD_POLL: Duration = Duration::from_millis(10);
@@ -230,7 +229,7 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn dispatch_waits_for_command_result_and_preserves_void_success() {
         let (sender, worker) = start_worker(2, |args, _| {
-            if args.last().is_some_and(|arg| arg == "toggleApps") { Ok(()) }
+            if args.last().is_some_and(|arg| arg.as_os_str() == std::ffi::OsStr::new("toggleApps")) { Ok(()) }
             else { Err(io::Error::other("fixture failure")) }
         }).unwrap();
         let bus = ShellBus { path: "shell.qml".into(), sender };
@@ -238,5 +237,50 @@ mod tests {
         assert!(bus.toggle_controls().await.is_err());
         drop(bus);
         worker.join().unwrap();
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    #[ignore = "requires a private dbus-daemon executable; explicitly run in CI"]
+    async fn private_bus_shell_methods_keep_signature_and_report_failure() {
+        use std::io::BufReader;
+        use std::io::BufRead;
+        struct Bus(std::process::Child);
+        impl Drop for Bus {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let mut dbus = Bus(Command::new("dbus-daemon")
+            .args(["--session", "--nofork", "--nopidfile", "--address=unix:tmpdir=/tmp", "--print-address=1"])
+            .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null())
+            .spawn().unwrap());
+        let mut address = String::new();
+        BufReader::new(dbus.0.stdout.take().unwrap()).read_line(&mut address).unwrap();
+        assert!(address.starts_with("unix:"));
+        let address = address.trim();
+        let (sender, worker) = start_worker(QUEUE_CAPACITY, |args, _| {
+            if args.last().is_some_and(|arg| arg.as_os_str() == std::ffi::OsStr::new("toggleApps")) {
+                Ok(())
+            } else {
+                Err(io::Error::other("fixture failure"))
+            }
+        }).unwrap();
+        let server = zbus::connection::Builder::address(address).unwrap()
+            .name("org.marshmallow.Shell").unwrap()
+            .serve_at("/Shell", ShellBus { path: "shell.qml".into(), sender }).unwrap()
+            .build().await.unwrap();
+        let client = zbus::connection::Builder::address(address).unwrap().build().await.unwrap();
+        let proxy = zbus::Proxy::new(&client, "org.marshmallow.Shell", "/Shell", "org.marshmallow.Shell").await.unwrap();
+        let result: zbus::Result<()> = proxy.call("ToggleApps", &()).await;
+        assert!(result.is_ok());
+        let result: zbus::Result<()> = proxy.call("ToggleControls", &()).await;
+        assert!(matches!(result, Err(zbus::Error::MethodError(name, _, _)) if name.as_str() == "org.freedesktop.DBus.Error.Failed"));
+        drop(proxy);
+        drop(client);
+        drop(server);
+        // zbus owns the interface and can release it asynchronously; do not
+        // block this current-thread executor while its connection shuts down.
+        drop(worker);
     }
 }
