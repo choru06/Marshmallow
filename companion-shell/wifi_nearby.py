@@ -2,6 +2,7 @@
 """Bounded, explicit NetworkManager scan and open-network activation."""
 import re
 import subprocess
+import uuid
 
 MAC = re.compile(r"(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}")
 
@@ -122,7 +123,11 @@ def scan(run):
 
 
 def join_open(run, address, name):
-    if not isinstance(address, str) or not MAC.fullmatch(address) or not valid_name(name):
+    try:
+        ssid_valid = valid_name(name) and len(name.encode("utf-8")) <= 32
+    except UnicodeError:
+        ssid_valid = False
+    if not isinstance(address, str) or not MAC.fullmatch(address) or not ssid_valid:
         raise WifiError("wifi-open-invalid", "선택한 Wi-Fi를 확인하고 다시 검색하세요.")
     address = address.upper()
     try:
@@ -138,58 +143,62 @@ def join_open(run, address, name):
     if chosen["active"]:
         return
     try:
-        # Without a list of existing profiles a new one could not be told apart
-        # afterwards, so its autoconnect could not be switched off: do not join.
         known = wifi_profiles(run)
-    except (OSError, subprocess.SubprocessError) as error:
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
         raise WifiError("wifi-open-unavailable", "Wi-Fi 상태를 확인하지 못했습니다. 다시 검색하세요.") from error
+    if name in known.values():
+        raise WifiError("wifi-open-saved", "같은 이름의 저장된 Wi-Fi가 있습니다. 저장된 네트워크에서 직접 선택하세요.")
+    profile_id = str(uuid.uuid4())
+    if profile_id in known:
+        raise WifiError("wifi-open-unavailable", "Wi-Fi 프로필을 확인하지 못했습니다. 다시 시도하세요.")
+    # Create exactly one owned, manual profile before activation. Never infer
+    # ownership from a before/after difference: another client may save a
+    # completely unrelated profile while our request is in flight.
     try:
-        run(["nmcli", "device", "wifi", "connect", address], timeout=15)
-        joined = True
-    except (OSError, subprocess.SubprocessError):
-        joined = False
-    # `device wifi connect` has no autoconnect option: the profile it creates
-    # would rejoin this name on its own later. Turn that off on every Wi-Fi
-    # profile that did not exist before, also after a failed or timed-out
-    # attempt. A profile the user had already saved keeps its own setting.
-    contained = disable_new_autoconnect(run, known)
-    if not joined:
-        if not contained:
-            raise WifiError("wifi-open-autoconnect", "Wi-Fi에 연결하지 못했고 새로 저장된 네트워크의 자동 연결을 끄지 못했습니다. 인터넷 설정에서 확인하세요.")
-        raise WifiError("wifi-open-failed", "Wi-Fi에 연결하지 못했습니다. 다시 검색하고 시도하세요.")
+        run(["nmcli", "connection", "add", "save", "yes", "type", "wifi", "ifname", "*",
+             "con-name", name, "ssid", name, "connection.uuid", profile_id,
+             "connection.autoconnect", "no"], timeout=5)
+        auto = run(["nmcli", "-g", "connection.autoconnect", "connection", "show", "uuid", profile_id], timeout=3)
+        if auto.strip() != "no":
+            raise ValueError("manual profile not confirmed")
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        # A timed-out add may have committed. Do not replay or delete a
+        # profile of uncertain state; the requested settings are manual-only.
+        raise WifiError("wifi-open-profile-unconfirmed", "수동 연결 프로필을 확인하지 못했습니다. 저장된 네트워크를 확인하세요.") from error
+    try:
+        run(["nmcli", "connection", "up", "uuid", profile_id, "ap", address], timeout=15)
+    except (OSError, subprocess.SubprocessError) as error:
+        # A timed-out activation may still complete. Keep the manual profile
+        # available for a deliberate retry through the saved network list.
+        raise WifiError("wifi-open-failed", "Wi-Fi에 연결하지 못했습니다. 저장된 네트워크에서 다시 시도하세요.") from error
     try:
         after = parse_scan(run(scan_command(False), timeout=3))
-    except (OSError, subprocess.SubprocessError):
-        after = []
-    confirmed = any(item["bssid"] == address and item["name"] == name and item["open"] and item["active"] for item in after)
-    if not contained:
-        raise WifiError("wifi-open-autoconnect", "연결했지만 자동 연결을 끄지 못했습니다. 인터넷 설정에서 이 네트워크의 자동 연결을 꺼 주세요."
-                        if confirmed else "Wi-Fi 연결을 확인하지 못했고 자동 연결도 끄지 못했습니다. 인터넷 설정에서 확인하세요.")
-    if not confirmed:
-        raise WifiError("wifi-open-unconfirmed", "Wi-Fi 연결을 확인하지 못했습니다. 다시 검색하세요.")
+        active = wifi_profiles(run, active=True)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        after, active = [], {}
+    if active.get(profile_id) != name or not any(item["bssid"] == address and item["name"] == name
+            and item["open"] and item["active"] for item in after):
+        raise WifiError("wifi-open-unconfirmed", "Wi-Fi 연결을 확인하지 못했습니다. 저장된 네트워크를 확인하세요.")
 
 
-PROFILES = ["nmcli", "-t", "-f", "UUID,TYPE", "connection", "show"]
-PROFILE = re.compile(r"([0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}):802-11-wireless")
+PROFILES = ["nmcli", "-t", "-e", "yes", "-f", "UUID,TYPE,NAME", "connection", "show"]
+PROFILE_UUID = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
 
 
-def wifi_profiles(run):
-    """UUIDs of every saved or in-memory Wi-Fi profile (UUIDs need no escaping)."""
-    return {match[1].lower() for match in map(PROFILE.fullmatch, run(PROFILES, timeout=3).split("\n")) if match}
-
-
-def disable_new_autoconnect(run, known):
-    """Switch autoconnect off on Wi-Fi profiles created since `known`; False if unsure."""
-    try:
-        pending = sorted(wifi_profiles(run) - known)
-    except (OSError, subprocess.SubprocessError):
-        return False
-    complete = True
-    for uuid in pending:
-        try:
-            run(["nmcli", "connection", "modify", "uuid", uuid, "connection.autoconnect", "no"], timeout=5)
-        except (OSError, subprocess.SubprocessError):
-            # One failed profile must not prevent cleanup of the others.
-            # Never replay an ambiguous write or report partial success.
-            complete = False
-    return complete
+def wifi_profiles(run, *, active=False):
+    """Exact observed Wi-Fi UUID/name pairs; ambiguity is not an empty list."""
+    rows = {}
+    for line in run(PROFILES + (["--active"] if active else []), timeout=3).split("\n"):
+        if not line:
+            continue
+        values = fields(line)
+        if not values or len(values) != 3 or not PROFILE_UUID.fullmatch(values[0]) or not values[1]:
+            raise ValueError("invalid connection profile")
+        profile_id, kind, name = values
+        if kind != "802-11-wireless":
+            continue
+        profile_id = profile_id.lower()
+        if not name or profile_id in rows:
+            raise ValueError("ambiguous Wi-Fi profile")
+        rows[profile_id] = name
+    return rows
