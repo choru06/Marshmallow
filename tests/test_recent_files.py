@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 from xml.sax.saxutils import quoteattr
 
 spec = importlib.util.spec_from_file_location('recent_files', Path(__file__).resolve().parents[1] / 'companion-shell/recent_files.py')
@@ -826,6 +827,88 @@ class RecentFilesTests(unittest.TestCase):
                 with self.assertRaisesRegex(recent.RecentError, '폴더 열기'):
                     recent.reveal(self.db, key)
                 call.assert_called_once()
+
+
+
+class RecentFilesWorkTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.db = self.root / 'recently-used.xbel'
+
+    def bookmark(self, name, when='2026-12-04T12:00:00Z', private=False):
+        uri = (self.root / name).as_uri()
+        if not (self.root / name).exists():
+            (self.root / name).write_text('data')
+        return ('<bookmark href=' + quoteattr(uri) + ' visited=' + quoteattr(when) + '>'
+                + ('<private/>' if private else '') + '</bookmark>')
+
+    def write(self, rows):
+        self.db.write_text('<xbel>' + ''.join(rows) + '</xbel>')
+
+    def test_search_dates_only_for_matches_and_rank_once_per_path(self):
+        rows = [self.bookmark(f'unrelated{i}.txt', 'invalid') for i in range(30)]
+        rows += [self.bookmark('작업.blend', '2026-12-01T00:00:00Z'),
+                 self.bookmark('작업.blend', '2026-12-05T00:00:00Z'),
+                 self.bookmark('작업2.blend'), self.bookmark('작업3.blend', private=True),
+                 self.bookmark('작업3.blend')]
+        self.write(rows)
+        with patch.object(recent, 'date_of', wraps=recent.date_of) as dates, \
+                patch.object(recent, 'search_rank', wraps=recent.search_rank) as ranks:
+            found = recent.search_recent(self.db, 'ㅈㅇ')
+        self.assertEqual([row['name'] for row in found], ['작업.blend', '작업2.blend'])
+        self.assertEqual(dates.call_count, 3)
+        self.assertEqual(len({call.args[0] for call in ranks.call_args_list}), ranks.call_count)
+
+    def test_nonprefix_search_does_not_normalize_stem(self):
+        class Target:
+            name = '한글 Café.blend'
+
+            @property
+            def stem(self):
+                raise AssertionError('nonprefix does not need a stem')
+
+            def __str__(self):
+                return '/project/' + self.name
+
+        terms = recent.search_terms('CAFÉ')
+        self.assertEqual(recent.search_rank(Target(), terms, ' '.join(terms)), 3)
+
+    def test_selected_action_stops_metadata_at_target_but_obeys_limit(self):
+        self.write([self.bookmark(f'{i:02d}.txt') for i in range(25)])
+        first, *_, last = recent.list_recent(self.db)
+        target = self.root / first['name']
+        real = Path.lstat
+        seen = []
+
+        def observe(path, *args, **kwargs):
+            seen.append(path)
+            return real(path, *args, **kwargs)
+
+        with patch.object(Path, 'lstat', observe):
+            self.assertEqual(recent.resolve(self.db, first['id'], 'file'), target.as_uri())
+            self.assertEqual(seen, [target])
+            seen.clear()
+            self.assertEqual(recent.properties(self.db, first['id'])['sizeBytes'], '4')
+            self.assertEqual(seen, [target])
+            seen.clear()
+            self.assertEqual(recent.resolve(self.db, last['id'], 'file'), (self.root / last['name']).as_uri())
+            self.assertEqual(len(seen), recent.LIMIT)
+        outside = self.root / '24.txt'
+        import hashlib
+        outside_id = hashlib.sha256(outside.as_uri().encode()).hexdigest()
+        with self.assertRaises(recent.RecentError):
+            recent.resolve(self.db, outside_id, 'file')
+
+    def test_late_private_duplicate_still_excluded_and_missing_skipped(self):
+        rows = [self.bookmark('00.txt'), self.bookmark('01.txt'), self.bookmark('02.txt')]
+        rows.append(self.bookmark('00.txt', private=True))
+        self.write(rows)
+        (self.root / '01.txt').unlink()
+        result = recent.list_recent(self.db)
+        self.assertEqual([row['name'] for row in result], ['02.txt'])
+        self.assertEqual(recent.resolve(self.db, result[0]['id'], 'file'), (self.root / '02.txt').as_uri())
 
 if __name__ == '__main__':
     unittest.main()
