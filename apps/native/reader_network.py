@@ -39,33 +39,62 @@ class PinnedHTTPS(http.client.HTTPSConnection):
             raise
 
 
+def _deadline_check(deadline):
+    if time.clock_gettime(time.CLOCK_BOOTTIME) >= deadline:
+        raise TimeoutError('feed-time-limit')
+
+
+def _body_length(response):
+    # Reject ambiguous framing before asking http.client to read the body.
+    # getheader joins duplicate fields with a comma, which is also rejected.
+    transfer = response.getheader('Transfer-Encoding')
+    length = response.getheader('Content-Length')
+    if transfer is not None and (transfer.lower() != 'chunked' or length is not None):
+        raise ValueError('unsupported-response')
+    if length is None:
+        return None
+    length = length.strip(' \t')
+    if not length.isascii() or not length.isdigit() or len(length) > 20:
+        raise ValueError('unsupported-response')
+    count = int(length)
+    if count > MAX_FEED:
+        raise ValueError('feed-limit')
+    return count
+
+
 def fetch_feed(url):
     url = urlsplit(https_url(url))
-    start = time.monotonic()
-    conn = PinnedHTTPS(url.hostname, resolve(url.hostname))
+    deadline = time.clock_gettime(time.CLOCK_BOOTTIME) + 20
+    row = resolve(url.hostname)
+    _deadline_check(deadline)
+    conn = PinnedHTTPS(url.hostname, row)
     try:
+        _deadline_check(deadline)
         path = url.path or '/'
         if url.query:
             path += '?' + url.query
         conn.request('GET', path, headers={'Accept': 'application/rss+xml, application/atom+xml, application/xml, text/xml', 'Accept-Encoding': 'identity', 'User-Agent': 'MarshmallowReader/1'})
+        _deadline_check(deadline)
         with conn.getresponse() as response:
+            _deadline_check(deadline)
             if response.status != 200 or response.getheader('Content-Encoding', 'identity').lower() != 'identity':
                 raise ValueError('unsupported-response')
-            length = response.getheader('Content-Length')
-            if length is not None and not 0 <= int(length) <= MAX_FEED:
-                raise ValueError('feed-limit')
+            length = _body_length(response)
             data = bytearray()
             while True:
-                if time.monotonic()-start > 20:
-                    raise TimeoutError('feed-time-limit')
+                _deadline_check(deadline)
                 chunk = response.read1(min(65536, MAX_FEED+1-len(data)))
+                _deadline_check(deadline)
                 if not chunk:
                     break
                 data.extend(chunk)
                 if len(data)>MAX_FEED:
                     raise ValueError('feed-limit')
-            if length is not None and len(data) != int(length):
+            if length is not None and len(data) != length:
                 raise ValueError('incomplete-feed')
-        return parse_feed(bytes(data), url.geturl())
+        _deadline_check(deadline)
+        result = parse_feed(bytes(data), url.geturl())
+        _deadline_check(deadline)
+        return result
     finally:
         conn.close()
