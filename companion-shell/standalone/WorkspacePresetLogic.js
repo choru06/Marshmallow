@@ -50,19 +50,33 @@ function indexedLookup() {
         return id===id ? indexes.get(rows).get(id) || null : null;
     };
 }
-function planWithLookup(p,s,lookup) {
+function planWithLookup(p,s,lookup, captureSource = false) {
     if (!p || !supported(s) || p.backend!==s.backend || p.sessionEpoch!==s.sessionEpoch) return null;
     const changes=[];
     for (const entry of p.entries) {
         const row=lookup(s.windows,entry.id), dest=lookup(s.workspaces,entry.workspaceRef);
         if (!row || row.appId!==entry.appId || !lookup(s.workspaces,row.workspaceRef)
                 || !dest || dest.output!==entry.output) return null;
-        if (row.workspaceRef!==entry.workspaceRef) changes.push(entry);
+        if (row.workspaceRef!==entry.workspaceRef)
+            changes.push(captureSource ? Object.assign({},entry,{sourceWorkspaceRef:row.workspaceRef}) : entry);
     }
     return changes;
 }
 function plan(p,s) {
     return planWithLookup(p,s,p && Array.isArray(p.entries) && p.entries.length>=4 ? indexedLookup() : unique);
+}
+// Freeze the membership of every queued move at restore initiation, not
+// when a later command happens to be dispatched.
+function restoreQueue(p,s) {
+    return planWithLookup(p,s,p && Array.isArray(p.entries) && p.entries.length>=4 ? indexedLookup() : unique,true);
+}
+function restoreStep(entry,s) {
+    if (!entry || !supported(s)) return "stale";
+    const row=unique(s.windows,entry.id), dest=unique(s.workspaces,entry.workspaceRef);
+    if (!row || row.appId!==entry.appId || !dest || dest.output!==entry.output) return "stale";
+    if (row.workspaceRef===entry.workspaceRef) return "done";
+    return row.workspaceRef===entry.sourceWorkspaceRef && !!unique(s.workspaces,row.workspaceRef)
+        ? "move" : "stale";
 }
 function observed(entry,s) {
     if (!entry || !supported(s)) return false;
