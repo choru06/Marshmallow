@@ -7,6 +7,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from apps.native import files_places as places
 from apps.native.files_places import MAX_FAVORITES, PlacesStore, places_path
 
 
@@ -195,3 +196,82 @@ class PlacesTests(unittest.TestCase):
             self.assertEqual(places_path(), Path('/tmp/mallow-config/marshmallow/files/favorites.json'))
         with patch.dict(os.environ, {'XDG_CONFIG_HOME': 'relative'}):
             self.assertEqual(places_path(), Path.home() / '.config/marshmallow/files/favorites.json')
+
+
+class PlacesPathTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.parent = self.root / 'private'
+        self.path = self.parent / 'favorites.json'
+        self.store = places.PlacesStore(self.path)
+
+    def swap_parent(self):
+        self.parent.rename(self.root / 'retired')
+        self.parent.mkdir(mode=0o700)
+        (self.parent / 'favorites.json').write_bytes(b'{"version":1,"paths":["/external"]}')
+        self.path.chmod(0o600)
+
+    def test_parent_replacement_before_publish(self):
+        self.store.set('/one', True)
+        sync = os.fsync
+        def swap(fd):
+            sync(fd)
+            if stat.S_ISREG(os.fstat(fd).st_mode):
+                self.swap_parent()
+        with patch.object(os, 'fsync', side_effect=swap), self.assertRaises(ValueError):
+            self.store.set('/two', True)
+        self.assertEqual(self.store.list(), ['/external'])
+        retired = self.root / 'retired' / 'favorites.json'
+        self.assertEqual(places.PlacesStore(retired).list(), ['/one'])
+        self.assertEqual(list(retired.parent.iterdir()), [retired])
+
+    def test_parent_replacement_after_publish_reports_failure(self):
+        self.store.set('/one', True)
+        sync = os.fsync
+        def swap(fd):
+            sync(fd)
+            if stat.S_ISDIR(os.fstat(fd).st_mode):
+                self.swap_parent()
+        with patch.object(os, 'fsync', side_effect=swap), self.assertRaises(ValueError):
+            self.store.set('/two', True)
+        self.assertEqual(self.store.list(), ['/external'])
+        self.assertEqual(places.PlacesStore(self.root / 'retired' / 'favorites.json').list(), ['/one', '/two'])
+
+    def test_read_and_noop_check_current_parent(self):
+        self.store.set('/one', True)
+        read = self.store._read
+        def swap(fd):
+            result = read(fd)
+            self.swap_parent()
+            return result
+        for operation in (self.store.list, lambda: self.store.set('/one', True)):
+            with self.subTest(operation=operation):
+                try:
+                    with patch.object(self.store, '_read', side_effect=swap), self.assertRaises(ValueError):
+                        operation()
+                finally:
+                    self.path.unlink()
+                    self.parent.rmdir()
+                    (self.root / 'retired').rename(self.parent)
+
+    def test_small_read_uses_size_hint(self):
+        from contextlib import contextmanager
+        from unittest.mock import Mock
+        self.store.set('/one', True)
+        expected = self.path.stat().st_size
+        real = os.fdopen
+        sizes = []
+        @contextmanager
+        def observe(fd, mode):
+            with real(fd, mode) as source:
+                wrapper = Mock(wraps=source)
+                def read(size):
+                    sizes.append(size)
+                    return source.read(size)
+                wrapper.read.side_effect = read
+                yield wrapper
+        with patch.object(os, 'fdopen', side_effect=observe):
+            self.assertEqual(self.store.list(), ['/one'])
+        self.assertEqual(sizes, [expected + 1])

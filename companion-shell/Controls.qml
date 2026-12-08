@@ -5,6 +5,7 @@ import QtQuick.Layouts
 import Quickshell
 import Quickshell.Io
 import "icons/Fluent.js" as Fluent
+import "Accessibility.js" as A11y
 import "SettingsSchema.js" as SettingsSchema
 import "Format.js" as Format
 import "design.js" as Design
@@ -126,13 +127,10 @@ Item {
         if (["connected", "connecting", "disconnected"].includes(wifi.state)) return wifi.state;
         return wifi.name ? "connected" : "disconnected";
     }
-    readonly property bool wifiOffline: wifiState === "connected" && ["limited", "none"].includes(wifi.connectivity)
-    readonly property string wifiStatusText: wifiState === "blocked" ? "비행기 모드·하드웨어 스위치로 꺼짐"
-        : wifiState === "off" ? "꺼짐"
-        : wifiState === "connecting" ? "연결 중…"
-        : wifiState === "disconnected" ? "켜짐 · 연결 안 됨"
-        : wifiOffline ? "인터넷 없음"
-        : wifiState === "connected" ? (wifi.name ? "연결됨 · " + wifi.name : "연결됨") : ""
+    readonly property var wifiPresentation: Standalone.wifiConnectivityPresentation(wifi, wifiState)
+    readonly property bool wifiOffline: wifiPresentation.needsHelp
+    readonly property string wifiStatusText: wifiPresentation.status
+    property bool networkInfoExpanded: false
     // The saved profile a tap in the network list is activating.
     property string wifiConnecting: ""
     property string nearbyJoining: ""
@@ -491,6 +489,24 @@ Item {
     property string displayMessage: ""
     property int remainingSeconds: 0
     property double confirmationEnd: 0
+    property bool displayReturnFocus: false
+    // Keep focus on a reachable control while the confirmation is removed.
+    // Only return to display settings if the user stays on that fallback.
+    function dismissDisplayDecision() {
+        if (displayOpen && (displayRevert.activeFocus || displayKeep.activeFocus)) {
+            displayReturnFocus = true;
+            infoToggle.forceActiveFocus(Qt.TabFocusReason);
+        }
+        remainingSeconds = 0;
+    }
+    function restoreDisplayFocus() {
+        const restore = displayReturnFocus && displayOpen && infoToggle.activeFocus;
+        displayReturnFocus = false;
+        if (restore) Qt.callLater(() => {
+            if (displayOpen && infoToggle.activeFocus)
+                focusControl(displayDraftEditable ? "displayDraftScale" : "displayRefresh");
+        });
+    }
     readonly property var outputCommand: ["python3","-B",Quickshell.shellPath("standalone/outputctl.py")]
     function refreshDisplay() {
         editableOutput = null;
@@ -504,6 +520,7 @@ Item {
         displayPreviewEpoch++;
         displayMessage = "";
         if (!displayOpen) {
+            displayReturnFocus = false;
             stopDisplayIdentification();
             if (displayApply.running) answerDisplay(false);
         }
@@ -528,6 +545,7 @@ Item {
             controls.editableOutput = valid ? row : null;
             controls.displayExpectedState = valid ? value.expectedState : "";
             if (!valid) controls.displayMessage = (value && value.reason) || qsTr("화면 변경 기능을 확인할 수 없습니다.");
+            controls.restoreDisplayFocus();
         }
     }
     // Keep the single-attribute entry point for existing callers/tests.
@@ -562,14 +580,14 @@ Item {
         // Latch before writing: a late pending event cannot reopen confirmation
         // after the sheet closed or after the first decision was sent.
         displayDecisionSent = true;
-        remainingSeconds = 0;
+        dismissDisplayDecision();
         try { displayApply.write(keep ? "KEEP\n" : "REVERT\n"); }
         catch (_) { displayMessage = qsTr("확인 요청을 전달하지 못했습니다. 자동 복구를 기다려 주세요."); }
         return true;
     }
     function finishDisplay(code, status) {
         displayLaunchCheck.stop();
-        remainingSeconds = 0;
+        dismissDisplayDecision();
         displayRequest = null;
         displayDecisionSent = true;
         if (!displayStale && (code !== 0 || status !== 0))
@@ -601,16 +619,19 @@ Item {
                     controls.confirmationEnd = Date.now() + event.seconds * 1000;
                     controls.remainingSeconds = event.seconds;
                     Qt.callLater(() => {
-                        if (controls.displayOpen && controls.remainingSeconds > 0 && !controls.displayDecisionSent)
+                        if (controls.displayOpen && controls.displayRequest === request
+                                && controls.remainingSeconds > 0 && !controls.displayDecisionSent) {
                             controls.revealItem(displayDecision);
+                            controls.focusControl("displayRevert");
+                        }
                     });
                 } else if (event.event === "stale") {
                     controls.displayStale = true;
-                    controls.remainingSeconds = 0;
+                    controls.dismissDisplayDecision();
                     controls.displayDecisionSent = true;
                     controls.displayMessage = qsTr("화면 설정이 바뀌었습니다. 갱신된 값에서 다시 선택하세요.");
                 } else if (event.event === "kept" || event.event === "reverted") {
-                    controls.remainingSeconds = 0;
+                    controls.dismissDisplayDecision();
                     controls.displayDecisionSent = true;
                     controls.displayMessage = event.event === "kept" ? qsTr("변경을 유지했습니다.") : qsTr("이전 설정으로 되돌렸습니다.");
                 }
@@ -622,7 +643,11 @@ Item {
         interval: 200
         repeat: true
         running: controls.remainingSeconds > 0
-        onTriggered: controls.remainingSeconds = Math.max(0, Math.ceil((controls.confirmationEnd - Date.now()) / 1000))
+        onTriggered: {
+            const left = Math.max(0, Math.ceil((controls.confirmationEnd - Date.now()) / 1000));
+            if (left === 0) controls.dismissDisplayDecision();
+            else controls.remainingSeconds = left;
+        }
     }
     readonly property var idleInhibit: stateModel.standaloneMode === true ? (stateModel.idleInhibit || null) : null
     readonly property var autoLock: stateModel.standaloneMode === true ? (stateModel.autoLockState || null) : null
@@ -896,7 +921,12 @@ Item {
     // The bridge re-reads UDisks and only opens a folder that is still this
     // device's automount; the shell never opens or runs the path itself.
     function openExternalStorage(row) {
-        if (row && row.url) startExternalStorage("open", ["open-external-storage", row.device], qsTr("폴더를 여는 중입니다."));
+        if (!infoExpanded || externalStorageRequest.running || externalUnmountToken || !externalStorage
+                || !row || !row.openToken) return;
+        const current = externalStorage.rows.find(item => item.device === row.device
+            && item.openToken === row.openToken && item.url === row.url && item.mounted);
+        if (!current) return;
+        startExternalStorage("open", ["open-external-storage", current.device, current.openToken], qsTr("폴더를 여는 중입니다."));
     }
     function mountExternalStorage(row) {
         if (!infoExpanded || stateModel.standaloneMode !== true || externalStorageRequest.running
@@ -1042,6 +1072,7 @@ Item {
     readonly property real cardRadius: typeof theme.surfaceRoundness === "number" ? theme.surfaceRoundness : theme.radius
 
     onVisibleChanged: if (!visible) {
+        networkInfoExpanded = false;
         radioDrawer.expanded = false;
         closeSessionConfirmation(false);
         diagnosticsExpanded = false;
@@ -1309,8 +1340,7 @@ Item {
         leftPadding: 14
         rightPadding: 12
         curve: Math.min(controls.cardRadius, 24)
-        Accessible.expandable: true
-        Accessible.expanded: expanded
+        Component.onCompleted: A11y.bindDisclosure(Accessible, () => disclosureRow.expanded)
         Accessible.description: note
         contentItem: RowLayout {
             spacing: 10
@@ -1677,8 +1707,7 @@ Item {
             Layout.preferredWidth: 48
             Layout.fillHeight: true
             label: radio.drawerLabel
-            Accessible.expandable: true
-            Accessible.expanded: radio.expanded
+            Component.onCompleted: A11y.bindDisclosure(Accessible, () => radio.expanded)
             contentItem: Item {
                 transform: Translate {
                     x: toggleDrawer.background.contentOffsetX
@@ -1943,7 +1972,7 @@ Item {
                     text: "Wi-Fi"
                     on: !!controls.wifi && controls.wifi.enabled === true && controls.wifiState !== "blocked"
                     status: controls.wifiStatusText
-                    opensList: controls.wifiState === "disconnected"
+                    opensList: controls.wifiState === "disconnected" || controls.wifiOffline
                 }
                 RadioTile {
                     id: bluetoothTile
@@ -2094,6 +2123,16 @@ Item {
                                 return qsTr("기기 목록을 확인할 수 없습니다. 다시 열어 확인하세요.");
                             return radioDrawer.isWifi ? "저장된 네트워크가 없습니다" : "페어링된 기기가 없습니다";
                         }
+                    }
+                    ToolLabel {
+                        objectName: "wifiConnectivityGuidance"
+                        theme: controls.theme
+                        Layout.fillWidth: true
+                        Layout.leftMargin: 12
+                        Layout.rightMargin: 12
+                        visible: radioDrawer.isWifi && radioDrawer.radioOn && controls.wifiOffline
+                        text: controls.wifiPresentation.guidance
+                        Accessible.role: Accessible.AlertMessage
                     }
                     DrawerRow {
                         objectName: "radioDrawerRetry"
@@ -2727,7 +2766,7 @@ Item {
                     // radio can still be switched off from here.
                     DrawerRow {
                         objectName: "wifiDrawerTurnOff"
-                        visible: radioDrawer.isWifi && controls.wifiState === "disconnected"
+                        visible: radioDrawer.isWifi && (controls.wifiState === "disconnected" || controls.wifiOffline)
                         text: "Wi-Fi 끄기"
                         onClicked: controls.stateModel.runAction("wifi", "off")
                     }
@@ -2815,8 +2854,7 @@ Item {
                         note: (controls.activeOutput && controls.activeOutput.name) || (controls.nativeOutputSelection ? "기본 출력 미확인" : "기본 출력")
                         Accessible.description: note + (controls.sinkSelectionMessage ? " · " + controls.sinkSelectionMessage : "")
                         hasChevron: true
-                        Accessible.expandable: true
-                        Accessible.expanded: expanded
+                        Component.onCompleted: A11y.bindDisclosure(Accessible, () => outputPicker.expanded)
                         onClicked: {
                             expanded = !expanded;
                             if (expanded) sourcePicker.expanded = false;
@@ -2982,6 +3020,28 @@ Item {
                 }
             }
 
+            // This is independent of the Wi-Fi tile: wired and virtual
+            // interfaces are visible even without a wireless adapter.
+            DisclosureRow {
+                id: networkInfoToggle
+                objectName: "networkInfoToggle"
+                text: qsTr("네트워크 정보")
+                label: controls.networkInfoExpanded ? qsTr("네트워크 정보 접기") : qsTr("네트워크 정보 열기")
+                symbol: "configure"
+                filled: false
+                expanded: controls.networkInfoExpanded
+                onClicked: controls.networkInfoExpanded = !controls.networkInfoExpanded
+            }
+            Reveal {
+                expanded: controls.networkInfoExpanded
+                opener: () => { controls.networkInfoExpanded = true; }
+                NetworkInfoCard {
+                    objectName: "networkInfoCard"
+                    theme: controls.theme
+                    requested: controls.visible && controls.networkInfoExpanded
+                }
+            }
+
             // ── Tier 2: 지금 ────────────────────────────────────────────
             SectionHeader {
                 objectName: "nowHeader"
@@ -3048,6 +3108,18 @@ Item {
                             if (target.stop) target.target.stop();
                             else target.target.start();
                         }
+                    }
+                    ToolLabel {
+                        theme: controls.theme
+                        Layout.fillWidth: true
+                        text: "최대 30분 · 약 2 GiB까지 녹화합니다."
+                        visible: !!controls.recording && !controls.recording.busy
+                    }
+                    ToolLabel {
+                        theme: controls.theme
+                        Layout.fillWidth: true
+                        text: "마지막으로 저장한 영상"
+                        visible: !!controls.recording && controls.recording.lastPath !== "" && !controls.recording.busy
                     }
                     GridLayout {
                         Layout.fillWidth: true
@@ -3525,8 +3597,7 @@ Item {
                     text: controls.editingShortcuts ? "완료" : "편집"
                     label: controls.editingShortcuts ? "바로 가기 편집 완료" : "바로 가기 편집"
                     plain: true
-                    Accessible.expandable: true
-                    Accessible.expanded: controls.editingShortcuts
+                    Component.onCompleted: A11y.bindDisclosure(Accessible, () => controls.editingShortcuts)
                     onClicked: controls.editingShortcuts = !controls.editingShortcuts
                 }
             }
@@ -4790,8 +4861,26 @@ Item {
                         }
                         RowLayout {
                             Layout.fillWidth: true
-                            ActionButton { text: "되돌리기"; Layout.fillWidth: true; onClicked: controls.answerDisplay(false) }
-                            ActionButton { text: "변경 유지"; Layout.fillWidth: true; onClicked: controls.answerDisplay(true) }
+                            ActionButton {
+                                id: displayRevert
+                                objectName: "displayRevert"
+                                text: "되돌리기"
+                                Layout.fillWidth: true
+                                onClicked: controls.answerDisplay(false)
+                                Keys.onEscapePressed: event => { event.accepted = controls.answerDisplay(false); }
+                                KeyNavigation.tab: displayKeep
+                                KeyNavigation.backtab: displayKeep
+                            }
+                            ActionButton {
+                                id: displayKeep
+                                objectName: "displayKeep"
+                                text: "변경 유지"
+                                Layout.fillWidth: true
+                                onClicked: controls.answerDisplay(true)
+                                Keys.onEscapePressed: event => { event.accepted = controls.answerDisplay(false); }
+                                KeyNavigation.tab: displayRevert
+                                KeyNavigation.backtab: displayRevert
+                            }
                         }
                     }
                     Text {
@@ -4860,12 +4949,17 @@ Item {
                                 ActionButton {
                                     objectName: "externalStorageOpen-" + storageRow.index
                                     Layout.fillWidth: true
-                                    visible: storageRow.modelData.url !== ""
-                                    enabled: !externalStorageRequest.running
+                                    visible: !!storageRow.modelData.openToken
+                                    enabled: !externalStorageRequest.running && controls.externalUnmountToken === ""
                                     plain: true
                                     text: qsTr("폴더 열기")
                                     label: qsTr("%1 폴더 열기").arg(storageRow.modelData.label)
                                     onClicked: controls.openExternalStorage(storageRow.modelData)
+                                }
+                                ToolLabel {
+                                    theme: controls.theme
+                                    visible: storageRow.modelData.url !== "" && !storageRow.modelData.openToken
+                                    text: qsTr("장치 식별을 확인할 수 없습니다. 파일 관리자에서 폴더를 여세요.")
                                 }
                                 ActionButton {
                                     objectName: "externalStorageMount-" + storageRow.index

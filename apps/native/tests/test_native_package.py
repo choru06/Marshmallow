@@ -82,8 +82,8 @@ class NativePackageTests(unittest.TestCase):
         self.assertIn('Path=/home/user/.local/share/marshmallow-standalone/0.1.0\n', entry)
         self.assertIn('X-Marshmallow-Managed=standalone\n', entry)
         self.assertNotIn('OnlyShowIn=', entry)
-        with self.assertRaises(ValueError):
-            managed_entry(Path('/tmp/space path'))
+        spaced_entry = managed_entry(Path('/tmp/space path')).decode()
+        self.assertIn(r'Path=/tmp/space\spath' + '\n', spaced_entry)
 
     def test_shared_app_guard_blocks_mutation(self):
         base = self.root / 'marshmallow-standalone'

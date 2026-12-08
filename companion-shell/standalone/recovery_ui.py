@@ -248,6 +248,10 @@ def qt_controller():
         def snapshotRows(self):
             return self._selection.rows
 
+        @Property(str, notify=snapshotChanged)
+        def snapshotSelectionLabel(self):
+            return self._selection.selected_label
+
         @Property(int, notify=snapshotChanged)
         def snapshotIndex(self):
             return self._selection.index

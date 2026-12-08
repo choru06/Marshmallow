@@ -10,7 +10,7 @@ from PySide6.QtCore import Qt, QPoint
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtQuickControls2 import QQuickStyle
 from PySide6.QtTest import QTest
-from apps.native.host import make_host, create_engine
+from apps.native.host import make_host, create_engine, dispose_native_host
 from apps.native.core import FLAVOURS, contrast
 
 
@@ -47,15 +47,27 @@ class QmlTests(unittest.TestCase):
 
     def close(self):
         self.window.close()
-        if hasattr(self.host, "wait_for_monitor"):
-            self.host.wait_for_monitor()
-        if hasattr(self.host, "wait_for_scan"):
-            self.host.wait_for_scan()
-        self.engine.deleteLater()
+        dispose_native_host(self.host, self.engine)
         QTest.qWait(30)
         if self.notes_temp:
-            self.host.close_store()
             self.notes_temp.cleanup()
+
+    def test_native_teardown_destroys_engine_before_host_on_owner_thread(self):
+        from threading import get_ident
+        from shiboken6 import isValid
+
+        host = make_host("gallery")
+        engine, url = create_engine("gallery", host)
+        engine.load(url)
+        self.assertTrue(engine.rootObjects())
+        events = []
+        owner = get_ident()
+        engine.destroyed.connect(lambda: events.append(("engine", get_ident())))
+        host.destroyed.connect(lambda: events.append(("host", get_ident())))
+        dispose_native_host(host, engine)
+        self.assertFalse(isValid(engine))
+        self.assertFalse(isValid(host))
+        self.assertEqual(events, [("engine", owner), ("host", owner)])
 
     def item(self, name):
         # Repeater delegates are visual children of the layout, not necessarily
@@ -460,6 +472,75 @@ class QmlTests(unittest.TestCase):
             self.assertFalse(self.host.mutationToken)
             self.assertFalse(self.warnings, self.warnings)
 
+    def test_files_thumbnail_completion_uses_queued_events_not_timer(self):
+        from concurrent.futures import Future, ThreadPoolExecutor
+        from threading import get_ident
+        from unittest.mock import patch
+        from PySide6.QtCore import QCoreApplication, QEvent
+        from apps.native.files import scan_directory
+
+        source = 'data:image/png;base64,AAAA'
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            paths = [str(root / f'{name}.png') for name in 'abcd']
+            for path in paths:
+                Path(path).touch()
+            host = make_host('files', files_home=root,
+                             favorites_path=root / '.private/favorites.json')
+            self.addCleanup(dispose_native_host, host)
+            host._tab.commit(scan_directory(tmp), 'open')
+            host._activate_tab()
+            host.setGridMode(True)
+            self.assertEqual([row['path'] for row in host.rows], paths)
+            futures = [Future() for _ in paths]
+            futures[0].set_result({'source': source})
+            gui_thread = get_ident()
+            notification_threads = []
+            host.thumbnailsChanged.connect(lambda: notification_threads.append(get_ident()))
+
+            def deliver():
+                # Only queued calls, not timer events or a wall-clock threshold.
+                QCoreApplication.sendPostedEvents(host, QEvent.Type.MetaCall.value)
+
+            with patch.object(host._thumbnail_pool, 'submit', side_effect=futures) as submit, \
+                    ThreadPoolExecutor(max_workers=1) as worker:
+                host.setThumbnailRange(0, 3, True)
+                self.assertEqual(submit.call_count, 1)
+                self.assertEqual(host.thumbnailSource(paths[0]), '')
+                # Future.add_done_callback also runs inline for a ready future.
+                # Its delivery must still be queued, avoiding recursive pumps.
+                deliver()
+                self.assertEqual(host.thumbnailSource(paths[0]), source)
+                self.assertEqual(submit.call_count, 2)
+
+                host.pauseThumbnailRequests()
+                worker.submit(futures[1].set_result, {'source': source}).result(timeout=5)
+                self.assertEqual(host.thumbnailSource(paths[1]), '')
+                deliver()
+                self.assertEqual(host.thumbnailSource(paths[1]), source)
+                self.assertEqual(submit.call_count, 2)
+
+                host.setThumbnailRange(0, 3, True)
+                self.assertEqual(submit.call_count, 3)
+                host.setThumbnailRange(3, 4, True)
+                self.assertEqual(submit.call_count, 3)
+                worker.submit(futures[2].set_result, {'source': source}).result(timeout=5)
+                deliver()
+                self.assertEqual(host.thumbnailSource(paths[2]), '')
+                self.assertEqual(submit.call_count, 4)
+                self.assertEqual(host.thumbnailSource(paths[3]), '')
+
+                # A completed but still queued result cannot publish on close.
+                worker.submit(futures[3].set_result, {'source': source}).result(timeout=5)
+                host.closeBrowser()
+                epoch = host.thumbnailEpoch
+                deliver()
+                self.assertEqual(host.thumbnailEpoch, epoch)
+                self.assertEqual(host.thumbnailSource(paths[3]), '')
+                self.assertEqual(submit.call_count, 4)
+                self.assertTrue(notification_threads)
+                self.assertEqual(set(notification_threads), {gui_thread})
+
     def test_files_auto_refresh_retains_unchanged_thumbnails(self):
         import gzip
         from test_files_blend_preview import fixture
@@ -546,6 +627,7 @@ class QmlTests(unittest.TestCase):
 
     def test_files_grid_thumbnails_only_visible_and_reset(self):
         import gzip
+        from PySide6.QtCore import QEventLoop, QMetaObject, QTimer
         from test_files_blend_compressed import zstd
         from test_files_blend_preview import fixture
         with tempfile.TemporaryDirectory() as tmp:
@@ -557,10 +639,13 @@ class QmlTests(unittest.TestCase):
             self.window.resize(640, 760)
 
             def until(predicate):
+                loop = QEventLoop()
                 for _ in range(200):
                     if predicate():
                         return
-                    QTest.qWait(20)
+                    # Let the Python thumbnail worker run while Qt pumps events.
+                    QTimer.singleShot(20, loop.quit)
+                    loop.exec()
                 self.assertTrue(predicate())
 
             until(lambda: not self.host.busy)
@@ -572,8 +657,16 @@ class QmlTests(unittest.TestCase):
             until(lambda: bool(self.item("fileThumbnail0").property("visible")))
             self.assertEqual(self.host.thumbnailSource(last), "")
             listing = self.item("filesListing")
-            listing.setProperty("contentY", listing.property("contentHeight") - listing.height())
+            # GridView may have a nonzero origin or estimated contentHeight.
+            # Use Qt's layout-aware navigation instead of setting contentY.
+            self.assertTrue(QMetaObject.invokeMethod(listing, "forceLayout", Qt.ConnectionType.DirectConnection))
+            self.assertTrue(QMetaObject.invokeMethod(listing, "positionViewAtEnd", Qt.ConnectionType.DirectConnection))
+            until(lambda: listing.property("atYEnd"))
             until(lambda: bool(self.host.thumbnailSource(last)))
+            last_item = self.item("fileEntry119")
+            pos = last_item.mapToItem(listing, last_item.boundingRect().center())
+            self.assertGreater(pos.y() + last_item.height() / 2, 0)
+            self.assertLess(pos.y() - last_item.height() / 2, listing.height())
             self.assertEqual(self.host.thumbnailSource(first), "")
             self.click("filesViewMode")
             self.assertEqual(self.host.thumbnailSource(last), "")
@@ -2760,6 +2853,53 @@ class QmlTests(unittest.TestCase):
         self.assertFalse(dialog.property("visible"))
         self.assertEqual(self.warnings, [])
 
+    def test_process_io_dashboard_device_selection_and_failure(self):
+        state = {"failed": False, "count": 0}
+        def reader():
+            if state["failed"]:
+                raise OSError("fixture")
+            state["count"] += 1
+            count = state["count"]
+            return {"rows": [], "skipped": 0, "limited": False,
+                    "resources": {"cpuPercent": 20.0,
+                                  "memory": {"percent": 50.0},
+                                  "io": {"disk": {"status": "ok", "devices": [
+                                      {"id": "8:0:sda", "name": "sda", "first": 0, "second": 1024 * count},
+                                      {"id": "8:16:sdb", "name": "sdb", "first": None, "second": 2048}]},
+                                      "network": {"status": "ok", "devices": [
+                                          {"id": "eth0", "name": "eth0", "first": 1048576, "second": 0}]}}}}
+        self.load("processes", process_reader=reader)
+        self.window.resize(1000, 950)
+        def settle():
+            for _ in range(100):
+                if not self.host.busy:
+                    break
+                QTest.qWait(20)
+            self.assertFalse(self.host.busy)
+            QTest.qWait(80)
+        settle()
+        self.click("openResources")
+        QTest.qWait(100)
+        self.assertEqual(self.item("diskFirstGraph").property("currentText"), "0 B/s")
+        self.assertEqual(self.item("networkFirstGraph").property("currentText"), "1.00 MiB/s")
+        self.click("diskNextDevice")
+        self.assertEqual(self.item("diskFirstGraph").property("currentText"), "미확인")
+        self.assertEqual(self.item("diskSecondGraph").property("currentText"), "2.0 KiB/s")
+        self.host.refreshProcesses()
+        settle()
+        self.assertTrue(self.item("diskDeviceName").property("text").startswith("sdb"))
+        self.assertEqual(len(self.host.resourceHistory), 2)
+        self.window.resize(320, 700)
+        QTest.qWait(80)
+        self.assertTrue(self.item("diskDeviceName").property("text").startswith("sdb"))
+        state["failed"] = True
+        self.host.refreshProcesses()
+        settle()
+        self.assertFalse(self.item("diskFirstGraph").property("visible"))
+        self.assertEqual(self.host.resourceHistory[-1]["io"], {})
+        QTest.keyClick(self.window, Qt.Key.Key_Escape)
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_process_tree_view_and_context_stop_guard(self):
         from unittest.mock import patch
         rows = [{"pid": 42, "parentPid": 1, "name": "parent", "rssBytes": 4096,
@@ -3247,6 +3387,58 @@ class QmlTests(unittest.TestCase):
         QTest.keyClick(self.window, Qt.Key.Key_Escape)
         QTest.qWait(150)
         self.assertTrue(self.item("openCalculationHistory").hasActiveFocus())
+        self.assertFalse(self.warnings, self.warnings)
+
+    def test_calculator_history_search_and_keyboard_result_copy(self):
+        self.load("calculator")
+        self.window.resize(600, 700)
+        field = self.item("expression")
+        for value in ("7*6", "1,920 × 1,080", "3+2"):
+            field.setProperty("text", value)
+            self.host.evaluateCalculator()
+        before = self.host.calculationHistory
+        field.forceActiveFocus()
+        QTest.keyClick(self.window, Qt.Key.Key_C,
+                       Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier)
+        self.assertEqual(self.app.clipboard().text(), "5")
+        self.shortcut(Qt.Key.Key_H)
+        QTest.qWait(80)
+        search = self.item("historySearchField")
+        self.assertTrue(search.hasActiveFocus())
+        self.app.clipboard().setText("2,073,600")
+        self.shortcut(Qt.Key.Key_V)
+        QTest.qWait(80)
+        self.assertIn("1/3", self.item("historyCount").property("text"))
+        self.assertEqual(self.item("historyResult0").property("text"), "= 2,073,600")
+        # A query must not reorder or mutate the actual history.
+        self.assertEqual(self.host.calculationHistory, before)
+        self.click("historyCopy0")
+        self.assertEqual(self.app.clipboard().text(), "2073600")
+        self.assertEqual(field.property("text"), "3+2")
+        search.forceActiveFocus()
+        search.setProperty("text", "no match")
+        QTest.qWait(80)
+        self.assertIn("0/3", self.item("historyCount").property("text"))
+        self.click("clearHistorySearch")
+        self.assertTrue(search.hasActiveFocus())
+        self.assertIn("3/3", self.item("historyCount").property("text"))
+        self.app.clipboard().setText("7*6")
+        self.shortcut(Qt.Key.Key_V)
+        QTest.qWait(80)
+        QTest.keyClick(self.window, Qt.Key.Key_Return)
+        QTest.qWait(30)
+        self.assertTrue(self.item("historyExpression0").hasActiveFocus())
+        QTest.keyClick(self.window, Qt.Key.Key_Return)
+        QTest.qWait(150)
+        self.assertEqual(field.property("text"), "7*6")
+        self.assertTrue(field.hasActiveFocus())
+        self.assertEqual(self.host.calculationHistory, before)
+        self.shortcut(Qt.Key.Key_H)
+        QTest.qWait(80)
+        self.assertEqual(self.item("historySearchField").property("text"), "")
+        self.click("closeCalculationHistory")
+        QTest.qWait(150)
+        self.assertTrue(field.hasActiveFocus())
         self.assertFalse(self.warnings, self.warnings)
 
     def test_calculator_history_copy_keeps_current_input_and_history(self):

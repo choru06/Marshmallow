@@ -87,8 +87,10 @@ class VMProfileTests(unittest.TestCase):
     def test_approval_requires_fresh_full_fingerprint(self):
         row = self.store.add("Guest", self.request)
         first = self.store.plan(row["id"])
+        before = self.disk.stat()
         with self.disk.open("r+b") as f:
             f.write(b"changed data")
+        os.utime(self.disk, ns=(before.st_atime_ns, before.st_mtime_ns + 1_000_000_000))
         next_plan = self.store.plan(row["id"])
         self.assertNotEqual(first.identities, next_plan.identities)
         self.assertEqual(first.request, next_plan.request)

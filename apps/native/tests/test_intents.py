@@ -164,6 +164,19 @@ class CalculationHistoryTests(unittest.TestCase):
         with self.assertRaises(Rejected):
             self.calc.reuse_calculation(rows[0]["id"], True)
 
+    def test_history_snapshot_isolates_list_and_all_record_fields(self):
+        for i in range(20):
+            self.evaluate(str(i))
+        expected = self.calc.calculation_history()
+        snapshot = self.calc.calculation_history()
+        for entry in snapshot:
+            entry.update(id=-1, expression="changed", answer="forged")
+        snapshot.reverse()
+        snapshot.clear()
+        self.assertEqual(self.calc.calculation_history(), expected)
+        self.calc.reuse_calculation(expected[-1]["id"], True)
+        self.assertEqual(self.calc.state()["expression"], "0")
+
     def test_reuse_expression_or_result_clears_stale_output_and_approval(self):
         self.evaluate("2+3")
         row = self.calc.calculation_history()[0]

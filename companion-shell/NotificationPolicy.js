@@ -14,7 +14,8 @@ function expiredHistory(notes, popups, limit, criticalUrgency, order) {
     // Resident and critical notifications, and anything still visible, keep their lifetime.
     const ordinary = notes.filter(note => !note.transient && !note.resident
         && note.urgency !== criticalUrgency && !popups.includes(note));
-    return oldestFirst(ordinary, order).slice(0, Math.max(0, ordinary.length - limit));
+    const excess = Math.max(0, ordinary.length - limit);
+    return excess > 0 ? oldestFirst(ordinary, order).slice(0, excess) : [];
 }
 
 // Capture identity, content and delivery revision, not just the number of
@@ -96,18 +97,26 @@ function retainedTimes(notes, times) {
     for (const note of notes) {
         if (Object.prototype.hasOwnProperty.call(times, note.id)) result[note.id] = times[note.id];
     }
-    return result;
+    // The result is a subset of the own keys of these plain revision maps.
+    // Preserve identity when pruning has nothing to remove.
+    return Object.keys(result).length === Object.keys(times).length ? times : result;
 }
 
 // Notification markup reduced to plain text. GLib's g_markup_escape_text and
 // many apps send numeric references such as &#39; next to the named ones.
 function cleanText(text) {
+    let plain = String(text || "");
+    const firstTag = plain.indexOf("<");
+    // Plain notifications (and unmatched angle brackets) need no markup pass.
+    if (firstTag >= 0 && plain.lastIndexOf(">") > firstTag) {
+        const withBreaks = plain.replace(/<br\s*\/?>/gi, "\n");
+        // A tag cannot end after the last '>'. Keep that literal suffix out of
+        // the regex: repeated unmatched '<' otherwise retry the same scan.
+        const end = withBreaks.lastIndexOf(">") + 1;
+        plain = end ? withBreaks.slice(0, end).replace(/<[^>]*>/g, "") + withBreaks.slice(end) : withBreaks;
+    }
+    if (!plain.includes("&")) return plain;
     const named = {lt: "<", gt: ">", quot: "\"", apos: "'", amp: "&", nbsp: " "};
-    const withBreaks = String(text || "").replace(/<br\s*\/?>/gi, "\n");
-    // A tag cannot end after the last '>'. Keep that literal suffix out of
-    // the regex: repeated unmatched '<' otherwise retry the same scan.
-    const end = withBreaks.lastIndexOf(">") + 1;
-    const plain = end ? withBreaks.slice(0, end).replace(/<[^>]*>/g, "") + withBreaks.slice(end) : withBreaks;
     return plain.replace(/&(?:#(\d{1,7})|#[xX]([0-9a-fA-F]{1,6})|([a-zA-Z]+));/g, (whole, decimal, hex, name) => {
             if (name !== undefined)
                 return Object.prototype.hasOwnProperty.call(named, name) ? named[name] : whole;

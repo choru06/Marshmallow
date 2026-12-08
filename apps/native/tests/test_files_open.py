@@ -1,5 +1,6 @@
 import os
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -37,7 +38,16 @@ class OpenTests(unittest.TestCase):
             self.assertFalse(open_candidate(str(path), path.lstat().st_mode))
             with self.assertRaises(ValueError):
                 validate_open(str(path), file_identity(path.lstat()))
-            path.chmod(0o600)
+            # The mode returns to its original value. Wait for the real
+            # filesystem to report the ctime difference this case exercises.
+            deadline = time.monotonic() + 1
+            while time.monotonic() < deadline:
+                path.chmod(0o600)
+                if file_identity(path.lstat()) != identity:
+                    break
+                time.sleep(0.001)
+            else:
+                self.fail('the test filesystem did not report a changed ctime')
             with self.assertRaises(ValueError):
                 validate_open(str(path), identity)
             identity = file_identity(path.lstat())

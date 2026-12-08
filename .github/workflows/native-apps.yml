@@ -7,6 +7,8 @@ name: Native apps / MallowKit
       - 'tests/test_native_installed.py'
       - 'touch_session.py'
       - 'tests/test_note_editor.js'
+      - 'tests/test_file_viewport.js'
+      - 'tests/test_calculator_format.js'
       - 'tests/qml_js_loader.js'
       - 'source/design.json'
       - 'companion-shell/motion.js'
@@ -26,6 +28,8 @@ name: Native apps / MallowKit
       - 'tests/test_native_installed.py'
       - 'touch_session.py'
       - 'tests/test_note_editor.js'
+      - 'tests/test_file_viewport.js'
+      - 'tests/test_calculator_format.js'
       - 'tests/qml_js_loader.js'
       - 'source/design.json'
       - 'companion-shell/motion.js'
@@ -51,12 +55,14 @@ jobs:
       - name: Offline core contracts
         run: |
           python3 -B -m unittest discover -s apps/native/tests -p test_core.py -v
+          python3 -B -m unittest discover -s apps/native/tests -p test_settings_integrity.py -v
           # Discover every pure-Python file manager regression, including new modules.
           python3 -B -m unittest discover -s apps/native/tests -p 'test_files*.py' -v
           python3 -B -m unittest discover -s apps/native/tests -p test_compat_center.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_compat_discovery.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_compat_wine.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_intents.py -v
+          python3 -B -m unittest discover -s apps/native/tests -p test_intent_lease.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_notes.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_notes_initialize.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_notes_cache.py -v
@@ -67,10 +73,12 @@ jobs:
           python3 -B -m unittest discover -s apps/native/tests -p test_notes_drafts.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_notes_tags.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_notes_preview.py -v
+          python3 -B -m unittest discover -s apps/native/tests -p test_notes_preview_output.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_processes.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_process_cpu.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_process_stop.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_process_resources.py -v
+          python3 -B -m unittest discover -s apps/native/tests -p test_process_io.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_process_tree.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_process_gpu.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_process_gpu_refresh.py -v
@@ -80,7 +88,7 @@ jobs:
           python3 -B -m unittest discover -s apps/native/tests -p test_process_intel.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_task_launcher.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_native_package.py -v
-          node --test tests/test_note_editor.js
+          node --test tests/test_note_editor.js tests/test_file_viewport.js tests/test_calculator_format.js
       - name: Prepare required Qt runtime
         run: |
           sudo apt-get update -qq

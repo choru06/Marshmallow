@@ -10,7 +10,6 @@ import argparse
 import fcntl
 import hashlib
 import json
-import math
 import os
 from pathlib import Path
 import re
@@ -38,7 +37,7 @@ def run(args):
 
 
 def valid_scale(scale):
-    return type(scale) in (int,float) and math.isfinite(scale) and 0.5 <= scale <= 4
+    return type(scale) in (int,float) and 0.5 <= scale <= 4
 
 
 def row(name, scale, rotation, **extra):
@@ -50,6 +49,10 @@ def row(name, scale, rotation, **extra):
 def parse_wlr(text):
     result = []
     current = None
+    def field(key, value):
+        if key in current:
+            raise ValueError("duplicate wlr output field")
+        current[key] = value
     def append():
         if current is None:
             return
@@ -67,23 +70,47 @@ def parse_wlr(text):
                 enabled = value.removeprefix("Enabled: ")
                 if enabled not in ("yes","no"):
                     raise ValueError("invalid output state")
-                current["enabled"] = enabled == "yes"
+                field("enabled", enabled == "yes")
             elif value.startswith("Scale: "):
-                current["scale"] = float(value.removeprefix("Scale: "))
+                field("scale", float(value.removeprefix("Scale: ")))
             elif value.startswith("Transform: "):
-                current["rotation"] = value.removeprefix("Transform: ")
+                field("rotation", value.removeprefix("Transform: "))
     append()
     return result
+
+
+def unique_fields(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate output JSON field")
+        result[key] = value
+    return result
+
+
+def output_records(backend, data):
+    if backend == "kwin" and isinstance(data, dict) and isinstance(data.get("outputs"), list):
+        records = data["outputs"]
+    elif backend == "niri" and isinstance(data, dict):
+        records = data.values()
+    elif backend == "hyprland" and isinstance(data, list):
+        records = data
+    else:
+        raise ValueError("invalid output response shape")
+    if not all(isinstance(item, dict) for item in records):
+        raise ValueError("invalid output record")
+    return records
 
 
 def parse_outputs(backend, raw):
     if backend in ("wayfire","labwc"):
         rows = parse_wlr(raw)
     else:
-        data = json.loads(raw)
+        data = json.loads(raw, object_pairs_hook=unique_fields)
+        records = output_records(backend, data)
         rows = []
         if backend == "kwin":
-            for item in data["outputs"]:
+            for item in records:
                 if item.get("connected") is False or item.get("enabled") is False:
                     continue
                 if item.get("connected") is not True or item.get("enabled") is not True:
@@ -91,9 +118,11 @@ def parse_outputs(backend, raw):
                 ident = item["id"]
                 if type(ident) is not int or ident < 0 or ident > 2**31-1:
                     raise ValueError("invalid KWin output ID")
+                if type(item["rotation"]) is not int:
+                    raise ValueError("invalid KWin rotation")
                 rows.append(row(item["name"],item["scale"],KWIN_ROT.get(item["rotation"]),id=ident))
         elif backend == "niri":
-            for item in data.values():
+            for item in records:
                 if item["current_mode"] is None:
                     continue
                 logical = item["logical"]
@@ -102,7 +131,7 @@ def parse_outputs(backend, raw):
                 rotation = {"Normal":"normal","90":"90","180":"180","270":"270"}.get(logical["transform"])
                 rows.append(row(item["name"],logical["scale"],rotation))
         elif backend == "hyprland":
-            for item in data:
+            for item in records:
                 if item.get("disabled") is True:
                     continue
                 # Never rewrite a mirror or unknown mode. Monitor rules can
@@ -111,7 +140,7 @@ def parse_outputs(backend, raw):
                     raise ValueError("mirrored or powered-off output unsupported")
                 width,height,refresh = item["width"],item["height"],item["refreshRate"]
                 x,y = item["x"],item["y"]
-                if not all(type(v) is int and abs(v)<=65535 for v in (width,height,x,y)) or min(width,height)<=0 or type(refresh) not in (float,int) or not math.isfinite(refresh) or not 0<refresh<1000:
+                if not all(type(v) is int and abs(v)<=65535 for v in (width,height,x,y)) or min(width,height)<=0 or type(refresh) not in (float,int) or not 0<refresh<1000:
                     raise ValueError("invalid Hyprland mode")
                 # Some versions expose transformed dimensions. Resolve the
                 # current mode against the compositor's advertised modes.
@@ -123,6 +152,8 @@ def parse_outputs(backend, raw):
                 matches = sorted(set(matches))
                 if len(matches)!=1:
                     raise ValueError("cannot uniquely resolve current Hyprland mode")
+                if type(item["transform"]) is not int:
+                    raise ValueError("invalid Hyprland transform")
                 rows.append(row(item["name"],item["scale"],HYPR_ROT.get(item["transform"]),mode=matches[0],position=f"{x}x{y}"))
         else:
             raise ValueError("unsupported backend")
@@ -276,19 +307,29 @@ def transact(backend,original,scale,rotation,hypr_format,confirm):
                 verify(backend,original,original["scale"],original["rotation"])
 
 
+def confirmation_clock():
+    # The user cannot confirm a screen change while the machine is suspended.
+    # Count suspended time without making wall-clock corrections authoritative.
+    return time.clock_gettime(time.CLOCK_BOOTTIME)
+
+
 def read_confirmation(fd,timeout=15):
     """A fixed deadline also bounds fragmented input and missing newlines."""
-    expires=time.monotonic()+timeout
+    expires=confirmation_clock()+timeout
     data=bytearray()
     while len(data)<32:
-        remaining=expires-time.monotonic()
-        if remaining<=0 or not select.select([fd],[],[],remaining)[0]:
+        remaining=expires-confirmation_clock()
+        if remaining<=0:
             return False
+        # select's relative timeout may stop advancing during suspend. Bound
+        # each wait so resume without input also rechecks the boottime deadline.
+        if not select.select([fd],[],[],min(remaining,.25))[0]:
+            continue
         # Readiness is not proof that we resumed before the deadline.
-        if time.monotonic()>=expires:
+        if confirmation_clock()>=expires:
             return False
         chunk=os.read(fd,32-len(data))
-        if time.monotonic()>=expires or not chunk:
+        if confirmation_clock()>=expires or not chunk:
             return False
         data.extend(chunk)
         if b"\n" in data:

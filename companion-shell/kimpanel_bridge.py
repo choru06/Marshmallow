@@ -4,10 +4,12 @@
 No Fcitx configuration edits, replacement/queue of an existing panel, or
 persistent candidate text. The name is released when this connection closes.
 """
+from contextlib import contextmanager, ExitStack
 from itertools import islice
 import json
 import os
 import re
+import signal
 import sys
 import time
 import unicodedata
@@ -154,6 +156,34 @@ class InputOwners:
                                     bus_name="org.freedesktop.DBus",
                                     path="/org/freedesktop/DBus", arg0=name)
         bus.call_on_disconnection(lambda _connection: self.close())
+
+
+@contextmanager
+def stop_wakeup(glib, stop):
+    """Wake the GLib loop for the parent guard's SIGTERM/SIGINT."""
+    with ExitStack() as stack:
+        reader, writer = os.pipe2(os.O_NONBLOCK | os.O_CLOEXEC)
+        stack.callback(os.close, reader)
+        stack.callback(os.close, writer)
+        previous = signal.set_wakeup_fd(writer, warn_on_full_buffer=False)
+        stack.callback(signal.set_wakeup_fd, previous)
+
+        def receive(_source, condition):
+            if condition & (glib.IO_HUP | glib.IO_ERR):
+                stop()
+                return True
+            try:
+                data = os.read(reader, 4096)
+            except BlockingIOError:
+                return True
+            # Handle the byte even if the Python handler has not yet run.
+            if lifecycle.stopping or any(sig in data for sig in (signal.SIGTERM, signal.SIGINT)):
+                stop()
+            return True
+
+        source = glib.io_add_watch(reader, glib.IO_IN | glib.IO_HUP | glib.IO_ERR, receive)
+        stack.callback(glib.source_remove, source)
+        yield
 
 
 def run():
@@ -316,9 +346,16 @@ def run():
 
     owners = InputOwners(lookup, ready, loop.quit)
 
+    startup_source = None
+
     def check():
-        # After startup this checks only the local parent/signal stop flag.
-        return owners.tick(lifecycle.stopping)
+        nonlocal startup_source
+        # Owner changes and disconnects already have subscriptions. Once
+        # ready, the only remaining timer work would be checking stop intent.
+        keep = owners.tick(lifecycle.stopping) and owners.input_owner is None
+        if not keep:
+            startup_source = None
+        return keep
 
     # Commands come only from our parent over stdin. They are bounded,
     # revision-checked and mapped to exactly three allowed signals.
@@ -367,10 +404,16 @@ def run():
 
     try:
         owners.subscribe(bus)
-        GLib.io_add_watch(fd, GLib.IO_IN | GLib.IO_HUP | GLib.IO_ERR, read_input)
-        GLib.timeout_add(200, check)
-        if check():
-            loop.run()
+        with stop_wakeup(GLib, owners.close):
+            GLib.io_add_watch(fd, GLib.IO_IN | GLib.IO_HUP | GLib.IO_ERR, read_input)
+            try:
+                if check():
+                    startup_source = GLib.timeout_add(200, check)
+                if not owners.closed:
+                    loop.run()
+            finally:
+                if startup_source is not None:
+                    GLib.source_remove(startup_source)
     finally:
         try:
             bus.release_name(PANEL)

@@ -14,15 +14,31 @@ struct Entry<T> {
 /// Numbered workspaces are available on demand; no windows are persisted.
 pub const WORKSPACE_COUNT: u8 = 9;
 
+/// Resolve navigation against the live stack, not stale shell state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkspaceTarget {
+    Number(u8),
+    Previous,
+    Next,
+    Last,
+    PreviousOccupied,
+    NextOccupied,
+    NextEmpty,
+}
+
 /// Bottom-to-top list of windows. The last visible entry is the topmost one.
 #[derive(Debug, Clone)]
 pub struct Stack<T> {
     entries: Vec<Entry<T>>,
     active_workspace: u8,
+    /// Last successfully departed workspace, including empty ones.
+    previous_workspace: Option<u8>,
     /// Minimized windows, most recently minimized last.
     minimize_order: Vec<T>,
     /// Windows hidden by the last show-desktop action, bottom to top.
     desktop_hidden: Vec<T>,
+    /// Windows minimized by focus isolation, independently of show desktop.
+    isolation_hidden: Vec<T>,
 }
 
 /// A single transactional change in the visible window set.
@@ -37,8 +53,10 @@ impl<T> Default for Stack<T> {
         Self {
             entries: Vec::new(),
             active_workspace: 1,
+            previous_workspace: None,
             minimize_order: Vec::new(),
             desktop_hidden: Vec::new(),
+            isolation_hidden: Vec::new(),
         }
     }
 }
@@ -67,11 +85,40 @@ impl<T: Clone + PartialEq> Stack<T> {
         })
     }
 
+    /// Numeric navigation wraps. Occupied means any mapped toplevel,
+    /// including minimized ones and those temporarily hidden by show desktop.
+    /// The active workspace is never returned.
+    pub fn resolve_workspace(&self, target: WorkspaceTarget) -> Option<u8> {
+        use WorkspaceTarget::*;
+        let current = self.active_workspace;
+        let offset = |distance: u8, reverse: bool| {
+            let delta = if reverse { WORKSPACE_COUNT - distance } else { distance };
+            (current - 1 + delta) % WORKSPACE_COUNT + 1
+        };
+        match target {
+            Number(number) => ((1..=WORKSPACE_COUNT).contains(&number) && number != current).then_some(number),
+            Previous => Some(offset(1, true)),
+            Next => Some(offset(1, false)),
+            Last => self.previous_workspace.filter(|number| *number != current),
+            PreviousOccupied | NextOccupied | NextEmpty => {
+                let mut occupied = [false; WORKSPACE_COUNT as usize + 1];
+                for entry in &self.entries {
+                    occupied[usize::from(entry.workspace)] = true;
+                }
+                let reverse = target == PreviousOccupied;
+                let want_occupied = target != NextEmpty;
+                (1..WORKSPACE_COUNT).map(|distance| offset(distance, reverse))
+                    .find(|number| occupied[usize::from(*number)] == want_occupied)
+            }
+        }
+    }
+
     /// Switching never changes the minimized state or z-order of any entry.
     pub fn switch_workspace(&mut self, workspace: u8) -> bool {
         if !(1..=WORKSPACE_COUNT).contains(&workspace) || workspace == self.active_workspace {
             return false;
         }
+        self.previous_workspace = Some(self.active_workspace);
         self.active_workspace = workspace;
         true
     }
@@ -97,6 +144,7 @@ impl<T: Clone + PartialEq> Stack<T> {
             return false;
         }
         self.desktop_hidden.retain(|other| other != item);
+        self.isolation_hidden.retain(|other| other != item);
         self.entries[index].workspace = workspace;
         self.raise(item)
     }
@@ -127,6 +175,7 @@ impl<T: Clone + PartialEq> Stack<T> {
     pub fn remove(&mut self, item: &T) -> bool {
         self.minimize_order.retain(|other| other != item);
         self.desktop_hidden.retain(|other| other != item);
+        self.isolation_hidden.retain(|other| other != item);
         match self.position(item) {
             Some(index) => {
                 self.entries.remove(index);
@@ -149,6 +198,7 @@ impl<T: Clone + PartialEq> Stack<T> {
         // An explicit minimize request supersedes the desktop batch, even
         // if the window was already hidden by that batch.
         self.desktop_hidden.retain(|other| other != item);
+        self.isolation_hidden.retain(|other| other != item);
         if self.entries[index].minimized {
             return false;
         }
@@ -168,12 +218,18 @@ impl<T: Clone + PartialEq> Stack<T> {
         self.entries[index].minimized = false;
         self.minimize_order.retain(|other| other != item);
         self.desktop_hidden.retain(|other| other != item);
+        self.isolation_hidden.retain(|other| other != item);
         self.raise(item)
     }
 
     /// The window minimized most recently, if any.
     pub fn last_minimized(&self) -> Option<&T> {
-        self.minimize_order.iter().rev().find(|item| self.workspace_of(item) == Some(self.active_workspace))
+        self.minimized_recent_first().next()
+    }
+
+    /// Most recently minimized first, limited to the active workspace.
+    pub fn minimized_recent_first(&self) -> impl Iterator<Item = &T> {
+        self.minimize_order.iter().rev().filter(move |item| self.workspace_of(item) == Some(self.active_workspace))
     }
 
     /// The topmost window that is not minimized.
@@ -199,11 +255,18 @@ impl<T: Clone + PartialEq> Stack<T> {
     /// reverse brings the bottommost visible window to the top.
     /// Minimized entries stay in their slots and keep their restore order.
     pub fn cycle_visible(&mut self, reverse: bool) -> bool {
+        self.cycle_visible_matching(reverse, |_| true)
+    }
+
+    /// Rotate only the selected visible slots. Other applications, minimized
+    /// entries and inactive workspaces retain their exact stack positions.
+    pub fn cycle_visible_matching(&mut self, reverse: bool, matches: impl Fn(&T) -> bool) -> bool {
         let slots: Vec<usize> = self
             .entries
             .iter()
             .enumerate()
-            .filter_map(|(index, entry)| (entry.workspace == self.active_workspace && !entry.minimized).then_some(index))
+            .filter_map(|(index, entry)| (entry.workspace == self.active_workspace && !entry.minimized
+                && matches(&entry.item)).then_some(index))
             .collect();
         if slots.len() < 2 {
             return false;
@@ -246,6 +309,47 @@ impl<T: Clone + PartialEq> Stack<T> {
         }
     }
 
+    /// Only a previous local batch or at least two visible windows can
+    /// consume the isolation chord. A closed anchor does not strand a batch.
+    pub fn can_toggle_isolation(&self, keep: Option<&T>) -> bool {
+        self.isolation_hidden.iter().any(|item| self.workspace_of(item) == Some(self.active_workspace))
+            || keep.is_some_and(|item| self.is_visible(item)
+                && self.visible_bottom_to_top().any(|other| other != item))
+    }
+
+    /// Minimize the other currently visible windows or restore only the
+    /// remaining windows from the local isolation batch. Keep stack order.
+    /// Later windows, individual actions and show-desktop batches are not owned.
+    pub fn toggle_isolation(&mut self, keep: Option<&T>) -> DesktopChange<T> {
+        let batch: Vec<T> = self.isolation_hidden.iter()
+            .filter(|item| self.workspace_of(item) == Some(self.active_workspace))
+            .cloned().collect();
+        if !batch.is_empty() {
+            self.isolation_hidden.retain(|item| !batch.contains(item));
+            for item in &batch {
+                if let Some(index) = self.position(item) {
+                    self.entries[index].minimized = false;
+                }
+            }
+            self.minimize_order.retain(|item| !batch.contains(item));
+            return DesktopChange::Restored(batch);
+        }
+        let Some(keep) = keep.filter(|item| self.is_visible(item)) else {
+            return DesktopChange::Hidden(Vec::new());
+        };
+        let batch: Vec<T> = self.visible_bottom_to_top().filter(|item| *item != keep).cloned().collect();
+        for item in &batch {
+            self.minimize(item);
+        }
+        self.isolation_hidden.extend(batch.iter().cloned());
+        DesktopChange::Hidden(batch)
+    }
+
+    /// Snapshot source for Overview; no lookup per item and no z-order mutation.
+    pub fn overview_entries(&self) -> impl DoubleEndedIterator<Item = (&T, u8, bool)> {
+        self.entries.iter().map(|entry| (&entry.item, entry.workspace, entry.minimized))
+    }
+
     /// All mapped windows with authoritative workspace membership, including minimized ones.
     pub fn all_with_workspace(&self) -> impl Iterator<Item = (&T, u8)> {
         self.entries.iter().map(|entry| (&entry.item, entry.workspace))
@@ -271,6 +375,42 @@ mod tests {
 
     fn visible(stack: &Stack<u32>) -> Vec<u32> {
         stack.visible_bottom_to_top().copied().collect()
+    }
+
+    #[test]
+    fn overview_management_of_hidden_workspace_preserves_active_workspace() {
+        let mut stack = stack_of(&[1, 2, 3]);
+        assert!(stack.move_to_workspace(&2, 5));
+        assert!(stack.minimize(&2));
+        assert!(stack.is_minimized(&2));
+        assert!(stack.restore(&2));
+        assert!(!stack.is_minimized(&2));
+        assert_eq!(stack.workspace_of(&2), Some(5));
+        assert_eq!(stack.active_workspace(), 1);
+        assert_eq!(visible(&stack), vec![1, 3]);
+        assert!(stack.switch_workspace(5));
+        assert_eq!(visible(&stack), vec![2]);
+    }
+
+    #[test]
+    fn overview_move_preserves_minimized_and_does_not_follow() {
+        let mut stack = stack_of(&[1, 2, 3]);
+        assert!(stack.minimize(&2));
+        assert!(stack.move_to_workspace(&2, 5));
+        assert_eq!(stack.active_workspace(), 1);
+        assert!(stack.is_minimized(&2));
+        assert_eq!(stack.workspace_of(&2), Some(5));
+        assert_eq!(visible(&stack), vec![1, 3]);
+        assert!(stack.move_to_workspace(&3, 5));
+        assert_eq!(visible(&stack), vec![1]);
+        assert_eq!(stack.active_workspace(), 1);
+        assert!(!stack.move_to_workspace(&3, 5));
+        assert!(!stack.move_to_workspace(&3, 10));
+        assert!(stack.switch_workspace(5));
+        assert_eq!(visible(&stack), vec![3]);
+        assert_eq!(stack.last_minimized(), Some(&2));
+        assert!(stack.restore(&2));
+        assert_eq!(visible(&stack), vec![3, 2]);
     }
 
     #[test]
@@ -572,6 +712,185 @@ mod tests {
         assert_eq!(stack.toggle_desktop(), DesktopChange::Hidden(vec![1]));
         assert!(stack.restore(&1));
         assert_eq!(stack.toggle_desktop(), DesktopChange::Hidden(vec![1]));
+    }
+
+
+    #[test]
+    fn workspace_history_only_records_successful_switches_and_toggles() {
+        use super::WorkspaceTarget::*;
+        let mut stack = stack_of(&[1]);
+        assert_eq!(stack.resolve_workspace(Last), None);
+        assert!(stack.switch_workspace(5));
+        assert!(!stack.switch_workspace(5));
+        assert!(!stack.switch_workspace(0));
+        assert!(!stack.switch_workspace(10));
+        assert_eq!(stack.resolve_workspace(Last), Some(1));
+        assert!(stack.switch_workspace(1));
+        assert_eq!(stack.resolve_workspace(Last), Some(5));
+        assert!(stack.switch_workspace(9));
+        assert_eq!(stack.resolve_workspace(Last), Some(1));
+    }
+
+    #[test]
+    fn workspace_neighbors_wrap_and_never_select_current() {
+        use super::WorkspaceTarget::*;
+        let mut stack = stack_of(&[]);
+        assert_eq!(stack.resolve_workspace(Previous), Some(9));
+        assert_eq!(stack.resolve_workspace(Next), Some(2));
+        assert_eq!(stack.resolve_workspace(Number(1)), None);
+        assert_eq!(stack.resolve_workspace(Number(0)), None);
+        assert_eq!(stack.resolve_workspace(Number(10)), None);
+        assert!(stack.switch_workspace(9));
+        assert_eq!(stack.resolve_workspace(Next), Some(1));
+        assert_eq!(stack.resolve_workspace(Previous), Some(8));
+    }
+
+    #[test]
+    fn occupied_navigation_includes_minimized_windows_and_skips_empty_spaces() {
+        use super::WorkspaceTarget::*;
+        let mut stack = stack_of(&[1]);
+        assert_eq!(stack.resolve_workspace(NextOccupied), None);
+        assert!(stack.switch_workspace(4));
+        stack.push(4);
+        assert!(stack.minimize(&4));
+        assert!(stack.switch_workspace(7));
+        stack.push(7);
+        assert!(stack.switch_workspace(1));
+        assert_eq!(stack.resolve_workspace(NextOccupied), Some(4));
+        assert_eq!(stack.resolve_workspace(PreviousOccupied), Some(7));
+        assert!(stack.remove(&4));
+        assert_eq!(stack.resolve_workspace(NextOccupied), Some(7));
+        assert!(stack.move_to_workspace(&7, 2));
+        assert_eq!(stack.resolve_workspace(NextOccupied), Some(2));
+    }
+
+    #[test]
+    fn empty_workspace_search_respects_minimized_and_show_desktop_windows() {
+        use super::WorkspaceTarget::*;
+        let mut stack = stack_of(&[1]);
+        stack.switch_workspace(2);
+        stack.push(2);
+        stack.toggle_desktop();
+        stack.switch_workspace(3);
+        stack.push(3);
+        stack.minimize(&3);
+        stack.switch_workspace(1);
+        assert_eq!(stack.resolve_workspace(NextEmpty), Some(4));
+        for ws in 4..=9 {
+            stack.switch_workspace(ws);
+            stack.push(u32::from(ws));
+        }
+        stack.switch_workspace(1);
+        assert_eq!(stack.resolve_workspace(NextEmpty), None);
+        assert!(stack.remove(&9));
+        assert_eq!(stack.resolve_workspace(NextEmpty), Some(9));
+    }
+
+    #[test]
+    fn filtered_cycle_rotates_only_matching_visible_slots() {
+        let mut stack = stack_of(&[1, 2, 3, 4, 5, 6, 7]);
+        stack.minimize(&3);
+        let matches = |id: &u32| id % 2 == 1;
+        for expected in [5, 1, 7] {
+            assert!(stack.cycle_visible_matching(false, matches));
+            assert_eq!(stack.top_visible(), Some(&expected));
+        }
+        assert_eq!(stack.all().copied().collect::<Vec<_>>(), vec![1, 2, 3, 4, 5, 6, 7]);
+        assert!(stack.cycle_visible_matching(true, matches));
+        assert_eq!(stack.top_visible(), Some(&1));
+        assert_eq!(stack.last_minimized(), Some(&3));
+    }
+
+    #[test]
+    fn filtered_cycle_is_local_and_noop_with_one_match() {
+        let mut stack = stack_of(&[1, 2, 3]);
+        stack.move_to_workspace(&3, 2);
+        assert!(!stack.cycle_visible_matching(false, |id| id % 2 == 1));
+        assert_eq!(visible(&stack), vec![1, 2]);
+        assert_eq!(stack.workspace_of(&3), Some(2));
+    }
+
+    #[test]
+    fn filtered_minimized_iteration_respects_recency_and_workspace() {
+        let mut stack = stack_of(&[1, 2, 3, 4]);
+        stack.minimize(&3);
+        stack.minimize(&1);
+        stack.minimize(&2);
+        stack.move_to_workspace(&2, 2);
+        assert_eq!(stack.minimized_recent_first().copied().collect::<Vec<_>>(), vec![1, 3]);
+        assert!(stack.restore(&1));
+        assert_eq!(stack.minimized_recent_first().copied().collect::<Vec<_>>(), vec![3]);
+    }
+
+    #[test]
+    fn isolation_restores_only_the_windows_it_hid_without_raising_them() {
+        let mut stack = stack_of(&[1, 2, 3, 4]);
+        assert!(stack.minimize(&2));
+        assert!(stack.can_toggle_isolation(Some(&4)));
+        assert_eq!(stack.toggle_isolation(Some(&4)), DesktopChange::Hidden(vec![1, 3]));
+        assert_eq!(visible(&stack), vec![4]);
+        stack.push(5);
+        assert_eq!(stack.toggle_isolation(Some(&5)), DesktopChange::Restored(vec![1, 3]));
+        assert_eq!(visible(&stack), vec![1, 3, 4, 5]);
+        assert!(stack.is_minimized(&2));
+        assert_eq!(stack.last_minimized(), Some(&2));
+    }
+
+    #[test]
+    fn isolation_is_workspace_local_and_can_restore_after_anchor_closes() {
+        let mut stack = stack_of(&[1, 2, 3]);
+        stack.switch_workspace(2);
+        stack.push(4);
+        stack.push(5);
+        assert_eq!(stack.toggle_isolation(Some(&5)), DesktopChange::Hidden(vec![4]));
+        stack.switch_workspace(1);
+        assert_eq!(stack.toggle_isolation(Some(&3)), DesktopChange::Hidden(vec![1, 2]));
+        assert!(stack.remove(&3));
+        assert!(stack.can_toggle_isolation(None));
+        assert_eq!(stack.toggle_isolation(None), DesktopChange::Restored(vec![1, 2]));
+        stack.switch_workspace(2);
+        assert_eq!(visible(&stack), vec![5]);
+        assert_eq!(stack.toggle_isolation(Some(&5)), DesktopChange::Restored(vec![4]));
+        assert_eq!(visible(&stack), vec![4, 5]);
+    }
+
+    #[test]
+    fn isolation_does_not_override_individual_restore_minimize_move_or_close() {
+        let mut stack = stack_of(&[1, 2, 3, 4, 5, 6]);
+        stack.toggle_isolation(Some(&6));
+        assert!(stack.restore(&1));
+        assert!(!stack.minimize(&2));
+        assert!(stack.move_to_workspace(&3, 2));
+        assert!(stack.remove(&4));
+        stack.push(4);
+        assert_eq!(stack.toggle_isolation(Some(&4)), DesktopChange::Restored(vec![5]));
+        assert_eq!(visible(&stack), vec![5, 6, 1, 4]);
+        assert!(stack.is_minimized(&2));
+        assert!(stack.is_minimized(&3));
+    }
+
+    #[test]
+    fn isolation_and_show_desktop_keep_separate_restore_batches() {
+        let mut stack = stack_of(&[1, 2, 3]);
+        assert_eq!(stack.toggle_isolation(Some(&3)), DesktopChange::Hidden(vec![1, 2]));
+        assert_eq!(stack.toggle_desktop(), DesktopChange::Hidden(vec![3]));
+        assert_eq!(stack.toggle_desktop(), DesktopChange::Restored(vec![3]));
+        assert_eq!(visible(&stack), vec![3]);
+        assert_eq!(stack.toggle_isolation(Some(&3)), DesktopChange::Restored(vec![1, 2]));
+        assert_eq!(visible(&stack), vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn isolation_without_visible_anchor_or_other_windows_is_noop() {
+        let mut stack = stack_of(&[1, 2]);
+        assert!(!stack.can_toggle_isolation(None));
+        assert!(!stack.can_toggle_isolation(Some(&9)));
+        assert_eq!(stack.toggle_isolation(Some(&9)), DesktopChange::Hidden(vec![]));
+        stack.minimize(&1);
+        assert!(!stack.can_toggle_isolation(Some(&2)));
+        assert_eq!(stack.toggle_isolation(Some(&2)), DesktopChange::Hidden(vec![]));
+        assert_eq!(visible(&stack), vec![2]);
+        assert!(stack.is_minimized(&1));
     }
 
     #[test]

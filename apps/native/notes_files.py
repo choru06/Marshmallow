@@ -90,7 +90,12 @@ def read_regular_file(path, max_bytes, invalid_code, limit_code):
                 raise NotesError(limit_code)
             if not stat.S_ISREG(opened.st_mode) or _read_stamp(info) != _read_stamp(opened):
                 raise NotesError("import-file-changed")
-            raw = source.read(max_bytes + 1)
+            # Use the verified size as a read hint, not a new limit. A large
+            # fixed read allocates the full backup allowance even for tiny files.
+            raw = source.read(opened.st_size + 1)
+            if len(raw) > opened.st_size and len(raw) <= max_bytes:
+                # Preserve bounded reads when actual data exceeds the reported size.
+                raw += source.read(max_bytes + 1 - len(raw))
             after = os.fstat(source.fileno())
     finally:
         os.close(pinned)

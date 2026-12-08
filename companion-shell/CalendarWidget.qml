@@ -485,6 +485,17 @@ FocusScope {
                     font.weight: Font.DemiBold
                 }
                 Text {
+                    objectName: "calendarIsoWeek"
+                    Layout.fillWidth: true
+                    text: "ISO 주차 · " + CivilDate.isoWeekLabel(calendar.selectedCivil)
+                    textFormat: Text.PlainText
+                    wrapMode: Text.Wrap
+                    color: calendar.theme.secondary
+                    font.family: calendar.theme.fontFamily
+                    font.pixelSize: calendar.theme.typeScale.caption
+                    Accessible.name: text + ", 월요일 시작 기준"
+                }
+                Text {
                     objectName: "calendarCopyStatus"
                     Layout.fillWidth: true
                     visible: text !== ""

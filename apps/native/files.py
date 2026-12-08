@@ -102,6 +102,7 @@ def _scan_once(directory, directory_id, limit):
             return None
     return {'path': directory, 'parent': os.path.dirname(directory), 'rows': rows,
             'skipped': skipped, 'limited': limited, 'identities': identities,
+            'nameOrdered': True,
             'directoryIdentity': directory_id, 'mutationIdentities': mutation_identities,
             'selectionIdentities': selection_identities}
 
@@ -111,7 +112,7 @@ def index_names(rows):
     return {row['name']: _key(row['name']) for row in rows}
 
 
-def filter_rows(rows, query, show_hidden, order='name', *, name_keys=None):
+def filter_rows(rows, query, show_hidden, order='name', *, name_keys=None, name_ordered=False):
     if order not in SORT_ORDERS:
         raise ValueError('invalid sort order')
     needle = _key(query)
@@ -122,15 +123,21 @@ def filter_rows(rows, query, show_hidden, order='name', *, name_keys=None):
         # The scan already returns folder-first name order.
         return visible
 
-    def sort_key(row):
+    def primary_key(row):
         # Never treat a directory's inode size as the size of its contents,
         # or special files/links as ordinary files with zero bytes.
-        name = _name_key(row['name'])
         if row['kind'] == 'directory':
-            return (0, 0, *name)
+            return (0, 0)
         if row['kind'] != 'file':
-            return (2, 0, *name)
+            return (2, 0)
         value = row['size'] if order == 'size' else row['modifiedMs']
-        return (1, -value, *name)
+        return (1, -value)
 
-    return sorted(visible, key=sort_key)
+    if name_ordered:
+        # The scan has already established natural name order within each
+        # group. Python's stable sort preserves it for equal primary keys.
+        visible.sort(key=primary_key)
+    else:
+        # Callers without a scan-order guarantee retain the original ordering.
+        visible.sort(key=lambda row: (*primary_key(row), *_name_key(row['name'])))
+    return visible

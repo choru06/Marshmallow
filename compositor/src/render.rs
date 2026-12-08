@@ -5,7 +5,7 @@
 // Frame-callback / presentation-feedback helpers adapted from Smithay's anvil
 // `state.rs` (MIT); see PROVENANCE.md.
 
-use std::{fs::File, io::BufWriter, path::Path, time::Duration};
+use std::{cell::RefCell, collections::HashMap, fs::File, io::BufWriter, path::Path, time::{Duration, Instant}};
 
 use smithay::{
     backend::{
@@ -15,9 +15,11 @@ use smithay::{
             element::{
                 default_primary_scanout_output_compare, surface::render_elements_from_surface_tree,
                 surface::WaylandSurfaceRenderElement, solid::SolidColorRenderElement,
-                render_elements, AsRenderElements, Id, Kind, RenderElementStates,
+                memory::MemoryRenderBufferRenderElement,
+                render_elements, AsRenderElements, Element as RenderElementInfo, RenderElement, Id, Kind, RenderElementStates,
+                utils::{CropRenderElement, Relocate, RelocateRenderElement, RescaleRenderElement},
             },
-            utils::CommitCounter, Color32F, ExportMem, ImportAll, Offscreen, Renderer, Texture,
+            utils::CommitCounter, Color32F, ExportMem, ImportAll, ImportMem, Offscreen, Renderer, Texture,
         },
     },
     desktop::{
@@ -25,13 +27,13 @@ use smithay::{
         utils::{
             send_frames_surface_tree, surface_presentation_feedback_flags_from_states,
             surface_primary_scanout_output, update_surface_primary_scanout_output,
-            with_surfaces_surface_tree, OutputPresentationFeedback,
+            with_surfaces_surface_tree, take_presentation_feedback_surface_tree, OutputPresentationFeedback,
         },
         Space, Window,
     },
     output::Output,
-    reexports::wayland_server::protocol::wl_surface::WlSurface,
-    utils::{Logical, Physical, Point, Rectangle, Scale, Size, Transform},
+    reexports::wayland_server::{protocol::wl_surface::WlSurface, Resource},
+    utils::{Buffer, Logical, Physical, Point, Rectangle, Scale, Size, Transform},
     wayland::{
         fractional_scale::with_fractional_scale, session_lock::LockSurface,
         shell::wlr_layer::Layer,
@@ -56,7 +58,11 @@ pub struct Scene<'a> {
     /// Client cursor surface and the position of its top-left corner.
     pub cursor: Option<(&'a WlSurface, Point<i32, Logical>)>,
     pub dnd_icon: Option<(&'a WlSurface, Point<i32, Logical>)>,
-    pub snap_preview: Option<(Rectangle<i32, Logical>, &'a PreviewPaint)>,
+    pub previews: [Option<(Rectangle<i32, Logical>, &'a PreviewPaint)>; 2],
+    pub assist_cards: Vec<crate::wm::snap_assist::Card<Window>>,
+    pub thumbnail_paint: &'a ThumbnailPaint,
+    pub overview: Option<(&'a crate::overview::Overview<Window>, &'a OverviewPaint)>,
+    pub overview_exit: Option<(&'a OverviewExit, &'a OverviewPaint)>,
 }
 
 impl Scene<'_> {
@@ -70,22 +76,109 @@ impl Scene<'_> {
 }
 
 render_elements! {
-    pub SceneElement<R> where R: ImportAll, R::TextureId: 'static;
+    pub SceneElement<R> where R: ImportAll + ImportMem, R::TextureId: 'static;
     Surface=WaylandSurfaceRenderElement<R>,
     Preview=SolidColorRenderElement,
+    Label=MemoryRenderBufferRenderElement<R>,
+    Thumbnail=CropRenderElement<RelocateRenderElement<RescaleRenderElement<WaylandSurfaceRenderElement<R>>>>,
+    AssistThumbnail=ThumbnailElement<R>,
 }
 
 type Element<R> = WaylandSurfaceRenderElement<R>;
+type Fitted<E> = CropRenderElement<RelocateRenderElement<RescaleRenderElement<CropRenderElement<E>>>>;
+type ThumbnailElement<R> = ThumbnailCopy<Fitted<Element<R>>>;
+const MAX_THUMBNAIL_ELEMENTS: usize = 48;
+
+/// The same surface can be visible in both its real window and the chooser.
+/// Use a separate render identity and do not offer transformed copies for
+/// direct scanout or client presentation feedback.
+pub struct ThumbnailCopy<E> {
+    id: Id,
+    element: E,
+}
+impl<E: RenderElementInfo> RenderElementInfo for ThumbnailCopy<E> {
+    fn id(&self) -> &Id { &self.id }
+    fn current_commit(&self) -> CommitCounter { self.element.current_commit() }
+    fn src(&self) -> Rectangle<f64, Buffer> { self.element.src() }
+    fn geometry(&self, scale: Scale<f64>) -> Rectangle<i32, Physical> { self.element.geometry(scale) }
+    fn transform(&self) -> Transform { self.element.transform() }
+    fn alpha(&self) -> f32 { self.element.alpha() }
+}
+impl<R: Renderer, E: RenderElement<R>> RenderElement<R> for ThumbnailCopy<E> {
+    fn draw(&self, frame: &mut R::Frame<'_, '_>, src: Rectangle<f64, Buffer>,
+        dst: Rectangle<i32, Physical>, damage: &[Rectangle<i32, Physical>],
+        opaque: &[Rectangle<i32, Physical>]) -> Result<(), R::Error> {
+        self.element.draw(frame, src, dst, damage, opaque)
+    }
+}
+
+pub struct ThumbnailPaint {
+    ids: RefCell<HashMap<Id, Id>>,
+    backgrounds: [Id; crate::wm::snap_assist::MAX_CARDS],
+    selected: PreviewPaint,
+}
+impl Default for ThumbnailPaint {
+    fn default() -> Self {
+        Self { ids: RefCell::new(HashMap::new()), backgrounds: std::array::from_fn(|_| Id::new()),
+            selected: PreviewPaint::candidate() }
+    }
+}
+impl ThumbnailPaint {
+    fn elements<R: Renderer + ImportAll + ImportMem>(&self, renderer: &mut R, scene: &Scene<'_>, scale: Scale<f64>)
+        -> Vec<SceneElement<R>>
+    where R::TextureId: Clone + Texture + Send + 'static {
+        let mut previous = std::mem::take(&mut *self.ids.borrow_mut());
+        let mut next = HashMap::new();
+        let mut result = Vec::new();
+        for (i, card) in scene.assist_cards.iter().take(self.backgrounds.len()).enumerate() {
+            let Some(outer) = preview_physical_rect(card.rect, scale) else { continue; };
+            if outer.size.w <= 12 || outer.size.h <= 12 { continue; }
+            let inner = Rectangle::new((outer.loc.x+6,outer.loc.y+6).into(),
+                (outer.size.w-12,outer.size.h-12).into());
+            if card.selected {
+                result.extend(self.selected.elements::<R>(card.rect, scale));
+            }
+            if let Some(source) = preview_physical_rect(card.choice.source, scale) {
+                let ratio = (f64::from(inner.size.w)/f64::from(source.size.w))
+                    .min(f64::from(inner.size.h)/f64::from(source.size.h)).min(1.0);
+                let dx = ((f64::from(inner.size.w)-f64::from(source.size.w)*ratio)/2.0).round() as i32;
+                let dy = ((f64::from(inner.size.h)-f64::from(source.size.h)*ratio)/2.0).round() as i32;
+                let offset = inner.loc.x.checked_add(dx).and_then(|x| x.checked_sub(source.loc.x))
+                    .zip(inner.loc.y.checked_add(dy).and_then(|y| y.checked_sub(source.loc.y)));
+                let Some(offset) = offset.map(Point::from) else { continue; };
+                // Crop before and after scaling: decorations, child surfaces
+                // and fractional rounding cannot escape the card.
+                for element in window_elements(renderer, scene.space, &card.choice.window, scale, 1.0)
+                    .into_iter().take(MAX_THUMBNAIL_ELEMENTS)
+                {
+                    let original = element.id().clone();
+                    let Some(cropped) = CropRenderElement::from_element(element, scale, source) else { continue; };
+                    let resized = RescaleRenderElement::from_element(cropped, source.loc, ratio);
+                    let moved = RelocateRenderElement::from_element(resized, offset, Relocate::Relative);
+                    let Some(fitted) = CropRenderElement::from_element(moved, scale, inner) else { continue; };
+                    let id = previous.remove(&original).unwrap_or_else(Id::new);
+                    next.insert(original, id.clone());
+                    result.push(SceneElement::AssistThumbnail(ThumbnailCopy { id, element: fitted }));
+                }
+            }
+            result.push(SolidColorRenderElement::new(self.backgrounds[i].clone(),outer,
+                CommitCounter::default(),Color32F::new(0.14,0.12,0.16,1.0),Kind::Unspecified).into());
+        }
+        *self.ids.borrow_mut() = next;
+        result
+    }
+}
 
 // Stable identities let the damage tracker invalidate old and new bounds
 // without allocating textures or invalidating the whole output every frame.
 pub struct PreviewPaint {
     ids: [Id; 9],
+    candidate: bool,
 }
 
 impl Default for PreviewPaint {
     fn default() -> Self {
-        Self { ids: std::array::from_fn(|_| Id::new()) }
+        Self { ids: std::array::from_fn(|_| Id::new()), candidate: false }
     }
 }
 
@@ -113,7 +206,7 @@ impl PreviewTone {
 fn preview_pieces(rect: Rectangle<i32, Logical>) -> Vec<(Rectangle<i32, Logical>, PreviewTone)> {
     let mut pieces = Vec::with_capacity(9);
     let (mut x, mut y, mut w, mut h) = (rect.loc.x, rect.loc.y, rect.size.w, rect.size.h);
-    if w <= 0 || h <= 0 {
+    if w <= 0 || h <= 0 || x.checked_add(w).is_none() || y.checked_add(h).is_none() {
         return pieces;
     }
     for tone in [PreviewTone::Dark, PreviewTone::Light] {
@@ -137,21 +230,51 @@ fn preview_pieces(rect: Rectangle<i32, Logical>) -> Vec<(Rectangle<i32, Logical>
     pieces
 }
 
+// Reject invalid coordinates rather than relying on saturating float casts
+// or overflowing i32 additions/subtractions in renderer geometry.
+fn checked_scaled_coordinate(value: i32, factor: f64) -> Option<i32> {
+    if !factor.is_finite() || factor <= 0.0 { return None; }
+    let physical = (f64::from(value) * factor).round();
+    if !(f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(&physical) { return None; }
+    Some(physical as i32)
+}
+
+fn checked_physical_point(point: Point<i32, Logical>, scale: Scale<f64>) -> Option<Point<i32, Physical>> {
+    Some((checked_scaled_coordinate(point.x, scale.x)?,
+        checked_scaled_coordinate(point.y, scale.y)?).into())
+}
+
 // Round absolute edges so neighbouring pieces meet at fractional scales.
-fn preview_physical_rect(rect: Rectangle<i32, Logical>, scale: Scale<f64>) -> Rectangle<i32, Physical> {
-    let start = rect.loc.to_physical_precise_round(scale);
-    let end = (rect.loc + rect.size.to_point()).to_physical_precise_round(scale);
-    Rectangle::new(start, (end - start).to_size())
+fn preview_physical_rect(rect: Rectangle<i32, Logical>, scale: Scale<f64>) -> Option<Rectangle<i32, Physical>> {
+    if rect.size.w <= 0 || rect.size.h <= 0 { return None; }
+    let start = checked_physical_point(rect.loc, scale)?;
+    let end = checked_physical_point(
+        (rect.loc.x.checked_add(rect.size.w)?, rect.loc.y.checked_add(rect.size.h)?).into(), scale)?;
+    let w = end.x.checked_sub(start.x)?;
+    let h = end.y.checked_sub(start.y)?;
+    if w <= 0 || h <= 0 { return None; }
+    Some(Rectangle::new(start, (w, h).into()))
 }
 
 impl PreviewPaint {
-    fn elements<R: Renderer + ImportAll>(&self, rect: Rectangle<i32, Logical>, scale: Scale<f64>) -> Vec<SceneElement<R>>
+    pub fn candidate() -> Self {
+        Self { candidate: true, ..Self::default() }
+    }
+
+    fn elements<R: Renderer + ImportAll + ImportMem>(&self, rect: Rectangle<i32, Logical>, scale: Scale<f64>) -> Vec<SceneElement<R>>
     where R::TextureId: 'static
     {
         preview_pieces(rect).into_iter().zip(&self.ids).filter_map(|((rect, tone), id)| {
-            let geometry = preview_physical_rect(rect, scale);
+            let geometry = preview_physical_rect(rect, scale)?;
             (geometry.size.w > 0 && geometry.size.h > 0).then(|| {
-                SolidColorRenderElement::new(id.clone(), geometry, CommitCounter::default(), tone.color(), Kind::Unspecified).into()
+                let color = if self.candidate {
+                    match tone {
+                        PreviewTone::Light => Color32F::new(1.0, 0.72, 0.2, 1.0),
+                        PreviewTone::Fill => Color32F::new(0.16, 0.10, 0.02, 0.18),
+                        PreviewTone::Dark => tone.color(),
+                    }
+                } else { tone.color() };
+                SolidColorRenderElement::new(id.clone(), geometry, CommitCounter::default(), color, Kind::Unspecified).into()
             })
         }).collect()
     }
@@ -164,8 +287,8 @@ fn surface_tree<R>(
     scale: Scale<f64>,
 ) -> Vec<Element<R>>
 where
-    R: Renderer + ImportAll,
-    R::TextureId: Clone + Texture + 'static,
+    R: Renderer + ImportAll + ImportMem,
+    R::TextureId: Clone + Texture + Send + 'static,
 {
     render_elements_from_surface_tree(
         renderer,
@@ -177,10 +300,10 @@ where
     )
 }
 
-fn layer_elements<R>(renderer: &mut R, output: &Output, layer: Layer, scale: Scale<f64>) -> Vec<Element<R>>
+fn layer_elements<R>(renderer: &mut R, output: &Output, layer: Layer, scale: Scale<f64>, alpha: f32) -> Vec<Element<R>>
 where
-    R: Renderer + ImportAll,
-    R::TextureId: Clone + Texture + 'static,
+    R: Renderer + ImportAll + ImportMem,
+    R::TextureId: Clone + Texture + Send + 'static,
 {
     let map = layer_map_for_output(output);
     // `layers_on` yields bottom-to-top; render elements are front-to-back.
@@ -194,48 +317,723 @@ where
             renderer,
             geometry.loc.to_physical_precise_round(scale),
             scale,
-            1.0,
+            alpha,
         ));
     }
     elements
 }
 
-fn window_elements<R>(renderer: &mut R, space: &Space<Window>, window: &Window, scale: Scale<f64>) -> Vec<Element<R>>
+fn window_elements<R>(renderer: &mut R, space: &Space<Window>, window: &Window, scale: Scale<f64>, alpha: f32) -> Vec<Element<R>>
 where
-    R: Renderer + ImportAll,
-    R::TextureId: Clone + Texture + 'static,
+    R: Renderer + ImportAll + ImportMem,
+    R::TextureId: Clone + Texture + Send + 'static,
 {
     let Some(location) = space.element_location(window) else {
         return Vec::new();
     };
-    let render_location = location - window.geometry().loc;
+    let Some(render_location) = native_root(location, window.geometry().loc, scale) else { return Vec::new(); };
     window.render_elements::<Element<R>>(
         renderer,
-        render_location.to_physical_precise_round(scale),
+        render_location,
         scale,
-        1.0,
+        alpha,
     )
+}
+
+/// Stable IDs for the solid gallery furniture. The two border IDs per card
+/// ensure color-only selection changes damage both old and new borders.
+pub struct OverviewPaint {
+    ids: [Id; 252],
+    labels: crate::overview_text::Labels,
+    skins: crate::overview_skin::Skins,
+    // Fixed per-workspace slots: background, minimized badge, and two
+    // identities per projected window (normal/selected).
+    minimap_ids: [[Id; 2 + 2 * crate::overview::MINIMAP_WINDOWS]; 9],
+    // Separate stable IDs for glyphs, minimize/restore, and armed close.
+    control_ids: [[Id; 24]; crate::overview::PAGE_SIZE],
+}
+
+impl Default for OverviewPaint {
+    fn default() -> Self {
+        Self { ids: std::array::from_fn(|_| Id::new()), labels: Default::default(), skins: Default::default(),
+            minimap_ids: std::array::from_fn(|_| std::array::from_fn(|_| Id::new())),
+            control_ids: std::array::from_fn(|_| std::array::from_fn(|_| Id::new())) }
+    }
+}
+
+fn gallery_solid<R: Renderer + ImportAll + ImportMem>(
+    elements: &mut Vec<SceneElement<R>>, id: &Id, rect: Rectangle<i32, Logical>,
+    scale: Scale<f64>, opacity: f32, color: Color32F,
+) where R::TextureId: 'static {
+    if opacity <= 0.0 { return; }
+    if let Some(rect) = preview_physical_rect(rect, scale) {
+        elements.push(SolidColorRenderElement::new(id.clone(), rect, CommitCounter::default(), color * opacity, Kind::Unspecified).into());
+    }
+}
+
+/// Cached antialiased plate; retain the solid path on import failure.
+fn append_skin<R>(
+    renderer: &mut R, elements: &mut Vec<SceneElement<R>>, paint: &OverviewPaint,
+    slot: usize, rect: Rectangle<i32, Logical>, style: crate::overview_skin::Style,
+    scale: Scale<f64>, opacity: f32,
+) -> bool where R: Renderer + ImportAll + ImportMem, R::TextureId: Clone + Send + 'static {
+    if opacity <= 0.0 { return true; }
+    let Some(bounds) = style.bounds(rect) else { return false; };
+    let Some(physical) = preview_physical_rect(bounds, scale) else { return false; };
+    let loc = physical.loc.to_f64();
+    let raster_scale = scale.x.ceil().clamp(1.0, 4.0) as i32;
+    if let Some(Ok(element)) = paint.skins.with_buffer(slot, rect, style, raster_scale, |buffer, (w, h)|
+        MemoryRenderBufferRenderElement::from_buffer(renderer, loc, buffer, Some(opacity),
+            Some(Rectangle::from_size((f64::from(w), f64::from(h)).into())), Some(bounds.size), Kind::Unspecified)) {
+        elements.push(SceneElement::Label(element));
+        true
+    } else { false }
+}
+
+/// Compute the destination translation for a uniformly scaled thumbnail.
+/// Do not enlarge small windows. Reject degenerate/sub-pixel geometry and
+/// unrepresentable translations rather than panicking on client coordinates.
+fn fit_thumbnail(
+    source: Rectangle<i32, Physical>,
+    target: Rectangle<i32, Physical>,
+    reveal: f64,
+) -> Option<(f64, Point<i32, Physical>)> {
+    if source.size.w <= 0 || source.size.h <= 0 || target.size.w <= 0 || target.size.h <= 0 {
+        return None;
+    }
+    let factor = (f64::from(target.size.w) / f64::from(source.size.w))
+        .min(f64::from(target.size.h) / f64::from(source.size.h)).min(1.0)
+        * reveal_scale(reveal);
+    let width = (f64::from(source.size.w) * factor).round() as i32;
+    let height = (f64::from(source.size.h) * factor).round() as i32;
+    if width == 0 || height == 0 { return None; }
+    let dx = i64::from(target.loc.x) + i64::from((target.size.w - width) / 2) - i64::from(source.loc.x);
+    let dy = i64::from(target.loc.y) + i64::from((target.size.h - height) / 2) - i64::from(source.loc.y);
+    Some((factor, (i32::try_from(dx).ok()?, i32::try_from(dy).ok()?).into()))
+}
+
+/// Scale the fitted thumbnail itself, not its available card. This also
+/// animates windows smaller than the available card without ever upscaling.
+fn reveal_scale(reveal: f64) -> f64 {
+    if reveal.is_finite() { 0.68 + 0.32 * reveal.clamp(0.0, 1.0) } else { 1.0 }
+}
+
+/// Fit a lightweight drag card below the contact, clamped to the output.
+/// Use i64 for positioning, including extreme device coordinates. Do not
+/// enlarge tiny source cards or distort the card's aspect ratio.
+fn drag_rect(
+    area: Rectangle<i32, Logical>,
+    card: Rectangle<i32, Logical>,
+    position: (i32, i32),
+) -> Option<Rectangle<i32, Logical>> {
+    let (aw, ah) = (i64::from(area.size.w), i64::from(area.size.h));
+    if aw < 24 || ah < 24 || card.size.w <= 0 || card.size.h <= 0 { return None; }
+    let ax = i64::from(area.loc.x);
+    let ay = i64::from(area.loc.y);
+    let right = ax + aw;
+    let bottom = ay + ah;
+    i32::try_from(right).ok()?;
+    i32::try_from(bottom).ok()?;
+    let max_w = (aw - 16).min(220);
+    let max_h = (ah - 16).min(148);
+    let factor = (max_w as f64 / f64::from(card.size.w))
+        .min(max_h as f64 / f64::from(card.size.h)).min(1.0);
+    let w = ((f64::from(card.size.w) * factor).round() as i64).max(1);
+    let h = ((f64::from(card.size.h) * factor).round() as i64).max(1);
+    let x = (i64::from(position.0) - w / 2).clamp(ax + 8, right - w - 8);
+    let preferred_y = i64::from(position.1) + 18;
+    let y = if preferred_y + h + 8 <= bottom { preferred_y }
+        else { i64::from(position.1) - h - 18 };
+    let y = y.clamp(ay + 8, bottom - h - 8);
+    Some(Rectangle::new((i32::try_from(x).ok()?, i32::try_from(y).ok()?).into(), (w as i32, h as i32).into()))
+}
+
+fn card_inner(card: Rectangle<i32, Logical>, inset: i32) -> Rectangle<i32, Logical> {
+    Rectangle::new(
+        card.loc + Point::from((inset, inset)),
+        (card.size.w - 2 * inset, card.size.h - 2 * inset).into(),
+    )
+}
+
+/// The scale and translated geometry origin of a window in output pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct WindowTransform {
+    factor: f64,
+    origin: Point<i32, Physical>,
+}
+
+impl WindowTransform {
+    fn mix(self, to: Self, t: f64) -> Self {
+        let t = if t.is_finite() { t.clamp(0.0, 1.0) } else { 1.0 };
+        if t == 0.0 { return self; }
+        if t == 1.0 { return to; }
+        let blend = |a: i32, b: i32| (f64::from(a) + (f64::from(b) - f64::from(a)) * t).round() as i32;
+        Self { factor: self.factor + (to.factor - self.factor) * t,
+            origin: (blend(self.origin.x, to.origin.x), blend(self.origin.y, to.origin.y)).into() }
+    }
+}
+
+/// Use the same rounded root origin as native rendering, not two
+/// independently rounded logical coordinates added together. They can
+/// differ by one physical pixel on fractional-scale outputs.
+fn native_origin(location: Point<i32, Logical>, geometry: Point<i32, Logical>, scale: Scale<f64>) -> Option<Point<i32, Physical>> {
+    let local = local_window_origin(geometry, scale)?;
+    let root = native_root(location, geometry, scale)?;
+    Some((root.x.checked_sub(local.x)?, root.y.checked_sub(local.y)?).into())
+}
+
+fn native_root(location: Point<i32, Logical>, geometry: Point<i32, Logical>, scale: Scale<f64>) -> Option<Point<i32, Physical>> {
+    checked_physical_point((location.x.checked_sub(geometry.x)?, location.y.checked_sub(geometry.y)?).into(), scale)
+}
+
+fn local_window_origin(geometry: Point<i32, Logical>, scale: Scale<f64>) -> Option<Point<i32, Physical>> {
+    checked_physical_point((geometry.x.checked_neg()?, geometry.y.checked_neg()?).into(), scale)
+}
+
+fn native_transform(space: &Space<Window>, window: &Window, scale: Scale<f64>) -> Option<WindowTransform> {
+    let location = space.element_location(window)?;
+    Some(WindowTransform { factor: 1.0, origin: native_origin(location, window.geometry().loc, scale)? })
+}
+
+/// Clip the moving window tree along with its geometry. Interpolate the
+/// four edges (not a rounded origin plus a separately rounded size).
+/// Keep exact endpoints so popup/shadow overflow doesn't appear/disappear
+/// abruptly at the boundary between animation and stable thumbnail.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct WindowPose {
+    transform: WindowTransform,
+    clip: Rectangle<i32, Physical>,
+}
+
+impl WindowPose {
+    fn mix(self, to: Self, t: f64) -> Self {
+        let t = if t.is_finite() { t.clamp(0.0, 1.0) } else { 1.0 };
+        if t == 0.0 { return self; }
+        if t == 1.0 { return to; }
+        let edges = |rect: Rectangle<i32, Physical>| {
+            let x = i64::from(rect.loc.x);
+            let y = i64::from(rect.loc.y);
+            [x, y, x + i64::from(rect.size.w), y + i64::from(rect.size.h)]
+        };
+        let a = edges(self.clip);
+        let b = edges(to.clip);
+        let [left, top, right, bottom]: [i64; 4] = std::array::from_fn(|i|
+            (a[i] as f64 + (b[i] - a[i]) as f64 * t).round() as i64);
+        let clip = Rectangle::new(
+            (left as i32, top as i32).into(),
+            ((right - left).clamp(1, i64::from(i32::MAX)) as i32,
+             (bottom - top).clamp(1, i64::from(i32::MAX)) as i32).into(),
+        );
+        Self { transform: self.transform.mix(to.transform, t), clip }
+    }
+}
+
+fn fitted_transform(window: &Window, target: Rectangle<i32, Logical>, scale: Scale<f64>, reveal: f64) -> Option<WindowTransform> {
+    let source = preview_physical_rect(Rectangle::new(Point::default(), window.geometry().size), scale)?;
+    let (factor, origin) = fit_thumbnail(source, preview_physical_rect(target, scale)?, reveal)?;
+    Some(WindowTransform { factor, origin })
+}
+
+fn thumbnail_rect(card: Rectangle<i32, Logical>) -> Rectangle<i32, Logical> {
+    let inset = 8.min(card.size.w / 5).min(card.size.h / 5);
+    let mut rect = card_inner(card, inset);
+    if rect.size.h >= 48 { rect.size.h -= 26; }
+    rect
+}
+
+fn overview_pose(space: &Space<Window>, view: &crate::overview::Overview<Window>,
+    entry: &crate::overview::Entry<Window>, target: Rectangle<i32, Logical>, area: Rectangle<i32, Logical>,
+    scale: Scale<f64>) -> Option<WindowPose> {
+    let clip = preview_physical_rect(target, scale)?;
+    if view.entering && !entry.minimized && entry.workspace == view.active_workspace {
+        if let Some(native) = native_transform(space, &entry.window, scale) {
+            let from = WindowPose { transform: native, clip: preview_physical_rect(area, scale)? };
+            let to = WindowPose { transform: fitted_transform(&entry.window, target, scale, 1.0)?, clip };
+            return Some(from.mix(to, view.reveal));
+        }
+    }
+    Some(WindowPose { transform: fitted_transform(&entry.window, target, scale, view.reveal)?, clip })
+}
+
+/// A captured start transform (not a copied texture). No hidden window is
+/// rendered on exit unless it has become visible in the actual destination.
+struct ExitCard {
+    window: Window,
+    from: WindowPose,
+}
+
+/// Retain only the model and geometry, not framebuffer pixels. The exit
+/// gallery is furniture-only; no old client surfaces are rendered.
+pub struct ExitSnapshot {
+    view: crate::overview::Overview<Window>,
+    cards: Vec<ExitCard>,
+    opacity: f32,
+}
+
+pub struct OverviewExit {
+    snapshot: ExitSnapshot,
+    area: Rectangle<i32, Logical>,
+    workspace: u8,
+    visible: Vec<Window>,
+    started: Instant,
+    progress: f64,
+}
+
+const EXIT_DURATION: Duration = Duration::from_millis(180);
+
+impl OverviewExit {
+    pub fn new(mut snapshot: ExitSnapshot, area: Rectangle<i32, Logical>, workspace: u8,
+        visible: Vec<Window>, now: Instant) -> Self {
+        snapshot.cards.retain(|card| visible.contains(&card.window));
+        // Empty workspaces and searches still fade out their furniture.
+        Self { snapshot, area, workspace, visible, started: now, progress: 0.0 }
+    }
+
+    fn opacity(&self) -> f32 {
+        exit_opacity(self.snapshot.opacity, self.progress)
+    }
+
+    fn contains(&self, window: &Window) -> bool {
+        self.snapshot.cards.iter().any(|card| &card.window == window)
+    }
+
+    pub fn matches<'a>(&self, area: Rectangle<i32, Logical>, workspace: u8, visible: impl Iterator<Item = &'a Window>) -> bool {
+        self.area == area && self.workspace == workspace && self.visible.iter().eq(visible)
+    }
+
+    pub fn advance(&mut self, now: Instant) -> bool {
+        let elapsed = now.saturating_duration_since(self.started);
+        self.progress = exit_progress(elapsed);
+        elapsed < EXIT_DURATION
+    }
+
+    fn pose(&self, space: &Space<Window>, window: &Window, scale: Scale<f64>) -> Option<WindowPose> {
+        let from = self.snapshot.cards.iter().find(|card| &card.window == window)?.from;
+        let to = WindowPose { transform: native_transform(space, window, scale)?,
+            clip: preview_physical_rect(self.area, scale)? };
+        Some(from.mix(to, self.progress))
+    }
+}
+
+fn exit_progress(elapsed: Duration) -> f64 {
+    let t = (elapsed.as_secs_f64() / EXIT_DURATION.as_secs_f64()).clamp(0.0, 1.0);
+    1.0 - (1.0 - t).powi(3)
+}
+
+fn entry_opacity(entering: bool, reveal: f64) -> f32 {
+    if !entering || !reveal.is_finite() { 1.0 } else { reveal.clamp(0.0, 1.0) as f32 }
+}
+
+fn exit_opacity(initial: f32, progress: f64) -> f32 {
+    initial.clamp(0.0, 1.0) * (1.0 - entry_opacity(true, progress))
+}
+
+const BACKDROP: Color32F = Color32F::new(0.09, 0.07, 0.11, 1.0);
+const DIM_STRENGTH: f32 = 0.88;
+
+pub fn capture_exit_snapshot(space: &Space<Window>, output: &Output,
+    view: &crate::overview::Overview<Window>) -> Option<ExitSnapshot> {
+    let area = space.output_geometry(output)?;
+    let layout = view.layout(area)?;
+    let scale = Scale::from(output.current_scale().fractional_scale());
+    let cards = layout.cards.iter().filter_map(|(index, card)| {
+        let entry = view.entry(*index)?;
+        // Skip the card whose source is only a placeholder during a drag.
+        if view.drag.is_some_and(|drag| drag.index == *index) { return None; }
+        let from = overview_pose(space, view, entry, thumbnail_rect(*card), area, scale)?;
+        Some(ExitCard { window: entry.window.clone(), from })
+    }).collect();
+    Some(ExitSnapshot { view: view.clone(), cards, opacity: entry_opacity(view.entering, view.reveal) })
+}
+
+fn append_transformed<R>(
+    renderer: &mut R, elements: &mut Vec<SceneElement<R>>, window: &Window,
+    transform: WindowTransform, clip: Rectangle<i32, Physical>, scale: Scale<f64>, alpha: f32,
+) where R: Renderer + ImportAll + ImportMem, R::TextureId: Clone + Texture + Send + 'static {
+    if alpha <= 0.0 { return; }
+    let Some(local) = local_window_origin(window.geometry().loc, scale) else { return; };
+    for element in window.render_elements::<Element<R>>(renderer, local, scale, alpha) {
+        let scaled = RescaleRenderElement::from_element(element, Point::default(), transform.factor);
+        let moved = RelocateRenderElement::from_element(scaled, transform.origin, Relocate::Relative);
+        if let Some(cropped) = CropRenderElement::from_element(moved, scale, clip) {
+            elements.push(SceneElement::Thumbnail(cropped));
+        }
+    }
+}
+
+/// Render one window tree in local coordinates without copying its texture
+/// or requiring a Space mapping. Never render the same tree twice for a drag:
+/// Smithay damage/presentation tracking keys on the underlying surface IDs.
+fn append_thumbnail<R>(
+    renderer: &mut R, elements: &mut Vec<SceneElement<R>>, window: &Window,
+    target: Rectangle<i32, Logical>, scale: Scale<f64>, reveal: f64, opacity: f32,
+) where R: Renderer + ImportAll + ImportMem, R::TextureId: Clone + Texture + Send + 'static {
+    if let (Some(transform), Some(clip)) = (fitted_transform(window, target, scale, reveal), preview_physical_rect(target, scale)) {
+        append_transformed(renderer, elements, window, transform, clip, scale, opacity);
+    }
+}
+
+fn append_label<R>(
+    renderer: &mut R, elements: &mut Vec<SceneElement<R>>, paint: &OverviewPaint,
+    slot: usize, text: &str, rect: Rectangle<i32, Logical>, scale: Scale<f64>, opacity: f32,
+) where R: Renderer + ImportAll + ImportMem, R::TextureId: Clone + Send + 'static {
+    if opacity <= 0.0 || rect.size.h < 22 || rect.size.w < 16 { return; }
+    let Some(physical) = preview_physical_rect(rect, scale) else { return; };
+    let loc = physical.loc.to_f64();
+    let raster_scale = scale.x.ceil().clamp(1.0, 4.0) as i32;
+    if let Some(Ok(element)) = paint.labels.with_buffer(slot, text, rect.size.w, raster_scale, |buffer|
+        MemoryRenderBufferRenderElement::from_buffer(renderer, loc, buffer, Some(opacity), None, None, Kind::Unspecified)) {
+        elements.push(SceneElement::Label(element));
+    }
+}
+
+/// Fit a whole output into a workspace tile while preserving its aspect
+/// ratio. A 22px header remains available for the number and minimized marker.
+fn minimap_frame(area: Rectangle<i32, Logical>, tab: Rectangle<i32, Logical>) -> Option<Rectangle<i32, Logical>> {
+    let (aw, ah) = (i64::from(area.size.w), i64::from(area.size.h));
+    let (w, h) = (i64::from(tab.size.w) - 8, i64::from(tab.size.h) - 30);
+    if aw <= 0 || ah <= 0 || w < 8 || h < 8 { return None; }
+    let (fw, fh) = if w * ah <= h * aw { (w, (w * ah / aw).max(1)) }
+        else { ((h * aw / ah).max(1), h) };
+    let x = i64::from(tab.loc.x) + (i64::from(tab.size.w) - fw) / 2;
+    let y = i64::from(tab.loc.y) + 22 + (h - fh) / 2;
+    i32::try_from(x + fw).ok()?;
+    i32::try_from(y + fh).ok()?;
+    Some(Rectangle::new((i32::try_from(x).ok()?, i32::try_from(y).ok()?).into(),
+        (fw as i32, fh as i32).into()))
+}
+
+/// Intersect a window with the output first, then project its two edges.
+/// Floor the leading edge and ceil the trailing edge so any visible sliver
+/// remains at least one logical pixel. No overflow on hostile coordinates.
+fn project_minimap(area: Rectangle<i32, Logical>, frame: Rectangle<i32, Logical>,
+    window: Rectangle<i32, Logical>) -> Option<Rectangle<i32, Logical>> {
+    let axis = |origin: i32, extent: i32, start: i32, length: i32, dst: i32, span: i32| {
+        if extent <= 0 || length <= 0 || span <= 0 { return None; }
+        let (origin, extent, start, length, dst, span) =
+            (i64::from(origin), i64::from(extent), i64::from(start), i64::from(length), i64::from(dst), i64::from(span));
+        let lo = (start - origin).clamp(0, extent);
+        let hi = (start + length - origin).clamp(0, extent);
+        if lo >= hi { return None; }
+        let a = dst + lo * span / extent;
+        let b = dst + (hi * span + extent - 1) / extent;
+        i32::try_from(b).ok()?;
+        Some((i32::try_from(a).ok()?, i32::try_from(b - a).ok()?))
+    };
+    let (x, w) = axis(area.loc.x, area.size.w, window.loc.x, window.size.w, frame.loc.x, frame.size.w)?;
+    let (y, h) = axis(area.loc.y, area.size.h, window.loc.y, window.size.h, frame.loc.y, frame.size.h)?;
+    Some(Rectangle::new((x, y).into(), (w, h).into()))
+}
+
+fn append_minimap<R: Renderer + ImportAll + ImportMem>(
+    elements: &mut Vec<SceneElement<R>>, scene: &Scene<'_>, view: &crate::overview::Overview<Window>,
+    paint: &OverviewPaint, number: u8, area: Rectangle<i32, Logical>, tab: Rectangle<i32, Logical>, scale: Scale<f64>, opacity: f32,
+) where R::TextureId: 'static {
+    let Some(frame) = minimap_frame(area, tab) else { return; };
+    let Some(ids) = paint.minimap_ids.get(usize::from(number) - 1) else { return; };
+    let selected = view.entry(view.selected).map(|entry| &entry.window);
+    // Geometry only: never import a second copy of a client surface, and
+    // never wake an inactive client for the workspace strip.
+    for (slot, (entry, rect)) in view.workspace_windows(number)
+        .filter_map(|entry| {
+            let geometry = crate::shell::overview_window_geometry(scene.space, &entry.window)?;
+            Some((entry, project_minimap(area, frame, geometry)?))
+        }).take(crate::overview::MINIMAP_WINDOWS).enumerate()
+    {
+        let focused = selected == Some(&entry.window);
+        // Different shades distinguish overlapping windows at a glance.
+        // Tone depends only on fixed slot/selection, so ID transitions
+        // correctly invalidate color-only damage.
+        let tone = if focused { Color32F::new(0.96, 0.70, 0.83, 1.0) }
+            else if slot == 0 { Color32F::new(0.70, 0.62, 0.77, 1.0) }
+            else if slot % 2 == 1 { Color32F::new(0.48, 0.40, 0.55, 1.0) }
+            else { Color32F::new(0.58, 0.50, 0.65, 1.0) };
+        gallery_solid(elements, &ids[2 + slot * 2 + if focused { 1 } else { 0 }], rect, scale, opacity, tone);
+    }
+    gallery_solid(elements, &ids[0], frame, scale, opacity, Color32F::new(0.12, 0.10, 0.15, 1.0));
+    let minimized = view.minimized_count(number);
+    if minimized > 0 {
+        // A bounded gold occupancy bar in the number header, separate from
+        // actual window rectangles (minimized windows are not on the desktop).
+        let width = (minimized.min(6) as i32 * 3).min((tab.size.w / 3).max(1));
+        let marker = Rectangle::new((tab.loc.x + tab.size.w - width - 4, tab.loc.y + 19).into(), (width, 3).into());
+        gallery_solid(elements, &ids[1], marker, scale, opacity, Color32F::new(0.92, 0.73, 0.41, 1.0));
+    }
+}
+
+fn append_card_controls<R: Renderer + ImportAll + ImportMem>(
+    renderer: &mut R, elements: &mut Vec<SceneElement<R>>, paint: &OverviewPaint, slot: usize,
+    controls: crate::overview::CardControls, minimized: bool, armed: bool, scale: Scale<f64>, opacity: f32,
+) where R::TextureId: Clone + Send + 'static {
+    let ids = &paint.control_ids[slot];
+    let ink = Color32F::new(0.98, 0.95, 0.98, 1.0);
+    let dark = Color32F::new(0.23, 0.19, 0.27, 1.0);
+    let close = controls.close;
+    let (cx, cy) = (close.loc.x + 16, close.loc.y + 16);
+    // A small vector X, drawn in front of its opaque button background.
+    for (n, step) in (-3i32..=3).enumerate() {
+        let a = Rectangle::new((cx + step * 2 - 1, cy + step * 2 - 1).into(), (2, 2).into());
+        gallery_solid(elements, &ids[n], a, scale, opacity, ink);
+        if step != 0 {
+            let b = Rectangle::new((cx + step * 2 - 1, cy - step * 2 - 1).into(), (2, 2).into());
+            gallery_solid(elements, &ids[7 + n], b, scale, opacity, ink);
+        }
+    }
+    let close_tone = if armed { Color32F::new(0.70, 0.20, 0.25, 1.0) } else { dark };
+    if !append_skin(renderer, elements, paint, 20 + slot * 2, close,
+        crate::overview_skin::Style::flat(close_tone, 8), scale, opacity) {
+        gallery_solid(elements, &ids[if armed { 15 } else { 14 }], close, scale, opacity, close_tone);
+    }
+
+    let rect = controls.minimize;
+    let (x, y) = (rect.loc.x + 9, rect.loc.y + 9);
+    if minimized {
+        // Restore: outlined square; distinct ID from the minus glyph.
+        for (n, (dx, dy, w, h)) in [(0, 0, 14, 2), (0, 12, 14, 2), (0, 2, 2, 10), (12, 2, 2, 10)].into_iter().enumerate() {
+            gallery_solid(elements, &ids[17 + n], Rectangle::new((x + dx, y + dy).into(), (w, h).into()), scale, opacity, ink);
+        }
+    } else {
+        gallery_solid(elements, &ids[16], Rectangle::new((x, y + 6).into(), (14, 2).into()), scale, opacity, ink);
+    }
+    let tone = if minimized { Color32F::new(0.36, 0.30, 0.20, 1.0) } else { dark };
+    if !append_skin(renderer, elements, paint, 21 + slot * 2, rect,
+        crate::overview_skin::Style::flat(tone, 8), scale, opacity) {
+        gallery_solid(elements, &ids[if minimized { 22 } else { 21 }], rect, scale, opacity, tone);
+    }
+}
+
+fn overview_elements<R>(
+    renderer: &mut R, scene: &Scene<'_>, view: &crate::overview::Overview<Window>,
+    paint: &OverviewPaint, scale: Scale<f64>, opacity: f32, furniture_only: bool,
+) -> Option<(Vec<SceneElement<R>>, Vec<SceneElement<R>>)>
+where R: Renderer + ImportAll + ImportMem, R::TextureId: Clone + Texture + Send + 'static {
+    let area = scene.space.output_geometry(scene.output)?;
+    let layout = view.layout(area)?;
+    let mut elements = Vec::new();
+    let selected = Color32F::new(0.96, 0.70, 0.83, 1.0);
+    let muted = Color32F::new(0.32, 0.27, 0.36, 1.0);
+    let card_bg = Color32F::new(0.15, 0.12, 0.18, 1.0);
+    let backdrop = BACKDROP;
+
+    let mut moving = Vec::new();
+    let mut decorations = Vec::new();
+    for (slot, (index, card)) in layout.cards.iter().enumerate() {
+        let inset = 8.min(card.size.w / 5).min(card.size.h / 5);
+        let inner = card_inner(*card, inset);
+        let thumbnail = thumbnail_rect(*card);
+        let entry = view.entry(*index)?;
+        let dragging = view.drag.is_some_and(|drag| drag.index == *index);
+        let armed = view.armed_close() == Some(*index);
+        if let Some(controls) = crate::overview::card_controls(*card) {
+            append_card_controls(renderer, &mut decorations, paint, slot, controls, entry.minimized, armed, scale, opacity);
+        }
+        if inner.size.h >= 48 {
+            let label_rect = Rectangle::new((inner.loc.x, inner.loc.y + inner.size.h - 24).into(), (inner.size.w, 22).into());
+            if let Some(label) = view.label(*index) {
+                let label = if armed { format!("Close? Repeat within 4s / Esc: {label}") } else { label };
+                append_label(renderer, &mut decorations, paint, slot, &label, label_rect, scale, opacity);
+            }
+        }
+        // Leave a highlighted placeholder at the source during a drag.
+        // The single copy of its actual content is drawn in the floating card.
+        if !furniture_only && !dragging {
+            if view.entering && !entry.minimized && entry.workspace == view.active_workspace
+                && native_transform(scene.space, &entry.window, scale).is_some() {
+                if let Some(pose) = overview_pose(scene.space, view, entry, thumbnail, area, scale) {
+                    append_transformed(renderer, &mut moving, &entry.window, pose.transform,
+                        pose.clip, scale, 1.0);
+                }
+            } else {
+                append_thumbnail(renderer, &mut elements, &entry.window, thumbnail, scale, view.reveal, opacity);
+            }
+        }
+        if entry.minimized {
+            // A gold dash outside the thumbnail identifies minimized cards.
+            let marker = Rectangle::new((inner.loc.x + (inner.size.w / 16).max(1), card.loc.y + card.size.h - inset).into(),
+                ((inner.size.w / 4).max(1), (inset / 2).max(1)).into());
+            gallery_solid(&mut elements, &paint.ids[219 + slot], marker, scale, opacity, Color32F::new(0.92, 0.73, 0.41, 1.0));
+        }
+        let active = *index == view.selected;
+        let (border, color) = if view.drag.is_some_and(|drag| drag.index == *index) {
+            (232 + slot, Color32F::new(0.48, 0.86, 0.74, 1.0))
+        } else if active { (slot * 3 + 1, selected) } else { (slot * 3, muted) };
+        let style = crate::overview_skin::Style::new(card_bg, color, 12.min(inset * 2), if active || dragging { 3 } else { 1 }, true);
+        if !append_skin(renderer, &mut elements, paint, slot, *card, style, scale, opacity) {
+            gallery_solid(&mut elements, &paint.ids[slot * 3 + 2], inner, scale, opacity, card_bg);
+            gallery_solid(&mut elements, &paint.ids[border], *card, scale, opacity, color);
+        }
+    }
+
+    // Workspace controls must stay above the floating drag card so its
+    // target highlight and number remain legible.
+    let cards = std::mem::take(&mut elements);
+
+    // Compact 3x5 vector-pixel numbers: no font dependency, no texture upload.
+    const DIGITS: [u16; 9] = [
+        0b010_110_010_010_111, 0b110_001_010_100_111, 0b110_001_010_001_110,
+        0b101_101_111_001_001, 0b111_100_110_001_110, 0b011_100_111_101_111,
+        0b111_001_010_010_010, 0b111_101_111_101_111, 0b111_101_111_001_110,
+    ];
+    for (number, rect) in &layout.workspaces {
+        let base = 48 + (usize::from(*number) - 1) * 19;
+        let header_height = if layout.minimaps { 22 } else { rect.size.h };
+        let unit = (rect.size.w / 5).min(header_height / 6).clamp(1, 4);
+        let x = rect.loc.x + (rect.size.w - 3 * unit) / 2;
+        let y = rect.loc.y + (header_height - 5 * unit) / 2;
+        if layout.minimaps {
+            append_minimap(&mut elements, scene, view, paint, *number, area, *rect, scale, opacity);
+        }
+        for bit in 0..15usize {
+            if DIGITS[usize::from(*number) - 1] & (1 << (14 - bit)) != 0 {
+                let part = Rectangle::new((x + (bit % 3) as i32 * unit, y + (bit / 3) as i32 * unit).into(), (unit, unit).into());
+                gallery_solid(&mut elements, &paint.ids[base + bit], part, scale, opacity, backdrop);
+            }
+        }
+        if *number == view.active_workspace {
+            let inset = (rect.size.w / 5).clamp(1, 8);
+            let mark = Rectangle::new((rect.loc.x + inset, rect.loc.y + rect.size.h - 3).into(), ((rect.size.w - 2 * inset).max(1), 2).into());
+            gallery_solid(&mut elements, &paint.ids[base + 15], mark, scale, opacity, Color32F::new(0.96, 0.96, 0.96, 1.0));
+        }
+        // Stable distinct IDs make color-only transitions visible even
+        // when closing and reopening is coalesced into a single frame.
+        let (tone, variant) = if *number == view.workspace { (selected, 18) }
+            else if view.has_windows(*number) { (Color32F::new(0.72, 0.63, 0.74, 1.0), 17) }
+            else { (Color32F::new(0.48, 0.42, 0.52, 1.0), 16) };
+        let (id, tone) = if view.drag.is_some_and(|drag| drag.target == Some(*number)) {
+            (238 + usize::from(*number) - 1, Color32F::new(0.48, 0.86, 0.74, 1.0))
+        } else { (base + variant, tone) };
+        if !append_skin(renderer, &mut elements, paint, 6 + usize::from(*number) - 1, *rect,
+            crate::overview_skin::Style::flat(tone, 8), scale, opacity) {
+            gallery_solid(&mut elements, &paint.ids[id], *rect, scale, opacity, tone);
+        }
+    }
+    if let Some(rect) = layout.search {
+        let label_rect = |r: Rectangle<i32, Logical>| Rectangle::new(
+            (r.loc.x + 4, r.loc.y + (r.size.h - 22) / 2).into(), ((r.size.w - 8).max(1), 22).into());
+        if let Some(query) = &view.search {
+            if let Some(parts) = crate::overview::search_parts(rect) {
+                let label = if query.is_empty() { "Type to search windows".to_owned() }
+                    else { format!("Search: {query}") };
+                append_label(renderer, &mut elements, paint, 6, &label, label_rect(parts.query), scale, opacity);
+                let count = format!("{} results", view.result_count());
+                append_label(renderer, &mut elements, paint, 7, &count, label_rect(parts.count), scale, opacity);
+                append_label(renderer, &mut elements, paint, 9, "X", label_rect(parts.clear), scale, opacity);
+                gallery_solid(&mut elements, &paint.ids[251], parts.clear, scale, opacity, muted);
+            } else {
+                let label = format!("{} results | {query}", view.result_count());
+                append_label(renderer, &mut elements, paint, 6, &label, label_rect(rect), scale, opacity);
+            }
+        } else {
+            append_label(renderer, &mut elements, paint, 6, "Search all windows / Ctrl+F", label_rect(rect), scale, opacity);
+        }
+        if !append_skin(renderer, &mut elements, paint, 15, rect,
+            crate::overview_skin::Style::new(card_bg, muted, 8, 1, false), scale, opacity) {
+            gallery_solid(&mut elements, &paint.ids[250], rect, scale, opacity, card_bg);
+        }
+    }
+    if let Some(rect) = layout.empty.filter(|_| layout.searching) {
+        if rect.size.h >= 22 {
+            let label = Rectangle::new((rect.loc.x + 4, rect.loc.y + (rect.size.h - 22) / 2).into(), ((rect.size.w - 8).max(1), 22).into());
+            append_label(renderer, &mut elements, paint, 8, "No matching windows / Esc: back", label, scale, opacity);
+        }
+    }
+    if let Some(rect) = layout.empty.filter(|_| !layout.searching) {
+        // Enter arrow in an otherwise empty workspace; clicking the card
+        // is an explicit workspace switch, not a window activation.
+        let unit = (rect.size.h / 8).min(rect.size.w / 8).clamp(2, 10);
+        let cx = rect.loc.x + rect.size.w / 2;
+        let cy = rect.loc.y + rect.size.h / 2;
+        for (n, (dx, dy)) in [(-2, 0), (-1, 0), (0, 0), (1, 0), (0, -1), (0, 1)].iter().enumerate() {
+            let part = Rectangle::new((cx + *dx * unit - unit / 2, cy + *dy * unit - unit / 2).into(), (unit, unit).into());
+            gallery_solid(&mut elements, &paint.ids[225 + n], part, scale, opacity, selected);
+        }
+        if !append_skin(renderer, &mut elements, paint, 19, rect,
+            crate::overview_skin::Style::new(card_bg, muted, 12, 1, true), scale, opacity) {
+            gallery_solid(&mut elements, &paint.ids[231], rect, scale, opacity, card_bg);
+        }
+    }
+
+    for (index, rect, left, enabled) in [
+        (0, layout.previous, true, view.page() > 0),
+        (1, layout.next, false, view.page() + 1 < view.pages()),
+    ] {
+        if let Some(rect) = rect {
+            let unit = (rect.size.h / 7).clamp(2, 5);
+            let cx = rect.loc.x + rect.size.w / 2;
+            let cy = rect.loc.y + rect.size.h / 2;
+            let color = if enabled { selected } else { muted };
+            let base = 18 + index * 11;
+            for (i, dy) in (-2i32..=2).enumerate() {
+                let dx = if left { dy.abs() - 1 } else { 1 - dy.abs() };
+                let part = Rectangle::new((cx + dx * unit - unit / 2, cy + dy * unit - unit / 2).into(), (unit, unit).into());
+                gallery_solid(&mut elements, &paint.ids[base + i + if enabled { 5 } else { 0 }], part, scale, opacity, color);
+            }
+            if !append_skin(renderer, &mut elements, paint, 17 + index, rect,
+                crate::overview_skin::Style::flat(card_bg, 8), scale, opacity) {
+                gallery_solid(&mut elements, &paint.ids[base + 10], rect, scale, opacity, card_bg);
+            }
+        }
+    }
+    if let Some(footer) = layout.progress {
+        // The indicator is a direct page jump target over the whole footer.
+        // Draw a moving segment rather than a cumulative completion bar.
+        let tall = footer.size.h >= 34;
+        let track = Rectangle::new(
+            (footer.loc.x, footer.loc.y + if tall { footer.size.h - 10 } else { (footer.size.h - 4) / 2 }).into(),
+            (footer.size.w, 4).into());
+        if tall {
+            let width = footer.size.w.min(180);
+            let label_rect = Rectangle::new((footer.loc.x + (footer.size.w - width) / 2, footer.loc.y).into(), (width, 22).into());
+            let label = format!("Page {} / {}", view.page() + 1, view.pages());
+            append_label(renderer, &mut elements, paint, 10, &label, label_rect, scale, opacity);
+        }
+        if let Some(fill) = crate::overview::progress_segment(track, view.pages(), view.page()) {
+            gallery_solid(&mut elements, &paint.ids[40], fill, scale, opacity, selected);
+        }
+        gallery_solid(&mut elements, &paint.ids[41], track, scale, opacity, muted);
+    }
+    if let Some(drag) = view.drag.filter(|_| !furniture_only) {
+        if let Some((_, source)) = layout.cards.iter().find(|(index, _)| *index == drag.index) {
+            if let (Some(entry), Some(rect)) = (view.entry(drag.index), drag_rect(area, *source, drag.position)) {
+                let inset = 5.min(rect.size.w / 4).min(rect.size.h / 4);
+                let inner = card_inner(rect, inset);
+                append_thumbnail(renderer, &mut elements, &entry.window, inner, scale, 1.0, 1.0);
+                let (id, tone) = if drag.target.is_some() { (249, Color32F::new(0.48, 0.86, 0.74, 1.0)) }
+                    else { (248, selected) };
+                if !append_skin(renderer, &mut elements, paint, 16, rect,
+                    crate::overview_skin::Style::new(card_bg, tone, 8.min(inset * 2), 2, true), scale, opacity) {
+                    gallery_solid(&mut elements, &paint.ids[247], inner, scale, opacity, card_bg);
+                    gallery_solid(&mut elements, &paint.ids[id], rect, scale, opacity, tone);
+                }
+            }
+        }
+    }
+    // Moving previews cross card boundaries. Draw above gallery furniture,
+    // below workspace controls, with exactly one instance per surface.
+    elements.extend(decorations);
+    elements.extend(moving);
+    Some((elements, cards))
 }
 
 /// Render elements for the whole output, front (topmost) first.
 pub fn scene_elements<R>(renderer: &mut R, scene: &Scene<'_>) -> Vec<SceneElement<R>>
 where
-    R: Renderer + ImportAll,
-    R::TextureId: Clone + Texture + 'static,
+    R: Renderer + ImportAll + ImportMem,
+    R::TextureId: Clone + Texture + Send + 'static,
 {
     let scale = Scale::from(scene.output.current_scale().fractional_scale());
     let mut elements = Vec::new();
 
-    if let Some((surface, location)) = scene.cursor {
-        elements.extend(surface_tree(renderer, surface, location, scale).into_iter().map(SceneElement::Surface));
-    }
-    if let Some((surface, location)) = scene.dnd_icon {
-        elements.extend(surface_tree(renderer, surface, location, scale).into_iter().map(SceneElement::Surface));
-    }
-
     if let Some(lock_surface) = scene.lock {
-        // Nothing but the lock surface may be visible while locked.
+        // Never composite an old desktop client's cursor or drag icon over
+        // the lock screen. Only a cursor belonging to the current locker
+        // is allowed on this branch.
         if let Some(lock_surface) = lock_surface {
+            if let Some((surface, location)) = scene.cursor.filter(|(surface, _)|
+                surface.client().zip(lock_surface.wl_surface().client())
+                    .is_some_and(|(cursor, locker)| cursor.id() == locker.id())) {
+                elements.extend(surface_tree(renderer, surface, location, scale).into_iter().map(SceneElement::Surface));
+            }
             elements.extend(surface_tree(
                 renderer,
                 lock_surface.wl_surface(),
@@ -246,24 +1044,83 @@ where
         return elements;
     }
 
-    let output = scene.output;
-    elements.extend(layer_elements(renderer, output, Layer::Overlay, scale).into_iter().map(SceneElement::Surface));
-    if let Some(window) = scene.fullscreen {
-        elements.extend(window_elements(renderer, scene.space, window, scale).into_iter().map(SceneElement::Surface));
-    }
-    elements.extend(layer_elements(renderer, output, Layer::Top, scale).into_iter().map(SceneElement::Surface));
-    // Above normal windows, below shell overlays, top layers and fullscreen.
-    if let Some((rect, paint)) = scene.snap_preview {
-        elements.extend(paint.elements::<R>(rect, scale));
-    }
-    for window in scene.windows.iter().rev() {
-        if Some(*window) != scene.fullscreen {
-            elements.extend(window_elements(renderer, scene.space, window, scale).into_iter().map(SceneElement::Surface));
+    if scene.overview.is_none() {
+        if let Some((surface, location)) = scene.cursor {
+            elements.extend(surface_tree(renderer, surface, location, scale).into_iter().map(SceneElement::Surface));
+        }
+        if let Some((surface, location)) = scene.dnd_icon {
+            elements.extend(surface_tree(renderer, surface, location, scale).into_iter().map(SceneElement::Surface));
         }
     }
-    elements.extend(layer_elements(renderer, output, Layer::Bottom, scale).into_iter().map(SceneElement::Surface));
-    elements.extend(layer_elements(renderer, output, Layer::Background, scale).into_iter().map(SceneElement::Surface));
+
+    if let Some((view, paint)) = scene.overview {
+        let opacity = entry_opacity(view.entering, view.reveal);
+        if let Some((front, cards)) = overview_elements(renderer, scene, view, paint, scale, opacity, false) {
+            elements.extend(front);
+            elements.extend(cards);
+            if let Some(area) = scene.space.output_geometry(scene.output) {
+                gallery_solid(&mut elements, &paint.ids[42], area, scale, opacity * DIM_STRENGTH, BACKDROP);
+            }
+            // Keep the actual wallpaper behind the dim veil. During entry,
+            // fade only the native surfaces not already represented in the
+            // gallery, so every Wayland surface ID is drawn at most once.
+            append_native_scene(renderer, &mut elements, scene, scale, 1.0 - opacity,
+                |window| view.shows_live(window));
+            return elements;
+        }
+    }
+    if let Some((exit, paint)) = scene.overview_exit {
+        let opacity = exit.opacity();
+        if let Some((front, cards)) = overview_elements(renderer, scene, &exit.snapshot.view, paint, scale, opacity, true) {
+            elements.extend(front);
+            // Native destination windows remain live, on top of the faded
+            // card backs; no surface from the old workspace is sampled here.
+            for window in scene.windows.iter().rev() {
+                if let Some(pose) = exit.pose(scene.space, window, scale) {
+                    append_transformed(renderer, &mut elements, window, pose.transform,
+                        pose.clip, scale, 1.0);
+                }
+            }
+            elements.extend(cards);
+            gallery_solid(&mut elements, &paint.ids[42], exit.area, scale, opacity * DIM_STRENGTH, BACKDROP);
+            append_native_scene(renderer, &mut elements, scene, scale, 1.0 - opacity,
+                |window| exit.contains(window));
+            return elements;
+        }
+    }
+    append_native_scene(renderer, &mut elements, scene, scale, 1.0, |_| false);
     elements
+}
+
+/// Draw the rest of the live desktop once. Background layers remain
+/// visible underneath the dim veil, while panels and off-page windows fade.
+fn append_native_scene<R>(
+    renderer: &mut R, elements: &mut Vec<SceneElement<R>>, scene: &Scene<'_>,
+    scale: Scale<f64>, opacity: f32, omit: impl Fn(&Window) -> bool,
+) where R: Renderer + ImportAll + ImportMem, R::TextureId: Clone + Texture + Send + 'static {
+    let output = scene.output;
+    if opacity > 0.0 {
+        elements.extend(layer_elements(renderer, output, Layer::Overlay, scale, opacity).into_iter().map(SceneElement::Surface));
+        if let Some(window) = scene.fullscreen.filter(|window| !omit(window)) {
+            elements.extend(window_elements(renderer, scene.space, window, scale, opacity).into_iter().map(SceneElement::Surface));
+        }
+        elements.extend(layer_elements(renderer, output, Layer::Top, scale, opacity).into_iter().map(SceneElement::Surface));
+        // Snap Assist and drag previews sit below shell layers and fullscreen.
+        // Overview's entry and exit can paint the desktop without either chooser.
+        if scene.overview.is_none() && scene.overview_exit.is_none() {
+            elements.extend(scene.thumbnail_paint.elements::<R>(renderer, scene, scale));
+            for (rect, paint) in scene.previews.into_iter().flatten() {
+                elements.extend(paint.elements::<R>(rect, scale));
+            }
+        }
+        for window in scene.windows.iter().rev() {
+            if Some(*window) != scene.fullscreen && !omit(window) {
+                elements.extend(window_elements(renderer, scene.space, window, scale, opacity).into_iter().map(SceneElement::Surface));
+            }
+        }
+        elements.extend(layer_elements(renderer, output, Layer::Bottom, scale, opacity).into_iter().map(SceneElement::Surface));
+    }
+    elements.extend(layer_elements(renderer, output, Layer::Background, scale, 1.0).into_iter().map(SceneElement::Surface));
 }
 
 /// Records which output each surface is primarily shown on and updates the
@@ -298,16 +1155,53 @@ pub fn update_primary_outputs(scene: &Scene<'_>, states: &RenderElementStates) {
     }
 }
 
-/// Sends `wl_surface.frame` callbacks to everything on the output.
+/// Whether a mapped native window is actually represented in the current scene.
+fn window_visible_in_scene(scene: &Scene<'_>, window: &Window) -> bool {
+    scene.lock.is_none()
+        && scene.overview.map_or(true, |(view, _)| view.shows_live(window) || entry_opacity(view.entering, view.reveal) < 1.0)
+        && scene.overview_exit.map_or(true, |(exit, _)| exit.contains(window) || exit.opacity() < 1.0)
+}
+
+fn layer_visible_in_scene(scene: &Scene<'_>, layer: Layer) -> bool {
+    scene.lock.is_none() && (layer == Layer::Background
+        || (scene.overview.map_or(true, |(view, _)| entry_opacity(view.entering, view.reveal) < 1.0)
+            && scene.overview_exit.map_or(true, |(exit, _)| exit.opacity() < 1.0)))
+}
+
+/// Service occluded surfaces independently of render damage. The closure
+/// deliberately returns no primary output, so an old scanout record cannot
+/// bypass the one-second Smithay per-surface throttle.
+pub fn send_occluded_frames(scene: &Scene<'_>, time: Duration) {
+    let output = scene.output;
+    let throttle = Some(Duration::from_secs(1));
+    for window in &scene.windows {
+        if !window_visible_in_scene(scene, window) {
+            window.send_frame(output, time, throttle, |_, _| None);
+        }
+    }
+    for layer in layer_map_for_output(output).layers() {
+        if !layer_visible_in_scene(scene, layer.layer()) {
+            layer.send_frame(output, time, throttle, |_, _| None);
+        }
+    }
+}
+
+/// Give hidden native windows throttled callbacks even if their old primary
+/// output is still recorded. The visible live thumbnails stay responsive.
 pub fn send_frames(scene: &Scene<'_>, time: Duration) {
     let output = scene.output;
     // Surfaces that are not primarily on this output get at most one callback a second.
     let throttle = Some(Duration::from_secs(1));
+    send_occluded_frames(scene, time);
     for window in &scene.windows {
-        window.send_frame(output, time, throttle, surface_primary_scanout_output);
+        if window_visible_in_scene(scene, window) {
+            window.send_frame(output, time, throttle, surface_primary_scanout_output);
+        }
     }
     for layer in layer_map_for_output(output).layers() {
-        layer.send_frame(output, time, throttle, surface_primary_scanout_output);
+        if layer_visible_in_scene(scene, layer.layer()) {
+            layer.send_frame(output, time, throttle, surface_primary_scanout_output);
+        }
     }
     if let Some(Some(lock_surface)) = scene.lock {
         send_frames_surface_tree(
@@ -330,15 +1224,25 @@ pub fn take_presentation_feedback(
 ) -> OutputPresentationFeedback {
     let output = scene.output;
     let mut feedback = OutputPresentationFeedback::new(output);
+    if let Some(lock_surface) = scene.lock {
+        if let Some(lock_surface) = lock_surface {
+            take_presentation_feedback_surface_tree(lock_surface.wl_surface(), &mut feedback,
+                surface_primary_scanout_output, |surface, _| surface_presentation_feedback_flags_from_states(surface, states));
+        }
+        return feedback;
+    }
     for window in &scene.windows {
+        if !window_visible_in_scene(scene, window) { continue; }
         window.take_presentation_feedback(&mut feedback, surface_primary_scanout_output, |surface, _| {
             surface_presentation_feedback_flags_from_states(surface, states)
         });
     }
     for layer in layer_map_for_output(output).layers() {
-        layer.take_presentation_feedback(&mut feedback, surface_primary_scanout_output, |surface, _| {
-            surface_presentation_feedback_flags_from_states(surface, states)
-        });
+        if layer_visible_in_scene(scene, layer.layer()) {
+            layer.take_presentation_feedback(&mut feedback, surface_primary_scanout_output, |surface, _| {
+                surface_presentation_feedback_flags_from_states(surface, states)
+            });
+        }
     }
     feedback
 }
@@ -363,8 +1267,8 @@ impl std::error::Error for ScreenshotError {}
 /// Renders the scene into an offscreen buffer and writes it as an RGBA PNG.
 pub fn capture_png<R, T>(renderer: &mut R, scene: &Scene<'_>, path: &Path) -> Result<Size<i32, Physical>, ScreenshotError>
 where
-    R: Renderer + ImportAll + Offscreen<T> + ExportMem,
-    R::TextureId: Clone + Texture + 'static,
+    R: Renderer + ImportAll + ImportMem + Offscreen<T> + ExportMem,
+    R::TextureId: Clone + Texture + Send + 'static,
 {
     let render_err = |err: &dyn std::fmt::Display| ScreenshotError::Render(err.to_string());
     let output = scene.output;
@@ -427,6 +1331,332 @@ mod tests {
     use super::*;
 
     #[test]
+    fn minimap_preserves_aspect_and_clips_offscreen_windows() {
+        let area = Rectangle::new((-100, 30).into(), (1600, 900).into());
+        let tile = Rectangle::new((20, 40).into(), (140, 90).into());
+        let frame = minimap_frame(area, tile).unwrap();
+        assert_eq!(frame.size, (106, 60).into());
+        assert_eq!(project_minimap(area, frame, area), Some(frame));
+        let left = Rectangle::new((-200, 30).into(), (900, 900).into());
+        let right = Rectangle::new((700, 30).into(), (1000, 900).into());
+        let a = project_minimap(area, frame, left).unwrap();
+        let b = project_minimap(area, frame, right).unwrap();
+        assert_eq!(a.loc, frame.loc);
+        assert_eq!(a.size.w, 53);
+        assert_eq!(b.loc.x, frame.loc.x + 53);
+        assert_eq!(b.size.w, 53);
+        assert_eq!(project_minimap(area, frame, Rectangle::new((1500, 30).into(), (10, 10).into())), None);
+        let tiny = project_minimap(area, frame, Rectangle::new((1499, 929).into(), (1, 1).into())).unwrap();
+        assert_eq!(tiny.size, (1, 1).into());
+    }
+
+    #[test]
+    fn minimap_extreme_coordinates_are_bounded() {
+        let area = Rectangle::new((i32::MIN, i32::MIN).into(), (i32::MAX, i32::MAX).into());
+        let frame = Rectangle::new((10, 10).into(), (100, 100).into());
+        assert_eq!(project_minimap(area, frame, area), Some(frame));
+        assert!(project_minimap(area, frame, Rectangle::new((i32::MAX, i32::MAX).into(), (10, 10).into())).is_none());
+        assert!(project_minimap(area, frame, Rectangle::new((0, 0).into(), (0, 1).into())).is_none());
+        assert!(minimap_frame(area, Rectangle::new((0, 0).into(), (12, 24).into())).is_none());
+    }
+
+    #[test]
+    fn pixman_renders_cached_title_pixels_and_damages_changed_text() {
+        use smithay::{backend::renderer::{element::Element as _, pixman::PixmanRenderer, Bind},
+            reexports::pixman::Image};
+        let mut renderer = PixmanRenderer::new().unwrap();
+        let paint = OverviewPaint::default();
+        let size: Size<i32, Physical> = (320, 100).into();
+        let rect = Rectangle::new((20, 12).into(), (180, 22).into());
+        let scale = Scale::from(1.25);
+        let mut target: Image<'static, 'static> = renderer.create_buffer(Fourcc::Abgr8888,
+            size.to_logical(1).to_buffer(1, Transform::Normal)).unwrap();
+        let mut tracker = OutputDamageTracker::new(size, 1.25, Transform::Normal);
+        let mut first = Vec::new();
+        append_label(&mut renderer, &mut first, &paint, 0, "Blender 캐릭터", rect, scale, 1.0);
+        assert_eq!(first.len(), 1);
+        let mut cached = Vec::new();
+        append_label(&mut renderer, &mut cached, &paint, 0, "Blender 캐릭터", rect, scale, 1.0);
+        assert_eq!(first[0].id(), cached[0].id());
+        let geo = first[0].geometry(scale);
+        {
+            let mut fb = renderer.bind(&mut target).unwrap();
+            let clear = Color32F::new(0.0, 0.0, 0.0, 1.0);
+            let initial = tracker.render_output(&mut renderer, &mut fb, 0, &first, clear).unwrap();
+            assert!(initial.damage.is_some());
+            let region = Rectangle::from_size(size.to_logical(1).to_buffer(1, Transform::Normal));
+            let mapping = renderer.copy_framebuffer(&fb, region, Fourcc::Abgr8888).unwrap();
+            let pixels = renderer.map_texture(&mapping).unwrap();
+            let mut visible = 0;
+            for y in 0..size.h {
+                for x in 0..size.w {
+                    let p = ((y * size.w + x) * 4) as usize;
+                    if pixels[p..p+3].iter().any(|&c| c != 0) {
+                        assert!(x >= geo.loc.x && x < geo.loc.x + geo.size.w);
+                        assert!(y >= geo.loc.y && y < geo.loc.y + geo.size.h);
+                        visible += 1;
+                    }
+                }
+            }
+            assert!(visible > 0);
+        }
+        let mut changed = Vec::new();
+        append_label(&mut renderer, &mut changed, &paint, 0, "Krita", rect, scale, 1.0);
+        assert_eq!(changed.len(), 1);
+        assert_ne!(first[0].id(), changed[0].id());
+        let mut fb = renderer.bind(&mut target).unwrap();
+        let result = tracker.render_output(&mut renderer, &mut fb, 1, &changed,
+            Color32F::new(0.0, 0.0, 0.0, 1.0)).unwrap();
+        assert!(result.damage.is_some());
+    }
+
+    #[test]
+    fn fractional_native_origin_matches_the_native_root_position() {
+        for factor in [1.0, 1.25, 1.5, 1.75, 2.0, 2.5] {
+            let scale = Scale::from(factor);
+            for x in -20..=20 {
+                for offset in -12..=12 {
+                    let location: Point<i32, Logical> = (x, -x).into();
+                    let geometry: Point<i32, Logical> = (offset, -offset).into();
+                    let origin = native_origin(location, geometry, scale).unwrap();
+                    let local = local_window_origin(geometry, scale).unwrap();
+                    let expected: Point<i32, Physical> = (location - geometry).to_physical_precise_round(scale);
+                    assert_eq!(origin + local, expected);
+                }
+            }
+        }
+        assert!(native_origin((i32::MAX, 0).into(), (-1, 0).into(), Scale::from(1.0)).is_none());
+        assert!(local_window_origin((i32::MIN, 0).into(), Scale::from(1.0)).is_none());
+    }
+
+    #[test]
+    fn window_pose_clip_follows_geometry_and_reverses_at_an_interrupted_entry() {
+        let native = WindowPose {
+            transform: WindowTransform { factor: 1.0, origin: (-100, 50).into() },
+            clip: Rectangle::new((0, 0).into(), (1280, 800).into()),
+        };
+        let card = WindowPose {
+            transform: WindowTransform { factor: 0.4, origin: (800, 300).into() },
+            clip: Rectangle::new((780, 280).into(), (400, 220).into()),
+        };
+        assert_eq!(native.mix(card, 0.0), native);
+        assert_eq!(native.mix(card, 1.0), card);
+        let halfway = native.mix(card, 0.5);
+        assert_eq!(halfway.clip, Rectangle::new((390, 140).into(), (840, 510).into()));
+        assert_eq!(halfway.mix(native, 0.0), halfway);
+        assert_eq!(halfway.mix(native, 1.0), native);
+        assert_eq!(card.mix(native, f64::NAN), native);
+        let mut last = native.clip;
+        for step in 1..=100 {
+            let clip = native.mix(card, f64::from(step) / 100.0).clip;
+            assert!(clip.loc.x >= last.loc.x && clip.loc.y >= last.loc.y);
+            assert!(clip.size.w > 0 && clip.size.h > 0);
+            assert!(clip.loc.x + clip.size.w <= last.loc.x + last.size.w);
+            assert!(clip.loc.y + clip.size.h <= last.loc.y + last.size.h);
+            last = clip;
+        }
+        assert_eq!(last, card.clip);
+    }
+
+    #[test]
+    fn native_window_transform_interpolates_and_reverses_without_overshoot() {
+        let native = WindowTransform { factor: 1.0, origin: (-200, 100).into() };
+        let card = WindowTransform { factor: 0.25, origin: (800, 400).into() };
+        assert_eq!(native.mix(card, 0.0), native);
+        assert_eq!(native.mix(card, 1.0), card);
+        assert_eq!(native.mix(card, 0.5), WindowTransform { factor: 0.625, origin: (300, 250).into() });
+        assert_eq!(card.mix(native, 0.5), native.mix(card, 0.5));
+        assert_eq!(card.mix(native, -1.0), card);
+        assert_eq!(card.mix(native, f64::NAN), native);
+        for step in 0..=100 {
+            let transform = native.mix(card, f64::from(step) / 100.0);
+            assert!((0.25..=1.0).contains(&transform.factor));
+            assert!((-200..=800).contains(&transform.origin.x));
+            assert!((100..=400).contains(&transform.origin.y));
+        }
+    }
+
+    #[test]
+    fn pixman_rounded_skin_keeps_center_opaque_and_reuses_selection_variants() {
+        use smithay::{backend::renderer::{element::Element as _, pixman::PixmanRenderer, Bind},
+            reexports::pixman::Image};
+        let mut renderer = PixmanRenderer::new().unwrap();
+        let paint = OverviewPaint::default();
+        let size: Size<i32, Physical> = (160, 100).into();
+        let rect = Rectangle::new((20, 20).into(), (100, 60).into());
+        let scale = Scale::from(1.0);
+        let normal = crate::overview_skin::Style::flat(Color32F::BLACK, 12);
+        let selected = crate::overview_skin::Style::new(Color32F::BLACK,
+            Color32F::new(1.0, 0.5, 0.2, 1.0), 12, 2, false);
+        let mut first = Vec::new();
+        assert!(append_skin(&mut renderer, &mut first, &paint, 0, rect, normal, scale, 1.0));
+        let mut second = Vec::new();
+        assert!(append_skin(&mut renderer, &mut second, &paint, 0, rect, selected, scale, 1.0));
+        assert_ne!(first[0].id(), second[0].id());
+        let moved = Rectangle::new((25, 20).into(), rect.size);
+        let mut third = Vec::new();
+        assert!(append_skin(&mut renderer, &mut third, &paint, 0, moved, normal, scale, 0.5));
+        assert_eq!(first[0].id(), third[0].id());
+        assert_eq!(third[0].alpha(), 0.5);
+        assert_eq!(Some(third[0].geometry(scale)), preview_physical_rect(moved, scale));
+
+        let mut target: Image<'static, 'static> = renderer.create_buffer(Fourcc::Abgr8888,
+            size.to_logical(1).to_buffer(1, Transform::Normal)).unwrap();
+        let mut tracker = OutputDamageTracker::new(size, 1.0, Transform::Normal);
+        let mut fb = renderer.bind(&mut target).unwrap();
+        let white = Color32F::new(1.0, 1.0, 1.0, 1.0);
+        assert!(tracker.render_output(&mut renderer, &mut fb, 0, &first, white).unwrap().damage.is_some());
+        let region = Rectangle::from_size(size.to_logical(1).to_buffer(1, Transform::Normal));
+        let mapping = renderer.copy_framebuffer(&fb, region, Fourcc::Abgr8888).unwrap();
+        let pixels = renderer.map_texture(&mapping).unwrap();
+        let at = |x: i32, y: i32| &pixels[((y * size.w + x) * 4) as usize..((y * size.w + x) * 4 + 4) as usize];
+        assert_eq!(at(20, 20), &[255, 255, 255, 255]);
+        assert_eq!(at(70, 50), &[0, 0, 0, 255]);
+        assert!(pixels.chunks_exact(4).any(|p| p[0] > 0 && p[0] < 255));
+        assert!(tracker.render_output(&mut renderer, &mut fb, 1, &second, white).unwrap().damage.is_some());
+        assert!(tracker.render_output(&mut renderer, &mut fb, 1, &third, white).unwrap().damage.is_some());
+    }
+
+    #[test]
+    fn pixman_dim_alpha_changes_damage_without_changing_identity() {
+        use smithay::{backend::renderer::{element::Element as _, pixman::PixmanRenderer, Bind},
+            reexports::pixman::Image};
+        let mut renderer = PixmanRenderer::new().unwrap();
+        let paint = OverviewPaint::default();
+        let size: Size<i32, Physical> = (64, 32).into();
+        let area = Rectangle::new((0, 0).into(), (64, 32).into());
+        let scale = Scale::from(1.0);
+        let mut target: Image<'static, 'static> = renderer.create_buffer(Fourcc::Abgr8888,
+            size.to_logical(1).to_buffer(1, Transform::Normal)).unwrap();
+        let mut tracker = OutputDamageTracker::new(size, 1.0, Transform::Normal);
+        let white = Color32F::new(1.0, 1.0, 1.0, 1.0);
+        let black = Color32F::BLACK;
+        let mut first: Vec<SceneElement<PixmanRenderer>> = Vec::new();
+        gallery_solid(&mut first, &paint.ids[42], area, scale, 0.25, black);
+        let mut second: Vec<SceneElement<PixmanRenderer>> = Vec::new();
+        gallery_solid(&mut second, &paint.ids[42], area, scale, 0.75, black);
+        let mut absent: Vec<SceneElement<PixmanRenderer>> = Vec::new();
+        gallery_solid(&mut absent, &paint.ids[42], area, scale, 0.0, black);
+        assert!(absent.is_empty());
+        assert_eq!(first.len(), 1);
+        assert_eq!(second.len(), 1);
+        assert_eq!(first[0].id(), second[0].id());
+        assert_eq!(first[0].geometry(scale), second[0].geometry(scale));
+        assert_eq!(first[0].alpha(), 0.25);
+        assert_eq!(second[0].alpha(), 0.75);
+        for (age, elements, expected) in [(0, &first, 191i32), (1, &second, 64), (1, &absent, 255)] {
+            let mut fb = renderer.bind(&mut target).unwrap();
+            let result = tracker.render_output(&mut renderer, &mut fb, age, elements, white).unwrap();
+            assert!(result.damage.is_some(), "alpha-only changes and removal must damage the output");
+            let region = Rectangle::from_size(size.to_logical(1).to_buffer(1, Transform::Normal));
+            let mapping = renderer.copy_framebuffer(&fb, region, Fourcc::Abgr8888).unwrap();
+            let pixels = renderer.map_texture(&mapping).unwrap();
+            assert!(pixels.chunks_exact(4).all(|p| {
+                p[3] == 255 && p[..3].iter().all(|&component| (i32::from(component) - expected).abs() <= 2)
+            }), "dim opacity must be applied once, not squared or omitted");
+        }
+    }
+
+    #[test]
+    fn scene_opacity_has_exact_endpoints_and_premultiplied_dim() {
+        assert_eq!(entry_opacity(true, 0.0), 0.0);
+        assert_eq!(entry_opacity(true, 1.0), 1.0);
+        assert_eq!(entry_opacity(false, 0.0), 1.0);
+        assert_eq!(entry_opacity(true, f64::NAN), 1.0);
+        assert_eq!(exit_opacity(0.4, 0.0), 0.4);
+        assert_eq!(exit_opacity(0.4, 0.5), 0.2);
+        assert_eq!(exit_opacity(0.4, 1.0), 0.0);
+        assert_eq!(exit_opacity(0.4, f64::NAN), 0.0);
+        for n in 0..=100 {
+            let opacity = entry_opacity(true, f64::from(n) / 100.0);
+            let dim = BACKDROP * (opacity * DIM_STRENGTH);
+            assert!(dim.a() <= DIM_STRENGTH && dim.a() >= 0.0);
+            assert!(dim.r() <= dim.a() && dim.g() <= dim.a() && dim.b() <= dim.a());
+            assert!(((1.0 - opacity) + opacity - 1.0).abs() <= f32::EPSILON);
+        }
+    }
+
+    #[test]
+    fn exit_progress_is_time_based_and_saturates() {
+        assert_eq!(exit_progress(Duration::ZERO), 0.0);
+        assert_eq!(exit_progress(Duration::from_millis(90)), 0.875);
+        assert_eq!(exit_progress(EXIT_DURATION), 1.0);
+        assert_eq!(exit_progress(Duration::from_secs(10)), 1.0);
+    }
+
+    #[test]
+    fn thumbnail_reveal_scales_large_and_small_windows_without_moving_center() {
+        let target = Rectangle::new((-17, 31).into(), (301, 177).into());
+        for (w, h) in [(100, 60), (1200, 800)] {
+            let source = Rectangle::new((0, 0).into(), (w, h).into());
+            let (first, first_offset) = fit_thumbnail(source, target, 0.0).unwrap();
+            let (middle, _) = fit_thumbnail(source, target, 0.5).unwrap();
+            let (last, last_offset) = fit_thumbnail(source, target, 1.0).unwrap();
+            assert!(first < middle && middle < last && last <= 1.0);
+            for (factor, offset) in [(first, first_offset), (last, last_offset)] {
+                let width = (f64::from(w) * factor).round() as i32;
+                let height = (f64::from(h) * factor).round() as i32;
+                assert!(offset.x >= target.loc.x && offset.y >= target.loc.y);
+                assert!(offset.x + width <= target.loc.x + target.size.w);
+                assert!(offset.y + height <= target.loc.y + target.size.h);
+                assert!((2 * offset.x + width - (2 * target.loc.x + target.size.w)).abs() <= 1);
+                assert!((2 * offset.y + height - (2 * target.loc.y + target.size.h)).abs() <= 1);
+            }
+            assert_eq!(fit_thumbnail(source, target, f64::NAN), fit_thumbnail(source, target, 1.0));
+        }
+    }
+
+    #[test]
+    fn drag_preview_follows_contact_and_remains_in_output() {
+        let area = Rectangle::new((-50, 20).into(), (800, 600).into());
+        let card = Rectangle::new((0, 0).into(), (360, 240).into());
+        let a = drag_rect(area, card, (200, 150)).unwrap();
+        let b = drag_rect(area, card, (220, 160)).unwrap();
+        assert_eq!(b.loc - a.loc, (20, 10).into());
+        for position in [(i32::MIN, i32::MIN), (i32::MAX, i32::MAX), (-50, 20), (749, 619)] {
+            let rect = drag_rect(area, card, position).unwrap();
+            assert!(rect.loc.x >= area.loc.x && rect.loc.y >= area.loc.y);
+            assert!(rect.loc.x + rect.size.w <= area.loc.x + area.size.w);
+            assert!(rect.loc.y + rect.size.h <= area.loc.y + area.size.h);
+            assert!(rect.size.w <= 220 && rect.size.h <= 148);
+        }
+        let small = Rectangle::new((0, 0).into(), (24, 24).into());
+        assert_eq!(drag_rect(small, card, (0, 0)).unwrap().size.w, 8);
+        let invalid = Rectangle::new((i32::MAX - 5, 0).into(), (30, 30).into());
+        assert!(drag_rect(invalid, card, (0, 0)).is_none());
+    }
+
+    #[test]
+    fn overview_thumbnail_fits_and_centers_without_upscaling() {
+        let source = Rectangle::new((-100, 75).into(), (1200, 600).into());
+        let target = Rectangle::new((50, 80).into(), (300, 200).into());
+        let (factor, offset) = fit_thumbnail(source, target, 1.0).unwrap();
+        assert_eq!(factor, 0.25);
+        assert_eq!(source.loc + offset, (50, 105).into());
+        let small = Rectangle::new((0, 0).into(), (40, 50).into());
+        let (factor, offset) = fit_thumbnail(small, target, 1.0).unwrap();
+        assert_eq!(factor, 1.0);
+        assert_eq!(offset, (180, 155).into());
+    }
+
+    #[test]
+    fn overview_rejects_degenerate_and_unrepresentable_thumbnail_geometry() {
+        let target = Rectangle::new((0, 0).into(), (100, 100).into());
+        for size in [(0, 100), (100, 0), (1, i32::MAX)] {
+            assert!(fit_thumbnail(Rectangle::new((0, 0).into(), size.into()), target, 1.0).is_none());
+        }
+        // Smithay Size::new asserts nonnegative dimensions in debug builds.
+        // Exercise our defensive check via its public field, not a constructor
+        // that would panic before fit_thumbnail is even called.
+        let mut malformed = Rectangle::new((0, 0).into(), (1, 100).into());
+        malformed.size.w = -1;
+        assert!(fit_thumbnail(malformed, target, 1.0).is_none());
+        assert!(fit_thumbnail(target, malformed, 1.0).is_none());
+        let source = Rectangle::new((i32::MIN, 0).into(), (100, 100).into());
+        assert!(fit_thumbnail(source, target, 1.0).is_none());
+    }
+
+    #[test]
     fn preview_pieces_partition_target_without_overlap() {
         let rect = Rectangle::new((19, 41).into(), (501, 351).into());
         let pieces = preview_pieces(rect);
@@ -449,11 +1679,11 @@ mod tests {
         let paint = PreviewPaint::default();
         let rect = Rectangle::new((19, 41).into(), (501, 351).into());
         let scale = Scale::from(1.25);
-        let target = preview_physical_rect(rect, scale);
+        let target = preview_physical_rect(rect, scale).unwrap();
         // Round each rectangle's two edges consistently; adjacent parts share
         // an edge at any fractional scale.
         let pieces: Vec<_> = preview_pieces(rect).into_iter()
-            .map(|(piece, _)| preview_physical_rect(piece, scale)).collect();
+            .map(|(piece, _)| preview_physical_rect(piece, scale).unwrap()).collect();
         assert_eq!(pieces.iter().map(|r| r.size.w * r.size.h).sum::<i32>(), target.size.w * target.size.h);
         for (i, a) in pieces.iter().enumerate() {
             assert!(a.loc.x >= target.loc.x && a.loc.y >= target.loc.y);
@@ -465,6 +1695,27 @@ mod tests {
             }
         }
         assert_eq!(paint.ids.len(), 9);
+    }
+
+    #[test]
+    fn physical_preview_rejects_overflow_invalid_scales_and_collapsed_edges() {
+        let rect = Rectangle::new((10, -20).into(), (100, 80).into());
+        for factor in [f64::NAN, f64::INFINITY, 0.0, -1.0, f64::MAX] {
+            assert!(preview_physical_rect(rect, Scale::from(factor)).is_none());
+            assert!(checked_physical_point(rect.loc, Scale::from(factor)).is_none());
+        }
+        let overflow = Rectangle::new((i32::MAX - 5, 0).into(), (10, 10).into());
+        assert!(preview_physical_rect(overflow, Scale::from(1.0)).is_none());
+        assert!(preview_pieces(overflow).is_empty());
+        let too_wide = Rectangle::new((-1_000_000_000, 0).into(), (2_000_000_000, 10).into());
+        assert!(preview_physical_rect(too_wide, Scale::from(2.0)).is_none());
+        assert!(native_root((i32::MIN, 0).into(), (1, 0).into(), Scale::from(1.0)).is_none());
+        assert!(local_window_origin((i32::MAX, 0).into(), Scale::from(2.0)).is_none());
+        let tiny = Rectangle::new((0, 0).into(), (1, 1).into());
+        assert!(preview_physical_rect(tiny, Scale::from(0.1)).is_none());
+        let edge = Rectangle::new((i32::MAX - 1, i32::MIN).into(), (1, 1).into());
+        assert_eq!(preview_physical_rect(edge, Scale::from(1.0)),
+            Some(Rectangle::new((i32::MAX - 1, i32::MIN).into(), (1, 1).into())));
     }
 
     #[test]

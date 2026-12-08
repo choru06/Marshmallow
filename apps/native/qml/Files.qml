@@ -3,6 +3,7 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import Marshmallow.Kit 1.0
 import "FileTypes.js" as FileTypes
+import "FileViewport.js" as FileViewport
 import "../../../companion-shell/Format.js" as Format
 
 MallowWindow {
@@ -32,13 +33,11 @@ MallowWindow {
         interval: 80
         repeat: false
         onTriggered: {
-            if (!root.thumbnailsEnabled || listing.width <= 0 || listing.height <= 0
-                    || listing.cellWidth <= 0 || listing.cellHeight <= 0) return
-            const columns = Math.max(1, Math.floor(listing.width / listing.cellWidth))
-            const top = Math.max(0, listing.contentY - listing.originY)
-            const first = Math.floor(top / listing.cellHeight) * columns
-            const last = Math.min(listing.count, Math.ceil((top + listing.height) / listing.cellHeight) * columns)
-            root.host.setThumbnailRange(first, last, !listing.moving)
+            if (!root.thumbnailsEnabled) return
+            const range = FileViewport.thumbnailRange(listing.count, listing.width, listing.height,
+                listing.cellWidth, listing.cellHeight, listing.contentY, listing.originY,
+                listing.atYBeginning, listing.atYEnd)
+            root.host.setThumbnailRange(range[0], range[1], !listing.moving)
         }
     }
     readonly property bool canChangeTabs: !host.busy && !host.previewBusy && !previewDialog.visible && !nameDialog.visible && !moveDialog.visible && !compatDialog.visible
@@ -968,8 +967,12 @@ MallowWindow {
                         }
                         onContentYChanged: root.scheduleThumbnails()
                         onOriginYChanged: root.scheduleThumbnails()
+                        onAtYBeginningChanged: root.scheduleThumbnails()
+                        onAtYEndChanged: root.scheduleThumbnails()
+                        onContentHeightChanged: root.scheduleThumbnails()
                         onWidthChanged: root.scheduleThumbnails()
                         onHeightChanged: root.scheduleThumbnails()
+                        onCellWidthChanged: root.scheduleThumbnails()
                         onCellHeightChanged: root.scheduleThumbnails()
                         onCountChanged: root.scheduleThumbnails()
                         Accessible.name: qsTr("파일 및 폴더")

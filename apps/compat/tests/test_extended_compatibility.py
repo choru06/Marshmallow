@@ -109,6 +109,8 @@ class ExtendedCompatibilityTests(unittest.TestCase):
         path = self.elf(183, 2)
         plan = self.plan("qemu-aarch64", path)
         self.elf(62, 2)
+        with path.open("ab") as stream:
+            stream.write(b"\0")
         with patch("apps.compat.core.os.geteuid", return_value=1000), patch("apps.compat.core.subprocess.run") as run:
             with self.assertRaises(core.CompatError):
                 core.execute(plan)

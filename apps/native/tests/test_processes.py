@@ -3,7 +3,9 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
+from apps.native import processes
 from apps.native.processes import read_processes, parse_stat, filter_processes, select_processes
 from apps.native.process_tree import tree_rows
 
@@ -72,6 +74,28 @@ class Improvements(unittest.TestCase):
         self.assertEqual(filter_processes(rows, '   '), rows)
         for query in ('pid:', 'pid:42x', 'pid:0', 'pid:0042', 'pid:42 pid:142', 'pid:999'):
             self.assertEqual(filter_processes(rows, query), [], query)
+
+    def test_pid_text_matches_skip_unneeded_name_normalization(self):
+        rows = [dict(pid=42, name='\uff23\uff41\uff46\uff45\u0301 Stra\u00dfe', state='S'),
+                dict(pid=142, name='Other', state='R'),
+                dict(pid=7, name='Worker 42', state='S')]
+        for query, pids, normalized_names in (
+                ('pid:42 state:s 4\uff12 2', [42], []),
+                ('pid:42 42 caf\u00e9 STRASSE', [42], [rows[0]['name']]),
+                ('pid:42 CAF\u00c9 42 STRASSE', [42], [rows[0]['name']]),
+                ('\uff14\uff12', [42, 142, 7], [rows[2]['name']]),
+                ('4 2', [42, 142, 7], [rows[2]['name']]),
+                ('pid:\uff14\uff12 pid:42 state:s 42', [42], []),
+                ('pid:0042 42', [], []),
+                ('pid:\u0664\u0662', [], []),
+                ('pid:42 pid:142 42', [], []),
+        ):
+            with self.subTest(query=query), patch.object(
+                    processes, 'search_text', wraps=processes.search_text) as normalize:
+                result = filter_processes(iter(rows), query)
+                self.assertEqual([row['pid'] for row in result], pids)
+                self.assertEqual([call.args[0] for call in normalize.call_args_list],
+                                 [query, *normalized_names])
 
     def test_state_filters_compose_with_name_pid_and_sort(self):
         rows = [dict(pid=i+1, name='Blender' if i < 6 else 'state:zombie', state=code, rssBytes=i)

@@ -115,6 +115,7 @@ pub struct State {
     pub config: Config,
     pub config_path: Option<std::path::PathBuf>,
     pub zone_profile_path: Option<std::path::PathBuf>,
+    pub zone_profile_monitor: Option<crate::zone_profile::Monitor>,
     pub config_reload: crate::reload::ReloadTask,
 
     // Window model
@@ -146,6 +147,10 @@ pub struct State {
     /// Key codes whose press was consumed by a compositor binding; their
     /// release must not reach clients either.
     pub suppressed_keys: Vec<smithay::input::keyboard::Keycode>,
+    // Focus loss can discard a release at the host. Keep tombstones for
+    // consumed contacts until their next release or a fresh press.
+    pub discarded_overview_buttons: Vec<u32>,
+    pub discarded_overview_touches: Vec<smithay::backend::input::TouchSlot>,
     pub idle_inhibitors: HashSet<WlSurface>,
     pub(crate) touch_input: crate::touch::TouchInputState,
     pub activation_ledger: crate::activation::ActivationLedger<
@@ -156,6 +161,22 @@ pub struct State {
     pub needs_redraw: bool,
     pub drag_snap: Option<crate::grabs::DragSnap>,
     pub snap_preview_paint: crate::render::PreviewPaint,
+    pub overview: Option<crate::overview::Overview<Window>>,
+    pub overview_exit: Option<crate::render::OverviewExit>,
+    /// True only during a synchronous Overview stack edit or activation.
+    pub overview_editing: bool,
+    pub overview_paint: crate::render::OverviewPaint,
+    pub overview_scroll: crate::overview::OverviewScroll,
+    pub overview_buttons: Vec<u32>,
+    pub overview_pointer_press: Option<(u32, crate::overview::Press)>,
+    pub overview_touches: Vec<smithay::backend::input::TouchSlot>,
+    pub overview_touch_press: Option<(smithay::backend::input::TouchSlot, crate::overview::Press)>,
+    pub snap_assist: Option<crate::shell::snap_assist::SnapAssist>,
+    pub(crate) snap_groups: crate::wm::snap_groups::Groups<Window>,
+    pub assist_candidate_paint: crate::render::PreviewPaint,
+    pub assist_thumbnail_paint: crate::render::ThumbnailPaint,
+    pub assist_pointer: crate::wm::snap_assist::Pick<u32, Window>,
+    pub assist_touch: crate::wm::snap_assist::Pick<smithay::backend::input::TouchSlot, Window>,
 
     // Smithay protocol states that handler traits need access to
     pub compositor_state: CompositorState,
@@ -326,6 +347,7 @@ impl State {
             config,
             config_path: None,
             zone_profile_path: None,
+            zone_profile_monitor: None,
             config_reload: crate::reload::ReloadTask::default(),
             output,
             space,
@@ -344,12 +366,29 @@ impl State {
             cursor_status: CursorImageStatus::default_named(),
             dnd_icon: None,
             suppressed_keys: Vec::new(),
+            discarded_overview_buttons: Vec::new(),
+            discarded_overview_touches: Vec::new(),
             idle_inhibitors: HashSet::new(),
             touch_input: crate::touch::TouchInputState::default(),
             activation_ledger: crate::activation::ActivationLedger::default(),
             needs_redraw: true,
             drag_snap: None,
             snap_preview_paint: crate::render::PreviewPaint::default(),
+            overview: None,
+            overview_exit: None,
+            overview_editing: false,
+            overview_paint: crate::render::OverviewPaint::default(),
+            overview_scroll: crate::overview::OverviewScroll::default(),
+            overview_buttons: Vec::new(),
+            overview_pointer_press: None,
+            overview_touches: Vec::new(),
+            overview_touch_press: None,
+            snap_assist: None,
+            snap_groups: Default::default(),
+            assist_candidate_paint: crate::render::PreviewPaint::candidate(),
+            assist_thumbnail_paint: crate::render::ThumbnailPaint::default(),
+            assist_pointer: Default::default(),
+            assist_touch: Default::default(),
             compositor_state,
             xdg_shell_state,
             layer_shell_state,
@@ -370,14 +409,36 @@ impl State {
         })
     }
 
+    pub(crate) fn poll_zone_profile(&mut self) {
+        if self.config_reload.is_pending() {
+            return;
+        }
+        // Keep preview and drop rules stable for a grabbed interaction.
+        let safe = self.zone_profile_monitor.is_some()
+            && self.drag_snap.is_none()
+            && self.can_toggle_desktop()
+            && !self.seat.get_touch().is_some_and(|touch| touch.is_grabbed());
+        if let Some(monitor) = &mut self.zone_profile_monitor {
+            if monitor.poll(&mut self.config, safe) {
+                self.validate_snap_assist();
+            }
+        }
+    }
+
     /// Work done after every event-loop dispatch.
     pub fn refresh(&mut self) {
         self.space.refresh();
+        self.validate_overview();
+        self.validate_snap_assist();
         self.popups.cleanup();
         self.refresh_layer_surfaces();
         self.refresh_interactive_grabs();
         self.refresh_activation_tokens();
-        self.poll_config_reload();
+        if self.config_reload.is_pending() {
+            self.poll_config_reload();
+        } else {
+            self.poll_zone_profile();
+        }
         self.foreign_toplevel_state.cleanup_closed_handles();
         self.refresh_workspace_subscribers();
         self.membership_subscribers.retain(|manager| smithay::reexports::wayland_server::Resource::is_alive(manager));

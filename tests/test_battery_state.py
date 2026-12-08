@@ -32,6 +32,9 @@ class BatteryDevice(QObject):
         super().__init__(parent)
         self._ready = self._isLaptopBattery = self._isPresent = True
         self._percentage = 0.5
+        self._state = 2
+        self._timeToEmpty = 0.0
+        self._timeToFull = 0.0
 
     def update(self, name, value):
         setattr(self, name, value)
@@ -45,6 +48,12 @@ class BatteryDevice(QObject):
                          lambda self, value: self.update("_isPresent", value), notify=changed)
     percentage = Property(float, lambda self: self._percentage,
                           lambda self, value: self.update("_percentage", value), notify=changed)
+    state = Property(int, lambda self: self._state,
+                     lambda self, value: self.update("_state", value), notify=changed)
+    timeToEmpty = Property(float, lambda self: self._timeToEmpty,
+                           lambda self, value: self.update("_timeToEmpty", value), notify=changed)
+    timeToFull = Property(float, lambda self: self._timeToFull,
+                          lambda self, value: self.update("_timeToFull", value), notify=changed)
 
 
 class UPower(QObject):
@@ -113,6 +122,9 @@ QtObject {
         self.source.setProperty("isLaptopBattery", True)
         self.source.setProperty("isPresent", True)
         self.source.setProperty("percentage", 0.5)
+        self.source.setProperty("state", 2)
+        self.source.setProperty("timeToEmpty", 0.0)
+        self.source.setProperty("timeToFull", 0.0)
         self.power.setProperty("onBattery", True)
         self.power.setProperty("displayDevice", self.source)
         self.warnings.clear()
@@ -182,6 +194,20 @@ QtObject {
         self.power.setProperty("onBattery", True)
         self.source.setProperty("isPresent", False)
         self.assertFalse(self.state.property("onBatteryPower"))
+
+    def test_native_estimates_follow_live_device_properties(self):
+        self.source.setProperty("state", 2)
+        self.source.setProperty("timeToEmpty", 180.0)
+        self.assertEqual(self.state.property("deviceState"), 2)
+        self.assertEqual(self.state.property("timeToEmpty"), 180)
+        self.source.setProperty("state", 1)
+        self.source.setProperty("timeToFull", 3600.0)
+        self.assertEqual(self.state.property("deviceState"), 1)
+        self.assertEqual(self.state.property("timeToFull"), 3600)
+        self.source.setProperty("isPresent", False)
+        self.assert_unavailable()
+        self.source.setProperty("isPresent", True)
+        self.assertEqual(self.state.property("timeToFull"), 3600)
 
     def test_external_power_suppresses_low_alert(self):
         self.source.setProperty("percentage", 0.1)

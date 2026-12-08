@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: MIT
 """Bounded local header inspection. No execution, extraction, or trust claims."""
+from contextlib import ExitStack
 import os
 from pathlib import Path
 import platform
@@ -7,6 +8,7 @@ import stat
 import struct
 
 from .core import CompatError
+from .identity import file_stamp
 
 PE_MACHINE = {0x14c: "x86", 0x8664: "x86_64", 0x1c0: "arm", 0x1c4: "arm",
               0xaa64: "aarch64", 0xa641: "arm64ec", 0xa64e: "arm64x"}
@@ -85,12 +87,22 @@ def inspect_file(value, host=None):
     if not isinstance(value, str) or not value or len(value) > 4096 or "\0" in value:
         raise CompatError("파일 경로를 확인해 주세요.")
     try:
-        path = Path(value).expanduser().resolve(strict=True)
-        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
-        with os.fdopen(fd, "rb") as stream:
-            info = os.fstat(stream.fileno())
+        selected = Path(value).expanduser()
+        path = selected.resolve(strict=True)
+        with ExitStack() as stack:
+            # Pin and classify before opening for payload I/O, as the native
+            # file readers do. A device or FIFO is never opened for reading.
+            pinned = os.open(path, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC)
+            stack.callback(os.close, pinned)
+            info = os.fstat(pinned)
             if not stat.S_ISREG(info.st_mode):
                 raise CompatError("일반 파일만 검사할 수 있습니다.")
+            stamp = file_stamp(info)
+            fd = os.open(f'/proc/self/fd/{pinned}', os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+            stack.callback(os.close, fd)
+            stream = stack.enter_context(os.fdopen(fd, "rb", closefd=False))
+            if file_stamp(os.fstat(fd)) != stamp:
+                raise CompatError("검사 중 파일이 바뀌었습니다. 다시 선택해 주세요.")
             head = stream.read(64)
             kind, architecture, candidate, abis = "unknown", None, None, None
             elf_class, elf_byte_order = None, None
@@ -122,9 +134,10 @@ def inspect_file(value, host=None):
                     abis = apk_details(stream, info.st_size)
                     if abis is not None:
                         kind, candidate = "apk-candidate", "apk"
-            # Detect mutation during inspection; do not publish mixed evidence.
-            end = os.fstat(stream.fileno())
-            if (info.st_size, info.st_mtime_ns, info.st_ctime_ns) != (end.st_size, end.st_mtime_ns, end.st_ctime_ns):
+            # A pinned inode alone does not prove the selected pathname still
+            # refers to it. Reject observed parent/alias replacement as well.
+            if (file_stamp(os.fstat(fd)) != stamp or selected.resolve(strict=True) != path
+                    or file_stamp(os.lstat(path)) != stamp):
                 raise CompatError("검사 중 파일이 바뀌었습니다. 다시 선택해 주세요.")
     except (OSError, RuntimeError, ValueError) as exc:
         if isinstance(exc, CompatError):

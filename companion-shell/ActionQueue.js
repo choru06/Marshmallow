@@ -13,7 +13,11 @@ function append(queue, verb, argument, limit, nativeEpoch) {
     // Retain dispatch provenance when a queued native gesture is coalesced.
     // Untagged entries preserve the existing CLI queue format.
     const entry = typeof nativeEpoch === "string" && nativeEpoch !== "" ? [verb, argument, nativeEpoch] : [verb, argument];
-    if (latest && latest[0] === verb && absolute(verb, argument) && absolute(verb, latest[1]))
+    // A CLI entry is an ordering barrier, not a native service write.
+    // Coalescing across that boundary would let the parallel dispatcher
+    // bypass earlier work and discard a gesture intended for another route.
+    if (latest && latest[0] === verb && (typeof latest[2] === "string") === (typeof entry[2] === "string")
+            && absolute(verb, argument) && absolute(verb, latest[1]))
         result[result.length - 1] = entry;
     else if (result.length < limit)
         result.push(entry);

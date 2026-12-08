@@ -55,10 +55,35 @@ REA나 폐쇄 바이너리 없이 공개 소스, 공식 API, 명세 및 마시�
 | [47 D-Bus owner signal](DBUS-NAME-OWNER-SIGNAL-FIXTURE.ko.md) | 실제 private bus NameOwnerChanged 4개 수신 | SYS-E01–03: typed stream, late reply/reconnect, 실제 서비스 |
 | [48 Apple 장인정신 마이크로디테일 연구](APPLE-CRAFT-MICRODETAILS-STUDY.ko.md) | 셸·네이티브 앱 마이크로인터랙션·접근성·타이포 비교 분석 | 모션·재질·입력·접근성 세부 다듬기 후보 |
 | [49 OS 접근성·인체공학 벤치마크](OS-ACCESSIBILITY-AND-ERGONOMICS-BENCHMARK.ko.md) | 주요 OS 접근성·레이아웃·키보드·터치 벤치마크 대조 | AC-01/UX-01~04 및 MallowKit·셸 접근성 점검 참고 |
+| [50 EGL readback 기준선](EGL-READBACK-BASELINE-20261207.ko.md) | 실제 Mesa software EGL 3해상도 RGBA readback/방향 확인, 12회 timing | GPU-R01–04: #432 실제 stage timing, physical GPU/GBM |
+| [51 VKMS presentation·lock epoch](VKMS-PRESENTATION-STATE-RESEARCH.ko.md) | #424 실제 Rust 정적 대조, 독립 모델 2380전이/163상태 | VKMS-R01–04: 통합 및 실제 page flip/lock/hotplug |
+| [52 파일 descriptor handoff](FILE-OPEN-DESCRIPTOR-HANDOFF.ko.md) | #442 실제 소스 정적 비교, O_PATH 실제 inode 교체/링크 시험 | FILE-H01–04: Qt/Portal 외부 앱 handoff |
+| [53 최신 통합 기준](INTEGRATION-REFRESH-20261207.ko.md) | #17 병합 확인, 관심 PR 9개 경로 교집합과 head CI 비교 | 최신 stack 통합 및 실제 회귀 |
+| [54 DMA-BUF·fence capability](DMABUF-FENCE-CAPABILITY-PROBE.ko.md) | #444 정적 대조, 실제 Mesa EGL 확장·device 조회 | GPU-D01–04: 실제 import/submit/fence/scanout |
+| [55 녹화 encoder timeline](RECORDING-ENCODER-TIMELINE-FIXTURE.ko.md) | 실제 VP8 WebM 15 frames/1초 및 pipe partial write/EAGAIN | REC-V01–04: Rust worker/lock/stall 및 실제 성능 |
+| [56 파일 변경 dirfd 수명](FILE-MUTATION-DIRFD-LIFETIME.ko.md) | 실제 directory rename·mkdir·no-clobber syscall | FILE-M01–04: #456/#454/#443 통합 |
+| [57 SIGCHLD·pidfd](SESSION-SIGCHLD-PIDFD-PROBE.ko.md) | 실제 단일 thread masked/unmasked child 종료·wakeup 비교 | REC-S01–04: #449 회귀·선택적 pidfd 경로 |
+| [58 다중 출력 프레임 클록](MULTI-OUTPUT-FRAME-CLOCK-MODEL.ko.md) | #392 소스 및 mHz 산술, 60/144Hz 공유 서버 모델 | OUT-C01–04: 실제 출력별 pacing/경합 |
+| [59 viewport 출력 경계](VIEWPORT-OUTPUT-CLIPPING-FIXTURE.ko.md) | #464 소스, 59697 분수 배율 사례, popup/parked geometry | VIEW-01–03: 실제 multi-output 및 clipping |
+| [60 DRM Lease 수명](DRM-LEASE-REVOCATION-CONTRACT.ko.md) | #460 실제 소스 정적 검토, grant/revoke/cleanup 계약 | LEASE-01–04: fake host 및 실제 장치 |
+| [61 하드웨어 인코더](HARDWARE-ENCODER-RUNTIME-PROBE.ko.md) | 실제 NVENC/QSV/VAAPI 초기화 실패 및 libvpx 성공 | ENC-H01–04: 실제 device/format/import/encode |
+| [62 파일 복사 후보](FILE-COPY-PUBLICATION-CANDIDATES.ko.md) | #461/#463 정적 비교, 실제 O_TMPFILE link 및 sparse allocation | COPY-I01–04: 한 구현 통합, 내구성 및 파일시스템 |
+| [63 희소 파일 복사 최적화](SPARSE-COPY-STRATEGY-FIXTURE.ko.md) | 실제 32MiB sparse/dense/range/reflink 및 EXDEV | COPY-S01–04: #475 통합, filesystem별 최적화 |
+| [64 클립보드 BOOTTIME timer](CLIPBOARD-BOOTTIME-TIMER-FIXTURE.ko.md) | #450 merged, 실제 timerfd absolute/periodic/disarm | CLIP-E01–04: 제품 만료/lock/suspend |
+| [65 Wine prefix flock 수명](WINE-PREFIX-FLOCK-LIFETIME.ko.md) | #452 merged, 실제 shared/exclusive/dup 및 비협력 writer | WINE-L01–04: 실제 Wine lifecycle·backup |
+| [66 Damage History](DAMAGE-HISTORY-BUFFER-AGE-FIXTURE.ko.md) | #444 age=0 검토, 2/3-buffer 100-frame pixel 모델 | DMG-01–04: 실제 Smithay/renderer correctness |
+| [67 독립 libseat 세션](NATIVE-SEAT-DEVICE-LIFETIME.ko.md) | #471 소스 정적 비교, 실제 dup/status/descriptor flag 시험 | SEAT-N01–04: native feature 및 실제 seat/VT |
+| [68 휴지통 복구 경계](TRASH-RECOVERY-STATE-FIXTURE.ko.md) | #484/#486 비교, 실제 child 중단 5지점 및 inode 보존 | TRASH-R01–04: 저장소 통합, orphan/충돌 및 실제 FS |
+| [69 썸네일·탭 실제 원본](THUMBNAIL-TAB-SOURCE-VERIFICATION.ko.md) | #509/#514 두 blob 일치, 14/14 실제 추가 assertion | THUMB-W01–04: 실제 Qt/Blender/worker 및 쓰기 토큰 |
+| [70 프로세스 캐시·신원](PROCESS-CACHE-IDENTITY-FIXTURE.ko.md) | #476 정적 검토, 실제 comm/field22/pidfd 종료 | PROC-V01–04: live identity/Qt 재진입 및 #431 |
+| [71 페이지 스와이프 샘플링](VIEWPORT-GESTURE-SAMPLING-RESEARCH.ko.md) | #512 소스, 동일 이동에서 4개 event cadence의 정착 차이 | GEST-C01–04: 실제 입력 및 시간 기반 모델 |
+| [72 블러 damage halo](BLUR-DAMAGE-HALO-FIXTURE.ko.md) | 실제 SciPy filter, dirty-only 612 mismatch vs halo 0 | BLUR-D01–04: 실제 shader dependency 및 GPU |
+
+> **2026-12-07 연구 갱신:** #17 병합 이후 자체 Smithay 컴포지터 및 native 앱 개발이 급진전했습니다. 기존 12월 4일의 착수 순서는 역사적 기준이며, 이제 [최신 통합 기준](INTEGRATION-REFRESH-20261207.ko.md) 및 [백로그의 10~14차 섹션](NEXT-RESEARCH-BACKLOG.ko.md)을 우선합니다.
 
 > **최신 반영 안내 (`2026-12-06`, `df8ca143`)**: 위 초기 연구의 여러 영역(`companion-shell/standalone/`, `compositor/` 0단계, `apps/native/`, `apps/compat/`, `mallow_agent/`)이 이후 `main`에 구현·통합되었습니다. 최신 반영 현황은 [HANDOFF.ko.md](../../HANDOFF.ko.md)와 [VERIFICATION.md](../../VERIFICATION.md)를 함께 확인하세요.
 
-**[다음 기술 연구 백로그](NEXT-RESEARCH-BACKLOG.ko.md)** — 17개 공개 연구 후보 및 이번 후속 검증 이후의 상태 및 9차 연구 후 남은 과제의 우선순위/환경/완료 증거 및 나중에 REA가 유용할 수 있는 상용 기술 후보.
+**[다음 기술 연구 백로그](NEXT-RESEARCH-BACKLOG.ko.md)** — 17개 공개 연구 후보 및 이번 후속 검증 이후의 상태 및 14차 연구 후 남은 과제의 우선순위/환경/완료 증거 및 나중에 REA가 유용할 수 있는 상용 기술 후보.
 
 ## 착수 순서
 

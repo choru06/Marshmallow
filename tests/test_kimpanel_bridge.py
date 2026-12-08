@@ -133,7 +133,15 @@ class OwnerBridgeTests(unittest.TestCase):
         bus.request_name.return_value = 1
         bus.add_signal_receiver.side_effect = lambda callback, **kw: receivers.append((callback, kw))
         loop = Mock()
-        glib = SimpleNamespace(MainLoop=lambda: loop, timeout_add=Mock(), io_add_watch=Mock(),
+        timer_active = False
+
+        def start_timer(_interval, _callback):
+            nonlocal timer_active
+            timer_active = True
+            return 101
+
+        glib = SimpleNamespace(MainLoop=lambda: loop, timeout_add=Mock(side_effect=start_timer),
+                               io_add_watch=Mock(side_effect=[102, 103]), source_remove=Mock(),
                                idle_add=idle.append, IO_IN=1, IO_HUP=2, IO_ERR=4)
         modules = {name: ModuleType(name) for name in ('dbus', 'dbus.bus', 'dbus.service',
                    'dbus.mainloop', 'dbus.mainloop.glib', 'gi', 'gi.repository')}
@@ -163,7 +171,10 @@ class OwnerBridgeTests(unittest.TestCase):
         modules['gi.repository'].GLib = glib
 
         def tick():
-            return glib.timeout_add.call_args.args[1]()
+            nonlocal timer_active
+            if timer_active:
+                timer_active = glib.timeout_add.call_args.args[1]()
+            return timer_active
 
         def event(signal_name, *args, sender=None):
             for callback, kw in receivers:
@@ -181,10 +192,8 @@ class OwnerBridgeTests(unittest.TestCase):
                 return glib.io_add_watch.call_args.args[2](None, glib.IO_IN)
 
         def run_loop():
-            # The old bridge does its first owner check on the timer; the
-            # event-based bridge checks once before entering the loop.
-            tick()
             scenario(SimpleNamespace(names=names, calls=calls, bus=bus, loop=loop, tick=tick,
+                                     glib=glib, timer_active=lambda: timer_active,
                                      event=event, sent=sent, emitted=emitted, flush=flush,
                                      command=command, receivers=receivers))
 
@@ -198,12 +207,10 @@ class OwnerBridgeTests(unittest.TestCase):
         bus.close.assert_called_once()
         return result
 
-    def test_ready_idle_ticks_do_not_query_bus(self):
+    def test_ready_bridge_has_no_periodic_timer(self):
         def scenario(f):
-            before = len(f.calls)
-            for _ in range(300):
-                self.assertTrue(f.tick())
-            self.assertEqual(len(f.calls) - before, 0)
+            f.glib.timeout_add.assert_not_called()
+            self.assertFalse(f.timer_active())
             self.assertEqual(f.sent.count(('PanelCreated2', ())), 1)
         self.assertEqual(self.exercise(scenario), 0)
 
@@ -214,8 +221,9 @@ class OwnerBridgeTests(unittest.TestCase):
             f.event('NameOwnerChanged', panel.INPUT, '', ':1.20')
             self.assertIn(('PanelCreated2', ()), f.sent)
             before = len(f.calls)
-            for _ in range(10):
-                self.assertTrue(f.tick())
+            self.assertTrue(f.timer_active())
+            self.assertFalse(f.tick())
+            self.assertFalse(f.timer_active())
             self.assertEqual(len(f.calls), before)
             self.assertEqual(f.sent.count(('PanelCreated2', ())), 1)
         self.assertEqual(self.exercise(scenario, input_owner=None), 0)
@@ -270,6 +278,61 @@ class OwnerBridgeTests(unittest.TestCase):
             self.assertTrue(f.command(command))
             self.assertEqual(f.sent.count(('SelectCandidate', (0,))), 1)
         self.assertEqual(self.exercise(scenario), 0)
+
+    def test_stop_signal_wakes_real_pipe_and_restores_previous_wakeup_fd(self):
+        import os
+        import select
+        import signal
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            with self.subTest(sig=sig):
+                glib = SimpleNamespace(io_add_watch=Mock(return_value=7), source_remove=Mock(),
+                                       IO_IN=1, IO_HUP=2, IO_ERR=4)
+                stop = Mock()
+                old_handler = signal.signal(sig, lambda *_: None)
+                reader, writer = os.pipe2(os.O_NONBLOCK | os.O_CLOEXEC)
+                old_fd = signal.set_wakeup_fd(writer)
+                try:
+                    with patch.object(panel.lifecycle, 'stopping', False), panel.stop_wakeup(glib, stop):
+                        fd, _, callback = glib.io_add_watch.call_args.args
+                        signal.raise_signal(sig)
+                        self.assertEqual(select.select([fd], [], [], 1)[0], [fd])
+                        self.assertTrue(callback(fd, glib.IO_IN))
+                        stop.assert_called_once()
+                        self.assertEqual(select.select([fd], [], [], 0)[0], [])
+                    glib.source_remove.assert_called_once_with(7)
+                    self.assertEqual(signal.set_wakeup_fd(writer), writer)
+                    with self.assertRaises(OSError):
+                        os.fstat(fd)
+                finally:
+                    signal.set_wakeup_fd(old_fd)
+                    signal.signal(sig, old_handler)
+                    os.close(reader)
+                    os.close(writer)
+
+    def test_stop_wakeup_setup_failure_restores_fd(self):
+        import os
+        import signal
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+
+        reader, writer = os.pipe2(os.O_NONBLOCK | os.O_CLOEXEC)
+        old = signal.set_wakeup_fd(writer)
+        before = len(os.listdir('/proc/self/fd'))
+        try:
+            glib = SimpleNamespace(io_add_watch=Mock(side_effect=RuntimeError('injected')),
+                                   source_remove=Mock(), IO_IN=1, IO_HUP=2, IO_ERR=4)
+            with self.assertRaisesRegex(RuntimeError, 'injected'):
+                with panel.stop_wakeup(glib, Mock()):
+                    self.fail('setup unexpectedly succeeded')
+            self.assertEqual(signal.set_wakeup_fd(writer), writer)
+            self.assertEqual(len(os.listdir('/proc/self/fd')), before)
+        finally:
+            signal.set_wakeup_fd(old)
+            os.close(reader)
+            os.close(writer)
 
     def test_startup_timeout_and_parent_stop_still_work(self):
         from unittest.mock import Mock

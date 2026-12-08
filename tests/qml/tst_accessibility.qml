@@ -96,6 +96,8 @@ Item {
     // A component's own required "theme" would shadow the fixture id, so tests pass it in.
     Component { id: headingLabel; Shell.ToolLabel { heading: true; text: "클립보드 기록" } }
     Component { id: plainLabel; Shell.ToolLabel { text: "설명" } }
+    Component { id: unitPanel; Shell.UnitTool {} }
+    Component { id: motionPreview; Shell.MotionGesturePreview {} }
     Component {
         id: reasonButton
         Shell.TouchButton { text: "고정"; disabledReason: "고정은 5개까지 할 수 있습니다." }
@@ -109,6 +111,11 @@ Item {
     TestCase {
         name: "ShellAccessibility"
         when: windowShown
+
+        function test_shell_panels_compile() {
+            compare(unitPanel.status, Component.Ready);
+            compare(motionPreview.status, Component.Ready);
+        }
 
         function init() {
             theme.highContrast = false;

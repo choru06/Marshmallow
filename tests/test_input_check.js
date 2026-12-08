@@ -47,3 +47,20 @@ test("observations contain no sequence information; fixed target order is indepe
     assert.deepEqual(plain(state),{seen:["a","space"],held:["a","space"],pointer:["left-click","wheel-right"]});
     assert.deepEqual(plain(context.releaseKeys(state)),{seen:["a","space"],held:[],pointer:["left-click","wheel-right"]});
 });
+
+test("navigation keys and mouse side buttons are fixed, local test targets", () => {
+    let state=context.fresh();
+    for (const id of ["page-down","end","delete","page-up","home"]) {
+        state=context.keyDown(state,id,false);
+        assert.ok(state.held.includes(id));
+        state=context.keyUp(state,id,false);
+    }
+    assert.deepEqual(plain(state.seen),["delete","home","end","page-up","page-down"]);
+    assert.deepEqual(plain(state.held),[]);
+    for (const id of ["tab","escape","f1","b"]) assert.equal(context.keyDown(state,id,false),state);
+    state=context.observePointer(context.observePointer(state,"forward-click"),"back-click");
+    assert.deepEqual(plain(state.pointer),["back-click","forward-click"]);
+    assert.equal(context.observePointer(state,"back-click"),state);
+    assert.equal(context.keys.length,16);
+    assert.equal(context.pointer.length,9);
+});

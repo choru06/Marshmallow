@@ -5,7 +5,7 @@
 //! the shell's own lock screen (loginctl lock-session / unlock-session).
 use futures_util::StreamExt;
 use serde_json::{json, Value};
-use std::{collections::HashMap, io::{self, Read}, time::Duration};
+use std::{collections::HashMap, future::Future, io::{self, Read}, time::{Duration, Instant}};
 use zbus::{Connection, MatchRule, Message, MessageStream, Proxy, message::Type,
            zvariant::{OwnedObjectPath, OwnedValue}};
 
@@ -115,7 +115,18 @@ fn change(message: &Message, name: &str, target: &str) -> io::Result<Change> {
     }
 }
 
-async fn stream(conn: &Connection, mut emit: impl FnMut(&Value) -> io::Result<()>) -> io::Result<()> {
+#[derive(Default)]
+struct SessionPin {
+    path: Option<OwnedObjectPath>,
+    retired: bool,
+}
+
+async fn stream(conn: &Connection, emit: impl FnMut(&Value) -> io::Result<()>) -> io::Result<()> {
+    stream_pinned(conn, &mut SessionPin::default(), emit).await
+}
+
+async fn stream_pinned(conn: &Connection, pin: &mut SessionPin,
+                       mut emit: impl FnMut(&Value) -> io::Result<()>) -> io::Result<()> {
     // Subscribe to owner changes before resolving the service; subscribe to
     // its signals before reading the initial state. Queued changes cause a
     // fresh read rather than overwriting a newer snapshot with stale payloads.
@@ -131,7 +142,13 @@ async fn stream(conn: &Connection, mut emit: impl FnMut(&Value) -> io::Result<()
     };
     let (mut owners, name, mut signals, path) = tokio::time::timeout(QUERY_LIMIT, setup)
         .await.map_err(io::Error::other)?.map_err(io::Error::other)?;
+    // Recovery may replace the logind connection, never the login session.
+    if pin.path.as_ref().is_some_and(|previous| previous != &path) {
+        pin.retired = true;
+        return Err(invalid());
+    }
     let mut last = snapshot(conn, &name, &path).await?;
+    pin.path = Some(path.clone());
     emit(&last)?;
     loop {
         tokio::select! {
@@ -147,7 +164,10 @@ async fn stream(conn: &Connection, mut emit: impl FnMut(&Value) -> io::Result<()
                 let message = event.ok_or_else(invalid)?.map_err(io::Error::other)?;
                 match change(&message, &name, path.as_str())? {
                     Change::Ignore => continue,
-                    Change::Removed => return Err(invalid()),
+                    Change::Removed => {
+                        pin.retired = true;
+                        return Err(invalid());
+                    },
                     Change::Request(kind) => emit(&request(kind))?,
                     Change::Refresh => {
                         let current = snapshot(conn, &name, &path).await?;
@@ -168,11 +188,47 @@ async fn connect_stream(emit: fn(&Value) -> io::Result<()>) -> io::Result<()> {
     stream(&conn, emit).await
 }
 
+// Retry only the integrated read-only worker, not the one-shot --session-watch
+// subprocess. A reconnect starts with a fresh subscription and snapshot.
+async fn observe_loop<F: Future<Output = zbus::Result<Connection>>>(
+    mut connect: impl FnMut() -> F, mut emit: impl FnMut(&Value) -> io::Result<()>,
+) -> io::Result<()> {
+    let mut pin = SessionPin::default();
+    let mut delay = crate::RETRY_MIN;
+    let mut unavailable_sent = false;
+    loop {
+        let mut first_publish = None;
+        let mut output_failed = false;
+        let result = match tokio::time::timeout(QUERY_LIMIT, connect()).await {
+            Ok(Ok(conn)) => stream_pinned(&conn, &mut pin, |value| {
+                let result = emit(value);
+                output_failed = result.is_err();
+                if result.is_ok() && value["kind"] == "session-lifecycle" {
+                    unavailable_sent = false;
+                    if first_publish.is_none() { first_publish = Some(Instant::now()); }
+                }
+                result
+            }).await,
+            Ok(Err(error)) => Err(io::Error::other(error)),
+            Err(error) => Err(io::Error::other(error)),
+        };
+        if output_failed { return result; }
+        if !unavailable_sent {
+            emit(&unavailable())?;
+            unavailable_sent = true;
+        }
+        if pin.retired { return Ok(()); }
+        let (wait, next) = crate::reconnect_delays(delay,
+            first_publish.is_some_and(|start| start.elapsed() >= crate::STABLE_CONNECTION));
+        tokio::time::sleep(wait).await;
+        delay = next;
+    }
+}
+
 // Existing daemon's device worker: stdin belongs to the main action reader.
 pub fn observe(emit: fn(&Value) -> io::Result<()>) -> io::Result<()> {
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
-    let _ = runtime.block_on(connect_stream(emit));
-    emit(&unavailable())
+    runtime.block_on(observe_loop(Connection::system, emit))
 }
 
 pub fn run(emit: fn(&Value) -> io::Result<()>) -> io::Result<u8> {

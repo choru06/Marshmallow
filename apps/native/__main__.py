@@ -47,7 +47,7 @@ def _run(options):
         from PySide6.QtGui import QGuiApplication
         from PySide6.QtCore import Qt, QTimer
         from PySide6.QtQuickControls2 import QQuickStyle
-        from .host import make_host, create_engine
+        from .host import make_host, create_engine, dispose_native_host
     except ImportError as error:
         print("PySide6 Qt Quick 런타임을 확인하세요: " + str(error), file=sys.stderr)
         return 1
@@ -70,6 +70,7 @@ def _run(options):
         overrides["reduced_motion"] = True
     preferences.update(overrides)
     host = make_host(options.app, ai_demo=options.ai_demo, compat_app_id=options.app_id, **preferences)
+    engine = None
     try:
         host.follow_shell(overrides=overrides)
         engine, url = create_engine(options.app, host)
@@ -90,12 +91,7 @@ def _run(options):
                 print("runtime check: ok")
         return result
     finally:
-        if options.app == "notes":
-            host.close_store()
-        elif options.app == "processes":
-            host.wait_for_monitor()
-        elif options.app in ("files", "compat"):
-            host.wait_for_scan()
+        dispose_native_host(host, engine)
 
 
 if __name__ == "__main__":

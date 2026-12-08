@@ -9,6 +9,9 @@ mod config;
 mod grabs;
 mod handlers;
 mod input;
+mod overview;
+mod overview_text;
+mod overview_skin;
 mod render;
 mod reload;
 mod shell;
@@ -16,6 +19,7 @@ mod spawn;
 mod state;
 mod touch;
 mod wm;
+mod zone_profile;
 
 #[cfg(test)]
 mod test_support;
@@ -81,13 +85,10 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
         .filter(|_| options.config.is_none())
         .and_then(|path| path.parent()?.parent())
         .map(|base| base.join("marshmallow-snap-zones.toml"));
+    let mut zone_monitor = None;
     let config = match &config_path {
         Some(path) => config::load(path).map(|mut loaded| {
-            if let Some(profile) = &zone_profile_path {
-                if let Err(err) = config::load_zone_profile(&mut loaded, profile) {
-                    warn!(path = %profile.display(), %err, "ignoring unavailable editor zone profile");
-                }
-            }
+            zone_monitor = zone_profile::Monitor::initialize(zone_profile_path.as_deref(), &mut loaded);
             loaded
         }).unwrap_or_else(|err| {
             warn!(path = %path.display(), %err, "using default config");
@@ -108,7 +109,7 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
             (Backend::Winit(backend), output)
         }
         BackendKind::Headless => {
-            let (backend, output) = backend::headless::init(options.size)?;
+            let (backend, output) = backend::headless::init(options.size, options.headless_refresh.unwrap_or(60_000))?;
             (Backend::Headless(backend), output)
         }
     };
@@ -124,11 +125,19 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     })?;
     state.config_path = config_path;
     state.zone_profile_path = zone_profile_path;
+    state.zone_profile_monitor = zone_monitor;
 
     match winit_events {
         Some(events) => backend::winit::register(&mut state, events, &handle)?,
-        None => backend::headless::register(&mut state, &handle)?,
+        None => backend::headless::register(&mut state)?,
     }
+
+    // A lightweight callback heartbeat, not a redraw timer. Smithay's
+    // per-surface throttle still controls the delivery frequency.
+    handle.insert_source(Timer::from_duration(Duration::from_millis(250)), |_, _, state| {
+        state.service_occluded_frames();
+        TimeoutAction::ToDuration(Duration::from_millis(250))
+    })?;
 
     if let Some(after) = options.exit_after {
         handle.insert_source(Timer::from_duration(after), |_, _, state| {
@@ -161,7 +170,7 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     event_loop.run(Some(Duration::from_millis(16)), &mut state, |state| {
         state.refresh();
         if state.needs_redraw {
-            state.backend.schedule_redraw();
+            state.backend.schedule_redraw(&state.loop_handle);
         }
     })?;
     info!("compositor stopped");

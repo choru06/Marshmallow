@@ -43,6 +43,11 @@ ColumnLayout {
         case Qt.Key_Shift: return "shift";
         case Qt.Key_Control: return "ctrl";
         case Qt.Key_Alt: return "alt";
+        case Qt.Key_Delete: return "delete";
+        case Qt.Key_Home: return "home";
+        case Qt.Key_End: return "end";
+        case Qt.Key_PageUp: return "page-up";
+        case Qt.Key_PageDown: return "page-down";
         default: return "";
         }
     }
@@ -68,7 +73,8 @@ ColumnLayout {
     function recordClick(button) {
         if (!testing) return;
         const id = button === Qt.LeftButton ? "left-click" : button === Qt.RightButton ? "right-click"
-            : button === Qt.MiddleButton ? "middle-click" : "";
+            : button === Qt.MiddleButton ? "middle-click" : button === Qt.BackButton ? "back-click"
+            : button === Qt.ForwardButton ? "forward-click" : "";
         observation = Logic.observePointer(observation,id);
     }
     function recordWheel(event) {
@@ -131,7 +137,7 @@ ColumnLayout {
         MouseArea {
             objectName: "inputCheckPointer"
             anchors.fill: parent
-            acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
+            acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton | Qt.BackButton | Qt.ForwardButton
             onClicked: event => {
                 testPad.forceActiveFocus(Qt.MouseFocusReason);
                 card.recordClick(event.button);
@@ -164,7 +170,9 @@ ColumnLayout {
             model: [{id:"a",label:"A"},{id:"left",label:"←"},{id:"right",label:"→"},
                 {id:"up",label:"↑"},{id:"down",label:"↓"},{id:"space",label:"Space"},
                 {id:"enter",label:"Enter"},{id:"backspace",label:"Backspace"},{id:"shift",label:"Shift"},
-                {id:"ctrl",label:"Ctrl"},{id:"alt",label:"Alt"}]
+                {id:"ctrl",label:"Ctrl"},{id:"alt",label:"Alt"},{id:"delete",label:"Delete"},
+                {id:"home",label:"Home"},{id:"end",label:"End"},{id:"page-up",label:"Page Up"},
+                {id:"page-down",label:"Page Down"}]
             Rectangle {
                 required property var modelData
                 objectName: "inputCheckKey-"+modelData.id
@@ -203,7 +211,8 @@ ColumnLayout {
         model: [{id:"left-click",label:qsTr("왼쪽 클릭")},{id:"right-click",label:qsTr("오른쪽 클릭")},
             {id:"middle-click",label:qsTr("가운데 클릭")},{id:"wheel-up",label:qsTr("위로 스크롤")},
             {id:"wheel-down",label:qsTr("아래로 스크롤")},{id:"wheel-left",label:qsTr("왼쪽으로 스크롤")},
-            {id:"wheel-right",label:qsTr("오른쪽으로 스크롤")}]
+            {id:"wheel-right",label:qsTr("오른쪽으로 스크롤")},{id:"back-click",label:qsTr("뒤로 가기 버튼")},
+            {id:"forward-click",label:qsTr("앞으로 가기 버튼")}]
         ToolLabel {
             required property var modelData
             objectName: "inputCheckPointer-"+modelData.id

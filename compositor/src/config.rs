@@ -21,9 +21,28 @@ use smithay::input::keyboard::{
     Keysym, ModifiersState,
 };
 
-use crate::wm::{geometry::{FloatingAnchor, SnapSide, SnapZone}, stack::WORKSPACE_COUNT};
+use crate::wm::{batch_layout::BatchLayout, focus::FocusDirection, geometry::{FloatingAnchor, SnapSide, SnapZone}, keyboard_geometry::{Nudge, SizePreset}, stack::{WorkspaceTarget, WORKSPACE_COUNT}};
 
 const MAX_ZONE_PROFILE_BYTES: usize = 8192;
+
+/// Window actions scoped to the focused toplevel's nonempty app ID.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AppWindowAction {
+    Cycle { reverse: bool },
+    SwitchOther,
+    MinimizePeers,
+    RestoreRecent,
+    RestoreAll,
+}
+
+/// Window actions scoped to an accepted snap group.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SnapGroupAction {
+    Next,
+    Minimize,
+    Restore,
+    Dissolve,
+}
 
 /// Something a keybinding can do.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,12 +56,35 @@ pub enum Action {
     ToggleMaximize,
     ToggleFullscreen,
     CycleWindows { reverse: bool },
+    FocusDirection(FocusDirection),
+    AppWindow(AppWindowAction),
     ToggleDesktop,
+    ToggleFocusIsolation,
+    ToggleOverview,
+    // Internal modal commands; only ToggleOverview is a configurable action.
+    OverviewStep { reverse: bool, page: bool },
+    OverviewConfirm,
+    OverviewWorkspace(u8),
+    OverviewMove(u8),
+    OverviewDirection(crate::overview::Direction),
+    OverviewCancel,
+    OverviewSearch,
+    OverviewManage(crate::overview::Manage),
+    OverviewSearchEdit(crate::overview::SearchEdit),
     Snap(SnapSide),
+    SnapAssistNext,
+    SnapAssistAccept,
+    SnapAssistCancel,
+    SnapGroup(SnapGroupAction),
     RestoreFloating,
     PlaceFloating(FloatingAnchor),
+    NudgeFloating { direction: Nudge, fine: bool },
+    PresetFloating(SizePreset),
+    ArrangeWindows(BatchLayout),
+    RestoreArrangedWindows,
     SwitchWorkspace(u8),
     MoveToWorkspace(u8),
+    NavigateWorkspace { target: WorkspaceTarget, follow: bool },
 }
 
 /// Modifier set of a keybinding. Only these four are matched; lock keys are ignored.
@@ -132,6 +174,14 @@ pub struct Config {
     pub bindings: Vec<Binding>,
     /// Snap windows when a move grab ends at an output edge.
     pub drag_snap: bool,
+    /// Prefer empty desktop space and parent-centred transient dialogs on launch.
+    pub smart_placement: bool,
+    /// Magnetic alignment distance in logical pixels; zero disables it.
+    pub window_magnet_distance: u8,
+    /// Animate Overview thumbnail reveal; false provides reduced motion.
+    pub overview_animations: bool,
+    /// Automatically offer a recommendation after a successful snap.
+    pub auto_snap_assist: bool,
     /// Hold Shift alone during a move to select a configured snap zone.
     pub drag_snap_zones: bool,
     pub snap_zones: BTreeMap<String, SnapZone>,
@@ -149,6 +199,10 @@ impl Default for Config {
             keyboard: KeyboardConfig::default(),
             bindings: default_bindings(),
             drag_snap: true,
+            smart_placement: true,
+            window_magnet_distance: 0,
+            overview_animations: true,
+            auto_snap_assist: false,
             drag_snap_zones: false,
             snap_zones: BTreeMap::new(),
             workspace_window_control: false,
@@ -188,6 +242,14 @@ struct RawConfig {
     default_bindings: bool,
     #[serde(default = "default_true")]
     drag_snap: bool,
+    #[serde(default)]
+    window_magnet_distance: u8,
+    #[serde(default = "default_true")]
+    smart_placement: bool,
+    #[serde(default = "default_true")]
+    overview_animations: bool,
+    #[serde(default)]
+    auto_snap_assist: bool,
     #[serde(default)]
     drag_snap_zones: bool,
     #[serde(default)]
@@ -267,6 +329,9 @@ fn read_config(path: &Path) -> std::io::Result<String> {
 pub fn parse(text: &str) -> Result<Config, ConfigError> {
     let raw: RawConfig = toml::from_str(text).map_err(|err| ConfigError::Toml(err.to_string()))?;
     raw.keyboard.validate()?;
+    if raw.window_magnet_distance > 32 {
+        return Err(ConfigError::Toml("window_magnet_distance must be in 0..=32 logical pixels".into()));
+    }
     if raw.app_workspaces.len() > 128 {
         return Err(ConfigError::Toml("app_workspaces accepts at most 128 entries".into()));
     }
@@ -302,6 +367,10 @@ pub fn parse(text: &str) -> Result<Config, ConfigError> {
         keyboard: raw.keyboard,
         bindings,
         drag_snap: raw.drag_snap,
+        smart_placement: raw.smart_placement,
+        window_magnet_distance: raw.window_magnet_distance,
+        overview_animations: raw.overview_animations,
+        auto_snap_assist: raw.auto_snap_assist,
         drag_snap_zones: raw.drag_snap_zones,
         snap_zones: zones,
         workspace_window_control: raw.workspace_window_control,
@@ -339,34 +408,30 @@ struct ZoneProfile {
     snap_zones: BTreeMap<String, Vec<u16>>,
 }
 
-pub fn load_zone_profile(config: &mut Config, path: &Path) -> Result<(), ConfigError> {
+pub fn read_zone_profile(path: &Path) -> Result<BTreeMap<String, SnapZone>, ConfigError> {
     use smithay::reexports::rustix::{
         fs::{open, Mode, OFlags},
         io::Errno,
     };
 
-    if !config.snap_zones.is_empty() {
-        return Ok(());
-    }
+    // Open without following symlinks or waiting for a FIFO writer, then inspect the descriptor.
     let fd = match open(path, OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC, Mode::empty()) {
         Ok(fd) => fd,
-        Err(Errno::NOENT) => return Ok(()),
+        Err(Errno::NOENT) => return Ok(BTreeMap::new()),
         Err(err) => return Err(ConfigError::Read(err.to_string())),
     };
     let file = File::from(fd);
-    if !file.metadata().map_err(|err| ConfigError::Read(err.to_string()))?.is_file() {
-        return Err(ConfigError::Read("zone profile is not a regular file".into()));
+    let metadata = file.metadata().map_err(|err| ConfigError::Read(err.to_string()))?;
+    if !metadata.is_file() || metadata.len() > MAX_ZONE_PROFILE_BYTES as u64 {
+        return Err(ConfigError::Read("zone profile is not a regular file or exceeds 8192 bytes".into()));
     }
     let mut text = String::new();
     file.take(MAX_ZONE_PROFILE_BYTES as u64 + 1).read_to_string(&mut text)
         .map_err(|err| ConfigError::Read(err.to_string()))?;
-    apply_zone_profile(config, &text)
+    parse_zone_profile(&text)
 }
 
-pub fn apply_zone_profile(config: &mut Config, text: &str) -> Result<(), ConfigError> {
-    if !config.snap_zones.is_empty() {
-        return Ok(());
-    }
+pub fn parse_zone_profile(text: &str) -> Result<BTreeMap<String, SnapZone>, ConfigError> {
     if text.len() > MAX_ZONE_PROFILE_BYTES {
         return Err(ConfigError::Toml("zone profile exceeds 8192 bytes".into()));
     }
@@ -374,10 +439,7 @@ pub fn apply_zone_profile(config: &mut Config, text: &str) -> Result<(), ConfigE
     if profile.version != 1 {
         return Err(ConfigError::Toml("unsupported zone profile version".into()));
     }
-    let zones = parse_snap_zones(profile.snap_zones)?;
-    config.drag_snap_zones = !zones.is_empty();
-    config.snap_zones = zones;
-    Ok(())
+    parse_snap_zones(profile.snap_zones)
 }
 
 impl Config {
@@ -414,7 +476,27 @@ fn parse_binding(raw: &RawBinding, zones: &BTreeMap<String, SnapZone>) -> Result
         "toggle-fullscreen" => Action::ToggleFullscreen,
         "cycle-windows" => Action::CycleWindows { reverse: false },
         "cycle-windows-reverse" => Action::CycleWindows { reverse: true },
+        "focus-left" => Action::FocusDirection(FocusDirection::Left),
+        "focus-right" => Action::FocusDirection(FocusDirection::Right),
+        "focus-up" => Action::FocusDirection(FocusDirection::Up),
+        "focus-down" => Action::FocusDirection(FocusDirection::Down),
+        "cycle-app-windows" => Action::AppWindow(AppWindowAction::Cycle { reverse: false }),
+        "cycle-app-windows-reverse" => Action::AppWindow(AppWindowAction::Cycle { reverse: true }),
+        "switch-other-app" => Action::AppWindow(AppWindowAction::SwitchOther),
+        "minimize-app-peers" => Action::AppWindow(AppWindowAction::MinimizePeers),
+        "restore-app-recent" => Action::AppWindow(AppWindowAction::RestoreRecent),
+        "restore-app-all" => Action::AppWindow(AppWindowAction::RestoreAll),
         "toggle-desktop" => Action::ToggleDesktop,
+        "workspace-previous" => Action::NavigateWorkspace { target: WorkspaceTarget::Previous, follow: false },
+        "workspace-next" => Action::NavigateWorkspace { target: WorkspaceTarget::Next, follow: false },
+        "workspace-last" => Action::NavigateWorkspace { target: WorkspaceTarget::Last, follow: false },
+        "workspace-previous-occupied" => Action::NavigateWorkspace { target: WorkspaceTarget::PreviousOccupied, follow: false },
+        "workspace-next-occupied" => Action::NavigateWorkspace { target: WorkspaceTarget::NextOccupied, follow: false },
+        "workspace-next-empty" => Action::NavigateWorkspace { target: WorkspaceTarget::NextEmpty, follow: false },
+        "move-follow-previous" => Action::NavigateWorkspace { target: WorkspaceTarget::Previous, follow: true },
+        "move-follow-next" => Action::NavigateWorkspace { target: WorkspaceTarget::Next, follow: true },
+        "toggle-focus-isolation" => Action::ToggleFocusIsolation,
+        "toggle-overview" => Action::ToggleOverview,
         "snap-left" => Action::Snap(SnapSide::Left),
         "snap-right" => Action::Snap(SnapSide::Right),
         "snap-top" => Action::Snap(SnapSide::Top),
@@ -424,11 +506,37 @@ fn parse_binding(raw: &RawBinding, zones: &BTreeMap<String, SnapZone>) -> Result
         "snap-bottom-left" => Action::Snap(SnapSide::BottomLeft),
         "snap-bottom-right" => Action::Snap(SnapSide::BottomRight),
         "restore-floating" => Action::RestoreFloating,
+        "snap-assist-next" => Action::SnapAssistNext,
+        "snap-assist-accept" => Action::SnapAssistAccept,
+        "snap-assist-cancel" => Action::SnapAssistCancel,
+        "snap-group-next" => Action::SnapGroup(SnapGroupAction::Next),
+        "snap-group-minimize" => Action::SnapGroup(SnapGroupAction::Minimize),
+        "snap-group-restore" => Action::SnapGroup(SnapGroupAction::Restore),
+        "snap-group-dissolve" => Action::SnapGroup(SnapGroupAction::Dissolve),
         "place-floating-top-left" => Action::PlaceFloating(FloatingAnchor::TopLeft),
         "place-floating-top" => Action::PlaceFloating(FloatingAnchor::Top),
         "place-floating-top-right" => Action::PlaceFloating(FloatingAnchor::TopRight),
         "place-floating-left" => Action::PlaceFloating(FloatingAnchor::Left),
         "place-floating-center" => Action::PlaceFloating(FloatingAnchor::Center),
+        "nudge-floating-left" => Action::NudgeFloating { direction: Nudge::Left, fine: false },
+        "nudge-floating-left-fine" => Action::NudgeFloating { direction: Nudge::Left, fine: true },
+        "nudge-floating-down" => Action::NudgeFloating { direction: Nudge::Down, fine: false },
+        "nudge-floating-down-fine" => Action::NudgeFloating { direction: Nudge::Down, fine: true },
+        "nudge-floating-up" => Action::NudgeFloating { direction: Nudge::Up, fine: false },
+        "nudge-floating-up-fine" => Action::NudgeFloating { direction: Nudge::Up, fine: true },
+        "nudge-floating-right" => Action::NudgeFloating { direction: Nudge::Right, fine: false },
+        "nudge-floating-right-fine" => Action::NudgeFloating { direction: Nudge::Right, fine: true },
+        "size-floating-half" => Action::PresetFloating(SizePreset::Half),
+        "size-floating-three-quarters" => Action::PresetFloating(SizePreset::ThreeQuarters),
+        "size-floating-large" => Action::PresetFloating(SizePreset::Large),
+        "size-floating-width" => Action::PresetFloating(SizePreset::Width),
+        "size-floating-height" => Action::PresetFloating(SizePreset::Height),
+        "arrange-grid" => Action::ArrangeWindows(BatchLayout::Grid),
+        "arrange-columns" => Action::ArrangeWindows(BatchLayout::Columns),
+        "arrange-rows" => Action::ArrangeWindows(BatchLayout::Rows),
+        "arrange-main-left" => Action::ArrangeWindows(BatchLayout::MainLeft),
+        "arrange-main-right" => Action::ArrangeWindows(BatchLayout::MainRight),
+        "restore-arranged-windows" => Action::RestoreArrangedWindows,
         "place-floating-right" => Action::PlaceFloating(FloatingAnchor::Right),
         "place-floating-bottom-left" => Action::PlaceFloating(FloatingAnchor::BottomLeft),
         "place-floating-bottom" => Action::PlaceFloating(FloatingAnchor::Bottom),
@@ -446,6 +554,8 @@ fn parse_binding(raw: &RawBinding, zones: &BTreeMap<String, SnapZone>) -> Result
                 Action::SwitchWorkspace(number)
             } else if let Some(number) = other.strip_prefix("move-to-workspace-").and_then(target) {
                 Action::MoveToWorkspace(number)
+            } else if let Some(number) = other.strip_prefix("move-follow-workspace-").and_then(target) {
+                Action::NavigateWorkspace { target: WorkspaceTarget::Number(number), follow: true }
             } else {
                 return Err(error(&format!("unknown action {other:?}")));
             }
@@ -526,7 +636,27 @@ fn default_bindings() -> Vec<Binding> {
         ("Super+F", Action::ToggleFullscreen),
         ("Alt+Tab", Action::CycleWindows { reverse: false }),
         ("Alt+Shift+Tab", Action::CycleWindows { reverse: true }),
+        ("Super+Alt+H", Action::FocusDirection(FocusDirection::Left)),
+        ("Super+Alt+J", Action::FocusDirection(FocusDirection::Down)),
+        ("Super+Alt+K", Action::FocusDirection(FocusDirection::Up)),
+        ("Super+Alt+L", Action::FocusDirection(FocusDirection::Right)),
+        ("Alt+grave", Action::AppWindow(AppWindowAction::Cycle { reverse: false })),
+        ("Alt+Shift+grave", Action::AppWindow(AppWindowAction::Cycle { reverse: true })),
+        ("Super+Alt+Tab", Action::AppWindow(AppWindowAction::SwitchOther)),
+        ("Super+Alt+Shift+M", Action::AppWindow(AppWindowAction::MinimizePeers)),
+        ("Super+Alt+U", Action::AppWindow(AppWindowAction::RestoreRecent)),
+        ("Super+Alt+Shift+U", Action::AppWindow(AppWindowAction::RestoreAll)),
         ("Super+D", Action::ToggleDesktop),
+        ("Super+Page_Up", Action::NavigateWorkspace { target: WorkspaceTarget::Previous, follow: false }),
+        ("Super+Page_Down", Action::NavigateWorkspace { target: WorkspaceTarget::Next, follow: false }),
+        ("Super+grave", Action::NavigateWorkspace { target: WorkspaceTarget::Last, follow: false }),
+        ("Super+Alt+Page_Up", Action::NavigateWorkspace { target: WorkspaceTarget::PreviousOccupied, follow: false }),
+        ("Super+Alt+Page_Down", Action::NavigateWorkspace { target: WorkspaceTarget::NextOccupied, follow: false }),
+        ("Super+Alt+N", Action::NavigateWorkspace { target: WorkspaceTarget::NextEmpty, follow: false }),
+        ("Super+Shift+Page_Up", Action::NavigateWorkspace { target: WorkspaceTarget::Previous, follow: true }),
+        ("Super+Shift+Page_Down", Action::NavigateWorkspace { target: WorkspaceTarget::Next, follow: true }),
+        ("Super+Alt+M", Action::ToggleFocusIsolation),
+        ("Super+Tab", Action::ToggleOverview),
         ("Super+Left", Action::Snap(SnapSide::Left)),
         ("Super+Right", Action::Snap(SnapSide::Right)),
         ("Super+Alt+Up", Action::Snap(SnapSide::Top)),
@@ -536,7 +666,32 @@ fn default_bindings() -> Vec<Binding> {
         ("Super+Ctrl+Left", Action::Snap(SnapSide::BottomLeft)),
         ("Super+Ctrl+Right", Action::Snap(SnapSide::BottomRight)),
         ("Super+Down", Action::RestoreFloating),
+        ("Super+Alt+A", Action::SnapAssistNext),
+        ("Super+Alt+Return", Action::SnapAssistAccept),
+        ("Super+Alt+Escape", Action::SnapAssistCancel),
+        ("Super+Alt+G", Action::SnapGroup(SnapGroupAction::Next)),
+        ("Super+Alt+R", Action::SnapGroup(SnapGroupAction::Restore)),
+        ("Super+Alt+Shift+G", Action::SnapGroup(SnapGroupAction::Dissolve)),
         ("Super+Ctrl+C", Action::PlaceFloating(FloatingAnchor::Center)),
+        ("Super+Shift+H", Action::NudgeFloating { direction: Nudge::Left, fine: false }),
+        ("Super+Ctrl+Shift+H", Action::NudgeFloating { direction: Nudge::Left, fine: true }),
+        ("Super+Shift+J", Action::NudgeFloating { direction: Nudge::Down, fine: false }),
+        ("Super+Ctrl+Shift+J", Action::NudgeFloating { direction: Nudge::Down, fine: true }),
+        ("Super+Shift+K", Action::NudgeFloating { direction: Nudge::Up, fine: false }),
+        ("Super+Ctrl+Shift+K", Action::NudgeFloating { direction: Nudge::Up, fine: true }),
+        ("Super+Shift+L", Action::NudgeFloating { direction: Nudge::Right, fine: false }),
+        ("Super+Ctrl+Shift+L", Action::NudgeFloating { direction: Nudge::Right, fine: true }),
+        ("Super+Ctrl+1", Action::PresetFloating(SizePreset::Half)),
+        ("Super+Ctrl+2", Action::PresetFloating(SizePreset::ThreeQuarters)),
+        ("Super+Ctrl+3", Action::PresetFloating(SizePreset::Large)),
+        ("Super+Ctrl+W", Action::PresetFloating(SizePreset::Width)),
+        ("Super+Ctrl+H", Action::PresetFloating(SizePreset::Height)),
+        ("Super+Alt+F5", Action::ArrangeWindows(BatchLayout::Grid)),
+        ("Super+Alt+F6", Action::ArrangeWindows(BatchLayout::Columns)),
+        ("Super+Alt+F7", Action::ArrangeWindows(BatchLayout::Rows)),
+        ("Super+Alt+F8", Action::ArrangeWindows(BatchLayout::MainLeft)),
+        ("Super+Alt+F9", Action::ArrangeWindows(BatchLayout::MainRight)),
+        ("Super+Alt+F10", Action::RestoreArrangedWindows),
     ];
     let mut bindings: Vec<_> = table
         .into_iter()
@@ -550,6 +705,7 @@ fn default_bindings() -> Vec<Binding> {
         for (keys, action) in [
             (format!("Super+{number}"), Action::SwitchWorkspace(number)),
             (format!("Super+Shift+{number}"), Action::MoveToWorkspace(number)),
+            (format!("Super+Ctrl+Shift+{number}"), Action::NavigateWorkspace { target: WorkspaceTarget::Number(number), follow: true }),
         ] {
             if let Ok(combo) = parse_combo(&keys) {
                 bindings.push(Binding { combo, action });
@@ -573,29 +729,69 @@ mod tests {
     }
 
     #[test]
-    fn editor_profile_is_atomic_and_preserves_main_config_priority() {
+    fn editor_profile_parser_checks_version_geometry_and_exact_coordinate_count() {
         let text = "version = 1\n[snap_zones]\nmain = [0, 0, 7000, 10000]\n";
-        let mut config = parse("drag_snap = false").unwrap();
-        let original = config.bindings.clone();
-        apply_zone_profile(&mut config, text).unwrap();
-        assert!(config.drag_snap_zones);
-        assert!(!config.drag_snap);
-        assert_eq!(config.bindings, original);
-        assert_eq!(config.snap_zones.get("main").copied(), SnapZone::new([0, 0, 7000, 10000]));
-        let mut manual = parse("[snap_zones]\nmanual = [0, 0, 10000, 10000]").unwrap();
-        let before = manual.clone();
-        apply_zone_profile(&mut manual, text).unwrap();
-        assert_eq!(manual, before);
-        let mut empty = Config::default();
-        let before = empty.clone();
+        assert_eq!(parse_zone_profile(text).unwrap().get("main").copied(), SnapZone::new([0, 0, 7000, 10000]));
         for bad in ["version = 2\n[snap_zones]", "version = 1\n[snap_zones]\nbad = [0,0,0,1]",
+                    "version = 1\n[snap_zones]\nbad = [0,0,7000]",
                     "version = 1\n[snap_zones]\nbad = [0,0,7000,10000,0]",
                     "version = 1\nextra = true\n[snap_zones]"] {
-            assert!(apply_zone_profile(&mut empty, bad).is_err());
-            assert_eq!(empty, before);
+            assert!(parse_zone_profile(bad).is_err(), "accepted {bad:?}");
         }
-        apply_zone_profile(&mut empty, "version = 1\n[snap_zones]\n").unwrap();
-        assert_eq!(empty, before);
+        assert!(parse_zone_profile("version = 1\n[snap_zones]\n").unwrap().is_empty());
+    }
+
+    #[test]
+    fn snap_group_actions_are_remappable_and_keep_focus_isolation() {
+        let defaults = Config::default();
+        assert_eq!(
+            action_for(&defaults, "Super+Alt+M"),
+            Some(Action::ToggleFocusIsolation)
+        );
+        assert!(!defaults
+            .bindings
+            .iter()
+            .any(|binding| binding.action == Action::SnapGroup(SnapGroupAction::Minimize)));
+
+        for (keys, group_action) in [
+            ("Super+Alt+G", SnapGroupAction::Next),
+            ("Super+Alt+R", SnapGroupAction::Restore),
+            ("Super+Alt+Shift+G", SnapGroupAction::Dissolve),
+        ] {
+            assert_eq!(
+                action_for(&defaults, keys),
+                Some(Action::SnapGroup(group_action))
+            );
+        }
+        for (name, group_action) in [
+            ("snap-group-next", SnapGroupAction::Next),
+            ("snap-group-minimize", SnapGroupAction::Minimize),
+            ("snap-group-restore", SnapGroupAction::Restore),
+            ("snap-group-dissolve", SnapGroupAction::Dissolve),
+        ] {
+            let config = parse(&format!(
+                "default_bindings = false\n[[binding]]\nkeys = \"Alt+F1\"\naction = \"{name}\""
+            ))
+            .unwrap();
+            assert_eq!(
+                action_for(&config, "Alt+F1"),
+                Some(Action::SnapGroup(group_action))
+            );
+        }
+    }
+
+    #[test]
+    fn snap_assist_shortcuts_and_optional_automatic_offer() {
+        let defaults = Config::default();
+        assert!(!defaults.auto_snap_assist);
+        assert_eq!(action_for(&defaults, "Super+Alt+A"), Some(Action::SnapAssistNext));
+        assert_eq!(action_for(&defaults, "Super+Alt+Return"), Some(Action::SnapAssistAccept));
+        assert_eq!(action_for(&defaults, "Super+Alt+Escape"), Some(Action::SnapAssistCancel));
+        let custom = parse("auto_snap_assist = true\ndefault_bindings = false\n[[binding]]\nkeys = \"Alt+F1\"\naction = \"snap-assist-next\"").unwrap();
+        assert!(custom.auto_snap_assist);
+        assert_eq!(action_for(&custom, "Alt+F1"), Some(Action::SnapAssistNext));
+        assert_eq!(action_for(&custom, "Super+Alt+A"), None);
+        assert!(parse("auto_snap_assist = \"true\"").is_err());
     }
 
     #[test]
@@ -615,6 +811,15 @@ mod tests {
         assert_eq!(config.snap_zones.get("left").copied(), SnapZone::new([0, 0, 4000, 10000]));
         assert!(!parse("drag_snap_zones = false").unwrap().drag_snap_zones);
         assert!(parse("drag_snap_zones = \"true\"").is_err());
+    }
+
+    #[test]
+    fn smart_placement_defaults_on_and_can_be_disabled() {
+        assert!(Config::default().smart_placement);
+        assert!(parse("").unwrap().smart_placement);
+        assert!(parse("smart_placement = true").unwrap().smart_placement);
+        assert!(!parse("smart_placement = false").unwrap().smart_placement);
+        assert!(parse("smart_placement = 'false'").is_err());
     }
 
     #[test]
@@ -746,6 +951,43 @@ mod tests {
     }
 
     #[test]
+    fn magnetic_distance_is_bounded_and_opt_in() {
+        assert_eq!(Config::default().window_magnet_distance, 0);
+        assert_eq!(parse("window_magnet_distance = 12").unwrap().window_magnet_distance, 12);
+        assert_eq!(parse("window_magnet_distance = 32").unwrap().window_magnet_distance, 32);
+        for invalid in ["-1", "33", "256", "true", "1.5"] {
+            assert!(parse(&format!("window_magnet_distance = {invalid}")).is_err());
+        }
+    }
+
+    #[test]
+    fn app_window_bindings_can_be_reassigned_or_disabled() {
+        for (key, name, action) in [
+            ("Alt+grave", "cycle-app-windows", Action::AppWindow(AppWindowAction::Cycle { reverse: false })),
+            ("Alt+Shift+grave", "cycle-app-windows-reverse", Action::AppWindow(AppWindowAction::Cycle { reverse: true })),
+            ("Super+Alt+Tab", "switch-other-app", Action::AppWindow(AppWindowAction::SwitchOther)),
+            ("Super+Alt+Shift+M", "minimize-app-peers", Action::AppWindow(AppWindowAction::MinimizePeers)),
+            ("Super+Alt+U", "restore-app-recent", Action::AppWindow(AppWindowAction::RestoreRecent)),
+            ("Super+Alt+Shift+U", "restore-app-all", Action::AppWindow(AppWindowAction::RestoreAll)),
+        ] {
+            assert_eq!(action_for(&Config::default(), key), Some(action.clone()));
+            let custom = parse(&format!("default_bindings = false\n[[binding]]\nkeys = \"Alt+F1\"\naction = \"{name}\"")).unwrap();
+            assert_eq!(action_for(&custom, "Alt+F1"), Some(action));
+            assert_eq!(action_for(&custom, key), None);
+        }
+    }
+
+    #[test]
+    fn focus_isolation_binding_is_customizable() {
+        assert_eq!(action_for(&Config::default(), "Super+Alt+M"), Some(Action::ToggleFocusIsolation));
+        let custom = parse("default_bindings = false\n[[binding]]\nkeys = \"Ctrl+Alt+M\"\naction = \"toggle-focus-isolation\"").unwrap();
+        assert_eq!(action_for(&custom, "Ctrl+Alt+M"), Some(Action::ToggleFocusIsolation));
+        assert_eq!(action_for(&custom, "Super+Alt+M"), None);
+        let overridden = parse("[[binding]]\nkeys = \"Super+Alt+M\"\naction = \"close\"").unwrap();
+        assert_eq!(action_for(&overridden, "Super+Alt+M"), Some(Action::CloseWindow));
+    }
+
+    #[test]
     fn show_desktop_binding_can_be_reassigned_or_disabled() {
         assert_eq!(
             action_for(&Config::default(), "Super+D"),
@@ -794,6 +1036,66 @@ mod tests {
         let overridden = parse("[[binding]]\nkeys = \"Super+Ctrl+C\"\naction = \"close\"").unwrap();
         assert_eq!(action_for(&overridden, "Super+Ctrl+C"), Some(Action::CloseWindow));
         assert!(parse("[[binding]]\nkeys = \"Alt+F1\"\naction = \"place-floating-unknown\"").is_err());
+    }
+
+    #[test]
+    fn directional_focus_bindings_can_be_remapped_or_disabled() {
+        for (key, action, direction) in [
+            ("Super+Alt+H", "focus-left", FocusDirection::Left),
+            ("Super+Alt+J", "focus-down", FocusDirection::Down),
+            ("Super+Alt+K", "focus-up", FocusDirection::Up),
+            ("Super+Alt+L", "focus-right", FocusDirection::Right),
+        ] {
+            assert_eq!(action_for(&Config::default(), key), Some(Action::FocusDirection(direction)));
+            let text = format!("default_bindings = false\n[[binding]]\nkeys = \"Alt+F1\"\naction = \"{action}\"\n");
+            let custom = parse(&text).unwrap();
+            assert_eq!(action_for(&custom, "Alt+F1"), Some(Action::FocusDirection(direction)));
+            assert_eq!(action_for(&custom, key), None);
+        }
+        let overridden = parse("[[binding]]\nkeys = \"Super+Alt+H\"\naction = \"close\"").unwrap();
+        assert_eq!(action_for(&overridden, "Super+Alt+H"), Some(Action::CloseWindow));
+        assert!(parse("[[binding]]\nkeys = \"Alt+F1\"\naction = \"focus-diagonal\"").is_err());
+    }
+
+    #[test]
+    fn keyboard_geometry_bindings_are_configurable_and_nonconflicting() {
+        for (key, name, action) in [
+            ("Super+Shift+H", "nudge-floating-left", Action::NudgeFloating { direction: Nudge::Left, fine: false }),
+            ("Super+Ctrl+Shift+H", "nudge-floating-left-fine", Action::NudgeFloating { direction: Nudge::Left, fine: true }),
+            ("Super+Shift+J", "nudge-floating-down", Action::NudgeFloating { direction: Nudge::Down, fine: false }),
+            ("Super+Ctrl+Shift+J", "nudge-floating-down-fine", Action::NudgeFloating { direction: Nudge::Down, fine: true }),
+            ("Super+Shift+K", "nudge-floating-up", Action::NudgeFloating { direction: Nudge::Up, fine: false }),
+            ("Super+Ctrl+Shift+K", "nudge-floating-up-fine", Action::NudgeFloating { direction: Nudge::Up, fine: true }),
+            ("Super+Shift+L", "nudge-floating-right", Action::NudgeFloating { direction: Nudge::Right, fine: false }),
+            ("Super+Ctrl+Shift+L", "nudge-floating-right-fine", Action::NudgeFloating { direction: Nudge::Right, fine: true }),
+            ("Super+Ctrl+1", "size-floating-half", Action::PresetFloating(SizePreset::Half)),
+            ("Super+Ctrl+2", "size-floating-three-quarters", Action::PresetFloating(SizePreset::ThreeQuarters)),
+            ("Super+Ctrl+3", "size-floating-large", Action::PresetFloating(SizePreset::Large)),
+            ("Super+Ctrl+W", "size-floating-width", Action::PresetFloating(SizePreset::Width)),
+            ("Super+Ctrl+H", "size-floating-height", Action::PresetFloating(SizePreset::Height)),
+        ] {
+            assert_eq!(action_for(&Config::default(), key), Some(action.clone()));
+            let custom = parse(&format!("default_bindings = false\n[[binding]]\nkeys = \"Alt+F1\"\naction = \"{name}\"")).unwrap();
+            assert_eq!(action_for(&custom, "Alt+F1"), Some(action));
+            assert_eq!(action_for(&custom, key), None);
+        }
+    }
+
+    #[test]
+    fn batch_arrangement_bindings_can_be_reassigned_and_disabled() {
+        for (key, name, action) in [
+            ("Super+Alt+F5", "arrange-grid", Action::ArrangeWindows(BatchLayout::Grid)),
+            ("Super+Alt+F6", "arrange-columns", Action::ArrangeWindows(BatchLayout::Columns)),
+            ("Super+Alt+F7", "arrange-rows", Action::ArrangeWindows(BatchLayout::Rows)),
+            ("Super+Alt+F8", "arrange-main-left", Action::ArrangeWindows(BatchLayout::MainLeft)),
+            ("Super+Alt+F9", "arrange-main-right", Action::ArrangeWindows(BatchLayout::MainRight)),
+            ("Super+Alt+F10", "restore-arranged-windows", Action::RestoreArrangedWindows),
+        ] {
+            assert_eq!(action_for(&Config::default(), key), Some(action.clone()));
+            let custom = parse(&format!("default_bindings = false\n[[binding]]\nkeys = \"Alt+F1\"\naction = \"{name}\"")).unwrap();
+            assert_eq!(action_for(&custom, "Alt+F1"), Some(action));
+            assert_eq!(action_for(&custom, key), None);
+        }
     }
 
     #[test]
@@ -884,6 +1186,34 @@ mod tests {
     }
 
     #[test]
+    fn workspace_navigation_bindings_are_configurable_and_distinct() {
+        for (key, name, action) in [
+            ("Super+Page_Up", "workspace-previous", Action::NavigateWorkspace { target: WorkspaceTarget::Previous, follow: false }),
+            ("Super+Page_Down", "workspace-next", Action::NavigateWorkspace { target: WorkspaceTarget::Next, follow: false }),
+            ("Super+grave", "workspace-last", Action::NavigateWorkspace { target: WorkspaceTarget::Last, follow: false }),
+            ("Super+Alt+Page_Up", "workspace-previous-occupied", Action::NavigateWorkspace { target: WorkspaceTarget::PreviousOccupied, follow: false }),
+            ("Super+Alt+Page_Down", "workspace-next-occupied", Action::NavigateWorkspace { target: WorkspaceTarget::NextOccupied, follow: false }),
+            ("Super+Alt+N", "workspace-next-empty", Action::NavigateWorkspace { target: WorkspaceTarget::NextEmpty, follow: false }),
+            ("Super+Shift+Page_Up", "move-follow-previous", Action::NavigateWorkspace { target: WorkspaceTarget::Previous, follow: true }),
+            ("Super+Shift+Page_Down", "move-follow-next", Action::NavigateWorkspace { target: WorkspaceTarget::Next, follow: true }),
+        ] {
+            assert_eq!(action_for(&Config::default(), key), Some(action.clone()));
+            let custom = parse(&format!("default_bindings = false\n[[binding]]\nkeys = \"Alt+F1\"\naction = \"{name}\"")).unwrap();
+            assert_eq!(action_for(&custom, "Alt+F1"), Some(action));
+            assert_eq!(action_for(&custom, key), None);
+        }
+        for number in 1..=WORKSPACE_COUNT {
+            let action = Action::NavigateWorkspace { target: WorkspaceTarget::Number(number), follow: true };
+            assert_eq!(action_for(&Config::default(), &format!("Super+Ctrl+Shift+{number}")), Some(action.clone()));
+            let custom = parse(&format!("[[binding]]\nkeys = \"Alt+F1\"\naction = \"move-follow-workspace-{number}\"")).unwrap();
+            assert_eq!(action_for(&custom, "Alt+F1"), Some(action));
+        }
+        for invalid in ["0", "10", "01", "-1"] {
+            assert!(parse(&format!("[[binding]]\nkeys = \"Alt+F1\"\naction = \"move-follow-workspace-{invalid}\"")).is_err());
+        }
+    }
+
+    #[test]
     fn workspace_bindings_are_numbered_validated_and_reassignable() {
         let config = Config::default();
         for number in 1..=WORKSPACE_COUNT {
@@ -960,6 +1290,22 @@ mod tests {
             config.ok().and_then(|c| action_for(&c, "Super+Return")),
             Some(Action::Spawn(vec!["foot".into()]))
         );
+    }
+
+    #[test]
+    fn overview_animation_can_be_disabled() {
+        assert!(Config::default().overview_animations);
+        assert!(parse("").unwrap().overview_animations);
+        assert!(!parse("overview_animations = false").unwrap().overview_animations);
+        assert!(parse("overview_animations = 123").is_err());
+    }
+
+    #[test]
+    fn overview_binding_is_configurable() {
+        assert_eq!(action_for(&Config::default(), "Super+Tab"), Some(Action::ToggleOverview));
+        let custom = parse("default_bindings = false\n[[binding]]\nkeys = \"Alt+F1\"\naction = \"toggle-overview\"").unwrap();
+        assert_eq!(action_for(&custom, "Alt+F1"), Some(Action::ToggleOverview));
+        assert_eq!(action_for(&custom, "Super+Tab"), None);
     }
 
     #[test]
