@@ -144,7 +144,7 @@ MallowWindow {
                 visible: root.host.preview.kind === "image" && !!root.host.preview.imageInfo && !previewDialog.detailsExpanded
                 wrapMode: Text.NoWrap
                 elide: Text.ElideRight
-                text: visible ? qsTr("%1 × %2 px · %3 · %4")
+                text: root.host.preview.kind === "image" && root.host.preview.imageInfo ? qsTr("%1 × %2 px · %3 · %4")
                     .arg(root.host.preview.width).arg(root.host.preview.height)
                     .arg(root.host.preview.imageInfo.format).arg(root.host.preview.imageInfo.fileSizeLabel) : ""
             }
@@ -270,6 +270,18 @@ MallowWindow {
                 Layout.fillWidth: true
                 spacing: 4
                 MallowButton {
+                    objectName: "filesPreviewPixelFilter"
+                    theme: root.theme
+                    text: qsTr("픽셀")
+                    enabled: previewImage.previewReady
+                    checkable: true
+                    checked: previewDialog.pixelated
+                    primary: checked
+                    Accessible.name: qsTr("픽셀 경계 강조")
+                    Accessible.description: qsTr("확대 시 보간을 끄거나 켭니다. 이미지 영역에서 P 키로도 전환합니다.")
+                    onClicked: previewDialog.pixelated = !previewDialog.pixelated
+                }
+                MallowButton {
                     objectName: "filesPreviewZoomOut"
                     theme: root.theme
                     text: "−"
@@ -294,18 +306,7 @@ MallowWindow {
                     enabled: previewImage.previewReady && previewViewport.zoom < 4
                     onClicked: previewViewport.setZoom(previewViewport.zoom + 0.5)
                 }
-                MallowButton {
-                    objectName: "filesPreviewPixelFilter"
-                    theme: root.theme
-                    text: qsTr("픽셀")
-                    enabled: previewImage.previewReady
-                    checkable: true
-                    checked: previewDialog.pixelated
-                    primary: checked
-                    Accessible.name: qsTr("픽셀 경계 강조")
-                    Accessible.description: qsTr("확대 시 보간을 끄거나 켭니다. 이미지 영역에서 P 키로도 전환합니다.")
-                    onClicked: previewDialog.pixelated = !previewDialog.pixelated
-                }
+
             }
             Flickable {
                 id: previewViewport
@@ -346,7 +347,7 @@ MallowWindow {
                 Keys.onPressed: event => { event.accepted = handlePreviewKey(event) }
 
                 function rememberCenter(force) {
-                    if (!previewImage.previewReady || fitWidth <= 0 || fitHeight <= 0
+                    if (!previewImage || !previewImage.previewReady || fitWidth <= 0 || fitHeight <= 0
                             || width <= 0 || height <= 0 || adjustingCenter || resizePending) return
                     const g = centerGeometry
                     if (!force && (!g || g.w !== width || g.h !== height
@@ -407,6 +408,7 @@ MallowWindow {
                         if (!channelButton.enabled || !channelButton.visible) return false
                         return root.host.requestPreviewChannel(mode)
                     }
+                    if (resizePending) restoreResizeAnchor()
                     if (zoomIn) setZoom(zoom + 0.5)
                     else if (event.key === Qt.Key_Minus) setZoom(zoom - 0.5)
                     else if (event.key === Qt.Key_0) resetZoom()
