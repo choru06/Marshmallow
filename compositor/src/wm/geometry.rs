@@ -108,22 +108,82 @@ pub fn place_new_window(
         usable.loc.y.saturating_add(usable.size.h - size.h),
     ));
 
-    let mut candidate = centred;
-    // Bounded so a crowded desktop cannot loop forever.
-    for _ in 0..64 {
-        if !occupied.contains(&candidate) {
-            return candidate;
+    // Keep the usual first launch allocation-free. Subsequent searches
+    // spend their budget on distinct legal origins, not repeated wraps.
+    if !occupied.contains(&centred) {
+        return centred;
+    }
+    const LIMIT: usize = 64;
+    let mut checked = vec![centred];
+    let mut probe = |candidate: Point<i32, Logical>| {
+        if checked.len() == LIMIT {
+            return Err(());
         }
-        candidate = Point::from((
-            candidate.x.saturating_add(CASCADE_STEP),
-            candidate.y.saturating_add(CASCADE_STEP),
-        ));
-        if candidate.x > max.x || candidate.y > max.y {
-            // Wrap to the top-left corner of the usable area and keep cascading.
-            candidate = Point::from((
-                usable.loc.x.saturating_add(CASCADE_STEP / 2).min(max.x),
-                usable.loc.y.saturating_add(CASCADE_STEP / 2).min(max.y),
-            ));
+        if checked.contains(&candidate) {
+            return Ok(None);
+        }
+        checked.push(candidate);
+        Ok((!occupied.contains(&candidate)).then_some(candidate))
+    };
+
+    // Preserve the historic diagonal cascade until it is exhausted.
+    let wrap = Point::from((
+        usable.loc.x.saturating_add(CASCADE_STEP / 2).min(max.x),
+        usable.loc.y.saturating_add(CASCADE_STEP / 2).min(max.y),
+    ));
+    for start in [centred, wrap] {
+        let mut p = start;
+        loop {
+            match probe(p) {
+                Ok(Some(free)) => return free,
+                Err(()) => return centred,
+                Ok(None) => {}
+            }
+            let (Some(x), Some(y)) = (p.x.checked_add(CASCADE_STEP), p.y.checked_add(CASCADE_STEP)) else {
+                break;
+            };
+            if x > max.x || y > max.y {
+                break;
+            }
+            p = Point::from((x, y));
+        }
+    }
+
+    // A single diagonal cannot cover a narrow or crowded work area.
+    // Prefer visibly spaced origins, including both edges, before using
+    // single-pixel offsets in very tight layouts.
+    let axis = |lo: i32, hi: i32, mid: i32| {
+        let mut values = vec![lo, hi, mid];
+        for step in 0..LIMIT {
+            let value = i64::from(lo) + step as i64 * i64::from(CASCADE_STEP);
+            if value > i64::from(hi) {
+                break;
+            }
+            values.push(value as i32);
+        }
+        values.sort_unstable();
+        values.dedup();
+        values
+    };
+    let xs = axis(usable.loc.x, max.x, centred.x);
+    let ys = axis(usable.loc.y, max.y, centred.y);
+    for &y in &ys {
+        for &x in &xs {
+            match probe(Point::from((x, y))) {
+                Ok(Some(free)) => return free,
+                Err(()) => return centred,
+                Ok(None) => {}
+            }
+        }
+    }
+    // At most LIMIT distinct origins are probed across all phases.
+    for y in usable.loc.y..=max.y {
+        for x in usable.loc.x..=max.x {
+            match probe(Point::from((x, y))) {
+                Ok(Some(free)) => return free,
+                Err(()) => return centred,
+                Ok(None) => {}
+            }
         }
     }
     centred
@@ -291,14 +351,15 @@ pub fn smart_place_new_window(
         }
         spans
     }).collect();
-    let mut best = None;
+    let mut best: Option<(i128, i128, usize, i128, i64, i64)> = None;
     for y in ys {
         let mut vertical = [(0i64, 0i64); SMART_PLACEMENT_LIMIT];
         for (value, (bounds, strip, _, _)) in vertical.iter_mut().zip(&obstacles) {
             *value = (span(y, height, bounds.top, bounds.bottom),
                 strip.map_or(0, |strip| span(y, height, strip.top, strip.bottom)));
         }
-        for (&x, horizontal) in xs.iter().zip(&horizontal) {
+        'candidate: for (&x, horizontal) in xs.iter().zip(&horizontal) {
+            let ceiling = best.map(|(area, top, origin, _, _, _)| (area, top, origin));
             let mut overlap = 0i128;
             let mut top_overlap = 0i128;
             let mut same_origin = 0usize;
@@ -308,6 +369,11 @@ pub fn smart_place_new_window(
                 overlap += i128::from(dx) * i128::from(dy);
                 top_overlap += i128::from(dx) * i128::from(top_dy);
                 same_origin += usize::from(x == *old_x && y == *old_y);
+                // All three prefix costs only increase. A strictly worse
+                // prefix cannot win; equal prefixes still need tie-breaking.
+                if ceiling.is_some_and(|limit| (overlap, top_overlap, same_origin) > limit) {
+                    continue 'candidate;
+                }
             }
             let distance = i128::from(x - center_x).pow(2) + i128::from(y - center_y).pow(2);
             let score = (overlap, top_overlap, same_origin, distance, y, x);
@@ -1339,6 +1405,58 @@ mod tests {
         let second = place_new_window(area, size, &[first]);
         assert_eq!(second.x, 10);
         assert!((40..=50).contains(&second.y));
+    }
+
+    #[test]
+    fn cascade_uses_distinct_origins_on_narrow_and_crowded_outputs() {
+        for (area, dimensions, count) in [
+            (rect(0, 0, 500, 300), (400, 200), 16),
+            (rect(-30, 40, 400, 300), (400, 290), 11),
+            (rect(0, 0, 800, 600), (790, 590), 20),
+            (rect(0, 0, 800, 600), (300, 200), 40),
+        ] {
+            let size: Size<i32, Logical> = dimensions.into();
+            let mut occupied = Vec::new();
+            for _ in 0..count {
+                let next = place_new_window(area, size, &occupied);
+                assert!(!occupied.contains(&next), "reused origin {next:?}");
+                assert!(next.x >= area.loc.x && next.y >= area.loc.y);
+                assert!(next.x <= area.loc.x + area.size.w - size.w);
+                assert!(next.y <= area.loc.y + area.size.h - size.h);
+                occupied.push(next);
+            }
+        }
+    }
+
+    #[test]
+    fn cascade_falls_back_to_center_when_every_origin_is_occupied() {
+        let area = rect(-4, 20, 12, 12);
+        let size = (10, 10).into();
+        let occupied: Vec<_> = (20..=22)
+            .flat_map(|y| (-4..=-2).map(move |x| Point::from((x, y))))
+            .collect();
+        assert_eq!(place_new_window(area, size, &occupied), (-3, 21).into());
+    }
+
+    #[test]
+    fn cascade_handles_saturated_coordinates_without_looping() {
+        let area = rect(i32::MAX - 10, i32::MAX - 10, 20, 20);
+        let size = (1, 1).into();
+        let first = place_new_window(area, size, &[]);
+        let next = place_new_window(area, size, &[first]);
+        assert_ne!(first, next);
+        assert!(next.x >= area.loc.x && next.y >= area.loc.y);
+    }
+
+    #[test]
+    fn pruned_placement_preserves_full_score_on_crowded_desktop() {
+        let area = rect(0, 0, 1920, 1080);
+        let occupied: Vec<_> = (0..32)
+            .map(|i| rect((i * 137) % 1500, (i * 83) % 800, 500 + i * 9, 350 + i * 5))
+            .collect();
+        let size = (850, 600).into();
+        assert_eq!(smart_place_new_window(area, size, &occupied),
+            reference_smart_placement(area, size, &occupied));
     }
 
     #[test]
