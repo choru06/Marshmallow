@@ -630,39 +630,59 @@ function recordRecentApp(ids, id) {
 // Preserve whole-phrase, 초성 and wrong-keyboard matches. If the phrase
 // does not match, every whitespace-separated term must match the same
 // window (title, app ID or icon), regardless of the order of the terms.
-function matchesWindow(row, text) {
+// Query-only Unicode and keyboard work is shared across the entire window
+// scan. Compute fallbacks only when a direct match actually misses.
+function prepareWindowQuery(text) {
     const query = normalized(text);
-    if (query === "") return true;
-    const caption = normalized(row.title);
-    const name = normalized(caption + " " + (row.appId || "") + " " + (row.icon || ""));
-    // Most title/app ID matches need no Hangul-specific work. Compute each
-    // fallback lazily, at most once per row even for a multi-term query.
+    const terms = query.split(/\s+/);
+    const prepared = new Map();
+    function fallback(term) {
+        if (!prepared.has(term)) {
+            const compact = term.replace(/\s+/g, "");
+            const initial = isInitialsQuery(term);
+            prepared.set(term, {compact: compact, initial: initial,
+                spacing: term.length >= 3 && /^[가-힣]+$/.test(term),
+                keys: initial ? null : keyboardText(term),
+                latin: compact.length >= 2 && /^[a-z]+$/.test(compact)});
+        }
+        const value = prepared.get(term);
+        // Initials can miss too; preserve the existing keyboard fallback.
+        return value;
+    }
+    return {query: query, terms: terms, fallback: fallback};
+}
+function windowFields(row) {
+    const title = normalized(row.title);
+    return {title: title, name: normalized(title + " " + (row.appId || "") + " " + (row.icon || ""))};
+}
+function matchesPreparedWindow(fields, prepared) {
+    const caption = fields.title, name = fields.name;
     let compactCaption, captionInitials, captionKeys;
     function matchesTerm(term) {
         if (name.includes(term)) return true;
-        const compact = term.replace(/\s+/g, "");
-        if (isInitialsQuery(term)) {
+        const rule = prepared.fallback(term);
+        if (rule.initial) {
             if (captionInitials === undefined) captionInitials = initials(caption);
-            if (captionInitials.includes(compact)) return true;
+            if (captionInitials.includes(rule.compact)) return true;
         }
-        // Allow omitted Hangul spacing without broadening one- or
-        // two-character guesses or joining words across punctuation.
-        if (term.length >= 3 && /^[가-힣]+$/.test(term)) {
+        if (rule.spacing) {
             if (compactCaption === undefined) compactCaption = caption.replace(/\s+/g, "");
             if (compactCaption.includes(term)) return true;
         }
-        const keys = keyboardText(term);
-        if (keys.length >= 2 && name.includes(keys)) return true;
-        // Preserve the short-query guard for Latin keys typed for Hangul.
-        if (compact.length < 2 || !/^[a-z]+$/.test(compact)) return false;
+        if (rule.keys === null) rule.keys = keyboardText(term);
+        if (rule.keys.length >= 2 && name.includes(rule.keys)) return true;
+        if (!rule.latin) return false;
         if (captionKeys === undefined)
             captionKeys = caption.split(/\s+/).map(word => keyboardText(word)).filter(Boolean);
-        return captionKeys.some(wordKeys => wordKeys.startsWith(compact)
-            || (compact.length >= 3 && wordKeys.includes(compact)));
+        return captionKeys.some(wordKeys => wordKeys.startsWith(rule.compact)
+            || (rule.compact.length >= 3 && wordKeys.includes(rule.compact)));
     }
-    if (matchesTerm(query)) return true;
-    const terms = query.split(/\s+/);
-    return terms.length > 1 && terms.every(matchesTerm);
+    if (matchesTerm(prepared.query)) return true;
+    return prepared.terms.length > 1 && prepared.terms.every(matchesTerm);
+}
+function matchesWindow(row, text) {
+    const prepared = prepareWindowQuery(text);
+    return !prepared.query || matchesPreparedWindow(windowFields(row), prepared);
 }
 
 // A colon deliberately separates window activation from ordinary app search.
@@ -672,28 +692,34 @@ function windowQuery(text) {
 }
 // Exact window titles and app identities beat incidental mentions. Keep the
 // monitor's order inside each tier (and for an empty query).
-function windowMatchTier(row, query, terms) {
+function windowMatchTier(row, query, terms, fields) {
     if (!query) return 0;
-    const title = normalized(row.title);
+    // The caller already normalized the title and searchable fields.
+    fields = fields || windowFields(row);
+    const title = fields.title;
     const appId = normalized(row.appId).replace(/\.desktop$/, "");
     if (title === query) return 0;
     if (appId === query || appId.split(".").pop() === query) return 1;
     if (title.startsWith(query)) return 2;
     if (terms.every(term => title.includes(term))) return 3;
-    const fields = normalized(title + " " + (row.appId || "") + " " + (row.icon || ""));
-    if (terms.every(term => fields.includes(term))) return 4;
-    return 5; // Existing Hangul initials, spacing and keyboard-layout recovery.
+    if (terms.every(term => fields.name.includes(term))) return 4;
+    return 5;
 }
 function windowMatches(rows, query) {
     if (!Array.isArray(rows) || typeof query !== "string") return [];
-    const wanted = normalized(query);
-    const terms = wanted.split(/\s+/);
+    const prepared = prepareWindowQuery(query);
     const seen = new Set();
     const tiers = [[], [], [], [], [], []];
     for (const row of rows) {
         if (!row || typeof row.id !== "string" || !row.id || seen.has(row.id)) continue;
         seen.add(row.id);
-        if (matchesWindow(row, wanted)) tiers[windowMatchTier(row, wanted, terms)].push(row);
+        if (!prepared.query) {
+            tiers[0].push(row);
+            continue;
+        }
+        const fields = windowFields(row);
+        if (matchesPreparedWindow(fields, prepared))
+            tiers[windowMatchTier(row, prepared.query, prepared.terms, fields)].push(row);
     }
     return [].concat.apply([], tiers);
 }

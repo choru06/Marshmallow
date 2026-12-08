@@ -52,13 +52,18 @@ def main(argv=None):
                         help="poll interval for latency observations (10–1000 ms)")
     parser.add_argument("--latency-common", action="store_true",
                         help="measure only common routes with the legacy pageState endpoint")
+    parser.add_argument("--latency-page-load", action="store_true",
+                        help="use pageLoadState with the common-route latency harness")
     parser.add_argument("--shell-root", type=Path, default=ROOT,
                         help="checkout containing companion-shell/shell.qml")
     args = parser.parse_args(argv)
     if args.latency_common and not args.latency_report:
         parser.error("--latency-common requires --latency-report")
     shell = args.shell_root.resolve() / "companion-shell/shell.qml"
-    endpoint = "pageLoadState" if args.latency_report and not args.latency_common else "pageState"
+    if args.latency_page_load and not args.latency_common:
+        parser.error("--latency-page-load requires --latency-common")
+    endpoint = ("pageLoadState" if args.latency_report
+                and (not args.latency_common or args.latency_page_load) else "pageState")
     pages = COMMON_PAGES if args.latency_common else PAGES
     if not 2 <= args.latency_repeats <= 100:
         parser.error("--latency-repeats must be 2–100")

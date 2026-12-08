@@ -24,7 +24,7 @@ def aggregate(reports, runs):
         raise ValueError("missing launch samples")
     metadata = {key: reports[0].get(key) for key in METADATA}
     if (any(value is None for value in metadata.values())
-            or metadata["readinessEndpoint"] != "pageState"
+            or metadata["readinessEndpoint"] not in ("pageState", "pageLoadState")
             or metadata["commonRoutes"] is not True
             or type(metadata["repeats"]) is not int or not 2 <= metadata["repeats"] <= 100):
         raise ValueError("invalid comparison metadata")
@@ -47,7 +47,16 @@ def aggregate(reports, runs):
             raw["repeat." + page].extend(samples)
     if any(not valid_ms(v) for samples in raw.values() for v in samples):
         raise ValueError("nonpositive or invalid timing")
-    return metadata, {key: summarize_samples(values, len(values)) for key, values in raw.items()}
+    return metadata, {key: tail_summary(values) for key, values in raw.items()}
+
+
+def tail_summary(values):
+    summary = summarize_samples(values, len(values))
+    # Below 100 observations p99 is effectively an extreme order statistic.
+    # Do not publish a speedup from such a small tail sample.
+    summary["sampleCount"] = len(values)
+    summary["p99"] = sorted(values)[math.ceil(len(values) * 0.99) - 1] if len(values) >= 100 else None
+    return summary
 
 
 def compare(baseline, candidate, runs):
@@ -60,7 +69,9 @@ def compare(baseline, candidate, runs):
         new = after[key]
         metrics[key] = {"baseline": old, "candidate": new,
                         "p50Speedup": round(old["p50"] / new["p50"], 3),
-                        "p95Speedup": round(old["p95"] / new["p95"], 3)}
+                        "p95Speedup": round(old["p95"] / new["p95"], 3),
+                        "p99Speedup": (round(old["p99"] / new["p99"], 3)
+                                       if old["p99"] is not None and new["p99"] is not None else None)}
     return {"metadata": left, "metrics": metrics}
 
 
@@ -74,15 +85,19 @@ def revision(root):
     return sha
 
 
-def launch(root, repeats, poll):
-    result = subprocess.run([sys.executable, "-B", str(HARNESS), "--require-runtime",
-                             "--latency-report", "--latency-common", "--shell-root", str(root),
-                             "--latency-repeats", str(repeats), "--latency-poll-ms", str(poll)],
-                            text=True, capture_output=True, timeout=900)
+def launch(root, repeats, poll, endpoint="pageState"):
+    command = [sys.executable, "-B", str(HARNESS), "--require-runtime",
+               "--latency-report", "--latency-common", "--shell-root", str(root),
+               "--latency-repeats", str(repeats), "--latency-poll-ms", str(poll)]
+    if endpoint == "pageLoadState":
+        command.append("--latency-page-load")
+    result = subprocess.run(command, text=True, capture_output=True, timeout=900)
     lines = [line[11:] for line in result.stdout.splitlines() if line.startswith("MM-LATENCY ")]
     if len(lines) != 1:
         raise ValueError("missing or duplicate latency report: " + (result.stdout + result.stderr)[-2000:])
     report = json.loads(lines[0])
+    if report.get("readinessEndpoint") != endpoint:
+        raise ValueError("unexpected readiness endpoint")
     if result.returncode:
         report["complete"] = False
         report["failures"] = list(report.get("failures", [])) + ["exit " + str(result.returncode)]
@@ -96,9 +111,11 @@ def main(argv=None):
     parser.add_argument("--runs", type=int, default=5)
     parser.add_argument("--repeats", type=int, default=10)
     parser.add_argument("--poll-ms", type=int, default=20)
+    parser.add_argument("--endpoint", choices=("pageState", "pageLoadState"), default="pageLoadState",
+                        help="both revisions must expose the same IPC endpoint; pageState is legacy")
     args = parser.parse_args(argv)
-    if not 2 <= args.runs <= 20 or not 2 <= args.repeats <= 100 or not 10 <= args.poll_ms <= 1000:
-        parser.error("runs 2–20, repeats 2–100, poll-ms 10–1000")
+    if not 2 <= args.runs <= 100 or not 2 <= args.repeats <= 100 or not 10 <= args.poll_ms <= 1000:
+        parser.error("runs 2–100, repeats 2–100, poll-ms 10–1000")
     roots = {"baseline": args.baseline.resolve(), "candidate": args.candidate.resolve()}
     reports = {"baseline": [], "candidate": []}
     result = {"complete": False, "runs": args.runs, "revisions": {}, "reports": reports}
@@ -110,7 +127,7 @@ def main(argv=None):
             order = ("baseline", "candidate") if i % 2 == 0 else ("candidate", "baseline")
             for key in order:
                 print(f"launch {i + 1}/{args.runs}: {key}", file=sys.stderr, flush=True)
-                report = launch(roots[key], args.repeats, args.poll_ms)
+                report = launch(roots[key], args.repeats, args.poll_ms, args.endpoint)
                 reports[key].append(report)
                 if report.get("complete") is not True:
                     raise ValueError("incomplete launch: " + key)

@@ -36,6 +36,19 @@ class ShellLatencyTests(unittest.TestCase):
                 self.assertEqual(report["failures"], ["missing runtime: qs"])
 
 
+    def test_common_route_loader_readiness_is_explicit(self):
+        output = io.StringIO()
+        with patch("shell_smoke.shutil.which", return_value=None), contextlib.redirect_stdout(output):
+            code = shell_smoke.main(["--latency-report", "--latency-common", "--latency-page-load",
+                                     "--require-runtime"])
+        report = json.loads(next(line[11:] for line in output.getvalue().splitlines()
+                                 if line.startswith("MM-LATENCY ")))
+        self.assertEqual(code, 1)
+        self.assertEqual(report["readinessEndpoint"], "pageLoadState")
+        self.assertTrue(report["commonRoutes"])
+        self.assertFalse(report["complete"])
+
+
 class ComparisonTests(unittest.TestCase):
     def report(self, ms):
         return {"schemaVersion": 2, "backend": "software", "compositor": "virtual-kwin",
@@ -52,6 +65,22 @@ class ComparisonTests(unittest.TestCase):
         self.assertEqual(result["metrics"]["startupIpc"]["p50Speedup"], 2)
         self.assertEqual(result["metrics"]["repeat.apps"]["p95Speedup"], 2)
         self.assertEqual(result["metrics"]["repeat.apps"]["baseline"]["samples"], [100, 200, 120, 240])
+
+    def test_p99_requires_100_samples_and_uses_nearest_rank(self):
+        self.assertIsNone(benchmark.tail_summary([1] * 99)["p99"])
+        self.assertEqual(benchmark.tail_summary(list(range(1, 101)))["p99"], 99)
+        old = [self.report(ms) for ms in range(101, 201)]
+        new = [self.report(ms / 2) for ms in range(101, 201)]
+        metrics = benchmark.compare(old, new, 100)["metrics"]
+        self.assertEqual(metrics["startupIpc"]["p99Speedup"], 2)
+        self.assertEqual(metrics["startupIpc"]["baseline"]["sampleCount"], 100)
+        short = benchmark.compare(old[:2], new[:2], 2)["metrics"]
+        self.assertIsNone(short["startupIpc"]["p99Speedup"])
+
+    def test_loader_readiness_can_be_compared_without_legacy_endpoint(self):
+        report = dict(self.report(100), readinessEndpoint="pageLoadState")
+        result = benchmark.compare([report] * 2, [report] * 2, 2)
+        self.assertEqual(result["metadata"]["readinessEndpoint"], "pageLoadState")
 
     def test_refuses_missing_or_mismatched_samples(self):
         for key, value in (("readinessEndpoint", "pageLoadState"), ("pollIntervalMs", 100),
