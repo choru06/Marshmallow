@@ -12,6 +12,10 @@ ColumnLayout {
     property var rows: null
     property string message: ""
     property string copyMessage: ""
+    property bool summaryCopied: false
+    readonly property bool summaryReady: requested && !request.running && !routing.busy && !connectivity.busy
+        && (rows !== null || routing.snapshot !== null || connectivity.snapshot !== null)
+    onSummaryReadyChanged: if (!summaryReady) summaryCopied = false
     spacing: 8
     Layout.fillWidth: true
 
@@ -82,6 +86,53 @@ ColumnLayout {
                     && entry.prefix === prefix))) return false;
         Quickshell.clipboardText = address;
         copyMessage = qsTr("IP 주소를 복사했습니다.");
+        return true;
+    }
+
+    function routeSummary(title, routes) {
+        if (routes === null) return qsTr("%1: 확인 불가").arg(title);
+        if (routes.length === 0) return qsTr("%1: 기본 경로 없음").arg(title);
+        const gateways = routes.filter(row => row.gateway !== null).length;
+        return qsTr("%1: 게이트웨이 %2개, 직접 연결 %3개").arg(title).arg(gateways).arg(routes.length - gateways);
+    }
+
+    // Construct the report from counts and fixed labels only. Never include
+    // addresses, user-assigned interface names, DNS values or bridge messages.
+    function buildSummary() {
+        if (!summaryReady) return "";
+        const lines = [qsTr("Marshmallow 네트워크 상태 요약 (주소 제외)")];
+        if (rows === null) {
+            lines.push(qsTr("활성 네트워크 장치: 확인 불가"));
+        } else {
+            lines.push(qsTr("활성 네트워크 장치: %1개").arg(rows.length));
+            for (let i = 0; i < rows.length; ++i) {
+                const row = rows[i];
+                const ipv4 = row.addresses.filter(entry => entry.family === 4).length;
+                const ipv6 = row.addresses.length - ipv4;
+                lines.push(qsTr("장치 %1 · %2 · IPv4 %3개 · IPv6 %4개")
+                    .arg(i + 1).arg(linkStateLabel(row.linkState)).arg(ipv4).arg(ipv6));
+            }
+        }
+        const routes = routing.snapshot;
+        lines.push(routeSummary(qsTr("IPv4 기본 경로"), routes === null ? null : routes.ipv4));
+        lines.push(routeSummary(qsTr("IPv6 기본 경로"), routes === null ? null : routes.ipv6));
+        lines.push(routes === null || routes.dns === null ? qsTr("시스템 DNS: 확인 불가")
+            : qsTr("시스템 DNS: %1개").arg(routes.dns.length));
+        const check = connectivity.snapshot;
+        if (check === null) {
+            lines.push(connectivity.message === "" ? qsTr("연결 검사: 미실행") : qsTr("연결 검사: 완료하지 못함"));
+        } else {
+            lines.push(connectivity.connectivityLabel(check.connectivity));
+            lines.push(connectivity.resolutionLabel(check.resolution));
+        }
+        return lines.join("\n");
+    }
+
+    function copySummary() {
+        const summary = buildSummary();
+        if (summary === "") return false;
+        Quickshell.clipboardText = summary;
+        summaryCopied = true;
         return true;
     }
 
@@ -199,5 +250,24 @@ ColumnLayout {
         objectName: "networkConnectivityCard"
         theme: card.theme
         requested: card.requested
+    }
+    ToolLabel {
+        theme: card.theme
+        text: qsTr("지원 요청에 필요한 상태와 개수만 복사합니다. IP 주소, DNS 주소, 장치 이름은 포함하지 않습니다.")
+    }
+    TouchButton {
+        objectName: "networkSummaryCopy"
+        theme: card.theme
+        Layout.fillWidth: true
+        plain: true
+        text: qsTr("상태 요약 복사")
+        enabled: card.summaryReady
+        disabledReason: qsTr("현재 네트워크 조회가 끝나면 사용할 수 있습니다.")
+        onClicked: card.copySummary()
+    }
+    ToolLabel {
+        theme: card.theme
+        visible: card.summaryCopied && card.summaryReady
+        text: qsTr("주소가 제외된 상태 요약을 복사했습니다.")
     }
 }
