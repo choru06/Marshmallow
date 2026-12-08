@@ -5,6 +5,7 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import "Format.js" as Format
 import "ListSync.js" as ListSync
+import "icons/Fluent.js" as Fluent
 
 // The control center and island can share one selected player. A standalone
 // card still works when its host cannot provide a MediaState.

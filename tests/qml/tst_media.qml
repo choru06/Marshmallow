@@ -901,6 +901,23 @@ Item {
             verify(!card.pickerOpen);
             verify(opener.activeFocus);
         }
+        function test_playback_mark_follows_observed_playback_and_yields_on_narrow_card() {
+            const mark = findChild(card, "mediaCardPlaybackMark");
+            verify(mark !== null);
+            tryCompare(mark, "visible", true);
+            const playingSource = mark.source.toString();
+            verify(playingSource.endsWith("/play.svg"));
+            first.playbackState = MprisPlaybackState.Paused;
+            tryVerify(() => mark.source.toString().endsWith("/pause.svg"));
+            compare(first.toggles, 0);
+            card.width = 232;
+            tryCompare(mark, "visible", false);
+            verify(findChild(card, "mediaCardStatus").text.startsWith("일시 정지"));
+            card.width = 360;
+            tryCompare(mark, "visible", true);
+            Mpris.players.values = [];
+            tryCompare(mark, "visible", false);
+        }
         function test_card_names_the_position_and_next_player() {
             Mpris.players.values = [first, second];
             const status = findChild(card, "mediaCardStatus");
