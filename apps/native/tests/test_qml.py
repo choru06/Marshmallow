@@ -627,7 +627,7 @@ class QmlTests(unittest.TestCase):
 
     def test_files_grid_thumbnails_only_visible_and_reset(self):
         import gzip
-        from PySide6.QtCore import QMetaObject
+        from PySide6.QtCore import QEventLoop, QMetaObject, QTimer
         from test_files_blend_compressed import zstd
         from test_files_blend_preview import fixture
         with tempfile.TemporaryDirectory() as tmp:
@@ -639,10 +639,13 @@ class QmlTests(unittest.TestCase):
             self.window.resize(640, 760)
 
             def until(predicate):
+                loop = QEventLoop()
                 for _ in range(200):
                     if predicate():
                         return
-                    QTest.qWait(20)
+                    # Let the Python thumbnail worker run while Qt pumps events.
+                    QTimer.singleShot(20, loop.quit)
+                    loop.exec()
                 self.assertTrue(predicate())
 
             until(lambda: not self.host.busy)
