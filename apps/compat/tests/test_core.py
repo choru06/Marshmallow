@@ -159,6 +159,16 @@ class CompatTests(unittest.TestCase):
                 self.assertEqual(main(["run", "python", str(path), "--profile-json", "null"]), 2)
             run.assert_not_called()
 
+    def test_cli_library_candidates_are_read_only(self):
+        output = io.StringIO()
+        with patch("apps.compat.elf_libraries.library_report", return_value={"status": "observed"}) as read, \
+                patch("apps.compat.__main__.execute") as run, contextlib.redirect_stdout(output):
+            self.assertEqual(main(["runtime", "check-libraries", "/tmp/app", "--sysroot", "/tmp/guest",
+                                   "--directory", "/opt/lib", "--directory", "/usr/local/lib"]), 0)
+            read.assert_called_once_with("/tmp/app", sysroot="/tmp/guest", directories=["/opt/lib", "/usr/local/lib"])
+            self.assertEqual(json.loads(output.getvalue())["status"], "observed")
+            run.assert_not_called()
+
     def test_cli_package_readiness_is_read_only(self):
         output = io.StringIO()
         with patch("apps.compat.package_readiness.readiness", return_value={"status": "unknown"}) as read, \
