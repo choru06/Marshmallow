@@ -27,7 +27,7 @@ use wayland_client::{
         wl_seat::{self, WlSeat},
         wl_shm::{self, WlShm},
         wl_shm_pool::WlShmPool,
-        wl_surface::WlSurface,
+        wl_surface::{self, WlSurface},
     },
     Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum,
 };
@@ -47,6 +47,10 @@ use wayland_protocols::{
             ext_session_lock_surface_v1::{self, ExtSessionLockSurfaceV1},
             ext_session_lock_v1::{self, ExtSessionLockV1},
         },
+    },
+    wp::keyboard_shortcuts_inhibit::zv1::client::{
+        zwp_keyboard_shortcuts_inhibit_manager_v1::ZwpKeyboardShortcutsInhibitManagerV1,
+        zwp_keyboard_shortcuts_inhibitor_v1::ZwpKeyboardShortcutsInhibitorV1,
     },
     xdg::shell::client::{
         xdg_surface::{self, XdgSurface},
@@ -69,6 +73,9 @@ mod membership_protocol {
 }
 use membership_protocol::marshmallow_window_workspace_manager_v1 as membership;
 
+#[path = "headless/shift_drag.rs"]
+mod shift_drag;
+
 const OUTPUT_SIZE: (i32, i32) = (1280, 800);
 const TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -83,6 +90,10 @@ struct Compositor {
 
 impl Compositor {
     fn start(extra_args: &[&str]) -> Self {
+        Self::start_with(extra_args, |_, _| {})
+    }
+
+    fn start_with(extra_args: &[&str], setup: impl FnOnce(&Path, &mut Command)) -> Self {
         let id = NEXT_ID.fetch_add(1, Ordering::SeqCst);
         let runtime_dir =
             std::env::temp_dir().join(format!("mm-compositor-test-{}-{id}", std::process::id()));
@@ -90,28 +101,34 @@ impl Compositor {
         fs::create_dir_all(&runtime_dir).expect("create runtime dir");
         fs::set_permissions(&runtime_dir, fs::Permissions::from_mode(0o700)).expect("chmod runtime dir");
         let size = format!("{}x{}", OUTPUT_SIZE.0, OUTPUT_SIZE.1);
-        let child = Command::new(env!("CARGO_BIN_EXE_marshmallow-compositor"))
+        let binary = std::env::var_os("MARSHMALLOW_TEST_COMPOSITOR")
+            .unwrap_or_else(|| env!("CARGO_BIN_EXE_marshmallow-compositor").into());
+        let mut command = Command::new(binary);
+        command
             .args(["--backend", "headless", "--socket", "wayland-test", "--size", &size])
             .args(["--no-autostart", "--config", "/nonexistent/compositor.toml"])
             .args(["--exit-after", "60"])
             .args(extra_args)
             .env("XDG_RUNTIME_DIR", &runtime_dir)
             .env_remove("WAYLAND_DISPLAY")
+            .env_remove("WAYLAND_SOCKET")
             .env("RUST_LOG", "warn")
-            .stdin(Stdio::null())
-            .spawn()
-            .expect("start compositor");
-        let socket = runtime_dir.join("wayland-test");
+            .stdin(Stdio::null());
+        setup(&runtime_dir, &mut command);
+        let mut compositor = Self {
+            child: command.spawn().expect("start compositor"),
+            socket: runtime_dir.join("wayland-test"),
+            runtime_dir,
+        };
         let deadline = Instant::now() + TIMEOUT;
-        while !socket.exists() {
+        while !compositor.socket.exists() {
+            if let Some(status) = compositor.child.try_wait().expect("check compositor startup") {
+                panic!("compositor exited before opening Wayland socket: {status}");
+            }
             assert!(Instant::now() < deadline, "compositor socket did not appear");
             thread::sleep(Duration::from_millis(20));
         }
-        Self {
-            child,
-            runtime_dir,
-            socket,
-        }
+        compositor
     }
 
     fn connect(&self) -> (Connection, EventQueue<Client>, Client) {
@@ -133,7 +150,8 @@ impl Compositor {
     fn wait(mut self) {
         let deadline = Instant::now() + TIMEOUT;
         loop {
-            if let Ok(Some(_)) = self.child.try_wait() {
+            if let Some(status) = self.child.try_wait().expect("poll compositor") {
+                assert!(status.success(), "compositor exited with {status}");
                 return;
             }
             assert!(Instant::now() < deadline, "compositor did not exit");
@@ -157,6 +175,7 @@ struct Client {
     shm: Option<WlShm>,
     seat: Option<WlSeat>,
     keyboard: Option<WlKeyboard>,
+    shortcuts_inhibit_manager: Option<ZwpKeyboardShortcutsInhibitManagerV1>,
     wm_base: Option<XdgWmBase>,
     layer_shell: Option<ZwlrLayerShellV1>,
     lock_manager: Option<ExtSessionLockManagerV1>,
@@ -174,6 +193,7 @@ struct Client {
     membership_can_move: bool,
 
     keyboard_focus: Option<WlSurface>,
+    output_enters: Vec<WlSurface>,
     /// Last xdg_surface configure serial not yet acknowledged.
     xdg_configure: Option<(XdgSurface, u32)>,
     toplevel_size: Option<(i32, i32)>,
@@ -184,6 +204,9 @@ struct Client {
     foreign_titles: Vec<String>,
     pending_title: Option<String>,
 }
+
+delegate_noop!(Client: ignore ZwpKeyboardShortcutsInhibitManagerV1);
+delegate_noop!(Client: ignore ZwpKeyboardShortcutsInhibitorV1);
 
 impl Client {
     fn global<T: Clone>(value: &Option<T>, name: &str) -> T {
@@ -232,6 +255,9 @@ impl Dispatch<WlRegistry, ()> for Client {
         };
         match interface.as_str() {
             "wl_compositor" => state.compositor = Some(registry.bind(name, version.min(6), qh, ())),
+            "zwp_keyboard_shortcuts_inhibit_manager_v1" => {
+                state.shortcuts_inhibit_manager = Some(registry.bind(name, 1, qh, ()));
+            }
             "wl_shm" => state.shm = Some(registry.bind(name, 1, qh, ())),
             "wl_seat" => state.seat = Some(registry.bind(name, version.min(7), qh, ())),
             "xdg_wm_base" => state.wm_base = Some(registry.bind(name, version.min(5), qh, ())),
@@ -401,7 +427,14 @@ impl Dispatch<workspace_group::ExtWorkspaceGroupHandleV1, ()> for Client {
 }
 
 delegate_noop!(Client: ignore WlCompositor);
-delegate_noop!(Client: ignore WlSurface);
+impl Dispatch<WlSurface, ()> for Client {
+    fn event(state: &mut Self, surface: &WlSurface, event: wl_surface::Event,
+             _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        if matches!(event, wl_surface::Event::Enter { .. }) {
+            state.output_enters.push(surface.clone());
+        }
+    }
+}
 delegate_noop!(Client: ignore WlShm);
 delegate_noop!(Client: ignore WlShmPool);
 delegate_noop!(Client: ignore WlBuffer);
@@ -462,15 +495,17 @@ fn create_toplevel(client: &Client, qh: &QueueHandle<Client>, title: &str) -> To
 
 /// Initial commit, ack of the first configure, then a buffer: the window maps.
 fn map_toplevel(queue: &mut EventQueue<Client>, client: &mut Client, window: &Toplevel, size: (i32, i32), argb: u32) {
-    let qh = queue.handle();
     client.xdg_configure = None;
     window.surface.commit();
     wait_until(queue, client, "initial xdg configure", |c| c.xdg_configure.is_some());
-    if let Some((xdg_surface, serial)) = client.xdg_configure.take() {
-        assert_eq!(xdg_surface, window.xdg_surface);
-        xdg_surface.ack_configure(serial);
-    }
-    let buffer = client.buffer(&qh, size.0, size.1, argb);
+    commit_toplevel_buffer(client, &queue.handle(), window, size, argb);
+}
+
+fn commit_toplevel_buffer(client: &mut Client, qh: &QueueHandle<Client>, window: &Toplevel, size: (i32, i32), argb: u32) {
+    let (xdg_surface, serial) = client.xdg_configure.take().expect("xdg configure");
+    assert_eq!(xdg_surface, window.xdg_surface);
+    xdg_surface.ack_configure(serial);
+    let buffer = client.buffer(qh, size.0, size.1, argb);
     window.surface.attach(Some(&buffer), 0, 0);
     window.surface.damage_buffer(0, 0, size.0, size.1);
     window.surface.commit();
@@ -526,6 +561,72 @@ fn membership_opt_in_move_rejects_stale_source_and_preserves_window_identity() {
     manager.move_window(id.clone(),2,1);
     wait_until(&mut queue,&mut client,"return",|c| c.membership_rows.get(&id)==Some(&1));
     assert_eq!(client.membership_rows[&second_id],1);
+}
+
+#[test]
+fn app_workspace_rules_route_new_windows_without_stealing_focus() {
+    let config = std::env::temp_dir().join(format!("mm-app-workspace-{}-{}", std::process::id(), NEXT_ID.fetch_add(1, Ordering::SeqCst)));
+    fs::write(&config, r#"
+        [app_workspaces]
+        blender = 3
+        editor = 2
+        [snap_zones]
+        main = [0, 0, 7000, 10000]
+        [[binding]]
+        keys = "Super+Alt+1"
+        action = "snap-zone-main"
+    "#).expect("write shared workspace and snap rules");
+    let compositor = Compositor::start(&["--config", config.to_str().unwrap()]);
+    let (_connection, mut queue, mut client) = compositor.connect();
+    let _ = fs::remove_file(config);
+    let qh = queue.handle();
+
+    let current = create_toplevel(&client, &qh, "current");
+    current.toplevel.set_app_id("Blender".into()); // Case differs from the rule.
+    map_toplevel(&mut queue, &mut client, &current, (300,200), 0xff_ff_00_00);
+    wait_until(&mut queue, &mut client, "initial focus and output enter", |c| {
+        c.keyboard_focus.as_ref() == Some(&current.surface)
+            && c.membership_rows.len() == 1
+            && c.output_enters.contains(&current.surface)
+    });
+    let current_id = client.membership_rows.keys().next().unwrap().clone();
+
+    let routed = create_toplevel(&client, &qh, "Blender");
+    routed.toplevel.set_app_id("blender".into());
+    map_toplevel(&mut queue, &mut client, &routed, (300,200), 0xff_00_ff_00);
+    wait_until(&mut queue, &mut client, "routed workspace", |c| c.membership_rows.len()==2);
+    let routed_id = client.membership_rows.keys().find(|id| *id != &current_id).unwrap().clone();
+    assert_eq!(client.membership_rows[&routed_id],3);
+    assert_eq!(client.workspace_committed, ["marshmallow:1"]);
+    assert_eq!(client.keyboard_focus.as_ref(),Some(&current.surface));
+    assert!(!client.membership_can_move);
+
+    let dialog = create_toplevel(&client, &qh, "dialog");
+    dialog.toplevel.set_parent(Some(&routed.toplevel));
+    dialog.toplevel.set_app_id("editor".into());
+    map_toplevel(&mut queue, &mut client, &dialog, (200,100), 0xff_00_00_ff);
+    wait_until(&mut queue, &mut client, "dialog membership", |c| c.membership_rows.len()==3);
+    let dialog_id = client.membership_rows.keys().find(|id| *id != &current_id && *id != &routed_id).unwrap().clone();
+    assert_eq!(client.membership_rows[&dialog_id],3);
+    assert_eq!(client.keyboard_focus.as_ref(),Some(&current.surface));
+
+    // The app ID is a placement hint, not a live relocation rule.
+    routed.toplevel.set_app_id("editor".into());
+    queue.roundtrip(&mut client).expect("app ID change");
+    assert_eq!(client.membership_rows[&routed_id], 3);
+    assert!(!client.output_enters.contains(&routed.surface), "routed window entered before activation");
+    assert!(!client.output_enters.contains(&dialog.surface), "dialog entered before activation");
+
+    let manager = Client::global(&client.workspace_manager,"ext_workspace_manager_v1");
+    let key = *client.workspace_ids.iter().find(|(_, id)| id.as_str()=="marshmallow:3").unwrap().0;
+    client.workspace_handles.get(&key).unwrap().activate();
+    manager.commit();
+    wait_until(&mut queue, &mut client, "routed windows enter the active output", |c| {
+        c.workspace_committed == ["marshmallow:3"]
+            && c.keyboard_focus.as_ref() == Some(&dialog.surface)
+            && c.output_enters.contains(&routed.surface)
+            && c.output_enters.contains(&dialog.surface)
+    });
 }
 
 #[test]
@@ -649,7 +750,9 @@ fn minimized_window_stays_hidden_after_fullscreen_request() {
     let path = dir.join("shot.png");
     let _ = fs::remove_file(&path);
     let path_arg = path.to_string_lossy().into_owned();
-    let compositor = Compositor::start(&["--screenshot", &path_arg, "--screenshot-after", "4"]);
+    let compositor = Compositor::start(&[
+        "--screenshot", &path_arg, "--screenshot-after", "4", "--exit-after", "4.1",
+    ]);
     let (_connection, mut queue, mut client) = compositor.connect();
     let qh = queue.handle();
 
@@ -684,14 +787,9 @@ fn minimized_window_stays_hidden_after_fullscreen_request() {
     assert_eq!(client.keyboard_focus.as_ref(), Some(&window.surface));
     assert!(!path.exists(), "screenshot must be captured after hidden commit");
 
-    let deadline = Instant::now() + TIMEOUT;
-    while !path.exists() {
-        assert!(Instant::now() < deadline, "screenshot was not written");
-        queue.roundtrip(&mut client).expect("roundtrip");
-        thread::sleep(Duration::from_millis(50));
-    }
-    thread::sleep(Duration::from_millis(200));
-    drop(compositor);
+    // The encoder writes directly to the final path in the event loop.
+    // A clean exit after the capture timer also waits for encoding to finish.
+    compositor.wait();
     let image = read_png(&path);
     assert_eq!(image.pixel(image.width / 2, image.height / 2), [0, 255, 0, 255]);
     assert_ne!(image.pixel(50, 100), [255, 0, 0, 255], "hidden window must not be mapped");
@@ -705,7 +803,9 @@ fn screenshot_shows_window_contents() {
     let path = dir.join("shot.png");
     let _ = fs::remove_file(&path);
     let path_arg = path.to_string_lossy().into_owned();
-    let compositor = Compositor::start(&["--screenshot", &path_arg, "--screenshot-after", "1.5"]);
+    let compositor = Compositor::start(&[
+        "--screenshot", &path_arg, "--screenshot-after", "1.5", "--exit-after", "1.6",
+    ]);
     let (_connection, mut queue, mut client) = compositor.connect();
     let qh = queue.handle();
 
@@ -714,14 +814,9 @@ fn screenshot_shows_window_contents() {
     map_toplevel(&mut queue, &mut client, &window, (400, 300), 0xff_ff_00_00);
     queue.roundtrip(&mut client).expect("roundtrip");
 
-    let deadline = Instant::now() + TIMEOUT;
-    while !path.exists() {
-        assert!(Instant::now() < deadline, "screenshot was not written");
-        queue.roundtrip(&mut client).expect("roundtrip");
-        thread::sleep(Duration::from_millis(50));
-    }
-    thread::sleep(Duration::from_millis(200));
-    drop(compositor);
+    // The encoder writes directly to the final path in the event loop.
+    // A clean exit after the capture timer also waits for encoding to finish.
+    compositor.wait();
 
     let image = read_png(&path);
     assert_eq!((image.width, image.height), (OUTPUT_SIZE.0 as u32, OUTPUT_SIZE.1 as u32));

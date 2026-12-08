@@ -176,17 +176,21 @@ function dayRelation(parts, baseParts) {
 
 // "14:30", "1430", "9", "9:5", "오후 2:30", "pm 2" -> minutes after midnight.
 function parseTime(text) {
-    let s = String(text === undefined || text === null ? "" : text).trim().toLowerCase();
+    let s = String(text === undefined || text === null ? "" : text).normalize("NFKC").trim().toLowerCase();
     if (!s) return null;
+    // Exact names avoid ambiguous combinations such as "오전 정오".
+    if (s === "정오" || s === "noon") return 720;
+    if (s === "자정" || s === "midnight") return 0;
     let meridiem = "";
-    const marker = /^(오전|오후|am|pm)\s*|\s*(오전|오후|am|pm)$/.exec(s);
+    const marker = /^(오전|오후|am|pm|a\.m\.|p\.m\.)\s*|\s*(오전|오후|am|pm|a\.m\.|p\.m\.)$/.exec(s);
     if (marker) {
-        meridiem = marker[1] || marker[2];
+        meridiem = (marker[1] || marker[2]).replace(/\./g, "");
         s = s.replace(marker[0], "").trim();
     }
     let hour, minute;
     let m = /^(\d{1,2})\s*[:.시]\s*(\d{1,2})\s*분?$/.exec(s);
     if (m) { hour = +m[1]; minute = +m[2]; }
+    else if ((m = /^(\d{1,2})\s*시\s*반$/.exec(s))) { hour = +m[1]; minute = 30; }
     else if ((m = /^(\d{1,2})\s*시?$/.exec(s))) { hour = +m[1]; minute = 0; }
     else if ((m = /^(\d{1,2})(\d{2})$/.exec(s))) { hour = +m[1]; minute = +m[2]; }
     else return null;

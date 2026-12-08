@@ -63,9 +63,15 @@ Item {
 
     // Weather: the same choices as the weather settings page.
     readonly property var weatherData: weather && weather.dataValid ? weather.data : null
-    property int hour: new Date().getHours()
-    readonly property bool isDay: weatherData && weatherData.isDay !== undefined ? weatherData.isDay === true
-        : theme && theme.isDay !== undefined ? theme.isDay === true : hour >= 6 && hour < 19
+    property int localMinute: minuteOfDay(new Date())
+    function minuteOfDay(date) { return date.getHours() * 60 + date.getMinutes(); }
+    readonly property int hour: Math.floor(localMinute / 60)
+    readonly property var observedDay: weatherData && typeof weatherData.isDay === "boolean" ? weatherData.isDay
+        : theme && typeof theme.isDay === "boolean" ? theme.isDay : undefined
+    readonly property real daylight: WeatherLogic.daylightForMinute(localMinute, observedDay)
+    readonly property bool isDay: daylight >= 0.5
+    readonly property string lightLabel: daylight === 0 ? "밤" : daylight === 1 ? "낮"
+        : localMinute < 720 ? "새벽빛" : "노을빛"
     readonly property string weatherScene: WeatherLogic.resolveScene(theme ? theme.weatherSceneMode || "live" : "live", weatherData)
 
     // Palette roles. Each Config flavour, custom colours and the dark palettes
@@ -118,11 +124,12 @@ Item {
 
     Shell.MotionStyle { id: ambientMotion; theme: root.theme; channel: "ambient" }
     Timer {
+        objectName: "nativeWallpaperLightClock"
         interval: 5 * 60 * 1000
         repeat: true
         running: root.active && root.effectiveMode === "weather"
         triggeredOnStart: true
-        onTriggered: root.hour = new Date().getHours()
+        onTriggered: root.localMinute = root.minuteOfDay(new Date())
     }
 
     // ---- theme artwork -------------------------------------------------
@@ -278,7 +285,9 @@ Item {
             objectName: "nativeWallpaperWeather"
             scene: root.weatherScene
             isDay: root.isDay
-            animated: !!root.theme && root.theme.weatherAnimations !== false && root.animationsEnabled
+            daylight: root.daylight
+            animated: !!root.theme && root.theme.weatherAnimations !== false
+                && root.animationsEnabled && ambientMotion.ambient
             reducedMotion: root.reducedMotion
             active: root.active && weatherLoader.visible
             intensity: root.theme && root.theme.weatherIntensity !== undefined ? root.theme.weatherIntensity / 100 : 0.6

@@ -127,8 +127,9 @@ def search_directory_fd(root_fd, chain):
 def scan_folder(value, terms, extension, budget):
     # Reuse recent-file relevance and Korean initial matching. A relative
     # path deliberately excludes the selected root and its ancestors.
-    from recent_files import search_rank
+    from recent_files import initial_query, search_rank
     phrase = ' '.join(terms)
+    allow_initials = any(initial_query(term) for term in terms)
     matches = []
     scanned, skipped, limited = 0, 0, False
     with scope_fd(value) as (root, root_fd, device):
@@ -159,11 +160,13 @@ def scan_folder(value, terms, extension, budget):
                                 continue
                             if not is_dir and not stat.S_ISREG(info.st_mode):
                                 continue
-                            name = unicodedata.normalize('NFKC', entry.name).casefold()
-                            suffix = unicodedata.normalize('NFKC', target.suffix).casefold()
-                            if extension is None or (not is_dir and suffix == extension):
-                                rank = search_rank(target.relative_to(root), terms, phrase) if terms else 0
+                            if extension is None or (not is_dir and
+                                    unicodedata.normalize('NFKC', target.suffix).casefold() == extension):
+                                rank = search_rank(target.relative_to(root), terms, phrase,
+                                                   allow_initials=allow_initials) if terms else 0
                                 if rank is not None:
+                                    # Only actual candidates need the display ordering key.
+                                    name = unicodedata.normalize('NFKC', entry.name).casefold()
                                     matches.append((rank, name, str(target), 'folder' if is_dir else 'file'))
                             if is_dir:
                                 if len(chain) >= SEARCH_DEPTH:
@@ -257,6 +260,12 @@ def resolve_result(value, path, kind):
             os.close(fd)
 
 
+def copy_result(value, path, kind):
+    # Revalidate the selected object without opening or reading its contents.
+    resolve_result(value, path, kind)
+    return {'path': path, 'kind': kind}
+
+
 def preview_result(value, path):
     # Only a single explicitly selected scoped file is decoded. Reuse the
     # existing recent-file decoders, not the recent-history membership check.
@@ -325,6 +334,8 @@ def preview_result(value, path):
 
 
 def main(args):
+    if len(args) == 4 and args[0] == 'copy-result':
+        return copy_result(args[1], args[2], args[3])
     if len(args) == 3 and args[0] == 'preview-result':
         return preview_result(args[1], args[2])
     if len(args) >= 3 and args[0] == 'search-all':

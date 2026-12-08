@@ -153,3 +153,18 @@ test("copied times carry full dates and offsets even when only the destination r
     const explicit = clock.rows(["seoul"], "seoul", Date.UTC(2026,11,31,15,30), true);
     assert.equal(clock.summary(explicit), "서울 2027년 1월 1일 (금) 00:30 (기준) · UTC+9");
 });
+
+test("time input accepts common Korean phrases, full-width input and dotted meridiem", () => {
+    for (const [text, minutes] of Object.entries({
+        "오후 2시 반":870, "오전 2시반":150, "14시 반":870,
+        "정오":720, "자정":0, "noon":720, " MIDNIGHT ":0,
+        "１４：３０":870, "오후 ２시 반":870, "２：３０ ＰＭ":870,
+        "2:30 p.m.":870, "a.m. 12:30":30, "P.M. 12":720
+    })) assert.equal(clock.parseTime(text), minutes, text);
+    for (const text of ["오후 13시 반","24시 반","오전 0시 반","오전 정오",
+                        "정오 pm","오전 오후 2시 반","2:30 p.m. am","2반","2시 반분","14시 반 30분"])
+        assert.equal(clock.parseTime(text),null,text);
+    const converted = clock.toUtc("seoul",2026,12,6,clock.parseTime("오후 2시 반"));
+    assert.equal(clock.localParts("newyork",converted.utcMs).hour,0);
+    assert.equal(clock.localParts("newyork",converted.utcMs).minute,30);
+});
