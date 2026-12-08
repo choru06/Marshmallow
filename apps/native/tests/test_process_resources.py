@@ -175,7 +175,7 @@ class SamplerTests(unittest.TestCase):
         self.scans = self.enterContext(patch.object(resources, '_read_snapshot', side_effect=lambda **kw: self.snapshots.pop(0)))
         self.cpu = self.enterContext(patch.object(resources, 'read_cpu_rows', side_effect=lambda: {'cpu': self.counters.pop(0)}))
         self.sleep = self.enterContext(patch.object(resources.time, 'sleep', side_effect=self.advance))
-        self.enterContext(patch.object(resources.time, 'monotonic', side_effect=lambda: self.clock))
+        self.enterContext(patch.object(resources.time, 'clock_gettime', side_effect=lambda _: self.clock))
         self.enterContext(patch.object(resources.os, 'sysconf', return_value=100))
         self.enterContext(patch.object(resources, '_resource_values', side_effect=lambda cpu, *a, **kw: {'cpuPercent': cpu, 'memory': None, 'gpu': {'devices': []}}))
         self.sampler = resources.ProcessResourceSampler()
@@ -219,6 +219,22 @@ class SamplerTests(unittest.TestCase):
             self.assertEqual(result['resources']['cpuPercent'], 50.)
         self.assertEqual(self.scans.call_count, 6)
         self.assertEqual(self.sleep.call_count, 3)
+
+    def test_suspend_expires_warm_baseline_and_inserts_history_gap(self):
+        first = self.initial()
+        # BOOTTIME advances through suspend even if the active-time clock does not.
+        self.advance(60)
+        start = round(self.clock * 1e9)
+        self.snapshots.extend([observation(start, 200), observation(start + 350_000_000, 235)])
+        self.counters.extend([counters(200, 200), counters(235, 235)])
+        with patch.object(resources.time, 'monotonic', return_value=1.35):
+            result = self.sampler()
+        self.assertEqual(self.scans.call_count, 4)
+        self.assertEqual(self.sleep.call_count, 2)
+        self.assertEqual(result['rows'][0]['cpuPercent'], 100.)
+        history = resources.append_history([], first['resources'], first['resourceStamp'])
+        history = resources.append_history(history, result['resources'], result['resourceStamp'])
+        self.assertIsNone(history[-2]['cpu'])
 
     def test_pid_reuse_and_unknown_cpu_are_not_fabricated(self):
         self.initial()
@@ -287,7 +303,7 @@ class ColdGpuSamplerTests(unittest.TestCase):
         self.sampler = resources.ProcessResourceSampler()
         self.scans = self.enterContext(patch.object(resources, '_read_snapshot', side_effect=self.scan))
         self.enterContext(patch.object(resources, 'read_cpu_rows', side_effect=lambda: {'cpu': counters(int(self.clock*100), int(self.clock*100))}))
-        self.enterContext(patch.object(resources.time, 'monotonic', side_effect=lambda: self.clock))
+        self.enterContext(patch.object(resources.time, 'clock_gettime', side_effect=lambda _: self.clock))
         self.sleep = self.enterContext(patch.object(resources.time, 'sleep', side_effect=self.advance))
         self.enterContext(patch.object(resources.os, 'sysconf', return_value=100))
         self.enterContext(patch.object(resources, '_read', return_value='MemTotal: 1024 kB\nMemAvailable: 512 kB\n'))

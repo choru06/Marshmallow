@@ -1,6 +1,5 @@
 """Process manager Qt host; scans on a worker, explicit one-shot stop requests."""
 import os
-import time
 from concurrent.futures import ThreadPoolExecutor
 
 from PySide6.QtCore import Property, Signal, Slot, QTimer
@@ -9,7 +8,7 @@ from .host import AppHost
 from .processes import select_processes, MAX_ROWS
 from .process_stop import StopRequest, LEASE_SECONDS
 from .process_view import project_rows, project_selection
-from .process_resources import ProcessResourceSampler, append_history
+from .process_resources import ProcessResourceSampler, append_history, resource_clock
 from .process_io import IoSampler
 from .process_tree import tree_rows, identity_key, current_collapses
 from .process_drm import sample_client_gpu
@@ -337,7 +336,7 @@ class ProcessHost(AppHost):
             self._rows = result["rows"]
             self._resources = result.get("resources", {})
             self._resource_history = append_history(self._resource_history, self._resources,
-                                                    result.get("resourceStamp", time.monotonic()))
+                                                    result.get("resourceStamp", resource_clock()))
             self.resourcesChanged.emit()
             self._identities = result.get("identities", {})
             self._collapsed = current_collapses(self._collapsed, self._identities)
@@ -348,7 +347,7 @@ class ProcessHost(AppHost):
         except (OSError, ValueError, RuntimeError):
             self._rows = []
             self._resources = {}
-            self._resource_history = append_history(self._resource_history, {}, time.monotonic())
+            self._resource_history = append_history(self._resource_history, {}, resource_clock())
             self.resourcesChanged.emit()
             self._identities = {}
             self._collapsed.clear()
