@@ -60,6 +60,9 @@ Item {
             button.enabled = true;
             button.visible = true;
             row.current = false;
+            segmented.width = 400;
+            segmented.visible = true;
+            segmented.LayoutMirroring.enabled = false;
             segmented.current = "a";
             level.level = 20;
             mouseMove(root, root.width - 1, root.height - 1);
@@ -318,6 +321,102 @@ Item {
             compare(button.mapToItem(root, 0, 0), origin);
         }
 
+        function test_contact_rim_mirrors_mouse_and_keeps_the_fixed_hit_area() {
+            theme.applyOptions(theme.normalized({material:"milk", animationsEnabled:true,
+                reducedMotion:false, motionStrength:1, motionDistance:12, graphicsQuality:"balanced",
+                glossStrength:60, textureStrength:45}));
+            settleSettings();
+            const face = button.background;
+            const side = part(face,"pressContactRim");
+            const pull = part(face,"pressPointerPull");
+            const origin = button.mapToItem(root,0,0);
+            compare(side.visible,false);
+            root.mouseHeld = true;
+            mousePress(button,12,36);
+            tryVerify(() => face.rimPress > 0.9 && side.visible);
+            verify(face.rimPose.leftShade > 0 && face.rimPose.rightLight > 0);
+            compare(face.rimPose.leftLight,0);
+            compare(face.rimPose.rightShade,0);
+            verify(side.edgeFraction * side.width <= 6.001);
+            mouseMove(button,165,36,20);
+            compare(pull.contactPosition.x,12/180);
+            verify(face.rimPose.leftShade > 0, "lighting stays anchored through a pull");
+            releaseButton(165,36);
+            root.mouseHeld = true;
+            mousePress(button,168,36);
+            tryVerify(() => face.rimPress > 0.9 && face.rimPose.rightShade > 0);
+            verify(face.rimPose.leftLight > 0 && face.rimPose.leftShade === 0);
+            compare(button.mapToItem(root,0,0),origin);
+            compare(button.width,180);
+            compare(button.height,72);
+            theme.setOption("reduceTransparency",true);
+            settleSettings();
+            compare(side.visible,false);
+            releaseButton(168,36);
+            compare(clicks.count,2);
+            theme.setOption("reduceTransparency",false);
+            settleSettings();
+            mouseMove(root,root.width-1,root.height-1);
+            tryVerify(() => face.rimPress === 0 && !side.visible);
+        }
+
+        function test_canceled_contact_drops_directional_rim() {
+            longRelease();
+            const face = button.background;
+            const pull = part(face, "pressPointerPull");
+            const side = part(face, "pressContactRim");
+            root.mouseHeld = true;
+            mousePress(button, 12, 36);
+            tryVerify(() => face.rimPose.leftShade > 0.02 && side.visible);
+            verify(pull.holding);
+            button.enabled = false;
+            tryCompare(pull, "holding", false);
+            compare(pull.tracking, false);
+            compare(face.rimPress, 0);
+            compare(side.visible, false);
+            releaseButton(12, 36);
+            compare(clicks.count, 0);
+
+            button.enabled = true;
+            mouseMove(button, 168, 36);
+            tryVerify(() => face.rimLift > 0.01);
+            compare(side.visible, false);
+            root.mouseHeld = true;
+            mousePress(button, 168, 36);
+            tryVerify(() => face.rimPose.rightShade > 0.02 && side.visible);
+            compare(face.rimPose.leftShade, 0);
+            releaseButton(168, 36);
+            compare(clicks.count, 1);
+        }
+
+        function test_contact_rim_touch_and_keyboard_policy() {
+            theme.applyOptions(theme.normalized({material:"milk", animationsEnabled:true,
+                reducedMotion:false, motionStrength:1, motionDistance:12, graphicsQuality:"balanced",
+                glossStrength:60, textureStrength:45}));
+            settleSettings();
+            const face = button.background;
+            const side = part(face,"pressContactRim");
+            root.touchHeld = true;
+            touchEvent(button).press(0,button,165,60).commit();
+            tryVerify(() => face.rimPress > 0.9 && side.visible);
+            verify(face.rimPose.rightShade > 0);
+            verify(face.rimPose.topLight > 0, "bottom contact reverses part of the vertical rim");
+            theme.setOption("reducedMotion",true);
+            settleSettings();
+            compare(side.visible,false);
+            compare(face.rimPress,0);
+            touchEvent(button).release(0,button,165,60).commit();
+            root.touchHeld = false;
+            theme.setOption("reducedMotion",false);
+            settleSettings();
+            button.forceActiveFocus(Qt.TabFocusReason);
+            keyPress(Qt.Key_Space);
+            tryVerify(() => button.down);
+            compare(side.visible,false);
+            keyRelease(Qt.Key_Space);
+            compare(clicks.count,2);
+        }
+
         function test_opt_in_ripple_uses_contact_and_stops_on_accessibility_change() {
             theme.setMotionOption("pressRipple", 1);
             theme.setMotionOption("speed", 0.5);
@@ -453,6 +552,33 @@ Item {
             verify(face.x + knob.x + face.width <= track.width - 2);
             row.LayoutMirroring.enabled = false;
             tryCompare(row, "mirrored", false);
+        }
+
+        function test_segment_pose_resizes_and_reverses_without_second_clock() {
+            longRelease();
+            const indicator = part(segmented, "segmentedIndicator");
+            segmented.current = "c";
+            tryVerify(() => segmented.paintedIndex > 0.05 && segmented.paintedIndex < 1.95);
+            const index = segmented.paintedIndex;
+            segmented.width = 300;
+            fuzzyCompare(indicator.x, Math.max(0, Math.min(2,index))*100+4, 0.01);
+            fuzzyCompare(indicator.pose.scaleX * indicator.pose.scaleY, 1, 0.0001);
+            segmented.current = "a";
+            fuzzyCompare(segmented.paintedIndex, index, 0.001);
+            segmented.visible = false;
+            compare(segmented.paintedIndex, 0);
+            wait(100);
+            compare(segmented.paintedIndex, 0);
+            segmented.visible = true;
+            theme.setOption("reducedMotion", true);
+            settleSettings();
+            segmented.current = "c";
+            segmented.LayoutMirroring.childrenInherit = true;
+            segmented.LayoutMirroring.enabled = true;
+            tryCompare(indicator, "mirrored", true);
+            fuzzyCompare(indicator.x, 4, 0.01);
+            fuzzyCompare(indicator.pose.scaleX, 1, 0.0001);
+            segmented.LayoutMirroring.enabled = false;
         }
         function test_selection_animations_finish_on_recipe_and_accessibility_changes() {
             longRelease();

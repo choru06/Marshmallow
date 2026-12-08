@@ -7,7 +7,10 @@
 
 use smithay::{
     delegate_session_lock,
+    desktop::PopupUngrabStrategy,
+    input::pointer::CursorImageStatus,
     reexports::wayland_server::protocol::{wl_output::WlOutput, wl_surface::WlSurface},
+    utils::SERIAL_COUNTER,
     wayland::session_lock::{
         LockSurface, SessionLockHandler, SessionLockManagerState, SessionLocker,
     },
@@ -24,16 +27,13 @@ impl SessionLockHandler for State {
     fn lock(&mut self, confirmation: SessionLocker) {
         info!("session lock requested");
         self.invalidate_activation_tokens();
-        self.cancel_touch_stream();
         // `locked` is sent by `render_frame` once a locked frame is shown.
         self.clear_drag_snap();
         self.clear_snap_assist();
         self.lock = LockState::Pending(confirmation);
         self.lock_surface = None;
-        // Reset old desktop cursor content before the first locked frame.
-        self.cursor_status = smithay::input::pointer::CursorImageStatus::default_named();
-        self.backend.update_cursor(&self.cursor_status);
         self.close_overview();
+        self.cancel_session_input();
         self.needs_redraw = true;
         self.update_focus();
         self.refresh_workspace_pointer();
@@ -42,9 +42,9 @@ impl SessionLockHandler for State {
     fn unlock(&mut self) {
         info!("session unlocked");
         self.invalidate_activation_tokens();
-        self.cancel_touch_stream();
         self.lock = LockState::Unlocked;
         self.lock_surface = None;
+        self.cancel_session_input();
         self.needs_redraw = true;
         self.update_focus();
         self.refresh_workspace_pointer();
@@ -61,6 +61,30 @@ impl SessionLockHandler for State {
 delegate_session_lock!(State);
 
 impl State {
+    pub(super) fn cancel_session_input(&mut self) {
+        let serial = SERIAL_COUNTER.next_serial();
+        if let Some(mut grab) = self.popup_grab.take() {
+            grab.ungrab(PopupUngrabStrategy::All);
+        }
+        // A popup pointer grab's unset hook can restore its parent keyboard
+        // focus. Release the keyboard grab first so the hook cannot do that.
+        if let Some(keyboard) = self.seat.get_keyboard() {
+            if keyboard.is_grabbed() {
+                keyboard.unset_grab(self);
+            }
+            // The actual keyboard focus may differ from the cached WM focus.
+            keyboard.set_focus(self, None, serial);
+        }
+        if let Some(start) = self.seat.get_pointer().and_then(|pointer| pointer.grab_start_data()) {
+            let time = std::time::Duration::from(self.clock.now()).as_millis() as u32;
+            self.drain_pointer_grab(start, serial, time);
+        }
+        self.cancel_touch_stream();
+        self.dnd_icon = None;
+        self.cursor_status = CursorImageStatus::default_named();
+        self.backend.update_cursor(&self.cursor_status);
+    }
+
     pub fn configure_lock_surface(&self, surface: &LockSurface) {
         let size = self.output_geometry().size;
         surface.with_pending_state(|state| {
@@ -73,3 +97,6 @@ impl State {
         self.lock_surface.as_ref().map(LockSurface::wl_surface)
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -55,6 +55,8 @@ use wayland_protocols::{
         zwp_keyboard_shortcuts_inhibitor_v1::ZwpKeyboardShortcutsInhibitorV1,
     },
     xdg::shell::client::{
+        xdg_popup::{self, XdgPopup},
+        xdg_positioner::XdgPositioner,
         xdg_surface::{self, XdgSurface},
         xdg_toplevel::{self, XdgToplevel},
         xdg_wm_base::{self, XdgWmBase},
@@ -228,6 +230,7 @@ struct Client {
     layer_configure: Option<(u32, u32, u32)>,
     lock_configure: Option<(u32, u32, u32)>,
     locked: bool,
+    popup_done: bool,
     foreign_titles: Vec<String>,
     pending_title: Option<String>,
 }
@@ -351,6 +354,16 @@ impl Dispatch<XdgWmBase, ()> for Client {
         }
     }
 }
+
+impl Dispatch<XdgPopup, ()> for Client {
+    fn event(state: &mut Self, _: &XdgPopup, event: xdg_popup::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        if let xdg_popup::Event::PopupDone = event {
+            state.popup_done = true;
+        }
+    }
+}
+
+delegate_noop!(Client: ignore XdgPositioner);
 
 impl Dispatch<XdgSurface, ()> for Client {
     fn event(state: &mut Self, surface: &XdgSurface, event: xdg_surface::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
@@ -787,6 +800,22 @@ fn session_lock_moves_focus_to_lock_surface_and_back() {
     wait_until(&mut queue, &mut client, "lock surface focus", |c| {
         c.keyboard_focus.as_ref() == Some(&lock_surface)
     });
+
+    // A background application must not install a popup grab while locked.
+    let wm_base = Client::global(&client.wm_base, "xdg_wm_base");
+    let positioner = wm_base.create_positioner(&qh, ());
+    positioner.set_size(100, 100);
+    positioner.set_anchor_rect(0, 0, 10, 10);
+    let popup_surface = Client::global(&client.compositor, "wl_compositor").create_surface(&qh, ());
+    let popup_xdg = wm_base.get_xdg_surface(&popup_surface, &qh, ());
+    let popup = popup_xdg.get_popup(Some(&window.xdg_surface), &positioner, &qh, ());
+    popup.grab(&Client::global(&client.seat, "wl_seat"), 0);
+    wait_until(&mut queue, &mut client, "locked popup dismissal", |c| c.popup_done);
+    assert_eq!(client.keyboard_focus.as_ref(), Some(&lock_surface));
+    popup.destroy();
+    popup_xdg.destroy();
+    popup_surface.destroy();
+    positioner.destroy();
 
     lock.unlock_and_destroy();
     wait_until(&mut queue, &mut client, "focus back on window", |c| {
@@ -1404,4 +1433,52 @@ fn headless_output_advertises_requested_refresh() {
     let compositor = Compositor::start(&["--refresh-mhz", "59940"]);
     let (_connection, mut queue, mut client) = compositor.connect();
     wait_until(&mut queue, &mut client, "output mode", |c| c.output_refresh == Some(59_940));
+}
+
+#[test]
+fn disconnected_lock_client_keeps_session_black_and_unfocused() {
+    let dir = std::env::temp_dir().join(format!("mm-compositor-lock-crash-{}", std::process::id()));
+    fs::create_dir_all(&dir).expect("screenshot dir");
+    let path = dir.join("shot.png");
+    let _ = fs::remove_file(&path);
+    let path_arg = path.to_string_lossy().into_owned();
+    let compositor = Compositor::start(&["--screenshot", &path_arg, "--screenshot-after", "4"]);
+    let (_app_connection, mut app_queue, mut app) = compositor.connect();
+    let app_qh = app_queue.handle();
+    let window = create_toplevel(&app, &app_qh, "private app");
+    map_toplevel(&mut app_queue, &mut app, &window, (400, 300), 0xff_00_ff_00);
+    wait_until(&mut app_queue, &mut app, "initial focus", |c| c.keyboard_focus.as_ref() == Some(&window.surface));
+
+    {
+        let (_connection, mut queue, mut client) = compositor.connect();
+        let qh = queue.handle();
+        let lock = Client::global(&client.lock_manager, "ext_session_lock_manager_v1").lock(&qh, ());
+        wait_until(&mut queue, &mut client, "locked", |c| c.locked);
+        let surface = Client::global(&client.compositor, "wl_compositor").create_surface(&qh, ());
+        let role = lock.get_lock_surface(&surface, &Client::global(&client.output, "wl_output"), &qh, ());
+        wait_until(&mut queue, &mut client, "lock configure", |c| c.lock_configure.is_some());
+        let (serial, width, height) = client.lock_configure.take().expect("configure");
+        role.ack_configure(serial);
+        let buffer = client.buffer(&qh, width as i32, height as i32, 0xff_ff_00_00);
+        surface.attach(Some(&buffer), 0, 0);
+        surface.damage_buffer(0, 0, width as i32, height as i32);
+        surface.commit();
+        wait_until(&mut queue, &mut client, "lock focus", |c| c.keyboard_focus.as_ref() == Some(&surface));
+        // Drop the entire connection without unlock_and_destroy.
+    }
+    wait_until(&mut app_queue, &mut app, "private app loses focus", |c| c.keyboard_focus.is_none());
+    assert!(!path.exists(), "capture must occur after locker disconnect");
+    let deadline = Instant::now() + TIMEOUT;
+    while !path.exists() {
+        assert!(Instant::now() < deadline, "screenshot was not written");
+        app_queue.roundtrip(&mut app).expect("compositor remains responsive");
+        assert!(app.keyboard_focus.is_none());
+        thread::sleep(Duration::from_millis(50));
+    }
+    thread::sleep(Duration::from_millis(200));
+    drop(compositor);
+    let image = read_png(&path);
+    assert_eq!(image.pixel(image.width / 2, image.height / 2), [0, 0, 0, 255]);
+    assert_eq!(image.pixel(10, 10), [0, 0, 0, 255]);
+    let _ = fs::remove_dir_all(&dir);
 }
