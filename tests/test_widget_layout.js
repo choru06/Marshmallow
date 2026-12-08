@@ -73,4 +73,20 @@ test("an empty board and a single narrow area stay valid", () => {
     assert.equal(layout.maxColumns(200, 368, 12), 1);
     assert.equal(layout.maxColumns(0, 368, 12), 1);
 });
+
+test("overflowing board reads each height once and keeps the same fitting prefix", () => {
+    const keys = Array.from({length: 256}, (_, i) => "card" + i);
+    let reads = 0;
+    const sizes = Object.fromEntries(keys.map((id,i) => [id, i % 9 === 0 ? 120 : 20]));
+    const measured = {};
+    for (const id of keys) Object.defineProperty(measured,id,{get(){reads++;return sizes[id];}});
+    const result = layout.fit(keys, measured, 100, 2, 4);
+    const eligible = keys.filter(id => sizes[id] <= 100);
+    assert.deepEqual(result.shown, eligible.slice(0,8));
+    assert.deepEqual(result.omitted, keys.filter(id => !result.shown.includes(id)));
+    assert.equal(result.columns,2);
+    assert.equal(result.height,92);
+    assert.equal(reads,keys.length);
+});
+
 console.log(`${count} widget layout tests passed`);
