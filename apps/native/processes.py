@@ -164,36 +164,58 @@ def filter_processes(rows, query):
     if not terms:
         return list(rows)
 
+    # Compile AND constraints once; exact PID/state checks are cheaper than
+    # Unicode name normalization and can reject a row before touching its name.
+    exact_pid = None
+    allowed_states = None
+    literals = []
+    for term in terms:
+        if term.startswith("pid:"):
+            value = term[4:]
+            if exact_pid is not None and exact_pid != value:
+                return []
+            exact_pid = value
+        elif term.startswith(("state:", "상태:")):
+            allowed = set(_STATE_GROUPS.get(term.split(":", 1)[1], ""))
+            allowed_states = allowed if allowed_states is None else allowed_states & allowed
+            if not allowed_states:
+                return []
+        else:
+            literals.append(term)
+
     def matches(row):
-        pid = str(row["pid"])
-        name = search_text(row["name"])
-        # The explicit PID prefix is exact, never a substring or a name match.
-        # Unprefixed terms keep ordinary name/PID substring search.
-        state = row.get("state")
-        for term in terms:
-            if term.startswith("pid:"):
-                if term[4:] != pid:
-                    return False
-            elif term.startswith(("state:", "상태:")):
-                allowed = _STATE_GROUPS.get(term.split(":", 1)[1], "")
-                if not isinstance(state, str) or len(state) != 1 or state not in allowed:
-                    return False
-            elif term not in name and term not in pid:
+        if allowed_states is not None:
+            state = row.get("state")
+            if not isinstance(state, str) or state not in allowed_states:
+                return False
+        pid = str(row["pid"]) if exact_pid is not None or literals else ""
+        if exact_pid is not None and exact_pid != pid:
+            return False
+        name = None
+        for term in literals:
+            if term in pid:
+                continue
+            if name is None:
+                name = search_text(row["name"])
+            if term not in name:
                 return False
         return True
 
     return [row for row in rows if matches(row)]
 
 
-def select_processes(rows, query, order, limit=MAX_ROWS):
-    matches = filter_processes(rows, query)
+def _order_key(order):
     if order == "cpu":
-        matches.sort(key=lambda row: (row.get("cpuPercent") is None,
-                                     -(row.get("cpuPercent") or 0), row["pid"]))
-    elif order == "name":
-        matches.sort(key=lambda row: (search_text(row["name"]), row["pid"]))
-    elif order == "pid":
-        matches.sort(key=lambda row: row["pid"])
-    else:
-        matches.sort(key=lambda row: (-row["rssBytes"], row["pid"]))
+        return lambda row: (row.get("cpuPercent") is None,
+                            -(row.get("cpuPercent") or 0), row["pid"])
+    if order == "name":
+        return lambda row: (search_text(row["name"]), row["pid"])
+    if order == "pid":
+        return lambda row: row["pid"]
+    return lambda row: (-row["rssBytes"], row["pid"])
+
+
+def select_processes(rows, query, order, limit=MAX_ROWS):
+    matches = filter_processes(rows, query) if query else list(rows)
+    matches.sort(key=_order_key(order))
     return matches[:limit]

@@ -1,5 +1,7 @@
 """Tree view contracts: bounded, deterministic, and never a group kill."""
 import unittest
+from unittest.mock import patch
+from apps.native import processes, process_tree
 from apps.native.process_tree import tree_rows
 
 
@@ -147,3 +149,38 @@ class CollapseTests(unittest.TestCase):
         self.assertEqual(current_collapses({key}, {1:before}), {key})
         self.assertEqual(current_collapses({key}, {1:dict(before, startTicks=2)}), set())
         self.assertEqual(current_collapses({key}, {}), set())
+
+
+class ProcessViewCostTests(unittest.TestCase):
+    def setUp(self):
+        self.rows = [dict(pid=i, parentPid=1 if i > 1 else 0,
+                          name=f'Ｃａｆｅ\u0301 작업 {i}', state='S', rssBytes=i)
+                     for i in range(1, 4097)]
+        self.ids = {r['pid']: dict(pid=r['pid'], uid=1000, startTicks=r['pid'],
+                                  device=1, inode=r['pid'], name=r['name']) for r in self.rows}
+
+    def test_pid_and_state_filters_skip_name_normalization(self):
+        for query, expected, calls in [('pid:42', self.rows[41:42], 1),
+                                       ('state:sleeping', self.rows, 1),
+                                       ('작업 pid:42', self.rows[41:42], 2),
+                                       ('state:running 작업', [], 1)]:
+            with self.subTest(query=query), patch.object(processes, 'search_text', wraps=processes.search_text) as normalize:
+                actual = processes.filter_processes(self.rows, query)
+                self.assertEqual(actual, expected)
+                self.assertEqual(normalize.call_count, calls)
+
+    def test_sparse_tree_search_ranks_only_hits_and_context(self):
+        with patch.object(processes, 'search_text', wraps=processes.search_text) as normalize:
+            actual = process_tree.tree_rows(self.rows, self.ids, 'pid:42', 'name')
+            self.assertEqual([(r['pid'], r['contextOnly']) for r in actual], [(1, True), (42, False)])
+            self.assertLessEqual(normalize.call_count, 4)
+
+    def test_empty_collapses_do_not_walk_snapshot(self):
+        with patch.object(process_tree, 'identity_key', wraps=process_tree.identity_key) as key:
+            self.assertEqual(process_tree.current_collapses(set(), self.ids), set())
+            self.assertEqual(key.call_count, 0)
+        saved = {process_tree.identity_key(self.ids[42])}
+        self.assertEqual(process_tree.current_collapses(saved, self.ids), saved)
+        changed = self.ids.copy()
+        changed[42] = dict(changed[42], startTicks=99999)
+        self.assertEqual(process_tree.current_collapses(saved, changed), set())

@@ -1,7 +1,7 @@
 """Build a bounded, read-only tree from the observed same-user snapshot."""
 from collections import Counter, defaultdict
 
-from .processes import MAX_ROWS, filter_processes, select_processes
+from .processes import MAX_ROWS, filter_processes, select_processes, _order_key
 
 
 def tree_rows(rows, identities, query, order, limit=MAX_ROWS, *, collapsed=()):
@@ -11,15 +11,17 @@ def tree_rows(rows, identities, query, order, limit=MAX_ROWS, *, collapsed=()):
     unique = [r for r in rows if counts[r['pid']] == 1]
     searching = bool(query.strip())
     if searching:
-        matches = {r['pid'] for r in filter_processes(unique, query)}
-        if not matches:
+        hits = filter_processes(unique, query)
+        if not hits:
             return []
+        matches = {r['pid'] for r in hits}
     by_pid = {r['pid']: r for r in unique}
     # Rank matching rows first so a deep ancestor chain cannot crowd the
     # actual search hit out of the bounded display. Spare space shows context.
-    ranked = select_processes(unique, '', order, len(unique))
-    matching = [r for r in ranked if r['pid'] in matches] if searching else ranked
-    if not searching:
+    if searching:
+        matching = select_processes(hits, '', order, limit)
+    else:
+        ranked = select_processes(unique, '', order, len(unique))
         matches = by_pid
 
     # Only the selected hits and their ancestors can appear in a search.
@@ -27,7 +29,7 @@ def tree_rows(rows, identities, query, order, limit=MAX_ROWS, *, collapsed=()):
     # inconsistent cycles are broken at the same smallest PID as the full tree.
     parents = {}
     done = set()
-    starts = (r['pid'] for r in matching[:limit]) if searching else by_pid
+    starts = (r['pid'] for r in matching) if searching else by_pid
     for pid in starts:
         path, index = [], {}
         current = pid
@@ -48,14 +50,18 @@ def tree_rows(rows, identities, query, order, limit=MAX_ROWS, *, collapsed=()):
         done.update(path)
 
     if searching:
-        shown = {r['pid'] for r in matching[:limit]}
-        for row in matching[:limit]:
+        shown = {r['pid'] for r in matching}
+        for row in matching:
             current = parents.get(row['pid'])
             while current is not None and len(shown) < limit:
                 if current in shown:
                     break
                 shown.add(current)
                 current = parents.get(current)
+        # Only displayed hits and their context need sibling ranking. A full
+        # hit budget needs no second sort; context may precede a hit by rank.
+        ranked = (matching if len(shown) == len(matching) else
+                  sorted((by_pid[pid] for pid in shown), key=_order_key(order)))
     else:
         shown = set(by_pid)
 
@@ -90,4 +96,6 @@ def identity_key(identity):
 
 
 def current_collapses(saved, identities):
+    if not saved:
+        return set()
     return {key for row in identities.values() if (key := identity_key(row)) in saved}
