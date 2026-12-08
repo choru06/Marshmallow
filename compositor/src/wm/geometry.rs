@@ -128,13 +128,45 @@ pub fn keep_reachable(
     size: Size<i32, Logical>,
     area: Rectangle<i32, Logical>,
 ) -> Point<i32, Logical> {
-    let margin_x = REACHABLE_MARGIN.min(size.w.max(1));
-    let margin_y = REACHABLE_MARGIN.min(size.h.max(1));
-    let min_x = area.loc.x - size.w + margin_x;
-    let max_x = area.loc.x + area.size.w - margin_x;
-    let min_y = area.loc.y;
-    let max_y = (area.loc.y + area.size.h - margin_y).max(min_y);
-    Point::from((origin.x.clamp(min_x, max_x.max(min_x)), origin.y.clamp(min_y, max_y)))
+    // Tiny work areas can be smaller than the usual grab margin. Use the
+    // available extent instead of clamping the entire window out of view.
+    let w = i64::from(size.w.max(1));
+    let h = i64::from(size.h.max(1));
+    let aw = i64::from(area.size.w.max(1));
+    let ah = i64::from(area.size.h.max(1));
+    let margin_x = i64::from(REACHABLE_MARGIN).min(w).min(aw);
+    let margin_y = i64::from(REACHABLE_MARGIN).min(h).min(ah);
+    let x = i64::from(area.loc.x);
+    let y = i64::from(area.loc.y);
+    let min_x = x - w + margin_x;
+    let max_x = x + aw - margin_x;
+    let min_y = y;
+    let max_y = y + ah - margin_y;
+    let clamp = |value: i32, low: i64, high: i64| {
+        i64::from(value).clamp(low, high)
+            .clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
+    };
+    Point::from((clamp(origin.x, min_x, max_x), clamp(origin.y, min_y, max_y)))
+}
+
+/// Restore a fixed window underneath the actual pointer grip instead of
+/// jumping to its horizontal center and the work area's top. Use rendered
+/// geometry, not a requested size the client may not have committed yet.
+/// For an interior Super-drag, keep the restored top close to the pointer.
+pub fn restore_drag_origin(
+    rendered: Rectangle<i32, Logical>,
+    restored_size: Size<i32, Logical>,
+    pointer: Point<f64, Logical>,
+    usable: Rectangle<i32, Logical>,
+) -> Point<i32, Logical> {
+    let width = f64::from(rendered.size.w.max(1));
+    let restored_width = f64::from(restored_size.w.max(1));
+    let fraction = ((pointer.x - f64::from(rendered.loc.x)) / width).clamp(0.0, 1.0);
+    let dx = (fraction * restored_width).round().clamp(0.0, restored_width - 1.0);
+    let dy = (pointer.y - f64::from(rendered.loc.y))
+        .clamp(0.0, f64::from(REACHABLE_MARGIN.min(restored_size.h.saturating_sub(1).max(0))));
+    let wanted = Point::from(((pointer.x - dx).round() as i32, (pointer.y - dy).round() as i32));
+    keep_reachable(wanted, restored_size, usable)
 }
 
 /// Size limits from `xdg_toplevel.set_min_size/set_max_size`; zero means unset.
@@ -414,25 +446,18 @@ pub fn resize_rect(
     let mut width = initial.size.w;
     let mut height = initial.size.h;
     if edges.left {
-        width -= dx;
+        width = width.saturating_sub(dx);
     } else if edges.right {
-        width += dx;
+        width = width.saturating_add(dx);
     }
     if edges.top {
-        height -= dy;
+        height = height.saturating_sub(dy);
     } else if edges.bottom {
-        height += dy;
+        height = height.saturating_add(dy);
     }
     let size = limits.clamp(width, height);
 
-    let mut loc = initial.loc;
-    if edges.left {
-        loc.x = initial.loc.x + initial.size.w - size.w;
-    }
-    if edges.top {
-        loc.y = initial.loc.y + initial.size.h - size.h;
-    }
-    Rectangle::new(loc, size)
+    Rectangle::new(anchored_origin(initial, edges, initial.loc, size), size)
 }
 
 /// Origin of a window after its size changed while resizing from the top or
@@ -443,12 +468,16 @@ pub fn anchored_origin(
     current: Point<i32, Logical>,
     new_size: Size<i32, Logical>,
 ) -> Point<i32, Logical> {
+    let anchored = |origin: i32, before: i32, after: i32| {
+        (i64::from(origin) + i64::from(before) - i64::from(after))
+            .clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
+    };
     let mut loc = current;
     if edges.left {
-        loc.x = initial.loc.x + initial.size.w - new_size.w;
+        loc.x = anchored(initial.loc.x, initial.size.w, new_size.w);
     }
     if edges.top {
-        loc.y = initial.loc.y + initial.size.h - new_size.h;
+        loc.y = anchored(initial.loc.y, initial.size.h, new_size.h);
     }
     loc
 }
@@ -885,6 +914,65 @@ mod tests {
             fit_size((2000, 100).into(), rect(0, 0, 800, 600)),
             Size::from((800, 100))
         );
+    }
+
+    #[test]
+    fn restored_drag_keeps_relative_horizontal_grip_and_title_offset() {
+        let area = rect(0, 40, 1000, 760);
+        let fixed = rect(0, 40, 1000, 760);
+        for (pointer, expected) in [
+            ((100.0, 60.0), (60, 40)),
+            ((500.0, 60.0), (300, 40)),
+            ((900.0, 60.0), (540, 40)),
+            ((500.0, 350.0), (300, 302)),
+        ] {
+            assert_eq!(restore_drag_origin(fixed, (400, 300).into(), pointer.into(), area), expected.into());
+        }
+    }
+
+    #[test]
+    fn restored_drag_uses_rendered_rectangle_and_negative_origins() {
+        let area = rect(-800, 30, 800, 600);
+        let fixed = rect(-400, 30, 400, 600);
+        assert_eq!(restore_drag_origin(fixed, (200, 160).into(), (-100.0, 50.0).into(), area), (-250,30).into());
+        let stale = rect(-400, 30, 200, 160);
+        assert_eq!(restore_drag_origin(stale, (200, 160).into(), (-300.0, 50.0).into(), area), (-400,30).into());
+    }
+
+    #[test]
+    fn restored_drag_keeps_grip_reachable_with_tiny_windows() {
+        let area = rect(0, 40, 800, 600);
+        let fixed = rect(0, 40, 800, 600);
+        assert_eq!(restore_drag_origin(fixed, (30, 12).into(), (400.0, 300.0).into(), area), (385,289).into());
+        assert_eq!(restore_drag_origin(fixed, (400, 300).into(), (0.0, 0.0).into(), area), (0,40).into());
+    }
+
+    #[test]
+    fn keep_reachable_handles_work_areas_smaller_than_the_margin() {
+        let area = rect(10,20,16,12);
+        assert_eq!(keep_reachable((-500,-500).into(), (300,200).into(), area), (-274,20).into());
+        assert_eq!(keep_reachable((500,500).into(), (300,200).into(), area), (10,20).into());
+        assert_eq!(keep_reachable((500,500).into(), (4,3).into(), area), (22,29).into());
+    }
+
+    #[test]
+    fn keep_reachable_wide_arithmetic_avoids_overflow() {
+        let area = rect(i32::MIN + 5, 0, 100, 100);
+        let origin = keep_reachable((i32::MIN, 0).into(), (300,200).into(), area);
+        assert_eq!(origin.x, i32::MIN);
+        let area = rect(i32::MAX - 5, i32::MAX - 5, 100, 100);
+        let origin = keep_reachable((i32::MAX,i32::MAX).into(), (100,100).into(), area);
+        assert_eq!(origin, (i32::MAX,i32::MAX).into());
+    }
+
+    #[test]
+    fn resize_large_deltas_clamp_without_overflow() {
+        let initial = rect(100,100,300,200);
+        let limits = SizeLimits { min: (30,30).into(), max: (600,500).into() };
+        assert_eq!(resize_rect(initial, Edges::BOTTOM_RIGHT, (f64::MAX, f64::MAX).into(), limits), rect(100,100,600,500));
+        let edges = Edges { left: true, top: true, ..Edges::default() };
+        assert_eq!(resize_rect(initial, edges, (f64::MIN, f64::MIN).into(), limits), rect(-200,-200,600,500));
+        assert_eq!(resize_rect(initial, edges, (f64::MAX, f64::MAX).into(), limits), rect(370,270,30,30));
     }
 
     #[test]
