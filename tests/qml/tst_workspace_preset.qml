@@ -14,9 +14,9 @@ Item {
         property var requests: []
         property var owner: null
         signal actionFinished(var owner,string verb,bool ok,string message)
-        function moveToWorkspace(id,ref,requestOwner) {
+        function moveToWorkspace(id,ref,requestOwner,expected) {
             if (actionBusy) return false;
-            requests=requests.concat([{id:id,ref:ref}]);
+            requests=requests.concat([{id:id,ref:ref,expected:expected}]);
             owner=requestOwner;
             actionBusy=true;
             return true;
@@ -213,6 +213,29 @@ Item {
             fixture.snapshot=changed;
             verify(!preset.busy);
             compare(preset.savedCount,2);
+            fixture.ack(true);
+            wait(20);
+            compare(fixture.requests.length,1);
+        }
+        function test_queued_arrival_then_user_return_retires_restore() {
+            verify(preset.restore());
+            compare(fixture.requests[0].expected.fromOutput,"DP-2");
+            compare(fixture.requests[0].expected.output,"DP-1");
+            // The second window reached its target while the first is pending.
+            fixture.snapshot=root.snapshot("niri:2","niri:2");
+            verify(preset.busy);
+            fixture.snapshot=root.snapshot("niri:2","niri:1");
+            verify(!preset.busy);
+            fixture.ack(true);
+            wait(20);
+            compare(fixture.requests.length,1);
+        }
+        function test_pending_arrival_then_user_return_before_ack_stops() {
+            verify(preset.restore());
+            fixture.snapshot=root.snapshot("niri:1","niri:1");
+            verify(preset.busy);
+            fixture.snapshot=root.snapshot("niri:2","niri:1");
+            verify(!preset.busy);
             fixture.ack(true);
             wait(20);
             compare(fixture.requests.length,1);

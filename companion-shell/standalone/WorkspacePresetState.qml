@@ -106,9 +106,15 @@ QtObject {
         // Reject an observed conflict immediately, even while another move
         // is pending. A later return to the old workspace must not silently
         // revive the original restore transaction.
-        if (busy && (remaining.some(entry=>Logic.restoreStep(entry,backend.snapshot)==="stale")
-                || (pendingEntry && Logic.restoreStep(pendingEntry,backend.snapshot)==="stale")))
+        if (!busy) return;
+        const next=Logic.observeRestoreQueue(remaining,backend.snapshot);
+        const pending=pendingEntry ? Logic.observeRestoreEntry(pendingEntry,backend.snapshot) : null;
+        if (!next || (pendingEntry && !pending)) {
             finish("창 배치가 바뀌어 복원을 중단했어요. 전달된 이동은 적용될 수 있어요.");
+            return;
+        }
+        if (next!==remaining) remaining=next;
+        if (pending!==pendingEntry) pendingEntry=pending;
     }
     function advance() {
         if (!busy || pendingEntry) return;
@@ -134,7 +140,9 @@ QtObject {
         if (backend.actionBusy) { finish("다른 창 작업 중이라 복원을 중단했어요."); return; }
         pendingEntry=entry;
         acknowledged=false;
-        if (!backend.moveToWorkspace(entry.id,entry.workspaceRef,state) && busy)
+        const expected={appId:entry.appId,from:entry.sourceWorkspaceRef,fromOutput:entry.sourceOutput,
+            output:entry.output,sessionEpoch:preset.sessionEpoch};
+        if (!backend.moveToWorkspace(entry.id,entry.workspaceRef,state,expected) && busy)
             finish("이동을 시작하지 못했어요. 현재 배치를 확인하세요.");
     }
     function observe() {
