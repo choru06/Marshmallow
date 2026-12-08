@@ -76,6 +76,10 @@ def create_vars(template, destination):
         if target.parent.resolve(strict=True) != target.parent:
             raise CompatError("정규 대상 폴더가 필요합니다.")
         directory = os.open(target.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        info = os.fstat(directory)
+        parent_identity = (str(target.parent), info.st_dev, info.st_ino, info.st_uid, info.st_mode)
+        if optional_fingerprint(target.parent, directory=True) != parent_identity:
+            raise CompatError("NVRAM 대상 폴더가 변경되었습니다.")
         with flash_fd(template) as (source, evidence):
             data = os.pread(source, MAX_FLASH, 0)
             if len(data) != evidence[5] or signature(Path(template), os.fstat(source)) != evidence:
@@ -87,10 +91,16 @@ def create_vars(template, destination):
                 stream.write(data)
                 stream.flush()
                 os.fsync(stream.fileno())
+            if (signature(Path(template), os.fstat(source)) != evidence
+                    or optional_fingerprint(template) != evidence
+                    or optional_fingerprint(target.parent, directory=True) != parent_identity):
+                raise CompatError("NVRAM 템플릿 또는 대상 폴더가 변경되었습니다.")
             os.link(temp, target.name, src_dir_fd=directory, dst_dir_fd=directory, follow_symlinks=False)
             os.unlink(temp, dir_fd=directory)
             created = False
             os.fsync(directory)
+            if optional_fingerprint(target.parent, directory=True) != parent_identity:
+                raise CompatError("NVRAM 공개 후 대상 폴더가 변경되었습니다.")
     except (OSError, RuntimeError) as exc:
         raise CompatError("새 NVRAM을 생성하지 못했습니다. 기존 파일은 덮어쓰지 않습니다.") from exc
     finally:

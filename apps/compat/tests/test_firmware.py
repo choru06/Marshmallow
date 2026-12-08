@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 import fcntl
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -74,6 +75,36 @@ class UEFITests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 create_vars(str(self.template), str(self.vars))
         self.assertEqual(self.vars.read_bytes(), self.template.read_bytes())
+
+    def test_copy_rejects_parent_replacement_before_publication(self):
+        parent = self.root / "target"
+        parent.mkdir()
+        old = self.root / "old"
+        original = os.fsync
+        def swap(fd):
+            original(fd)
+            if not old.exists():
+                parent.rename(old)
+                parent.mkdir()
+        with patch("apps.compat.firmware.os.geteuid", return_value=1000), patch(
+                "apps.compat.firmware.os.fsync", side_effect=swap):
+            with self.assertRaises(ValueError):
+                create_vars(str(self.template), str(parent / "guest.fd"))
+        self.assertEqual(list(parent.iterdir()), [])
+        self.assertEqual(list(old.iterdir()), [])
+
+    def test_copy_rejects_template_change_before_publication(self):
+        target = self.root / "new.fd"
+        original = os.fsync
+        def change(fd):
+            original(fd)
+            self.template.write_bytes(b"x" * 131072)
+        with patch("apps.compat.firmware.os.geteuid", return_value=1000), patch(
+                "apps.compat.firmware.os.fsync", side_effect=change):
+            with self.assertRaises(ValueError):
+                create_vars(str(self.template), str(target))
+        self.assertFalse(target.exists())
+        self.assertEqual(list(self.root.glob(".mallow-vars-*")), [])
 
     def test_firmware_snapshot_and_persistent_guest_changes(self):
         store = VMProfiles(self.root / "profiles", planner=self.plan)
