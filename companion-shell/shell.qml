@@ -304,7 +304,9 @@ ShellRoot {
     }
     RecordingState {
         id: sharedRecording
-        allowed: root.standaloneMode && !["secure","pending"].includes(lockRouter.lockState)
+        allowed: root.standaloneMode && Standalone.idleSessionAllowed(
+            root.taskMonitor ? root.taskMonitor.sessionLifecycle : null,
+            Quickshell.env("MARSHMALLOW_SESSION_CONTROL") !== "", lockRouter.lockState, lockRouter.pending)
     }
     RemoteState { id: sharedRemote; preloadProbe: false }
     SpectrumState { id: spectrumMonitor }
