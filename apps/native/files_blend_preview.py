@@ -8,8 +8,28 @@ MAX_BLOCKS = 256
 
 
 def _png_chunk(code, data):
-    return (struct.pack('>I', len(data)) + code + data
-            + struct.pack('>I', zlib.crc32(code + data) & 0xffffffff))
+    crc = zlib.crc32(data, zlib.crc32(code)) & 0xffffffff
+    return b''.join((struct.pack('>I', len(data)), code, data, struct.pack('>I', crc)))
+
+
+def _compress_rows(rgba, stride):
+    # Blender stores RGBA rows bottom first; PNG stores top first.
+    # Keep only 64 filtered rows at a time rather than materializing all
+    # scanlines and their temporary row objects before compression.
+    def rows(start, stop):
+        return b''.join(b'\0' + rgba[y:y + stride] for y in range(start, stop, -stride))
+
+    start = len(rgba) - stride
+    if len(rgba) <= 64 * stride:
+        return zlib.compress(rows(start, -1), 3)
+    compressor = zlib.compressobj(3)
+    chunks = []
+    while start >= 0:
+        stop = max(-1, start - 64 * stride)
+        chunks.append(compressor.compress(rows(start, stop)))
+        start -= 64 * stride
+    chunks.append(compressor.flush())
+    return b''.join(chunks)
 
 
 def parse_header(read):
@@ -62,11 +82,9 @@ def extract_thumbnail(read_at, size):
             raise ValueError('invalid thumbnail length')
         rgba = read(offset + 8, width * height * 4)
         stride = width * 4
-        # Blender stores RGBA rows bottom first; PNG stores top first.
-        rows = b''.join(b'\0' + rgba[y:y + stride] for y in range(len(rgba) - stride, -1, -stride))
-        png = (b'\x89PNG\r\n\x1a\n'
-               + _png_chunk(b'IHDR', struct.pack('>IIBBBBB', width, height, 8, 6, 0, 0, 0))
-               + _png_chunk(b'IDAT', zlib.compress(rows, 3)) + _png_chunk(b'IEND', b''))
+        png = b''.join((b'\x89PNG\r\n\x1a\n',
+                        _png_chunk(b'IHDR', struct.pack('>IIBBBBB', width, height, 8, 6, 0, 0, 0)),
+                        _png_chunk(b'IDAT', _compress_rows(rgba, stride)), _png_chunk(b'IEND', b'')))
         return {'kind': 'image', 'format': 'png', 'data': png,
                 'blendVersion': f'{version // 100}.{version % 100}',
                 'width': width, 'height': height}
