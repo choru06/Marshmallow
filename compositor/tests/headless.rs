@@ -24,6 +24,7 @@ use wayland_client::{
         wl_compositor::WlCompositor,
         wl_keyboard::{self, WlKeyboard},
         wl_output::WlOutput,
+        wl_pointer::{self, WlPointer},
         wl_registry::{self, WlRegistry},
         wl_seat::{self, WlSeat},
         wl_shm::{self, WlShm},
@@ -213,6 +214,7 @@ struct Client {
     membership_can_move: bool,
 
     keyboard_focus: Option<WlSurface>,
+    pointer_focus: Option<WlSurface>,
     keyboard_enters: Vec<WlSurface>,
     keyboard_keys: Vec<u32>,
     close_requests: Vec<XdgToplevel>,
@@ -326,6 +328,16 @@ impl Dispatch<WlKeyboard, ()> for Client {
             }
             wl_keyboard::Event::Leave { .. } => state.keyboard_focus = None,
             wl_keyboard::Event::Key { key, .. } => state.keyboard_keys.push(key),
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<WlPointer, ()> for Client {
+    fn event(state: &mut Self, _: &WlPointer, event: wl_pointer::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        match event {
+            wl_pointer::Event::Enter { surface, .. } => state.pointer_focus = Some(surface),
+            wl_pointer::Event::Leave { .. } => state.pointer_focus = None,
             _ => {}
         }
     }

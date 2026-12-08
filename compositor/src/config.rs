@@ -146,6 +146,8 @@ pub struct Config {
     pub bindings: Vec<Binding>,
     /// Snap windows when a move grab ends at an output edge.
     pub drag_snap: bool,
+    /// Prefer empty desktop space and parent-centred transient dialogs on launch.
+    pub smart_placement: bool,
     /// Animate Overview thumbnail reveal; false provides reduced motion.
     pub overview_animations: bool,
     /// Automatically offer a recommendation after a successful snap.
@@ -167,6 +169,7 @@ impl Default for Config {
             keyboard: KeyboardConfig::default(),
             bindings: default_bindings(),
             drag_snap: true,
+            smart_placement: true,
             overview_animations: true,
             auto_snap_assist: false,
             drag_snap_zones: false,
@@ -208,6 +211,8 @@ struct RawConfig {
     default_bindings: bool,
     #[serde(default = "default_true")]
     drag_snap: bool,
+    #[serde(default = "default_true")]
+    smart_placement: bool,
     #[serde(default = "default_true")]
     overview_animations: bool,
     #[serde(default)]
@@ -326,6 +331,7 @@ pub fn parse(text: &str) -> Result<Config, ConfigError> {
         keyboard: raw.keyboard,
         bindings,
         drag_snap: raw.drag_snap,
+        smart_placement: raw.smart_placement,
         overview_animations: raw.overview_animations,
         auto_snap_assist: raw.auto_snap_assist,
         drag_snap_zones: raw.drag_snap_zones,
@@ -643,6 +649,15 @@ mod tests {
         assert_eq!(config.snap_zones.get("left").copied(), SnapZone::new([0, 0, 4000, 10000]));
         assert!(!parse("drag_snap_zones = false").unwrap().drag_snap_zones);
         assert!(parse("drag_snap_zones = \"true\"").is_err());
+    }
+
+    #[test]
+    fn smart_placement_defaults_on_and_can_be_disabled() {
+        assert!(Config::default().smart_placement);
+        assert!(parse("").unwrap().smart_placement);
+        assert!(parse("smart_placement = true").unwrap().smart_placement);
+        assert!(!parse("smart_placement = false").unwrap().smart_placement);
+        assert!(parse("smart_placement = 'false'").is_err());
     }
 
     #[test]
