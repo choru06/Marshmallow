@@ -1492,6 +1492,15 @@ Item {
             verify(result.value.includes("2팀 (2명)"));
             click(findChild(result,"copyResult"));
             compare(Quickshell.clipboardText,result.value);
+            const previous=Quickshell.clipboardText;
+            items.text="가,나,다,라";
+            tryVerify(()=>!result.visible);
+            compare(Quickshell.clipboardText,previous);
+            click(child("randomDraw"));
+            verify(result.valid);
+            child("randomCount").text="3";
+            tryVerify(()=>!result.visible);
+            compare(Quickshell.clipboardText,previous);
         }
         function test_random_dice_and_coins() {
             const values = [0, 0.5, 0.99999];
