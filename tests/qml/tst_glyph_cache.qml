@@ -53,6 +53,32 @@ Item {
             compare((svg.match(/#493b40/g) || []).length, 2);
             TestFileStore.reset();
         }
+        function test_translucent_tone_reuses_rgb_url_and_preserves_artwork_fallback() {
+            TestFileStore.files[Quickshell.shellPath("icons/alpha-fixture.svg")] =
+                '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><rect width="24" height="24" fill="#212121"/></svg>';
+            const glyph = createTemporaryObject(lightGlyph,root,{
+                source: Qt.resolvedUrl("shell/icons/alpha-fixture.svg"),
+                tone: Qt.rgba(1,0.5,0,0.25)
+            });
+            const rendered = findChild(glyph,"shellGlyphImage");
+            verify(rendered !== null);
+            const url = glyph.tinted;
+            verify(url !== "");
+            verify(decodeURIComponent(url).includes("#ff8000"));
+            fuzzyCompare(rendered.opacity,glyph.tone.a,0.001);
+            for (const alpha of [0,0.1,0.5,1]) {
+                glyph.tone=Qt.rgba(1,0.5,0,alpha);
+                compare(glyph.tinted,url);
+                fuzzyCompare(rendered.opacity,glyph.tone.a,0.001);
+            }
+            glyph.tone=Qt.rgba(0,1,0,0.4);
+            verify(glyph.tinted !== url);
+            verify(decodeURIComponent(glyph.tinted).includes("#00ff00"));
+            glyph.monochrome=false;
+            compare(glyph.tinted,"");
+            compare(rendered.opacity,1);
+            TestFileStore.reset();
+        }
         function test_tone_cache_stays_bounded_during_live_colour_edits() {
             const file = "fixture-tone.svg";
             GlyphCache.store(file, '<svg fill="#212121"/>');
