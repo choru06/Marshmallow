@@ -325,7 +325,24 @@ ColumnLayout {
     readonly property bool browsing: category === "" && !searching
     readonly property bool hasBrightness: !!stateModel.device && typeof stateModel.device.brightness === "number"
         && Number.isFinite(stateModel.device.brightness)
+    // Match the existing control center's live/fallback availability; never
+    // start a provider or write a preference just to expose a search result.
+    readonly property var settingAudio: stateModel.audioState || stateModel.liveVolume || null
+    readonly property var settingLiveVolume: stateModel.liveVolume || null
+    readonly property var settingSound: settingLiveVolume ? {value:settingLiveVolume.percent} : stateModel.device?.sound
+    readonly property bool settingHasOutput: (!!settingAudio && settingAudio.outputSelectionAvailable === true
+        ? Array.isArray(settingAudio.outputNodes) && settingAudio.outputNodes.length > 0
+        : (!!settingLiveVolume && Array.isArray(settingLiveVolume.outputs) && settingLiveVolume.outputs.length > 0)
+            || (Array.isArray(stateModel.device?.sinks) && stateModel.device.sinks.length > 0))
+        || (!!settingSound && settingSound.value >= 0) || !!settingAudio?.sinkSelectionMessage
+    readonly property bool settingHasInput: stateModel.standaloneMode === true && !!settingAudio
+        && Array.isArray(settingAudio.sourceNodes) && settingAudio.sourceNodes.length > 0
     readonly property var settingFeatures: ({captureReady: stateModel.captureReady === true, brightness: hasBrightness,
+        recording: stateModel.standaloneMode === true && !!stateModel.recordingTool,
+        clipboard: !!stateModel.sessionExtras, timer: !!stateModel.shellTimer,
+        audioOutput: settingHasOutput, audioInput: settingHasInput,
+        audioDevices: settingHasOutput || settingAudio?.sourceReady === true || stateModel.device?.mic?.available === true,
+        keepAwake: !!stateModel.idleInhibit || !!stateModel.sessionExtras,
         autoLock: stateModel.standaloneMode === true && !!stateModel.autoLockState,
         startupApps: stateModel.startupAppsAvailable === true,
         nightLight: stateModel.standaloneMode === true && !!stateModel.nightLight && stateModel.nightLight.hidden === false,
@@ -357,7 +374,13 @@ ColumnLayout {
         library.settingActivated(entry.page, entry.section || "", target);
     }
     function settingAction(entry) {
-        return {label: entry.name, hint: entry.hint, symbol: "configure", exact: true, run: () => library.openSetting(entry),
+        const scope = activeScope;
+        const query = search.text;
+        return {label: entry.name, hint: entry.hint, symbol: "configure", exact: true, run: () => {
+                if (stateModel.page !== "apps" || activeScope !== scope || search.text !== query
+                        || !Logic.settingAllowed(entry, settingFeatures)) return false;
+                library.openSetting(entry);
+            },
             destination: Logic.destinationKey(entry.page, entry.section, Logic.settingFocusTarget(entry))};
     }
     // Up to two settings listed below the apps for a search without a prefix.
