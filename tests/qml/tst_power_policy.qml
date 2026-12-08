@@ -128,6 +128,12 @@ Item {
             config.autoPowerMode=true;
             keyRelease(Qt.Key_Space);
             verify(!config.optionsSaving && config.autoPowerMode);
+            verify(power.toggle());
+            verify(power.submitted && config.optionsSaving);
+            store.failSave();
+            tryVerify(()=>!power.submitted);
+            verify(power.saveMessage.includes("저장하지 못했습니다"));
+            verify(config.autoPowerMode);
             power.visible=false;
             verify(!power.toggle());
         }

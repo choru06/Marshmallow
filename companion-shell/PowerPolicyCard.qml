@@ -20,7 +20,17 @@ ColumnLayout {
     readonly property bool canApply: presentationActive && !!policy && !policy.busy && !saving && !submitted
         && theme.settingsWritable===true && (saved || policy.available)
     readonly property var actionIntent: ({policy:policy,saved:saved,target:!saved,allowed:canApply})
-    onSavingChanged: if (!saving && submitted) settle(true)
+    // optionsSaving can become false before the commit/failure signal.
+    // Only the actual acknowledgement proves an asynchronous write.
+    Connections {
+        target: card.theme
+        function onOptionsSaved(snapshot) {
+            if (!card.submitted) return;
+            if (snapshot && snapshot.autoPowerMode === card.requestedValue) card.settle(true);
+            else if (!card.saving) card.settle(false);
+        }
+        function onOptionsSaveFailed() { card.settle(false); }
+    }
     onSavedChanged: if (!submitted) saveMessage=""
     onPolicyChanged: { submitted=false; saveMessage=""; }
     onPresentationActiveChanged: if (!presentationActive) { submitted=false; saveMessage=""; }

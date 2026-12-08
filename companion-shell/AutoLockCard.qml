@@ -28,7 +28,17 @@ Group {
             : qsTr("저장하지 못했습니다. 현재 저장된 설정을 확인하세요.")) : "";
         submitted=false;
     }
-    onSavingChanged: if (!saving && submitted) settle(true)
+    // optionsSaving can become false before the commit/failure signal.
+    // Only the actual acknowledgement proves an asynchronous write.
+    Connections {
+        target: card.theme
+        function onOptionsSaved(snapshot) {
+            if (!card.submitted) return;
+            if (snapshot && snapshot.autoLockMinutes === card.submittedMinutes) card.settle(true);
+            else if (!card.saving) card.settle(false);
+        }
+        function onOptionsSaveFailed() { card.settle(false); }
+    }
     onSavedMinutesChanged: {
         selectedMinutes=savedMinutes;
         if (!submitted) saveMessage="";
