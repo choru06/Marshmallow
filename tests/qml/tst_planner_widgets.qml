@@ -1341,6 +1341,25 @@ Item {
             wait(20);
             verify(entry.activeFocus, "saving does not reclaim focus after the user moved on");
         }
+        function test_task_unicode_boundary_never_saves_a_damaged_draft() {
+            const exact = "가".repeat(158) + "🙂";
+            const id = firstScreen.add(exact);
+            verify(id !== "");
+            finishWrites();
+            compare(config.tasks[0].text, exact);
+            const invalid = "가".repeat(159) + "\uD83D";
+            compare(firstScreen.add(invalid), "");
+            verify(!secondScreen.rename(id, exact, invalid));
+            compare(config.tasks[0].text, exact);
+            compare(config.optionsSaving, false);
+            const legacy = config.normalized({tasks:[
+                {id:"one",text:"가".repeat(159)+"🙂",done:true},
+                {id:"two",text:"가\uD83D나",done:false}
+            ]}).tasks;
+            compare(legacy[0].text, "가".repeat(159));
+            compare(legacy[0].done, true);
+            compare(legacy[1].text, "가\uFFFD나");
+        }
         function test_task_bounds_and_read_only_settings() {
             compare(firstScreen.add("   "), "");
             compare(firstScreen.add("x".repeat(161)), "");
