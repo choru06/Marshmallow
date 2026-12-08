@@ -177,4 +177,36 @@ test("mixed simple runs preserve complex boundaries and skip repeated classifica
         ["\u0600 \u0301aB", 3], ["क्\u200dष한A", 3]
     ]) assert.equal(tools.count(s).characters, expected, JSON.stringify(s));
 });
-console.log(`${count} text tool tests passed`);
+
+test("explicit case and canonical normalization preserve line separators", () => {
+    assert.equal(tools.transform("Straße\r\n한글", "upper"), "STRASSE\r\n한글");
+    assert.equal(tools.transform("CAFÉ\n한글", "lower"), "café\n한글");
+    assert.equal(tools.transform("한 e\u0301", "nfc"), "한 é");
+});
+test("line cleanup preserves content and intentional final newline", () => {
+    assert.equal(tools.transform("  a  \r\n\t b\t\r", "trim-lines"), "a\nb\n");
+    assert.equal(tools.transform("a\r\n \r\nb\r\n\r\n", "remove-empty"), "a\nb\n");
+    assert.equal(tools.transform(" \t\n\n", "remove-empty"), "");
+    assert.equal(tools.transform("a\r\nb\rc\n", "lf"), "a\nb\nc\n");
+});
+test("exact deduplication and deterministic sorting do not silently trim or case-fold", () => {
+    assert.equal(tools.transform("b\r\na\r\nb\r\nA\r\n a\r\n", "unique-lines"), "b\na\nA\n a\n");
+    assert.equal(tools.transform("b\nA\na\nb\n", "sort-lines"), "A\na\nb\nb\n");
+    assert.equal(tools.transform("b\n\nb\n", "unique-lines"), "b\n\n");
+    assert.equal(tools.transform("b\n\na", "sort-lines"), "\na\nb");
+});
+test("transform rejects unknown operations and oversized input or expanded output", () => {
+    assert.equal(tools.transform("a", "unknown"), null);
+    assert.equal(tools.transform(null, "upper"), null);
+    assert.equal(tools.transform("a".repeat(100001), "upper"), null);
+    assert.equal(tools.transform("ß".repeat(50001), "upper"), null);
+    assert.equal(tools.transform("a".repeat(100000), "upper").length, 100000);
+    assert.equal(tools.transform("", "upper"), "");
+});
+test("preview is bounded without splitting a UTF-16 surrogate pair", () => {
+    assert.equal(tools.previewText("x".repeat(1999) + "😀z"), "x".repeat(1999));
+    assert.equal(tools.previewText("한글"), "한글");
+    assert.equal(tools.previewText("x".repeat(2001)).length, 2000);
+    assert.equal(tools.previewText("a\n".repeat(100)), "a\n".repeat(20));
+    assert.equal(tools.previewText("a\r\n".repeat(100)), "a\r\n".repeat(20));
+});

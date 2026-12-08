@@ -160,6 +160,31 @@ MallowConfirmDialog {
                 Accessible.name: placeholderText
                 maximumLength: 4096
             }
+            MallowButton {
+                objectName: "filesElfLibraries"
+                theme: dialog.theme
+                Layout.fillWidth: true
+                visible: dialog.inspection.format === "elf" && !dialog.plan
+                enabled: !dialog.host.busy && !dialog.host.compatRunning && !sysrootField.inputMethodComposing
+                text: qsTr("공유 라이브러리 후보 진단")
+                onClicked: dialog.host.diagnoseElfLibraries(dialog.hasQemu ? sysrootField.text : "")
+            }
+            MallowLabel {
+                theme: dialog.theme
+                Layout.fillWidth: true
+                visible: !dialog.plan && dialog.info.elfInput === (dialog.hasQemu ? sysrootField.text : "")
+                    && (!!dialog.info.elfLoading || !!dialog.info.elfError)
+                text: dialog.info.elfLoading ? qsTr("ELF 의존성 후보를 확인하는 중…") : dialog.info.elfError || ""
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+            }
+            CompatElfLibrariesPanel {
+                theme: dialog.theme
+                Layout.fillWidth: true
+                report: dialog.info.elf_libraries || ({})
+                visible: !dialog.plan && !!report.status
+                    && dialog.info.elfInput === (dialog.hasQemu ? sysrootField.text : "")
+            }
             Repeater {
                 model: dialog.plan ? [] : dialog.candidates
                 delegate: MallowCard {

@@ -376,6 +376,58 @@ Item {
             click(findChild(result, "copyResult"));
             compare(child("toolsCopyMessage").text, "복사함 · 8");
         }
+        function test_text_cleanup_preview_is_explicit_non_destructive_and_current() {
+            create(toolsComponent, {width: 300, height: 500});
+            click(child("toolTab_text"));
+            const input = child("textCountInput");
+            const mode = child("textTransformMode");
+            const preview = child("textTransformPreview");
+            const copy = child("textTransformCopy");
+            const original = "앞 abc 끝\nabc";
+            input.text = original;
+            input.select(2, 5);
+            tryVerify(() => preview.enabled);
+            verify(preview.width >= 48 && preview.height >= 48);
+            verify(mode.height >= 48);
+            verify(!copy.enabled);
+            Quickshell.clipboardText = "기존";
+            click(preview);
+            compare(child("textTransformResult").text, "ABC");
+            compare(input.text, original);
+            compare(Quickshell.clipboardText, "기존");
+            tryVerify(() => copy.enabled);
+            copy.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(Quickshell.clipboardText, "ABC");
+            compare(input.text, original);
+            input.select(0, 1);
+            tryVerify(() => !copy.enabled);
+            compare(Quickshell.clipboardText, "ABC");
+            input.deselect();
+            input.text = "b\nA\nb\n";
+            mode.currentIndex = 4;
+            click(preview);
+            compare(child("textTransformResult").text, "b\nA\n");
+            mode.currentIndex = 5;
+            tryVerify(() => !copy.enabled);
+            click(preview);
+            compare(child("textTransformResult").text, "A\nb\nb\n");
+            input.text = " \n\t";
+            mode.currentIndex = 3;
+            click(preview);
+            compare(child("textTransformResult").text, "");
+            verify(!copy.enabled);
+            input.text = "unchanged";
+            mode.currentIndex = 0;
+            click(preview);
+            verify(copy.enabled);
+            click(child("toolTab_units"));
+            tryVerify(() => !copy.enabled);
+            click(child("toolTab_text"));
+            verify(!copy.enabled);
+            compare(input.text, "unchanged");
+        }
+
         function test_text_count_keyboard_focus_and_clear() {
             create(toolsComponent, {width: 300, height: 500});
             click(child("toolTab_text"));

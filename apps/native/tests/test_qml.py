@@ -2389,6 +2389,45 @@ class QmlTests(unittest.TestCase):
                 spawn.assert_not_called()
             self.assertFalse(self.warnings, self.warnings)
 
+    def test_files_elf_libraries_are_explicit_and_not_an_approval(self):
+        from unittest.mock import patch
+        from apps.compat.tests.test_elf_libraries import fixture
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            app = path / "app.elf"
+            app.write_bytes(fixture(kind=2))
+            self.load("files", files_home=path)
+            self.window.resize(640, 820)
+            def settled():
+                for _ in range(150):
+                    if not self.host.busy:
+                        break
+                    QTest.qWait(20)
+                self.assertFalse(self.host.busy)
+                QTest.qWait(40)
+            settled()
+            with patch("apps.native.files_host.elf_library_readiness", return_value={
+                    "status": "review-needed", "target": str(app), "sysroot": None,
+                    "loader": {"status": "no-pt-interp"}, "objects": [], "dependencies": [],
+                    "counts": {}}) as read, patch("apps.native.files_host.start_approved") as spawn:
+                self.assertFalse(self.host.diagnoseElfLibraries(""))
+                self.click("fileEntry0")
+                self.click("filesCompat")
+                settled()
+                read.assert_not_called()
+                self.click("filesElfLibraries")
+                settled()
+                self.assertEqual(self.host.compatInfo["elf_libraries"]["status"], "review-needed")
+                self.assertFalse(self.host.compatInfo.get("plan"))
+                self.assertFalse(self.host.confirmCompat())
+                self.assertTrue(self.item("compatElfLibrariesStatus").property("visible"))
+                QTest.keyClick(self.window, Qt.Key.Key_Escape)
+                QTest.qWait(100)
+                self.assertEqual(self.host.compatInfo, {})
+                read.assert_called_once()
+                spawn.assert_not_called()
+            self.assertFalse(self.warnings, self.warnings)
+
     def test_files_compat_launch_requires_prepared_single_use_approval(self):
         from unittest.mock import patch
         from apps.native.files_compat import inspect_compat, prepare_compat

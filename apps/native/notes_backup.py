@@ -3,7 +3,7 @@ import json
 import re
 from .notes_files import publish_new_file, read_regular_file
 
-from .notes_store import MAX_NOTES, MAX_REVISION, NotesError, normalize_tags
+from .notes_store import MAX_BODY, MAX_NOTES, MAX_REVISION, NotesError, normalize_tags
 
 MAX_BACKUP_BYTES = 32 * 1024 * 1024
 FIELDS = ("id", "title", "body", "revision", "updated", "trashed", "pinned", "tags")
@@ -61,6 +61,19 @@ def _unique_object(pairs):
     return result
 
 
+def _backup_integer(value):
+    # No supported integer exceeds the signed 64-bit range. Reject long
+    # tokens before int(), including on Python without a digit limit.
+    if len(value) > 19 + value.startswith('-'):
+        raise NotesError("invalid-backup")
+    return int(value)
+
+
+def _reject_number(value):
+    # Every numeric field in either version is an integer, not a float.
+    raise NotesError("invalid-backup")
+
+
 # Scan only JSON delimiters and string boundaries, without constructing
 # the potentially much larger Python object graph.
 STRUCTURE = re.compile(r'["{}\[\],:]')
@@ -88,7 +101,10 @@ def _check_structure(text):
         if token == '"':
             # Decode just this string, not an array or object. Reuse the
             # standard decoder's escape handling and discard the value.
-            position = decoder.raw_decode(text, match.start())[1]
+            value, position = decoder.raw_decode(text, match.start())
+            if len(value) > MAX_BODY:
+                raise NotesError("invalid-backup")
+            del value
         elif token in ('{', '['):
             if len(stack) >= 3 or token != ('{', '[', '{')[len(stack)]:
                 raise NotesError("invalid-backup")
@@ -104,8 +120,13 @@ def _read(store, path):
     raw = read_regular_file(path, MAX_BACKUP_BYTES, "invalid-backup", "backup-limit")
     try:
         text = raw.decode("utf-8")
+        # Do not retain both the raw file and the full parsed object graph.
+        del raw
         _check_structure(text)
-        data = json.loads(text, object_pairs_hook=_unique_object)
+        data = json.loads(text, object_pairs_hook=_unique_object,
+                          parse_int=_backup_integer, parse_float=_reject_number,
+                          parse_constant=_reject_number)
+        del text
     except NotesError:
         raise
     except (ValueError, RecursionError) as exc:
@@ -140,7 +161,7 @@ def import_notes(store, path):
         if len(existing) + len(missing) > MAX_NOTES:
             raise NotesError("limit")
         db.executemany("INSERT INTO notes (id,title,body,revision,updated,trashed,pinned,tags) VALUES (?,?,?,?,?,?,?,?)",
-                       [tuple(row[key] for key in FIELDS) for row in missing])
+                       (tuple(row[key] for key in FIELDS) for row in missing))
         db.execute("COMMIT")
         return {"added": len(missing), "skipped": len(rows) - len(missing)}
     except BaseException:

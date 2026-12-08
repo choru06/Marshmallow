@@ -355,3 +355,49 @@ function count(text) {
     const value = text === null || text === undefined ? "" : String(text);
     return scan(value);
 }
+
+// Explicit, bounded transformations. Null denotes an unsupported operation
+// or a size limit; an empty string is a valid result. No external I/O.
+var transformLimit = 100000;
+function transform(text, operation) {
+    if (typeof text !== "string" || text.length > transformLimit) return null;
+    let result;
+    switch (operation) {
+    case "upper": result = text.toUpperCase(); break;
+    case "lower": result = text.toLowerCase(); break;
+    case "nfc": result = text.normalize("NFC"); break;
+    case "lf": result = text.replace(/\r\n|\r/g, "\n"); break;
+    case "trim-lines":
+    case "remove-empty":
+    case "unique-lines":
+    case "sort-lines": {
+        const normalized = text.replace(/\r\n|\r/g, "\n");
+        if (!normalized) return "";
+        const trailing = normalized.endsWith("\n");
+        let lines = normalized.split("\n");
+        if (trailing) lines.pop();
+        if (operation === "trim-lines") lines = lines.map(line => line.trim());
+        else if (operation === "remove-empty") lines = lines.filter(line => line.trim() !== "");
+        else if (operation === "unique-lines") lines = Array.from(new Set(lines));
+        else lines.sort();
+        result = lines.length ? lines.join("\n") + (trailing ? "\n" : "") : "";
+        break;
+    }
+    default: return null;
+    }
+    return result.length <= transformLimit ? result : null;
+}
+function previewText(text) {
+    // Bound vertical extent as well as text length, including CRLF and CR.
+    let end = Math.min(text.length, 2000);
+    const breaks = /\r\n|\r|\n/g;
+    let match, count = 0;
+    while ((match = breaks.exec(text)) !== null && match.index < end) {
+        if (++count === 20) { end = Math.min(end, breaks.lastIndex); break; }
+    }
+    // Do not cut between surrogate code units or in the middle of CRLF.
+    const last = text.charCodeAt(end - 1), next = text.charCodeAt(end);
+    if ((last >= 0xD800 && last <= 0xDBFF && next >= 0xDC00 && next <= 0xDFFF)
+            || (last === 13 && next === 10)) end--;
+    return text.slice(0, end);
+}

@@ -90,6 +90,10 @@ def main(argv=None):
     readiness_check.add_argument("engine").choices = _LazyChoices(
         lambda: import_module(".package_readiness", __package__).ENGINES)
     readiness_check.add_argument("target", nargs="?")
+    libraries = runtime_sub.add_parser("check-libraries", help="bounded read-only ELF dependency candidates")
+    libraries.add_argument("target")
+    libraries.add_argument("--sysroot", help="existing guest root; no host fallback")
+    libraries.add_argument("--directory", action="append", default=[], help="additional absolute directory (guest-relative if sysroot is set)")
     sysroot_check = runtime_sub.add_parser("check-sysroot", help="read-only guest ELF loader preflight")
     sysroot_check.add_argument("target")
     sysroot_check.add_argument("sysroot")
@@ -231,6 +235,9 @@ def main(argv=None):
             if args.runtime_action == "readiness":
                 from .package_readiness import readiness
                 result = readiness(args.engine, args.target)
+            elif args.runtime_action == "check-libraries":
+                from .elf_libraries import library_report
+                result = library_report(args.target, sysroot=args.sysroot, directories=args.directory)
             elif args.runtime_action == "check-sysroot":
                 from .elf_launch import sysroot_report
                 result = sysroot_report(args.target, args.sysroot)

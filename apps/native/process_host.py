@@ -13,7 +13,7 @@ from .process_io import IoSampler
 from .process_tree import tree_rows, identity_key, current_collapses
 from .process_drm import sample_client_gpu
 from .process_nvidia import sample_nvidia_process
-from .process_gpu_refresh import refresh_with_gpu_detail
+from .process_gpu_refresh import read_process_gpu_detail, refresh_with_gpu_detail
 
 
 class ProcessHost(AppHost):
@@ -287,10 +287,8 @@ class ProcessHost(AppHost):
             return False
         target = dict(identity)
         def read_detail(target):
-            detail = sample_client_gpu(target)
-            if nvidia:
-                detail["nvidia"] = sample_nvidia_process(target)
-            return detail
+            return read_process_gpu_detail(target, sample_client_gpu,
+                                           sample_nvidia_process if nvidia else None)
         self._start_refresh(lambda: refresh_with_gpu_detail(self._reader, target, read_detail))
         return True
 

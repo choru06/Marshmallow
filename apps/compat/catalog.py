@@ -661,6 +661,12 @@ class Catalog:
         if record["engine"] in ("android", "flatpak", "flatpak-user", "flatpak-system"):
             from .package_readiness import readiness
             result["package_readiness"] = readiness(record["engine"], record["target"], lookup=lookup)
+        if record["engine"] == "native-elf" or record.get("sysroot"):
+            from .elf_libraries import library_report
+            try:
+                result["elf_libraries"] = library_report(record["target"], sysroot=record.get("sysroot"))
+            except CompatError:
+                result["elf_libraries"] = {"status": "unavailable", "verification": "bounded-candidates-only"}
         result["experience"] = self.experience(app_id)
         if not unchanged():
             raise CompatError("진단 중 앱 등록 또는 대상이 변경되었습니다.")

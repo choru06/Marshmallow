@@ -158,11 +158,12 @@ def search_rank(target, terms, phrase, *, allow_initials=True, initials_plan=Non
     name = ' '.join(unicodedata.normalize('NFKC', target.name).casefold().split())
     if name == phrase:
         return 0
-    stem = ' '.join(unicodedata.normalize('NFKC', target.stem).casefold().split())
-    if stem == phrase:
-        return 1
     if name.startswith(phrase):
-        return 2
+        # A pathlib stem is a prefix ending before an ASCII dot. The
+        # separator cannot compose with the preceding Unicode characters;
+        # normalization/casefold/space folding preserve the prefix.
+        stem = ' '.join(unicodedata.normalize('NFKC', target.stem).casefold().split())
+        return 1 if stem == phrase else 2
     if all(term in name for term in terms):
         return 3
     path = str(target) if relative_parent is None else relative_parent + target.name
@@ -188,30 +189,41 @@ def prepare_search_rank(terms, phrase, *, allow_initials=True):
     return rank
 
 
-def entries(path, query=None, *, properties_key=None, include_properties=False):
+def _iter_entries(path, query=None, *, properties_key=None, include_properties=False):
     terms = search_terms(query) if query is not None else []
+    phrase = ' '.join(terms)
+    rank_target = prepare_search_rank(terms, phrase,
+                                      allow_initials=any(initial_query(term) for term in terms)) if terms else None
     records = {}
     private = set()
     for item in read_bookmarks(path):
         target = local_path(item.get('href'))
-        if target is None:
+        if target is None or target in private:
             continue
         if any(node.tag == PRIVATE or node.tag == 'private' for node in item.iter()):
             private.add(target)
             continue
-        records[target] = max(records.get(target, float('-inf')), date_of(item))
-    # Rank only explicit searches, before applying the result limit. The
-    # normal recent list (including metadata) retains its existing ordering.
-    rank_target = prepare_search_rank(terms, ' '.join(terms),
-                                      allow_initials=any(initial_query(term) for term in terms)) if terms else None
-    candidates = []
-    for target, visited in records.items():
-        if target in private:
-            continue
-        rank = rank_target(target) if rank_target else 0
-        if rank is not None:
-            candidates.append((rank, -visited, str(target), target))
-    rows = []
+        if terms:
+            if target in records:
+                previous = records[target]
+                if previous is not None:
+                    rank, visited = previous
+                    records[target] = (rank, max(visited, date_of(item)))
+            else:
+                rank = rank_target(target)
+                records[target] = None if rank is None else (rank, date_of(item))
+        else:
+            records[target] = max(records.get(target, float('-inf')), date_of(item))
+    # Read every bookmark before exposing results, so a late private duplicate
+    # wins. Keep the normal listing's chronological order.
+    if terms:
+        candidates = [(value[0], -value[1], str(target), target)
+                      for target, value in records.items()
+                      if value is not None and target not in private]
+    else:
+        candidates = [(0, -visited, str(target), target)
+                      for target, visited in records.items() if target not in private]
+    count = 0
     for _, _, _, target in sorted(candidates):
         try:
             info = target.lstat()
@@ -225,12 +237,17 @@ def entries(path, query=None, *, properties_key=None, include_properties=False):
             if include_properties or key == properties_key:
                 row['sizeBytes'] = str(info.st_size)
                 row['modifiedMs'] = info.st_mtime_ns // 1_000_000
-            rows.append((row, target))
         except (OSError, UnicodeError, ValueError):
             continue
-        if len(rows) == LIMIT:
+        yield row, target
+        count += 1
+        if count == LIMIT:
             break
-    return rows
+
+
+def entries(path, query=None, *, properties_key=None, include_properties=False):
+    return list(_iter_entries(path, query, properties_key=properties_key,
+                              include_properties=include_properties))
 
 
 def list_recent(path, *, include_properties=False):
@@ -246,7 +263,7 @@ def search_recent(path, query):
 def resolve(path, key, kind, query=None):
     if not isinstance(key, str) or not re.fullmatch(r'[0-9a-f]{64}', key) or kind not in ('file', 'folder'):
         raise RecentError('최근 파일을 다시 선택하세요.')
-    for row, target in entries(path, query):
+    for row, target in _iter_entries(path, query):
         if row['id'] == key:
             if kind == 'file' and not row['canOpen']:
                 raise RecentError('이 파일은 파일 관리자에서 확인하세요.')
@@ -257,7 +274,7 @@ def resolve(path, key, kind, query=None):
 def properties(path, key):
     if not isinstance(key, str) or not re.fullmatch(r'[0-9a-f]{64}', key):
         raise RecentError('최근 파일을 다시 선택하세요.')
-    for row, _ in entries(path, properties_key=key):
+    for row, _ in _iter_entries(path, properties_key=key):
         if row['id'] == key:
             return {field: row[field] for field in ('id', 'sizeBytes', 'modifiedMs')}
     raise RecentError('파일이나 기록이 바뀌었습니다. 목록을 새로 고치세요.')
@@ -374,7 +391,7 @@ def pdf_preview(stream):
 def preview(path, key):
     if not isinstance(key, str) or not re.fullmatch(r'[0-9a-f]{64}', key):
         raise RecentError('최근 파일을 다시 선택하세요.')
-    for row, target in entries(path):
+    for row, target in _iter_entries(path):
         if row['id'] != key:
             continue
         suffix = target.suffix.casefold()
@@ -424,7 +441,7 @@ def reveal(path, key):
     """Ask the session file manager to select a recent item, never open it."""
     if not isinstance(key, str) or not re.fullmatch(r'[0-9a-f]{64}', key):
         raise RecentError('최근 파일을 다시 선택하세요.')
-    for row, target in entries(path):
+    for row, target in _iter_entries(path):
         if row['id'] != key:
             continue
         # ShowItems selects the URI in its parent folder, including executables;
