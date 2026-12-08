@@ -138,6 +138,7 @@ def main(argv=None):
     add.add_argument("engine", choices=["auto", *RUNTIMES])
     add.add_argument("target")
     add.add_argument("--prefix")
+    add.add_argument("--sysroot", help="existing QEMU guest interpreter prefix")
     catalog_sub.add_parser("recipe", help="show saved Wine recipe and revision").add_argument("app_id")
     configure = catalog_sub.add_parser("configure", help="replace a Wine recipe explicitly")
     configure.add_argument("app_id")
@@ -153,6 +154,7 @@ def main(argv=None):
         cmd.add_argument("engine", choices=["auto", *RUNTIMES])
         cmd.add_argument("target")
         cmd.add_argument("--prefix", help="existing user-owned Wine prefix")
+        cmd.add_argument("--sysroot", help="existing QEMU guest interpreter prefix")
     args = parser.parse_args(argv)
     if args.action in FEATURES:
         parser.error("optional command must be the first argument")
@@ -264,7 +266,8 @@ def main(argv=None):
             if action == "list":
                 result = store.list()
             elif action == "add":
-                result = store.add(args.name, args.engine, args.target, args.prefix)
+                result = store.add(args.name, args.engine, args.target, args.prefix,
+                                   **({"sysroot": args.sysroot} if args.sysroot is not None else {}))
             elif action == "remove":
                 result = store.remove(args.app_id)
             elif action == "diagnose":
@@ -289,7 +292,8 @@ def main(argv=None):
                 result = plan.public()
             print(json.dumps(result, ensure_ascii=False, indent=2))
             return 0
-        plan = make_plan(args.engine, args.target, args.prefix)
+        plan = make_plan(args.engine, args.target, args.prefix,
+                         **({"sysroot": args.sysroot} if args.sysroot is not None else {}))
         if args.action == "plan":
             print(json.dumps(plan.public(), ensure_ascii=False, indent=2))
             return 0

@@ -9,7 +9,7 @@ import re
 import stat
 import uuid
 
-from .core import (CompatError, FILE_ENGINES, SCOPED_ENGINES, make_plan,
+from .core import (CompatError, FILE_ENGINES, SCOPED_ENGINES, QEMU_ELF, make_plan,
                    scoped_target, validate_plan_identity)
 from .identity import optional_fingerprint
 from .recipes import WineRecipe, apply_recipe
@@ -52,8 +52,10 @@ def check_record(record, app_id):
     fields = {"version", "id", "name", "engine", "target", "prefix", "file_identity", "prefix_identity"}
     if isinstance(record, dict) and type(record.get("version")) is int and record["version"] == 2:
         fields |= {"revision", "recipe"}
+    if isinstance(record, dict) and type(record.get("version")) is int and record["version"] == 3:
+        fields |= {"sysroot", "sysroot_identity"}
     if (not isinstance(record, dict) or set(record) != fields or type(record["version"]) is not int
-            or record["version"] not in (1, 2) or record["id"] != app_id
+            or record["version"] not in (1, 2, 3) or record["id"] != app_id
             or not isinstance(record["engine"], str) or record["engine"] not in ENGINES
             or not isinstance(record["target"], str) or not 0 < len(record["target"]) <= 4096 or "\0" in record["target"]):
         raise CompatError("저장된 앱 정보 형식이 올바르지 않습니다.")
@@ -65,6 +67,13 @@ def check_record(record, app_id):
                 or not ID.fullmatch(record["revision"])):
             raise CompatError("Wine 레시피의 리비전 정보가 올바르지 않습니다.")
         WineRecipe.parse(record["recipe"])
+    if record["version"] == 3:
+        root, identity = record["sysroot"], record["sysroot_identity"]
+        if (record["engine"] not in QEMU_ELF or not isinstance(root, str)
+                or not os.path.isabs(root) or root == "/" or len(root) > 4096 or "\0" in root
+                or not isinstance(identity, list) or len(identity) != 5 or identity[0] != root
+                or any(type(value) is not int for value in identity[1:])):
+            raise CompatError("등록된 게스트 sysroot 정보가 올바르지 않습니다.")
     if record["engine"] == "wine":
         if not isinstance(record["prefix"], str) or not os.path.isabs(record["prefix"]) or len(record["prefix"]) > 4096 or "\0" in record["prefix"]:
             raise CompatError("저장된 Wine prefix가 올바르지 않습니다.")
@@ -167,9 +176,10 @@ class Catalog:
             os.close(fd)
 
     def add(self, name, engine, target, prefix=None, *, reuse_existing=False,
-            expected_file_identity=None, expected_prefix_identity=None):
+            expected_file_identity=None, expected_prefix_identity=None, sysroot=None):
         name = name_value(name)
-        plan = self.planner(engine, target, prefix)
+        plan = (self.planner(engine, target, prefix) if sysroot is None else
+                self.planner(engine, target, prefix, sysroot=sysroot))
         if plan.operation != "launch" or plan.engine not in ENGINES:
             raise CompatError("설치 작업은 앱으로 등록하지 않습니다. 설치 후 앱을 등록해 주세요.")
         validate_plan_identity(plan)
@@ -199,9 +209,16 @@ class Catalog:
                 or (expected_prefix_identity is not None and prefix_identity != list(expected_prefix_identity))):
             raise CompatError("탐색한 파일이나 환경이 변경되었습니다. 다시 확인해 주세요.")
         app_id = uuid.uuid4().hex
-        record = check_record({"version": 1, "id": app_id, "name": name, "engine": plan.engine,
-                               "target": target, "prefix": dict(plan.environment).get("WINEPREFIX"),
-                               "file_identity": identity, "prefix_identity": prefix_identity}, app_id)
+        record = {"version": 1, "id": app_id, "name": name, "engine": plan.engine,
+                  "target": target, "prefix": dict(plan.environment).get("WINEPREFIX"),
+                  "file_identity": identity, "prefix_identity": prefix_identity}
+        if sysroot is not None:
+            root = dict(plan.environment).get("QEMU_LD_PREFIX")
+            root_fp = next((fp for p, directory, fp in plan.identities if directory and p == root), None)
+            if plan.engine not in QEMU_ELF or root_fp is None:
+                raise CompatError("게스트 sysroot 식별 정보를 확인하지 못했습니다.")
+            record.update(version=3, sysroot=root, sysroot_identity=list(root_fp))
+        record = check_record(record, app_id)
         raw = json.dumps(record, ensure_ascii=False).encode("utf-8")
         if len(raw) > MAX_RECORD:
             raise CompatError("등록 정보가 너무 큽니다.")
@@ -217,8 +234,8 @@ class Catalog:
                         existing = self.read(fd, existing_id)
                     except CompatError:
                         continue
-                    if all(existing[k] == record[k] for k in ("engine", "target", "prefix",
-                                                              "file_identity", "prefix_identity")):
+                    if all(existing.get(k) == record.get(k) for k in ("engine", "target", "prefix",
+                                                              "file_identity", "prefix_identity", "sysroot", "sysroot_identity")):
                         return {"id": existing_id, "name": existing["name"],
                                 "engine": existing["engine"], "existing": True}
             if len(ids) >= MAX_APPS:
@@ -346,8 +363,9 @@ class Catalog:
 
         def unchanged():
             for key, identity_key, directory in (("target", "file_identity", False),
-                                                  ("prefix", "prefix_identity", True)):
-                expected = record[identity_key]
+                                                  ("prefix", "prefix_identity", True),
+                                                  ("sysroot", "sysroot_identity", True)):
+                expected = record.get(identity_key)
                 if expected is not None and optional_fingerprint(record[key], directory=directory) != tuple(expected):
                     return False
             return optional_fingerprint(path) == before
@@ -362,6 +380,16 @@ class Catalog:
         if record["file_identity"] is not None:
             details = target_setup(record["target"], report, lookup=lookup)
             result.update(inspection=details["inspection"], recommendation=details["recommendation"])
+        if record.get("sysroot"):
+            from .elf_launch import sysroot_identities
+            result["sysroot"] = {"path": record["sysroot"], "status": "loader-unavailable",
+                                 "verification": "loader-metadata-only"}
+            try:
+                _, captured = sysroot_identities(record["target"], record["sysroot"])
+                if captured[1][2] == tuple(record["sysroot_identity"]):
+                    result["sysroot"]["status"] = "loader-reviewed"
+            except CompatError:
+                pass
         if record["engine"] == "wine":
             from .components import ComponentManager
             from .prefixes import managed_location
@@ -404,7 +432,14 @@ class Catalog:
             current = optional_fingerprint(record["prefix"], directory=True)
             if current is None or list(current) != record["prefix_identity"]:
                 raise CompatError("등록한 Wine prefix가 변경되었습니다. 확인 후 새로 등록해 주세요.")
-        plan = self.planner(record["engine"], record["target"], record["prefix"])
+        if record.get("sysroot"):
+            plan = self.planner(record["engine"], record["target"], record["prefix"], sysroot=record["sysroot"])
+            expected = tuple(record["sysroot_identity"])
+            if (dict(plan.environment).get("QEMU_LD_PREFIX") != record["sysroot"]
+                    or (record["sysroot"], True, expected) not in plan.identities):
+                raise CompatError("등록한 게스트 sysroot가 변경되었습니다. 다시 등록해 주세요.")
+        else:
+            plan = self.planner(record["engine"], record["target"], record["prefix"])
         if plan.operation != "launch":
             raise CompatError("등록한 실행 작업이 변경되었습니다.")
         if record["file_identity"] is not None:

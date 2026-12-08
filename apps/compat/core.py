@@ -36,6 +36,7 @@ RUNTIMES = {
     "snap": Runtime("snap", "Installed Snap application"),
     "steam": Runtime("steam", "Steam app; Steam selects native/Proton"),
     "appimage": Runtime("", "Executable local AppImage"),
+    "native-elf": Runtime("", "Direct executable Linux ELF for the exact host CPU"),
     "java": Runtime("java", "Executable Java JAR"),
     "dotnet": Runtime("dotnet", "Framework-dependent .NET application DLL"),
     "mono": Runtime("mono", "Mono-compatible managed EXE"),
@@ -102,7 +103,7 @@ FILE_RUNTIME_ARGS = {
     "wasmtime": ({".wasm"}, ("run",)),
     "dosbox": ({".exe", ".com"}, ()),
 }
-FILE_ENGINES = {"wine", "appimage"} | set(CPU_ELF) | set(FILE_RUNTIME_ARGS)
+FILE_ENGINES = {"wine", "appimage", "native-elf"} | set(CPU_ELF) | set(FILE_RUNTIME_ARGS)
 OPTIONAL = {
     "gamescope": "gamescope",
     "qemu": "qemu-system-x86_64",
@@ -267,6 +268,18 @@ def validate_plan_identity(plan):
             raise CompatError("실행 파일 또는 환경이 바뀌었습니다. 다시 확인하고 실행해 주세요.")
     if plan.engine == "wine":
         checked_prefix(dict(plan.environment).get("WINEPREFIX"))
+    if plan.engine == "native-elf":
+        from .elf_launch import native_identities
+        if (len(plan.argv) != 1
+                or not all(row in plan.identities for row in native_identities(Path(plan.argv[0])))):
+            raise CompatError("호스트 ELF 실행 계획이 변경되었습니다.")
+    if plan.engine in QEMU_ELF and "QEMU_LD_PREFIX" in dict(plan.environment):
+        from .elf_launch import sysroot_identities
+        if len(plan.argv) != 4:
+            raise CompatError("게스트 sysroot 실행 계획이 올바르지 않습니다.")
+        root, captured = sysroot_identities(Path(plan.argv[-1]), dict(plan.environment)["QEMU_LD_PREFIX"])
+        if plan.argv[1:3] != ("-L", root) or not all(row in plan.identities for row in captured):
+            raise CompatError("게스트 sysroot 실행 계획이 변경되었습니다.")
 
 
 def route_guidance(path, evidence, candidates):
@@ -329,6 +342,10 @@ def route_guidance(path, evidence, candidates):
             return no_suggestion("host-unknown", "호스트 CPU 조건을 판단할 수 없습니다. 엔진을 직접 확인하세요.")
         guest = (evidence["architecture"], evidence["elf_class"], evidence["elf_byte_order"])
         if guest in native[host]:
+            if "native-elf" in by_engine:
+                row = by_engine["native-elf"]
+                return suggest("native-elf", "cpu-header-hint", "native-loader-reviewed" if row.get("native_ready") else "native-loader-review",
+                               "호스트와 일치하는 ELF입니다. 실행 권한·로더를 확인하세요. 라이브러리와 실제 호환성은 미검증입니다.")
             return no_suggestion("native-family", "같거나 호환 가능한 CPU 계열입니다. 먼저 Linux 기본 실행 조건을 확인하세요.")
         qemu = next((row for row in candidates if row["engine"] in QEMU_ELF), None)
         # QEMU has an exact machine/class/order match. Prefer it as a
@@ -376,6 +393,20 @@ def routes(target, lookup=shutil.which):
     for engine in CPU_ELF:
         if matching_cpu(engine, evidence):
             engines.append(engine)
+    native_ready = False
+    if evidence["format"] == "elf":
+        from .elf_launch import executable_elf, native_match, native_identities
+        try:
+            detail = executable_elf(path)
+            if native_match(detail, evidence["host_architecture"]):
+                engines.insert(0, "native-elf")
+                try:
+                    native_identities(path, host=evidence["host_architecture"])
+                    native_ready = True
+                except CompatError:
+                    pass
+        except CompatError:
+            pass
     candidates = []
     for engine in engines:
         spec = RUNTIMES[engine]
@@ -384,6 +415,8 @@ def routes(target, lookup=shutil.which):
             "operation": "install" if engine == "apk" or (engine == "wine" and suffix == ".msi") else "launch",
             "status": command_status(spec.command, lookup) if spec.command else "file-required",
             "requires_prefix": engine == "wine",
+            **({"supports_sysroot": True} if engine in QEMU_ELF else {}),
+            **({"native_ready": native_ready} if engine == "native-elf" else {}),
         })
     return {"auto_engine": automatic, "inspection": evidence, "candidates": candidates,
             "recommendation": route_guidance(path, evidence, candidates),
@@ -391,7 +424,7 @@ def routes(target, lookup=shutil.which):
             "warning": "확장자·헤더·명령 존재 여부만 참고하세요. 호환성은 미검증이며 다른 엔진으로 자동 재실행하지 않습니다."}
 
 
-def make_plan(engine, target, prefix=None, lookup=shutil.which):
+def make_plan(engine, target, prefix=None, lookup=shutil.which, *, sysroot=None):
     """Plan an explicit target; never download, initialize, install, or spawn."""
     if sys.platform != "linux":
         raise CompatError("이 실행 계층은 Linux 호스트용입니다.")
@@ -404,6 +437,14 @@ def make_plan(engine, target, prefix=None, lookup=shutil.which):
         raise CompatError("지원하는 파일 확장자 또는 실행 엔진을 선택해 주세요.")
     if prefix is not None and engine != "wine":
         raise CompatError("Wine 이외의 엔진에는 prefix를 지정할 수 없습니다.")
+    if sysroot is not None and engine not in QEMU_ELF:
+        raise CompatError("QEMU user-mode에만 게스트 sysroot를 지정할 수 있습니다.")
+    if engine == "native-elf":
+        from .elf_launch import native_identities
+        path = checked_file(target, None)
+        plan = Plan(engine, "launch", (str(path),), identities=native_identities(path))
+        validate_plan_identity(plan)
+        return plan
     if engine == "wine":
         path = checked_file(target, {".exe", ".msi"})
         env = (("WINEPREFIX", checked_prefix(prefix)),)
@@ -437,8 +478,16 @@ def make_plan(engine, target, prefix=None, lookup=shutil.which):
         evidence = inspect_file(str(path))
         if not matching_cpu(engine, evidence):
             raise CompatError("선택한 CPU 변환 엔진과 ELF 헤더 형식이 일치하지 않습니다.")
-        plan = guarded_plan(engine, "launch",
-                            (command(RUNTIMES[engine].command, lookup), str(path)), target=path)
+        binary = command(RUNTIMES[engine].command, lookup)
+        if sysroot is None:
+            plan = guarded_plan(engine, "launch", (binary, str(path)), target=path)
+        else:
+            from .elf_launch import sysroot_identities
+            root, captured = sysroot_identities(path, sysroot)
+            plan = Plan(engine, "launch", (binary, "-L", root, str(path)),
+                        (("QEMU_LD_PREFIX", root),),
+                        ((binary, False, optional_fingerprint(binary)),) + captured)
+            validate_plan_identity(plan)
         if before is None or not any(p == str(path) and not directory and fp == before
                                      for p, directory, fp in plan.identities):
             raise CompatError("검사 중 파일이 바뀌었습니다. 다시 선택해 주세요.")
