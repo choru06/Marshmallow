@@ -89,3 +89,35 @@ class DailyWorkflowTests(unittest.TestCase):
                 self.assertEqual(store.view('2026-12-08', 'upcoming')['counts']['upcoming'], 2)
             finally:
                 store.close()
+
+    def test_batch_reschedule_preserves_noop_revision_and_uses_one_statement_per_row(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = TaskStore(Path(tmp) / 'private/tasks.sqlite3')
+            try:
+                a = store.quick_add('A', planned='2026-12-09')
+                b = store.quick_add('B')
+                trace = []
+                store.db.set_trace_callback(trace.append)
+                self.assertEqual(store.reschedule([(a, 1), (b, 1)], '2026-12-09'), 2)
+                store.db.set_trace_callback(None)
+                rows = {row['id']: row for row in store.view('2026-12-08', 'all')['rows']}
+                self.assertEqual((rows[a]['revision'], rows[b]['revision']), (1, 2))
+                self.assertEqual(sum(sql.startswith(('SELECT', 'UPDATE')) for sql in trace), 2)
+            finally:
+                store.close()
+
+    def test_batch_conflict_rolls_back_prior_updates(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = TaskStore(Path(tmp) / 'private/tasks.sqlite3')
+            try:
+                a = store.quick_add('A')
+                b = store.quick_add('B')
+                store.set_done(b, 1, True)
+                for bad in ((b, 2), (b, 1), ('f' * 32, 1), (a, 1)):
+                    with self.subTest(bad=bad), self.assertRaises(ValueError):
+                        store.reschedule([(a, 1), bad], '2026-12-09')
+                    row = store.view('2026-12-08', 'all')['rows'][0]
+                    self.assertEqual((row['id'], row['revision'], row['planned']), (a, 1, ''))
+                    self.assertFalse(store.db.in_transaction)
+            finally:
+                store.close()

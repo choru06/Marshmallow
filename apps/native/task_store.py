@@ -131,20 +131,22 @@ class TaskStore:
         if not 0 < len(expected) <= MAX_TASKS:
             raise ValueError('invalid-content')
         seen = set()
+        params = []
+        for task_id, revision in expected:
+            identity(task_id, revision)
+            if task_id in seen:
+                raise ValueError('invalid-content')
+            seen.add(task_id)
+            params.append((planned, planned, task_id, revision))
         with self.transaction():
-            for task_id, revision in expected:
-                identity(task_id, revision)
-                if task_id in seen:
-                    raise ValueError('invalid-content')
-                seen.add(task_id)
-                row = self.db.execute('SELECT planned,done FROM tasks WHERE id=? AND revision=?',
-                                      (task_id, revision)).fetchone()
-                if row is None or row['done']:
-                    raise ValueError('conflict')
-                if row['planned'] != planned:
-                    self.db.execute('UPDATE tasks SET planned=?,revision=revision+1 WHERE id=? AND revision=?',
-                                    (planned, task_id, revision))
-        return len(seen)
+            # A no-op still matches its approved revision but does not advance it.
+            # The aggregate rowcount detects every missing, stale or done task.
+            changed = self.db.executemany(
+                'UPDATE tasks SET revision=revision+(planned<>?),planned=? '
+                'WHERE id=? AND revision=? AND done=0', params).rowcount
+            if changed != len(params):
+                raise ValueError('conflict')
+        return len(params)
 
     def quick_add(self, title, project='', planned=''):
         return self.save('', 0, title, project, planned, '', '')
