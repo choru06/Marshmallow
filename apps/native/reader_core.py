@@ -118,11 +118,27 @@ def data_path():
     return root / 'marshmallow' / 'reader' / 'feeds.sqlite3'
 
 
+def matches_terms(title, body, query):
+    title_key = search_key(title)
+    body_key = None
+    for term in query.split():
+        if term in title_key:
+            continue
+        if body is None:
+            return False
+        if body_key is None:
+            body_key = search_key(body)
+        if term not in body_key:
+            return False
+    return True
+
+
 class ReaderStore:
     def __init__(self, path):
         self.db = sqlite3.connect(private_path(path), timeout=0.2, isolation_level=None)
         self.db.row_factory = sqlite3.Row
         self.db.create_function('search_key', 1, search_key, deterministic=True)
+        self.db.create_function('matches_terms', 3, matches_terms, deterministic=True)
         try:
             self.db.execute('PRAGMA trusted_schema=OFF')
             self.db.execute('PRAGMA foreign_keys=ON')
@@ -191,9 +207,17 @@ class ReaderStore:
             where.append('feed=?'); args.append(feed)
         if mode != 'all':
             where.append('unread=1' if mode == 'unread' else 'starred=1')
-        for term in search_key(query).split():
-            where.append('(instr(search_key(title),?)>0 OR instr(search_key(body),?)>0)' if body_search else 'instr(search_key(title),?)>0')
-            args.extend([term, term] if body_search else [term])
+        terms = search_key(query).split()
+        if len(terms) > 1:
+            # Normalize each field at most once per row, keeping the original
+            # per-term title-or-body semantics. Single-term searches retain
+            # SQLite's cheap instr path and lazy body evaluation.
+            where.append('matches_terms(title,body,?)' if body_search else 'matches_terms(title,NULL,?)')
+            args.append(' '.join(terms))
+        else:
+            for term in terms:
+                where.append('(instr(search_key(title),?)>0 OR instr(search_key(body),?)>0)' if body_search else 'instr(search_key(title),?)>0')
+                args.extend([term, term] if body_search else [term])
         return ' AND '.join(where), args, 'ASC' if oldest else 'DESC'
 
     def articles(self, feed='', mode='all', query='', body_search=False, oldest=False):

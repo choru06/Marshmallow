@@ -97,3 +97,26 @@ class ReaderPageTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.store.article_page(mode='invalid')
         self.assertFalse(self.store.db.in_transaction)
+
+    def test_multiterm_search_normalizes_each_field_once_and_preserves_scope(self):
+        from unittest.mock import patch
+        from apps.native import reader_core
+        title, body = 'Blender café', '한글 asset Straße'
+        feed = self.store.merge('https://example.org/search', 'Search', [
+            dict(key='1', title=title, link='', body=body, published='')])
+        query = 'cafe\u0301 한글 asset STRASSE'
+        # Register SQLite callbacks while the normalization function is patched.
+        with patch.object(reader_core, 'search_key', wraps=reader_core.search_key) as normalize:
+            other = ReaderStore(self.path)
+            self.addCleanup(other.close)
+            got = other.articles(feed, query=query, body_search=True)
+            self.assertEqual(len(got), 1)
+            self.assertEqual(sum(call.args == (title,) for call in normalize.call_args_list), 1)
+            self.assertEqual(sum(call.args == (body,) for call in normalize.call_args_list), 1)
+            aid = got[0]['id']
+            self.assertEqual(other.articles(feed, query=query), [])
+            self.assertEqual(other.article_page(feed, query=query, body_search=True)['rows'], got)
+            self.assertEqual(other.matching_unread_ids(feed, query=query, body_search=True), ([aid], False))
+            self.assertEqual(other.articles(feed, query='asset missing', body_search=True), [])
+            other.flag(aid, 'unread', False)
+            self.assertEqual(other.matching_unread_ids(feed, query=query, body_search=True), ([], False))
