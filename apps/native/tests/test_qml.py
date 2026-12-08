@@ -197,6 +197,57 @@ class QmlTests(unittest.TestCase):
         self.assertFalse(self.item("clipImagePreview").property("imageReady"))
         self.assertFalse(self.warnings, self.warnings)
 
+    def test_clipboard_session_end_resets_search_filters(self):
+        from PySide6.QtCore import QMimeData
+
+        class FixtureClipboard:
+            def __init__(self):
+                self.mime = QMimeData()
+                self.mime.setText("Mixed Case Fixture")
+
+            def mimeData(self):
+                return self.mime
+
+        clipboard = FixtureClipboard()
+        now = [0]
+        self.load("clipboard", clipboard=clipboard, clipboard_clock=lambda: now[0])
+        self.window.resize(960, 740)
+        QTest.qWait(60)
+
+        for action in ("clear", "expiry"):
+            with self.subTest(action=action):
+                self.click("clipCapture")
+                self.click("confirmButton")
+                self.assertEqual(self.item("clipRows").property("count"), 1)
+                self.click("clipPin")
+                self.click("clipKind_text")
+                self.click("clipPinnedFilter")
+                self.item("clipSearch").setProperty("text", "Mixed Case")
+                self.window.setProperty("literal", True)
+                self.assertEqual(self.window.property("kind"), "text")
+                self.assertTrue(self.window.property("pinned"))
+                self.assertTrue(self.window.property("literal"))
+                QTest.qWait(160)
+                self.assertEqual(self.item("clipRows").property("count"), 1)
+
+                if action == "clear":
+                    self.click("clipClear")
+                    self.click("confirmButton")
+                else:
+                    now[0] = 900
+                    QTest.qWait(600)
+
+                self.assertEqual(self.item("clipRows").property("count"), 0)
+                self.assertEqual(self.window.property("selectedId"), "")
+                self.assertEqual(self.item("clipSearch").property("text"), "")
+                self.assertEqual(
+                    (self.window.property("kind"), self.window.property("pinned"),
+                     self.window.property("literal")),
+                    ("all", False, False),
+                )
+                self.assertEqual(clipboard.mime.text(), "Mixed Case Fixture")
+        self.assertFalse(self.warnings, self.warnings)
+
     def wait_for_disk(self):
         loop = QEventLoop()
         timer = QTimer()
