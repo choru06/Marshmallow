@@ -2361,16 +2361,23 @@ Item {
             const ready = {canApply:true, expectedState:"a".repeat(64), outputs:[{name:"DP-1", rotation:"normal", scale:1}]};
             finishRequest(preview, ready);
             const worker = findChild(controls, "displayApply");
-            const revert = button("displayRevert");
-            const keep = button("displayKeep");
             for (const key of [Qt.Key_Return, Qt.Key_Escape, Qt.Key_Space]) {
                 verify(controls.stageDisplay("--rotation", "90"));
                 activate("displayDraftApply");
                 verify(worker.running);
                 const before = worker.writes.length;
                 worker.stdout.read(JSON.stringify({event:"pending", seconds:15, output:"DP-1", transform:"90", scale:1}));
+                const revert = findChild(controls, "displayRevert");
+                const keep = findChild(controls, "displayKeep");
+                verify(revert !== null && keep !== null);
                 tryVerify(() => revert.activeFocus && revert.visible && revert.enabled);
+                verify(revert.width >= 48 && revert.height >= 48);
+                verify(keep.width >= 48 && keep.height >= 48);
                 verify(!keep.activeFocus);
+                keyClick(Qt.Key_Tab);
+                verify(keep.activeFocus);
+                keyClick(Qt.Key_Tab);
+                verify(revert.activeFocus);
                 if (key === Qt.Key_Escape) keep.forceActiveFocus(Qt.TabFocusReason);
                 keyClick(key);
                 compare(worker.writes.slice(before), ["REVERT\n"]);
