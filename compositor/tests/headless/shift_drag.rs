@@ -61,24 +61,10 @@ fn wait_pixel(host_window: &str, point: (u32, u32), expected: [u8; 3], change: &
     }
 }
 
-fn start_nested() -> (Compositor, String) {
-    let compositor = Compositor::start_with(&[], |runtime, command| {
-        let config = runtime.join("compositor.toml");
-        fs::write(
-            &config,
-            r#"
-            drag_snap_zones = true
-            [keyboard]
-            layout = "us"
-            [snap_zones]
-            tools = [6000, 2500, 10000, 7500]
-        "#,
-        )
-        .expect("write nested compositor configuration");
-        command
-            .args(["--backend", "winit", "--config"])
-            .arg(config)
-            .env("LIBGL_ALWAYS_SOFTWARE", "1");
+fn start_nested(setup: impl FnOnce(&Path, &mut Command)) -> (Compositor, String) {
+    let compositor = Compositor::start_with(&["--backend", "winit"], |runtime, command| {
+        command.env("LIBGL_ALWAYS_SOFTWARE", "1");
+        setup(runtime, command);
     });
     let host_window = xdotool(&[
         "search",
@@ -95,6 +81,24 @@ fn start_nested() -> (Compositor, String) {
     );
     xdotool(&["windowfocus", "--sync", &host_window]);
     (compositor, host_window)
+}
+
+fn start_nested_with_manual_config() -> (Compositor, String) {
+    start_nested(|runtime, command| {
+        let config = runtime.join("compositor.toml");
+        fs::write(
+            &config,
+            r#"
+            drag_snap_zones = true
+            [keyboard]
+            layout = "us"
+            [snap_zones]
+            tools = [6000, 2500, 10000, 7500]
+        "#,
+        )
+        .expect("write nested compositor configuration");
+        command.arg("--config").arg(config);
+    })
 }
 
 fn prepare_drag(
@@ -138,8 +142,30 @@ fn begin_edge_drag(host_window: &str) {
 
 #[test]
 #[ignore = "requires a private 1280x800x24 Xvfb, xdotool and ImageMagick import"]
-fn shift_drag_switches_stationary_preview_and_drops_into_the_displayed_zone() {
-    let (compositor, host_window) = start_nested();
+fn shift_drag_uses_the_saved_editor_profile_for_preview_and_drop() {
+    let (compositor, host_window) = start_nested(|runtime, _| {
+        let config_dir = runtime.join("marshmallow");
+        fs::create_dir(&config_dir).expect("create user config directory");
+        fs::write(config_dir.join("compositor.toml"), "[keyboard]\nlayout = \"us\"\n")
+            .expect("write default compositor configuration");
+        let writer = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../companion-shell/snap_zone_profile.py");
+        let result = Command::new("python3")
+            .arg("-B")
+            .arg(writer)
+            .arg("save")
+            .env("XDG_CONFIG_HOME", runtime)
+            .env(
+                "MARSHMALLOW_ZONE_DRAFT",
+                r#"{"rows":[{"name":"tools","bounds":[6000,2500,10000,7500]}],"revision":"missing"}"#,
+            )
+            .output()
+            .expect("save the snap zone with the shell helper");
+        assert!(
+            result.status.success() && runtime.join("marshmallow-snap-zones.toml").is_file(),
+            "save profile: {result:?}"
+        );
+    });
     let (_connection, mut queue, mut client) = compositor.connect();
     let window = prepare_drag(&mut queue, &mut client, &host_window);
     begin_edge_drag(&host_window);
@@ -219,7 +245,7 @@ fn shift_drag_switches_stationary_preview_and_drops_into_the_displayed_zone() {
 #[test]
 #[ignore = "requires a private 1280x800x24 Xvfb, xdotool and ImageMagick import"]
 fn shift_drag_repaints_when_the_focused_client_toggles_shortcut_inhibition() {
-    let (compositor, host_window) = start_nested();
+    let (compositor, host_window) = start_nested_with_manual_config();
     let (_connection, mut queue, mut client) = compositor.connect();
     let window = prepare_drag(&mut queue, &mut client, &host_window);
     let background = pixel(&host_window, CUSTOM_OUTLINE);
@@ -269,7 +295,7 @@ fn shift_drag_repaints_when_the_focused_client_toggles_shortcut_inhibition() {
 #[test]
 #[ignore = "requires a private 1280x800x24 Xvfb, xdotool and ImageMagick import"]
 fn floating_anchor_centers_the_window_without_resizing_it() {
-    let (compositor, host_window) = start_nested();
+    let (compositor, host_window) = start_nested_with_manual_config();
     let (_connection, mut queue, mut client) = compositor.connect();
     prepare_drag(&mut queue, &mut client, &host_window);
     xdotool(&[

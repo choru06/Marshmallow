@@ -71,7 +71,16 @@ fn main() -> ExitCode {
 fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     let config_path = options.config.clone().or_else(config::default_path);
     let config = match &config_path {
-        Some(path) => config::load(path).unwrap_or_else(|err| {
+        Some(path) => config::load(path).map(|mut loaded| {
+            // Explicit --config sessions stay isolated from editor profiles.
+            if let Some(base) = path.parent().and_then(|parent| parent.parent()).filter(|_| options.config.is_none()) {
+                let profile = base.join("marshmallow-snap-zones.toml");
+                if let Err(err) = config::load_zone_profile(&mut loaded, &profile) {
+                    warn!(path = %profile.display(), %err, "ignoring unavailable editor zone profile");
+                }
+            }
+            loaded
+        }).unwrap_or_else(|err| {
             warn!(path = %path.display(), %err, "using default config");
             config::Config::default()
         }),
