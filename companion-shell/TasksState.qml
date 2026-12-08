@@ -1,5 +1,6 @@
 import QtQuick
 import "TasksLogic.js" as Logic
+import "SettingsSchema.js" as Schema
 
 // Task contents are private Config data, never part of an appearance profile.
 // Every operation starts from the latest queued snapshot so screens and rapid
@@ -46,10 +47,26 @@ QtObject {
         awaitingSave = theme.optionsSaving === true;
         return true;
     }
+    function validateText(text) {
+        if (typeof text !== "string" || !text.trim()) {
+            message = "할 일을 입력해 주세요.";
+            return false;
+        }
+        if (text.length > textLimit) {
+            message = "할 일은 160자까지 적을 수 있습니다. 글자를 줄인 뒤 저장하세요.";
+            return false;
+        }
+        // Interactive writes must never acknowledge a repaired/truncated
+        // draft. Leave it in the editor for the user to correct explicitly.
+        if (Schema.taskText(text) !== text.trim()) {
+            message = "완전하지 않은 문자가 있습니다. 입력을 확인한 뒤 다시 저장하세요.";
+            return false;
+        }
+        return true;
+    }
     function add(text) {
-        text = typeof text === "string" ? text.trim() : "";
-        if (!text) { message = "할 일을 입력해 주세요."; return ""; }
-        if (text.length > textLimit) { message = "할 일은 160자까지 적을 수 있습니다."; return ""; }
+        if (!validateText(text)) return "";
+        text = text.trim();
         const values = currentItems();
         if (values.length >= limit) { message = "할 일은 100개까지 보관할 수 있습니다. 필요 없는 항목을 삭제해 주세요."; return ""; }
         let id;
@@ -64,9 +81,8 @@ QtObject {
     // different title that another screen already submitted.
     function rename(id, originalText, text) {
         if (!writable) { message = "현재 설정 파일에는 할 일을 저장할 수 없습니다."; return false; }
-        text = typeof text === "string" ? text.trim() : "";
-        if (!text) { message = "할 일을 입력해 주세요."; return false; }
-        if (text.length > textLimit) { message = "할 일은 160자까지 적을 수 있습니다."; return false; }
+        if (!validateText(text)) return false;
+        text = text.trim();
         const values = currentItems();
         const item = values.find(value => value.id === id);
         if (!item || item.text !== originalText) {
@@ -93,7 +109,7 @@ QtObject {
     // Undo a deletion: put the same task back where it was, unless it already
     // came back (another screen) or the list is full.
     function restore(item, index, beforeId, afterId) {
-        if (!item || typeof item.id !== "string" || typeof item.text !== "string") return false;
+        if (!item || typeof item.id !== "string" || !validateText(item.text)) return false;
         const values = currentItems();
         if (values.some(value => value.id === item.id)) return false;
         if (values.length >= limit) { message = "할 일은 100개까지 보관할 수 있습니다."; return false; }

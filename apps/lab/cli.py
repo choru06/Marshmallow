@@ -14,7 +14,7 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from apps.lab.manager import Manager
-from apps.lab.storage import LabError, too_deep
+from apps.lab.storage import LabError, strict_json
 
 
 def main(argv=None):
@@ -25,11 +25,9 @@ def main(argv=None):
         if len(args.request.encode("utf-8")) > 65536:
             raise LabError("request-size", "실험실 요청이 너무 큽니다.")
         try:
-            request = json.loads(args.request)
+            request = strict_json(args.request)
         except (ValueError, RecursionError) as exc:
             raise LabError("invalid-json", "실험실 요청의 JSON 형식을 확인해 주세요.") from exc
-        if too_deep(request):
-            raise LabError("invalid-json", "실험실 요청의 JSON 형식을 확인해 주세요.")
         result = Manager().dispatch(request)
     except ValueError as exc:
         result = {"ok": False, "code": getattr(exc, "code", "invalid-value"), "message": str(exc)}

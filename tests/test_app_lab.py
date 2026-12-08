@@ -3,6 +3,7 @@
 """Exercise real catalog, icon state and launch plans in an isolated XDG tree."""
 from pathlib import Path
 from contextlib import contextmanager
+from types import SimpleNamespace
 from unittest.mock import patch, Mock
 import hashlib
 import json
@@ -52,10 +53,14 @@ class RegularReadTests(unittest.TestCase):
                     data = b'x' * length
                     path.write_bytes(data)
                     real = path.stat()
-                    reported = os.stat_result((*real[:6], 0, *real[7:]))
-                    with patch('apps.lab.file_io.os.fstat', return_value=reported):
+                    reported = SimpleNamespace(
+                        st_dev=real.st_dev, st_ino=real.st_ino, st_mode=real.st_mode,
+                        st_size=0, st_mtime_ns=real.st_mtime_ns, st_ctime_ns=real.st_ctime_ns,
+                    )
+                    with (patch('apps.lab.file_io.os.fstat', return_value=reported),
+                          patch('apps.lab.file_io.os.stat', return_value=reported)):
                         if length > 64:
-                            with self.assertRaises(ValueError):
+                            with self.assertRaisesRegex(ValueError, 'size limit'):
                                 read_regular(path, 64)
                         else:
                             self.assertEqual(read_regular(path, 64), data)
@@ -286,6 +291,22 @@ class AppLabTests(unittest.TestCase):
         self.assertEqual(self.request("overrides", None)["icons"], {})
         self.assertEqual(self.icon.read_bytes(), SVG)
         self.assertEqual(self.manager.store.path.stat().st_mode & 0o777, 0o600)
+
+    def test_ambiguous_preview_manifest_never_applies(self):
+        token = self.preview()["previews"][0]["token"]
+        manifest = self.manager.store.cache / "previews" / (token + ".json")
+        raw = manifest.read_bytes().rstrip()
+        for extra in (b',"appId":"paint"', b',"extra":NaN', b',"extra":1e999',
+                      br',"extra":"\ud800"'):
+            with self.subTest(extra=extra):
+                manifest.write_bytes(raw[:-1] + extra + b'}')
+                with self.assertRaises(LabError) as error:
+                    self.request("apply-icon", token=token)
+                self.assertEqual(error.exception.code, "invalid-preview")
+                self.assertFalse(self.manager.store.path.exists())
+                self.assertFalse(self.manager.store.icon_path(token).exists())
+        manifest.write_bytes(raw)
+        self.assertTrue(self.request("apply-icon", token=token)["ok"])
 
     def test_token_cannot_cross_apps_paths_or_modified_previews(self):
         token = self.preview()["previews"][0]["token"]

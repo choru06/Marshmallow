@@ -16,9 +16,9 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("QT_QUICK_BACKEND", "software")
 
 try:
-    from PySide6.QtCore import QObject, QCoreApplication, QEvent, QMetaObject, QUrl, Q_ARG, Q_RETURN_ARG, qInstallMessageHandler
+    from PySide6.QtCore import QObject, QCoreApplication, QEvent, QUrl, qInstallMessageHandler
     from PySide6.QtGui import QGuiApplication
-    from PySide6.QtQml import QQmlComponent, QQmlEngine
+    from PySide6.QtQml import QJSValue, QQmlComponent, QQmlEngine
     from PySide6.QtTest import QTest
 except ImportError:
     if "--require-runtime" in sys.argv:
@@ -35,12 +35,14 @@ def variant(value):
 
 
 def call(obj, method, *args):
-    # Production callers pass JavaScript arrays. A Python list in QVariant is a
-    # Qt sequence wrapper, for which Array.isArray correctly returns false.
+    # Invoke from JavaScript like production QML. Crossing through QVariant
+    # can turn an actual JavaScript array back into a Qt sequence wrapper.
     engine = QQmlEngine.contextForObject(obj).engine()
-    args = [engine.evaluate("(" + json.dumps(arg) + ")") if isinstance(arg, (list, dict)) else arg for arg in args]
-    return variant(QMetaObject.invokeMethod(obj, method, Q_RETURN_ARG("QVariant"),
-                   *[Q_ARG("QVariant", arg) for arg in args]))
+    invoke = engine.evaluate("(target, name, args) => target[name](...JSON.parse(args))")
+    result = invoke.call([engine.newQObject(obj), QJSValue(method), QJSValue(json.dumps(args))])
+    if result.isError():
+        raise AssertionError(result.toString())
+    return result.toVariant()
 
 
 class BridgeProcessTests(unittest.TestCase):
@@ -285,11 +287,33 @@ QtObject {
         self.finish('{"ok":true}')
 
     def test_invalid_commands_do_not_acquire_busy_state(self):
-        for command in ([], "echo not-an-array", {}, None):
+        for command in ([], "echo not-an-array", {}, None, [""], [None], ["helper", 42],
+                        ["helper", {}], ["helper", "bad\0arg"]):
             with self.subTest(command=command):
                 self.assertFalse(call(self.request, "start", command))
                 self.assertFalse(self.request.property("running"))
         self.assertEqual(self.worker.property("starts"), 0)
+
+    def test_invalid_environment_does_not_acquire_busy_state(self):
+        for environment in ({"PAYLOAD": 42}, {"PAYLOAD": {}}, {"": "x"},
+                            {"BAD=KEY": "x"}, {"BAD\0KEY": "x"}, {"PAYLOAD": "x\0y"}):
+            with self.subTest(environment=environment):
+                self.assertFalse(call(self.request, "startWithEnvironment", ["helper"], environment))
+                self.assertFalse(self.request.property("running"))
+        self.assertEqual(self.worker.property("starts"), 0)
+        self.assertTrue(call(self.request, "startWithEnvironment", ["helper", ""],
+                             {"EMPTY": "", "REMOVE": None}))
+        self.finish('{"ok":true}')
+
+    def test_duplicate_transport_callbacks_do_not_replace_first_evidence(self):
+        self.start()
+        call(self.worker, "output", '{"ok":true,"value":"first"}')
+        call(self.worker, "output", '{"ok":true,"value":"duplicate"}')
+        call(self.worker, "finish", 0, 0)
+        call(self.worker, "finish", 9, 1)
+        QTest.qWait(10)
+        self.assertEqual(self.results, [{"ok": True, "value": "first"}])
+        self.assertFalse(self.request.property("running"))
 
 
 if __name__ == "__main__":

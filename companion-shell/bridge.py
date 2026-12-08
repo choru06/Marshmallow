@@ -560,7 +560,13 @@ def wifi_list():
         visible = signals_read.result()
     profiles = {}
     active_ids = {}
+    active_paths = Counter()
     for line in listing.split("\n"):
+        # Count every reported activation path, including other connection
+        # types and malformed rows; sharing a path invalidates authority.
+        path = line.rpartition(":")[2]
+        if path.startswith(WIFI_ACTIVE_PREFIX):
+            active_paths[path] += 1
         match = WIFI_PROFILE.fullmatch(line)
         if match:
             name = NMCLI_ESCAPE.sub(r"\1", match[1])
@@ -575,7 +581,6 @@ def wifi_list():
             name = NMCLI_ESCAPE.sub(r"\1", match[1])
             signal = int(match[2])
             signals[name] = max(signals.get(name, 0), signal)
-    identity_counts = Counter(candidate for values in active_ids.values() for candidate in values if candidate)
     rows = []
     for name, active in sorted(profiles.items(), key=lambda row: (not row[1], not row[1] and row[0] not in signals,
                                                                   -signals.get(row[0], 0) if not row[1] else 0,
@@ -585,7 +590,7 @@ def wifi_list():
         # Names are not identities. An ambiguous or incomplete observation
         # remains usable for display, but cannot authorize a disconnect.
         if (len(ids) == 1 and ids[0]
-                and identity_counts[ids[0]] == 1):
+                and active_paths[WIFI_ACTIVE_PREFIX + ids[0].split("@", 1)[1]] == 1):
             row["disconnectId"] = ids[0]
         rows.append(row)
     return rows
@@ -602,17 +607,29 @@ def wifi_snapshot():
 def connect_wifi(name):
     if not valid_wifi_name(name):
         raise BridgeError("wifi-invalid-name", "저장된 Wi-Fi 이름을 확인하세요.")
+    from wifi_nearby import wifi_profiles
     try:
-        # nmcli consumes the single argument after "id" literally, even a
-        # leading dash. A "--" here would be consumed as the profile name.
-        output(["nmcli", "connection", "up", "id", name], timeout=20)
+        candidates = [uuid for uuid, label in wifi_profiles(output).items() if label == name]
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        raise BridgeError("wifi-connect-failed", "저장된 Wi-Fi를 확인하지 못했습니다. 목록을 다시 확인하세요.") from error
+    if not candidates:
+        raise BridgeError("wifi-connect-failed", "선택한 저장된 Wi-Fi가 사라졌습니다. 목록을 다시 확인하세요.")
+    if len(candidates) != 1:
+        raise BridgeError("wifi-connect-failed", "같은 이름의 Wi-Fi가 여러 개 있습니다. 인터넷 설정에서 선택하세요.")
+    target = candidates[0]
+    try:
+        # Match the standalone daemon's unique-profile policy. Never let
+        # nmcli choose a profile by an ambiguous display name.
+        output(["nmcli", "connection", "up", "uuid", target], timeout=20)
     except (OSError, subprocess.SubprocessError) as error:
         raise BridgeError("wifi-connect-failed", "Wi-Fi에 연결하지 못했습니다. 인터넷 설정에서 네트워크를 확인하세요.") from error
     current, profiles = wifi_snapshot()
-    # With multiple adapters the first connected profile in wifi() can be
-    # different from the newly activated one.
-    if not current or not current["enabled"] or (current["name"] != name
-            and not any(profile["name"] == name and profile["active"] for profile in profiles)):
+    # Reuse the active UUID/path identity already validated for disconnect.
+    # A matching name (including on another adapter) is not confirmation.
+    confirmed = any(profile["name"] == name and profile["active"]
+                    and (token := WIFI_DISCONNECT_ID.fullmatch(profile.get("disconnectId", "")))
+                    and token[1].lower() == target for profile in profiles)
+    if not current or not current["enabled"] or not confirmed:
         raise BridgeError("wifi-connect-failed", "Wi-Fi 연결을 확인하지 못했습니다.", value={"wifi": current, "wifiList": profiles})
     return {"wifi": current, "wifiList": profiles}
 

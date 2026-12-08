@@ -44,33 +44,40 @@ def move_file(source, expected, source_directory, destination, destination_id, c
                 raise FileExistsError(errno.EEXIST, 'same directory', name)
             if actual[0] != source_directory[0]:
                 raise OSError(errno.EXDEV, 'cross-device move unsupported')
-            info = os.stat(name, dir_fd=source_fd, follow_symlinks=False)
-            if (not stat.S_ISREG(info.st_mode) or entry_identity(info) != expected
-                    or directory_identity(os.lstat(parent)) != source_directory
-                    or directory_identity(os.lstat(destination)) != destination_id):
-                raise ValueError('source or destination changed')
-            check_cancel(cancel)
-            # The destination is atomically protected; source stat and rename
-            # remain separate syscalls, so external writers may race them.
-            _rename_noreplace(source_fd, name, destination_fd)
-            # Rename may race a source replacement; observe the moved
-            # identity before the barriers and verify it again afterward.
+            pinned = os.open(name, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=source_fd)
             try:
-                receipt = entry_identity(os.stat(name, dir_fd=destination_fd, follow_symlinks=False))
-            except OSError:
-                receipt = None
-            synced = True
-            for fd in (destination_fd, source_fd):
+                info = os.fstat(pinned)
+                if not stat.S_ISREG(info.st_mode) or entry_identity(info) != expected:
+                    raise ValueError('source changed')
+                check_cancel(cancel)
+                # Recheck the selected names after the final cancellation check.
+                if (entry_identity(os.stat(name, dir_fd=source_fd, follow_symlinks=False)) != expected
+                        or directory_identity(os.lstat(parent)) != source_directory
+                        or directory_identity(os.lstat(destination)) != destination_id):
+                    raise ValueError('source or destination changed')
+                # RENAME_NOREPLACE protects the destination atomically, not the
+                # source name. Keep the approved inode pinned through the syncs.
+                _rename_noreplace(source_fd, name, destination_fd)
                 try:
-                    os.fsync(fd)
+                    receipt = entry_identity(os.fstat(pinned))
                 except OSError:
-                    synced = False
-            if receipt is None or receipt[:-1] != expected[:-1]:
-                raise ValueError('moved file changed')
-            verify_published_entry(destination_fd, destination, destination_id, name, receipt)
-            if directory_identity(os.lstat(parent)) != source_directory:
-                raise ValueError('source directory changed after move')
-            return synced
+                    receipt = None
+                synced = True
+                for fd in (destination_fd, source_fd):
+                    try:
+                        os.fsync(fd)
+                    except OSError:
+                        synced = False
+                if receipt is None or receipt[:-1] != expected[:-1]:
+                    raise ValueError('moved file changed')
+                if entry_identity(os.fstat(pinned)) != receipt:
+                    raise ValueError('moved file changed during sync')
+                verify_published_entry(destination_fd, destination, destination_id, name, receipt)
+                if directory_identity(os.lstat(parent)) != source_directory:
+                    raise ValueError('source directory changed after move')
+                return synced
+            finally:
+                os.close(pinned)
         finally:
             os.close(destination_fd)
     finally:

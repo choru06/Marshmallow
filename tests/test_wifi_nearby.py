@@ -281,5 +281,79 @@ class NearbyWifiTests(unittest.TestCase):
                                  (code, "메시지", value))
 
 
+class SavedWifiIdentityTests(unittest.TestCase):
+    target = '11111111-1111-4111-8111-111111111111'
+    other = '22222222-2222-4222-8222-222222222222'
+
+    @staticmethod
+    def row(uuid, name='Home', kind='802-11-wireless'):
+        return f'{uuid}:{kind}:{name.replace(chr(92), chr(92)*2).replace(":", chr(92)+":")}\n'
+
+    def test_ambiguous_missing_or_malformed_observation_never_activates(self):
+        for listing in ('', 'malformed', self.row(self.other, 'Other'),
+                        self.row(self.target) + self.row(self.other),
+                        self.row(self.target) + self.row(self.target, kind='802-3-ethernet'),
+                        self.row(self.target, kind='802-3-ethernet') + self.row(self.target),
+                        self.row(self.target) + self.row(self.target.upper()),
+                        subprocess.TimeoutExpired('nmcli', 3)):
+            with self.subTest(listing=listing), patch.object(bridge, 'output', side_effect=[listing]) as command, \
+                    patch.object(bridge, 'wifi_snapshot') as refresh:
+                with self.assertRaises(bridge.BridgeError) as caught:
+                    bridge.connect_wifi('Home')
+                self.assertEqual(caught.exception.code, 'wifi-connect-failed')
+                command.assert_called_once_with(wifi.PROFILES, timeout=3)
+                refresh.assert_not_called()
+
+    def test_literal_name_is_resolved_once_then_only_uuid_is_activated(self):
+        name = '--ask:집\\mesh'
+        radio = {'enabled': True, 'name': 'Other', 'state': 'connected'}
+        rows = [{'name': name, 'active': True, 'disconnectId': self.target + '@7'}]
+        with patch.object(bridge, 'output', side_effect=[self.row(self.target, name), '']) as command, \
+                patch.object(bridge, 'wifi_snapshot', return_value=(radio, rows)):
+            self.assertEqual(bridge.connect_wifi(name), {'wifi': radio, 'wifiList': rows})
+        self.assertEqual(command.call_count, 2)
+        self.assertEqual(command.call_args_list[0].args, (wifi.PROFILES,))
+        self.assertEqual(command.call_args_list[1].args, (['nmcli', 'connection', 'up', 'uuid', self.target],))
+        self.assertEqual(command.call_args_list[1].kwargs, {'timeout': 20})
+
+    def test_matching_name_without_exact_active_uuid_is_not_success(self):
+        radio = {'enabled': True, 'name': 'Home', 'state': 'connected'}
+        for rows in ([], [{'name': 'Home', 'active': True}],
+                     [{'name': 'Home', 'active': True, 'disconnectId': self.other + '@7'}],
+                     [{'name': 'Home', 'active': True, 'disconnectId': self.target + '@0'}],
+                     [{'name': 'Home', 'active': False, 'disconnectId': self.target + '@7'}],
+                     [{'name': 'Other', 'active': True, 'disconnectId': self.target + '@7'}]):
+            with self.subTest(rows=rows), patch.object(bridge, 'output', side_effect=[self.row(self.target), '']) as command, \
+                    patch.object(bridge, 'wifi_snapshot', return_value=(radio, rows)):
+                with self.assertRaises(bridge.BridgeError) as caught:
+                    bridge.connect_wifi('Home')
+                self.assertEqual(caught.exception.code, 'wifi-connect-failed')
+                self.assertEqual(caught.exception.value, {'wifi': radio, 'wifiList': rows})
+                self.assertEqual(command.call_count, 2)
+
+    def test_profile_parser_rejects_cross_type_uuid_aliases(self):
+        for listing in (self.row(self.target) + self.row(self.target, kind='vpn'),
+                        self.row(self.target, kind='vpn') + self.row(self.target)):
+            with self.subTest(listing=listing), self.assertRaises(ValueError):
+                wifi.wifi_profiles(lambda *a, **k: listing)
+        self.assertEqual(wifi.wifi_profiles(lambda *a, **k: self.row(self.other, kind='vpn') + self.row(self.target)),
+                         {self.target: 'Home'})
+
+    def test_shared_active_path_never_grants_identity(self):
+        path = bridge.WIFI_ACTIVE_PREFIX
+        for kind in ('802-11-wireless', '802-3-ethernet'):
+            with self.subTest(kind=kind):
+                listing = (f'Home:802-11-wireless:yes:{self.target}:{path}7\n'
+                           f'Other:{kind}:yes:{self.other}:{path}7\n'
+                           f'Valid:802-11-wireless:yes:{self.other}:{path}8\n')
+                with patch.object(bridge, 'quiet', return_value=listing), \
+                        patch.object(bridge, 'wifi_visible_signals', return_value=''):
+                    rows = {row['name']: row for row in bridge.wifi_list()}
+                self.assertNotIn('disconnectId', rows['Home'])
+                if kind == '802-11-wireless':
+                    self.assertNotIn('disconnectId', rows['Other'])
+                self.assertEqual(rows['Valid']['disconnectId'], self.other + '@8')
+
+
 if __name__ == "__main__":
     unittest.main()
