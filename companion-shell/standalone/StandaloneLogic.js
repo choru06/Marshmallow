@@ -164,11 +164,28 @@ function btPairedRows(rows, filter, query = "") {
     }
     return connected.concat(disconnected);
 }
-function btPairedDuplicateName(rows, row) {
+// A display-only index, rebuilt for each paired-device snapshot. A null
+// address means this name belongs to at least two distinct addresses.
+function btPairedNameIndex(rows) {
+    const index = new Map();
+    if (!Array.isArray(rows)) return index;
+    for (const row of rows) {
+        if (!row || typeof row.name !== "string" || typeof row.address !== "string") continue;
+        const key = row.name.normalize("NFKC").toLowerCase().trim();
+        const address = row.address.toUpperCase();
+        if (!index.has(key)) index.set(key, address);
+        else if (index.get(key) !== address) index.set(key, null);
+    }
+    return index;
+}
+function btPairedDuplicateName(rows, row, nameIndex) {
     if (!row || typeof row.address !== "string" || typeof row.name !== "string" || !row.name || !Array.isArray(rows)) return false;
     const name = row.name.normalize("NFKC").toLowerCase().trim();
+    const address = row.address.toUpperCase();
+    if (nameIndex instanceof Map)
+        return nameIndex.has(name) && nameIndex.get(name) !== address;
     return rows.some(other => other && typeof other.name === "string"
-        && typeof other.address === "string" && other.address.toUpperCase() !== row.address.toUpperCase()
+        && typeof other.address === "string" && other.address.toUpperCase() !== address
         && other.name.normalize("NFKC").toLowerCase().trim() === name);
 }
 function btPairedTarget(rows, candidate) {

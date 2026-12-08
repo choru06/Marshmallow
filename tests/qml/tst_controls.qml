@@ -1595,6 +1595,13 @@ Item {
             activate("bluetoothSettings");
             compare(choice.currentValue,"");
             verify(button("btDevice_"+a.address).visible);
+            // A fresh snapshot with a renamed peer must immediately remove
+            // the old disambiguating address, even when the filter is open.
+            scene.device={bluetooth:{enabled:true},btDevices:[a,Object.assign({},b,{name:"Other headset"}),c]};
+            tryVerify(()=>!button("btDevice_"+a.address).wrapDetail);
+            verify(!button("btDevice_"+a.address).label.includes(a.address));
+            scene.device={bluetooth:{enabled:true},btDevices:[a,b,c]};
+            tryVerify(()=>button("btDevice_"+a.address).wrapDetail);
         }
         function test_paired_bluetooth_search_composes_with_state_and_rejects_hidden_targets() {
             const a={address:"00:11:22:33:44:55",name:"USB Headset",connected:false};

@@ -1213,3 +1213,45 @@ test("paired Bluetooth name and address search composes with observed state with
     assert.equal(context.btPairedTarget(rows,b),b);
     assert.equal(rows[0],a);
 });
+
+test("paired Bluetooth names are indexed once per snapshot without merging distinct addresses", () => {
+    const a={address:"00:11:22:33:44:aa",name:"Headset",connected:false};
+    const same={...a,address:a.address.toUpperCase(),name:"Ｈｅａｄｓｅｔ"};
+    const b={address:"00:11:22:33:44:bb",name:" headset ",connected:true};
+    const c={address:"00:11:22:33:44:cc",name:"__proto__",connected:true};
+    const rows=[a,same,b,c,null,{name:"headset",address:1}];
+    const index=context.btPairedNameIndex(rows);
+    for (const row of rows.concat([{...c,address:"00:11:22:33:44:dd"},null])) {
+        assert.equal(context.btPairedDuplicateName(rows,row,index),context.btPairedDuplicateName(rows,row));
+    }
+    assert.equal(context.btPairedDuplicateName(rows,a,index),true);
+    assert.equal(context.btPairedDuplicateName(rows,c,index),false);
+    const refreshed=[a,same,c];
+    const current=context.btPairedNameIndex(refreshed);
+    assert.equal(context.btPairedDuplicateName(refreshed,a,current),false);
+    assert.equal(context.btPairedDuplicateName(rows,a,index),true);
+    // An empty raw name cannot be a target, but can be a peer of a
+    // whitespace-only name; preserve the existing normalization rule.
+    const empty={address:"a",name:""}, whitespace={address:"b",name:" "};
+    const unusual=[empty,whitespace];
+    const keys=context.btPairedNameIndex(unusual);
+    assert.equal(context.btPairedDuplicateName(unusual,empty,keys),false);
+    assert.equal(context.btPairedDuplicateName(unusual,whitespace,keys),true);
+});
+
+test("paired Bluetooth snapshot indexing does linear name normalization work", () => {
+    const rows=Array.from({length:128},(_,i)=>({address:"00:11:22:33:44:"+i.toString(16).padStart(2,"0"),
+        name:"기기 "+i,connected:false}));
+    vm.runInContext(`var btNormalizeCalls=0;
+        var btOriginalNormalize=String.prototype.normalize;
+        String.prototype.normalize=function(...args){
+            btNormalizeCalls++;return btOriginalNormalize.apply(this,args);
+        };`,context);
+    try {
+        const index=context.btPairedNameIndex(rows);
+        for (const row of rows) assert.equal(context.btPairedDuplicateName(rows,row,index),false);
+        assert.equal(context.btNormalizeCalls,256);
+    } finally {
+        vm.runInContext("String.prototype.normalize=btOriginalNormalize",context);
+    }
+});
