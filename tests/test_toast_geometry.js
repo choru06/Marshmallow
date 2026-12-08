@@ -23,3 +23,14 @@ test("manual motion and expired anchors never force a jump",()=>{
     assert.equal(G.anchoredPosition({key:"missing",offset:0},rows,50,0,400,200),50);
     assert.equal(G.anchoredPosition(null,rows,50,0,100,200),0);
 });
+
+test("shadow yields to narrow or short outputs without consuming readable space",()=>{
+    for(let w=1;w<=800;w++) for(let h of [1,32,96,120,140,240,480,1080]) {
+        const p=G.shadowPadding(w,h);
+        assert.ok(Number.isInteger(p)&&p>=0&&p<=22);
+        assert.ok(w-2*p>=Math.min(w,276));
+        assert.ok(h-2*p>=Math.min(h,96));
+        if(w>=320&&h>=140) assert.equal(p,22);
+    }
+    assert.equal(G.shadowPadding(NaN,Infinity),0);
+});
