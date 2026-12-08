@@ -183,7 +183,9 @@ def validate_interval(duration, interval):
 
 
 def measure(pids, duration, interval, *, root=Path("/proc"),
-            clock=time.monotonic, sleep=time.sleep):
+            clock=time.monotonic, sleep=time.sleep, boot_clock=None):
+    if boot_clock is None:
+        boot_clock = lambda: time.clock_gettime(time.CLOCK_BOOTTIME)
     pids = validate_pids(pids)
     validate_interval(duration, interval)
     uid = caller_uid()
@@ -195,16 +197,28 @@ def measure(pids, duration, interval, *, root=Path("/proc"),
         with ExitStack() as stack:
             root_fd, entries = open_set(stack, root, pids, uid)
             started = clock()
+            boot_started = boot_clock()
+
+            def suspended():
+                return abs((boot_clock() - boot_started) - (clock() - started)) > 1
+
+            def interrupted():
+                return {"status": "suspend-or-clock-discontinuity", "complete_samples": samples,
+                        "sampled_peak_pss_bytes": None, "cpu_seconds": None}
             for index in range(expected):
                 target = started + index * interval
                 remaining = target - clock()
                 if remaining > 0:
                     sleep(remaining)
+                if suspended():
+                    return interrupted()
                 # Never catch up with a burst of expensive smaps reads.
                 if clock() - target > min(interval / 2, 2):
                     return {"status": "sampling-deadline-missed", "complete_samples": samples,
                             "sampled_peak_pss_bytes": None, "cpu_seconds": None}
                 current = group_sample(root_fd, entries, uid)
+                if suspended():
+                    return interrupted()
                 if current["aggregate"] is None:
                     return {"status": "process-set-incomplete", "complete_samples": samples,
                             "sampled_peak_pss_bytes": None, "cpu_seconds": None,

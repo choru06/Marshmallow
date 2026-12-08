@@ -27,7 +27,7 @@ def _entry_path(path):
     return str(path)
 
 
-def desktop_entry(repo, python):
+def desktop_paths(repo, python):
     # Do not relax safe_path: other callers may interpolate its raw result
     # into Exec. Only this key-aware serializer permits spaces.
     root, executable = _entry_path(repo), _entry_path(python)
@@ -36,6 +36,11 @@ def desktop_entry(repo, python):
     # Escape spaces to preserve even trailing whitespace in a filename.
     try_exec = executable.replace(' ', r'\s')
     working_dir = root.replace(' ', r'\s')
+    return exec_arg, try_exec, working_dir
+
+
+def desktop_entry(repo, python):
+    exec_arg, try_exec, working_dir = desktop_paths(repo, python)
     return ('[Desktop Entry]\nType=Application\nName=Marshmallow Task Manager\n'
             'Name[ko]=마시멜로 작업 관리자\nGenericName=System Monitor\n'
             'GenericName[ko]=시스템 모니터\nComment=Inspect processes and system resources\n'

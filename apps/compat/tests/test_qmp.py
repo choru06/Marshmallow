@@ -108,6 +108,44 @@ with socket.socket(fileno=int(sys.argv[1])) as server:
             with self.assertRaises(ValueError):
                 qmp.action("human-monitor-command")
 
+    def test_mixed_event_reply_invalidates_channel(self):
+        for mixed in ({"event": "STOP", "return": {}},
+                      {"event": "STOP", "id": 2, "return": {"status": "running", "running": True}},
+                      {"event": None}, {"event": "STOP", "error": {}},
+                      {"event": "STOP", "QMP": {}}):
+            with self.subTest(mixed=mixed):
+                def handle(peer, receive, reply):
+                    req = receive()
+                    valid = {"return": {"status": "running", "running": True}, "id": req["id"]}
+                    peer.sendall((json.dumps(mixed) + "\r\n" + json.dumps(valid) + "\r\n").encode())
+                qmp = self.fixture(handle)
+                with self.assertRaises(QMPError):
+                    qmp.action("status")
+                self.assertTrue(qmp.closed)
+
+    def test_mixed_greeting_invalidates_channel_before_command(self):
+        for key in ("event", "return", "error", "id"):
+            with self.subTest(key=key):
+                client, listener = open_channel()
+                with client, listener, listener.accept()[0] as peer:
+                    peer.settimeout(1)
+                    peer.sendall((json.dumps({"QMP": {}, key: None}) + "\r\n").encode())
+                    qmp = QMPClient(client, timeout=0.5)
+                    with self.assertRaises(QMPError):
+                        qmp.action("status")
+                    self.assertTrue(qmp.closed)
+                    self.assertEqual(peer.recv(1), b"")
+
+    def test_mixed_response_greeting_invalidates_channel(self):
+        def handle(peer, receive, reply):
+            req = receive()
+            peer.sendall((json.dumps({"QMP": {}, "id": req["id"], "return": {
+                "status": "running", "running": True}}) + "\r\n").encode())
+        qmp = self.fixture(handle)
+        with self.assertRaises(QMPError):
+            qmp.action("status")
+        self.assertTrue(qmp.closed)
+
     def test_wrong_response_id_invalidates_channel(self):
         def handle(peer, receive, reply):
             receive()

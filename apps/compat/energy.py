@@ -175,10 +175,13 @@ def measure(duration, interval, *, reader=observe, clock=clocks, sleep=time.slee
                 "verification": "whole-device-battery-gauge-interval",
                 "app_attribution_verified": False, "policy_changed": False}
 
+    before, boot_before = clock()
     first = reader()
+    start, boot_start = clock()
+    if start < before or abs((boot_start - boot_before) - (start - before)) > 1:
+        return result("suspend-or-clock-discontinuity")
     if first.status != "discharging":
         return result(first.status)
-    start, boot_start = clock()
     last = first
     count = 1
     try:
@@ -191,6 +194,10 @@ def measure(duration, interval, *, reader=observe, clock=clocks, sleep=time.slee
                 return result("suspend-or-clock-discontinuity", count, elapsed)
             if elapsed < duration:
                 sleep(min(interval, duration - elapsed))
+            now, boot = clock()
+            elapsed = now - start
+            if elapsed < 0 or abs((boot - boot_start) - elapsed) > 1:
+                return result("suspend-or-clock-discontinuity", count, elapsed)
             current = reader()
             now, boot = clock()
             elapsed = now - start
