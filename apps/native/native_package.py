@@ -27,7 +27,7 @@ REQUIRED = COMPAT_RUNTIME | frozenset({
     'apps/native/process_io.py', 'apps/native/qml/ResourceIoPanel.qml',
     'apps/native/process_resources.py', 'apps/native/process_tree.py', 'apps/native/process_gpu.py',
     'apps/native/process_intel.py', 'apps/native/process_nvidia.py', 'apps/native/process_drm.py',
-    'apps/native/process_gpu_refresh.py',
+    'apps/native/process_gpu_refresh.py', 'apps/native/process_view.py',
     'apps/native/intents.py', 'apps/native/qml/Processes.qml', 'apps/native/qml/ResourceDialog.qml',
     'apps/native/qml/ResourceGraph.qml',
     'apps/native/qml/Marshmallow/Kit/qmldir', 'source/design.json',

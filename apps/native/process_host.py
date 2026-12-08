@@ -7,7 +7,8 @@ from PySide6.QtCore import Property, Signal, Slot, QTimer
 
 from .host import AppHost
 from .processes import select_processes, MAX_ROWS
-from .process_stop import StopRequest, supported, eligible, LEASE_SECONDS
+from .process_stop import StopRequest, LEASE_SECONDS
+from .process_view import project_rows, project_selection
 from .process_resources import ProcessResourceSampler, append_history
 from .process_io import IoSampler
 from .process_tree import tree_rows, identity_key, current_collapses
@@ -112,13 +113,7 @@ class ProcessHost(AppHost):
 
     @Property("QVariantList", notify=snapshotChanged)
     def rows(self):
-        rows = self._view_rows()
-        uid = os.getuid() if os.getuid() == os.geteuid() else -1
-        return [dict(row, selectionToken=str(self._generation),
-                     gpuDetailAllowed=uid > 0 and not row.get("contextOnly", False) and row["pid"] in self._identities and self._identities[row["pid"]]["uid"] == uid,
-                     stopAllowed=not row.get("contextOnly", False) and supported() and row["pid"] in self._identities
-                     and eligible(self._identities[row["pid"]], uid, {os.getpid()}))
-                for row in rows]
+        return project_rows(self._view_rows(), self._identities, self._generation)
 
     @Property("QVariantMap", notify=selectionChanged)
     def selection(self):
@@ -131,8 +126,7 @@ class ProcessHost(AppHost):
             self.selectionChanged.emit()
 
     def _visible_selection(self, pid):
-        return next((row for row in self.rows
-                     if row["pid"] == pid and not row.get("contextOnly", False)), {})
+        return project_selection(self._view_rows(), self._identities, self._generation, pid)
 
     @Slot(int, str)
     def selectProcess(self, pid, token):
