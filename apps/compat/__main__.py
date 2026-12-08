@@ -116,7 +116,9 @@ def main(argv=None):
     budget.add_argument("--peak-mib", type=int, help="measured or explicitly estimated incremental peak")
     budget.add_argument("--reserve-mib", type=int, help="user-selected memory headroom")
     inventory = sub.add_parser("inventory", help="one-shot installed-app or runtime status query")
-    inventory.add_argument("engine", choices=["flatpak", "waydroid", "android-apps"])
+    from .scoped_inventory import SCOPED_ENGINES
+    inventory.add_argument("engine", choices=["flatpak", "waydroid", "android-apps"] + sorted(SCOPED_ENGINES))
+    inventory.add_argument("--environment", help="explicit Bottles or Distrobox environment")
     inspect = sub.add_parser("inspect", help="read-only local file format and architecture hints")
     inspect.add_argument("target")
     sub.add_parser("routes", help="read-only file routing candidates and engine presence").add_argument("target")
@@ -256,7 +258,13 @@ def main(argv=None):
             return 0
         if args.action == "inventory":
             readers = {"flatpak": flatpak_inventory, "waydroid": waydroid_status, "android-apps": android_inventory}
-            result = readers[args.engine]()
+            if args.engine in SCOPED_ENGINES:
+                from .scoped_inventory import discover_scopes
+                result = discover_scopes(args.engine, args.environment)
+            else:
+                if args.environment is not None:
+                    raise CompatError("환경 이름은 Bottles 또는 Distrobox에만 지정할 수 있습니다.")
+                result = readers[args.engine]()
             print(json.dumps(result, ensure_ascii=False, indent=2))
             return 0
         if args.action == "routes":

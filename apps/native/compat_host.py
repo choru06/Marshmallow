@@ -9,7 +9,8 @@ from apps.compat.catalog import Catalog
 from apps.compat.components import ComponentManager
 from apps.compat.experience import History
 from apps.compat.launch_profile import LaunchProfile, parse_profile_json
-from apps.compat.core import CompatError
+from apps.compat.core import CompatError, SCOPED_ENGINES, scoped_target
+from apps.compat.scoped_inventory import discover_scopes, register_scoped
 from apps.compat.setup import setup_report, prefix_commands, install_plan, runtime_version
 from apps.compat.runtime_manager import build_install_plan, package_version
 from apps.compat.prefixes import PrefixManager
@@ -36,6 +37,8 @@ class CompatHost(AppHost):
         self._initial_app = compat_app_id
         self._apps = []
         self._discovery = {}
+        self._scoped_discovery = {}
+        self._scoped_wanted = False
         self._waydroid_readiness = {}
         self._waydroid_wanted = False
         self._setup = {}
@@ -114,6 +117,56 @@ class CompatHost(AppHost):
         self._status = "세션 시작 후보 명령을 복사했습니다. 현재 환경을 확인한 후 일반 사용자 터미널에서 실행하세요."
         self.changed.emit()
         return True
+
+    @Property("QVariantMap", notify=changed)
+    def scopedDiscovery(self):
+        # Registration evidence remains private to the Python host.
+        return {key: value for key, value in self._scoped_discovery.items()
+                if key not in ("tool_evidence", "environments", "apps")} | {
+            key: [{k: v for k, v in row.items() if k != "evidence"}
+                  for row in self._scoped_discovery.get(key, [])]
+            for key in ("environments", "apps")}
+
+    @Slot()
+    def clearScopedDiscovery(self):
+        self._scoped_wanted = False
+        if self._scoped_discovery:
+            self._scoped_discovery = {}
+            self.changed.emit()
+
+    @Slot(str, str, result=bool)
+    def discoverScopes(self, engine, scope):
+        if (self._closed or self.busy or self._plan is not None or self._vm_plan is not None
+                or engine not in SCOPED_ENGINES):
+            return False
+        self._scoped_discovery = {}
+        self._scoped_wanted = True
+        if not self._submit("scoped-discover", discover_scopes, engine, scope or None):
+            self._scoped_wanted = False
+            return False
+        return True
+
+    def _register_scoped(self, snapshot, target):
+        result = register_scoped(self._store, snapshot, target)
+        return self._store.list(), result
+
+    @Slot(str, result=bool)
+    def registerScoped(self, target):
+        if self._closed or self.busy or self._plan is not None or self._vm_plan is not None:
+            return False
+        data = self._scoped_discovery
+        engine = data.get("engine")
+        if engine not in SCOPED_ENGINES or data.get("status") not in ("snapshot", "partial"):
+            return False
+        try:
+            scope, _ = scoped_target(engine, target)
+        except CompatError:
+            return False
+        if scope != data.get("selected") or not any(row["name"] == scope for row in data["environments"]):
+            return False
+        if engine != "distrobox" and not any(row["target"] == target for row in data["apps"]):
+            return False
+        return self._submit("scoped-register", self._register_scoped, data, target)
 
     @Property("QVariantMap", notify=changed)
     def setupInfo(self):
@@ -663,6 +716,9 @@ class CompatHost(AppHost):
         except (OSError, ValueError, RuntimeError) as exc:
             self._status = str(exc) if isinstance(exc, CompatError) else "앱 정보를 다시 확인해 주세요."
             self._plan_id = ""
+            if self._action in ("scoped-discover", "scoped-register"):
+                self._scoped_discovery = {}
+                self._scoped_wanted = False
             if self._action in ("repair-info", "repair-plan", "repair-apply"):
                 self._repair_plan = {}
                 if self._action == "repair-apply":
@@ -779,12 +835,17 @@ class CompatHost(AppHost):
                     self._waydroid_readiness = result
                     self._status = "Waydroid 상태를 조회했습니다. 세션 시작이나 설치는 요청하지 않았습니다."
                 self._waydroid_wanted = False
+            elif self._action == "scoped-discover":
+                if self._scoped_wanted:
+                    self._scoped_discovery = result
+                    self._status = "환경 목록을 조회했습니다. 실제 앱 실행 가능 여부는 미검증입니다."
+                self._scoped_wanted = False
             elif self._action == "discover":
                 self._discovery = result
                 self._status = "설치 앱 조회를 마쳤습니다. 실제 실행 가능 여부는 확인하지 않았습니다."
             else:
                 existing = False
-                if self._action == "discovered":
+                if self._action in ("discovered", "scoped-register"):
                     result, registration = result
                     existing = registration.get("existing", False)
                 self._audit = {}
@@ -792,6 +853,7 @@ class CompatHost(AppHost):
                 self._invalid = result["invalid_count"]
                 self._status = {"refresh": "", "register": "앱 등록을 완료했습니다.",
                                 "discovered": "이미 등록된 앱입니다." if existing else "탐색한 앱을 등록했습니다.",
+                                "scoped-register": "이미 등록된 앱입니다." if existing else "환경 실행 대상을 등록했습니다. 실제 실행은 별도 승인합니다.",
                                 "remove": "등록만 해제했습니다. 원본 앱과 데이터는 유지됩니다."}[self._action]
         self.changed.emit()
         if self._action == "refresh" and self._initial_app is not None:
@@ -845,6 +907,8 @@ class CompatHost(AppHost):
         if self._closed:
             return
         self._closed = True
+        self._scoped_wanted = False
+        self._scoped_discovery = {}
         self._waydroid_wanted = False
         self._waydroid_readiness = {}
         self._timer.stop()

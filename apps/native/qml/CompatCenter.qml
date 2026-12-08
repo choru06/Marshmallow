@@ -61,13 +61,24 @@ MallowWindow {
                 onClicked: root.host.refresh()
             }
         }
-        MallowButton {
-            objectName: "compatDiscover"
-            theme: root.theme
+        RowLayout {
             Layout.fillWidth: true
-            text: qsTr("설치된 앱 탐색")
-            enabled: !root.host.busy && !root.hasPlan
-            onClicked: discoveryDialog.open()
+            MallowButton {
+                objectName: "compatDiscover"
+                theme: root.theme
+                Layout.fillWidth: true
+                text: qsTr("설치된 앱 탐색")
+                enabled: !root.host.busy && !root.hasPlan
+                onClicked: discoveryDialog.open()
+            }
+            MallowButton {
+                objectName: "compatDiscoverScopes"
+                theme: root.theme
+                Layout.fillWidth: true
+                text: qsTr("Bottles · Distrobox")
+                enabled: !root.host.busy && !root.hasPlan
+                onClicked: scopedDialog.open()
+            }
         }
         MallowButton {
             objectName: "compatSetup"
@@ -270,6 +281,12 @@ MallowWindow {
     }
     CompatSetupDialog {
         id: setupDialog
+        parent: Overlay.overlay
+        theme: root.theme
+        host: root.host
+    }
+    CompatScopedDialog {
+        id: scopedDialog
         parent: Overlay.overlay
         theme: root.theme
         host: root.host
