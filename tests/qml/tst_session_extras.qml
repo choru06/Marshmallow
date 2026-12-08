@@ -388,6 +388,31 @@ Item {
             compare(findChild(card, "clipboardCopyEntry"), null);
             stop(watcher);
         }
+        function test_new_clipboard_record_preserves_search_focus_during_cancel() {
+            card = cardComponent.createObject(root, {extras: extras});
+            verify(card !== null);
+            const watcher = process("clipboardWatcher");
+            extras.setRecording(true);
+            send(watcher, {ready: true});
+            send(watcher, {text: "one"});
+            const action = findChild(card, "clipboardClearHistory");
+            const bar = findChild(card, "clipboardClearConfirmation");
+            const search = findChild(card, "clipboardHistorySearch");
+            action.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            verify(bar.confirming);
+            search.forceActiveFocus(Qt.TabFocusReason);
+            search.text = "one";
+            send(watcher, {text: "new"});
+            verify(!bar.confirming);
+            verify(search.activeFocus);
+            compare(search.text, "one");
+            compare(card.clearSnapshot, null);
+            bar.accept();
+            compare(extras.history.length, 2);
+            extras.setRecording(false);
+            stop(watcher);
+        }
         function test_duplicate_current_copy_keeps_clear_confirmation() {
             card = cardComponent.createObject(root, {extras: extras});
             verify(card !== null);

@@ -90,7 +90,7 @@ Group {
             filter.forceActiveFocus(Qt.TabFocusReason);
     }
     function cancelClear() {
-        if (clearBar && clearBar.confirming) clearBar.cancelConfirmation();
+        if (clearBar && clearBar.confirming) clearBar.cancelConfirmation(false);
         clearSnapshot = null;
     }
     onVisibleChanged: if (!visible) { cancelClear(); closeActions(); }
@@ -272,6 +272,7 @@ Group {
             id: clearBar
             objectName: "clipboardClearConfirmation"
             theme: card.theme
+            focusFallback: card.extras.recording && filter.visible && filter.enabled ? filter : recordingToggle
             visible: card.extras.recording
             confirmText: "지우기"
             message: !card.clearSnapshot ? "" : card.keepPins
