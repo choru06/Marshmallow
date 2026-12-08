@@ -18,6 +18,24 @@ class ReaderTests(unittest.TestCase):
         title, rows, _ = parse_feed(ATOM, URL)
         self.assertEqual((title, rows[0]['link'], rows[0]['body']), ('Atom','https://example.org/entry','Body'))
 
+    def test_atom_inherits_xml_base_without_changing_fallback_identity(self):
+        raw = b'''<feed xmlns="http://www.w3.org/2005/Atom" xml:base="https://news.example.org/posts/">
+        <title>Atom</title><entry xml:base="2026/"><title>Title</title>
+        <link rel="self" href="/self"/><link xml:base="../archive/" href="article"/>
+        <summary>Body</summary></entry></feed>'''
+        import hashlib
+        row = parse_feed(raw, URL)[1][0]
+        self.assertEqual(row['link'], 'https://news.example.org/posts/archive/article')
+        self.assertEqual(row['key'], hashlib.sha256(b'https://example.org/article').hexdigest())
+
+    def test_atom_invalid_base_does_not_redirect_relative_link_to_feed(self):
+        for base in ('http://news.example.org/', 'https://user@news.example.org/',
+                     'https://news.example.org:444/'):
+            raw = f'<feed xmlns="http://www.w3.org/2005/Atom" xml:base="{base}"><title>Atom</title><entry><id>id</id><title>Title</title><link href="article"/></entry></feed>'.encode()
+            self.assertEqual(parse_feed(raw, URL)[1][0]['link'], '')
+            absolute = raw.replace(b'href="article"', b'href="https://other.example.org/article"')
+            self.assertEqual(parse_feed(absolute, URL)[1][0]['link'], 'https://other.example.org/article')
+
     def test_reject_xml_and_url(self):
         for raw in (b'<!DOCTYPE rss [<!ENTITY x "bad">]><rss/>', b'\x00<rss/>', b'x'*(1024*1024+1)):
             with self.assertRaises(ValueError):
