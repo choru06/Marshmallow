@@ -31,7 +31,12 @@ function verticalBounds(item, canvas) {
 }
 function visibleBounds(item, canvas) {
     if (!item || !item.visible || item===canvas) return null;
+    // Reject foreign focus before mapToItem: different windows may not
+    // share a scene, and their coordinates must never affect this viewport.
     let ancestor=item.parent;
+    while (ancestor && ancestor!==canvas) ancestor=ancestor.parent;
+    if (ancestor!==canvas) return null;
+    ancestor=item.parent;
     const bounds=verticalBounds(item,canvas);
     while(ancestor && ancestor!==canvas) {
         if (!ancestor.visible) return null;

@@ -28,4 +28,6 @@ test("nested clipping and transformed corners define the painted bounds",()=>{
     assert.equal(b.top,100);assert.equal(b.bottom,150);
     clip.height=0;assert.equal(G.visibleBounds(child,canvas),null);
     clip.height=50;clip.visible=false;assert.equal(G.visibleBounds(child,canvas),null);
+    const foreign={visible:true,parent:{},mapToItem:()=>{throw Error("foreign mapping");}};
+    assert.equal(G.visibleBounds(foreign,canvas),null);
 });

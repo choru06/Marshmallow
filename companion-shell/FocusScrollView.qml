@@ -102,7 +102,7 @@ ScrollView {
     }
 
     function scheduleReveal() {
-        if (visible) revealTimer.restart();
+        if (visible && revealTimer) revealTimer.restart();
     }
     Timer { id: revealTimer; interval: 0; onTriggered: view.ensureFocusVisible() }
     function scrollToTop() {
@@ -134,7 +134,7 @@ ScrollView {
     onContentHeightChanged: scheduleReveal()
     onVisibleChanged: {
         if (visible) resumeFocusFollowing();
-        else { revealTimer.stop(); revealPending = false; alignTallOnReveal = false; }
+        else { if (revealTimer) revealTimer.stop(); revealPending = false; alignTallOnReveal = false; }
     }
     onContentItemChanged: resumeFocusFollowing()
     Component.onCompleted: scheduleReveal()
