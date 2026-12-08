@@ -10,7 +10,7 @@ from PySide6.QtCore import Property, Signal, Slot, QTimer, QUrl, QFileSystemWatc
 from PySide6.QtGui import QGuiApplication, QDesktopServices
 
 from .host import AppHost
-from .files import scan_directory, SORT_ORDERS
+from .files import scan_directory, SORT_ORDERS, FILTER_CATEGORIES
 from .files_open import validate_open, verify_open_dispatch
 from .files_image_preview import load_preview, load_thumbnail
 from .files_preview import preview_for_display
@@ -497,18 +497,33 @@ class FilesHost(AppHost):
         self._manual_refresh_path = selected_path if self.visibleRowIndex(selected_path) >= 0 else ''
         self._start(self.currentPath or self._home, 'refresh')
 
-    @Slot(str, bool)
-    def filterFiles(self, query, hidden):
+    @Property(str, notify=snapshotChanged)
+    def filterCategory(self):
+        return self._tab.category
+
+    @Property(int, notify=snapshotChanged)
+    def scannedCount(self):
+        return len(self._tab.snapshot['rows'])
+
+    @Slot(str, bool, result=bool)
+    @Slot(str, bool, str, result=bool)
+    def filterFiles(self, query, hidden, category=None):
         query = query[:256]
-        if (query, hidden) != (self._tab.query, self._tab.hidden):
-            self._tab.query, self._tab.hidden = query, hidden
-            self._mutation_serial += 1
-            self._open_target = None
-            self._set_open_message('')
-            self._rows = self._tab.visible_rows(self._order)
-            if self._manual_refresh_path and self.visibleRowIndex(self._manual_refresh_path) < 0:
-                self._manual_refresh_path = ''
-            self.snapshotChanged.emit()
+        if category is None:
+            category = self._tab.category
+        if self._closed or category not in FILTER_CATEGORIES:
+            return False
+        if (query, hidden, category) == (self._tab.query, self._tab.hidden, self._tab.category):
+            return False
+        self._tab.query, self._tab.hidden, self._tab.category = query, hidden, category
+        self._mutation_serial += 1
+        self._open_target = None
+        self._set_open_message('')
+        self._rows = self._tab.visible_rows(self._order)
+        if self._manual_refresh_path and self.visibleRowIndex(self._manual_refresh_path) < 0:
+            self._manual_refresh_path = ''
+        self.snapshotChanged.emit()
+        return True
 
     @Property(str, notify=openMessageChanged)
     def openMessage(self):
