@@ -282,6 +282,8 @@ impl State {
         if let Some(window) = mapped {
             if !has_buffer(surface) {
                 self.unmap_window(&window);
+            } else {
+                self.reconcile_committed_snap_limits(&window);
             }
             return;
         }

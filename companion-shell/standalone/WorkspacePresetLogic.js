@@ -16,12 +16,16 @@ function unique(rows,id) {
 function capture(s) {
     if (!supported(s)) return null;
     const entries=[],seen=new Set();
+    // Capture runs on every window snapshot to expose canSave. Index a
+    // larger topology once per call; keep small sessions on the cheap scan.
+    const lookup=s.windows.length>=4 && s.workspaces.length>=16 ? indexedLookup() : unique;
     for (const row of s.windows) {
         if (!row || typeof row.id!=="string" || !row.id || seen.has(row.id)) return null;
         seen.add(row.id);
-        const ws=unique(s.workspaces,row.workspaceRef);
+        if (typeof row.appId!=="string" || !row.appId) continue;
+        const ws=lookup(s.workspaces,row.workspaceRef);
         if (!ws || typeof ws.id!=="string" || !ws.id || typeof ws.output!=="string"
-                || !ws.output || typeof row.appId!=="string" || !row.appId) continue;
+                || !ws.output) continue;
         entries.push({id:row.id,appId:row.appId,workspaceRef:ws.id,output:ws.output});
         if (entries.length>16) return null;
     }

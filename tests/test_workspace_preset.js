@@ -104,3 +104,21 @@ test("indexed validation never accepts duplicate identities or stale observation
     assert.equal(logic.plan(onlyA,{...first,windows:[b]}),null);
     assert.deepEqual(plain(logic.plan(onlyA,first)),[]);
 });
+
+
+test("checkpoint capture indexes a large workspace topology once and preserves ambiguity",()=>{
+    const rows=Array.from({length:128},(_,i)=>ws("niri:"+(i+1),"DP-"+(i%2+1)));
+    const windows=Array.from({length:16},(_,i)=>({...a,id:"niri:"+(1000+i),workspaceRef:rows[i].id}));
+    const snapshot={...first,windows,workspaces:rows};
+    const expected=logic.capture(snapshot);
+    let reads=0;
+    const measured={...snapshot,workspaces:rows.map(row=>({...row,get id(){reads++;return row.id;}}))};
+    assert.deepEqual(plain(logic.capture(measured)),plain(expected));
+    assert.ok(reads<=rows.length+3*windows.length, "workspace identity reads: "+reads);
+    const duplicate={...snapshot,workspaces:rows.concat([rows[0]])};
+    assert.deepEqual(plain(logic.capture(duplicate).entries),plain(expected.entries.slice(1)));
+    const noApp={...snapshot,windows:windows.map(row=>({...row,appId:""})),workspaces:measured.workspaces};
+    reads=0;
+    assert.equal(logic.capture(noApp),null);
+    assert.equal(reads,0);
+});
