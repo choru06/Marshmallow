@@ -7,6 +7,7 @@
 pub mod focus;
 pub mod geometry;
 pub mod keyboard_geometry;
+pub mod batch_layout;
 pub mod magnet;
 pub mod stack;
 
