@@ -151,6 +151,27 @@ function btPairedTarget(rows, candidate) {
         && row.name === candidate.name && row.connected === candidate.connected) || null;
 }
 
+// Connectivity is NetworkManager's cached host-wide observation, not a
+// per-SSID reachability test. Do not infer a problem from missing telemetry.
+function wifiConnectivityPresentation(wifi, state) {
+    const normal = status => ({status:status, needsHelp:false, guidance:""});
+    if (state === "blocked") return normal("비행기 모드·하드웨어 스위치로 꺼짐");
+    if (state === "off") return normal("꺼짐");
+    if (state === "connecting") return normal("연결 중…");
+    if (state === "disconnected") return normal("켜짐 · 연결 안 됨");
+    if (state !== "connected" || !wifi) return normal("");
+    if (wifi.connectivity === "portal")
+        return {status:"로그인 필요", needsHelp:true,
+            guidance:"인터넷을 사용하려면 웹 브라우저에서 네트워크 로그인 안내를 확인하세요."};
+    if (wifi.connectivity === "limited")
+        return {status:"인터넷 연결 제한", needsHelp:true,
+            guidance:"인터넷 연결이 제한됩니다. 공유기 상태를 확인하거나 다른 네트워크에 연결하세요."};
+    if (wifi.connectivity === "none")
+        return {status:"인터넷 없음", needsHelp:true,
+            guidance:"인터넷에 연결되지 않았습니다. 공유기 상태를 확인하거나 다른 네트워크에 연결하세요."};
+    return normal(wifi.name ? "연결됨 · " + wifi.name : "연결됨");
+}
+
 function decodeDevice(record) {
     if (!record || record.version !== 1 || record.kind !== "device" ||
             !["network", "bluetooth", "power", "power-profiles"].includes(record.service) || typeof record.ok !== "boolean") return null;
@@ -688,6 +709,8 @@ function externalStorageRows(value) {
             || (row.url !== "" && (!row.mounted || !row.url.startsWith("file:///")))) return null;
         seen.add(row.device);
         const normalized = {device:row.device,label:row.label,mounted:row.mounted,url:row.url};
+        if (row.mounted && row.url && typeof row.openToken === "string" && /^[a-f0-9]{64}$/.test(row.openToken))
+            normalized.openToken = row.openToken;
         if (row.mounted && row.url && typeof row.unmountToken === "string" && /^[a-f0-9]{64}$/.test(row.unmountToken))
             normalized.unmountToken = row.unmountToken;
         if (!row.mounted && typeof row.mountToken === "string" && /^[a-f0-9]{64}$/.test(row.mountToken))

@@ -34,7 +34,7 @@ use smithay::{
 use crate::{
     shell::window_size_limits,
     state::State,
-    wm::geometry::{anchored_origin, keep_reachable, resize_rect, restore_drag_origin, Edges, SizeLimits},
+    wm::{geometry::{anchored_origin, keep_reachable, resize_rect, restore_drag_origin, Edges, SizeLimits}, magnet::magnetic_origin},
 };
 
 /// Pointer grab methods that simply forward to the inner handle.
@@ -220,6 +220,36 @@ pub struct MoveGrab {
     // Retain the pre-drag floating size even before a restore configure is acked.
     original: Rectangle<i32, Logical>,
     canceled: bool,
+    has_motion: bool,
+}
+
+impl MoveGrab {
+    fn move_origin(&self, state: &State, pointer: Point<f64, Logical>) -> Point<i32, Logical> {
+        let delta = pointer - self.start.location;
+        let wanted = (self.initial_location.to_f64() + delta).to_i32_round();
+        let area = state.usable_area();
+        let raw = keep_reachable(wanted, self.original.size, area);
+        let distance = state.config.window_magnet_distance;
+        // An explicit custom-zone gesture (including gaps between zones) or
+        // active edge-drop preview owns placement; never compete with it.
+        let custom_zone = state.config.drag_snap && state.config.drag_snap_zones
+            && !state.config.snap_zones.is_empty()
+            && state.seat.get_keyboard().is_some_and(|keyboard| {
+                let mods = keyboard.modifier_state();
+                mods.shift && !mods.ctrl && !mods.alt && !mods.logo
+            });
+        if !self.has_motion || distance == 0 || custom_zone || state.drag_snap_candidate(&self.window).is_some() {
+            raw
+        } else {
+            let peers: Vec<_> = state.stack.visible_bottom_to_top().rev()
+                .filter(|window| *window != &self.window)
+                .filter(|window| !window.toplevel().is_some_and(|toplevel|
+                    toplevel.with_pending_state(|pending| pending.states.contains(xdg_toplevel::State::Fullscreen))))
+                .filter_map(|window| state.space.element_geometry(window))
+                .take(64).collect();
+            magnetic_origin(raw, self.original.size, area, &peers, distance)
+        }
+    }
 }
 
 impl PointerGrab<State> for MoveGrab {
@@ -242,9 +272,8 @@ impl PointerGrab<State> for MoveGrab {
         if let Some(drag) = &mut state.drag_snap {
             drag.pointer = event.location;
         }
-        let delta = event.location - self.start.location;
-        let wanted = (self.initial_location.to_f64() + delta).to_i32_round();
-        let location = keep_reachable(wanted, self.original.size, state.usable_area());
+        self.has_motion |= event.location != self.start.location;
+        let location = self.move_origin(state, event.location);
         state.space.map_element(self.window.clone(), location, true);
         state.needs_redraw = true;
     }
@@ -257,6 +286,18 @@ impl PointerGrab<State> for MoveGrab {
             } else {
                 state.drag_snap_candidate(&self.window).map(|(side, _)| side)
             };
+            // Modifier-only changes can enter a custom-zone gap while the
+            // pointer is stationary. Recompute from raw motion on release,
+            // but never remap a canceled/hidden window or move on a click.
+            if target.is_none() && !self.canceled && self.has_motion
+                && state.config.window_magnet_distance != 0
+                && state.can_move_floating(&self.window)
+                && state.drag_snap.as_ref().is_some_and(|drag| drag.window == self.window)
+            {
+                let location = self.move_origin(state, handle.current_location());
+                state.space.map_element(self.window.clone(), location, true);
+                state.needs_redraw = true;
+            }
             let window = self.window.clone();
             let original = self.original;
             // Finish the grab first; no snap on cancellation or an intermediate
@@ -535,6 +576,7 @@ impl State {
             initial_location,
             original,
             canceled: false,
+            has_motion: false,
         };
         pointer.set_grab(self, grab, serial, Focus::Clear);
         self.drag_snap = Some(drag);
@@ -718,6 +760,79 @@ mod tests {
         assert!(server.state.can_move_floating(&w.window));
         server.pointer_release(LEFT);
         assert_eq!(client.latest_toplevel_size(&w.toplevel), Some((300,200)));
+    }
+
+    #[test]
+    fn magnetic_move_aligns_visible_peer_and_releases_to_raw_pointer() {
+        let mut server = TestServer::new();
+        let mut client = server.connect();
+        server.state.config.window_magnet_distance = 12;
+        let peer = server.window(&mut client, 200, 160);
+        let moving = server.window(&mut client, 200, 160);
+        server.state.space.map_element(peer.window.clone(), (400, 200), false);
+        server.state.space.map_element(moving.window.clone(), (100, 200), false);
+        let serial = server.pointer_press(&moving.server_surface, LEFT);
+        moving.toplevel._move(client.data.seat.as_ref().unwrap(), serial.into());
+        server.roundtrip(&mut client);
+        server.pointer_motion((194.0, 100.0).into());
+        assert_eq!(server.state.space.element_location(&moving.window), Some((200, 200).into()));
+        server.pointer_motion((185.0, 100.0).into());
+        assert_eq!(server.state.space.element_location(&moving.window), Some((185, 200).into()));
+        server.pointer_motion((194.0, 100.0).into());
+        server.pointer_release(LEFT);
+        assert_eq!(server.state.space.element_location(&moving.window), Some((200, 200).into()));
+        assert!(!server.state.is_snapped(&moving.window));
+        assert_eq!(server.state.space.element_geometry(&moving.window).unwrap().size, (200,160).into());
+    }
+
+    #[test]
+    fn magnetic_move_yields_to_stationary_shift_zone_gap_on_release() {
+        use smithay::backend::input::KeyState;
+        let mut server = TestServer::new();
+        let mut client = server.connect();
+        server.state.config.window_magnet_distance = 12;
+        server.state.config.drag_snap_zones = true;
+        server.state.config.snap_zones.insert("corner".into(),
+            crate::wm::geometry::SnapZone::new([0, 0, 1000, 1000]).unwrap());
+        let peer = server.window(&mut client, 200, 160);
+        let moving = server.window(&mut client, 200, 160);
+        server.state.space.map_element(peer.window.clone(), (400, 200), false);
+        server.state.space.map_element(moving.window.clone(), (100, 200), false);
+        let serial = server.pointer_press(&moving.server_surface, LEFT);
+        moving.toplevel._move(client.data.seat.as_ref().unwrap(), serial.into());
+        server.roundtrip(&mut client);
+        server.pointer_motion((194.0, 100.0).into());
+        assert_eq!(server.state.space.element_location(&moving.window), Some((200, 200).into()));
+        server.state.on_key((42 + 8u32).into(), KeyState::Pressed, 0);
+        assert!(server.state.drag_snap_candidate(&moving.window).is_none());
+        server.pointer_release(LEFT);
+        server.state.on_key((42 + 8u32).into(), KeyState::Released, 0);
+        assert_eq!(server.state.space.element_location(&moving.window), Some((194, 200).into()));
+        assert!(!server.state.is_snapped(&moving.window));
+    }
+
+    #[test]
+    fn magnetic_move_ignores_minimized_and_other_workspace_peers() {
+        let mut server = TestServer::new();
+        let mut client = server.connect();
+        server.state.config.window_magnet_distance = 12;
+        server.state.switch_workspace(2);
+        let remote = server.window(&mut client, 200, 160);
+        server.state.space.map_element(remote.window.clone(), (400, 200), false);
+        server.state.switch_workspace(1);
+        let hidden = server.window(&mut client, 200, 160);
+        server.state.space.map_element(hidden.window.clone(), (400, 200), false);
+        server.state.minimize(&hidden.window);
+        let moving = server.window(&mut client, 200, 160);
+        server.state.space.map_element(moving.window.clone(), (100, 200), false);
+        let serial = server.pointer_press(&moving.server_surface, LEFT);
+        moving.toplevel._move(client.data.seat.as_ref().unwrap(), serial.into());
+        server.roundtrip(&mut client);
+        server.pointer_motion((194.0, 100.0).into());
+        server.pointer_release(LEFT);
+        assert_eq!(server.state.space.element_location(&moving.window), Some((194, 200).into()));
+        assert!(server.state.stack.is_minimized(&hidden.window));
+        assert!(server.state.space.element_location(&remote.window).is_none());
     }
 
     #[test]
