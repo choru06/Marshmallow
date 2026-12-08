@@ -8091,6 +8091,26 @@ class QmlTests(unittest.TestCase):
         self.assertFalse(self.warnings, self.warnings)
 
 
+    def test_tasks_creation_context_and_reversible_selection(self):
+        self.load("tasks")
+        self.window.resize(1020, 760)
+        QTest.qWait(100)
+        self.click("taskMode_upcoming")
+        self.click("taskNew")
+        self.assertEqual(self.item("taskDate").property("text"), self.host.taskDateOffset(1))
+        self.item("taskTitle").setProperty("text", "예정 작업")
+        self.click("taskSave")
+        self.assertEqual(self.item("taskList").property("count"), 1)
+        self.assertTrue(self.host.quickAddTask("두 번째", "", self.host.taskDateOffset(1))["ok"])
+        QTest.keyClick(self.window, Qt.Key.Key_F5)
+        QTest.qWait(50)
+        self.click("taskSelectMode")
+        self.click("taskSelectAll")
+        self.assertEqual(self.window.property("selectedCount"), 2)
+        self.click("taskSelectAll")
+        self.assertEqual(self.window.property("selectedCount"), 0)
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_tasks_planner_create_complete_restore(self):
         self.load("tasks")
         self.window.resize(900, 720)
