@@ -176,6 +176,7 @@ test("mixed simple runs preserve complex boundaries and skip repeated classifica
         ["😀\u200d한A", 3], ["한A\u0301", 2], ["🇰한A🇷", 4],
         ["\u0600 \u0301aB", 3], ["क्\u200dष한A", 3]
     ]) assert.equal(tools.count(s).characters, expected, JSON.stringify(s));
+});
 
 test("explicit case and canonical normalization preserve line separators", () => {
     assert.equal(tools.transform("Straße\r\n한글", "upper"), "STRASSE\r\n한글");
@@ -209,4 +210,3 @@ test("preview is bounded without splitting a UTF-16 surrogate pair", () => {
     assert.equal(tools.previewText("a\n".repeat(100)), "a\n".repeat(20));
     assert.equal(tools.previewText("a\r\n".repeat(100)), "a\r\n".repeat(20));
 });
-console.log(`${count} text tool tests passed`);
