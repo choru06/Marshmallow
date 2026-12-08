@@ -110,3 +110,30 @@ fn transient_and_fixed_windows_block_batch_without_partial_changes() {
     assert!(server.state.batch_layout_plan(BatchLayout::Grid).is_none());
     assert!(!server.state.is_snapped(&b.window));
 }
+
+#[test]
+fn grid_reassigns_a_constrained_peer_and_restores_every_window() {
+    let mut server = TestServer::new();
+    let mut client = server.connect();
+    let a = server.window(&mut client, 200, 140);
+    let b = server.window(&mut client, 700, 160);
+    let c = server.window(&mut client, 300, 200);
+    b.toplevel.set_min_size(700, 100);
+    b.surface.commit();
+    server.roundtrip(&mut client);
+    let original: Vec<_> = [&a.window, &b.window, &c.window].into_iter()
+        .map(|w| server.state.space.element_geometry(w).unwrap()).collect();
+    server.state.arrange_windows(BatchLayout::Grid);
+    server.roundtrip(&mut client);
+    assert_eq!(server.state.space.element_location(&b.window), Some((0,300).into()));
+    assert_eq!(client.latest_toplevel_size(&b.toplevel), Some((800,300)));
+    assert_eq!(server.state.space.element_location(&c.window), Some((0,0).into()));
+    assert_eq!(server.state.focused_window().as_ref(), Some(&c.window));
+    server.state.restore_arranged_windows();
+    server.roundtrip(&mut client);
+    for (w, old) in [&a,&b,&c].into_iter().zip(original) {
+        assert!(!server.state.is_snapped(&w.window));
+        assert_eq!(server.state.space.element_location(&w.window), Some(old.loc));
+        assert_eq!(client.latest_toplevel_size(&w.toplevel), Some((old.size.w,old.size.h)));
+    }
+}
