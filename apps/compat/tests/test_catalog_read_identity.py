@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import tempfile
+import time
 import unittest
 from unittest.mock import Mock, patch
 
@@ -36,8 +37,16 @@ class CatalogReadIdentityTests(unittest.TestCase):
     def rewrite(self, path):
         data = path.read_bytes().replace(b'"123"', b'"456"')
         before = path.stat()
-        path.write_bytes(data)
-        os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+        # Wait only until the filesystem reports the expected ctime change.
+        # An immediate rewrite can land in the same clock tick on WSL.
+        deadline = time.monotonic() + 1
+        while time.monotonic() < deadline:
+            path.write_bytes(data)
+            os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+            if path.stat().st_ctime_ns != before.st_ctime_ns:
+                return
+            time.sleep(0.001)
+        self.fail('the test filesystem did not report a changed ctime')
 
     def after_read(self, action):
         original = os.fdopen
