@@ -19,6 +19,9 @@ Item {
         property color secondary: "#7b5d66"
         property color ink: "#493239"
         property bool isDark: false
+        property bool highContrast: false
+        property string graphicsQuality: "balanced"
+        property int glossStrength: 60
         property bool motionEnabled: false
         property bool reducedMotion: false
         property bool fades: false
@@ -84,6 +87,9 @@ Item {
             failOnWarning(/.*/);
             theme.motionEnabled = false;
             theme.reducedMotion = false;
+            theme.highContrast = false;
+            theme.graphicsQuality = "balanced";
+            theme.glossStrength = 60;
             theme.fades = false;
             theme.travel = 0;
             card.pickerOpen = false;
@@ -383,6 +389,36 @@ Item {
             verify(!media.seekTo(10));
             verify(!media.raisePlayer());
         }
+        function test_seek_rail_aligns_with_thumb_and_observed_marker_follows_preview() {
+            const slider = progress.slider;
+            const rail = findChild(progress, "mediaSeekRail");
+            const fill = findChild(progress, "mediaSeekFill");
+            const mark = findChild(progress, "mediaSeekObservedMark");
+            verify(rail && fill && mark);
+            first.position = 0;
+            tryCompare(slider, "value", 0);
+            compare(fill.width, 0);
+            fuzzyCompare(rail.x, slider.handle.x + slider.handle.width / 2, 0.001);
+            first.position = 240;
+            tryCompare(slider, "value", 240);
+            fuzzyCompare(rail.x + fill.width, slider.handle.x + slider.handle.width / 2, 0.001);
+            first.position = 30;
+            first.positionWrites = 0;
+            tryCompare(slider, "value", 30);
+            verify(!mark.visible);
+            mousePress(slider, sliderX(0.125), slider.height / 2);
+            mouseMove(slider, sliderX(0.75), slider.height / 2);
+            tryVerify(() => mark.visible);
+            fuzzyCompare(rail.x + fill.x + fill.width, slider.handle.x + slider.handle.width / 2, 0.01);
+            fuzzyCompare(rail.x + mark.x + mark.width / 2, sliderX(0.125), 1);
+            verify(slider.Accessible.description.includes("이동 미리보기"));
+            compare(first.positionWrites, 0);
+            progress.cancelEdit();
+            tryCompare(mark, "visible", false);
+            mouseRelease(slider, sliderX(0.75), slider.height / 2);
+            compare(first.positionWrites, 0);
+            compare(first.position, 30);
+        }
         function test_mouse_seek_previews_then_commits_once() {
             const slider = progress.slider;
             verify(slider.height >= 48);
@@ -523,6 +559,32 @@ Item {
             compare(first.positionWrites, 0);
             compare(second.positionWrites, 0, "old-player gesture must not seek the selected player");
             compare(media.player, second);
+        }
+        function test_record_placeholder_respects_quality_without_claiming_album_art() {
+            const placeholder = findChild(artwork, "mediaArtworkPlaceholder");
+            const record = findChild(artwork, "mediaArtworkRecord");
+            verify(placeholder && record);
+            artwork.active = true;
+            verify(record.visible);
+            compare(artwork.showingArtwork, false);
+            verify(artwork.Accessible.name.includes("앨범 표지 없음"));
+            theme.graphicsQuality = "simple";
+            tryCompare(record, "visible", false);
+            verify(placeholder.visible);
+            theme.graphicsQuality = "balanced";
+            tryCompare(record, "visible", true);
+            theme.highContrast = true;
+            tryCompare(record, "visible", false);
+            theme.highContrast = false;
+            tryCompare(record, "visible", true);
+            artwork.artworkUrl = Qt.resolvedUrl("shell/icons/play.svg").toString();
+            tryCompare(artwork, "showingArtwork", true, 2000);
+            verify(!record.visible);
+            verify(!placeholder.visible);
+            artwork.active = false;
+            compare(findChild(artwork, "mediaArtworkImage").source.toString(), "");
+            tryCompare(artwork, "showingArtwork", false);
+            verify(placeholder.visible);
         }
         function test_artwork_policy_and_empty_fallback() {
             compare(artwork.permittedSource("https://example.test/cover.png", "local"), "");
@@ -900,6 +962,24 @@ Item {
             mouseClick(row,row.width/2,row.height/2);
             compare(media.player,second);
             verify(!card.pickerOpen);
+        }
+
+        function test_playback_mark_follows_observed_playback_and_yields_on_narrow_card() {
+            const mark = findChild(card, "mediaCardPlaybackMark");
+            verify(mark !== null);
+            tryCompare(mark, "visible", true);
+            const playingSource = mark.source.toString();
+            verify(playingSource.endsWith("/play.svg"));
+            first.playbackState = MprisPlaybackState.Paused;
+            tryVerify(() => mark.source.toString().endsWith("/pause.svg"));
+            compare(first.toggles, 0);
+            card.width = 232;
+            tryCompare(mark, "visible", false);
+            verify(findChild(card, "mediaCardStatus").text.startsWith("일시 정지"));
+            card.width = 360;
+            tryCompare(mark, "visible", true);
+            Mpris.players.values = [];
+            tryCompare(mark, "visible", false);
         }
         function test_card_names_the_position_and_next_player() {
             Mpris.players.values = [first, second];
