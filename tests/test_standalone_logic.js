@@ -927,3 +927,45 @@ test("Wi-Fi connectivity distinguishes sign-in, limited access and unknown witho
         assert.equal(context.wifiConnectivityPresentation({...connected,connectivity:"portal"},state).needsHelp,false);
     assert.equal(context.wifiConnectivityPresentation({enabled:true,name:""},"connected").status,"연결됨");
 });
+
+
+test("opaque window IDs have canonical unsigned 64-bit boundaries", () => {
+    for (const backend of ["niri","ext-toplevel"]) {
+        const snapshot={...base,backend,outputs:backend==="niri"?["DP-1"]:[],
+            windows:[{...row,output:backend==="niri"?"DP-1":null,active:false,id:backend+":18446744073709551615"}]};
+        assert.equal(decode(snapshot).windows[0].id,snapshot.windows[0].id);
+        for (const invalid of ["00","01","18446744073709551616","1".repeat(21)])
+            assert.equal(decode({...snapshot,windows:[{...snapshot.windows[0],id:backend+":"+invalid}]}),null);
+    }
+});
+test("stale workspace membership cannot authorize an existing-workspace move", () => {
+    for (const backend of ["niri","hyprland"]) {
+        const ws={id:backend+":2",index:2,name:"2",output:"DP-1",active:true,focused:true};
+        const win=backend==="niri"?{...row,id:"niri:12",workspaceRef:"niri:1"}:{...row,workspace:1};
+        const snapshot={...base,backend,windows:[win],workspaces:[ws],capabilities:["window-list","workspace-list","window-move-workspace-ref"]};
+        const decoded=decode(snapshot);
+        assert.equal(decoded.windows.length,1);
+        assert.equal(decoded.windows[0].workspaceRef,undefined);
+        assert.equal(context.canMoveToWorkspace({workspaceRef:backend+":1"},[ws],ws.id,snapshot.capabilities),false);
+        const source={...ws,id:backend+":1",index:1,active:false,focused:false};
+        assert.equal(context.canMoveToWorkspace({workspaceRef:source.id},[source,ws],ws.id,snapshot.capabilities),true);
+        assert.equal(context.canMoveToWorkspace({workspaceRef:source.id},[source,source,ws],ws.id,snapshot.capabilities),false);
+        assert.equal(context.canMoveToWorkspace({workspaceRef:source.id},[source,ws,ws],ws.id,snapshot.capabilities),false);
+        assert.equal(decode({...snapshot,workspaces:[source,ws]}).windows[0].workspaceRef,source.id);
+    }
+});
+test("display moves reject incomplete screen inventories without guessing", () => {
+    for (const extra of [null,{}, {name:""}, {name:42}, {name:"x".repeat(129)}]) {
+        assert.equal(context.outputMoveChoices(moveRow,moveSpaces,[...moveScreens,extra],moveCaps,7).length,0);
+    }
+    assert.equal(context.outputMoveChoices(moveRow,moveSpaces,moveScreens,moveCaps,7).length,1);
+});
+test("malformed output inventories degrade only optional display metadata", () => {
+    const d={name:"DP-1",width:1920,height:1080,refreshHz:60,scale:1,transform:"normal"};
+    for (const outputs of [["DP-1","DP-1"],["DP-1",null],["DP-1",""]]) {
+        const decoded=decode({...base,windows:[row],outputs,capabilities:["window-list","display-details"],displays:[d]});
+        assert.equal(decoded.windows.length,1);
+        assert.equal(decoded.displays,undefined);
+        assert.deepEqual(decoded.capabilities,["window-list"]);
+    }
+});
