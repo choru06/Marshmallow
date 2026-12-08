@@ -21,6 +21,7 @@ class ClipboardHost(AppHost):
         super().__init__(*args, **kwargs)
         self._clipboard = clipboard if clipboard is not None else QGuiApplication.clipboard()
         self._history = History(clipboard_clock)
+        self._reported_expirations = 0
         self._status = ''
         self._capturing = False
         self._timer = QTimer(self)
@@ -41,11 +42,19 @@ class ClipboardHost(AppHost):
         self.clipboardStateChanged.emit()
 
     def _expire(self):
-        if self._history.expire():
+        self._history.expire()
+        if self._reported_expirations != self._history.expirations:
+            self._reported_expirations = self._history.expirations
             self._timer.stop()
             self._message('15분 보존 시간이 끝나 기록을 모두 지웠습니다.')
             self.historyCleared.emit()
             self.historyChanged.emit()
+
+    def _live_entry(self, entry_id):
+        generation = self._history.generation
+        entry = self._history.get(entry_id)
+        self._expire()
+        return entry if generation == self._history.generation else None
 
     def _tick(self):
         self._expire()
@@ -55,7 +64,10 @@ class ClipboardHost(AppHost):
     def clipboardRows(self, query, kind, pinned, literal):
         self._expire()
         try:
-            return self._history.view(query, kind, pinned, literal)
+            generation = self._history.generation
+            rows = self._history.view(query, kind, pinned, literal)
+            self._expire()
+            return rows if generation == self._history.generation else []
         except ValueError:
             return []
 
@@ -63,19 +75,23 @@ class ClipboardHost(AppHost):
     def clipboardHiddenRows(self, kind, pinned):
         self._expire()
         try:
-            return self._history.view(kind=kind, pinned=pinned, concealed=True)
+            generation = self._history.generation
+            rows = self._history.view(kind=kind, pinned=pinned, concealed=True)
+            self._expire()
+            return rows if generation == self._history.generation else []
         except ValueError:
             return []
 
     @Slot(str, result='QVariantMap')
     def clipboardDetail(self, entry_id):
         self._expire()
-        entry = self._history.get(entry_id)
+        entry = self._live_entry(entry_id)
         if entry is None:
             return {}
-        return dict(id=entry.id, kind=entry.kind, pinned=entry.pinned,
-                    text=entry.data.decode('utf-8') if entry.kind == 'text' else '',
-                    image='data:image/png;base64,' + base64.b64encode(entry.data).decode('ascii') if entry.kind == 'image' else '')
+        detail = dict(id=entry.id, kind=entry.kind, pinned=entry.pinned,
+                      text=entry.data.decode('utf-8') if entry.kind == 'text' else '',
+                      image='data:image/png;base64,' + base64.b64encode(entry.data).decode('ascii') if entry.kind == 'image' else '')
+        return detail if self._live_entry(entry_id) is entry else {}
 
     @Slot(result=str)
     def captureClipboard(self):
@@ -89,7 +105,7 @@ class ClipboardHost(AppHost):
 
     def _capture(self):
         self._expire()
-        deadline = self._history.deadline
+        generation = self._history.generation
         try:
             mime = self._clipboard.mimeData()
             if mime is None or sensitive(mime.formats()):
@@ -127,12 +143,12 @@ class ClipboardHost(AppHost):
                 kind, data = 'text', text.encode('utf-8')
             else:
                 raise ValueError('unsupported')
-            # If acquisition ran past the session deadline, do not resurrect it.
-            if deadline is not None and self._history.clock() >= deadline:
-                self._expire()
-                return ''
-            entry_id = self._history.add(kind, data)
+            # Acquisition can reenter the event loop or span suspend.
+            entry_id = self._history.add(kind, data, generation=generation)
         except (ValueError, RuntimeError, OverflowError) as error:
+            self._expire()
+            if str(error) == 'session-expired':
+                return ''
             messages = {'sensitive': '민감 정보 표시가 있는 클립보드는 가져오지 않습니다.',
                         'unsupported': '일반 텍스트 또는 이미지만 가져올 수 있습니다. 파일 목록은 제외합니다.',
                         'image-limit': '이미지는 최대 2048px, PNG 1MiB까지 보관합니다.',
@@ -151,6 +167,7 @@ class ClipboardHost(AppHost):
         try:
             self._history.pin(entry_id, enabled)
         except ValueError:
+            self._expire()
             self._message('항목이 없거나 고정 한도(16개)에 도달했습니다.')
             return False
         self.historyChanged.emit()
@@ -163,6 +180,7 @@ class ClipboardHost(AppHost):
         try:
             self._history.remove(entry_id)
         except ValueError:
+            self._expire()
             return False
         self.historyChanged.emit()
         self._message('보관함에서 제거했습니다. 시스템 클립보드는 변경하지 않았습니다.')
@@ -171,17 +189,22 @@ class ClipboardHost(AppHost):
     @Slot(str, result=bool)
     def copyClipboard(self, entry_id):
         self._expire()
-        entry = self._history.get(entry_id)
+        entry = self._live_entry(entry_id)
         if entry is None:
             self._message('만료되었거나 제거된 항목입니다.')
             return False
         try:
             if entry.kind == 'text':
-                self._clipboard.setText(entry.data.decode('utf-8'))
+                text = entry.data.decode('utf-8')
+                if self._live_entry(entry_id) is not entry:
+                    return False
+                self._clipboard.setText(text)
             else:
                 image = QImage.fromData(entry.data, 'PNG')
                 if image.isNull():
                     raise ValueError('invalid-image')
+                if self._live_entry(entry_id) is not entry:
+                    return False
                 self._clipboard.setImage(image)
         except (ValueError, RuntimeError):
             self._message('복사 요청을 완료하지 못했습니다.')
@@ -192,11 +215,14 @@ class ClipboardHost(AppHost):
     @Slot(str, str, result='QVariantMap')
     def previewClipboardTransform(self, entry_id, mode):
         self._expire()
-        entry = self._history.get(entry_id)
+        entry = self._live_entry(entry_id)
         if entry is None or entry.kind != 'text':
             return {'ok': False}
         try:
-            return {'ok': True, 'text': transform_text(entry.data, mode)}
+            text = transform_text(entry.data, mode)
+            if self._live_entry(entry_id) is not entry:
+                return {'ok': False}
+            return {'ok': True, 'text': text}
         except ValueError:
             return {'ok': False}
 
@@ -207,6 +233,8 @@ class ClipboardHost(AppHost):
             self._message('만료되었거나 변환 결과가 보관 한도를 초과했습니다.')
             return False
         try:
+            if self._live_entry(entry_id) is None:
+                return False
             self._clipboard.setText(result['text'])
         except RuntimeError:
             return False
@@ -216,6 +244,7 @@ class ClipboardHost(AppHost):
     @Slot()
     def clearClipboardHistory(self):
         self._history.clear()
+        self._reported_expirations = self._history.expirations
         self._timer.stop()
         self._message('보관함을 비웠습니다. 시스템 클립보드는 변경하지 않았습니다.')
         self.historyCleared.emit()
