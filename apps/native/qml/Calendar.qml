@@ -199,19 +199,26 @@ MallowWindow {
             MallowButton { theme: root.theme; Layout.fillWidth: true; text: qsTr("닫기"); onClicked: searchDialog.close() }
         }
     }
+    PlanningBackupDialog {
+        id: backupDialog
+        parent: Overlay.overlay
+        theme: root.theme
+        backup: root.host.planningBackup
+        onRestored: root.refresh()
+    }
     Shortcut {
         sequences: [StandardKey.Find]
-        enabled: !editor.visible && !quickDialog.visible && !searchDialog.visible && !jumpDialog.visible
+        enabled: !backupDialog.visible && !editor.visible && !quickDialog.visible && !searchDialog.visible && !jumpDialog.visible
         onActivated: searchDialog.open()
     }
     Shortcut {
         sequences: [StandardKey.New]
-        enabled: !editor.visible && !quickDialog.visible && !searchDialog.visible && !jumpDialog.visible && root.host.calendarAvailable
+        enabled: !backupDialog.visible && !editor.visible && !quickDialog.visible && !searchDialog.visible && !jumpDialog.visible && root.host.calendarAvailable
         onActivated: editor.edit(null, root.selectedDay)
     }
     Shortcut {
         sequence: "F5"
-        enabled: !editor.visible && !quickDialog.visible && !searchDialog.visible && !jumpDialog.visible
+        enabled: !backupDialog.visible && !editor.visible && !quickDialog.visible && !searchDialog.visible && !jumpDialog.visible
         onActivated: root.refresh()
     }
     ColumnLayout {
@@ -227,6 +234,13 @@ MallowWindow {
                 Layout.fillWidth: true
                 Layout.minimumWidth: 0
                 elide: Text.ElideRight
+            }
+            MallowButton {
+                theme: root.theme
+                objectName: "calendarBackup"
+                text: qsTr("백업")
+                enabled: root.host.calendarAvailable
+                onClicked: backupDialog.open()
             }
             MallowButton {
                 theme: root.theme

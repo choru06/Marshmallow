@@ -1,7 +1,8 @@
 """Qt adapter for the independent task planner."""
 from datetime import date, timedelta
 import sqlite3
-from PySide6.QtCore import Property, Slot
+from PySide6.QtCore import QObject, Property, Slot
+from .planning_backup_host import PlanningBackupHost
 from .host import AppHost
 from .task_store import TaskStore, data_path
 
@@ -10,10 +11,16 @@ class TasksHost(AppHost):
     def __init__(self, *args, tasks_path=None, **kwargs):
         super().__init__(*args, **kwargs)
         self._store = None
+        store_path = tasks_path if tasks_path is not None else data_path()
         try:
-            self._store = TaskStore(tasks_path if tasks_path is not None else data_path())
+            self._store = TaskStore(store_path)
         except (OSError, ValueError, sqlite3.Error):
             pass
+        self._backup = PlanningBackupHost('tasks', store_path if self._store is not None else None, self)
+
+    @Property(QObject, constant=True)
+    def planningBackup(self):
+        return self._backup
 
     @Property(bool, constant=True)
     def tasksAvailable(self):
@@ -78,6 +85,7 @@ class TasksHost(AppHost):
         return self._call('remove', task_id, self._revision(revision))
 
     def close_tasks(self):
+        self._backup.close()
         if self._store is not None:
             self._store.close()
             self._store = None

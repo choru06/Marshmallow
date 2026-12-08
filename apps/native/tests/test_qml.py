@@ -6,7 +6,7 @@ import unittest
 import tempfile
 import json
 from pathlib import Path
-from PySide6.QtCore import Qt, QPoint
+from PySide6.QtCore import Qt, QPoint, QUrl
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtQuickControls2 import QQuickStyle
 from PySide6.QtTest import QTest
@@ -3048,6 +3048,38 @@ class QmlTests(unittest.TestCase):
         QTest.qWait(100)
         self.assertEqual(self.window.property("selectedDay"), "2027-01-02")
         self.assertFalse(self.warnings, self.warnings)
+
+
+    def test_planning_backup_dialog_and_worker(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.load("tasks", tasks_path=Path(tmp) / "private/tasks.sqlite3")
+            self.window.resize(640, 720)
+            self.assertTrue(self.host.quickAddTask("백업할 할 일", "", "")["ok"])
+            self.click("taskBackup")
+            backup = self.host.planningBackup
+            path = Path(tmp) / "tasks.jsonl"
+            url = QUrl.fromLocalFile(str(path))
+
+            def settle():
+                for _ in range(200):
+                    if not backup.busy:
+                        break
+                    QTest.qWait(20)
+                self.assertFalse(backup.busy)
+                QTest.qWait(30)
+
+            self.assertTrue(backup.exportFile(url))
+            settle()
+            self.assertTrue(path.is_file())
+            self.assertTrue(backup.inspectFile(url))
+            settle()
+            self.assertEqual(backup.preview["count"], 1)
+            self.click("planningRestoreInspected")
+            settle()
+            self.assertFalse(backup.preview)
+            self.assertIn("기존 ID 1개", backup.status)
+            self.click("planningBackupClose")
+            self.assertFalse(self.warnings, self.warnings)
 
 
 if __name__ == "__main__":

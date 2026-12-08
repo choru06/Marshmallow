@@ -147,7 +147,7 @@ def _open_backup(path):
         os.close(pinned)
 
 
-def scan_backup(kind, path, *, on_row=None, cancel=None):
+def inspect_backup(kind, path, *, on_row=None, cancel=None):
     """Validate every record and checksum; never opens a database itself."""
     limit = _limit(kind)
     path = _path(path)
@@ -190,7 +190,11 @@ def scan_backup(kind, path, *, on_row=None, cancel=None):
             if on_row is not None:
                 on_row(row)
         _cancel(cancel)
-    return count
+    return dict(count=count, sha256=digest.hexdigest())
+
+
+def scan_backup(kind, path, *, on_row=None, cancel=None):
+    return inspect_backup(kind, path, on_row=on_row, cancel=cancel)['count']
 
 
 def export_backup(kind, store, path, *, cancel=None):
@@ -226,7 +230,7 @@ def export_backup(kind, store, path, *, cancel=None):
     return count
 
 
-def restore_backup(kind, store, path, *, cancel=None):
+def restore_backup(kind, store, path, *, cancel=None, expected=None):
     """Insert missing IDs only. Any error or cancellation rolls back all rows."""
     limit = _limit(kind)
     table = TABLES[kind]
@@ -251,7 +255,9 @@ def restore_backup(kind, store, path, *, cancel=None):
             existing.add(row[0])
             added += 1
 
-        scan_backup(kind, path, on_row=insert, cancel=cancel)
+        inspected = inspect_backup(kind, path, on_row=insert, cancel=cancel)
+        if expected is not None and inspected != expected:
+            raise ValueError('preview-changed')
         _cancel(cancel)
     return dict(added=added, skipped=skipped)
 
@@ -279,12 +285,12 @@ def main(argv=None):
                     raise ValueError('저장된 데이터가 없습니다.')
                 if args.action == 'restore':
                     # Reject invalid files before even creating an empty store.
-                    scan_backup(args.app, path)
+                    expected = inspect_backup(args.app, path)
                 with closing(STORES[args.app](data)) as store:
                     if args.action == 'export':
                         result = dict(count=export_backup(args.app, store, path))
                     else:
-                        result = restore_backup(args.app, store, path)
+                        result = restore_backup(args.app, store, path, expected=expected)
         print(json.dumps(dict(app=args.app, **result), ensure_ascii=False))
         return 0
     except (OSError, ValueError, sqlite3.Error, PlanningCancelled) as error:

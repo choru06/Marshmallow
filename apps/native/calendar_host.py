@@ -2,7 +2,8 @@
 from datetime import date
 import sqlite3
 
-from PySide6.QtCore import Property, Slot
+from PySide6.QtCore import QObject, Property, Slot
+from .planning_backup_host import PlanningBackupHost
 from .host import AppHost
 from .calendar_core import CalendarStore, data_path, step_date, civil, parse_quick_event
 
@@ -11,10 +12,16 @@ class CalendarHost(AppHost):
     def __init__(self, *args, calendar_path=None, **kwargs):
         super().__init__(*args, **kwargs)
         self._store = None
+        store_path = calendar_path if calendar_path is not None else data_path()
         try:
-            self._store = CalendarStore(calendar_path if calendar_path is not None else data_path())
+            self._store = CalendarStore(store_path)
         except (OSError, ValueError, sqlite3.Error):
             pass
+        self._backup = PlanningBackupHost('calendar', store_path if self._store is not None else None, self)
+
+    @Property(QObject, constant=True)
+    def planningBackup(self):
+        return self._backup
 
     @Property(bool, constant=True)
     def calendarAvailable(self):
@@ -90,6 +97,7 @@ class CalendarHost(AppHost):
         return self._call(self._store.remove if self._store else None, event_id, self._revision(revision))
 
     def close_calendar(self):
+        self._backup.close()
         if self._store is not None:
             self._store.close()
             self._store = None

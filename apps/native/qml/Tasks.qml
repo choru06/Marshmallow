@@ -137,19 +137,26 @@ MallowWindow {
         }
         onAccepted: root.scheduleSelected(batchDate.text.trim(), savedRows)
     }
+    PlanningBackupDialog {
+        id: backupDialog
+        parent: Overlay.overlay
+        theme: root.theme
+        backup: root.host.planningBackup
+        onRestored: root.refresh()
+    }
     Shortcut {
         sequences: [StandardKey.New]
-        enabled: !editor.visible && !scheduleDialog.visible && root.host.tasksAvailable
+        enabled: !backupDialog.visible && !editor.visible && !scheduleDialog.visible && root.host.tasksAvailable
         onActivated: root.newTask()
     }
     Shortcut {
         sequences: [StandardKey.Find]
-        enabled: !editor.visible && !scheduleDialog.visible
+        enabled: !backupDialog.visible && !editor.visible && !scheduleDialog.visible
         onActivated: search.forceActiveFocus()
     }
     Shortcut {
         sequence: "F5"
-        enabled: !editor.visible && !scheduleDialog.visible
+        enabled: !backupDialog.visible && !editor.visible && !scheduleDialog.visible
         onActivated: root.refresh()
     }
     ColumnLayout {
@@ -163,6 +170,13 @@ MallowWindow {
                 heading: true
                 text: qsTr("할 일")
                 Layout.fillWidth: true
+            }
+            MallowButton {
+                theme: root.theme
+                objectName: "taskBackup"
+                text: qsTr("백업")
+                enabled: root.host.tasksAvailable
+                onClicked: backupDialog.open()
             }
             MallowButton {
                 theme: root.theme

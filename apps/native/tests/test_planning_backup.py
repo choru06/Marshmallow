@@ -177,3 +177,25 @@ class PlanningBackupTests(unittest.TestCase):
         self.assertEqual(self.records('tasks', target), [])
         self.assertEqual(self.path.read_bytes(), b'keep')
         self.assertTrue(moved.is_file())
+
+
+    def test_preview_binds_restore_to_exact_valid_contents(self):
+        source = self.store('tasks', 'source')
+        source.quick_add('first')
+        backup.export_backup('tasks', source, self.path)
+        preview = backup.inspect_backup('tasks', self.path)
+        self.assertEqual(preview['count'], 1)
+        self.path.unlink()
+        other = self.store('tasks', 'other')
+        other.quick_add('different valid backup')
+        backup.export_backup('tasks', other, self.path)
+        target = self.store('tasks', 'target')
+        target.quick_add('keep')
+        before = self.records('tasks', target)
+        with self.assertRaisesRegex(ValueError, 'preview-changed'):
+            backup.restore_backup('tasks', target, self.path, expected=preview)
+        self.assertEqual(self.records('tasks', target), before)
+        self.assertFalse(target.db.in_transaction)
+        current = backup.inspect_backup('tasks', self.path)
+        self.assertEqual(backup.restore_backup('tasks', target, self.path, expected=current),
+                         dict(added=1, skipped=0))

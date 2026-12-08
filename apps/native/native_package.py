@@ -36,6 +36,7 @@ REQUIRED = frozenset({
     'apps/native/calendar_core.py', 'apps/native/calendar_host.py',
     'apps/native/qml/Calendar.qml', 'apps/native/qml/CalendarEditor.qml',
     'apps/native/task_store.py', 'apps/native/tasks_host.py', 'apps/native/planning_backup.py',
+    'apps/native/planning_backup_host.py', 'apps/native/qml/PlanningBackupDialog.qml',
     'apps/native/qml/Tasks.qml', 'apps/native/qml/TaskEditor.qml',
     'apps/native/font_catalog.py',
     'apps/native/fonts_host.py',
