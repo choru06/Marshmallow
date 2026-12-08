@@ -257,3 +257,7 @@ QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software python -m unittest discover 
 ### 4차 통합: 글꼴 · 디스크 · 클립보드 · 리더
 
 `python -m apps.native fonts|disk|clipboard|reader` 중 한 앱 이름을 선택해 실행합니다. 글꼴 견본/조합, 디스크 유형별 크기 집계, 클립보드 텍스트 변환 및 숨김, 리더 본문 검색/일괄 읽음/집중 읽기를 포함합니다. 각각의 기존 로컬 저장 정책과 안전 한도를 유지합니다.
+
+### 5차 통합: 동영상 · 음악 · 레퍼런스
+
+`python -m apps.native video`, `python -m apps.native music`, `python -m apps.native reference`. 동영상은 PySide6-Addons==6.12.1, 음악은 Addons 및 mutagen==1.47.0/Pillow==12.3.0, 레퍼런스는 Pillow==12.3.0이 필요합니다. 미설치 시 해당 앱만 오류를 안내하며 기본 앱은 의존성을 요구하지 않습니다. 영상 검토 도구, 음악 폴더 가져오기 및 반복·대기열, 레퍼런스 자동 배치·집중 모드를 포함합니다.

@@ -1,0 +1,135 @@
+import tempfile
+import sqlite3
+import unittest
+import wave
+from io import BytesIO
+from pathlib import Path
+from unittest.mock import patch
+from PIL import Image
+from mutagen.wave import WAVE
+from mutagen.id3 import TIT2, TPE1, TALB, APIC
+from apps.native.music_core import MusicLibrary, inspect_track, inspect_batch, inspect_folder, thumbnail, SCHEMA
+
+
+class MusicTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.path = self.root / 'private/library.sqlite3'
+        self.library = MusicLibrary(self.path)
+        self.addCleanup(self.library.close)
+
+    def audio(self, name='clip.wav', tagged=True):
+        path = self.root / name
+        with wave.open(str(path), 'wb') as audio:
+            audio.setparams((1, 2, 8000, 0, 'NONE', 'not compressed'))
+            audio.writeframes(b'\0\0' * 8000)
+        if tagged:
+            media = WAVE(path)
+            media.add_tags()
+            media.tags.add(TIT2(encoding=3, text=['작업 음악']))
+            media.tags.add(TPE1(encoding=3, text=['Artist']))
+            media.tags.add(TALB(encoding=3, text=['Album']))
+            art = BytesIO()
+            Image.new('RGB', (300, 200), 'red').save(art, 'PNG')
+            media.tags.add(APIC(encoding=3, mime='image/png', type=3, desc='', data=art.getvalue()))
+            media.save()
+        return path
+
+    def test_metadata_and_embedded_art(self):
+        row = inspect_track(self.audio())
+        self.assertEqual((row['title'], row['artist'], row['album'], row['duration']), ('작업 음악', 'Artist', 'Album', 1000))
+        with Image.open(BytesIO(row['art'])) as art:
+            self.assertEqual(art.size, (256, 171))
+        self.assertEqual(inspect_track(self.audio('plain.wav', False))['title'], 'plain')
+
+    def test_reopen_and_refresh_preserves_id(self):
+        path = self.audio()
+        self.library.add([inspect_track(path)])
+        row = self.library.rows()[0]
+        other = MusicLibrary(self.path)
+        self.addCleanup(other.close)
+        self.assertEqual(other.rows(), [row])
+        other.add([inspect_track(path)])
+        self.assertEqual(other.rows()[0]['id'], row['id'])
+        self.assertEqual(other.source(row['id'])[0], str(path))
+        other.remove(row['id'])
+        self.assertEqual(self.library.rows(), [])
+        self.assertTrue(path.exists())
+
+    def test_replaced_file_and_symlink(self):
+        path = self.audio()
+        self.library.add([inspect_track(path)])
+        track = self.library.rows()[0]['id']
+        path.write_bytes(b'changed')
+        with self.assertRaisesRegex(ValueError, 'changed-file'):
+            self.library.source(track)
+        link = self.root / 'link.wav'
+        link.symlink_to(path)
+        with self.assertRaises(ValueError):
+            inspect_track(link)
+        self.assertEqual(thumbnail(b'broken'), b'')
+
+    def test_batch_partial_failure_and_atomic_limit(self):
+        a, b = self.audio('a.wav'), self.audio('b.wav')
+        rows, skipped = inspect_batch([a, b, self.root / 'missing.wav', a])
+        self.assertEqual((len(rows), skipped), (2, 1))
+        with patch('apps.native.music_core.MAX_TRACKS', 1):
+            with self.assertRaisesRegex(ValueError, 'library-limit'):
+                self.library.add(rows)
+        self.assertEqual(self.library.rows(), [])
+
+
+    def test_named_playlists_preserve_order_and_do_not_delete_audio(self):
+        a, b = self.audio('a.wav'), self.audio('b.wav')
+        self.library.add([inspect_track(a), inspect_track(b)])
+        ids = [r['id'] for r in self.library.rows()][::-1]
+        self.library.save_playlist('작업 Mix', ids)
+        with self.assertRaisesRegex(ValueError, 'duplicate-playlist'):
+            self.library.save_playlist('작업 mix', ids)
+        other = MusicLibrary(self.path)
+        self.addCleanup(other.close)
+        row = other.playlists()[0]
+        self.assertEqual(row['trackIds'], ids)
+        self.library.remove(ids[0])
+        self.assertEqual(other.playlists()[0]['trackIds'], ids[1:])
+        other.remove_playlist(row['id'])
+        self.assertEqual(self.library.playlists(), [])
+        self.assertTrue(a.exists() and b.exists())
+
+    def test_migrate_v1_and_missing_playlist_track(self):
+        legacy = self.root / 'private/old.sqlite3'
+        db = sqlite3.connect(legacy)
+        db.execute(SCHEMA)
+        db.execute('PRAGMA user_version=1')
+        db.commit()
+        db.close()
+        legacy.chmod(0o600)
+        store = MusicLibrary(legacy)
+        self.addCleanup(store.close)
+        self.assertEqual(store.playlists(), [])
+        with self.assertRaisesRegex(ValueError, 'missing-track'):
+            store.save_playlist('missing', ['a' * 32])
+
+
+    def test_folder_import_and_playlist_update(self):
+        a, b = self.audio('a.wav'), self.audio('b.wav')
+        (self.root / 'link.wav').symlink_to(a)
+        (self.root / 'sub').mkdir()
+        rows, skipped = inspect_folder(self.root)
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(skipped, 0)
+        with patch('apps.native.music_core.MAX_FOLDER_TRACKS', 1):
+            with self.assertRaisesRegex(ValueError, 'folder-limit'):
+                inspect_folder(self.root)
+        self.library.add(rows)
+        ids = [r['id'] for r in self.library.rows()]
+        self.library.save_playlist('처음', ids)
+        row = self.library.playlists()[0]
+        self.library.update_playlist(row['id'], row['name'], row['trackIds'], '변경', ids[::-1])
+        new = self.library.playlists()[0]
+        self.assertEqual((new['name'], new['trackIds']), ('변경', ids[::-1]))
+        with self.assertRaisesRegex(ValueError, 'conflict'):
+            self.library.update_playlist(row['id'], row['name'], row['trackIds'], '다른 이름')
+        self.assertTrue(a.exists() and b.exists())

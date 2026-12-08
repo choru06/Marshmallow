@@ -43,7 +43,7 @@ permissions:
 jobs:
   native-apps:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6, same as existing CI
         with:
@@ -94,7 +94,8 @@ jobs:
           python3 -B -m unittest discover -s apps/native/tests -p test_files_move.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_calculation_notebook.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_process_io.py -v
-          node --test tests/test_note_editor.js tests/test_note_outline.js
+          python3 -B -m unittest discover -s apps/native/tests -p test_video_core.py -v
+          node --test tests/test_note_editor.js tests/test_note_outline.js apps/native/tests/test_video_review.js
       - name: Prepare required Qt runtime
         run: |
           sudo apt-get update -qq
@@ -113,7 +114,7 @@ jobs:
           QT_QPA_PLATFORM: offscreen
           QT_QUICK_BACKEND: software
         run: |
-          MALLOW_TEST_PDF=absent "$RUNNER_TEMP/mallowkit-qt/bin/python" -B tests/test_native_installed.py
+          MALLOW_TEST_PDF=absent MALLOW_TEST_REFERENCE=absent MALLOW_TEST_MEDIA=absent "$RUNNER_TEMP/mallowkit-qt/bin/python" -B tests/test_native_installed.py
       - name: Prepare optional PDF runtime
         run: |
           "$RUNNER_TEMP/mallowkit-qt/bin/python" -m pip install --disable-pip-version-check pypdfium2==5.8.0 Pillow==12.3.0
@@ -123,9 +124,34 @@ jobs:
           QT_QUICK_BACKEND: software
         run: |
           "$RUNNER_TEMP/mallowkit-qt/bin/python" -B -m unittest discover -s apps/native/tests -p 'test_pdf_*.py' -v
+      - name: Reference board contracts and real Qt
+        env:
+          QT_QPA_PLATFORM: offscreen
+          QT_QUICK_BACKEND: software
+        run: |
+          "$RUNNER_TEMP/mallowkit-qt/bin/python" -B -m unittest discover -s apps/native/tests -p test_board_core.py -v
+          "$RUNNER_TEMP/mallowkit-qt/bin/python" -B -m unittest discover -s apps/native/tests -p test_board_qml.py -v
       - name: Installed PDF and base apps smoke
         env:
           QT_QPA_PLATFORM: offscreen
           QT_QUICK_BACKEND: software
         run: |
-          MALLOW_TEST_PDF=present "$RUNNER_TEMP/mallowkit-qt/bin/python" -B tests/test_native_installed.py
+          MALLOW_TEST_PDF=present MALLOW_TEST_REFERENCE=present MALLOW_TEST_MEDIA=absent "$RUNNER_TEMP/mallowkit-qt/bin/python" -B tests/test_native_installed.py
+      - name: Prepare optional multimedia runtime
+        run: |
+          sudo apt-get install -y --no-install-recommends ffmpeg
+          "$RUNNER_TEMP/mallowkit-qt/bin/python" -m pip install --disable-pip-version-check PySide6-Addons==6.12.1 mutagen==1.47.0
+      - name: Multimedia contracts and real Qt
+        env:
+          QT_QPA_PLATFORM: offscreen
+          QT_QUICK_BACKEND: software
+        run: |
+          "$RUNNER_TEMP/mallowkit-qt/bin/python" -B -m unittest discover -s apps/native/tests -p test_video_qml.py -v
+          "$RUNNER_TEMP/mallowkit-qt/bin/python" -B -m unittest discover -s apps/native/tests -p test_music_core.py -v
+          "$RUNNER_TEMP/mallowkit-qt/bin/python" -B -m unittest discover -s apps/native/tests -p test_music_qml.py -v
+      - name: Installed media and reference smoke
+        env:
+          QT_QPA_PLATFORM: offscreen
+          QT_QUICK_BACKEND: software
+        run: |
+          MALLOW_TEST_PDF=present MALLOW_TEST_REFERENCE=present MALLOW_TEST_MEDIA=present "$RUNNER_TEMP/mallowkit-qt/bin/python" -B tests/test_native_installed.py

@@ -459,7 +459,7 @@ class CalculatorHost(AppHost):
 
 
 
-def make_host(app_name, *args, ai_demo=False, notes_path=None, process_reader=None, files_home=None, favorites_path=None, calendar_path=None, tasks_path=None, fonts_path=None, reader_path=None, **kwargs):
+def make_host(app_name, *args, ai_demo=False, notes_path=None, process_reader=None, files_home=None, favorites_path=None, calendar_path=None, tasks_path=None, fonts_path=None, reader_path=None, music_path=None, board_path=None, **kwargs):
     if app_name == "calculator":
         return CalculatorHost(*args, ai_demo=ai_demo, **kwargs)
     if app_name == "notes":
@@ -495,6 +495,15 @@ def make_host(app_name, *args, ai_demo=False, notes_path=None, process_reader=No
     if app_name == "reader":
         from .reader_host import ReaderHost
         return ReaderHost(*args, reader_path=reader_path, **kwargs)
+    if app_name == "video":
+        from .video_host import VideoHost
+        return VideoHost(*args, **kwargs)
+    if app_name == "music":
+        from .music_host import MusicHost
+        return MusicHost(*args, music_path=music_path, **kwargs)
+    if app_name == "reference":
+        from .board_host import BoardHost
+        return BoardHost(*args, board_path=board_path, **kwargs)
     if app_name == "gallery":
         return AppHost(*args, **kwargs)
     raise ValueError("Unknown application")
@@ -503,7 +512,7 @@ def make_host(app_name, *args, ai_demo=False, notes_path=None, process_reader=No
 def create_engine(app_name, host):
     """No global context property or shell dependency. Load after attaching diagnostics."""
     directory = Path(__file__).resolve().parent / "qml"
-    filename = {"calculator": "Calculator.qml", "gallery": "Gallery.qml", "notes": "Notes.qml", "processes": "Processes.qml", "files": "Files.qml", "photos": "Photos.qml", "pdf": "Pdf.qml", "calendar": "Calendar.qml", "tasks": "Tasks.qml", "fonts": "Fonts.qml", "disk": "DiskAnalyzer.qml", "clipboard": "ClipboardManager.qml", "reader": "Reader.qml"}[app_name]
+    filename = {"calculator": "Calculator.qml", "gallery": "Gallery.qml", "notes": "Notes.qml", "processes": "Processes.qml", "files": "Files.qml", "photos": "Photos.qml", "pdf": "Pdf.qml", "calendar": "Calendar.qml", "tasks": "Tasks.qml", "fonts": "Fonts.qml", "disk": "DiskAnalyzer.qml", "clipboard": "ClipboardManager.qml", "reader": "Reader.qml", "video": "VideoPlayer.qml", "music": "Music.qml", "reference": "ReferenceBoard.qml"}[app_name]
     engine = QQmlApplicationEngine()
     if app_name in ("photos", "pdf"):
         engine.addImageProvider(app_name, host.images)

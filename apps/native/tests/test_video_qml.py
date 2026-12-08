@@ -1,0 +1,121 @@
+"""Decode a generated silent fixture in the actual Qt Quick player."""
+import os
+os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+os.environ.setdefault('QT_QUICK_BACKEND', 'software')
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from PySide6.QtCore import QObject, QUrl, Qt, QPoint
+from PySide6.QtGui import QGuiApplication
+from PySide6.QtQuickControls2 import QQuickStyle
+from PySide6.QtMultimedia import QMediaPlayer
+from PySide6.QtTest import QTest
+from apps.native.host import make_host, create_engine
+
+
+class VideoQmlTests(unittest.TestCase):
+    def test_local_decode_controls_and_queue(self):
+        QQuickStyle.setStyle('Basic')
+        app = QGuiApplication.instance() or QGuiApplication([])
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'clip.avi'
+            subprocess.run(['ffmpeg', '-hide_banner', '-loglevel', 'error', '-f', 'lavfi',
+                            '-i', 'color=c=red:s=64x48:r=12:d=4', '-an', '-c:v', 'mjpeg',
+                            '-threads', '1', str(path)], check=True, timeout=20)
+            host = make_host('video', reduced_motion=True)
+            engine, url = create_engine('video', host)
+            warnings = []
+            engine.warnings.connect(lambda errors: warnings.extend(e.toString() for e in errors))
+            engine.load(url)
+            self.assertTrue(engine.rootObjects(), warnings)
+            window = engine.rootObjects()[0]
+            window.show()
+            QTest.qWait(80)
+
+            def item(name):
+                pending = [window.contentItem()]
+                while pending:
+                    candidate = pending.pop()
+                    if candidate.objectName() == name:
+                        return candidate
+                    pending.extend(candidate.childItems())
+                self.fail('missing visual item ' + name)
+
+            def click(name):
+                control = item(name)
+                pos = control.mapToScene(control.boundingRect().center())
+                QTest.mouseClick(window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+                                 QPoint(round(pos.x()), round(pos.y())))
+                QTest.qWait(50)
+
+            try:
+                self.assertFalse(host.addVideoFiles([QUrl('https://example.invalid/video.mp4')])['ok'])
+                self.assertTrue(host.addVideoFiles([QUrl.fromLocalFile(str(path))])['ok'])
+                QTest.qWait(100)
+                player = window.findChild(QObject, 'videoPlayer')
+                sink = item('videoOutput').property('videoSink')
+                frames = []
+                sink.videoFrameChanged.connect(lambda frame: frames.append(frame.isValid()))
+                click('videoPlay0')
+                for _ in range(100):
+                    if any(frames) and player.property('position') > 0:
+                        break
+                    QTest.qWait(40)
+                self.assertTrue(any(frames), 'No decoded video frame')
+                self.assertGreater(player.property('duration'), 0)
+                self.assertTrue(player.property('hasVideo'))
+                click('videoPlayPause')
+                self.assertFalse(player.property('playing'))
+                srt = Path(tmp) / 'clip.srt'
+                srt.write_text('1\n00:00:00,000 --> 00:00:04,000\n한글 <b>평문</b>\n', encoding='utf-8')
+                result = host.openSubtitles(QUrl.fromLocalFile(str(srt)))
+                self.assertTrue(result['ok'], result)
+                # Exercise the same rendered text binding with the validated host result.
+                window.setProperty('subtitleName', result['value'])
+                window.setProperty('subtitleRevision', window.property('subtitleRevision') + 1)
+                QTest.qWait(50)
+                self.assertEqual(item('videoExternalSubtitle').property('text'), '한글 <b>평문</b>')
+                click('videoReview')
+                click('videoDelayLater')
+                self.assertEqual(window.property('subtitleDelay'), 500)
+                player.setProperty('position', 100)
+                QTest.qWait(100)
+                self.assertEqual(item('videoExternalSubtitle').property('text'), '')
+                click('videoDelayReset')
+                self.assertEqual(window.property('subtitleDelay'), 0)
+                player.setProperty('position', 0)
+                QTest.qWait(100)
+                click('videoReviewForward')
+                QTest.qWait(100)
+                self.assertEqual(player.property('position'), 500)
+                click('videoMarkA')
+                self.assertEqual(window.property('loopStart'), player.property('position'))
+                player.setProperty('position', 2500)
+                QTest.qWait(100)
+                click('videoMarkB')
+                self.assertTrue(window.property('loopActive'))
+                click('videoCloseReview')
+                player.play()
+                QTest.qWait(2600)
+                self.assertTrue(window.property('loopActive'))
+                self.assertLess(player.property('position'), 2500)
+                player.pause()
+                click('videoReview')
+                click('videoClearLoop')
+                self.assertFalse(window.property('loopActive'))
+                click('videoCloseReview')
+                click('videoSubtitleToggle')
+                self.assertEqual(window.property('subtitleName'), '')
+                self.assertEqual(host.subtitleAt(1000), '')
+                click('videoSpeed')
+                self.assertEqual(window.property('speedIndex'), 3)
+                self.assertEqual(player.property('playbackRate'), 1.25)
+                window.resize(320, 700)
+                QTest.qWait(100)
+                self.assertEqual(window.property('currentIndex'), 0)
+                self.assertFalse(warnings, warnings)
+            finally:
+                window.close()
+                engine.deleteLater()
+                QTest.qWait(50)

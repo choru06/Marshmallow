@@ -1,0 +1,276 @@
+"""Private local music library and bounded embedded-art extraction."""
+from contextlib import contextmanager
+from io import BytesIO
+import math
+import json
+import re
+import os
+from pathlib import Path
+import sqlite3
+import stat
+import uuid
+
+import mutagen
+from PIL import Image
+from .notes_store import private_path, search_key
+
+MAX_TRACKS = 1000
+MAX_BATCH = 32
+MAX_FOLDER_TRACKS = 256
+MAX_FOLDER_ENTRIES = 5000
+MAX_PLAYLISTS = 100
+MAX_FILE = 256 * 1024 * 1024
+MAX_ART = 4 * 1024 * 1024
+SUFFIXES = {'.mp3', '.flac', '.m4a', '.ogg', '.opus', '.wav'}
+SCHEMA = '''CREATE TABLE tracks (
+    id TEXT PRIMARY KEY NOT NULL, path TEXT UNIQUE NOT NULL, identity TEXT NOT NULL,
+    title TEXT NOT NULL, artist TEXT NOT NULL, album TEXT NOT NULL,
+    duration INTEGER NOT NULL, art BLOB NOT NULL
+)'''
+
+PLAYLIST_SCHEMA = '''CREATE TABLE playlists (
+    id TEXT PRIMARY KEY NOT NULL, name TEXT UNIQUE NOT NULL, trackIds TEXT NOT NULL
+)'''
+
+
+def data_path():
+    configured = os.environ.get('XDG_DATA_HOME', '')
+    root = Path(configured) if configured and Path(configured).is_absolute() else Path.home() / '.local/share'
+    return root / 'marshmallow' / 'music' / 'library.sqlite3'
+
+
+def fingerprint(info):
+    if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= MAX_FILE:
+        raise ValueError('file-type')
+    return ':'.join(str(v) for v in (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns))
+
+
+def safe_text(value):
+    if isinstance(value, (list, tuple)):
+        value = value[0] if value else ''
+    if hasattr(value, 'text'):
+        return safe_text(value.text)
+    return ''.join(c for c in str(value or '')[:256] if c.isprintable()).strip()
+
+
+def thumbnail(raw):
+    if not isinstance(raw, bytes) or not 0 < len(raw) <= MAX_ART:
+        return b''
+    try:
+        with Image.open(BytesIO(raw), formats=['PNG', 'JPEG']) as image:
+            if image.width * image.height > 4096 * 4096 or max(image.size) > 4096:
+                return b''
+            image.thumbnail((256, 256))
+            output = BytesIO()
+            image.convert('RGB').save(output, format='JPEG', quality=80)
+            result = output.getvalue()
+            return result if len(result) <= 65536 else b''
+    except (OSError, ValueError, Image.DecompressionBombError):
+        return b''
+
+
+def inspect_track(value):
+    path = Path(value)
+    if not path.is_absolute() or path.suffix.lower() not in SUFFIXES:
+        raise ValueError('file-type')
+    before = fingerprint(path.lstat())
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    with os.fdopen(fd, 'rb') as stream:
+        if fingerprint(os.fstat(stream.fileno())) != before:
+            raise ValueError('changed-file')
+        media = mutagen.File(stream)
+        if media is None or not hasattr(media.info, 'length'):
+            raise ValueError('file-type')
+        length = media.info.length
+        if not math.isfinite(length) or not 0 < length <= 86400:
+            raise ValueError('file-type')
+        tags = media.tags or {}
+        def field(*keys):
+            return next((result for key in keys if (result := safe_text(tags.get(key)))), '')
+        art = b''
+        pictures = getattr(media, 'pictures', [])
+        if pictures:
+            art = pictures[0].data
+        elif hasattr(tags, 'getall'):
+            pictures = tags.getall('APIC')
+            if pictures:
+                art = pictures[0].data
+        elif tags.get('covr'):
+            art = tags['covr'][0]
+        row = {'path': str(path), 'identity': before, 'title': field('TIT2', 'title', '\xa9nam') or safe_text(path.stem) or '—',
+               'artist': field('TPE1', 'artist', '\xa9ART'), 'album': field('TALB', 'album', '\xa9alb'),
+               'duration': round(length * 1000), 'art': thumbnail(art)}
+        if fingerprint(os.fstat(stream.fileno())) != before:
+            raise ValueError('changed-file')
+    return row
+
+
+def inspect_batch(paths, limit=MAX_BATCH):
+    if not paths or len(paths) > min(limit, MAX_FOLDER_TRACKS):
+        raise ValueError('batch-limit')
+    rows, skipped = [], 0
+    for path in dict.fromkeys(paths):
+        try:
+            rows.append(inspect_track(path))
+        except (OSError, ValueError, mutagen.MutagenError, OverflowError):
+            skipped += 1
+    return rows, skipped
+
+
+def inspect_folder(value):
+    folder = Path(value)
+    if not folder.is_absolute() or not stat.S_ISDIR(folder.lstat().st_mode):
+        raise ValueError('folder-type')
+    paths = []
+    with os.scandir(folder) as entries:
+        for index, entry in enumerate(entries):
+            if index >= MAX_FOLDER_ENTRIES:
+                raise ValueError('folder-limit')
+            if Path(entry.name).suffix.lower() in SUFFIXES and entry.is_file(follow_symlinks=False):
+                paths.append(folder / entry.name)
+                if len(paths) > MAX_FOLDER_TRACKS:
+                    raise ValueError('folder-limit')
+    if not paths:
+        return [], 0
+    return inspect_batch(sorted(paths, key=lambda p: (p.name.casefold(), p.name)), MAX_FOLDER_TRACKS)
+
+
+class MusicLibrary:
+    def __init__(self, path):
+        self.db = sqlite3.connect(private_path(path), timeout=0.2, isolation_level=None)
+        self.db.row_factory = sqlite3.Row
+        try:
+            self.db.execute('PRAGMA trusted_schema=OFF')
+            with self.transaction():
+                version = self.db.execute('PRAGMA user_version').fetchone()[0]
+                objects = self.db.execute("SELECT type,name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'").fetchall()
+                def matches(expected):
+                    return len(objects) == len(expected) and all(
+                        obj['type'] == 'table' and obj['name'] in expected
+                        and ' '.join((obj['sql'] or '').split()) == ' '.join(expected[obj['name']].split())
+                        for obj in objects)
+                if version == 0 and not objects:
+                    self.db.execute(SCHEMA)
+                    self.db.execute(PLAYLIST_SCHEMA)
+                    self.db.execute('PRAGMA user_version=2')
+                elif version == 1 and matches({'tracks': SCHEMA}):
+                    self.db.execute(PLAYLIST_SCHEMA)
+                    self.db.execute('PRAGMA user_version=2')
+                elif version != 2 or not matches({'tracks': SCHEMA, 'playlists': PLAYLIST_SCHEMA}):
+                    raise ValueError('unsupported-schema')
+        except BaseException:
+            self.db.close()
+            raise
+
+    @contextmanager
+    def transaction(self):
+        self.db.execute('BEGIN IMMEDIATE')
+        try:
+            yield
+            self.db.execute('COMMIT')
+        except BaseException:
+            if self.db.in_transaction:
+                self.db.execute('ROLLBACK')
+            raise
+
+    def close(self):
+        self.db.close()
+
+    def add(self, rows, limit=MAX_BATCH):
+        if len(rows) > min(limit, MAX_FOLDER_TRACKS):
+            raise ValueError('batch-limit')
+        with self.transaction():
+            count = self.db.execute('SELECT count(*) FROM tracks').fetchone()[0]
+            for row in rows:
+                old = self.db.execute('SELECT id FROM tracks WHERE path=?', (row['path'],)).fetchone()
+                if old is None:
+                    if count >= MAX_TRACKS:
+                        raise ValueError('library-limit')
+                    count += 1
+                self.db.execute('INSERT INTO tracks VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(path) DO UPDATE SET identity=excluded.identity,title=excluded.title,artist=excluded.artist,album=excluded.album,duration=excluded.duration,art=excluded.art',
+                                (old['id'] if old else uuid.uuid4().hex, *(row[k] for k in ('path', 'identity', 'title', 'artist', 'album', 'duration', 'art'))))
+
+    def rows(self):
+        rows = [dict(row) for row in self.db.execute('SELECT id,path,title,artist,album,duration,length(art)>0 AS hasArt FROM tracks LIMIT ?', (MAX_TRACKS + 1,))]
+        if len(rows) > MAX_TRACKS:
+            raise ValueError('library-limit')
+        return sorted(rows, key=lambda row: tuple(search_key(row[k]) for k in ('artist', 'album', 'title', 'path')))
+
+    def source(self, track_id):
+        row = self.db.execute('SELECT path,identity,art FROM tracks WHERE id=?', (track_id,)).fetchone()
+        if row is None:
+            raise ValueError('missing-track')
+        path = Path(row['path'])
+        if fingerprint(path.lstat()) != row['identity']:
+            raise ValueError('changed-file')
+        return str(path), row['art']
+
+    def remove(self, track_id):
+        with self.transaction():
+            if self.db.execute('DELETE FROM tracks WHERE id=?', (track_id,)).rowcount != 1:
+                raise ValueError('missing-track')
+
+
+    def playlists(self):
+        rows = [dict(row) for row in self.db.execute('SELECT * FROM playlists LIMIT ?', (MAX_PLAYLISTS + 1,))]
+        if len(rows) > MAX_PLAYLISTS:
+            raise ValueError('playlist-limit')
+        existing = {row['id'] for row in self.db.execute('SELECT id FROM tracks LIMIT ?', (MAX_TRACKS + 1,))}
+        for row in rows:
+            if len(row['trackIds']) > MAX_TRACKS * 36 + 2:
+                raise ValueError('invalid-playlist')
+            ids = json.loads(row['trackIds'])
+            if (type(ids) is not list or len(ids) > MAX_TRACKS
+                    or any(type(i) is not str or not re.fullmatch(r'[0-9a-f]{32}', i) for i in ids)
+                    or len(set(ids)) != len(ids)):
+                raise ValueError('invalid-playlist')
+            row['trackIds'] = [i for i in ids if i in existing]
+        return sorted(rows, key=lambda row: search_key(row['name']))
+
+    def save_playlist(self, name, ids):
+        if (type(name) is not str or not 0 < len(name.strip()) <= 80
+                or any(not c.isprintable() for c in name) or type(ids) is not list
+                or not 0 < len(ids) <= MAX_TRACKS
+                or any(type(i) is not str or not re.fullmatch(r'[0-9a-f]{32}', i) for i in ids)
+                or len(set(ids)) != len(ids)):
+            raise ValueError('invalid-playlist')
+        name = name.strip()
+        with self.transaction():
+            existing = self.playlists()
+            if len(existing) >= MAX_PLAYLISTS:
+                raise ValueError('playlist-limit')
+            if any(search_key(row['name']) == search_key(name) for row in existing):
+                raise ValueError('duplicate-playlist')
+            known = {row['id'] for row in self.db.execute('SELECT id FROM tracks LIMIT ?', (MAX_TRACKS + 1,))}
+            if not set(ids) <= known:
+                raise ValueError('missing-track')
+            self.db.execute('INSERT INTO playlists VALUES (?,?,?)', (uuid.uuid4().hex, name, json.dumps(ids)))
+
+    def update_playlist(self, playlist_id, expected_name, expected_ids, name, ids=None):
+        if (type(name) is not str or not 0 < len(name.strip()) <= 80
+                or any(not c.isprintable() for c in name)):
+            raise ValueError('invalid-playlist')
+        name = name.strip()
+        if ids is not None and (type(ids) is not list or not 0 < len(ids) <= MAX_TRACKS
+                or any(type(i) is not str or not re.fullmatch(r'[0-9a-f]{32}', i) for i in ids)
+                or len(set(ids)) != len(ids)):
+            raise ValueError('invalid-playlist')
+        with self.transaction():
+            existing = self.playlists()
+            current = next((r for r in existing if r['id'] == playlist_id), None)
+            if current is None or current['name'] != expected_name or current['trackIds'] != expected_ids:
+                raise ValueError('conflict')
+            if any(r['id'] != playlist_id and search_key(r['name']) == search_key(name) for r in existing):
+                raise ValueError('duplicate-playlist')
+            if ids is None:
+                self.db.execute('UPDATE playlists SET name=? WHERE id=?', (name, playlist_id))
+            else:
+                known = {row['id'] for row in self.db.execute('SELECT id FROM tracks LIMIT ?', (MAX_TRACKS + 1,))}
+                if not set(ids) <= known:
+                    raise ValueError('missing-track')
+                self.db.execute('UPDATE playlists SET name=?,trackIds=? WHERE id=?', (name, json.dumps(ids), playlist_id))
+
+    def remove_playlist(self, playlist_id):
+        with self.transaction():
+            if self.db.execute('DELETE FROM playlists WHERE id=?', (playlist_id,)).rowcount != 1:
+                raise ValueError('missing-playlist')

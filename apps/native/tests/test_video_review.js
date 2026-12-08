@@ -1,0 +1,47 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const path = require('node:path');
+const {test} = require('node:test');
+const context = vm.createContext({});
+const file = process.argv[2] || path.join(__dirname, '../qml/VideoReview.js');
+vm.runInContext(fs.readFileSync(file, 'utf8').replace(/^\.pragma library\s*/, ''), context);
+
+test('valid loop endpoints and minimum interval', () => {
+    assert.equal(context.validLoop(0, 500, 1000), true);
+    assert.equal(context.validLoop(500, 1000, 1000), true);
+    for (const [a, b, d] of [[0,499,1000],[500,0,1000],[-1,500,1000],[0,1001,1000],[0,500,0],[0,NaN,1000],[0,500.5,1000]])
+        assert.equal(context.validLoop(a,b,d), false);
+});
+test('loop boundary is half-open and invalid position is ignored', () => {
+    assert.equal(context.outside(499,500,1000,2000), true);
+    assert.equal(context.outside(500,500,1000,2000), false);
+    assert.equal(context.outside(999,500,1000,2000), false);
+    assert.equal(context.outside(1000,500,1000,2000), true);
+    assert.equal(context.outside(2000,500,1000,2000), true);
+    assert.equal(context.outside(NaN,500,1000,2000), false);
+    assert.equal(context.outside(1000,-1,1000,2000), false);
+});
+test('subtitle sync is signed and clamps to ten seconds', () => {
+    assert.equal(context.changeDelay(9750,500),10000);
+    assert.equal(context.changeDelay(-9750,-500),-10000);
+    assert.equal(context.changeDelay(0,-500),-500);
+    assert.equal(context.changeDelay(NaN,500),0);
+    assert.equal(context.subtitlePosition(1200,500),700);
+    assert.equal(context.subtitlePosition(1200,-500),1700);
+    assert.equal(context.subtitlePosition(100,500),-400);
+    assert.equal(context.subtitlePosition(100,10001),-1);
+});
+
+
+test('timecode and session markers are bounded and sorted', () => {
+    assert.equal(context.parseTimecode('00:01:02.345', 100000), 62345);
+    assert.equal(context.parseTimecode('01:02.3', 100000), 62300);
+    assert.equal(context.parseTimecode('00:61:00', 10000000), -1);
+    assert.equal(context.parseTimecode('00:01:02.345', 1000), -1);
+    const first = context.insertMarker([], 500, 1000, 'B');
+    const second = context.insertMarker(first, 100, 1000, 'A');
+    assert.equal(second[0].label, 'A');
+    assert.equal(first.length, 1);
+    assert.equal(context.insertMarker(second, 100, 1000, 'dup'), null);
+});

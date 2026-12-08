@@ -1,0 +1,202 @@
+"""Qt bridge for a local library. Only the metadata worker reads imported media."""
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+import sqlite3
+import tempfile
+import uuid
+from PySide6.QtCore import Property, Signal, Slot, QTimer, QUrl
+from .host import AppHost
+from .music_core import MusicLibrary, data_path, inspect_batch, inspect_folder, MAX_BATCH, MAX_FOLDER_TRACKS
+
+
+class MusicHost(AppHost):
+    musicChanged = Signal()
+    musicStateChanged = Signal()
+
+    def __init__(self, *args, music_path=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._store = None
+        self._rows = []
+        self._playlists = []
+        self._status = ''
+        self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='mallow-music')
+        self._future = None
+        self._import_limit = MAX_BATCH
+        self._art = tempfile.TemporaryDirectory(prefix='mallow-music-art-')
+        self._art_path = None
+        self._poll = QTimer(self)
+        self._poll.setInterval(50)
+        self._poll.timeout.connect(self._finish)
+        try:
+            self._store = MusicLibrary(music_path if music_path is not None else data_path())
+            self._rows = self._store.rows()
+            self._playlists = self._store.playlists()
+        except (OSError, ValueError, sqlite3.Error):
+            self._status = '음악 라이브러리를 열 수 없습니다.'
+            if self._store is not None:
+                self._store.close()
+                self._store = None
+
+    @Property(bool, notify=musicStateChanged)
+    def musicAvailable(self):
+        return self._store is not None
+
+    @Property(bool, notify=musicStateChanged)
+    def musicBusy(self):
+        return self._future is not None
+
+    @Property(str, notify=musicStateChanged)
+    def musicStatus(self):
+        return self._status
+
+    @Property('QVariantList', notify=musicChanged)
+    def musicRows(self):
+        return self._rows
+
+    @Property('QVariantList', notify=musicChanged)
+    def musicPlaylists(self):
+        return self._playlists
+
+    def _message(self, message):
+        self._status = message
+        self.musicStateChanged.emit()
+
+    @Slot()
+    def refreshMusic(self):
+        if self._store is None or self.musicBusy:
+            return
+        try:
+            rows, playlists = self._store.rows(), self._store.playlists()
+            self._rows, self._playlists = rows, playlists
+            self.musicChanged.emit()
+        except (OSError, ValueError, sqlite3.Error):
+            self._message('라이브러리를 다시 읽지 못했습니다.')
+
+    @Slot('QVariantList', result=bool)
+    def importMusic(self, urls):
+        if self._store is None or self.musicBusy:
+            return False
+        try:
+            if not 0 < len(urls) <= MAX_BATCH:
+                raise ValueError()
+            paths = []
+            for value in urls:
+                url = QUrl(value)
+                if not url.isLocalFile() or url.host() or url.hasQuery() or url.hasFragment():
+                    raise ValueError()
+                paths.append(url.toLocalFile())
+        except (TypeError, ValueError):
+            self._message('로컬 음악 파일을 한 번에 32개까지 선택하세요.')
+            return False
+        self._import_limit = MAX_BATCH
+        self._future = self._pool.submit(inspect_batch, paths)
+        self._message('음악 정보를 읽는 중…')
+        self._poll.start()
+        return True
+
+    @Slot(QUrl, result=bool)
+    def importMusicFolder(self, url):
+        if self._store is None or self.musicBusy or not url.isLocalFile() or url.host() or url.hasQuery() or url.hasFragment():
+            return False
+        self._import_limit = MAX_FOLDER_TRACKS
+        self._future = self._pool.submit(inspect_folder, url.toLocalFile())
+        self._message('폴더 음악 정보를 읽는 중…')
+        self._poll.start()
+        return True
+
+    def _finish(self):
+        if self._future is None or not self._future.done():
+            return
+        self._poll.stop()
+        future, self._future = self._future, None
+        try:
+            rows, skipped = future.result()
+            self._store.add(rows, self._import_limit)
+            self.refreshMusic()
+            self._message(f'{len(rows)}개 추가 또는 갱신 · {skipped}개 건너뜀')
+        except ValueError as error:
+            self._message('폴더는 최대 256곡, 5000개 항목까지 가져올 수 있습니다.' if str(error) == 'folder-limit' else '라이브러리 한도 또는 파일 형식을 확인하세요.')
+        except Exception:
+            # A parser failure or a failed transaction cannot silently appear successful.
+            self._message('음악을 가져오지 못했습니다. 라이브러리 한도(1000곡)와 파일을 확인하세요.')
+
+    @Slot(str, result='QVariantMap')
+    def musicSource(self, track_id):
+        if self._store is None:
+            return {'ok': False, 'error': '라이브러리를 열 수 없습니다.'}
+        try:
+            path, art = self._store.source(track_id)
+            art_url = QUrl()
+            old = self._art_path
+            if art and len(art) <= 65536:
+                target = Path(self._art.name) / (uuid.uuid4().hex + '.jpg')
+                target.write_bytes(art)
+                self._art_path = target
+                art_url = QUrl.fromLocalFile(str(target))
+            else:
+                self._art_path = None
+            if old:
+                old.unlink(missing_ok=True)
+            return {'ok': True, 'url': QUrl.fromLocalFile(path), 'art': art_url}
+        except (OSError, ValueError, sqlite3.Error):
+            return {'ok': False, 'error': '파일이 없거나 변경되었습니다. 다시 가져오세요.'}
+
+    @Slot(str, result=bool)
+    def removeMusic(self, track_id):
+        if self._store is None or self.musicBusy:
+            return False
+        try:
+            self._store.remove(track_id)
+        except (OSError, ValueError, sqlite3.Error):
+            self._message('라이브러리에서 제거하지 못했습니다.')
+            return False
+        self.refreshMusic()
+        self._message('라이브러리에서 제거했습니다. 원본 파일은 유지됩니다.')
+        return True
+
+    @Slot(str, 'QVariantList', result='QVariantMap')
+    def saveMusicPlaylist(self, name, ids):
+        if self._store is None or self.musicBusy:
+            return {'ok': False, 'error': '라이브러리를 사용할 수 없습니다.'}
+        try:
+            self._store.save_playlist(name, list(ids))
+        except (OSError, ValueError, sqlite3.Error) as error:
+            messages = {'duplicate-playlist': '같은 이름의 재생 목록이 있습니다.',
+                        'playlist-limit': '재생 목록은 최대 100개입니다.'}
+            return {'ok': False, 'error': messages.get(str(error), '이름과 대기열을 확인하세요.')}
+        self.refreshMusic()
+        return {'ok': True}
+
+    @Slot(str, str, 'QVariantList', str, 'QVariantList', bool, result='QVariantMap')
+    def updateMusicPlaylist(self, playlist_id, expected_name, expected_ids, name, ids, replace):
+        if self._store is None or self.musicBusy:
+            return {'ok': False, 'error': '라이브러리를 사용할 수 없습니다.'}
+        try:
+            self._store.update_playlist(playlist_id, expected_name, list(expected_ids), name, list(ids) if replace else None)
+        except (OSError, ValueError, sqlite3.Error) as error:
+            messages = {'conflict': '다른 창에서 목록이 변경되었습니다. 다시 선택하세요.',
+                        'duplicate-playlist': '같은 이름의 재생 목록이 있습니다.'}
+            self.refreshMusic()
+            return {'ok': False, 'error': messages.get(str(error), '이름과 대기열을 확인하세요.')}
+        self.refreshMusic()
+        return {'ok': True}
+
+    @Slot(str, result='QVariantMap')
+    def removeMusicPlaylist(self, playlist_id):
+        if self._store is None or self.musicBusy:
+            return {'ok': False, 'error': '라이브러리를 사용할 수 없습니다.'}
+        try:
+            self._store.remove_playlist(playlist_id)
+        except (OSError, ValueError, sqlite3.Error):
+            return {'ok': False, 'error': '재생 목록을 제거하지 못했습니다.'}
+        self.refreshMusic()
+        return {'ok': True}
+
+    def close_music(self):
+        self._poll.stop()
+        self._pool.shutdown(wait=True, cancel_futures=True)
+        self._future = None
+        if self._store is not None:
+            self._store.close()
+            self._store = None
+        self._art.cleanup()

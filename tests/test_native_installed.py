@@ -84,6 +84,28 @@ class InstalledNativeTests(unittest.TestCase):
                 else:
                     self.assertEqual(pdf.returncode, 0, pdf.stdout + pdf.stderr)
                     self.assertIn("runtime check: ok", pdf.stdout)
+            for env_key, apps, module in (
+                ("MALLOW_TEST_REFERENCE", ("reference",), "PIL"),
+                ("MALLOW_TEST_MEDIA", ("video", "music"), "PySide6.QtMultimedia"),
+            ):
+                mode = os.environ.get(env_key, "")
+                if not mode:
+                    continue
+                self.assertIn(mode, ("absent", "present"))
+                if mode == "absent":
+                    self.assertIsNone(importlib.util.find_spec(module))
+                for app_name in apps:
+                    check = subprocess.run([*argv[:-2], app_name, "--check-runtime"],
+                                           cwd=layout.bundle, env=env, capture_output=True, text=True, timeout=30)
+                    self.assertEqual(check.returncode, 0 if mode == "present" else 1,
+                                     check.stdout + check.stderr)
+                    if mode == "present":
+                        self.assertIn("runtime check: ok", check.stdout)
+                    else:
+                        self.assertIn(app_name + ":", check.stderr)
+                        self.assertNotIn("Traceback", check.stderr)
+            for data_file in ("music/library.sqlite3", "reference/boards.sqlite3"):
+                self.assertFalse((layout.data / "marshmallow" / data_file).exists())
             self.assertEqual(session.recorded(session.signature(layout.bundle)), before)
 
 
