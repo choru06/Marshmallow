@@ -3,7 +3,7 @@ from collections import OrderedDict
 from copy import deepcopy
 from threading import Lock
 
-from .files_preview import preview_kind, verified_file, verify_path_identity
+from .files_preview import PreviewPathChanged, preview_kind, verified_file
 
 MAX_ENTRIES = 12
 MAX_BYTES = 8 * 1024 * 1024
@@ -38,6 +38,18 @@ class PreviewCache:
         image, channels = self._items.pop(key)
         self._bytes -= len(image['source']) + sum(map(len, channels.values()))
 
+    def _verify_current(self, key, *, preserve_os_error=False):
+        try:
+            with verified_file(*key):
+                pass
+        except (OSError, ValueError, RuntimeError) as error:
+            with self._lock:
+                if key in self._items:
+                    self._drop(key)
+            if preserve_os_error or isinstance(error, PreviewPathChanged):
+                raise
+            raise PreviewPathChanged('file unavailable') from error
+
     def close(self):
         with self._lock:
             self._closed = True
@@ -58,15 +70,8 @@ class PreviewCache:
                     self._drop(old)
             hit = self._items.get(key)
         if hit is not None:
-            try:
-                # Recheck identity and read access, without reading content.
-                with verified_file(path, expected):
-                    pass
-            except (OSError, ValueError, RuntimeError):
-                with self._lock:
-                    if key in self._items:
-                        self._drop(key)
-                raise
+            # Recheck identity and read access, without reading content.
+            self._verify_current(key, preserve_os_error=True)
             _check_cancel(cancelled)
             with self._lock:
                 if key in self._items:
@@ -76,7 +81,7 @@ class PreviewCache:
         if publish is not None:
             def checked_publish(result):
                 _check_cancel(cancelled)
-                verify_path_identity(path, expected)
+                self._verify_current(key)
                 publish(result)
             kwargs['publish'] = checked_publish
         try:
@@ -84,10 +89,10 @@ class PreviewCache:
         except (OSError, ValueError, RuntimeError):
             # A refinement failure must not disguise a path replacement.
             _check_cancel(cancelled)
-            verify_path_identity(path, expected)
+            self._verify_current(key)
             raise
         _check_cancel(cancelled)
-        verify_path_identity(path, expected)
+        self._verify_current(key)
         source = result.get('source', '')
         if result.get('kind') == 'image' and _encoded(source) and len(source) <= self._max_bytes:
             with self._lock:
@@ -96,7 +101,7 @@ class PreviewCache:
                     while self._items and (len(self._items) >= self._max_entries
                                            or self._bytes + len(source) > self._max_bytes):
                         self._drop(next(iter(self._items)))
-                    self._items[key] = (deepcopy(result), {})
+                    self._items[key] = (deepcopy(result), OrderedDict())
                     self._bytes += len(source)
         return result
 
@@ -105,23 +110,39 @@ class PreviewCache:
             raise ValueError('invalid channel')
         _check_cancel(cancelled)
         key = (path, expected)
+        self._verify_current(key)
+        _check_cancel(cancelled)
         with self._lock:
             entry = self._items.get(key)
             if entry is not None and entry[0]['source'] == source:
                 self._items.move_to_end(key)
                 if mode in entry[1]:
+                    entry[1].move_to_end(mode)
                     return entry[1][mode]
-        result = decoder(source, mode)
+        try:
+            result = decoder(source, mode)
+        except (OSError, ValueError, RuntimeError):
+            _check_cancel(cancelled)
+            self._verify_current(key)
+            raise
+        _check_cancel(cancelled)
+        self._verify_current(key)
         _check_cancel(cancelled)
         if not _encoded(result):
             return result
         with self._lock:
             entry = self._items.get(key)
             if (entry is None or entry[0]['source'] != source or self._closed
-                    or len(source) + sum(map(len, entry[1].values())) + len(result) > self._max_bytes):
+                    or len(source) + len(result) > self._max_bytes):
                 return result
             _check_cancel(cancelled)
             self._items.move_to_end(key)
+            # Keep the base image and evict its least recently used channel
+            # if the group's own payload cannot fit the new result.
+            channels = entry[1]
+            while len(source) + sum(map(len, channels.values())) + len(result) > self._max_bytes:
+                _, discarded = channels.popitem(last=False)
+                self._bytes -= len(discarded)
             while self._bytes + len(result) > self._max_bytes:
                 self._drop(next(iter(self._items)))
             entry[1][mode] = result
