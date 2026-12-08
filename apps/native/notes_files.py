@@ -97,13 +97,19 @@ def read_regular_file(path, max_bytes, invalid_code, limit_code):
                 # Preserve bounded reads when actual data exceeds the reported size.
                 raw += source.read(max_bytes + 1 - len(raw))
             after = os.fstat(source.fileno())
+        if len(raw) > max_bytes or after.st_size > max_bytes:
+            raise NotesError(limit_code)
+        if _read_stamp(info) != _read_stamp(after):
+            raise NotesError("import-file-changed")
+        # A renamed ancestor can leave the opened inode unchanged. Confirm
+        # the selected path still names it before returning bytes for import.
+        # Keep the inode pinned during this observation; never reopen by name.
+        try:
+            named = os.lstat(path)
+        except OSError as exc:
+            raise NotesError("import-file-changed") from exc
+        if not stat.S_ISREG(named.st_mode) or not os.path.samestat(info, named):
+            raise NotesError("import-file-changed")
+        return raw
     finally:
         os.close(pinned)
-    if len(raw) > max_bytes or after.st_size > max_bytes:
-        raise NotesError(limit_code)
-    # Reject a moving source before parsing or inserting any notes. Use the
-    # same opened descriptor, not a fresh lookup of the path. This detects
-    # observed changes; it does not provide a filesystem snapshot.
-    if _read_stamp(info) != _read_stamp(after):
-        raise NotesError("import-file-changed")
-    return raw
