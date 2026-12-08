@@ -29,8 +29,13 @@ def request(connection, object_id, opcode, payload):
     connection.sendall(HEADER.pack(object_id, ((8 + len(payload)) << 16) | opcode) + payload)
 
 
+def probe_clock():
+    # A capability observation must not remain current across suspend.
+    return time.clock_gettime(time.CLOCK_BOOTTIME)
+
+
 def remaining_time(deadline):
-    remaining = deadline - time.monotonic()
+    remaining = deadline - probe_clock()
     if remaining <= 0:
         raise TimeoutError("Wayland registry probe timed out")
     return remaining
@@ -42,6 +47,7 @@ def messages(connection, deadline):
     while True:
         connection.settimeout(remaining_time(deadline))
         chunk = connection.recv(65536)
+        remaining_time(deadline)
         if not chunk:
             break
         buffer.extend(chunk)
@@ -82,7 +88,7 @@ def registry_global(payload):
 def session_lock_advertised(connection, *, deadline=None):
     """True only if a lock manager is still advertised when sync completes."""
     if deadline is None:
-        deadline = time.monotonic() + PROBE_TIMEOUT
+        deadline = probe_clock() + PROBE_TIMEOUT
     connection.settimeout(remaining_time(deadline))
     request(connection, 1, 1, UINT.pack(2))  # wl_display.get_registry -> 2
     connection.settimeout(remaining_time(deadline))
@@ -128,7 +134,7 @@ def wayland_session_lock():
         return False
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
-            deadline = time.monotonic() + PROBE_TIMEOUT
+            deadline = probe_clock() + PROBE_TIMEOUT
             connection.settimeout(remaining_time(deadline))
             connection.connect(path)
             return session_lock_advertised(connection, deadline=deadline)
