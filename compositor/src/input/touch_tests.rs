@@ -57,6 +57,25 @@ fn frame(server: &mut TestServer) {
 }
 
 #[test]
+fn overview_touch_contact_discards_previous_fractional_scroll() {
+    use crate::overview::ScrollTarget;
+    let mut server = TestServer::new();
+    let mut app = server.connect();
+    let _window = server.window(&mut app, 240, 160);
+    server.state.toggle_overview();
+    assert!(server.state.overview.is_some());
+    let target = ScrollTarget::Selection;
+    assert_eq!(server.state.overview_scroll.advance(target, false, 0.75, 10), 0);
+    send(&mut server, InputEvent::TouchDown { event: sample(0, 50.0, 50.0, 20) });
+    assert!(!server.state.overview_touches.is_empty());
+    send(&mut server, InputEvent::TouchCancel { event: sample(0, 0.0, 0.0, 21) });
+    assert!(server.state.overview.is_some());
+    assert!(server.state.overview_touches.is_empty());
+    assert_eq!(server.state.overview_scroll.advance(target, false, 0.5, 30), 0);
+    assert_eq!(server.state.overview_scroll.advance(target, false, 0.5, 40), 1);
+}
+
+#[test]
 fn overlay_owns_touch_over_card_and_chooser_accepts_only_after_the_stream_ends() {
     let mut server = TestServer::new();
     let mut app = server.connect();
