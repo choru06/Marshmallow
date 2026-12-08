@@ -120,3 +120,22 @@ class NotesInitializeTests(unittest.TestCase):
         with self.assertRaisesRegex(NotesError, 'unsupported-schema'):
             NotesStore(self.path)
         self.assertEqual(self.path.read_bytes(), before)
+
+    def test_sqlite_lookalike_objects_rejected_before_open_or_migration(self):
+        for version, schema in ((1, SCHEMA), (2, SCHEMA_V2), (3, SCHEMA_V3)):
+            for kind, sql in (
+                ('table', 'CREATE TABLE sqliteX (value TEXT)'),
+                ('trigger', "CREATE TRIGGER sqliteX AFTER UPDATE ON notes BEGIN DELETE FROM notes; END"),
+            ):
+                with self.subTest(version=version, kind=kind):
+                    self.path = self.path.with_name(f'v{version}-{kind}.sqlite3')
+                    self.create_version(version, schema)
+                    with closing(sqlite3.connect(self.path)) as db, db:
+                        db.execute(sql)
+                    before = self.path.read_bytes()
+                    with self.assertRaisesRegex(NotesError, 'unsupported-schema'), closing(NotesStore(self.path)):
+                        pass
+                    self.assertEqual(self.path.read_bytes(), before)
+                    with closing(sqlite3.connect(self.path)) as db:
+                        self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], version)
+                        self.assertEqual(db.execute('SELECT body FROM notes').fetchone()[0], 'saved')

@@ -113,3 +113,57 @@ os._exit(0)
             store.db.execute("DROP TRIGGER fail_update")
         with closing(DraftStore(self.path)) as store:
             self.assertEqual(store.claim()["body"], "keep")
+
+    def test_recovery_rejects_hidden_or_multiple_slots_without_mutation(self):
+        for slots in ((2,), (1, 2)):
+            with self.subTest(slots=slots):
+                path = self.path.with_name(f"slots-{len(slots)}.sqlite3")
+                with closing(sqlite3.connect(path)) as db:
+                    db.execute("PRAGMA ignore_check_constraints=ON")
+                    db.execute(SCHEMA)
+                    db.execute("PRAGMA user_version=1")
+                    db.executemany("INSERT INTO draft VALUES (?, 'keep', 'private')", [(n,) for n in slots])
+                    db.commit()
+                path.chmod(0o600)
+                before = path.read_bytes()
+                with self.assertRaisesRegex(NotesError, "invalid-content"), closing(DraftStore(path)):
+                    pass
+                self.assertEqual(path.read_bytes(), before)
+                # A rejected open releases the lock; retry reports corruption, not contention.
+                with self.assertRaisesRegex(NotesError, "invalid-content"), closing(DraftStore(path)):
+                    pass
+
+    def test_recovery_bounds_sqlite_row_before_python_materialization(self):
+        from apps.native.notes_store import MAX_TITLE
+        title, body = '😀' * MAX_TITLE, '😀' * MAX_BODY
+        with closing(DraftStore(self.path)) as store:
+            self.assertEqual(store.db.getlimit(sqlite3.SQLITE_LIMIT_LENGTH), 4 * (MAX_TITLE + MAX_BODY) + 1024)
+            store.checkpoint(title, body)
+        with closing(DraftStore(self.path)) as store:
+            self.assertEqual(store.claim(), {"title": title, "body": body})
+        with closing(sqlite3.connect(self.path)) as db:
+            db.execute("UPDATE draft SET body=CAST(zeroblob(?) AS TEXT)", (8 * 1024 * 1024,))
+            db.commit()
+        before = self.path.stat().st_size
+        with self.assertRaisesRegex(NotesError, "invalid-content") as caught:
+            DraftStore(self.path)
+        self.assertIsInstance(caught.exception.__cause__, sqlite3.DataError)
+        self.assertEqual(self.path.stat().st_size, before)
+        with closing(sqlite3.connect(self.path)) as db:
+            self.assertEqual(db.execute("SELECT length(CAST(body AS BLOB)) FROM draft").fetchone()[0], 8 * 1024 * 1024)
+            db.execute("UPDATE draft SET body='repaired'")
+            db.commit()
+        with closing(DraftStore(self.path)) as store:
+            self.assertEqual(store.claim()["body"], "repaired")
+
+    def test_recovery_rejects_unexpected_sqlite_prefix_table(self):
+        with closing(DraftStore(self.path)) as store:
+            store.checkpoint("keep", "private")
+        with closing(sqlite3.connect(self.path)) as db:
+            db.execute("CREATE TABLE sqliteX (value TEXT)")
+            db.execute("INSERT INTO sqliteX VALUES ('untouched')")
+            db.commit()
+        before = self.path.read_bytes()
+        with self.assertRaisesRegex(NotesError, "unsupported-schema"), closing(DraftStore(self.path)):
+            pass
+        self.assertEqual(self.path.read_bytes(), before)

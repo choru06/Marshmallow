@@ -162,35 +162,52 @@ def object_name(index):
     return f"{index:08d}.bin"
 
 
-def scan_tree(root_fd, objects_fd=None):
+def scan_tree(root_fd, objects_fd=None, *, expected=None):
     """Bounded descriptor walk. Copy regular bytes only; links are metadata."""
+    # Verification compares each observation against the first scan instead
+    # of retaining a second manifest and identity map.
+    if expected is not None and objects_fd is not None:
+        raise ValueError("verification cannot copy objects")
+    remaining = set(expected) if expected is not None else None
     records, identities = [], {}
     device = os.fstat(root_fd).st_dev
-    total = 0
+    total = count = 0
+
+    def remember(key, info):
+        identity = stamp(info)
+        if expected is None:
+            identities[key] = identity
+        else:
+            if expected.get(key) != identity:
+                raise CompatError("백업 중 원본 환경이 변경되었습니다.")
+            remaining.discard(key)
 
     def walk(fd, parents):
-        nonlocal total
+        nonlocal total, count
         before = os.fstat(fd)
-        identities[parents] = stamp(before)
+        remember(parents, before)
         # Bound before allocating a sorted list.
         names = []
         with os.scandir(fd) as it:
             for entry in it:
-                if len(records) + len(names) >= MAX_ENTRIES:
+                if count + len(names) >= MAX_ENTRIES:
                     raise CompatError("백업 항목 수 한도를 초과했습니다.")
                 names.append(entry.name)
         for name in sorted(names):
             key = path_key(list(parents + (name,)))
-            if len(records) >= MAX_ENTRIES:
+            if count >= MAX_ENTRIES:
                 raise CompatError("백업 항목 수 한도를 초과했습니다.")
             info = os.stat(name, dir_fd=fd, follow_symlinks=False)
             if info.st_uid != os.getuid() or info.st_dev != device:
                 raise CompatError("다른 소유자 또는 다른 파일시스템 항목은 지원하지 않습니다.")
-            identities[key] = stamp(info)
-            item = {"path": list(key)}
+            remember(key, info)
+            index = count
+            count += 1
+            item = {"path": list(key)} if expected is None else None
             if stat.S_ISDIR(info.st_mode):
-                item["type"] = "directory"
-                records.append(item)
+                if item is not None:
+                    item["type"] = "directory"
+                    records.append(item)
                 child = os.open(name, DIR, dir_fd=fd)
                 try:
                     if stamp(os.fstat(child)) != stamp(info):
@@ -201,16 +218,18 @@ def scan_tree(root_fd, objects_fd=None):
                 finally:
                     os.close(child)
             elif stat.S_ISLNK(info.st_mode):
-                item.update(type="link", target=link_target(os.readlink(name, dir_fd=fd)))
-                records.append(item)
+                target = link_target(os.readlink(name, dir_fd=fd))
+                if item is not None:
+                    item.update(type="link", target=target)
+                    records.append(item)
             elif stat.S_ISREG(info.st_mode):
                 if info.st_nlink != 1:
                     raise CompatError("하드링크 파일은 현재 백업 형식에서 지원하지 않습니다.")
                 if info.st_size > MAX_FILE or total + info.st_size > MAX_TOTAL:
                     raise CompatError("백업 데이터 크기 한도를 초과했습니다.")
                 total += info.st_size
-                index = len(records)
-                item.update(type="file", size=info.st_size, executable=bool(info.st_mode & stat.S_IXUSR))
+                if item is not None:
+                    item.update(type="file", size=info.st_size, executable=bool(info.st_mode & stat.S_IXUSR))
                 if objects_fd is not None:
                     source = os.open(name, READ, dir_fd=fd)
                     destination = None
@@ -226,7 +245,8 @@ def scan_tree(root_fd, objects_fd=None):
                         os.close(source)
                         if destination is not None:
                             os.close(destination)
-                records.append(item)
+                if item is not None:
+                    records.append(item)
             else:
                 raise CompatError("소켓, FIFO, 장치 등 특수 파일은 백업하지 않습니다.")
             if stamp(os.stat(name, dir_fd=fd, follow_symlinks=False)) != stamp(info):
@@ -235,6 +255,10 @@ def scan_tree(root_fd, objects_fd=None):
             raise CompatError("백업 중 폴더가 변경되었습니다.")
 
     walk(root_fd, ())
+    # Reuse first-scan keys; reject a missing path even if a filesystem
+    # enumeration returned a duplicate name.
+    if remaining:
+        raise CompatError("백업 중 원본 환경이 변경되었습니다.")
     return records, identities, total
 
 
@@ -436,8 +460,8 @@ class BackupManager:
                         objects = os.open("objects", DIR, dir_fd=dest)
                         try:
                             entries, identities, total = scan_tree(source, objects)
-                            _, current, current_total = scan_tree(source)
-                            if identities != current or total != current_total:
+                            _, _, current_total = scan_tree(source, expected=identities)
+                            if total != current_total:
                                 raise CompatError("백업 중 원본 환경이 변경되었습니다.")
                             reject_binding(root_fd, source, prefix)
                             if self.prefixes.checked_path(root_fd, source, prefix) != original_path:
