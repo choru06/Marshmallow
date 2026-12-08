@@ -7,7 +7,7 @@ from pathlib import Path
 import subprocess
 import sys
 
-from apps.compat.catalog import Catalog, ENGINES
+from apps.compat.catalog import Catalog, ENGINES, strict_object
 from apps.compat.core import CompatError, FILE_ENGINES, SCOPED_ENGINES, execute, validate_plan_identity
 
 MAX_PAYLOAD = 65536
@@ -40,7 +40,7 @@ def prepare_app(store, app_id):
 
 
 def catalog_payload(app_id, plan):
-    data = json.dumps({"id": app_id, "plan": asdict(plan)}, ensure_ascii=True,
+    data = json.dumps({"id": app_id, "plan": asdict(plan)}, ensure_ascii=True, sort_keys=True, allow_nan=False,
                       separators=(",", ":"))
     if len(data.encode("utf-8")) > MAX_PAYLOAD:
         raise CompatError("실행 계획이 너무 큽니다.")
@@ -52,12 +52,16 @@ def run_catalog_approved(payload, store=None):
     if not isinstance(payload, str) or len(payload.encode("utf-8")) > MAX_PAYLOAD:
         raise CompatError("실행 계획이 올바르지 않습니다.")
     try:
-        request = json.loads(payload)
+        request = json.loads(payload, object_pairs_hook=strict_object)
+        # Canonical JSON preserves scalar types (True != 1, 1.0 != 1),
+        # unlike Python container equality. Reject non-finite values early.
+        canonical = json.dumps(request, ensure_ascii=True, sort_keys=True,
+                               allow_nan=False, separators=(",", ":"))
         if (not isinstance(request, dict) or set(request) != {"id", "plan"}
                 or not isinstance(request["id"], str) or not isinstance(request["plan"], dict)):
             raise ValueError("invalid approval")
         plan = prepare_app(Catalog() if store is None else store, request["id"])
-        if json.loads(catalog_payload(request["id"], plan)) != request:
+        if catalog_payload(request["id"], plan) != canonical:
             raise CompatError("승인한 앱 실행 계획이 변경되었습니다. 다시 확인해 주세요.")
     except (OSError, ValueError, TypeError, RecursionError) as exc:
         if isinstance(exc, CompatError):
