@@ -73,4 +73,21 @@ test("an empty board and a single narrow area stay valid", () => {
     assert.equal(layout.maxColumns(200, 368, 12), 1);
     assert.equal(layout.maxColumns(0, 368, 12), 1);
 });
+test("capacity failure stops packing without rescanning the tail", () => {
+    const ordered = Array.from({length: 1000}, (_, i) => "card" + i);
+    let reads = 0;
+    const measured = new Proxy({}, {get() { ++reads; return 20; }});
+    const result = layout.fit(ordered, measured, 40, 1, 0);
+    assert.deepEqual(result.shown, ordered.slice(0, 2));
+    assert.deepEqual(result.omitted, ordered.slice(2));
+    assert.equal(result.height, 40);
+    assert.equal(reads, 3);
+});
+test("oversized cards before and after the fitted prefix preserve omission order", () => {
+    const result = layout.fit(["large", "a", "b", "c", "huge", "d"],
+        {large: 100, a: 20, b: 20, c: 20, huge: 90, d: 1}, 40, 1, 0);
+    assert.deepEqual(result.shown, ["a", "b"]);
+    assert.deepEqual(result.omitted, ["large", "c", "huge", "d"]);
+    assert.deepEqual(JSON.parse(JSON.stringify(result.positions)), {a: {column: 0, y: 0}, b: {column: 0, y: 20}});
+});
 console.log(`${count} widget layout tests passed`);

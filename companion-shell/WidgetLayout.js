@@ -36,22 +36,36 @@ function pack(heights, limit, maxColumns, gap) {
 // last cards in the user's order are left out until the rest fit.
 // Returns {shown: [id], omitted: [id], columns, positions: {id: {column, y}}, height}.
 function fit(ids, heights, limit, maxColumns, gap) {
-    var shown = ids.filter(function (id) { return (heights[id] || 0) <= limit; });
-    while (true) {
-        var result = pack(shown.map(function (id) { return heights[id] || 0; }), limit, maxColumns, gap);
-        if (result) {
-            var positions = {};
-            shown.forEach(function (id, index) { positions[id] = result.positions[index]; });
-            return {
-                shown: shown,
-                omitted: ids.filter(function (id) { return shown.indexOf(id) < 0; }),
-                columns: result.columns,
-                positions: positions,
-                height: result.height
-            };
+    var shown = [], positions = {}, seen = new Set();
+    var columns = Math.max(1, Math.floor(maxColumns));
+    var column = 0, y = 0, tallest = 0;
+    // A greedy prefix cannot become feasible by appending another card.
+    // Skip oversized cards, then stop at the first capacity failure instead
+    // of repeatedly packing and discarding one card from the tail.
+    for (var i = 0; i < ids.length; ++i) {
+        var id = ids[i], raw = heights[id] || 0;
+        if (!(raw <= limit)) continue;
+        var h = Math.max(0, raw);
+        var nextColumn = column, top = y > 0 ? y + gap : 0;
+        if (y > 0 && top + h > limit) {
+            nextColumn += 1;
+            top = 0;
         }
-        shown = shown.slice(0, -1);
+        if (nextColumn >= columns || h > limit) break;
+        column = nextColumn;
+        shown.push(id);
+        seen.add(id);
+        positions[id] = {column: column, y: top};
+        y = top + h;
+        tallest = Math.max(tallest, y);
     }
+    return {
+        shown: shown,
+        omitted: ids.filter(function (id) { return !seen.has(id); }),
+        columns: shown.length ? column + 1 : 1,
+        positions: positions,
+        height: tallest
+    };
 }
 
 function maxColumns(width, columnWidth, gap) {
