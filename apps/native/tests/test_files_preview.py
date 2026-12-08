@@ -467,3 +467,46 @@ class PreviewTests(unittest.TestCase):
                 expected = reduce()
                 with patch.object(box, '_weighted_sum', box._weighted_sum_fallback):
                     self.assertEqual(reduce(), expected)
+
+    def test_box_reuses_exact_horizontal_tiles(self):
+        import random
+        from unittest.mock import patch
+        from apps.native import files_png_box as box
+        rng = random.Random(713)
+        rows = [rng.randbytes(8 * 4) * 8 for _ in range(4)]
+        sampler = box.BoxSampler(64, 4, 16, 1, 4, True)
+        with patch.object(box, '_weighted_sum', wraps=box._weighted_sum) as weighted:
+            out = sampler._reduce(rows)
+            self.assertEqual(weighted.call_count, 6)
+        self.assertEqual(out, out[:8] * 8)
+
+    def test_box_horizontal_tiles_match_scalar(self):
+        import random
+        from apps.native import files_png_box as box
+        rng = random.Random(812)
+        for channels in (1, 2, 3, 4):
+            for width, out_width in ((64, 16), (65, 16), (64, 15), (96, 24), (128, 32), (256, 128)):
+                for mismatch in (False, True):
+                    alpha = channels in (2, 4)
+                    rows = [(rng.randbytes(8 * channels) * ((width + 7) // 8))[:width * channels]
+                            for _ in range(4)]
+                    if mismatch:
+                        row = rows[-1]
+                        rows[-1] = row[:-1] + bytes((row[-1] ^ 255,))
+                    expected = bytearray()
+                    for x in range(out_width):
+                        pixels = [row[i * channels:(i + 1) * channels] for row in rows
+                                  for i in range(x * width // out_width, (x + 1) * width // out_width)]
+                        n = len(pixels)
+                        a = sum(p[-1] for p in pixels) if alpha else 0
+                        for c in range(channels):
+                            if alpha and c == channels - 1:
+                                total, divisor = a, n
+                            elif alpha and a:
+                                total, divisor = sum(p[c] * p[-1] for p in pixels), a
+                            else:
+                                total, divisor = sum(p[c] for p in pixels), n
+                            expected.append((total + divisor // 2) // divisor)
+                    sampler = box.BoxSampler(width, 4, out_width, 1, channels, alpha)
+                    with self.subTest(channels=channels, width=width, out_width=out_width, mismatch=mismatch):
+                        self.assertEqual(sampler._reduce(rows), expected)
