@@ -190,5 +190,88 @@ class CacheTests(unittest.TestCase):
         self.assertEqual(self.decode.call_count, 0)
         self.assertEqual(self.cache._bytes, len(self.image['source']))
 
+
+    def test_channel_hit_revalidates_and_invalidates_group(self):
+        pair = self.pair('a.png')
+        self.load(pair)
+        channel = Mock(return_value=PREFIX + 'BBBB')
+        self.cache.load_channel(*pair, self.image['source'], 'r', channel)
+        with patch('apps.native.files_preview.os.read', side_effect=AssertionError('content read')):
+            self.assertEqual(self.cache.load_channel(*pair, self.image['source'], 'r', channel), PREFIX + 'BBBB')
+        Path(pair[0]).write_bytes(b'new content')
+        with self.assertRaises(PreviewPathChanged):
+            self.cache.load_channel(*pair, self.image['source'], 'r', channel)
+        self.assertEqual(channel.call_count, 1)
+        self.assertEqual(self.cache._bytes, 0)
+
+    def test_channel_decode_rechecks_on_success_and_failure(self):
+        for fails in (False, True):
+            pair = self.pair(str(fails) + '.png')
+            self.load(pair)
+            def channel(source, mode):
+                Path(pair[0]).write_bytes(b'changed')
+                if fails:
+                    raise ValueError('decode failed')
+                return PREFIX + 'BBBB'
+            with self.assertRaises(PreviewPathChanged):
+                self.cache.load_channel(*pair, self.image['source'], 'g', channel)
+            self.assertEqual(self.cache._bytes, 0)
+
+    def test_publication_rechecks_read_access(self):
+        for stage in ('publish', 'final', 'failure'):
+            pair = self.pair(stage + '.png')
+            published = []
+            def decode(path, expected, *, publish=None):
+                if stage != 'publish':
+                    publish(self.image)
+                if stage == 'publish':
+                    publish(self.image)
+                if stage == 'failure':
+                    raise ValueError('decode failed')
+                return self.image
+            real_open = os.open
+            attempts = 0
+            def open_file(path, flags, *args):
+                nonlocal attempts
+                if str(path).startswith('/proc/self/fd/'):
+                    attempts += 1
+                    if stage == 'publish' or attempts > 1:
+                        raise PermissionError('read denied')
+                return real_open(path, flags, *args)
+            with patch('apps.native.files_preview.os.open', side_effect=open_file):
+                with self.assertRaises(PreviewPathChanged):
+                    self.cache.load(*pair, decode, publish=published.append)
+            self.assertEqual(len(published), int(stage != 'publish'))
+            self.assertEqual(self.cache._bytes, 0)
+
+    def test_channel_lru_replaces_old_channel_without_redecoding_image(self):
+        pair = self.pair('a.png')
+        size = len(self.image['source'])
+        self.cache = PreviewCache(max_entries=2, max_bytes=3 * size)
+        self.load(pair)
+        channel = Mock(side_effect=lambda source, mode: PREFIX + mode * 4)
+        for mode in ('r', 'g', 'r', 'b', 'r', 'b'):
+            self.assertEqual(self.cache.load_channel(*pair, self.image['source'], mode, channel), PREFIX + mode * 4)
+        self.assertEqual(channel.call_count, 3)
+        self.assertEqual(list(self.cache._items[pair][1]), ['r', 'b'])
+        self.assertEqual(self.cache._bytes, 3 * size)
+        self.assertEqual(self.load(pair), self.image)
+        self.assertEqual(self.decode.call_count, 1)
+        # A channel too large to coexist with the base must not evict it.
+        self.cache.load_channel(*pair, self.image['source'], 'a', lambda *_: PREFIX + 'x' * 1000)
+        self.assertEqual(self.cache._bytes, 3 * size)
+        self.assertEqual(self.load(pair), self.image)
+
+    def test_channel_read_permission_failure_evicts_group(self):
+        pair = self.pair('a.png')
+        self.load(pair)
+        channel = Mock(return_value=PREFIX + 'BBBB')
+        self.cache.load_channel(*pair, self.image['source'], 'r', channel)
+        with patch('apps.native.files_preview.os.open', side_effect=PermissionError):
+            with self.assertRaises(PreviewPathChanged):
+                self.cache.load_channel(*pair, self.image['source'], 'r', channel)
+        self.assertEqual(channel.call_count, 1)
+        self.assertEqual(self.cache._bytes, 0)
+
 if __name__ == '__main__':
     unittest.main()
