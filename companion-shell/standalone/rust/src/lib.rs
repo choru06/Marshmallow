@@ -12,6 +12,7 @@ use std::{
 
 pub(crate) const LIMIT: usize = 4 * 1024 * 1024;
 const EVENT_LIMIT: usize = 64 * 1024;
+const EVENT_BATCH_LIMIT: usize = 64;
 pub(crate) const TIMEOUT: Duration = Duration::from_secs(3);
 
 pub(crate) fn invalid() -> io::Error {
@@ -87,6 +88,10 @@ pub trait WindowBackend: Send + Sync {
     }
     fn snapshot(&self) -> io::Result<Value>;
     fn subscribe(&self) -> io::Result<Box<dyn BufRead>>;
+    fn stream_records(&self, publish: &mut dyn FnMut(&Value) -> io::Result<()>) -> io::Result<()> {
+        let mut events = self.subscribe()?;
+        publish_changes(|| self.snapshot(), || self.next_change(events.as_mut()), publish)
+    }
 }
 
 pub fn normalize(clients: &Value, monitors: &Value, active: &Value) -> io::Result<Value> {
@@ -200,6 +205,43 @@ pub struct HyprlandBackend {
 impl HyprlandBackend {
     pub fn new(path: PathBuf) -> Self {
         Self { path, urgent: Mutex::new(BTreeSet::new()) }
+    }
+
+    fn event_reader(&self) -> io::Result<BufReader<UnixStream>> {
+        let socket = UnixStream::connect(self.path.join(".socket2.sock"))?;
+        // An address is scoped to the event connection. Do not inherit
+        // urgency across a disconnect/reconnect or compositor restart.
+        self.urgent.lock().map_err(|_| invalid())?.clear();
+        Ok(BufReader::new(socket))
+    }
+
+    fn apply_event(&self, line: &[u8]) -> io::Result<()> {
+        let mut urgent = self.urgent.lock().map_err(|_| invalid())?;
+        if let Some(address) = event_address(line, "urgent") {
+            if urgent.len() < URGENT_LIMIT { urgent.insert(address); }
+        } else if let Some(address) = event_address(line, "activewindowv2")
+            .or_else(|| event_address(line, "closewindow")) {
+            urgent.remove(&address);
+        }
+        Ok(())
+    }
+
+    fn next_buffered_batch<R: Read>(&self, reader: &mut BufReader<R>) -> io::Result<usize> {
+        self.next_change(reader)?;
+        let mut count = 1;
+        // Only consume complete records already in userspace. Never perform
+        // another socket read or wait for a partial line to coalesce a batch.
+        // Cap work per snapshot even under continuous event production.
+        while count < EVENT_BATCH_LIMIT {
+            let buffer = reader.buffer();
+            let Some(end) = buffer.iter().position(|b| *b == b'\n') else { break; };
+            let line = &buffer[..=end];
+            if line.len() > EVENT_LIMIT { return Err(invalid()); }
+            if relevant(line) { self.apply_event(line)?; }
+            reader.consume(end + 1);
+            count += 1;
+        }
+        Ok(count)
     }
 
     fn request_bytes(&self, command: &str) -> io::Result<Vec<u8>> {
@@ -415,14 +457,7 @@ impl WindowBackend for HyprlandBackend {
     }
 
     fn next_change(&self, reader: &mut dyn BufRead) -> io::Result<()> {
-        let line = next_event(reader)?;
-        let mut urgent = self.urgent.lock().map_err(|_| invalid())?;
-        if let Some(address) = event_address(&line, "urgent") {
-            if urgent.len() < URGENT_LIMIT { urgent.insert(address); }
-        } else if let Some(address) = event_address(&line, "activewindowv2") {
-            urgent.remove(&address);
-        }
-        Ok(())
+        self.apply_event(&next_event(reader)?)
     }
 
     fn snapshot(&self) -> io::Result<Value> {
@@ -446,8 +481,12 @@ impl WindowBackend for HyprlandBackend {
     }
 
     fn subscribe(&self) -> io::Result<Box<dyn BufRead>> {
-        let socket = UnixStream::connect(self.path.join(".socket2.sock"))?;
-        Ok(Box::new(BufReader::new(socket)))
+        Ok(Box::new(self.event_reader()?))
+    }
+
+    fn stream_records(&self, publish: &mut dyn FnMut(&Value) -> io::Result<()>) -> io::Result<()> {
+        let mut events = self.event_reader()?;
+        publish_changes(|| self.snapshot(), || self.next_buffered_batch(&mut events).map(|_| ()), publish)
     }
 }
 
@@ -510,15 +549,20 @@ fn next_event(reader: &mut dyn BufRead) -> io::Result<Vec<u8>> {
 
 /// Subscribe before the first snapshot and publish only distinct records.
 pub fn stream(backend: &dyn WindowBackend, mut publish: impl FnMut(&Value) -> io::Result<()>) -> io::Result<()> {
-    let mut events = backend.subscribe()?;
+    backend.stream_records(&mut publish)
+}
+
+fn publish_changes(mut snapshot: impl FnMut() -> io::Result<Value>,
+                   mut next: impl FnMut() -> io::Result<()>,
+                   publish: &mut dyn FnMut(&Value) -> io::Result<()>) -> io::Result<()> {
     let mut previous = None;
     loop {
-        let current = backend.snapshot()?;
+        let current = snapshot()?;
         if previous.as_ref() != Some(&current) {
             publish(&current)?;
             previous = Some(current);
         }
-        backend.next_change(events.as_mut())?;
+        next()?;
     }
 }
 
@@ -566,6 +610,53 @@ mod tests {
         let mut events = io::Cursor::new(b"urgent>>abc\nurgent>>def\nactivewindowv2>>abc\n".to_vec());
         for _ in 0..3 { backend.next_change(&mut events).unwrap(); }
         assert_eq!(backend.urgent.lock().unwrap().iter().cloned().collect::<Vec<_>>(), ["0xdef"]);
+    }
+
+    #[test]
+    fn hyprland_buffered_batches_bound_reads_and_preserve_event_order() {
+        let backend = HyprlandBackend::new(PathBuf::from("/nonexistent"));
+        let input = b"urgent>>abc\nurgent>>def\nactivewindowv2>>abc\nclosewindow>>def\nopenwindow>>def\nurgent>>123\n";
+        let mut reader = BufReader::new(Cursor::new(input));
+        assert_eq!(backend.next_buffered_batch(&mut reader).unwrap(), 6);
+        assert_eq!(backend.urgent.lock().unwrap().iter().cloned().collect::<Vec<_>>(), ["0x123"]);
+        assert_eq!(backend.next_buffered_batch(&mut reader).unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
+
+        let input = b"workspace>>1\n".repeat(128);
+        let mut reader = BufReader::new(Cursor::new(input));
+        assert_eq!(backend.next_buffered_batch(&mut reader).unwrap(), 64);
+        assert_eq!(backend.next_buffered_batch(&mut reader).unwrap(), 64);
+        assert_eq!(backend.next_buffered_batch(&mut reader).unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
+    }
+
+    #[test]
+    fn hyprland_batch_leaves_partial_record_for_next_read() {
+        let backend = HyprlandBackend::new(PathBuf::from("/nonexistent"));
+        let input = b"urgent>>abc\nactivewindowv2>>abc\n";
+        // Capacity ends inside the second line. The first batch must not
+        // refill the buffer or consume the incomplete next record.
+        let mut reader = BufReader::with_capacity(15, Cursor::new(input));
+        assert_eq!(backend.next_buffered_batch(&mut reader).unwrap(), 1);
+        assert_eq!(reader.buffer(), b"act");
+        assert!(backend.urgent.lock().unwrap().contains("0xabc"));
+        assert_eq!(backend.next_buffered_batch(&mut reader).unwrap(), 1);
+        assert!(backend.urgent.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn hyprland_buffered_burst_reduces_snapshot_count() {
+        let backend = HyprlandBackend::new(PathBuf::from("/nonexistent"));
+        let input = b"workspace>>1\n".repeat(128);
+        let mut reader = BufReader::new(Cursor::new(input.clone()));
+        let mut baseline = 0;
+        assert_eq!(publish_changes(|| { baseline += 1; Ok(json!({})) },
+            || backend.next_change(&mut reader), &mut |_| Ok(())).unwrap_err().kind(),
+            io::ErrorKind::UnexpectedEof);
+        let mut reader = BufReader::new(Cursor::new(input));
+        let mut batched = 0;
+        assert_eq!(publish_changes(|| { batched += 1; Ok(json!({})) },
+            || backend.next_buffered_batch(&mut reader).map(|_| ()), &mut |_| Ok(())).unwrap_err().kind(),
+            io::ErrorKind::UnexpectedEof);
+        assert_eq!((baseline, batched), (129, 3));
     }
 
     #[test]
