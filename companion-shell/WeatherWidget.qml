@@ -11,7 +11,8 @@ ColumnLayout {
     property bool compact: false
     readonly property var reading: weather && weather.dataValid ? weather.data : null
     readonly property string unit: weather ? weather.units : "celsius"
-    readonly property string scene: reading ? WeatherLogic.sceneForCode(reading.code) : "cloudy"
+    readonly property string scene: reading ? WeatherLogic.sceneForCode(reading.code) : ""
+    readonly property bool staleReading: !!reading && !!weather && weather.stale === true
     readonly property bool configured: !!weather && weather.enabled && weather.locationValid
     // unset / off / loading / offline / waiting / ready (WeatherLogic.widgetState).
     readonly property string view: WeatherLogic.widgetState(!!weather && weather.enabled, !!weather && weather.locationValid,
@@ -40,13 +41,21 @@ ColumnLayout {
         Text {
             Layout.preferredWidth: 52
             id: sceneGlyph
+            objectName: "weatherObservationGlyph"
+            readonly property bool canAnimate: widget.visible && visible && !!widget.reading
+                && Window.visibility !== Window.Hidden && Window.visibility !== Window.Minimized
+            onCanAnimateChanged: if (!canAnimate && sceneSwap) settle()
             function settle() {
                 sceneSwap.stop();
                 scale = 1;
                 opacity = 1;
             }
             onVisibleChanged: if (!visible && sceneSwap) settle()
-            onTextChanged: if (visible && motion.spatial && sceneSwap) sceneSwap.restart()
+            onTextChanged: {
+                if (!sceneSwap) return;
+                if (canAnimate && motion.spatial && text !== "") sceneSwap.restart();
+                else settle();
+            }
             SequentialAnimation {
                 id: sceneSwap
                 ParallelAnimation {
@@ -64,9 +73,7 @@ ColumnLayout {
                     NumberAnimation { target: sceneGlyph; property: "opacity"; to: 1; duration: motion.duration("fade"); easing.type: Easing.OutCubic }
                 }
             }
-            text: widget.scene === "clear" ? widget.reading && !widget.reading.isDay ? "☾" : "☀"
-                : widget.scene === "rain" ? "☂" : widget.scene === "snow" ? "❄"
-                : widget.scene === "storm" ? "ϟ" : widget.scene === "fog" ? "≋" : "☁"
+            text: WeatherLogic.observationGlyph(widget.reading)
             horizontalAlignment: Text.AlignHCenter
             color: widget.theme.berry
             font.family: widget.theme.fontFamily
@@ -106,7 +113,7 @@ ColumnLayout {
                 font.pixelSize: widget.compact ? 30 : 36
                 Accessible.role: Accessible.StaticText
                 // One sentence: "서울, 맑음, 3도, 체감 영하 1도".
-                Accessible.name: widget.reading ? WeatherLogic.spokenSummary(widget.placeName, widget.reading, widget.unit) : "날씨 정보 없음"
+                Accessible.name: WeatherLogic.observationSummary(widget.placeName, widget.reading, widget.unit, widget.staleReading)
             }
         }
         TouchButton {
@@ -182,7 +189,8 @@ ColumnLayout {
         objectName: "weatherStatus"
         Layout.fillWidth: true
         visible: text !== ""
-        text: widget.weather && widget.weather.loading && widget.reading ? "날씨를 새로 받는 중…"
+        text: widget.weather && widget.weather.loading && widget.reading
+            ? (widget.staleReading ? "이전 날씨 · " : "") + "날씨를 새로 받는 중…"
             : widget.weather && widget.weather.error ? (widget.reading ? "이전 날씨 · " : "") + widget.weather.error
             : widget.weather && widget.weather.stale ? "이전 날씨 · " + (widget.updatedText ? widget.updatedText + " · " : "") + "새로 고쳐 주세요."
             // Device time with its zone: a city elsewhere must not read as local time there.
@@ -216,20 +224,21 @@ ColumnLayout {
             // Its own retry is running: it stays (and stays enabled) so
             // keyboard focus is not dropped while the request is out.
             property bool retrying: false
-            readonly property bool busy: retrying && widget.configured && widget.weather.loading
+            readonly property bool busy: widget.configured && widget.weather.loading
             text: busy ? "받는 중…" : "다시 시도"
             label: busy ? "날씨를 받는 중" : "날씨 다시 받기"
             // After a failure, with or without an older reading.
             visible: widget.configured && (widget.weather.error !== "" || retrying)
             strong: widget.view === "offline"
             onClicked: {
-                if (busy) return;
+                if (busy || !widget.configured || !visible || !enabled) return;
                 retrying = true;
                 if (!widget.weather.refresh()) retrying = false;
             }
             // Runs after the reply handler has set data or error. On success
             // the button goes; focus moves to the refresh button beside it.
             function settle() {
+                if (widget.configured && widget.weather.loading) return;
                 const focused = activeFocus;
                 retrying = false;
                 if (!visible && focused && refreshButton.visible) refreshButton.forceActiveFocus(Qt.OtherFocusReason);
@@ -239,8 +248,26 @@ ColumnLayout {
             target: widget.weather
             ignoreUnknownSignals: true
             function onLoadingChanged() {
-                if (retryButton.retrying && !widget.weather.loading) Qt.callLater(retryButton.settle);
+                // The provider sets loading before clearing the old error.
+                if (widget.weather.loading && widget.weather.error !== "") retryButton.retrying = true;
+                else if (!widget.weather.loading && retryButton.retrying) retrySettle.restart();
             }
+            // A retry belongs to its location, not the next city's request.
+            function onLocationKeyChanged() {
+                retrySettle.stop();
+                retryButton.retrying = false;
+            }
+            function onEnabledChanged() {
+                if (!widget.weather.enabled) {
+                    retrySettle.stop();
+                    retryButton.retrying = false;
+                }
+            }
+        }
+        Timer {
+            id: retrySettle
+            interval: 0
+            onTriggered: retryButton.settle()
         }
         TouchButton {
             objectName: "weatherConfigure"

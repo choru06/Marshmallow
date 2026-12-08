@@ -25,7 +25,8 @@ function parseLine(text) {
         const screen = data.screens[name];
         if (!name.length || name.length > 128 || !screen || typeof screen !== "object" || Array.isArray(screen)
                 || typeof screen.maximized !== "boolean" || typeof screen.fullscreen !== "boolean"
-                || !Number.isInteger(screen.windows) || screen.windows < 0 || screen.windows >= 100000)
+                || !Number.isInteger(screen.windows) || screen.windows < 0 || screen.windows >= 100000
+                || (screen.windows === 0 && (screen.maximized || screen.fullscreen)))
             return null;
         screens[name] = {maximized: screen.maximized, fullscreen: screen.fullscreen, windows: screen.windows};
     }
@@ -60,9 +61,11 @@ function outputAt(rect, screens) {
 // that screen's current desktop and activity, so keyboard focus does not change it.
 // Without the report, fall back to the active task alone.
 function screenState(feed, screenName, fallback) {
-    if (feed && feed.ready === true) {
-        const screen = feed.showingDesktop === true || !feed.screens
-            || !Object.prototype.hasOwnProperty.call(feed.screens, screenName) ? null : feed.screens[screenName];
+    // Missing output is not evidence of an empty output: Qt and KWin can
+    // publish topology changes in either order. Show Desktop is session-wide.
+    const observed = feed && feed.screens && Object.prototype.hasOwnProperty.call(feed.screens, screenName);
+    if (feed && feed.ready === true && (feed.showingDesktop === true || observed)) {
+        const screen = feed.showingDesktop === true ? null : feed.screens[screenName];
         const fullscreen = !!screen && screen.fullscreen === true;
         return {
             source: "kwin", steady: true, fullscreen: fullscreen,
@@ -75,4 +78,45 @@ function screenState(feed, screenName, fallback) {
         source: "tasks", steady: false, expanded: expanded,
         fullscreen: expanded && fallback.fullscreen === true, showingDesktop: false, windows: -1
     };
+}
+
+/** Ordered, exact application identities; one task-model pass, no prototype keys. */
+function summarizeApps(count, readId, readAttention) {
+    const ids = [], attentionIds = [];
+    const counts = Object.create(null), attention = new Set();
+    for (let row = 0; row < count; ++row) {
+        const id = readId(row);
+        if (!id) continue;
+        if (!Object.prototype.hasOwnProperty.call(counts, id)) {
+            ids.push(id);
+            counts[id] = 0;
+        }
+        counts[id]++;
+        if (readAttention(row) && !attention.has(id)) {
+            attention.add(id);
+            attentionIds.push(id);
+        }
+    }
+    return {ids: ids, counts: counts, attentionIds: attentionIds};
+}
+
+function collectAttentionIds(count, readId, readAttention) {
+    const ids = new Set();
+    for (let row = 0; row < count; ++row) {
+        if (!readAttention(row)) continue;
+        const id = readId(row);
+        if (id) ids.add(id);
+    }
+    return Array.from(ids);
+}
+
+function sameIds(a, b) {
+    return a === b || (a.length === b.length && a.every((id, i) => id === b[i]));
+}
+
+function sameCounts(a, b) {
+    if (a === b) return true;
+    const keys = Object.keys(a);
+    return keys.length === Object.keys(b).length
+        && keys.every(id => Object.prototype.hasOwnProperty.call(b, id) && a[id] === b[id]);
 }

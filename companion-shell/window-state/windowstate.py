@@ -27,15 +27,17 @@ def valid_report(data):
         return False
     for name, screen in data["screens"].items():
         if not (isinstance(name, str) and 0 < len(name) <= 128 and isinstance(screen, dict)
+                and not any(0xD800 <= ord(char) <= 0xDFFF for char in name)
                 and type(screen.get("maximized")) is bool and type(screen.get("fullscreen")) is bool
-                and type(screen.get("windows")) is int and 0 <= screen["windows"] < 100000):
+                and type(screen.get("windows")) is int and 0 <= screen["windows"] < 100000
+                and (screen["windows"] > 0 or not (screen["maximized"] or screen["fullscreen"]))):
             return False
     return True
 
 
 def decode_report(payload):
     """Bound UTF-8 bytes and reject malformed/ambiguous JSON before publication."""
-    if len(payload) > REPORT_LIMIT or len(payload.encode("utf-8")) > REPORT_LIMIT:
+    if not isinstance(payload, str) or len(payload) > REPORT_LIMIT:
         return None
     def unique(pairs):
         result = {}
@@ -44,8 +46,12 @@ def decode_report(payload):
                 raise ValueError("duplicate report key")
             result[key] = value
         return result
+    def invalid_constant(value):
+        raise ValueError("nonstandard JSON constant")
     try:
-        data = json.loads(payload, object_pairs_hook=unique)
+        if len(payload.encode("utf-8")) > REPORT_LIMIT:
+            return None
+        data = json.loads(payload, object_pairs_hook=unique, parse_constant=invalid_constant)
     except (ValueError, RecursionError):
         return None
     return data if valid_report(data) else None
@@ -53,6 +59,8 @@ def decode_report(payload):
 
 def combine(report, showing_desktop):
     """What the shell follows. While Show Desktop hides the windows, nothing fills a screen."""
+    if type(showing_desktop) is not bool:
+        return {"ok": False, "error": "show-desktop-unavailable"}
     screens = {}
     for name, screen in sorted((report or {}).get("screens", {}).items()):
         hidden = bool(showing_desktop)
@@ -118,7 +126,7 @@ def main():
         emit({"ok": False, "error": "busy"})
         return 1
 
-    state = {"owner": "", "report": None, "showing": False, "sent": None, "script": False, "generation": 0, "loaded_at": 0.0}
+    state = {"owner": "", "report": None, "showing": None, "sent": None, "script": False, "generation": 0, "loaded_at": 0.0}
 
     def send(payload):
         if payload != state["sent"]:
@@ -153,16 +161,20 @@ def main():
     def kwin(path, interface):
         return dbus.Interface(bus.get_object(state["owner"], path, introspect=False), interface)
 
+    def showing_value(value):
+        # Do not turn an unconfirmed property into "Show Desktop off".
+        return bool(value) if isinstance(value, (bool, dbus.Boolean)) else None
+
     def read_showing():
         try:
             properties = kwin("/KWin", "org.freedesktop.DBus.Properties")
-            state["showing"] = bool(properties.Get("org.kde.KWin", "showingDesktop", timeout=2))
+            state["showing"] = showing_value(properties.Get("org.kde.KWin", "showingDesktop", timeout=2))
         except dbus.DBusException:
-            state["showing"] = False
+            state["showing"] = None
 
     def on_showing(showing, sender=None):
         if sender == state["owner"]:
-            state["showing"] = bool(showing)
+            state["showing"] = showing_value(showing)
             publish()
 
     bus.add_signal_receiver(on_showing, signal_name="showingDesktopChanged", dbus_interface="org.kde.KWin",
@@ -182,6 +194,8 @@ def main():
         state["script"] = False
         state["report"] = None
         state["loaded_at"] = time.monotonic()
+        state["showing"] = None
+        state["owner"] = ""
         try:
             state["owner"] = str(bus.get_name_owner("org.kde.KWin"))
             scripting = kwin("/Scripting", "org.kde.kwin.Scripting")
@@ -234,6 +248,10 @@ def main():
             fail("starting")
             if not load():
                 fail("scripting")
+        elif state["showing"] is None and state["report"] is not None:
+            # Reuse the existing health check; healthy feeds stay signal-driven.
+            read_showing()
+            publish()
         return True
 
     try:

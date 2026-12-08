@@ -45,20 +45,23 @@ def messages(connection, deadline):
         if not chunk:
             break
         buffer.extend(chunk)
-        while len(buffer) >= HEADER.size:
+        offset = 0
+        while len(buffer) - offset >= HEADER.size:
             remaining_time(deadline)
-            sender, header = HEADER.unpack_from(buffer)
+            sender, header = HEADER.unpack_from(buffer, offset)
             length, opcode = header >> 16, header & 0xffff
             if not sender or length < HEADER.size or length % 4:
                 raise ValueError("Malformed Wayland message")
-            if len(buffer) < length:
+            if len(buffer) - offset < length:
                 break
             received += 1
             if received > MAX_MESSAGES:
                 raise ValueError("Wayland registry message limit exceeded")
-            payload = bytes(buffer[HEADER.size:length])
-            del buffer[:length]
+            payload = bytes(buffer[offset + HEADER.size:offset + length])
+            offset += length
             yield sender, opcode, payload
+        if offset:
+            del buffer[:offset]
     raise ValueError("Wayland connection closed before the registry was complete")
 
 
@@ -100,11 +103,18 @@ def session_lock_advertised(connection, *, deadline=None):
             if len(payload) != UINT.size:
                 raise ValueError("Malformed registry removal")
             active.pop(UINT.unpack(payload)[0], None)
+        elif sender == 1 and opcode == 1:  # wl_display.delete_id
+            if len(payload) != UINT.size:
+                raise ValueError("Malformed display deletion")
+            # Neither registry nor callback has been destroyed by this client.
+            raise ValueError("Unexpected display deletion before sync")
         elif sender == 3 and opcode == 0:  # wl_callback.done: every global was sent
             if len(payload) != UINT.size:
                 raise ValueError("Malformed sync callback")
             remaining_time(deadline)
             return any(active.values())
+        else:
+            raise ValueError("Unexpected Wayland event before sync")
     return False
 
 

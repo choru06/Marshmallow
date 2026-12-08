@@ -4,6 +4,7 @@
 import argparse
 import json
 import math
+import os
 import statistics
 from pathlib import Path
 
@@ -53,14 +54,16 @@ def one_report(raw):
                "source": choice("source", ("drag","curve","recorded","live"),"unknown"),
                "scenario": choice("scenario", ("settle","exit","morph"),"unknown"),
                "quality": choice("quality", ("auto","economy"),"unknown"),
+               "graphicsQuality": choice("graphicsQuality", ("simple","balanced","precise"),"unknown"),
                "inputDevice": choice("inputDevice", ("mouse","touch","touchpad"),"unknown"),
                "playbackRate": c.get("playbackRate") if number(c.get("playbackRate"),.1,2) else None,
                "captureTargetHz": c.get("captureTargetHz") if number(c.get("captureTargetHz"),30,360) else None}
     display = c.get("display")
-    if isinstance(display, dict) and number(display.get("width"),1,16384) \
-            and number(display.get("height"),1,16384) and number(display.get("dpr"),.5,8):
-        w,h=round(display["width"]),round(display["height"])
-        context["display"]={"width":w,"height":h,"dpr":round(display["dpr"],2),
+    if isinstance(display, dict) and type(display.get("width")) is int and 1 <= display["width"] <= 16384 \
+            and type(display.get("height")) is int and 1 <= display["height"] <= 16384 \
+            and number(display.get("dpr"),.5,8):
+        w,h=display["width"],display["height"]
+        context["display"]={"width":w,"height":h,"dpr":display["dpr"],
                             "orientation":"portrait" if h>w else "landscape" if h<w else "square",
                             "renderer":display.get("renderer") if display.get("renderer") in
                             ("software","opengl","vulkan","metal","d3d11","d3d12") else "unknown"}
@@ -116,6 +119,10 @@ def paired_comparison(results):
     display = context["display"]
     if (display is None or display["renderer"] == "unknown"
             or any(context[k] == "unknown" for k in ("channel", "source", "scenario"))
+            or (context["source"] == "live" and context["graphicsQuality"] == "unknown")
+            or (context["source"] != "live" and context["quality"] == "unknown")
+            or context["playbackRate"] is None
+            or (context["source"] == "drag" and context["inputDevice"] == "unknown")
             or context["captureTargetHz"] != first["targetHz"]):
         raise ValueError("missing comparison context")
     pairs = []
@@ -144,12 +151,28 @@ def paired_comparison(results):
             "scope": "qt-callback-intervals-only"}
 
 
-def read_report(filename):
+def unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate JSON key")
+        result[key] = value
+    return result
+
+
+def read_report(filename, seen_files=None):
     with Path(filename).open("rb") as file:
+        if seen_files is not None:
+            # Compare the opened file, not its path: aliases are not new runs.
+            stat = os.fstat(file.fileno())
+            identity = (stat.st_dev, stat.st_ino)
+            if identity in seen_files:
+                raise ValueError("repeated comparison file")
+            seen_files.add(identity)
         data=file.read(MAX_BYTES+1)
     if len(data)>MAX_BYTES:
         raise ValueError("report exceeds size limit")
-    return one_report(json.loads(data))
+    return one_report(json.loads(data, object_pairs_hook=unique_object))
 
 
 def main(argv=None):
@@ -166,9 +189,10 @@ def main(argv=None):
     if len(args.reports)>MAX_REPORTS:
         parser.error("too many reports")
     results=[]
+    seen_files = set() if args.paired else None
     for i,filename in enumerate(args.reports,1):
         try:
-            results.append(read_report(filename))
+            results.append(read_report(filename, seen_files))
         except (ValueError,OSError,RecursionError) as exc:
             parser.error(f"report {i}: invalid or unreadable")  # No private paths or contents.
     gate = all(island_geometry_pass(result) for result in results) if args.require_island_geometry else None

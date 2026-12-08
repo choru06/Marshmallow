@@ -217,6 +217,34 @@ Item {
             fixture.width = 900;
             fixture.height = 760;
         }
+        function test_grid_focus_is_identity_bound_and_never_steals_search_focus() {
+            search.forceActiveFocus(Qt.TabFocusReason);
+            tryVerify(() => grid.count >= 2);
+            const first = launcher.entries[0];
+            const stale = {index:0, id:first.id, origin:search, model:launcher.entries};
+            launcher.focusEntry(1);
+            tryCompare(grid, "currentIndex", 1);
+            tryVerify(() => findChild(launcher, "appTile-1").activeFocus);
+            compare(launcher.finishGridFocus(stale), false);
+            launcher.replaceSearch("");
+            verify(search.activeFocus);
+            launcher.focusEntry(0);
+            launcher.replaceSearch("no such application zzz");
+            wait(20);
+            verify(search.activeFocus);
+            compare(launcher.finishGridFocus(stale), false);
+            compare(Quickshell.testLastLaunch, "");
+            launcher.replaceSearch("");
+            tryVerify(() => grid.count >= 2);
+            launcher.focusEntry(0);
+            tryVerify(() => findChild(launcher, "appTile-0").activeFocus);
+            keyClick(Qt.Key_Right);
+            tryCompare(grid, "currentIndex", 1);
+            tryVerify(() => findChild(launcher, "appTile-1").activeFocus);
+            keyClick(Qt.Key_Left);
+            tryCompare(grid, "currentIndex", 0);
+            tryVerify(() => findChild(launcher, "appTile-0").activeFocus);
+        }
         function test_window_search_switches_exact_document_and_never_launches_app() {
             launcher.searchScope = "";
             model.standaloneMode = true;

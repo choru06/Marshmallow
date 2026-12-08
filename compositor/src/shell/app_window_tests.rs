@@ -111,3 +111,33 @@ fn unknown_app_and_modal_states_do_not_consume_app_actions() {
     server.roundtrip(&mut client);
     assert!(server.state.can_app_window_action(AppWindowAction::MinimizePeers));
 }
+
+#[test]
+fn space_reconciliation_preserves_stack_focus_geometry_and_hidden_membership() {
+    let mut server = TestServer::new();
+    let mut client = server.connect();
+    let a = app(&mut server, &mut client, "org.editor");
+    let b = app(&mut server, &mut client, "org.browser");
+    let c = app(&mut server, &mut client, "org.editor");
+    let hidden = app(&mut server, &mut client, "org.editor");
+    server.state.minimize(&hidden.window);
+    assert!(server.state.switch_workspace(2));
+    let remote = app(&mut server, &mut client, "org.editor");
+    assert!(server.state.switch_workspace(1));
+    let geometry = server.state.space.element_geometry(&b.window);
+    for action in [AppWindowAction::Cycle { reverse: true }, AppWindowAction::Cycle { reverse: false }] {
+        server.state.activate_window(&a.window);
+        server.state.run_action(Action::AppWindow(action));
+        assert!(server.state.space.elements().eq(server.state.stack.visible_bottom_to_top()));
+        assert_eq!(server.state.focused_window().as_ref(), Some(&c.window));
+        assert_eq!(server.state.space.element_geometry(&b.window), geometry);
+        assert!(server.state.space.element_location(&hidden.window).is_none());
+        assert!(server.state.space.element_location(&remote.window).is_none());
+    }
+    server.state.cycle_windows(false);
+    assert!(server.state.space.elements().eq(server.state.stack.visible_bottom_to_top()));
+    server.state.cycle_windows(true);
+    assert!(server.state.space.elements().eq(server.state.stack.visible_bottom_to_top()));
+    assert_eq!(server.state.focused_window().as_ref(), Some(&c.window));
+    server.roundtrip(&mut client);
+}

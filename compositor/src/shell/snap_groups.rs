@@ -2,10 +2,19 @@
 //! Apply session-local snap group actions to the active workspace.
 
 use smithay::{
-    desktop::Window, wayland::keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitorSeat,
+    desktop::Window,
+    reexports::wayland_server::Resource,
+    wayland::keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitorSeat,
+};
+use tracing::debug;
+
+use crate::{
+    config::SnapGroupAction,
+    state::State,
+    wm::{focus::FocusTarget, geometry::snap_rect, snap_groups::connected_members},
 };
 
-use crate::{config::SnapGroupAction, state::State, wm::focus::FocusTarget};
+use super::{has_state, window_size_limits, with_extra, xdg_toplevel};
 
 impl State {
     fn snap_group_input_available(&self) -> bool {
@@ -38,6 +47,13 @@ impl State {
                 self.focused_group_member().is_some()
             }
             SnapGroupAction::Restore => self.snap_groups.has_hidden(self.stack.active_workspace()),
+            SnapGroupAction::Create => self.snap_groups.can_create(
+                self.stack.active_workspace(),
+                &self.manual_group_members(),
+            ),
+            SnapGroupAction::MoveToWorkspace(destination) => self.focused_window().is_some_and(
+                |window| self.snap_groups.movable_group(&self.stack, &window, destination).is_some(),
+            ),
         }
     }
 
@@ -49,12 +65,77 @@ impl State {
             SnapGroupAction::Next => self.raise_next_snap_group(),
             SnapGroupAction::Minimize => self.minimize_snap_group(),
             SnapGroupAction::Restore => self.restore_snap_group(),
+            SnapGroupAction::Create => {
+                let members = self.manual_group_members();
+                self.snap_groups.create(self.stack.active_workspace(), members);
+            }
+            SnapGroupAction::MoveToWorkspace(destination) => {
+                self.move_snap_group_to_workspace(destination);
+            }
             SnapGroupAction::Dissolve => {
                 if let Some(window) = self.focused_group_member() {
                     self.snap_groups.dissolve(&window);
                 }
             }
         }
+    }
+
+    fn manual_group_members(&self) -> Vec<Window> {
+        let Some(anchor) = self.focused_window() else {
+            return Vec::new();
+        };
+        if self.snap_groups.group_of(&anchor).is_some() {
+            return Vec::new();
+        }
+        let usable = self.usable_area();
+        let candidates: Vec<_> = self
+            .stack
+            .visible_bottom_to_top()
+            .rev()
+            .filter_map(|window| {
+                if self.snap_groups.group_of(window).is_some()
+                    || !window.toplevel()?.wl_surface().is_alive()
+                    || has_state(window, xdg_toplevel::State::Maximized)
+                    || has_state(window, xdg_toplevel::State::Fullscreen)
+                {
+                    return None;
+                }
+                let side = with_extra(window, |extra| extra.placement.side())?;
+                // Use the snap target even when a client has not committed its
+                // resized buffer yet, as for region occupancy in Snap Assist.
+                let rect = snap_rect(usable, side, window_size_limits(window))?;
+                Some((window, rect))
+            })
+            .collect();
+        connected_members(&anchor, &candidates)
+    }
+
+    fn move_snap_group_to_workspace(&mut self, destination: u8) {
+        let Some(anchor) = self.focused_window() else {
+            return;
+        };
+        let Some(group) = self.snap_groups.movable_group(&self.stack, &anchor, destination) else {
+            return;
+        };
+        let source = group.workspace;
+        let count = group.members.len();
+        let visible: Vec<_> = self
+            .stack
+            .visible_bottom_to_top()
+            .filter(|window| group.members.contains(window))
+            .cloned()
+            .collect();
+        if !self.snap_groups.move_with_stack(&mut self.stack, &anchor, destination) {
+            return;
+        }
+        for window in &visible {
+            self.hide_workspace_window(window);
+        }
+        self.sync_space();
+        self.update_focus();
+        self.refresh_workspace_pointer();
+        self.refresh_membership_subscribers();
+        debug!(source, destination, count, "snap group moved");
     }
 
     fn focused_group_member(&self) -> Option<Window> {

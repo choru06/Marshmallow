@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: MIT
 import importlib.util
 import json
+import math
 import os
 from pathlib import Path
 import struct
@@ -94,10 +95,10 @@ class SpeakerTest(unittest.TestCase):
                     raise speaker.subprocess.TimeoutExpired("pw-play", timeout)
 
                 child.wait.side_effect = wait
-                clock = [0.0, 0.0 if cancel else 2.0]
+                clock = [0.0, 0.0, 0.0 if cancel else 2.0]
                 with patch.object(speaker.subprocess, "Popen", return_value=child), \
                      patch.object(os, "pidfd_open", side_effect=OSError("unsupported"), create=True), \
-                     patch.object(speaker.time, "monotonic", side_effect=clock), \
+                     patch.object(speaker, "audio_clock", side_effect=clock), \
                      patch.object(speaker.select, "select", side_effect=[([], [], []), ([0], [], [])]):
                     self.assertFalse(speaker.play(["pw-play"], b"pcm", 0, timeout=1))
                 child.kill.assert_called_once_with()
@@ -108,7 +109,7 @@ class SpeakerTest(unittest.TestCase):
         child.poll.return_value = 0
         with patch.object(speaker.subprocess, "Popen", return_value=child), \
              patch.object(os, "pidfd_open", side_effect=OSError("unsupported"), create=True), \
-             patch.object(speaker.time, "monotonic", side_effect=[0.0, 0.0, 2.0]), \
+             patch.object(speaker, "audio_clock", side_effect=[0.0, 0.0, 0.0, 2.0]), \
              patch.object(speaker.select, "select", return_value=([], [], [])):
             self.assertFalse(speaker.play(["pw-play"], b"pcm", 0, timeout=1))
         child.kill.assert_not_called()
@@ -168,6 +169,45 @@ class SpeakerTest(unittest.TestCase):
         self.assertFalse(self.run_child("raise SystemExit(1)"))
         self.assertFalse(self.run_child("raise SystemExit(0)",cancel=True))
         self.assertFalse(self.run_child("import time; time.sleep(5)",timeout=0.2))
+
+
+
+class WaveWorkTests(unittest.TestCase):
+    def test_tone_matches_reference_without_envelope_min_per_frame(self):
+        for mode in speaker.MODES:
+            expected = bytearray(speaker.FRAMES * 4)
+            for i in range(speaker.FRAMES):
+                envelope = min(1.0, i / speaker.FADE, (speaker.FRAMES - 1 - i) / speaker.FADE)
+                sample = round(speaker.AMPLITUDE * envelope * math.sin(2 * math.pi * 440 * i / speaker.RATE))
+                struct.pack_into('=hh', expected, i * 4,
+                                 0 if mode == 'right' else sample,
+                                 0 if mode == 'left' else sample)
+            with patch.object(speaker, 'min', wraps=min, create=True) as minimum:
+                self.assertEqual(speaker.tone(mode), expected)
+            self.assertEqual(minimum.call_count, 0)
+
+    def test_earcon_matches_reference_with_fewer_sine_calls(self):
+        for kind, phrase in speaker.PHRASES.items():
+            frames = math.ceil(max(start + length for start, _, length in phrase) * speaker.RATE)
+            expected = bytearray(frames * 4)
+            active = 0
+            for frame in range(frames):
+                value = 0.0
+                for start, frequency, length in phrase:
+                    age = frame / speaker.RATE - start
+                    if not 0 <= age < length:
+                        continue
+                    active += 1
+                    a = min(1.0, age / 0.025, (length - age) / 0.055)
+                    envelope = math.sin(a * math.pi / 2) ** 2 * math.exp(-3.5 * age)
+                    angle = 2 * math.pi * frequency * age
+                    value += envelope * (0.88 * math.sin(angle) + 0.12 * math.sin(2 * angle))
+                sample = round(1500 * value)
+                struct.pack_into('=hh', expected, frame * 4, sample, sample)
+            with patch.object(speaker.math, 'sin', wraps=math.sin) as sine:
+                self.assertEqual(speaker.earcon(kind), expected)
+            self.assertLess(sine.call_count, 3 * active)
+
 
 
 if __name__ == "__main__":

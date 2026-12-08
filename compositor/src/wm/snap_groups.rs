@@ -1,5 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! In-memory snap groups, independent of the stack and Wayland lifetimes.
+use super::{
+    snap_assist::{overlaps, Rect},
+    stack::{Stack, WORKSPACE_COUNT},
+};
+
 const MAX_GROUPS: usize = 32;
 const MAX_MEMBERS: usize = 32;
 
@@ -51,6 +56,62 @@ impl<T: Clone + Eq> Groups<T> {
             hidden: Vec::new(),
             hidden_stamp: 0,
         });
+        true
+    }
+
+    pub fn can_create(&self, workspace: u8, members: &[T]) -> bool {
+        (1..=WORKSPACE_COUNT).contains(&workspace)
+            && (2..=MAX_MEMBERS).contains(&members.len())
+            && self.groups.len() < MAX_GROUPS
+            && members.iter().enumerate().all(|(index, item)| {
+                !members[..index].contains(item) && self.group_of(item).is_none()
+            })
+    }
+
+    /// Create an independent group without taking members from another group.
+    pub fn create(&mut self, workspace: u8, members: Vec<T>) -> bool {
+        if !self.can_create(workspace, &members) {
+            return false;
+        }
+        self.groups.push(Group {
+            workspace,
+            members,
+            hidden: Vec::new(),
+            hidden_stamp: 0,
+        });
+        true
+    }
+
+    /// Find the active group only if the stack can relocate all its members.
+    pub fn movable_group(&self, stack: &Stack<T>, anchor: &T, destination: u8) -> Option<&Group<T>> {
+        let group = self.group_of(anchor)?;
+        (group.workspace == stack.active_workspace()
+            && stack.is_visible(anchor)
+            && stack.can_move_batch_to_workspace(&group.members, group.workspace, destination))
+        .then_some(group)
+    }
+
+    /// Change both workspace records before the caller publishes any updates.
+    /// The owned restore batch and its timestamp travel with the group.
+    pub fn move_with_stack(
+        &mut self,
+        stack: &mut Stack<T>,
+        anchor: &T,
+        destination: u8,
+    ) -> bool {
+        let source = stack.active_workspace();
+        if !stack.is_visible(anchor) {
+            return false;
+        }
+        let Some(group) = self.groups.iter_mut().find(|group| {
+            group.workspace == source && group.members.contains(anchor)
+        }) else {
+            return false;
+        };
+        if !stack.move_batch_to_workspace(&group.members, source, destination) {
+            return false;
+        }
+        group.workspace = destination;
         true
     }
 
@@ -138,9 +199,93 @@ impl<T: Clone + Eq> Groups<T> {
     }
 }
 
+/// A corner has zero shared length. Widen edge arithmetic for signed origins.
+fn shares_edge(a: Rect, b: Rect) -> bool {
+    if a.size.w <= 0 || a.size.h <= 0 || b.size.w <= 0 || b.size.h <= 0 {
+        return false;
+    }
+    let (ax, ay) = (i64::from(a.loc.x), i64::from(a.loc.y));
+    let (bx, by) = (i64::from(b.loc.x), i64::from(b.loc.y));
+    let (ar, ab) = (ax + i64::from(a.size.w), ay + i64::from(a.size.h));
+    let (br, bb) = (bx + i64::from(b.size.w), by + i64::from(b.size.h));
+    ((ar == bx || br == ax) && ay < bb && by < ab)
+        || ((ab == by || bb == ay) && ax < br && bx < ar)
+}
+
+/// Grow from the focused snap. Try the topmost eligible window first on each
+/// pass, since a newly connected neighbor can make another window eligible.
+pub fn connected_members<T: Clone + Eq>(anchor: &T, candidates: &[(&T, Rect)]) -> Vec<T> {
+    let Some(seed) = candidates.iter().find(|(item, _)| *item == anchor) else {
+        return Vec::new();
+    };
+    let mut chosen = vec![seed];
+    while chosen.len() < MAX_MEMBERS {
+        let next = candidates.iter().find(|(item, rect)| {
+            !chosen.iter().any(|(other, _)| other == item)
+                && chosen.iter().any(|(_, other)| shares_edge(*other, *rect))
+                && !chosen.iter().any(|(_, other)| overlaps(*other, *rect))
+        });
+        let Some(next) = next else { break };
+        chosen.push(next);
+    }
+    if chosen.len() < 2 {
+        return Vec::new();
+    }
+    chosen.into_iter().map(|(item, _)| (*item).clone()).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn manual_group_prefers_topmost_neighbors_and_rejects_corner_only_contact() {
+        let rect = |x, y, width, height| Rect::new((x, y).into(), (width, height).into());
+        let candidates = [
+            (&4, rect(20, 60, 20, 20)), // Touches the bottom neighbor at its corner.
+            (&2, rect(0, 0, 20, 30)),   // Topmost of two overlapping neighbors.
+            (&3, rect(0, 0, 20, 60)),   // Overlaps 2 and would exclude 5 if chosen.
+            (&5, rect(0, 30, 20, 30)),
+            (&1, rect(-20, 0, 20, 30)),
+        ];
+        assert_eq!(connected_members(&1, &candidates), vec![1, 2, 5]);
+        assert!(connected_members(&4, &candidates).is_empty());
+        assert!(connected_members(&99, &candidates).is_empty());
+    }
+
+    #[test]
+    fn manual_create_rejects_existing_or_duplicate_members() {
+        let mut groups = Groups::default();
+        assert!(groups.link(1, &1, &2));
+        assert!(!groups.create(1, vec![3, 3]));
+        assert!(!groups.create(1, vec![3, 2]));
+        assert!(!groups.create(0, vec![3, 4]));
+        assert_eq!(groups.group_of(&2).unwrap().members, vec![1, 2]);
+        assert!(groups.group_of(&3).is_none());
+        assert!(groups.create(1, vec![3, 4]));
+    }
+
+    #[test]
+    fn stale_group_move_leaves_stack_and_restore_batch_on_the_source() {
+        let mut stack = Stack::default();
+        let mut groups = Groups::default();
+        for item in 1..=3 {
+            stack.push(item);
+        }
+        assert!(groups.create(1, vec![1, 2, 3]));
+        assert!(stack.minimize(&2));
+        groups.record_hidden(&1, &[2]);
+
+        assert!(stack.move_to_workspace(&3, 2));
+        assert!(groups.movable_group(&stack, &1, 3).is_none());
+        assert!(!groups.move_with_stack(&mut stack, &1, 3));
+        assert_eq!(stack.workspace_of(&1), Some(1));
+        assert_eq!(stack.workspace_of(&2), Some(1));
+        assert_eq!(stack.workspace_of(&3), Some(2));
+        assert_eq!(groups.group_of(&1).unwrap().workspace, 1);
+        assert!(!groups.has_hidden(3));
+        assert_eq!(groups.take_latest_hidden(1), vec![2]);
+    }
+
     #[test]
     fn link_extends_but_never_merges_existing_groups() {
         let mut g = Groups::default();

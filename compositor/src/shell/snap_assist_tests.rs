@@ -24,6 +24,10 @@ fn window(server: &mut TestServer, client: &mut TestClient, location: (i32, i32)
 fn shortcut(server: &mut TestServer, evdev: u32, super_alt: bool) {
     // The compositor receives XKB keycodes (evdev + 8).
     let modifiers: &[u32] = if super_alt { &[125, 56] } else { &[125] };
+    chord(server, evdev, modifiers);
+}
+
+fn chord(server: &mut TestServer, evdev: u32, modifiers: &[u32]) {
     for key in modifiers {
         server.state.on_key((key + 8).into(), KeyState::Pressed, 0);
     }
@@ -344,4 +348,94 @@ fn move_and_follow_detaches_the_group_member_and_dissolves_the_pair() {
     assert!(server.state.is_snapped(&anchor));
     shortcut(&mut server, 59, true);
     assert!(server.state.stack.is_visible(&anchor));
+}
+
+#[test]
+fn manual_group_shortcut_uses_existing_snaps_without_repositioning() {
+    let mut server = TestServer::new();
+    let mut client = server.connect();
+    enable_group_minimize(&mut server);
+    let left = window(&mut server, &mut client, (40, 60));
+    shortcut(&mut server, 105, false); // Super+Left
+    let right = window(&mut server, &mut client, (420, 140));
+    shortcut(&mut server, 106, false); // Super+Right
+    let left_location = server.state.space.element_location(&left);
+    let right_location = server.state.space.element_location(&right);
+
+    shortcut(&mut server, 59, true);
+    assert!(server.state.stack.is_visible(&left));
+    assert!(server.state.stack.is_visible(&right));
+    chord(&mut server, 36, &[125, 56, 42]); // Super+Alt+Shift+J
+    assert_eq!(server.state.space.element_location(&left), left_location);
+    assert_eq!(server.state.space.element_location(&right), right_location);
+    assert_eq!(server.state.focused_window().as_ref(), Some(&right));
+
+    shortcut(&mut server, 59, true);
+    assert!(server.state.stack.is_minimized(&left));
+    assert!(server.state.stack.is_minimized(&right));
+}
+
+#[test]
+fn group_move_shortcut_keeps_owned_restore_with_the_group() {
+    let mut server = TestServer::new();
+    let mut client = server.connect();
+    enable_group_minimize(&mut server);
+    assert!(server.state.switch_workspace(2));
+    let destination_peer = window(&mut server, &mut client, (20, 20));
+    let destination_location = server.state.space.element_location(&destination_peer);
+    assert!(server.state.switch_workspace(1));
+    let source_peer = window(&mut server, &mut client, (450, 240));
+    let right = window(&mut server, &mut client, (200, 140));
+    let floating_right = server.state.space.element_location(&right);
+    let left = window(&mut server, &mut client, (40, 60));
+    shortcut(&mut server, 105, false);
+    shortcut(&mut server, 30, true);
+    shortcut(&mut server, 28, true); // Use the real Snap Assist selection.
+    assert_eq!(server.state.focused_window().as_ref(), Some(&right));
+    let right_location = server.state.space.element_location(&right);
+    let left_location = server.state.space.element_location(&left);
+
+    shortcut(&mut server, 59, true);
+    server.state.restore(&right); // Explicit individual restore supersedes group ownership.
+    assert_eq!(server.state.focused_window().as_ref(), Some(&right));
+    assert!(server.state.stack.is_minimized(&left));
+
+    let membership = client.watch_workspace_membership();
+    server.roundtrip(&mut client);
+    client.data.membership_snapshots.clear();
+    chord(&mut server, 3, &[125, 56, 42]); // Super+Alt+Shift+2
+    server.roundtrip(&mut client);
+    let mut expected = [
+        (&source_peer, 1),
+        (&destination_peer, 2),
+        (&left, 2),
+        (&right, 2),
+    ].map(|(window, workspace)| (
+        crate::state::State::foreign_identifier(window).expect("mapped window identifier"),
+        workspace,
+    ));
+    expected.sort_unstable();
+    assert_eq!(client.data.membership_snapshots, vec![expected.to_vec()]);
+    membership.destroy();
+    assert_eq!(server.state.stack.active_workspace(), 1);
+    assert_eq!(server.state.stack.workspace_of(&right), Some(2));
+    assert_eq!(server.state.stack.workspace_of(&left), Some(2));
+    assert_eq!(server.state.focused_window().as_ref(), Some(&source_peer));
+    assert_eq!(server.state.space.element_location(&right), None);
+    shortcut(&mut server, 19, true);
+    assert!(server.state.stack.is_minimized(&left));
+
+    shortcut(&mut server, 3, false); // Super+2
+    assert_eq!(server.state.space.element_location(&destination_peer), destination_location);
+    assert_eq!(server.state.space.element_location(&right), right_location);
+    assert_eq!(server.state.focused_window().as_ref(), Some(&right));
+    assert!(server.state.stack.is_minimized(&left));
+    shortcut(&mut server, 19, true);
+    assert!(server.state.stack.is_visible(&left));
+    assert_eq!(server.state.space.element_location(&left), left_location);
+
+    server.state.activate_window(&right);
+    shortcut(&mut server, 108, false); // Super+Down restores the original floating placement.
+    assert_eq!(server.state.space.element_location(&right), floating_right);
+    assert!(!server.state.is_snapped(&right));
 }

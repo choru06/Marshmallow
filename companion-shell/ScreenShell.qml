@@ -1117,7 +1117,7 @@ Scope {
         function startBreak(): void { scene.shellTimer.startBreak(); }
         function startFocus(minutes: int): void { if (minutes > 0 && minutes <= 180) scene.shellTimer.startFocus(minutes); }
         function toggleIsland(): void { island.toggleExpanded(); }
-        function beginIslandMotionProbe(refresh: int): string { return islandProbe.begin(refresh); }
+        function beginIslandMotionProbe(refresh: real): string { return islandProbe.begin(refresh); }
         function endIslandMotionProbe(): string { return islandProbe.end(); }
     }
 
@@ -2099,7 +2099,7 @@ Scope {
             property bool armed: false
             property bool invalidated: false
             property bool skipFrame: true
-            property int targetHz: 60
+            property real targetHz: 60
             property int widthChanges: 0
             property int heightChanges: 0
             property int morphRuns: 0
@@ -2111,33 +2111,44 @@ Scope {
             property string previousHeldRaster: ""
             property var intervals: []
             property var captureDisplay: null
+            property string captureGraphicsQuality: ""
+            readonly property string graphicsQuality: scene.theme.effectiveGraphicsQuality || scene.theme.graphicsQuality
             readonly property var display: Motion.frameDisplayContext(Screen.width, Screen.height,
                 Screen.devicePixelRatio, GraphicsInfo.api === GraphicsInfo.Software ? "software"
                 : GraphicsInfo.api === GraphicsInfo.OpenGL ? "opengl"
                 : GraphicsInfo.api === GraphicsInfo.Vulkan ? "vulkan" : "unknown")
-            readonly property string geometryKey: JSON.stringify([display, scene.targetScreen.width, scene.targetScreen.height,
+            readonly property string geometryKey: JSON.stringify([display, graphicsQuality, scene.targetScreen.width, scene.targetScreen.height,
                 islandWindow.implicitWidth, islandWindow.implicitHeight, islandWindow.margins.top])
             onGeometryKeyChanged: if (armed) { invalidated = true; armed = false; deadline.stop(); }
             function begin(refresh) {
                 if (armed) return "already-armed";
                 // Rejected attempts must not let end() return a stale successful report.
-                intervals = []; captureDisplay = null; invalidated = false;
+                intervals = []; captureDisplay = null; captureGraphicsQuality = ""; invalidated = false;
                 if (!islandWindow.visible || island.morphing || !display) return "start-with-visible-resting-island";
                 if (!Number.isFinite(refresh) || refresh < 30 || refresh > 360) return "invalid-refresh";
+                if (!["simple","balanced","precise"].includes(graphicsQuality)) return "invalid-graphics-quality";
                 targetHz = refresh;
                 intervals = []; widthChanges = 0; heightChanges = 0; morphRuns = 0;
                 finishVisibleSamples = 0; finishHeldSamples = 0;
                 finishRasterChanges = 0; finishComparedPairs = 0;
                 finishPainted = 0; previousHeldRaster = "";
-                captureDisplay = display; invalidated = false; armed = true;
+                captureDisplay = display; captureGraphicsQuality = graphicsQuality;
+                invalidated = false; armed = true;
                 deadline.restart();
                 return "armed";
             }
             function end() {
                 armed = false; deadline.stop();
+                const captured = captureDisplay;
+                const samples = intervals;
+                const quality = captureGraphicsQuality;
+                // A successful result belongs to one capture, not every end() call.
+                captureDisplay = null; intervals = []; captureGraphicsQuality = "";
                 if (invalidated) return JSON.stringify({error: "geometry-or-visibility-changed"});
-                const report = Motion.frameReportJSON(intervals, targetHz, {channel: "island",
-                    source: "live", scenario: "morph", display: captureDisplay, captureTargetHz: targetHz});
+                if (!captured) return JSON.stringify({error: "no-frame-samples"});
+                const report = Motion.frameReportJSON(samples, targetHz, {channel: "island",
+                    source: "live", scenario: "morph", display: captured, captureTargetHz: targetHz,
+                    graphicsQuality: quality});
                 if (!report) return JSON.stringify({error: "no-frame-samples"});
                 const result = JSON.parse(report);
                 result.ownerGeometry = {widthChanges: widthChanges, heightChanges: heightChanges, morphRuns: morphRuns};

@@ -4,6 +4,34 @@
 //! The stack is the single source of truth for z-order; the Smithay `Space`
 //! is re-synchronised from it after every change.
 
+use std::{collections::HashSet, hash::Hash};
+
+/// Number of leading desired entries that need not be raised. When both
+/// orders contain the same unique elements (at a common z-index), the
+/// longest desired prefix already present as a subsequence can stay in
+/// place. Raising only the remaining suffix produces the same order as
+/// raising every element, with the minimum number of move-to-top calls.
+/// On inconsistent membership, replay the full legacy sequence instead.
+pub(crate) fn raise_suffix_start<'a, T: Eq + Hash + 'a>(
+    current: impl Iterator<Item = &'a T>,
+    desired: &[&'a T],
+) -> usize {
+    let mut remaining: HashSet<&T> = desired.iter().copied().collect();
+    if remaining.len() != desired.len() {
+        return 0;
+    }
+    let mut prefix = 0;
+    for item in current {
+        if !remaining.remove(&item) {
+            return 0;
+        }
+        if desired.get(prefix).copied() == Some(item) {
+            prefix += 1;
+        }
+    }
+    if remaining.is_empty() { prefix } else { 0 }
+}
+
 #[derive(Debug, Clone)]
 struct Entry<T> {
     item: T,
@@ -149,6 +177,50 @@ impl<T: Clone + PartialEq> Stack<T> {
         self.raise(item)
     }
 
+    pub(super) fn can_move_batch_to_workspace(
+        &self,
+        members: &[T],
+        source: u8,
+        destination: u8,
+    ) -> bool {
+        source != destination
+            && (1..=WORKSPACE_COUNT).contains(&source)
+            && (1..=WORKSPACE_COUNT).contains(&destination)
+            && !members.is_empty()
+            && members.iter().enumerate().all(|(index, item)| {
+                !members[..index].contains(item) && self.workspace_of(item) == Some(source)
+            })
+    }
+
+    /// Move the whole batch above existing destination windows. Validate before
+    /// changing the stack, and keep the members' order and minimize history.
+    pub(super) fn move_batch_to_workspace(
+        &mut self,
+        members: &[T],
+        source: u8,
+        destination: u8,
+    ) -> bool {
+        if !self.can_move_batch_to_workspace(members, source, destination) {
+            return false;
+        }
+        let mut remaining = Vec::with_capacity(self.entries.len());
+        let mut moved = Vec::with_capacity(members.len());
+        for mut entry in self.entries.drain(..) {
+            if members.contains(&entry.item) {
+                entry.workspace = destination;
+                moved.push(entry);
+            } else {
+                remaining.push(entry);
+            }
+        }
+        remaining.extend(moved);
+        self.entries = remaining;
+        // These visibility actions own batches only on the original workspace.
+        self.desktop_hidden.retain(|item| !members.contains(item));
+        self.isolation_hidden.retain(|item| !members.contains(item));
+        true
+    }
+
     /// Adds a new window on top. Adding a known window only raises it.
     pub fn push(&mut self, item: T) {
         if self.contains(&item) {
@@ -234,7 +306,7 @@ impl<T: Clone + PartialEq> Stack<T> {
 
     /// The topmost window that is not minimized.
     pub fn top_visible(&self) -> Option<&T> {
-        self.visible_bottom_to_top().last()
+        self.visible_bottom_to_top().next_back()
     }
 
     /// Visible windows from bottom to top.
@@ -261,26 +333,25 @@ impl<T: Clone + PartialEq> Stack<T> {
     /// Rotate only the selected visible slots. Other applications, minimized
     /// entries and inactive workspaces retain their exact stack positions.
     pub fn cycle_visible_matching(&mut self, reverse: bool, matches: impl Fn(&T) -> bool) -> bool {
-        let slots: Vec<usize> = self
-            .entries
-            .iter()
-            .enumerate()
-            .filter_map(|(index, entry)| (entry.workspace == self.active_workspace && !entry.minimized
-                && matches(&entry.item)).then_some(index))
-            .collect();
-        if slots.len() < 2 {
-            return false;
-        }
-        if reverse {
-            for pair in slots.windows(2) {
-                self.entries.swap(pair[0], pair[1]);
+        // Scan in the same direction as the old adjacent-slot swaps.
+        // The next index has not been mutated, so eligibility is evaluated
+        // once per original entry, without allocating a slot vector.
+        let len = self.entries.len();
+        let mut previous = None;
+        let mut changed = false;
+        for offset in 0..len {
+            let index = if reverse { offset } else { len - 1 - offset };
+            let entry = &self.entries[index];
+            if entry.workspace != self.active_workspace || entry.minimized || !matches(&entry.item) {
+                continue;
             }
-        } else {
-            for pair in slots.windows(2).rev() {
-                self.entries.swap(pair[0], pair[1]);
+            if let Some(previous) = previous {
+                self.entries.swap(previous, index);
+                changed = true;
             }
+            previous = Some(index);
         }
-        true
+        changed
     }
 
     /// Hide the currently visible windows, or restore only those still owned
@@ -363,7 +434,94 @@ impl<T: Clone + PartialEq> Stack<T> {
 
 #[cfg(test)]
 mod tests {
-    use super::{DesktopChange, Stack};
+    use super::{raise_suffix_start, DesktopChange, Stack};
+
+    fn planned_raises(current: &[u32], desired: &[u32]) -> usize {
+        let refs: Vec<_> = desired.iter().collect();
+        desired.len() - raise_suffix_start(current.iter(), &refs)
+    }
+
+    #[test]
+    fn reconciliation_avoids_redundant_raises_for_common_window_actions() {
+        for n in [4, 16, 64, 256] {
+            let current: Vec<u32> = (0..n).collect();
+            assert_eq!(planned_raises(&current, &current), 0);
+            let mut promoted = current.clone();
+            promoted.rotate_left(1);
+            assert_eq!(planned_raises(&current, &promoted), 1);
+            let mut cycled = current.clone();
+            cycled.rotate_right(1);
+            assert_eq!(planned_raises(&current, &cycled), (n - 1) as usize);
+        }
+    }
+
+    #[test]
+    fn inconsistent_membership_replays_all_raises() {
+        assert_eq!(planned_raises(&[1, 2], &[1, 3]), 2);
+        assert_eq!(planned_raises(&[1, 2], &[1]), 1);
+        assert_eq!(planned_raises(&[1], &[1, 2]), 2);
+        assert_eq!(planned_raises(&[1, 1], &[1, 2]), 2);
+        assert_eq!(planned_raises(&[1, 2], &[1, 1]), 2);
+    }
+
+    #[test]
+    fn reconciliation_matches_full_replay_and_is_minimal_for_every_small_permutation() {
+        fn replay(current: &[u32], desired: &[u32], start: usize) -> Vec<u32> {
+            let mut result = current.to_vec();
+            for item in &desired[start..] {
+                if let Some(index) = result.iter().position(|value| value == item) {
+                    let value = result.remove(index);
+                    result.push(value);
+                }
+            }
+            result
+        }
+        fn verify(current: &[u32], desired: &mut [u32], index: usize) {
+            if index == desired.len() {
+                let start = desired.len() - planned_raises(current, desired);
+                assert_eq!(replay(current, desired, start), replay(current, desired, 0));
+                for shorter in start + 1..=desired.len() {
+                    assert_ne!(replay(current, desired, shorter).as_slice(), &*desired);
+                }
+                return;
+            }
+            for swap in index..desired.len() {
+                desired.swap(index, swap);
+                verify(current, desired, index + 1);
+                desired.swap(index, swap);
+            }
+        }
+        for n in 0..=7 {
+            let current: Vec<u32> = (0..n).collect();
+            verify(&current, &mut current.clone(), 0);
+        }
+    }
+
+    #[test]
+    fn allocation_free_cycle_matches_reference_rotation_for_all_slot_masks() {
+        // Mask models app membership; hidden and inactive entries also
+        // participate as fixed slots, not candidates.
+        for mask in 0u32..256 {
+            for reverse in [false, true] {
+                let mut stack = stack_of(&[0, 1, 2, 3, 4, 5, 6, 7]);
+                stack.minimize(&2);
+                stack.move_to_workspace(&5, 2);
+                let mut expected: Vec<_> = stack.all().copied().collect();
+                let slots: Vec<_> = expected.iter().enumerate()
+                    .filter_map(|(i, &item)| (item != 2 && item != 5 && mask & (1 << item) != 0).then_some(i))
+                    .collect();
+                let mut values: Vec<_> = slots.iter().map(|&i| expected[i]).collect();
+                if !values.is_empty() {
+                    if reverse { values.rotate_left(1); } else { values.rotate_right(1); }
+                }
+                for (&i, value) in slots.iter().zip(values) { expected[i] = value; }
+                assert_eq!(stack.cycle_visible_matching(reverse, |item| mask & (1 << *item) != 0), slots.len() >= 2);
+                assert_eq!(stack.all().copied().collect::<Vec<_>>(), expected);
+                assert!(stack.is_minimized(&2));
+                assert_eq!(stack.workspace_of(&5), Some(2));
+            }
+        }
+    }
 
     fn stack_of(items: &[u32]) -> Stack<u32> {
         let mut stack = Stack::default();
@@ -443,6 +601,53 @@ mod tests {
         assert!(!stack.move_visible_to_workspace(&3, 9));
         stack.switch_workspace(2);
         assert_eq!(visible(&stack), vec![4, 3]);
+    }
+
+    #[test]
+    fn batch_relocation_validates_the_whole_batch_and_preserves_order_and_history() {
+        let mut stack = stack_of(&[1, 2, 3, 4, 5]);
+        assert!(stack.move_to_workspace(&5, 2));
+        assert!(stack.minimize(&2));
+        for members in [&[][..], &[1, 99], &[1, 1], &[1, 5]] {
+            assert!(!stack.move_batch_to_workspace(members, 1, 2));
+        }
+        assert!(!stack.move_batch_to_workspace(&[1], 1, 1));
+        assert!(!stack.move_batch_to_workspace(&[1], 1, 10));
+        assert_eq!(stack.workspace_of(&1), Some(1));
+        assert_eq!(visible(&stack), vec![1, 3, 4]);
+
+        assert!(stack.move_batch_to_workspace(&[3, 2, 1], 1, 2));
+        assert_eq!(stack.active_workspace(), 1);
+        assert_eq!(visible(&stack), vec![4]);
+        assert!(stack.switch_workspace(2));
+        assert_eq!(visible(&stack), vec![5, 1, 3]);
+        assert_eq!(stack.last_minimized(), Some(&2));
+        assert!(stack.restore(&2));
+        assert_eq!(visible(&stack), vec![5, 1, 3, 2]);
+    }
+
+    #[test]
+    fn batch_relocation_removes_only_moved_members_from_visibility_batches() {
+        for isolate in [false, true] {
+            let mut stack = stack_of(&[1, 2, 3, 4]);
+            let toggle = |stack: &mut Stack<_>| {
+                if isolate {
+                    stack.toggle_isolation(Some(&4))
+                } else {
+                    stack.toggle_desktop()
+                }
+            };
+            let DesktopChange::Hidden(_) = toggle(&mut stack) else {
+                panic!("expected a new visibility batch");
+            };
+            assert!(stack.restore(&1));
+            assert!(stack.move_batch_to_workspace(&[1, 2], 1, 2));
+            let restored = if isolate { vec![3] } else { vec![3, 4] };
+            assert_eq!(toggle(&mut stack), DesktopChange::Restored(restored));
+            assert!(stack.switch_workspace(2));
+            assert!(matches!(toggle(&mut stack), DesktopChange::Hidden(_)));
+            assert!(stack.is_minimized(&2));
+        }
     }
 
     #[test]
