@@ -8,16 +8,49 @@ import "SessionExtrasLogic.js" as Logic
 ColumnLayout {
     id: picker
     required property var theme
-    MotionStyle {
-        id: swatchMotion
-        theme: picker.theme
-        channel: "controls"
-    }
     property string artwork: ""
     readonly property bool localArtwork: theme.mediaArtworkMode !== "off" && /^file:\/\/(?:\/|localhost\/)/i.test(artwork)
     property var suggestions: []
     property int selectedIndex: 0
-    readonly property var suggestion: suggestions.length > selectedIndex ? suggestions[selectedIndex] : null
+    readonly property var suggestion: selectedIndex >= 0 && selectedIndex < suggestions.length ? suggestions[selectedIndex] : null
+    property var submitted: null
+    property var pressedSuggestion: null
+    property bool invalidatedPress: false
+    property bool requestHidden: false
+    readonly property bool saving: submitted !== null
+    readonly property bool canApply: visible && enabled && !reader.running && !saving
+        && theme.settingsWritable !== false && theme.optionsSaving !== true
+        && !!suggestion && (!coverRequest || !coverStale)
+    function samePair(a, b) {
+        return !!a && !!b && a.accent === b.accent && a.tint === b.tint;
+    }
+    function matchesSaved(pair, snapshot) {
+        return !!pair && !!snapshot && snapshot.colorMode === "custom"
+            && String(snapshot.customAccent).toUpperCase() === pair.accent
+            && String(snapshot.customTint).toUpperCase() === pair.tint;
+    }
+    onSuggestionChanged: if (pressedSuggestion && !samePair(pressedSuggestion, suggestion)) invalidatedPress = true
+    onVisibleChanged: if (!visible) {
+        if (reader.running) requestHidden = true;
+        if (pressedSuggestion) invalidatedPress = true;
+    }
+    function finishApply(ok) {
+        if (!submitted) return;
+        submitted = null;
+        message = ok ? "추천 색을 저장했습니다." : "추천 색을 저장하지 못했습니다. 다시 시도하세요.";
+    }
+    Connections {
+        target: picker.theme
+        ignoreUnknownSignals: true
+        function onOptionsSaved(snapshot) {
+            if (!picker.submitted) return;
+            if (picker.matchesSaved(picker.submitted, snapshot)) picker.finishApply(true);
+            else if (picker.theme.optionsSaving !== true) picker.finishApply(false);
+        }
+        function onOptionsSaveFailed() {
+            if (picker.submitted) picker.finishApply(false);
+        }
+    }
     property bool coverRequest: false
     property bool coverStale: false
     property string requestedArtwork: ""
@@ -31,17 +64,23 @@ ColumnLayout {
     onArtworkChanged: invalidateCover()
     onLocalArtworkChanged: invalidateCover()
     function applySuggestion() {
-        if (!suggestion || (coverRequest && coverStale)) return false;
-        if (!theme.setOptions({colorMode: "custom", customAccent: suggestion.accent,
-                customTint: suggestion.tint})) {
-            message = "색을 저장하지 못했습니다. 설정 상태를 확인하세요.";
+        if (!canApply) return false;
+        const pair = {accent: suggestion.accent, tint: suggestion.tint};
+        submitted = pair;
+        message = "추천 색 저장 중…";
+        if (!theme.setOptions({colorMode: "custom", customAccent: pair.accent,
+                customTint: pair.tint})) {
+            finishApply(false);
             return false;
         }
-        message = "색상 변경을 요청했습니다.";
+        // An identical choice may be accepted without an asynchronous signal.
+        if (submitted && theme.optionsSaving !== true)
+            finishApply(matchesSaved(pair, theme));
         return true;
     }
     function request(cover) {
-        if (reader.running || (cover && !localArtwork)) return;
+        if (!visible || !enabled || reader.running || saving || (cover && !localArtwork)) return;
+        requestHidden = false;
         suggestions = [];
         selectedIndex = 0;
         coverRequest = cover;
@@ -57,6 +96,11 @@ ColumnLayout {
         objectName: "paletteReader"
         timeoutMs: 110000
         onFinished: result => {
+            if (picker.requestHidden) {
+                picker.suggestions = [];
+                picker.message = "화면을 벗어나 색 추천을 취소했습니다. 다시 추천받으세요.";
+                return;
+            }
             if (picker.coverRequest && (picker.coverStale || !picker.localArtwork || picker.artwork !== picker.requestedArtwork)) {
                 picker.coverStale = true;
                 picker.suggestions = [];
@@ -73,27 +117,29 @@ ColumnLayout {
         theme: picker.theme
         Layout.fillWidth: true
         text: "사진에서 색 추천"
-        enabled: !reader.running
+        enabled: !reader.running && !picker.saving
         onClicked: picker.request(false)
     }
     TouchButton {
         theme: picker.theme
         Layout.fillWidth: true
         visible: picker.localArtwork
-        enabled: !reader.running
+        enabled: !reader.running && !picker.saving
         text: "앨범 표지에서 색 추천"
         onClicked: picker.request(true)
     }
     ToolLabel {
         theme: picker.theme
         Layout.fillWidth: true
+        objectName: "paletteSaveStatus"
         text: picker.message
         visible: text !== ""
+        Accessible.role: Accessible.StaticText
         wrapMode: Text.Wrap
     }
     // Moves the choice by one with the arrow keys and keeps focus on it, like a radio group.
     function moveSelection(step) {
-        if (suggestions.length < 2) return false;
+        if (!visible || !enabled || saving || reader.running || suggestions.length < 2) return false;
         selectedIndex = Math.max(0, Math.min(suggestions.length - 1, selectedIndex + step));
         const chip = suggestionChips.itemAt(selectedIndex);
         if (chip) chip.forceActiveFocus(Qt.TabFocusReason);
@@ -117,11 +163,12 @@ ColumnLayout {
                 // The check mark keeps the choice readable without telling colours apart.
                 text: (accent ? "✓ " : "") + "추천 " + (index + 1)
                 label: "추천 " + (index + 1) + ", 강조색 " + modelData.accent + ", 바탕색 " + modelData.tint
+                enabled: !picker.saving && !reader.running
                 accent: picker.selectedIndex === index
                 Accessible.role: Accessible.RadioButton
                 Accessible.checkable: true
                 Accessible.checked: accent
-                onClicked: picker.selectedIndex = index
+                onClicked: if (enabled && visible && picker.samePair(picker.suggestions[index], modelData)) picker.selectedIndex = index
                 Keys.onLeftPressed: event => { event.accepted = picker.moveSelection(LayoutMirroring.enabled ? 1 : -1); }
                 Keys.onRightPressed: event => { event.accepted = picker.moveSelection(LayoutMirroring.enabled ? -1 : 1); }
                 Keys.onUpPressed: event => { event.accepted = picker.moveSelection(-1); }
@@ -136,10 +183,6 @@ ColumnLayout {
             objectName: "paletteAccentSwatch"
             width: 30; height: 30; radius: 10
             color: picker.suggestion ? picker.suggestion.accent : "transparent"
-            Behavior on color {
-                enabled: picker.visible && swatchMotion.fade
-                ColorAnimation { duration: swatchMotion.duration("fade") }
-            }
             border.color: picker.theme.stroke
             Accessible.role: Accessible.Graphic
             Accessible.name: picker.suggestion ? "강조색 " + picker.suggestion.accent : ""
@@ -148,10 +191,6 @@ ColumnLayout {
             objectName: "paletteTintSwatch"
             width: 30; height: 30; radius: 10
             color: picker.suggestion ? picker.suggestion.tint : "transparent"
-            Behavior on color {
-                enabled: picker.visible && swatchMotion.fade
-                ColorAnimation { duration: swatchMotion.duration("fade") }
-            }
             border.color: picker.theme.stroke
             Accessible.role: Accessible.Graphic
             Accessible.name: picker.suggestion ? "바탕색 " + picker.suggestion.tint : ""
@@ -159,9 +198,21 @@ ColumnLayout {
         TouchButton {
             theme: picker.theme
             Layout.fillWidth: true
-            enabled: !!picker.suggestion
-            text: "추천 색 적용"
-            onClicked: picker.applySuggestion()
+            objectName: "paletteApply"
+            enabled: picker.canApply
+            text: picker.saving ? "추천 색 저장 중…" : "추천 색 적용"
+            onPressed: {
+                picker.pressedSuggestion = picker.suggestion;
+                picker.invalidatedPress = !picker.canApply;
+            }
+            onCanceled: { picker.pressedSuggestion = null; picker.invalidatedPress = false; }
+            onClicked: {
+                const valid = !picker.invalidatedPress
+                    && (!picker.pressedSuggestion || picker.samePair(picker.pressedSuggestion, picker.suggestion));
+                picker.pressedSuggestion = null;
+                picker.invalidatedPress = false;
+                if (valid) picker.applySuggestion();
+            }
         }
     }
 }

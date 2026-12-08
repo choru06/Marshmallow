@@ -23,6 +23,10 @@ Item {
         }
     }
     Component {
+        id: palettePickerComponent
+        Shell.PalettePicker { theme: config; width: 340; x: 20; y: 20; z: 100 }
+    }
+    Component {
         id: specimenComponent
         Shell.MaterialSurface {
             theme: config
@@ -81,6 +85,39 @@ Item {
             control.forceActiveFocus(Qt.TabFocusReason);
             wait(20);
             return control;
+        }
+        function test_palette_exact_swatch_and_save_transaction() {
+            const picker = createTemporaryObject(palettePickerComponent, root);
+            verify(picker !== null);
+            picker.suggestions = [{accent:"#226688", tint:"#DDB0EA"}, {accent:"#934358", tint:"#F5CEDB"}];
+            const apply = findChild(picker, "paletteApply");
+            const swatch = findChild(picker, "paletteAccentSwatch");
+            verify(apply.enabled);
+            picker.selectedIndex = 1;
+            compare(String(swatch.color).toUpperCase(), "#934358");
+            picker.selectedIndex = 0;
+            compare(String(swatch.color).toUpperCase(), "#226688");
+            apply.pressed();
+            picker.selectedIndex = 1;
+            apply.clicked();
+            compare(store.writeCount, 0, "a changed candidate invalidates the held action");
+            picker.selectedIndex = 0;
+            verify(picker.applySuggestion());
+            verify(picker.saving);
+            verify(!apply.enabled);
+            compare(picker.message, "추천 색 저장 중…");
+            verify(!picker.applySuggestion());
+            store.failSave();
+            tryCompare(picker, "saving", false);
+            verify(picker.message.includes("저장하지 못했습니다"));
+            verify(picker.applySuggestion());
+            flush();
+            tryCompare(picker, "saving", false);
+            compare(picker.message, "추천 색을 저장했습니다.");
+            compare(config.customAccent, "#226688");
+            compare(config.customTint, "#DDB0EA");
+            picker.visible = false;
+            verify(!picker.applySuggestion());
         }
         function test_save_status_and_text_scale() {
             const chip = findChild(appearance, "saveStatusChip");
