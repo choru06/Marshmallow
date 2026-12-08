@@ -5,6 +5,7 @@ import QtQuick.Layouts
 import "NotificationPolicy.js" as Policy
 import "ListSync.js" as ListSync
 import "MascotExpression.js" as Expression
+import "NotificationPresentation.js" as Presentation
 
 // Everything that has arrived and was not dismissed, newest first.
 Item {
@@ -452,6 +453,11 @@ Item {
                 id: emptyLayer
                 objectName: "notificationEmptyLayer"
                 anchors.fill: parent
+                readonly property bool hintFits: emptyHint.text !== "" && height >= emptyMessage.implicitHeight + emptyHint.implicitHeight + 14
+                readonly property real hintBand: hintFits ? emptyHint.implicitHeight + 6 : 0
+                readonly property real blockHeight: emptyMessage.implicitHeight + hintBand
+                    + (resting.visible ? resting.height + 12 : 0)
+                readonly property real blockTop: Math.max(0, (height - blockHeight) / 2)
                 visible: emptyPose.shown || emptyPose.running
                 opacity: emptyPose.fadeAmount
                 transformOrigin: Item.Center
@@ -460,25 +466,27 @@ Item {
                 Mascot {
                     id: resting
                     objectName: "notificationEmptyMascot"
-                    visible: !page.searchOpen || list.height >= height + 48
+                    visible: (!page.searchOpen || list.height >= height + 48)
+                        && parent.height >= height + 12 + emptyMessage.implicitHeight + parent.hintBand
                     presentationActive: emptyPose.shown
                     anchors.horizontalCenter: parent.horizontalCenter
-                    y: Math.max(0, parent.height / 2 - height - 8)
+                    y: parent.blockTop
                     theme: page.theme
                     mood: Expression.notificationMood(page.searchOpen && Policy.searchTerms(searchField.text).length > 0,
                         page.unreadOnly, page.selectedMuted,
                         page.selectedApp ? page.history.apps[page.selectedApp] || 0 : page.history.entries.length)
                 }
                 Text {
+                    id: emptyMessage
                     anchors.horizontalCenter: parent.horizontalCenter
-                    anchors.top: resting.visible ? resting.bottom : parent.top
-                    anchors.topMargin: 12
+                    y: parent.blockTop + (resting.visible ? resting.height + 12 : 0)
                     width: Math.max(0, parent.width - 16)
                     horizontalAlignment: Text.AlignHCenter
                     wrapMode: Text.Wrap
                     objectName: "notificationEmptyMessage"
                     Accessible.ignored: !emptyPose.shown
-                    text: page.searchOpen && Policy.searchTerms(searchField.text).length
+                    text: page.searchOpen && searchField.inputMethodComposing ? "검색어를 입력하는 중입니다."
+                        : page.searchOpen && Policy.searchTerms(searchField.text).length
                         ? "검색 결과가 없습니다."
                         : page.unreadOnly ? "읽지 않은 알림이 없습니다." : page.selectedMuted
                         ? "팝업을 끈 앱입니다. 새 알림은 이력에 남습니다." : "새 알림이 없습니다."
@@ -486,6 +494,25 @@ Item {
                     font.family: page.theme.fontFamily
                     font.variableAxes: page.theme.fontAxes(Font.Normal)
                     font.pixelSize: page.theme.typeScale.body
+                }
+                Text {
+                    id: emptyHint
+                    objectName: "notificationEmptyHint"
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    y: emptyMessage.y + emptyMessage.height + 6
+                    width: emptyMessage.width
+                    visible: parent.hintFits
+                    text: Presentation.emptyHint(page.searchOpen && Policy.searchTerms(searchField.text).length > 0,
+                        page.searchOpen && searchField.inputMethodComposing, page.unreadOnly,
+                        page.selectedApp !== "", page.selectedMuted, page.searchOpen)
+                    textFormat: Text.PlainText
+                    wrapMode: Text.Wrap
+                    horizontalAlignment: Text.AlignHCenter
+                    font.family: page.theme.fontFamily
+                    font.variableAxes: page.theme.fontAxes(Font.Normal)
+                    font.pixelSize: page.theme.typeScale.caption
+                    color: page.theme.secondary
+                    Accessible.ignored: !visible || !emptyPose.shown
                 }
             }
         }

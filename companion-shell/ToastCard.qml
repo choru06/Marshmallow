@@ -6,6 +6,7 @@ import Quickshell
 import Quickshell.Services.Notifications
 import "icons/Fluent.js" as Fluent
 import "NotificationPolicy.js" as Policy
+import "NotificationPresentation.js" as Presentation
 import "motion.js" as Motion
 
 // The hit area stays still while the painted card follows the finger.
@@ -20,10 +21,11 @@ FocusScope {
     property bool historyReadEnabled: false
     // Keep the same delivery identity used for bulk acknowledgement. Never
     // mark a replacement or a recycled notification ID from an older press.
-    readonly property var historyReadTarget: historyReadEnabled && !floating && note
-        && center && typeof center.markRead === "function" && center.readOrder != null
-        && center.list && center.list.includes(note)
-        && Policy.isUnread(note, center.arrivalOrder, center.readOrder)
+    readonly property string historyReadState: historyReadEnabled && !floating && center
+        ? Presentation.deliveryState(note, center.arrivalOrder, center.readOrder,
+            !!center.list && center.list.includes(note)) : "unknown"
+    readonly property var historyReadTarget: historyReadState === "unread"
+        && typeof center.markRead === "function"
         ? Policy.clearTargets([{key: Policy.noteKey(note), app: note.appName || "", note: note}],
                               "", center.arrivalOrder)[0] : null
     function markHistoryRead(target) {
@@ -37,9 +39,14 @@ FocusScope {
     }
     readonly property string copyableText: historyCopyEnabled && !floating ? Policy.copyText(note) : ""
     property bool copied: false
-    onCopyableTextChanged: copied = false
+    function resetCopyFeedback() {
+        copied = false;
+        if (copyFeedback) copyFeedback.stop();
+    }
+    onCopyableTextChanged: resetCopyFeedback()
+    onVisibleChanged: if (!visible) resetCopyFeedback()
     function copyContents() {
-        if (!historyCopyEnabled || floating || !copyableText || dismissing || activationBlocked || swipe.active
+        if (!visible || !historyCopyEnabled || floating || !copyableText || dismissing || activationBlocked || swipe.active
                 || !center || !center.list || !center.list.includes(note)) return false;
         Quickshell.clipboardText = copyableText;
         copied = true;
@@ -57,7 +64,10 @@ FocusScope {
     // the same object and the stack deliberately keeps its delegate.
     readonly property double presentationRevision: center && center.arrivalOrder && note
         ? Number(center.arrivalOrder[note.id] || 0) : 0
-    onPresentationRevisionChanged: refreshReadingWindow()
+    onPresentationRevisionChanged: {
+        resetCopyFeedback();
+        refreshReadingWindow();
+    }
     // Expansion is a reading affordance, not a gesture or activation.
     // Keep it independent of motion preferences and bound the visible text.
     property bool bodyExpanded: false
@@ -76,7 +86,7 @@ FocusScope {
         else bodyPose.settle();
     }
     onNoteChanged: {
-        copied = false;
+        resetCopyFeedback();
         bodyExpanded = false;
         if (bodyPose) bodyPose.settle();
     }
@@ -338,7 +348,9 @@ FocusScope {
         opacity: card.entranceOpacity * card.dismissalOpacity * (notificationMotion.fade ? (1 - Math.min(0.32, Math.abs(card.dragOffset) / Math.max(1, width) * 0.4)) : 1)
         activeFocusOnTab: true
         Accessible.role: Accessible.Button
-        Accessible.name: [card.note.appName || "", card.when, card.center.clean(card.note.summary), card.center.clean(card.note.body)].filter(Boolean).join(". ")
+        Accessible.name: [card.critical ? "중요 알림" : "",
+            card.historyReadState === "read" ? "읽은 알림" : "",
+            card.note.appName || "", card.when, card.center.clean(card.note.summary), card.center.clean(card.note.body)].filter(Boolean).join(". ")
         Accessible.description: card.keepsInHistory ? "옆으로 밀어 보관하거나 닫기 버튼 또는 Delete 키로 지울 수 있습니다."
             : card.floating ? "옆으로 밀거나 닫기 버튼 또는 Delete 키로 닫을 수 있습니다." : "옆으로 밀거나 닫기 버튼 또는 Delete 키로 지울 수 있습니다."
         Accessible.onPressAction: card.activate()
@@ -427,6 +439,42 @@ FocusScope {
                         tone: card.theme.berry
                         source: Fluent.urlFor("notifications")
                     }
+                    // A fixed-slot sugar seal: filled for a new delivery,
+                    // outlined and checked only after observed acknowledgement.
+                    Rectangle {
+                        id: readSeal
+                        objectName: "notificationReadSeal"
+                        readonly property bool acknowledged: card.historyReadState === "read"
+                        visible: card.historyReadState !== "unknown"
+                        anchors.right: parent.right
+                        anchors.bottom: parent.bottom
+                        anchors.margins: 1
+                        width: 16
+                        height: 16
+                        radius: 8
+                        color: acknowledged ? card.theme.paper : card.theme.berry
+                        border.width: 1
+                        border.color: acknowledged ? card.theme.berry : card.theme.paper
+                        antialiasing: true
+                        Accessible.ignored: true
+                        Rectangle {
+                            anchors.centerIn: parent
+                            width: 5
+                            height: width
+                            radius: width / 2
+                            color: card.theme.paper
+                            visible: !readSeal.acknowledged
+                        }
+                        Text {
+                            anchors.centerIn: parent
+                            text: "✓"
+                            font.family: card.theme.fontFamily
+                            font.pixelSize: 11
+                            font.weight: Font.Bold
+                            color: card.theme.berry
+                            visible: readSeal.acknowledged
+                        }
+                    }
                 }
                 ColumnLayout {
                     Layout.fillWidth: true
@@ -434,7 +482,8 @@ FocusScope {
                     Text {
                         Layout.fillWidth: true
                         visible: text !== ""
-                        text: [card.note.appName || "", card.when].filter(Boolean).join(" · ")
+                        objectName: "notificationHeaderMeta"
+                        text: [card.critical ? "중요" : "", card.note.appName || "", card.when].filter(Boolean).join(" · ")
                         textFormat: Text.PlainText
                         elide: Text.ElideRight
                         font.family: card.theme.fontFamily
@@ -531,6 +580,7 @@ FocusScope {
                 plain: true
                 baseHeight: 48
                 symbol: "edit-copy"
+                accent: card.copied
                 text: card.copied ? "복사했습니다" : "내용 복사"
                 label: card.copied ? "알림 내용을 복사했습니다" : "알림 제목과 전체 본문 복사"
                 onClicked: card.copyContents()
