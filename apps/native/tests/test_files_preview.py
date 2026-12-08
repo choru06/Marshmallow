@@ -2,6 +2,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from apps.native.files_preview import TEXT_LIMIT, IMAGE_LIMIT, file_identity, preview_kind, read_preview
 
@@ -62,6 +63,72 @@ class PreviewTests(unittest.TestCase):
             read_preview(str(path), file_identity(path.stat()))
         self.assertEqual(preview_kind('x.svg'), '')
         self.assertEqual(preview_kind('x.blend'), 'blend')
+
+    def test_large_image_reuses_first_read_buffer(self):
+        path = self.path / 'large.png'
+        with path.open('wb') as file:
+            file.write(b'\x89PNG\r\n\x1a\n')
+            file.truncate(IMAGE_LIMIT)
+        read = os.read
+        observed = []
+
+        def observe(fd, count):
+            data = read(fd, count)
+            observed.append((count, data))
+            return data
+
+        with patch('apps.native.files_preview.os.read', side_effect=observe):
+            result = read_preview(str(path), file_identity(path.stat()))
+        self.assertEqual(len(observed), 1)
+        self.assertEqual(observed[0][0], IMAGE_LIMIT)
+        self.assertIs(result['data'], observed[0][1])
+
+    def test_image_short_reads_continue_in_bounded_chunks(self):
+        contents = b'\xff\xd8\xff' + b'x' * 150000
+        read = os.read
+        calls = []
+
+        def short_read(fd, count):
+            calls.append(count)
+            return read(fd, min(count, 16384))
+
+        with patch('apps.native.files_preview.os.read', side_effect=short_read):
+            result = self.read('short.jpg', contents)
+        self.assertEqual(result['data'], contents)
+        self.assertGreater(len(calls), 2)
+        self.assertEqual(calls[:2], [len(contents), 65536])
+        self.assertTrue(all(count <= 65536 for count in calls[1:]))
+
+    def test_image_mutation_during_single_read_is_rejected(self):
+        path = self.path / 'changed.png'
+        path.write_bytes(b'\x89PNG\r\n\x1a\n' + b'x' * 100000)
+        expected = file_identity(path.stat())
+        read = os.read
+
+        def change(fd, count):
+            result = read(fd, count)
+            with path.open('ab') as target:
+                target.write(b'changed')
+            return result
+
+        with patch('apps.native.files_preview.os.read', side_effect=change):
+            with self.assertRaisesRegex(ValueError, 'file changed'):
+                read_preview(str(path), expected)
+
+    def test_image_cancelled_after_one_bounded_read(self):
+        path = self.path / 'cancelled.jpg'
+        path.write_bytes(b'\xff\xd8\xff' + b'x' * 150000)
+        read = os.read
+        counts = []
+
+        def observe(fd, count):
+            counts.append(count)
+            return read(fd, count)
+
+        with patch('apps.native.files_preview.os.read', side_effect=observe):
+            with self.assertRaisesRegex(ValueError, 'preview cancelled'):
+                read_preview(str(path), file_identity(path.stat()), cancelled=lambda: bool(counts))
+        self.assertEqual(counts, [65536])
 
     def test_text_3d_assets_preview_without_loading_references(self):
         for name, text in (
