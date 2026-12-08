@@ -37,6 +37,7 @@ class CompatHost(AppHost):
         self._discovery = {}
         self._setup = {}
         self._app_diagnostic = {}
+        self._component_wanted = False
         self._vm_info = {}
         self._vm_profiles = {}
         self._vm_plan = None
@@ -239,8 +240,8 @@ class CompatHost(AppHost):
         info = self._app_diagnostic.get("components", {})
         if info.get("status") != "reviewable":
             return False
-        self._app_diagnostic = {key: value for key, value in self._app_diagnostic.items()
-                                if key != "component_plan"}
+        self.clearComponentPlan()
+        self._component_wanted = True
         def prepare():
             fresh = self._store.diagnose(app_id).get("components", {})
             if fresh.get("status") != "reviewable" or fresh.get("prefix_path") != info.get("prefix_path"):
@@ -249,7 +250,10 @@ class CompatHost(AppHost):
             if plan["prefix_path"] != fresh["prefix_path"]:
                 raise CompatError("등록 환경이 변경되었습니다.")
             return {key: plan[key] for key in ("prefix", "backup", "verbs", "argv", "apply_command", "warning")}
-        return self._submit("component-plan", prepare)
+        if not self._submit("component-plan", prepare):
+            self._component_wanted = False
+            return False
+        return True
 
     @Slot(str, str, "QVariantList", result=bool)
     def copyComponentApproval(self, app_id, backup, verbs):
@@ -267,6 +271,7 @@ class CompatHost(AppHost):
 
     @Slot()
     def clearComponentPlan(self):
+        self._component_wanted = False
         if "component_plan" in self._app_diagnostic:
             self._app_diagnostic = {key: value for key, value in self._app_diagnostic.items()
                                     if key != "component_plan"}
@@ -584,8 +589,10 @@ class CompatHost(AppHost):
                 self._app_diagnostic = result
                 self._status = "앱의 준비 조건을 진단했습니다. 실제 실행 여부는 미검증입니다."
             elif self._action == "component-plan":
-                self._app_diagnostic = dict(self._app_diagnostic, component_plan=result)
-                self._status = "구성요소 설치 계획을 확인하세요. 백업 또는 설치는 시작하지 않았습니다."
+                if self._component_wanted:
+                    self._app_diagnostic = dict(self._app_diagnostic, component_plan=result)
+                    self._status = "구성요소 설치 계획을 확인하세요. 백업 또는 설치는 시작하지 않았습니다."
+                self._component_wanted = False
             elif self._action in ("experience-rate", "experience-clear"):
                 self._app_diagnostic = dict(self._app_diagnostic, experience=result)
                 self._status = ("사용자 평가를 저장했습니다." if self._action == "experience-rate"

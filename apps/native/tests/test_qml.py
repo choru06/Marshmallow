@@ -1080,6 +1080,10 @@ class QmlTests(unittest.TestCase):
                 self.assertEqual(result["id"], app["id"])
                 self.assertEqual(result["inspection"]["dependencies"]["status"], "parsed")
                 self.assertIn("dxvk", {row["id"] for row in result["inspection"]["dependencies"]["hints"]})
+                self.assertIn("dxvk", {row["verb"] for row in result["inspection"]["dependencies"]["component_candidates"]})
+                self.assertEqual(result["components"]["status"], "manual-only")
+                self.assertFalse(self.host.previewComponentPlan(app["id"], "saved", ["dxvk"]))
+                self.assertFalse(self.host.copyComponentApproval(app["id"], "saved", ["dxvk"]))
                 self.assertFalse(self.host.plan.get("engine"))
                 self.assertTrue(self.item("compatDiagnosticDialog").property("visible"))
                 self.assertEqual(result["experience"]["runs"], [])
@@ -1109,6 +1113,57 @@ class QmlTests(unittest.TestCase):
                 QTest.qWait(100)
                 spawn.assert_not_called()
                 run.assert_not_called()
+            self.assertFalse(self.warnings, self.warnings)
+
+    def test_compat_component_approval_copies_only_current_selection(self):
+        from unittest.mock import patch
+        from apps.compat.catalog import Catalog
+        from apps.compat.core import make_plan
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            engine = root / "engine"
+            engine.write_bytes(b"fixture")
+            engine.chmod(0o700)
+            prefix = root / "prefix"
+            prefix.mkdir(mode=0o700)
+            target = root / "app.exe"
+            target.write_bytes(b"fixture")
+            store = Catalog(root / "registry",
+                            planner=lambda e, t, p=None: make_plan(e, t, p, lookup=lambda _: str(engine)))
+            app = store.add("Example", "wine", str(target), str(prefix))
+            report = store.diagnose(app["id"])
+            report["components"] = {"status": "reviewable", "prefix": "work", "prefix_path": str(prefix),
+                                    "tools_present": {"wine": True, "wineserver": True, "winetricks": True},
+                                    "components": [{"verb": "dxvk", "label": "DXVK"}], "log": {"status": "absent"}}
+            plan = {"prefix": "work", "prefix_path": str(prefix), "backup": "saved", "verbs": ["dxvk"],
+                    "argv": ["/usr/bin/winetricks", "dxvk"], "apply_command": "approved-command", "warning": "review"}
+            self.load("compat", compat_store=store)
+            def settled():
+                for _ in range(150):
+                    if not self.host.busy:
+                        break
+                    QTest.qWait(20)
+                self.assertFalse(self.host.busy)
+                QTest.qWait(40)
+            settled()
+            with patch.object(store, "diagnose", return_value=report), patch(
+                    "apps.native.compat_host.ComponentManager") as manager, patch(
+                    "apps.compat.core.subprocess.run") as run:
+                manager.return_value.plan.return_value = plan
+                self.click("compatDiagnostic0")
+                settled()
+                self.assertTrue(self.host.previewComponentPlan(app["id"], "saved", ["dxvk"]))
+                settled()
+                manager.return_value.plan.assert_called_once_with("work", "saved", ["dxvk"])
+                self.assertFalse(self.host.copyComponentApproval(app["id"], "other", ["dxvk"]))
+                self.assertFalse(self.host.copyComponentApproval(app["id"], "saved", ["vkd3d"]))
+                self.assertTrue(self.host.copyComponentApproval(app["id"], "saved", ["dxvk"]))
+                self.assertEqual(self.app.clipboard().text(), "approved-command")
+                self.host.clearComponentPlan()
+                self.assertFalse(self.host.copyComponentApproval(app["id"], "saved", ["dxvk"]))
+                run.assert_not_called()
+                QTest.keyClick(self.window, Qt.Key.Key_Escape)
+                QTest.qWait(100)
             self.assertFalse(self.warnings, self.warnings)
 
     def test_compat_app_launcher_opens_plan_without_invocation(self):

@@ -10,6 +10,7 @@ from unittest.mock import Mock, patch
 
 from apps.compat import __main__ as cli, backup, graphics, scopes
 from apps.compat.catalog import Catalog
+from apps.compat.components import ComponentManager
 from apps.compat.core import CompatError
 from apps.compat.prefixes import PrefixManager
 from apps.compat.recipes import WineRecipe
@@ -134,6 +135,41 @@ class CrossFeatureTests(unittest.TestCase):
                 graphics.prefix_inventory("dxvk", "x86_64", str(path), "wow64")
         self.assertEqual(graphics.prefix_inventory("dxvk", "x86_64", str(path), "wow64")
                          ["files"]["dxgi.dll"]["status"], "missing")
+
+    def test_component_transaction_real_backup_and_restore(self):
+        path = self.make_prefix("plain")
+        library = path / "drive_c" / "windows" / "system32" / "example.dll"
+        library.write_bytes(b"before")
+        manager = ComponentManager(self.manager, self.backups,
+                                   resolve=lambda name: {"path": "/usr/bin/" + name, "identity": [name, 1]},
+                                   wait=lambda *a, **k: ("ok", ""), terminal=lambda: True)
+        plan = manager.plan("plain", "saved", ["vcrun2022"])
+        def install(argv, **kwargs):
+            self.assertEqual(argv, plan["argv"])
+            self.assertEqual(kwargs["env"]["WINEPREFIX"], str(path))
+            self.assertTrue((self.base / "backups" / "saved" / "manifest.json").is_file())
+            library.write_bytes(b"after")
+            (path / "winetricks.log").write_text("vcrun2022\n")
+            return Mock(returncode=0)
+        result = manager.apply("plain", "saved", ["vcrun2022"], plan["digest"],
+                               offline=True, runner=install)
+        self.assertEqual(result["returncode"], 0)
+        self.assertEqual(result["log"]["recorded"], ["vcrun2022"])
+        self.assertEqual(library.read_bytes(), b"after")
+        self.backups.restore("saved", "clone")
+        self.assertEqual((self.root / "clone" / library.relative_to(path)).read_bytes(), b"before")
+        self.assertFalse((self.root / "clone" / "winetricks.log").exists())
+
+    def test_component_plan_refuses_cooperative_launch_lock(self):
+        self.make_prefix("plain")
+        manager = ComponentManager(self.manager, self.backups,
+                                   resolve=lambda name: {"path": "/usr/bin/" + name, "identity": [name, 1]},
+                                   wait=lambda *a, **k: ("ok", ""), terminal=lambda: True)
+        with self.manager.open_root() as root_fd, self.manager.open_prefix(root_fd, "plain") as fd:
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            with self.assertRaises(CompatError):
+                manager.plan("plain", "saved", ["dxvk"])
+        self.assertFalse((self.base / "backups").exists())
 
     def test_backup_restores_new_prefix_without_engine_or_registration(self):
         original = self.make_prefix("plain")

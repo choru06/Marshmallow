@@ -15,14 +15,15 @@ ColumnLayout {
     property bool expanded: false
     readonly property bool ready: info.status === "reviewable" && info.tools_present
         && info.tools_present.wine && info.tools_present.wineserver && info.tools_present.winetricks
-    readonly property bool matches: !!plan.apply_command && plan.backup === backupName.text
+    readonly property bool matches: !!backupName && !!plan.apply_command && plan.backup === backupName.text
         && JSON.stringify((plan.verbs || []).slice().sort()) === JSON.stringify(selected.slice().sort())
     function reset() {
         selected = []
         expanded = false
         if (backupName)
             backupName.clear()
-        host.clearComponentPlan()
+        if (host)
+            host.clearComponentPlan()
     }
     onAppIdChanged: reset()
     MallowLabel {
