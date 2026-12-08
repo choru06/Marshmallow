@@ -184,9 +184,16 @@ function transform(text, operation) {
     return result.length <= transformLimit ? result : null;
 }
 function previewText(text) {
-    if (text.length <= 2000) return text;
-    // Do not cut between the two UTF-16 code units of a non-BMP character.
-    const last = text.charCodeAt(1999);
-    const next = text.charCodeAt(2000);
-    return text.slice(0, last >= 0xD800 && last <= 0xDBFF && next >= 0xDC00 && next <= 0xDFFF ? 1999 : 2000);
+    // Bound vertical extent as well as text length, including CRLF and CR.
+    let end = Math.min(text.length, 2000);
+    const breaks = /\r\n|\r|\n/g;
+    let match, count = 0;
+    while ((match = breaks.exec(text)) !== null && match.index < end) {
+        if (++count === 20) { end = Math.min(end, breaks.lastIndex); break; }
+    }
+    // Do not cut between surrogate code units or in the middle of CRLF.
+    const last = text.charCodeAt(end - 1), next = text.charCodeAt(end);
+    if ((last >= 0xD800 && last <= 0xDBFF && next >= 0xDC00 && next <= 0xDFFF)
+            || (last === 13 && next === 10)) end--;
+    return text.slice(0, end);
 }
