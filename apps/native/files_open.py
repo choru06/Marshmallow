@@ -5,7 +5,7 @@ import re
 import stat
 from pathlib import Path
 
-from .files_preview import file_identity, read_exact
+from .files_preview import document_suffix, file_identity, read_exact
 from .files_blend_compressed import validate_compressed_blend
 
 # Opening a document also rejects DEL/C1 controls, unlike text preview.
@@ -31,7 +31,7 @@ def open_candidate(path, mode):
     return (isinstance(path, str) and os.path.isabs(path)
             and UNSAFE_PATH.search(path) is None
             and stat.S_ISREG(mode) and not mode & 0o111
-            and Path(path).suffix.casefold() in OPEN_SUFFIXES)
+            and document_suffix(path) in OPEN_SUFFIXES)
 
 
 def supported_prefix(suffix, data, truncated):

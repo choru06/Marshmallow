@@ -30,8 +30,20 @@ def verify_path_identity(path, expected):
         raise ValueError('file changed')
 
 
+def document_suffix(path):
+    # Directory scans already supply ordinary POSIX path strings. Avoid
+    # constructing a Path just to inspect the last component. Keep pathlib
+    # for dot names, trailing separators and other unusual/pathlike inputs.
+    if type(path) is str:
+        name = path.rpartition('/')[2]
+        if name and name[0] != '.' and name[-1] != '.':
+            dot = name.rfind('.')
+            return name[dot:].casefold() if dot >= 0 else ''
+    return Path(path).suffix.casefold()
+
+
 def preview_kind(path):
-    suffix = Path(path).suffix.casefold()
+    suffix = document_suffix(path)
     if suffix in TEXT_SUFFIXES or suffix == '.glb':
         return 'text'
     if suffix in IMAGE_SUFFIXES:
