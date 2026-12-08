@@ -628,6 +628,7 @@ class QmlTests(unittest.TestCase):
             composite = QImage.fromData(b64decode(self.host.preview["source"].split(",", 1)[1]))
             pixel = composite.pixelColor(3, 1)
             overlay = self.item("filesPreviewChannelImage")
+            backdrop = self.item("filesPreviewBackdrop")
             self.assertFalse(overlay.isVisible())
             self.click("filesPreviewZoomIn")
             for mode, sample in (("r", pixel.red()), ("g", pixel.green()),
@@ -645,6 +646,8 @@ class QmlTests(unittest.TestCase):
                         break
                     QTest.qWait(20)
                 self.assertTrue(overlay.isVisible())
+                self.assertFalse(preview.isVisible())
+                self.assertFalse(backdrop.isVisible())
                 self.assertEqual(preview.property("source"), original_url)
                 self.assertEqual(viewport.property("zoom"), 1.5)
             self.click("filesPreviewChannelMode")
@@ -652,6 +655,8 @@ class QmlTests(unittest.TestCase):
             self.assertNotIn("channelSource", self.host.preview)
             QTest.qWait(30)
             self.assertFalse(overlay.isVisible())
+            self.assertTrue(preview.isVisible())
+            self.assertTrue(backdrop.isVisible())
             self.assertFalse(self.host.requestPreviewChannel("invalid"))
             self.assertTrue(self.host.requestPreviewChannel("a"))
             self.assertFalse(self.host.requestPreviewChannel("b"))
@@ -1121,6 +1126,7 @@ class QmlTests(unittest.TestCase):
             summary = self.item("filesPreviewSummary")
             wait_until(lambda: preview.property("previewReady"))
             self.assertTrue(dialog.property("detailsExpanded"))
+            self.assertEqual(self.item("filesPreviewZoomControls").property("columns"), 4)
             self.assertTrue(status.isVisible())
             self.assertFalse(summary.isVisible())
             source_url = preview.property("source")
@@ -1152,7 +1158,9 @@ class QmlTests(unittest.TestCase):
             QTest.qWait(100)
             self.assertGreaterEqual(viewport.height(), 48)
             self.assertEqual(viewport.property("zoom"), 4)
-            for name in ("filesPreviewDetailsToggle", "filesPreviewPixelFilter"):
+            self.assertIn(self.item("filesPreviewZoomControls").property("columns"), (2, 4))
+            for name in ("filesPreviewDetailsToggle", "filesPreviewPixelFilter",
+                         "filesPreviewZoomOut", "filesPreviewZoomFit", "filesPreviewZoomIn"):
                 item = self.item(name)
                 self.assertGreaterEqual(item.width(), 48)
                 self.assertGreaterEqual(item.height(), 48)
