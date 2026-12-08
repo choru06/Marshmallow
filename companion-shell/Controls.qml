@@ -37,15 +37,6 @@ Item {
         default: return reading.plugged ? qsTr("전원 연결") : qsTr("배터리 사용");
         }
     }
-    function batteryEstimateLabel(reading) {
-        if (!reading || (reading.state !== "charging" && reading.state !== "discharging")) return "";
-        const minutes = reading.minutes;
-        if (!minutes) return "";
-        const hours = Math.floor(minutes / 60), rest = minutes % 60;
-        const duration = hours && rest ? qsTr("%1시간 %2분").arg(hours).arg(rest)
-            : hours ? qsTr("%1시간").arg(hours) : qsTr("%1분").arg(rest);
-        return reading.state === "charging" ? qsTr("완충까지 약 %1").arg(duration) : qsTr("약 %1 사용 가능").arg(duration);
-    }
     // PipeWire's default output, read live so hardware keys and a new output show
     // at once. The polled snapshot is the fallback where PipeWire is unavailable.
     readonly property var liveVolume: stateModel.liveVolume || null
@@ -3526,8 +3517,23 @@ Item {
                             Accessible.role: Accessible.Heading
                         }
                         Text {
+                            id: batteryInfoStatus
                             objectName: "batteryInfoStatus"
                             Layout.fillWidth: true
+                            activeFocusOnTab: false
+                            Accessible.role: Accessible.StaticText
+                            Accessible.name: batteryInfoEstimate.text
+                                ? text + ", " + batteryInfoEstimate.text : text
+                            Rectangle {
+                                objectName: "batteryInfoFocusRing"
+                                anchors.fill: parent
+                                anchors.margins: -2
+                                color: "transparent"
+                                radius: 4
+                                border.width: controls.theme.highContrast ? 3 : 2
+                                border.color: controls.theme.berry
+                                visible: batteryInfoStatus.activeFocus
+                            }
                             text: controls.batteryReading
                                 ? qsTr("%1% · %2").arg(controls.batteryReading.percent).arg(controls.batteryStateLabel(controls.batteryReading)) : ""
                             color: controls.batteryReading?.low ? controls.theme.berry : controls.theme.ink
@@ -3536,9 +3542,10 @@ Item {
                             wrapMode: Text.Wrap
                         }
                         Text {
+                            id: batteryInfoEstimate
                             objectName: "batteryInfoEstimate"
                             Layout.fillWidth: true
-                            text: controls.batteryEstimateLabel(controls.batteryReading)
+                            text: BatteryLogic.estimateLabel(controls.batteryReading)
                             visible: text !== ""
                             color: controls.theme.secondary
                             font.family: controls.theme.fontFamily

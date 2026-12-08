@@ -52,6 +52,7 @@ def runner_command(env):
 
 def prepare_component(suite, work):
     name = suite.stem[4:]
+    imports = QML_TESTS / "stubs"
     shutil.copytree(SHELL, work / "shell")
     # These suites measure Korean wrapping. Use the shipped face rather than
     # the runner's system sans/fallback glyph metrics (no font installation).
@@ -63,6 +64,10 @@ def prepare_component(suite, work):
         fixtures = QML_TESTS / "launcher"
     if fixtures.is_dir():
         shutil.copytree(fixtures, work / "shell", dirs_exist_ok=True)
+    if name == "battery_chip":
+        from battery_chip_fixture import prepare_battery_chip_fixture
+        prepare_battery_chip_fixture(SHELL / "ScreenShell.qml", work / "shell/BatteryChipFixture.qml")
+        imports = prepare_imports(work / "imports")
     if name == "dock":
         from dock_fixture import prepare_dock_fixture
         prepare_dock_fixture(SHELL / "ScreenShell.qml", work / "shell/DockFixture.qml")
@@ -83,7 +88,7 @@ def prepare_component(suite, work):
     (work / "TestPalettes.js").write_text(palettes, encoding="utf-8")
     destination = work / suite.name
     shutil.copy2(suite, destination)
-    return destination, QML_TESTS / "stubs"
+    return destination, imports
 
 
 def virtual_keyboard_available(env):
