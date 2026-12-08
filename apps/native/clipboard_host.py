@@ -156,10 +156,12 @@ class ClipboardHost(AppHost):
                         'history-full': '고정 항목으로 보관 한도에 도달했습니다.'}
             self._message(messages.get(str(error), '클립보드 내용을 가져오지 못했습니다.'))
             return ''
+        if self._live_entry(entry_id) is None:
+            return ''
         self._timer.start()
         self._message('현재 클립보드를 임시 보관했습니다.')
         self.historyChanged.emit()
-        return entry_id
+        return entry_id if self._live_entry(entry_id) is not None else ''
 
     @Slot(str, bool, result=bool)
     def pinClipboard(self, entry_id, enabled):
