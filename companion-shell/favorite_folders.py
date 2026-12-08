@@ -91,6 +91,15 @@ def search_terms(query):
     return literals, extension
 
 
+def _check_scope_path(root, observed):
+    try:
+        current = os.lstat(root)
+        if not stat.S_ISDIR(current.st_mode) or not os.path.samestat(current, observed):
+            raise FolderError('검색 폴더가 변경되었습니다. 다시 검색하세요.')
+    except OSError as error:
+        raise FolderError('검색 폴더가 변경되었습니다. 다시 검색하세요.') from error
+
+
 @contextmanager
 def scope_fd(value):
     root = directory(value)
@@ -100,12 +109,17 @@ def scope_fd(value):
     # follow a symlink introduced between the canonical check and traversal.
     fd = None
     try:
+        observed = root.lstat()
         fd = os.open('/', DIRECTORY_FLAGS)
         for part in root.parts[1:]:
             child = os.open(part, DIRECTORY_FLAGS, dir_fd=fd)
             os.close(fd)
             fd = child
-        yield root, fd, os.fstat(fd).st_dev
+        pinned = os.fstat(fd)
+        if not os.path.samestat(observed, pinned):
+            raise FolderError('검색 폴더가 변경되었습니다. 다시 검색하세요.')
+        _check_scope_path(root, pinned)
+        yield root, fd, pinned.st_dev
     except OSError as error:
         raise FolderError('폴더를 확인하지 못했습니다. 다시 검색하세요.') from error
     finally:
@@ -140,6 +154,8 @@ class FolderScan:
         self.limited = False
         self.skipped = 0
         self.pending = False
+        self.root = value
+        self.root_info = None
         if deadline is None:
             deadline = time.monotonic() + SEARCH_SECONDS
         self._entries = self._scan(value, terms, extension, deadline)
@@ -150,6 +166,12 @@ class FolderScan:
 
     def __exit__(self, *exc):
         self._entries.close()
+
+    def check_root(self):
+        # A result can outlive its iterator (including a budget-limited
+        # scan). Never merge rows from an observed retired root.
+        if self.root_info is not None:
+            _check_scope_path(self.root, self.root_info)
 
     def advance(self):
         # Look ahead to the next entry without inspecting its metadata. Each
@@ -166,6 +188,7 @@ class FolderScan:
             self.limited = True
             return
         with scope_fd(value) as (root, root_fd, device):
+            self.root_info = os.fstat(root_fd)
             # Visit nearby names first, retaining the original identity checks
             # when a queued directory is reopened.
             pending = deque([(root, ())])
@@ -221,7 +244,8 @@ def scan_folder(value, terms, extension, budget):
             if not scan.pending:
                 break
             scan.advance()
-        return scan.matches, scan.limited or scan.pending, scan.skipped
+    scan.check_root()
+    return scan.matches, scan.limited or scan.pending, scan.skipped
 
 
 def search_folder(value, query):
@@ -256,7 +280,7 @@ def search_all(values, query):
     # One shared budget, round-robin among active roots. On a constrained
     # process only, reserve a proportional share for later batches instead
     # of exhausting descriptors while opening all roots at once.
-    best = {}
+    collected = []
     limited, skipped, failed = len(roots) > SEARCH_SCAN, 0, 0
     eligible = roots[:SEARCH_SCAN]
     spent = 0
@@ -310,15 +334,25 @@ def search_all(values, query):
                     continue
                 if scan.pending:
                     active.append(root)
-            for root, scan in scans.items():
-                limited |= scan.limited or scan.pending
-                skipped += scan.skipped
-                for rank, name, path, kind in scan.matches:
-                    # Keep the best actual match and its originating registered root.
-                    # On equal relevance prefer the narrower explicitly saved scope.
-                    candidate = (rank, name, path, kind, -len(root), root)
-                    if path not in best or candidate < best[path]:
-                        best[path] = candidate
+        # All generators in this batch have closed. Retain only their
+        # bounded observations, not descriptors, until all roots are scanned.
+        collected.extend(scans.items())
+    best = {}
+    for root, scan in collected:
+        limited |= scan.limited or scan.pending
+        skipped += scan.skipped
+        try:
+            scan.check_root()
+        except FolderError:
+            failed += 1
+            limited = True
+            continue
+        for rank, name, path, kind in scan.matches:
+            # Keep the best actual match and its originating registered root.
+            # On equal relevance prefer the narrower explicitly saved scope.
+            candidate = (rank, name, path, kind, -len(root), root)
+            if path not in best or candidate < best[path]:
+                best[path] = candidate
     matches = sorted(best.values())
     return {'rows': [{'path': path, 'kind': kind, 'root': root}
                      for _, _, path, kind, _, root in matches[:SEARCH_RESULTS]],
@@ -340,20 +374,40 @@ def resolve_result(value, path, kind):
         if (not parts or len(parts) > SEARCH_DEPTH + 1
                 or any(part.startswith('.') for part in parts)):
             raise FolderError('검색 결과를 다시 선택하세요.')
+        root_info = os.fstat(root_fd)
+        chain = []
         fd = os.dup(root_fd)
         try:
             for part in parts[:-1]:
                 child = os.open(part, DIRECTORY_FLAGS, dir_fd=fd)
                 os.close(fd)
                 fd = child
-                if os.fstat(fd).st_dev != device:
+                info = os.fstat(fd)
+                if info.st_dev != device:
                     raise FolderError('검색 폴더의 파일 시스템이 변경되었습니다.')
+                chain.append((part, info.st_dev, info.st_ino))
             info = os.stat(parts[-1], dir_fd=fd, follow_symlinks=False)
             expected = stat.S_ISDIR if kind == 'folder' else stat.S_ISREG
             if info.st_dev != device or not expected(info.st_mode):
                 raise FolderError('검색 결과가 변경되었습니다. 다시 검색하세요.')
-            folder = target if kind == 'folder' else target.parent
-            return {'uri': folder.as_uri()}
+            # Pin the selected object without opening its contents. Reopen
+            # the root and ancestor chain, as the preview path already does.
+            pinned = os.open(parts[-1], os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
+            try:
+                selected = os.fstat(pinned)
+                if not os.path.samestat(info, selected) or not expected(selected.st_mode):
+                    raise FolderError('검색 결과가 변경되었습니다. 다시 검색하세요.')
+                with scope_fd(value) as (_, current_root, _):
+                    if not os.path.samestat(root_info, os.fstat(current_root)):
+                        raise FolderError('검색 폴더가 변경되었습니다. 다시 검색하세요.')
+                    with search_directory_fd(current_root, chain) as current_parent:
+                        current = os.stat(parts[-1], dir_fd=current_parent, follow_symlinks=False)
+                        if not os.path.samestat(selected, current) or not expected(current.st_mode):
+                            raise FolderError('검색 결과가 변경되었습니다. 다시 검색하세요.')
+                folder = target if kind == 'folder' else target.parent
+                return {'uri': folder.as_uri()}
+            finally:
+                os.close(pinned)
         finally:
             os.close(fd)
 
