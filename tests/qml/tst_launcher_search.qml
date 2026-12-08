@@ -436,7 +436,11 @@ Item {
             tryVerify(() => findChild(launcher,"recentApp-1") !== null);
             launcher.openAppMenu(app("firefox"),findChild(launcher,"recentApp-1"),true);
             tryCompare(menu,"opened",true);
-            action.forceActiveFocus(Qt.TabFocusReason);
+            tryCompare(menu,"currentIndex",1);
+            for (let step = 0; step < menu.count && menu.itemAt(menu.currentIndex) !== action; ++step)
+                keyClick(Qt.Key_Down);
+            verify(menu.itemAt(menu.currentIndex) === action, "keyboard can open the recent history action");
+            verify(action.enabled);
             keyClick(Qt.Key_Return);
             tryCompare(menu,"opened",false);
             tryCompare(colors,"recentApps",["org.kde.kate","org.kde.dolphin"]);
