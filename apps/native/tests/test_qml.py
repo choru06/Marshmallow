@@ -96,6 +96,108 @@ class QmlTests(unittest.TestCase):
         QTest.mouseClick(self.window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, QPoint(round(p.x()), round(p.y())))
         QTest.qWait(30)
 
+    def test_clipboard_manual_capture_filters_and_expiry(self):
+        from PySide6.QtCore import QMimeData
+        from PySide6.QtGui import QImage, QColor
+
+        class FixtureClipboard:
+            def __init__(self):
+                self.mime = QMimeData()
+                self.mime.setText("<b>한글 ABC</b>")
+                self.reads = 0
+                self.written = None
+
+            def mimeData(self):
+                self.reads += 1
+                return self.mime
+
+            def image(self):
+                return self.mime.imageData()
+
+            def setText(self, text):
+                self.written = text
+
+            def setImage(self, image):
+                self.written = image
+
+        clipboard = FixtureClipboard()
+        now = [0]
+        self.load("clipboard", clipboard=clipboard, clipboard_clock=lambda: now[0])
+        self.window.resize(960, 740)
+        QTest.qWait(60)
+        self.assertEqual(clipboard.reads, 0)
+        self.click("clipCapture")
+        self.assertEqual(clipboard.reads, 0)
+        self.click("confirmButton")
+        self.assertEqual(clipboard.reads, 1)
+        self.assertEqual(self.item("clipRows").property("count"), 1)
+        self.assertEqual(self.item("clipTextPreview").property("text"), "<b>한글 ABC</b>")
+        self.click("clipPin")
+        self.click("clipCopy")
+        self.assertEqual(clipboard.written, "<b>한글 ABC</b>")
+        self.click("clipTransform")
+        self.assertEqual(self.item("clipTransformPreview").property("text"), "<b>한글 ABC</b>")
+        self.assertEqual(clipboard.written, "<b>한글 ABC</b>")
+        QTest.keyClick(self.window, Qt.Key.Key_Escape)
+        QTest.qWait(50)
+        self.click("clipTransform")
+        self.click("clipTransformMode")
+        QTest.keyClick(self.window, Qt.Key.Key_End)
+        QTest.keyClick(self.window, Qt.Key.Key_Return)
+        QTest.qWait(50)
+        self.assertEqual(self.item("clipTransformPreview").property("text"), "<b>한글 abc</b>")
+        self.assertEqual(clipboard.written, "<b>한글 ABC</b>")
+        self.click("clipCopyTransform")
+        self.assertEqual(clipboard.written, "<b>한글 abc</b>")
+        self.assertEqual(self.item("clipTextPreview").property("text"), "<b>한글 ABC</b>")
+        self.click("clipConceal")
+        self.assertEqual(self.item("clipTextPreview").property("text"), "")
+        self.assertFalse(self.item("clipSearch").isEnabled())
+        self.assertFalse(self.item("clipCapture").isEnabled())
+        self.assertFalse(self.item("clipCopy").isEnabled())
+        self.assertFalse(self.item("clipTransform").isVisible())
+        self.assertNotIn("ABC", self.item("clipRow0").property("text"))
+        self.click("clipConceal")
+        self.assertEqual(self.item("clipTextPreview").property("text"), "<b>한글 ABC</b>")
+        clipboard.mime = QMimeData()
+        clipboard.mime.setText("secret fixture")
+        clipboard.mime.setData("application/x-kde-passwordManagerHint", b"1")
+        self.click("clipCapture")
+        self.click("confirmButton")
+        self.assertEqual(self.item("clipRows").property("count"), 1)
+        clipboard.mime = QMimeData()
+        image = QImage(16, 12, QImage.Format.Format_ARGB32)
+        image.fill(QColor("red"))
+        clipboard.mime.setImageData(image)
+        self.click("clipCapture")
+        self.click("confirmButton")
+        self.click("clipKind_image")
+        self.assertEqual(self.item("clipRows").property("count"), 1)
+        self.assertTrue(self.item("clipImagePreview").property("source").toString().startswith("data:image/png"))
+        self.assertTrue(self.item("clipImagePreview").property("imageReady"))
+        self.click("clipCopy")
+        self.assertEqual(clipboard.written.size(), image.size())
+        self.assertEqual(clipboard.written.pixelColor(0, 0), QColor("red"))
+        self.click("clipConceal")
+        self.assertFalse(self.item("clipImagePreview").property("imageReady"))
+        self.assertEqual(self.item("clipImagePreview").property("source").toString(), "")
+        self.assertFalse(self.item("clipCopy").property("enabled"))
+        hidden = self.host.clipboardHiddenRows("all", False)
+        self.assertEqual(len(hidden), 2)
+        self.assertTrue(all(set(row) == {"id", "kind", "pinned"} for row in hidden))
+        self.click("clipConceal")
+        self.assertTrue(self.item("clipImagePreview").property("imageReady"))
+        self.window.resize(320, 700)
+        QTest.qWait(80)
+        now[0] = 900
+        QTest.qWait(600)
+        self.assertEqual(self.item("clipRows").property("count"), 0)
+        self.assertEqual(self.window.property("selectedId"), "")
+        self.assertEqual(self.item("clipImagePreview").property("source").toString(), "")
+        self.assertFalse(self.item("clipImagePreview").property("imageReady"))
+        self.assertFalse(self.warnings, self.warnings)
+
+
     def test_reader_subscription_flags_and_narrow(self):
         from apps.native.reader_core import parse_feed
         raw = b'<rss version="2.0"><channel><title>Fixture</title><item><guid>id</guid><title>Article</title><description>&lt;b&gt;Body&lt;/b&gt;</description></item></channel></rss>'

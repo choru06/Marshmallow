@@ -32,6 +32,8 @@ class InstalledNativeTests(unittest.TestCase):
             for relative in ("archive_catalog.py", "archive_fs.py", "archive_host.py", "archive_zip.py",
                              "qml/ArchiveManager.qml"):
                 self.assertTrue((layout.bundle / "apps/native" / relative).is_file(), relative)
+            for relative in ("clipboard_history.py", "clipboard_host.py", "qml/ClipboardManager.qml"):
+                self.assertTrue((layout.bundle / "apps/native" / relative).is_file(), relative)
             self.assertFalse((layout.bundle / "apps/native/tests").exists())
             self.assertTrue((layout.bundle / "apps/compat/core.py").is_file())
             self.assertTrue((layout.bundle / "apps/native/qml/FilesCompatDialog.qml").is_file())
@@ -82,6 +84,11 @@ class InstalledNativeTests(unittest.TestCase):
                 self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
                 self.assertIn("runtime check: ok", check.stdout)
                 self.assertFalse((layout.data / "marshmallow" / data_file).exists())
+            clipboard = subprocess.run([*argv[:-2], "clipboard", "--check-runtime"],
+                                       cwd=layout.bundle, env=env, capture_output=True, text=True, timeout=30)
+            self.assertEqual(clipboard.returncode, 0, clipboard.stdout + clipboard.stderr)
+            self.assertIn("runtime check: ok", clipboard.stdout)
+            self.assertFalse((layout.data / "marshmallow/clipboard").exists())
             for app_name in ("video", "music"):
                 modules = ("PySide6.QtMultimedia",)
                 if app_name == "music":

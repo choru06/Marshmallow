@@ -28,7 +28,7 @@ def _main_locked(argv):
     from .core import FLAVOURS
 
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("app", choices=("calculator", "gallery", "notes", "processes", "files", "compat",
+    parser.add_argument("app", choices=("clipboard", "calculator", "gallery", "notes", "processes", "files", "compat",
                                                 "calendar", "tasks", "video", "music", "reader", "archive"))
     parser.add_argument("--flavour", choices=FLAVOURS)
     modes = parser.add_mutually_exclusive_group()
@@ -50,8 +50,8 @@ def _main_locked(argv):
             from tempfile import TemporaryDirectory
             with TemporaryDirectory(prefix="mallow-native-check-") as tmp:
                 return _run(options, **{options.app + "_path": Path(tmp) / "private/store.sqlite3"})
-        if options.app not in ("processes", "video", "archive"):
-            parser.error("--check-runtime은 작업 관리자, 캘린더, 할 일, 동영상, 음악, 리더, 압축 앱에서 지원합니다.")
+        if options.app not in ("processes", "video", "archive", "clipboard"):
+            parser.error("--check-runtime은 작업 관리자, 캘린더, 할 일, 동영상, 음악, 리더, 압축, 클립보드 앱에서 지원합니다.")
     return _run(options)
 
 
@@ -61,7 +61,7 @@ def _run(options, **app_options):
         from PySide6.QtCore import Qt, QTimer
         from PySide6.QtQuickControls2 import QQuickStyle
         from .host import make_host, create_engine, dispose_native_host
-    except ImportError as error:
+    except (ImportError, OSError) as error:
         print("PySide6 Qt Quick 런타임을 확인하세요: " + str(error), file=sys.stderr)
         return 1
     for module, package in MEDIA_RUNTIME.get(options.app, ()):

@@ -39,6 +39,7 @@ REQUIRED = COMPAT_RUNTIME | frozenset({
     'apps/native/qml/Tasks.qml', 'apps/native/qml/TaskEditor.qml',
     'apps/native/planning_backup.py', 'apps/native/planning_backup_host.py',
     'apps/native/qml/PlanningBackupDialog.qml', 'apps/native/qml/PlanningDateDialog.qml',
+    'apps/native/clipboard_history.py', 'apps/native/clipboard_host.py', 'apps/native/qml/ClipboardManager.qml',
     'apps/native/process_io.py', 'apps/native/qml/ResourceIoPanel.qml',
     'apps/native/process_resources.py', 'apps/native/process_tree.py', 'apps/native/process_gpu.py',
     'apps/native/process_intel.py', 'apps/native/process_nvidia.py', 'apps/native/process_drm.py',
