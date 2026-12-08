@@ -129,10 +129,15 @@ Scope {
     function checkOutputIdentity() {
         if (failedRequest && !requestScreenCurrent(failedRequest, failedScreen))
             failedScreen = null;
-        if ((phase === "waiting" || phase === "settling") && !requestScreenCurrent(activeRequest, activeScreen)) {
+        if (activeRequest && !requestScreenCurrent(activeRequest, activeScreen)) {
+            // Retire the identity even if a helper has already started.
+            // Its result may still describe a saved file, but a failed result
+            // must not revive the old output's retry offer.
             activeScreen = null;
-            rejectPendingCapture("output-changed", "캡처할 화면 연결이 바뀌었습니다. 화면을 다시 선택하세요.");
-            return false;
+            if (phase === "waiting" || phase === "settling") {
+                rejectPendingCapture("output-changed", "캡처할 화면 연결이 바뀌었습니다. 화면을 다시 선택하세요.");
+                return false;
+            }
         }
         return true;
     }
@@ -283,9 +288,20 @@ Scope {
         worker.command = request.mode === "portal" ? ["python3", helper, "capture-portal"]
             : request.standalone ? ["python3", helper, "capture-wayland", request.mode, request.pointer ? "true" : "false", request.output]
             : ["python3", helper, "capture", request.mode, request.pointer ? "true" : "false"];
+        // Phase/command property changes can deliver synchronous signals.
+        // Recheck the exact request and output immediately before starting
+        // the process, not only when entering beginCapture().
+        if (activeRequest !== request || phase !== "capturing") return;
+        if (!requestScreenCurrent(request, activeScreen)) {
+            activeScreen = null;
+            rejectPendingCapture("output-changed", "캡처할 화면 연결이 바뀌었습니다. 화면을 다시 선택하세요.");
+            return;
+        }
         worker.running = true;
-        launchCheck.restart();
-        deadline.restart();
+        if (activeRequest === request && phase === "capturing") {
+            launchCheck.restart();
+            deadline.restart();
+        }
     }
 
     function cancel() {

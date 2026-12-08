@@ -157,6 +157,19 @@ Item {
                 verify(!capture.canRetry("current",delay,false,"DP-1"));
             }
         }
+        function test_output_replaced_during_phase_change_prevents_dispatch() {
+            capture.standaloneMode = true;
+            const replace = () => {
+                if (capture.phase === "capturing") capture.outputScreens = [newScreen, otherScreen];
+            };
+            capture.phaseChanged.connect(replace);
+            try {
+                verify(capture.startForOutput("current",0,false,"DP-1"));
+                tryCompare(capture,"phase","idle");
+                verify(!worker().running);
+                verify(!capture.canRetry("current",0,false,"DP-1"));
+            } finally { capture.phaseChanged.disconnect(replace); }
+        }
         function test_unrelated_output_change_does_not_retarget_capture() {
             capture.standaloneMode = true;
             verify(capture.startForOutput("current",3,false,"DP-1"));

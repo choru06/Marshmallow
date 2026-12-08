@@ -182,3 +182,23 @@ test("dispatch independently rechecks the live output identity",()=>{
     assert.equal(f.state.phase,"idle");
     assert.equal(f.worker.running,false);
 });
+
+test("output disappears after launch and returns before a failure: retry remains retired",()=>{
+    const f=fixture();f.start("current",0,false);f.state.beginCapture();
+    assert.equal(f.worker.running,true);
+    const screen=f.state.outputScreens[0];
+    f.state.outputScreens=[];f.state.checkOutputIdentity();
+    f.state.outputScreens=[screen];f.state.checkOutputIdentity();
+    f.fail();
+    assert.equal(f.state.canRetry("current",0,false,"DP-1"),false);
+});
+test("output replacement during command publication does not start the worker",()=>{
+    const f=fixture();f.start("current",0,false);
+    Object.defineProperty(f.worker,"command",{set(){
+        f.state.outputScreens=[{name:"DP-1"}];
+        f.state.checkOutputIdentity();
+    }});
+    f.state.beginCapture();
+    assert.equal(f.state.phase,"idle");
+    assert.equal(f.worker.running,false);
+});
