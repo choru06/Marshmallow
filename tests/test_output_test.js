@@ -5,7 +5,7 @@ const path = require("node:path");
 const vm = require("node:vm");
 const {test} = require("node:test");
 const logic = vm.runInNewContext(fs.readFileSync(path.join(__dirname,"../companion-shell/OutputTestLogic.js"),"utf8")
-    .replace(/^\.pragma library\s*$/m,"")+"\n({target,stereo,allowedMode})");
+    .replace(/^\.pragma library\s*$/m,"")+"\n({target,stereo,allowedMode,freshResults,recordResult,clearResult})");
 const sink = {ready:true,isSink:true,isStream:false,audio:{muted:false},
     properties:{"media.class":"Audio/Sink","device.api":"alsa","object.serial":"18446744073709551615",
         "audio.position":"[ FL, FR ]","audio.channels":"2"}};
@@ -31,4 +31,23 @@ test("only observed front-left/right stereo permits individual tests",()=>{
     assert.equal(logic.allowedMode("right",true),true);
     assert.equal(logic.allowedMode("both",false),true);
     assert.equal(logic.allowedMode("auto",true),false);
+});
+
+test("only a completed, supported channel may record explicit hearing feedback",()=>{
+    const initial=logic.freshResults();
+    assert.deepEqual(JSON.parse(JSON.stringify(initial)),{left:"untested",right:"untested",both:"untested"});
+    const left=logic.recordResult(initial,"left","heard",true);
+    assert.equal(left.left,"heard");
+    assert.equal(initial.left,"untested");
+    const right=logic.recordResult(left,"right","not-heard",true);
+    assert.equal(right.right,"not-heard");
+    assert.equal(right.left,"heard");
+    assert.equal(logic.recordResult(right,"left","heard",false),right);
+    assert.equal(logic.recordResult(right,"both","invented",true),right);
+    assert.equal(logic.recordResult(right,"__proto__","heard",true),right);
+    const retry=logic.clearResult(right,"left",true);
+    assert.equal(retry.left,"untested");
+    assert.equal(retry.right,"not-heard");
+    assert.equal(logic.clearResult(retry,"right",false),retry);
+    assert.equal(logic.recordResult(retry,"both","heard",false).both,"heard");
 });

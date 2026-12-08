@@ -212,18 +212,24 @@ function recoverApps(index, query, category) {
 
 // Match a contiguous Korean name fragment with complete syllables and leading
 // consonants mixed together. A consonant stands for exactly one syllable.
-function mixedNameTier(name, query) {
-    for (let start = 0; start <= name.length - query.length; start++) {
-        let at = 0;
-        for (; at < query.length; at++) {
-            const character = query[at];
-            const initial = character >= "\u1100" && character <= "\u1112";
-            if (initial ? initials(name[start + at]) !== character : name[start + at] !== character) break;
-        }
-        if (at === query.length)
-            return start === 0 ? (name.length === query.length ? 0 : 1) : 2;
+// Compile each leading consonant into its contiguous 588-syllable range.
+// Every token still consumes exactly one UTF-16 code unit, as before.
+function mixedNamePattern(query) {
+    let pattern = "";
+    for (let at = 0; at < query.length; at++) {
+        const character = query[at];
+        const code = query.charCodeAt(at);
+        if (code >= LEADING_FIRST && code < LEADING_FIRST + LEADING_KEYS.length) {
+            const first = HANGUL_FIRST + (code - LEADING_FIRST) * 588;
+            pattern += "[" + character + String.fromCharCode(first) + "-" + String.fromCharCode(first + 587) + "]";
+        } else pattern += character.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     }
-    return -1;
+    return new RegExp(pattern);
+}
+
+function mixedNameTier(name, query, pattern = mixedNamePattern(query)) {
+    const start = name.search(pattern);
+    return start < 0 ? -1 : start === 0 ? (name.length === query.length ? 0 : 1) : 2;
 }
 
 // Recover only from displayed app names, never keywords, IDs, arbitrary paths
@@ -234,12 +240,13 @@ function recoverNameForms(index, query, category) {
             || !/^[a-z0-9가-힣\u1100-\u1112]+$/.test(compact) || !/[a-z가-힣]/.test(compact))
         return [];
     const mixed = /^[가-힣\u1100-\u1112]+$/.test(compact) && /[\u1100-\u1112]/.test(compact);
+    const pattern = mixed ? mixedNamePattern(compact) : null;
     const groups = [[], [], []];
     const acronymQuery = /^[a-z]{3,8}$/.test(query);
     for (const record of index) {
         if (category && !record.categories.includes(category)) continue;
         let tier = -1;
-        if (mixed) tier = mixedNameTier(record.compactName, compact);
+        if (mixed) tier = mixedNameTier(record.compactName, compact, pattern);
         else if (record.compactName === compact) tier = 0;
         else if (record.compactName.startsWith(compact)) tier = 1;
         else if (acronymQuery && record.acronym === query) tier = 2;

@@ -951,7 +951,8 @@ Item {
                 [{enabled: true, name: "", state: "connecting"}, "연결 중…", true],
                 [{enabled: true, name: "우리 집", state: "connected", connectivity: "full"}, "연결됨 · 우리 집", true],
                 [{enabled: true, name: "우리 집", state: "connected"}, "연결됨 · 우리 집", true],
-                [{enabled: true, name: "카페", state: "connected", connectivity: "limited"}, "인터넷 없음", true],
+                [{enabled: true, name: "카페", state: "connected", connectivity: "portal"}, "로그인 필요", true],
+                [{enabled: true, name: "카페", state: "connected", connectivity: "limited"}, "인터넷 연결 제한", true],
                 [{enabled: true, name: "카페", state: "connected", connectivity: "none"}, "인터넷 없음", true],
                 [{enabled: true, name: "", state: "disconnected"}, "켜짐 · 연결 안 됨", true],
                 [{enabled: false, name: "", state: "blocked"}, "비행기 모드·하드웨어 스위치로 꺼짐", false],
@@ -967,6 +968,26 @@ Item {
                 compare(tile.on, on, JSON.stringify(wifi));
                 compare(tile.Accessible.checked, on);
             }
+        }
+        function test_wifi_connectivity_help_keeps_radio_on_and_clears_after_recovery() {
+            for (const connectivity of ["portal", "limited", "none"]) {
+                scene.device = {wifi: {enabled:true, name:"Cafe", state:"connected", connectivity:connectivity},
+                    wifiList:[{name:"Cafe",active:true}]};
+                const tile = button("wifiToggle");
+                const drawer = findChild(controls,"radioDrawer");
+                tile.forceActiveFocus(Qt.TabFocusReason);
+                keyClick(Qt.Key_Return);
+                tryVerify(() => drawer.expanded);
+                compare(scene.actions[scene.actions.length-1],{action:"wifi-list",value:""});
+                const guidance = findChild(controls,"wifiConnectivityGuidance");
+                verify(guidance.visible && guidance.text !== "");
+                verify(findChild(controls,"wifiDrawerTurnOff").visible);
+                scene.device = {wifi:{enabled:true,name:"Cafe",state:"connected",connectivity:"full"},
+                    wifiList:[{name:"Cafe",active:true}]};
+                tryVerify(() => !guidance.visible);
+                verify(!findChild(controls,"wifiDrawerTurnOff").visible);
+            }
+            verify(scene.actions.every(action => action.action === "wifi-list"));
         }
         function test_disconnected_wifi_tile_opens_the_network_list() {
             scene.device = {wifi: {enabled: true, name: "", state: "disconnected"},
@@ -2018,7 +2039,7 @@ Item {
             compare(worker.command.slice(-3),["mount-external-storage","sdb1",token]);
             verify(request.running && !mount.enabled);
             const mounted = {rows:[{device:"sdb1",label:"USB",mounted:true,
-                url:"file:///run/media/test/USB",unmountToken:"c".repeat(64)}],truncated:false};
+                url:"file:///run/media/test/USB",openToken:"d".repeat(64),unmountToken:"c".repeat(64)}],truncated:false};
             finishRequest(request,mounted);
             verify(controls.externalStorageMessage.includes("연결을 확인"));
             verify(findChild(controls,"externalStorageOpen-0").visible);
@@ -2145,7 +2166,7 @@ Item {
             compare(findChild(request,"bridgeWorker").command.slice(-1),["external-storage"]);
             verify(!refresh.enabled);
             const value = {rows:[
-                {device:"sdb1",label:"USB <b>fixture</b>",mounted:true,url:"file:///run/media/test/USB"},
+                {device:"sdb1",label:"USB <b>fixture</b>",mounted:true,url:"file:///run/media/test/USB",openToken:"a".repeat(64)},
                 {device:"sdb2",label:"Other",mounted:false,url:""}],truncated:false};
             finishRequest(request,value);
             compare(controls.externalStorage.rows.length,2);
@@ -2156,8 +2177,10 @@ Item {
             verify(refresh.width >= 48 && refresh.height >= 48);
             // Opening goes through the bridge, which re-checks the mount and
             // hands it to the file manager; the shell never opens the URL itself.
+            controls.openExternalStorage(Object.assign({},value.rows[0],{openToken:"b".repeat(64)}));
+            verify(!request.running);
             activate("externalStorageOpen-0");
-            compare(findChild(request,"bridgeWorker").command.slice(-2),["open-external-storage","sdb1"]);
+            compare(findChild(request,"bridgeWorker").command.slice(-3),["open-external-storage","sdb1","a".repeat(64)]);
             verify(!findChild(controls,"externalStorageManager").enabled);
             finishRequest(request,{requested:true});
             compare(controls.externalStorage.rows.length,2);
