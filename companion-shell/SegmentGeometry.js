@@ -18,6 +18,7 @@ function pose(index, count, width, stretch, mirrored) {
     return {x:x,scaleX:sx,scaleY:1/sx};
 }
 function wrap(index,count) {
-    return Number.isSafeInteger(count) && count > 0 && Number.isSafeInteger(index)
-        ? ((index % count) + count) % count : -1;
+    if (!Number.isSafeInteger(count) || count <= 0 || !Number.isSafeInteger(index)) return -1;
+    const remainder = index % count;
+    return remainder < 0 ? remainder + count : remainder || 0;
 }

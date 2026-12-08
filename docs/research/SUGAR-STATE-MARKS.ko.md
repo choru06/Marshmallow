@@ -13,3 +13,6 @@
 
 ## 검증
 기존 SegmentGeometry에 NaN count를 넣으면 비정상 좌표가 나오는 RED 확인. 원격 원본에서 추출한 JS 테스트 본문과 신규 habit 테스트를 V8 호환 assertion으로 실행: 5개, 468,206 assertions. 실제 Node/Qt/Wayland/실기기 결과는 별도 확인 필요. QML 회귀 4개 영역 추가.
+
+## 자체 리뷰 및 증거 수집
+초기 contentItem 생성 전 접근을 방어하고, 매우 큰 안전 정수의 modulo에서 불필요한 덧셈 오버플로를 제거했다. 신규 `tests/render_sugar_state_marks.py`는 실제 생산 QML의 선택·습관 요청/미확정·달력·배터리·고대비 장면을 기준/후보 양쪽에서 기록한다. 실제 클릭 후 선택/저장 의도 값 확인, 전환 MP4와 frameSwapped/입력 dispatch readback P50/P95/P99를 별도 pass로 기록한다. 이 증거는 합성 설정/배터리를 이용한 software offscreen 테스트이며 실행 전 결과를 단정하지 않는다.

@@ -40,4 +40,6 @@ test("invalid or empty inputs never produce a non-finite transform or phantom in
         assert.equal(p.x,0); assert.equal(p.scaleX,1); assert.equal(p.scaleY,1);
     }
     assert.equal(G.wrap(Number.MAX_SAFE_INTEGER+1,3),-1);
+    assert.equal(G.wrap(Number.MAX_SAFE_INTEGER-1,Number.MAX_SAFE_INTEGER),Number.MAX_SAFE_INTEGER-1);
+    assert.equal(G.wrap(-1,Number.MAX_SAFE_INTEGER),Number.MAX_SAFE_INTEGER-1);
 });

@@ -222,7 +222,7 @@ Rectangle {
                     Rectangle {
                         objectName: "segmentSelectionMark_" + option.index
                         visible: option.on && option.width >= 32
-                            && option.height - option.contentItem.implicitHeight >= 16
+                            && !!option.contentItem && option.height - option.contentItem.implicitHeight >= 16
                         anchors.horizontalCenter: parent.horizontalCenter
                         anchors.bottom: parent.bottom
                         anchors.bottomMargin: 7
