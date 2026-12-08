@@ -57,6 +57,25 @@ class BenchmarkTests(unittest.TestCase):
                 benchmark.report("test", roles, first,
                                  {**last, "daemon": {**last["daemon"], "sampledAtNs": bad}}, 5, 100)
 
+    def test_stat_timestamp_brackets_cpu_read_before_pss_and_pid_recheck(self):
+        events = iter(("clock", "stat", "clock", "smaps_rollup", "stat"))
+
+        def read(path):
+            self.assertEqual(path.name, next(events))
+            return stat() if path.name == "stat" else "Pss: 10 kB\n"
+
+        clock_values = iter((100, 120))
+
+        def clock():
+            self.assertEqual(next(events), "clock")
+            return next(clock_values)
+
+        with patch.object(Path, "read_text", read), patch.object(benchmark.time, "monotonic_ns", clock):
+            value = benchmark.sample(123)
+
+        self.assertEqual(value, {"ticks": 105, "started": 123, "pssKiB": 10, "sampledAtNs": 110})
+        self.assertEqual(list(events), [])
+
     def test_typed_arguments(self):
         self.assertEqual(benchmark.role_pid("shell=123"), ("shell", 123))
         for value in ("shell=0", "shell=-1", "shell=abc", "shell;exec=1"):

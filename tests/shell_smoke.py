@@ -25,7 +25,7 @@ PAGES = (("showControls", "controls"), ("showCalendar", "controls"), ("showAppea
          ("showMemo", "memo"), ("showTasks", "tasks"), ("showAppLab", "app-lab"),
          ("showWeather", "weather"), ("showTools", "tools"), ("showCapture", "capture"),
          ("showTips", "tips"), ("showDock", ""))
-# The original and optimized revisions both expose pageState for these routes.
+# Keep the same route set when comparing revisions at either readiness endpoint.
 COMMON_PAGES = (("showApps", "apps"), ("showControls", "controls"),
                 ("showAppearance", "appearance"), ("showMotion", "motion"))
 # Warnings that always mean a QML mistake rather than a missing host service.
@@ -51,14 +51,18 @@ def main(argv=None):
     parser.add_argument("--latency-poll-ms", type=int, default=20,
                         help="poll interval for latency observations (10–1000 ms)")
     parser.add_argument("--latency-common", action="store_true",
-                        help="measure only common routes with the legacy pageState endpoint")
+                        help="measure only common routes")
+    parser.add_argument("--latency-page-load", action="store_true",
+                        help="measure common routes at pageLoadState instead of pageState")
     parser.add_argument("--shell-root", type=Path, default=ROOT,
                         help="checkout containing companion-shell/shell.qml")
     args = parser.parse_args(argv)
     if args.latency_common and not args.latency_report:
         parser.error("--latency-common requires --latency-report")
+    if args.latency_page_load and not args.latency_common:
+        parser.error("--latency-page-load requires --latency-common")
     shell = args.shell_root.resolve() / "companion-shell/shell.qml"
-    endpoint = "pageLoadState" if args.latency_report and not args.latency_common else "pageState"
+    endpoint = "pageLoadState" if args.latency_report and (args.latency_page_load or not args.latency_common) else "pageState"
     pages = COMMON_PAGES if args.latency_common else PAGES
     if not 2 <= args.latency_repeats <= 100:
         parser.error("--latency-repeats must be 2–100")
