@@ -1,7 +1,7 @@
 import QtQuick
 import Quickshell
 import "motion.js" as Motion
-import "design.js" as Design
+import "ShadowLighting.js" as Lighting
 
 // Default: cached raster shadow. Opt-in: scene-graph rounded gradient geometry.
 Item {
@@ -14,11 +14,12 @@ Item {
     property real paddingDepth: depth
     property real strength: theme && typeof theme.shadowStrength === "number" && isFinite(theme.shadowStrength) ? Math.max(0, Math.min(100, theme.shadowStrength)) / 100 : 1
     property bool dark: false
-    readonly property color tone: dark ? "#09060a" : "#51313c"
+    readonly property var lightRgb: Lighting.shadowRgb(theme ? theme.berry : null,
+        dark, !!theme && theme.highContrast === true)
+    readonly property color tone: Qt.rgba(lightRgb[0], lightRgb[1], lightRgb[2], 1)
     readonly property string graphics: theme ? (theme.effectiveGraphicsQuality || theme.graphicsQuality || "balanced") : "balanced"
     // Keep the surrounding layer geometry steady during a press animation.
-    readonly property int padding: Math.ceil((Design.elevation.panel.blur + Design.elevation.panel.y)
-                                             * Math.max(1, Math.min(1.5, paddingDepth) * 2 - 1)) + 1
+    readonly property int padding: Lighting.paddingFor(paddingDepth)
     anchors.fill: parent
     anchors.margins: -padding
     z: -1
@@ -55,27 +56,12 @@ Item {
     // animation. The cached raster stretches throughout the hold, including
     // large geometry/radius changes, then repaints at the final size.
     property bool holdRaster: false
-    readonly property real paintedDepth: Math.round(Math.max(0, Math.min(1.5, depth)) * 20) / 20
+    readonly property real paintedDepth: Math.round(Lighting.bounded(depth, 0, 0, 1.5) * 20) / 20
     // No Canvas or texture upload on the experimental scene-graph path.
     property bool sceneGraphEnabled: !!theme && theme.sceneGraphShadows === true
-    function elevationValues(elevation) {
-        let low, high, t;
-        if (elevation < 0.25) {
-            low = {y: 0, blur: 0, opacity: 0};
-            high = Design.elevation.pressed;
-            t = elevation / 0.25;
-        } else if (elevation < 0.55) {
-            low = Design.elevation.pressed;
-            high = Design.elevation.rest;
-            t = (elevation - 0.25) / 0.30;
-        } else {
-            low = Design.elevation.rest;
-            high = Design.elevation.panel;
-            t = (elevation - 0.55) / 0.45;
-        }
-        return {blur: low.blur + (high.blur - low.blur) * t,
-                offset: low.y + (high.y - low.y) * t,
-                opacity: (low.opacity + (high.opacity - low.opacity) * t) * Math.max(0, Math.min(1, shadow.strength))};
+    function elevationValues(elevation, reservedPadding) {
+        return Lighting.elevationValues(elevation, strength,
+            reservedPadding === undefined ? padding : reservedPadding);
     }
     Loader {
         id: renderer
@@ -209,39 +195,19 @@ Item {
                 if (!visible || bodyWidth <= 0 || bodyHeight <= 0 || elevation === 0 || shadow.strength <= 0) return;
                 // The three elevations share one raster path so a pressed control can
                 // interpolate without a shader or a second copy of its contents.
-                let low, high, t;
-                if (elevation < 0.25) {
-                    low = {y: 0, blur: 0, opacity: 0};
-                    high = Design.elevation.pressed;
-                    t = elevation / 0.25;
-                } else if (elevation < 0.55) {
-                    low = Design.elevation.pressed;
-                    high = Design.elevation.rest;
-                    t = (elevation - 0.25) / 0.30;
-                } else {
-                    low = Design.elevation.rest;
-                    high = Design.elevation.panel;
-                    t = (elevation - 0.55) / 0.45;
-                }
-                const blur = low.blur + (high.blur - low.blur) * t;
-                const offset = low.y + (high.y - low.y) * t;
-                const opacity = (low.opacity + (high.opacity - low.opacity) * t) * Math.max(0, Math.min(1, shadow.strength));
+                const values = shadow.elevationValues(elevation, padding);
                 // Start the penumbra below the top edge so the upper face stays clear.
                 const shade = p.createLinearGradient(0, padding, 0, padding + Math.max(1, bodyHeight));
                 shade.addColorStop(0, Qt.rgba(shadow.tone.r, shadow.tone.g, shadow.tone.b, 0));
                 shade.addColorStop(0.45, Qt.rgba(shadow.tone.r, shadow.tone.g, shadow.tone.b, 0.35));
                 shade.addColorStop(1, shadow.tone);
                 p.fillStyle = shade;
-                // Each step adds part of a Gaussian falloff (sum of the nine weights).
-                const weightSum = 5.6863;
                 for (let layer = 8; layer >= 0; --layer) {
-                    const spread = layer * blur / 8;
-                    const r = Math.max(0, Math.min(raster.rasterRadius, bodyWidth / 2, bodyHeight / 2)) + spread;
-                    p.globalAlpha = 1 - Math.pow(1 - opacity, Math.exp(-layer * layer / 38) / weightSum);
+                    const band = Lighting.bandGeometry(bodyWidth, bodyHeight, raster.rasterRadius,
+                        padding, values, layer);
+                    p.globalAlpha = band.opacity;
                     p.beginPath();
-                    // Keep the upper tangent at or below the top of the surface.
-                    p.roundedRect(padding - spread, padding + Math.max(offset, spread) - spread,
-                                  bodyWidth + 2 * spread, bodyHeight + 2 * spread, r, r);
+                    p.roundedRect(band.x, band.y, band.width, band.height, band.radius, band.radius);
                     p.fill();
                 }
             }
@@ -257,11 +223,10 @@ Item {
             readonly property real bodyWidth: Math.max(0, width - 2 * shadow.padding)
             readonly property real bodyHeight: Math.max(0, height - 2 * shadow.padding)
             // Unquantized depth is cheap on a scene graph; no JavaScript paint.
-            readonly property var values: shadow.elevationValues(Math.max(0, Math.min(1.5, shadow.depth)))
+            readonly property var values: shadow.elevationValues(shadow.depth)
             visible: shadow.graphics !== "simple" && bodyWidth > 0 && bodyHeight > 0 && shadow.depth > 0 && values.opacity > 0
             function alphaAt(y) {
-                const t = Math.max(0, Math.min(1, (y - shadow.padding) / Math.max(1, bodyHeight)));
-                return t <= 0.45 ? 0.35 * t / 0.45 : 0.35 + 0.65 * (t - 0.45) / 0.55;
+                return Lighting.alphaAt(y, shadow.padding, bodyHeight);
             }
             Repeater {
                 model: 9
@@ -270,18 +235,25 @@ Item {
                     required property int index
                     objectName: "shadowGeometryLayer-" + index
                     readonly property int band: 8 - index
-                    readonly property real spread: band * geometry.values.blur / 8
-                    x: shadow.padding - spread
-                    y: shadow.padding + Math.max(geometry.values.offset, spread) - spread
-                    width: geometry.bodyWidth + 2 * spread
-                    height: geometry.bodyHeight + 2 * spread
-                    radius: Math.max(0, Math.min(shadow.cornerRadius, geometry.bodyWidth / 2, geometry.bodyHeight / 2) + spread)
+                    readonly property var pose: Lighting.bandGeometry(geometry.bodyWidth,
+                        geometry.bodyHeight, shadow.cornerRadius, shadow.padding, geometry.values, band)
+                    x: pose.x
+                    y: pose.y
+                    width: pose.width
+                    height: pose.height
+                    radius: pose.radius
                     antialiasing: true
-                    opacity: 1 - Math.pow(1 - geometry.values.opacity, Math.exp(-band * band / 38) / 5.6863)
+                    opacity: pose.opacity
                     function stopAt(y) { return Math.max(0, Math.min(1, (y - layer.y) / Math.max(1, layer.height))); }
                     function shade(alpha) { return Qt.rgba(shadow.tone.r, shadow.tone.g, shadow.tone.b, alpha); }
                     gradient: Gradient {
                         GradientStop { position: 0; color: layer.shade(geometry.alphaAt(layer.y)) }
+                        // Match the raster's transparent upper region even when
+                        // the blurred silhouette extends above the body.
+                        GradientStop {
+                            position: layer.stopAt(shadow.padding)
+                            color: layer.shade(geometry.alphaAt(layer.y))
+                        }
                         GradientStop {
                             position: layer.stopAt(shadow.padding + 0.45 * geometry.bodyHeight)
                             color: layer.shade(Math.max(0.35, geometry.alphaAt(layer.y)))

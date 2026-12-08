@@ -5,7 +5,7 @@
 use std::cell::RefCell;
 
 use smithay::{
-    desktop::{layer_map_for_output, Window, WindowSurfaceType},
+    desktop::{layer_map_for_output, Space, Window, WindowSurfaceType},
     reexports::{
         wayland_protocols::xdg::shell::server::xdg_toplevel,
         wayland_server::{protocol::wl_surface::WlSurface, Resource},
@@ -28,10 +28,12 @@ use crate::{
     state::State,
     wm::{
         focus::{choose_focus, FocusInputs, FocusTarget, Interactivity, LayerCandidate, LayerLevel},
-        geometry::{drag_snap_target, fit_size, keep_reachable, place_new_window, snap_rect, PlacementMemory, SizeLimits, SnapSide},
+        geometry::{drag_snap_target, drag_zone_target, fit_size, floating_anchor_origin, keep_reachable, place_new_window, snap_rect, FloatingAnchor, PlacementMemory, SizeLimits, SnapSide},
         stack::DesktopChange,
     },
 };
+
+pub(crate) mod snap_assist;
 
 /// Compositor-side bookkeeping attached to each window's user data.
 #[derive(Debug, Default)]
@@ -54,7 +56,17 @@ fn with_extra<T>(window: &Window, f: impl FnOnce(&mut WindowExtra) -> T) -> T {
     }
 }
 
-fn title_and_app_id(window: &Window) -> (String, String) {
+/// Geometry for the workspace minimap, without mapping or configuring a
+/// hidden client. Space locations and minimized_at both refer to the window
+/// geometry origin (not the raw wl_surface origin).
+pub(crate) fn overview_window_geometry(space: &Space<Window>, window: &Window) -> Option<Rectangle<i32, Logical>> {
+    let location = space.element_location(window)
+        .or_else(|| with_extra(window, |extra| extra.minimized_at))?;
+    let size = window.geometry().size;
+    (size.w > 0 && size.h > 0).then(|| Rectangle::new(location, size))
+}
+
+pub(crate) fn title_and_app_id(window: &Window) -> (String, String) {
     let Some(toplevel) = window.toplevel() else {
         return Default::default();
     };
@@ -178,6 +190,16 @@ impl State {
 
     pub fn map_window(&mut self, window: Window) {
         self.unmapped.retain(|other| other != &window);
+        let (title, app_id) = title_and_app_id(&window);
+        let parent_workspace = if self.config.app_workspaces.is_empty() {
+            None
+        } else {
+            window.toplevel().and_then(|toplevel| toplevel.parent())
+                .map(|surface| self.window_for_surface(&surface)
+                    .and_then(|parent| self.stack.workspace_of(&parent)))
+        };
+        let active = self.stack.active_workspace();
+        let workspace = self.config.initial_workspace(&app_id, parent_workspace, active);
         let output = self.output_geometry();
         let usable = self.usable_area();
         let location = if has_state(&window, xdg_toplevel::State::Fullscreen) {
@@ -187,22 +209,38 @@ impl State {
         } else {
             let occupied: Vec<_> = self
                 .stack
-                .visible_bottom_to_top()
-                .filter_map(|other| self.space.element_location(other))
+                .non_minimized_in_workspace(workspace)
+                .filter_map(|other| {
+                    if workspace == active {
+                        self.space.element_location(other)
+                    } else {
+                        with_extra(other, |extra| extra.minimized_at)
+                    }
+                })
                 .collect();
             place_new_window(usable, window.geometry().size, &occupied)
         };
-        self.space.map_element(window.clone(), location, false);
         self.stack.push(window.clone());
+        if workspace != active {
+            // Set membership before publishing the foreign handle. Never map
+            // a background window into Space even for a single frame.
+            self.stack.move_to_workspace(&window, workspace);
+            with_extra(&window, |extra| extra.minimized_at = Some(location));
+        } else {
+            self.space.map_element(window.clone(), location, false);
+        }
         self.publish_toplevel(&window);
-        let (title, app_id) = title_and_app_id(&window);
-        debug!(title, app_id, x = location.x, y = location.y, "window mapped");
-        self.sync_space();
-        self.update_focus();
+        debug!(title, app_id, workspace, x = location.x, y = location.y, "window mapped");
+        if workspace == active {
+            self.sync_space();
+        }
+        self.update_focus_after_window_lifecycle();
     }
 
     /// The client removed its buffer; it may map again later.
     pub fn unmap_window(&mut self, window: &Window) {
+        self.clear_snap_assist_for(window);
+        crate::grabs::clear_resize_tracking(window);
         self.clear_drag_snap_for(window);
         if self.is_snapped(window) {
             with_extra(window, |extra| { extra.placement = PlacementMemory::default(); });
@@ -218,17 +256,31 @@ impl State {
             self.unmapped.push(window.clone());
         }
         self.needs_redraw = true;
-        self.update_focus();
+        self.update_focus_after_window_lifecycle();
     }
 
     pub fn remove_window(&mut self, window: &Window) {
+        self.clear_snap_assist_for(window);
+        crate::grabs::clear_resize_tracking(window);
         self.clear_drag_snap_for(window);
         self.space.unmap_elem(window);
         self.stack.remove(window);
         self.unmapped.retain(|other| other != window);
         self.retract_toplevel(window);
         self.needs_redraw = true;
+        self.update_focus_after_window_lifecycle();
+    }
+
+    /// Ordinary map/unmap/destruction changes the logical top window,
+    /// not the modal's ownership of input. A lock or keyboard layer still
+    /// overrides it in update_focus. External activation/workspace changes
+    /// use the original focus path and are not silently accepted.
+    fn update_focus_after_window_lifecycle(&mut self) {
+        let previous = self.overview_editing;
+        self.overview_editing |= self.overview.is_some();
         self.update_focus();
+        self.overview_editing = previous;
+        self.reconcile_overview_windows(None);
     }
 
     fn publish_toplevel(&mut self, window: &Window) {
@@ -251,6 +303,7 @@ impl State {
 
     pub fn refresh_toplevel_info(&mut self, window: &Window) {
         let (title, app_id) = title_and_app_id(window);
+        self.refresh_overview_metadata(window, &title, &app_id);
         with_extra(window, |extra| {
             if let Some(handle) = &extra.foreign {
                 handle.send_title(&title);
@@ -288,6 +341,7 @@ impl State {
 
     /// Hide a window in Space without changing its stack/minimized state.
     fn hide_workspace_window(&mut self, window: &Window) {
+        crate::grabs::clear_resize_tracking(window);
         if let Some(location) = self.space.element_location(window) {
             with_extra(window, |extra| extra.minimized_at = Some(location));
         }
@@ -399,7 +453,11 @@ impl State {
             return;
         }
         debug!(?target, "keyboard focus");
+        let keep_overview = self.overview_editing && self.overview.is_some()
+            && !self.lock.is_locked() && !matches!(&target, Some(FocusTarget::Layer(_) | FocusTarget::Lock(_)));
+        self.clear_snap_assist();
         self.focus = target.clone();
+        if !keep_overview { self.close_overview(); }
         if self.drag_snap.as_ref().is_some_and(|drag| self.focused_window().as_ref() != Some(&drag.window)) {
             self.clear_drag_snap();
         }
@@ -422,8 +480,10 @@ impl State {
         let surface = target.map(|target| match target {
             FocusTarget::Lock(surface) | FocusTarget::Layer(surface) | FocusTarget::Window(surface) => surface,
         });
-        if let Some(keyboard) = self.seat.get_keyboard() {
-            keyboard.set_focus(self, surface, SERIAL_COUNTER.next_serial());
+        if !keep_overview {
+            if let Some(keyboard) = self.seat.get_keyboard() {
+                keyboard.set_focus(self, surface, SERIAL_COUNTER.next_serial());
+            }
         }
     }
 
@@ -431,6 +491,7 @@ impl State {
     pub fn layers_changed(&mut self) {
         let usable = self.usable_area();
         if usable != self.usable_area {
+            self.clear_snap_assist();
             self.usable_area = usable;
             self.refit_windows();
         }
@@ -440,6 +501,8 @@ impl State {
 
     /// The output changed size.
     pub fn output_layout_changed(&mut self) {
+        self.clear_snap_assist();
+        self.close_overview();
         layer_map_for_output(&self.output).arrange();
         if let Some(surface) = &self.lock_surface {
             self.configure_lock_surface(surface);
@@ -528,6 +591,39 @@ impl State {
             && !has_state(window, xdg_toplevel::State::Fullscreen)
     }
 
+    /// Shared eligibility and target calculation for key filtering and execution.
+    /// Never change placement of a fixed, hidden or grabbed window.
+    pub(crate) fn floating_anchor_target(
+        &self,
+        anchor: FloatingAnchor,
+    ) -> Option<(Window, Point<i32, Logical>)> {
+        if !self.can_toggle_desktop() || self.seat.keyboard_shortcuts_inhibited() {
+            return None;
+        }
+        let window = self.focused_window()?;
+        if !self.can_move_floating(&window) {
+            return None;
+        }
+        let origin = floating_anchor_origin(self.usable_area(), window.geometry().size, anchor)?;
+        Some((window, origin))
+    }
+
+    pub(crate) fn place_focused_floating(&mut self, anchor: FloatingAnchor) {
+        let Some((window, origin)) = self.floating_anchor_target(anchor) else {
+            return;
+        };
+        // An outstanding final resize commit must not pull the window back
+        // towards the previous resize origin.
+        crate::grabs::clear_resize_tracking(&window);
+        if self.space.element_location(&window) == Some(origin) {
+            return;
+        }
+        self.clear_drag_snap_for(&window);
+        self.space.map_element(window, origin, false);
+        self.sync_space();
+        self.refresh_workspace_pointer();
+    }
+
     pub fn clear_drag_snap(&mut self) {
         if self.drag_snap.take().is_some() {
             self.needs_redraw = true;
@@ -547,10 +643,23 @@ impl State {
         {
             return None;
         }
-        drag_snap_target(
-            self.output_geometry(), self.usable_area(), drag.start, drag.pointer,
-            window_size_limits(window),
-        )
+        let usable = self.usable_area();
+        let limits = window_size_limits(window);
+        let custom_mode = self.config.drag_snap_zones && !self.config.snap_zones.is_empty()
+            && self.seat.get_keyboard().is_some_and(|keyboard| {
+                let mods = keyboard.modifier_state();
+                mods.shift && !mods.ctrl && !mods.alt && !mods.logo
+            });
+        if custom_mode {
+            // Shift is an explicit mode switch: gaps and incompatible zones
+            // stay floating, never fall back to an unrelated edge snap.
+            if self.seat.keyboard_shortcuts_inhibited() {
+                return None;
+            }
+            return drag_zone_target(usable, drag.start, drag.pointer,
+                self.config.snap_zones.values().copied(), limits);
+        }
+        drag_snap_target(self.output_geometry(), usable, drag.start, drag.pointer, limits)
     }
 
     pub fn snap_preview_rect(&self) -> Option<Rectangle<i32, Logical>> {
@@ -565,12 +674,23 @@ impl State {
     }
 
     pub fn snap_window(&mut self, window: &Window, side: SnapSide) {
-        self.apply_snap(window, side, None);
+        self.snap_window_with_assist(window, side, None);
     }
 
     pub fn snap_window_from_drag(&mut self, window: &Window, side: SnapSide, original: Rectangle<i32, Logical>) {
         if self.can_move_floating(window) && self.focused_window().as_ref() == Some(window) {
-            self.apply_snap(window, side, Some(original));
+            self.snap_window_with_assist(window, side, Some(original));
+        }
+    }
+
+    fn snap_window_with_assist(&mut self, window: &Window, side: SnapSide, original: Option<Rectangle<i32, Logical>>) {
+        self.clear_snap_assist();
+        self.apply_snap(window, side, original);
+        if self.config.auto_snap_assist
+            && with_extra(window, |extra| extra.placement.side()) == Some(side)
+            && self.focused_window().as_ref() == Some(window)
+        {
+            self.next_snap_assist();
         }
     }
 
@@ -646,6 +766,7 @@ impl State {
             toplevel.send_pending_configure();
             return;
         }
+        crate::grabs::clear_resize_tracking(window);
         if maximized {
             self.clear_drag_snap_for(window);
             let usable = self.usable_area();
@@ -680,6 +801,7 @@ impl State {
             toplevel.send_pending_configure();
             return;
         }
+        crate::grabs::clear_resize_tracking(window);
         if fullscreen {
             self.clear_drag_snap_for(window);
             let output = self.output_geometry();
@@ -856,3 +978,6 @@ impl State {
         }
     }
 }
+
+#[cfg(test)]
+mod snap_assist_tests;

@@ -183,9 +183,14 @@ impl<T: Clone + PartialEq> Stack<T> {
 
     /// Visible windows from bottom to top.
     pub fn visible_bottom_to_top(&self) -> impl DoubleEndedIterator<Item = &T> {
+        self.non_minimized_in_workspace(self.active_workspace)
+    }
+
+    /// Windows eligible to be shown in a workspace, even when inactive.
+    pub fn non_minimized_in_workspace(&self, workspace: u8) -> impl DoubleEndedIterator<Item = &T> {
         self.entries
             .iter()
-            .filter(move |entry| entry.workspace == self.active_workspace && !entry.minimized)
+            .filter(move |entry| entry.workspace == workspace && !entry.minimized)
             .map(|entry| &entry.item)
     }
 
@@ -241,6 +246,11 @@ impl<T: Clone + PartialEq> Stack<T> {
         }
     }
 
+    /// Snapshot source for Overview; no lookup per item and no z-order mutation.
+    pub fn overview_entries(&self) -> impl DoubleEndedIterator<Item = (&T, u8, bool)> {
+        self.entries.iter().map(|entry| (&entry.item, entry.workspace, entry.minimized))
+    }
+
     /// All mapped windows with authoritative workspace membership, including minimized ones.
     pub fn all_with_workspace(&self) -> impl Iterator<Item = (&T, u8)> {
         self.entries.iter().map(|entry| (&entry.item, entry.workspace))
@@ -266,6 +276,42 @@ mod tests {
 
     fn visible(stack: &Stack<u32>) -> Vec<u32> {
         stack.visible_bottom_to_top().copied().collect()
+    }
+
+    #[test]
+    fn overview_management_of_hidden_workspace_preserves_active_workspace() {
+        let mut stack = stack_of(&[1, 2, 3]);
+        assert!(stack.move_to_workspace(&2, 5));
+        assert!(stack.minimize(&2));
+        assert!(stack.is_minimized(&2));
+        assert!(stack.restore(&2));
+        assert!(!stack.is_minimized(&2));
+        assert_eq!(stack.workspace_of(&2), Some(5));
+        assert_eq!(stack.active_workspace(), 1);
+        assert_eq!(visible(&stack), vec![1, 3]);
+        assert!(stack.switch_workspace(5));
+        assert_eq!(visible(&stack), vec![2]);
+    }
+
+    #[test]
+    fn overview_move_preserves_minimized_and_does_not_follow() {
+        let mut stack = stack_of(&[1, 2, 3]);
+        assert!(stack.minimize(&2));
+        assert!(stack.move_to_workspace(&2, 5));
+        assert_eq!(stack.active_workspace(), 1);
+        assert!(stack.is_minimized(&2));
+        assert_eq!(stack.workspace_of(&2), Some(5));
+        assert_eq!(visible(&stack), vec![1, 3]);
+        assert!(stack.move_to_workspace(&3, 5));
+        assert_eq!(visible(&stack), vec![1]);
+        assert_eq!(stack.active_workspace(), 1);
+        assert!(!stack.move_to_workspace(&3, 5));
+        assert!(!stack.move_to_workspace(&3, 10));
+        assert!(stack.switch_workspace(5));
+        assert_eq!(visible(&stack), vec![3]);
+        assert_eq!(stack.last_minimized(), Some(&2));
+        assert!(stack.restore(&2));
+        assert_eq!(visible(&stack), vec![3, 2]);
     }
 
     #[test]

@@ -190,6 +190,7 @@ Group {
                     Accessible.role: Accessible.RadioButton
                     Accessible.checkable: true
                     Accessible.checked: accent
+                    enabled: !card.extras.recordingStopping
                     onClicked: card.extras.recordingMinutes = modelData[0]
                 }
             }
@@ -204,7 +205,9 @@ Group {
             objectName: "clipboardRecordingToggle"
             theme: card.theme
             Layout.fillWidth: true
-            text: card.extras.recording ? "기록 멈추고 지우기" : "기록 시작"
+            text: card.extras.recordingStopping ? "기록 종료 중…" : card.extras.recording ? "기록 멈추고 지우기" : "기록 시작"
+            enabled: !card.extras.recordingStopping
+            disabledReason: "이전 클립보드 감시가 끝나면 다시 기록할 수 있습니다."
             // Paper on the card, so the action reads as a button and not as a label.
             filled: false
             accent: card.extras.recordingReady

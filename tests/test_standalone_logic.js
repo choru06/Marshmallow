@@ -890,6 +890,19 @@ test("idle lease eligibility rejects lock, sleep and inactive managed sessions",
     assert.equal(context.idleSessionAllowed(live,false,"unlocked","lock"),false);
 });
 
+
+test("app summary comparison preserves opaque IDs and exact counts", () => {
+    assert.equal(context.sameAppIds(["__proto__", "mail"], ["__proto__", "mail"]), true);
+    assert.equal(context.sameAppIds(["mail", "chat"], ["chat", "mail"]), false);
+    assert.equal(context.sameAppIds(["mail"], []), false);
+    const count = JSON.parse('{"__proto__":1,"constructor":2}');
+    assert.equal(context.sameAppCounts(count, JSON.parse('{"constructor":2,"__proto__":1}')), true);
+    assert.equal(context.sameAppCounts(count, JSON.parse('{"__proto__":2,"constructor":2}')), false);
+    assert.equal(context.sameAppCounts(count, JSON.parse('{"__proto__":1,"toString":2}')), false);
+    assert.equal(context.sameAppCounts(count, {}), false);
+    assert.equal(context.sameAppCounts({mail:1}, Object.create({mail:1})), false);
+});
+
 test("window cycling stops once the local successor is known", () => {
     let reads = 0;
     const rows = Array.from({length: 10000}, (_, i) => ({

@@ -122,6 +122,31 @@ test('sparse edits do not search the entire list once per stationary row', () =>
     }
 });
 
+
+test('contiguous removals use one model call per run and keep surviving identities', () => {
+    const original = Array.from({length: 100}, (_, i) => ({key: String(i)}));
+    const rows = original.slice(), calls = [];
+    const model = {
+        get count() { return rows.length; },
+        get: index => rows[index],
+        remove: (index, count) => { calls.push([index, count]); rows.splice(index, count); },
+        move: (from, to, count) => rows.splice(to, 0, ...rows.splice(from, count)),
+        insert: (index, row) => rows.splice(index, 0, row),
+        setProperty: (index, name, value) => { rows[index][name] = value; }
+    };
+    sync.syncKeyed(model, 'key', ['80', '20', 'new', '21'], {'20': {label: 'updated'}});
+    assert.deepEqual(calls, [[81, 19], [22, 58], [0, 20]]);
+    assert.deepEqual(rows.map(row => row.key), ['80', '20', 'new', '21']);
+    assert.equal(rows[0], original[80]);
+    assert.equal(rows[1], original[20]);
+    assert.equal(rows[3], original[21]);
+    assert.equal(rows[1].label, 'updated');
+    calls.length = 0;
+    sync.syncKeyed(model, 'key', []);
+    assert.deepEqual(calls, [[0, 4]]);
+    assert.equal(rows.length, 0);
+});
+
 test('initial and order-preserving loads need no per-row index search or splice', () => {
     const measured = vm.createContext({});
     vm.runInContext(code.replace(/^\.pragma library\s*/, ''), measured);

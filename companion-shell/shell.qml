@@ -9,6 +9,7 @@ import "weather" as Weather
 import "window-state/WindowStateLogic.js" as WindowLogic
 import "standalone/StandaloneLogic.js" as Standalone
 import "standalone" as StandaloneUi
+import "OutputTestLogic.js" as OutputTest
 
 ShellRoot {
     id: root
@@ -119,11 +120,44 @@ ShellRoot {
     QtObject { id: focusHold; property int count: 0 }
     // The output whose sheet is open; opening a sheet elsewhere closes it.
     QtObject { id: openSheet; property var owner: null }
+    // One optional sound per session, never one per monitor. Keep the
+    // same live hardware-serial contract as the speaker test.
+    QtObject {
+        id: timerEarcon
+        readonly property var volume: volumeChoice.item
+        readonly property string targetSerial: root.standaloneMode && volume && volume.percent > 0
+            ? OutputTest.target(volume.sinkReady, volume.outputNodes, volume.sink, false) : ""
+        readonly property bool allowed: palette.timerCompletionSound === true
+            && palette.editingOptions.timerCompletionSound === true && targetSerial !== ""
+            && palette.editingOptions.doNotDisturb !== true
+        property string playingSerial: ""
+        function play(kind) {
+            if (!allowed || player.running || !["timer", "focus", "break"].includes(kind)) return;
+            playingSerial = targetSerial;
+            player.command = ["python3", "-B", Quickshell.shellPath("speaker_test.py"),
+                playingSerial, "earcon", kind];
+            player.running = true;
+        }
+        function cancelIfInvalid() {
+            if (player && player.running && (!allowed || playingSerial !== targetSerial)) {
+                try { player.write("STOP\n"); } catch (_) {}
+                player.signal(15);
+            }
+        }
+        onAllowedChanged: cancelIfInvalid()
+        onTargetSerialChanged: cancelIfInvalid()
+        property Process player: Process {
+            objectName: "timerEarconPlayer"
+            stdinEnabled: true
+            onExited: timerEarcon.playingSerial = ""
+        }
+    }
     // One countdown for the whole shell, shown in every screen's island.
     TimerState {
         id: countdown
         theme: palette
         standaloneMode: root.standaloneMode
+        onAudibleCompleted: kind => timerEarcon.play(kind)
         onCompleted: wasFocus => {
             Quickshell.execDetached(["notify-send", "-a", "마시멜로 터치", "-i", "org.marshmallow.launcher",
                                      wasFocus ? "집중 시간이 끝났습니다" : "타이머가 끝났습니다"]);

@@ -695,17 +695,151 @@ esac
             "wifi": {"enabled": True, "name": args[1], "state": "connected"},
             "wifiList": [{"name": args[1], "active": True}]
         }})
-        self.assertEqual(calls[:4], ["nmcli connection up id " + args[1], "nmcli -t -f WIFI-HW,WIFI radio",
-                                     "nmcli -t -f TYPE,STATE,CONNECTION device",
-                                     "nmcli -t -f CONNECTIVITY general status"])
-        self.assertCountEqual(calls[4:], ["nmcli -t -f NAME,TYPE,ACTIVE,UUID,ACTIVE-PATH connection show",
-                                          "nmcli -t -f SSID,SIGNAL device wifi list --rescan no"])
+        self.assertEqual(calls[0], "nmcli connection up id " + args[1])
+        radio_calls = ["nmcli -t -f WIFI-HW,WIFI radio",
+                       "nmcli -t -f TYPE,STATE,CONNECTION device",
+                       "nmcli -t -f CONNECTIVITY general status"]
+        self.assertEqual([call for call in calls[1:] if call in radio_calls], radio_calls)
+        self.assertCountEqual(calls[1:], radio_calls + [
+            "nmcli -t -f NAME,TYPE,ACTIVE,UUID,ACTIVE-PATH connection show",
+            "nmcli -t -f SSID,SIGNAL device wifi list --rescan no"])
         for env in ({"PROFILE": "Other"}, {"FAIL": "1"}):
             with self.subTest(env=env):
                 reply, _ = self.bridge(tools, *args, env=env)
                 self.assertFalse(reply["ok"])
                 self.assertEqual(reply["error"], "wifi-connect-failed")
                 self.assertIn("Wi-Fi", reply["message"])
+
+    def test_connect_refresh_reads_overlap_only_after_write(self):
+        import threading
+        spec = importlib.util.spec_from_file_location("bridge_wifi_refresh", BRIDGE)
+        bridge = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(bridge)
+        barrier = threading.Barrier(2)
+        written = threading.Event()
+        radio = {"enabled": True, "name": "Other", "state": "connected"}
+        profiles = [{"name": "Home", "active": True}]
+
+        def write(args, *, timeout):
+            self.assertEqual(args, ["nmcli", "connection", "up", "id", "Home"])
+            self.assertEqual(timeout, 20)
+            written.set()
+
+        def read(value):
+            self.assertTrue(written.is_set())
+            try:
+                barrier.wait(timeout=2)
+            except threading.BrokenBarrierError:
+                self.fail("current and saved Wi-Fi reads did not overlap")
+            return value
+
+        with patch.object(bridge, "output", side_effect=write) as command, \
+                patch.object(bridge, "wifi", side_effect=lambda: read(radio)) as current, \
+                patch.object(bridge, "wifi_list", side_effect=lambda: read(profiles)) as saved:
+            self.assertEqual(bridge.connect_wifi("Home"), {"wifi": radio, "wifiList": profiles})
+            command.assert_called_once()
+            current.assert_called_once_with()
+            saved.assert_called_once_with()
+
+    def test_failed_wifi_write_never_starts_refresh(self):
+        spec = importlib.util.spec_from_file_location("bridge_wifi_write_failure", BRIDGE)
+        bridge = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(bridge)
+        with patch.object(bridge, "output", side_effect=subprocess.TimeoutExpired("nmcli", 20)) as command, \
+                patch.object(bridge, "wifi") as current, patch.object(bridge, "wifi_list") as saved:
+            with self.assertRaises(bridge.BridgeError) as caught:
+                bridge.connect_wifi("Home")
+            self.assertEqual(caught.exception.code, "wifi-connect-failed")
+            command.assert_called_once()
+            current.assert_not_called()
+            saved.assert_not_called()
+
+    def test_unconfirmed_wifi_connection_remains_failure(self):
+        spec = importlib.util.spec_from_file_location("bridge_wifi_unconfirmed", BRIDGE)
+        bridge = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(bridge)
+        radio = {"enabled": True, "name": "Other", "state": "connected"}
+        profiles = [{"name": "Home", "active": False}]
+        with patch.object(bridge, "output"), patch.object(bridge, "wifi", return_value=radio), \
+                patch.object(bridge, "wifi_list", return_value=profiles):
+            with self.assertRaises(bridge.BridgeError) as caught:
+                bridge.connect_wifi("Home")
+            self.assertEqual(caught.exception.code, "wifi-connect-failed")
+            self.assertEqual(caught.exception.value, {"wifi": radio, "wifiList": profiles})
+
+    def test_bluetooth_list_reads_paired_and_connected_concurrently(self):
+        import threading
+        spec = importlib.util.spec_from_file_location("bridge_bt_parallel", BRIDGE)
+        bridge = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(bridge)
+        barrier = threading.Barrier(2)
+
+        def response(args, **kwargs):
+            self.assertEqual(args[:2], ["bluetoothctl", "devices"])
+            try:
+                barrier.wait(timeout=2)
+            except threading.BrokenBarrierError as error:
+                raise subprocess.TimeoutExpired(args, 2) from error
+            if args[-1] == "Paired":
+                return "Device 00:11:22:aa:bb:cc 헤드폰\nDevice 00:11:22:33:44:55 Audio\n"
+            self.assertEqual(args[-1], "Connected")
+            return "Device 00:11:22:AA:BB:CC 헤드폰\nDevice 00:11:22:33:44:77 Unpaired\n"
+
+        with patch.object(bridge.shutil, "which", return_value="/bin/bluetoothctl"), \
+                patch.object(bridge, "output", side_effect=response) as run:
+            self.assertEqual(bridge.bt_devices(), [
+                {"address": "00:11:22:AA:BB:CC", "name": "헤드폰", "connected": True},
+                {"address": "00:11:22:33:44:55", "name": "Audio", "connected": False}])
+        self.assertCountEqual([call.args[0][-1] for call in run.call_args_list], ["Paired", "Connected"])
+
+    def test_bluetooth_list_failure_does_not_publish_partial_rows(self):
+        spec = importlib.util.spec_from_file_location("bridge_bt_failure", BRIDGE)
+        bridge = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(bridge)
+        for failed in ("Paired", "Connected"):
+            with self.subTest(failed=failed):
+                def response(args, **kwargs):
+                    if args[-1] == failed:
+                        raise subprocess.TimeoutExpired(args, 4)
+                    return "Device 00:11:22:33:44:55 Audio\n"
+
+                with patch.object(bridge.shutil, "which", return_value="/bin/bluetoothctl"), \
+                        patch.object(bridge, "output", side_effect=response) as run:
+                    with self.assertRaises(bridge.BridgeError) as error:
+                        bridge.bt_devices()
+                self.assertEqual(error.exception.code, "bt-list-failed")
+                self.assertCountEqual([call.args[0][-1] for call in run.call_args_list], ["Paired", "Connected"])
+
+    def test_bluetooth_mutation_verifies_before_refresh(self):
+        spec = importlib.util.spec_from_file_location("bridge_bt_verify", BRIDGE)
+        bridge = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(bridge)
+        address = "00:11:22:33:44:55"
+        verified = False
+        calls = []
+
+        def response(args, **kwargs):
+            nonlocal verified
+            calls.append(args[1:])
+            if args[1] == "connect":
+                self.assertEqual(kwargs["timeout"], 20)
+                return ""
+            if args[1] == "info":
+                verified = True
+                return "  Connected: yes\n"
+            self.assertTrue(verified)
+            if args[1] == "show":
+                return "  Powered: yes\n"
+            self.assertEqual(args[1], "devices")
+            return "Device " + address + " Audio\n"
+
+        with patch.object(bridge.shutil, "which", return_value="/bin/bluetoothctl"), \
+                patch.object(bridge, "output", side_effect=response):
+            self.assertEqual(bridge.change_bt_connection("connect", address), {
+                "bluetooth": {"enabled": True},
+                "btDevices": [{"address": address, "name": "Audio", "connected": True}]})
+        self.assertEqual(calls[:2], [["connect", address], ["info", address]])
+        self.assertCountEqual(calls[2:], [["show"], ["devices", "Paired"], ["devices", "Connected"]])
 
     def test_bluetooth_lists_paired_devices_and_verifies_connect_and_disconnect(self):
         address = "00:11:22:AA:BB:CC"
@@ -732,7 +866,7 @@ esac
         for args in (("bt-list",), ("bt-list", "")):
             reply, calls = self.bridge(tools, *args)
             self.assertEqual(reply, {"ok": True, "value": {"btDevices": [headphones, *others]}})
-            self.assertEqual(calls, ["bluetoothctl devices Paired", "bluetoothctl devices Connected"])
+            self.assertCountEqual(calls, ["bluetoothctl devices Paired", "bluetoothctl devices Connected"])
         for verb, connected in (("connect", True), ("disconnect", False)):
             with self.subTest(verb=verb):
                 reply, calls = self.bridge(tools, f"bt-{verb}", address)
@@ -1026,6 +1160,51 @@ esac"""
             result = bridge.capabilities()
         self.assertEqual(result["session"], ["logout", "reboot", "poweroff"])
         self.assertTrue(result["nativeSuspend"])
+
+    def test_capabilities_overlaps_independent_startup_reads(self):
+        import threading
+        spec = importlib.util.spec_from_file_location("bridge_capabilities_startup", BRIDGE)
+        bridge = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(bridge)
+        context = (":1.42", "/org/freedesktop/login1/session/_32")
+        barrier = threading.Barrier(4)
+        permissions_ready = threading.Event()
+        caller = threading.get_ident()
+
+        def together(value, fallback):
+            try:
+                barrier.wait(timeout=2)
+            except threading.BrokenBarrierError:
+                return fallback
+            return value
+
+        def capture():
+            # The portal's synchronous Gio connection stays on the caller.
+            self.assertEqual(threading.get_ident(), caller)
+            return together(True, False) and permissions_ready.wait(timeout=2)
+
+        def permissions(observed, *, include_suspend):
+            if observed == context and include_suspend:
+                permissions_ready.set()
+                return ["suspend", "poweroff"]
+            return []
+
+        env = {"MARSHMALLOW_STANDALONE": "1", "MARSHMALLOW_COMPOSITOR": "kwin"}
+        with patch.dict(os.environ, env, clear=True), \
+                patch.object(bridge, "managed_session_request", side_effect=lambda command: together(command == "probe", False)) as managed, \
+                patch.object(bridge, "local_session", side_effect=lambda: together(context, None)) as session, \
+                patch.object(bridge, "pairing_available", side_effect=lambda: together(None, False)) as pairing, \
+                patch.object(bridge, "standalone_locker", side_effect=lambda *, session_probe: ("kwin", ":1.77") if session_probe() == context else None), \
+                patch.object(bridge, "capability_power_actions", side_effect=permissions), \
+                patch.object(bridge, "capture_available", side_effect=capture):
+            result = bridge.capabilities()
+        self.assertEqual(result["session"], ["lock", "logout", "suspend", "poweroff"])
+        self.assertTrue(result["capture"])
+        self.assertEqual(result["pending"], ["pairing"])
+        self.assertFalse(result["nativeSuspend"])
+        managed.assert_called_once_with("probe")
+        session.assert_called_once_with()
+        pairing.assert_called_once_with()
 
     def test_standalone_power_checks_session_and_noninteractive_authorization(self):
         def bus(remote, allowed):

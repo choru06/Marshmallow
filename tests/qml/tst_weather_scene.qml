@@ -30,6 +30,7 @@ Item {
             scene.reducedMotion = false;
             scene.scene = "clear";
             scene.isDay = true;
+            scene.daylight = Qt.binding(() => scene.isDay ? 1 : 0);
             scene.intensity = 0.55;
             scene.snowCover = 0;
             scene.elapsed = 0;
@@ -118,6 +119,36 @@ Item {
             compare(scene.snowCover, 0);
             scene.snowCover = Number.NaN;
             compare(scene.snowCover, 0);
+        }
+        function test_twilight_retains_day_night_endpoints_and_does_not_advance_time() {
+            scene.animated = false;
+            const day = scene.skyBottom.toString();
+            scene.isDay = false;
+            const night = scene.skyBottom.toString();
+            scene.daylight = 0.5;
+            compare(scene.light, 0.5);
+            compare(scene.twilight, 1);
+            compare(scene.warmLight, 0.24);
+            verify(scene.skyBottom.toString() !== day && scene.skyBottom.toString() !== night);
+            compare(findChild(scene, "weatherCelestial").opacity, 0);
+            scene.scene = "storm";
+            compare(scene.warmLight, 0.06);
+            scene.daylight = 0;
+            compare(scene.twilight, 0);
+            compare(scene.warmLight, 0);
+            scene.scene = "clear";
+            compare(scene.skyBottom.toString(), night);
+            scene.isDay = true;
+            scene.daylight = 1;
+            compare(scene.skyBottom.toString(), day);
+            scene.daylight = Number.NaN;
+            compare(scene.light, 1);
+            scene.daylight = -5;
+            compare(scene.light, 0);
+            scene.daylight = 5;
+            compare(scene.light, 1);
+            compare(scene.clockRunning, false);
+            compare(scene.elapsed, 0);
         }
         function test_day_night_and_portrait_geometry_remain_independent_of_services() {
             const day = scene.skyTop.toString();

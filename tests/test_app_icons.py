@@ -280,24 +280,6 @@ Context=Applications
         replacement = self.image(self.system / "icons/hicolor/brand/apps/editor.svg")
         self.assertEqual(icons.original_icons(), {"editor": replacement.as_uri()})
 
-    def test_collect_preserves_last_suffix_and_hidden_basename(self):
-        folder = self.user / "pixmaps"
-        names = (".svg", "..svg", "...SVG", ".hidden.png", "a..svg",
-                 "a.svg.", "한글.svg", "a\\b.svg", "noextension", "a.svg", "a.png")
-        for name in names:
-            self.image(folder / name)
-        result = {}
-        icons.collect(folder, result)
-        self.assertEqual(result, {
-            ".": (folder / "..svg").as_uri(),
-            "..": (folder / "...SVG").as_uri(),
-            ".hidden": (folder / ".hidden.png").as_uri(),
-            "a.": (folder / "a..svg").as_uri(),
-            "한글": (folder / "한글.svg").as_uri(),
-            "a\\b": (folder / "a\\b.svg").as_uri(),
-            "a": (folder / "a.svg").as_uri(),
-        })
-
     def test_scandir_preserves_file_type_format_and_symlink_fallback(self):
         folder = self.user / "icons/hicolor/scalable/apps"
         preferred = self.image(folder / "editor.SVG")
@@ -315,6 +297,50 @@ Context=Applications
         preferred.unlink()
         self.assertEqual(icons.original_icons()["editor"], (folder / "editor.png").as_uri())
         self.assertNotIn("linked", icons.original_icons())
+
+    def test_candidate_names_keep_path_suffix_semantics(self):
+        folder = self.home / "candidate-names"
+        names = (".svg", "..svg", "...svg", ".hidden.svg", "한글.아이콘.SVG",
+                 "a..png", "a.png.", "logo.svgz", "test", "name with space.xpm",
+                 "mixed.PNG", "mixed.SVG")
+        for name in names:
+            self.image(folder / name)
+        expected = {}
+        for name in sorted(names, key=lambda n: (icons.ICON_FORMAT_ORDER.get(Path(n).suffix.lower(), 99), n)):
+            path = folder / name
+            if path.suffix.lower() in icons.ICON_FORMAT_ORDER:
+                expected.setdefault(path.stem, path.as_uri())
+        result = {}
+        icons.collect(folder, result)
+        self.assertEqual(list(result.items()), list(expected.items()))
+
+    def test_candidate_scan_avoids_path_objects_for_rejected_names(self):
+        folder = self.home / "candidate-scan"
+        winner = self.image(folder / "new.svg")
+        for i in range(100):
+            self.image(folder / f"old{i}.png")
+            self.image(folder / f"ignored{i}.txt")
+        result = {f"old{i}": "existing" for i in range(100)}
+        with patch.object(icons, "Path", wraps=Path) as construct:
+            icons.collect(folder, result)
+        construct.assert_not_called()
+        self.assertEqual(result["new"], winner.as_uri())
+        self.assertEqual(len(result), 101)
+
+    def test_candidate_scan_preserves_priorities_and_invalid_fallback(self):
+        folder = self.home / "candidate-fallback"
+        folder.mkdir()
+        (folder / "broken.svg").symlink_to(folder / "missing")
+        broken = self.image(folder / "broken.png")
+        os.mkfifo(folder / "fifo.svg")
+        fifo = self.image(folder / "fifo.png")
+        winner = self.image(folder / "winner.SVG")
+        self.image(folder / "winner.svg")
+        self.image(folder / "winner.png")
+        result = {}
+        icons.collect(folder, result)
+        self.assertEqual(result, {"broken": broken.as_uri(), "fifo": fifo.as_uri(),
+                                  "winner": winner.as_uri()})
 
     def test_bad_desktop_file_does_not_discard_other_apps(self):
         good = self.image(self.home / "good.svg")

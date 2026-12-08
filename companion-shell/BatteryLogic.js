@@ -10,6 +10,23 @@ function valid(value) {
 function estimateMinutes(seconds) {
     return Number.isSafeInteger(seconds) && seconds > 0 && seconds <= 604800 ? Math.ceil(seconds / 60) : 0;
 }
+// Runtime estimates are advisory and must come from the same observed
+// discharging reading, never a charging estimate or an unknown state.
+function dischargeSeconds(value) {
+    return valid(value) && !value.plugged && value.state === "discharging"
+        && estimateMinutes(value.remainingSeconds) ? value.remainingSeconds : 0;
+}
+function runtimeLevel(value) {
+    const seconds = dischargeSeconds(value);
+    return seconds > 0 && seconds <= 180 ? 2 : seconds > 0 && seconds <= 600 ? 1 : 0;
+}
+function percentageLevel(value) {
+    return valid(value) && !value.plugged
+        ? value.percent <= 5 ? 2 : value.percent <= 20 ? 1 : 0 : 0;
+}
+function warningLevel(value) {
+    return Math.max(percentageLevel(value), runtimeLevel(value));
+}
 function copy(value) {
     const result = {present: true, plugged: value.plugged, percent: value.percent};
     const states = value.plugged ? ["charging", "full", "pending-charge"] : ["discharging", "empty", "pending-discharge"];
@@ -35,7 +52,7 @@ function spokenSummary(value) {
         state = value.state === "charging" ? "충전 중" : value.state === "full" ? "충전 완료"
             : value.state === "pending-charge" ? "충전 대기" : "전원 연결됨";
     } else {
-        state = value.percent <= 5 ? "배터리 매우 부족" : value.percent <= 20 ? "배터리 부족" : "배터리 사용 중";
+        state = warningLevel(value) === 2 ? "배터리 매우 부족" : warningLevel(value) === 1 ? "배터리 부족" : "배터리 사용 중";
     }
     return "배터리 " + value.percent + "%, " + state;
 }
@@ -45,27 +62,31 @@ function presentation(value) {
     if (!valid(value)) return null;
     const result = copy(value);
     result.minutes = estimateMinutes(result.remainingSeconds);
-    result.low = !result.plugged && result.percent <= 20;
+    result.low = warningLevel(result) > 0;
     return result;
 }
 
-function initial() { return {stage: 0, plugged: null}; }
+function initial() { return {stage: 0, timeStage: 0, plugged: null}; }
 
-// One discharge cycle, not one warning per screen or per percentage update.
-// Unknown readings cannot reset the warning latch or imply a power transition.
+// One shared escalation for percent and runtime warnings. Independently
+// re-arm percentage at 25% and runtime at 15 minutes (or on external power).
+// Unknown estimates must not re-arm a warning after a telemetry dropout.
 function advance(previous, value) {
-    if (!valid(value)) return {history: {stage: previous.stage, plugged: null}, event: ""};
     let stage = previous.stage;
+    let timeStage = previous.timeStage || 0;
+    if (!valid(value)) return {history: {stage: stage, timeStage: timeStage, plugged: null}, event: ""};
+    const prior = Math.max(stage, timeStage);
     let event = "";
     if (value.plugged || value.percent >= 25) stage = 0;
+    const seconds = dischargeSeconds(value);
+    if (value.plugged || seconds >= 900) timeStage = 0;
     if (!value.plugged) {
-        const next = value.percent <= 5 ? 2 : value.percent <= 20 ? 1 : 0;
-        if (next > stage) {
-            stage = next;
-            event = next === 2 ? "critical" : "low";
-        }
+        stage = Math.max(stage, percentageLevel(value));
+        timeStage = Math.max(timeStage, runtimeLevel(value));
+        const next = Math.max(stage, timeStage);
+        if (next > prior) event = next === 2 ? "critical" : "low";
     }
     if (!event && previous.plugged !== null && previous.plugged !== value.plugged)
         event = value.plugged ? "plugged" : "unplugged";
-    return {history: {stage: stage, plugged: value.plugged}, event: event};
+    return {history: {stage: stage, timeStage: timeStage, plugged: value.plugged}, event: event};
 }

@@ -281,11 +281,16 @@ MallowWindow {
         const start = bodyMatches[next]
         editor.select(start, start + bodySearchField.text.length)
     }
-    function openReplace() {
-        if (!selected || noteTrashed || composing || previewOpen || !bodySearchOpen) return
+    function openReplace(preferQuery) {
+        if (!selected || noteTrashed || composing || previewOpen || !bodySearchOpen
+                || bodySearchField.inputMethodComposing || replaceField.inputMethodComposing) return
         replaceOpen = true
-        replaceField.forceActiveFocus()
-        replaceField.selectAll()
+        // A keyboard user opening Find and Replace for the first time
+        // needs to enter the search term, not the replacement.
+        const target = preferQuery === true && bodySearchField.text.length === 0
+            ? bodySearchField : replaceField
+        target.forceActiveFocus()
+        target.selectAll()
     }
     function closeReplace() {
         replaceOpen = false
@@ -952,6 +957,28 @@ MallowWindow {
         onActivated: root.openBodySearch()
     }
 
+    Shortcut {
+        sequences: [StandardKey.FindNext]
+        enabled: !root.dialogOpen && root.selected && !root.previewOpen && root.bodySearchReady
+            && !replaceField.inputMethodComposing && pane.detailSelected && root.bodyMatches.length > 0
+        onActivated: root.stepBodyMatch(1)
+    }
+    Shortcut {
+        sequences: [StandardKey.FindPrevious]
+        enabled: !root.dialogOpen && root.selected && !root.previewOpen && root.bodySearchReady
+            && !replaceField.inputMethodComposing && pane.detailSelected && root.bodyMatches.length > 0
+        onActivated: root.stepBodyMatch(-1)
+    }
+    Shortcut {
+        sequences: [StandardKey.Replace]
+        enabled: !root.dialogOpen && root.selected && !root.noteTrashed && !root.composing
+            && !bodySearchField.inputMethodComposing && !replaceField.inputMethodComposing
+        onActivated: {
+            root.openBodySearch()
+            root.openReplace(true)
+        }
+    }
+
     ColumnLayout {
         anchors.fill: parent
         anchors.margins: 12
@@ -1338,7 +1365,7 @@ MallowWindow {
                                 theme: root.theme
                                 objectName: "previousBodyMatch"
                                 text: "↑"
-                                Accessible.name: qsTr("이전 검색 결과")
+                                Accessible.name: qsTr("이전 검색 결과 (Shift+F3)")
                                 enabled: root.bodySearchReady && root.bodyMatches.length > 0
                                 Layout.preferredWidth: 48
                                 onClicked: root.stepBodyMatch(-1)
@@ -1347,7 +1374,7 @@ MallowWindow {
                                 theme: root.theme
                                 objectName: "nextBodyMatch"
                                 text: "↓"
-                                Accessible.name: qsTr("다음 검색 결과")
+                                Accessible.name: qsTr("다음 검색 결과 (F3)")
                                 enabled: root.bodySearchReady && root.bodyMatches.length > 0
                                 Layout.preferredWidth: 48
                                 onClicked: root.stepBodyMatch(1)
@@ -1368,6 +1395,7 @@ MallowWindow {
                             visible: root.selected && !root.noteTrashed && root.bodySearchOpen && !root.previewOpen
                             Layout.fillWidth: true
                             text: root.replaceOpen ? qsTr("바꾸기 닫기") : qsTr("바꾸기")
+                            Accessible.name: root.replaceOpen ? qsTr("바꾸기 닫기") : qsTr("바꾸기 (Ctrl+H)")
                             enabled: !root.composing && !bodySearchField.inputMethodComposing && !replaceField.inputMethodComposing
                             onClicked: {
                                 if (root.replaceOpen) {

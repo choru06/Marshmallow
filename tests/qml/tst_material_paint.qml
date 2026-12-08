@@ -47,6 +47,45 @@ Item {
             wait(400);
             verify(finishPaints.count <= 1, "repainted " + finishPaints.count + " times for colour changes");
         }
+        function test_tactile_rim_respects_quality_and_semantic_states() {
+            const surface = make();
+            config.applyOptions({material: "milk"});
+            const rim = findChild(surface, "pressTactileRim");
+            verify(rim !== null);
+            compare(rim.visible, false);
+            surface.pressed = true;
+            tryVerify(() => surface.rimPress > 0.9);
+            compare(rim.visible, true);
+            verify(rim.edgeFraction * rim.height <= 6.001);
+            compare(findChild(surface, "materialFinish").visible, false,
+                    "the default milk face has no animated raster finish");
+            surface.strong = true;
+            compare(rim.visible, false);
+            surface.strong = false;
+            surface.selected = true;
+            compare(rim.visible, false);
+            surface.selected = false;
+            surface.keyboardFocus = true;
+            compare(rim.visible, false);
+            surface.keyboardFocus = false;
+            surface.baseColor = "transparent";
+            compare(rim.visible, false);
+            surface.baseColor = config.card;
+            compare(rim.visible, true);
+            config.applyOptions({graphicsQuality: "simple"});
+            compare(rim.visible, false);
+            config.applyOptions({graphicsQuality: "balanced"});
+            compare(rim.visible, true);
+            config.applyOptions({glossStrength: 0, textureStrength: 0});
+            compare(rim.visible, false);
+            config.applyOptions({glossStrength: 60, textureStrength: 45});
+            compare(rim.visible, true);
+            config.applyOptions({reducedMotion: true});
+            compare(rim.visible, false);
+            compare(surface.rimPress, 0);
+            compare(surface.rimLift, 0);
+        }
+
         // A finish that paints quickly follows every frame: never a stretched texture.
         function test_cheap_finish_is_never_stretched_while_resizing() {
             const surface = make();
@@ -218,6 +257,29 @@ Item {
             verify(shadowPaints.count <= 2, "reveal paints the current geometry and tone, not the hidden edits");
         }
 
+        function test_shadow_tone_follows_palette_and_high_contrast_without_geometry_changes() {
+            const surface = make();
+            const raster = findChild(surface, "shadowRaster");
+            let shadow = null;
+            for (const child of surface.children)
+                for (const inner of (child.item ? [child.item] : []))
+                    if (inner.depth !== undefined) shadow = inner;
+            verify(shadow && shadow.tone !== undefined);
+            const originalTone = shadow.tone.toString();
+            const originalPadding = shadow.padding;
+            const originalSize = Qt.size(shadow.width, shadow.height);
+            shadowPaints.target = raster;
+            shadowPaints.clear();
+            config.applyOptions({flavour:"Mint"});
+            tryVerify(() => shadow.tone.toString() !== originalTone);
+            tryVerify(() => shadowPaints.count > 0);
+            compare(shadow.padding, originalPadding);
+            compare(Qt.size(shadow.width,shadow.height),originalSize);
+            config.applyOptions({highContrast:true});
+            fuzzyCompare(shadow.tone.r,shadow.tone.g,0.005);
+            fuzzyCompare(shadow.tone.g,shadow.tone.b,0.005);
+            compare(shadow.padding,originalPadding);
+        }
         function test_shadow_cache_tracks_padding_after_throttled_resize() {
             const surface = make();
             let shadow = null;

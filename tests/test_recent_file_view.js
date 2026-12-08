@@ -215,6 +215,25 @@ test('shared preview content validation is independent of recent identity', () =
     assert.equal(validate({kind:'unknown'},'unknown'),false);
 });
 
+test('name and folder sorting use numeric segments without losing recency ties or exact paths', () => {
+    const data = [
+        {id:'a',name:'shot1_take10.blend',folder:'/작업/폴더10'},
+        {id:'b',name:'shot01_take2.blend',folder:'/작업/폴더2'},
+        {id:'c',name:'shot1_take2.blend',folder:'/작업/폴더2'},
+        {id:'d',name:'SHOT1_TAKE2.BLEND',folder:'/작업/폴더2'},
+        {id:'e',name:'shot2_take1.blend',folder:'/작업/폴더1'},
+        {id:'f',name:'shot9007199254740993.blend',folder:'/작업/폴더10'},
+        {id:'g',name:'shot9007199254740992.blend',folder:'/작업/폴더10'},
+    ];
+    assert.deepEqual(ids(visibleRows(data,'','','name')), ['c','d','b','a','e','g','f']);
+    assert.deepEqual(ids(visibleRows(data,'','','folder')), ['e','c','d','b','a','g','f']);
+    assert.deepEqual(ids(folderChoices(data,'')), ['', '/작업/폴더1', '/작업/폴더2', '/작업/폴더10']);
+    assert.deepEqual(ids(visibleRows(data,'','/작업/폴더2','name')), ['c','d','b']);
+    assert.equal(visibleRows(data,'','','name')[0],data[2]);
+    assert.deepEqual(ids(visibleRows(data,'','','recent')),ids(data));
+    assert.deepEqual(ids(data),['a','b','c','d','e','f','g']);
+});
+
 test('normalized equal names retain recency and case-sensitive folders retain identity', () => {
     const source = [
         {id:'a',name:'Ｃａｆｅ́.txt',folder:'/Work'},

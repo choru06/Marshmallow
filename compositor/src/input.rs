@@ -12,7 +12,7 @@ use smithay::{
     input::{
         keyboard::FilterResult,
         pointer::{AxisFrame, ButtonEvent, GrabStartData, MotionEvent},
-        touch::{DownEvent, MotionEvent as TouchMotionEvent, UpEvent},
+        touch::{DownEvent, MotionEvent as TouchMotionEvent},
     },
     utils::{Logical, Point, SERIAL_COUNTER},
     wayland::keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitorSeat,
@@ -20,8 +20,10 @@ use smithay::{
 use tracing::{debug, info};
 
 use crate::{
+    activation::InputKind,
     config::{find_binding, Action, Modifiers},
     grabs::ResizeStart,
+    overview::Manage,
     shell::Hit,
     spawn,
     state::State,
@@ -31,8 +33,45 @@ use crate::{
 const BTN_LEFT: u32 = 0x110;
 const BTN_RIGHT: u32 = 0x111;
 
+#[cfg(test)]
+#[path = "input/touch_tests.rs"]
+mod touch_tests;
+#[cfg(test)]
+#[path = "input/overview_tests.rs"]
+mod overview_tests;
+
+/// A discarded contact cannot leak a late release into the next client.
+/// A fresh down event with the same identifier begins a new transaction.
+fn consume_discarded<T: PartialEq>(discarded: &mut Vec<T>, id: T, pressed: bool) -> bool {
+    let Some(index) = discarded.iter().position(|old| old == &id) else { return false; };
+    discarded.swap_remove(index);
+    !pressed
+}
+
+/// Number shortcuts are intentionally exact: other desktop/app chords
+/// must not become an Overview move merely because Shift is also held.
+fn overview_number_action(searching: bool, modifiers: Modifiers, workspace: u8) -> Option<Action> {
+    if !(1..=crate::wm::stack::WORKSPACE_COUNT).contains(&workspace) || modifiers.alt || modifiers.logo {
+        return None;
+    }
+    match (searching, modifiers.ctrl, modifiers.shift) {
+        (false, false, false) => Some(Action::OverviewWorkspace(workspace)),
+        (false, false, true) | (true, true, true) => Some(Action::OverviewMove(workspace)),
+        _ => None,
+    }
+}
+
 impl State {
     pub fn process_input_event<B: InputBackend>(&mut self, event: InputEvent<B>) {
+        self.validate_overview();
+        // A new deliberate input must interact with the native layout, not
+        // a moving preview. Do not cancel on the release that ended Overview.
+        match &event {
+            InputEvent::Keyboard { event } if event.state() == KeyState::Pressed => self.cancel_overview_exit(),
+            InputEvent::PointerButton { event } if event.state() == ButtonState::Pressed => self.cancel_overview_exit(),
+            InputEvent::TouchDown { .. } | InputEvent::PointerAxis { .. } => self.cancel_overview_exit(),
+            _ => {}
+        }
         self.idle_notifier_state.notify_activity(&self.seat);
         match event {
             InputEvent::Keyboard { event } => {
@@ -50,45 +89,54 @@ impl State {
             InputEvent::TouchDown { event } => {
                 let output = self.output_geometry();
                 let location = event.position_transformed(output.size) + output.loc.to_f64();
-                self.on_touch_down(event.slot(), location, event.time_msec());
+                let slot = event.slot();
+                self.assist_touch.forget_orphan(slot);
+                self.discarded_overview_touches.retain(|old| *old != slot);
+                if self.overview.is_some() || !self.overview_touches.is_empty() || !self.overview_buttons.is_empty() {
+                    if self.overview.is_some() && self.overview_touches.is_empty() && self.overview_buttons.is_empty() {
+                        self.overview_touch_press = Some((slot, self.begin_overview_press(location)));
+                    } else {
+                        self.cancel_overview_press(); // multi-touch or mixed input cancels the transaction
+                    }
+                    if !self.overview_touches.contains(&slot) { self.overview_touches.push(slot); }
+                    return;
+                }
+                self.on_touch_down(slot, location, event.time_msec());
             }
             InputEvent::TouchMotion { event } => {
                 let output = self.output_geometry();
                 let location = event.position_transformed(output.size) + output.loc.to_f64();
-                if let Some(touch) = self.seat.get_touch() {
-                    let under = self.hit_test(location).map(|(_, surface, loc)| (surface, loc));
-                    touch.motion(
-                        self,
-                        under,
-                        &TouchMotionEvent {
-                            slot: event.slot(),
-                            location,
-                            time: event.time_msec(),
-                        },
-                    );
+                if self.assist_touch.is_orphaned(event.slot()) || self.discarded_overview_touches.contains(&event.slot()) {
+                    return;
                 }
+                if self.overview_touches.contains(&event.slot()) {
+                    if let Some((slot, mut press)) = self.overview_touch_press.filter(|(slot, _)| *slot == event.slot()) {
+                        press.advance(location, self.overview_hit(location));
+                        self.overview_touch_press = Some((slot, press));
+                        self.set_overview_drag(Some(press));
+                    }
+                    return;
+                }
+                self.on_touch_motion(event.slot(), location, event.time_msec());
             }
             InputEvent::TouchUp { event } => {
-                if let Some(touch) = self.seat.get_touch() {
-                    touch.up(
-                        self,
-                        &UpEvent {
-                            slot: event.slot(),
-                            serial: SERIAL_COUNTER.next_serial(),
-                            time: event.time_msec(),
-                        },
-                    );
+                if self.assist_touch.forget_orphan(event.slot()) { return; }
+                if consume_discarded(&mut self.discarded_overview_touches, event.slot(), false) { return; }
+                if self.overview_touches.contains(&event.slot()) {
+                    self.overview_touches.retain(|slot| *slot != event.slot());
+                    if let Some((_, press)) = self.overview_touch_press.take().filter(|(slot, _)| *slot == event.slot()) {
+                        self.release_overview_press(press);
+                    }
+                    return;
                 }
+                self.on_touch_up(event.slot(), event.time_msec());
             }
-            InputEvent::TouchFrame { .. } => {
-                if let Some(touch) = self.seat.get_touch() {
-                    touch.frame(self);
-                }
-            }
+            InputEvent::TouchFrame { .. } => self.on_touch_frame(),
             InputEvent::TouchCancel { .. } => {
-                if let Some(touch) = self.seat.get_touch() {
-                    touch.cancel(self);
-                }
+                self.overview_touches.clear();
+                self.discarded_overview_touches.clear();
+                self.cancel_overview_press();
+                self.on_touch_cancel();
             }
             // Relative motion, gestures, tablets and switches arrive with the
             // libinput backend in stage 1/2.
@@ -96,11 +144,33 @@ impl State {
         }
     }
 
-    fn on_key(&mut self, keycode: smithay::input::keyboard::Keycode, key_state: KeyState, time: u32) {
+    /// Retain ownership of consumed contacts whose releases may arrive late.
+    pub(crate) fn close_overview_on_host_focus_loss(&mut self) {
+        for button in self.overview_buttons.drain(..) {
+            if !self.discarded_overview_buttons.contains(&button) {
+                self.discarded_overview_buttons.push(button);
+            }
+        }
+        for slot in self.overview_touches.drain(..) {
+            if !self.discarded_overview_touches.contains(&slot) {
+                self.discarded_overview_touches.push(slot);
+            }
+        }
+        self.close_overview();
+    }
+
+    pub(crate) fn on_key(&mut self, keycode: smithay::input::keyboard::Keycode, key_state: KeyState, time: u32) {
         let Some(keyboard) = self.seat.get_keyboard() else {
             return;
         };
+        let old_shift_mode = if self.drag_snap.is_some() && self.config.drag_snap_zones {
+            let mods = keyboard.modifier_state();
+            Some(mods.shift && !mods.ctrl && !mods.alt && !mods.logo)
+        } else {
+            None
+        };
         let serial = SERIAL_COUNTER.next_serial();
+        let activation_focus = if keyboard.is_grabbed() { None } else { keyboard.current_focus() };
         let action = keyboard.input(self, keycode, key_state, serial, time, |state, modifiers, handle| {
             if key_state == KeyState::Released {
                 if let Some(index) = state.suppressed_keys.iter().position(|key| *key == keycode) {
@@ -116,7 +186,63 @@ impl State {
             }
             let mut syms = handle.raw_syms();
             syms.extend(handle.raw_latin_sym_or_raw_current_sym());
-            let Some(binding) = find_binding(&state.config.bindings, Modifiers::from(modifiers), &syms) else {
+            let binding = find_binding(&state.config.bindings, Modifiers::from(modifiers), &syms);
+            if state.overview.is_some() && !state.lock.is_locked() && !state.seat.keyboard_shortcuts_inhibited() {
+                use smithay::input::keyboard::xkb;
+                let has = |name| syms.contains(&xkb::keysym_from_name(name, xkb::KEYSYM_CASE_INSENSITIVE));
+                let searching = state.overview.as_ref().is_some_and(|view| view.search.is_some());
+                let chord = Modifiers::from(modifiers);
+                let bare = chord == Modifiers::default();
+                let ctrl_only = chord == Modifiers { ctrl: true, ..Modifiers::default() };
+                let shift_only = chord == Modifiers { shift: true, ..Modifiers::default() };
+                let workspace_action = ["1", "2", "3", "4", "5", "6", "7", "8", "9"].iter()
+                    .position(|key| has(key))
+                    .and_then(|number| overview_number_action(searching, chord, number as u8 + 1));
+                let action = if binding.is_some_and(|b| b.action == Action::Quit || b.action == Action::ToggleOverview) {
+                    binding.map(|b| b.action.clone())
+                } else if has("Escape") {
+                    Some(Action::OverviewCancel)
+                } else if ctrl_only && has("m") {
+                    Some(Action::OverviewManage(Manage::ToggleMinimized))
+                } else if ctrl_only && has("q") {
+                    Some(Action::OverviewManage(Manage::Close))
+                } else if ctrl_only && has("f") {
+                    Some(Action::OverviewSearch)
+                } else if searching && (bare || ctrl_only) && has("BackSpace") {
+                    Some(Action::OverviewSearchEdit(if ctrl_only { crate::overview::SearchEdit::Clear } else { crate::overview::SearchEdit::Backspace }))
+                } else if !searching && bare && has("slash") {
+                    Some(Action::OverviewSearch)
+                } else if workspace_action.is_some() {
+                    workspace_action
+                } else if bare && (has("Return") || has("KP_Enter")) {
+                    Some(Action::OverviewConfirm)
+                } else if (bare || shift_only) && (has("Tab") || has("ISO_Left_Tab")) {
+                    Some(Action::OverviewStep { reverse: shift_only, page: false })
+                } else if let Some((_, direction)) = [
+                    ("Left", crate::overview::Direction::Left), ("Right", crate::overview::Direction::Right),
+                    ("Up", crate::overview::Direction::Up), ("Down", crate::overview::Direction::Down),
+                ].into_iter().find(|(key, _)| bare && has(key)) {
+                    Some(Action::OverviewDirection(direction))
+                } else if bare && (has("Page_Up") || has("Page_Down")) {
+                    Some(Action::OverviewStep { reverse: has("Page_Up"), page: true })
+                } else if ["Shift_L", "Shift_R", "Control_L", "Control_R", "Alt_L", "Alt_R", "Super_L", "Super_R", "Meta_L", "Meta_R", "ISO_Level3_Shift", "Caps_Lock", "Num_Lock"].iter().any(|name| has(name)) {
+                    return FilterResult::Forward;
+                } else {
+                    if searching && !modifiers.ctrl && !modifiers.alt && !modifiers.logo {
+                        char::from_u32(xkb::keysym_to_utf32(handle.modified_sym())).filter(|ch| !ch.is_control())
+                            .map(|ch| Action::OverviewSearchEdit(crate::overview::SearchEdit::Insert(ch)))
+                    } else { None }
+                };
+                // Unrecognized chords must not leave an armed close behind.
+                // Modifier-only presses remain forwarded above, allowing the
+                // intentional second Ctrl+Q after releasing Ctrl.
+                if action.is_none() && state.overview.as_mut().is_some_and(|view| view.disarm_close()) {
+                    state.needs_redraw = true;
+                }
+                state.suppressed_keys.push(keycode);
+                return FilterResult::Intercept(action);
+            }
+            let Some(binding) = binding else {
                 return FilterResult::Forward;
             };
             // Quit always works so a broken client can never trap the user.
@@ -130,13 +256,28 @@ impl State {
             if matches!(&binding.action, Action::CycleWindows { .. }) && state.focused_window().is_none() {
                 return FilterResult::Forward;
             }
+            if binding.action == Action::ToggleOverview && !state.can_open_overview() {
+                return FilterResult::Forward;
+            }
             if binding.action == Action::ToggleDesktop && !state.can_toggle_desktop() {
+                return FilterResult::Forward;
+            }
+            if binding.action == Action::SnapAssistNext && !state.can_offer_snap_assist() {
+                return FilterResult::Forward;
+            }
+            if matches!(&binding.action, Action::SnapAssistAccept | Action::SnapAssistCancel)
+                && (state.snap_assist.is_none() || !state.can_toggle_desktop()) {
                 return FilterResult::Forward;
             }
             if matches!(&binding.action, Action::Snap(_) | Action::RestoreFloating)
                 && (!state.can_toggle_desktop() || state.focused_window().is_none())
             {
                 return FilterResult::Forward;
+            }
+            if let Action::PlaceFloating(anchor) = &binding.action {
+                if state.floating_anchor_target(*anchor).is_none() {
+                    return FilterResult::Forward;
+                }
             }
             if matches!(&binding.action, Action::SwitchWorkspace(_) | Action::MoveToWorkspace(_))
                 && (!state.can_toggle_desktop() || (matches!(&binding.action, Action::MoveToWorkspace(_))
@@ -147,14 +288,34 @@ impl State {
             state.suppressed_keys.push(keycode);
             FilterResult::Intercept(Some(binding.action.clone()))
         });
+        if key_state == KeyState::Pressed && action.is_none() {
+            if let Some(surface) = activation_focus.filter(|surface| keyboard.current_focus().as_ref() == Some(surface)) {
+                self.record_activation_input(InputKind::Keyboard, serial, &surface);
+            }
+        }
+        // Modifier-only changes must repaint the stationary pointer's preview.
+        // Read after keyboard.input so the preview and button release use
+        // the same live seat state; do not intercept the modifier itself.
+        if let Some(before) = old_shift_mode {
+            let mods = keyboard.modifier_state();
+            let after = mods.shift && !mods.ctrl && !mods.alt && !mods.logo;
+            if before != after {
+                self.needs_redraw = true;
+            }
+        }
         if let Some(Some(action)) = action {
+            self.overview_scroll.reset();
             self.run_action(action);
         }
     }
 
     pub fn run_action(&mut self, action: Action) {
+        if !matches!(&action, Action::SnapAssistNext | Action::SnapAssistAccept | Action::SnapAssistCancel) {
+            self.clear_snap_assist();
+        }
         debug!(?action, "keybinding");
         match action {
+            Action::ReloadConfig => self.request_config_reload(),
             Action::Quit => {
                 info!("quit requested");
                 self.loop_signal.stop();
@@ -188,6 +349,16 @@ impl State {
             }
             Action::CycleWindows { reverse } => self.cycle_windows(reverse),
             Action::ToggleDesktop => self.toggle_desktop(),
+            Action::ToggleOverview => self.toggle_overview(),
+            Action::OverviewStep { reverse, page } => self.step_overview(reverse, page),
+            Action::OverviewConfirm => self.confirm_overview(),
+            Action::OverviewWorkspace(workspace) => self.browse_overview(workspace),
+            Action::OverviewMove(workspace) => self.move_selected_overview_window(workspace),
+            Action::OverviewDirection(direction) => self.navigate_overview(direction),
+            Action::OverviewCancel => self.cancel_overview_or_search(),
+            Action::OverviewSearch => self.toggle_overview_search(),
+            Action::OverviewManage(action) => self.manage_selected_overview_window(action),
+            Action::OverviewSearchEdit(edit) => self.edit_overview_search(edit),
             Action::SwitchWorkspace(workspace) => { self.switch_workspace(workspace); }
             Action::MoveToWorkspace(workspace) => self.move_focused_to_workspace(workspace),
             Action::Snap(side) => {
@@ -197,6 +368,10 @@ impl State {
                     }
                 }
             }
+            Action::SnapAssistNext => self.next_snap_assist(),
+            Action::SnapAssistAccept => self.accept_snap_assist(),
+            Action::SnapAssistCancel => self.clear_snap_assist(),
+            Action::PlaceFloating(anchor) => self.place_focused_floating(anchor),
             Action::RestoreFloating => {
                 if self.can_toggle_desktop() {
                     if let Some(window) = self.focused_window() {
@@ -228,7 +403,16 @@ impl State {
         let Some(pointer) = self.seat.get_pointer() else {
             return;
         };
-        let under = self.hit_test(location).map(|(_, surface, loc)| (surface, loc));
+        if let Some((button, mut press)) = self.overview_pointer_press {
+            press.advance(location, self.overview_hit(location));
+            self.overview_pointer_press = Some((button, press));
+            self.set_overview_drag(Some(press));
+        }
+        if self.assist_pointer.active() { self.assist_pointer.motion(location); }
+        let under = if self.overview.is_some() || self.assist_pointer.active()
+            || (!pointer.is_grabbed() && self.assist_card_at(location).is_some()) {
+            None
+        } else { self.hit_test(location).map(|(_, surface, loc)| (surface, loc)) };
         pointer.motion(
             self,
             under,
@@ -239,6 +423,7 @@ impl State {
             },
         );
         pointer.frame(self);
+        self.refresh_overview_cursor();
         if !matches!(self.cursor_status, smithay::input::pointer::CursorImageStatus::Named(_)) {
             self.needs_redraw = true;
         }
@@ -248,6 +433,61 @@ impl State {
         let Some(pointer) = self.seat.get_pointer() else {
             return;
         };
+        if self.assist_pointer.forget_orphan(button) && button_state == ButtonState::Released { return; }
+        if consume_discarded(&mut self.discarded_overview_buttons, button, button_state == ButtonState::Pressed) {
+            return;
+        }
+        if button_state == ButtonState::Released && self.overview_buttons.contains(&button) {
+            self.overview_buttons.retain(|b| *b != button);
+            if let Some((_, mut press)) = self.overview_pointer_press.take().filter(|(b, _)| *b == button) {
+                let location = pointer.current_location();
+                press.advance(location, self.overview_hit(location));
+                self.release_overview_press(press);
+            }
+            return;
+        }
+        if self.overview.is_some() || !self.overview_buttons.is_empty() || !self.overview_touches.is_empty() {
+            if button_state == ButtonState::Pressed {
+                if self.overview.is_some() && self.overview_buttons.is_empty() && self.overview_touches.is_empty() && button == BTN_LEFT {
+                    let location = pointer.current_location();
+                    self.overview_pointer_press = Some((button, self.begin_overview_press(location)));
+                } else {
+                    self.cancel_overview_press();
+                }
+                if !self.overview_buttons.contains(&button) { self.overview_buttons.push(button); }
+            }
+            return;
+        }
+        if self.assist_pointer.active() {
+            if button_state == ButtonState::Pressed { self.assist_pointer.extra(button); }
+            else {
+                let location = pointer.current_location();
+                self.assist_pointer.motion(location);
+                if let Some(card) = self.assist_pointer.release(button) {
+                    if self.assist_card_at(location).as_ref() == Some(&card) { self.accept_assist_card(card); }
+                }
+                if !self.assist_pointer.active() { self.refresh_workspace_pointer(); }
+            }
+            return;
+        }
+        if button_state == ButtonState::Pressed {
+            let modified = self.seat.get_keyboard().is_some_and(|keyboard| {
+                let mods = keyboard.modifier_state();
+                mods.logo || mods.ctrl || mods.alt || mods.shift
+            });
+            if button == BTN_LEFT && !modified && !pointer.is_grabbed() && !self.assist_touch.active()
+                && !self.touch_input.has_contacts() {
+                if let Some(card) = self.assist_card_at(pointer.current_location()) {
+                    self.assist_pointer.begin(button,card,pointer.current_location());
+                    self.refresh_workspace_pointer();
+                    return;
+                }
+            }
+            self.clear_snap_assist();
+            // Hover over a card had no client focus. Refresh before a normal
+            // outside/secondary click so its press and release stay paired.
+            self.refresh_workspace_pointer();
+        }
         let serial = SERIAL_COUNTER.next_serial();
         if button_state == ButtonState::Pressed && !pointer.is_grabbed() {
             let location = pointer.current_location();
@@ -293,9 +533,39 @@ impl State {
             },
         );
         pointer.frame(self);
+        if button_state == ButtonState::Released {
+            // Finish the current drop before the next move in this dispatch.
+            self.poll_zone_profile();
+        }
+        if button_state == ButtonState::Pressed
+            && pointer.with_grab(|_, grab| grab.is::<smithay::input::pointer::ClickGrab<Self>>()).unwrap_or(false)
+        {
+            if let Some(surface) = pointer.current_focus() {
+                self.record_activation_input(InputKind::Pointer, serial, &surface);
+            }
+        }
     }
 
     fn on_pointer_axis<B: InputBackend>(&mut self, event: &B::PointerAxisEvent) {
+        if self.overview.is_some() {
+            let vertical = event.amount_v120(Axis::Vertical);
+            let horizontal = event.amount_v120(Axis::Horizontal);
+            let discrete = vertical.is_some() || horizontal.is_some();
+            let step = |axis, wheel: Option<f64>| {
+                if discrete { wheel.unwrap_or(0.0) / 120.0 }
+                else { event.amount(axis).unwrap_or(0.0) / 48.0 }
+            };
+            self.scroll_overview(step(Axis::Vertical, vertical), step(Axis::Horizontal, horizontal),
+                discrete, event.time_msec());
+            return;
+        }
+        // A consumed drag may have closed the modal but still own contacts.
+        if !self.overview_buttons.is_empty() || !self.overview_touches.is_empty() { return; }
+        if self.assist_pointer.active() { return; }
+        if self.snap_assist.is_some() {
+            self.clear_snap_assist();
+            self.refresh_workspace_pointer();
+        }
         let Some(pointer) = self.seat.get_pointer() else {
             return;
         };
@@ -323,20 +593,207 @@ impl State {
         let Some(touch) = self.seat.get_touch() else {
             return;
         };
+        if self.assist_touch.active() {
+            self.assist_touch.extra(slot);
+            return;
+        }
+        if !self.touch_input.has_contacts() && !touch.is_grabbed() && !self.assist_pointer.active() {
+            if let Some(card) = self.assist_card_at(location) {
+                self.assist_touch.begin(slot,card,location);
+                return;
+            }
+        }
+        self.clear_snap_assist();
+        if !self.touch_input.begin(TouchMotionEvent { slot, location, time }) {
+            return;
+        }
         let hit = self.hit_test(location);
         if let Some((target, _, _)) = &hit {
             self.focus_on_press(target);
         }
         let under = hit.map(|(_, surface, loc)| (surface, loc));
+        let serial = SERIAL_COUNTER.next_serial();
+        let activation_focus = if touch.is_grabbed() { None } else { under.as_ref().map(|(surface, _)| surface.clone()) };
         touch.down(
             self,
             under,
             &DownEvent {
                 slot,
                 location,
-                serial: SERIAL_COUNTER.next_serial(),
+                serial,
                 time,
             },
         );
+        if touch.has_grab(serial) {
+            if let Some(surface) = activation_focus {
+                self.remember_touch_origin(&surface);
+                self.record_activation_input(InputKind::Touch, serial, &surface);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod activation_tests {
+    use super::*;
+    use crate::test_support::{TestClient, TestServer};
+    use wayland_client::protocol::wl_surface::WlSurface;
+
+    fn token_for(server: &mut TestServer, client: &mut TestClient, serial: u32, surface: Option<&WlSurface>) -> String {
+        let manager = client.data.activation.as_ref().expect("activation manager");
+        let token = manager.get_activation_token(&client.queue.handle(), ());
+        token.set_serial(serial, client.data.seat.as_ref().expect("seat"));
+        if let Some(surface) = surface { token.set_surface(surface); }
+        token.commit();
+        server.roundtrip(client);
+        let value = client.data.activation_tokens.pop().expect("activation token");
+        token.destroy();
+        value
+    }
+
+    #[test]
+    fn delivered_keyboard_press_authorizes_cross_client_launch_once_without_optional_surface() {
+        let mut server = TestServer::new();
+        let mut launcher = server.connect();
+        let source = server.window(&mut launcher, 300, 200);
+        let mut app = server.connect();
+        let target = server.window(&mut app, 300, 200);
+        server.state.activate_window(&source.window);
+        server.state.on_key(38u32.into(), KeyState::Pressed, 1);
+        server.roundtrip(&mut launcher);
+        let serial = launcher.data.keyboard_keys.last().expect("delivered key press").0;
+        let token = token_for(&mut server, &mut launcher, serial, None);
+
+        app.data.activation.as_ref().unwrap().activate(token.clone(), &target.surface);
+        server.roundtrip(&mut app);
+        assert_eq!(server.state.focused_window().as_ref(), Some(&target.window));
+        server.state.activate_window(&source.window);
+        app.data.activation.as_ref().unwrap().activate(token, &target.surface);
+        server.roundtrip(&mut app);
+        assert_eq!(server.state.focused_window().as_ref(), Some(&source.window));
+    }
+
+    #[test]
+    fn release_applies_a_ready_profile_before_the_next_drag_without_a_refresh() {
+        let mut server = TestServer::new();
+        let mut client = server.connect();
+        let window = server.window(&mut client, 300, 200);
+        let state = &mut server.state;
+        state.config.drag_snap_zones = true;
+        state.config.snap_zones = crate::config::parse_zone_profile(
+            "version = 1\n[snap_zones]\nbefore = [0, 0, 6000, 10000]",
+        ).unwrap();
+
+        let seat = state.seat.clone();
+        let geometry = state.space.element_geometry(&window.window).unwrap();
+        let location = (geometry.loc.x as f64 + 30.0, geometry.loc.y as f64 + 30.0).into();
+        let start = GrabStartData { focus: None, button: BTN_LEFT, location };
+        state.start_move(&seat, window.window.clone(), start.clone(), SERIAL_COUNTER.next_serial());
+        state.on_pointer_button(BTN_LEFT, ButtonState::Pressed, 1);
+        assert!(state.drag_snap.is_some());
+        state.zone_profile_monitor = Some(crate::zone_profile::Monitor::with_sample(
+            "version = 1\n[snap_zones]\nafter = [0, 0, 7000, 10000]",
+        ));
+        state.refresh();
+        assert!(state.config.snap_zones.contains_key("before"));
+
+        state.on_pointer_button(BTN_LEFT, ButtonState::Released, 2);
+        state.start_move(&seat, window.window, start, SERIAL_COUNTER.next_serial());
+
+        assert!(state.drag_snap.is_some());
+        assert!(state.config.snap_zones.contains_key("after"));
+    }
+
+    #[test]
+    fn delivered_pointer_press_is_accepted_but_another_issuer_cannot_reuse_its_serial() {
+        let mut server = TestServer::new();
+        let mut launcher = server.connect();
+        let source = server.window(&mut launcher, 300, 200);
+        let mut app = server.connect();
+        let target = server.window(&mut app, 300, 200);
+        server.state.activate_window(&source.window);
+        let geometry = server.state.space.element_geometry(&source.window).unwrap();
+        server.state.on_pointer_motion((geometry.loc.x as f64 + 30.0, geometry.loc.y as f64 + 30.0).into(), 1);
+        server.state.on_pointer_button(BTN_LEFT, ButtonState::Pressed, 1);
+        server.roundtrip(&mut launcher);
+        let serial = launcher.data.pointer_buttons.last().expect("delivered button").0;
+        let stolen = token_for(&mut server, &mut app, serial, Some(&target.surface));
+        app.data.activation.as_ref().unwrap().activate(stolen, &target.surface);
+        server.roundtrip(&mut app);
+        assert_eq!(server.state.focused_window().as_ref(), Some(&source.window));
+
+        let valid = token_for(&mut server, &mut launcher, serial, Some(&source.surface));
+        server.state.on_pointer_button(BTN_LEFT, ButtonState::Released, 2);
+        app.data.activation.as_ref().unwrap().activate(valid, &target.surface);
+        server.roundtrip(&mut app);
+        assert_eq!(server.state.focused_window().as_ref(), Some(&target.window));
+    }
+
+    #[test]
+    fn boundary_revocation_prevents_prelock_token_and_input_reuse() {
+        let mut server = TestServer::new();
+        let mut client = server.connect();
+        let target = server.window(&mut client, 300, 200);
+        let source = server.window(&mut client, 300, 200);
+        server.state.on_key(38u32.into(), KeyState::Pressed, 1);
+        server.roundtrip(&mut client);
+        let serial = client.data.keyboard_keys.last().expect("delivered key").0;
+        let token = token_for(&mut server, &mut client, serial, Some(&source.surface));
+        server.state.invalidate_activation_tokens();
+        client.data.activation.as_ref().unwrap().activate(token, &target.surface);
+        server.roundtrip(&mut client);
+        assert_eq!(server.state.focused_window().as_ref(), Some(&source.window));
+        let old_input = token_for(&mut server, &mut client, serial, None);
+        client.data.activation.as_ref().unwrap().activate(old_input, &target.surface);
+        server.roundtrip(&mut client);
+        assert_eq!(server.state.focused_window().as_ref(), Some(&source.window));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{consume_discarded, overview_number_action, Action, Modifiers};
+
+    #[test]
+    fn overview_number_shortcuts_match_only_documented_chords() {
+        for searching in [false, true] {
+            for mask in 0..16 {
+                let mods = Modifiers {
+                    shift: mask & 1 != 0, ctrl: mask & 2 != 0,
+                    alt: mask & 4 != 0, logo: mask & 8 != 0,
+                };
+                for workspace in 1..=9 {
+                    let expected = match (searching, mask) {
+                        (false, 0) => Some(Action::OverviewWorkspace(workspace)),
+                        (false, 1) | (true, 3) => Some(Action::OverviewMove(workspace)),
+                        _ => None,
+                    };
+                    assert_eq!(overview_number_action(searching, mods, workspace), expected);
+                }
+            }
+        }
+        assert_eq!(overview_number_action(false, Modifiers::default(), 0), None);
+        assert_eq!(overview_number_action(false, Modifiers::default(), 10), None);
+    }
+
+    #[test]
+    fn host_reset_only_filters_releases_of_explicitly_reset_keys() {
+        let mut reset = vec![125u32, 29]; // Super and Ctrl reset by the host.
+        assert!(!consume_discarded(&mut reset, 30, false)); // unrelated release
+        assert!(consume_discarded(&mut reset, 125, false));
+        assert!(!consume_discarded(&mut reset, 29, true)); // fresh Ctrl press
+        assert!(!consume_discarded(&mut reset, 29, false)); // its real release
+        assert!(reset.is_empty());
+    }
+
+    #[test]
+    fn discarded_contact_release_is_consumed_but_fresh_press_is_not() {
+        let mut discarded = vec![1u32, 2, 3];
+        assert!(consume_discarded(&mut discarded, 2, false));
+        assert!(!consume_discarded(&mut discarded, 2, false));
+        assert!(!consume_discarded(&mut discarded, 1, true));
+        assert!(!discarded.contains(&1));
+        assert!(discarded.contains(&3));
+        assert!(!consume_discarded(&mut discarded, 9, false));
     }
 }

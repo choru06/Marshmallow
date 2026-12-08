@@ -284,8 +284,11 @@ def read_confirmation(fd,timeout=15):
         remaining=expires-time.monotonic()
         if remaining<=0 or not select.select([fd],[],[],remaining)[0]:
             return False
+        # Readiness is not proof that we resumed before the deadline.
+        if time.monotonic()>=expires:
+            return False
         chunk=os.read(fd,32-len(data))
-        if not chunk:
+        if time.monotonic()>=expires or not chunk:
             return False
         data.extend(chunk)
         if b"\n" in data:

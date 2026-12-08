@@ -111,6 +111,18 @@ Item {
         property bool sourceReady: false
         property bool sinkReady: false
         property var outputs: []
+        property bool outputSelectionAvailable: false
+        property var outputNodes: []
+        property bool sinkSelectionBusy: false
+        property string sinkSelectionMessage: ""
+        property var requestedSink: null
+        function selectOutputNode(node) {
+            if (!outputNodes.includes(node) || sinkSelectionBusy) return false;
+            requestedSink = node;
+            sinkSelectionBusy = true;
+            sinkSelectionMessage = "출력 전환 중…";
+            return true;
+        }
         property var defaultSink: null
         property var sink: null
         property var source: null
@@ -306,6 +318,11 @@ Item {
             pipewire.sink = null;
             pipewire.source = null;
             pipewire.sourceNodes = [];
+            pipewire.outputSelectionAvailable = false;
+            pipewire.outputNodes = [];
+            pipewire.sinkSelectionBusy = false;
+            pipewire.sinkSelectionMessage = "";
+            pipewire.requestedSink = null;
             pipewire.sourceSelectionBusy = false;
             pipewire.sourceSelectionMessage = "";
             pipewire.requestedSource = null;
@@ -1431,6 +1448,18 @@ Item {
             mouseClick(pad,pad.width/2,pad.height/2,Qt.MiddleButton);
             mouseWheel(pad,pad.width/2,pad.height/2,0,120);
             compare(card.observation.pointer,["left-click","right-click","middle-click","wheel-up"]);
+            for (const key of [Qt.Key_Delete,Qt.Key_Home,Qt.Key_End,Qt.Key_PageUp,Qt.Key_PageDown]) keyClick(key);
+            compare(card.observation.seen,["a","left","delete","home","end","page-up","page-down"]);
+            for (const key of [Qt.Key_Tab,Qt.Key_Escape]) {
+                const navigation={key,modifiers:Qt.NoModifier,isAutoRepeat:false,accepted:true};
+                card.handleKey(navigation,true);
+                verify(!navigation.accepted);
+            }
+            mouseClick(pad,pad.width/2,pad.height/2,Qt.BackButton);
+            mouseClick(pad,pad.width/2,pad.height/2,Qt.ForwardButton);
+            compare(card.observation.pointer,["left-click","right-click","middle-click","wheel-up","back-click","forward-click"]);
+            verify(findChild(card,"inputCheckKey-delete").seen);
+            verify(findChild(card,"inputCheckPointer-back-click").text.includes("확인"));
             activate("inputCheckReset");
             tryVerify(()=>pad.activeFocus);
             compare(card.observation.seen,[]);
@@ -2337,6 +2366,45 @@ Item {
                 }
             }
         }
+        function test_display_confirmation_keyboard_defaults_to_revert_and_restores_focus() {
+            scene.standaloneMode = true;
+            controls.infoExpanded = true;
+            const preview = findChild(controls, "displayPreview");
+            const ready = {canApply:true, expectedState:"a".repeat(64), outputs:[{name:"DP-1", rotation:"normal", scale:1}]};
+            finishRequest(preview, ready);
+            const worker = findChild(controls, "displayApply");
+            for (const key of [Qt.Key_Return, Qt.Key_Escape, Qt.Key_Space]) {
+                verify(controls.stageDisplay("--rotation", "90"));
+                activate("displayDraftApply");
+                verify(worker.running);
+                const before = worker.writes.length;
+                worker.stdout.read(JSON.stringify({event:"pending", seconds:15, output:"DP-1", transform:"90", scale:1}));
+                const revert = findChild(controls, "displayRevert");
+                const keep = findChild(controls, "displayKeep");
+                verify(revert !== null && keep !== null);
+                tryVerify(() => revert.activeFocus && revert.visible && revert.enabled);
+                verify(revert.width >= 48 && revert.height >= 48);
+                verify(keep.width >= 48 && keep.height >= 48);
+                verify(!keep.activeFocus);
+                keyClick(Qt.Key_Tab);
+                verify(keep.activeFocus);
+                keyClick(Qt.Key_Tab);
+                verify(revert.activeFocus);
+                if (key === Qt.Key_Escape) keep.forceActiveFocus(Qt.TabFocusReason);
+                keyClick(key);
+                compare(worker.writes.slice(before), ["REVERT\n"]);
+                compare(controls.remainingSeconds, 0);
+                verify(controls.infoExpanded);
+                verify(!controls.answerDisplay(true));
+                worker.stdout.read(JSON.stringify({event:"reverted"}));
+                worker.running = false;
+                worker.exited(0, 0);
+                tryVerify(() => preview.running);
+                finishRequest(preview, ready);
+                const scale = findChild(controls, "displayDraftScale");
+                tryVerify(() => scale.activeFocus);
+            }
+        }
         function test_display_closed_request_cannot_reopen_confirmation() {
             scene.standaloneMode = true;
             controls.infoExpanded = true;
@@ -2588,10 +2656,12 @@ Item {
             }
             const more = button("moreShortcutsToggle");
             verify(more.activeFocus, "더 보기 follows the primary tiles");
-            compare(more.Accessible.expanded, false);
+            const hasExpandedState = typeof more.Accessible.expanded === "boolean";
+            verify(hasExpandedState ? more.Accessible.expandable : more.Accessible.checkable);
+            compare(hasExpandedState ? more.Accessible.expanded : more.Accessible.checked, false);
             keyClick(Qt.Key_Return);
             verify(controls.moreExpanded);
-            compare(more.Accessible.expanded, true);
+            compare(hasExpandedState ? more.Accessible.expanded : more.Accessible.checked, true);
             keyClick(Qt.Key_Tab);
             const secondary = [
                 ["openTools", "빠른 도구", "tools"], ["openWeather", "날씨와 배경", "weather"],
@@ -3132,6 +3202,53 @@ Item {
             compare(controls.sourceChoiceNode(controls.sourceChoiceRows[1]), replacement);
             pipewire.sourceNodes = [];
             tryCompare(picker, "visible", false);
+        }
+        function test_native_output_picker_waits_for_observed_default() {
+            scene.liveVolume = pipewire;
+            scene.audioState = pipewire;
+            const internal = {id:61, description:"내장 스피커"};
+            const usb = {id:62, description:"USB 헤드폰"};
+            pipewire.outputSelectionAvailable = true;
+            pipewire.outputNodes = [internal, usb];
+            pipewire.sink = internal;
+            pipewire.sinkReady = true;
+            pipewire.defaultSink = 61;
+            const picker = activate("audioOutputPicker");
+            wait(20);
+            const row = button("audioOutput_62");
+            verify(!row.current);
+            activate("audioOutput_62");
+            compare(pipewire.requestedSink, usb);
+            verify(picker.expanded);
+            verify(picker.activeFocus);
+            compare(picker.note, "내장 스피커");
+            verify(!row.enabled);
+            verify(!findChild(controls, "volumeSlider").enabled);
+            verify(!button("muteToggle").enabled);
+            const status = findChild(controls, "audioOutputSelectionStatus");
+            verify(status.visible);
+            compare(status.text, "출력 전환 중…");
+            pipewire.sink = null;
+            pipewire.defaultSink = null;
+            scene.liveVolume = null;
+            verify(status.visible);
+            verify(!row.enabled);
+            compare(picker.note, "기본 출력 미확인");
+            pipewire.sink = usb;
+            pipewire.defaultSink = 62;
+            scene.liveVolume = pipewire;
+            pipewire.sinkSelectionBusy = false;
+            pipewire.sinkSelectionMessage = "";
+            tryCompare(row, "current", true);
+            compare(picker.note, "USB 헤드폰");
+            verify(row.enabled);
+            compare(scene.actions.length, 0);
+            const stale = controls.outputChoiceRows[1];
+            pipewire.outputNodes = [internal, {id:62, description:"새 USB 헤드폰"}];
+            compare(controls.outputChoiceNode(stale), null);
+            pipewire.sinkSelectionMessage = "출력 전환을 확인하지 못했어요.";
+            verify(status.visible);
+            compare(status.text, pipewire.sinkSelectionMessage);
         }
         function test_audio_picker_can_load_outputs_from_a_basic_status() {
             scene.device = {sound: {value: 42, muted: false}};

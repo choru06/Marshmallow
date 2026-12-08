@@ -242,6 +242,29 @@ Item {
             compare(model.page, "");
             compare(Quickshell.testLastLaunch, "");
         }
+        function test_window_search_enter_prefers_exact_app_identity() {
+            launcher.searchScope = "";
+            model.standaloneMode = true;
+            model.standaloneMonitor = true;
+            model.taskMonitor = standalone;
+            standalone.windows = [
+                {id:"notes", appId:"kate", title:"Notes about Blender"},
+                {id:"tutorial", appId:"firefox", title:"Blender tutorial"},
+                {id:"scene", appId:"org.blender.Blender", title:"Scene.blend"},
+                {id:"other", appId:"blender", title:"Other.blend"}];
+            chooseScope("windows");
+            compare(launcher.actions[0].label, "Notes about Blender");
+            search.text = "blender";
+            tryCompare(launcher, "enterTarget", "action");
+            compare(launcher.actions.length, 4);
+            compare(launcher.actions[0].label, "Scene.blend");
+            compare(launcher.actions[1].label, "Other.blend");
+            search.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(standalone.requests, [["activate", "scene"]]);
+            compare(model.page, "");
+            compare(Quickshell.testLastLaunch, "");
+        }
         function test_window_search_rejects_stale_busy_and_unsupported_results() {
             launcher.searchScope = "";
             model.standaloneMode = true;
@@ -389,6 +412,139 @@ Item {
             search.text = "firefox";
             tryCompare(grid, "count", 1);
             compare(launcher.enterTarget, "app");
+        }
+        function finishScoped(result) {
+            const request = findChild(launcher, "launcherScopedRequest");
+            const worker = findChild(request, "bridgeWorker");
+            verify(worker.running);
+            worker.stdout.text = JSON.stringify(result);
+            worker.stdout.streamFinished();
+            worker.running = false;
+            worker.exited(0, 0);
+            tryVerify(() => !request.running);
+        }
+        function test_scoped_quick_actions_validate_selection_and_preview() {
+            const root="/home/user/Assets";
+            colors.favoriteFolders=[root];
+            search.text="파일 검색: model";
+            const a={root:root,path:root+"/model #%.txt",kind:"file"};
+            const b={root:root,path:root+"/model.blend",kind:"file"};
+            const request=findChild(launcher,"launcherScopedRequest");
+            const worker=findChild(request,"bridgeWorker");
+            Quickshell.clipboardText="original";
+            verify(launcher.actions[0].run());
+            finishScoped({ok:true,value:{rows:[a,b],limited:false,skipped:0,failedRoots:0}});
+            const toggle=findChild(launcher,"launcherScopedActions-0");
+            tryVerify(()=>toggle.visible && toggle.enabled && toggle.width>=48 && toggle.height>=48);
+            toggle.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            verify(toggle.activeFocus, "quick action must have keyboard focus");
+            verify(launcher.scopedRows.length === 2, "search results must still exist");
+            verify(launcher.scopedActionRow !== null, "Return must expand the first row");
+            compare(launcher.scopedActionRow.path,a.path);
+            const copy=findChild(launcher,"launcherScoped_copy_0");
+            copy.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(worker.command.slice(-4),["copy-result",root,a.path,"file"]);
+            finishScoped({ok:true,value:{path:b.path,kind:"file"}});
+            compare(Quickshell.clipboardText,"original");
+            copy.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            finishScoped({ok:true,value:{path:a.path,kind:"file"}});
+            compare(Quickshell.clipboardText,a.path);
+            const preview=findChild(launcher,"launcherScoped_preview_0");
+            preview.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(worker.command.slice(-3),["preview-result",root,a.path]);
+            finishScoped({ok:true,value:{path:a.path,kind:"text",text:"<b>literal</b>",truncated:false}});
+            compare(launcher.scopedPreview.text,"<b>literal</b>");
+            compare(findChild(launcher,"launcherScopedPreviewText-0").text,"<b>literal</b>");
+            preview.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(launcher.scopedPreview,null);
+            keyClick(Qt.Key_Return);
+            verify(request.running);
+            const current=launcher.scopedActionRow;
+            const epoch=launcher.scopedActionEpoch;
+            launcher.closeScopedActions();
+            verify(launcher.toggleScopedActions(current,launcher.scopedGeneration,launcher.scopedQuery));
+            finishScoped({ok:true,value:{path:a.path,kind:"text",text:"late",truncated:false}});
+            compare(launcher.scopedPreview,null);
+            verify(!launcher.runScopedQuick("copy",current,epoch));
+            Quickshell.clipboardText="unchanged after query";
+            verify(launcher.runScopedQuick("copy",current,launcher.scopedActionEpoch));
+            search.text="other";
+            finishScoped({ok:true,value:{path:a.path,kind:"file"}});
+            compare(Quickshell.clipboardText,"unchanged after query");
+            compare(launcher.scopedActionRow,null);
+        }
+        function test_scoped_search_requires_enter_and_routes_selected_root() {
+            const a="/home/user/A", b="/home/user/B";
+            colors.favoriteFolders=[a,b];
+            const request=findChild(launcher,"launcherScopedRequest");
+            const worker=findChild(request,"bridgeWorker");
+            let opened="";
+            launcher.openScopedUri=uri=>{opened=uri;return true;};
+            search.text="model";
+            verify(!request.running);
+            search.text="파일 검색: model ext:blend";
+            tryCompare(launcher,"scopedSearching",true);
+            tryCompare(grid,"count",0);
+            verify(!request.running);
+            search.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            verify(request.running);
+            compare(worker.command.slice(-4),["search-all","model ext:blend",a,b]);
+            const row={root:b,path:b+"/Assets/model.blend",kind:"file"};
+            finishScoped({ok:true,value:{rows:[row],limited:true,skipped:0,failedRoots:1}});
+            compare(launcher.actions[0].label,"model.blend");
+            verify(launcher.scopedMessage.includes("접근하지 못한"));
+            const action=findChild(launcher,"quickAction-0");
+            verify(action.height>=48);
+            search.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Down);
+            tryVerify(()=>action.activeFocus);
+            keyClick(Qt.Key_Return);
+            compare(worker.command.slice(-4),["resolve-result",b,row.path,"file"]);
+            finishScoped({ok:true,value:{uri:"file:///home/user/A"}});
+            compare(opened,"");
+            verify(launcher.actions[0].run());
+            finishScoped({ok:true,value:{uri:"file:///home/user/B/Assets"}});
+            compare(opened,"file:///home/user/B/Assets");
+            compare(model.page,"");
+        }
+        function test_scoped_search_discards_stale_actions_and_replies() {
+            const root="/home/user/Assets";
+            colors.favoriteFolders=[root];
+            chooseScope("scoped-files");
+            search.text="model";
+            const request=findChild(launcher,"launcherScopedRequest");
+            const row={root:root,path:root+"/model.blend",kind:"file"};
+            const response={ok:true,value:{rows:[row],limited:false,skipped:0,failedRoots:0}};
+            verify(launcher.actions[0].run());
+            search.text="other";
+            search.text="model";
+            finishScoped(response);
+            compare(launcher.scopedRows.length,0);
+            verify(!request.running);
+            verify(launcher.actions[0].run());
+            finishScoped(response);
+            const stale=launcher.actions[0];
+            verify(stale.run());
+            colors.favoriteFolders=[];
+            colors.favoriteFolders=[root];
+            let opened="";
+            launcher.openScopedUri=uri=>{opened=uri;return true;};
+            finishScoped({ok:true,value:{uri:"file:///home/user/Assets"}});
+            compare(opened,"");
+            verify(!stale.run());
+            verify(launcher.actions[0].run());
+            finishScoped({ok:true,value:{rows:[Object.assign({}, row, {root:"/tmp"})],limited:false,skipped:0,failedRoots:0}});
+            compare(launcher.scopedRows.length,0);
+            verify(launcher.actions[0].run());
+            model.page="controls";
+            finishScoped(response);
+            compare(launcher.scopedRows.length,0);
         }
         function finishRecent(result, code) {
             const request = findChild(launcher, "launcherRecentRequest");

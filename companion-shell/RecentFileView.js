@@ -5,9 +5,30 @@ function normalized(value) {
     return String(value).normalize("NFKC").toLowerCase();
 }
 
+function lexical(a, b) {
+    return a < b ? -1 : a > b ? 1 : 0;
+}
+
+// Match the file browser's numeric segment ordering without Number coercion.
+// Compare all numeric values before using leading zero lengths as tie-breaks.
 function compareText(a, b) {
-    const left = normalized(a), right = normalized(b);
-    return left < right ? -1 : left > right ? 1 : 0;
+    return compareSegments(sortSegments(a), sortSegments(b));
+}
+
+function sortSegments(value) { return normalized(value).split(/([0-9]+)/); }
+function compareSegments(left, right) {
+    let padding = 0;
+    for (let i = 0; i < Math.min(left.length, right.length); i++) {
+        let order;
+        if (i % 2) {
+            const l = left[i].replace(/^0+/, "") || "0";
+            const r = right[i].replace(/^0+/, "") || "0";
+            order = l.length - r.length || lexical(l, r);
+            if (!padding) padding = left[i].length - right[i].length;
+        } else order = lexical(left[i], right[i]);
+        if (order) return order;
+    }
+    return left.length - right.length || padding;
 }
 
 function comparePath(a, b) {
@@ -40,14 +61,12 @@ function visibleRows(rows, query, folder, sort, extension) {
     });
     // Stable sort preserves the provider's recency order for equal keys.
     if (sort === "name" || sort === "folder") {
-        // Normalize each sort key once, not on every comparator invocation.
         const byFolder = sort === "folder";
         const keyed = result.map(row => ({
-            row, name: normalized(row.name), folder: byFolder ? normalized(row.folder) : ""
+            row, name: sortSegments(row.name), folder: byFolder ? sortSegments(row.folder) : null
         }));
-        const compareKey = (a, b) => a < b ? -1 : a > b ? 1 : 0;
-        keyed.sort((a, b) => (byFolder ? compareKey(a.folder, b.folder)
-            || compareKey(a.row.folder, b.row.folder) : 0) || compareKey(a.name, b.name));
+        keyed.sort((a, b) => (byFolder ? compareSegments(a.folder, b.folder)
+            || lexical(a.row.folder, b.row.folder) : 0) || compareSegments(a.name, b.name));
         return keyed.map(item => item.row);
     }
     else if (metadataSort(sort) && validMetadataRows(result)) {
