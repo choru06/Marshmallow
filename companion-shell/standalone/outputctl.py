@@ -269,18 +269,29 @@ def open_output_lock(endpoint):
         raise
 
 
+class NiriOutputConflict(ValueError):
+    """A different or unavailable observation invalidates the write lease."""
+
+
+def observe_niri(name):
+    try:
+        return single_output("niri", name)
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
+        raise NiriOutputConflict("Niri output observation unavailable; manual recovery required") from error
+
+
 def verify_niri_step(before, field, value):
     """Confirm exactly one field changed, preserving the other observation."""
     for _ in range(4):
-        state = single_output("niri", before["name"])
+        state = observe_niri(before["name"])
         if state == before:
             time.sleep(.2)
             continue
         if state != dict(before, **{field: state[field]}):
-            raise ValueError("Niri output changed externally during command")
+            raise NiriOutputConflict("Niri output changed externally during command; manual recovery required")
         if (abs(state[field] - value) < .015 if field == "scale" else state[field] == value):
             return state
-        raise ValueError("Niri output changed externally during command")
+        raise NiriOutputConflict("Niri output changed externally during command; manual recovery required")
     raise ValueError("Niri output change not confirmed")
 
 
@@ -291,8 +302,8 @@ def niri_step_command(before, field, value):
 
 
 def require_niri_state(expected):
-    if single_output("niri", expected["name"]) != expected:
-        raise ValueError("Niri output changed before command; manual recovery required")
+    if observe_niri(expected["name"]) != expected:
+        raise NiriOutputConflict("Niri output changed before command; manual recovery required")
 
 
 def transact_niri(original, scale, rotation, confirm):
@@ -304,6 +315,7 @@ def transact_niri(original, scale, rotation, confirm):
     attempted = None
     wrote = False
     kept = False
+    conflicted = False
     desired = {"scale": scale, "rotation": rotation}
     try:
         for field in ("scale", "rotation"):
@@ -324,9 +336,14 @@ def transact_niri(original, scale, rotation, confirm):
             kept = True
             return True
         return False
+    except NiriOutputConflict:
+        # Do not reacquire an invalidated lease if an external state later
+        # returns to a previously observed value.
+        conflicted = True
+        raise
     finally:
-        if wrote and not kept:
-            current = single_output("niri", original["name"])
+        if wrote and not kept and not conflicted:
+            current = observe_niri(original["name"])
             if current != original:
                 if current != owned and current != attempted:
                     raise ValueError("Niri output changed externally; automatic rollback skipped; manual recovery required")

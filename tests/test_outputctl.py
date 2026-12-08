@@ -318,16 +318,20 @@ class OutputTests(unittest.TestCase):
     def test_niri_split_transaction_preserves_external_changes_and_skips_noops(self):
         original=out.row("DP-1",1.0,"normal")
         for scenario in ("keep","revert","scale-only","rotate-only","external-between",
-                         "external-during-rollback","unattempted-suffix","external-confirmation"):
+                         "external-during-rollback","unattempted-suffix","external-confirmation","external-return"):
             state=dict(original)
             commands=[]
             reads=0
             def observe(*_):
                 nonlocal reads
                 reads+=1
-                if scenario=="external-between" and reads==3:
+                if scenario in ("external-between","external-return") and reads==3:
                     state["rotation"]="180"
-                if scenario=="external-during-rollback" and commands==[("scale",1.5),("rotation","90"),("rotation","normal")] and reads==9:
+                    observed=dict(state)
+                    if scenario=="external-return":
+                        state["rotation"]="normal"
+                    return observed
+                if scenario=="external-during-rollback" and commands==[("scale",1.5),("rotation","90"),("rotation","normal")] and reads==8:
                     state["scale"]=2.0
                 return dict(state)
             def apply(batch):
@@ -360,6 +364,7 @@ class OutputTests(unittest.TestCase):
                 "scale-only":[("scale",1.5),("scale",1.0)],
                 "rotate-only":[("rotation","90"),("rotation","normal")],
                 "external-between":[("scale",1.5)],
+                "external-return":[("scale",1.5)],
                 "external-during-rollback":[("scale",1.5),("rotation","90"),("rotation","normal")],
                 "unattempted-suffix":[("scale",1.5)],
                 "external-confirmation":[("scale",1.5),("rotation","90")],
