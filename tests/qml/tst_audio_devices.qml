@@ -444,6 +444,13 @@ Item {
             mouseClick(findChild(panel, "appVolumeMute_63"));
             verify(mpvAudio.muted);
             verify(!playerAudio.muted, "only the intended live stream changes");
+            const originalProperties = second.properties;
+            second.properties = Object.assign({}, originalProperties, {"media.name": "노래"});
+            tryCompare(first, "label", "스트림 60 · Firefox");
+            tryCompare(other, "label", "스트림 63 · Firefox");
+            second.properties = originalProperties;
+            tryCompare(first, "label", "노래 · Firefox");
+            verify(other.label.includes("매우 긴 동영상 제목"));
             Pipewire.nodes = {values: root.everything};
             compare(findChild(panel, "appVolumeLevel_60").label, "Firefox");
             second.destroy();
