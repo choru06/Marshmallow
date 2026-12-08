@@ -201,10 +201,10 @@ mod tests {
         let mut cache=Glyphs::default();
         let labels=Labels::default();
         let title="Blender 캐릭터";
-        let _=raster_cached(title,160,2,&mut cache).unwrap();
+        let _=raster_cached(title,320,2,&mut cache).unwrap();
         let misses=cache.misses;
         assert!(misses>0);
-        assert_eq!(raster_cached(title,320,2,&mut cache),raster(title,320,2));
+        assert_eq!(raster_cached(title,640,2,&mut cache),raster(title,640,2));
         assert_eq!(cache.misses,misses,"width changes must not rerasterize glyphs");
         labels.with_buffer(0,title,320,2,|_|()).unwrap();
         let before=labels.glyphs.borrow().misses;
@@ -265,7 +265,7 @@ mod tests {
         assert_ne!(font.lookup_glyph_index('가'), 0);
         assert_ne!(font.lookup_glyph_index('A'), 0);
         for scale in [1, 2, 4] {
-            let pixels = raster("Blender 캐릭터", 160, scale).unwrap();
+            let pixels = raster_cached("Blender 캐릭터", 160, scale, &mut Glyphs::default()).unwrap();
             assert_eq!(pixels.len(), (160 * HEIGHT * scale * scale * 4) as usize);
             assert!(pixels.chunks_exact(4).any(|p| p[3] > 0));
             assert!(pixels.chunks_exact(4).all(|p| p[0] == p[3] && p[1] == p[3] && p[2] == p[3]));
@@ -274,7 +274,7 @@ mod tests {
 
     #[test]
     fn long_title_clips_to_buffer_and_cache_is_bounded() {
-        let pixels = raster(&"가A".repeat(160), 16, 4).unwrap();
+        let pixels = raster_cached(&"가A".repeat(160), 16, 4, &mut Glyphs::default()).unwrap();
         assert_eq!(pixels.len(), (16 * HEIGHT * 16 * 4) as usize);
         let labels = Labels::default();
         assert!(labels.with_buffer(0, "A", 160, 1, |_| ()).is_some());
