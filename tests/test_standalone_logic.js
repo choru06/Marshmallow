@@ -124,6 +124,8 @@ test("restart backoff is bounded and action acknowledgements require exact count
  assert.equal(context.actionResult({version:1,ok:true,completed:2},2).ok,true);
  assert.equal(context.actionResult({version:1,ok:false,completed:1,error:"dispatch-failed"},2).message.includes("1/2"),true);
  assert.equal(context.actionResult({version:1,ok:false,completed:3},2),null);
+ assert.equal(context.actionResult({version:1,ok:false,completed:0,error:"busy"},1).message.includes("다른 창 작업"),true);
+ assert.equal(context.actionResult({version:1,ok:false,completed:0,error:"worker-unavailable"},1).message.includes("창 작업 도구"),true);
 });
 
 test("native radio acknowledgements cannot report mismatched state as success",()=>{
