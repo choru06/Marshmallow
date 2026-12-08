@@ -41,6 +41,9 @@ class FilesHost(AppHost):
         self._open_target = ''
         self._open_message = ''
         self._split = empty_snapshot()
+        self._split_query = ''
+        self._split_hidden = False
+        self._split_order = 'name'
         self._transfer_message = ''
         self._copy_cancel = Event()
         self._transfer_lock = Lock()
@@ -76,6 +79,25 @@ class FilesHost(AppHost):
     @Property(int, notify=tabsChanged)
     def activeTab(self):
         return self._tabs.index
+
+    @Property(bool, notify=tabsChanged)
+    def canReopenTab(self):
+        return bool(self._tabs.closed_paths) and len(self._tabs.tabs) < MAX_TABS
+
+    @Slot(int, result=bool)
+    def moveActiveTab(self, delta):
+        if not self._can_change_tabs() or not self._tabs.move_current(delta):
+            return False
+        self.tabsChanged.emit()
+        return True
+
+    @Slot(result=bool)
+    def reopenTab(self):
+        if not self._can_change_tabs() or not self.canReopenTab:
+            return False
+        # Reopen only after a fresh successful scan; do not retain closed snapshots.
+        self._start(self._tabs.closed_paths[-1], 'reopen-tab')
+        return True
 
     @Property(int, constant=True)
     def tabLimit(self):
@@ -231,7 +253,17 @@ class FilesHost(AppHost):
 
     @Property('QVariantList', notify=splitChanged)
     def splitRows(self):
-        return filter_rows(self._split['rows'], '', False)
+        return filter_rows(self._split['rows'], self._split_query, self._split_hidden, self._split_order)
+
+    @Slot(str, bool, str)
+    def filterSplit(self, query, hidden, order):
+        if self._closed or self.busy or order not in SORT_ORDERS:
+            return
+        state = query[:256], hidden, order
+        if state == (self._split_query, self._split_hidden, self._split_order):
+            return
+        self._split_query, self._split_hidden, self._split_order = state
+        self.splitChanged.emit()
 
     @Property(bool, notify=splitChanged)
     def splitCanUp(self):
@@ -435,6 +467,13 @@ class FilesHost(AppHost):
         except (OSError, ValueError, RuntimeError):
             self._tab.error = '폴더를 열 수 없습니다. 경로와 접근 권한을 확인하세요.'
         else:
+            if self._action == 'reopen-tab':
+                if self._tabs.new():
+                    self._tabs.closed_paths.pop()
+                    self._tab.commit(result, 'refresh')
+                    self._activate_tab()
+                self.busyChanged.emit()
+                return
             changed = self._tab.commit(result, self._action)
             self._rows = filter_rows(result['rows'], self._tab.query, self._tab.hidden, self._order)
             if changed:

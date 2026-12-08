@@ -73,3 +73,19 @@ class BrowserTabsTests(unittest.TestCase):
         tabs = BrowserTabs()
         self.assertFalse(tabs.new())
         self.assertEqual(len(tabs.tabs), 1)
+
+
+    def test_reorder_and_closed_paths_are_bounded(self):
+        self.tabs.new()
+        self.tabs.active.commit(snapshot('/other'), 'open')
+        selected = self.tabs.active
+        self.assertTrue(self.tabs.move_current(-1))
+        self.assertIs(self.tabs.active, selected)
+        self.assertEqual(self.tabs.index, 0)
+        self.assertFalse(self.tabs.move_current(-1))
+        self.assertTrue(self.tabs.close_current())
+        self.assertEqual(self.tabs.closed_paths, ['/other'])
+        for i in range(MAX_TABS + 2):
+            self.tabs.remember_closed('/' + str(i))
+        self.assertEqual(len(self.tabs.closed_paths), MAX_TABS)
+        self.assertEqual(self.tabs.closed_paths[-1], '/' + str(MAX_TABS + 1))

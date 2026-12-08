@@ -14,6 +14,10 @@ MallowCard {
         && host.currentPath.length > 0 && host.splitPath !== host.currentPath
 
     property string pendingPath: ""
+    property string query: ""
+    property bool showHidden: false
+    property string sortOrder: "name"
+    function refilter() { host.filterSplit(query, showHidden, sortOrder) }
     property string pendingDestination: ""
     property bool pendingFromRight: false
     function confirmMove(path, fromRight) {
@@ -104,6 +108,46 @@ MallowCard {
             Layout.fillWidth: true
             visible: pane.host.splitLimited
             text: qsTr("일부 항목만 표시합니다.")
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            MallowField {
+                id: splitSearch
+                theme: pane.theme
+                Layout.fillWidth: true
+                maximumLength: 256
+                placeholderText: qsTr("오른쪽 검색")
+                Accessible.name: placeholderText
+                enabled: !pane.host.busy
+                onTextEdited: if (!inputMethodComposing) { pane.query = text; pane.refilter() }
+                onInputMethodComposingChanged: if (!inputMethodComposing) { pane.query = text; pane.refilter() }
+            }
+            MallowButton {
+                theme: pane.theme
+                text: qsTr("같은 폴더")
+                enabled: !pane.host.busy && !!pane.host.currentPath
+                onClicked: pane.host.openSplit(pane.host.currentPath)
+            }
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            ComboBox {
+                Layout.fillWidth: true
+                Layout.minimumHeight: pane.theme.target
+                enabled: !pane.host.busy
+                textRole: "label"
+                valueRole: "value"
+                model: [{label:qsTr("이름순"),value:"name"},{label:qsTr("크기순"),value:"size"},{label:qsTr("최근 수정순"),value:"modified"}]
+                Accessible.name: qsTr("오른쪽 정렬")
+                onActivated: { pane.sortOrder = currentValue; pane.refilter() }
+            }
+            MallowButton {
+                theme: pane.theme
+                text: qsTr("숨김")
+                primary: pane.showHidden
+                enabled: !pane.host.busy
+                onClicked: { pane.showHidden = !pane.showHidden; pane.refilter() }
+            }
         }
         ListView {
             id: entries

@@ -204,6 +204,9 @@ MallowWindow {
     Shortcut { sequence: "F5"; enabled: !previewDialog.visible && !root.host.busy; onActivated: root.host.refreshFiles() }
     Shortcut { sequence: "Ctrl+T"; enabled: root.canChangeTabs && root.host.tabs.length < root.host.tabLimit && root.host.currentPath.length > 0; onActivated: root.host.newTab() }
     Shortcut { sequence: "Ctrl+W"; enabled: root.canChangeTabs && root.host.tabs.length > 1; onActivated: root.host.closeTab() }
+    Shortcut { sequence: "Ctrl+Shift+T"; enabled: root.canChangeTabs && root.host.canReopenTab; onActivated: root.host.reopenTab() }
+    Shortcut { sequence: "Ctrl+Alt+Left"; enabled: root.canChangeTabs && root.host.activeTab > 0; onActivated: { root.host.moveActiveTab(-1); Qt.callLater(() => root.revealTab(root.host.activeTab)) } }
+    Shortcut { sequence: "Ctrl+Alt+Right"; enabled: root.canChangeTabs && root.host.activeTab + 1 < root.host.tabs.length; onActivated: { root.host.moveActiveTab(1); Qt.callLater(() => root.revealTab(root.host.activeTab)) } }
     Shortcut { sequence: "Ctrl+Tab"; enabled: root.canChangeTabs && root.host.tabs.length > 1; onActivated: root.cycleTab(1) }
     Shortcut { sequence: "Ctrl+Shift+Tab"; enabled: root.canChangeTabs && root.host.tabs.length > 1; onActivated: root.cycleTab(-1) }
 
@@ -300,6 +303,20 @@ MallowWindow {
                 Accessible.name: qsTr("새 탐색 탭 (Ctrl+T)")
                 enabled: root.canChangeTabs && root.host.tabs.length < root.host.tabLimit && root.host.currentPath.length > 0
                 onClicked: root.host.newTab()
+            }
+            MallowButton {
+                theme: root.theme
+                objectName: "filesTabActions"
+                text: "…"
+                Accessible.name: qsTr("탭 관리")
+                enabled: root.canChangeTabs
+                onClicked: tabActions.open()
+                Menu {
+                    id: tabActions
+                    MenuItem { text: qsTr("닫은 탭 다시 열기"); enabled: root.host.canReopenTab; onTriggered: root.host.reopenTab() }
+                    MenuItem { text: qsTr("탭 왼쪽으로"); enabled: root.host.activeTab > 0; onTriggered: { root.host.moveActiveTab(-1); Qt.callLater(() => root.revealTab(root.host.activeTab)) } }
+                    MenuItem { text: qsTr("탭 오른쪽으로"); enabled: root.host.activeTab + 1 < root.host.tabs.length; onTriggered: { root.host.moveActiveTab(1); Qt.callLater(() => root.revealTab(root.host.activeTab)) } }
+                }
             }
             MallowButton {
                 objectName: "filesCloseTab"
