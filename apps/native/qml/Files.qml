@@ -562,7 +562,7 @@ MallowWindow {
                         anchors.centerIn: parent
                         width: previewImage.paintedWidth
                         height: previewImage.paintedHeight
-                        visible: previewImage.previewReady
+                        visible: previewImage.previewReady && !channelImage.visible
                         color: previewDialog.imageBackgroundMode === 2 ? "#202124" : "#ffffff"
                         Accessible.ignored: true
                         Canvas {
@@ -595,7 +595,8 @@ MallowWindow {
                         source: root.host.preview.source || ""
                         smooth: !previewDialog.pixelated
                         cache: false
-                        visible: !refinedImage.visible
+                        // A ready channel is opaque. Keep geometry/source, but skip hidden layers.
+                        visible: !refinedImage.visible && !channelImage.visible
                         Accessible.name: qsTr("이미지 미리보기")
                     }
                     Image {
@@ -606,10 +607,11 @@ MallowWindow {
                         source: root.host.preview.refinedSource || ""
                         smooth: !previewDialog.pixelated
                         cache: false
-                        visible: status === Image.Ready && source.toString().length > 0
+                        visible: status === Image.Ready && source.toString().length > 0 && !channelImage.visible
                         Accessible.name: qsTr("고품질 이미지 미리보기")
                     }
                     Image {
+                        id: channelImage
                         objectName: "filesPreviewChannelImage"
                         anchors.fill: parent
                         fillMode: Image.PreserveAspectFit
