@@ -1404,9 +1404,11 @@ mod tests {
     fn indexed_merge_matches_reference_at_scale() {
         let mut input = default_bindings();
         for i in 0..MAX_USER_BINDINGS {
-            let mut binding = input[i % input.len()].clone();
-            binding.action = if i % 2 == 0 { Action::Quit } else { Action::CloseWindow };
-            input.push(binding);
+            let keysym = Keysym::from_char(char::from_u32(0x4e00 + (i % 768) as u32).unwrap());
+            input.push(Binding {
+                combo: KeyCombo { modifiers: Modifiers::default(), keysym },
+                action: if i % 2 == 0 { Action::Quit } else { Action::CloseWindow },
+            });
         }
         let mut reference: Vec<Binding> = Vec::new();
         for binding in input.iter().cloned() {
