@@ -144,6 +144,11 @@ impl State {
             {
                 return FilterResult::Forward;
             }
+            if let Action::PlaceFloating(anchor) = &binding.action {
+                if state.floating_anchor_target(*anchor).is_none() {
+                    return FilterResult::Forward;
+                }
+            }
             if matches!(&binding.action, Action::SwitchWorkspace(_) | Action::MoveToWorkspace(_))
                 && (!state.can_toggle_desktop() || (matches!(&binding.action, Action::MoveToWorkspace(_))
                     && state.focused_window().is_none()))
@@ -213,6 +218,7 @@ impl State {
                     }
                 }
             }
+            Action::PlaceFloating(anchor) => self.place_focused_floating(anchor),
             Action::RestoreFloating => {
                 if self.can_toggle_desktop() {
                     if let Some(window) = self.focused_window() {

@@ -146,6 +146,12 @@ KWin은 파일별로 GPL-2.0-or-later인 것만, labwc(GPL-2.0-only)는 클린�
 3. **입력 장치와 분수 배율.** libinput의 상대 이동·제스처·터치·태블릿이 들어오면서 포인터 제약, 제스처 충돌, 좌표 변환(회전·배율 1.25 등)과 Qt 셸의 분수 배율 렌더 품질을 함께 맞춰야 합니다. 한글 입력기와 키 반복·단축키 억제의 상호작용도 이 단계에서 실제 키보드로 처음 확인합니다.
 
 
+## 자유 창 위치 정렬 (크기 유지)
+
+**Super+Ctrl+C**는 현재 포커스된 일반 창을 독·상단바의 exclusive zone을 제외한 사용 가능 영역의 중앙으로 옮깁니다. 크기를 바꾸는 기존 스냅과 달리 클라이언트에 크기 configure를 보내지 않습니다. 양쪽 축 중 창이 영역보다 큰 축은 왼쪽/위쪽에 맞춰 제목줄에 접근할 수 있도록 합니다. 중앙의 홀수 여백은 오른쪽/아래쪽에 1px 더 남깁니다.
+
+추가 단축키는 `place-floating-top-left`, `place-floating-top`, `place-floating-top-right`, `place-floating-left`, `place-floating-center`, `place-floating-right`, `place-floating-bottom-left`, `place-floating-bottom`, `place-floating-bottom-right` 중 하나를 `[[binding]]`에 지정하면 됩니다. 중앙 이외의 기본 키는 기존 사용자 및 타일링 단축키와의 충돌을 피하기 위해 지정하지 않습니다. 잠금, 단축키 억제, 입력 grab, 레이어 포커스, 숨김, 스냅·최대화·전체화면 상태에서는 적용하지 않습니다. 스냅 창은 먼저 기존 일반 창 복원 동작으로 복원합니다. 0단계 단일 출력만 대상으로 합니다. 키보드 중심 배치와 터치 중심 사용을 함께 발전시킬 기준은 [OS 경험 통합 계획](DESKTOP-EXPERIENCE.ko.md)을 참고하세요.
+
 ## 사용자 정의 스냅 영역
 
 큰 모니터에서 주 작업 창·도구·참고 자료를 원하는 비율로 배치할 수 있도록 `[snap_zones]`에서 선택형 영역을 정의합니다. 기본 스냅과 별개로 동작하며 기본 키는 추가하지 않습니다.
