@@ -32,7 +32,7 @@ ToolPage {
         ? WorldClock.toUtc(baseId, conversionDate.year, conversionDate.month, conversionDate.day, typedMinutes, preferLater) : null
     readonly property bool repeatedTime: !!conversion && conversion.repeated === true
     readonly property bool valid: !timeField.inputMethodComposing && !dateField.inputMethodComposing
-        && (!typed || conversion !== null)
+        && (typed ? conversion !== null : baseToday !== null)
     readonly property real instant: conversion ? conversion.utcMs : now.getTime()
     readonly property var shownIds: [baseId].concat(selected.filter(id => id !== baseId))
     readonly property var rows: valid ? WorldClock.rows(shownIds, baseId, instant, dateTyped) : []
@@ -70,9 +70,9 @@ ToolPage {
             id: timeField
             objectName: "worldTime"
             theme: tool.theme
-            label: "변환할 시각, 비우면 지금"
+            label: tool.dateTyped ? "변환할 시각 (필수)" : "변환할 시각, 비우면 지금"
             maximumLength: 16
-            placeholderText: "지금 · 예: 14:30"
+            placeholderText: tool.dateTyped ? "예: 14:30" : "지금 · 예: 14:30"
             inputMethodHints: Qt.ImhPreferNumbers
             Accessible.description: "선택한 기준 도시 날짜의 시각, 24시간 또는 오전·오후, 정오와 자정"
             background: Rectangle {
@@ -96,7 +96,9 @@ ToolPage {
         theme: tool.theme
         visible: !tool.valid
         text: dateField.inputMethodComposing || timeField.inputMethodComposing ? "입력 중…"
+            : !tool.typed ? "현재 시각을 확인할 수 없습니다."
             : !tool.dateValid ? "날짜를 확인하세요. 예: 2027-07-01 (1900~9998년)"
+            : tool.dateTyped && timeField.text.trim() === "" ? "선택한 날짜의 시각을 입력하세요."
             : "시각을 확인하세요. 예: 14:30, 오후 2시 반, 정오"
         color: tool.theme.berry
         Accessible.role: Accessible.AlertMessage
@@ -142,8 +144,8 @@ ToolPage {
                 theme: tool.theme
                 heading: true
                 objectName: "worldHeading"
-                text: !tool.typed ? "지금"
-                    : !tool.valid ? "날짜와 시각을 확인하세요"
+                text: !tool.valid ? "날짜와 시각을 확인하세요"
+                    : !tool.typed ? "지금"
                     : WorldClock.city(tool.baseId).name + " "
                         + (tool.dateTyped ? CivilDate.formatIso(WorldClock.localParts(tool.baseId, tool.instant)) : "오늘")
                         + " " + WorldClock.formatTime(WorldClock.localParts(tool.baseId, tool.instant)) + " 기준"
@@ -184,7 +186,8 @@ ToolPage {
                         font.family: tool.theme.fontFamily
                         font.variableAxes: tool.theme.fontAxes(Font.Bold)
                         font.weight: Font.Bold
-                        font.pixelSize: 24
+                        font.pixelSize: tool.theme.typeScale.section
+                        font.features: ({"tnum": 1})
                         Accessible.ignored: true
                     }
                 }
