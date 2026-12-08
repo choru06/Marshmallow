@@ -45,6 +45,8 @@ use wayland_client::{
     Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum,
 };
 use wayland_protocols::xdg::shell::client::{
+    xdg_popup::{self, XdgPopup},
+    xdg_positioner::XdgPositioner,
     xdg_surface::{self, XdgSurface},
     xdg_toplevel::{self, XdgToplevel},
     xdg_wm_base::{self, XdgWmBase},
@@ -318,6 +320,7 @@ pub(crate) struct TestClientState {
     pub membership_flags: Vec<(u32, u32)>,
     pub configures: Vec<(XdgSurface, u32)>,
     pub close_requests: Vec<XdgToplevel>,
+    pub dismissed_popups: Vec<XdgPopup>,
     toplevel_sizes: Vec<(XdgToplevel, (i32, i32))>,
     syncs: usize,
     pub overlay_frames: Vec<u32>,
@@ -500,6 +503,16 @@ impl Dispatch<XdgActivationTokenV1, ()> for TestClientState {
              _: &(), _: &Connection, _: &QueueHandle<Self>) {
         if let xdg_activation_token_v1::Event::Done { token } = event {
             state.activation_tokens.push(token);
+        }
+    }
+}
+
+delegate_noop!(TestClientState: ignore XdgPositioner);
+
+impl Dispatch<XdgPopup, ()> for TestClientState {
+    fn event(state: &mut Self, popup: &XdgPopup, event: xdg_popup::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        if matches!(event, xdg_popup::Event::PopupDone) {
+            state.dismissed_popups.push(popup.clone());
         }
     }
 }

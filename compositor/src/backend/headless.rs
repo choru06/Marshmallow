@@ -67,7 +67,13 @@ impl HeadlessBackend {
         &mut self.renderer
     }
 
-    pub fn render(&mut self, scene: &render::Scene<'_>) -> Result<Option<RenderElementStates>, String> {
+    pub fn render(
+        &mut self,
+        scene: &render::Scene<'_>,
+        pending_lock: bool,
+    ) -> Result<Option<RenderElementStates>, String> {
+        // A new lock must render even if the previous frame was already black.
+        let age = if pending_lock { 0 } else { 1 };
         let elements = render::scene_elements(&mut self.renderer, scene);
         let mut framebuffer = self
             .renderer
@@ -75,7 +81,7 @@ impl HeadlessBackend {
             .map_err(|err| err.to_string())?;
         let result = self
             .damage_tracker
-            .render_output(&mut self.renderer, &mut framebuffer, 1, &elements, scene.clear_color())
+            .render_output(&mut self.renderer, &mut framebuffer, age, &elements, scene.clear_color())
             .map_err(|err| format!("{err:?}"))?;
         Ok(result.damage.is_some().then_some(result.states))
     }

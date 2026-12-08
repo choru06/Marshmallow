@@ -116,6 +116,7 @@ impl WinitBackend {
             (result.damage.cloned(), result.states)
         };
         let Some(damage) = damage else {
+            // A frame with no submission cannot confirm a pending session lock.
             return Ok(None);
         };
         self.graphics
