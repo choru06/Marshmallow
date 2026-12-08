@@ -42,7 +42,14 @@ class TreeVerificationTests(unittest.TestCase):
                 backup.scan_tree(self.fd, expected=incomplete)
         with self.assertRaises(backup.CompatError):
             backup.scan_tree(self.fd, expected={**identities, ('absent',): identities[()]})
-        for mutate in (lambda: (self.root / 'drive_c/app.exe').write_bytes(b'changed'),
+        def change_same_size_file():
+            path = self.root / 'drive_c/app.exe'
+            original = path.stat()
+            path.write_bytes(b'changed')
+            # Make the timestamp change observable even on coarse filesystems.
+            os.utime(path, ns=(original.st_atime_ns, original.st_mtime_ns + 1_000_000_000))
+
+        for mutate in (change_same_size_file,
                        lambda: (self.root / 'user.reg').unlink(),
                        lambda: (self.root / 'new').touch()):
             _, current, _ = backup.scan_tree(self.fd)
