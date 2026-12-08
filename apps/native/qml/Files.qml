@@ -173,13 +173,31 @@ MallowWindow {
                 Layout.fillWidth: true
                 columnSpacing: 8
                 rowSpacing: 4
+                // Decide with all possible labels, not the current label:
+                // channel progress or selection must not resize the viewport.
+                FontMetrics {
+                    id: appearanceMetrics
+                    font: channelButton.font
+                }
+                function widestLabel(labels, button) {
+                    let widest = 0
+                    for (const label of labels)
+                        widest = Math.max(widest, appearanceMetrics.advanceWidth(label))
+                    return Math.max(root.theme.target, Math.ceil(widest) + button.leftPadding + button.rightPadding)
+                }
+                readonly property real channelWidth: widestLabel(
+                    channelButton.names.map(name => qsTr("채널: %1").arg(name))
+                        .concat([qsTr("채널 준비 중…")]), channelButton)
+                readonly property real backdropWidth: widestLabel(
+                    [qsTr("배경: 체크무늬"), qsTr("배경: 밝게"), qsTr("배경: 어둡게")], backdropButton)
                 columns: !channelButton.visible || previewDialog.availableWidth >=
-                    channelButton.implicitWidth + backdropButton.implicitWidth + columnSpacing ? 2 : 1
+                    channelWidth + backdropWidth + columnSpacing ? 2 : 1
                 MallowButton {
                     id: channelButton
                     objectName: "filesPreviewChannelMode"
                     theme: root.theme
                     Layout.fillWidth: true
+                    Layout.preferredWidth: appearanceControls.channelWidth
                     visible: root.host.preview.kind === "image" && !root.host.preview.blendVersion
                     enabled: previewImage.previewReady && !root.host.previewBusy
                         && (!root.host.preview.refinedSource || refinedImage.status === Image.Ready)
@@ -195,6 +213,7 @@ MallowWindow {
                     objectName: "filesPreviewBackgroundMode"
                     theme: root.theme
                     Layout.fillWidth: true
+                    Layout.preferredWidth: appearanceControls.backdropWidth
                     Layout.columnSpan: channelButton.visible ? 1 : appearanceControls.columns
                     visible: root.host.preview.kind === "image"
                     enabled: previewImage.previewReady
