@@ -348,7 +348,12 @@ class CalculatorHost(AppHost):
     def enableAssistant(self):
         # QML trusted user gesture only; not an exported model tool.
         if not self._calculator.active:
-            self._calculator.open()
+            try:
+                self._calculator.open()
+            except Rejected:
+                self._lease_timer.stop()
+                self.assistantChanged.emit()
+                return
             self._lease_timer.start()
             self.assistantChanged.emit()
 
