@@ -303,6 +303,10 @@ Item {
             tryVerify(() => check.snapshot !== null);
             compare(findChild(check, "networkConnectivityStatus").text, "인터넷 검사 · 로그인 필요");
             compare(findChild(check, "networkResolutionStatus").text, "이름 해석 · 확인 실패");
+            verify(findChild(check, "networkConnectivityAdvice").text.includes("로그인"));
+            verify(findChild(check, "networkResolutionAdvice").text.includes("DNS"));
+            verify(check.connectivityAdvice("full") === "");
+            verify(check.resolutionAdvice("resolved") === "");
             verify(check.validatedSnapshot({connectivity: "invented", resolution: "resolved"}) === null);
             check.reset();
             verify(check.snapshot === null);
