@@ -287,6 +287,22 @@ class AppLabTests(unittest.TestCase):
         self.assertEqual(self.icon.read_bytes(), SVG)
         self.assertEqual(self.manager.store.path.stat().st_mode & 0o777, 0o600)
 
+    def test_ambiguous_preview_manifest_never_applies(self):
+        token = self.preview()["previews"][0]["token"]
+        manifest = self.manager.store.cache / "previews" / (token + ".json")
+        raw = manifest.read_bytes().rstrip()
+        for extra in (b',"appId":"paint"', b',"extra":NaN', b',"extra":1e999',
+                      br',"extra":"\ud800"'):
+            with self.subTest(extra=extra):
+                manifest.write_bytes(raw[:-1] + extra + b'}')
+                with self.assertRaises(LabError) as error:
+                    self.request("apply-icon", token=token)
+                self.assertEqual(error.exception.code, "invalid-preview")
+                self.assertFalse(self.manager.store.path.exists())
+                self.assertFalse(self.manager.store.icon_path(token).exists())
+        manifest.write_bytes(raw)
+        self.assertTrue(self.request("apply-icon", token=token)["ok"])
+
     def test_token_cannot_cross_apps_paths_or_modified_previews(self):
         token = self.preview()["previews"][0]["token"]
         for bad in ("../source", "file:///tmp/source.svg", "", None):
