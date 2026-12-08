@@ -1049,3 +1049,13 @@ test("geometry fallback is independent of screen order and does not guess mirror
     const spaced = {...right,x:100};
     assert.equal(context.outputForGeometry({x:-100,y:10,width:300,height:100},[left,spaced]),"");
 });
+
+test("Hyprland snapshot accepts only the daemon's canonical nonzero 64-bit window address", () => {
+    for (const id of ["0x1","0xabc","0xffffffffffffffff"]) {
+        assert.equal(decode({...base,windows:[{...row,id}]}).windows[0].id,id);
+    }
+    for (const id of ["0x0","0x000","0x00abc","0xABC","0x10000000000000000","0x","abc"]) {
+        assert.equal(decode({...base,windows:[{...row,id}]}),null,id);
+    }
+    assert.equal(decode({...base,windows:[row,{...row,id:"0xABC",active:false}]}),null);
+});
