@@ -718,6 +718,7 @@ impl State {
         }
         self.usable_area = self.usable_area();
         self.refit_windows();
+        self.refresh_workspace_pointer();
         self.needs_redraw = true;
     }
 

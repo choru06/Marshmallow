@@ -121,6 +121,7 @@ Item {
         }
         function cleanup() {
             mouseMove(root, root.width / 2, 10);
+            Artwork.AppIcons.entries = {};
             tasks.appCounts = {};
             tasks.attentionIds = [];
             tasks.activated = [];
@@ -559,6 +560,27 @@ Item {
             compare(scene.dockRequested, false);
             compare(scene.page, "");
         }
+        function test_swipe_crosses_origin_and_uses_the_release_direction_detent() {
+            testTheme.reducedMotion = true;
+            const swipe = part("dockSwipe");
+            const touch = begin(part("dockApps"), 0, -48);
+            tryCompare(swipe, "active", true);
+            wait(180);
+            tryCompare(swipe, "releaseCandidate", 0);
+
+            const originY = touch.y + 48;
+            for (const distance of [-24, 0, 22, 44]) {
+                touch.finger.move(0, root, touch.x, originY + distance).commit();
+                wait(30);
+            }
+            touch.y = originY + 44;
+            wait(180);
+            tryCompare(swipe, "active", true);
+            tryCompare(swipe, "releaseCandidate", 1);
+            tryCompare(scene, "dockRequested", true);
+            release(touch);
+            tryCompare(scene, "dockRequested", false);
+        }
         function test_rotation_cancels_a_pending_drag() {
             const touch = begin(part("dockApps"), 0, -90);
             root.width = 360;
@@ -855,9 +877,18 @@ Item {
         }
         function test_front_app_and_attention_are_marked() {
             scene.taskMonitor = tasks;
-            tasks.appCounts = {"test.app1": 1, "test.app2": 1, "test.app3": 2};
+            tasks.appCounts = {"test.app1": 1, "test.app2": 1, "App3-Window": 2};
             const entries = scene.pinnedEntries.map(row => Object.assign({}, row));
-            for (const at of [1, 2, 3]) entries[at].running = "test.app" + at;
+            entries[1].running = "test.app1";
+            entries[2].running = "test.app2";
+            entries[3].running = "App3-Window";
+            // Resolve indicators through the same catalogue objects as the dock rows.
+            Artwork.AppIcons.entries = {
+                "test.app1": entries[1].entry,
+                "test.app2": entries[2].entry,
+                "test.app3": null, // Ambiguous folded desktop ID.
+                "app3-window": entries[3].entry
+            };
             scene.pinnedEntries = entries;
             const front = part("pinned-test.app1");
             const other = part("pinned-test.app2");
@@ -871,8 +902,13 @@ Item {
             verify(front.Accessible.name.indexOf("사용 중") >= 0, front.Accessible.name);
             verify(other.Accessible.name.indexOf("사용 중") < 0, other.Accessible.name);
             // Several windows keep two beads; the foreground stretches the first one.
-            scene.activeAppId = "test.app3";
-            compare(part("pinned-test.app3").frontApp, true);
+            const multi = part("pinned-test.app3");
+            scene.activeAppId = "TEST.APP3";
+            tasks.attentionIds = ["TEST.APP3"];
+            compare(multi.frontApp, false);
+            compare(multi.wantsAttention, false);
+            scene.activeAppId = "App3-Window";
+            compare(multi.frontApp, true);
             compare(front.frontApp, false);
             const multiMarker = part("runningIndicator-test.app3");
             const multiDot = part("secondWindowDot-test.app3");
@@ -883,7 +919,7 @@ Item {
             tryCompare(part("runningIndicator-test.app1"), "width", 14);
             // A window asking for attention marks its icon, unless it is already in front.
             compare(part("attentionDot-test.app2").visible, false);
-            tasks.attentionIds = ["test.app2", "test.app3"];
+            tasks.attentionIds = ["TEST.APP2", "APP3-WINDOW"];
             compare(other.wantsAttention, true);
             compare(part("pinned-test.app3").wantsAttention, false, "the app in front already has the user's eyes");
             tryCompare(part("attentionDot-test.app2"), "visible", true);

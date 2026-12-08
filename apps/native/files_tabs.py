@@ -87,6 +87,7 @@ class BrowserTabs:
     def __init__(self):
         self.tabs = [BrowserTab()]
         self.index = 0
+        self.closed_paths = []
 
     @property
     def active(self):
@@ -109,9 +110,30 @@ class BrowserTabs:
         self.index = len(self.tabs) - 1
         return True
 
+    def move_current(self, delta):
+        if type(delta) is not int or delta not in (-1, 1):
+            return False
+        target = self.index + delta
+        if not 0 <= target < len(self.tabs):
+            return False
+        self.tabs.insert(target, self.tabs.pop(self.index))
+        self.index = target
+        return True
+
+    def reopen(self, snapshot):
+        if not self.closed_paths or len(self.tabs) >= MAX_TABS:
+            return False
+        self.tabs.append(BrowserTab(snapshot=snapshot))
+        self.index = len(self.tabs) - 1
+        self.closed_paths.pop()
+        return True
+
     def close_current(self):
         if len(self.tabs) == 1:
             return False
+        if self.active.path:
+            self.closed_paths.append(self.active.path)
+            self.closed_paths = self.closed_paths[-MAX_TABS:]
         self.tabs.pop(self.index)
         self.index = min(self.index, len(self.tabs) - 1)
         return True

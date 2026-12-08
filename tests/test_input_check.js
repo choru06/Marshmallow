@@ -62,7 +62,55 @@ test("navigation keys and mouse side buttons are fixed, local test targets", () 
     assert.deepEqual(plain(state.pointer),["back-click","forward-click"]);
     assert.equal(context.observePointer(state,"back-click"),state);
     assert.equal(context.keys.length,16);
-    assert.equal(context.pointer.length,9);
+    assert.equal(context.pointer.length,10);
+});
+
+test("extended keyboard groups remain explicitly selected and retain fixed-order observations", () => {
+    let state=context.fresh();
+    assert.equal(context.keyDown(state,"z",false),state);
+    assert.equal(context.keyDown(state,"z",false,"numbers"),state);
+    state=context.keyDown(state,"z",false,"letters");
+    state=context.keyUp(state,"z",false);
+    state=context.keyDown(state,"b",false,"letters");
+    state=context.releaseKeys(state);
+    state=context.keyDown(state,"num-0",false,"numbers");
+    state=context.keyUp(state,"num-0",false);
+    state=context.keyDown(state,"0",false,"numbers");
+    state=context.keyDown(state,"f12",false,"functions");
+    assert.deepEqual(plain(state.seen),["b","z","0","num-0","f12"]);
+    assert.deepEqual(plain(state.held),["0","f12"]);
+    assert.equal(context.keyDown(state,"escape",false,"functions"),state);
+    assert.equal(context.keyDown(state,"tab",false,"functions"),state);
+    assert.equal(context.keyDown(state,"a",false,"invalid"),state);
+    assert.equal(context.keyTargets("letters").length,26);
+    assert.equal(context.keyTargets("numbers").length,20);
+    assert.equal(context.keyTargets("functions").length,12);
+    assert.equal(context.keyTargets("basic").length,16);
+    assert.equal(context.keyTargets("invalid").length,0);
+    assert.equal(context.seenCount(state,"letters"),2);
+    assert.equal(context.seenCount(state,"numbers"),2);
+    assert.equal(context.seenCount(state,"functions"),1);
+});
+test("double click observation is fixed and does not add duplicate results", () => {
+    const state=context.observePointer(context.fresh(),"double-click");
+    assert.deepEqual(plain(state.pointer),["double-click"]);
+    assert.equal(context.observePointer(state,"double-click"),state);
+    assert.deepEqual(plain(context.fresh().pointer),[]);
+});
+
+test("support summary contains only fixed group counts, not input identities", () => {
+    let state=context.keyDown(context.fresh(),"z",false,"letters");
+    state=context.keyUp(state,"z",false);
+    state=context.keyDown(state,"a",false,"letters");
+    state=context.keyDown(state,"num-7",false,"numbers");
+    state=context.observePointer(state,"double-click");
+    assert.deepEqual(plain(context.summaryCounts(state)), {
+        basic:{seen:1,total:16}, letters:{seen:2,total:26}, numbers:{seen:1,total:20},
+        functions:{seen:0,total:12}, keyboard:{seen:3,total:73}, pointer:{seen:1,total:10}
+    });
+    assert.deepEqual(plain(context.summaryCounts(context.fresh()).keyboard),{seen:0,total:73});
+    const report=JSON.stringify(context.summaryCounts(state));
+    for(const secret of ["num-7","double-click","held","\"z\""]) assert.ok(!report.includes(secret));
 });
 
 test("diagonal pointer event publishes one bounded state and repeat keeps identity", () => {
@@ -72,7 +120,7 @@ test("diagonal pointer event publishes one bounded state and repeat keeps identi
     assert.equal(next.seen,original.seen);
     assert.equal(next.held,original.held);
     assert.equal(context.observePointers(next,["wheel-right","wheel-up"]),next);
-    assert.deepEqual(plain(context.coverage(next)),{keys:0,pointer:2/9});
+    assert.deepEqual(plain(context.coverage(next)),{keys:0,pointer:2/10});
     assert.deepEqual(plain(context.coverage(original)),{keys:0,pointer:0});
 });
 test("contact is bound to the current explicitly armed test generation", () => {

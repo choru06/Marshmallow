@@ -44,6 +44,10 @@ use wayland_client::{
     },
     Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum,
 };
+use wayland_protocols::wp::relative_pointer::zv1::client::{
+    zwp_relative_pointer_manager_v1::ZwpRelativePointerManagerV1,
+    zwp_relative_pointer_v1::{self, ZwpRelativePointerV1},
+};
 use wayland_protocols::xdg::shell::client::{
     xdg_popup::{self, XdgPopup},
     xdg_positioner::XdgPositioner,
@@ -296,6 +300,8 @@ pub(crate) struct TestClientState {
     pub wm_base: Option<XdgWmBase>,
     pub seat: Option<WlSeat>,
     pub pointer: Option<WlPointer>,
+    pub relative_pointer: Option<ZwpRelativePointerManagerV1>,
+    pub relative_motion: Vec<(f64, f64, f64, f64)>,
     pub keyboard: Option<WlKeyboard>,
     pub touch: Option<WlTouch>,
     pub touch_events: Vec<wl_touch::Event>,
@@ -334,6 +340,7 @@ impl Dispatch<WlRegistry, ()> for TestClientState {
                 "wl_subcompositor" => state.subcompositor = Some(registry.bind(name, 1, qh, ())),
                 "wl_shm" => state.shm = Some(registry.bind(name, 1, qh, ())),
                 "wl_seat" => state.seat = Some(registry.bind(name, version.min(7), qh, ())),
+                "zwp_relative_pointer_manager_v1" => state.relative_pointer = Some(registry.bind(name, 1, qh, ())),
                 "xdg_wm_base" => state.wm_base = Some(registry.bind(name, version.min(5), qh, ())),
                 "xdg_activation_v1" => state.activation = Some(registry.bind(name, 1, qh, ())),
                 "zwlr_layer_shell_v1" => state.layer_shell = Some(registry.bind(name, version.min(4), qh, ())),
@@ -385,6 +392,16 @@ impl Dispatch<WlSeat, ()> for TestClientState {
             if caps.contains(wl_seat::Capability::Touch) && state.touch.is_none() {
                 state.touch = Some(seat.get_touch(qh, ()));
             }
+        }
+    }
+}
+
+delegate_noop!(TestClientState: ignore ZwpRelativePointerManagerV1);
+
+impl Dispatch<ZwpRelativePointerV1, ()> for TestClientState {
+    fn event(state: &mut Self, _: &ZwpRelativePointerV1, event: zwp_relative_pointer_v1::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        if let zwp_relative_pointer_v1::Event::RelativeMotion { dx, dy, dx_unaccel, dy_unaccel, .. } = event {
+            state.relative_motion.push((dx, dy, dx_unaccel, dy_unaccel));
         }
     }
 }

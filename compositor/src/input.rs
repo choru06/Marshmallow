@@ -7,14 +7,14 @@
 use smithay::{
     backend::input::{
         AbsolutePositionEvent, Axis, AxisSource, ButtonState, Event, InputBackend, InputEvent,
-        KeyState, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent, TouchEvent,
+        KeyState, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent, PointerMotionEvent, TouchEvent,
     },
     input::{
         keyboard::FilterResult,
-        pointer::{AxisFrame, ButtonEvent, GrabStartData, MotionEvent},
+        pointer::{AxisFrame, ButtonEvent, GrabStartData, MotionEvent, RelativeMotionEvent},
         touch::{DownEvent, MotionEvent as TouchMotionEvent},
     },
-    utils::{Logical, Point, SERIAL_COUNTER},
+    utils::{Logical, Point, Rectangle, SERIAL_COUNTER},
     wayland::keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitorSeat,
 };
 use tracing::{debug, info};
@@ -29,6 +29,18 @@ use crate::{
     state::State,
     wm::geometry::nearest_corner,
 };
+
+// Keep positions inside the output's half-open logical bounds, including on resize.
+fn clamp_pointer(location: Point<f64, Logical>, output: Rectangle<i32, Logical>) -> Option<Point<f64, Logical>> {
+    if !location.x.is_finite() || !location.y.is_finite() || output.size.w <= 0 || output.size.h <= 0 {
+        return None;
+    }
+    let left = f64::from(output.loc.x);
+    let top = f64::from(output.loc.y);
+    let right = left + f64::from(output.size.w) - 1.0 / 1024.0;
+    let bottom = top + f64::from(output.size.h) - 1.0 / 1024.0;
+    Some((location.x.clamp(left, right), location.y.clamp(top, bottom)).into())
+}
 
 const BTN_LEFT: u32 = 0x110;
 const BTN_RIGHT: u32 = 0x111;
@@ -76,6 +88,13 @@ impl State {
         match event {
             InputEvent::Keyboard { event } => {
                 self.on_key(event.key_code(), event.state(), event.time_msec());
+            }
+            InputEvent::PointerMotion { event } => {
+                self.on_relative_pointer_motion(RelativeMotionEvent {
+                    delta: event.delta(),
+                    delta_unaccel: event.delta_unaccel(),
+                    utime: event.time(),
+                }, event.time_msec());
             }
             InputEvent::PointerMotionAbsolute { event } => {
                 let output = self.output_geometry();
@@ -477,6 +496,22 @@ impl State {
     }
 
     fn on_pointer_motion(&mut self, location: Point<f64, Logical>, time: u32) {
+        self.dispatch_pointer_motion(location, time, None);
+    }
+
+    fn on_relative_pointer_motion(&mut self, event: RelativeMotionEvent, time: u32) {
+        if !event.delta_unaccel.x.is_finite() || !event.delta_unaccel.y.is_finite() {
+            return;
+        }
+        if let Some(pointer) = self.seat.get_pointer() {
+            self.dispatch_pointer_motion(pointer.current_location() + event.delta, time, Some(event));
+        }
+    }
+
+    fn dispatch_pointer_motion(&mut self, location: Point<f64, Logical>, time: u32, relative: Option<RelativeMotionEvent>) {
+        let Some(location) = clamp_pointer(location, self.output_geometry()) else {
+            return;
+        };
         let Some(pointer) = self.seat.get_pointer() else {
             return;
         };
@@ -490,6 +525,7 @@ impl State {
             || (!pointer.is_grabbed() && self.assist_card_at(location).is_some()) {
             None
         } else { self.hit_test(location).map(|(_, surface, loc)| (surface, loc)) };
+        let relative_focus = relative.as_ref().and_then(|_| under.clone());
         pointer.motion(
             self,
             under,
@@ -499,9 +535,12 @@ impl State {
                 time,
             },
         );
+        if let Some(event) = relative {
+            pointer.relative_motion(self, relative_focus, &event);
+        }
         pointer.frame(self);
         self.refresh_overview_cursor();
-        if !matches!(self.cursor_status, smithay::input::pointer::CursorImageStatus::Named(_)) {
+        if self.dnd_icon.is_some() || !matches!(self.cursor_status, smithay::input::pointer::CursorImageStatus::Named(_)) {
             self.needs_redraw = true;
         }
     }
@@ -780,6 +819,40 @@ mod activation_tests {
 
         assert!(state.drag_snap.is_some());
         assert!(state.config.snap_zones.contains_key("after"));
+    }
+
+    #[test]
+    fn pointer_motion_stays_inside_output_and_rejects_invalid_positions() {
+        let mut server = TestServer::new();
+        let pointer = server.state.seat.get_pointer().unwrap();
+        server.state.on_pointer_motion((9000.0, -100.0).into(), 1);
+        let location = pointer.current_location();
+        assert!(location.x > 799.0 && location.x < 800.0, "{location:?}");
+        assert_eq!(location.y, 0.0);
+        server.state.on_pointer_motion((f64::NAN, 100.0).into(), 2);
+        assert_eq!(pointer.current_location(), location);
+    }
+
+    #[test]
+    fn native_relative_motion_reaches_the_focused_wayland_client() {
+        let mut server = TestServer::new();
+        let mut client = server.connect();
+        let app = server.window(&mut client, 300, 200);
+        let geometry = server.state.space.element_geometry(&app.window).unwrap();
+        let location = geometry.loc.to_f64() + Point::from((80.0, 70.0));
+        server.state.on_pointer_motion(location, 1);
+        let _relative = client.data.relative_pointer.as_ref().expect("relative pointer manager")
+            .get_relative_pointer(client.data.pointer.as_ref().unwrap(), &client.queue.handle(), ());
+        server.roundtrip(&mut client);
+
+        server.state.on_relative_pointer_motion(RelativeMotionEvent {
+            delta: (1.5, -2.25).into(),
+            delta_unaccel: (1.0, -2.0).into(),
+            utime: 2100,
+        }, 2);
+        server.roundtrip(&mut client);
+        assert_eq!(client.data.relative_motion, [(1.5, -2.25, 1.0, -2.0)]);
+        assert_eq!(server.state.seat.get_pointer().unwrap().current_location(), location + Point::from((1.5, -2.25)));
     }
 
     #[test]

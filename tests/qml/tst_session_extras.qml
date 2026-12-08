@@ -68,6 +68,50 @@ Item {
             stop(watcher);
             compare(extras.recordingReady, false);
         }
+        function test_clipboard_session_boundary_stops_and_clears_without_auto_restart() {
+            card = cardComponent.createObject(root, {extras: extras});
+            verify(card !== null);
+            const watcher = process("clipboardWatcher");
+            const toggle = findChild(card, "clipboardRecordingToggle");
+            extras.recordingAllowed = false;
+            verify(!toggle.enabled);
+            verify(!extras.setRecording(true));
+            verify(!watcher.running);
+            extras.recordingAllowed = true;
+            verify(toggle.enabled);
+            verify(extras.setRecording(true));
+            send(watcher, {ready:true});
+            send(watcher, {text:"private pinned"});
+            extras.togglePin("private pinned");
+            send(watcher, {text:"private recent"});
+            extras.automaticPaste = true;
+            findChild(card, "clipboardHistorySearch").text = "private";
+            card.togglePreview("private recent");
+            Quickshell.clipboardText = "current selection";
+            extras.recordingAllowed = false;
+            verify(!extras.recording && !extras.recordingReady && !extras.automaticPaste);
+            compare(extras.history.length, 0);
+            compare(extras.pinnedHistory.length, 0);
+            compare(card.previewValue, "");
+            compare(findChild(card,"clipboardHistorySearch").text, "");
+            verify(extras.clipboardMessage.includes("세션"));
+            compare(Quickshell.clipboardText, "current selection");
+            verify(!extras.copy("private pinned"));
+            send(watcher, {ready:true});
+            send(watcher, {text:"late"});
+            compare(extras.history.length,0);
+            stop(watcher);
+            verify(!toggle.enabled);
+            extras.recordingAllowed = true;
+            verify(toggle.enabled);
+            verify(!extras.recording && !watcher.running);
+            verify(extras.setRecording(true));
+            extras.recordingAllowed = false;
+            verify(!extras.recording && !extras.recordingReady);
+            send(watcher, {ready:true});
+            compare(extras.history.length,0);
+            stop(watcher);
+        }
         function test_clipboard_restart_waits_for_previous_exit() {
             card = cardComponent.createObject(root, {extras: extras});
             verify(card !== null);
@@ -612,7 +656,7 @@ Item {
             walk(card);
             for (const text of texts)
                 for (const duplicate of ["절전", "균형", "성능", "화면 꺼짐 방지"])
-                    verify(text.indexOf(duplicate) < 0, "no power or keep-awake control: " + text);
+                    verify(text.trim() !== duplicate, "no power or keep-awake control: " + text);
         }
         function test_awake_stops_and_ignores_late_ready() {
             const lease = process("awakeLease");

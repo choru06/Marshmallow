@@ -3008,7 +3008,8 @@ Scope {
                 axis: Qt.Vertical
                 direction: scene.dockAutomatic ? 0 : -1
                 // A downward pull must finish before the finger leaves the display.
-                commitDistance: translation > 0 ? 40 : 64
+                commitDistance: 64
+                positiveCommitDistance: 40
                 minimumFlickDistance: 28
                 onPressedChanged: {
                     if (pressed) {

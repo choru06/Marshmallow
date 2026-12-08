@@ -25,6 +25,7 @@ use smithay::{
         compositor::{CompositorClientState, CompositorState},
         content_type::ContentTypeState,
         cursor_shape::CursorShapeManagerState,
+        relative_pointer::RelativePointerManagerState,
         dmabuf::{DmabufGlobal, DmabufState},
         foreign_toplevel_list::ForeignToplevelListState,
         fractional_scale::FractionalScaleManagerState,
@@ -301,6 +302,7 @@ impl State {
         ViewporterState::new::<Self>(&dh);
         SinglePixelBufferState::new::<Self>(&dh);
         CursorShapeManagerState::new::<Self>(&dh);
+        RelativePointerManagerState::new::<Self>(&dh);
         TextInputManagerState::new::<Self>(&dh);
         InputMethodManagerState::new::<Self, _>(&dh, is_trusted);
         VirtualKeyboardManagerState::new::<Self, _>(&dh, is_trusted);
