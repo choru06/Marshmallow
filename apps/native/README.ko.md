@@ -261,3 +261,7 @@ QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software python -m unittest discover 
 ### 5차 통합: 동영상 · 음악 · 레퍼런스
 
 `python -m apps.native video`, `python -m apps.native music`, `python -m apps.native reference`. 동영상은 PySide6-Addons==6.12.1, 음악은 Addons 및 mutagen==1.47.0/Pillow==12.3.0, 레퍼런스는 Pillow==12.3.0이 필요합니다. 미설치 시 해당 앱만 오류를 안내하며 기본 앱은 의존성을 요구하지 않습니다. 영상 검토 도구, 음악 폴더 가져오기 및 반복·대기열, 레퍼런스 자동 배치·집중 모드를 포함합니다.
+
+### 6차 통합: 압축 및 시스템 모니터
+
+`python -m apps.native archive`는 독립 ZIP 조회, 생성, 해제 및 CRC 검사를 지원합니다. 통합 파일 관리자와 압축의 별도 백엔드 계약을 유지하고 원본 파일을 덮어쓰지 않습니다. 시스템 모니터는 코어별 CPU, 스왑, 평균 부하 및 기존 GPU/I/O를 표시합니다. 16종 앱의 실행 경로가 포함됩니다. CI/Wayland/설치 검증 상태와 별개입니다.

@@ -1,0 +1,183 @@
+import os
+import stat
+import struct
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+from threading import Event
+from unittest.mock import patch
+
+from apps.native.archive_fs import CopyCancelled, directory_identity, entry_identity
+from apps.native.archive_zip import create_zip, extract_zip
+
+
+class ZipTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.source = self.root / '작업'
+        self.source.mkdir()
+        (self.source / 'empty').mkdir()
+        (self.source / '.hidden').write_bytes(b'abc')
+        (self.source / 'scene.blend').write_bytes(b'x' * 1500000)
+        self.dest = self.root / 'dest'
+        self.dest.mkdir()
+        self.archive = self.dest / 'project.zip'
+        self.output = self.dest / 'unpacked'
+        self.cancel = Event()
+
+    def create(self, progress=None):
+        return create_zip(str(self.source), entry_identity(self.source.lstat()), str(self.dest),
+                          directory_identity(self.dest.stat()), self.archive.name, self.cancel, progress)
+
+    def extract(self, progress=None):
+        return extract_zip(str(self.archive), entry_identity(self.archive.lstat()), str(self.dest),
+                           directory_identity(self.dest.stat()), self.output.name, self.cancel, progress)
+
+    def write_zip(self, entries):
+        with zipfile.ZipFile(self.archive, 'w', compression=zipfile.ZIP_DEFLATED) as archive:
+            for name, value in entries:
+                archive.writestr(name, value)
+
+    def test_stored_creation(self):
+        self.assertTrue(create_zip(str(self.source), entry_identity(self.source.lstat()), str(self.dest),
+                                   directory_identity(self.dest.stat()), self.archive.name, self.cancel,
+                                   compression=zipfile.ZIP_STORED))
+        with zipfile.ZipFile(self.archive) as archive:
+            self.assertTrue(all(i.compress_type == zipfile.ZIP_STORED for i in archive.infolist()))
+        self.assertTrue(self.extract())
+
+    def test_project_round_trip(self):
+        reports = []
+        self.assertTrue(self.create(lambda done, total: reports.append((done, total))))
+        self.assertEqual(reports[0], (0, 1500003))
+        self.assertEqual(reports[-1], (1500003, 1500003))
+        self.assertTrue(self.extract())
+        self.assertEqual((self.output / '작업/scene.blend').read_bytes(), b'x' * 1500000)
+        self.assertEqual((self.output / '작업/.hidden').read_bytes(), b'abc')
+        self.assertTrue((self.output / '작업/empty').is_dir())
+        self.assertTrue(self.source.exists())
+        self.assertTrue(self.archive.exists())
+
+    def test_reject_path_traversal_and_absolute_names(self):
+        for name in ('../outside', '/absolute', 'a/../../outside', 'C:/outside', 'a\\b', 'a//b', './a'):
+            with self.subTest(name=name):
+                self.write_zip([(name, b'bad')])
+                with self.assertRaises(ValueError):
+                    self.extract()
+                self.assertFalse(self.output.exists())
+                self.assertEqual(list(self.dest.iterdir()), [self.archive])
+        self.assertFalse((self.root / 'outside').exists())
+
+    def test_reject_links_and_file_directory_conflicts(self):
+        link = zipfile.ZipInfo('link')
+        link.create_system = 3
+        link.external_attr = (stat.S_IFLNK | 0o777) << 16
+        for items in ([(link, b'../outside')], [('a', b'file'), ('a/b', b'child')],
+                      [('a/b', b'child'), ('a', b'file')], [('A', b'a'), ('a', b'b')]):
+            self.write_zip(items)
+            with self.assertRaises(ValueError):
+                self.extract()
+            self.assertFalse(self.output.exists())
+
+    def test_collision_preserves_existing_target(self):
+        self.archive.write_bytes(b'keep')
+        with self.assertRaises(FileExistsError):
+            self.create()
+        self.assertEqual(self.archive.read_bytes(), b'keep')
+        self.write_zip([('ok', b'data')])
+        self.output.mkdir()
+        (self.output / 'existing').write_text('keep')
+        with self.assertRaises(FileExistsError):
+            self.extract()
+        self.assertEqual((self.output / 'existing').read_text(), 'keep')
+
+    def test_cancelled_create_and_extract_leave_no_final_output(self):
+        def cancel(done, total):
+            if done:
+                self.cancel.set()
+        with self.assertRaises(CopyCancelled):
+            self.create(cancel)
+        self.assertEqual(list(self.dest.iterdir()), [])
+        self.cancel.clear()
+        self.assertTrue(self.create())
+        with self.assertRaises(CopyCancelled):
+            self.extract(cancel)
+        self.assertEqual(list(self.dest.iterdir()), [self.archive])
+
+    def test_uncompressed_limit_and_central_directory_limit(self):
+        self.write_zip([('huge', b'x' * 10000)])
+        with patch('apps.native.archive_zip.MAX_BYTES', 1000):
+            with self.assertRaises(ValueError):
+                self.extract()
+        with patch('apps.native.archive_zip.MAX_CENTRAL', 10):
+            with self.assertRaises(ValueError):
+                self.extract()
+        self.assertFalse(self.output.exists())
+
+    def test_reject_changed_source_and_unsupported_archive(self):
+        def change(done, total):
+            if done == total:
+                (self.source / '.hidden').write_bytes(b'changed')
+        with self.assertRaises(ValueError):
+            self.create(change)
+        self.assertFalse(self.archive.exists())
+        self.archive.write_bytes(b'not ZIP')
+        with self.assertRaises(ValueError):
+            self.extract()
+        self.assertFalse(self.output.exists())
+
+    def test_destination_replacement_is_rejected(self):
+        old = self.root / 'old'
+        def change(done, total):
+            if done == total:
+                self.dest.rename(old)
+                self.dest.mkdir()
+        with self.assertRaises(ValueError):
+            self.create(change)
+        self.assertEqual(list(old.iterdir()), [])
+        self.assertEqual(list(self.dest.iterdir()), [])
+
+    def test_post_publish_sync_warning(self):
+        real = os.fsync
+        def sync(fd):
+            if self.archive.exists():
+                raise OSError('sync failed')
+            return real(fd)
+        with patch('apps.native.archive_zip.os.fsync', side_effect=sync):
+            self.assertFalse(self.create())
+        self.assertTrue(zipfile.is_zipfile(self.archive))
+
+    def test_create_rejects_portability_conflict(self):
+        (self.source / 'A').touch()
+        (self.source / 'a').touch()
+        with self.assertRaises(ValueError):
+            self.create()
+        self.assertFalse(self.archive.exists())
+
+    def test_corrupted_crc_and_forged_entry_count(self):
+        with zipfile.ZipFile(self.archive, 'w') as archive:
+            archive.writestr('data', b'original')
+        raw = bytearray(self.archive.read_bytes())
+        raw[raw.index(b'original')] ^= 1
+        self.archive.write_bytes(raw)
+        with self.assertRaises(ValueError):
+            self.extract()
+        self.assertFalse(self.output.exists())
+        self.write_zip([('a', b'a'), ('b', b'b')])
+        raw = bytearray(self.archive.read_bytes())
+        end = raw.rfind(b'PK\x05\x06')
+        struct.pack_into('<HH', raw, end + 8, 1, 1)
+        self.archive.write_bytes(raw)
+        with self.assertRaises(ValueError):
+            self.extract()
+        self.assertFalse(self.output.exists())
+
+    def test_single_regular_file(self):
+        source = self.source / 'scene.blend'
+        self.assertTrue(create_zip(str(source), entry_identity(source.stat()), str(self.dest),
+                                  directory_identity(self.dest.stat()), 'project.zip', self.cancel))
+        self.assertTrue(self.extract())
+        self.assertEqual((self.output / source.name).read_bytes(), source.read_bytes())

@@ -9,6 +9,8 @@ from pathlib import Path
 from .task_launcher import desktop_entry
 
 REQUIRED = frozenset({
+    'apps/native/archive_fs.py', 'apps/native/archive_zip.py',
+    'apps/native/archive_catalog.py', 'apps/native/archive_host.py', 'apps/native/qml/ArchiveManager.qml',
     'apps/native/__init__.py', 'apps/native/__main__.py', 'apps/native/core.py',
     'apps/native/host.py', 'apps/native/process_host.py', 'apps/native/native_package.py',
     'apps/native/task_launcher.py', 'apps/native/processes.py', 'apps/native/process_stop.py',

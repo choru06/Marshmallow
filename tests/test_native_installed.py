@@ -57,7 +57,7 @@ class InstalledNativeTests(unittest.TestCase):
                 self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
                 self.assertIn("runtime check: ok", check.stdout)
                 self.assertFalse((layout.data / "marshmallow" / data_file).exists())
-            for app_name in ("fonts", "disk", "clipboard", "reader"):
+            for app_name in ("fonts", "disk", "clipboard", "reader", "archive"):
                 check = subprocess.run([*argv[:-2], app_name, "--check-runtime"],
                                        cwd=layout.bundle, env=env, capture_output=True, text=True, timeout=30)
                 self.assertEqual(check.returncode, 0, check.stdout + check.stderr)

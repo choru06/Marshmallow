@@ -1,0 +1,300 @@
+"""Bounded ZIP creation/extraction with no-replace publication (Linux)."""
+import os
+import shutil
+import stat
+import struct
+import tempfile
+import unicodedata
+import zipfile
+import zlib
+from contextlib import contextmanager
+
+from .archive_fs import (CHUNK, check_cancel, _plan, FLAGS, MAX_ENTRIES, MAX_DEPTH,
+                         _rename_noreplace, directory_identity, entry_identity)
+
+MAX_BYTES = 2 * 1024**3
+MAX_ARCHIVE = 3 * 1024**3
+MAX_CENTRAL = 8 * 1024**2
+
+
+def _component(name):
+    if (not name or name in ('.', '..') or name != name.strip()
+            or any(c in '/\\:' or unicodedata.category(c) in ('Cc', 'Cf') for c in name)
+            or len(name.encode('utf-8')) > 255):
+        raise ValueError('unsupported ZIP path component')
+    return name
+
+
+def _parts(name, directory):
+    if directory and name.endswith('/'):
+        name = name[:-1]
+    parts = tuple(_component(part) for part in name.split('/'))
+    if len(parts) > MAX_DEPTH + 2 or len(name.encode('utf-8')) > 4096:
+        raise ValueError('ZIP path limit')
+    return parts
+
+
+@contextmanager
+def _source(path, expected, directory=False):
+    fd = os.open(path, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        before = os.fstat(fd)
+        if entry_identity(before) != expected or not (stat.S_ISDIR(before.st_mode) if directory else stat.S_ISREG(before.st_mode)):
+            raise ValueError('source changed or unsupported')
+        yield fd
+        if entry_identity(os.fstat(fd)) != expected or entry_identity(os.lstat(path)) != expected:
+            raise ValueError('source changed')
+    finally:
+        os.close(fd)
+
+
+def _publish(destination, destination_id, name, cancel, build):
+    _component(name)
+    if not os.path.isabs(destination):
+        raise ValueError('absolute destination required')
+    check_cancel(cancel)
+    dest = os.open(destination, FLAGS)
+    try:
+        if directory_identity(os.fstat(dest)) != destination_id:
+            raise ValueError('destination changed')
+        try:
+            os.stat(name, dir_fd=dest, follow_symlinks=False)
+        except FileNotFoundError:
+            pass
+        else:
+            raise FileExistsError(name)
+        stage_path = tempfile.mkdtemp(prefix='.mallow-zip-', dir=f'/proc/self/fd/{dest}')
+        stage = None
+        published = False
+        durable = True
+        try:
+            stage = os.open(stage_path, FLAGS)
+            stage_id = directory_identity(os.fstat(stage))
+            build(f'/proc/self/fd/{stage}/{name}')
+            if (directory_identity(os.lstat(destination)) != destination_id
+                    or directory_identity(os.lstat(stage_path)) != stage_id):
+                raise ValueError('destination or staging changed')
+            check_cancel(cancel)
+            _rename_noreplace(stage, name, dest)
+            published = True
+            try:
+                os.fsync(dest)
+            except OSError:
+                durable = False
+        finally:
+            try:
+                if stage is not None and directory_identity(os.lstat(stage_path)) != stage_id:
+                    raise ValueError('staging changed')
+                # Linux shutil.rmtree uses fd-relative traversal and does not
+                # follow symlinks. Only our private staging is removed.
+                shutil.rmtree(stage_path)
+            except (OSError, ValueError):
+                if not published:
+                    raise OSError('ZIP staging cleanup failed')
+                durable = False
+            finally:
+                if stage is not None:
+                    os.close(stage)
+        return durable
+    finally:
+        os.close(dest)
+
+
+def _transfer(src, dst, size, cancel, report):
+    done = 0
+    while done < size:
+        check_cancel(cancel)
+        data = src.read(min(CHUNK, size - done))
+        if not data:
+            raise ValueError('unexpected end of data')
+        if dst.write(data) != len(data):
+            raise OSError('short write')
+        done += len(data)
+        report(done)
+    if src.read(1):
+        raise ValueError('unexpected extra data')
+    check_cancel(cancel)
+
+
+def create_zip(source, expected, destination, destination_id, name, cancel, progress=None, *, compression=zipfile.ZIP_DEFLATED):
+    """Create a conventional ZIP from one scanned file or directory."""
+    if compression not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+        raise ValueError('unsupported compression')
+    if not os.path.isabs(source) or not name.lower().endswith('.zip'):
+        raise ValueError('absolute source and ZIP name required')
+    root_name = _component(os.path.basename(source))
+    folder = stat.S_ISDIR(expected[2])
+    if folder and os.path.commonpath([os.path.realpath(source), os.path.realpath(destination)]) == os.path.realpath(source):
+        raise ValueError('destination inside source')
+
+    def build(target):
+        with _source(source, expected, folder) as pinned:
+            if folder:
+                root = os.open('.', FLAGS, dir_fd=pinned)
+                try:
+                    plan = _plan(root, expected, destination_id, cancel)
+                finally:
+                    os.close(root)
+            else:
+                plan = (('', False, expected),)
+            total = sum(identity[3] for _, is_dir, identity in plan if not is_dir)
+            if total > MAX_BYTES:
+                raise ValueError('ZIP byte limit')
+            names = set()
+            for relative, is_dir, _ in plan:
+                parts = _parts(root_name + ('/' + relative if relative else ''), is_dir)
+                key = tuple(unicodedata.normalize('NFC', x).casefold() for x in parts)
+                if key in names:
+                    raise ValueError('conflicting ZIP paths')
+                names.add(key)
+            if progress:
+                progress(0, total)
+            done = 0
+            with open(target, 'x+b') as out:
+                os.fchmod(out.fileno(), 0o600)
+                with zipfile.ZipFile(out, 'w', compression=compression, allowZip64=False) as archive:
+                    for relative, is_dir, identity in plan:
+                        check_cancel(cancel)
+                        arcname = root_name + ('/' + relative if relative else '')
+                        info = zipfile.ZipInfo(arcname + ('/' if is_dir else ''))
+                        info.create_system = 3
+                        info.external_attr = ((stat.S_IFDIR | 0o700) if is_dir else (stat.S_IFREG | 0o600)) << 16
+                        if is_dir:
+                            archive.writestr(info, b'')
+                            continue
+                        info.compress_type = compression
+                        info.file_size = identity[3]
+                        path = f'/proc/self/fd/{pinned}/{relative}' if folder else source
+                        with _source(path, identity) as item:
+                            with open(f'/proc/self/fd/{item}', 'rb') as src, archive.open(info, 'w') as dst:
+                                _transfer(src, dst, identity[3], cancel,
+                                          lambda n: progress(done + n, total) if progress else None)
+                        done += identity[3]
+                out.flush()
+                size = os.fstat(out.fileno()).st_size
+                if size > MAX_ARCHIVE:
+                    raise ValueError('ZIP output limit')
+                _central(out, size)
+                os.fsync(out.fileno())
+            if folder:
+                root = os.open('.', FLAGS, dir_fd=pinned)
+                try:
+                    if _plan(root, expected, destination_id, cancel) != plan:
+                        raise ValueError('source tree changed')
+                finally:
+                    os.close(root)
+
+    try:
+        return _publish(destination, destination_id, name, cancel, build)
+    except zipfile.LargeZipFile as error:
+        raise ValueError('ZIP64 unsupported') from error
+
+
+def _central(stream, size):
+    # Check the conventional end record before ZipFile allocates its directory.
+    stream.seek(max(0, size - 65557))
+    tail = stream.read(65557)
+    offset = tail.rfind(b'PK\x05\x06')
+    if offset < 0 or len(tail) - offset < 22:
+        raise ValueError('invalid ZIP end record')
+    _, disk, cd_disk, local_count, count, length, start, comment = struct.unpack_from('<4s4H2LH', tail, offset)
+    end = size - len(tail) + offset
+    if (disk or cd_disk or local_count != count or count > MAX_ENTRIES or length > MAX_CENTRAL
+            or start + length != end or offset + 22 + comment != len(tail)):
+        raise ValueError('unsupported ZIP directory')
+    if end >= 20:
+        stream.seek(end - 20)
+        if stream.read(4) == b'PK\x06\x07':
+            raise ValueError('ZIP64 unsupported')
+    # Reject forged counts before ZipFile allocates one object per entry.
+    stream.seek(start)
+    for _ in range(count):
+        header = stream.read(46)
+        if len(header) != 46 or header[:4] != b'PK\x01\x02':
+            raise ValueError('invalid ZIP central header')
+        sizes = struct.unpack_from('<3H', header, 28)
+        if stream.tell() + sum(sizes) > end:
+            raise ValueError('ZIP central directory overrun')
+        stream.seek(sum(sizes), os.SEEK_CUR)
+    if stream.tell() != end:
+        raise ValueError('ZIP entry count mismatch')
+    return count
+
+
+def _extract_plan(archive, count):
+    infos = archive.infolist()
+    if len(infos) != count:
+        raise ValueError('ZIP entry count mismatch')
+    paths, explicit, entries = {}, set(), []
+    total = 0
+    for info in infos:
+        directory = info.is_dir()
+        if info.orig_filename != info.filename:
+            raise ValueError('truncated ZIP name')
+        parts = _parts(info.filename, directory)
+        mode = stat.S_IFMT(info.external_attr >> 16) if info.create_system == 3 else 0
+        if (mode not in (0, stat.S_IFDIR if directory else stat.S_IFREG) or info.flag_bits & 1
+                or info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
+                or (directory and info.file_size != 0)):
+            raise ValueError('unsupported ZIP entry')
+        if parts in explicit:
+            raise ValueError('duplicate ZIP entry')
+        explicit.add(parts)
+        for i in range(1, len(parts) + 1):
+            p = parts[:i]
+            key = tuple(unicodedata.normalize('NFC', x).casefold() for x in p)
+            is_dir = i < len(parts) or directory
+            if key in paths and paths[key] != (p, is_dir):
+                raise ValueError('conflicting ZIP paths')
+            paths[key] = (p, is_dir)
+            if len(paths) > MAX_ENTRIES:
+                raise ValueError('ZIP entry limit')
+        total += info.file_size
+        if total > MAX_BYTES:
+            raise ValueError('ZIP byte limit')
+        entries.append((parts, info))
+    return entries, sorted(p for p, directory in paths.values() if directory), total
+
+
+def extract_zip(source, expected, destination, destination_id, name, cancel, progress=None):
+    """Extract into one new folder, never merge into an existing directory."""
+    if not os.path.isabs(source):
+        raise ValueError('absolute source required')
+    if expected[3] > MAX_ARCHIVE:
+        raise ValueError('ZIP input limit')
+
+    def build(target):
+        with _source(source, expected) as pinned, open(f'/proc/self/fd/{pinned}', 'rb') as stream:
+            count = _central(stream, expected[3])
+            with zipfile.ZipFile(stream) as archive:
+                entries, directories, total = _extract_plan(archive, count)
+                check_cancel(cancel)
+                os.mkdir(target, 0o700)
+                for parts in directories:
+                    check_cancel(cancel)
+                    os.mkdir(os.path.join(target, *parts), 0o700)
+                if progress:
+                    progress(0, total)
+                done = 0
+                for parts, info in entries:
+                    check_cancel(cancel)
+                    if info.is_dir():
+                        continue
+                    with archive.open(info) as src, open(os.path.join(target, *parts), 'xb') as dst:
+                        os.fchmod(dst.fileno(), 0o600)
+                        _transfer(src, dst, info.file_size, cancel,
+                                  lambda n: progress(done + n, total) if progress else None)
+                        dst.flush()
+                        os.fsync(dst.fileno())
+                    done += info.file_size
+                for parts in reversed([()] + directories):
+                    fd = os.open(os.path.join(target, *parts), FLAGS)
+                    try:
+                        os.fsync(fd)
+                    finally:
+                        os.close(fd)
+
+    try:
+        return _publish(destination, destination_id, name, cancel, build)
+    except (zipfile.BadZipFile, EOFError, zlib.error, NotImplementedError) as error:
+        raise ValueError('invalid ZIP data') from error
