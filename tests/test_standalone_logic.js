@@ -1080,3 +1080,13 @@ test("window output batch snapshots live screen geometry once and preserves expl
         [{...explicit[0]},{id:"unknown",output:""}]);
     assert.equal(reads,0);
 });
+
+test("Hyprland snapshot accepts only the daemon's canonical nonzero 64-bit window address", () => {
+    for (const id of ["0x1","0xabc","0xffffffffffffffff"]) {
+        assert.equal(decode({...base,windows:[{...row,id}]}).windows[0].id,id);
+    }
+    for (const id of ["0x0","0x000","0x00abc","0xABC","0x10000000000000000","0x","abc"]) {
+        assert.equal(decode({...base,windows:[{...row,id}]}),null,id);
+    }
+    assert.equal(decode({...base,windows:[row,{...row,id:"0xABC",active:false}]}),null);
+});
