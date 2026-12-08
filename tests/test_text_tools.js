@@ -156,5 +156,7 @@ test("preview is bounded without splitting a UTF-16 surrogate pair", () => {
     assert.equal(tools.previewText("x".repeat(1999) + "😀z"), "x".repeat(1999));
     assert.equal(tools.previewText("한글"), "한글");
     assert.equal(tools.previewText("x".repeat(2001)).length, 2000);
+    assert.equal(tools.previewText("a\n".repeat(100)), "a\n".repeat(20));
+    assert.equal(tools.previewText("a\r\n".repeat(100)), "a\r\n".repeat(20));
 });
 console.log(`${count} text tool tests passed`);
