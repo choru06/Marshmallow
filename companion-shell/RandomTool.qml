@@ -37,6 +37,9 @@ ToolPage {
     readonly property bool composing: (mode === "numbers" && (minField.inputMethodComposing || maxField.inputMethodComposing))
         || (mode === "items" && itemsField.inputMethodComposing) || (counting && countField.inputMethodComposing)
 
+    function invalidateTeams() {
+        if (mode === "items" && itemAction === "groups") result = null;
+    }
     function draw() {
         if (!visible || !enabled || composing) return;
         const next = mode === "numbers"
@@ -108,6 +111,8 @@ ToolPage {
         TextArea {
             id: itemsField
             objectName: "randomItems"
+            onTextChanged: tool.invalidateTeams()
+            onInputMethodComposingChanged: if (inputMethodComposing) tool.invalidateTeams()
             Layout.fillWidth: true
             Layout.preferredHeight: Math.max(120, implicitHeight)
             padding: 14
@@ -204,6 +209,8 @@ ToolPage {
         ToolField {
             id: countField
             objectName: "randomCount"
+            onTextChanged: tool.invalidateTeams()
+            onInputMethodComposingChanged: if (inputMethodComposing) tool.invalidateTeams()
             theme: tool.theme
             label: tool.mode === "items" && tool.itemAction === "groups" ? qsTr("팀 수") : tool.mode === "chance" ? (tool.chance === "coin" ? "던질 동전 개수" : "굴릴 주사위 개수") : "뽑을 개수"
             text: "1"
