@@ -4173,6 +4173,119 @@ class QmlTests(unittest.TestCase):
             self.assertEqual(self.host.order, "size")
             self.assertFalse(self.warnings, self.warnings)
 
+
+    def test_process_view_cache_tracks_generation(self):
+        from unittest.mock import patch
+        from apps.native import process_host
+
+        rows = [dict(pid=42, name="parent", parentPid=1, rssBytes=4096,
+                     cpuPercent=1.0, state="S", threads=1),
+                dict(pid=43, name="worker", parentPid=42, rssBytes=8192,
+                     cpuPercent=2.0, state="S", threads=1)]
+        identities = {row["pid"]: dict(row, uid=1000, startTicks=row["pid"], device=1, inode=row["pid"])
+                      for row in rows}
+        self.load("processes", process_reader=lambda: dict(
+            rows=rows, identities=identities, skipped=0, limited=False))
+        for _ in range(100):
+            if not self.host.busy:
+                break
+            QTest.qWait(20)
+        self.assertFalse(self.host.busy)
+
+        with patch.object(process_host, "select_processes", wraps=process_host.select_processes) as flat:
+            self.host.sortProcesses("pid")
+            _, worker = self.host.rows
+            token = worker["selectionToken"]
+            worker["name"] = "changed public copy"
+            self.assertEqual(self.host.rows[1]["name"], "worker")
+            self.host.selectProcess(43, token)
+            self.assertEqual(self.host.selection["pid"], 43)
+            self.assertEqual(flat.call_count, 1)
+
+            selections = []
+            def observe_selection():
+                selections.append([(row["pid"], row["selectionToken"]) for row in self.host.rows])
+            self.host.selectionChanged.connect(observe_selection)
+            try:
+                self.host.searchProcesses("parent")
+            finally:
+                self.host.selectionChanged.disconnect(observe_selection)
+            self.assertEqual(selections, [[(42, self.host.rows[0]["selectionToken"])]])
+            self.assertNotEqual(self.host.rows[0]["selectionToken"], token)
+            self.assertEqual(flat.call_count, 2)
+            self.host.searchProcesses("")
+            self.assertEqual([row["pid"] for row in self.host.rows], [42, 43])
+            self.assertEqual(flat.call_count, 3)
+
+        with patch.object(process_host, "tree_rows", wraps=process_host.tree_rows) as tree:
+            self.host.setTreeMode(True)
+            first = self.host.rows
+            self.assertEqual(first, self.host.rows)
+            self.assertEqual(tree.call_count, 1)
+            self.host.toggleBranch(42, first[0]["selectionToken"])
+            self.assertEqual([row["pid"] for row in self.host.rows], [42])
+            self.assertTrue(self.host.rows[0]["treeCollapsed"])
+            self.assertEqual(tree.call_count, 2)
+            self.host.expandAllBranches()
+            self.assertEqual([row["pid"] for row in self.host.rows], [42, 43])
+            self.assertEqual(tree.call_count, 3)
+        self.assertFalse(self.warnings, self.warnings)
+
+    def test_process_resource_notification_observes_committed_generation(self):
+        def snapshot(cpu):
+            row = dict(pid=42, name="worker", parentPid=1, rssBytes=4096,
+                       cpuPercent=cpu, state="S", threads=1)
+            return dict(rows=[row], identities={42: dict(row, uid=1000, startTicks=5, device=1, inode=7)},
+                        skipped=0, limited=False, resources={"cpuPercent": cpu})
+
+        pending = iter((snapshot(1.0), snapshot(2.0), OSError("fixture")))
+        def reader():
+            result = next(pending)
+            if isinstance(result, OSError):
+                raise result
+            return result
+
+        def settle():
+            for _ in range(100):
+                if not self.host.busy:
+                    break
+                QTest.qWait(20)
+            self.assertFalse(self.host.busy)
+
+        self.load("processes", process_reader=reader)
+        settle()
+        stale = self.host.rows[0]["selectionToken"]
+        self.host.selectProcess(42, stale)
+        publications = []
+
+        def observe():
+            publications.append((self.host.busy, self.host.failed, self.host.rows,
+                                 self.host.selection, self.host.resources))
+            # A synchronous subscriber cannot start a second refresh or a stop.
+            self.host.refreshProcesses()
+            publications.append(self.host.prepareStop(42, stale))
+
+        self.host.resourcesChanged.connect(observe)
+        try:
+            self.host.refreshProcesses()
+            settle()
+            current = self.host.rows[0]["selectionToken"]
+            self.assertNotEqual(current, stale)
+            self.host.refreshProcesses()
+            settle()
+        finally:
+            self.host.resourcesChanged.disconnect(observe)
+
+        published, failed = publications[::2]
+        self.assertEqual(publications[1::2], [False, False])
+        self.assertTrue(published[0])
+        self.assertFalse(published[1])
+        self.assertEqual(published[2][0]["selectionToken"], current)
+        self.assertEqual(published[3], published[2][0])
+        self.assertEqual(published[4]["cpuPercent"], 2.0)
+        self.assertEqual(failed, (True, True, [], {}, {}))
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_process_manager(self):
         calls = []
         def reader():
@@ -4911,6 +5024,73 @@ class QmlTests(unittest.TestCase):
         self.assertIsNone(self.host.resources["gpu"]["devices"][0]["vramUsedBytes"])
         QTest.keyClick(self.window, Qt.Key.Key_Escape)
         self.assertEqual(self.warnings, [])
+
+
+    def test_intel_resource_warm_refresh_uses_production_sampler(self):
+        from threading import Event
+        from unittest.mock import patch
+        from apps.native import process_resources
+        from apps.native.tests.test_process_resources import counters, observation
+
+        clock = [1.0]
+        scans = []
+        overlap = []
+        gpu_started, scan_observed = Event(), Event()
+
+        def step(seconds):
+            clock[0] += seconds
+
+        def scan(include_cpu):
+            self.assertTrue(include_cpu)
+            scans.append(clock[0])
+            if len(scans) == 3:
+                overlap.append(gpu_started.wait(1))
+                scan_observed.set()
+            return observation(round(clock[0] * 1e9), round(clock[0] * 100))
+
+        def read_gpu(_root=None, *, nvidia, intel):
+            if intel:
+                gpu_started.set()
+                overlap.append(scan_observed.wait(1))
+            return {"status": "ok", "devices": [
+                {"vendor": "0x8086", "card": "card0", "intelSampled": intel,
+                 "engines": [{"name": "rcs0", "percent": 12.0}] if intel else [],
+                 "vramUsedBytes": None, "vramTotalBytes": None}]}
+
+        def settle():
+            for _ in range(120):
+                if not self.host.busy:
+                    break
+                QTest.qWait(20)
+            self.assertFalse(self.host.busy)
+            self.assertFalse(self.host.failed)
+
+        with patch.object(process_resources, "resource_clock", side_effect=lambda: clock[0]), \
+                patch.object(process_resources.time, "sleep", side_effect=step) as sleep, \
+                patch.object(process_resources, "_read_snapshot", side_effect=scan), \
+                patch.object(process_resources, "read_cpu_rows",
+                             side_effect=lambda: {"cpu": counters(round(clock[0]*100), round(clock[0]*100))}), \
+                patch.object(process_resources, "read_gpus", side_effect=read_gpu) as gpu:
+            self.load("processes")
+            settle()
+            self.assertEqual(len(scans), 2)
+            step(2)
+            self.click("openResources")
+            button = self.item("refreshIntel")
+            self.assertTrue(button.property("visible"))
+            button.forceActiveFocus()
+            self.assertTrue(button.hasActiveFocus())
+            QTest.keyClick(self.window, Qt.Key.Key_Space)
+            settle()
+            self.assertEqual(overlap, [True, True])
+            self.assertEqual(len(scans), 3)
+            sleep.assert_called_once_with(.35)
+            self.assertEqual([call.kwargs for call in gpu.call_args_list],
+                             [{"nvidia": False, "intel": False}, {"nvidia": False, "intel": True}])
+            self.assertEqual(self.host.resources["gpu"]["devices"][0]["engines"][0]["percent"], 12.0)
+            self.assertEqual(self.host.rows[0]["pid"], 42)
+            QTest.keyClick(self.window, Qt.Key.Key_Escape)
+        self.assertFalse(self.warnings, self.warnings)
 
     def test_process_stop_requires_fresh_selection(self):
         from unittest.mock import Mock, patch
