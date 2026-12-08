@@ -6,7 +6,7 @@ import unittest
 import tempfile
 import json
 from pathlib import Path
-from PySide6.QtCore import Qt, QPoint
+from PySide6.QtCore import QEventLoop, QPoint, QTimer, Qt
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtQuickControls2 import QQuickStyle
 from PySide6.QtTest import QTest
@@ -1702,10 +1702,13 @@ class QmlTests(unittest.TestCase):
             self.load("files", files_home=path)
             self.window.resize(640, 820)
             def settled():
+                loop = QEventLoop()
                 for _ in range(150):
                     if not self.host.busy:
                         break
-                    QTest.qWait(20)
+                    # Process Qt events without blocking the Python worker.
+                    QTimer.singleShot(20, loop.quit)
+                    loop.exec()
                 self.assertFalse(self.host.busy)
                 QTest.qWait(40)
             settled()
@@ -1747,10 +1750,13 @@ class QmlTests(unittest.TestCase):
             self.load("files", files_home=path)
 
             def settled():
+                loop = QEventLoop()
                 for _ in range(150):
                     if not self.host.busy:
                         break
-                    QTest.qWait(20)
+                    # Process Qt events without blocking the Python worker.
+                    QTimer.singleShot(20, loop.quit)
+                    loop.exec()
                 self.assertFalse(self.host.busy)
                 QTest.qWait(40)
 
