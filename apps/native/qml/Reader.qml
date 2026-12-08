@@ -1,0 +1,489 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import QtQuick.Dialogs as NativeDialogs
+import Marshmallow.Kit 1.0
+
+MallowWindow {
+    id: root
+    title: qsTr("마시멜로 리더")
+    width: 1060
+    height: 760
+    minimumHeight: 540
+    readonly property bool wide: width >= 800
+    readonly property var feeds: host.readerFeeds
+    property string feed: ""
+    property string mode: "all"
+    property bool bodySearch: false
+    property bool oldest: false
+    property bool focusReading: false
+    readonly property bool readerDialogVisible: addDialog.visible || removeDialog.visible
+        || originalDialog.visible || refreshAllDialog.visible || opmlDialog.visible
+        || importDialog.visible || exportDialog.visible || markDialog.visible
+    property int readingSize: 18
+    property var batchIds: []
+    readonly property int unreadTotal: feeds.reduce((sum, f) => sum + f.unread, 0)
+    property string selectedId: ""
+    property var rows: []
+    property int pageOffset: 0
+    property int pageTotal: 0
+    property int pageSize: 100
+    property bool pageError: false
+    property var article: ({})
+    property string pendingFeed: ""
+    property string pendingArticle: ""
+    property string pendingLink: ""
+
+    function requestRefresh() {
+        if (feed) host.refreshReader(feed)
+        else refreshAllDialog.open()
+    }
+    function refresh() {
+        debounce.stop()
+        if (search.inputMethodComposing) return
+        if (feed && !feeds.some(f => f.id === feed)) {
+            feed = ""
+            pageOffset = 0
+        }
+        const page = host.readerPage(feed, mode, search.text, bodySearch, oldest, pageOffset)
+        pageError = !page.ok
+        rows = page.rows
+        pageOffset = page.offset
+        pageTotal = page.total
+        pageSize = page.pageSize
+        article = selectedId ? host.readerDetail(selectedId) : ({})
+        if (!article.id || (feed && article.feed !== feed)) {
+            selectedId = ""
+            article = ({})
+        }
+    }
+    function resetSelection() {
+        if (search.inputMethodComposing) return
+        pageOffset = 0
+        selectedId = ""
+        article = ({})
+        refresh()
+        list.positionViewAtBeginning()
+    }
+    function select(id) {
+        selectedId = id
+        article = host.readerDetail(id)
+    }
+    function movePage(delta, selectEdge) {
+        if (search.inputMethodComposing || pageError) return
+        const target = pageOffset + delta * pageSize
+        if (target < 0 || target >= pageTotal) return
+        pageOffset = target
+        selectedId = ""
+        article = ({})
+        refresh()
+        list.positionViewAtBeginning()
+        if (selectEdge && rows.length) {
+            const index = delta < 0 ? rows.length - 1 : 0
+            select(rows[index].id)
+            list.positionViewAtIndex(index, ListView.Contain)
+        }
+    }
+    function stepArticle(delta) {
+        if (search.inputMethodComposing || pageError || !rows.length) return
+        const current = rows.findIndex(r => r.id === selectedId)
+        const index = current < 0 ? (delta < 0 ? rows.length - 1 : 0) : current + delta
+        if (index < 0 || index >= rows.length) {
+            movePage(delta, true)
+            return
+        }
+        select(rows[index].id)
+        list.positionViewAtIndex(index, ListView.Contain)
+    }
+    Component.onCompleted: refresh()
+    onActiveChanged: if (active) host.reloadReader()
+    Connections {
+        target: root.host
+        function onReaderChanged() { root.refresh() }
+        function onReaderFetched(id) {
+            root.feed = id
+            root.mode = "all"
+            search.clear()
+            root.resetSelection()
+        }
+    }
+    Timer { id: debounce; interval: 120; onTriggered: root.resetSelection() }
+    Shortcut {
+        sequences: [StandardKey.Find]
+        enabled: !root.readerDialogVisible
+        onActivated: { root.focusReading = false; search.forceActiveFocus() }
+    }
+    Shortcut {
+        sequence: "F5"
+        enabled: root.feeds.length > 0 && !root.host.readerBusy && !root.readerDialogVisible
+        onActivated: root.requestRefresh()
+    }
+    component ReaderMessageDialog: MallowConfirmDialog {
+        // Size the dialog directly from its items when the confirmation message changes.
+        implicitHeight: contentItem.implicitHeight + header.implicitHeight + footer.implicitHeight
+            + 2 * (padding + spacing)
+    }
+
+    ReaderMessageDialog {
+        id: markDialog
+        parent: Overlay.overlay
+        theme: root.theme
+        width: Math.min(460, parent.width-24)
+        title: qsTr("표시된 기사 읽음 처리")
+        message: qsTr("현재 페이지의 읽지 않은 기사 %1개를 읽음으로 변경합니다. 다른 페이지의 기사와 즐겨찾기는 유지됩니다.").arg(root.batchIds.length)
+        confirmationText: qsTr("읽음 처리")
+        onAccepted: root.host.markReaderBatch(root.batchIds)
+        onClosed: root.batchIds = []
+    }
+    NativeDialogs.FileDialog {
+        id: importDialog
+        title: qsTr("구독 목록 가져오기 · 네트워크 요청 없음")
+        nameFilters: [qsTr("OPML (*.opml *.xml)")]
+        onAccepted: root.host.importReaderOpml(selectedFile)
+    }
+    NativeDialogs.FileDialog {
+        id: exportDialog
+        title: qsTr("새 OPML 파일 저장")
+        fileMode: NativeDialogs.FileDialog.SaveFile
+        defaultSuffix: "opml"
+        nameFilters: [qsTr("OPML (*.opml)")]
+        onAccepted: root.host.exportReaderOpml(selectedFile)
+    }
+    ReaderMessageDialog {
+        id: refreshAllDialog
+        parent: Overlay.overlay
+        theme: root.theme
+        width: Math.min(460, parent.width-24)
+        title: qsTr("모든 구독 갱신")
+        message: qsTr("%1개 피드의 서버에 순차적으로 요청합니다. 각 서버에 IP 주소가 노출될 수 있습니다. 진행 중 나머지 요청을 중단할 수 있습니다.").arg(root.feeds.length)
+        confirmationText: qsTr("갱신")
+        onAccepted: root.host.refreshAllReader()
+    }
+    MallowConfirmDialog {
+        id: opmlDialog
+        parent: Overlay.overlay
+        theme: root.theme
+        width: Math.min(460, parent.width-24)
+        title: qsTr("구독 목록 관리")
+        confirmationVisible: false
+        cancelText: qsTr("닫기")
+        contentItem: ColumnLayout {
+            MallowLabel {
+                theme: root.theme
+                Layout.fillWidth: true
+                text: qsTr("OPML 가져오기는 구독 주소만 추가하며 네트워크 요청을 하지 않습니다. 내보내기는 구독 URL과 이름만 저장하며 읽음 상태 및 즐겨찾기를 포함하지 않습니다. URL에 포함된 비공개 값도 저장될 수 있습니다.")
+            }
+            MallowButton {
+                theme: root.theme
+                Layout.fillWidth: true
+                text: qsTr("OPML 가져오기")
+                objectName: "readerImportOpml"
+                onClicked: { opmlDialog.close(); importDialog.open() }
+            }
+            MallowButton {
+                theme: root.theme
+                Layout.fillWidth: true
+                text: qsTr("OPML 내보내기")
+                objectName: "readerExportOpml"
+                enabled: root.feeds.length > 0
+                onClicked: { opmlDialog.close(); exportDialog.open() }
+            }
+        }
+    }
+    MallowConfirmDialog {
+        id: addDialog
+        readonly property bool canSubscribe: !feedUrl.inputMethodComposing
+            && !!feedUrl.text.trim() && !root.host.readerBusy
+
+        function confirmSubscription() {
+            if (presentationRequested && canSubscribe)
+                accept()
+        }
+        parent: Overlay.overlay
+        theme: root.theme
+        width: Math.min(480, parent.width-24)
+        title: qsTr("RSS · Atom 구독")
+        confirmationText: qsTr("가져오기")
+        contentItem: ColumnLayout {
+            spacing: 6
+            MallowLabel {
+                theme: root.theme
+                Layout.fillWidth: true
+                text: qsTr("공개 HTTPS 피드 주소를 입력하세요. 해당 서버에 요청을 보내며 자동 갱신하지 않습니다.")
+            }
+            MallowField {
+                id: feedUrl
+                onAccepted: addDialog.confirmSubscription()
+                theme: root.theme
+                objectName: "readerFeedUrl"
+                Layout.fillWidth: true
+                maximumLength: 2048
+                placeholderText: "https://example.org/feed.xml"
+                Accessible.name: qsTr("피드 주소")
+            }
+        }
+        footer: Item {
+            enabled: addDialog.presentationRequested
+            implicitHeight: subscribeActions.implicitHeight + 24
+            GridLayout {
+                id: subscribeActions
+                anchors.fill: parent
+                anchors.margins: 12
+                columnSpacing: 8
+                rowSpacing: 8
+                columns: width >= cancelSubscribe.implicitWidth + confirmSubscribe.implicitWidth + columnSpacing ? 2 : 1
+                MallowButton {
+                    id: cancelSubscribe
+                    objectName: "readerCancelSubscription"
+                    theme: root.theme
+                    text: addDialog.cancelText
+                    Layout.fillWidth: true
+                    onClicked: addDialog.reject()
+                }
+                MallowButton {
+                    id: confirmSubscribe
+                    objectName: "readerConfirmSubscription"
+                    theme: root.theme
+                    text: addDialog.confirmationText
+                    primary: true
+                    enabled: addDialog.canSubscribe
+                    Layout.fillWidth: true
+                    onClicked: addDialog.confirmSubscription()
+                }
+            }
+        }
+        onOpened: feedUrl.forceActiveFocus()
+        onAccepted: if (canSubscribe) root.host.subscribeReader(feedUrl.text)
+        onClosed: feedUrl.clear()
+    }
+    ReaderMessageDialog {
+        id: removeDialog
+        parent: Overlay.overlay
+        theme: root.theme
+        width: Math.min(460, parent.width-24)
+        title: qsTr("구독 제거")
+        message: qsTr("선택한 피드의 저장된 기사와 즐겨찾기를 모두 제거합니다.")
+        confirmationText: qsTr("제거")
+        onAccepted: if (root.pendingFeed === root.feed && root.host.removeReaderFeed(root.pendingFeed)) {
+            root.feed = ""
+            root.resetSelection()
+        }
+    }
+    MallowConfirmDialog {
+        id: originalDialog
+        parent: Overlay.overlay
+        theme: root.theme
+        width: Math.min(500, parent.width-24)
+        title: qsTr("외부 브라우저에서 열기")
+        contentItem: MallowLabel {
+            theme: root.theme
+            text: qsTr("이 주소를 외부 브라우저에 전달합니다.\n%1").arg(root.pendingLink)
+            textFormat: Text.PlainText
+            wrapMode: Text.WrapAnywhere
+            maximumLineCount: 8
+            elide: Text.ElideMiddle
+        }
+        confirmationText: qsTr("열기")
+        onAccepted: root.host.openReaderOriginal(root.pendingArticle, root.pendingLink)
+    }
+    ColumnLayout {
+        anchors.fill: parent
+        anchors.margins: 10
+        spacing: 6
+        RowLayout {
+            Layout.fillWidth: true
+            MallowLabel {
+                theme: root.theme
+                heading: true
+                text: qsTr("리더")
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+            }
+            MallowButton {
+                theme: root.theme
+                objectName: "readerSubscribe"
+                text: qsTr("구독")
+                primary: true
+                enabled: root.host.readerAvailable && !root.host.readerBusy
+                onClicked: addDialog.open()
+            }
+            MallowButton {
+                theme: root.theme
+                objectName: "readerRefresh"
+                text: root.host.readerBatch ? qsTr("중단") : root.feed ? qsTr("갱신") : qsTr("전체 갱신")
+                enabled: root.host.readerBatch ? root.host.readerBatchCanStop : root.feeds.length > 0 && !root.host.readerBusy
+                onClicked: root.host.readerBatch ? root.host.stopReaderBatch() : root.requestRefresh()
+            }
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            ComboBox {
+                objectName: "readerFeedSelector"
+                Layout.fillWidth: true
+                Layout.minimumWidth: 48
+                Layout.minimumHeight: root.theme.target
+                model: [{id:"",title:qsTr("모든 구독") + " · " + root.unreadTotal}].concat(root.feeds.map(f => ({id:f.id,title:f.title + " · " + f.unread})))
+                textRole: "title"
+                valueRole: "id"
+                currentIndex: Math.max(0, root.feeds.findIndex(f => f.id === root.feed) + 1)
+                Accessible.name: qsTr("구독 선택")
+                enabled: !root.host.readerBusy
+                onActivated: index => {
+                    root.feed = index > 0 ? root.feeds[index-1].id : ""
+                    root.resetSelection()
+                }
+            }
+            MallowButton {
+                theme: root.theme
+                text: qsTr("목록")
+                objectName: "readerOpml"
+                Accessible.name: qsTr("구독 목록 관리")
+                enabled: root.host.readerAvailable && !root.host.readerBusy
+                onClicked: opmlDialog.open()
+            }
+            MallowButton {
+                theme: root.theme
+                text: "×"
+                Accessible.name: qsTr("선택한 구독 제거")
+                enabled: !!root.feed && !root.host.readerBusy
+                onClicked: { root.pendingFeed = root.feed; removeDialog.open() }
+            }
+        }
+        MallowField {
+            id: search
+            visible: !root.focusReading
+            theme: root.theme
+            objectName: "readerSearch"
+            Layout.fillWidth: true
+            maximumLength: 120
+            placeholderText: root.bodySearch ? qsTr("제목 및 본문 검색") : qsTr("기사 제목 검색")
+            Accessible.name: placeholderText
+            onTextChanged: if (!inputMethodComposing) debounce.restart()
+            onInputMethodComposingChanged: if (!inputMethodComposing) debounce.restart()
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            Repeater {
+                model: [{id:"all",label:qsTr("전체")},{id:"unread",label:qsTr("읽지 않음")},{id:"starred",label:qsTr("즐겨찾기")}]
+                MallowButton {
+                    required property var modelData
+                    theme: root.theme
+                    objectName: "readerFilter_" + modelData.id
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: 48
+                    primary: root.mode === modelData.id
+                    text: modelData.label
+                    onClicked: { root.mode = modelData.id; root.resetSelection() }
+                }
+            }
+        }
+        GridLayout {
+            Layout.fillWidth: true
+            columns: root.wide ? 4 : 2
+            MallowButton { theme: root.theme; text: qsTr("본문 검색"); primary: root.bodySearch; Layout.fillWidth: true; visible: !root.focusReading; onClicked: { root.bodySearch = !root.bodySearch; root.resetSelection() } }
+            MallowButton { theme: root.theme; text: root.oldest ? qsTr("오래 수집된 순") : qsTr("최근 수집 순"); Layout.fillWidth: true; visible: !root.focusReading; onClicked: { root.oldest = !root.oldest; root.resetSelection() } }
+            MallowButton {
+                objectName: "readerMarkPage"
+                theme: root.theme; text: qsTr("페이지 읽음"); Layout.fillWidth: true; visible: !root.focusReading
+                enabled: root.rows.some(r => r.unread)
+                onClicked: { root.batchIds = root.rows.filter(r => r.unread).map(r => r.id); markDialog.open() }
+            }
+            MallowButton { theme: root.theme; text: root.focusReading ? qsTr("목록 표시") : qsTr("집중 읽기"); Layout.fillWidth: true; onClicked: root.focusReading = !root.focusReading }
+        }
+        MallowLabel {
+            theme: root.theme
+            Layout.fillWidth: true
+            text: root.pageError ? qsTr("기사 목록을 읽지 못했습니다. 다시 갱신하세요.")
+                : root.host.readerStatus || qsTr("%1개 기사").arg(root.pageTotal)
+            maximumLineCount: 2
+            elide: Text.ElideRight
+            objectName: "readerStatus"
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            visible: !root.focusReading && root.pageTotal > root.pageSize
+            MallowButton {
+                theme: root.theme
+                objectName: "readerPreviousPage"
+                text: "‹"
+                Accessible.name: qsTr("이전 기사 페이지")
+                enabled: root.pageOffset > 0 && !root.pageError && !search.inputMethodComposing
+                onClicked: root.movePage(-1, false)
+            }
+            MallowLabel {
+                theme: root.theme
+                objectName: "readerPageRange"
+                Layout.fillWidth: true
+                horizontalAlignment: Text.AlignHCenter
+                text: qsTr("%1–%2 / %3").arg(root.pageOffset + 1).arg(root.pageOffset + root.rows.length).arg(root.pageTotal)
+            }
+            MallowButton {
+                theme: root.theme
+                objectName: "readerNextPage"
+                text: "›"
+                Accessible.name: qsTr("다음 기사 페이지")
+                enabled: root.pageOffset + root.pageSize < root.pageTotal && !root.pageError && !search.inputMethodComposing
+                onClicked: root.movePage(1, false)
+            }
+        }
+        GridLayout {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            columns: root.wide && !root.focusReading ? 2 : 1
+            columnSpacing: 8
+            rowSpacing: 6
+            ListView {
+                id: list
+                visible: !root.focusReading
+                objectName: "readerRows"
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                Layout.preferredWidth: root.wide ? 390 : -1
+                Layout.preferredHeight: root.wide ? -1 : 150
+                Layout.minimumHeight: 96
+                clip: true
+                spacing: 4
+                model: root.rows
+                reuseItems: true
+                ScrollBar.vertical: ScrollBar {}
+                delegate: MallowButton {
+                    required property var modelData
+                    required property int index
+                    theme: root.theme
+                    objectName: "readerRow" + index
+                    width: list.width
+                    height: Math.max(56, implicitHeight)
+                    primary: root.selectedId === modelData.id
+                    text: (modelData.starred ? "★ " : "") + (modelData.unread ? "● " : "") + modelData.title
+                    Accessible.name: (modelData.unread ? qsTr("읽지 않은 기사") : qsTr("읽은 기사")) + " · " + modelData.title
+                    onClicked: root.select(modelData.id)
+                }
+            }
+            ReaderArticle {
+                theme: root.theme
+                article: root.article
+                readingSize: root.readingSize
+                onSizeRequested: value => root.readingSize = value
+                onPrevious: root.stepArticle(-1)
+                onNext: root.stepArticle(1)
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                Layout.preferredWidth: root.wide ? 630 : -1
+                Layout.minimumHeight: 150
+                onMarkRead: unread => root.host.flagReader(root.selectedId, "unread", unread)
+                onStar: starred => root.host.flagReader(root.selectedId, "starred", starred)
+                onOriginal: {
+                    root.pendingArticle = root.selectedId
+                    root.pendingLink = root.article.link
+                    originalDialog.open()
+                }
+            }
+        }
+        MallowLabel {
+            theme: root.theme
+            Layout.fillWidth: true
+            font.pixelSize: root.theme.caption
+            text: qsTr("피드 본문만 일반 텍스트로 표시 · 원문 자동 요청 없음")
+        }
+    }
+}

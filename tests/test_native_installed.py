@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Stage the actual standalone payload; smoke the installed QML with real Qt."""
+import importlib.util
 import os
 from pathlib import Path
 import subprocess
@@ -67,12 +68,29 @@ class InstalledNativeTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn("runtime check: ok", result.stdout)
             for app_name, data_file in (("calendar", "calendar/events.sqlite3"),
-                                        ("tasks", "tasks/tasks.sqlite3")):
+                                        ("tasks", "tasks/tasks.sqlite3"),
+                                        ("reader", "reader/feeds.sqlite3")):
                 check = subprocess.run([*argv[:-2], app_name, "--check-runtime"],
                                        cwd=layout.bundle, env=env, capture_output=True, text=True, timeout=30)
                 self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
                 self.assertIn("runtime check: ok", check.stdout)
                 self.assertFalse((layout.data / "marshmallow" / data_file).exists())
+            for app_name in ("video", "music"):
+                modules = ("PySide6.QtMultimedia",)
+                if app_name == "music":
+                    modules += ("mutagen", "PIL")
+                available = all(importlib.util.find_spec(module) is not None for module in modules)
+                with self.subTest(app=app_name, multimedia_available=available):
+                    check = subprocess.run([*argv[:-2], app_name, "--check-runtime"],
+                                           cwd=layout.bundle, env=env, capture_output=True, text=True, timeout=30)
+                    self.assertEqual(check.returncode, 0 if available else 1, check.stdout + check.stderr)
+                    if available:
+                        self.assertIn("runtime check: ok", check.stdout)
+                    else:
+                        self.assertIn(app_name + ":", check.stderr)
+                        self.assertIn("PySide6-Addons", check.stderr)
+                        self.assertNotIn("Traceback", check.stderr)
+            self.assertFalse((layout.data / "marshmallow/music/library.sqlite3").exists())
             self.assertEqual(session.recorded(session.signature(layout.bundle)), before)
 
 
