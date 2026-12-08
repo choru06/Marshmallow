@@ -16,7 +16,7 @@ function validReply(r) {
         if (!w||w.number!==i+1||!integer(w.windows,0,1000000)||!integer(w.hidden,0,w.windows)
             ||!integer(w.groups,0,Math.floor(w.windows/2))) return false;
     }
-    if (r.workspaces[r.selected-1].windows!==r.total) return false;
+    if (r.workspaces[r.selected-1].windows!==r.total || (r.canRelocate!==undefined&&typeof r.canRelocate!=="boolean")) return false;
     const seen=new Set();
     for (const w of r.windows) {
         if (!w||!(w.id===""||marker(w.id))||(w.id!==""&&seen.has(w.id))||
@@ -37,6 +37,22 @@ function command(r,operation,target) {
         if (!row||!["window","group"].includes(operation)||(operation==="group"&&(!row.group||!row.groupVisible))) return null;
     }
     return ["marshmallow-compositor","--group-control","navigate",operation,String(r.active),String(r.selected),target,r.epoch];
+}
+function movable(r,operation,target) {
+    if (!validReply(r)||r.canRelocate!==true||!["window","group"].includes(operation)) return false;
+    const row=r.windows.find(w=>w.id!==""&&w.id===target);
+    return !!row&&(operation==="window"||!!row.group);
+}
+function destinations(r) {
+    return validReply(r)?r.workspaces.filter(w=>w.number!==r.selected).map(w=>w.number):[];
+}
+function relocationCommand(r,operation,target,destination) {
+    if (!movable(r,operation,target)||!destinations(r).includes(destination)) return null;
+    return ["marshmallow-compositor","--group-control","relocate",operation,String(r.active),
+        String(r.selected),String(destination),target,r.epoch];
+}
+function matchesRelocation(r,operation,active,destination) {
+    return matchesOutcome(r,operation,active)&&r.destination===destination;
 }
 function matchesOutcome(r,operation,workspace) {
     return !!r&&r.ok===true&&r.operation===operation&&r.workspace===workspace;

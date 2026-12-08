@@ -97,4 +97,8 @@ fn overview_lists_empty_workspaces_and_validates_navigation() {
     assert!(session.cli(&["navigate","window","1","3","0000000000000000",epoch]).contains("stale-target"));
     assert!(session.cli(&["navigate","workspace","1","3","",epoch]).contains("\"workspace\":3"));
     assert!(session.cli(&["overview","0","0"]).contains("\"active\":3"));
+    assert!(session.cli(&["relocate","group","1","2","3","0000000000000000",epoch]).contains("stale-workspace"));
+    thread::sleep(Duration::from_millis(300));
+    assert!(session.cli(&["relocate","window","3","2","1","0000000000000000",epoch]).contains("stale-target"));
+    assert!(session.cli(&["overview","0","0"]).contains("\"active\":3"));
 }

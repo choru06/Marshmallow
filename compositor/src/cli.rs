@@ -21,6 +21,8 @@ usage: marshmallow-compositor [options]
                              explicit profile IPC; use '-' for the unnamed slot
   --group-control overview WORKSPACE PAGE | navigate workspace|window|group SOURCE DEST TARGET EPOCH
                              explicit workspace overview and navigation (protocol v2)
+  --group-control relocate window|group ACTIVE ORIGIN DEST TARGET EPOCH
+                             move without switching workspace (protocol v3)
   -h, --help                 show this help
   -V, --version              show the version
 ";

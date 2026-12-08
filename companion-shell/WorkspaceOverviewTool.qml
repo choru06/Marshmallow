@@ -17,9 +17,62 @@ ToolPage {
     property string pendingTarget: ""
     property int generation: 0
     property int requestGeneration: -1
+    property int pendingDestination: 0
+    property int requestedDestination: 0
+    property string dragTarget: ""
+    property string dragOperation: ""
+    property int dragDestination: 0
+    property point dragStart: Qt.point(0,0)
+    property bool dragging: false
     signal profilesRequested()
 
-    function clearPending() { pendingOperation=""; pendingTarget=""; }
+    function clearPending() { pendingOperation=""; pendingTarget=""; pendingDestination=0; }
+    function clearDrag() { dragTarget=""; dragOperation=""; dragDestination=0; dragging=false; }
+    onSnapshotChanged: clearDrag()
+    function startDrag(operation,target,point) {
+        if (!active||!visible||bridge.running||!Logic.movable(snapshot,operation,target)) return;
+        clearPending();
+        clearDrag();
+        dragTarget=target;
+        dragOperation=operation;
+        dragStart=point;
+    }
+    function updateDrag(point) {
+        if (!dragTarget||!active||!visible||bridge.running) { clearDrag(); return; }
+        const dx=point.x-dragStart.x,dy=point.y-dragStart.y;
+        if (!dragging&&dx*dx+dy*dy<64) return;
+        dragging=true;
+        dragDestination=0;
+        const scrollPoint=overview.mapToItem(overview.scroller,point.x,point.y);
+        if (scrollPoint.x<0||scrollPoint.y<0||scrollPoint.x>=overview.scroller.width||scrollPoint.y>=overview.scroller.height) return;
+        for (let i=0;i<workspaceButtons.count;i++) {
+            const item=workspaceButtons.itemAt(i);
+            if (!item||!item.visible||!snapshot||i+1===snapshot.selected) continue;
+            const pos=overview.mapToItem(item,point.x,point.y);
+            if (pos.x>=0&&pos.y>=0&&pos.x<item.width&&pos.y<item.height) { dragDestination=i+1; break; }
+        }
+    }
+    function finishDrag(point) {
+        updateDrag(point);
+        const operation=dragOperation,target=dragTarget,destination=dragDestination;
+        const drop=dragging&&destination!==0;
+        clearDrag();
+        if (drop) chooseMove(operation,target,destination);
+    }
+    function chooseMove(operation,target,destination) {
+        if (!active||!visible||bridge.running||!Logic.movable(snapshot,operation,target)) return;
+        clearPending();
+        pendingOperation="move-"+operation;
+        pendingTarget=target;
+        pendingDestination=Logic.destinations(snapshot).includes(destination)?destination:0;
+        if (pendingDestination) focusConfirmation(pendingOperation,target);
+    }
+    function focusConfirmation(operation,target) {
+        Qt.callLater(() => {
+            if (overview.active&&overview.visible&&overview.pendingOperation===operation&&overview.pendingTarget===target)
+                cancelConfirmation.forceActiveFocus(Qt.TabFocusReason);
+        });
+    }
     function refresh(workspace,page) {
         if (!active||!visible||bridge.running) return;
         clearPending();
@@ -46,17 +99,18 @@ ToolPage {
         if (!active||!visible||bridge.running||!Logic.command(snapshot,operation,target)) return;
         pendingOperation=operation;
         pendingTarget=target;
-        Qt.callLater(() => {
-            if (overview.active&&overview.visible&&overview.pendingOperation===operation&&overview.pendingTarget===target)
-                cancelConfirmation.forceActiveFocus(Qt.TabFocusReason);
-        });
+        focusConfirmation(operation,target);
     }
     function confirm() {
-        const command=Logic.command(snapshot,pendingOperation,pendingTarget);
         const operation=pendingOperation;
+        const move=operation.startsWith("move-");
+        const destination=pendingDestination;
+        const command=move?Logic.relocationCommand(snapshot,operation.slice(5),pendingTarget,destination)
+            :Logic.command(snapshot,operation,pendingTarget);
         clearPending();
         if (!active||!visible||bridge.running||!command) return;
-        requestedWorkspace=snapshot.selected;
+        requestedWorkspace=move?snapshot.active:snapshot.selected;
+        requestedDestination=move?destination:0;
         requestKind=operation;
         requestGeneration=generation;
         snapshot=null;
@@ -65,11 +119,12 @@ ToolPage {
     onActiveChanged: {
         generation++;
         clearPending();
+        clearDrag();
         snapshot=null;
         if (active&&visible&&!bridge.running) refresh(0,0);
     }
     onVisibleChanged: {
-        if (!visible) { generation++; clearPending(); snapshot=null; }
+        if (!visible) { generation++; clearPending(); clearDrag(); snapshot=null; }
         else if (active&&!bridge.running&&!snapshot) refresh(0,0);
     }
     Component.onCompleted: if (active&&visible&&!bridge.running&&!snapshot) refresh(0,0)
@@ -83,11 +138,14 @@ ToolPage {
                 return;
             }
             if (overview.requestKind==="overview") { overview.acceptInventory(result); return; }
-            if (!Logic.matchesOutcome(result,overview.requestKind,overview.requestedWorkspace)) {
+            const moved=overview.requestKind.startsWith("move-");
+            const ok=moved?Logic.matchesRelocation(result,overview.requestKind.slice(5),overview.requestedWorkspace,overview.requestedDestination)
+                :Logic.matchesOutcome(result,overview.requestKind,overview.requestedWorkspace);
+            if (!ok) {
                 overview.message=Profiles.errorLabel(result.error);
                 return;
             }
-            overview.message="작업 공간 이동 또는 창 전환을 요청했어요. 새로고침해 확인하세요.";
+            overview.message=moved?"작업 공간 "+overview.requestedDestination+"으로 이동했어요. 현재 작업 공간은 유지됩니다. 새로고침해 확인하세요.":"작업 공간 이동 또는 창 전환을 요청했어요. 새로고침해 확인하세요.";
         }
     }
     ToolLabel { theme: overview.theme; heading: true; text: "작업 공간 Overview" }
@@ -99,11 +157,13 @@ ToolPage {
         onClicked: overview.refresh(overview.snapshot?overview.snapshot.selected:0,overview.snapshot?overview.snapshot.page:0)
     }
     ToolLabel { theme: overview.theme; text: overview.message; Accessible.role: Accessible.AlertMessage }
+    ToolLabel { theme: overview.theme; visible: !!overview.snapshot&&overview.snapshot.canRelocate===true; text: overview.dragging?"이동할 작업 공간으로 끌어 놓으세요.": "창 미리보기 또는 이동 손잡이를 다른 공간에 끌어 놓거나 이동 버튼을 사용하세요." }
     GridLayout {
         columns: 3
         Layout.fillWidth: true
         visible: !!overview.snapshot
         Repeater {
+            id: workspaceButtons
             model: overview.snapshot?overview.snapshot.workspaces:[]
             TouchButton {
                 required property var modelData
@@ -111,10 +171,10 @@ ToolPage {
                 Layout.fillWidth: true
                 Layout.preferredWidth: 0
                 enabled: !bridge.running
-                accent: !!overview.snapshot&&overview.snapshot.selected===modelData.number
+                accent: overview.dragging?overview.dragDestination===modelData.number:!!overview.snapshot&&overview.snapshot.selected===modelData.number
                 text: (overview.snapshot&&overview.snapshot.active===modelData.number?"● ":"")+modelData.number+" · "+modelData.windows+"개"
                 label: "작업 공간 "+modelData.number+", 창 "+modelData.windows+"개, 최소화 "+modelData.hidden+"개, 그룹 "+modelData.groups+"개"
-                onClicked: overview.refresh(modelData.number,0)
+                onClicked: if (!overview.dragging) overview.refresh(modelData.number,0)
             }
         }
     }
@@ -155,6 +215,18 @@ ToolPage {
                 opacity: modelData.hidden?0.45:0.86
                 border.color: modelData.group?overview.theme.berry:overview.theme.stroke
                 clip: true
+                MouseArea {
+                    id: tileDrag
+                    anchors.fill: parent
+                    enabled: !!tile.modelData.id&&!!overview.snapshot&&overview.snapshot.canRelocate===true
+                    acceptedButtons: Qt.LeftButton
+                    preventStealing: true
+                    cursorShape: pressed?Qt.ClosedHandCursor:Qt.OpenHandCursor
+                    onPressed: mouse => overview.startDrag("window",tile.modelData.id,mapToItem(overview,mouse.x,mouse.y))
+                    onPositionChanged: mouse => { if (pressed) overview.updateDrag(mapToItem(overview,mouse.x,mouse.y)); }
+                    onReleased: mouse => overview.finishDrag(mapToItem(overview,mouse.x,mouse.y))
+                    onCanceled: overview.clearDrag()
+                }
                 Text {
                     anchors.centerIn: parent
                     text: String(tile.index+1)
@@ -162,6 +234,30 @@ ToolPage {
                     font.pixelSize: overview.theme.typeScale.caption
                 }
             }
+        }
+    }
+    // Dedicated grip avoids stealing scroll gestures from the rest of a row.
+    component MoveGrip: Rectangle {
+        id: grip
+        required property string operation
+        required property string target
+        Layout.minimumWidth: 48
+        Layout.preferredWidth: 48
+        Layout.preferredHeight: 48
+        radius: overview.theme.radius
+        color: mouse.pressed?overview.theme.pressed:overview.theme.card
+        border.color: overview.theme.stroke
+        Text { anchors.centerIn: parent; text: "↕"; color: overview.theme.ink; font.pixelSize: 22 }
+        MouseArea {
+            id: mouse
+            anchors.fill: parent
+            acceptedButtons: Qt.LeftButton
+            preventStealing: true
+            cursorShape: pressed?Qt.ClosedHandCursor:Qt.OpenHandCursor
+            onPressed: event => overview.startDrag(grip.operation,grip.target,mapToItem(overview,event.x,event.y))
+            onPositionChanged: event => { if (pressed) overview.updateDrag(mapToItem(overview,event.x,event.y)); }
+            onReleased: event => overview.finishDrag(mapToItem(overview,event.x,event.y))
+            onCanceled: overview.clearDrag()
         }
     }
     ToolLabel { theme: overview.theme; visible: !!overview.snapshot&&overview.snapshot.total===0; text: "이 작업 공간에는 창이 없어요." }
@@ -197,6 +293,18 @@ ToolPage {
                     text: "그룹 전환"
                     onClicked: overview.choose("group",entry.modelData.id)
                 }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                visible: !!overview.snapshot&&overview.snapshot.canRelocate===true&&!!entry.modelData.id
+                TouchButton { theme: overview.theme; Layout.fillWidth: true; text: "창 이동"; onClicked: overview.chooseMove("window",entry.modelData.id,0) }
+                MoveGrip { operation: "window"; target: entry.modelData.id }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                visible: !!overview.snapshot&&overview.snapshot.canRelocate===true&&!!entry.modelData.id&&!!entry.modelData.group
+                TouchButton { theme: overview.theme; Layout.fillWidth: true; text: "그룹 이동"; onClicked: overview.chooseMove("group",entry.modelData.id,0) }
+                MoveGrip { operation: "group"; target: entry.modelData.id }
             }
         }
     }
@@ -238,15 +346,32 @@ ToolPage {
             if (!overview.snapshot||!overview.pendingOperation) return "";
             const row=overview.snapshot.windows.find(w=>w.id===overview.pendingTarget);
             const name=row?Logic.safeLabel(row.title||row.app||"제목 없는 창"):"";
+            if (overview.pendingOperation.startsWith("move-")) {
+                const where=overview.pendingDestination?"작업 공간 "+overview.pendingDestination:"이동할 작업 공간";
+                return overview.pendingOperation==="move-group"?name+"의 전체 그룹 → "+where+" · 최소화 상태 유지"
+                    :name+" → "+where+(row&&row.group?" · 기존 그룹에서 분리":"");
+            }
             return overview.pendingOperation==="group"?name+"의 그룹을 함께 전환할까요? 최소화된 창은 유지됩니다."
                 :overview.pendingOperation==="window"?name+" 창으로 전환할까요?"
                 :"작업 공간 "+overview.snapshot.selected+"으로 이동할까요?";
         }
     }
+    ToolChoice {
+        objectName: "overviewDestination"
+        theme: overview.theme
+        label: "이동할 작업 공간"
+        visible: overview.pendingOperation.startsWith("move-")
+        model: [{id:0,label:"작업 공간 선택"}].concat(Logic.destinations(overview.snapshot).map(n=>({id:n,label:"작업 공간 "+n})))
+        currentIndex: Math.max(0,model.findIndex(row=>row.id===overview.pendingDestination))
+        onActivated: index => {
+            overview.pendingDestination=model[index].id;
+            currentIndex=Qt.binding(()=>Math.max(0,model.findIndex(row=>row.id===overview.pendingDestination)));
+        }
+    }
     RowLayout {
         visible: overview.pendingOperation!==""
         Layout.fillWidth: true
-        TouchButton { objectName: "overviewConfirm"; theme: overview.theme; Layout.fillWidth: true; text: "확인"; onClicked: overview.confirm() }
+        TouchButton { objectName: "overviewConfirm"; theme: overview.theme; Layout.fillWidth: true; text: "확인"; enabled: !overview.pendingOperation.startsWith("move-")||overview.pendingDestination!==0; onClicked: overview.confirm() }
         TouchButton { id: cancelConfirmation; theme: overview.theme; Layout.fillWidth: true; text: "취소"; onClicked: overview.clearPending() }
     }
 }

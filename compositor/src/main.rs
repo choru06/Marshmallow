@@ -132,7 +132,7 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     }
 
     if state.config.snap_group_control && state.group_session_path.is_some() {
-        state.display_handle.create_global::<State, handlers::group_control::Manager, _>(2, ());
+        state.display_handle.create_global::<State, handlers::group_control::Manager, _>(3, ());
     }
 
     match winit_events {

@@ -115,6 +115,19 @@ Item {
             verify(!widget.autoRunning);
             verify(!child("groupAutoCancel").visible);
         }
+        function test_overview_move_requires_destination_and_clears_drag_on_refresh() {
+            create(overviewComponent);
+            widget.pendingOperation="move-window";
+            widget.pendingDestination=0;
+            verify(!child("overviewConfirm").enabled);
+            widget.pendingDestination=2;
+            verify(child("overviewConfirm").enabled);
+            widget.dragTarget="0123456789abcdef";
+            widget.dragging=true;
+            verify(!widget.acceptInventory({ok:false,error:"busy"}));
+            compare(widget.pendingDestination,0);
+            compare(widget.dragTarget,"");
+        }
         function test_workspace_overview_invalid_inventory_clears_pending() {
             create(overviewComponent);
             const empty={ok:true,epoch:"0123456789abcdef",active:1,selected:2,page:0,total:0,

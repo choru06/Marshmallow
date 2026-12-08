@@ -1256,18 +1256,40 @@ impl State {
     pub fn move_snap_group_to_workspace(&mut self, destination: u8) {
         if !self.group_actions_safe() { return; }
         let Some(anchor)=self.focused_window() else { return; };
-        let Some(members)=self.group_move_members(&anchor,destination) else { return; };
-        let source=self.stack.active_workspace();
-        let visible:Vec<_>=self.stack.visible_bottom_to_top().filter(|w| members.contains(w)).cloned().collect();
-        if !self.snap_groups.move_with_stack(&mut self.stack,&anchor,source,destination) { return; }
+        if self.group_move_members(&anchor,destination).is_none() { return; }
+        self.overview_move_group(&anchor,self.stack.active_workspace(),destination);
+    }
+
+    /// Move an entire group from any workspace, without switching the active
+    /// workspace or changing individual minimization/hidden ownership.
+    pub(crate) fn overview_move_group(&mut self,anchor:&Window,source:u8,destination:u8)->bool {
+        if !self.group_control_safe() { return false; }
+        let Some(group)=self.snap_groups.group_of(anchor) else { return false; };
+        if group.workspace!=source { return false; }
+        let members=group.members.clone();
+        let visible:Vec<_>=self.stack.visible_bottom_to_top().filter(|w|members.contains(w)).cloned().collect();
+        if !self.snap_groups.move_with_stack(&mut self.stack,anchor,source,destination) { return false; }
         self.clear_snap_assist();
         for window in &visible { self.hide_workspace_window(window); }
         for window in &members { self.clear_drag_snap_for(window); }
+        // Moving INTO the active workspace requires mapping non-minimized
+        // members, unlike the original active-to-inactive shortcut.
+        if destination==self.stack.active_workspace() {
+            let usable=self.usable_area();
+            let arriving:Vec<_>=self.stack.visible_bottom_to_top().filter(|w|members.contains(w)).cloned().collect();
+            for window in arriving {
+                let location=with_extra(&window,|extra|extra.minimized_at.take())
+                    .unwrap_or_else(||place_new_window(usable,window.geometry().size,&[]));
+                self.space.map_element(window,location,false);
+            }
+        }
         self.refit_windows();
+        self.sync_space();
         self.update_focus();
         self.refresh_workspace_pointer();
         self.refresh_membership_subscribers();
         debug!(source,destination,count=members.len(),"snap group moved");
+        true
     }
 
     /// Raise the visible members together without restoring separately hidden

@@ -128,6 +128,36 @@ pub fn navigate(state:&mut State,operation:&str,source:u32,destination:u32,targe
     format!("{{\"ok\":true,\"operation\":{},\"workspace\":{}}}",quoted(operation),state.stack.active_workspace())
 }
 
+fn valid_move(operation:&str,origin:u32,destination:u32,target:&str)->bool {
+    matches!(operation,"window"|"group")
+        && (1..=u32::from(WORKSPACE_COUNT)).contains(&origin)
+        && (1..=u32::from(WORKSPACE_COUNT)).contains(&destination)
+        && origin!=destination && target.len()==16 && target.bytes().all(|b|b.is_ascii_hexdigit())
+}
+
+pub fn relocate(state:&mut State,operation:&str,active:u32,origin:u32,destination:u32,target:&str,expected_epoch:&str)->String {
+    if expected_epoch!=epoch() { return error("stale-session"); }
+    if !state.group_control_safe() { return error("busy"); }
+    if active!=u32::from(state.stack.active_workspace()) { return error("stale-workspace"); }
+    if !valid_move(operation,origin,destination,target) { return error("invalid-request"); }
+    if state.auto_restore.is_some() { return error("auto-in-progress"); }
+    let now=Instant::now();
+    if state.last_group_control.is_some_and(|last|now.saturating_duration_since(last)<Duration::from_millis(250)) { return error("rate-limited"); }
+    let mut matches=state.stack.all_with_workspace().filter(|(w,n)|u32::from(*n)==origin&&window_marker(state,w).as_deref()==Some(target));
+    let Some((window,_))=matches.next() else { return error("stale-target"); };
+    let window=window.clone();
+    if matches.next().is_some() { return error("stale-target"); }
+    drop(matches);
+    let moved=if operation=="group" {
+        state.overview_move_group(&window,origin as u8,destination as u8)
+    } else {
+        state.move_window_to_workspace(&window,destination as u8)
+    };
+    if !moved { return error("stale-target"); }
+    state.last_group_control=Some(now);
+    format!("{{\"ok\":true,\"operation\":{},\"workspace\":{},\"destination\":{destination}}}",quoted(operation),state.stack.active_workspace())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -139,6 +169,15 @@ mod tests {
         assert_eq!(normalized(r(900,40,100,100),area),None);
         assert_eq!(normalized(r(-100,40,1000,800),area),Some([0,0,10000,10000]));
         assert_eq!(normalized(r(0,0,0,100),area),None);
+    }
+    #[test]
+    fn relocation_requires_distinct_valid_workspaces_and_exact_marker() {
+        let id="0123456789abcdef";
+        assert!(valid_move("window",1,9,id));
+        assert!(valid_move("group",9,1,id));
+        for (op,from,to,target) in [("group",1,1,id),("window",0,2,id),("group",1,10,id),("close",1,2,id),("window",1,2,"")] {
+            assert!(!valid_move(op,from,to,target));
+        }
     }
     #[test]
     fn pages_are_bounded_and_clamp_after_window_removal() {

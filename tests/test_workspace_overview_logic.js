@@ -30,3 +30,19 @@ test("malformed inventory fails closed",()=>{
     assert.equal(logic.safeLabel("a\u202eb"),"a\ufffdb");
     assert.equal(logic.groupNumber(sample().windows,"3333333333333333"),1);
 });
+
+test("relocation preserves active and origin separately and rejects same workspace",()=>{
+    const r=sample(); r.canRelocate=true;
+    assert.equal(logic.relocationCommand(r,"window",r.windows[0].id,2).join("|"),"marshmallow-compositor|--group-control|relocate|window|1|3|2|1111111111111111|0123456789abcdef");
+    assert.equal(logic.relocationCommand(r,"group",r.windows[1].id,1).join("|"),"marshmallow-compositor|--group-control|relocate|group|1|3|1|2222222222222222|0123456789abcdef");
+    assert.equal(logic.relocationCommand(r,"group",r.windows[0].id,3),null);
+    assert.equal(logic.relocationCommand(r,"group",r.windows[0].id,10),null);
+    assert.equal(logic.relocationCommand(r,"window","bad",2),null);
+    assert.equal(logic.relocationCommand({...r,canRelocate:false},"window",r.windows[0].id,2),null);
+    assert.equal(logic.relocationCommand(sample(),"window",r.windows[0].id,2),null);
+    assert.equal(logic.destinations(r).join(","),"1,2,4,5,6,7,8,9");
+    r.windows.forEach(w=>w.groupVisible=false);
+    assert.equal(logic.movable(r,"group",r.windows[1].id),true);
+    assert.equal(logic.matchesRelocation({ok:true,operation:"group",workspace:1,destination:2},"group",1,2),true);
+    assert.equal(logic.matchesRelocation({ok:true,operation:"group",workspace:2,destination:2},"group",1,2),false);
+});

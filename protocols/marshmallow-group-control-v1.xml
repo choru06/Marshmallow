@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!-- SPDX-License-Identifier: MIT -->
 <protocol name="marshmallow_group_control_v1">
-  <interface name="marshmallow_group_control_v1" version="2">
+  <interface name="marshmallow_group_control_v1" version="3">
     <description summary="opt-in one-shot group profile control">
       Each object accepts one inspect or execute request and emits one JSON
       reply. Empty profile denotes the original unnamed slot. Execute must
@@ -32,6 +32,15 @@
       <description summary="explicit workspace, window or group selection">Echo the active source workspace and session epoch. Window and group selections use the target marker from overview.</description>
       <arg name="operation" type="string"/>
       <arg name="source" type="uint"/>
+      <arg name="destination" type="uint"/>
+      <arg name="target" type="string"/>
+      <arg name="epoch" type="string"/>
+    </request>
+    <request name="relocate" since="3">
+      <description summary="move a window or group without changing active workspace">The origin is the selected overview workspace, not necessarily the active workspace. Target is the marker from that inventory.</description>
+      <arg name="operation" type="string"/>
+      <arg name="active" type="uint"/>
+      <arg name="origin" type="uint"/>
       <arg name="destination" type="uint"/>
       <arg name="target" type="string"/>
       <arg name="epoch" type="string"/>
