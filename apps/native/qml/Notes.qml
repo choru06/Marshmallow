@@ -834,6 +834,8 @@ MallowWindow {
     }
     MallowConfirmDialog {
         id: tagDialog
+        inputComposing: tagField.inputMethodComposing
+        initialFocusItem: tagField
         objectName: "noteTagsDialog"
         property string targetId: ""
         property double targetRevision: 0
@@ -858,7 +860,7 @@ MallowWindow {
                 placeholderText: qsTr("프로젝트, 작업")
                 maximumLength: 1024
                 Layout.fillWidth: true
-                onAccepted: if (!inputMethodComposing) tagDialog.accept()
+                onAccepted: tagDialog.confirmIfReady()
             }
         }
         onAccepted: if (!tagField.inputMethodComposing)
@@ -866,6 +868,8 @@ MallowWindow {
     }
     MallowConfirmDialog {
         id: tagFilterDialog
+        inputComposing: tagFilterField.inputMethodComposing
+        initialFocusItem: tagFilterField
         objectName: "tagFilterDialog"
         parent: Overlay.overlay
         width: Math.min(420, parent.width - 32)
@@ -888,7 +892,7 @@ MallowWindow {
                 placeholderText: qsTr("태그 이름")
                 maximumLength: 48
                 Layout.fillWidth: true
-                onAccepted: if (!inputMethodComposing) tagFilterDialog.accept()
+                onAccepted: tagFilterDialog.confirmIfReady()
             }
         }
         onAccepted: if (!tagFilterField.inputMethodComposing) root.applyTagFilter(tagFilterField.text)

@@ -3028,6 +3028,27 @@ class QmlTests(unittest.TestCase):
             QTest.qWait(80)
             self.assertFalse(self.warnings, self.warnings)
 
+    def test_calendar_jump_validity_and_initial_focus(self):
+        self.load("calendar")
+        self.window.resize(1020, 760)
+        QTest.qWait(100)
+        self.click("calendarPeriod")
+        field = self.item("calendarJumpDate")
+        self.assertTrue(field.property("activeFocus"))
+        field.setProperty("text", "2026-02-30")
+        QTest.qWait(30)
+        self.assertFalse(self.item("confirmButton").property("enabled"))
+        QTest.keyClick(self.window, Qt.Key.Key_Return)
+        QTest.qWait(30)
+        self.assertTrue(field.property("visible"))
+        field.setProperty("text", "2027-01-02")
+        QTest.qWait(30)
+        self.assertTrue(self.item("confirmButton").property("enabled"))
+        QTest.keyClick(self.window, Qt.Key.Key_Return)
+        QTest.qWait(100)
+        self.assertEqual(self.window.property("selectedDay"), "2027-01-02")
+        self.assertFalse(self.warnings, self.warnings)
+
 
 if __name__ == "__main__":
     unittest.main()

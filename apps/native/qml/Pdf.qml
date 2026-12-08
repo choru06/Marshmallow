@@ -82,6 +82,9 @@ MallowWindow {
     }
     MallowConfirmDialog {
         id: rangeDialog
+        inputComposing: rangeField.inputMethodComposing
+        initialFocusItem: rangeField
+        confirmationEnabled: !!rangeField.text.trim() && !root.host.busy
         theme: root.theme
         width: Math.min(root.width - 24, 460)
         title: qsTr("페이지 범위 추출")
@@ -95,6 +98,7 @@ MallowWindow {
             }
             MallowField {
                 id: rangeField
+                onAccepted: rangeDialog.confirmIfReady()
                 objectName: "pdfRange"
                 theme: root.theme
                 Layout.fillWidth: true
@@ -113,6 +117,9 @@ MallowWindow {
     }
     MallowConfirmDialog {
         id: moveDialog
+        inputComposing: movePosition.inputMethodComposing
+        initialFocusItem: movePosition
+        confirmationEnabled: !root.host.busy && root.host.count > 0
         theme: root.theme
         width: Math.min(root.width - 24, 420)
         title: qsTr("페이지 이동")
@@ -146,40 +153,41 @@ MallowWindow {
             }
         }
     }
+    readonly property bool modalActionOpen: openDialog.visible || saveDialog.visible || discard.visible || exportWarning.visible || removeDialog.visible || rangeDialog.visible || moveDialog.visible
     Shortcut {
         sequences: [StandardKey.Open]
-        enabled: !root.host.busy
+        enabled: !root.modalActionOpen && !root.host.busy
         onActivated: root.openDocument(false)
     }
     Shortcut {
         sequences: [StandardKey.SaveAs]
-        enabled: root.host.count > 0 && !root.host.busy
+        enabled: !root.modalActionOpen && root.host.count > 0 && !root.host.busy
         onActivated: root.saveDocument(false)
     }
     Shortcut {
         sequences: [StandardKey.Find]
-        enabled: root.host.count > 0
+        enabled: !root.modalActionOpen && root.host.count > 0
         onActivated: searchField.forceActiveFocus()
     }
     Shortcut {
         sequence: "PageDown"
-        enabled: !root.host.busy && root.host.index + 1 < root.host.count
+        enabled: !root.modalActionOpen && !searchField.activeFocus && !pageJump.activeFocus && !root.host.busy && root.host.index + 1 < root.host.count
         onActivated: root.host.select(root.host.index + 1)
     }
     Shortcut {
         sequence: "PageUp"
-        enabled: !root.host.busy && root.host.index > 0
+        enabled: !root.modalActionOpen && !searchField.activeFocus && !pageJump.activeFocus && !root.host.busy && root.host.index > 0
         onActivated: root.host.select(root.host.index - 1)
     }
 
     Shortcut {
         sequences: [StandardKey.Undo]
-        enabled: root.host.canUndo && !searchField.activeFocus && !pageJump.activeFocus && !rangeDialog.visible && !moveDialog.visible
+        enabled: !root.modalActionOpen && root.host.canUndo && !searchField.activeFocus && !pageJump.activeFocus && !rangeDialog.visible && !moveDialog.visible
         onActivated: root.host.undo()
     }
     Shortcut {
         sequences: [StandardKey.Redo]
-        enabled: root.host.canRedo && !searchField.activeFocus && !pageJump.activeFocus && !rangeDialog.visible && !moveDialog.visible
+        enabled: !root.modalActionOpen && root.host.canRedo && !searchField.activeFocus && !pageJump.activeFocus && !rangeDialog.visible && !moveDialog.visible
         onActivated: root.host.redo()
     }
 

@@ -75,45 +75,46 @@ MallowWindow {
         }
     }
 
+    readonly property bool modalActionOpen: folderDialog.visible || openDialog.visible || saveDialog.visible || discardDialog.visible
     Shortcut {
         sequences: [StandardKey.Open]
-        enabled: !root.host.busy
+        enabled: !root.modalActionOpen && !root.host.busy
         onActivated: root.navigate(function() { openDialog.open() })
     }
     Shortcut {
         sequence: "Ctrl+Shift+O"
-        enabled: !root.host.busy
+        enabled: !root.modalActionOpen && !root.host.busy
         onActivated: root.navigate(function() { folderDialog.open() })
     }
     Shortcut {
         sequences: [StandardKey.Undo]
-        enabled: root.host.canUndo
+        enabled: !root.modalActionOpen && root.host.canUndo
         onActivated: { root.compare = false; root.cropMode = false; root.host.undo() }
     }
     Shortcut {
         sequences: [StandardKey.Redo]
-        enabled: root.host.canRedo
+        enabled: !root.modalActionOpen && root.host.canRedo
         onActivated: { root.compare = false; root.cropMode = false; root.host.redo() }
     }
     Shortcut {
         sequences: [StandardKey.SaveAs]
-        enabled: root.host.ready && !root.host.busy
+        enabled: !root.modalActionOpen && root.host.ready && !root.host.busy
         onActivated: saveDialog.open()
     }
     Shortcut {
         sequence: "Left"
-        enabled: root.host.index > 0 && !root.host.busy && !root.showTools
+        enabled: !root.modalActionOpen && !root.cropMode && root.host.index > 0 && !root.host.busy && !root.showTools
         onActivated: root.navigate(function() { root.host.select(root.host.index - 1) })
     }
     Shortcut {
         sequence: "Right"
-        enabled: root.host.index + 1 < root.host.photos.length && !root.host.busy && !root.showTools
+        enabled: !root.modalActionOpen && !root.cropMode && root.host.index + 1 < root.host.photos.length && !root.host.busy && !root.showTools
         onActivated: root.navigate(function() { root.host.select(root.host.index + 1) })
     }
 
     Shortcut {
         sequence: "Escape"
-        enabled: root.cropMode && !discardDialog.visible
+        enabled: !root.modalActionOpen && root.cropMode && !discardDialog.visible
         onActivated: root.cropMode = false
     }
 

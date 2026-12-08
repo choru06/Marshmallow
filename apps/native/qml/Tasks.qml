@@ -122,6 +122,9 @@ MallowWindow {
     }
     MallowConfirmDialog {
         id: scheduleDialog
+        inputComposing: batchDate.inputMethodComposing
+        initialFocusItem: batchDate
+        confirmationEnabled: savedRows.length > 0
         property var savedRows: []
         parent: Overlay.overlay
         theme: root.theme
@@ -130,7 +133,7 @@ MallowWindow {
         confirmationText: qsTr("변경")
         contentItem: ColumnLayout {
             MallowLabel { theme: root.theme; Layout.fillWidth: true; text: qsTr("날짜 YYYY-MM-DD · 비우면 날짜 없음") }
-            MallowField { id: batchDate; theme: root.theme; Layout.fillWidth: true; maximumLength: 10; Accessible.name: qsTr("선택한 할 일 예정일") }
+            MallowField { id: batchDate; theme: root.theme; Layout.fillWidth: true; maximumLength: 10; Accessible.name: qsTr("선택한 할 일 예정일"); onAccepted: scheduleDialog.confirmIfReady() }
         }
         onAccepted: root.scheduleSelected(batchDate.text.trim(), savedRows)
     }

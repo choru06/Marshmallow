@@ -10,6 +10,13 @@ Dialog {
     property string cancelText: qsTr("취소")
     // Action sheets can share the same modal motion with only a close button.
     property bool confirmationVisible: true
+    property bool confirmationEnabled: true
+    property bool inputComposing: false
+    property Item initialFocusItem: null
+    readonly property bool canConfirm: presentationRequested && confirmationVisible && confirmationEnabled && !inputComposing
+    function confirmIfReady() {
+        if (canConfirm) accept()
+    }
     // Qt owns modal lifetime, escape/accept/reject and focus restoration.
     // The shared controller owns the painted pose. No deferred data action.
     property bool presentationRequested: false
@@ -40,7 +47,7 @@ Dialog {
     }
     modal: true
     focus: true
-    closePolicy: presentationRequested ? Popup.CloseOnEscape : Popup.NoAutoClose
+    closePolicy: presentationRequested && !inputComposing ? Popup.CloseOnEscape : Popup.NoAutoClose
     padding: 16
     standardButtons: Dialog.NoButton
     background: MallowMaterialSurface {
@@ -93,16 +100,16 @@ Dialog {
             MallowButton {
                 objectName: control.confirmationVisible ? "confirmButton" : ""
                 visible: control.confirmationVisible
-                enabled: control.confirmationVisible
+                enabled: control.canConfirm
                 theme: control.theme
                 text: control.confirmationText
                 primary: true
                 Layout.fillWidth: true
-                onClicked: control.accept()
+                onClicked: control.confirmIfReady()
             }
         }
     }
     // Safe default: focus cancellation, not the action that changes data.
-    onOpened: cancelButton.forceActiveFocus()
-    onVisibleChanged: if (visible && presentationRequested) cancelButton.forceActiveFocus()
+    onOpened: (initialFocusItem || cancelButton).forceActiveFocus()
+    onVisibleChanged: if (visible && presentationRequested && !initialFocusItem) cancelButton.forceActiveFocus()
 }

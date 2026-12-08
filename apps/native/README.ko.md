@@ -273,3 +273,7 @@ QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software python -m unittest discover 
 - `python -m apps.native.launcher doctor all`: 기본 Qt 및 앱별 모듈과 QML 존재 진단(실행/코덱 검증 아님).
 - `python -m apps.native.launcher register files` 또는 `register all`: 사용자 앱 메뉴에 명시적으로 추가. `status all`, `remove all` 지원. 기존 동일 파일만 제거하며 사용자 편집/다른 설치/심볼릭 링크는 보존. 앱별 독립 작업이며 일괄 원자성은 보장하지 않음. 등록 경로는 기존 ASCII 제한 유지. 선택 런타임은 자동 설치하지 않음. Photos 기존 MIME 항목 보존, 기본 연결 앱은 변경하지 않음.
 - `python -m apps.native APP --check-runtime`: 16종과 개발용 Gallery에서 실행. 메모·캘린더·할 일·글꼴·음악·레퍼런스·리더는 임시 DB, 파일은 임시 빈 폴더 및 임시 즐겨찾기 사용. 사진 경로와 동시에 사용하지 않음.
+
+### 공통 확인창 입력 개선
+
+MallowConfirmDialog는 입력 유효성, IME 조합, 초기 포커스를 선택적으로 지원합니다. 기본 삭제/위험 확인창은 취소 버튼 포커스를 유지합니다. 캘린더 날짜, 할 일 일괄 일정, 메모 태그, RSS 구독, 레퍼런스 보드 이름, PDF 범위 및 페이지 이동에 적용합니다. 사진/PDF의 앱 단축키는 관련 팝업이 열렸을 때 정지하고 사진 자르기 중에는 화살표로 다른 사진을 선택하지 않습니다. 기존 저장 및 원본 검증은 유지합니다.

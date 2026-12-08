@@ -46,6 +46,9 @@ MallowWindow {
     }
     MallowConfirmDialog {
         id: jumpDialog
+        inputComposing: jumpField.inputMethodComposing
+        initialFocusItem: jumpField
+        confirmationEnabled: root.host.validCalendarDay(jumpField.text.trim())
         parent: Overlay.overlay
         theme: root.theme
         width: Math.min(380, parent.width - 24)
@@ -59,6 +62,7 @@ MallowWindow {
             }
             MallowField {
                 id: jumpField
+                onAccepted: jumpDialog.confirmIfReady()
                 objectName: "calendarJumpDate"
                 theme: root.theme
                 Layout.fillWidth: true

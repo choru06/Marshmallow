@@ -150,6 +150,9 @@ MallowWindow {
     }
     MallowConfirmDialog {
         id: addDialog
+        inputComposing: feedUrl.inputMethodComposing
+        initialFocusItem: feedUrl
+        confirmationEnabled: !!feedUrl.text.trim() && !root.host.readerBusy
         parent: Overlay.overlay
         theme: root.theme
         width: Math.min(480, parent.width-24)
@@ -164,6 +167,7 @@ MallowWindow {
             }
             MallowField {
                 id: feedUrl
+                onAccepted: addDialog.confirmIfReady()
                 theme: root.theme
                 objectName: "readerFeedUrl"
                 Layout.fillWidth: true

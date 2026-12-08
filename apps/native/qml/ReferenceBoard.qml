@@ -130,6 +130,9 @@ MallowWindow {
     }
     MallowConfirmDialog {
         id: createDialog
+        inputComposing: boardName.inputMethodComposing
+        initialFocusItem: boardName
+        confirmationEnabled: !!boardName.text.trim()
         parent: Overlay.overlay
         theme: root.theme
         width: Math.min(420, parent.width-24)
@@ -137,6 +140,7 @@ MallowWindow {
         confirmationText: qsTr("생성")
         contentItem: MallowField {
             id: boardName
+                onAccepted: createDialog.confirmIfReady()
             theme: root.theme
             objectName: "boardName"
             maximumLength: 80
@@ -147,6 +151,9 @@ MallowWindow {
     }
     MallowConfirmDialog {
         id: renameDialog
+        inputComposing: renameField.inputMethodComposing
+        initialFocusItem: renameField
+        confirmationEnabled: !!renameField.text.trim() && renameField.text.trim() !== previous
         parent: Overlay.overlay
         theme: root.theme
         width: Math.min(420, parent.width-24)
@@ -156,6 +163,7 @@ MallowWindow {
         confirmationText: qsTr("변경")
         contentItem: MallowField {
             id: renameField
+                onAccepted: renameDialog.confirmIfReady()
             theme: root.theme
             maximumLength: 80
             Accessible.name: qsTr("새 보드 이름")
