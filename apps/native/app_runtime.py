@@ -1,18 +1,9 @@
 """Check optional dependencies only when the corresponding app is selected."""
 from importlib import import_module
+from .app_catalog import APPS
 
-OPTIONAL_MODULES = {
-    'pdf': ('pypdfium2', 'PIL.Image'),
-    'video': ('PySide6.QtMultimedia',),
-    'music': ('PySide6.QtMultimedia', 'mutagen', 'PIL.Image'),
-    'reference': ('PIL.Image',),
-}
-OPTIONAL_PACKAGES = {
-    'pdf': 'pypdfium2==5.8.0 Pillow==12.3.0',
-    'video': 'PySide6-Addons==6.12.1',
-    'music': 'PySide6-Addons==6.12.1 mutagen==1.47.0 Pillow==12.3.0',
-    'reference': 'Pillow==12.3.0',
-}
+OPTIONAL_MODULES = {app.id: app.optional for app in APPS if app.optional}
+OPTIONAL_PACKAGES = {app.id: app.packages for app in APPS if app.optional}
 
 
 def require_app_runtime(app_name):

@@ -3,6 +3,7 @@ import argparse
 import fcntl
 import os
 from pathlib import Path
+from .app_catalog import DESKTOP_IDS
 import re
 import stat
 import sys
@@ -60,7 +61,7 @@ def _inspect(directory, expected, desktop_id=DESKTOP_ID):
 
 
 def manage_entry(data, expected, action, *, desktop_id=DESKTOP_ID):
-    if desktop_id not in (DESKTOP_ID, PHOTO_DESKTOP_ID):
+    if desktop_id not in DESKTOP_IDS:
         raise ValueError('invalid desktop entry id')
     if action not in ('status', 'register', 'remove'):
         raise ValueError('invalid action')

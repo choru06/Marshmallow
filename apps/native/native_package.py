@@ -7,8 +7,11 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from .task_launcher import desktop_entry
+from .app_catalog import CATALOG
 
 REQUIRED = frozenset({
+    'apps/native/app_catalog.py', 'apps/native/launcher.py',
+    *('apps/native/qml/' + app.qml for app in CATALOG.values()),
     'apps/native/archive_fs.py', 'apps/native/archive_zip.py',
     'apps/native/archive_catalog.py', 'apps/native/archive_host.py', 'apps/native/qml/ArchiveManager.qml',
     'apps/native/__init__.py', 'apps/native/__main__.py', 'apps/native/core.py',

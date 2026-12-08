@@ -265,3 +265,11 @@ QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software python -m unittest discover 
 ### 6차 통합: 압축 및 시스템 모니터
 
 `python -m apps.native archive`는 독립 ZIP 조회, 생성, 해제 및 CRC 검사를 지원합니다. 통합 파일 관리자와 압축의 별도 백엔드 계약을 유지하고 원본 파일을 덮어쓰지 않습니다. 시스템 모니터는 코어별 CPU, 스왑, 평균 부하 및 기존 GPU/I/O를 표시합니다. 16종 앱의 실행 경로가 포함됩니다. CI/Wayland/설치 검증 상태와 별개입니다.
+
+### 전체 앱 실행·등록·진단
+
+- `python -m apps.native --list-apps`: Qt를 가져오지 않고 16종 표시.
+- `python -m apps.native launcher`가 아니라 `python -m apps.native.launcher list`로 등록 가능한 앱/선택 의존성 확인.
+- `python -m apps.native.launcher doctor all`: 기본 Qt 및 앱별 모듈과 QML 존재 진단(실행/코덱 검증 아님).
+- `python -m apps.native.launcher register files` 또는 `register all`: 사용자 앱 메뉴에 명시적으로 추가. `status all`, `remove all` 지원. 기존 동일 파일만 제거하며 사용자 편집/다른 설치/심볼릭 링크는 보존. 앱별 독립 작업이며 일괄 원자성은 보장하지 않음. 등록 경로는 기존 ASCII 제한 유지. 선택 런타임은 자동 설치하지 않음. Photos 기존 MIME 항목 보존, 기본 연결 앱은 변경하지 않음.
+- `python -m apps.native APP --check-runtime`: 16종과 개발용 Gallery에서 실행. 메모·캘린더·할 일·글꼴·음악·레퍼런스·리더는 임시 DB, 파일은 임시 빈 폴더 및 임시 즐겨찾기 사용. 사진 경로와 동시에 사용하지 않음.

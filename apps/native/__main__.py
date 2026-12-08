@@ -5,6 +5,7 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True
 from .native_package import installed_bundle_guard
+from .app_catalog import APPS, CATALOG, smoke_options
 
 
 def main(argv=None):
@@ -21,7 +22,8 @@ def _main_locked(argv):
     from .core import FLAVOURS
 
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("app", choices=("calculator", "gallery", "notes", "processes", "files", "photos", "pdf", "calendar", "tasks", "fonts", "disk", "clipboard", "reader", "video", "music", "reference", "archive"))
+    parser.add_argument("app", nargs="?", choices=tuple(CATALOG))
+    parser.add_argument("--list-apps", action="store_true", help="list native apps without importing Qt")
     parser.add_argument("--flavour", choices=FLAVOURS)
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--dark", action="store_true")
@@ -33,15 +35,22 @@ def _main_locked(argv):
                         help="load supported app QML, check warnings and exit")
     parser.add_argument("photo_path", nargs="?", help="local photo path (photos only)")
     options = parser.parse_args(argv)
+    if options.list_apps:
+        if options.app is not None:
+            parser.error("--list-apps는 앱 이름 없이 사용하세요.")
+        for app in APPS:
+            print(f'{app.id:12} 마시멜로 {app.ko}')
+        return 0
+    if options.app is None:
+        parser.error("앱 이름을 입력하거나 --list-apps를 사용하세요.")
     if options.photo_path is not None and options.app != "photos":
         parser.error("사진 경로는 사진 앱 전용입니다.")
-    if options.check_runtime and options.app not in ("processes", "photos", "pdf", "calendar", "tasks", "fonts", "disk", "clipboard", "reader", "video", "music", "reference", "archive"):
-        parser.error("--check-runtime을 지원하지 않는 앱입니다.")
-    stores = {"calendar": "calendar_path", "tasks": "tasks_path", "fonts": "fonts_path", "reader": "reader_path", "music": "music_path", "reference": "board_path"}
-    if options.check_runtime and options.app in stores:
+    if options.check_runtime:
+        if options.photo_path is not None:
+            parser.error("--check-runtime은 사용자 파일을 열지 않습니다.")
         from tempfile import TemporaryDirectory
         with TemporaryDirectory(prefix="mallow-native-check-") as tmp:
-            return _run(options, **{stores[options.app]: Path(tmp) / "private/store.sqlite3"})
+            return _run(options, **smoke_options(options.app, tmp))
     return _run(options)
 
 
@@ -85,17 +94,9 @@ def _run(options, **app_options):
         print("선택한 앱의 런타임을 확인하세요: " + str(error), file=sys.stderr)
         return 1
     try:
-        if options.check_runtime and options.app == "calendar" and not host.calendarAvailable:
-            return 1
-        if options.check_runtime and options.app == "tasks" and not host.tasksAvailable:
-            return 1
-        if options.check_runtime and options.app == "fonts" and not host.favoritesAvailable:
-            return 1
-        if options.check_runtime and options.app == "reader" and not host.readerAvailable:
-            return 1
-        if options.check_runtime and options.app == "music" and not host.musicAvailable:
-            return 1
-        if options.check_runtime and options.app == "reference" and not host.boardAvailable:
+        spec = CATALOG[options.app]
+        if options.check_runtime and spec.availability and not getattr(host, spec.availability):
+            print("테스트용 앱 저장소를 열 수 없습니다: " + options.app, file=sys.stderr)
             return 1
         host.follow_shell(overrides=overrides)
         engine, url = create_engine(options.app, host)
@@ -118,34 +119,9 @@ def _run(options, **app_options):
                 print("runtime check: ok")
         return result
     finally:
-        if options.app == "notes":
-            host.close_store()
-        elif options.app == "processes":
-            host.wait_for_monitor()
-        elif options.app == "files":
-            host.wait_for_scan()
-        elif options.app == "photos":
-            host.wait_for_photos()
-        elif options.app == "pdf":
-            host.wait_for_pdf()
-        elif options.app == "calendar":
-            host.close_calendar()
-        elif options.app == "tasks":
-            host.close_tasks()
-        elif options.app == "fonts":
-            host.close_fonts()
-        elif options.app == "disk":
-            host.close_disk()
-        elif options.app == "clipboard":
-            host.close_clipboard()
-        elif options.app == "reader":
-            host.close_reader()
-        elif options.app == "music":
-            host.close_music()
-        elif options.app == "reference":
-            host.close_board()
-        elif options.app == "archive":
-            host.close_archive()
+        cleanup = CATALOG[options.app].cleanup
+        if cleanup:
+            getattr(host, cleanup)()
 
 
 if __name__ == "__main__":
