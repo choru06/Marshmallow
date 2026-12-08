@@ -92,11 +92,12 @@ MallowWindow {
         // Window-local viewing preference; never changes the file or its pixels.
         property int imageBackgroundMode: 0
         width: Math.min(680, parent.width - 32)
-        height: Math.min(580, parent.height - 32)
+        height: Math.min(720, parent.height - 32)
         title: qsTr("빠른 미리보기")
         cancelText: qsTr("닫기")
         confirmationText: qsTr("경로 복사")
         onAccepted: root.host.copyEntryPath(targetPath)
+        onPresentationRequestedChanged: if (!presentationRequested) root.host.stopPreviewWork()
         onClosed: {
             previewViewport.resetZoom()
             root.host.cancelPreview()
@@ -165,19 +166,43 @@ MallowWindow {
                     Accessible.name: qsTr("읽기 전용 파일 미리보기")
                 }
             }
-            MallowButton {
-                objectName: "filesPreviewChannelMode"
-                theme: root.theme
+            GridLayout {
+                id: appearanceControls
+                objectName: "filesPreviewAppearanceControls"
+                visible: root.host.preview.kind === "image"
                 Layout.fillWidth: true
-                visible: root.host.preview.kind === "image" && !root.host.preview.blendVersion
-                enabled: previewImage.previewReady && !root.host.previewBusy
-                    && (!root.host.preview.refinedSource || refinedImage.status === Image.Ready)
-                readonly property var modes: ["rgba", "r", "g", "b", "a"]
-                readonly property var names: [qsTr("컬러 (RGBA)"), "R", "G", "B", qsTr("알파 (A)")]
-                readonly property int modeIndex: Math.max(0, modes.indexOf(root.host.preview.channelMode || "rgba"))
-                text: root.host.previewBusy && !root.host.preview.refining ? qsTr("채널 준비 중…") : qsTr("채널: %1").arg(names[modeIndex])
-                Accessible.description: qsTr("컬러와 개별 R, G, B, 알파 채널을 순서대로 표시합니다.")
-                onClicked: root.host.requestPreviewChannel(modes[(modeIndex + 1) % modes.length])
+                columnSpacing: 8
+                rowSpacing: 4
+                columns: !channelButton.visible || previewDialog.availableWidth >=
+                    channelButton.implicitWidth + backdropButton.implicitWidth + columnSpacing ? 2 : 1
+                MallowButton {
+                    id: channelButton
+                    objectName: "filesPreviewChannelMode"
+                    theme: root.theme
+                    Layout.fillWidth: true
+                    visible: root.host.preview.kind === "image" && !root.host.preview.blendVersion
+                    enabled: previewImage.previewReady && !root.host.previewBusy
+                        && (!root.host.preview.refinedSource || refinedImage.status === Image.Ready)
+                    readonly property var modes: ["rgba", "r", "g", "b", "a"]
+                    readonly property var names: [qsTr("컬러 (RGBA)"), "R", "G", "B", qsTr("알파 (A)")]
+                    readonly property int modeIndex: Math.max(0, modes.indexOf(root.host.preview.channelMode || "rgba"))
+                    text: root.host.previewBusy && !root.host.preview.refining ? qsTr("채널 준비 중…") : qsTr("채널: %1").arg(names[modeIndex])
+                    Accessible.description: qsTr("컬러와 개별 R, G, B, 알파 채널을 순서대로 표시합니다. 이미지 영역에서 C, R, G, B, A 키로 직접 선택할 수 있습니다.")
+                    onClicked: root.host.requestPreviewChannel(modes[(modeIndex + 1) % modes.length])
+                }
+                MallowButton {
+                    id: backdropButton
+                    objectName: "filesPreviewBackgroundMode"
+                    theme: root.theme
+                    Layout.fillWidth: true
+                    Layout.columnSpan: channelButton.visible ? 1 : appearanceControls.columns
+                    visible: root.host.preview.kind === "image"
+                    enabled: previewImage.previewReady
+                    text: previewDialog.imageBackgroundMode === 0 ? qsTr("배경: 체크무늬")
+                        : previewDialog.imageBackgroundMode === 1 ? qsTr("배경: 밝게") : qsTr("배경: 어둡게")
+                    Accessible.description: qsTr("이미지 뒤의 배경을 체크무늬, 밝은색, 어두운색 순서로 바꿉니다.")
+                    onClicked: previewDialog.imageBackgroundMode = (previewDialog.imageBackgroundMode + 1) % 3
+                }
             }
             MallowLabel {
                 theme: root.theme
@@ -185,17 +210,6 @@ MallowWindow {
                 visible: root.host.preview.kind === "image" && text.length > 0
                 text: root.host.preview.channelError || ""
                 textFormat: Text.PlainText
-            }
-            MallowButton {
-                objectName: "filesPreviewBackgroundMode"
-                theme: root.theme
-                Layout.fillWidth: true
-                visible: root.host.preview.kind === "image"
-                enabled: previewImage.previewReady
-                text: previewDialog.imageBackgroundMode === 0 ? qsTr("배경: 체크무늬")
-                    : previewDialog.imageBackgroundMode === 1 ? qsTr("배경: 밝게") : qsTr("배경: 어둡게")
-                Accessible.description: qsTr("이미지 뒤의 배경을 체크무늬, 밝은색, 어두운색 순서로 바꿉니다.")
-                onClicked: previewDialog.imageBackgroundMode = (previewDialog.imageBackgroundMode + 1) % 3
             }
             RowLayout {
                 visible: root.host.preview.kind === "image"
@@ -249,7 +263,7 @@ MallowWindow {
                     && (contentWidth > width || contentHeight > height)
                 activeFocusOnTab: previewImage.previewReady
                 Accessible.name: qsTr("이미지 확대 및 이동 영역")
-                Accessible.description: qsTr("마우스 휠 또는 플러스와 마이너스로 확대·축소, 0으로 화면 맞춤, 방향키로 이동합니다.")
+                Accessible.description: qsTr("마우스 휠 또는 플러스와 마이너스로 확대·축소, 0으로 화면 맞춤, 방향키로 이동합니다. C는 컬러, R G B A는 개별 채널입니다.")
                 Keys.onPressed: event => { event.accepted = handlePreviewKey(event) }
 
                 function handlePreviewKey(event) {
@@ -259,6 +273,17 @@ MallowWindow {
                     // Shift is needed for '+' on many keyboard layouts.
                     if (modifiers !== Qt.NoModifier && !(zoomIn && modifiers === Qt.ShiftModifier))
                         return false
+                    // Direct channel shortcuts only while the image has focus.
+                    let mode = ""
+                    if (event.key === Qt.Key_C) mode = "rgba"
+                    else if (event.key === Qt.Key_R) mode = "r"
+                    else if (event.key === Qt.Key_G) mode = "g"
+                    else if (event.key === Qt.Key_B) mode = "b"
+                    else if (event.key === Qt.Key_A) mode = "a"
+                    if (mode) {
+                        if (!channelButton.enabled || !channelButton.visible) return false
+                        return root.host.requestPreviewChannel(mode)
+                    }
                     if (zoomIn) setZoom(zoom + 0.5)
                     else if (event.key === Qt.Key_Minus) setZoom(zoom - 0.5)
                     else if (event.key === Qt.Key_0) resetZoom()
