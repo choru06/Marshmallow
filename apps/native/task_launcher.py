@@ -1,5 +1,7 @@
 """Opt-in user desktop entry for the native task manager; no global installation."""
 import argparse
+import ctypes
+import errno
 import fcntl
 import os
 from pathlib import Path
@@ -144,7 +146,77 @@ def _register(folder, directory, expected, desktop_id):
         return _inspect(directory, expected, desktop_id)[0]
 
 
-def manage_entry(data, expected, action, *, desktop_id=DESKTOP_ID, managed=None):
+def _exchange_entries(directory, staged_name, desktop_id):
+    rename = getattr(ctypes.CDLL(None, use_errno=True), 'renameat2', None)
+    if rename is None:
+        raise OSError(errno.ENOSYS, 'atomic desktop entry exchange unavailable')
+    rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int,
+                       ctypes.c_char_p, ctypes.c_uint]
+    rename.restype = ctypes.c_int
+    if rename(directory, os.fsencode(staged_name), directory, os.fsencode(desktop_id), 2):
+        code = ctypes.get_errno()
+        raise OSError(code, os.strerror(code), desktop_id)
+
+
+def _upgrade(folder, directory, expected, desktop_id, previous, signature):
+    temporary = '.mallow-upgrade-' + uuid.uuid4().hex
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+                 0o600, dir_fd=directory)
+    with os.fdopen(fd, 'wb') as stream:
+        owned = _inode(os.fstat(stream.fileno()))
+        written = None
+        try:
+            stream.write(expected)
+            stream.flush()
+            os.fchmod(stream.fileno(), 0o644)
+            os.fsync(stream.fileno())
+            written = _signature(os.fstat(stream.fileno()))
+            _check_directory(folder, directory)
+            if _inspect(directory, previous, desktop_id) != ('registered', signature):
+                return 'conflict'
+            staged = _entry_stamp(directory, temporary)
+            if staged is None or _signature(staged) != written:
+                return 'conflict'
+
+            # An exchange retains the displaced entry even if an outside writer
+            # changes the live name after the final preflight observation.
+            _exchange_entries(directory, temporary, desktop_id)
+            state, installed = _inspect(directory, expected, desktop_id)
+            if state != 'registered' or installed[:-1] != written[:-1]:
+                return 'conflict'
+            state, displaced = _inspect(directory, previous, temporary)
+            # renameat2 updates ctime. The remaining metadata and bytes must
+            # identify the exact legacy entry inspected before the exchange.
+            if state != 'registered' or displaced[:-1] != signature[:-1]:
+                named = _entry_stamp(directory, desktop_id)
+                if named is not None and _signature(named) == installed:
+                    _exchange_entries(directory, temporary, desktop_id)
+                return 'conflict'
+
+            # Make the new entry durable before discarding its predecessor.
+            os.fsync(directory)
+            _check_directory(folder, directory)
+            current = _entry_stamp(directory, desktop_id)
+            named = _entry_stamp(directory, temporary)
+            if (current is None or _signature(current) != installed
+                    or named is None or _signature(named) != displaced):
+                return 'conflict'
+            os.unlink(temporary, dir_fd=directory)
+            return 'registered'
+        finally:
+            staged = _entry_stamp(directory, temporary)
+            if staged is not None and _inode(staged) == owned:
+                # Remove only our own stage. An edited replacement is preserved
+                # even if the editor kept the original inode.
+                if written is None or _signature(staged)[:-1] == written[:-1]:
+                    os.unlink(temporary, dir_fd=directory)
+                    staged = None
+            os.fsync(directory)
+            if staged is not None:
+                raise OSError(errno.ESTALE, f'desktop entry preserved as {temporary}')
+
+
+def manage_entry(data, expected, action, *, desktop_id=DESKTOP_ID, managed=None, legacy=()):
     if (desktop_id not in DESKTOP_IDS and desktop_id != 'org.marshmallow.compat.desktop'
             and not re.fullmatch(r'org\.marshmallow\.compat\.[0-9a-f]{32}\.desktop', desktop_id)):
         raise ValueError('unsupported desktop entry ID')
@@ -165,10 +237,18 @@ def manage_entry(data, expected, action, *, desktop_id=DESKTOP_ID, managed=None)
         if state == 'conflict' and managed is not None:
             if _inspect(directory, managed, desktop_id)[0] == 'registered':
                 state = 'managed'
+        if state == 'conflict':
+            for previous in legacy:
+                legacy_state, legacy_signature = _inspect(directory, previous, desktop_id)
+                if legacy_state == 'registered':
+                    state, signature = 'legacy', legacy_signature
+                    break
         _check_directory(folder, directory)
         if action == 'register' and state == 'absent':
             return _register(folder, directory, expected, desktop_id)
-        if action == 'remove' and state == 'registered':
+        if action == 'register' and state == 'legacy':
+            return _upgrade(folder, directory, expected, desktop_id, previous, signature)
+        if action == 'remove' and state in ('registered', 'legacy'):
             named = _entry_stamp(directory, desktop_id)
             if named is None or _signature(named) != signature:
                 return 'conflict'

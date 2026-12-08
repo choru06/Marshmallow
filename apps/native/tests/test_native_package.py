@@ -83,6 +83,19 @@ class NativePackageTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             native_sources(self.root)
 
+    def test_missing_photos_runtime_rejected(self):
+        for name in ('photo_history.py', 'photos.py', 'photos_host.py', 'photos_launcher.py',
+                     'qml/Photos.qml', 'qml/PhotosTools.qml'):
+            with self.subTest(name=name):
+                relative = 'apps/native/' + name
+                self.write(relative).unlink()
+                try:
+                    with self.assertRaises(ValueError) as missing:
+                        native_sources(self.root)
+                    self.assertIn(relative, str(missing.exception))
+                finally:
+                    self.write(relative)
+
     def test_symlink_runtime_file(self):
         path = self.root/'apps/native/core.py'
         path.unlink()

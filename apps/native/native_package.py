@@ -16,7 +16,7 @@ COMPAT_RUNTIME = frozenset('apps/compat/' + name for name in (
 ))
 
 REQUIRED = COMPAT_RUNTIME | REQUIRED_QML | frozenset({
-    'apps/native/app_catalog.py', 'apps/native/launcher.py',
+    'apps/native/app_catalog.py', 'apps/native/launcher.py', 'apps/native/photos_launcher.py',
     'apps/native/files_compat.py', 'apps/native/qml/FilesCompatDialog.qml',
     'apps/native/files_open_request.py', 'apps/native/files_trash_selection.py',
     'apps/native/qml/FilesPreviewDialog.qml', 'apps/native/qml/FilesSplitPane.qml',

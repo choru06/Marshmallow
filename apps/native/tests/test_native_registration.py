@@ -62,6 +62,142 @@ class RegistrationTests(unittest.TestCase):
         self.assertEqual({p.name for p in self.applications.iterdir()},
                          {"org.marshmallow.notes.desktop", "org.marshmallow.compat.desktop"})
 
+    def photos_fixture(self):
+        temp = TemporaryDirectory(prefix="mallow-photos-legacy-")
+        self.addCleanup(temp.cleanup)
+        checkout = Path(temp.name)
+        python = checkout / "python"
+        python.symlink_to(sys.executable)
+        qml = checkout / "apps/native/qml"
+        qml.mkdir(parents=True)
+        (qml / "Photos.qml").touch()
+        self.applications.mkdir(exist_ok=True, parents=True)
+        return checkout, python, self.applications / "org.marshmallow.photos.desktop"
+
+    @staticmethod
+    def legacy_photos(checkout, python):
+        # Byte-for-byte templates from #516 (97997365) and the prior catalog.
+        header = ("[Desktop Entry]\nType=Application\nName=Marshmallow Photos\n"
+                  "Name[ko]=마시멜로 사진\nGenericName=Photo Viewer\n")
+        launch = f"Exec={python} -E -s -B -m apps.native photos"
+        paths = f"TryExec={python}\nPath={checkout}\n"
+        return (
+            (header + "GenericName[ko]=사진 뷰어\nComment=Browse and edit local photos\n"
+             "Comment[ko]=사진 보기와 편집\n" + launch + " -- %f\n" + paths
+             + "Icon=applications-graphics\nTerminal=false\nCategories=Graphics;Viewer;Photography;\n"
+             "MimeType=image/png;image/jpeg;image/webp;image/bmp;\n"
+             "Keywords=Photo;Image;Picture;\nKeywords[ko]=사진;이미지;그림;\n").encode(),
+            (header + launch + "\n" + paths + "Icon=image-x-generic\nTerminal=false\n"
+             "Categories=Graphics;Photography;\nKeywords=Photo;Image;사진;이미지;\n").encode(),
+        )
+
+    def test_photos_register_upgrades_exact_legacy_entries_and_keeps_default_apps(self):
+        from apps.native.launcher import manage_apps
+
+        checkout, python, entry = self.photos_fixture()
+        config = self.root / "config"
+        config.mkdir()
+        mimeapps = config / "mimeapps.list"
+        defaults = b"[Default Applications]\nimage/png=org.example.Override.desktop;\n"
+        mimeapps.write_bytes(defaults)
+        user_mimeapps = self.applications / "mimeapps.list"
+        user_mimeapps.write_bytes(defaults)
+
+        def action(name):
+            return manage_apps(self.data, checkout, python, ["photos"], name)["photos"]
+
+        with patch.dict(os.environ, self.env):
+            for label, legacy in zip(("#516", "catalog"), self.legacy_photos(checkout, python)):
+                with self.subTest(template=label):
+                    entry.write_bytes(legacy)
+                    identity = entry.stat().st_ino
+                    self.assertEqual(action("status"), "legacy")
+                    self.assertEqual((entry.stat().st_ino, entry.read_bytes()), (identity, legacy))
+                    self.assertEqual(action("register"), "registered")
+                    upgraded = entry.read_bytes()
+                    self.assertIn(b"-m apps.native photos -- %f\n", upgraded)
+                    self.assertIn(b"MimeType=image/png;image/jpeg;image/webp;image/bmp;\n", upgraded)
+                    self.assertIn(b"X-Marshmallow-Managed=launcher\n", upgraded)
+                    self.assertEqual(action("status"), "registered")
+                    identity = entry.stat().st_ino
+                    self.assertEqual(action("register"), "registered")
+                    self.assertEqual((entry.stat().st_ino, entry.read_bytes()), (identity, upgraded))
+                    self.assertEqual(action("remove"), "absent")
+                    self.assertFalse(entry.exists())
+            self.assertEqual(mimeapps.read_bytes(), defaults)
+            self.assertEqual(user_mimeapps.read_bytes(), defaults)
+
+    def test_photos_registration_preserves_overrides_and_foreign_legacy_entries(self):
+        from apps.native.launcher import desktop_entry, manage_apps
+
+        checkout, python, entry = self.photos_fixture()
+        legacy, _ = self.legacy_photos(checkout, python)
+        current = desktop_entry("photos", checkout, python)
+        for contender in (legacy + b"NoDisplay=true\n",
+                          current + b"NoDisplay=true\n",
+                          self.legacy_photos(checkout / "other", python)[0],
+                          self.legacy_photos(checkout, checkout / "other-python")[0]):
+            with self.subTest(entry=contender):
+                entry.write_bytes(contender)
+                identity = entry.stat().st_ino
+                for action in ("status", "register", "remove"):
+                    result = manage_apps(self.data, checkout, python, ["photos"], action)
+                    self.assertEqual(result, {"photos": "conflict"})
+                    self.assertEqual((entry.stat().st_ino, entry.read_bytes()), (identity, contender))
+
+    def test_photos_upgrade_retains_entry_replaced_at_publication(self):
+        from apps.native import task_launcher
+        from apps.native.launcher import manage_apps
+
+        checkout, python, entry = self.photos_fixture()
+        entry.write_bytes(self.legacy_photos(checkout, python)[0])
+        override = self.applications / "external-save"
+        user_bytes = b"edited in another desktop process"
+        override.write_bytes(user_bytes)
+        identity = override.stat().st_ino
+        exchange = task_launcher._exchange_entries
+
+        def replace_before_first_exchange(directory, staged_name, desktop_id):
+            if override.exists():
+                os.replace(override, entry)
+            exchange(directory, staged_name, desktop_id)
+
+        with patch.object(task_launcher, "_exchange_entries", side_effect=replace_before_first_exchange):
+            result = manage_apps(self.data, checkout, python, ["photos"], "register")
+        self.assertEqual(result, {"photos": "conflict"})
+        self.assertEqual((entry.stat().st_ino, entry.read_bytes()), (identity, user_bytes))
+        self.assertEqual(list(self.applications.iterdir()), [entry])
+
+    def test_photos_upgrade_keeps_later_override_and_preserves_old_entry(self):
+        import stat
+        from apps.native import task_launcher
+        from apps.native.launcher import manage_apps
+
+        checkout, python, entry = self.photos_fixture()
+        legacy = self.legacy_photos(checkout, python)[0]
+        entry.write_bytes(legacy)
+        sync = os.fsync
+        user_bytes = b"later replacement"
+        replaced = False
+
+        def replace_after_durable_exchange(fd):
+            nonlocal replaced
+            sync(fd)
+            if not replaced and stat.S_ISDIR(os.fstat(fd).st_mode):
+                replacement = self.applications / "external-save"
+                replacement.write_bytes(user_bytes)
+                replacement.replace(entry)
+                replaced = True
+
+        with patch.object(task_launcher.os, "fsync", side_effect=replace_after_durable_exchange):
+            result = manage_apps(self.data, checkout, python, ["photos"], "register")
+        self.assertTrue(replaced)
+        self.assertEqual(entry.read_bytes(), user_bytes)
+        backups = list(self.applications.glob(".mallow-upgrade-*"))
+        self.assertEqual(len(backups), 1)
+        self.assertEqual(backups[0].read_bytes(), legacy)
+        self.assertIn(backups[0].name, result["photos"])
+
     def test_same_bundle_installer_entry_remains_managed(self):
         from apps.native.launcher import manage_apps
         qml = self.bundle / "apps/native/qml"
