@@ -9,6 +9,9 @@
 use std::{
     collections::BTreeMap,
     fmt,
+    fs::File,
+    io::Read,
+    os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
 };
 
@@ -18,13 +21,16 @@ use smithay::input::keyboard::{
     Keysym, ModifiersState,
 };
 
-use crate::wm::{geometry::{SnapSide, SnapZone}, stack::WORKSPACE_COUNT};
+use crate::wm::{geometry::{FloatingAnchor, SnapSide, SnapZone}, stack::WORKSPACE_COUNT};
+
+const MAX_ZONE_PROFILE_BYTES: usize = 8192;
 
 /// Something a keybinding can do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
     CloseWindow,
     Quit,
+    ReloadConfig,
     Spawn(Vec<String>),
     Minimize,
     RestoreMinimized,
@@ -34,6 +40,7 @@ pub enum Action {
     ToggleDesktop,
     Snap(SnapSide),
     RestoreFloating,
+    PlaceFloating(FloatingAnchor),
     SwitchWorkspace(u8),
     MoveToWorkspace(u8),
 }
@@ -84,6 +91,41 @@ pub struct KeyboardConfig {
     pub repeat_rate: Option<i32>,
 }
 
+impl KeyboardConfig {
+    /// Repeat-only changes do not need to rebuild the keymap or reset its locks.
+    pub fn same_keymap(&self, other: &Self) -> bool {
+        self.rules == other.rules && self.model == other.model
+            && self.layout == other.layout && self.variant == other.variant
+            && self.options == other.options
+    }
+
+    pub fn xkb_config(&self) -> smithay::input::keyboard::XkbConfig<'_> {
+        smithay::input::keyboard::XkbConfig {
+            rules: &self.rules,
+            model: &self.model,
+            layout: &self.layout,
+            variant: &self.variant,
+            options: self.options.clone(),
+        }
+    }
+
+    fn validate(&self) -> Result<(), ConfigError> {
+        if self.repeat_rate.is_some_and(|value| !(0..=1000).contains(&value)) {
+            return Err(ConfigError::Keyboard("repeat_rate must be between 0 and 1000".into()));
+        }
+        if self.repeat_delay.is_some_and(|value| !(0..=60_000).contains(&value)) {
+            return Err(ConfigError::Keyboard("repeat_delay must be between 0 and 60000 milliseconds".into()));
+        }
+        if [&self.rules, &self.model, &self.layout, &self.variant]
+            .into_iter().any(|value| value.contains('\0'))
+            || self.options.as_ref().is_some_and(|value| value.contains('\0'))
+        {
+            return Err(ConfigError::Keyboard("XKB fields cannot contain NUL characters".into()));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
     pub keyboard: KeyboardConfig,
@@ -95,6 +137,8 @@ pub struct Config {
     pub snap_zones: BTreeMap<String, SnapZone>,
     /// Allow connected Wayland clients to request moves of other windows.
     pub workspace_window_control: bool,
+    /// Exact, case-sensitive xdg app IDs assigned to initial workspaces.
+    pub app_workspaces: BTreeMap<String, u8>,
     /// Commands started once the compositor socket is ready (argv form).
     pub autostart: Vec<Vec<String>>,
 }
@@ -108,6 +152,7 @@ impl Default for Config {
             drag_snap_zones: false,
             snap_zones: BTreeMap::new(),
             workspace_window_control: false,
+            app_workspaces: BTreeMap::new(),
             autostart: Vec::new(),
         }
     }
@@ -117,6 +162,7 @@ impl Default for Config {
 pub enum ConfigError {
     Read(String),
     Toml(String),
+    Keyboard(String),
     Binding { keys: String, reason: String },
 }
 
@@ -125,6 +171,7 @@ impl fmt::Display for ConfigError {
         match self {
             Self::Read(err) => write!(f, "cannot read config: {err}"),
             Self::Toml(err) => write!(f, "invalid config: {err}"),
+            Self::Keyboard(err) => write!(f, "invalid keyboard config: {err}"),
             Self::Binding { keys, reason } => write!(f, "invalid binding {keys:?}: {reason}"),
         }
     }
@@ -145,6 +192,8 @@ struct RawConfig {
     drag_snap_zones: bool,
     #[serde(default)]
     workspace_window_control: bool,
+    #[serde(default)]
+    app_workspaces: BTreeMap<String, u8>,
     #[serde(default)]
     binding: Vec<RawBinding>,
     #[serde(default)]
@@ -177,30 +226,62 @@ pub fn default_path() -> Option<PathBuf> {
 
 /// Loads the config at `path`; a missing file yields the defaults.
 pub fn load(path: &Path) -> Result<Config, ConfigError> {
-    match std::fs::read_to_string(path) {
+    match read_config(path) {
         Ok(text) => parse(&text),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Config::default()),
         Err(err) => Err(ConfigError::Read(err.to_string())),
     }
 }
 
+/// Reloading a missing file must preserve the running config, not replace it
+/// with defaults during an editor's temporary remove-and-rename interval.
+pub fn load_existing(path: &Path) -> Result<Config, ConfigError> {
+    let text = read_config(path).map_err(|err| ConfigError::Read(err.to_string()))?;
+    parse(&text)
+}
+
+const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
+
+fn read_config(path: &Path) -> std::io::Result<String> {
+    // Open nonblocking before inspecting the descriptor: a separate metadata
+    // check would race a replacement with a FIFO. Regular-file symlinks remain
+    // supported for declarative configuration managers.
+    let file = std::fs::OpenOptions::new().read(true)
+        .custom_flags(smithay::reexports::rustix::fs::OFlags::NONBLOCK.bits() as i32)
+        .open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || metadata.len() > MAX_CONFIG_BYTES {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData,
+            "config must be a regular file of at most 1 MiB"));
+    }
+    // The file can grow after fstat, so its reported size is not the read limit.
+    let mut text = String::new();
+    file.take(MAX_CONFIG_BYTES + 1).read_to_string(&mut text)?;
+    if text.len() as u64 > MAX_CONFIG_BYTES {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData,
+            "config grew beyond the 1 MiB limit while reading"));
+    }
+    Ok(text)
+}
+
 pub fn parse(text: &str) -> Result<Config, ConfigError> {
     let raw: RawConfig = toml::from_str(text).map_err(|err| ConfigError::Toml(err.to_string()))?;
-    if raw.snap_zones.len() > 32 {
-        return Err(ConfigError::Toml("snap_zones accepts at most 32 named zones".into()));
+    raw.keyboard.validate()?;
+    if raw.app_workspaces.len() > 128 {
+        return Err(ConfigError::Toml("app_workspaces accepts at most 128 entries".into()));
     }
-    let mut zones = BTreeMap::new();
-    for (name, bounds) in raw.snap_zones {
-        if name.is_empty() || name.len() > 32
-            || !name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+    for (app_id, workspace) in &raw.app_workspaces {
+        if app_id.is_empty() || app_id.len() > 256 || app_id.trim() != app_id
+            || app_id.chars().any(char::is_control)
+            || !(1..=WORKSPACE_COUNT).contains(workspace)
         {
-            return Err(ConfigError::Toml(format!("invalid snap zone name {name:?}")));
+            return Err(ConfigError::Toml(format!(
+                "invalid app_workspaces entry {app_id:?}: expected a nonempty exact app ID (up to 256 bytes) and workspace 1..={WORKSPACE_COUNT}"
+            )));
         }
-        let zone = decode_snap_zone(bounds).ok_or_else(|| ConfigError::Toml(format!(
-            "invalid snap zone {name:?}: expected [left, top, right, bottom] in 0..=10000 with positive area"
-        )))?;
-        zones.insert(name, zone);
     }
+
+    let zones = parse_snap_zones(raw.snap_zones)?;
     let mut bindings = if raw.default_bindings {
         default_bindings()
     } else {
@@ -224,8 +305,30 @@ pub fn parse(text: &str) -> Result<Config, ConfigError> {
         drag_snap_zones: raw.drag_snap_zones,
         snap_zones: zones,
         workspace_window_control: raw.workspace_window_control,
+        app_workspaces: raw.app_workspaces,
         autostart,
     })
+}
+
+fn parse_snap_zones(raw_zones: BTreeMap<String, Vec<u16>>) -> Result<BTreeMap<String, SnapZone>, ConfigError> {
+    if raw_zones.len() > 32 {
+        return Err(ConfigError::Toml("snap_zones accepts at most 32 named zones".into()));
+    }
+    let mut zones = BTreeMap::new();
+    for (name, bounds) in raw_zones {
+        if name.is_empty() || name.len() > 32
+            || !name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+        {
+            return Err(ConfigError::Toml(format!("invalid snap zone name {name:?}")));
+        }
+        let zone = bounds.try_into().ok().and_then(SnapZone::new).ok_or_else(|| {
+            ConfigError::Toml(format!(
+                "invalid snap zone {name:?}: expected exactly four coordinates [left, top, right, bottom] in 0..=10000 with positive area"
+            ))
+        })?;
+        zones.insert(name, zone);
+    }
+    Ok(zones)
 }
 
 /// Editor-owned profile: independent of the main TOML and its keybindings.
@@ -236,30 +339,53 @@ struct ZoneProfile {
     snap_zones: BTreeMap<String, Vec<u16>>,
 }
 
+pub fn read_zone_profile(path: &Path) -> Result<BTreeMap<String, SnapZone>, ConfigError> {
+    use smithay::reexports::rustix::{
+        fs::{open, Mode, OFlags},
+        io::Errno,
+    };
+
+    // Open without following symlinks or waiting for a FIFO writer, then inspect the descriptor.
+    let fd = match open(path, OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC, Mode::empty()) {
+        Ok(fd) => fd,
+        Err(Errno::NOENT) => return Ok(BTreeMap::new()),
+        Err(err) => return Err(ConfigError::Read(err.to_string())),
+    };
+    let file = File::from(fd);
+    let metadata = file.metadata().map_err(|err| ConfigError::Read(err.to_string()))?;
+    if !metadata.is_file() || metadata.len() > MAX_ZONE_PROFILE_BYTES as u64 {
+        return Err(ConfigError::Read("zone profile is not a regular file or exceeds 8192 bytes".into()));
+    }
+    let mut text = String::new();
+    file.take(MAX_ZONE_PROFILE_BYTES as u64 + 1).read_to_string(&mut text)
+        .map_err(|err| ConfigError::Read(err.to_string()))?;
+    parse_zone_profile(&text)
+}
+
 pub fn parse_zone_profile(text: &str) -> Result<BTreeMap<String, SnapZone>, ConfigError> {
-    if text.len() > 8192 {
+    if text.len() > MAX_ZONE_PROFILE_BYTES {
         return Err(ConfigError::Toml("zone profile exceeds 8192 bytes".into()));
     }
     let profile: ZoneProfile = toml::from_str(text).map_err(|err| ConfigError::Toml(err.to_string()))?;
-    if profile.version != 1 || profile.snap_zones.len() > 32 {
-        return Err(ConfigError::Toml("unsupported zone profile version or count".into()));
+    if profile.version != 1 {
+        return Err(ConfigError::Toml("unsupported zone profile version".into()));
     }
-    let mut zones = BTreeMap::new();
-    for (name, bounds) in profile.snap_zones {
-        if name.is_empty() || name.len() > 32
-            || !name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
-        {
-            return Err(ConfigError::Toml(format!("invalid zone profile name {name:?}")));
-        }
-        let zone = decode_snap_zone(bounds).ok_or_else(|| ConfigError::Toml(format!("invalid zone profile bounds {name:?}")))?;
-        zones.insert(name, zone);
-    }
-    Ok(zones)
+    parse_snap_zones(profile.snap_zones)
 }
 
-fn decode_snap_zone(bounds: Vec<u16>) -> Option<SnapZone> {
-    // TOML's fixed-size array deserializer can silently discard extra values.
-    SnapZone::new(bounds.try_into().ok()?)
+impl Config {
+    /// Parent placement takes precedence whenever routing is enabled. An
+    /// unmapped/unknown parent falls back to the current workspace, never to
+    /// the child's app rule. With no rules, preserve the previous behaviour.
+    pub fn initial_workspace(&self, app_id: &str, parent_workspace: Option<Option<u8>>, current: u8) -> u8 {
+        if self.app_workspaces.is_empty() {
+            return current;
+        }
+        match parent_workspace {
+            Some(parent) => parent.unwrap_or(current),
+            None => self.app_workspaces.get(app_id).copied().unwrap_or(current),
+        }
+    }
 }
 
 fn parse_binding(raw: &RawBinding, zones: &BTreeMap<String, SnapZone>) -> Result<Binding, ConfigError> {
@@ -274,6 +400,7 @@ fn parse_binding(raw: &RawBinding, zones: &BTreeMap<String, SnapZone>) -> Result
     let action = match raw.action.as_str() {
         "close" => Action::CloseWindow,
         "quit" => Action::Quit,
+        "reload-config" => Action::ReloadConfig,
         "minimize" => Action::Minimize,
         "restore-minimized" => Action::RestoreMinimized,
         "toggle-maximize" => Action::ToggleMaximize,
@@ -290,6 +417,15 @@ fn parse_binding(raw: &RawBinding, zones: &BTreeMap<String, SnapZone>) -> Result
         "snap-bottom-left" => Action::Snap(SnapSide::BottomLeft),
         "snap-bottom-right" => Action::Snap(SnapSide::BottomRight),
         "restore-floating" => Action::RestoreFloating,
+        "place-floating-top-left" => Action::PlaceFloating(FloatingAnchor::TopLeft),
+        "place-floating-top" => Action::PlaceFloating(FloatingAnchor::Top),
+        "place-floating-top-right" => Action::PlaceFloating(FloatingAnchor::TopRight),
+        "place-floating-left" => Action::PlaceFloating(FloatingAnchor::Left),
+        "place-floating-center" => Action::PlaceFloating(FloatingAnchor::Center),
+        "place-floating-right" => Action::PlaceFloating(FloatingAnchor::Right),
+        "place-floating-bottom-left" => Action::PlaceFloating(FloatingAnchor::BottomLeft),
+        "place-floating-bottom" => Action::PlaceFloating(FloatingAnchor::Bottom),
+        "place-floating-bottom-right" => Action::PlaceFloating(FloatingAnchor::BottomRight),
         "spawn" if raw.command.is_empty() => return Err(error("spawn needs a non-empty command")),
         "spawn" => Action::Spawn(raw.command.clone()),
         other => {
@@ -313,6 +449,9 @@ fn parse_binding(raw: &RawBinding, zones: &BTreeMap<String, SnapZone>) -> Result
 
 /// Parses `"Super+Shift+Return"` style key combinations.
 pub fn parse_combo(text: &str) -> Result<KeyCombo, String> {
+    if text.contains('\0') {
+        return Err("key combination cannot contain NUL characters".into());
+    }
     let parts: Vec<&str> = text.split('+').map(str::trim).collect();
     let Some((key, modifier_names)) = parts.split_last() else {
         return Err("empty key combination".into());
@@ -369,9 +508,10 @@ pub fn find_binding<'a>(
 }
 
 fn default_bindings() -> Vec<Binding> {
-    let table: [(&str, Action); 19] = [
+    let table = [
         ("Super+Q", Action::CloseWindow),
         ("Super+Shift+E", Action::Quit),
+        ("Super+Shift+R", Action::ReloadConfig),
         ("Super+Return", Action::Spawn(vec!["kitty".into()])),
         ("Super+M", Action::Minimize),
         ("Super+Shift+M", Action::RestoreMinimized),
@@ -389,6 +529,7 @@ fn default_bindings() -> Vec<Binding> {
         ("Super+Ctrl+Left", Action::Snap(SnapSide::BottomLeft)),
         ("Super+Ctrl+Right", Action::Snap(SnapSide::BottomRight)),
         ("Super+Down", Action::RestoreFloating),
+        ("Super+Ctrl+C", Action::PlaceFloating(FloatingAnchor::Center)),
     ];
     let mut bindings: Vec<_> = table
         .into_iter()
@@ -412,6 +553,10 @@ fn default_bindings() -> Vec<Binding> {
 }
 
 #[cfg(test)]
+#[path = "config_reload_tests.rs"]
+mod reload_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -421,21 +566,14 @@ mod tests {
     }
 
     #[test]
-    fn editor_profile_requires_exactly_four_coordinates() {
-        for bounds in ["[0, 0, 7000]", "[0, 0, 7000, 10000, 0]"] {
-            let text = format!("version = 1\n[snap_zones]\nmain = {bounds}");
-            assert!(parse_zone_profile(&text).is_err(), "accepted {bounds}");
-        }
-    }
-
-    #[test]
-    fn editor_profile_parse_accepts_valid_and_empty_tables_and_rejects_invalid_input() {
-        let profile = "version = 1\n[snap_zones]\nmain = [0, 0, 7000, 10000]\n";
-        assert_eq!(parse_zone_profile(profile).unwrap().get("main").copied(),
-            SnapZone::new([0, 0, 7000, 10000]));
+    fn editor_profile_parser_checks_version_geometry_and_exact_coordinate_count() {
+        let text = "version = 1\n[snap_zones]\nmain = [0, 0, 7000, 10000]\n";
+        assert_eq!(parse_zone_profile(text).unwrap().get("main").copied(), SnapZone::new([0, 0, 7000, 10000]));
         for bad in ["version = 2\n[snap_zones]", "version = 1\n[snap_zones]\nbad = [0,0,0,1]",
+                    "version = 1\n[snap_zones]\nbad = [0,0,7000]",
+                    "version = 1\n[snap_zones]\nbad = [0,0,7000,10000,0]",
                     "version = 1\nextra = true\n[snap_zones]"] {
-            assert!(parse_zone_profile(bad).is_err());
+            assert!(parse_zone_profile(bad).is_err(), "accepted {bad:?}");
         }
         assert!(parse_zone_profile("version = 1\n[snap_zones]\n").unwrap().is_empty());
     }
@@ -460,8 +598,50 @@ mod tests {
     }
 
     #[test]
+    fn app_workspace_rules_are_opt_in_exact_and_parent_aware() {
+        let default = Config::default();
+        assert_eq!(default.initial_workspace("blender", Some(Some(3)), 1), 1);
+        let config = parse(r#"
+            [app_workspaces]
+            "blender" = 3
+            "org.example.Editor" = 2
+            "#).unwrap();
+        assert_eq!(config.initial_workspace("blender", None, 1), 3);
+        assert_eq!(config.initial_workspace("org.example.Editor", None, 1), 2);
+        assert_eq!(config.initial_workspace("Blender", None, 1), 1);
+        assert_eq!(config.initial_workspace("", None, 4), 4);
+        assert_eq!(config.initial_workspace("other", None, 4), 4);
+        assert_eq!(config.initial_workspace("blender", Some(Some(6)), 1), 6);
+        assert_eq!(config.initial_workspace("blender", Some(None), 1), 1);
+        assert_eq!(config.initial_workspace("other", Some(Some(6)), 1), 6);
+        assert!(!config.workspace_window_control);
+    }
+
+    #[test]
+    fn app_workspace_rules_reject_invalid_entries_and_duplicates() {
+        for text in [
+            "[app_workspaces]\nblender = 0",
+            "[app_workspaces]\nblender = 10",
+            "[app_workspaces]\nblender = -1",
+            "[app_workspaces]\nblender = \"3\"",
+            "[app_workspaces]\nblender = 3.0",
+            "[app_workspaces]\n\"\" = 3",
+            "[app_workspaces]\n\" blender\" = 3",
+            "[app_workspaces]\n\"bad\\nname\" = 3",
+            "[app_workspaces]\nblender = 3\nblender = 4",
+        ] {
+            assert!(parse(text).is_err(), "accepted {text:?}");
+        }
+        assert!(parse(&format!("[app_workspaces]\n\"{}\" = 1", "a".repeat(257))).is_err());
+        let oversized = (0..129).map(|i| format!("app{i} = 1\n")).collect::<String>();
+        assert!(parse(&format!("[app_workspaces]\n{oversized}")).is_err());
+    }
+
+    #[test]
     fn named_custom_zones_are_opt_in_and_keep_existing_bindings() {
         let config = parse(r#"
+            [app_workspaces]
+            "org.example.Editor" = 3
             [snap_zones]
             main = [0, 0, 7000, 10000]
             reference = [7000, 5000, 10000, 10000]
@@ -472,6 +652,7 @@ mod tests {
             keys = "Super+Alt+2"
             action = "snap-zone-reference"
         "#).unwrap();
+        assert_eq!(config.initial_workspace("org.example.Editor", None, 1), 3);
         assert_eq!(action_for(&config, "Super+Alt+1"),
             Some(Action::Snap(SnapSide::Zone(SnapZone::new([0, 0, 7000, 10000]).unwrap()))));
         assert_eq!(action_for(&config, "Super+Alt+2"),
@@ -564,6 +745,35 @@ mod tests {
             action_for(&config, "Ctrl+Alt+D"),
             Some(Action::ToggleDesktop)
         );
+    }
+
+    #[test]
+    fn floating_anchors_are_configurable_without_changing_snap_bindings() {
+        let config = Config::default();
+        assert_eq!(
+            action_for(&config, "Super+Ctrl+C"),
+            Some(Action::PlaceFloating(FloatingAnchor::Center))
+        );
+        assert_eq!(action_for(&config, "Super+Left"), Some(Action::Snap(SnapSide::Left)));
+        for (name, anchor) in [
+            ("place-floating-top-left", FloatingAnchor::TopLeft),
+            ("place-floating-top", FloatingAnchor::Top),
+            ("place-floating-top-right", FloatingAnchor::TopRight),
+            ("place-floating-left", FloatingAnchor::Left),
+            ("place-floating-center", FloatingAnchor::Center),
+            ("place-floating-right", FloatingAnchor::Right),
+            ("place-floating-bottom-left", FloatingAnchor::BottomLeft),
+            ("place-floating-bottom", FloatingAnchor::Bottom),
+            ("place-floating-bottom-right", FloatingAnchor::BottomRight),
+        ] {
+            let text = format!("default_bindings = false\n[[binding]]\nkeys = \"Alt+F1\"\naction = \"{name}\"\n");
+            let custom = parse(&text).unwrap();
+            assert_eq!(action_for(&custom, "Alt+F1"), Some(Action::PlaceFloating(anchor)));
+            assert_eq!(action_for(&custom, "Super+Ctrl+C"), None);
+        }
+        let overridden = parse("[[binding]]\nkeys = \"Super+Ctrl+C\"\naction = \"close\"").unwrap();
+        assert_eq!(action_for(&overridden, "Super+Ctrl+C"), Some(Action::CloseWindow));
+        assert!(parse("[[binding]]\nkeys = \"Alt+F1\"\naction = \"place-floating-unknown\"").is_err());
     }
 
     #[test]

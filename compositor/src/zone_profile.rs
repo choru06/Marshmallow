@@ -2,13 +2,10 @@
 //! Observe only the editor's active profile, not the main TOML or saved slots.
 use std::{
     collections::BTreeMap,
-    fs::OpenOptions,
-    io::{self, Read},
-    os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{mpsc, Arc, Mutex},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use crate::{
@@ -19,8 +16,22 @@ use tracing::{info, warn};
 
 type Zones = BTreeMap<String, SnapZone>;
 type Snapshot = Result<Zones, ConfigError>;
-const MAX_BYTES: u64 = 8192;
 const POLL_INTERVAL: Duration = Duration::from_secs(1);
+
+struct Observation {
+    started: Instant,
+    snapshot: Snapshot,
+}
+
+#[cfg(test)]
+impl Observation {
+    fn test_sample(snapshot: Snapshot) -> Self {
+        Self {
+            started: Instant::now(),
+            snapshot,
+        }
+    }
+}
 
 pub struct Source {
     path: PathBuf,
@@ -29,22 +40,19 @@ pub struct Source {
 
 impl Source {
     /// Select ownership from the parsed main config before applying any editor zones.
-    pub fn for_config(path: Option<&Path>, explicit: bool, config: &Config) -> Option<Self> {
-        if explicit || !config.snap_zones.is_empty() || !config.drag_snap {
+    pub fn for_config(path: Option<&Path>, config: &Config) -> Option<Self> {
+        if !config.snap_zones.is_empty() {
             return None;
         }
         Some(Self {
-            path: path?
-                .parent()?
-                .parent()?
-                .join("marshmallow-snap-zones.toml"),
+            path: path?.to_path_buf(),
             base_drag_snap_zones: config.drag_snap_zones,
         })
     }
 
     /// Read into a candidate config. A malformed profile leaves the candidate intact.
     pub fn load(&self, config: &mut Config) -> Result<(), ConfigError> {
-        let zones = read_profile(&self.path)?;
+        let zones = config::read_zone_profile(&self.path)?;
         self.apply(config, zones);
         Ok(())
     }
@@ -53,33 +61,6 @@ impl Source {
         config.drag_snap_zones = self.base_drag_snap_zones || !zones.is_empty();
         config.snap_zones = zones;
     }
-}
-
-fn read_profile(path: &Path) -> Snapshot {
-    // Opening a FIFO must not block; a symlink is never a profile. Check
-    // the opened descriptor rather than racing a pre-open metadata check.
-    let file = match OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)
-    {
-        Ok(file) => file,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Zones::new()),
-        Err(err) => return Err(ConfigError::Read(err.to_string())),
-    };
-    let meta = file
-        .metadata()
-        .map_err(|err| ConfigError::Read(err.to_string()))?;
-    if !meta.is_file() || meta.len() > MAX_BYTES {
-        return Err(ConfigError::Read(
-            "non-regular or oversized editor profile".into(),
-        ));
-    }
-    let mut text = String::new();
-    file.take(MAX_BYTES + 1)
-        .read_to_string(&mut text)
-        .map_err(|err| ConfigError::Read(err.to_string()))?;
-    config::parse_zone_profile(&text)
 }
 
 #[derive(Default)]
@@ -110,19 +91,42 @@ impl Pending {
 
 pub struct Monitor {
     source: Source,
-    latest: Arc<Mutex<Option<Snapshot>>>,
+    latest: Arc<Mutex<Option<Observation>>>,
     pending: Pending,
+    accept_after: Option<Instant>,
+    // Disconnecting wakes a replaced worker without joining it on the event loop.
+    _stop: mpsc::Sender<()>,
 }
 
 impl Monitor {
-    pub fn initialize(path: Option<&Path>, explicit: bool, config: &mut Config) -> Option<Self> {
-        let source = Source::for_config(path, explicit, config)?;
+    #[cfg(test)]
+    pub(crate) fn with_sample(text: &str) -> Self {
+        Self {
+            source: Source {
+                path: PathBuf::from("test-profile.toml"),
+                base_drag_snap_zones: false,
+            },
+            latest: Arc::new(Mutex::new(Some(Observation::test_sample(
+                config::parse_zone_profile(text),
+            )))),
+            pending: Pending::default(),
+            accept_after: None,
+            _stop: mpsc::channel().0,
+        }
+    }
+
+    pub fn initialize(path: Option<&Path>, config: &mut Config) -> Option<Self> {
+        let source = Source::for_config(path, config)?;
         // Install the existing layout before opening the socket and launching clients.
         let initial_error = source.load(config).err();
         if let Some(err) = &initial_error {
             warn!(path = %source.path.display(), %err, "ignoring invalid editor zone profile; keeping main config");
         }
-        Self::start(source, initial_error)
+        if config.drag_snap {
+            Self::start(source, initial_error)
+        } else {
+            None
+        }
     }
 
     /// Start a fresh mailbox after publishing the settings that selected this source.
@@ -132,22 +136,26 @@ impl Monitor {
         // accumulating (or applying) a queue of outdated profile changes.
         let latest = Arc::new(Mutex::new(None));
         let weak = Arc::downgrade(&latest);
+        let (stop, stopped) = mpsc::channel();
         let worker = thread::Builder::new()
             .name("editor-zone-profile".into())
             .spawn(move || loop {
                 if weak.strong_count() == 0 {
                     break;
                 }
-                let snapshot = read_profile(&path);
+                let started = Instant::now();
+                let snapshot = config::read_zone_profile(&path);
                 let Some(mailbox) = weak.upgrade() else {
                     break;
                 };
                 match mailbox.lock() {
-                    Ok(mut slot) => *slot = Some(snapshot),
+                    Ok(mut slot) => *slot = Some(Observation { started, snapshot }),
                     Err(_) => break,
                 }
                 drop(mailbox);
-                thread::sleep(POLL_INTERVAL);
+                if stopped.recv_timeout(POLL_INTERVAL) != Err(mpsc::RecvTimeoutError::Timeout) {
+                    break;
+                }
             });
         match worker {
             Ok(_) => Some(Self {
@@ -157,6 +165,8 @@ impl Monitor {
                     last_seen: initial_error.map(Err),
                     next: None,
                 },
+                accept_after: None,
+                _stop: stop,
             }),
             Err(err) => {
                 warn!(%err, "cannot start editor zone profile reader");
@@ -165,14 +175,23 @@ impl Monitor {
         }
     }
 
+    pub fn discard_observations(&mut self) {
+        // An in-flight read can publish after a rejected reload. Require a fresh read.
+        self.accept_after = Some(Instant::now());
+        self.pending = Pending::default();
+    }
+
     pub fn poll(&mut self, config: &mut Config, safe: bool) {
         // The renderer never waits on the reader, including on contention.
         let snapshot = match self.latest.try_lock() {
             Ok(mut slot) => slot.take(),
             Err(_) => return,
         };
-        if let Some(snapshot) = snapshot {
-            if self.pending.observe(snapshot) {
+        if let Some(observation) = snapshot.filter(|sample| {
+            self.accept_after
+                .map_or(true, |boundary| sample.started > boundary)
+        }) {
+            if self.pending.observe(observation.snapshot) {
                 if let Some(Err(err)) = &self.pending.last_seen {
                     warn!(path = %self.source.path.display(), %err, "ignoring invalid editor zone profile; keeping applied layout");
                 }
@@ -215,7 +234,8 @@ mod tests {
         .unwrap();
 
         let mut config = config::load(&path).unwrap();
-        let _monitor = Monitor::initialize(Some(&path), false, &mut config).unwrap();
+        let profile = root.0.join("marshmallow-snap-zones.toml");
+        let _monitor = Monitor::initialize(Some(&profile), &mut config).unwrap();
 
         assert_eq!(config.snap_zones, zones("main"));
     }
@@ -224,48 +244,47 @@ mod tests {
     fn clearing_editor_zones_restores_the_main_config_flag() {
         let mut config = config::parse("drag_snap_zones = true").unwrap();
         let original = config.clone();
-        let latest = Arc::new(Mutex::new(Some(Ok(zones("main")))));
-        let mut monitor = Monitor {
-            source: test_source(&config),
-            latest: latest.clone(),
-            pending: Pending::default(),
-        };
+        let mut monitor =
+            Monitor::with_sample("version = 1\n[snap_zones]\nmain = [0,0,7000,10000]\n");
+        monitor.source = Source::for_config(Some(&monitor.source.path), &config).unwrap();
 
         monitor.poll(&mut config, true);
-        *latest.lock().unwrap() = Some(Ok(Zones::new()));
+        *monitor.latest.lock().unwrap() = Some(Observation::test_sample(Ok(Zones::new())));
         monitor.poll(&mut config, true);
 
         assert_eq!(config, original);
     }
 
-    const MAIN_CONFIG: &str = "/home/test/.config/marshmallow/compositor.toml";
-
-    fn test_source(config: &Config) -> Source {
-        Source::for_config(Some(Path::new(MAIN_CONFIG)), false, config).unwrap()
+    #[test]
+    fn a_session_needs_a_profile_path_and_no_manual_zones_to_use_the_editor() {
+        let path = Some(Path::new("/home/test/.config/marshmallow-snap-zones.toml"));
+        assert!(Source::for_config(path, &Config::default()).is_some());
+        assert!(Source::for_config(None, &Config::default()).is_none());
+        let manual = config::parse("[snap_zones]\nmanual = [0,0,10000,10000]").unwrap();
+        assert!(Source::for_config(path, &manual).is_none());
     }
 
     #[test]
-    fn only_default_valid_editor_owned_config_is_observed() {
-        let path = Some(Path::new(MAIN_CONFIG));
-        let defaults = Config::default();
-        assert_eq!(
-            test_source(&defaults).path,
-            Path::new("/home/test/.config/marshmallow-snap-zones.toml")
-        );
-        assert!(Source::for_config(path, true, &defaults).is_none());
-        assert!(Source::for_config(None, false, &defaults).is_none());
-        let manual = config::parse("[snap_zones]\nmanual = [0,0,10000,10000]").unwrap();
-        assert!(Source::for_config(path, false, &manual).is_none());
-        let disabled = config::parse("drag_snap = false").unwrap();
-        assert!(Source::for_config(path, false, &disabled).is_none());
+    fn disabled_drag_snap_loads_the_saved_profile_without_starting_a_worker() {
+        let root = TempDir::new();
+        let profile = root.0.join("marshmallow-snap-zones.toml");
+        fs::write(
+            &profile,
+            "version = 1\n[snap_zones]\nmain = [0,0,7000,10000]\n",
+        )
+        .unwrap();
+        let mut config = config::parse("drag_snap = false").unwrap();
+        assert!(Monitor::initialize(Some(&profile), &mut config).is_none());
+        assert!(!config.drag_snap);
+        assert_eq!(config.snap_zones, zones("main"));
     }
 
     #[test]
     fn a_bad_profile_rejects_candidate_loading_without_mutating_it() {
         let root = TempDir::new();
-        let main = root.0.join("marshmallow/compositor.toml");
+        let profile = root.0.join("marshmallow-snap-zones.toml");
         let mut candidate = config::parse("workspace_window_control = true").unwrap();
-        let source = Source::for_config(Some(&main), false, &candidate).unwrap();
+        let source = Source::for_config(Some(&profile), &candidate).unwrap();
         let before = candidate.clone();
         fs::write(&source.path, "version = 2\n[snap_zones]\n").unwrap();
 
@@ -292,29 +311,27 @@ mod tests {
 
     #[test]
     fn monitor_replaces_mailbox_samples_and_applies_only_at_safe_boundary() {
-        let latest = Arc::new(Mutex::new(None));
         let mut cfg = Config::default();
-        let mut monitor = Monitor {
-            source: test_source(&cfg),
-            latest: latest.clone(),
-            pending: Pending::default(),
-        };
+        let mut monitor =
+            Monitor::with_sample("version = 1\n[snap_zones]\nfirst = [0,0,7000,10000]\n");
+        let latest = monitor.latest.clone();
         let bindings = cfg.bindings.clone();
-        *latest.lock().unwrap() = Some(Ok(zones("first")));
         monitor.poll(&mut cfg, false);
         assert!(cfg.snap_zones.is_empty());
-        *latest.lock().unwrap() = Some(Ok(zones("second")));
-        *latest.lock().unwrap() = Some(Ok(zones("third")));
+        *latest.lock().unwrap() = Some(Observation::test_sample(Ok(zones("second"))));
+        *latest.lock().unwrap() = Some(Observation::test_sample(Ok(zones("third"))));
         monitor.poll(&mut cfg, true);
         assert_eq!(cfg.snap_zones, zones("third"));
         assert!(cfg.drag_snap_zones);
         assert_eq!(cfg.bindings, bindings);
-        *latest.lock().unwrap() = Some(Ok(zones("fourth")));
+        *latest.lock().unwrap() = Some(Observation::test_sample(Ok(zones("fourth"))));
         monitor.poll(&mut cfg, false);
-        *latest.lock().unwrap() = Some(Err(ConfigError::Read("bad".into())));
+        *latest.lock().unwrap() = Some(Observation::test_sample(Err(ConfigError::Read(
+            "bad".into(),
+        ))));
         monitor.poll(&mut cfg, true);
         assert_eq!(cfg.snap_zones, zones("third"));
-        *latest.lock().unwrap() = Some(Ok(Zones::new()));
+        *latest.lock().unwrap() = Some(Observation::test_sample(Ok(Zones::new())));
         monitor.poll(&mut cfg, true);
         assert!(cfg.snap_zones.is_empty());
         assert!(!cfg.drag_snap_zones);
@@ -323,9 +340,9 @@ mod tests {
     #[test]
     fn worker_reads_an_atomic_profile_replacement_after_startup() {
         let root = TempDir::new();
-        let main = root.0.join("marshmallow/compositor.toml");
+        let profile = root.0.join("marshmallow-snap-zones.toml");
         let mut config = Config::default();
-        let mut monitor = Monitor::initialize(Some(&main), false, &mut config).unwrap();
+        let mut monitor = Monitor::initialize(Some(&profile), &mut config).unwrap();
 
         let temporary = root.0.join(".snap-zones-test");
         fs::write(
@@ -384,24 +401,24 @@ mod tests {
     fn bounded_reader_distinguishes_missing_invalid_and_valid_profiles() {
         let root = TempDir::new();
         let path = root.0.join("profile.toml");
-        assert_eq!(read_profile(&path), Ok(Zones::new()));
+        assert_eq!(config::read_zone_profile(&path), Ok(Zones::new()));
         fs::write(
             &path,
             "version = 1\n[snap_zones]\nmain = [0,0,7000,10000]\n",
         )
         .unwrap();
-        assert_eq!(read_profile(&path), Ok(zones("main")));
+        assert_eq!(config::read_zone_profile(&path), Ok(zones("main")));
         fs::write(&path, vec![b'x'; 8193]).unwrap();
-        assert!(read_profile(&path).is_err());
+        assert!(config::read_zone_profile(&path).is_err());
         fs::write(&path, "version = 2\n[snap_zones]\n").unwrap();
-        assert!(read_profile(&path).is_err());
+        assert!(config::read_zone_profile(&path).is_err());
         fs::remove_file(&path).unwrap();
         let target = root.0.join("other.toml");
         fs::write(&target, "version = 1\n[snap_zones]\n").unwrap();
         symlink(&target, &path).unwrap();
-        assert!(read_profile(&path).is_err());
+        assert!(config::read_zone_profile(&path).is_err());
         fs::remove_file(&path).unwrap();
         fs::create_dir(&path).unwrap();
-        assert!(read_profile(&path).is_err());
+        assert!(config::read_zone_profile(&path).is_err());
     }
 }

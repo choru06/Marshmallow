@@ -74,7 +74,7 @@ ToolPage {
             maximumLength: 16
             placeholderText: "지금 · 예: 14:30"
             inputMethodHints: Qt.ImhPreferNumbers
-            Accessible.description: "선택한 기준 도시 날짜의 시각, 24시간 또는 오전·오후"
+            Accessible.description: "선택한 기준 도시 날짜의 시각, 24시간 또는 오전·오후, 정오와 자정"
             background: Rectangle {
                 radius: 14
                 color: tool.theme.card
@@ -97,7 +97,7 @@ ToolPage {
         visible: !tool.valid
         text: dateField.inputMethodComposing || timeField.inputMethodComposing ? "입력 중…"
             : !tool.dateValid ? "날짜를 확인하세요. 예: 2027-07-01 (1900~9998년)"
-            : "시각을 확인하세요. 예: 14:30, 오후 2:30"
+            : "시각을 확인하세요. 예: 14:30, 오후 2시 반, 정오"
         color: tool.theme.berry
         Accessible.role: Accessible.AlertMessage
     }

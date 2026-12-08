@@ -63,3 +63,14 @@ function windowContext(row, workspaceName) {
     return [row.minimized === true ? "최소화" : "", workspace ? "작업 공간 " + workspace : "", output]
         .filter(Boolean).join(" · ");
 }
+
+// Position of the selected window in the frozen list, not the viewport.
+// A minimum visible mark supports long lists without extending off the rail.
+function selectionMarker(width, count, index, mirrored) {
+    if (!Number.isFinite(width) || width <= 0 || !Number.isInteger(count) || count < 2
+            || !Number.isInteger(index) || index < 0 || index >= count)
+        return {x: 0, width: 0};
+    const markerWidth = Math.min(width, Math.max(4, width / count));
+    const fraction = (mirrored ? count - 1 - index : index) / (count - 1);
+    return {x: (width - markerWidth) * fraction, width: markerWidth};
+}

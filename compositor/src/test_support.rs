@@ -1,0 +1,408 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! In-process protocol fixture. Real clients use private Unix socket pairs;
+//! tests can drive the compositor's input without adding a production test API.
+
+#![allow(clippy::expect_used, clippy::unwrap_used)]
+
+use std::{
+    fs::{self, File},
+    io::{self, Write},
+    os::{fd::AsFd, unix::{fs::PermissionsExt, net::UnixStream}},
+    path::PathBuf,
+    sync::{atomic::{AtomicU32, Ordering}, Arc, OnceLock},
+    time::{Duration, Instant},
+};
+
+use smithay::{
+    backend::input::ButtonState,
+    desktop::Window,
+    input::pointer::{ButtonEvent, MotionEvent},
+    reexports::{
+        calloop::EventLoop,
+        wayland_server::{Client as ServerClient, Display, protocol::wl_surface::WlSurface as ServerSurface},
+    },
+    utils::{Point, Logical, Serial, SERIAL_COUNTER},
+};
+use wayland_client::{
+    backend::WaylandError,
+    delegate_noop,
+    protocol::{
+        wl_buffer::WlBuffer,
+        wl_callback::{self, WlCallback},
+        wl_compositor::WlCompositor,
+        wl_keyboard::{self, WlKeyboard},
+        wl_output::WlOutput,
+        wl_pointer::{self, WlPointer},
+        wl_registry::{self, WlRegistry},
+        wl_seat::{self, WlSeat},
+        wl_shm::{self, WlShm},
+        wl_shm_pool::WlShmPool,
+        wl_subcompositor::WlSubcompositor,
+        wl_subsurface::WlSubsurface,
+        wl_surface::WlSurface,
+        wl_touch::{self, WlTouch},
+    },
+    Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum,
+};
+use wayland_protocols::xdg::shell::client::{
+    xdg_surface::{self, XdgSurface},
+    xdg_toplevel::XdgToplevel,
+    xdg_wm_base::{self, XdgWmBase},
+};
+use wayland_protocols::xdg::activation::v1::client::{
+    xdg_activation_token_v1::{self, XdgActivationTokenV1},
+    xdg_activation_v1::XdgActivationV1,
+};
+use wayland_protocols_wlr::layer_shell::v1::client::{
+    zwlr_layer_shell_v1::ZwlrLayerShellV1,
+    zwlr_layer_surface_v1::{self, ZwlrLayerSurfaceV1},
+};
+use wayland_protocols::ext::session_lock::v1::client::{
+    ext_session_lock_manager_v1::ExtSessionLockManagerV1,
+    ext_session_lock_surface_v1::{self, ExtSessionLockSurfaceV1},
+    ext_session_lock_v1::{self, ExtSessionLockV1},
+};
+
+use crate::{backend::{self, Backend}, config::Config, state::{ClientState, InitParams, State}};
+
+static NEXT_ID: AtomicU32 = AtomicU32::new(1);
+static RUNTIME_INITIALIZED: OnceLock<()> = OnceLock::new();
+
+pub(crate) struct TestServer {
+    pub state: State,
+    pub event_loop: EventLoop<'static, State>,
+    directory: PathBuf,
+}
+
+impl TestServer {
+    pub fn new() -> Self {
+        // Smithay's socket helper checks this variable even for absolute socket
+        // names. Initialize once, never change it between parallel fixtures.
+        RUNTIME_INITIALIZED.get_or_init(|| {
+            let valid = std::env::var_os("XDG_RUNTIME_DIR")
+                .is_some_and(|value| PathBuf::from(value).is_absolute());
+            if !valid {
+                std::env::set_var("XDG_RUNTIME_DIR", std::env::temp_dir());
+            }
+        });
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        let directory = std::env::temp_dir().join(format!("mm-unit-{}-{id}", std::process::id()));
+        fs::create_dir(&directory).expect("private test directory");
+        fs::set_permissions(&directory, fs::Permissions::from_mode(0o700)).expect("private permissions");
+        let event_loop = EventLoop::try_new().expect("event loop");
+        let (backend, output) = backend::headless::init((800, 600)).expect("pixman backend");
+        let state = State::new(InitParams {
+            display: Display::new().expect("Wayland display"),
+            loop_handle: event_loop.handle(),
+            loop_signal: event_loop.get_signal(),
+            backend: Backend::Headless(backend),
+            output,
+            config: Config::default(),
+            socket: Some(directory.join("socket").to_string_lossy().into_owned()),
+        }).expect("compositor state");
+        Self { state, event_loop, directory }
+    }
+
+    pub fn connect(&mut self) -> TestClient {
+        let (server_socket, client_socket) = UnixStream::pair().expect("socket pair");
+        client_socket.set_nonblocking(true).expect("nonblocking client socket");
+        let server_client = self.state.display_handle
+            .insert_client(server_socket, Arc::new(ClientState::default())).expect("server client");
+        let connection = Connection::from_socket(client_socket).expect("client connection");
+        let queue = connection.new_event_queue();
+        connection.display().get_registry(&queue.handle(), ());
+        let mut client = TestClient { connection, queue, data: TestClientState::default(), server_client };
+        self.roundtrip(&mut client);
+        self.roundtrip(&mut client);
+        // Seat capabilities arrive after the registry binds. Process the
+        // resulting get_keyboard/get_pointer requests before tests snapshot
+        // the initial keymap, repeat information, or deliver input.
+        self.roundtrip(&mut client);
+        client
+    }
+
+    pub fn pump(&mut self) {
+        self.event_loop.dispatch(Duration::from_millis(1), &mut self.state).expect("server dispatch");
+        self.state.refresh();
+    }
+
+    /// A bounded roundtrip that pumps both endpoints on the same thread.
+    pub fn roundtrip(&mut self, client: &mut TestClient) {
+        let target = client.data.syncs + 1;
+        client.connection.display().sync(&client.queue.handle(), ());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while client.data.syncs < target {
+            client.connection.flush().expect("client flush");
+            self.pump();
+            if let Some(read) = client.connection.prepare_read() {
+                match read.read() {
+                    Ok(_) => {}
+                    Err(WaylandError::Io(err)) if err.kind() == io::ErrorKind::WouldBlock => {}
+                    Err(err) => panic!("client read: {err}"),
+                }
+            }
+            client.queue.dispatch_pending(&mut client.data).expect("client dispatch");
+            assert!(Instant::now() < deadline, "protocol fixture roundtrip timed out");
+        }
+    }
+
+    pub fn surface(&self, client: &TestClient, surface: &WlSurface) -> ServerSurface {
+        client.server_client.object_from_protocol_id(&self.state.display_handle, surface.id().protocol_id())
+            .expect("server surface")
+    }
+
+    pub fn buffer(&self, client: &TestClient, width: i32, height: i32) -> WlBuffer {
+        let path = self.directory.join(format!("buffer-{}", NEXT_ID.fetch_add(1, Ordering::Relaxed)));
+        let mut file = File::options().create_new(true).read(true).write(true).open(&path).expect("shm file");
+        fs::remove_file(path).expect("unlink shm backing");
+        let size = width * height * 4;
+        file.write_all(&vec![255; size as usize]).expect("shm contents");
+        let qh = client.queue.handle();
+        let pool = client.data.shm.as_ref().expect("wl_shm").create_pool(file.as_fd(), size, &qh, ());
+        let buffer = pool.create_buffer(0, width, height, width * 4, wl_shm::Format::Argb8888, &qh, ());
+        pool.destroy();
+        buffer
+    }
+
+    pub fn window(&mut self, client: &mut TestClient, width: i32, height: i32) -> TestWindow {
+        let qh = client.queue.handle();
+        let surface = client.data.compositor.as_ref().expect("wl_compositor").create_surface(&qh, ());
+        let xdg = client.data.wm_base.as_ref().expect("xdg_wm_base").get_xdg_surface(&surface, &qh, ());
+        let toplevel = xdg.get_toplevel(&qh, ());
+        surface.commit();
+        self.roundtrip(client);
+        xdg.ack_configure(client.latest_configure(&xdg));
+        let buffer = self.buffer(client, width, height);
+        xdg.set_window_geometry(0, 0, width, height);
+        surface.attach(Some(&buffer), 0, 0);
+        surface.damage_buffer(0, 0, width, height);
+        surface.commit();
+        self.roundtrip(client);
+        let server_surface = self.surface(client, &surface);
+        let window = self.state.window_for_surface(&server_surface).expect("mapped window");
+        TestWindow { surface, xdg, toplevel, server_surface, window, buffer }
+    }
+
+    pub fn pointer_motion(&mut self, location: Point<f64, Logical>) {
+        let pointer = self.state.seat.get_pointer().expect("pointer");
+        pointer.motion(&mut self.state, None, &MotionEvent {
+            location, serial: SERIAL_COUNTER.next_serial(), time: 1,
+        });
+        pointer.frame(&mut self.state);
+    }
+
+    pub fn pointer_press(&mut self, surface: &ServerSurface, button: u32) -> Serial {
+        let pointer = self.state.seat.get_pointer().expect("pointer");
+        pointer.motion(&mut self.state, Some((surface.clone(), (0.0, 0.0).into())), &MotionEvent {
+            location: (100.0, 100.0).into(), serial: SERIAL_COUNTER.next_serial(), time: 1,
+        });
+        let serial = SERIAL_COUNTER.next_serial();
+        pointer.button(&mut self.state, &ButtonEvent { button, state: ButtonState::Pressed, serial, time: 1 });
+        pointer.frame(&mut self.state);
+        serial
+    }
+
+    pub fn pointer_release(&mut self, button: u32) {
+        let pointer = self.state.seat.get_pointer().expect("pointer");
+        pointer.button(&mut self.state, &ButtonEvent {
+            button, state: ButtonState::Released, serial: SERIAL_COUNTER.next_serial(), time: 2,
+        });
+        pointer.frame(&mut self.state);
+    }
+}
+
+impl Drop for TestServer {
+    fn drop(&mut self) {
+        // All paths belong to this fixture. Unix sockets remain valid until the
+        // event loop closes them even if their names have already been removed.
+        let _ = fs::remove_dir_all(&self.directory);
+    }
+}
+
+pub(crate) struct TestWindow {
+    pub surface: WlSurface,
+    pub xdg: XdgSurface,
+    pub toplevel: XdgToplevel,
+    pub server_surface: ServerSurface,
+    pub window: Window,
+    pub buffer: WlBuffer,
+}
+
+pub(crate) struct TestClient {
+    pub connection: Connection,
+    pub queue: EventQueue<TestClientState>,
+    pub data: TestClientState,
+    pub server_client: ServerClient,
+}
+
+impl TestClient {
+    pub fn latest_configure(&self, surface: &XdgSurface) -> u32 {
+        self.data.configures.iter().rev().find(|(candidate, _)| candidate == surface)
+            .map(|(_, serial)| *serial).expect("xdg configure")
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct TestClientState {
+    pub compositor: Option<WlCompositor>,
+    pub subcompositor: Option<WlSubcompositor>,
+    pub shm: Option<WlShm>,
+    pub wm_base: Option<XdgWmBase>,
+    pub seat: Option<WlSeat>,
+    pub pointer: Option<WlPointer>,
+    pub keyboard: Option<WlKeyboard>,
+    pub touch: Option<WlTouch>,
+    pub touch_events: Vec<wl_touch::Event>,
+    pub layer_shell: Option<ZwlrLayerShellV1>,
+    pub layer_configures: Vec<(ZwlrLayerSurfaceV1, u32, u32, u32)>,
+    pub output: Option<WlOutput>,
+    pub lock_manager: Option<ExtSessionLockManagerV1>,
+    pub locked: bool,
+    pub lock_configures: Vec<(ExtSessionLockSurfaceV1, u32, u32, u32)>,
+    pub keyboard_repeat: Option<(i32, i32)>,
+    pub keymap_events: usize,
+    pub activation: Option<XdgActivationV1>,
+    pub activation_tokens: Vec<String>,
+    pub keyboard_keys: Vec<(u32, u32, WEnum<wl_keyboard::KeyState>)>,
+    pub pointer_buttons: Vec<(u32, u32, WEnum<wl_pointer::ButtonState>)>,
+    pub pointer_events: Vec<wl_pointer::Event>,
+    pub keyboard_focus: Option<WlSurface>,
+    pub keyboard_enter_serial: Option<u32>,
+    pub configures: Vec<(XdgSurface, u32)>,
+    syncs: usize,
+}
+
+impl Dispatch<WlRegistry, ()> for TestClientState {
+    fn event(state: &mut Self, registry: &WlRegistry, event: wl_registry::Event, _: &(), _: &Connection, qh: &QueueHandle<Self>) {
+        if let wl_registry::Event::Global { name, interface, version } = event {
+            match interface.as_str() {
+                "wl_compositor" => state.compositor = Some(registry.bind(name, version.min(6), qh, ())),
+                "wl_subcompositor" => state.subcompositor = Some(registry.bind(name, 1, qh, ())),
+                "wl_shm" => state.shm = Some(registry.bind(name, 1, qh, ())),
+                "wl_seat" => state.seat = Some(registry.bind(name, version.min(7), qh, ())),
+                "xdg_wm_base" => state.wm_base = Some(registry.bind(name, version.min(5), qh, ())),
+                "xdg_activation_v1" => state.activation = Some(registry.bind(name, 1, qh, ())),
+                "zwlr_layer_shell_v1" => state.layer_shell = Some(registry.bind(name, version.min(4), qh, ())),
+                "wl_output" => state.output = Some(registry.bind(name, version.min(4), qh, ())),
+                "ext_session_lock_manager_v1" => state.lock_manager = Some(registry.bind(name, 1, qh, ())),
+                _ => {}
+            }
+        }
+    }
+}
+
+impl Dispatch<WlSeat, ()> for TestClientState {
+    fn event(state: &mut Self, seat: &WlSeat, event: wl_seat::Event, _: &(), _: &Connection, qh: &QueueHandle<Self>) {
+        if let wl_seat::Event::Capabilities { capabilities: WEnum::Value(caps) } = event {
+            if caps.contains(wl_seat::Capability::Pointer) && state.pointer.is_none() {
+                state.pointer = Some(seat.get_pointer(qh, ()));
+            }
+            if caps.contains(wl_seat::Capability::Keyboard) && state.keyboard.is_none() {
+                state.keyboard = Some(seat.get_keyboard(qh, ()));
+            }
+            if caps.contains(wl_seat::Capability::Touch) && state.touch.is_none() {
+                state.touch = Some(seat.get_touch(qh, ()));
+            }
+        }
+    }
+}
+
+impl Dispatch<WlPointer, ()> for TestClientState {
+    fn event(state: &mut Self, _: &WlPointer, event: wl_pointer::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        if let wl_pointer::Event::Button { serial, button, state: button_state, .. } = &event {
+            state.pointer_buttons.push((*serial, *button, *button_state));
+        }
+        state.pointer_events.push(event);
+    }
+}
+
+impl Dispatch<WlTouch, ()> for TestClientState {
+    fn event(state: &mut Self, _: &WlTouch, event: wl_touch::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        state.touch_events.push(event);
+    }
+}
+
+impl Dispatch<ZwlrLayerSurfaceV1, ()> for TestClientState {
+    fn event(state: &mut Self, layer: &ZwlrLayerSurfaceV1, event: zwlr_layer_surface_v1::Event,
+             _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        if let zwlr_layer_surface_v1::Event::Configure { serial, width, height } = event {
+            state.layer_configures.push((layer.clone(), serial, width, height));
+        }
+    }
+}
+
+impl Dispatch<ExtSessionLockV1, ()> for TestClientState {
+    fn event(state: &mut Self, _: &ExtSessionLockV1, event: ext_session_lock_v1::Event,
+             _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        if let ext_session_lock_v1::Event::Locked = event {
+            state.locked = true;
+        }
+    }
+}
+
+impl Dispatch<ExtSessionLockSurfaceV1, ()> for TestClientState {
+    fn event(state: &mut Self, surface: &ExtSessionLockSurfaceV1, event: ext_session_lock_surface_v1::Event,
+             _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        if let ext_session_lock_surface_v1::Event::Configure { serial, width, height } = event {
+            state.lock_configures.push((surface.clone(), serial, width, height));
+        }
+    }
+}
+
+impl Dispatch<WlKeyboard, ()> for TestClientState {
+    fn event(state: &mut Self, _: &WlKeyboard, event: wl_keyboard::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        match event {
+            wl_keyboard::Event::RepeatInfo { rate, delay } => state.keyboard_repeat = Some((rate, delay)),
+            wl_keyboard::Event::Keymap { .. } => state.keymap_events += 1,
+            wl_keyboard::Event::Enter { serial, surface, .. } => {
+                state.keyboard_focus = Some(surface);
+                state.keyboard_enter_serial = Some(serial);
+            }
+            wl_keyboard::Event::Leave { .. } => state.keyboard_focus = None,
+            wl_keyboard::Event::Key { serial, key, state: key_state, .. } => {
+                state.keyboard_keys.push((serial, key, key_state));
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<WlCallback, ()> for TestClientState {
+    fn event(state: &mut Self, _: &WlCallback, _: wl_callback::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        state.syncs += 1;
+    }
+}
+
+impl Dispatch<XdgWmBase, ()> for TestClientState {
+    fn event(_: &mut Self, base: &XdgWmBase, event: xdg_wm_base::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        if let xdg_wm_base::Event::Ping { serial } = event { base.pong(serial); }
+    }
+}
+
+impl Dispatch<XdgSurface, ()> for TestClientState {
+    fn event(state: &mut Self, surface: &XdgSurface, event: xdg_surface::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        if let xdg_surface::Event::Configure { serial } = event { state.configures.push((surface.clone(), serial)); }
+    }
+}
+
+delegate_noop!(TestClientState: ignore WlCompositor);
+delegate_noop!(TestClientState: ignore WlSubcompositor);
+delegate_noop!(TestClientState: ignore WlSubsurface);
+delegate_noop!(TestClientState: ignore WlShm);
+delegate_noop!(TestClientState: ignore WlShmPool);
+delegate_noop!(TestClientState: ignore WlBuffer);
+delegate_noop!(TestClientState: ignore WlSurface);
+delegate_noop!(TestClientState: ignore XdgToplevel);
+delegate_noop!(TestClientState: ignore XdgActivationV1);
+delegate_noop!(TestClientState: ignore ZwlrLayerShellV1);
+delegate_noop!(TestClientState: ignore WlOutput);
+delegate_noop!(TestClientState: ignore ExtSessionLockManagerV1);
+
+impl Dispatch<XdgActivationTokenV1, ()> for TestClientState {
+    fn event(state: &mut Self, _: &XdgActivationTokenV1, event: xdg_activation_token_v1::Event,
+             _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        if let xdg_activation_token_v1::Event::Done { token } = event {
+            state.activation_tokens.push(token);
+        }
+    }
+}

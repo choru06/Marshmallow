@@ -1,4 +1,5 @@
 .pragma library
+.import "LauncherLogic.js" as Launcher
 
 // Pure helpers for TasksWidget: the completion summary, the empty-list copy
 // and the keyboard commands of a task row. No QML objects are read here.
@@ -70,10 +71,15 @@ function searchTasks(items, query) {
     const list = Array.isArray(items) ? items : [];
     const terms = searchTerms(query);
     if (!terms.length) return list;
+    // Reuse the launcher’s Hangul decomposition. Two or more consonants
+    // are required for fuzzy matching; a lone consonant remains literal.
+    const initials = terms.map(term => term.length >= 2 && Launcher.isInitialsQuery(term));
     return list.filter(item => {
         if (!item || typeof item.text !== "string") return false;
         const text = item.text.normalize("NFKC").toLocaleLowerCase();
-        return terms.every(term => text.includes(term));
+        // Compute the initials only when this query needs them.
+        const leading = initials.some(Boolean) ? Launcher.initials(text) : "";
+        return terms.every((term, i) => text.includes(term) || (initials[i] && leading.includes(term)));
     });
 }
 

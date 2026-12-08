@@ -8,7 +8,8 @@
 // Handler wiring follows Smithay's anvil `state.rs` (MIT); see PROVENANCE.md.
 
 mod compositor;
-mod layer;
+mod activation;
+pub(crate) mod layer;
 mod lock;
 mod xdg;
 
@@ -196,6 +197,12 @@ impl KeyboardShortcutsInhibitHandler for State {
         // Remote desktop and VM viewers ask for this; quitting the compositor
         // stays possible because `Quit` ignores inhibitors.
         inhibitor.activate();
+        self.needs_redraw |= self.config.drag_snap_zones && self.drag_snap.is_some();
+    }
+
+    fn inhibitor_destroyed(&mut self, _inhibitor: KeyboardShortcutsInhibitor) {
+        // Custom zone selection can resume without another pointer or key event.
+        self.needs_redraw |= self.config.drag_snap_zones && self.drag_snap.is_some();
     }
 }
 delegate_keyboard_shortcuts_inhibit!(State);

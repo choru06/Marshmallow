@@ -2,6 +2,7 @@
 //! Marshmallow compositor, stage 0: a Smithay-based floating Wayland
 //! compositor that runs nested (winit) or headless.
 
+mod activation;
 mod backend;
 mod cli;
 mod config;
@@ -9,11 +10,16 @@ mod grabs;
 mod handlers;
 mod input;
 mod render;
+mod reload;
 mod shell;
 mod spawn;
 mod state;
+mod touch;
 mod wm;
 mod zone_profile;
+
+#[cfg(test)]
+mod test_support;
 
 use std::{io::IsTerminal, process::ExitCode, time::Duration};
 
@@ -71,21 +77,22 @@ fn main() -> ExitCode {
 
 fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     let config_path = options.config.clone().or_else(config::default_path);
-    let (mut config, main_valid) = match &config_path {
-        Some(path) => match config::load(path) {
-            Ok(config) => (config, true),
-            Err(err) => {
-                warn!(path = %path.display(), %err, "using default config");
-                (config::Config::default(), false)
-            }
-        },
-        None => (config::Config::default(), false),
+    // Explicit --config sessions stay isolated from editor profiles.
+    let zone_profile_path = config_path.as_deref()
+        .filter(|_| options.config.is_none())
+        .and_then(|path| path.parent()?.parent())
+        .map(|base| base.join("marshmallow-snap-zones.toml"));
+    let mut zone_monitor = None;
+    let config = match &config_path {
+        Some(path) => config::load(path).map(|mut loaded| {
+            zone_monitor = zone_profile::Monitor::initialize(zone_profile_path.as_deref(), &mut loaded);
+            loaded
+        }).unwrap_or_else(|err| {
+            warn!(path = %path.display(), %err, "using default config");
+            config::Config::default()
+        }),
+        None => config::Config::default(),
     };
-    let zone_monitor = zone_profile::Monitor::initialize(
-        config_path.as_deref().filter(|_| main_valid),
-        options.config.is_some(),
-        &mut config,
-    );
 
     let mut event_loop: EventLoop<'static, State> = EventLoop::try_new()?;
     let handle = event_loop.handle();
@@ -113,6 +120,8 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
         config,
         socket: options.socket.clone(),
     })?;
+    state.config_path = config_path;
+    state.zone_profile_path = zone_profile_path;
     state.zone_profile_monitor = zone_monitor;
 
     match winit_events {

@@ -10,8 +10,9 @@ TabButton {
     implicitWidth: Math.max(theme.target, contentItem.implicitWidth + leftPadding + rightPadding)
     padding: 8
     Layout.minimumWidth: theme.target
-    Layout.minimumHeight: theme.target
+    Layout.minimumHeight: implicitHeight
     focusPolicy: Qt.StrongFocus
+    hoverEnabled: true
     Keys.onPressed: event => Activation.activate(control, event)
     Keys.onReleased: event => Activation.release(event)
     font.pixelSize: theme.body
