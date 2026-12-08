@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 from apps.native.task_launcher import desktop_entry, manage_entry, data_home, DESKTOP_ID, PHOTO_DESKTOP_ID
 from apps.native.photos_launcher import desktop_entry as photo_entry
 
@@ -91,3 +92,28 @@ class LauncherTests(unittest.TestCase):
         with self.assertRaises(OSError):
             manage_entry(self.data, self.entry, 'register')
         self.assertFalse((target/DESKTOP_ID).exists())
+
+    def test_publishes_open_inode_and_preserves_replaced_stage(self):
+        original_link = os.link
+        replacement = b'other writer'
+        saved = self.data / 'saved-original'
+        stage_path = []
+        def race(source, destination, **kwargs):
+            stages = list(self.path.parent.glob('.mallow-task-*'))
+            self.assertEqual(len(stages), 1)
+            stages[0].rename(saved)
+            stages[0].write_bytes(replacement)
+            stage_path.append(stages[0])
+            return original_link(source, destination, **kwargs)
+        with patch('apps.native.task_launcher.os.link', side_effect=race):
+            self.assertEqual(manage_entry(self.data, self.entry, 'register'), 'registered')
+        self.assertEqual(self.path.read_bytes(), self.entry)
+        self.assertEqual(saved.read_bytes(), self.entry)
+        self.assertEqual(stage_path[0].read_bytes(), replacement)
+
+    def test_failed_publication_cleans_own_stage(self):
+        with patch('apps.native.task_launcher.os.link', side_effect=OSError('publication failed')):
+            with self.assertRaises(OSError):
+                manage_entry(self.data, self.entry, 'register')
+        self.assertFalse(self.path.exists())
+        self.assertEqual(list(self.path.parent.iterdir()), [])

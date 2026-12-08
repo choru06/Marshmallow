@@ -8,6 +8,7 @@ from .app_catalog import APPS, CATALOG
 from .app_runtime import require_app_runtime
 from .task_launcher import safe_path, data_home, manage_entry, desktop_entry as task_entry
 from .photos_launcher import desktop_entry as photo_entry
+from .native_package import managed_entry
 
 
 def desktop_entry(app_id, repo, python):
@@ -37,8 +38,16 @@ def manage_apps(data, repo, python, app_ids, action):
                     or not os.access(python, os.X_OK)
                     or not (Path(repo) / 'apps/native/qml' / app.qml).is_file()):
                 raise ValueError('native app or interpreter missing')
-            results[app_id] = manage_entry(data, desktop_entry(app_id, repo, python), action,
-                                           desktop_id=app.desktop_id)
+            result = manage_entry(data, desktop_entry(app_id, repo, python), action,
+                                  desktop_id=app.desktop_id)
+            # The installer owns its separate task-manager entry. Recognize
+            # exact bytes from this bundle without ever deleting or rewriting it.
+            if (result == 'conflict' and app_id == 'processes'
+                    and Path(repo).parent.name == 'marshmallow-standalone'
+                    and manage_entry(data, managed_entry(repo), 'status',
+                                     desktop_id=app.desktop_id) == 'registered'):
+                result = 'managed'
+            results[app_id] = result
         except (OSError, ValueError) as error:
             results[app_id] = 'error: ' + str(error)
     return results
@@ -80,8 +89,10 @@ def main(argv=None):
     results = manage_apps(data_home(), repo, python, ids, args.action)
     for app_id, result in results.items():
         print(app_id + ': ' + {'registered': '등록됨', 'absent': '등록되지 않음',
-              'conflict': '사용자 파일 또는 다른 설치: 변경하지 않음'}.get(result, result))
-    return int(any(result not in ('registered', 'absent') for result in results.values()))
+              'conflict': '사용자 파일 또는 다른 설치: 변경하지 않음',
+              'managed': '설치 관리자 형식의 등록: 설치 관리자로 제거하세요.'}.get(result, result))
+    accepted = ('registered', 'absent') if args.action == 'remove' else ('registered', 'absent', 'managed')
+    return int(any(result not in accepted for result in results.values()))
 
 
 if __name__ == '__main__':

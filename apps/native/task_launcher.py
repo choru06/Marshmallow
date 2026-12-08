@@ -42,6 +42,10 @@ def _signature(info):
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
+def _inode(info):
+    return info.st_dev, info.st_ino
+
+
 def _inspect(directory, expected, desktop_id=DESKTOP_ID):
     try:
         info = os.stat(desktop_id, dir_fd=directory, follow_symlinks=False)
@@ -82,20 +86,31 @@ def manage_entry(data, expected, action, *, desktop_id=DESKTOP_ID):
             temporary = '.mallow-task-' + uuid.uuid4().hex
             fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
                          0o600, dir_fd=directory)
-            try:
-                with os.fdopen(fd, 'wb') as stream:
+            with os.fdopen(fd, 'wb') as stream:
+                identity = _inode(os.fstat(stream.fileno()))
+                try:
                     stream.write(expected)
                     stream.flush()
                     os.fchmod(stream.fileno(), 0o644)
                     os.fsync(stream.fileno())
-                try:
-                    os.link(temporary, desktop_id, src_dir_fd=directory, dst_dir_fd=directory, follow_symlinks=False)
-                except FileExistsError:
-                    return _inspect(directory, expected, desktop_id)[0]
-                os.fsync(directory)
-                return 'registered'
-            finally:
-                os.unlink(temporary, dir_fd=directory)
+                    # Publish the verified open inode, never a replaced temporary
+                    # pathname. Linux linkat follows this procfd symlink only.
+                    try:
+                        os.link(f'/proc/self/fd/{stream.fileno()}', desktop_id,
+                                dst_dir_fd=directory, follow_symlinks=True)
+                    except FileExistsError:
+                        return _inspect(directory, expected, desktop_id)[0]
+                    os.fsync(directory)
+                    return 'registered'
+                finally:
+                    try:
+                        staged = os.stat(temporary, dir_fd=directory, follow_symlinks=False)
+                    except FileNotFoundError:
+                        pass
+                    else:
+                        if _inode(staged) == identity and stat.S_ISREG(staged.st_mode):
+                            os.unlink(temporary, dir_fd=directory)
+                            os.fsync(directory)
         if action == 'remove' and state == 'registered':
             if _signature(os.stat(desktop_id, dir_fd=directory, follow_symlinks=False)) != signature:
                 return 'conflict'

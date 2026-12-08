@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from apps.native.app_catalog import APPS, CATALOG, DESKTOP_IDS, smoke_options
 from apps.native.launcher import desktop_entry, manage_apps
-from apps.native.native_package import REQUIRED
+from apps.native.native_package import REQUIRED, managed_entry
 from apps.native.task_launcher import desktop_entry as task_entry
 from apps.native.photos_launcher import desktop_entry as photo_entry
 
@@ -84,3 +84,24 @@ class CatalogTests(unittest.TestCase):
                                 capture_output=True, text=True, timeout=10)
         self.assertEqual(denied.returncode, 2, denied.stderr)
         self.assertIn('사용자 파일', denied.stderr)
+
+    def test_installer_entry_recognized_without_mutation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bundle = root/'marshmallow-standalone/1.0'
+            qml = bundle/'apps/native/qml'
+            qml.mkdir(parents=True)
+            (qml/'Processes.qml').touch()
+            interpreter = root/'python'
+            interpreter.touch(mode=0o700)
+            data = root/'data'
+            entry = data/'applications'/CATALOG['processes'].desktop_id
+            entry.parent.mkdir(parents=True)
+            raw = managed_entry(bundle)
+            entry.write_bytes(raw)
+            for action in ('status', 'register', 'remove'):
+                self.assertEqual(manage_apps(data, bundle, interpreter, ['processes'], action),
+                                 {'processes': 'managed'})
+                self.assertEqual(entry.read_bytes(), raw)
+            self.assertEqual(manage_apps(data, root/'other', interpreter, ['processes'], 'status'),
+                             {'processes': 'conflict'})
