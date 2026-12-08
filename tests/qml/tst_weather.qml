@@ -269,6 +269,7 @@ Item {
             config.applyOptions(config.normalized({weatherEnabled: true, weatherLocationName: "부산",
                 weatherLatitude: 35.18, weatherLongitude: 129.07, animationsEnabled: false}));
             compare(glyph.text, "");
+            verify(!retry.visible, "a new location does not inherit a retry button");
         }
         function test_failed_refresh_keeps_old_data_and_marks_it_stale() {
             selectSaved();

@@ -252,6 +252,17 @@ ColumnLayout {
                 if (widget.weather.loading && widget.weather.error !== "") retryButton.retrying = true;
                 else if (!widget.weather.loading && retryButton.retrying) retrySettle.restart();
             }
+            // A retry belongs to its location, not the next city's request.
+            function onLocationKeyChanged() {
+                retrySettle.stop();
+                retryButton.retrying = false;
+            }
+            function onEnabledChanged() {
+                if (!widget.weather.enabled) {
+                    retrySettle.stop();
+                    retryButton.retrying = false;
+                }
+            }
         }
         Timer {
             id: retrySettle
