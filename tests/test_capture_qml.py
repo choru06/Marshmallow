@@ -97,6 +97,7 @@ QtObject {
         self.objects = []
         self.state = self.create("CaptureState.qml")
         self.state.setProperty("available", True)
+        self.state.setProperty("outputScreens", self.engine.evaluate('[{name:"DP-1"},{name:"DP-2"}]'))
         self.worker = self.state.findChild(QObject, "captureWorker")
         self.opener = self.state.findChild(QObject, "captureOpener")
         self.results = []

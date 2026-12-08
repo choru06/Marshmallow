@@ -321,6 +321,7 @@ ShellRoot {
         standaloneMode: root.standaloneMode && Quickshell.env("MARSHMALLOW_COMPOSITOR") !== "kwin"
         portalMode: root.standaloneMode && Quickshell.env("MARSHMALLOW_CAPTURE_BACKEND") === "portal"
         outputName: root.activeOutput
+        outputScreens: Array.from(Quickshell.screens)
     }
     RecordingState {
         id: sharedRecording

@@ -10,7 +10,10 @@ Item {
     id: root
     width: 200
     height: 200
-    Shell.CaptureState { id: capture; available: true }
+    QtObject { id: oldScreen; property string name: "DP-1" }
+    QtObject { id: newScreen; property string name: "DP-1" }
+    QtObject { id: otherScreen; property string name: "DP-2" }
+    Shell.CaptureState { id: capture; available: true; outputScreens: [oldScreen, otherScreen] }
     component Output: QtObject {
         id: output
         property string page: ""
@@ -61,6 +64,8 @@ Item {
             first.hides = 0;
             second.hides = 0;
             capture.errorMessage = "";
+            capture.standaloneMode = false;
+            capture.outputScreens = [oldScreen, otherScreen];
             completed.clear();
         }
         function test_forget_undo_is_shared_single_use_and_invalidated_by_new_history() {
@@ -139,6 +144,25 @@ Item {
             job.exited(143, 0);
             tryCompare(capture, "phase", "idle");
             verify(capture.errorMessage.indexOf("시간이 초과") >= 0, capture.errorMessage);
+        }
+        function test_current_output_replacement_retires_pending_capture() {
+            capture.standaloneMode = true;
+            for (const delay of [0,3]) {
+                capture.outputScreens = [oldScreen, otherScreen];
+                verify(capture.startForOutput("current",delay,false,"DP-1"));
+                capture.outputScreens = [newScreen, otherScreen];
+                compare(capture.phase,"idle");
+                verify(!worker().running);
+                capture.outputScreens = [oldScreen, otherScreen];
+                verify(!capture.canRetry("current",delay,false,"DP-1"));
+            }
+        }
+        function test_unrelated_output_change_does_not_retarget_capture() {
+            capture.standaloneMode = true;
+            verify(capture.startForOutput("current",3,false,"DP-1"));
+            capture.outputScreens = [oldScreen];
+            compare(capture.phase,"waiting");
+            verify(capture.cancel());
         }
         function test_both_outputs_register_and_hide_before_capture() {
             compare(capture.surfaces.length, 2);

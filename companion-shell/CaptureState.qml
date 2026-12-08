@@ -53,6 +53,12 @@ Scope {
     // Retry belongs to the shared request, not to a transient panel instance.
     property var activeRequest: null
     property var failedRequest: null
+    // Current-output capture owns the live screen object, not its reusable name.
+    property var outputScreens: []
+    property var activeScreen: null
+    property var failedScreen: null
+    onFailedRequestChanged: if (!failedRequest) failedScreen = null
+    onOutputScreensChanged: checkOutputIdentity()
     property bool opening: false
     readonly property bool copyingImage: opening && opener.copyImage
     readonly property bool editingImage: opening && opener.editSource !== null
@@ -111,6 +117,26 @@ Scope {
         else if (!settle.running) settle.start();
     }
 
+    function currentScreen(name) {
+        if (typeof name !== "string" || !name) return null;
+        const matches = outputScreens.filter(screen => screen && screen.name === name);
+        return matches.length === 1 ? matches[0] : null;
+    }
+    function requestScreenCurrent(request, screen) {
+        return !request || !request.standalone || request.mode !== "current"
+            || (!!screen && currentScreen(request.output) === screen);
+    }
+    function checkOutputIdentity() {
+        if (failedRequest && !requestScreenCurrent(failedRequest, failedScreen))
+            failedScreen = null;
+        if ((phase === "waiting" || phase === "settling") && !requestScreenCurrent(activeRequest, activeScreen)) {
+            activeScreen = null;
+            rejectPendingCapture("output-changed", "캡처할 화면 연결이 바뀌었습니다. 화면을 다시 선택하세요.");
+            return false;
+        }
+        return true;
+    }
+
     function start(selectedMode, seconds, pointer) {
         return startForOutput(selectedMode, seconds, pointer, outputName);
     }
@@ -119,7 +145,8 @@ Scope {
         return !!failed && !busy && !opening && !opener.running && available && sessionAllowed && errorMessage !== ""
             && failed.standalone === standaloneMode && failed.portal === portalMode
             && failed.mode === selectedMode && failed.delay === seconds && failed.pointer === pointer
-            && (failed.mode !== "current" || !failed.standalone || failed.output === selectedOutput);
+            && (failed.mode !== "current" || !failed.standalone || failed.output === selectedOutput)
+            && requestScreenCurrent(failed, failedScreen);
     }
     function retryFailed(selectedMode, seconds, pointer, selectedOutput) {
         if (!canRetry(selectedMode, seconds, pointer, selectedOutput)) return false;
@@ -147,6 +174,11 @@ Scope {
             errorMessage = "캡처할 화면을 확인할 수 없습니다.";
             return false;
         }
+        const screen = standaloneMode && selectedMode === "current" ? currentScreen(selectedOutput) : null;
+        if (standaloneMode && selectedMode === "current" && !screen) {
+            errorMessage = "캡처할 화면 연결을 확인할 수 없습니다.";
+            return false;
+        }
         // Another output's window arrangement or notification hand-off must not
         // be interrupted by hiding its page. Refuse before touching any screen.
         if (operationBlocked()) {
@@ -158,6 +190,7 @@ Scope {
         captureOutput = standaloneMode && selectedMode === "current" ? selectedOutput : "";
         delaySeconds = seconds;
         includePointer = pointer;
+        activeScreen = screen;
         activeRequest = {mode: selectedMode, delay: seconds, pointer: pointer, output: captureOutput,
             standalone: standaloneMode, portal: portalMode};
         errorMessage = "";
@@ -195,6 +228,7 @@ Scope {
     }
     function checkPendingCapture(now, maxLate) {
         if (phase !== "waiting" && phase !== "settling") return false;
+        if (!checkOutputIdentity()) return false;
         if (!sessionAllowed) {
             revokeCapture();
             return false;
@@ -324,7 +358,9 @@ Scope {
             statusText = "";
             errorMessage = result.message || "캡처하지 못했습니다. 다시 시도하세요.";
         }
+        failedScreen = !result.ok && result.cancelled !== true && requestScreenCurrent(activeRequest, activeScreen) ? activeScreen : null;
         failedRequest = !result.ok && result.cancelled !== true ? activeRequest : null;
+        activeScreen = null;
         activeRequest = null;
         phase = "idle";
         completed(result);
