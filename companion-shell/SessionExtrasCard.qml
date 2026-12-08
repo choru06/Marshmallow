@@ -15,6 +15,7 @@ Group {
     property string artwork: ""
     property var stateModel: null
     property bool pinnedOnly: false
+    property bool literalSearch: false
     // Independent of responsive button columns; this changes list density.
     property bool compactHistory: false
     property string actionsValue: ""
@@ -97,12 +98,12 @@ Group {
     readonly property bool compact: width < 360 || theme.typeScale.control > 18
     // Rebuild only when the history snapshot changes, not for each keystroke.
     // Do not retain normalized clipboard text while hidden, idle or stopped.
-    readonly property bool searchActive: filter.text.trim() !== ""
-    readonly property var searchIndex: extras.recording && visible && searchActive
+    readonly property bool searchActive: literalSearch ? filter.text !== "" : filter.text.trim() !== ""
+    readonly property var searchIndex: extras.recording && visible && searchActive && !literalSearch
         ? Logic.indexHistory(extras.clipboardHistory) : null
     readonly property var visibleHistory: !extras.recording ? []
         : searchIndex ? Logic.filterIndexedHistory(searchIndex, filter.text, pinnedOnly)
-            : Logic.filterHistory(extras.clipboardHistory, filter.text, pinnedOnly)
+            : Logic.filterHistory(extras.clipboardHistory, filter.text, pinnedOnly, literalSearch)
     // A JS array model recreates every delegate on history/filter changes.
     // Keep the existing record buttons alive for surviving clipboard values.
     ListModel { id: recordModel }
@@ -136,6 +137,7 @@ Group {
     function resetFilter() {
         filter.clear();
         pinnedOnly = false;
+        literalSearch = false;
     }
     Connections {
         target: card.extras
@@ -231,8 +233,9 @@ Group {
                 Layout.fillWidth: true
                 Layout.minimumWidth: 48
                 Layout.minimumHeight: 48
-                placeholderText: "기록 검색"
+                placeholderText: card.literalSearch ? "원문 검색" : "기록 검색"
                 label: "클립보드 기록 검색"
+                Accessible.description: card.literalSearch ? "대소문자와 공백까지 원문 그대로 일치" : "모든 단어 포함, 대소문자 구분 없음"
                 maximumLength: 128
                 onVisibleChanged: if (!visible) card.resetFilter()
                 Keys.onDownPressed: event => {
@@ -241,7 +244,7 @@ Group {
                 }
                 Keys.onEscapePressed: event => {
                     if (inputMethodComposing) { event.accepted = false; return; }
-                    if (!text.length && !card.pinnedOnly) { event.accepted = false; return; }
+                    if (!text.length && !card.pinnedOnly && !card.literalSearch) { event.accepted = false; return; }
                     card.resetFilter();
                     event.accepted = true;
                 }
@@ -256,17 +259,38 @@ Group {
                 onClicked: { filter.clear(); filter.forceActiveFocus(Qt.OtherFocusReason); }
             }
         }
-        TouchButton {
-            objectName: "clipboardPinnedOnly"
-            visible: card.extras.recording
-            theme: card.theme
+        GridLayout {
             Layout.fillWidth: true
-            text: card.pinnedOnly ? "전체 기록 보기" : "고정한 기록만"
-            accent: card.pinnedOnly
-            Accessible.role: Accessible.CheckBox
-            Accessible.checkable: true
-            Accessible.checked: card.pinnedOnly
-            onClicked: card.pinnedOnly = !card.pinnedOnly
+            visible: card.extras.recording
+            columns: card.compact ? 1 : 2
+            columnSpacing: 4
+            rowSpacing: 4
+            TouchButton {
+                objectName: "clipboardPinnedOnly"
+                visible: card.extras.recording
+                theme: card.theme
+                Layout.fillWidth: true
+                Layout.preferredWidth: 1
+                text: card.pinnedOnly ? "전체 기록 보기" : "고정한 기록만"
+                accent: card.pinnedOnly
+                Accessible.role: Accessible.CheckBox
+                Accessible.checkable: true
+                Accessible.checked: card.pinnedOnly
+                onClicked: card.pinnedOnly = !card.pinnedOnly
+            }
+            TouchButton {
+                objectName: "clipboardLiteralSearch"
+                theme: card.theme
+                Layout.fillWidth: true
+                Layout.preferredWidth: 1
+                text: "원문 일치"
+                label: "원문 그대로 검색, 대소문자와 공백 구분"
+                accent: card.literalSearch
+                Accessible.role: Accessible.CheckBox
+                Accessible.checkable: true
+                Accessible.checked: card.literalSearch
+                onClicked: card.literalSearch = !card.literalSearch
+            }
         }
         Templates.InlineConfirmBar {
             id: clearBar
@@ -336,14 +360,14 @@ Group {
             wrapMode: Text.Wrap
             visible: card.extras.recordingReady && card.visibleHistory.length === 0
             text: card.extras.history.length === 0 ? "복사한 텍스트가 여기에 표시됩니다."
-                : card.pinnedOnly && !filter.text.trim() ? "고정한 기록이 없습니다." : "일치하는 기록이 없습니다."
+                : card.pinnedOnly && !card.searchActive ? "고정한 기록이 없습니다." : "일치하는 기록이 없습니다."
         }
         TouchButton {
             objectName: "clipboardResetFilter"
             theme: card.theme
             Layout.fillWidth: true
             visible: card.extras.recordingReady && card.visibleHistory.length === 0
-                && (filter.text.length > 0 || card.pinnedOnly)
+                && (filter.text.length > 0 || card.pinnedOnly || card.literalSearch)
             text: "전체 기록 보기"
             onClicked: { card.resetFilter(); filter.forceActiveFocus(Qt.OtherFocusReason); }
         }
