@@ -12,8 +12,9 @@ function historyNewestFirst(notes, order) {
 
 function expiredHistory(notes, popups, limit, criticalUrgency, order) {
     // Resident and critical notifications, and anything still visible, keep their lifetime.
+    const visible = popups.length >= 8 ? new Set(popups) : null;
     const ordinary = notes.filter(note => !note.transient && !note.resident
-        && note.urgency !== criticalUrgency && !popups.includes(note));
+        && note.urgency !== criticalUrgency && !(visible ? visible.has(note) : popups.includes(note)));
     const excess = Math.max(0, ordinary.length - limit);
     return excess > 0 ? oldestFirst(ordinary, order).slice(0, excess) : [];
 }
@@ -200,7 +201,9 @@ function isUnread(note, order, readOrder) {
         && (!readOrder || readOrder[note.id] !== revision);
 }
 function unreadCount(notes, order, readOrder) {
-    return notes.filter(note => isUnread(note, order, readOrder)).length;
+    let count = 0;
+    notes.forEach(note => { if (isUnread(note, order, readOrder)) ++count; });
+    return count;
 }
 function markRead(notes, order, readOrder, targets) {
     if (!targets.length) return readOrder;

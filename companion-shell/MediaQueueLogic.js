@@ -77,5 +77,10 @@ function selectedPlayer(players, preferred, recent, lastShown) {
         || players.find(p => p.dbusName === lastShown) || players[0] || null;
 }
 function hasNewPlayback(playing, recent, playingAtChoice) {
-    return !!recent && playing.some(p => p !== recent && !playingAtChoice.includes(p));
+    if (!recent) return false;
+    // Fast path for the usual handful of players; index larger snapshots once.
+    if (playingAtChoice.length < 8)
+        return playing.some(p => p !== recent && !playingAtChoice.includes(p));
+    const previous = new Set(playingAtChoice);
+    return playing.some(p => p !== recent && !previous.has(p));
 }

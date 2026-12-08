@@ -148,3 +148,13 @@ test('shortcut search accepts familiar key names and unordered complete chords',
     assert.equal(catalog.filterGroups(custom,'Win+E').length,0);
     assert.equal(catalog.filterGroups(custom,'Control+Win+F')[0].entries[0].id,'files');
 });
+
+test('exact chords and text aliases preserve effective session bindings', () => {
+    const visible = catalog.visibleGroups({standalone:true,profileShortcuts:true,profileKeymap:{apps:'Super+Z'}});
+    const ids = query => Array.from(catalog.filterGroups(visible,query)).flatMap(g => Array.from(g.entries,e=>e.id));
+    assert.ok(ids('Win + Z').includes('apps'));
+    assert.ok(!ids('Super + A').includes('apps'));
+    assert.ok(ids('control f').includes('find'));
+    assert.ok(ids('왼쪽 화살표').includes('move') || ids('왼쪽 화살표').includes('pick'));
+    assert.deepEqual(ids('ctrl+'),[]);
+});

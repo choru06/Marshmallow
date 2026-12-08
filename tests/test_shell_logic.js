@@ -394,3 +394,33 @@ test('all output scenes consume one shell-owned capability monitor', () => {
     assert.match(screen, /capabilityMonitor\.probe\(standaloneMode && page === "controls"\)/);
     assert.match(monitor, /ActionQueue\.capabilities\(state, result, standaloneMode\)/);
 });
+
+test('optional login apps and timer sound workers are constructed on demand', () => {
+    const root = fs.readFileSync(path.join(__dirname,'../companion-shell/shell.qml'),'utf8');
+    const start = root.slice(root.indexOf('    function runStartupApps()'),root.indexOf('\n    Timer {',root.indexOf('    function runStartupApps()')));
+    const warnings = [], calls = [];
+    const state = {startupApps:null, startupAppsComponent:{createObject:owner=>{calls.push(owner); return {start:command=>{calls.push(command);return true;}}}}};
+    const run = new Function('state','root','Quickshell','console','with(state){'+start+'; return runStartupApps;}')(
+        state,state,{shellPath:name=>name},{warn:message=>warnings.push(message)});
+    assert.equal(state.startupApps,null);
+    run();run();
+    assert.equal(calls.filter(value=>value===state).length,1);
+    assert.deepEqual(calls.slice(1),Array(2).fill(['python3','-B','bridge.py','startup-apps-run']));
+    assert.deepEqual(warnings,[]);
+    assert.match(root,/onTriggered: root\.runStartupApps\(\)/);
+    const playStart = root.indexOf('        function play(kind) {');
+    const playEnd = root.indexOf('\n        function cancelIfInvalid()',playStart);
+    const play = root.slice(playStart,playEnd);
+    let created = 0;
+    const earcon = {allowed:false,player:null,playingSerial:'',targetSerial:'42',
+        playerComponent:{createObject:()=>{created++;return {running:false,command:[]};}}};
+    const invoke = new Function('state','timerEarcon','Quickshell','with(state){'+play+';return play;}')(
+        earcon,earcon,{shellPath:name=>name});
+    invoke('timer');assert.equal(created,0);
+    earcon.allowed=true;invoke('unknown');assert.equal(created,0);
+    invoke('timer');assert.equal(created,1);
+    assert.deepEqual(earcon.player.command,['python3','-B','speaker_test.py','42','earcon','timer']);
+    invoke('focus');assert.equal(created,1);
+    earcon.player.running=false;invoke('break');assert.equal(created,1);
+    assert.equal(earcon.player.command.at(-1),'break');
+});

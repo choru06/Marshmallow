@@ -102,19 +102,27 @@ ShellRoot {
         running: !root.standaloneMode
     }
     // One attempt per supervised login, not per output or shell restart.
-    BridgeProcess {
-        id: startupApps
-        timeoutMs: 60000
-        onFinished: result => {
-            if (!result.ok || (result.value && result.value.failed && result.value.failed.length))
-                console.warn("Marshmallow: some startup apps could not be launched; check the startup app settings.")
+    property var startupApps: null
+    Component {
+        id: startupAppsComponent
+        BridgeProcess {
+            timeoutMs: 60000
+            onFinished: result => {
+                if (!result.ok || (result.value && result.value.failed && result.value.failed.length))
+                    console.warn("Marshmallow: some startup apps could not be launched; check the startup app settings.")
+            }
         }
+    }
+    function runStartupApps() {
+        if (!startupApps) startupApps = startupAppsComponent.createObject(root);
+        if (!startupApps || !startupApps.start(["python3", "-B", Quickshell.shellPath("bridge.py"), "startup-apps-run"]))
+            console.warn("Marshmallow: startup app request could not be started.");
     }
     Timer {
         interval: 1500
         running: root.standaloneMode && Quickshell.env("MARSHMALLOW_STARTUP_APPS") === "1"
         repeat: false
-        onTriggered: startupApps.start(["python3", "-B", Quickshell.shellPath("bridge.py"), "startup-apps-run"])
+        onTriggered: root.runStartupApps()
     }
     BlurMonitor { id: blurMonitor; wanted: palette.usesBackdropBlur }
     QtObject { id: focusHold; property int count: 0 }
@@ -132,7 +140,9 @@ ShellRoot {
             && palette.editingOptions.doNotDisturb !== true
         property string playingSerial: ""
         function play(kind) {
-            if (!allowed || player.running || !["timer", "focus", "break"].includes(kind)) return;
+            if (!allowed || (player && player.running) || !["timer", "focus", "break"].includes(kind)) return;
+            if (!player) player = playerComponent.createObject(timerEarcon);
+            if (!player) return;
             playingSerial = targetSerial;
             player.command = ["python3", "-B", Quickshell.shellPath("speaker_test.py"),
                 playingSerial, "earcon", kind];
@@ -146,10 +156,13 @@ ShellRoot {
         }
         onAllowedChanged: cancelIfInvalid()
         onTargetSerialChanged: cancelIfInvalid()
-        property Process player: Process {
-            objectName: "timerEarconPlayer"
-            stdinEnabled: true
-            onExited: timerEarcon.playingSerial = ""
+        property var player: null
+        property Component playerComponent: Component {
+            Process {
+                objectName: "timerEarconPlayer"
+                stdinEnabled: true
+                onExited: timerEarcon.playingSerial = ""
+            }
         }
     }
     // One countdown for the whole shell, shown in every screen's island.

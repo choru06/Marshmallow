@@ -161,17 +161,24 @@ function filterGroups(visible, text) {
     const words = query.split(exactChord ? /\s*\+\s*/ : /\s+/);
     if (words.some(word => !word)) return [];
     const chordQuery = exactChord ? words.map(canonicalKey).sort() : [];
+    const terms = exactChord ? [] : words.map(word => ({
+        word, key: canonicalKey(word), single: /^[a-z0-9]$/.test(word)
+    }));
     const result = [];
     for (const group of visible) {
         const entries = group.entries.filter(entry => {
-            const names = searchNormalized(group.title + " " + entry.label);
+            const names = exactChord ? "" : searchNormalized(group.title + " " + entry.label);
             return entry.keys.some(chord => {
+                if (exactChord && chordQuery.length !== chord.length) return false;
                 const keys = chord.map(canonicalKey);
-                if (exactChord) return chordQuery.length === keys.length
-                    && keys.sort().every((key, index) => key === chordQuery[index]);
-                const spoken = searchNormalized(spokenChord(chord));
-                return words.every(word => /^[a-z0-9]$/.test(word) ? keys.includes(word)
-                    : names.includes(word) || keys.includes(canonicalKey(word)) || spoken.includes(word));
+                if (exactChord) return keys.sort().every((key, index) => key === chordQuery[index]);
+                let spoken;
+                return terms.every(term => {
+                    if (term.single) return keys.includes(term.word);
+                    if (names.includes(term.word) || keys.includes(term.key)) return true;
+                    if (spoken === undefined) spoken = searchNormalized(spokenChord(chord));
+                    return spoken.includes(term.word);
+                });
             });
         });
         if (entries.length) result.push({id:group.id,title:group.title,entries});

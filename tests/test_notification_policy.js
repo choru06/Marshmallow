@@ -389,3 +389,12 @@ test('temporary quiet choices bound the selected period and reject invalid durat
         assert.equal(policy.temporaryQuietMinutes(now + 60000, now, invalid), 0);
     assert.deepEqual(Array.from(policy.temporaryQuietDurations), [15, 30, 60, 120]);
 });
+
+test('large popup membership preserves actual notification identity and unread counts', () => {
+    const notes = Array.from({length: 20}, (_, id) => ({id, urgency:1}));
+    const popups = notes.slice(0, 10).concat([{...notes[10]}]);
+    const order = Object.fromEntries(notes.map(note => [note.id, note.id + 1]));
+    assert.deepEqual(Array.from(policy.expiredHistory(notes,popups,0,2,order), note => note.id),
+        Array.from({length:10}, (_, i) => i + 10));
+    assert.equal(policy.unreadCount(notes,order,{0:1,1:2}),18);
+});

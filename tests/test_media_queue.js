@@ -68,3 +68,12 @@ test("a newly playing instance takes over even when its bus name was already pla
     assert.equal(logic.hasNewPlayback([],recent,[old]),false);
     assert.equal(logic.hasNewPlayback([replacement],null,[old]),false);
 });
+
+test('large playback snapshots still compare live instance identity, not reused names', () => {
+    const playing = Array.from({length:20},(_,i)=>({dbusName:'p'+i,isPlaying:true}));
+    assert.equal(logic.hasNewPlayback(playing,playing[0],playing),false);
+    assert.equal(logic.hasNewPlayback(playing,playing[0],playing.slice(0,19)),true);
+    assert.equal(logic.hasNewPlayback(playing,playing[0],playing.slice(1)),false);
+    assert.equal(logic.hasNewPlayback(playing.slice(0,19).concat({...playing[19]}),playing[0],playing),true);
+    assert.equal(logic.hasNewPlayback(playing,null,playing),false);
+});
