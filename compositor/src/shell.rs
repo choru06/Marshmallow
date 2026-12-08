@@ -5,7 +5,7 @@
 use std::cell::RefCell;
 
 use smithay::{
-    desktop::{layer_map_for_output, Space, Window, WindowSurfaceType},
+    desktop::{layer_map_for_output, space::SpaceElement, Space, Window, WindowSurfaceType},
     reexports::{
         wayland_protocols::xdg::shell::server::xdg_toplevel,
         wayland_server::{protocol::wl_surface::WlSurface, Resource},
@@ -32,7 +32,7 @@ use crate::{
         geometry::{drag_snap_target, drag_zone_target, fit_size, floating_anchor_origin, keep_reachable, place_new_window, smart_dialog_origin, smart_place_new_window, snap_rect, FloatingAnchor, PlacementMemory, SizeLimits, SnapSide, SMART_PLACEMENT_LIMIT},
         keyboard_geometry::{nudge, preset_geometry},
         batch_layout::{layout_zones, BatchLayout, MAX_BATCH_WINDOWS},
-        stack::{DesktopChange, WorkspaceTarget},
+        stack::{raise_suffix_start, DesktopChange, WorkspaceTarget},
     },
 };
 
@@ -184,13 +184,31 @@ impl State {
             .cloned()
     }
 
-    /// Makes the Space's z-order match the stack.
+    /// Makes the Space's z-order match the stack without replaying raises
+    /// for windows whose relative order can stay unchanged.
     fn sync_space(&mut self) {
-        let visible: Vec<Window> = self.stack.visible_bottom_to_top().cloned().collect();
-        for window in &visible {
+        // Geometry changes still need a frame even if stacking is unchanged.
+        self.needs_redraw = true;
+        if self.space.elements().eq(self.stack.visible_bottom_to_top()) {
+            return;
+        }
+        let visible: Vec<_> = self.stack.visible_bottom_to_top().collect();
+        // Smithay sorts by z-index on insertion. The subsequence optimization
+        // assumes a single z-index, as used by stage-0 xdg windows.
+        let uniform = visible.first().map_or(true, |first| {
+            visible.iter().all(|window| window.z_index() == first.z_index())
+        });
+        let start = if uniform {
+            raise_suffix_start(self.space.elements(), &visible)
+        } else {
+            0
+        };
+        // Clone only windows that will actually be raised, then release the
+        // stack borrow before mutating Space. Never activate via Space.
+        let raises: Vec<Window> = visible.into_iter().skip(start).cloned().collect();
+        for window in &raises {
             self.space.raise_element(window, false);
         }
-        self.needs_redraw = true;
     }
 
     pub fn map_window(&mut self, window: Window) {
