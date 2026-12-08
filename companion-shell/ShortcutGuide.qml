@@ -31,6 +31,35 @@ Item {
         event.accepted = true;
         clearSearch();
     }
+    // Navigate the live Repeater delegates instead of caching row objects or
+    // indexes across search/profile changes. Tab keeps its ordinary focus chain.
+    function focusBoundary(last) {
+        const step = last ? -1 : 1;
+        for (let i = last ? sections.count - 1 : 0;
+                i >= 0 && i < sections.count; i += step) {
+            const section = sections.itemAt(i);
+            if (section && section.focusRow(last ? section.rowCount - 1 : 0))
+                return true;
+        }
+        return false;
+    }
+    function moveRow(sectionIndex, rowIndex, step) {
+        const current = sections.itemAt(sectionIndex);
+        if (!current) return false;
+        if (current.focusRow(rowIndex + step)) return true;
+        for (let i = sectionIndex + step; i >= 0 && i < sections.count; i += step) {
+            const section = sections.itemAt(i);
+            if (section && section.focusRow(step < 0 ? section.rowCount - 1 : 0))
+                return true;
+        }
+        if (step < 0) {
+            search.forceActiveFocus(Qt.BacktabFocusReason);
+            scroller.scrollToTop();
+            return true;
+        }
+        // No wrapping or scrolling away from the final row.
+        return false;
+    }
     Keys.onEscapePressed: event => guide.handleEscape(event)
 
     RowLayout {
@@ -54,8 +83,7 @@ Item {
                     event.accepted = false;
                     return;
                 }
-                const first = sections.itemAt(0);
-                event.accepted = !!first && first.focusFirst();
+                event.accepted = guide.focusBoundary(false);
             }
         }
         TouchButton {
@@ -95,13 +123,16 @@ Item {
                 ColumnLayout {
                     id: section
                     required property var modelData
+                    required property int index
+                    readonly property int rowCount: shortcutRows.count
                     Layout.fillWidth: true
                     Layout.bottomMargin: 8
                     spacing: 8
-                    function focusFirst() {
-                        const first = shortcutRows.itemAt(0);
-                        if (!first) return false;
-                        first.forceActiveFocus(Qt.TabFocusReason);
+                    function focusRow(index) {
+                        if (index < 0 || index >= shortcutRows.count) return false;
+                        const item = shortcutRows.itemAt(index);
+                        if (!item || !item.visible || !item.enabled) return false;
+                        item.forceActiveFocus(Qt.OtherFocusReason);
                         return true;
                     }
                     Text {
@@ -148,6 +179,32 @@ Item {
                                 Accessible.role: Accessible.StaticText
                                 Accessible.name: Catalog.accessibleName(modelData)
                                 Accessible.focusable: true
+                                Keys.onPressed: event => {
+                                    // Do not consume modified keys, Tab, or Escape.
+                                    // Escape still bubbles to the guide's search handler.
+                                    if ((event.modifiers & ~Qt.KeypadModifier) !== Qt.NoModifier) {
+                                        event.accepted = false;
+                                        return;
+                                    }
+                                    switch (event.key) {
+                                    case Qt.Key_Up:
+                                        guide.moveRow(section.index, row.index, -1);
+                                        break;
+                                    case Qt.Key_Down:
+                                        guide.moveRow(section.index, row.index, 1);
+                                        break;
+                                    case Qt.Key_Home:
+                                        guide.focusBoundary(false);
+                                        break;
+                                    case Qt.Key_End:
+                                        guide.focusBoundary(true);
+                                        break;
+                                    default:
+                                        event.accepted = false;
+                                        return;
+                                    }
+                                    event.accepted = true;
+                                }
 
                                 Rectangle {
                                     objectName: "shortcutFocusRing"

@@ -171,6 +171,70 @@ Item {
             check(keys);
             palette.typeScale = {caption:13,control:15,body:16};
         }
+
+        function test_arrows_cross_groups_and_return_to_search() {
+            const field = findChild(guide, "shortcutSearch");
+            field.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Down);
+            tryCompare(row("global", "apps"), "activeFocus", true);
+            keyClick(Qt.Key_Down);
+            tryCompare(row("global", "windows"), "activeFocus", true);
+            keyClick(Qt.Key_Up);
+            tryCompare(row("global", "apps"), "activeFocus", true);
+            keyClick(Qt.Key_Up);
+            tryCompare(field, "activeFocus", true);
+
+            row("global", "clipboard").forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Down);
+            tryCompare(row("sheet", "back"), "activeFocus", true);
+            keyClick(Qt.Key_Up);
+            tryCompare(row("global", "clipboard"), "activeFocus", true);
+            keyClick(Qt.Key_End);
+            const last = row("calendar", "year");
+            tryCompare(last, "activeFocus", true);
+            const flick = findChild(guide, "shortcutGuideScroll").flickable;
+            tryVerify(() => flick.contentY > 0);
+            keyClick(Qt.Key_Down);
+            compare(last.activeFocus, true, "the last result does not wrap");
+            keyClick(Qt.Key_Home);
+            tryCompare(row("global", "apps"), "activeFocus", true);
+        }
+
+        function test_navigation_uses_filtered_rows_and_leaves_tab_intact() {
+            const field = findChild(guide, "shortcutSearch");
+            const result = findChild(guide, "shortcutSearchResult");
+            field.forceActiveFocus(Qt.TabFocusReason);
+            field.text = "달력";
+            tryCompare(result, "text", "단축키 5개");
+            keyClick(Qt.Key_Down);
+            tryCompare(row("calendar", "day"), "activeFocus", true);
+            keyClick(Qt.Key_End);
+            tryCompare(row("calendar", "year"), "activeFocus", true);
+            keyClick(Qt.Key_Home);
+            tryCompare(row("calendar", "day"), "activeFocus", true);
+            keyClick(Qt.Key_Tab);
+            tryCompare(row("calendar", "week"), "activeFocus", true);
+            keyClick(Qt.Key_Home);
+            keyClick(Qt.Key_Up);
+            tryCompare(field, "activeFocus", true);
+            compare(field.text, "달력");
+            keyClick(Qt.Key_Home);
+            compare(field.activeFocus, true, "Home edits the search field instead of moving focus");
+            field.text = "없는 단축키";
+            tryVerify(() => result.text.includes("없어요"));
+            keyClick(Qt.Key_Down);
+            compare(field.activeFocus, true, "no result does not move focus");
+
+            field.text = "";
+            model.standaloneMode = false;
+            tryVerify(() => row("global", "switch-next") !== null && row("global", "apps") === null);
+            keyClick(Qt.Key_Down);
+            tryCompare(row("global", "switch-next"), "activeFocus", true);
+            row("global", "lock").forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Down);
+            tryCompare(row("sheet", "back"), "activeFocus", true);
+        }
+
         function test_narrow_width_stacks_keys_under_the_action() {
             guide.width = 300;
             wait(20);
