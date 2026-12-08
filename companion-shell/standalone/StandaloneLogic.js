@@ -31,7 +31,7 @@ function decodeValue(v) {
         const idPattern = backend === "hyprland" ? /^0x[0-9a-fA-F]+$/ : backend === "niri" ? /^niri:[0-9]+$/ : backend === "wayfire" ? /^wayfire:[0-9]+$/ : backend === "labwc" ? /^labwc:[1-9][0-9]*$/ : backend === "ext-toplevel" ? /^ext-toplevel:[1-9][0-9]{0,19}$/ : /^kwin:(?:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\{[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\})$/;
         const ext = backend === "ext-toplevel";
         const membership = ext && capabilities.includes("window-workspace-membership");
-        const workspaceIds = membership && workspaceRows ? new Set(workspaceRows.map(ws=>ws.id)) : null;
+        const workspaceIds = workspaceRows !== null ? new Set(workspaceRows.map(ws=>ws.id)) : null;
         const stateFlags = ["minimized", "minimizable", "maximized", "fullscreen", "maximizable", "fullscreenable"];
         const forbiddenExt = ["minimized","minimizable","maximized","fullscreen","maximizable","fullscreenable","closeable","geometry","urgent"];
         const counts = Object.create(null), seen = Object.create(null), asking = Object.create(null);
@@ -50,11 +50,13 @@ function decodeValue(v) {
             // Niri workspace IDs are u64 and must not be rounded by JavaScript.
             if (backend === "hyprland" && validWorkspace(row.workspace)) {
                 normalized.workspace = row.workspace;
-                if (workspaceRows !== null) normalized.workspaceRef = "hyprland:" + row.workspace;
+                const ref = "hyprland:" + row.workspace;
+                if (workspaceIds && workspaceIds.has(ref)) normalized.workspaceRef = ref;
             }
-            if (backend === "niri" && validWorkspaceRef(row.workspaceRef, "niri"))
+            if (backend === "niri" && validWorkspaceRef(row.workspaceRef, "niri")
+                    && (!workspaceIds || workspaceIds.has(row.workspaceRef)))
                 normalized.workspaceRef = row.workspaceRef;
-            if (workspaceIds && workspaceIds.has(row.workspaceRef))
+            if (membership && workspaceIds && workspaceIds.has(row.workspaceRef))
                 normalized.workspaceRef = row.workspaceRef;
             for (const flag of stateFlags)
                 if (typeof row[flag] === "boolean") normalized[flag] = row[flag];
@@ -89,13 +91,27 @@ function decodeValue(v) {
     } catch (_) { return null; }
 }
 
+// One pass preserves snapshot order, local-output preference and wraparound.
+// Keep the global count for dock minimization, without allocating filtered lists.
+function windowSelection(windows, appId, output) {
+    let count = 0;
+    let first = null, next = null, activeSeen = false;
+    let localFirst = null, localNext = null, localActiveSeen = false;
+    for (const row of windows) {
+        if (row.appId !== appId) continue;
+        ++count;
+        if (!first) first = row;
+        if (activeSeen && !next) next = row;
+        if (row.active) activeSeen = true;
+        if (row.output !== output) continue;
+        if (!localFirst) localFirst = row;
+        if (localActiveSeen && !localNext) localNext = row;
+        if (row.active) localActiveSeen = true;
+    }
+    return {row: localFirst ? (localNext || localFirst) : (next || first), count};
+}
 function chooseWindow(windows, appId, output) {
-    const matches = windows.filter(row => row.appId === appId);
-    const local = matches.filter(row => row.output === output);
-    const rows = local.length ? local : matches;
-    if (!rows.length) return null;
-    const active = rows.findIndex(row => row.active);
-    return rows[(active + 1) % rows.length];
+    return windowSelection(windows, appId, output).row;
 }
 
 // Keep every other service when a known device record is malformed.
@@ -341,10 +357,9 @@ function outputForGeometry(g, screens) {
 // Dock semantics: only a single currently active, explicitly minimizable window
 // may be minimized. Multi-window apps cycle; unsupported backends just focus.
 function dockAction(windows, appId, output, capabilities) {
-    const row = chooseWindow(windows, appId, output);
+    const {row, count} = windowSelection(windows, appId, output);
     if (!row) return null;
-    const matches = windows.filter(w => w.appId === appId);
-    if (matches.length === 1 && row.active && row.minimized === false && row.minimizable !== false && capabilities.includes("window-minimize"))
+    if (count === 1 && row.active && row.minimized === false && row.minimizable !== false && capabilities.includes("window-minimize"))
         return {verb: "minimize", row: row};
     return capabilities.includes("window-focus") ? {verb: "activate", row: row} : null;
 }
@@ -481,8 +496,15 @@ function canFocusWorkspace(rows,id,caps) {
     return caps.includes("workspace-focus") && rows.some(row=>row.id===id && !row.focused);
 }
 function canMoveToWorkspace(row,rows,id,caps) {
-    return !!row && caps.includes("window-move-workspace-ref") && typeof row.workspaceRef === "string" && row.workspaceRef !== id
-        && rows.some(workspace=>workspace.id===id);
+    if (!row || !caps.includes("window-move-workspace-ref") || typeof row.workspaceRef !== "string" || row.workspaceRef === id) return false;
+    // Both endpoints must exist in the current workspace snapshot.
+    let source = false, target = false;
+    for (const workspace of rows) {
+        if (workspace.id === row.workspaceRef) source = true;
+        if (workspace.id === id) target = true;
+        if (source && target) return true;
+    }
+    return false;
 }
 function validWorkspace(value) {
     return Number.isInteger(value) && value >= 1 && value <= 9999;
