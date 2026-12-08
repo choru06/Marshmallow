@@ -61,7 +61,7 @@ class IoClockTests(unittest.TestCase):
         result = self.sample()
         self.assertEqual(result['disk']['devices'][0]['first'], 10240.0)
         self.assertEqual(result['network']['devices'][0]['first'], 400.0)
-        self.assertEqual(self.clock.call_args_list, [call(io.time.CLOCK_BOOTTIME)] * 6)
+        self.assertEqual(self.clock.call_args_list, [call(io.time.CLOCK_BOOTTIME)] * 12)
 
     def test_clock_failure_is_unknown_until_two_valid_observations(self):
         self.sample()
@@ -90,3 +90,39 @@ class IoClockTests(unittest.TestCase):
         result = self.sample(lambda: self.now)
         self.assertIsNone(result['network']['devices'][0]['first'])
         self.assertEqual(result['disk']['devices'][0]['first'], 10240.0)
+
+    def test_stalled_observation_is_not_reused_as_rate_baseline(self):
+        for domain in ('disk', 'network'):
+            with self.subTest(domain=domain):
+                self.sampler = io.IoSampler()
+                self.disk_delay = self.net_delay = 0
+                self.sample()
+                self.advance(1)
+                setattr(self, 'disk_delay' if domain == 'disk' else 'net_delay', 6.)
+                result = self.sample()
+                self.assertIsNone(result[domain]['devices'][0]['first'])
+                self.disk_delay = self.net_delay = 0
+                self.advance(1)
+                self.assertIsNone(self.sample()[domain]['devices'][0]['first'])
+                self.advance(1)
+                self.assertIsNotNone(self.sample()[domain]['devices'][0]['first'])
+
+    def test_clock_failure_at_read_start_invalidates_only_that_domain(self):
+        self.sample()
+        self.advance(1)
+        with patch.object(io.time, 'clock_gettime', side_effect=[float('nan'), self.now, self.now, self.now]):
+            result = self.sample()
+        self.assertIsNone(result['disk']['devices'][0]['first'])
+        self.assertEqual(result['network']['devices'][0]['first'], 400.)
+        self.advance(1)
+        result = self.sample()
+        self.assertIsNone(result['disk']['devices'][0]['first'])
+        self.assertEqual(result['network']['devices'][0]['first'], 400.)
+
+    def test_backwards_clock_during_read_invalidates_observation(self):
+        self.sample()
+        self.advance(1)
+        with patch.object(io.time, 'clock_gettime', side_effect=[self.now + 1, self.now, self.now, self.now]):
+            self.assertIsNone(self.sample()['disk']['devices'][0]['first'])
+        self.advance(1)
+        self.assertIsNone(self.sample()['disk']['devices'][0]['first'])

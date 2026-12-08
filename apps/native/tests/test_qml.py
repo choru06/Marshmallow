@@ -4124,6 +4124,18 @@ class QmlTests(unittest.TestCase):
         QTest.qWait(200)
         self.assertFalse(self.window.isVisible(), "discarding must close the window")
 
+    def test_notes_replaced_recovery_lock_reports_uncertain_state(self):
+        self.load("notes")
+        self.assertTrue(self.host.checkpointDraft("keep", "original")["ok"])
+        lock = self.host._draft.lock_path
+        lock.rename(lock.with_name("retired.lock"))
+        lock.touch(mode=0o600)
+        result = self.host.checkpointDraft("new", "unsaved")
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["error"], self.host.draftStatus)
+        self.assertIn("초안 상태를 확인하지 못했습니다", self.host.draftStatus)
+        self.assertNotIn("이전 복구본은 유지됩니다", self.host.draftStatus)
+
     def test_notes_markdown_format_selection_and_checklist(self):
         self.load("notes")
         self.click("newNote")

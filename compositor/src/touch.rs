@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Keep the last real sample of each physical contact across layer unmapping.
+//! Keep the last real sample of each physical contact across surface hiding and unmapping.
 
 use smithay::{
     backend::input::TouchSlot,
@@ -69,6 +69,32 @@ impl State {
         }
     }
 
+    /// Cancel while a hidden target still has a live surface and role.
+    pub(crate) fn cancel_touch_on_hidden_root(&mut self, root: &WlSurface) {
+        if self.touch_belongs_to_root(root) {
+            self.cancel_touch_stream();
+        }
+    }
+
+    /// Role destruction can precede wl_surface destruction in the same batch.
+    /// Deliver cancellation at removal even when the client keeps its surface.
+    pub(crate) fn cancel_touch_on_removed_root(&mut self, root: &WlSurface) {
+        if self.touch_belongs_to_root(root) {
+            self.finish_touch_cancel(false);
+        }
+    }
+
+    fn touch_belongs_to_root(&self, root: &WlSurface) -> bool {
+        // The saved origin survives loss of the implicit grab. The grab check
+        // covers explicit grabs with a different target.
+        self.touch_input.origin.as_ref()
+            .is_some_and(|(surface, _)| self.surface_belongs_to_root(surface, root))
+            || self.seat.get_touch()
+                .and_then(|touch| touch.grab_start_data())
+                .and_then(|start| start.focus)
+                .is_some_and(|(surface, _)| self.surface_belongs_to_root(&surface, root))
+    }
+
     pub(crate) fn on_touch_motion(&mut self, slot: TouchSlot, location: Point<f64, Logical>, time: u32) {
         if self.assist_touch.active() {
             self.assist_touch.motion(location);
@@ -124,6 +150,10 @@ impl State {
 
     /// Cancel an owned input stream and discard the remainder of its gesture.
     pub(crate) fn cancel_touch_stream(&mut self) {
+        self.finish_touch_cancel(true);
+    }
+
+    fn finish_touch_cancel(&mut self, replay_samples: bool) {
         let Some(touch) = self.seat.get_touch() else {
             return;
         };
@@ -140,22 +170,26 @@ impl State {
             // Never replay motion into an arbitrary explicit grab: it could
             // move a window or update a drag-and-drop operation.
             touch.frame(self);
-            for sample in self.touch_input.contacts.clone() {
-                touch.motion(self, None, &sample);
+            if replay_samples {
+                for sample in self.touch_input.contacts.clone() {
+                    touch.motion(self, None, &sample);
+                }
             }
         }
         touch.cancel(self);
         touch.unset_grab(self);
         if let Some((surface, client)) = origin {
-            if standard_grab && !surface.is_alive() {
-                self.cancel_touch_for_destroyed_origin(&touch, client);
+            // A removed role receives only cancel. After frame(), Smithay
+            // skips the completed slots, so notify the recorded client directly.
+            // Use the same fallback when a dead wl_surface has lost its owner.
+            if standard_grab && (!replay_samples || !surface.is_alive()) {
+                self.cancel_touch_for_origin_client(&touch, client);
             }
         }
         self.touch_input.draining = !self.touch_input.contacts.is_empty();
     }
 
-    fn cancel_touch_for_destroyed_origin(&self, touch: &TouchHandle<Self>, client: ClientId) {
-        // libwayland cannot resolve the owner from a destroyed wl_surface.
+    fn cancel_touch_for_origin_client(&self, touch: &TouchHandle<Self>, client: ClientId) {
         // Cancel on the original client's surviving touch resources for this seat.
         let mut resources = Vec::new();
         let _ = self.display_handle.backend_handle().with_all_objects_for(client, |id| {

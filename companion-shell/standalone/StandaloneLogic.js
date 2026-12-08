@@ -28,7 +28,7 @@ function decodeValue(v) {
             && (displays !== null || cap !== "display-details"));
         // Prepare protocol-specific validation once per immutable snapshot.
         const backend = v.backend;
-        const idPattern = backend === "hyprland" ? /^0x[0-9a-fA-F]+$/ : backend === "niri" ? /^niri:[0-9]+$/ : backend === "wayfire" ? /^wayfire:[0-9]+$/ : backend === "labwc" ? /^labwc:[1-9][0-9]*$/ : backend === "ext-toplevel" ? /^ext-toplevel:[1-9][0-9]{0,19}$/ : /^kwin:(?:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\{[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\})$/;
+        const idPattern = backend === "hyprland" ? /^0x[1-9a-f][0-9a-f]{0,15}$/ : backend === "niri" ? /^niri:[0-9]+$/ : backend === "wayfire" ? /^wayfire:[0-9]+$/ : backend === "labwc" ? /^labwc:[1-9][0-9]*$/ : backend === "ext-toplevel" ? /^ext-toplevel:[1-9][0-9]{0,19}$/ : /^kwin:(?:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\{[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\})$/;
         const ext = backend === "ext-toplevel";
         const membership = ext && capabilities.includes("window-workspace-membership");
         const workspaceIds = workspaceRows ? new Set(workspaceRows.map(ws=>ws.id)) : null;
@@ -216,7 +216,8 @@ function decodeDevice(record) {
     }
     if (record.service === "power-profiles") {
         const allowed = ["power-saver","balanced","performance"];
-        if (!Array.isArray(value.powerProfiles) || !value.powerProfiles.every(p => allowed.includes(p)) || !value.powerProfiles.includes(value.powerProfile)) return null;
+        if (!Array.isArray(value.powerProfiles) || new Set(value.powerProfiles).size !== value.powerProfiles.length
+                || !value.powerProfiles.every(p => allowed.includes(p)) || !value.powerProfiles.includes(value.powerProfile)) return null;
         return {service:record.service,value:{powerProfile:value.powerProfile,powerProfiles:value.powerProfiles}};
     }
     const b = value.battery;

@@ -19,9 +19,9 @@ pub enum BatchLayout {
 }
 
 /// Plan normalized regions, not client sizes. Shared boundaries are rounded
-/// by SnapZone using the same endpoint on both sides. The first region is for
-/// the focused window. In portrait orientation the grid is transposed.
-pub fn layout_zones(
+/// by SnapZone using the same endpoint on both sides. In portrait orientation
+/// the grid is transposed.
+fn layout_zones(
     layout: BatchLayout,
     count: usize,
     usable: Rectangle<i32, Logical>,
@@ -88,6 +88,71 @@ pub fn layout_zones(
     Some(zones)
 }
 
+/// Match every window to a unique compatible region before changing any
+/// window. The input is focused-first, then top-to-bottom stack order.
+/// Preserve that order whenever possible. For main/stack layouts region zero
+/// belongs exclusively to the focused window; other layouts can relocate it
+/// if necessary. Memoizing failed subsets bounds the search to 2^8 states.
+pub fn assign_zones(
+    layout: BatchLayout,
+    usable: Rectangle<i32, Logical>,
+    limits: &[SizeLimits],
+) -> Option<Vec<SnapSide>> {
+    let zones = layout_zones(layout, limits.len(), usable)?;
+    let main = matches!(layout, BatchLayout::MainLeft | BatchLayout::MainRight);
+    let allowed: Vec<usize> = limits
+        .iter()
+        .enumerate()
+        .map(|(window, limit)| {
+            zones
+                .iter()
+                .enumerate()
+                .fold(0usize, |mask, (region, &side)| {
+                    if (!main || (window == 0) == (region == 0))
+                        && snap_rect(usable, side, *limit).is_some()
+                    {
+                        mask | (1 << region)
+                    } else {
+                        mask
+                    }
+                })
+        })
+        .collect();
+
+    fn search(
+        allowed: &[usize],
+        used: usize,
+        failed: &mut [bool],
+        result: &mut Vec<usize>,
+    ) -> bool {
+        let window = result.len();
+        if window == allowed.len() {
+            return true;
+        }
+        if failed[used] {
+            return false;
+        }
+        let mut choices = allowed[window] & !used;
+        while choices != 0 {
+            let region = choices.trailing_zeros() as usize;
+            let bit = 1usize << region;
+            choices &= !bit;
+            result.push(region);
+            if search(allowed, used | bit, failed, result) {
+                return true;
+            }
+            result.pop();
+        }
+        failed[used] = true;
+        false
+    }
+
+    let mut failed = [false; 1 << MAX_BATCH_WINDOWS];
+    let mut result = Vec::with_capacity(zones.len());
+    search(&allowed, 0, &mut failed, &mut result)
+        .then(|| result.into_iter().map(|region| zones[region]).collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -151,6 +216,117 @@ mod tests {
             assert!(layout_zones(layout, 2, area(0, 0, 0, 600)).is_none());
             assert!(layout_zones(layout, 2, area(i32::MAX - 2, 0, 800, 600)).is_none());
             assert!(layout_zones(layout, 8, area(0, 0, 1, 1)).is_none());
+        }
+    }
+}
+
+#[cfg(test)]
+mod assignment_tests {
+    use super::*;
+
+    fn area() -> Rectangle<i32, Logical> {
+        Rectangle::new((0, 0).into(), (800, 600).into())
+    }
+    fn min_width(w: i32) -> SizeLimits {
+        SizeLimits {
+            min: (w, 0).into(),
+            ..SizeLimits::default()
+        }
+    }
+
+    #[test]
+    fn grid_assigns_the_wide_cell_to_the_window_that_needs_it() {
+        let limits = [SizeLimits::default(), min_width(700), SizeLimits::default()];
+        let zones = assign_zones(BatchLayout::Grid, area(), &limits).unwrap();
+        let rects: Vec<_> = zones
+            .iter()
+            .zip(limits.iter())
+            .map(|(&side, &limit)| snap_rect(area(), side, limit).unwrap())
+            .collect();
+        assert_eq!(rects[0].loc, (0, 0).into());
+        assert_eq!(rects[1].size, (800, 300).into());
+        assert_eq!(rects[2].loc, (400, 0).into());
+    }
+
+    #[test]
+    fn grid_can_move_the_focused_window_if_its_preferred_cell_is_impossible() {
+        let limits = [min_width(700), SizeLimits::default(), SizeLimits::default()];
+        let zones = assign_zones(BatchLayout::Grid, area(), &limits).unwrap();
+        assert_eq!(
+            snap_rect(area(), zones[0], limits[0]).unwrap().size,
+            (800, 300).into()
+        );
+    }
+
+    #[test]
+    fn grid_reassigns_a_region_that_exceeds_the_clients_maximum() {
+        let limits = [
+            SizeLimits::default(),
+            SizeLimits::default(),
+            SizeLimits {
+                max: (400, 0).into(),
+                ..SizeLimits::default()
+            },
+        ];
+        let zones = assign_zones(BatchLayout::Grid, area(), &limits).unwrap();
+        let rects: Vec<_> = zones
+            .into_iter()
+            .zip(limits)
+            .map(|(side, limit)| snap_rect(area(), side, limit).unwrap())
+            .collect();
+        assert_eq!(rects[0].loc, (0, 0).into());
+        assert_eq!(rects[1].size, (800, 300).into());
+        assert_eq!(rects[2].loc, (400, 0).into());
+    }
+
+    #[test]
+    fn main_layout_reserves_main_region_for_focus_and_can_reorder_peers() {
+        let a = Rectangle::new((0, 0).into(), (1001, 601).into());
+        let limits = [
+            SizeLimits::default(),
+            SizeLimits {
+                min: (0, 301).into(),
+                ..SizeLimits::default()
+            },
+            SizeLimits::default(),
+        ];
+        let zones = assign_zones(BatchLayout::MainLeft, a, &limits).unwrap();
+        assert_eq!(
+            snap_rect(a, zones[0], limits[0]).unwrap().size,
+            (600, 601).into()
+        );
+        assert_eq!(
+            snap_rect(a, zones[1], limits[1]).unwrap().size,
+            (401, 301).into()
+        );
+        let incompatible = [min_width(700), SizeLimits::default()];
+        assert!(assign_zones(BatchLayout::MainLeft, a, &incompatible).is_none());
+    }
+
+    #[test]
+    fn impossible_matching_is_rejected_without_reusing_a_region() {
+        let limits = [min_width(700), min_width(700), SizeLimits::default()];
+        assert!(assign_zones(BatchLayout::Grid, area(), &limits).is_none());
+        let limits = [SizeLimits::default(); MAX_BATCH_WINDOWS + 1];
+        assert!(assign_zones(BatchLayout::Grid, area(), &limits).is_none());
+    }
+
+    #[test]
+    fn matching_keeps_existing_order_when_every_region_fits() {
+        for layout in [
+            BatchLayout::Grid,
+            BatchLayout::Rows,
+            BatchLayout::Columns,
+            BatchLayout::MainLeft,
+            BatchLayout::MainRight,
+        ] {
+            for count in 2..=MAX_BATCH_WINDOWS {
+                let limits = vec![SizeLimits::default(); count];
+                assert_eq!(
+                    assign_zones(layout, area(), &limits),
+                    layout_zones(layout, count, area())
+                );
+            }
         }
     }
 }

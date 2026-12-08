@@ -83,22 +83,26 @@ def _zstd_chunks(source):
         # ZSTD_d_windowLogMax = 100, stable public streaming API.
         if lib.ZSTD_isError(lib.ZSTD_DCtx_setParameter(ctx, 100, ZSTD_WINDOW_LOG)):
             raise ValueError('zstd window limit unavailable')
-        pending = b''
+        # Zstandard advances pos in the supplied input buffer. Retain its
+        # allocation until consumed, even if many output chunks are needed.
+        raw = None
+        src = _Buffer(None, 0, 0)
         output = ctypes.create_string_buffer(CHUNK)
+        dst = _Buffer(ctypes.addressof(output), CHUNK, 0)
         for _ in range(MAX_STEPS):
-            if not pending:
+            if src.pos == src.size:
                 pending = source.take()
-            raw = ctypes.create_string_buffer(pending)
-            src = _Buffer(ctypes.cast(raw, ctypes.c_void_p), len(pending), 0)
-            dst = _Buffer(ctypes.cast(output, ctypes.c_void_p), CHUNK, 0)
+                raw = ctypes.create_string_buffer(pending)
+                src = _Buffer(ctypes.addressof(raw), len(pending), 0)
+            before = src.pos
+            dst.pos = 0
             status = lib.ZSTD_decompressStream(ctx, ctypes.byref(dst), ctypes.byref(src))
             if lib.ZSTD_isError(status):
                 raise ValueError('invalid or oversized zstd frame')
-            if not src.pos and not dst.pos:
+            if src.pos == before and not dst.pos:
                 raise ValueError('zstd prefix unavailable')
-            pending = pending[src.pos:]
             if dst.pos:
-                yield output.raw[:dst.pos]
+                yield ctypes.string_at(output, dst.pos)
     finally:
         lib.ZSTD_freeDCtx(ctx)
     raise ValueError('zstd step limit')

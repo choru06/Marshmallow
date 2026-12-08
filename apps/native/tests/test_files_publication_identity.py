@@ -56,7 +56,12 @@ class PublicationIdentityTests(unittest.TestCase):
         second.write_bytes(b'second')
         target = self.destination / self.file.name
         items = tuple(BatchItem(str(p), file_identity(p.stat())) for p in (self.file, second))
-        with self.during_final_sync(lambda: target.write_bytes(b'changed!')):
+        def edit_after_publish():
+            before = target.stat()
+            target.write_bytes(b'changed!')
+            # Keep the inode and size while making the observed edit deterministic.
+            os.utime(target, ns=(before.st_atime_ns, before.st_mtime_ns - 1_000_000_000))
+        with self.during_final_sync(edit_after_publish):
             result = copy_batch(items, str(self.destination), self.dest_id, self.cancel)
         self.assertEqual(result.status, 'check-required')
         self.assertEqual(result.completed, ())
