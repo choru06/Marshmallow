@@ -5,6 +5,7 @@ import Quickshell
 import Quickshell.Wayland
 import "NotificationPolicy.js" as Policy
 import "ListSync.js" as ListSync
+import "ToastGeometry.js" as Geometry
 
 // Notification popups, stacked under the status chip of the output in use:
 // the one with the active window (ScreenShell.toastOutput), else the first one.
@@ -19,6 +20,15 @@ PanelWindow {
     property double nextCardKey: 0
     readonly property var noteByKey: Object.create(null)
     function noteFor(key) { return noteByKey[key] || null; }
+    property var readingAnchor: null
+    function cardRows() {
+        const rows = [];
+        for (let i = 0; i < popupCards.count; ++i) {
+            const card = popupCards.itemAt(i);
+            if (card) rows.push({key: card.noteKey, y: toastColumn.y + card.y, height: card.height});
+        }
+        return rows;
+    }
     function syncCards() {
         const keys = [];
         const seen = new Set();
@@ -30,9 +40,19 @@ PanelWindow {
             noteByKey[key] = note;
             keys.push(key);
         }
+        const liveKeys = new Set(keys);
+        // Model changes may arrive in a burst before Column has polished.
+        // Carry the first valid reading anchor through that burst.
+        if (viewport && popupCards) {
+            if (viewport.moving) readingAnchor = null;
+            else if (!readingAnchor || !liveKeys.has(readingAnchor.key))
+                readingAnchor = Geometry.anchor(cardRows(), liveKeys, viewport.contentY,
+                    viewport.height, viewport.originY, viewport.moving);
+        }
         // Keep the old lookup alive until the old delegates are removed.
         ListSync.syncKeyed(cards, "noteKey", keys);
-        for (const key of Object.keys(noteByKey)) if (!keys.includes(key)) delete noteByKey[key];
+        for (const key of Object.keys(noteByKey)) if (!liveKeys.has(key)) delete noteByKey[key];
+        if (scrollSettle) scrollSettle.restart();
     }
     function dismissLivePopup(note) {
         if (note && notes.includes(note)) shell.notify.dismissPopup(note);
@@ -77,10 +97,21 @@ PanelWindow {
     WlrLayershell.namespace: "notification"
     WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
     WlrLayershell.layer: WlrLayer.Overlay
+    // Owned coalescer: no deferred callback into a removed output.
+    // Only cancel actual out-of-bounds scrolling or a reading-anchor correction.
     function clampScroll() {
-        viewport.cancelFlick();
-        viewport.contentY = Math.max(0, Math.min(viewport.contentY, Math.max(0, viewport.contentHeight - viewport.height)));
+        if (!visible) { readingAnchor = null; return; }
+        const anchor = viewport.moving ? null : readingAnchor;
+        readingAnchor = null;
+        const next = Geometry.anchoredPosition(anchor, anchor ? cardRows() : [],
+            viewport.contentY, viewport.originY, viewport.contentHeight, viewport.height);
+        if (Math.abs(viewport.contentY - next) > 0.5) {
+            viewport.cancelFlick();
+            viewport.contentY = next;
+        }
     }
+    Timer { id: scrollSettle; interval: 0; onTriggered: toasts.clampScroll() }
+    onVisibleChanged: if (!visible) { readingAnchor = null; scrollSettle.stop(); }
     Flickable {
         id: viewport
         objectName: "notificationPopupViewport"
@@ -91,9 +122,10 @@ PanelWindow {
         interactive: contentHeight > height
         boundsBehavior: Flickable.StopAtBounds
         flickableDirection: Flickable.VerticalFlick
-        onWidthChanged: Qt.callLater(toasts.clampScroll)
-        onHeightChanged: Qt.callLater(toasts.clampScroll)
-        onContentHeightChanged: Qt.callLater(toasts.clampScroll)
+        onWidthChanged: scrollSettle.restart()
+        onHeightChanged: scrollSettle.restart()
+        onContentHeightChanged: scrollSettle.restart()
+        onMovementStarted: toasts.readingAnchor = null
         ScrollIndicator.vertical: ScrollIndicator {}
         Column {
             id: toastColumn
@@ -103,6 +135,7 @@ PanelWindow {
             width: Math.max(1, viewport.width - 2 * toasts.pad)
             spacing: 10
             Repeater {
+                id: popupCards
                 objectName: "notificationPopupCards"
                 model: cards
                 ToastCard {
