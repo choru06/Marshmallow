@@ -15,3 +15,4 @@ MallowMaterialSurface 1.0 MallowMaterialSurface.qml
 internal MallowLocalBlur MallowLocalBlur.qml
 internal MallowPressMotion MallowPressMotion.qml
 internal MallowInputWell MallowInputWell.qml
+internal MallowTactileRim MallowTactileRim.qml

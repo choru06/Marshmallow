@@ -4803,9 +4803,17 @@ class QmlTests(unittest.TestCase):
         settle = self.host.theme["releaseMs"]
         QTest.qWait(settle + 100)
         self.assertGreater(thumb.width(), 20)
+        self.assertLess(thumb.height(), 20)
+        from math import pi
+        w, h = max(thumb.width(), thumb.height()), min(thumb.width(), thumb.height())
+        self.assertAlmostEqual((w-h)*h + pi*h*h/4, 100*pi, delta=0.01)
+        self.assertAlmostEqual(thumb.y() + thumb.height()/2, 14, delta=0.01)
+        self.assertGreaterEqual(thumb.x(), 4)
+        self.assertLessEqual(thumb.x() + thumb.width(), 44)
         QTest.mouseRelease(self.window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, switch_pos)
         QTest.qWait(settle + 100)
         self.assertEqual(thumb.width(), 20)
+        self.assertAlmostEqual(thumb.height(), 20, delta=0.001)
         tab = self.item("tabDialogs")
         point = tab.mapToScene(tab.boundingRect().center())
         pos = QPoint(round(point.x()), round(point.y()))
@@ -4818,6 +4826,43 @@ class QmlTests(unittest.TestCase):
         self.assertEqual(tab.property("paintedScaleY"), 1)
         self.assertEqual(tab.property("paintedY"), 0)
         QTest.mouseRelease(self.window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, pos)
+        self.assertFalse(self.warnings, self.warnings)
+
+    def test_tactile_rim_preserves_input_and_obeys_accessibility(self):
+        from PySide6.QtQuick import QQuickItem
+        self.load("gallery", reduced_motion=False, motion_settings={"speed": 0.5},
+                  appearance_settings={"graphicsQuality": "detail", "graphicsOnBattery": False,
+                                       "glossStrength": 60, "textureStrength": 45})
+        self.window.resize(560, 760)
+        QTest.qWait(150)
+        button = self.item("sampleNormalButton")
+        face = button.property("background")
+        rim = face.findChild(QQuickItem, "mallowTactileRim")
+        self.assertIsNotNone(rim)
+        primary = self.item("samplePrimaryButton").property("background")
+        self.assertFalse(primary.findChild(QQuickItem, "mallowTactileRim").isVisible())
+        origin = button.mapToScene(button.boundingRect().topLeft())
+        size = (button.width(), button.height())
+        point = button.mapToScene(button.boundingRect().center())
+        pos = QPoint(round(point.x()), round(point.y()))
+        QTest.mouseMove(self.window, pos)
+        QTest.qWait(self.host.theme["pressMs"] + 80)
+        self.assertTrue(button.property("hovered"))
+        self.assertTrue(rim.isVisible())
+        QTest.mousePress(self.window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, pos)
+        try:
+            QTest.qWait(self.host.theme["pressMs"] + 80)
+            self.assertTrue(button.property("down"))
+            self.assertTrue(rim.isVisible())
+            self.assertEqual(button.mapToScene(button.boundingRect().topLeft()), origin)
+            self.assertEqual((button.width(), button.height()), size)
+            self.assertTrue(self.host.selectTheme("Mint", False, 16, True))
+            self.assertFalse(rim.isVisible())
+            self.assertEqual(button.property("paintedScaleX"), 1)
+            self.assertEqual(button.property("paintedScaleY"), 1)
+        finally:
+            QTest.mouseRelease(self.window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, pos)
+        self.assertFalse(button.property("down"))
         self.assertFalse(self.warnings, self.warnings)
 
     def test_page_transition_retains_field_and_settles_on_reduction(self):
