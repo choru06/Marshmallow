@@ -118,6 +118,7 @@ ColumnLayout {
         onClicked: {
             card.refresh();
             routing.refresh();
+            connectivity.reset();
         }
     }
     ToolLabel {
@@ -190,6 +191,12 @@ ColumnLayout {
     NetworkRoutingCard {
         id: routing
         objectName: "networkRoutingCard"
+        theme: card.theme
+        requested: card.requested
+    }
+    NetworkConnectivityCard {
+        id: connectivity
+        objectName: "networkConnectivityCard"
         theme: card.theme
         requested: card.requested
     }
