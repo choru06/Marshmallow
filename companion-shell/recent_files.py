@@ -269,7 +269,13 @@ def image_preview(stream, suffix):
                 source.thumbnail((320, 320))
                 oriented = ImageOps.exif_transpose(source)
             else:
-                oriented = ImageOps.exif_transpose(source)
+                # EXIF transpose copies even when no orientation is applied.
+                # Load first (PNG metadata may arrive after IDAT), then reuse
+                # the private decoded image when no transform is needed.
+                source.load()
+                oriented = (ImageOps.exif_transpose(source)
+                            if source.getexif().get(274, 1) in {2, 3, 4, 5, 6, 7, 8}
+                            else source)
                 width, height = oriented.size
                 oriented.thumbnail((320, 320))
             # New pixels only: never forward source EXIF, ICC, comments or URLs.

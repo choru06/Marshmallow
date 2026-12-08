@@ -127,13 +127,9 @@ Item {
         if (["connected", "connecting", "disconnected"].includes(wifi.state)) return wifi.state;
         return wifi.name ? "connected" : "disconnected";
     }
-    readonly property bool wifiOffline: wifiState === "connected" && ["limited", "none"].includes(wifi.connectivity)
-    readonly property string wifiStatusText: wifiState === "blocked" ? "비행기 모드·하드웨어 스위치로 꺼짐"
-        : wifiState === "off" ? "꺼짐"
-        : wifiState === "connecting" ? "연결 중…"
-        : wifiState === "disconnected" ? "켜짐 · 연결 안 됨"
-        : wifiOffline ? "인터넷 없음"
-        : wifiState === "connected" ? (wifi.name ? "연결됨 · " + wifi.name : "연결됨") : ""
+    readonly property var wifiPresentation: Standalone.wifiConnectivityPresentation(wifi, wifiState)
+    readonly property bool wifiOffline: wifiPresentation.needsHelp
+    readonly property string wifiStatusText: wifiPresentation.status
     // The saved profile a tap in the network list is activating.
     property string wifiConnecting: ""
     property string nearbyJoining: ""
@@ -1969,7 +1965,7 @@ Item {
                     text: "Wi-Fi"
                     on: !!controls.wifi && controls.wifi.enabled === true && controls.wifiState !== "blocked"
                     status: controls.wifiStatusText
-                    opensList: controls.wifiState === "disconnected"
+                    opensList: controls.wifiState === "disconnected" || controls.wifiOffline
                 }
                 RadioTile {
                     id: bluetoothTile
@@ -2120,6 +2116,16 @@ Item {
                                 return qsTr("기기 목록을 확인할 수 없습니다. 다시 열어 확인하세요.");
                             return radioDrawer.isWifi ? "저장된 네트워크가 없습니다" : "페어링된 기기가 없습니다";
                         }
+                    }
+                    ToolLabel {
+                        objectName: "wifiConnectivityGuidance"
+                        theme: controls.theme
+                        Layout.fillWidth: true
+                        Layout.leftMargin: 12
+                        Layout.rightMargin: 12
+                        visible: radioDrawer.isWifi && radioDrawer.radioOn && controls.wifiOffline
+                        text: controls.wifiPresentation.guidance
+                        Accessible.role: Accessible.AlertMessage
                     }
                     DrawerRow {
                         objectName: "radioDrawerRetry"
@@ -2753,7 +2759,7 @@ Item {
                     // radio can still be switched off from here.
                     DrawerRow {
                         objectName: "wifiDrawerTurnOff"
-                        visible: radioDrawer.isWifi && controls.wifiState === "disconnected"
+                        visible: radioDrawer.isWifi && (controls.wifiState === "disconnected" || controls.wifiOffline)
                         text: "Wi-Fi 끄기"
                         onClicked: controls.stateModel.runAction("wifi", "off")
                     }
