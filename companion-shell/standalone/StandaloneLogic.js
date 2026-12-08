@@ -318,12 +318,19 @@ function screenLayout(screens) {
     }
     return rows.sort((a,b)=>a.x-b.x || a.y-b.y || a.name.localeCompare(b.name));
 }
-// All views use one deterministic number for each currently observed output.
-// Refuse an incomplete/ambiguous topology instead of numbering a subset.
-function displayIdentificationRows(screens) {
-    if (!Array.isArray(screens) || screens.length < 2 || screens.length > 128) return [];
+// Validate the full output inventory before identifying or attributing a screen.
+function completeScreenLayout(screens) {
+    if (!Array.isArray(screens) || screens.length > 128) return null;
     const rows = screenLayout(screens);
-    if (rows.length !== screens.length || rows.some(row => /[\x00-\x1f\x7f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/.test(row.name))) return [];
+    if (rows.length !== screens.length || rows.some(row => /[\x00-\x1f\x7f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/.test(row.name))) return null;
+    return rows;
+}
+
+// All views use one deterministic number for each currently observed output.
+function displayIdentificationRows(screens) {
+    if (!Array.isArray(screens) || screens.length < 2) return [];
+    const rows = completeScreenLayout(screens);
+    if (!rows) return [];
     // Use a code-unit tie-breaker, not locale-sensitive collation: distinct
     // canonically equivalent names at the same position must not swap numbers.
     rows.sort((a,b) => a.x-b.x || a.y-b.y || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
@@ -340,31 +347,57 @@ function layoutPreview(rows,width,height,padding) {
     return rows.map(r=>({name:r.name,x:x0+(r.x-left)*scale,y:y0+(r.y-top)*scale,
         width:r.width*scale,height:r.height*scale}));
 }
-function outputForGeometry(g, screens) {
-    if (!validGeometry(g)) return "";
-    const right=g.x+g.width, bottom=g.y+g.height;
-    const cx=g.x+g.width/2, cy=g.y+g.height/2;
-    if (![right,bottom,cx,cy].every(Number.isFinite)) return "";
-    let best="", area=0, centered=false, ambiguous=false;
-    for (const s of screens || []) {
-        if (!s || typeof s.name !== "string" || !s.name || !validGeometry(s)) continue;
-        const sr=s.x+s.width, sb=s.y+s.height;
-        if (![sr,sb].every(Number.isFinite)) continue;
-        const w=Math.max(0, Math.min(right,sr)-Math.max(g.x,s.x));
-        const h=Math.max(0, Math.min(bottom,sb)-Math.max(g.y,s.y));
-        const overlap=w*h;
-        if (!Number.isFinite(overlap) || overlap<=0) continue;
-        // Largest intersection wins. At an exact tie, use the half-open
-        // logical rectangle containing the window centre. Mirror/gap ties
-        // with no unique winner stay unknown rather than following list order.
-        const contains=cx>=s.x && cx<sr && cy>=s.y && cy<sb;
-        if (overlap>area || (overlap===area && contains && !centered)) {
-            best=s.name; area=overlap; centered=contains; ambiguous=false;
-        } else if (overlap===area && contains===centered && s.name!==best) {
-            ambiguous=true;
+// Read each live screen property once for all windows in the snapshot.
+function windowOutputTopology(screens) {
+    if (!Array.isArray(screens) || screens.length > 128) return null;
+    const snapshot = screens.map(screen => screen && ({
+        name: screen.name, x: screen.x, y: screen.y, width: screen.width, height: screen.height
+    }));
+    const rows = completeScreenLayout(snapshot);
+    return rows && rows.map(row => ({
+        name: row.name, left: row.x, top: row.y, right: row.x + row.width, bottom: row.y + row.height
+    }));
+}
+
+function inferWindowOutput(geometry, topology) {
+    const rect = validGeometry(geometry);
+    if (!rect || !topology) return "";
+    const right = rect.x + rect.width, bottom = rect.y + rect.height;
+    const cx = rect.x + rect.width / 2, cy = rect.y + rect.height / 2;
+    if (![right, bottom, cx, cy].every(Number.isFinite)) return "";
+
+    let best = "", area = 0, centered = false, ambiguous = false;
+    for (const screen of topology) {
+        const width = Math.max(0, Math.min(right, screen.right) - Math.max(rect.x, screen.left));
+        const height = Math.max(0, Math.min(bottom, screen.bottom) - Math.max(rect.y, screen.top));
+        const overlap = width * height;
+        if (!Number.isFinite(overlap) || overlap <= 0) continue;
+        // At an exact tie, prefer the half-open logical rectangle containing
+        // the centre. If that still leaves multiple choices, leave it unknown.
+        const containsCentre = cx >= screen.left && cx < screen.right
+            && cy >= screen.top && cy < screen.bottom;
+        if (overlap > area || (overlap === area && containsCentre && !centered)) {
+            best = screen.name;
+            area = overlap;
+            centered = containsCentre;
+            ambiguous = false;
+        } else if (overlap === area && containsCentre === centered) {
+            ambiguous = true;
         }
     }
     return ambiguous ? "" : best;
+}
+
+function outputForGeometry(geometry, screens) {
+    return inferWindowOutput(geometry, windowOutputTopology(screens));
+}
+
+function windowsWithOutputs(windows, screens) {
+    const topology = windows.some(row => !row.output && row.geometry)
+        ? windowOutputTopology(screens) : null;
+    return windows.map(row => Object.assign({}, row, {
+        output: row.output || inferWindowOutput(row.geometry, topology)
+    }));
 }
 
 // Dock semantics: only a single currently active, explicitly minimizable window
