@@ -1,7 +1,5 @@
 """Decode bounded raster input or display an extracted Blender thumbnail."""
 import base64
-from PySide6.QtCore import QByteArray, QBuffer, QIODevice, QSize, Qt
-from PySide6.QtGui import QImageReader
 
 from .files_preview import read_preview
 
@@ -13,10 +11,21 @@ def load_preview(path, expected, *, max_edge=MAX_EDGE):
     result = read_preview(path, expected)
     if result['kind'] == 'text':
         return result
-    if 'blendVersion' in result and max_edge == MAX_EDGE:
-        return {'kind': 'image', 'width': result['width'], 'height': result['height'],
-                'blendVersion': result['blendVersion'], 'blendCompression': result.get('blendCompression', ''),
-                'source': 'data:image/png;base64,' + base64.b64encode(result['data']).decode('ascii')}
+    # The BLEND extractor generates a validated RGBA PNG itself. If it
+    # already fits the requested edge, do not decode and encode it again.
+    if 'blendVersion' in result and max(result['width'], result['height']) <= max_edge:
+        preview = {'kind': 'image', 'width': result['width'], 'height': result['height'],
+                   'source': 'data:image/png;base64,' + base64.b64encode(result['data']).decode('ascii')}
+        if max_edge == MAX_EDGE:
+            preview.update(blendVersion=result['blendVersion'], blendCompression=result.get('blendCompression', ''))
+        return preview
+    return _decode_raster(result, max_edge)
+
+
+def _decode_raster(result, max_edge):
+    from PySide6.QtCore import QByteArray, QBuffer, QIODevice, QSize, Qt
+    from PySide6.QtGui import QImageReader
+
     raw = QByteArray(result['data'])
     buffer = QBuffer(raw)
     if not buffer.open(QIODevice.OpenModeFlag.ReadOnly):
