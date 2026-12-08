@@ -297,6 +297,123 @@ fn host_focus_loss_cancels_touch_and_releases_slots_for_the_next_gesture() {
 }
 
 #[test]
+fn minimizing_touch_owner_cancels_stream_and_drains_before_retargeting() {
+    let mut server = TestServer::new();
+    let mut other = server.connect();
+    let fallback = server.window(&mut other, 800, 600);
+    let mut client = server.connect();
+    let owner = server.window(&mut client, 800, 600);
+    completed_contacts(&mut server, &mut client, &owner.surface);
+
+    server.state.minimize(&owner.window);
+    server.roundtrip(&mut client);
+    assert_last_samples_then_cancel(&client);
+    assert!(!server.state.seat.get_touch().unwrap().is_grabbed());
+    assert!(server.state.touch_input.has_contacts());
+    client.data.touch_events.clear();
+
+    send(&mut server, InputEvent::TouchMotion { event: sample(0, 300.0, 100.0, 26) });
+    send(&mut server, InputEvent::TouchDown { event: sample(2, 300.0, 100.0, 27) });
+    for slot in 0..3 {
+        send(&mut server, InputEvent::TouchUp { event: sample(slot, 0.0, 0.0, 28) });
+    }
+    frame(&mut server);
+    server.roundtrip(&mut client);
+    server.roundtrip(&mut other);
+    assert!(client.data.touch_events.is_empty());
+    assert!(other.data.touch_events.is_empty());
+    assert!(!server.state.touch_input.has_contacts());
+
+    send(&mut server, InputEvent::TouchDown { event: sample(0, 100.0, 100.0, 29) });
+    frame(&mut server);
+    server.roundtrip(&mut other);
+    assert!(other.data.touch_events.iter().any(|event| matches!(event,
+        wl_touch::Event::Down { surface, id: 0, .. } if surface == &fallback.surface)));
+}
+
+#[test]
+fn workspace_switch_move_and_show_desktop_cancel_hidden_touch_owner() {
+    for action in 0..3 {
+        let mut server = TestServer::new();
+        let mut client = server.connect();
+        let owner = server.window(&mut client, 800, 600);
+        completed_contacts(&mut server, &mut client, &owner.surface);
+        match action {
+            0 => assert!(server.state.switch_workspace(2)),
+            1 => assert!(server.state.move_window_to_workspace(&owner.window, 2)),
+            _ => server.state.toggle_desktop(),
+        }
+        server.roundtrip(&mut client);
+        assert_last_samples_then_cancel(&client);
+        assert!(server.state.space.element_location(&owner.window).is_none());
+        assert!(!server.state.seat.get_touch().unwrap().is_grabbed());
+        assert!(server.state.touch_input.has_contacts());
+        client.data.touch_events.clear();
+        for slot in 0..2 {
+            send(&mut server, InputEvent::TouchUp { event: sample(slot, 0.0, 0.0, 26) });
+        }
+        frame(&mut server);
+        server.roundtrip(&mut client);
+        assert!(client.data.touch_events.is_empty());
+        assert!(!server.state.touch_input.has_contacts());
+    }
+}
+
+#[test]
+fn hiding_unrelated_window_of_same_client_does_not_cancel_touch() {
+    let mut server = TestServer::new();
+    let mut client = server.connect();
+    let unrelated = server.window(&mut client, 200, 100);
+    let owner = server.window(&mut client, 800, 600);
+    completed_contacts(&mut server, &mut client, &owner.surface);
+    server.state.minimize(&unrelated.window);
+    server.roundtrip(&mut client);
+    assert!(client.data.touch_events.is_empty());
+    assert!(server.state.seat.get_touch().unwrap().is_grabbed());
+    send(&mut server, InputEvent::TouchMotion { event: sample(0, 160.0, 40.0, 30) });
+    frame(&mut server);
+    server.roundtrip(&mut client);
+    assert!(client.data.touch_events.iter().any(|event| matches!(event,
+        wl_touch::Event::Motion { id: 0, time: 30, .. })));
+    assert!(!client.data.touch_events.iter().any(|event| matches!(event, wl_touch::Event::Cancel)));
+}
+
+#[test]
+fn null_buffer_unmap_cancels_touch_while_surface_is_alive() {
+    let mut server = TestServer::new();
+    let mut client = server.connect();
+    let owner = server.window(&mut client, 800, 600);
+    completed_contacts(&mut server, &mut client, &owner.surface);
+    owner.surface.attach(None, 0, 0);
+    owner.surface.commit();
+    server.roundtrip(&mut client);
+    assert_last_samples_then_cancel(&client);
+    assert!(server.state.space.element_location(&owner.window).is_none());
+    assert!(!server.state.seat.get_touch().unwrap().is_grabbed());
+}
+
+#[test]
+fn hiding_parent_cancels_touch_grab_owned_by_its_subsurface() {
+    let mut server = TestServer::new();
+    let mut client = server.connect();
+    let owner = server.window(&mut client, 800, 600);
+    let qh = client.queue.handle();
+    let child = client.data.compositor.as_ref().unwrap().create_surface(&qh, ());
+    let _subsurface = client.data.subcompositor.as_ref().unwrap().get_subsurface(&child, &owner.surface, &qh, ());
+    let buffer = server.buffer(&client, 300, 100);
+    child.attach(Some(&buffer), 0, 0);
+    child.damage_buffer(0, 0, 300, 100);
+    child.commit();
+    owner.surface.commit();
+    server.roundtrip(&mut client);
+    completed_contacts(&mut server, &mut client, &child);
+    server.state.minimize(&owner.window);
+    server.roundtrip(&mut client);
+    assert_last_samples_then_cancel(&client);
+    assert!(!server.state.seat.get_touch().unwrap().is_grabbed());
+}
+
+#[test]
 fn window_destruction_cancels_touch_and_drains_until_device_cancel() {
     let mut server = TestServer::new();
     let mut client = server.connect();

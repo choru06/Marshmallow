@@ -5,14 +5,14 @@
 use std::cell::RefCell;
 
 use smithay::{
-    desktop::{layer_map_for_output, Space, Window, WindowSurfaceType},
+    desktop::{find_popup_root_surface, layer_map_for_output, Space, Window, WindowSurfaceType},
     reexports::{
         wayland_protocols::xdg::shell::server::xdg_toplevel,
         wayland_server::{protocol::wl_surface::WlSurface, Resource},
     },
     utils::{Logical, Point, Rectangle, SERIAL_COUNTER},
     wayland::{
-        compositor::with_states,
+        compositor::{get_parent, with_states},
         foreign_toplevel_list::ForeignToplevelHandle,
         keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitorSeat,
         seat::WaylandFocus,
@@ -256,6 +256,9 @@ impl State {
 
     /// The client removed its buffer; it may map again later.
     pub fn unmap_window(&mut self, window: &Window) {
+        if let Some(toplevel) = window.toplevel() {
+            self.cancel_touch_on_hidden_root(toplevel.wl_surface());
+        }
         self.clear_snap_assist_for(window);
         crate::grabs::clear_resize_tracking(window);
         self.clear_drag_snap_for(window);
@@ -280,6 +283,9 @@ impl State {
     }
 
     pub fn remove_window(&mut self, window: &Window) {
+        if let Some(toplevel) = window.toplevel() {
+            self.cancel_touch_on_hidden_root(toplevel.wl_surface());
+        }
         self.clear_snap_assist_for(window);
         crate::grabs::clear_resize_tracking(window);
         self.clear_drag_snap_for(window);
@@ -360,7 +366,21 @@ impl State {
     }
 
     /// Hide a window in Space without changing its stack/minimized state.
+    /// Match a surface tree, not a client connection: one client may own
+    /// several independent toplevels. Include nested subsurfaces and popups.
+    pub(crate) fn surface_belongs_to_root(&self, candidate: &WlSurface, root: &WlSurface) -> bool {
+        let mut surface = candidate.clone();
+        while let Some(parent) = get_parent(&surface) {
+            surface = parent;
+        }
+        surface == *root || self.popups.find_popup(&surface)
+            .and_then(|popup| find_popup_root_surface(&popup).ok()).as_ref() == Some(root)
+    }
+
     fn hide_workspace_window(&mut self, window: &Window) {
+        if let Some(toplevel) = window.toplevel() {
+            self.cancel_touch_on_hidden_root(toplevel.wl_surface());
+        }
         crate::grabs::clear_resize_tracking(window);
         if let Some(location) = self.space.element_location(window) {
             with_extra(window, |extra| extra.minimized_at = Some(location));
@@ -1027,9 +1047,7 @@ impl State {
         match self.stack.toggle_desktop() {
             DesktopChange::Hidden(windows) => {
                 for window in windows {
-                    let location = self.space.element_location(&window);
-                    with_extra(&window, |extra| extra.minimized_at = location);
-                    self.space.unmap_elem(&window);
+                    self.hide_workspace_window(&window);
                 }
                 self.needs_redraw = true;
             }

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Keep the last real sample of each physical contact across layer unmapping.
+//! Keep the last real sample of each physical contact across surface hiding and unmapping.
 
 use smithay::{
     backend::input::TouchSlot,
@@ -65,6 +65,21 @@ impl State {
 
     pub(crate) fn cancel_touch_on_surface_destruction(&mut self, surface: &WlSurface) {
         if self.touch_input.origin.as_ref().is_some_and(|(origin, _)| origin == surface) {
+            self.cancel_touch_stream();
+        }
+    }
+
+    /// Cancel before the root leaves the visible scene. The saved origin
+    /// survives a missing implicit grab; the grab fallback also covers an
+    /// explicit grab whose original surface is not in our contact record.
+    pub(crate) fn cancel_touch_on_hidden_root(&mut self, root: &WlSurface) {
+        let owns_origin = self.touch_input.origin.as_ref()
+            .is_some_and(|(surface, _)| self.surface_belongs_to_root(surface, root));
+        let owns_grab = self.seat.get_touch()
+            .and_then(|touch| touch.grab_start_data())
+            .and_then(|start| start.focus)
+            .is_some_and(|(surface, _)| self.surface_belongs_to_root(&surface, root));
+        if owns_origin || owns_grab {
             self.cancel_touch_stream();
         }
     }
