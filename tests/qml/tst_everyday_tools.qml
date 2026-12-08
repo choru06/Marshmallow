@@ -1475,7 +1475,7 @@ Item {
             verify(result.error.indexOf("항목을") === 0);
         }
         function test_random_groups_are_balanced_and_duplicate_policy_is_explicit() {
-            openRandom();
+            openRandom(() => 0);
             chooseByKeyboard("randomMode",1);
             const items=child("randomItems");
             items.text="가,나,다,라,마,가";
