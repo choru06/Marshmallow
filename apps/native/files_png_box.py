@@ -16,6 +16,20 @@ except ImportError:  # Keep older Python runtimes supported.
     _weighted_sum = _weighted_sum_fallback
 
 
+def _bin_planes(rows, bins, bin_width, channels):
+    """Gather an equal-width strip into contiguous per-bin channel samples."""
+    count = bin_width * len(rows)
+    stride = bin_width * channels
+    planes = []
+    for c in range(channels):
+        plane = bytearray(bins * count)
+        for y, row in enumerate(rows):
+            for x in range(bin_width):
+                plane[y * bin_width + x::count] = row[c + x * channels::stride]
+        planes.append(bytes(plane))
+    return planes
+
+
 class BoxSampler:
     """Collect one output row's input rows, never the whole raster.
 
@@ -93,15 +107,27 @@ class BoxSampler:
                 if all(row == row[:size] * copies for row in rows):
                     period = candidate
                     break
+        # Large, equal-width strips benefit from moving the row gather out
+        # of the per-pixel loop. Restrict the transpose to common 1–8x bins;
+        # small/repeated/fractional bins keep the original allocation pattern.
+        planes = None
+        if (period >= 256 and len(rows) > 1 and self.width % period == 0
+                and self.width // period <= 8):
+            bin_width = self.width // period
+            count = bin_width * len(rows)
+            planes = _bin_planes(rows, period, bin_width, bpp)
         result = bytearray(period * bpp)
         for i in range(period):
-            start, end = self.x_edges[i], self.x_edges[i + 1]
-            pixels = rows[0][start:end] if len(rows) == 1 else b''.join(row[start:end] for row in rows)
-            count = len(pixels) // bpp
+            if planes is None:
+                start, end = self.x_edges[i], self.x_edges[i + 1]
+                pixels = rows[0][start:end] if len(rows) == 1 else b''.join(row[start:end] for row in rows)
+                count = len(pixels) // bpp
+            else:
+                start, end = i * count, (i + 1) * count
             base = i * bpp
             alpha_sum = 0
             if self.alpha:
-                alphas = pixels[bpp - 1::bpp]
+                alphas = pixels[bpp - 1::bpp] if planes is None else planes[-1][start:end]
                 alpha_sum = sum(alphas)
                 result[base + bpp - 1] = (alpha_sum + count // 2) // count
                 # Constant alpha cancels from the weighted average; also retain
@@ -110,7 +136,7 @@ class BoxSampler:
             else:
                 weighted = False
             for c in range(bpp - int(self.alpha)):
-                samples = pixels[c::bpp]
+                samples = pixels[c::bpp] if planes is None else planes[c][start:end]
                 if weighted:
                     result[base + c] = (_weighted_sum(samples, alphas) + alpha_sum // 2) // alpha_sum
                 else:
