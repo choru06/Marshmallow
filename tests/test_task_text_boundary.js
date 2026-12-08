@@ -3,7 +3,9 @@ const assert = require("node:assert/strict");
 const {test} = require("node:test");
 const fs = require("node:fs");
 const path = require("node:path");
-const Schema = require("./qml_js_loader.js")("SettingsSchema.js");
+const load = require("./qml_js_loader.js");
+const Schema = load("SettingsSchema.js");
+const Logic = load("TasksLogic.js");
 const stateSource = fs.readFileSync(path.join(__dirname, "../companion-shell/TasksState.qml"), "utf8");
 const widgetSource = fs.readFileSync(path.join(__dirname, "../companion-shell/TasksWidget.qml"), "utf8");
 
@@ -20,7 +22,7 @@ function methods(source, state) {
 }
 function fixture(initial = []) {
     const theme = {tasks: initial, setOption(key, value) { this.tasks = value; return true; }};
-    const tasks = {theme, Schema, textLimit:160, limit:100, nextSequence:0, writable:true, message:""};
+    const tasks = {theme, Schema, Logic, textLimit:160, limit:100, nextSequence:0, writable:true, message:""};
     methods(stateSource, tasks);
     const entry = {text:"", preeditText:"", cursorPosition:0, inputMethodComposing:false, activeFocus:true};
     const events = [];
@@ -84,4 +86,10 @@ test("undo refuses malformed data rather than reporting a repaired task as resto
     const f=fixture();
     assert.equal(f.tasks.restore({id:"a",text:"가\uD83D",done:false},0,"",""),false);
     assert.equal(f.theme.tasks.length,0);
+});
+
+test("valid undo keeps text and completion at the original position",()=>{
+    const f=fixture([{id:"b",text:"다음",done:false}]);
+    assert.equal(f.tasks.restore({id:"a",text:"🙂",done:true},0,"","b"),true);
+    assert.equal(JSON.stringify(f.theme.tasks),JSON.stringify([{id:"a",text:"🙂",done:true},{id:"b",text:"다음",done:false}]));
 });
