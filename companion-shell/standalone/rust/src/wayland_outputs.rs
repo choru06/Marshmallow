@@ -111,9 +111,11 @@ impl Dispatch<wl_output::WlOutput,u32> for Feed {
     }
 }
 fn display_record<'a>(outputs:impl Iterator<Item=&'a OutputState>,authoritative:bool)->Value {
-    // Before seeing v4 or when older outputs coexist, the topology is
-    // incomplete; never publish a false empty list as authoritative.
-    let rows=if authoritative {details(outputs.filter(|state|state.current.is_some()))} else {None};
+    // Before seeing v4, while older outputs coexist, or until every
+    // announced v4 output has its initial done, the inventory is incomplete.
+    // Never publish a subset (or false empty list) as the live topology.
+    // Existing outputs retain their last done batch during later updates.
+    let rows=if authoritative {details(outputs)} else {None};
     match rows {
         Some(rows)=>json!({"version":1,"kind":"display","ok":true,"displays":rows}),
         None=>json!({"version":1,"kind":"display","ok":false,"displays":[]})
@@ -147,6 +149,41 @@ pub fn stream_displays(mut emit:impl FnMut(&Value)->io::Result<()>)->io::Result<
 mod tests {
     use super::*;
     #[test]
+    fn initial_hotplug_batch_must_complete_before_the_inventory_is_authoritative() {
+        fn announced(name: &str) -> OutputState {
+            let mut output=OutputState::default();
+            output.event(wl_output::Event::Name{name:name.into()});
+            output.event(wl_output::Event::Scale{factor:1});
+            output.pending.transform=transform(0);
+            output.event(wl_output::Event::Mode{flags:WEnum::Value(wl_output::Mode::Current),
+                width:1920,height:1080,refresh:60000});
+            output
+        }
+        let mut first=announced("DP-1");
+        first.event(wl_output::Event::Done);
+        let mut next=announced("DP-2");
+        // The registry announced DP-2, but its initial properties are not
+        // committed. A partial inventory must not hide it as disconnected.
+        assert_eq!(display_record([&first,&next].into_iter(),true)["ok"],false);
+        next.event(wl_output::Event::Done);
+        let ready=display_record([&first,&next].into_iter(),true);
+        assert_eq!(ready["ok"],true);
+        assert_eq!(ready["displays"].as_array().unwrap().len(),2);
+        assert_eq!(ready["displays"][1]["name"],"DP-2");
+        // Later partial property changes do not invalidate a complete
+        // inventory: the previously committed state remains authoritative.
+        next.event(wl_output::Event::Scale{factor:2});
+        assert_eq!(display_record([&first,&next].into_iter(),true),ready);
+        next.event(wl_output::Event::Done);
+        assert_eq!(display_record([&first,&next].into_iter(),true)["displays"][1]["scale"],2.0);
+        // Removing the newly announced output before its first done also
+        // recovers the confirmed inventory; no global needs to wait forever.
+        let pending=announced("DP-3");
+        assert_eq!(display_record([&first,&pending].into_iter(),true)["ok"],false);
+        assert_eq!(display_record([&first].into_iter(),true)["ok"],true);
+        assert_eq!(display_record(std::iter::empty(),true)["ok"],true);
+    }
+    #[test]
     fn commits_only_on_done_and_preserves_current_mode() {
         let mut output=OutputState::default();
         output.event(wl_output::Event::Name{name:"DP-1".into()});
@@ -167,7 +204,8 @@ mod tests {
         assert_eq!(output.detail().unwrap()["width"],2560);
         assert!(details([&output,&output].into_iter()).is_none());
         let pending=OutputState::default();
-        assert_eq!(display_record([&output,&pending].into_iter(),true)["displays"].as_array().unwrap().len(),1);
+        assert_eq!(display_record([&output,&pending].into_iter(),true)["ok"],false);
+        assert_eq!(display_record([&pending].into_iter(),true)["ok"],false);
         assert_eq!(display_record([&pending].into_iter(),true)["displays"],json!([]));
         assert_eq!(display_record([&output,&output].into_iter(),true)["ok"],false);
         assert_eq!(display_record(std::iter::empty(),false)["ok"],false);
