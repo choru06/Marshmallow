@@ -58,6 +58,10 @@ use wayland_protocols::{
         zwp_idle_inhibit_manager_v1::ZwpIdleInhibitManagerV1,
         zwp_idle_inhibitor_v1::ZwpIdleInhibitorV1,
     },
+    wp::presentation_time::client::{
+        wp_presentation::WpPresentation,
+        wp_presentation_feedback::{self, WpPresentationFeedback},
+    },
     wp::keyboard_shortcuts_inhibit::zv1::client::{
         zwp_keyboard_shortcuts_inhibit_manager_v1::ZwpKeyboardShortcutsInhibitManagerV1,
         zwp_keyboard_shortcuts_inhibitor_v1::ZwpKeyboardShortcutsInhibitorV1,
@@ -242,6 +246,8 @@ struct Client {
     idle_inhibit: Option<ZwpIdleInhibitManagerV1>,
     idle_events: usize,
     resume_events: usize,
+    presentation: Option<WpPresentation>,
+    presented_frames: usize,
     popup_done: bool,
     foreign_titles: Vec<String>,
     pending_title: Option<String>,
@@ -317,6 +323,7 @@ impl Dispatch<WlRegistry, ()> for Client {
             "wl_output" => state.output = Some(registry.bind(name, version.min(4), qh, ())),
             "ext_idle_notifier_v1" => state.idle_notifier = Some(registry.bind(name, 1, qh, ())),
             "zwp_idle_inhibit_manager_v1" => state.idle_inhibit = Some(registry.bind(name, 1, qh, ())),
+            "wp_presentation" => state.presentation = Some(registry.bind(name, 1, qh, ())),
             "ext_session_lock_manager_v1" => state.lock_manager = Some(registry.bind(name, 1, qh, ())),
             "ext_foreign_toplevel_list_v1" => state.toplevel_list = Some(registry.bind(name, 1, qh, ())),
             "ext_workspace_manager_v1" => state.workspace_manager = Some(registry.bind(name, 1, qh, ())),
@@ -521,6 +528,15 @@ impl Dispatch<ExtIdleNotificationV1, ()> for Client {
 delegate_noop!(Client: ignore ExtIdleNotifierV1);
 delegate_noop!(Client: ignore ZwpIdleInhibitManagerV1);
 delegate_noop!(Client: ignore ZwpIdleInhibitorV1);
+impl Dispatch<WpPresentationFeedback, ()> for Client {
+    fn event(state: &mut Self, _: &WpPresentationFeedback, event: wp_presentation_feedback::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        if let wp_presentation_feedback::Event::Presented { .. } = event {
+            state.presented_frames += 1;
+        }
+    }
+}
+
+delegate_noop!(Client: ignore WpPresentation);
 delegate_noop!(Client: ignore WlCompositor);
 impl Dispatch<WlSurface, ()> for Client {
     fn event(state: &mut Self, surface: &WlSurface, event: wl_surface::Event,
@@ -1535,4 +1551,27 @@ fn idle_inhibition_tracks_visible_surface_and_multiple_requests() {
     window.toplevel.set_minimized();
     wait_until(&mut queue, &mut client, "minimized window no longer inhibits", |c| c.idle_events == 2);
     second.destroy();
+}
+
+#[test]
+fn lock_surface_receives_presentation_feedback() {
+    let compositor = Compositor::start(&[]);
+    let (_connection, mut queue, mut client) = compositor.connect();
+    let qh = queue.handle();
+    let lock = Client::global(&client.lock_manager, "ext_session_lock_manager_v1").lock(&qh, ());
+    let lock_surface = Client::global(&client.compositor, "wl_compositor").create_surface(&qh, ());
+    wait_until(&mut queue, &mut client, "locked event", |c| c.locked);
+    let output = Client::global(&client.output, "wl_output");
+    let role = lock.get_lock_surface(&lock_surface, &output, &qh, ());
+    wait_until(&mut queue, &mut client, "lock configure", |c| c.lock_configure.is_some());
+    let (serial, width, height) = client.lock_configure.take().expect("configure");
+    role.ack_configure(serial);
+    let buffer = client.buffer(&qh, width as i32, height as i32, 0xff_00_00_00);
+    let presentation = Client::global(&client.presentation, "wp_presentation");
+    let _feedback = presentation.feedback(&lock_surface, &qh, ());
+    lock_surface.attach(Some(&buffer), 0, 0);
+    lock_surface.damage_buffer(0, 0, width as i32, height as i32);
+    lock_surface.commit();
+    wait_until(&mut queue, &mut client, "lock presentation feedback", |c| c.presented_frames == 1);
+    lock.unlock_and_destroy();
 }

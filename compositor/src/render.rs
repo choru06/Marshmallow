@@ -1233,28 +1233,34 @@ pub fn take_presentation_feedback(
 ) -> OutputPresentationFeedback {
     let output = scene.output;
     let mut feedback = OutputPresentationFeedback::new(output);
+    let primary = |surface: &WlSurface, data: &smithay::wayland::compositor::SurfaceData| {
+        if states.element_was_presented(surface) {
+            surface_primary_scanout_output(surface, data)
+        } else {
+            None
+        }
+    };
+    let flags = |surface: &WlSurface, _: &smithay::wayland::compositor::SurfaceData| {
+        surface_presentation_feedback_flags_from_states(surface, states)
+    };
     for (surface, _) in scene.pointer_overlays().into_iter().flatten() {
         take_presentation_feedback_surface_tree(surface, &mut feedback,
-            surface_primary_scanout_output, |surface, _| surface_presentation_feedback_flags_from_states(surface, states));
+            primary, flags);
     }
     if let Some(lock_surface) = scene.lock {
         if let Some(lock_surface) = lock_surface {
             take_presentation_feedback_surface_tree(lock_surface.wl_surface(), &mut feedback,
-                surface_primary_scanout_output, |surface, _| surface_presentation_feedback_flags_from_states(surface, states));
+                primary, flags);
         }
         return feedback;
     }
     for window in &scene.windows {
         if !window_visible_in_scene(scene, window) { continue; }
-        window.take_presentation_feedback(&mut feedback, surface_primary_scanout_output, |surface, _| {
-            surface_presentation_feedback_flags_from_states(surface, states)
-        });
+        window.take_presentation_feedback(&mut feedback, primary, flags);
     }
     for layer in layer_map_for_output(output).layers() {
         if layer_visible_in_scene(scene, layer.layer()) {
-            layer.take_presentation_feedback(&mut feedback, surface_primary_scanout_output, |surface, _| {
-                surface_presentation_feedback_flags_from_states(surface, states)
-            });
+            layer.take_presentation_feedback(&mut feedback, primary, flags);
         }
     }
     feedback
