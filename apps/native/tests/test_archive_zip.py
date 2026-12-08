@@ -190,6 +190,8 @@ class ZipTests(unittest.TestCase):
             real(fd)
             if stat.S_ISREG(os.fstat(fd).st_mode):
                 stage = next(self.dest.glob('.mallow-zip-*'))
+                if stage.is_dir():
+                    stage = stage / self.archive.name
                 stage.rename(moved)
                 stage.write_bytes(b'foreign')
 
@@ -210,3 +212,25 @@ class ZipTests(unittest.TestCase):
             self.extract()
         self.assertFalse(self.output.exists())
         self.assertEqual(list(self.dest.iterdir()), [self.archive])
+
+    def test_cancel_and_source_change_during_file_sync(self):
+        real = os.fsync
+
+        def cancel(fd):
+            real(fd)
+            if stat.S_ISREG(os.fstat(fd).st_mode):
+                self.cancel.set()
+
+        with patch('os.fsync', side_effect=cancel), self.assertRaises(CopyCancelled):
+            self.create()
+        self.assertEqual(list(self.dest.iterdir()), [])
+        self.cancel.clear()
+
+        def change(fd):
+            real(fd)
+            if stat.S_ISREG(os.fstat(fd).st_mode):
+                (self.source / '.hidden').write_bytes(b'new source')
+
+        with patch('os.fsync', side_effect=change), self.assertRaises(ValueError):
+            self.create()
+        self.assertEqual(list(self.dest.iterdir()), [])

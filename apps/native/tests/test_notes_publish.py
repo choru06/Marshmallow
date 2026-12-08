@@ -331,3 +331,14 @@ class NotesStagingTests(unittest.TestCase):
             self.publish()
         self.assertEqual(self.path.read_bytes(), b'complete backup')
         self.assertFalse(list(self.root.glob('.mallow-notes-*')))
+
+    def test_late_collision_and_preflight_refuse_without_overwrite(self):
+        with self.assertRaises(FileExistsError):
+            with publish_new_file(self.path) as stream:
+                stream.write(b'new')
+                self.path.write_bytes(b'keep')
+        self.assertEqual(self.path.read_bytes(), b'keep')
+        with self.assertRaises(FileExistsError):
+            with publish_new_file(self.path):
+                self.fail('existing names must be detected before writing')
+        self.assertEqual(list(self.root.iterdir()), [self.path])

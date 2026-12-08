@@ -176,6 +176,13 @@ def create_zip(source, expected, destination, destination_id, name, cancel, prog
             if size > MAX_ARCHIVE:
                 raise ValueError('ZIP output limit')
             _central(out, size)
+            return plan
+
+    plan = None
+
+    def before_publish():
+        check_cancel(cancel)
+        with _source(source, expected, folder) as pinned:
             if folder:
                 root = os.open('.', FLAGS, dir_fd=pinned)
                 try:
@@ -183,6 +190,7 @@ def create_zip(source, expected, destination, destination_id, name, cancel, prog
                         raise ValueError('source tree changed')
                 finally:
                     os.close(root)
+        check_cancel(cancel)
 
     _component(name)
     if not os.path.isabs(destination):
@@ -191,8 +199,8 @@ def create_zip(source, expected, destination, destination_id, name, cancel, prog
     try:
         with publish_new_file(os.path.join(destination, name), nofollow_parent=True,
                               expected_directory=destination_id, readable=True,
-                              prefix='.mallow-zip-') as out:
-            build(out)
+                              prefix='.mallow-zip-', before_publish=before_publish) as out:
+            plan = build(out)
             check_cancel(cancel)
     except NotesError as error:
         if error.code == 'export-sync-failed':

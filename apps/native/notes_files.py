@@ -17,7 +17,7 @@ def _check_destination_directory(path, directory, nofollow_parent=False):
 
 
 @contextmanager
-def publish_new_file(path, *, nofollow_parent=False, expected_directory=None, readable=False, prefix=".mallow-notes-"):
+def publish_new_file(path, *, nofollow_parent=False, expected_directory=None, readable=False, prefix=".mallow-notes-", before_publish=None):
     """Write a private temporary file and publish without replacing a name."""
     path = Path(path)
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC
@@ -54,6 +54,10 @@ def publish_new_file(path, *, nofollow_parent=False, expected_directory=None, re
                     target.flush()
                     written = _read_stamp(os.fstat(fd))
                     os.fsync(target.fileno())
+                # The caller may revalidate its source/cancellation after a
+                # potentially slow fsync, before the irreversible link.
+                if before_publish is not None:
+                    before_publish()
                 _check_destination_directory(path, directory, nofollow_parent)
                 if (_read_stamp(os.fstat(fd)) != written
                         or _read_stamp(os.stat(temporary, dir_fd=directory, follow_symlinks=False)) != written):
