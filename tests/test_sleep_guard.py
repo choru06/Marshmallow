@@ -50,7 +50,7 @@ class GuardTests(unittest.TestCase):
                                  (['org.freedesktop.login1'], None),
                                  ([self.context[0], '/wrong'], None)):
             with self.subTest(values=values), patch.object(guard, 'scalar', side_effect=values):
-                self.assertEqual(guard.active_session(time.monotonic() + 2), expected)
+                self.assertEqual(guard.active_session(guard.deadline_now() + 2), expected)
 
     def test_event_rechecks_session_and_never_locks_foreign_session(self):
         for observed in (None, (':1.6', self.context[1]), (self.context[0], '/org/freedesktop/login1/session/_2')):
@@ -120,7 +120,7 @@ class GuardTests(unittest.TestCase):
 
     def test_late_secure_reply_is_not_confirmation_within_budget(self):
         with patch.object(guard, 'shell_ipc', return_value='secure'), \
-             patch.object(guard.time, 'monotonic', return_value=2.0):
+             patch.object(guard, 'deadline_now', return_value=2.0):
             self.assertFalse(guard.native_lock_before_deadline(1.0))
 
     def test_swaylock_provider_or_missing_shell_keeps_swaylock_path(self):
@@ -163,7 +163,7 @@ class GuardTests(unittest.TestCase):
 
         with patch.object(guard.subprocess, 'Popen', side_effect=spawn), \
              patch.object(guard.os, 'pread', side_effect=read):
-            self.assertTrue(guard.lock_before_deadline('/fixture/swaylock', time.monotonic() + 3))
+            self.assertTrue(guard.lock_before_deadline('/fixture/swaylock', guard.deadline_now() + 3))
         with self.assertRaises(OSError):
             os.fstat(observed[0])
         child.terminate.assert_not_called()
@@ -180,7 +180,7 @@ class GuardTests(unittest.TestCase):
 
         with patch.object(guard.subprocess, 'Popen', return_value=child), \
              patch.object(guard.os, 'pread', side_effect=read), \
-             patch.object(guard.time, 'monotonic', side_effect=lambda: clock[0]):
+             patch.object(guard, 'deadline_now', side_effect=lambda: clock[0]):
             self.assertFalse(guard.lock_before_deadline('/fixture/swaylock', 1.0))
         child.terminate.assert_not_called()
         child.kill.assert_not_called()
@@ -188,7 +188,7 @@ class GuardTests(unittest.TestCase):
     def test_initial_ipc_timeout_recovers_confirmation_without_second_request(self):
         error = subprocess.TimeoutExpired('qs', 0.1)
         with patch.object(guard, 'shell_ipc', side_effect=[error, 'pending', 'secure']) as ipc:
-            self.assertIs(guard.native_lock_before_deadline(time.monotonic() + 1), True)
+            self.assertIs(guard.native_lock_before_deadline(guard.deadline_now() + 1), True)
         self.assertEqual([call.args[0] for call in ipc.call_args_list],
                          ['lockForSleep', 'lockState', 'lockState'])
 
@@ -203,21 +203,21 @@ class GuardTests(unittest.TestCase):
                         raise error
                     return answer
                 with patch.object(guard, 'shell_ipc', side_effect=ipc):
-                    self.assertIs(guard.native_lock_before_deadline(time.monotonic() + 0.2), False)
+                    self.assertIs(guard.native_lock_before_deadline(guard.deadline_now() + 0.2), False)
                 self.assertEqual(calls.count('lockForSleep'), 1)
                 self.assertIn('lockState', calls)
 
     def test_initial_ipc_timeout_then_pending_never_falls_back(self):
         with patch.object(guard, 'shell_ipc', side_effect=[
                 subprocess.TimeoutExpired('qs', 0.1), 'pending', 'unavailable']) as ipc:
-            self.assertIs(guard.native_lock_before_deadline(time.monotonic() + 1), False)
+            self.assertIs(guard.native_lock_before_deadline(guard.deadline_now() + 1), False)
         self.assertEqual([call.args[0] for call in ipc.call_args_list],
                          ['lockForSleep', 'lockState', 'lockState'])
 
     def test_initial_ipc_timeout_explicit_unavailable_allows_fallback(self):
         with patch.object(guard, 'shell_ipc', side_effect=[
                 subprocess.TimeoutExpired('qs', 0.1), 'unavailable']) as ipc:
-            self.assertIsNone(guard.native_lock_before_deadline(time.monotonic() + 1))
+            self.assertIsNone(guard.native_lock_before_deadline(guard.deadline_now() + 1))
         self.assertEqual([call.args[0] for call in ipc.call_args_list],
                          ['lockForSleep', 'lockState'])
 
@@ -242,7 +242,7 @@ time.sleep(20)
             with patch.object(guard.subprocess, 'Popen', side_effect=spawn):
                 for mode in ('ready', 'exit', 'invalid', 'never'):
                     with self.subTest(mode=mode), patch.dict(os.environ, {'MODE': mode}):
-                        self.assertEqual(guard.lock_before_deadline(str(script), time.monotonic() + (0.2 if mode == 'never' else 3)), mode == 'ready')
+                        self.assertEqual(guard.lock_before_deadline(str(script), guard.deadline_now() + (0.2 if mode == 'never' else 3)), mode == 'ready')
                         if mode != 'exit':
                             self.assertIsNone(children[-1].poll())
         finally:
@@ -332,6 +332,95 @@ time.sleep(20)
         finally:
             if child.poll() is None:
                 child.kill(); child.wait(timeout=2)
+
+
+
+class SuspendDeadlineTests(unittest.TestCase):
+    def setUp(self):
+        self.boot = 100.0
+        clock = patch.object(guard.time, 'clock_gettime', side_effect=lambda _: self.boot)
+        mono = patch.object(guard.time, 'monotonic', return_value=100.0)
+        clock.start()
+        mono.start()
+        self.addCleanup(clock.stop)
+        self.addCleanup(mono.stop)
+
+    def test_native_secure_after_suspend_rejected(self):
+        def ipc(method, deadline):
+            self.boot = 110.0
+            return 'secure'
+        with patch.object(guard, 'shell_ipc', side_effect=ipc):
+            self.assertIs(guard.native_lock_before_deadline(103.0), False)
+
+    def test_pending_stops_before_late_poll(self):
+        def suspend(_):
+            self.boot = 110.0
+        with patch.object(guard, 'shell_ipc', side_effect=['pending', 'secure']) as ipc, \
+                patch.object(guard.time, 'sleep', side_effect=suspend):
+            self.assertIs(guard.native_lock_before_deadline(103.0), False)
+            ipc.assert_called_once_with('lockForSleep', 103.0)
+
+    def test_session_check_crossed_suspend_never_launches_locker(self):
+        expected = (':1.2', '/org/freedesktop/login1/session/_32')
+        def active(deadline):
+            self.boot = 110.0
+            return expected
+        with patch.object(guard, 'enabled', return_value=True), \
+                patch.object(guard.bridge, 'managed_session_request', return_value=True), \
+                patch.object(guard, 'active_session', side_effect=active), \
+                patch.object(guard, 'native_lock_before_deadline', return_value=True) as native, \
+                patch.object(guard, 'lock_before_deadline') as fallback:
+            self.assertFalse(guard.before_sleep(expected))
+            native.assert_not_called()
+            fallback.assert_not_called()
+
+    def test_ready_after_suspend_is_not_confirmation(self):
+        child = Mock()
+        child.poll.return_value = None
+        def ready(*args):
+            self.boot = 110.0
+            return b'\n'
+        with patch.object(guard.subprocess, 'Popen', return_value=child), \
+                patch.object(guard.os, 'pread', side_effect=ready):
+            self.assertFalse(guard.lock_before_deadline('/fixture/swaylock', 103.0))
+        child.terminate.assert_not_called()
+        child.kill.assert_not_called()
+
+    def test_expired_query_does_not_spawn(self):
+        self.boot = 110.0
+        with patch.object(guard.subprocess, 'run', return_value=types.SimpleNamespace(returncode=0, stdout='{}')) as run:
+            self.assertEqual(guard.shell_ipc('lockForSleep', 103.0), '')
+            with self.assertRaisesRegex(ValueError, 'deadline expired'):
+                guard.scalar([], 's', 103.0)
+            run.assert_not_called()
+
+    def test_late_logind_reply_is_not_accepted(self):
+        def reply(*args, **kwargs):
+            self.boot = 110.0
+            return types.SimpleNamespace(stdout='{"type":"s","data":":1.2"}')
+        with patch.object(guard.subprocess, 'run', side_effect=reply):
+            with self.assertRaisesRegex(ValueError, 'deadline expired'):
+                guard.scalar([], 's', 103.0)
+
+    def test_late_native_unavailable_does_not_start_fallback(self):
+        expected = (':1.2', '/org/freedesktop/login1/session/_32')
+        def ipc(method, deadline):
+            self.boot = 110.0
+            return 'unavailable'
+        with patch.object(guard, 'enabled', return_value=True), \
+                patch.object(guard.bridge, 'managed_session_request', return_value=True), \
+                patch.object(guard, 'active_session', return_value=expected), \
+                patch.object(guard, 'shell_ipc', side_effect=ipc), \
+                patch.object(guard.shutil, 'which', return_value='/fixture/swaylock'), \
+                patch.object(guard, 'lock_before_deadline', return_value=True) as fallback:
+            self.assertFalse(guard.before_sleep(expected))
+            fallback.assert_not_called()
+
+    def test_on_time_native_success_and_fallback_unchanged(self):
+        with patch.object(guard, 'shell_ipc', return_value='secure'):
+            self.assertIs(guard.native_lock_before_deadline(103.0), True)
+        with patch.object(guard, 'shell_ipc', return_value='unavailable'):
+            self.assertIsNone(guard.native_lock_before_deadline(103.0))
 
 
 if __name__ == '__main__':
