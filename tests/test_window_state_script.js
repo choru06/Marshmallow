@@ -23,6 +23,7 @@ function session(options = {}) {
     const current = {};
     outputs.forEach(output => { current[output.name] = desktops[0]; });
     const timers = [];
+    let now = 0;
     const reports = [];
     const list = [];
     const workspace = {
@@ -37,7 +38,7 @@ function session(options = {}) {
         this.interval = 0;
         this.active = false;
         this.timeout = {connect: callback => { this.callback = callback; }};
-        this.start = () => { this.active = true; if (!timers.includes(this)) timers.push(this); };
+        this.start = () => { this.active = true; this.deadline = now + this.interval; if (!timers.includes(this)) timers.push(this); };
         this.stop = () => { this.active = false; };
     }
     function window(overrides = {}) {
@@ -69,6 +70,18 @@ function session(options = {}) {
         screen: name => api.last().screens[name],
         // Deliver the settled timer, as KWin's event loop would.
         settle() { timers.filter(timer => timer.active).forEach(timer => { timer.active = false; timer.callback(); }); },
+        advance(ms) {
+            const end = now + ms;
+            while (true) {
+                const next = timers.filter(timer => timer.active && timer.deadline <= end)
+                    .sort((a, b) => a.deadline - b.deadline)[0];
+                if (!next) break;
+                now = next.deadline;
+                next.active = false;
+                next.callback();
+            }
+            now = end;
+        },
         add(overrides) {
             const created = window(overrides);
             list.push(created);
@@ -222,6 +235,27 @@ test("a burst of changes produces one settled report, and no report when nothing
     s.settle();
     assert.equal(s.reports.length, before + 1);
     assert.equal(s.screen("eDP-1").maximized, true);
+});
+
+test("continuous signals cannot postpone window-state publication", () => {
+    const s = session();
+    const w = s.add({});
+    const before = s.reports.length;
+    w.maximizeMode = 3;
+    w.maximizedChanged();
+    for (let i = 0; i < 3; ++i) {
+        s.advance(10);
+        w.outputChanged();
+    }
+    assert.equal(s.reports.length, before);
+    s.advance(10);
+    assert.equal(s.reports.length, before + 1);
+    assert.equal(s.screen("eDP-1").maximized, true);
+    w.maximizeMode = 0;
+    w.maximizedChanged();
+    s.advance(40);
+    assert.equal(s.reports.length, before + 2);
+    assert.equal(s.screen("eDP-1").maximized, false);
 });
 
 test("outputs added later appear in the report", () => {

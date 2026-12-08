@@ -26,32 +26,39 @@ function decodeValue(v) {
         const capabilities = v.capabilities.filter(cap => typeof cap === "string"
             && (workspaceRows !== null || !["workspace-list","workspace-focus","window-workspace-membership","window-move-workspace-ref"].includes(cap))
             && (displays !== null || cap !== "display-details"));
+        // Prepare protocol-specific validation once per immutable snapshot.
+        const backend = v.backend;
+        const idPattern = backend === "hyprland" ? /^0x[0-9a-fA-F]+$/ : backend === "niri" ? /^niri:[0-9]+$/ : backend === "wayfire" ? /^wayfire:[0-9]+$/ : backend === "labwc" ? /^labwc:[1-9][0-9]*$/ : backend === "ext-toplevel" ? /^ext-toplevel:[1-9][0-9]{0,19}$/ : /^kwin:(?:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\{[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\})$/;
+        const ext = backend === "ext-toplevel";
+        const membership = ext && capabilities.includes("window-workspace-membership");
+        const workspaceIds = membership && workspaceRows ? new Set(workspaceRows.map(ws=>ws.id)) : null;
+        const stateFlags = ["minimized", "minimizable", "maximized", "fullscreen", "maximizable", "fullscreenable"];
+        const forbiddenExt = ["minimized","minimizable","maximized","fullscreen","maximizable","fullscreenable","closeable","geometry","urgent"];
         const counts = Object.create(null), seen = Object.create(null), asking = Object.create(null);
         let active = null;
         const windows = [];
         for (const row of v.windows) {
-            if (!row || typeof row.id !== "string" || !(v.backend === "hyprland" ? /^0x[0-9a-fA-F]+$/ : v.backend === "niri" ? /^niri:[0-9]+$/ : v.backend === "wayfire" ? /^wayfire:[0-9]+$/ : v.backend === "labwc" ? /^labwc:[1-9][0-9]*$/ : v.backend === "ext-toplevel" ? /^ext-toplevel:[1-9][0-9]{0,19}$/ : /^kwin:(?:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\{[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\})$/).test(row.id) ||
+            if (!row || typeof row.id !== "string" || !idPattern.test(row.id) ||
                     seen[row.id] || typeof row.appId !== "string" ||
                     !(row.output === null || typeof row.output === "string") ||
                     typeof row.active !== "boolean") return null;
-            if (v.backend === "ext-toplevel" && (row.active || row.output !== null || (row.workspace !== undefined && row.workspace !== null) || ["minimized","minimizable","maximized","fullscreen","maximizable","fullscreenable","closeable","geometry","urgent"].some(key => key in row))) return null;
+            if (ext && (row.active || row.output !== null || (row.workspace !== undefined && row.workspace !== null) || forbiddenExt.some(key => key in row))) return null;
             seen[row.id] = true;
             const normalized = {id: row.id, appId: row.appId, output: row.output, active: row.active,
                 title: typeof row.title === "string" && row.title ? row.title : row.appId || "창", icon: row.appId};
             // Hyprland numbered workspaces have a bounded, safe integer contract.
             // Niri workspace IDs are u64 and must not be rounded by JavaScript.
-            if (v.backend === "hyprland" && validWorkspace(row.workspace)) {
+            if (backend === "hyprland" && validWorkspace(row.workspace)) {
                 normalized.workspace = row.workspace;
                 if (workspaceRows !== null) normalized.workspaceRef = "hyprland:" + row.workspace;
             }
-            if (v.backend === "niri" && validWorkspaceRef(row.workspaceRef, "niri"))
+            if (backend === "niri" && validWorkspaceRef(row.workspaceRef, "niri"))
                 normalized.workspaceRef = row.workspaceRef;
-            if (v.backend === "ext-toplevel" && capabilities.includes("window-workspace-membership")
-                    && workspaceRows && workspaceRows.some(ws=>ws.id===row.workspaceRef))
+            if (workspaceIds && workspaceIds.has(row.workspaceRef))
                 normalized.workspaceRef = row.workspaceRef;
-            for (const flag of ["minimized", "minimizable", "maximized", "fullscreen", "maximizable", "fullscreenable"])
+            for (const flag of stateFlags)
                 if (typeof row[flag] === "boolean") normalized[flag] = row[flag];
-            if (v.backend === "kwin") {
+            if (backend === "kwin") {
                 normalized.geometry = validGeometry(row.geometry);
                 normalized.closeable = row.closeable === true;
             }
@@ -67,8 +74,7 @@ function decodeValue(v) {
                 active = row;
             }
         }
-        if (v.backend === "ext-toplevel" && capabilities.includes("window-workspace-membership")
-                && windows.some(row=>!row.workspaceRef)) {
+        if (membership && windows.some(row=>!row.workspaceRef)) {
             for (const row of windows) delete row.workspaceRef;
             for (const cap of ["window-workspace-membership","window-move-workspace-ref"]) {
                 const index = capabilities.indexOf(cap);
@@ -76,7 +82,7 @@ function decodeValue(v) {
             }
         }
         const result = {appIds: Object.keys(counts).sort(), appCounts: counts, attentionIds: Object.keys(asking).sort(),
-                activeAppId: active ? active.appId : "", activeOutput: active ? active.output || "" : "", backend: v.backend, sessionEpoch: v.sessionEpoch || 0, windows: windows, capabilities: capabilities};
+                activeAppId: active ? active.appId : "", activeOutput: active ? active.output || "" : "", backend: backend, sessionEpoch: v.sessionEpoch || 0, windows: windows, capabilities: capabilities};
         if (workspaceRows !== null) result.workspaces = workspaceRows;
         if (displays !== null) result.displays = displays;
         return result;
@@ -143,6 +149,27 @@ function btPairedTarget(rows, candidate) {
     if (!btPairedSummary(rows) || !candidate || typeof candidate.address !== "string") return null;
     return rows.find(row => row.address.toUpperCase() === candidate.address.toUpperCase()
         && row.name === candidate.name && row.connected === candidate.connected) || null;
+}
+
+// Connectivity is NetworkManager's cached host-wide observation, not a
+// per-SSID reachability test. Do not infer a problem from missing telemetry.
+function wifiConnectivityPresentation(wifi, state) {
+    const normal = status => ({status:status, needsHelp:false, guidance:""});
+    if (state === "blocked") return normal("비행기 모드·하드웨어 스위치로 꺼짐");
+    if (state === "off") return normal("꺼짐");
+    if (state === "connecting") return normal("연결 중…");
+    if (state === "disconnected") return normal("켜짐 · 연결 안 됨");
+    if (state !== "connected" || !wifi) return normal("");
+    if (wifi.connectivity === "portal")
+        return {status:"로그인 필요", needsHelp:true,
+            guidance:"인터넷을 사용하려면 웹 브라우저에서 네트워크 로그인 안내를 확인하세요."};
+    if (wifi.connectivity === "limited")
+        return {status:"인터넷 연결 제한", needsHelp:true,
+            guidance:"인터넷 연결이 제한됩니다. 공유기 상태를 확인하거나 다른 네트워크에 연결하세요."};
+    if (wifi.connectivity === "none")
+        return {status:"인터넷 없음", needsHelp:true,
+            guidance:"인터넷에 연결되지 않았습니다. 공유기 상태를 확인하거나 다른 네트워크에 연결하세요."};
+    return normal(wifi.name ? "연결됨 · " + wifi.name : "연결됨");
 }
 
 function decodeDevice(record) {
@@ -370,6 +397,17 @@ function decodeDisplayRows(displays,outputs,integerBuffer) {
 // compositor-specific fractional scale only when the reported mode agrees.
 // Auxiliary records have flat, primitive fields. Preserve the published
 // list identity when the compositor reports unrelated window changes.
+// The decoded app summary contains sorted IDs and a flat count map.
+function sameAppIds(a, b) {
+    return a === b || (a.length === b.length && a.every((id, i) => id === b[i]));
+}
+function sameAppCounts(a, b) {
+    if (a === b) return true;
+    const keys = Object.keys(a);
+    return keys.length === Object.keys(b).length
+        && keys.every(id => Object.prototype.hasOwnProperty.call(b, id) && a[id] === b[id]);
+}
+
 function sameRows(a,b) {
     if (a === b) return true;
     if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;

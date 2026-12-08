@@ -1,0 +1,105 @@
+"""Directory enumeration must not approve an observed mixed snapshot."""
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from apps.native import files
+from apps.native.files_preview import file_identity
+
+
+class ScanConsistencyTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.folder = self.root / 'project'
+        self.folder.mkdir()
+        self.source = self.folder / 'scene.blend'
+        self.source.write_bytes(b'old')
+
+    def test_scan_retries_after_entry_replacement(self):
+        candidate = files.open_candidate
+        before = file_identity(self.source.stat())
+        changes = []
+
+        def replace(path, mode):
+            if not changes:
+                replacement = self.root / 'replacement'
+                replacement.write_bytes(b'new scene')
+                replacement.replace(self.source)
+                (self.folder / 'render2.txt').write_text('render')
+                changes.append(True)
+            return candidate(path, mode)
+
+        with patch.object(files, 'open_candidate', side_effect=replace), \
+                patch.object(files.os, 'scandir', wraps=os.scandir) as scans:
+            snapshot = files.scan_directory(str(self.folder))
+        self.assertEqual(scans.call_count, 2)
+        self.assertEqual([r['name'] for r in snapshot['rows']], ['render2.txt', 'scene.blend'])
+        fresh = snapshot['identities'][str(self.source)]
+        self.assertNotEqual(fresh, before)
+        self.assertEqual(fresh, file_identity(self.source.stat()))
+
+    def test_continuous_changes_stop_after_two_bounded_scans(self):
+        candidate = files.open_candidate
+        sequence = []
+
+        def change(path, mode):
+            # Change directory metadata on each attempt without adding rows.
+            if path == str(self.source):
+                stamp = self.folder.stat().st_mtime_ns + 1_000_000_000
+                os.utime(self.folder, ns=(stamp, stamp))
+                sequence.append(stamp)
+            return candidate(path, mode)
+
+        with patch.object(files, 'open_candidate', side_effect=change), \
+                patch.object(files.os, 'scandir', wraps=os.scandir) as scans:
+            with self.assertRaisesRegex(ValueError, 'directory changed during scan'):
+                files.scan_directory(str(self.folder), limit=1)
+        self.assertEqual(scans.call_count, 2)
+        self.assertEqual(len(sequence), 2)
+
+    def test_replaced_directory_is_not_retried_as_a_new_target(self):
+        candidate = files.open_candidate
+        retired = self.root / 'retired'
+
+        def replace(path, mode):
+            if not retired.exists():
+                self.folder.rename(retired)
+                self.folder.mkdir()
+                (self.folder / 'different.txt').touch()
+            return candidate(path, mode)
+
+        with patch.object(files, 'open_candidate', side_effect=replace), \
+                patch.object(files.os, 'scandir', wraps=os.scandir) as scans:
+            with self.assertRaises(ValueError):
+                files.scan_directory(str(self.folder))
+        self.assertEqual(scans.call_count, 1)
+        self.assertEqual((retired / self.source.name).read_bytes(), b'old')
+
+    def test_stable_limited_scan_is_not_repeated(self):
+        (self.folder / 'extra.txt').touch()
+        with patch.object(files.os, 'scandir', wraps=os.scandir) as scans:
+            snapshot = files.scan_directory(str(self.folder), limit=1)
+        self.assertEqual(scans.call_count, 1)
+        self.assertTrue(snapshot['limited'])
+        self.assertEqual(len(snapshot['rows']), 1)
+        self.assertEqual(len(snapshot['identities']), 1)
+
+    def test_change_during_sort_also_retries(self):
+        original = files._name_key
+        changes = []
+
+        def sort_key(name):
+            if not changes:
+                (self.folder / 'render10.txt').touch()
+                changes.append(True)
+            return original(name)
+
+        with patch.object(files, '_name_key', side_effect=sort_key), \
+                patch.object(files.os, 'scandir', wraps=os.scandir) as scans:
+            snapshot = files.scan_directory(str(self.folder))
+        self.assertEqual(scans.call_count, 2)
+        self.assertEqual([row['name'] for row in snapshot['rows']], ['render10.txt', 'scene.blend'])

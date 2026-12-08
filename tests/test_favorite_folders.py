@@ -445,5 +445,31 @@ class FavoriteFolderTests(unittest.TestCase):
         self.assertTrue(value['limited'])
 
 
+    def test_copy_result_checks_current_scope_without_reading(self):
+        import os
+        with tempfile.TemporaryDirectory() as base:
+            root = Path(base) / 'Assets'
+            root.mkdir()
+            target = root / '모델 #%.blend'
+            target.write_bytes(b'original')
+            self.assertEqual(favorites.copy_result(str(root), str(target), 'file'), {'path': str(target), 'kind': 'file'})
+            self.assertEqual(target.read_bytes(), b'original')
+            folder = root / 'Models'
+            folder.mkdir()
+            self.assertEqual(favorites.copy_result(str(root), str(folder), 'folder'), {'path': str(folder), 'kind': 'folder'})
+            outside = Path(base) / 'outside.txt'
+            outside.touch()
+            alias = root / 'alias.txt'
+            alias.symlink_to(outside)
+            hidden = root / '.hidden.txt'
+            hidden.touch()
+            fifo = root / 'fifo.txt'
+            os.mkfifo(fifo)
+            target.unlink()
+            for path, kind in ((outside, 'file'), (alias, 'file'), (hidden, 'file'), (fifo, 'file'), (target, 'file'), (folder, 'file'), (root, 'folder')):
+                with self.subTest(path=path, kind=kind), self.assertRaises(favorites.FolderError):
+                    favorites.copy_result(str(root), str(path), kind)
+
+
 if __name__ == '__main__':
     unittest.main()

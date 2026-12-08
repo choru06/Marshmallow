@@ -18,7 +18,14 @@ Item {
         y: 40
         width: 400
         spacing: 24
-        Shell.TouchButton { id: button; theme: theme; width: 180; height: 72; text: "누르기" }
+        Shell.TouchButton {
+            id: button
+            theme: theme
+            width: 180
+            height: 72
+            hoverEnabled: true
+            text: "누르기"
+        }
         Shell.ListRow {
             id: row
             objectName: "motionToggle"
@@ -128,6 +135,83 @@ Item {
             mouseClick(button);
             compare(clicks.count, 2, "input remains usable after an interrupted release");
         }
+        function test_recontact_preserves_live_rebound_and_fixed_input_plane() {
+            longRelease();
+            const face = button.background;
+            const pull = part(face, "pressPointerPull");
+            const origin = button.mapToItem(root, 0, 0);
+            pressButton();
+            mouseMove(button, 155, 36, 20);
+            tryVerify(() => pull.offset.x > 1);
+            releaseButton(155, 36);
+            wait(30);
+            verify(pull.offset.x > 0.5);
+            root.mouseHeld = true;
+            // A new contact at another location inherits the currently
+            // painted offset, but stores its own ripple coordinates.
+            mousePress(button, 110, 28);
+            tryVerify(() => pull.tracking);
+            verify(pull.contactAnchor.x > 0.2);
+            fuzzyCompare(pull.offset.x, pull.contactAnchor.x, 0.05);
+            fuzzyCompare(pull.contactPosition.x, 110 / button.width, 0.02);
+            mouseMove(button, 25, 28, 20);
+            tryVerify(() => pull.offset.x < 0);
+            verify(Math.hypot(pull.offset.x,pull.offset.y) <= pull.limit + 0.001);
+            compare(button.mapToItem(root,0,0),origin);
+            compare(button.width,180);
+            compare(button.height,72);
+            releaseButton(25,28);
+            compare(clicks.count,2);
+            theme.setOption("reducedMotion",true);
+            settleSettings();
+            fuzzyCompare(pull.offset.x,0,0.001);
+            fuzzyCompare(pull.offset.y,0,0.001);
+            fuzzyCompare(pull.contactAnchor.x,0,0.001);
+            wait(150);
+            fuzzyCompare(pull.offset.x,0,0.001);
+            mouseClick(button);
+            compare(clicks.count,3);
+        }
+        function test_integrated_controls_settle_together_when_motion_is_disabled() {
+            theme.applyOptions(theme.normalized({material:"milk", animationsEnabled:true,
+                reducedMotion:false, motionDessert:"jelly", motionStrength:1,
+                motionDistance:12, glossStrength:60, textureStrength:45}));
+            longRelease();
+            const face = button.background;
+            const pull = part(face,"pressPointerPull");
+            const rim = part(face,"pressTactileRim");
+            const knob = part(row,"motionToggleKnob");
+            const knobFace = part(row,"motionToggleKnobFace");
+            const fill = part(level,"levelFill");
+            const origin = button.mapToItem(root,0,0);
+            const sliderWidth = level.background.width;
+            level.level = 0;
+            tryCompare(fill,"width",0,2000);
+            level.level = 1;
+            tryVerify(() => fill.targetWidth > 0 && fill.targetWidth < fill.height);
+            pressButton();
+            mouseMove(button,140,36,20);
+            tryVerify(() => pull.offset.x > 0);
+            tryVerify(() => rim.visible);
+            row.current = true;
+            level.level = 100;
+            theme.setOption("reducedMotion",true);
+            settleSettings();
+            wait(20);
+            compare(rim.visible,false);
+            fuzzyCompare(pull.offset.x,0,0.001);
+            fuzzyCompare(face.contentOffset,0,0.001);
+            compare(knob.elastic,false);
+            fuzzyCompare(knobFace.width,24,0.001);
+            fuzzyCompare(knobFace.height,24,0.001);
+            fuzzyCompare(fill.width,sliderWidth,0.01);
+            compare(button.mapToItem(root,0,0),origin);
+            verify(button.down);
+            compare(clicks.count,0);
+            compare(levels.count,0);
+            releaseButton(140,36);
+            compare(clicks.count,1);
+        }
         function test_segment_indicator_stretches_then_obeys_reduced_motion() {
             longRelease();
             const indicator = part(segmented, "segmentedIndicator");
@@ -141,6 +225,33 @@ Item {
             fuzzyCompare(indicator.mapToItem(segmented, 0, 0).x, indicator.targetX, 0.01);
             fuzzyCompare(indicator.mapToItem(segmented, indicator.width, 0).x
                          - indicator.mapToItem(segmented, 0, 0).x, indicator.width, 0.01);
+        }
+
+        function test_tactile_light_follows_the_real_button_without_moving_its_hit_area() {
+            const face = button.background;
+            const rim = part(face, "pressTactileRim");
+            const origin = button.mapToItem(root, 0, 0);
+            compare(rim.visible, false);
+            theme.setOption("reducedMotion", true);
+            settleSettings();
+            theme.setOption("reducedMotion", false);
+            settleSettings();
+            mouseMove(button, 40, 36);
+            tryVerify(() => face.rimLift > 0.9, 2000, "hover lighting recovers without a new press");
+            compare(rim.visible, true);
+            pressButton();
+            tryVerify(() => face.rimPress > 0.9);
+            verify(face.rimLift < 0.1);
+            compare(rim.visible, true);
+            compare(button.mapToItem(root, 0, 0), origin);
+            compare(button.width, 180);
+            compare(button.height, 72);
+            releaseButton();
+            compare(clicks.count, 1);
+            mouseMove(root, root.width - 1, root.height - 1);
+            tryVerify(() => face.rimPress === 0 && face.rimLift === 0);
+            compare(rim.visible, false);
+            compare(button.mapToItem(root, 0, 0), origin);
         }
 
         function test_opt_in_ripple_uses_contact_and_stops_on_accessibility_change() {

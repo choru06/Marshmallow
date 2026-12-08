@@ -2,12 +2,13 @@ from contextlib import contextmanager
 import importlib.util
 import os
 from pathlib import Path
-import tempfile
 import sys
+import tempfile
 import unittest
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'companion-shell'))
+# Match the helper CLI: sibling modules live beside favorite_folders.py.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "companion-shell"))
 
 spec = importlib.util.spec_from_file_location('favorite_folders', Path(__file__).resolve().parents[1] / 'companion-shell/favorite_folders.py')
 favorites = importlib.util.module_from_spec(spec)
@@ -32,6 +33,7 @@ class FolderSearchTests(unittest.TestCase):
             result = favorites.search_folder(str(self.scope), 'CAFÉ 모델')
         self.assertEqual(result, {'rows': [{'path': str(target), 'kind': 'file'}], 'limited': False, 'skipped': 0})
         self.assertEqual(favorites.resolve_result(str(self.scope), str(target), 'file'), {'uri': folder.as_uri()})
+        # Exact folder name outranks matches in a descendant's relative path.
         self.assertEqual(favorites.search_folder(str(self.scope), 'assets')['rows'],
                          [{'path': str(folder), 'kind': 'folder'}, {'path': str(target), 'kind': 'file'}])
         self.assertEqual(favorites.resolve_result(str(self.scope), str(folder), 'folder'), {'uri': folder.as_uri()})
@@ -59,6 +61,7 @@ class FolderSearchTests(unittest.TestCase):
         with patch.object(favorites, 'SEARCH_RESULTS', 2):
             result = favorites.search_folder(str(self.scope), 'match')
         self.assertTrue(result['limited'])
+        # Exact stem outranks a filename prefix, as in recent-file search.
         self.assertEqual([Path(row['path']).name for row in result['rows']], ['match.txt', 'match-more.txt'])
         with patch.object(favorites, 'SEARCH_SCAN', 1):
             self.assertTrue(favorites.search_folder(str(self.scope), 'match')['limited'])

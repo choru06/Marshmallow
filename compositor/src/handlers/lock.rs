@@ -23,20 +23,31 @@ impl SessionLockHandler for State {
 
     fn lock(&mut self, confirmation: SessionLocker) {
         info!("session lock requested");
+        self.invalidate_activation_tokens();
+        self.cancel_touch_stream();
         // `locked` is sent by `render_frame` once a locked frame is shown.
         self.clear_drag_snap();
+        self.clear_snap_assist();
         self.lock = LockState::Pending(confirmation);
         self.lock_surface = None;
+        // Reset old desktop cursor content before the first locked frame.
+        self.cursor_status = smithay::input::pointer::CursorImageStatus::default_named();
+        self.backend.update_cursor(&self.cursor_status);
+        self.close_overview();
         self.needs_redraw = true;
         self.update_focus();
+        self.refresh_workspace_pointer();
     }
 
     fn unlock(&mut self) {
         info!("session unlocked");
+        self.invalidate_activation_tokens();
+        self.cancel_touch_stream();
         self.lock = LockState::Unlocked;
         self.lock_surface = None;
         self.needs_redraw = true;
         self.update_focus();
+        self.refresh_workspace_pointer();
     }
 
     fn new_surface(&mut self, surface: LockSurface, _output: WlOutput) {
@@ -44,6 +55,7 @@ impl SessionLockHandler for State {
         self.configure_lock_surface(&surface);
         self.lock_surface = Some(surface);
         self.update_focus();
+        self.refresh_workspace_pointer();
     }
 }
 delegate_session_lock!(State);

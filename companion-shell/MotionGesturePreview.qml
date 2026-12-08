@@ -200,8 +200,8 @@ Item {
     function finishRecorded() {
         if (!recorded) return;
         applyRecorded(1);
-        const final = recorded.samples[recorded.samples.length - 1];
-        const pose = style.boundedDragResponse(final.distance, swipe.effectiveCommitDistance, startOffset, -limit, limit);
+        const lastSample = recorded.samples[recorded.samples.length - 1];
+        const pose = style.boundedDragResponse(lastSample.distance, swipe.effectiveCommitDistance, startOffset, -limit, limit);
         const speed = style.boundaryVelocity(pose, Gesture.recordedVisualVelocity(recorded.samples,
             style.resolved.gestureVelocitySmoothing));
         release(speed, recorded.committed, recorded.direction);

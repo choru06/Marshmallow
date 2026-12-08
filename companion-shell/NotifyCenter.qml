@@ -12,20 +12,25 @@ Scope {
     // Independent of the saved manual/focus setting: expiring a temporary
     // period must never turn off a manual or focus-owned quiet mode.
     property double temporaryQuietUntil: 0
+    property int temporaryQuietDuration: 60
     property int temporaryQuietRemaining: 0
     readonly property bool effectiveQuiet: quiet || temporaryQuietRemaining > 0
     function refreshTemporaryQuiet(at) {
         if (!temporaryQuietUntil) return;
         const minutes = Policy.temporaryQuietMinutes(temporaryQuietUntil,
-            at === undefined ? Date.now() : at);
+            at === undefined ? Date.now() : at, temporaryQuietDuration);
         temporaryQuietRemaining = minutes;
         if (!minutes) temporaryQuietUntil = 0;
     }
-    function startTemporaryQuiet() {
+    function startTemporaryQuiet(minutes) {
+        // Preserve the original no-argument one-hour action.
+        const duration = minutes === undefined ? 60 : minutes;
+        if (!Policy.temporaryQuietDurations.includes(duration)) return false;
         const now = Date.now();
         refreshTemporaryQuiet(now);
         if (quiet || temporaryQuietUntil) return false;
-        temporaryQuietUntil = now + 60 * 60000;
+        temporaryQuietDuration = duration;
+        temporaryQuietUntil = now + duration * 60000;
         refreshTemporaryQuiet(now);
         return true;
     }
@@ -86,12 +91,17 @@ Scope {
     }
     function pruneHistory() {
         const live = server.trackedNotifications.values.slice();
-        popups = popups.filter(note => live.includes(note));
+        const retainedPopups = popups.filter(note => live.includes(note));
+        if (retainedPopups.length !== popups.length) popups = retainedPopups;
         for (const note of Policy.expiredHistory(live, popups, historyLimit, NotificationUrgency.Critical, arrivalOrder))
             note.expire();
-        arrived = Policy.retainedTimes(server.trackedNotifications.values, arrived);
-        arrivalOrder = Policy.retainedTimes(server.trackedNotifications.values, arrivalOrder);
-        readOrder = Policy.retainedTimes(list, readOrder);
+        // Expiry can synchronously change trackedNotifications; read again.
+        const nextArrived = Policy.retainedTimes(server.trackedNotifications.values, arrived);
+        if (nextArrived !== arrived) arrived = nextArrived;
+        const nextOrder = Policy.retainedTimes(server.trackedNotifications.values, arrivalOrder);
+        if (nextOrder !== arrivalOrder) arrivalOrder = nextOrder;
+        const nextRead = Policy.retainedTimes(list, readOrder);
+        if (nextRead !== readOrder) readOrder = nextRead;
     }
     function age(note, now) {
         const since = arrived[note.id];

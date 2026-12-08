@@ -17,8 +17,9 @@ QtObject {
     readonly property bool plugged: present && reading.plugged
     readonly property int percent: present ? reading.percent : 0
     readonly property bool onBatteryPower: present && !plugged
-    readonly property bool low: onBatteryPower && percent <= 20
-    readonly property bool critical: onBatteryPower && percent <= 5
+    readonly property int warningLevel: Logic.warningLevel(reading)
+    readonly property bool low: warningLevel > 0
+    readonly property bool critical: warningLevel === 2
     // "배터리 42%, 충전 중" for screen readers; empty while unknown.
     readonly property string spokenSummary: Logic.spokenSummary(reading)
     property bool armed: false
@@ -32,10 +33,14 @@ QtObject {
         const kind = result.event;
         if (!kind) return;
         let message = "";
-        if (kind === "critical")
-            message = "배터리 " + percent + "% · 지금 충전기를 연결하세요";
-        else if (kind === "low")
-            message = "배터리 " + percent + "% · 충전기를 연결하세요";
+        if (kind === "critical" || kind === "low") {
+            const seconds = Logic.dischargeSeconds(reading);
+            const threshold = kind === "critical" ? 180 : 600;
+            const estimate = seconds > 0 && seconds <= threshold
+                ? " · 약 " + Logic.estimateMinutes(seconds) + "분 남음" : "";
+            message = "배터리 " + percent + "%" + estimate
+                + (kind === "critical" ? " · 지금 충전기를 연결하세요" : " · 충전기를 연결하세요");
+        }
         else
             message = (kind === "plugged" ? "전원 연결" : "배터리 사용") + " · " + percent + "%";
         notice(kind, message);

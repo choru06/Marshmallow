@@ -11,7 +11,7 @@ use smithay::{
     desktop::Window,
     input::{
         pointer::{
-            AxisFrame, ButtonEvent, Focus, GestureHoldBeginEvent, GestureHoldEndEvent,
+            AxisFrame, ButtonEvent, ClickGrab, Focus, GestureHoldBeginEvent, GestureHoldEndEvent,
             GesturePinchBeginEvent, GesturePinchEndEvent, GesturePinchUpdateEvent,
             GestureSwipeBeginEvent, GestureSwipeEndEvent, GestureSwipeUpdateEvent,
             GrabStartData as PointerGrabStartData, MotionEvent, PointerGrab, PointerInnerHandle,
@@ -21,16 +21,20 @@ use smithay::{
     },
     reexports::{
         wayland_protocols::xdg::shell::server::xdg_toplevel,
-        wayland_server::{protocol::wl_surface::WlSurface, Resource},
+        wayland_server::protocol::wl_surface::WlSurface,
     },
     utils::{Logical, Point, Rectangle, Serial},
-    wayland::{compositor::with_states, seat::WaylandFocus},
+    wayland::{
+        compositor::{get_parent, with_states},
+        seat::WaylandFocus,
+        shell::xdg::XdgToplevelSurfaceData,
+    },
 };
 
 use crate::{
     shell::window_size_limits,
     state::State,
-    wm::geometry::{anchored_origin, keep_reachable, resize_rect, Edges, SizeLimits},
+    wm::{geometry::{anchored_origin, keep_reachable, resize_rect, restore_drag_origin, Edges, SizeLimits}, magnet::magnetic_origin},
 };
 
 /// Pointer grab methods that simply forward to the inner handle.
@@ -128,20 +132,72 @@ macro_rules! forward_pointer_grab_methods {
     };
 }
 
+/// Discard the rest of a button gesture after its focused layer disappears.
+/// Its start focus is deliberately empty: Smithay must not discard this grab
+/// when the original wl_surface is destroyed before all buttons are released.
+struct PointerDrainGrab {
+    start: PointerGrabStartData<State>,
+}
+
+impl PointerDrainGrab {
+    fn finish(&mut self, state: &mut State, handle: &mut PointerInnerHandle<'_, State>, serial: Serial, time: u32) {
+        handle.unset_grab(self, state, serial, time, false);
+        let location = handle.current_location();
+        let focus = state.hit_test(location).map(|(_, surface, origin)| (surface, origin));
+        handle.motion(state, focus, &MotionEvent { location, serial, time });
+    }
+}
+
+impl PointerGrab<State> for PointerDrainGrab {
+    fn motion(
+        &mut self,
+        state: &mut State,
+        handle: &mut PointerInnerHandle<'_, State>,
+        _focus: Option<(WlSurface, Point<f64, Logical>)>,
+        event: &MotionEvent,
+    ) {
+        handle.motion(state, None, event);
+        // The initial same-position motion also handles an explicit popup
+        // grab that was still active after all its buttons had been released.
+        if handle.current_pressed().is_empty() {
+            self.finish(state, handle, event.serial, event.time);
+        }
+    }
+
+    fn button(&mut self, state: &mut State, handle: &mut PointerInnerHandle<'_, State>, event: &ButtonEvent) {
+        // PointerHandle updates its button set before entering the grab. Do not
+        // forward any press or release from this cancelled gesture to clients.
+        if handle.current_pressed().is_empty() {
+            self.finish(state, handle, event.serial, event.time);
+        }
+    }
+
+    fn start_data(&self) -> &PointerGrabStartData<State> { &self.start }
+
+    fn unset(&mut self, _state: &mut State) {}
+
+    // These methods target current focus, which remains None while draining.
+    forward_pointer_grab_methods!();
+}
+
 /// Start data for a client-requested move/resize, if `serial` belongs to a
-/// pointer button press on one of the requesting client's surfaces.
+/// still-active implicit pointer grab on this toplevel's surface tree.
 pub fn client_grab_start(
     seat: &Seat<State>,
     surface: &WlSurface,
     serial: Serial,
 ) -> Option<PointerGrabStartData<State>> {
     let pointer = seat.get_pointer()?;
-    if !pointer.has_grab(serial) {
-        return None;
-    }
-    let start = pointer.grab_start_data()?;
+    let start = pointer.with_grab(|grab_serial, grab| {
+        (grab_serial == serial && grab.is::<ClickGrab<State>>())
+            .then(|| grab.start_data().clone())
+    })??;
     let (focus, _) = start.focus.as_ref()?;
-    focus.id().same_client_as(&surface.id()).then_some(start)
+    let mut root = focus.clone();
+    while let Some(parent) = get_parent(&root) {
+        root = parent;
+    }
+    (root == *surface).then_some(start)
 }
 
 pub struct ResizeStart {
@@ -164,6 +220,36 @@ pub struct MoveGrab {
     // Retain the pre-drag floating size even before a restore configure is acked.
     original: Rectangle<i32, Logical>,
     canceled: bool,
+    has_motion: bool,
+}
+
+impl MoveGrab {
+    fn move_origin(&self, state: &State, pointer: Point<f64, Logical>) -> Point<i32, Logical> {
+        let delta = pointer - self.start.location;
+        let wanted = (self.initial_location.to_f64() + delta).to_i32_round();
+        let area = state.usable_area();
+        let raw = keep_reachable(wanted, self.original.size, area);
+        let distance = state.config.window_magnet_distance;
+        // An explicit custom-zone gesture (including gaps between zones) or
+        // active edge-drop preview owns placement; never compete with it.
+        let custom_zone = state.config.drag_snap && state.config.drag_snap_zones
+            && !state.config.snap_zones.is_empty()
+            && state.seat.get_keyboard().is_some_and(|keyboard| {
+                let mods = keyboard.modifier_state();
+                mods.shift && !mods.ctrl && !mods.alt && !mods.logo
+            });
+        if !self.has_motion || distance == 0 || custom_zone || state.drag_snap_candidate(&self.window).is_some() {
+            raw
+        } else {
+            let peers: Vec<_> = state.stack.visible_bottom_to_top().rev()
+                .filter(|window| *window != &self.window)
+                .filter(|window| !window.toplevel().is_some_and(|toplevel|
+                    toplevel.with_pending_state(|pending| pending.states.contains(xdg_toplevel::State::Fullscreen))))
+                .filter_map(|window| state.space.element_geometry(window))
+                .take(64).collect();
+            magnetic_origin(raw, self.original.size, area, &peers, distance)
+        }
+    }
 }
 
 impl PointerGrab<State> for MoveGrab {
@@ -186,9 +272,8 @@ impl PointerGrab<State> for MoveGrab {
         if let Some(drag) = &mut state.drag_snap {
             drag.pointer = event.location;
         }
-        let delta = event.location - self.start.location;
-        let wanted = (self.initial_location.to_f64() + delta).to_i32_round();
-        let location = keep_reachable(wanted, self.original.size, state.usable_area());
+        self.has_motion |= event.location != self.start.location;
+        let location = self.move_origin(state, event.location);
         state.space.map_element(self.window.clone(), location, true);
         state.needs_redraw = true;
     }
@@ -201,15 +286,30 @@ impl PointerGrab<State> for MoveGrab {
             } else {
                 state.drag_snap_candidate(&self.window).map(|(side, _)| side)
             };
+            // Modifier-only changes can enter a custom-zone gap while the
+            // pointer is stationary. Recompute from raw motion on release,
+            // but never remap a canceled/hidden window or move on a click.
+            if target.is_none() && !self.canceled && self.has_motion
+                && state.config.window_magnet_distance != 0
+                && state.can_move_floating(&self.window)
+                && state.drag_snap.as_ref().is_some_and(|drag| drag.window == self.window)
+            {
+                let location = self.move_origin(state, handle.current_location());
+                state.space.map_element(self.window.clone(), location, true);
+                state.needs_redraw = true;
+            }
             let window = self.window.clone();
             let original = self.original;
             // Finish the grab first; no snap on cancellation or an intermediate
             // button release. The normal motion path remains floating.
             state.clear_drag_snap();
-            handle.unset_grab(self, state, event.serial, event.time, true);
+            handle.unset_grab(self, state, event.serial, event.time, false);
             if let Some(side) = target {
                 state.snap_window_from_drag(&window, side, original);
             }
+            let location = handle.current_location();
+            let focus = state.hit_test(location).map(|(_, surface, origin)| (surface, origin));
+            handle.motion(state, focus, &MotionEvent { location, serial: event.serial, time: event.time });
         }
     }
 
@@ -233,11 +333,36 @@ enum ResizeState {
     Resizing {
         edges: Edges,
         initial: Rectangle<i32, Logical>,
+        started: Serial,
     },
     WaitingForLastCommit {
         edges: Edges,
         initial: Rectangle<i32, Logical>,
+        started: Serial,
+        finished: Serial,
     },
+}
+
+impl ResizeState {
+    fn is_active(self, serial: Serial) -> bool {
+        matches!(self, Self::Resizing { started, .. } if started == serial)
+    }
+
+    /// The committed serial, not the most recent ack, identifies the geometry
+    /// applied to this buffer. Old commits keep the final anchor alive.
+    fn committed(&mut self, serial: Option<Serial>) -> Option<(Edges, Rectangle<i32, Logical>)> {
+        let serial = serial?;
+        match *self {
+            Self::Resizing { edges, initial, started } if serial >= started => Some((edges, initial)),
+            Self::WaitingForLastCommit { edges, initial, started, finished } if serial >= started => {
+                if serial >= finished {
+                    *self = Self::Idle;
+                }
+                Some((edges, initial))
+            }
+            _ => None,
+        }
+    }
 }
 
 fn with_resize_state<T>(surface: &WlSurface, f: impl FnOnce(&mut ResizeState) -> T) -> T {
@@ -256,11 +381,21 @@ pub struct ResizeGrab {
     edges: Edges,
     initial: Rectangle<i32, Logical>,
     last: Rectangle<i32, Logical>,
+    started: Serial,
+    completed: bool,
 }
 
 impl ResizeGrab {
     fn limits(&self) -> SizeLimits {
         window_size_limits(&self.window)
+    }
+
+    fn valid(&self, state: &State) -> bool {
+        state.can_move_floating(&self.window)
+            && state.focused_window().as_ref() == Some(&self.window)
+            && self.window.wl_surface().is_some_and(|surface| {
+                with_resize_state(&surface, |resize| resize.is_active(self.started))
+            })
     }
 }
 
@@ -273,6 +408,10 @@ impl PointerGrab<State> for ResizeGrab {
         event: &MotionEvent,
     ) {
         handle.motion(state, None, event);
+        if !self.valid(state) {
+            cancel_resize(&self.window);
+            return;
+        }
         let delta = event.location - self.start.location;
         self.last = resize_rect(self.initial, self.edges, delta, self.limits());
         if let Some(toplevel) = self.window.toplevel() {
@@ -286,40 +425,90 @@ impl PointerGrab<State> for ResizeGrab {
 
     fn button(&mut self, state: &mut State, handle: &mut PointerInnerHandle<'_, State>, event: &ButtonEvent) {
         handle.button(state, event);
+        if !self.valid(state) {
+            cancel_resize(&self.window);
+        }
         if !handle.current_pressed().is_empty() {
             return;
         }
-        handle.unset_grab(self, state, event.serial, event.time, true);
-        if let Some(toplevel) = self.window.toplevel() {
-            toplevel.with_pending_state(|pending| {
-                pending.states.unset(xdg_toplevel::State::Resizing);
-                pending.size = Some(self.last.size);
-            });
-            toplevel.send_pending_configure();
-            let (edges, initial) = (self.edges, self.initial);
-            with_resize_state(toplevel.wl_surface(), |resize| {
-                *resize = ResizeState::WaitingForLastCommit { edges, initial };
-            });
+        if self.valid(state) {
+            if let Some(toplevel) = self.window.toplevel() {
+                toplevel.with_pending_state(|pending| {
+                    pending.states.unset(xdg_toplevel::State::Resizing);
+                    pending.size = Some(self.last.size);
+                });
+                // A definite final configure supplies an unambiguous boundary
+                // even when no motion changed the requested size.
+                let finished = toplevel.send_configure();
+                let (edges, initial, started) = (self.edges, self.initial, self.started);
+                with_resize_state(toplevel.wl_surface(), |resize| {
+                    *resize = ResizeState::WaitingForLastCommit { edges, initial, started, finished };
+                });
+                self.completed = true;
+            }
         }
+        handle.unset_grab(self, state, event.serial, event.time, false);
+        // A window may have hidden without pointer motion. Resolve the current
+        // scene instead of restoring Smithay's pre-grab pending focus.
+        let location = handle.current_location();
+        let focus = state.hit_test(location).map(|(_, surface, origin)| (surface, origin));
+        handle.motion(state, focus, &MotionEvent { location, serial: event.serial, time: event.time });
     }
 
     fn start_data(&self) -> &PointerGrabStartData<State> {
         &self.start
     }
 
-    fn unset(&mut self, _state: &mut State) {}
+    fn unset(&mut self, _state: &mut State) {
+        if !self.completed {
+            cancel_resize(&self.window);
+        }
+    }
 
     forward_pointer_grab_methods!();
 }
 
 
 pub(crate) fn clear_resize_tracking(window: &Window) {
-    if let Some(surface) = window.wl_surface() {
-        with_resize_state(&surface, |resize| *resize = ResizeState::Idle);
+    cancel_resize(window);
+}
+
+fn cancel_resize(window: &Window) {
+    let tracked = window.wl_surface().is_some_and(|surface| {
+        with_resize_state(&surface, |resize| {
+            let tracked = *resize != ResizeState::Idle;
+            *resize = ResizeState::Idle;
+            tracked
+        })
+    });
+    if !tracked {
+        return;
+    }
+    if let Some(toplevel) = window.toplevel().filter(|toplevel| toplevel.alive()) {
+        toplevel.with_pending_state(|pending| {
+            pending.states.unset(xdg_toplevel::State::Resizing);
+        });
+        if toplevel.is_initial_configure_sent() {
+            toplevel.send_pending_configure();
+        }
     }
 }
 
 impl State {
+    pub(crate) fn drain_pointer_grab(&mut self, start: PointerGrabStartData<State>, serial: Serial, time: u32) {
+        let Some(pointer) = self.seat.get_pointer() else {
+            return;
+        };
+        let location = pointer.current_location();
+        let start = PointerGrabStartData { focus: None, location, ..start };
+        pointer.set_grab(self, PointerDrainGrab { start }, serial, Focus::Clear);
+        // Only PointerInnerHandle exposes the actual held-button set. Check it
+        // immediately through a focusless motion, retaining the grab only when
+        // a gesture is still held; no synthetic button events are necessary.
+        pointer.motion(self, None, &MotionEvent { location, serial, time });
+        pointer.frame(self);
+    }
+
     pub fn start_move(
         &mut self,
         seat: &Seat<State>,
@@ -327,9 +516,15 @@ impl State {
         start: PointerGrabStartData<State>,
         serial: Serial,
     ) {
+        if seat != &self.seat {
+            return;
+        }
         let Some(pointer) = seat.get_pointer() else {
             return;
         };
+        if pointer.with_grab(|_, grab| !grab.is::<ClickGrab<State>>()).unwrap_or(false) {
+            return;
+        }
         // A delayed client move request must not remap a hidden window,
         // including one that was maximized before show-desktop.
         if self.lock.is_locked() || !self.stack.contains(&window)
@@ -342,22 +537,26 @@ impl State {
         let Some(original) = self.floating_drag_geometry(&window) else {
             return;
         };
+        // Capture the rendered footprint before changing the fixed placement.
+        // A delayed snap/maximize ack can still be displaying the old buffer.
+        let Some(rendered) = self.space.element_geometry(&window) else {
+            return;
+        };
         clear_resize_tracking(&window);
-        if self.is_snapped(&window) {
+        let restored = if self.is_snapped(&window) {
             self.unsnap_window(&window);
-            let width = original.size.w;
-            let usable = self.usable_area();
-            let location = Point::from((start.location.x as i32 - width / 2, usable.loc.y));
-            self.space.map_element(window.clone(), location, true);
+            true
         } else if window
             .toplevel()
             .is_some_and(|toplevel| toplevel.with_pending_state(|s| s.states.contains(xdg_toplevel::State::Maximized)))
         {
-            // Dragging a maximized window restores it under the pointer.
             self.set_maximized(&window, false);
-            let width = original.size.w;
-            let usable = self.usable_area();
-            let location = Point::from((start.location.x as i32 - width / 2, usable.loc.y));
+            true
+        } else {
+            false
+        };
+        if restored {
+            let location = restore_drag_origin(rendered, original.size, start.location, self.usable_area());
             self.space.map_element(window.clone(), location, true);
         }
         let Some(initial_location) = self.space.element_location(&window) else {
@@ -370,11 +569,14 @@ impl State {
             pointer: start.location,
         };
         let grab = MoveGrab {
-            start,
+            // Authorization used the client's focus above. The compositor grab
+            // must survive that surface's death until its buttons are drained.
+            start: PointerGrabStartData { focus: None, ..start },
             window,
             initial_location,
             original,
             canceled: false,
+            has_motion: false,
         };
         pointer.set_grab(self, grab, serial, Focus::Clear);
         self.drag_snap = Some(drag);
@@ -382,9 +584,15 @@ impl State {
 
     pub fn start_resize(&mut self, seat: &Seat<State>, request: ResizeStart, serial: Serial) {
         let ResizeStart { window, edges, start } = request;
+        if seat != &self.seat || !self.can_move_floating(&window) {
+            return;
+        }
         let Some(pointer) = seat.get_pointer() else {
             return;
         };
+        if pointer.with_grab(|_, grab| !grab.is::<ClickGrab<State>>()).unwrap_or(false) {
+            return;
+        }
         let Some(toplevel) = window.toplevel() else {
             return;
         };
@@ -398,41 +606,62 @@ impl State {
         let Some(location) = self.space.element_location(&window) else {
             return;
         };
+        self.activate_window(&window);
+        if self.focused_window().as_ref() != Some(&window) {
+            return;
+        }
         let initial = Rectangle::new(location, window.geometry().size);
         toplevel.with_pending_state(|state| state.states.set(xdg_toplevel::State::Resizing));
-        toplevel.send_pending_configure();
+        let started = toplevel.send_configure();
         with_resize_state(toplevel.wl_surface(), |resize| {
-            *resize = ResizeState::Resizing { edges, initial };
+            *resize = ResizeState::Resizing { edges, initial, started };
         });
-        self.activate_window(&window);
         let grab = ResizeGrab {
-            start,
+            start: PointerGrabStartData { focus: None, ..start },
             window,
             edges,
             initial,
             last: initial,
+            started,
+            completed: false,
         };
         pointer.set_grab(self, grab, serial, Focus::Clear);
     }
 
+    /// Cancel invalid resize sessions even if the pointer stops moving. Keep
+    /// the grab until all buttons are up so an unmatched release cannot leak.
+    pub(crate) fn refresh_interactive_grabs(&mut self) {
+        let canceled = self.seat.get_pointer().and_then(|pointer| {
+            pointer.with_grab(|_, grab| {
+                grab.downcast_ref::<ResizeGrab>()
+                    .filter(|resize| !resize.valid(self))
+                    .map(|resize| resize.window.clone())
+            }).flatten()
+        });
+        if let Some(window) = canceled {
+            cancel_resize(&window);
+        }
+    }
+
     /// Keeps the opposite edge fixed when a top/left resize is committed.
     pub fn handle_resize_commit(&mut self, surface: &WlSurface) {
-        let Some(window) = self
-            .stack
-            .visible_bottom_to_top()
-            .find(|window| window.wl_surface().as_deref() == Some(surface))
-            .cloned()
-        else {
+        let Some(window) = self.window_for_surface(surface) else {
             return;
         };
-        let pending = with_resize_state(surface, |resize| match *resize {
-            ResizeState::Resizing { edges, initial } => Some((edges, initial)),
-            ResizeState::WaitingForLastCommit { edges, initial } => {
-                *resize = ResizeState::Idle;
-                Some((edges, initial))
-            }
-            ResizeState::Idle => None,
+        if !self.can_move_floating(&window) {
+            cancel_resize(&window);
+            return;
+        }
+        let active = with_resize_state(surface, |resize| matches!(*resize, ResizeState::Resizing { .. }));
+        if active && self.focused_window().as_ref() != Some(&window) {
+            cancel_resize(&window);
+            return;
+        }
+        let committed = with_states(surface, |states| {
+            states.data_map.get::<XdgToplevelSurfaceData>()
+                .and_then(|data| data.lock().ok().and_then(|data| data.current_serial))
         });
+        let pending = with_resize_state(surface, |resize| resize.committed(committed));
         let Some((edges, initial)) = pending else {
             return;
         };
@@ -446,5 +675,458 @@ impl State {
         if location != current {
             self.space.map_element(window, location, false);
         }
+    }
+}
+
+#[cfg(test)]
+#[path = "grabs/layer_pointer_tests.rs"]
+mod layer_pointer_tests;
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used, clippy::unwrap_used)]
+
+    use super::*;
+    use crate::test_support::{TestClient, TestServer, TestWindow};
+    use smithay::input::pointer::ClickGrab;
+    use wayland_protocols::xdg::shell::client::xdg_toplevel::ResizeEdge;
+
+    const LEFT: u32 = 0x110;
+
+    fn begin_left_resize(server: &mut TestServer, client: &mut TestClient, window: &TestWindow) {
+        let serial = server.pointer_press(&window.server_surface, LEFT);
+        window.toplevel.resize(client.data.seat.as_ref().unwrap(), serial.into(), ResizeEdge::Left);
+        server.roundtrip(client);
+        assert!(server.state.seat.get_pointer().unwrap().with_grab(|_, grab| grab.is::<ResizeGrab>()).unwrap_or(false));
+    }
+
+    #[test]
+    fn dragging_a_snapped_window_preserves_grip_before_and_after_size_ack() {
+        for ack in [false, true] {
+            let mut server = TestServer::new();
+            let mut client = server.connect();
+            let w = server.window(&mut client, 300, 200);
+            server.state.snap_window(&w.window, crate::wm::geometry::SnapSide::Left);
+            server.roundtrip(&mut client);
+            if ack {
+                let size = client.latest_toplevel_size(&w.toplevel).unwrap();
+                let buffer = server.buffer(&client, size.0, size.1);
+                w.xdg.ack_configure(client.latest_configure(&w.xdg));
+                w.xdg.set_window_geometry(0, 0, size.0, size.1);
+                w.surface.attach(Some(&buffer), 0, 0);
+                w.surface.commit();
+                server.roundtrip(&mut client);
+            }
+            let serial = server.pointer_press(&w.server_surface, LEFT);
+            w.toplevel._move(client.data.seat.as_ref().unwrap(), serial.into());
+            server.roundtrip(&mut client);
+            // The rendered width is 300 before the snap commit, 400 after.
+            let expected_x = if ack { 25 } else { 0 };
+            assert_eq!(server.state.space.element_location(&w.window), Some((expected_x,52).into()));
+            assert!(!server.state.is_snapped(&w.window));
+            assert_eq!(client.latest_toplevel_size(&w.toplevel), Some((300,200)));
+            server.pointer_motion((140.0,130.0).into());
+            server.pointer_release(LEFT);
+            assert_eq!(server.state.space.element_location(&w.window), Some((expected_x+40,82).into()));
+            let buffer = server.buffer(&client, 300, 200);
+            w.xdg.ack_configure(client.latest_configure(&w.xdg));
+            w.xdg.set_window_geometry(0,0,300,200);
+            w.surface.attach(Some(&buffer),0,0);
+            w.surface.commit();
+            server.roundtrip(&mut client);
+            assert_eq!(server.state.space.element_geometry(&w.window).unwrap().size, (300,200).into());
+            assert_eq!(server.state.space.element_location(&w.window), Some((expected_x+40,82).into()));
+        }
+    }
+
+    #[test]
+    fn dragging_maximized_window_uses_pointer_grip_not_window_center() {
+        let mut server = TestServer::new();
+        let mut client = server.connect();
+        let w = server.window(&mut client, 300, 200);
+        server.state.set_maximized(&w.window, true);
+        server.roundtrip(&mut client);
+        let size = client.latest_toplevel_size(&w.toplevel).unwrap();
+        let buffer = server.buffer(&client, size.0, size.1);
+        w.xdg.ack_configure(client.latest_configure(&w.xdg));
+        w.xdg.set_window_geometry(0,0,size.0,size.1);
+        w.surface.attach(Some(&buffer),0,0);
+        w.surface.commit();
+        server.roundtrip(&mut client);
+        let serial = server.pointer_press(&w.server_surface, LEFT);
+        w.toplevel._move(client.data.seat.as_ref().unwrap(), serial.into());
+        server.roundtrip(&mut client);
+        assert_eq!(server.state.space.element_location(&w.window), Some((62,52).into()));
+        assert!(server.state.can_move_floating(&w.window));
+        server.pointer_release(LEFT);
+        assert_eq!(client.latest_toplevel_size(&w.toplevel), Some((300,200)));
+    }
+
+    #[test]
+    fn magnetic_move_aligns_visible_peer_and_releases_to_raw_pointer() {
+        let mut server = TestServer::new();
+        let mut client = server.connect();
+        server.state.config.window_magnet_distance = 12;
+        let peer = server.window(&mut client, 200, 160);
+        let moving = server.window(&mut client, 200, 160);
+        server.state.space.map_element(peer.window.clone(), (400, 200), false);
+        server.state.space.map_element(moving.window.clone(), (100, 200), false);
+        let serial = server.pointer_press(&moving.server_surface, LEFT);
+        moving.toplevel._move(client.data.seat.as_ref().unwrap(), serial.into());
+        server.roundtrip(&mut client);
+        server.pointer_motion((194.0, 100.0).into());
+        assert_eq!(server.state.space.element_location(&moving.window), Some((200, 200).into()));
+        server.pointer_motion((185.0, 100.0).into());
+        assert_eq!(server.state.space.element_location(&moving.window), Some((185, 200).into()));
+        server.pointer_motion((194.0, 100.0).into());
+        server.pointer_release(LEFT);
+        assert_eq!(server.state.space.element_location(&moving.window), Some((200, 200).into()));
+        assert!(!server.state.is_snapped(&moving.window));
+        assert_eq!(server.state.space.element_geometry(&moving.window).unwrap().size, (200,160).into());
+    }
+
+    #[test]
+    fn magnetic_move_yields_to_stationary_shift_zone_gap_on_release() {
+        use smithay::backend::input::KeyState;
+        let mut server = TestServer::new();
+        let mut client = server.connect();
+        server.state.config.window_magnet_distance = 12;
+        server.state.config.drag_snap_zones = true;
+        server.state.config.snap_zones.insert("corner".into(),
+            crate::wm::geometry::SnapZone::new([0, 0, 1000, 1000]).unwrap());
+        let peer = server.window(&mut client, 200, 160);
+        let moving = server.window(&mut client, 200, 160);
+        server.state.space.map_element(peer.window.clone(), (400, 200), false);
+        server.state.space.map_element(moving.window.clone(), (100, 200), false);
+        let serial = server.pointer_press(&moving.server_surface, LEFT);
+        moving.toplevel._move(client.data.seat.as_ref().unwrap(), serial.into());
+        server.roundtrip(&mut client);
+        server.pointer_motion((194.0, 100.0).into());
+        assert_eq!(server.state.space.element_location(&moving.window), Some((200, 200).into()));
+        server.state.on_key((42 + 8u32).into(), KeyState::Pressed, 0);
+        assert!(server.state.drag_snap_candidate(&moving.window).is_none());
+        server.pointer_release(LEFT);
+        server.state.on_key((42 + 8u32).into(), KeyState::Released, 0);
+        assert_eq!(server.state.space.element_location(&moving.window), Some((194, 200).into()));
+        assert!(!server.state.is_snapped(&moving.window));
+    }
+
+    #[test]
+    fn magnetic_move_ignores_minimized_and_other_workspace_peers() {
+        let mut server = TestServer::new();
+        let mut client = server.connect();
+        server.state.config.window_magnet_distance = 12;
+        server.state.switch_workspace(2);
+        let remote = server.window(&mut client, 200, 160);
+        server.state.space.map_element(remote.window.clone(), (400, 200), false);
+        server.state.switch_workspace(1);
+        let hidden = server.window(&mut client, 200, 160);
+        server.state.space.map_element(hidden.window.clone(), (400, 200), false);
+        server.state.minimize(&hidden.window);
+        let moving = server.window(&mut client, 200, 160);
+        server.state.space.map_element(moving.window.clone(), (100, 200), false);
+        let serial = server.pointer_press(&moving.server_surface, LEFT);
+        moving.toplevel._move(client.data.seat.as_ref().unwrap(), serial.into());
+        server.roundtrip(&mut client);
+        server.pointer_motion((194.0, 100.0).into());
+        server.pointer_release(LEFT);
+        assert_eq!(server.state.space.element_location(&moving.window), Some((194, 200).into()));
+        assert!(server.state.stack.is_minimized(&hidden.window));
+        assert!(server.state.space.element_location(&remote.window).is_none());
+    }
+
+    #[test]
+    fn pointer_move_rejects_another_window_from_the_same_client() {
+        let mut server = TestServer::new();
+        let mut client = server.connect();
+        let first = server.window(&mut client, 300, 200);
+        let second = server.window(&mut client, 300, 200);
+        // Keep the requested window focused so this specifically checks the
+        // surface tree, independently from the keyboard-focus policy.
+        server.state.activate_window(&first.window);
+        let serial = server.pointer_press(&second.server_surface, LEFT);
+        first.toplevel._move(client.data.seat.as_ref().unwrap(), serial.into());
+        server.roundtrip(&mut client);
+        assert!(server.state.seat.get_pointer().unwrap().with_grab(|_, grab| grab.is::<ClickGrab<State>>()).unwrap_or(false));
+        assert_eq!(server.state.focused_window(), Some(first.window));
+    }
+
+    #[test]
+    fn pointer_move_accepts_a_subsurface_of_the_requested_toplevel() {
+        let mut server = TestServer::new();
+        let mut client = server.connect();
+        let window = server.window(&mut client, 300, 200);
+        let qh = client.queue.handle();
+        let child = client.data.compositor.as_ref().unwrap().create_surface(&qh, ());
+        let _subsurface = client.data.subcompositor.as_ref().unwrap().get_subsurface(&child, &window.surface, &qh, ());
+        server.roundtrip(&mut client);
+        let child = server.surface(&client, &child);
+        let serial = server.pointer_press(&child, LEFT);
+        window.toplevel._move(client.data.seat.as_ref().unwrap(), serial.into());
+        server.roundtrip(&mut client);
+        assert!(server.state.seat.get_pointer().unwrap().with_grab(|_, grab| grab.is::<MoveGrab>()).unwrap_or(false));
+    }
+
+    #[test]
+    fn pointer_move_serial_cannot_be_reused_for_a_second_explicit_grab() {
+        let mut server = TestServer::new();
+        let mut client = server.connect();
+        let window = server.window(&mut client, 300, 200);
+        let serial = server.pointer_press(&window.server_surface, LEFT);
+        window.toplevel._move(client.data.seat.as_ref().unwrap(), serial.into());
+        server.roundtrip(&mut client);
+        window.toplevel.resize(client.data.seat.as_ref().unwrap(), serial.into(), ResizeEdge::Left);
+        server.roundtrip(&mut client);
+        assert!(server.state.seat.get_pointer().unwrap().with_grab(|_, grab| grab.is::<MoveGrab>()).unwrap_or(false));
+    }
+
+    #[test]
+    fn released_pointer_serial_cannot_start_a_window_grab() {
+        let mut server = TestServer::new();
+        let mut client = server.connect();
+        let window = server.window(&mut client, 300, 200);
+        let serial = server.pointer_press(&window.server_surface, LEFT);
+        server.pointer_release(LEFT);
+        window.toplevel._move(client.data.seat.as_ref().unwrap(), serial.into());
+        server.roundtrip(&mut client);
+        assert!(!server.state.seat.get_pointer().unwrap().is_grabbed());
+        assert_eq!(client.data.pointer_buttons.len(), 2);
+    }
+
+    #[test]
+    fn compositor_move_rejects_an_unrelated_seat() {
+        let mut server = TestServer::new();
+        let mut client = server.connect();
+        let window = server.window(&mut client, 300, 200);
+        let mut seat = server.state.seat_state.new_seat("unrelated");
+        let pointer = seat.add_pointer();
+        server.state.start_move(&seat, window.window, PointerGrabStartData {
+            focus: None, button: LEFT, location: (100.0, 100.0).into(),
+        }, 100.into());
+        assert!(!pointer.is_grabbed());
+    }
+
+    #[test]
+    fn left_resize_waits_for_the_final_configure_commit() {
+        let mut server = TestServer::new();
+        let mut client = server.connect();
+        let window = server.window(&mut client, 300, 200);
+        let original = server.state.space.element_geometry(&window.window).unwrap();
+        begin_left_resize(&mut server, &mut client, &window);
+        server.pointer_motion((150.0, 100.0).into());
+        server.roundtrip(&mut client);
+        server.pointer_release(LEFT);
+        server.roundtrip(&mut client);
+        let final_serial = client.latest_configure(&window.xdg);
+
+        // An ordinary old-size commit after release must not consume the
+        // pending final anchor. No final configure has been acknowledged yet.
+        window.surface.attach(Some(&window.buffer), 0, 0);
+        window.surface.commit();
+        server.roundtrip(&mut client);
+        let buffer = server.buffer(&client, 250, 200);
+        window.xdg.ack_configure(final_serial);
+        window.xdg.set_window_geometry(0, 0, 250, 200);
+        window.surface.attach(Some(&buffer), 0, 0);
+        window.surface.commit();
+        server.roundtrip(&mut client);
+
+        let final_geometry = server.state.space.element_geometry(&window.window).unwrap();
+        assert_eq!(final_geometry.loc.x, original.loc.x + 50);
+        assert_eq!(final_geometry.loc.x + final_geometry.size.w, original.loc.x + original.size.w);
+
+        // Later autonomous size changes must not be anchored to the old drag.
+        let later = server.buffer(&client, 240, 200);
+        window.xdg.set_window_geometry(0, 0, 240, 200);
+        window.surface.attach(Some(&later), 0, 0);
+        window.surface.commit();
+        server.roundtrip(&mut client);
+        assert_eq!(server.state.space.element_location(&window.window).unwrap().x, original.loc.x + 50);
+    }
+
+    #[test]
+    fn resize_is_canceled_when_the_window_is_minimized() {
+        let mut server = TestServer::new();
+        let mut client = server.connect();
+        let window = server.window(&mut client, 300, 200);
+        begin_left_resize(&mut server, &mut client, &window);
+        server.state.minimize(&window.window);
+        server.state.refresh();
+        assert!(!window.window.toplevel().unwrap().with_pending_state(|state| state.states.contains(xdg_toplevel::State::Resizing)));
+        let after_cancel = window.window.toplevel().unwrap().with_pending_state(|state| state.size);
+        server.pointer_motion((200.0, 100.0).into());
+        server.pointer_release(LEFT);
+        assert_eq!(window.window.toplevel().unwrap().with_pending_state(|state| state.size), after_cancel);
+        assert!(server.state.space.element_location(&window.window).is_none());
+    }
+
+    #[test]
+    fn resize_is_canceled_when_another_window_takes_focus() {
+        let mut server = TestServer::new();
+        let mut client = server.connect();
+        let first = server.window(&mut client, 300, 200);
+        begin_left_resize(&mut server, &mut client, &first);
+        let second = server.window(&mut client, 250, 160);
+        server.state.refresh();
+        assert_eq!(server.state.focused_window(), Some(second.window));
+        assert!(!first.window.toplevel().unwrap().with_pending_state(|state| state.states.contains(xdg_toplevel::State::Resizing)));
+    }
+
+    #[test]
+    fn resize_cancellation_preserves_a_new_maximize_request() {
+        let mut server = TestServer::new();
+        let mut client = server.connect();
+        let window = server.window(&mut client, 300, 200);
+        begin_left_resize(&mut server, &mut client, &window);
+        server.state.set_maximized(&window.window, true);
+        server.state.refresh();
+        server.pointer_motion((200.0, 100.0).into());
+        server.pointer_release(LEFT);
+        let pending = window.window.toplevel().unwrap().with_pending_state(|state| state.clone());
+        assert!(pending.states.contains(xdg_toplevel::State::Maximized));
+        assert!(!pending.states.contains(xdg_toplevel::State::Resizing));
+        assert_eq!(pending.size, Some(server.state.usable_area().size));
+    }
+
+    #[test]
+    fn resize_release_after_minimize_does_not_restore_stale_pointer_focus() {
+        let mut server = TestServer::new();
+        let mut client = server.connect();
+        let window = server.window(&mut client, 300, 200);
+        begin_left_resize(&mut server, &mut client, &window);
+        server.state.minimize(&window.window);
+        server.state.refresh();
+        server.pointer_release(LEFT);
+        assert!(server.state.seat.get_pointer().unwrap().current_focus().is_none());
+    }
+
+    #[test]
+    fn move_release_after_minimize_does_not_restore_stale_pointer_focus() {
+        let mut server = TestServer::new();
+        let mut client = server.connect();
+        let window = server.window(&mut client, 300, 200);
+        let serial = server.pointer_press(&window.server_surface, LEFT);
+        window.toplevel._move(client.data.seat.as_ref().unwrap(), serial.into());
+        server.roundtrip(&mut client);
+        server.state.minimize(&window.window);
+        server.state.refresh();
+        server.pointer_release(LEFT);
+        assert!(server.state.seat.get_pointer().unwrap().current_focus().is_none());
+    }
+
+    #[test]
+    fn final_resize_ack_with_an_empty_commit_accepts_the_current_geometry() {
+        let mut server = TestServer::new();
+        let mut client = server.connect();
+        let window = server.window(&mut client, 300, 200);
+        let original = server.state.space.element_location(&window.window).unwrap();
+        begin_left_resize(&mut server, &mut client, &window);
+        server.pointer_motion((150.0, 100.0).into());
+        server.pointer_release(LEFT);
+        server.roundtrip(&mut client);
+        window.xdg.ack_configure(client.latest_configure(&window.xdg));
+        window.surface.commit();
+        server.roundtrip(&mut client);
+
+        // xdg state takes effect on wl_surface.commit, including commits that
+        // reuse the current buffer. This later size change is not the drag's
+        // response and must not inherit its old opposite-edge anchor.
+        let later = server.buffer(&client, 250, 200);
+        window.xdg.set_window_geometry(0, 0, 250, 200);
+        window.surface.attach(Some(&later), 0, 0);
+        window.surface.commit();
+        server.roundtrip(&mut client);
+        assert_eq!(server.state.space.element_location(&window.window), Some(original));
+    }
+
+    #[test]
+    fn maximize_then_restore_cancels_a_waiting_resize_anchor_before_any_commit() {
+        let mut server = TestServer::new();
+        let mut client = server.connect();
+        let window = server.window(&mut client, 300, 200);
+        let original = server.state.space.element_location(&window.window).unwrap();
+        begin_left_resize(&mut server, &mut client, &window);
+        server.pointer_motion((150.0, 100.0).into());
+        server.pointer_release(LEFT);
+        server.state.set_maximized(&window.window, true);
+        server.state.set_maximized(&window.window, false);
+        server.roundtrip(&mut client);
+        let buffer = server.buffer(&client, 250, 200);
+        window.xdg.ack_configure(client.latest_configure(&window.xdg));
+        window.xdg.set_window_geometry(0, 0, 250, 200);
+        window.surface.attach(Some(&buffer), 0, 0);
+        window.surface.commit();
+        server.roundtrip(&mut client);
+        assert_eq!(server.state.space.element_location(&window.window), Some(original));
+    }
+
+    #[test]
+    fn a_new_move_cancels_the_previous_resize_anchor() {
+        let mut server = TestServer::new();
+        let mut client = server.connect();
+        let window = server.window(&mut client, 300, 200);
+        let original = server.state.space.element_location(&window.window).unwrap();
+        begin_left_resize(&mut server, &mut client, &window);
+        server.pointer_motion((150.0, 100.0).into());
+        server.pointer_release(LEFT);
+        server.roundtrip(&mut client);
+        let serial = server.pointer_press(&window.server_surface, LEFT);
+        window.toplevel._move(client.data.seat.as_ref().unwrap(), serial.into());
+        server.roundtrip(&mut client);
+        server.pointer_motion((180.0, 100.0).into());
+        server.pointer_release(LEFT);
+        let buffer = server.buffer(&client, 250, 200);
+        window.xdg.ack_configure(client.latest_configure(&window.xdg));
+        window.xdg.set_window_geometry(0, 0, 250, 200);
+        window.surface.attach(Some(&buffer), 0, 0);
+        window.surface.commit();
+        server.roundtrip(&mut client);
+        assert_eq!(server.state.space.element_location(&window.window), Some((original.x + 80, original.y).into()));
+    }
+
+    #[test]
+    fn leaving_a_workspace_cancels_the_pending_final_resize() {
+        let mut server = TestServer::new();
+        let mut client = server.connect();
+        let window = server.window(&mut client, 300, 200);
+        let original = server.state.space.element_location(&window.window).unwrap();
+        begin_left_resize(&mut server, &mut client, &window);
+        server.pointer_motion((150.0, 100.0).into());
+        server.pointer_release(LEFT);
+        assert!(server.state.switch_workspace(2));
+        assert!(server.state.switch_workspace(1));
+        server.roundtrip(&mut client);
+        let buffer = server.buffer(&client, 250, 200);
+        window.xdg.ack_configure(client.latest_configure(&window.xdg));
+        window.xdg.set_window_geometry(0, 0, 250, 200);
+        window.surface.attach(Some(&buffer), 0, 0);
+        window.surface.commit();
+        server.roundtrip(&mut client);
+        assert_eq!(server.state.space.element_location(&window.window), Some(original));
+    }
+
+    #[test]
+    fn final_resize_anchor_survives_older_commits_across_serial_wrap() {
+        let initial = Rectangle::new((30, 40).into(), (300, 200).into());
+        let edges = Edges { left: true, ..Edges::default() };
+        let mut progress = ResizeState::WaitingForLastCommit {
+            edges, initial, started: (u32::MAX - 2).into(), finished: 2.into(),
+        };
+        assert_eq!(progress.committed(Some((u32::MAX - 3).into())), None);
+        assert_eq!(progress.committed(Some(u32::MAX.into())), Some((edges, initial)));
+        assert_eq!(progress.committed(None), None);
+        assert_eq!(progress.committed(Some(2.into())), Some((edges, initial)));
+        assert_eq!(progress.committed(Some(3.into())), None);
+    }
+
+    #[test]
+    fn a_newer_configure_commit_also_finishes_the_resize_anchor() {
+        let initial = Rectangle::new((30, 40).into(), (300, 200).into());
+        let edges = Edges { top: true, ..Edges::default() };
+        let mut progress = ResizeState::WaitingForLastCommit {
+            edges, initial, started: 10.into(), finished: 20.into(),
+        };
+        assert_eq!(progress.committed(Some(21.into())), Some((edges, initial)));
+        assert_eq!(progress.committed(Some(21.into())), None);
     }
 }

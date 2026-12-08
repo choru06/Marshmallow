@@ -341,6 +341,18 @@ def mark_rectangle(value, size):
     return left, top, right, bottom
 
 
+def _clean_rgba(image):
+    # The caller exclusively owns this temporary image. RGBA already has
+    # the required pixels; convert("RGBA") would copy the entire buffer.
+    # Load first: a PNG can populate metadata while decoding its final chunks.
+    if image.mode == "RGBA":
+        image.load()
+    else:
+        image = image.convert("RGBA")
+    image.info.clear()
+    return image
+
+
 def edit_copy(filename, kind, rectangle=None, expected=None):
     """Preview or create a new private PNG; never replace the selected capture."""
     if (kind not in EDIT_KINDS or (kind in ("redact", "outline")) != (rectangle is not None and expected is not None)
@@ -384,8 +396,7 @@ def edit_copy(filename, kind, rectangle=None, expected=None):
                         import io
                         width, height = image.size
                         image.thumbnail((320, 320))
-                        clean = Image.new("RGBA", image.size)
-                        clean.paste(image.convert("RGBA"))
+                        clean = _clean_rgba(image)
                         data = io.BytesIO()
                         clean.save(data, format="PNG")
                         if data.tell() > 512 * 1024:
@@ -402,9 +413,7 @@ def edit_copy(filename, kind, rectangle=None, expected=None):
                         else:
                             direction = Image.Transpose.ROTATE_90 if kind == "rotate-left" else Image.Transpose.ROTATE_270
                             edited = image.transpose(direction)
-                        # Preserve pixels and alpha but not the source metadata.
-                        clean = Image.new("RGBA", edited.size)
-                        clean.paste(edited.convert("RGBA"))
+                        clean = _clean_rgba(edited)
                         if kind in ("redact", "outline"):
                             box = mark_rectangle(rectangle, clean.size)
                             if kind == "redact":

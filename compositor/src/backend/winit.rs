@@ -8,6 +8,7 @@ use smithay::{
     backend::{
         allocator::dmabuf::Dmabuf,
         egl::EGLDevice,
+        input::{ButtonState, InputEvent, KeyState, KeyboardKeyEvent, PointerButtonEvent},
         renderer::{
             damage::OutputDamageTracker, element::RenderElementStates, gles::GlesRenderer, ImportDma,
             ImportMemWl,
@@ -15,7 +16,7 @@ use smithay::{
         winit::{self, WinitEvent, WinitEventLoop, WinitGraphicsBackend},
     },
     delegate_dmabuf,
-    input::pointer::CursorImageStatus,
+    input::{keyboard::Keycode, pointer::CursorImageStatus},
     output::{Mode, Output, PhysicalProperties, Scale, Subpixel},
     reexports::{
         calloop::LoopHandle,
@@ -31,6 +32,26 @@ use crate::{render, state::State};
 
 /// Refresh rate reported for the nested output (the host paces real frames).
 const REFRESH_MILLIHERTZ: i32 = 60_000;
+
+// Track only events actually forwarded to the nested seat. Duplicate downs
+// and orphan ups must not create an additional press/release pair.
+fn track_host_press<T: Copy + PartialEq>(pressed: &mut Vec<T>, value: T, down: bool) -> bool {
+    let previous = pressed.iter().position(|&old| old == value);
+    match (down, previous) {
+        (true, None) => pressed.push(value),
+        (false, Some(index)) => { pressed.remove(index); }
+        _ => return false,
+    }
+    true
+}
+
+fn track_host_key(pressed: &mut Vec<Keycode>, key: Keycode, state: KeyState) -> bool {
+    track_host_press(pressed, key, state == KeyState::Pressed)
+}
+
+fn track_host_button(pressed: &mut Vec<u32>, button: u32, state: ButtonState) -> bool {
+    track_host_press(pressed, button, state == ButtonState::Pressed)
+}
 
 fn drawable_size(size: Size<i32, Physical>, scale: f64) -> bool {
     drawable_dimensions(size.w, size.h, scale)
@@ -169,8 +190,10 @@ pub fn register(state: &mut State, event_loop: WinitEventLoop, handle: &LoopHand
     };
     state.dmabuf_global = Some(global);
 
+    let mut host_pressed_keys = Vec::new();
+    let mut host_pressed_buttons = Vec::new();
     handle
-        .insert_source(event_loop, |event, _, state| match event {
+        .insert_source(event_loop, move |event, _, state| match event {
             WinitEvent::Resized { size, scale_factor } => {
                 let Backend::Winit(backend) = &mut state.backend else {
                     return;
@@ -178,6 +201,8 @@ pub fn register(state: &mut State, event_loop: WinitEventLoop, handle: &LoopHand
                 let was_drawable = backend.drawable;
                 backend.drawable = drawable_size(size, scale_factor);
                 if !backend.drawable {
+                    // No visible gallery while the host is minimized.
+                    state.close_overview();
                     // Host minimization/resize may transiently report 0x0.
                     // Keep the last valid logical layout; never advertise an
                     // invalid wl_output mode or spin on an unusable EGL target.
@@ -195,7 +220,22 @@ pub fn register(state: &mut State, event_loop: WinitEventLoop, handle: &LoopHand
                 state.output.set_preferred(mode);
                 state.output_layout_changed();
             }
-            WinitEvent::Input(event) => state.process_input_event(event),
+            WinitEvent::Input(event) => {
+                match &event {
+                    InputEvent::Keyboard { event: key } => {
+                        if !track_host_key(&mut host_pressed_keys, key.key_code(), key.state()) {
+                            return;
+                        }
+                    }
+                    InputEvent::PointerButton { event: button } => {
+                        if !track_host_button(&mut host_pressed_buttons, button.button_code(), button.state()) {
+                            return;
+                        }
+                    }
+                    _ => {}
+                }
+                state.process_input_event(event);
+            }
             WinitEvent::Redraw => {
                 if matches!(&state.backend, Backend::Winit(backend) if backend.drawable) {
                     state.render_frame();
@@ -205,7 +245,15 @@ pub fn register(state: &mut State, event_loop: WinitEventLoop, handle: &LoopHand
                 info!("nested window closed");
                 state.loop_signal.stop();
             }
-            WinitEvent::Focus(_) => {}
+            WinitEvent::Focus(false) => {
+                // Host focus can move while a pointer button, touch contact or
+                // modifier is held. Never depend on the host delivering ups.
+                let time = std::time::Duration::from(state.clock.now()).as_millis() as u32;
+                state.recover_host_input(&host_pressed_keys, &host_pressed_buttons, time);
+                host_pressed_keys.clear();
+                host_pressed_buttons.clear();
+            }
+            WinitEvent::Focus(true) => {}
         })
         .map_err(|err| err.to_string())?;
     Ok(())
@@ -232,7 +280,39 @@ delegate_dmabuf!(State);
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{drawable_dimensions, drawable_size, track_host_button, track_host_key, ButtonState, KeyState, Keycode};
+
+    #[test]
+    fn nested_keyboard_recovers_after_losing_focus_with_keys_held() {
+        let shift = Keycode::new(50);
+        let letter = Keycode::new(38);
+        let mut pressed = Vec::new();
+
+        assert!(track_host_key(&mut pressed, shift, KeyState::Pressed));
+        assert!(track_host_key(&mut pressed, letter, KeyState::Pressed));
+        assert!(!track_host_key(&mut pressed, letter, KeyState::Pressed));
+        assert!(pressed.drain(..).eq([shift, letter]));
+
+        assert!(!track_host_key(&mut pressed, shift, KeyState::Released));
+        assert!(!track_host_key(&mut pressed, letter, KeyState::Released));
+        assert!(track_host_key(&mut pressed, letter, KeyState::Pressed));
+        assert!(track_host_key(&mut pressed, letter, KeyState::Released));
+        assert!(pressed.is_empty());
+    }
+
+    #[test]
+    fn host_buttons_ignore_duplicate_and_orphan_events_after_recovery() {
+        let mut pressed = Vec::new();
+        assert!(track_host_button(&mut pressed, 0x110, ButtonState::Pressed));
+        assert!(!track_host_button(&mut pressed, 0x110, ButtonState::Pressed));
+        assert!(track_host_button(&mut pressed, 0x111, ButtonState::Pressed));
+        assert!(pressed.drain(..).eq([0x110, 0x111]));
+        assert!(!track_host_button(&mut pressed, 0x110, ButtonState::Released));
+        assert!(!track_host_button(&mut pressed, 0x111, ButtonState::Released));
+        assert!(track_host_button(&mut pressed, 0x110, ButtonState::Pressed));
+        assert!(track_host_button(&mut pressed, 0x110, ButtonState::Released));
+        assert!(pressed.is_empty());
+    }
 
     #[test]
     fn drawable_output_requires_positive_dimensions_and_finite_scale() {

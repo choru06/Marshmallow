@@ -3,6 +3,7 @@
 """Screenshot helper contracts; no real screen or personal files are accessed."""
 import base64
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -379,6 +380,49 @@ class CaptureTests(unittest.TestCase):
             self.assertEqual(target.read_bytes(), original)
         self.assertEqual(len(list(self.folder.iterdir())), 4)
 
+    def test_preview_and_edit_strip_metadata_without_changing_transparency(self):
+        import io
+        try:
+            from PIL import Image, PngImagePlugin
+        except ImportError:
+            self.skipTest("optional Pillow is not installed")
+        self.folder.mkdir(parents=True)
+        target = self.folder / "marshmallow-20261206-123456-source.png"
+        for mode in ("P", "RGB", "RGBA"):
+            with self.subTest(mode=mode):
+                source = Image.new(mode, (5, 3))
+                options = {}
+                if mode == "P":
+                    source.putpalette([255, 0, 0, 0, 255, 0] + [0] * 762)
+                    source.putpixel((0, 0), 1)
+                    options["transparency"] = 0
+                elif mode == "RGB":
+                    source.putpixel((0, 0), (255, 0, 0))
+                    options["transparency"] = (0, 0, 0)
+                else:
+                    source.putpixel((0, 0), (255, 0, 0, 73))
+                metadata = PngImagePlugin.PngInfo()
+                metadata.add_text("Comment", "private")
+                exif = Image.Exif()
+                exif[0x010e] = "private description"
+                source.save(target, pnginfo=metadata, icc_profile=b"private profile",
+                            exif=exif, dpi=(96, 96), **options)
+                original = target.read_bytes()
+                with Image.open(target) as image:
+                    expected = image.convert("RGBA")
+                preview = capture.edit_copy(str(target), "mark-preview")
+                result = capture.edit_copy(str(target), "rotate-right")
+                for output, pixels in (
+                        (io.BytesIO(base64.b64decode(preview["png"])), expected),
+                        (result["path"], expected.transpose(Image.Transpose.ROTATE_270))):
+                    with Image.open(output) as image:
+                        self.assertEqual(image.mode, "RGBA")
+                        self.assertEqual(image.size, pixels.size)
+                        self.assertEqual(image.tobytes(), pixels.tobytes())
+                        for key in ("Comment", "icc_profile", "exif", "dpi", "transparency"):
+                            self.assertNotIn(key, image.info)
+                self.assertEqual(target.read_bytes(), original)
+
     def test_edit_copy_rejects_invalid_and_oversize_sources(self):
         try:
             from PIL import Image
@@ -558,6 +602,85 @@ class CaptureTests(unittest.TestCase):
         self.assertEqual(spawn.call_args.args[0], ["/usr/bin/xdg-open", target.parent.as_uri()])
         with self.assertRaises(capture.CaptureError):
             capture.open_result("file", target.name)
+
+
+class CaptureRgbaReuseTests(unittest.TestCase):
+    def test_rgba_edits_do_not_convert_and_preserve_pixels(self):
+        try:
+            from PIL import Image, ImageDraw, PngImagePlugin
+        except ImportError:
+            self.skipTest("optional Pillow is not installed")
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            target = folder / "marshmallow-20261208-123456-source.png"
+            source = Image.new("RGBA", (17, 11), (7, 19, 231, 73))
+            source.putpixel((0, 0), (255, 0, 0, 127))
+            metadata = PngImagePlugin.PngInfo()
+            metadata.add_text("Comment", "private")
+            source.save(target, pnginfo=metadata, icc_profile=b"private profile", dpi=(96, 96))
+            original = target.read_bytes()
+            redacted = source.copy()
+            redacted.paste((0, 0, 0, 255), (2, 3, 9, 8))
+            outlined = source.copy()
+            ImageDraw.Draw(outlined).rectangle((2, 3, 8, 7), outline=(255, 213, 0, 255), width=1)
+            expected = {"rotate-left": source.transpose(Image.Transpose.ROTATE_90),
+                        "rotate-right": source.transpose(Image.Transpose.ROTATE_270),
+                        "crop-square": source.crop((3, 0, 14, 11)),
+                        "redact": redacted, "outline": outlined}
+            conversions = []
+            convert = Image.Image.convert
+
+            def record(image, *args, **kwargs):
+                if image.mode == "RGBA":
+                    conversions.append(image.size)
+                return convert(image, *args, **kwargs)
+
+            with patch.object(capture, "screenshot_folder", return_value=folder), \
+                    patch.object(Image.Image, "convert", record):
+                preview = capture.edit_copy(str(target), "mark-preview")
+                with Image.open(io.BytesIO(base64.b64decode(preview["png"]))) as image:
+                    self.assertEqual(image.tobytes(), source.tobytes())
+                    self.assertFalse(image.info)
+                for kind, pixels in expected.items():
+                    args = ("2,3,9,8", preview["token"]) if kind in ("redact", "outline") else ()
+                    result = capture.edit_copy(str(target), kind, *args)
+                    with Image.open(result["path"]) as image:
+                        self.assertEqual(image.mode, "RGBA")
+                        self.assertEqual(image.size, pixels.size)
+                        self.assertEqual(image.tobytes(), pixels.tobytes())
+                        self.assertFalse(image.info)
+                    self.assertEqual(Path(result["path"]).stat().st_mode & 0o777, 0o600)
+                    self.assertEqual(target.read_bytes(), original)
+            self.assertEqual(conversions, [])
+
+    def test_lazily_loaded_png_metadata_is_removed(self):
+        try:
+            from PIL import Image
+        except ImportError:
+            self.skipTest("optional Pillow is not installed")
+        import struct
+        import zlib
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            target = folder / "marshmallow-20261208-123456-source.png"
+            Image.new("RGBA", (2, 3), (12, 34, 56, 78)).save(target)
+            # PNG permits text chunks after IDAT. Opening does not load them.
+            data = b"tEXtComment\0private after IDAT"
+            raw = target.read_bytes()
+            target.write_bytes(raw[:-12] + struct.pack(">I", len(data) - 4) + data
+                               + struct.pack(">I", zlib.crc32(data)) + raw[-12:])
+            with Image.open(target) as image:
+                self.assertNotIn("Comment", image.info)
+                image.load()
+                self.assertEqual(image.info["Comment"], "private after IDAT")
+            with patch.object(capture, "screenshot_folder", return_value=folder):
+                preview = capture.edit_copy(str(target), "mark-preview")
+                result = capture.edit_copy(str(target), "redact", "0,0,1,1", preview["token"])
+            for output in (io.BytesIO(base64.b64decode(preview["png"])), result["path"]):
+                with Image.open(output) as image:
+                    image.load()
+                    self.assertFalse(image.info)
+                    self.assertEqual(image.getpixel((1, 2)), (12, 34, 56, 78))
 
 
 class ProcessCancellationTest(unittest.TestCase):

@@ -355,6 +355,12 @@ def resolve_result(value, path, kind):
             os.close(fd)
 
 
+def copy_result(value, path, kind):
+    # Revalidate the selected object without opening or reading its contents.
+    resolve_result(value, path, kind)
+    return {'path': path, 'kind': kind}
+
+
 def preview_result(value, path):
     # Only a single explicitly selected scoped file is decoded. Reuse the
     # existing recent-file decoders, not the recent-history membership check.
@@ -423,6 +429,8 @@ def preview_result(value, path):
 
 
 def main(args):
+    if len(args) == 4 and args[0] == 'copy-result':
+        return copy_result(args[1], args[2], args[3])
     if len(args) == 3 and args[0] == 'preview-result':
         return preview_result(args[1], args[2])
     if len(args) >= 3 and args[0] == 'search-all':
