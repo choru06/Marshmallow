@@ -97,3 +97,18 @@ test("double click observation is fixed and does not add duplicate results", () 
     assert.equal(context.observePointer(state,"double-click"),state);
     assert.deepEqual(plain(context.fresh().pointer),[]);
 });
+
+test("support summary contains only fixed group counts, not input identities", () => {
+    let state=context.keyDown(context.fresh(),"z",false,"letters");
+    state=context.keyUp(state,"z",false);
+    state=context.keyDown(state,"a",false,"letters");
+    state=context.keyDown(state,"num-7",false,"numbers");
+    state=context.observePointer(state,"double-click");
+    assert.deepEqual(plain(context.summaryCounts(state)), {
+        basic:{seen:1,total:16}, letters:{seen:2,total:26}, numbers:{seen:1,total:20},
+        functions:{seen:0,total:12}, keyboard:{seen:3,total:73}, pointer:{seen:1,total:10}
+    });
+    assert.deepEqual(plain(context.summaryCounts(context.fresh()).keyboard),{seen:0,total:73});
+    const report=JSON.stringify(context.summaryCounts(state));
+    for(const secret of ["num-7","double-click","held","\"z\""]) assert.ok(!report.includes(secret));
+});
