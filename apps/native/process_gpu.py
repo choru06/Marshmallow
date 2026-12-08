@@ -68,17 +68,20 @@ def _run_smi(args):
         info = SMI.stat()
         if info.st_uid != 0 or info.st_mode & 0o022 or not stat.S_ISREG(info.st_mode):
             return None
+        # Include launch and suspend time in the existing query budget.
+        deadline = time.clock_gettime(time.CLOCK_BOOTTIME) + 1.5
         child = subprocess.Popen([str(SMI), *args], stdin=subprocess.DEVNULL,
                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                  cwd='/', env={'PATH':'/usr/bin:/bin', 'LC_ALL':'C'})
-        deadline = time.monotonic() + 1.5
         output = bytearray()
         try:
             with selectors.DefaultSelector() as selector:
                 selector.register(child.stdout, selectors.EVENT_READ)
                 while True:
-                    remaining = deadline - time.monotonic()
+                    remaining = deadline - time.clock_gettime(time.CLOCK_BOOTTIME)
                     if remaining <= 0 or not selector.select(remaining):
+                        return None
+                    if time.clock_gettime(time.CLOCK_BOOTTIME) >= deadline:
                         return None
                     data = os.read(child.stdout.fileno(), min(4096, MAX_OUTPUT+1-len(output)))
                     if not data:
@@ -86,7 +89,10 @@ def _run_smi(args):
                     output.extend(data)
                     if len(output) > MAX_OUTPUT:
                         return None
-            if child.wait(timeout=max(0, deadline-time.monotonic())) != 0:
+            remaining = deadline - time.clock_gettime(time.CLOCK_BOOTTIME)
+            if remaining <= 0 or child.wait(timeout=remaining) != 0:
+                return None
+            if time.clock_gettime(time.CLOCK_BOOTTIME) >= deadline:
                 return None
             return output.decode('ascii')
         finally:
