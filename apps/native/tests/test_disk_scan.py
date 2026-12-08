@@ -71,3 +71,42 @@ class DiskTests(unittest.TestCase):
         self.assertEqual(result['counters']['depth'], 1)
         self.assertFalse(result['complete'])
         self.assertEqual(result['logical'], 0)
+
+    def test_root_change_during_final_reopen_is_partial(self):
+        from apps.native import disk_scan
+        original = disk_scan.open_directory
+        calls = 0
+        def reopen(path):
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                (self.root / 'late').write_bytes(b'new')
+            return original(path)
+        with patch.object(disk_scan, 'open_directory', side_effect=reopen):
+            result = scan(self.root)
+        self.assertEqual(calls, 2)
+        self.assertFalse(result['complete'])
+        self.assertEqual(result['counters']['changed'], 1)
+
+    def test_cancel_or_timeout_during_final_reopen_is_partial(self):
+        from apps.native import disk_scan
+        from threading import Event
+        original = disk_scan.open_directory
+        for cause in ('cancelled', 'time-limit'):
+            with self.subTest(cause=cause):
+                calls = 0
+                cancel = Event()
+                now = [0]
+                def reopen(path):
+                    nonlocal calls
+                    calls += 1
+                    if calls == 2:
+                        if cause == 'cancelled':
+                            cancel.set()
+                        else:
+                            now[0] = disk_scan.MAX_SECONDS
+                    return original(path)
+                with patch.object(disk_scan, 'open_directory', side_effect=reopen):
+                    result = scan(self.root, cancelled=cancel.is_set, clock=lambda: now[0])
+                self.assertFalse(result['complete'])
+                self.assertEqual(result['reason'], cause)

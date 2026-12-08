@@ -157,7 +157,7 @@ def scan(path, cancelled=lambda: False, clock=boot_clock, progress=None):
         except OSError:
             counters['errors'] += 1
         try:
-            if directory_stamp(os.fstat(folder)) != directory_stamp(before):
+            if depth != 0 and directory_stamp(os.fstat(folder)) != directory_stamp(before):
                 counters['changed'] += 1
         except OSError:
             counters['errors'] += 1
@@ -165,13 +165,6 @@ def scan(path, cancelled=lambda: False, clock=boot_clock, progress=None):
 
     try:
         allocated, logical = (0, 0) if stop() else walk(fd, path, 0, root)
-        # A cancellation/deadline can arrive during the final entry. Do not
-        # label that observation complete merely because iteration ended.
-        if not reason:
-            if cancelled():
-                reason = 'cancelled'
-            elif clock() - start >= MAX_SECONDS:
-                reason = 'time-limit'
         # The pinned descriptor can outlive the selected pathname. Reopen
         # without following links and reject a replaced root before reporting.
         reopened = open_directory(path)
@@ -179,8 +172,17 @@ def scan(path, cancelled=lambda: False, clock=boot_clock, progress=None):
             current = os.fstat(reopened)
             if (current.st_dev, current.st_ino) != (root.st_dev, root.st_ino):
                 raise ValueError('root-directory-changed')
+            if directory_stamp(current) != directory_stamp(root):
+                counters['changed'] += 1
         finally:
             os.close(reopened)
+        # A cancellation/deadline can arrive during the final entry. Do not
+        # label that observation complete merely because iteration ended.
+        if not reason:
+            if cancelled():
+                reason = 'cancelled'
+            elif clock() - start >= MAX_SECONDS:
+                reason = 'time-limit'
     finally:
         os.close(fd)
     rows = [r for _, _, r in sorted(children, reverse=True)]
