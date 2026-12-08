@@ -67,7 +67,7 @@ class OutputTests(unittest.TestCase):
                 clock[0] = 16.0
                 return ready
 
-            with patch.object(out.time, "monotonic", side_effect=lambda: clock[0]), \
+            with patch.object(out, "confirmation_clock", side_effect=lambda: clock[0]), \
                  patch.object(out.select, "select", side_effect=delayed_select), \
                  patch.object(out.os, "read", wraps=os.read) as receive:
                 self.assertFalse(out.read_confirmation(read))
@@ -90,7 +90,7 @@ class OutputTests(unittest.TestCase):
                         clock[0] = finish
                         return data
 
-                    with patch.object(out.time, "monotonic", side_effect=lambda: clock[0]), \
+                    with patch.object(out, "confirmation_clock", side_effect=lambda: clock[0]), \
                          patch.object(out.os, "read", side_effect=delayed_read):
                         self.assertEqual(out.read_confirmation(read), finish < 15.0)
                 finally:
@@ -111,7 +111,7 @@ class OutputTests(unittest.TestCase):
                         clock[0] = finish if data.endswith(b"\n") else clock[0] + 4.0
                         return data
 
-                    with patch.object(out.time, "monotonic", side_effect=lambda: clock[0]), \
+                    with patch.object(out, "confirmation_clock", side_effect=lambda: clock[0]), \
                          patch.object(out.os, "read", side_effect=fragmented):
                         self.assertEqual(out.read_confirmation(read), finish < 15.0)
                 finally:
@@ -133,7 +133,7 @@ class OutputTests(unittest.TestCase):
             return data
 
         with os.fdopen(read) as source, patch.object(out.sys, "stdin", source), \
-             patch.object(out.time, "monotonic", side_effect=lambda: clock[0]), \
+             patch.object(out, "confirmation_clock", side_effect=lambda: clock[0]), \
              patch.object(out.os, "read", side_effect=delayed_read), \
              patch.object(out, "apply_commands") as apply, \
              patch.object(out, "verify", side_effect=lambda _, state, scale, rotation: dict(state, scale=scale, rotation=rotation)), \
