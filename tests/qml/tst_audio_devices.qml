@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 import QtQuick
 import QtTest
+import Quickshell
 import Quickshell.Services.Pipewire
 import "../../companion-shell" as Shell
 
