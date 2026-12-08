@@ -6,6 +6,10 @@ import stat
 from contextlib import contextmanager
 
 
+class MutationCheckRequired(RuntimeError):
+    """A mutation ran, but its durable result could not be confirmed."""
+
+
 def directory_identity(info):
     return (info.st_dev, info.st_ino, stat.S_IFMT(info.st_mode))
 
@@ -56,10 +60,22 @@ def create_folder(path, expected, name):
         os.mkdir(name, mode=0o777, dir_fd=fd)
         # The selected path may have moved while mkdir used the pinned fd.
         # Do not claim success or remove anything after an observed race.
-        created = os.stat(name, dir_fd=fd, follow_symlinks=False)
-        if not stat.S_ISDIR(created.st_mode):
-            raise ValueError('created directory changed')
-        verify_published_entry(fd, path, expected, name, entry_identity(created))
+        try:
+            created = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            if not stat.S_ISDIR(created.st_mode):
+                raise ValueError('created directory changed')
+            receipt = entry_identity(created)
+            child = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
+            try:
+                if entry_identity(os.fstat(child)) != receipt:
+                    raise ValueError('created directory changed')
+                os.fsync(child)
+                os.fsync(fd)
+                verify_published_entry(fd, path, expected, name, receipt)
+            finally:
+                os.close(child)
+        except (OSError, ValueError) as error:
+            raise MutationCheckRequired('folder result unconfirmed') from error
 
 
 def rename_entry(path, expected, old, source_identity, new):
@@ -89,10 +105,15 @@ def rename_entry(path, expected, old, source_identity, new):
             if rename(fd, os.fsencode(old), fd, os.fsencode(new), 1) != 0:
                 error = ctypes.get_errno()
                 raise OSError(error, os.strerror(error))
-            receipt = entry_identity(os.fstat(pinned))
-            # Rename legitimately changes ctime, but not the other fields.
-            if receipt[:-1] != source_identity[:-1]:
-                raise ValueError('renamed entry changed')
-            verify_published_entry(fd, path, expected, new, receipt)
+            try:
+                receipt = entry_identity(os.fstat(pinned))
+                # Rename legitimately changes ctime, but not the other fields.
+                if receipt[:-1] != source_identity[:-1]:
+                    raise ValueError('renamed entry changed')
+                verify_published_entry(fd, path, expected, new, receipt)
+                os.fsync(fd)
+                verify_published_entry(fd, path, expected, new, receipt)
+            except (OSError, ValueError) as error:
+                raise MutationCheckRequired('rename result unconfirmed') from error
         finally:
             os.close(pinned)
