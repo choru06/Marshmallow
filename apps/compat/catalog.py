@@ -650,6 +650,9 @@ class Catalog:
             except (OSError, CompatError, RuntimeError):
                 # Component preparation is optional; do not hide other diagnostics.
                 pass
+        if record["engine"] in ("android", "flatpak", "flatpak-user", "flatpak-system"):
+            from .package_readiness import readiness
+            result["package_readiness"] = readiness(record["engine"], record["target"], lookup=lookup)
         result["experience"] = self.experience(app_id)
         if not unchanged():
             raise CompatError("진단 중 앱 등록 또는 대상이 변경되었습니다.")

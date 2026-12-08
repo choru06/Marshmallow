@@ -25,6 +25,7 @@ jobs:
           python3 -B -m apps.compat inspect /bin/ls
           python3 -B -m apps.compat runtime plan wine flatpak-user flatpak-system
           python3 -B -m apps.compat runtime package-version python
+          python3 -B -m apps.compat runtime readiness --help
           python3 -B -m apps.compat setup
           python3 -B -m apps.compat setup --install-plan wine flatpak-user flatpak-system
           python3 -B -m apps.compat budget

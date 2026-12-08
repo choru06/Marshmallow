@@ -36,6 +36,7 @@ class CompatHost(AppHost):
         self._initial_app = compat_app_id
         self._apps = []
         self._discovery = {}
+        self._waydroid_readiness = {}
         self._setup = {}
         self._app_diagnostic = {}
         self._audit = {}
@@ -78,6 +79,29 @@ class CompatHost(AppHost):
         return dict(self._discovery, apps=[
             {key: row[key] for key in ("name", "engine", "target", "prefix")}
             for row in self._discovery["apps"]])
+
+    @Property("QVariantMap", notify=changed)
+    def waydroidReadiness(self):
+        return self._waydroid_readiness
+
+    @Slot(result=bool)
+    def checkWaydroid(self):
+        if self._closed or self.busy or self._plan is not None or self._vm_plan is not None:
+            return False
+        from apps.compat.package_readiness import readiness
+        self._discovery = {}
+        self._waydroid_readiness = {}
+        return self._submit("waydroid-readiness", readiness, "waydroid")
+
+    @Slot(result=bool)
+    def copyWaydroidSessionHint(self):
+        if (self._closed or self.busy
+                or self._waydroid_readiness.get("session_start_hint") != "waydroid session start"):
+            return False
+        QGuiApplication.clipboard().setText("waydroid session start")
+        self._status = "세션 시작 후보 명령을 복사했습니다. 현재 환경을 확인한 후 일반 사용자 터미널에서 실행하세요."
+        self.changed.emit()
+        return True
 
     @Property("QVariantMap", notify=changed)
     def setupInfo(self):
@@ -550,6 +574,7 @@ class CompatHost(AppHost):
         if source not in ("flatpak", "android") or self.busy or self._plan is not None:
             return False
         self._discovery = {}
+        self._waydroid_readiness = {}
         return self._submit("discover", discover, source)
 
     @Slot(str, result=bool)
@@ -557,6 +582,7 @@ class CompatHost(AppHost):
         if self.busy or self._plan is not None:
             return False
         self._discovery = {}
+        self._waydroid_readiness = {}
         return self._submit("discover", discover_wine, prefix)
 
     @Slot(str, str, result=bool)
@@ -736,6 +762,9 @@ class CompatHost(AppHost):
                 self._status = {"registered": "메뉴 런처가 등록되었습니다.",
                                 "absent": "메뉴 런처가 없습니다.",
                                 "conflict": "사용자 수정 또는 다른 런처와 충돌합니다. 변경하지 않았습니다."}[result]
+            elif self._action == "waydroid-readiness":
+                self._waydroid_readiness = result
+                self._status = "Waydroid 상태를 조회했습니다. 세션 시작이나 설치는 요청하지 않았습니다."
             elif self._action == "discover":
                 self._discovery = result
                 self._status = "설치 앱 조회를 마쳤습니다. 실제 실행 가능 여부는 확인하지 않았습니다."

@@ -7,6 +7,7 @@ MallowConfirmDialog {
     id: dialog
     required property var host
     readonly property var discoverySnapshot: host.discovery
+    readonly property var readiness: host.waydroidReadiness || ({})
     objectName: "compatDiscoveryDialog"
     width: Math.min(640, parent.width - 24)
     height: Math.min(620, parent.height - 24)
@@ -39,6 +40,14 @@ MallowConfirmDialog {
                 enabled: !dialog.host.busy
                 onClicked: dialog.host.discoverApps("android")
             }
+        }
+        MallowButton {
+            objectName: "compatCheckWaydroid"
+            theme: dialog.theme
+            Layout.fillWidth: true
+            text: qsTr("Android 환경 준비 점검")
+            enabled: !dialog.host.busy
+            onClicked: dialog.host.checkWaydroid()
         }
         MallowField {
             id: winePrefix
@@ -84,8 +93,34 @@ MallowConfirmDialog {
             text: qsTr("일부 결과는 제한 또는 잘못된 형식 때문에 제외되었습니다.")
             wrapMode: Text.Wrap
         }
+        ScrollView {
+            id: readinessScroll
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            visible: !!dialog.readiness.engine
+            clip: true
+            contentWidth: availableWidth
+            ColumnLayout {
+                width: readinessScroll.availableWidth
+                CompatPackageReadinessPanel {
+                    theme: dialog.theme
+                    Layout.fillWidth: true
+                    report: dialog.readiness
+                }
+                MallowButton {
+                    objectName: "compatCopyWaydroidHint"
+                    theme: dialog.theme
+                    Layout.fillWidth: true
+                    visible: dialog.readiness.session_start_hint === "waydroid session start"
+                    enabled: !dialog.host.busy
+                    text: qsTr("세션 시작 후보 명령 복사")
+                    onClicked: dialog.host.copyWaydroidSessionHint()
+                }
+            }
+        }
         ListView {
             id: apps
+            visible: !dialog.readiness.engine
             Layout.fillWidth: true
             Layout.fillHeight: true
             clip: true
@@ -130,7 +165,7 @@ MallowConfirmDialog {
         MallowLabel {
             theme: dialog.theme
             Layout.fillWidth: true
-            visible: !dialog.host.busy && apps.count === 0
+            visible: !dialog.host.busy && apps.count === 0 && !dialog.readiness.engine
             text: qsTr("표시할 후보가 없습니다.")
             wrapMode: Text.Wrap
         }

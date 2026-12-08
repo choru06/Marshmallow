@@ -176,6 +176,19 @@ class CatalogTests(Fixture):
                 self.store.diagnose(app_id, lookup=lambda _: None)
             run.assert_not_called()
 
+    def test_diagnose_package_registration_reads_but_does_not_launch(self):
+        app_id = self.store.add("Android", "android", "com.example.app")["id"]
+        with patch("apps.compat.package_readiness.readiness", return_value={"engine": "android", "status": "reported-app"}) as read:
+            with patch("apps.compat.core.subprocess.run") as run:
+                result = self.store.diagnose(app_id, lookup=lambda _: None)
+                run.assert_not_called()
+            self.assertEqual(result["package_readiness"]["status"], "reported-app")
+            self.assertEqual(read.call_args.args, ("android", "com.example.app"))
+        with patch("apps.compat.package_readiness.readiness") as read:
+            self.store.list()
+            self.store.plan(app_id)
+            read.assert_not_called()
+
     def test_diagnose_id_registration_without_file(self):
         app_id = self.store.add("Steam", "steam", "123")["id"]
         result = self.store.diagnose(app_id, lookup=lambda _: None)
