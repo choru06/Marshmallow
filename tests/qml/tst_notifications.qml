@@ -1084,6 +1084,35 @@ Item {
             compare(list.count, 4);
             compare(list.itemAtIndex(1), kept);
         }
+        function test_empty_mascot_distinguishes_quiet_search_and_read_scope() {
+            notificationTheme.reducedMotion = true;
+            const history = createTemporaryObject(historyComponent, root, {width: 400, height: 680});
+            verify(history !== null);
+            const mascot = findChild(history, "notificationEmptyMascot");
+            const list = findChild(history, "notificationHistory");
+            verify(mascot !== null && list !== null);
+            tryCompare(mascot, "mood", "sleep");
+            const first = root.note(1);
+            first.appName = "메일";
+            first.summary = "회의";
+            notificationCenter.arrivalOrder = ({1: 1});
+            notificationCenter.readOrder = ({1: 1});
+            notificationCenter.list = [first];
+            history.unreadOnly = true;
+            tryCompare(list, "count", 0);
+            tryCompare(mascot, "mood", "relieved");
+            verify(!mascot.celebrating);
+            history.openSearch();
+            const field = findChild(history, "notificationSearch");
+            field.text = "없음";
+            tryCompare(mascot, "mood", "curious");
+            history.closeSearch();
+            tryCompare(mascot, "mood", "relieved");
+            notificationCenter.list = [];
+            tryCompare(mascot, "mood", "sleep");
+            compare(root.dismissCalls, 0);
+            compare(root.clearAllCalls, 0);
+        }
         function test_search_composes_with_app_filter_and_preserves_matching_card() {
             const first = root.note(1);
             first.summary = "회의 보고서";

@@ -159,6 +159,7 @@ Item {
             countdown.cancel();
             countdown.remaining = 300;
             countdown.total = 300;
+            countdown.progress = 0.5;
             countdown.repeatCalls = 0;
             countdown.lastWasFocus = false;
             countdown.lastWasRest = false;
@@ -192,6 +193,7 @@ Item {
             island.pausedHideMs = 120000;
             island.availableWidth = 480;
             island.availableHeight = 640;
+            island.compactHeight = 48;
             island.collapse();
             mouseMove(root, 620, 780);
             wait(20);
@@ -564,6 +566,68 @@ Item {
             tryCompare(findChild(island, "islandScroll"), "interactionLocks", 0);
             pullPill(60, 24, -110);
             compare(island.expanded, false, "the next swipe from the header still folds it");
+        }
+        function test_compact_timer_dial_reads_progress_without_resizing() {
+            countdown.progress = 0.25;
+            countdown.running = true;
+            const loader = findChild(island, "islandCompactTimerDial");
+            const glyph = findChild(island, "islandCompactGlyph");
+            const button = findChild(island, "islandExpand");
+            tryVerify(() => loader.item !== null && loader.visible);
+            compare(glyph.visible, false);
+            compare(loader.item.pose.sweep, 90);
+            compare(button.Accessible.description, "경과 25%");
+            const width = island.targetWidth;
+            const height = island.targetHeight;
+            countdown.progress = 0.75;
+            tryVerify(() => button.Accessible.description === "경과 75%");
+            compare(loader.item.pose.sweep, 270);
+            compare(island.targetWidth, width);
+            compare(island.targetHeight, height);
+            theme.reducedMotion = true;
+            island.compactHeight = 32;
+            tryCompare(island, "targetHeight", 32);
+            compare(loader.item.width, 18);
+            compare(loader.item.height, 18);
+            countdown.togglePause();
+            tryVerify(() => loader.item !== null && loader.item.pose.paused);
+            compare(loader.item.pose.sweep, 270);
+            compare(island.primaryKind, "timer");
+            countdown.progress = NaN;
+            tryVerify(() => loader.item === null && glyph.visible);
+            compare(button.Accessible.description, "");
+            countdown.progress = 0.5;
+            tryVerify(() => loader.item !== null);
+            countdown.finished = true;
+            tryCompare(island, "primaryKind", "finished");
+            tryVerify(() => loader.item === null && glyph.visible);
+            island.compactHeight = 48;
+        }
+        function test_compact_timer_dial_defers_to_other_feedback_and_keeps_exit_reading() {
+            countdown.progress = 0.4;
+            countdown.running = true;
+            const loader = findChild(island, "islandCompactTimerDial");
+            tryVerify(() => loader.item !== null);
+            island.notice = "파일을 저장했습니다";
+            tryCompare(island, "primaryKind", "notice");
+            tryCompare(loader, "item", null);
+            countdown.progress = 0.6;
+            island.notice = "";
+            tryVerify(() => loader.item !== null);
+            compare(loader.item.pose.sweep, 216);
+            countdown.cancel();
+            // TimerState clears remaining/total after ceasing to be active.
+            // The outgoing presentation must keep its last real reading.
+            countdown.progress = 0;
+            compare(island.shownKind, "timer");
+            compare(island.compactTimerDial.fraction, 0.6);
+            countdown.running = true;
+            tryVerify(() => loader.item !== null);
+            compare(loader.item.pose.sweep, 0);
+            island.expand();
+            tryVerify(() => !loader.active);
+            island.collapse();
+            tryVerify(() => loader.item !== null);
         }
         function test_ticking_text_uses_tabular_figures() {
             countdown.running = true;

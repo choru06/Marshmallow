@@ -7,6 +7,7 @@ import "app-icons" as Artwork
 import "icons/Fluent.js" as Fluent
 import "app-launch" as AppLaunch
 import "LauncherLogic.js" as Logic
+import "LauncherShelf.js" as Shelf
 import "launcher-catalog" as Catalog
 import "FavoriteFolderLogic.js" as Folders
 import "ScopedFileSearch.js" as Scoped
@@ -852,14 +853,12 @@ ColumnLayout {
     // Plain arithmetic typed into the search field is answered in place.
     readonly property string answer: navigationSearching ? "" : Logic.calculate(search.text)
     // The id under which the app already has a window, or "". Matched as the dock does.
+    // Shared by the visible app tiles and launch/menu actions. Rebuild only
+    // when the observed running IDs or the icon identity catalog changes.
+    readonly property var runningCatalog: Artwork.AppIcons.entries || {}
+    readonly property var runningSnapshot: Shelf.runningIndex(stateModel.runningIds || [], runningCatalog)
     function runningId(entry) {
-        if (!entry) return "";
-        const own = String(entry.id).toLowerCase();
-        const known = Artwork.AppIcons.entries || {};
-        return Array.from(stateModel.runningIds || []).find(open => {
-            const live = String(open).toLowerCase();
-            return live === own || (!!known[live] && (known[live] === entry || known[live] === known[own]));
-        }) || "";
+        return Shelf.runningId(entry, runningCatalog, runningSnapshot);
     }
     // Brings a running app's window forward. Unlike a dock tap it never minimizes
     // or cycles. "shown", "refused" (it cannot be focused here) or "gone".
@@ -2171,6 +2170,7 @@ ColumnLayout {
                     id: tile
                     objectName: "appTile-" + cell.index
                     readonly property bool enterTarget: library.showEnterTarget && library.enterTarget === "app" && cell.index === 0
+                    readonly property bool running: library.runningId(cell.modelData) !== ""
                     anchors.fill: parent
                     anchors.margins: 4
                     anchors.leftMargin: 4 + cell.leftAdjust
@@ -2204,6 +2204,7 @@ ColumnLayout {
                         }
                     }
                     Accessible.description: (library.enterTarget === "app" && cell.index === 0 ? "검색창에서 Enter로 엽니다. " : "")
+                        + (tile.running ? "실행 중. " : "")
                         + (library.isPinned(cell.modelData) ? "앱 바에 고정됨. " : "") + "길게 누르거나 메뉴 버튼을 눌러 앱 메뉴를 엽니다."
                     TapHandler {
                         acceptedButtons: Qt.RightButton
@@ -2223,15 +2224,48 @@ ColumnLayout {
                         EnterRing { visible: tile.enterTarget }
                     }
                     contentItem: Item {
+                        id: tileContents
+                        readonly property var shelfPose: Shelf.geometry(width)
                         // Text keeps its shape; the icon alone carries the dessert's stretch.
                         opacity: cell.appearanceOpacity
                         transform: Translate {
                             x: tileSurface.contentOffsetX + (1 - cell.appearance) * Math.min(8, launcherMotion.entryX * 0.4)
                             y: tileSurface.contentOffset + (1 - cell.appearance) * Math.min(8, launcherMotion.entryY * 0.6)
                         }
+                        // A shallow serving plate under the original app icon.
+                        // It occupies the existing icon-to-label gap, never a new row.
                         Rectangle {
-                            visible: library.isPinned(cell.modelData)
-                            x: appIcon.x + appIcon.width - 10
+                            id: servingPlate
+                            objectName: "appShelf-" + cell.index
+                            x: tileContents.shelfPose.shelfX
+                            y: appIcon.y + appIcon.height - 4
+                            width: tileContents.shelfPose.shelfWidth
+                            height: 12
+                            radius: 6
+                            visible: tileContents.shelfPose.showShelf && library.theme.highContrast !== true
+                                && (library.theme.effectiveGraphicsQuality || library.theme.graphicsQuality) !== "simple"
+                            color: library.theme.tint
+                            antialiasing: true
+                            Accessible.ignored: true
+                            readonly property color light: library.theme.isDark ? library.theme.ink : library.theme.paper
+                            readonly property color shade: library.theme.isDark ? library.theme.paper : library.theme.ink
+                            readonly property real gloss: Math.max(0, Math.min(100,
+                                Number.isFinite(library.theme.glossStrength) ? library.theme.glossStrength : 60)) / 100
+                            readonly property real texture: Math.max(0, Math.min(100,
+                                Number.isFinite(library.theme.textureStrength) ? library.theme.textureStrength : 45)) / 100
+                            gradient: gloss > 0 || texture > 0 ? shelfGradient : null
+                            Gradient {
+                                id: shelfGradient
+                                GradientStop { position: 0; color: Qt.tint(servingPlate.color, Qt.rgba(servingPlate.light.r, servingPlate.light.g, servingPlate.light.b, 0.34 * servingPlate.gloss)) }
+                                GradientStop { position: 0.45; color: servingPlate.color }
+                                GradientStop { position: 1; color: Qt.tint(servingPlate.color, Qt.rgba(servingPlate.shade.r, servingPlate.shade.g, servingPlate.shade.b, 0.16 * servingPlate.texture)) }
+                            }
+                        }
+                        Rectangle {
+                            objectName: "appPinnedMark-" + cell.index
+                            visible: appIcon.width >= 32 && library.isPinned(cell.modelData)
+                            // Keep the pin away from the independent 48px menu.
+                            x: Math.max(0, appIcon.x - 8)
                             y: appIcon.y - 6
                             z: 1
                             width: 22
@@ -2249,20 +2283,32 @@ ColumnLayout {
                         }
                         Image {
                             id: appIcon
+                            objectName: "appShelfIcon-" + cell.index
                             transform: Scale {
                                 origin.x: appIcon.width / 2
                                 origin.y: appIcon.height
                                 xScale: library.enteringSpatial ? 1 + (1 - cell.appearance) * launcherMotion.stretch * 0.35 : 1
                                 yScale: library.enteringSpatial ? 1 - (1 - cell.appearance) * launcherMotion.stretch : 1
                             }
-                            x: Math.round((parent.width - width) / 2) - 8
+                            x: tileContents.shelfPose.iconX
                             y: 8
-                            width: 56
-                            height: 56
+                            width: tileContents.shelfPose.iconSize
+                            height: width
                             sourceSize: Qt.size(64, 64)
                             asynchronous: true
                             source: cell.modelData ? Artwork.AppIcons.source(cell.modelData, "", "application-x-executable") : ""
                             fillMode: Image.PreserveAspectFit
+                        }
+                        Rectangle {
+                            objectName: "appRunningMark-" + cell.index
+                            visible: tile.running && appIcon.width >= 16
+                            x: appIcon.x + (appIcon.width - width) / 2
+                            y: appIcon.y + appIcon.height + 3
+                            width: 16
+                            height: 4
+                            radius: 2
+                            color: library.theme.berry
+                            Accessible.ignored: true
                         }
                         Text {
                             anchors.left: parent.left
@@ -2345,9 +2391,16 @@ ColumnLayout {
                 y: Math.max(0, (emptyScroll.height - implicitHeight) / 2)
                 spacing: Design.spacing[2]
                 Mascot {
+                    objectName: "launcherEmptyMascot"
                     Layout.alignment: Qt.AlignHCenter
                     visible: emptyScroll.height >= 240
+                    presentationActive: library.noResults
                     theme: library.theme
+                    // Only ordinary completed searches get a curious face.
+                    // An unavailable window source or path prompt is not a miss.
+                    mood: search.inputMethodComposing || library.folderQuery !== null || (library.windowSearching && !library.windowSearchReady)
+                        || (library.favoriteSearching && library.theme.settingsLoaded !== true)
+                        ? "calm" : "curious"
                 }
                 Text {
                     objectName: "noResultsText"

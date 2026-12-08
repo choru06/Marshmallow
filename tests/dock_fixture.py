@@ -89,6 +89,7 @@ import QtQuick.Layouts
 import "design.js" as Design
 import "motion.js" as Motion
 import "ListSync.js" as ListSync
+import "DockCandy.js" as DockCandy
 import "icons/Fluent.js" as Fluent
 import "app-icons" as Artwork
 import "app-launch" as AppLaunch
