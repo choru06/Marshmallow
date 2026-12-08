@@ -61,11 +61,29 @@ def verified_file(path, expected):
         os.close(pinned)
 
 
+def read_exact(fd, count):
+    """Read a known, caller-bounded byte count or reject premature EOF."""
+    if count == 0:
+        return b''
+    first = os.read(fd, min(count, 65536))
+    if len(first) == count:
+        return first
+    chunks = []
+    remaining = count
+    chunk = first
+    while remaining:
+        if not chunk:
+            raise ValueError('file ended before expected read boundary')
+        chunks.append(chunk)
+        remaining -= len(chunk)
+        if remaining:
+            chunk = os.read(fd, min(remaining, 65536))
+    return b''.join(chunks)
+
+
 def glb_json_length(fd, size):
     """Read only the GLB 2.0 header and first (JSON) chunk header."""
-    header = os.read(fd, 20)
-    if len(header) != 20:
-        raise ValueError('truncated glb header')
+    header = read_exact(fd, 20)
     magic, version, total, length, kind = struct.unpack('<4sIII4s', header)
     if (magic != b'glTF' or version != 2 or total != size or total % 4
             or kind != b'JSON' or length < 4 or length % 4 or length > total - 20
@@ -86,17 +104,8 @@ def read_preview(path, expected):
         if kind == 'image' and before.st_size > IMAGE_LIMIT:
             raise ValueError('image too large')
         limit = TEXT_LIMIT if kind == 'text' else IMAGE_LIMIT
-        remaining = min(limit + 1, glb_json_length(fd, before.st_size)) if glb else limit + 1
-        chunks = []
-        while remaining:
-            chunk = os.read(fd, min(remaining, 65536))
-            if not chunk:
-                break
-            chunks.append(chunk)
-            remaining -= len(chunk)
-        if glb and remaining:
-            raise ValueError('truncated glb JSON')
-    data = b''.join(chunks)
+        available = glb_json_length(fd, before.st_size) if glb else before.st_size
+        data = read_exact(fd, min(limit + 1, available))
     if kind == 'image':
         if len(data) > IMAGE_LIMIT:
             raise ValueError('image too large')
