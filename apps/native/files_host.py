@@ -82,10 +82,10 @@ class FilesHost(AppHost):
         self._copy_selection = None
         self.snapshotChanged.connect(self._reset_copy_selection)
         self._cut_mode = False
-        self._move_approval = None
+        self._transfer_approval = None
         self._copy_progress = None
         self._last_progress = 0
-        self.snapshotChanged.connect(self._clear_move_approval)
+        self.snapshotChanged.connect(self._clear_transfer_approval)
         self._copy_cancel = Event()
         self._copy_message = ''
         self._open_target = None
@@ -1219,8 +1219,8 @@ class FilesHost(AppHost):
         self._copy_message = message
         self.copyChanged.emit()
 
-    def _clear_move_approval(self):
-        self._move_approval = None
+    def _clear_transfer_approval(self):
+        self._transfer_approval = None
 
     @Property(bool, notify=copySelectionChanged)
     def copySelectionMode(self):
@@ -1247,7 +1247,7 @@ class FilesHost(AppHost):
         if not self._selection_idle():
             return False
         if self._copy_selection is None:
-            self._clear_move_approval()
+            self._clear_transfer_approval()
             self._copy_selection = CopySelection(self._tab.snapshot, self._rows)
             self.copySelectionChanged.emit()
         return True
@@ -1285,7 +1285,7 @@ class FilesHost(AppHost):
             return False
         if cut and plan.kind != 'file':
             return False
-        self._clear_move_approval()
+        self._clear_transfer_approval()
         self._copy_source = plan
         self._cut_mode = cut
         self._reset_copy_selection()
@@ -1314,28 +1314,68 @@ class FilesHost(AppHost):
         return (not self._closed and not self.busy and not self.previewBusy and not self._preview and not self._compat_target
                 and self._copy_source is not None and self.copyDestinationReady and not self.copySelectionMode)
 
-    @Slot(result=str)
-    def prepareMove(self):
-        self._clear_move_approval()
-        if not self._transfer_ready() or not self._cut_mode:
+    @Property(bool, notify=copyChanged)
+    def singleCopyStaged(self):
+        return self._copy_source is not None and self._copy_source.kind == 'file' and not self._cut_mode
+
+    @Slot(result=bool)
+    def clearCopy(self):
+        if self._closed or self.busy or not self.singleCopyStaged:
+            return False
+        self._copy_source = None
+        self._clear_transfer_approval()
+        self._set_copy_message('복사 선택을 해제했습니다.')
+        return True
+
+    def _prepare_transfer(self, move):
+        self._clear_transfer_approval()
+        if not self._transfer_ready() or self._cut_mode != move or self._copy_source.kind != 'file':
             return ''
         token = uuid4().hex
-        self._move_approval = (token, self._copy_source, self._tab, self._tab.snapshot)
+        self._transfer_approval = (
+            token, move, self._copy_source, self._tab, self._tab.snapshot, self.currentPath
+        )
         return token
+
+    def _confirm_transfer(self, token, move, paths=None):
+        pending = self._transfer_approval
+        if pending is not None and pending[:2] == (token, move):
+            _, _, plan, tab, snapshot, destination = pending
+            self._clear_transfer_approval()
+            if (self._transfer_ready() and self._cut_mode == move and self._copy_source is plan
+                    and self._tab is tab and self._tab.snapshot is snapshot
+                    and self.currentPath == destination
+                    and (paths is None or paths == (plan.items[0].path, destination))):
+                return self._begin_transfer(move)
+        self._set_copy_message('대상 폴더가 바뀌었습니다. 다시 확인하세요.' if move else
+                               '복사 원본 또는 대상 폴더가 바뀌었습니다. 다시 확인하세요.')
+        return False
+
+    @Slot(result=str)
+    def prepareMove(self):
+        return self._prepare_transfer(True)
 
     @Slot()
     def cancelMoveApproval(self):
-        self._clear_move_approval()
+        if self._transfer_approval is not None and self._transfer_approval[1]:
+            self._clear_transfer_approval()
 
     @Slot(str, result=bool)
     def confirmMove(self, token):
-        pending, self._move_approval = self._move_approval, None
-        if (not self._transfer_ready() or not self._cut_mode or pending is None
-                or token != pending[0] or self._copy_source != pending[1]
-                or self._tab is not pending[2] or self._tab.snapshot is not pending[3]):
-            self._set_copy_message('대상 폴더가 바뀌었습니다. 다시 확인하세요.')
-            return False
-        return self._begin_transfer(True)
+        return self._confirm_transfer(token, True)
+
+    @Slot(result=str)
+    def prepareCopy(self):
+        return self._prepare_transfer(False)
+
+    @Slot(str)
+    def cancelCopyApproval(self, token):
+        if self._transfer_approval is not None and self._transfer_approval[:2] == (token, False):
+            self._clear_transfer_approval()
+
+    @Slot(str, str, str, result=bool)
+    def confirmCopy(self, token, source, destination):
+        return self._confirm_transfer(token, False, (source, destination))
 
     @Slot(result=bool)
     def pasteEntry(self):
@@ -1344,6 +1384,7 @@ class FilesHost(AppHost):
         return self._begin_transfer(False)
 
     def _begin_transfer(self, move):
+        self._clear_transfer_approval()
         self._invalidate_auto_refresh()
         plan = self._copy_source
         item = plan.items[0]
