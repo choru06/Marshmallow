@@ -1174,6 +1174,61 @@ esac"""
         self.assertEqual(result["session"], ["logout", "reboot", "poweroff"])
         self.assertTrue(result["nativeSuspend"])
 
+    def test_plasma_capabilities_overlap_without_moving_capture_off_caller(self):
+        import threading
+        spec = importlib.util.spec_from_file_location("bridge_plasma_capabilities", BRIDGE)
+        bridge = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(bridge)
+        caller = threading.get_ident()
+        barrier = threading.Barrier(2)
+        def shortcuts():
+            self.assertEqual(threading.get_ident(), caller)
+            barrier.wait(timeout=2)
+            return ["Overview", "Show Desktop", "Grid View"]
+        def pairing():
+            self.assertNotEqual(threading.get_ident(), caller)
+            barrier.wait(timeout=2)
+            return True
+        def capture():
+            self.assertEqual(threading.get_ident(), caller)
+            return True
+        with patch.dict(os.environ, {}, clear=True), \
+                patch.object(bridge, "shortcut_names", side_effect=shortcuts), \
+                patch.object(bridge, "pairing_available", side_effect=pairing), \
+                patch.object(bridge, "settings_modules", return_value=["kcm_keys"]), \
+                patch.object(bridge, "capture_available", side_effect=capture), \
+                patch.object(bridge.shutil, "which", return_value=None), \
+                patch.object(bridge.os.path, "isfile", return_value=False):
+            result = bridge.capabilities()
+        self.assertEqual(result["shortcuts"], ["Overview", "Grid View"])
+        self.assertEqual(result["homeAction"], "Show Desktop")
+        self.assertEqual(result["modules"], ["kcm_keys"])
+        self.assertTrue(result["pairing"])
+        self.assertTrue(result["capture"])
+        self.assertEqual(result["pending"], [])
+
+    def test_plasma_capability_pending_and_shared_logout_check(self):
+        spec = importlib.util.spec_from_file_location("bridge_plasma_pending", BRIDGE)
+        bridge = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(bridge)
+        env = {"XDG_DATA_DIRS": "relative:/fixture/one:/fixture/two"}
+        for error, expected in ((subprocess.TimeoutExpired("busctl", 4), ["shortcuts", "pairing"]),
+                                (OSError("missing"), ["shortcuts", "pairing"]),
+                                (ValueError("bad reply"), ["pairing"])):
+            with self.subTest(error=error), patch.dict(os.environ, env, clear=True), \
+                    patch.object(bridge, "shortcut_names", side_effect=error), \
+                    patch.object(bridge, "pairing_available", return_value=None), \
+                    patch.object(bridge, "settings_modules", return_value=[]), \
+                    patch.object(bridge, "capture_available", return_value=False), \
+                    patch.object(bridge.shutil, "which", return_value=None), \
+                    patch.object(bridge.os.path, "isfile", side_effect=lambda path: path.startswith("/fixture/two/")) as probe:
+                result = bridge.capabilities()
+            self.assertEqual(result["pending"], expected)
+            self.assertEqual(result["shortcuts"], [])
+            self.assertFalse(result["pairing"])
+            self.assertEqual(result["session"], ["logout", "reboot", "shutdown"])
+            self.assertEqual(probe.call_count, 2)
+
     def test_capabilities_overlaps_independent_startup_reads(self):
         import threading
         spec = importlib.util.spec_from_file_location("bridge_capabilities_startup", BRIDGE)
