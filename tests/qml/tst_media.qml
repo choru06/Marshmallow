@@ -132,6 +132,7 @@ Item {
             card.media = media;
             card.width = 360;
             progress.width = 320;
+            root.forceActiveFocus(Qt.OtherFocusReason);
             mouseMove(root, 700, 780);
             wait(20);
         }
