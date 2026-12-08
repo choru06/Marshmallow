@@ -1120,7 +1120,7 @@ FocusScope {
                                 ProgressTrack {
                                     objectName: "islandTimerProgress"
                                     Layout.fillWidth: true
-                                    visible: !!island.timer && (island.timer.finished || Number.isFinite(island.timer.progress))
+                                    visible: !!island.timer && (island.timer.finished === true || Number.isFinite(island.timer.progress))
                                     // Completion is an explicit state, not a stale sampled percentage.
                                     progress: !island.timer ? 0 : island.timer.finished ? 1
                                         : Number.isFinite(island.timer.progress) ? island.timer.progress : 0
@@ -1133,7 +1133,7 @@ FocusScope {
                                     RoundButton {
                                         id: resetPaused
                                         objectName: "islandTimerResetPaused"
-                                        visible: !!island.timer && island.timer.paused && !island.timer.finished
+                                        visible: !!island.timer && island.timer.paused === true && island.timer.finished !== true
                                             && typeof island.timer.resetPaused === "function"
                                         enabled: visible && island.timer.canResetPaused === true
                                         Layout.fillWidth: true
@@ -1209,7 +1209,7 @@ FocusScope {
                                     RoundButton {
                                         id: repeatTimer
                                         objectName: "islandTimerRepeat"
-                                        visible: !!island.timer && island.timer.finished && island.timer.canRepeat === true
+                                        visible: !!island.timer && island.timer.finished === true && island.timer.canRepeat === true
                                         implicitWidth: 76
                                         solid: true
                                         text: "다시"
