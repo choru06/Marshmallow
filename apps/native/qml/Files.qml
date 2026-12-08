@@ -91,13 +91,21 @@ MallowWindow {
         property string targetPath: ""
         // Window-local viewing preference; never changes the file or its pixels.
         property int imageBackgroundMode: 0
+        property bool pixelated: false
+        // 0 = automatic, 1 = expanded, 2 = collapsed (per opening).
+        property int detailsPreference: 0
+        readonly property bool detailsExpanded: detailsPreference === 1
+            || (detailsPreference === 0 && availableWidth >= 400 && height >= 600)
         width: Math.min(680, parent.width - 32)
         height: Math.min(720, parent.height - 32)
         title: qsTr("빠른 미리보기")
         cancelText: qsTr("닫기")
         confirmationText: qsTr("경로 복사")
         onAccepted: root.host.copyEntryPath(targetPath)
-        onPresentationRequestedChanged: if (!presentationRequested) root.host.stopPreviewWork()
+        onPresentationRequestedChanged: {
+            if (presentationRequested) detailsPreference = 0
+            else root.host.stopPreviewWork()
+        }
         onClosed: {
             previewViewport.resetZoom()
             root.host.cancelPreview()
@@ -105,19 +113,46 @@ MallowWindow {
         }
         contentItem: ColumnLayout {
             spacing: 8
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 4
+                MallowLabel {
+                    theme: root.theme
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    text: root.host.preview.name || ""
+                    textFormat: Text.PlainText
+                    wrapMode: Text.NoWrap
+                    elide: Text.ElideMiddle
+                }
+                MallowButton {
+                    objectName: "filesPreviewDetailsToggle"
+                    theme: root.theme
+                    visible: root.host.preview.kind === "image" && !!root.host.preview.imageInfo
+                    text: qsTr("정보")
+                    checkable: true
+                    checked: previewDialog.detailsExpanded
+                    primary: checked
+                    Accessible.name: previewDialog.detailsExpanded ? qsTr("이미지 상세 정보 접기") : qsTr("이미지 상세 정보 펼치기")
+                    onClicked: previewDialog.detailsPreference = previewDialog.detailsExpanded ? 2 : 1
+                }
+            }
             MallowLabel {
+                objectName: "filesPreviewSummary"
                 theme: root.theme
                 Layout.fillWidth: true
-                text: root.host.preview.name || ""
-                textFormat: Text.PlainText
+                visible: root.host.preview.kind === "image" && !!root.host.preview.imageInfo && !previewDialog.detailsExpanded
                 wrapMode: Text.NoWrap
-                elide: Text.ElideMiddle
+                elide: Text.ElideRight
+                text: visible ? qsTr("%1 × %2 px · %3 · %4")
+                    .arg(root.host.preview.width).arg(root.host.preview.height)
+                    .arg(root.host.preview.imageInfo.format).arg(root.host.preview.imageInfo.fileSizeLabel) : ""
             }
             MallowLabel {
                 theme: root.theme
                 objectName: "filesPreviewStatus"
                 Layout.fillWidth: true
-                visible: text.length > 0
+                visible: text.length > 0 && (!info || root.host.preview.kind !== "image" || previewDialog.detailsExpanded)
                 textFormat: Text.PlainText
                 wrapMode: Text.Wrap
                 readonly property var info: root.host.preview.imageInfo || null
@@ -259,6 +294,18 @@ MallowWindow {
                     enabled: previewImage.previewReady && previewViewport.zoom < 4
                     onClicked: previewViewport.setZoom(previewViewport.zoom + 0.5)
                 }
+                MallowButton {
+                    objectName: "filesPreviewPixelFilter"
+                    theme: root.theme
+                    text: qsTr("픽셀")
+                    enabled: previewImage.previewReady
+                    checkable: true
+                    checked: previewDialog.pixelated
+                    primary: checked
+                    Accessible.name: qsTr("픽셀 경계 강조")
+                    Accessible.description: qsTr("확대 시 보간을 끄거나 켭니다. 이미지 영역에서 P 키로도 전환합니다.")
+                    onClicked: previewDialog.pixelated = !previewDialog.pixelated
+                }
             }
             Flickable {
                 id: previewViewport
@@ -272,6 +319,19 @@ MallowWindow {
                 flickableDirection: Flickable.AutoFlickDirection
                 property real zoom: 1
                 property real wheelRemainder: 0
+                // Keep a stable normalized center, independently of transient
+                // layout/content clamping while the viewport is being resized.
+                property var centerGeometry: null
+                property real centerU: 0.5
+                property real centerV: 0.5
+                property bool resizePending: false
+                property bool adjustingCenter: false
+                onWidthChanged: scheduleResizeAnchor()
+                onHeightChanged: scheduleResizeAnchor()
+                onFitWidthChanged: scheduleResizeAnchor()
+                onFitHeightChanged: scheduleResizeAnchor()
+                onContentXChanged: rememberCenter(false)
+                onContentYChanged: rememberCenter(false)
                 readonly property real imageRatio: previewImage.sourceSize.width > 0 && previewImage.sourceSize.height > 0
                     ? previewImage.sourceSize.width / previewImage.sourceSize.height : 1
                 readonly property real fitWidth: previewImage.previewReady ? Math.max(0, Math.min(width, height * imageRatio)) : 0
@@ -282,9 +342,49 @@ MallowWindow {
                     && (contentWidth > width || contentHeight > height)
                 activeFocusOnTab: previewImage.previewReady
                 Accessible.name: qsTr("이미지 확대 및 이동 영역")
-                Accessible.description: qsTr("마우스 휠 또는 플러스와 마이너스로 확대·축소, 0으로 화면 맞춤, 방향키로 이동합니다. C는 컬러, R G B A는 개별 채널입니다.")
+                Accessible.description: qsTr("마우스 휠 또는 플러스와 마이너스로 확대·축소, 0으로 화면 맞춤, 방향키로 이동합니다. C는 컬러, R G B A는 개별 채널, P는 픽셀 경계 강조입니다.")
                 Keys.onPressed: event => { event.accepted = handlePreviewKey(event) }
 
+                function rememberCenter(force) {
+                    if (!previewImage.previewReady || fitWidth <= 0 || fitHeight <= 0
+                            || width <= 0 || height <= 0 || adjustingCenter || resizePending) return
+                    const g = centerGeometry
+                    if (!force && (!g || g.w !== width || g.h !== height
+                            || g.fw !== fitWidth || g.fh !== fitHeight || g.z !== zoom)) return
+                    const iw = fitWidth * zoom
+                    const ih = fitHeight * zoom
+                    centerU = Math.max(0, Math.min(1, (contentX + width / 2 - Math.max(0, (width - iw) / 2)) / iw))
+                    centerV = Math.max(0, Math.min(1, (contentY + height / 2 - Math.max(0, (height - ih) / 2)) / ih))
+                    centerGeometry = {w: width, h: height, fw: fitWidth, fh: fitHeight, z: zoom}
+                }
+                function scheduleResizeAnchor() {
+                    if (resizePending) return
+                    resizePending = true
+                    Qt.callLater(restoreResizeAnchor)
+                }
+                function restoreResizeAnchor() {
+                    if (!resizePending) return
+                    if (!previewDialog.presentationRequested || !previewImage.previewReady
+                            || fitWidth <= 0 || fitHeight <= 0 || width <= 0 || height <= 0) {
+                        resizePending = false
+                        centerGeometry = null
+                        return
+                    }
+                    cancelFlick()
+                    adjustingCenter = true
+                    const iw = fitWidth * zoom
+                    const ih = fitHeight * zoom
+                    if (centerGeometry && zoom > 1) {
+                        contentX = Math.max(0, Math.min(Math.max(0, iw - width), centerU * iw - width / 2))
+                        contentY = Math.max(0, Math.min(Math.max(0, ih - height), centerV * ih - height / 2))
+                    } else {
+                        contentX = 0
+                        contentY = 0
+                    }
+                    adjustingCenter = false
+                    resizePending = false
+                    rememberCenter(true)
+                }
                 function handlePreviewKey(event) {
                     if (!previewImage.previewReady || !previewDialog.presentationRequested) return false
                     const modifiers = event.modifiers & ~Qt.KeypadModifier
@@ -292,6 +392,10 @@ MallowWindow {
                     // Shift is needed for '+' on many keyboard layouts.
                     if (modifiers !== Qt.NoModifier && !(zoomIn && modifiers === Qt.ShiftModifier))
                         return false
+                    if (event.key === Qt.Key_P) {
+                        previewDialog.pixelated = !previewDialog.pixelated
+                        return true
+                    }
                     // Direct channel shortcuts only while the image has focus.
                     let mode = ""
                     if (event.key === Qt.Key_C) mode = "rgba"
@@ -351,6 +455,7 @@ MallowWindow {
                     setZoomAt(value, width / 2, height / 2)
                 }
                 function setZoomAt(value, anchorX, anchorY) {
+                    if (resizePending) restoreResizeAnchor()
                     const next = Math.max(1, Math.min(4, value))
                     if (!Number.isFinite(next) || !Number.isFinite(anchorX) || !Number.isFinite(anchorY)
                             || next === zoom || fitWidth <= 0 || fitHeight <= 0) return
@@ -363,18 +468,28 @@ MallowWindow {
                     const oldH = fitHeight * zoom
                     const u = Math.max(0, Math.min(1, (contentX + px - Math.max(0, (width - oldW) / 2)) / oldW))
                     const v = Math.max(0, Math.min(1, (contentY + py - Math.max(0, (height - oldH) / 2)) / oldH))
+                    adjustingCenter = true
                     zoom = next
                     const newW = fitWidth * next
                     const newH = fitHeight * next
                     contentX = Math.max(0, Math.min(Math.max(0, newW - width), u * newW - px))
                     contentY = Math.max(0, Math.min(Math.max(0, newH - height), v * newH - py))
+                    adjustingCenter = false
+                    rememberCenter(true)
                 }
                 function resetZoom() {
                     cancelFlick()
+                    resizePending = false
+                    adjustingCenter = true
                     wheelRemainder = 0
                     zoom = 1
                     contentX = 0
                     contentY = 0
+                    centerGeometry = null
+                    centerU = 0.5
+                    centerV = 0.5
+                    adjustingCenter = false
+                    rememberCenter(true)
                 }
                 MouseArea {
                     parent: previewViewport
@@ -454,6 +569,7 @@ MallowWindow {
                         anchors.fill: parent
                         fillMode: Image.PreserveAspectFit
                         source: root.host.preview.source || ""
+                        smooth: !previewDialog.pixelated
                         cache: false
                         visible: !refinedImage.visible
                         Accessible.name: qsTr("이미지 미리보기")
@@ -464,6 +580,7 @@ MallowWindow {
                         anchors.fill: parent
                         fillMode: Image.PreserveAspectFit
                         source: root.host.preview.refinedSource || ""
+                        smooth: !previewDialog.pixelated
                         cache: false
                         visible: status === Image.Ready && source.toString().length > 0
                         Accessible.name: qsTr("고품질 이미지 미리보기")
@@ -473,6 +590,7 @@ MallowWindow {
                         anchors.fill: parent
                         fillMode: Image.PreserveAspectFit
                         source: root.host.preview.channelSource || ""
+                        smooth: !previewDialog.pixelated
                         cache: false
                         visible: status === Image.Ready && source.toString().length > 0
                         Accessible.name: qsTr("선택한 이미지 채널")
