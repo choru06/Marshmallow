@@ -101,7 +101,7 @@ function renameSlot(slots,index,expected,value) {
     if (!validSlot(index) || !expected || slots[index]!==expected) return slots;
     const name=normalizedName(value);
     if (name===null || slotName(expected)===name) return slots;
-    return replaceSlot(slots,index,{...expected,name:name});
+    return replaceSlot(slots,index,Object.assign({},expected,{name:name}));
 }
 function slotLabel(preset,index) {
     const name=slotName(preset);
