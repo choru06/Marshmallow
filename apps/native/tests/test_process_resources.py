@@ -1,4 +1,6 @@
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -355,3 +357,130 @@ class ColdGpuSamplerTests(unittest.TestCase):
         self.assertEqual(self.gpu_threads, [self.owner, self.owner])
         self.assertEqual(self.scans.call_count, 3)
         self.sleep.assert_called_once_with(.35)
+
+
+class MixedVendorResourceTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name) / 'drm'
+        self.root.mkdir()
+        self.pci = self.root.parent / 'pci'
+        self.pci.mkdir()
+
+    def card(self, number, vendor, driver, address):
+        card = self.root / f'card{number}'
+        card.mkdir()
+        device = self.pci / address
+        device.mkdir()
+        (device / 'vendor').write_text(vendor)
+        (device / 'device').write_text('0x1234')
+        (device / 'driver').symlink_to('/sys/bus/pci/drivers/' + driver)
+        (card / 'device').symlink_to(device)
+        return device
+
+    def mixed(self):
+        self.card(0, '0x10de', 'nvidia', '0000:01:00.0')
+        self.card(1, '0x8086', 'i915', '0000:00:02.0')
+        self.card(2, '0x10de', 'nvidia', '0000:03:00.0')
+
+    @staticmethod
+    def intel_result():
+        return {'engines': [{'name': 'rcs0', 'percent': 17}],
+                'vramUsedBytes': None, 'vramTotalBytes': None}
+
+    def test_mixed_queries_overlap_and_keep_pci_mapping(self):
+        self.mixed()
+        barrier = threading.Barrier(2)
+        def nvidia():
+            barrier.wait(timeout=1)
+            return {'0000:01:00.0': (0, 1024, 2048), '0000:03:00.0': (52, 4096, 8192)}
+        def intel(root, card, driver):
+            barrier.wait(timeout=1)
+            self.assertEqual((root, card, driver), (self.root, 'card1', 'i915'))
+            return self.intel_result()
+        with patch.object(resources, 'query_nvidia', side_effect=nvidia) as nv, \
+                patch.object(resources, 'query_intel', side_effect=intel) as it:
+            result = resources.read_gpus(self.root, nvidia=True, intel=True)
+        self.assertEqual(result['status'], 'ok')
+        rows = result['devices']
+        self.assertEqual([r['card'] for r in rows], ['card0', 'card1', 'card2'])
+        self.assertEqual([r['busyPercent'] for r in rows], [0, None, 52])
+        self.assertEqual([r['vramUsedBytes'] for r in rows], [1024, None, 4096])
+        self.assertTrue(rows[1]['intelSampled'])
+        self.assertEqual(rows[1]['engines'], self.intel_result()['engines'])
+        nv.assert_called_once_with()
+        it.assert_called_once_with(self.root, 'card1', 'i915')
+
+    def test_four_intel_cap_and_one_nvidia_query_overlap(self):
+        self.card(0, '0x10de', 'nvidia', '0000:01:00.0')
+        for i in range(1, 6):
+            self.card(i, '0x8086', 'xe', f'0000:0{i+1}:00.0')
+        barrier = threading.Barrier(5)
+        def nvidia():
+            barrier.wait(timeout=1)
+            return {}
+        def intel(*args):
+            barrier.wait(timeout=1)
+            return self.intel_result()
+        with patch.object(resources, 'query_nvidia', side_effect=nvidia) as nv, \
+                patch.object(resources, 'query_intel', side_effect=intel) as it:
+            rows = resources.read_gpus(self.root, nvidia=True, intel=True)['devices']
+        nv.assert_called_once_with()
+        self.assertEqual(it.call_count, 4)
+        self.assertEqual([r.get('intelSampled', False) for r in rows], [False, True, True, True, True, False])
+        self.assertIsNone(rows[0]['busyPercent'])
+
+    def test_default_and_single_vendor_do_not_create_workers(self):
+        self.mixed()
+        caller = threading.get_ident()
+        def nvidia():
+            self.assertEqual(threading.get_ident(), caller)
+            return {}
+        def intel(*args):
+            self.assertEqual(threading.get_ident(), caller)
+            return self.intel_result()
+        with patch.object(resources, 'query_nvidia', side_effect=nvidia) as nv, \
+                patch.object(resources, 'query_intel', side_effect=intel) as it, \
+                patch.object(resources, 'ThreadPoolExecutor', side_effect=AssertionError('extra worker')):
+            resources.read_gpus(self.root)
+            nv.assert_not_called()
+            it.assert_not_called()
+            resources.read_gpus(self.root, nvidia=True)
+            nv.assert_called_once_with()
+            it.assert_not_called()
+            resources.read_gpus(self.root, intel=True)
+            nv.assert_called_once_with()
+            it.assert_called_once_with(self.root, 'card1', 'i915')
+
+    def test_replaced_card_does_not_inherit_another_pci_observation(self):
+        self.mixed()
+        def sample():
+            path = self.root / 'card0' / 'device'
+            path.unlink()
+            path.symlink_to(self.pci / '0000:03:00.0')
+            return {'0000:01:00.0': (12, 1024, 2048), '0000:03:00.0': (52, 4096, 8192)}
+        with patch.object(resources, 'query_nvidia', side_effect=sample):
+            rows = resources.read_gpus(self.root, nvidia=True)['devices']
+        self.assertIsNone(rows[0]['busyPercent'])
+        self.assertIsNone(rows[0]['vramUsedBytes'])
+        self.assertEqual(rows[2]['busyPercent'], 52)
+
+    def test_failure_joins_other_vendor_before_propagation(self):
+        self.mixed()
+        for failing in ('nvidia', 'intel'):
+            with self.subTest(failing=failing):
+                barrier = threading.Barrier(2)
+                completed = threading.Event()
+                def sample(vendor, result):
+                    barrier.wait(timeout=1)
+                    if vendor == failing:
+                        raise OSError('fixture failure')
+                    time.sleep(.02)
+                    completed.set()
+                    return result
+                with patch.object(resources, 'query_nvidia', side_effect=lambda: sample('nvidia', {})), \
+                        patch.object(resources, 'query_intel', side_effect=lambda *args: sample('intel', self.intel_result())):
+                    with self.assertRaisesRegex(OSError, 'fixture failure'):
+                        resources.read_gpus(self.root, nvidia=True, intel=True)
+                self.assertTrue(completed.is_set())
