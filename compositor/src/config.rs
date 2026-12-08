@@ -25,6 +25,16 @@ use crate::wm::{batch_layout::BatchLayout, focus::FocusDirection, geometry::{Flo
 
 const MAX_ZONE_PROFILE_BYTES: usize = 8192;
 
+/// Window actions scoped to the focused toplevel's nonempty app ID.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AppWindowAction {
+    Cycle { reverse: bool },
+    SwitchOther,
+    MinimizePeers,
+    RestoreRecent,
+    RestoreAll,
+}
+
 /// Something a keybinding can do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
@@ -38,6 +48,7 @@ pub enum Action {
     ToggleFullscreen,
     CycleWindows { reverse: bool },
     FocusDirection(FocusDirection),
+    AppWindow(AppWindowAction),
     ToggleDesktop,
     ToggleFocusIsolation,
     ToggleOverview,
@@ -155,6 +166,8 @@ pub struct Config {
     pub drag_snap: bool,
     /// Prefer empty desktop space and parent-centred transient dialogs on launch.
     pub smart_placement: bool,
+    /// Magnetic alignment distance in logical pixels; zero disables it.
+    pub window_magnet_distance: u8,
     /// Animate Overview thumbnail reveal; false provides reduced motion.
     pub overview_animations: bool,
     /// Automatically offer a recommendation after a successful snap.
@@ -177,6 +190,7 @@ impl Default for Config {
             bindings: default_bindings(),
             drag_snap: true,
             smart_placement: true,
+            window_magnet_distance: 0,
             overview_animations: true,
             auto_snap_assist: false,
             drag_snap_zones: false,
@@ -218,6 +232,8 @@ struct RawConfig {
     default_bindings: bool,
     #[serde(default = "default_true")]
     drag_snap: bool,
+    #[serde(default)]
+    window_magnet_distance: u8,
     #[serde(default = "default_true")]
     smart_placement: bool,
     #[serde(default = "default_true")]
@@ -303,6 +319,9 @@ fn read_config(path: &Path) -> std::io::Result<String> {
 pub fn parse(text: &str) -> Result<Config, ConfigError> {
     let raw: RawConfig = toml::from_str(text).map_err(|err| ConfigError::Toml(err.to_string()))?;
     raw.keyboard.validate()?;
+    if raw.window_magnet_distance > 32 {
+        return Err(ConfigError::Toml("window_magnet_distance must be in 0..=32 logical pixels".into()));
+    }
     if raw.app_workspaces.len() > 128 {
         return Err(ConfigError::Toml("app_workspaces accepts at most 128 entries".into()));
     }
@@ -339,6 +358,7 @@ pub fn parse(text: &str) -> Result<Config, ConfigError> {
         bindings,
         drag_snap: raw.drag_snap,
         smart_placement: raw.smart_placement,
+        window_magnet_distance: raw.window_magnet_distance,
         overview_animations: raw.overview_animations,
         auto_snap_assist: raw.auto_snap_assist,
         drag_snap_zones: raw.drag_snap_zones,
@@ -450,6 +470,12 @@ fn parse_binding(raw: &RawBinding, zones: &BTreeMap<String, SnapZone>) -> Result
         "focus-right" => Action::FocusDirection(FocusDirection::Right),
         "focus-up" => Action::FocusDirection(FocusDirection::Up),
         "focus-down" => Action::FocusDirection(FocusDirection::Down),
+        "cycle-app-windows" => Action::AppWindow(AppWindowAction::Cycle { reverse: false }),
+        "cycle-app-windows-reverse" => Action::AppWindow(AppWindowAction::Cycle { reverse: true }),
+        "switch-other-app" => Action::AppWindow(AppWindowAction::SwitchOther),
+        "minimize-app-peers" => Action::AppWindow(AppWindowAction::MinimizePeers),
+        "restore-app-recent" => Action::AppWindow(AppWindowAction::RestoreRecent),
+        "restore-app-all" => Action::AppWindow(AppWindowAction::RestoreAll),
         "toggle-desktop" => Action::ToggleDesktop,
         "workspace-previous" => Action::NavigateWorkspace { target: WorkspaceTarget::Previous, follow: false },
         "workspace-next" => Action::NavigateWorkspace { target: WorkspaceTarget::Next, follow: false },
@@ -600,6 +626,12 @@ fn default_bindings() -> Vec<Binding> {
         ("Super+Alt+J", Action::FocusDirection(FocusDirection::Down)),
         ("Super+Alt+K", Action::FocusDirection(FocusDirection::Up)),
         ("Super+Alt+L", Action::FocusDirection(FocusDirection::Right)),
+        ("Alt+grave", Action::AppWindow(AppWindowAction::Cycle { reverse: false })),
+        ("Alt+Shift+grave", Action::AppWindow(AppWindowAction::Cycle { reverse: true })),
+        ("Super+Alt+Tab", Action::AppWindow(AppWindowAction::SwitchOther)),
+        ("Super+Alt+Shift+M", Action::AppWindow(AppWindowAction::MinimizePeers)),
+        ("Super+Alt+U", Action::AppWindow(AppWindowAction::RestoreRecent)),
+        ("Super+Alt+Shift+U", Action::AppWindow(AppWindowAction::RestoreAll)),
         ("Super+D", Action::ToggleDesktop),
         ("Super+Page_Up", Action::NavigateWorkspace { target: WorkspaceTarget::Previous, follow: false }),
         ("Super+Page_Down", Action::NavigateWorkspace { target: WorkspaceTarget::Next, follow: false }),
@@ -860,6 +892,33 @@ mod tests {
             action_for(&config, "Super+Shift+Tab"),
             Some(Action::CycleWindows { reverse: true })
         );
+    }
+
+    #[test]
+    fn magnetic_distance_is_bounded_and_opt_in() {
+        assert_eq!(Config::default().window_magnet_distance, 0);
+        assert_eq!(parse("window_magnet_distance = 12").unwrap().window_magnet_distance, 12);
+        assert_eq!(parse("window_magnet_distance = 32").unwrap().window_magnet_distance, 32);
+        for invalid in ["-1", "33", "256", "true", "1.5"] {
+            assert!(parse(&format!("window_magnet_distance = {invalid}")).is_err());
+        }
+    }
+
+    #[test]
+    fn app_window_bindings_can_be_reassigned_or_disabled() {
+        for (key, name, action) in [
+            ("Alt+grave", "cycle-app-windows", Action::AppWindow(AppWindowAction::Cycle { reverse: false })),
+            ("Alt+Shift+grave", "cycle-app-windows-reverse", Action::AppWindow(AppWindowAction::Cycle { reverse: true })),
+            ("Super+Alt+Tab", "switch-other-app", Action::AppWindow(AppWindowAction::SwitchOther)),
+            ("Super+Alt+Shift+M", "minimize-app-peers", Action::AppWindow(AppWindowAction::MinimizePeers)),
+            ("Super+Alt+U", "restore-app-recent", Action::AppWindow(AppWindowAction::RestoreRecent)),
+            ("Super+Alt+Shift+U", "restore-app-all", Action::AppWindow(AppWindowAction::RestoreAll)),
+        ] {
+            assert_eq!(action_for(&Config::default(), key), Some(action.clone()));
+            let custom = parse(&format!("default_bindings = false\n[[binding]]\nkeys = \"Alt+F1\"\naction = \"{name}\"")).unwrap();
+            assert_eq!(action_for(&custom, "Alt+F1"), Some(action));
+            assert_eq!(action_for(&custom, key), None);
+        }
     }
 
     #[test]

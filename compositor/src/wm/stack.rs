@@ -224,7 +224,12 @@ impl<T: Clone + PartialEq> Stack<T> {
 
     /// The window minimized most recently, if any.
     pub fn last_minimized(&self) -> Option<&T> {
-        self.minimize_order.iter().rev().find(|item| self.workspace_of(item) == Some(self.active_workspace))
+        self.minimized_recent_first().next()
+    }
+
+    /// Most recently minimized first, limited to the active workspace.
+    pub fn minimized_recent_first(&self) -> impl Iterator<Item = &T> {
+        self.minimize_order.iter().rev().filter(move |item| self.workspace_of(item) == Some(self.active_workspace))
     }
 
     /// The topmost window that is not minimized.
@@ -250,11 +255,18 @@ impl<T: Clone + PartialEq> Stack<T> {
     /// reverse brings the bottommost visible window to the top.
     /// Minimized entries stay in their slots and keep their restore order.
     pub fn cycle_visible(&mut self, reverse: bool) -> bool {
+        self.cycle_visible_matching(reverse, |_| true)
+    }
+
+    /// Rotate only the selected visible slots. Other applications, minimized
+    /// entries and inactive workspaces retain their exact stack positions.
+    pub fn cycle_visible_matching(&mut self, reverse: bool, matches: impl Fn(&T) -> bool) -> bool {
         let slots: Vec<usize> = self
             .entries
             .iter()
             .enumerate()
-            .filter_map(|(index, entry)| (entry.workspace == self.active_workspace && !entry.minimized).then_some(index))
+            .filter_map(|(index, entry)| (entry.workspace == self.active_workspace && !entry.minimized
+                && matches(&entry.item)).then_some(index))
             .collect();
         if slots.len() < 2 {
             return false;
@@ -772,6 +784,42 @@ mod tests {
         assert_eq!(stack.resolve_workspace(NextEmpty), None);
         assert!(stack.remove(&9));
         assert_eq!(stack.resolve_workspace(NextEmpty), Some(9));
+    }
+
+    #[test]
+    fn filtered_cycle_rotates_only_matching_visible_slots() {
+        let mut stack = stack_of(&[1, 2, 3, 4, 5, 6, 7]);
+        stack.minimize(&3);
+        let matches = |id: &u32| id % 2 == 1;
+        for expected in [5, 1, 7] {
+            assert!(stack.cycle_visible_matching(false, matches));
+            assert_eq!(stack.top_visible(), Some(&expected));
+        }
+        assert_eq!(stack.all().copied().collect::<Vec<_>>(), vec![1, 2, 3, 4, 5, 6, 7]);
+        assert!(stack.cycle_visible_matching(true, matches));
+        assert_eq!(stack.top_visible(), Some(&1));
+        assert_eq!(stack.last_minimized(), Some(&3));
+    }
+
+    #[test]
+    fn filtered_cycle_is_local_and_noop_with_one_match() {
+        let mut stack = stack_of(&[1, 2, 3]);
+        stack.move_to_workspace(&3, 2);
+        assert!(!stack.cycle_visible_matching(false, |id| id % 2 == 1));
+        assert_eq!(visible(&stack), vec![1, 2]);
+        assert_eq!(stack.workspace_of(&3), Some(2));
+    }
+
+    #[test]
+    fn filtered_minimized_iteration_respects_recency_and_workspace() {
+        let mut stack = stack_of(&[1, 2, 3, 4]);
+        stack.minimize(&3);
+        stack.minimize(&1);
+        stack.minimize(&2);
+        stack.move_to_workspace(&2, 2);
+        assert_eq!(stack.minimized_recent_first().copied().collect::<Vec<_>>(), vec![1, 3]);
+        assert!(stack.restore(&1));
+        assert_eq!(stack.minimized_recent_first().copied().collect::<Vec<_>>(), vec![3]);
     }
 
     #[test]

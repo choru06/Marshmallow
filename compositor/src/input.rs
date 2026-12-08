@@ -291,6 +291,11 @@ impl State {
                     return FilterResult::Forward;
                 }
             }
+            if let Action::AppWindow(action) = &binding.action {
+                if !state.can_app_window_action(*action) {
+                    return FilterResult::Forward;
+                }
+            }
             if binding.action == Action::ToggleOverview && !state.can_open_overview() {
                 return FilterResult::Forward;
             }
@@ -405,6 +410,7 @@ impl State {
             }
             Action::CycleWindows { reverse } => self.cycle_windows(reverse),
             Action::FocusDirection(direction) => self.focus_direction(direction),
+            Action::AppWindow(action) => self.app_window_action(action),
             Action::ToggleDesktop => self.toggle_desktop(),
             Action::ToggleFocusIsolation => self.toggle_focus_isolation(),
             Action::ToggleOverview => self.toggle_overview(),
