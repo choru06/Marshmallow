@@ -97,3 +97,36 @@ class ReaderPageTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.store.article_page(mode='invalid')
         self.assertFalse(self.store.db.in_transaction)
+
+    def test_batch_read_single_update_preserves_flags_and_exact_count(self):
+        self.fill(feeds=2, count=300)
+        ids = [row[0] for row in self.store.db.execute('SELECT id FROM articles ORDER BY id')]
+        selected = ids[:498]
+        self.store.flag(selected[0], 'unread', False)
+        self.store.flag(selected[1], 'starred', True)
+        trace = []
+        self.store.db.set_trace_callback(trace.append)
+        try:
+            self.assertEqual(self.store.mark_read_batch(selected + [selected[1], 'f' * 64]), 497)
+            self.assertEqual(sum(sql.startswith('UPDATE articles') for sql in trace), 1)
+            trace.clear()
+            with self.assertRaises(ValueError):
+                self.store.mark_read_batch([ids[-1], 'invalid'])
+            self.assertEqual(trace, [])
+        finally:
+            self.store.db.set_trace_callback(None)
+        self.assertTrue(self.store.detail(selected[1])['starred'])
+        self.assertTrue(self.store.detail(ids[-1])['unread'])
+        self.assertEqual(self.store.mark_read_batch(selected), 0)
+
+    def test_batch_read_write_failure_rolls_back(self):
+        self.fill(feeds=1, count=10)
+        ids = [row[0] for row in self.store.db.execute('SELECT id FROM articles ORDER BY id')]
+        self.store.db.execute(
+            "CREATE TRIGGER abort_read BEFORE UPDATE ON articles WHEN old.id='" + ids[5] +
+            "' BEGIN SELECT RAISE(ABORT,'fixture'); END")
+        import sqlite3
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.store.mark_read_batch(ids)
+        self.assertEqual(self.store.article_page(mode='unread')['total'], 10)
+        self.assertFalse(self.store.db.in_transaction)

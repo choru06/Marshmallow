@@ -241,10 +241,12 @@ class ReaderStore:
             raise ValueError('invalid-batch')
         if any(type(aid) is not str or len(aid) != 64 or any(c not in '0123456789abcdef' for c in aid) for aid in ids):
             raise ValueError('invalid-batch')
+        unique = tuple(dict.fromkeys(ids))
+        placeholders = ','.join('?' for _ in unique)
         with self.transaction():
-            changed = 0
-            for aid in dict.fromkeys(ids):
-                changed += self.db.execute('UPDATE articles SET unread=0 WHERE id=? AND unread=1', (aid,)).rowcount
+            changed = self.db.execute(
+                'UPDATE articles SET unread=0 WHERE unread=1 AND id IN (' + placeholders + ')',
+                unique).rowcount
         return changed
 
     def detail(self, aid):
