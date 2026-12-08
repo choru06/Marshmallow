@@ -41,6 +41,15 @@ RUNTIMES = {
     "mono": Runtime("mono", "Mono-compatible managed EXE"),
     "python": Runtime("python3", "Explicit Python 3 script"),
     "node": Runtime("node", "Explicit Node.js script"),
+    "ruby": Runtime("ruby", "Explicit Ruby script"),
+    "perl": Runtime("perl", "Explicit Perl script"),
+    "lua": Runtime("lua", "Explicit Lua script"),
+    "php": Runtime("php", "Explicit PHP CLI script"),
+    "tcl": Runtime("tclsh", "Explicit Tcl script"),
+    "r": Runtime("Rscript", "Explicit R script"),
+    "ruffle": Runtime("ruffle", "Local Flash SWF via Ruffle desktop"),
+    "love": Runtime("love", "Packaged LÖVE game"),
+    "wasmtime": Runtime("wasmtime", "Standalone WebAssembly/WASI module"),
     "dosbox": Runtime("dosbox", "Legacy DOS EXE/COM"),
     "scummvm": Runtime("scummvm", "Configured ScummVM target"),
     "box64": Runtime("box64", "x86_64 Linux ELF via CPU translation"),
@@ -57,7 +66,15 @@ QEMU_ELF = {
     "qemu-aarch64": ("aarch64", 64),
     "qemu-riscv32": ("riscv", 32),
     "qemu-riscv64": ("riscv", 64),
+    "qemu-ppc": ("powerpc", 32),
+    "qemu-ppc64": ("powerpc64", 64),
+    "qemu-ppc64le": ("powerpc64", 64),
+    "qemu-s390x": ("s390", 64),
+    "qemu-m68k": ("m68k", 32),
+    "qemu-sparc64": ("sparc64", 64),
+    "qemu-loongarch64": ("loongarch", 64),
 }
+BIG_ENDIAN_ENGINES = {"qemu-ppc", "qemu-ppc64", "qemu-s390x", "qemu-m68k", "qemu-sparc64"}
 RUNTIMES.update({engine: Runtime(engine, f"{arch} {bits}-bit Linux ELF via QEMU user-mode")
                  for engine, (arch, bits) in QEMU_ELF.items()})
 CPU_ELF = {
@@ -74,6 +91,15 @@ FILE_RUNTIME_ARGS = {
     "mono": ({".exe"}, ()),
     "python": ({".py", ".pyw"}, ()),
     "node": ({".js", ".mjs", ".cjs"}, ()),
+    "ruby": ({".rb"}, ()),
+    "perl": ({".pl"}, ()),
+    "lua": ({".lua"}, ()),
+    "php": ({".php"}, ("-f",)),
+    "tcl": ({".tcl"}, ()),
+    "r": ({".r"}, ()),
+    "ruffle": ({".swf"}, ()),
+    "love": ({".love"}, ()),
+    "wasmtime": ({".wasm"}, ("run",)),
     "dosbox": ({".exe", ".com"}, ()),
 }
 FILE_ENGINES = {"wine", "appimage"} | set(CPU_ELF) | set(FILE_RUNTIME_ARGS)
@@ -203,8 +229,9 @@ def scoped_target(engine, target):
 
 
 def matching_cpu(engine, evidence):
+    byte_order = "big" if engine in BIG_ENDIAN_ENGINES else "little"
     return (evidence["format"] == "elf"
-            and evidence["elf_byte_order"] == "little"
+            and evidence["elf_byte_order"] == byte_order
             and (evidence["architecture"], evidence["elf_class"]) in CPU_ELF[engine])
 
 

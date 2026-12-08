@@ -277,3 +277,28 @@ QMP 제어 요청 직전에는 GUI의 이전 상태와 별도로 query-status를
 독립 세션 파일 관리자의 최신 자동 새로고침, 파일 변경/복사/이동, 썸네일 기능 및 명시적 Wine 엔진 연결·진단을 유지하면서 호환 실행과 VM 관리 기능을 통합한다. 호환 실행 확인 중 자동 새로고침 및 다른 파일 작업을 제한하고 파일 식별 정보가 변경되면 새 승인 계획을 요구한다.
 
 파일 관리자의 Wine 실행 승인은 main의 명시적 Wine 엔진 연결을 포함하여 재검증한다. PATH에서 Wine을 찾지 못하더라도 사용자가 연결된 관리 prefix를 선택했다면 해당 엔진을 계획할 수 있다. 연결 파일 및 실행 엔진이 변경되면 재승인을 요구하며 임의 argv는 실행하지 않는다.
+
+## 추가 런타임 및 레거시 CPU 실행 경로 (통합 후보 후속)
+
+기존 명시적 실행 계획에 다음 16개 어댑터를 추가한다. 모두 시스템에 이미 설치된 엔진만 호출한다. 기존 `doctor`, `setup`, `routes`, `plan`, `run`, `catalog` 및 앱 센터의 공통 엔진 목록을 사용한다. 새 엔진은 자동 실행 대상이 아니며 파일 관리자에서 후보 확인 → 계획 미리보기 → 명시적 승인 흐름을 따른다.
+
+| 엔진 ID | 선택 대상 | 추가 준비 |
+| --- | --- | --- |
+| ruby / perl / lua | .rb / .pl / .lua | 해당 언어 버전 및 의존성 |
+| php / tcl / r | .php / .tcl / .r | PHP CLI / tclsh / Rscript 및 모듈 |
+| ruffle | .swf | Ruffle 데스크톱, ActionScript 호환 범위 확인 |
+| love | .love | 게임에 맞는 LÖVE 버전 |
+| wasmtime | .wasm | 독립 실행 가능한 WebAssembly/WASI 모듈; 브라우저 전용 모듈 제외 |
+| qemu-ppc / qemu-ppc64 / qemu-ppc64le | PowerPC 32비트 BE / 64비트 BE / 64비트 LE ELF | 게스트 Linux ABI 및 라이브러리 |
+| qemu-s390x / qemu-m68k / qemu-sparc64 | IBM Z 64비트 / Motorola 68k 32비트 / SPARC 64비트 BE ELF | 게스트 Linux ABI 및 라이브러리 |
+| qemu-loongarch64 | LoongArch 64비트 LE ELF | 해당 버전 QEMU 및 게스트 라이브러리 |
+
+    python3 -B -m apps.compat routes "/path/to/game.swf"
+    python3 -B -m apps.compat plan ruffle "/path/to/game.swf"
+    python3 -B -m apps.compat plan wasmtime "/path/to/tool.wasm"
+    python3 -B -m apps.compat plan qemu-ppc64le "/path/to/guest-binary"
+    python3 -B -m apps.compat catalog add "Flash 게임" ruffle "/path/to/game.swf"
+
+CPU 경로는 ELF machine/class/byte order의 일치를 요구하고 AppImage/PE/APK를 거절한다. 호스트와 게스트의 ABI, 동적 링커, sysroot, GPU, 실제 실행 가능성은 검사하지 않는다. QEMU user-mode는 전체 게스트 OS가 아니다. 언어 및 콘텐츠 파일 경로는 확장자 힌트이며 파일의 유효성이나 서명을 증명하지 않는다. 자동 fallback, 패키지 다운로드·설치, 임의 옵션, 호스트 디렉터리 매핑을 추가하지 않는다. 각 런타임 자체의 정상 동작 및 파일/네트워크 접근은 해당 엔진에 의존한다. GUI supervisor는 기존처럼 표준 입출력을 폐기하므로 상호작용형 CLI 앱은 터미널의 명시적 `run`을 사용한다.
+
+참고: [QEMU user-mode](https://www.qemu.org/docs/master/user/main.html), [Linux ELF machine](https://github.com/torvalds/linux/blob/master/include/uapi/linux/elf-em.h), [Ruffle](https://ruffle.rs/), [LÖVE](https://love2d.org/wiki/Getting_Started), [Wasmtime CLI](https://docs.wasmtime.dev/cli.html).

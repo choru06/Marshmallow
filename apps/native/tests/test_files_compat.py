@@ -55,6 +55,26 @@ class FilesCompatTests(unittest.TestCase):
         self.assertEqual(candidates["wine"]["status"], "command-found")
         self.assertEqual(candidates["mono"]["status"], "command-missing")
 
+    def test_additional_file_routes_use_existing_approval_flow(self):
+        engine = self.file("engine")
+        engine.chmod(0o700)
+        lookup = lambda _: str(engine)
+        for name, adapter in (("flash.swf", "ruffle"), ("game.love", "love"),
+                              ("tool.wasm", "wasmtime"), ("script.rb", "ruby")):
+            with self.subTest(adapter=adapter):
+                path = self.file(name)
+                expected = file_identity(path.lstat())
+                self.assertTrue(compat_candidate(str(path), path.stat().st_mode))
+                with patch("apps.compat.core.subprocess.run") as run:
+                    plan = prepare_compat(str(path), expected, adapter, lookup=lookup)
+                    self.assertEqual(plan.operation, "launch")
+                    self.assertEqual(plan.argv[-1], str(path))
+                    run.assert_not_called()
+                payload = approval_payload(str(path), expected, plan)
+                with patch("apps.native.files_compat.execute", return_value=0) as run:
+                    self.assertEqual(run_approved(payload, lookup=lookup), 0)
+                    run.assert_called_once_with(plan)
+
     def test_changed_links_and_non_candidates_rejected(self):
         path = self.file("game.exe")
         before = file_identity(path.lstat())

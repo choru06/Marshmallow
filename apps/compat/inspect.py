@@ -10,7 +10,9 @@ from .core import CompatError
 
 PE_MACHINE = {0x14c: "x86", 0x8664: "x86_64", 0x1c0: "arm", 0x1c4: "arm",
               0xaa64: "aarch64", 0xa641: "arm64ec", 0xa64e: "arm64x"}
-ELF_MACHINE = {3: "x86", 62: "x86_64", 40: "arm", 183: "aarch64", 243: "riscv"}
+ELF_MACHINE = {3: "x86", 4: "m68k", 20: "powerpc", 21: "powerpc64",
+               22: "s390", 40: "arm", 43: "sparc64", 62: "x86_64",
+               183: "aarch64", 243: "riscv", 258: "loongarch"}
 APK_ABI = {"armeabi-v7a", "arm64-v8a", "x86", "x86_64", "riscv64", "armeabi"}
 MAX_CENTRAL = 4 * 1024 * 1024
 MAX_ENTRIES = 10000
