@@ -6,7 +6,7 @@ import uuid
 from contextlib import ExitStack
 
 from .files_preview import file_identity
-from .files_mutations import directory_identity, entry_identity
+from .files_mutations import directory_identity, entry_identity, verify_published_entry
 
 CHUNK = 1024 * 1024
 KERNEL_COPY_MIN = 8 * CHUNK
@@ -208,22 +208,25 @@ def copy_file(source, expected, destination, destination_id, cancel, progress=No
         # The file data is synced before publication, but the new directory
         # entry and staging removal need their own durability barrier.
         # Once published, report a warning rather than undoing the copy.
-        if record_published is not None:
-            # Folder copy must record the inode we actually wrote, never an
-            # untrusted pathname lookup after this function returns. Link and
-            # unlink change ctime; the remaining fields must still match.
-            try:
-                receipt = entry_identity(os.fstat(out))
-                if receipt[:-1] != entry_identity(written_info)[:-1]:
-                    raise ValueError('published file changed')
+        receipt = None
+        try:
+            receipt = entry_identity(os.fstat(out))
+            if receipt[:-1] != entry_identity(written_info)[:-1]:
+                receipt = None
+            elif record_published is not None:
                 record_published(receipt)
-            except (OSError, ValueError):
-                cleaned = False
+        except (OSError, ValueError):
+            cleaned = False
         # Only the private folder staging path defers this barrier. Its
         # owner syncs every created directory before publishing the tree.
         if not _defer_directory_sync:
             try:
                 os.fsync(dst)
             except OSError:
-                return False
+                cleaned = False
+        # Even when durability is uncertain, do not count an observed
+        # replacement as a completed copy or delete the replacement.
+        if receipt is None or entry_identity(os.fstat(out)) != receipt:
+            raise ValueError('published file changed')
+        verify_published_entry(dst, destination, destination_id, name, receipt)
         return cleaned

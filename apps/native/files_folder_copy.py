@@ -6,7 +6,7 @@ from contextlib import ExitStack
 
 from .files_copy import copy_file, check_cancel
 from .files_move import _rename_noreplace
-from .files_mutations import directory_identity, entry_identity
+from .files_mutations import directory_identity, entry_identity, verify_published_entry
 
 MAX_ENTRIES = 5000
 MAX_DEPTH = 32
@@ -166,11 +166,9 @@ def copy_folder(source, expected, destination, destination_id, cancel, progress=
                 raise ValueError('source or destination changed')
             # Refuse to publish if any unexpected or replaced staged entry is
             # present. Cleanup still removes only our recorded entries.
-            staged_root = os.open(name, FLAGS, dir_fd=stage)
-            try:
-                staged = _plan(staged_root, entry_identity(os.fstat(staged_root)), destination_id, cancel)
-            finally:
-                os.close(staged_root)
+            # Pin the verified root through publication and final sync.
+            staged_root = opened(name, dir_fd=stage)
+            staged = _plan(staged_root, entry_identity(os.fstat(staged_root)), destination_id, cancel)
             recorded = {path: (is_directory, identity) for path, is_directory, identity in created}
             actual = {}
             for relative, is_directory, identity in staged:
@@ -187,6 +185,10 @@ def copy_folder(source, expected, destination, destination_id, cancel, progress=
             check_cancel(cancel)
             _rename_noreplace(stage, name, dest)
             published = True
+            try:
+                receipt = entry_identity(os.fstat(staged_root))
+            except OSError:
+                receipt = None
             # The rename removed an entry from the staging directory.
             try:
                 os.fsync(stage)
@@ -209,4 +211,8 @@ def copy_folder(source, expected, destination, destination_id, cancel, progress=
             os.fsync(dest)
         except OSError:
             durable = False
+        if (receipt is None or receipt[:-1] != staged[0][2][:-1]
+                or entry_identity(os.fstat(staged_root)) != receipt):
+            raise ValueError('published folder changed')
+        verify_published_entry(dest, destination, destination_id, name, receipt)
         return durable and clean
