@@ -8,7 +8,7 @@ from unittest.mock import patch
 from PIL import Image
 from mutagen.wave import WAVE
 from mutagen.id3 import TIT2, TPE1, TALB, APIC
-from apps.native.music_core import MusicLibrary, inspect_track, inspect_batch, thumbnail, SCHEMA
+from apps.native.music_core import MusicLibrary, inspect_track, inspect_batch, inspect_folder, thumbnail, SCHEMA
 
 
 class MusicTests(unittest.TestCase):
@@ -111,3 +111,25 @@ class MusicTests(unittest.TestCase):
         self.assertEqual(store.playlists(), [])
         with self.assertRaisesRegex(ValueError, 'missing-track'):
             store.save_playlist('missing', ['a' * 32])
+
+
+    def test_folder_import_and_playlist_update(self):
+        a, b = self.audio('a.wav'), self.audio('b.wav')
+        (self.root / 'link.wav').symlink_to(a)
+        (self.root / 'sub').mkdir()
+        rows, skipped = inspect_folder(self.root)
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(skipped, 0)
+        with patch('apps.native.music_core.MAX_FOLDER_TRACKS', 1):
+            with self.assertRaisesRegex(ValueError, 'folder-limit'):
+                inspect_folder(self.root)
+        self.library.add(rows)
+        ids = [r['id'] for r in self.library.rows()]
+        self.library.save_playlist('처음', ids)
+        row = self.library.playlists()[0]
+        self.library.update_playlist(row['id'], row['name'], row['trackIds'], '변경', ids[::-1])
+        new = self.library.playlists()[0]
+        self.assertEqual((new['name'], new['trackIds']), ('변경', ids[::-1]))
+        with self.assertRaisesRegex(ValueError, 'conflict'):
+            self.library.update_playlist(row['id'], row['name'], row['trackIds'], '다른 이름')
+        self.assertTrue(a.exists() and b.exists())

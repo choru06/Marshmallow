@@ -16,6 +16,7 @@ MallowWindow {
     property string album: ""
     property string query: ""
     property bool showQueue: false
+    property string repeatMode: "off"
     property var queue: []
     property string currentId: ""
     property int generation: 0
@@ -28,8 +29,9 @@ MallowWindow {
     readonly property var albums: [...new Set(tracks.filter(t => !artist || t.artist === artist).map(t => t.album).filter(t => t))]
     readonly property var filtered: tracks.filter(t => (!artist || t.artist === artist) && (!album || t.album === album)
         && (t.title + " " + t.artist + " " + t.album).normalize("NFC").toLowerCase().includes(query.normalize("NFC").toLowerCase()))
-    readonly property var current: tracks.find(t => t.id === currentId) || ({})
-    readonly property var visibleTracks: showQueue ? queue.map(id => tracks.find(t => t.id === id)).filter(t => t) : filtered
+    readonly property var trackIndex: Object.fromEntries(tracks.map(t => [t.id, t]))
+    readonly property var current: trackIndex[currentId] || ({})
+    readonly property var visibleTracks: showQueue ? queue.map(id => trackIndex[id]).filter(t => t) : filtered
     readonly property int queueIndex: queue.indexOf(currentId)
 
     function timeText(ms) {
@@ -53,8 +55,36 @@ MallowWindow {
     }
 
     function step(direction) {
-        const index = queueIndex + direction
+        let index = queueIndex + direction
+        if (repeatMode === "all" && queue.length) index = (index + queue.length) % queue.length
         if (index >= 0 && index < queue.length) startTrack(queue[index], false)
+    }
+    function shuffleUpcoming() {
+        const start = Math.max(0, queueIndex + 1)
+        const next = queue.slice()
+        for (let i = next.length - 1; i > start; --i) {
+            const j = start + Math.floor(Math.random() * (i - start + 1))
+            const old = next[i]; next[i] = next[j]; next[j] = old
+        }
+        queue = next
+        playbackMessage = qsTr("다음 재생곡의 순서를 섞었습니다.")
+    }
+    function moveTrack(id, delta) {
+        const next = queue.slice()
+        const index = next.indexOf(id)
+        const target = index + delta
+        if (index < 0 || target < 0 || target >= next.length) return
+        next.splice(index, 1)
+        next.splice(target, 0, id)
+        queue = next
+    }
+    function playNext(id) {
+        if (id === currentId) return
+        const next = queue.filter(value => value !== id)
+        const index = next.indexOf(currentId)
+        next.splice(index + 1, 0, id)
+        queue = next
+        playbackMessage = qsTr("다음 재생곡으로 추가했습니다.")
     }
 
     function togglePlay() {
@@ -99,7 +129,8 @@ MallowWindow {
             const token = root.generation
             Qt.callLater(() => {
                 if (token !== root.generation || player.mediaStatus !== MediaPlayer.EndOfMedia) return
-                if (root.queueIndex + 1 < root.queue.length) root.step(1)
+                if (root.repeatMode === "one") root.startTrack(root.currentId, false)
+                else if (root.queueIndex + 1 < root.queue.length || (root.repeatMode === "all" && root.queue.length)) root.step(1)
                 else root.playbackMessage = qsTr("대기열이 끝났습니다.")
             })
         }
@@ -110,6 +141,11 @@ MallowWindow {
         fileMode: NativeDialogs.FileDialog.OpenFiles
         nameFilters: [qsTr("음악 (*.mp3 *.flac *.m4a *.ogg *.opus *.wav)")]
         onAccepted: root.host.importMusic(Array.from(selectedFiles))
+    }
+    NativeDialogs.FolderDialog {
+        id: folderDialog
+        title: qsTr("음악 폴더 · 바로 아래 최대 256곡")
+        onAccepted: root.host.importMusicFolder(selectedFolder)
     }
     MallowConfirmDialog {
         id: removeDialog
@@ -132,10 +168,12 @@ MallowWindow {
         padding: 10
         property string message: ""
         property string deleteId: ""
+        property var editSnapshot: null
         title: qsTr("재생 목록")
         onOpened: {
             message = ""
             deleteId = ""
+            editSnapshot = null
             playlistName.clear()
             playlistSelector.currentIndex = root.playlists.length ? 0 : -1
         }
@@ -161,7 +199,7 @@ MallowWindow {
                 textRole: "name"
                 valueRole: "id"
                 Accessible.name: qsTr("저장된 재생 목록")
-                onActivated: playlistDialog.deleteId = ""
+                onActivated: { playlistDialog.deleteId = ""; playlistDialog.editSnapshot = null; playlistName.clear() }
             }
             MallowLabel {
                 theme: root.theme
@@ -216,9 +254,55 @@ MallowWindow {
                 placeholderText: qsTr("새 재생 목록 이름")
                 Accessible.name: placeholderText
             }
+            RowLayout {
+                Layout.fillWidth: true
+                MallowButton {
+                    theme: root.theme
+                    text: qsTr("편집")
+                    Layout.fillWidth: true
+                    enabled: playlistSelector.currentIndex >= 0 && !playlistDialog.deleteId
+                    onClicked: {
+                        const row = root.playlists[playlistSelector.currentIndex]
+                        if (!row) return
+                        playlistDialog.editSnapshot = {id:row.id, name:row.name, trackIds:row.trackIds.slice()}
+                        playlistName.text = row.name
+                        replaceQueue.checked = false
+                    }
+                }
+                MallowButton {
+                    theme: root.theme
+                    text: qsTr("새 목록")
+                    Layout.fillWidth: true
+                    visible: playlistDialog.editSnapshot !== null
+                    onClicked: { playlistDialog.editSnapshot = null; playlistName.clear() }
+                }
+            }
+            CheckBox {
+                id: replaceQueue
+                visible: playlistDialog.editSnapshot !== null
+                text: qsTr("현재 대기열로 곡 순서 교체")
+                Layout.fillWidth: true
+                Accessible.name: text
+            }
+            MallowButton {
+                theme: root.theme
+                objectName: "musicUpdatePlaylist"
+                text: qsTr("변경 저장")
+                visible: playlistDialog.editSnapshot !== null
+                enabled: !!playlistName.text.trim() && !playlistName.inputMethodComposing && (!replaceQueue.checked || root.queue.length > 0) && !root.host.musicBusy
+                Layout.fillWidth: true
+                onClicked: {
+                    const old = playlistDialog.editSnapshot
+                    if (!old) return
+                    const result = root.host.updateMusicPlaylist(old.id, old.name, old.trackIds, playlistName.text, root.queue, replaceQueue.checked)
+                    playlistDialog.message = result.ok ? qsTr("재생 목록을 변경했습니다.") : result.error
+                    if (result.ok) { playlistDialog.editSnapshot = null; playlistName.clear() }
+                }
+            }
             MallowButton {
                 theme: root.theme
                 objectName: "musicSavePlaylist"
+                visible: playlistDialog.editSnapshot === null
                 text: qsTr("현재 대기열 저장 · %1곡").arg(root.queue.length)
                 Layout.fillWidth: true
                 enabled: root.queue.length > 0 && playlistName.text.trim().length > 0
@@ -247,17 +331,17 @@ MallowWindow {
     }
     Shortcut {
         sequence: StandardKey.Open
-        enabled: root.host.musicAvailable && !root.host.musicBusy && !openDialog.visible && !removeDialog.visible && !playlistDialog.visible
+        enabled: root.host.musicAvailable && !root.host.musicBusy && !openDialog.visible && !folderDialog.visible && !removeDialog.visible && !playlistDialog.visible
         onActivated: openDialog.open()
     }
     Shortcut {
         sequence: StandardKey.Find
-        enabled: !openDialog.visible && !removeDialog.visible && !playlistDialog.visible
+        enabled: !openDialog.visible && !folderDialog.visible && !removeDialog.visible && !playlistDialog.visible
         onActivated: { root.showQueue = false; search.forceActiveFocus() }
     }
     Shortcut {
         sequence: "F5"
-        enabled: !openDialog.visible && !removeDialog.visible && !playlistDialog.visible
+        enabled: !openDialog.visible && !folderDialog.visible && !removeDialog.visible && !playlistDialog.visible
         onActivated: root.host.refreshMusic()
     }
 
@@ -271,6 +355,7 @@ MallowWindow {
                 theme: root.theme
                 heading: true
                 text: qsTr("음악")
+                visible: root.wide
                 Layout.fillWidth: true
             }
             MallowButton {
@@ -280,6 +365,13 @@ MallowWindow {
                 primary: true
                 enabled: root.host.musicAvailable && !root.host.musicBusy
                 onClicked: openDialog.open()
+            }
+            MallowButton {
+                theme: root.theme
+                text: qsTr("폴더")
+                Accessible.name: qsTr("음악 폴더 가져오기")
+                enabled: root.host.musicAvailable && !root.host.musicBusy
+                onClicked: folderDialog.open()
             }
             MallowButton {
                 theme: root.theme
@@ -332,6 +424,24 @@ MallowWindow {
                 currentIndex: Math.max(0, root.albums.indexOf(root.album) + 1)
                 Accessible.name: qsTr("앨범 필터")
                 onActivated: index => root.album = index > 0 ? root.albums[index - 1] : ""
+            }
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            MallowButton {
+                theme: root.theme
+                objectName: "musicShuffle"
+                text: qsTr("다음 곡 섞기")
+                Layout.fillWidth: true
+                enabled: root.queue.length - Math.max(0, root.queueIndex + 1) > 1
+                onClicked: root.shuffleUpcoming()
+            }
+            MallowButton {
+                theme: root.theme
+                objectName: "musicRepeat"
+                text: root.repeatMode === "one" ? qsTr("한 곡 반복") : root.repeatMode === "all" ? qsTr("전체 반복") : qsTr("반복 없음")
+                Layout.fillWidth: true
+                onClicked: root.repeatMode = root.repeatMode === "off" ? "all" : root.repeatMode === "all" ? "one" : "off"
             }
         }
         MallowLabel {
@@ -402,6 +512,18 @@ MallowWindow {
                         enabled: !root.queue.includes(row.modelData.id)
                         Accessible.name: qsTr("대기열에 추가: %1").arg(row.modelData.title)
                         onClicked: root.queue = root.queue.concat([row.modelData.id])
+                    }
+                    MallowButton {
+                        theme: root.theme
+                        text: "…"
+                        Accessible.name: qsTr("곡 작업: %1").arg(row.modelData.title)
+                        onClicked: trackMenu.open()
+                        Menu {
+                            id: trackMenu
+                            MenuItem { text: qsTr("다음에 재생"); enabled: row.modelData.id !== root.currentId; onTriggered: root.playNext(row.modelData.id) }
+                            MenuItem { text: qsTr("한 칸 위로"); visible: root.showQueue; enabled: row.index > 0; onTriggered: root.moveTrack(row.modelData.id, -1) }
+                            MenuItem { text: qsTr("한 칸 아래로"); visible: root.showQueue; enabled: row.index + 1 < root.queue.length; onTriggered: root.moveTrack(row.modelData.id, 1) }
+                        }
                     }
                     MallowButton {
                         theme: root.theme
@@ -495,7 +617,7 @@ MallowWindow {
                 theme: root.theme
                 Layout.fillWidth: true
                 text: qsTr("이전")
-                enabled: root.queueIndex > 0
+                enabled: root.queueIndex > 0 || (root.repeatMode === "all" && root.queueIndex >= 0 && root.queue.length > 1)
                 onClicked: root.step(-1)
             }
             MallowButton {
@@ -510,7 +632,7 @@ MallowWindow {
                 theme: root.theme
                 Layout.fillWidth: true
                 text: qsTr("다음")
-                enabled: root.queueIndex >= 0 && root.queueIndex + 1 < root.queue.length
+                enabled: root.queueIndex >= 0 && (root.queueIndex + 1 < root.queue.length || (root.repeatMode === "all" && root.queue.length > 1))
                 onClicked: root.step(1)
             }
             MallowButton {

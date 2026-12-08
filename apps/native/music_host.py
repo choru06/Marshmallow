@@ -6,7 +6,7 @@ import tempfile
 import uuid
 from PySide6.QtCore import Property, Signal, Slot, QTimer, QUrl
 from .host import AppHost
-from .music_core import MusicLibrary, data_path, inspect_batch, MAX_BATCH
+from .music_core import MusicLibrary, data_path, inspect_batch, inspect_folder, MAX_BATCH, MAX_FOLDER_TRACKS
 
 
 class MusicHost(AppHost):
@@ -21,6 +21,7 @@ class MusicHost(AppHost):
         self._status = ''
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='mallow-music')
         self._future = None
+        self._import_limit = MAX_BATCH
         self._art = tempfile.TemporaryDirectory(prefix='mallow-music-art-')
         self._art_path = None
         self._poll = QTimer(self)
@@ -87,8 +88,19 @@ class MusicHost(AppHost):
         except (TypeError, ValueError):
             self._message('로컬 음악 파일을 한 번에 32개까지 선택하세요.')
             return False
+        self._import_limit = MAX_BATCH
         self._future = self._pool.submit(inspect_batch, paths)
         self._message('음악 정보를 읽는 중…')
+        self._poll.start()
+        return True
+
+    @Slot(QUrl, result=bool)
+    def importMusicFolder(self, url):
+        if self._store is None or self.musicBusy or not url.isLocalFile() or url.host() or url.hasQuery() or url.hasFragment():
+            return False
+        self._import_limit = MAX_FOLDER_TRACKS
+        self._future = self._pool.submit(inspect_folder, url.toLocalFile())
+        self._message('폴더 음악 정보를 읽는 중…')
         self._poll.start()
         return True
 
@@ -99,9 +111,11 @@ class MusicHost(AppHost):
         future, self._future = self._future, None
         try:
             rows, skipped = future.result()
-            self._store.add(rows)
+            self._store.add(rows, self._import_limit)
             self.refreshMusic()
             self._message(f'{len(rows)}개 추가 또는 갱신 · {skipped}개 건너뜀')
+        except ValueError as error:
+            self._message('폴더는 최대 256곡, 5000개 항목까지 가져올 수 있습니다.' if str(error) == 'folder-limit' else '라이브러리 한도 또는 파일 형식을 확인하세요.')
         except Exception:
             # A parser failure or a failed transaction cannot silently appear successful.
             self._message('음악을 가져오지 못했습니다. 라이브러리 한도(1000곡)와 파일을 확인하세요.')
@@ -149,6 +163,20 @@ class MusicHost(AppHost):
         except (OSError, ValueError, sqlite3.Error) as error:
             messages = {'duplicate-playlist': '같은 이름의 재생 목록이 있습니다.',
                         'playlist-limit': '재생 목록은 최대 100개입니다.'}
+            return {'ok': False, 'error': messages.get(str(error), '이름과 대기열을 확인하세요.')}
+        self.refreshMusic()
+        return {'ok': True}
+
+    @Slot(str, str, 'QVariantList', str, 'QVariantList', bool, result='QVariantMap')
+    def updateMusicPlaylist(self, playlist_id, expected_name, expected_ids, name, ids, replace):
+        if self._store is None or self.musicBusy:
+            return {'ok': False, 'error': '라이브러리를 사용할 수 없습니다.'}
+        try:
+            self._store.update_playlist(playlist_id, expected_name, list(expected_ids), name, list(ids) if replace else None)
+        except (OSError, ValueError, sqlite3.Error) as error:
+            messages = {'conflict': '다른 창에서 목록이 변경되었습니다. 다시 선택하세요.',
+                        'duplicate-playlist': '같은 이름의 재생 목록이 있습니다.'}
+            self.refreshMusic()
             return {'ok': False, 'error': messages.get(str(error), '이름과 대기열을 확인하세요.')}
         self.refreshMusic()
         return {'ok': True}

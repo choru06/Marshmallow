@@ -16,6 +16,8 @@ from .notes_store import private_path, search_key
 
 MAX_TRACKS = 1000
 MAX_BATCH = 32
+MAX_FOLDER_TRACKS = 256
+MAX_FOLDER_ENTRIES = 5000
 MAX_PLAYLISTS = 100
 MAX_FILE = 256 * 1024 * 1024
 MAX_ART = 4 * 1024 * 1024
@@ -103,8 +105,8 @@ def inspect_track(value):
     return row
 
 
-def inspect_batch(paths):
-    if not paths or len(paths) > MAX_BATCH:
+def inspect_batch(paths, limit=MAX_BATCH):
+    if not paths or len(paths) > min(limit, MAX_FOLDER_TRACKS):
         raise ValueError('batch-limit')
     rows, skipped = [], 0
     for path in dict.fromkeys(paths):
@@ -113,6 +115,24 @@ def inspect_batch(paths):
         except (OSError, ValueError, mutagen.MutagenError, OverflowError):
             skipped += 1
     return rows, skipped
+
+
+def inspect_folder(value):
+    folder = Path(value)
+    if not folder.is_absolute() or not stat.S_ISDIR(folder.lstat().st_mode):
+        raise ValueError('folder-type')
+    paths = []
+    with os.scandir(folder) as entries:
+        for index, entry in enumerate(entries):
+            if index >= MAX_FOLDER_ENTRIES:
+                raise ValueError('folder-limit')
+            if Path(entry.name).suffix.lower() in SUFFIXES and entry.is_file(follow_symlinks=False):
+                paths.append(folder / entry.name)
+                if len(paths) > MAX_FOLDER_TRACKS:
+                    raise ValueError('folder-limit')
+    if not paths:
+        return [], 0
+    return inspect_batch(sorted(paths, key=lambda p: (p.name.casefold(), p.name)), MAX_FOLDER_TRACKS)
 
 
 class MusicLibrary:
@@ -156,8 +176,8 @@ class MusicLibrary:
     def close(self):
         self.db.close()
 
-    def add(self, rows):
-        if len(rows) > MAX_BATCH:
+    def add(self, rows, limit=MAX_BATCH):
+        if len(rows) > min(limit, MAX_FOLDER_TRACKS):
             raise ValueError('batch-limit')
         with self.transaction():
             count = self.db.execute('SELECT count(*) FROM tracks').fetchone()[0]
@@ -225,6 +245,30 @@ class MusicLibrary:
             if not set(ids) <= known:
                 raise ValueError('missing-track')
             self.db.execute('INSERT INTO playlists VALUES (?,?,?)', (uuid.uuid4().hex, name, json.dumps(ids)))
+
+    def update_playlist(self, playlist_id, expected_name, expected_ids, name, ids=None):
+        if (type(name) is not str or not 0 < len(name.strip()) <= 80
+                or any(not c.isprintable() for c in name)):
+            raise ValueError('invalid-playlist')
+        name = name.strip()
+        if ids is not None and (type(ids) is not list or not 0 < len(ids) <= MAX_TRACKS
+                or any(type(i) is not str or not re.fullmatch(r'[0-9a-f]{32}', i) for i in ids)
+                or len(set(ids)) != len(ids)):
+            raise ValueError('invalid-playlist')
+        with self.transaction():
+            existing = self.playlists()
+            current = next((r for r in existing if r['id'] == playlist_id), None)
+            if current is None or current['name'] != expected_name or current['trackIds'] != expected_ids:
+                raise ValueError('conflict')
+            if any(r['id'] != playlist_id and search_key(r['name']) == search_key(name) for r in existing):
+                raise ValueError('duplicate-playlist')
+            if ids is None:
+                self.db.execute('UPDATE playlists SET name=? WHERE id=?', (name, playlist_id))
+            else:
+                known = {row['id'] for row in self.db.execute('SELECT id FROM tracks LIMIT ?', (MAX_TRACKS + 1,))}
+                if not set(ids) <= known:
+                    raise ValueError('missing-track')
+                self.db.execute('UPDATE playlists SET name=?,trackIds=? WHERE id=?', (name, json.dumps(ids), playlist_id))
 
     def remove_playlist(self, playlist_id):
         with self.transaction():
