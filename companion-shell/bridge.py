@@ -365,10 +365,15 @@ def network_dns_servers(path=Path("/etc/resolv.conf")):
 
 def network_routing():
     """Each source can fail without hiding the others or assigned addresses."""
-    available = bool(shutil.which("ip"))
-    return {"ipv4": network_default_routes(4) if available else None,
-            "ipv6": network_default_routes(6) if available else None,
-            "dns": network_dns_servers()}
+    if not shutil.which("ip"):
+        return {"ipv4": None, "ipv6": None, "dns": network_dns_servers()}
+    # Independent, read-only observations: one slow route family must not
+    # consume the other family's deadline. Keep DNS on the caller thread.
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        ipv4 = pool.submit(network_default_routes, 4)
+        ipv6 = pool.submit(network_default_routes, 6)
+        dns = network_dns_servers()
+        return {"ipv4": ipv4.result(), "ipv6": ipv6.result(), "dns": dns}
 
 
 def network_connectivity_state():
