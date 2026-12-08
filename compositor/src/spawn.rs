@@ -21,6 +21,9 @@ pub fn command(argv: &[String], socket_name: &OsStr) -> Option<Command> {
         .env("WAYLAND_DISPLAY", socket_name)
         .env("XDG_SESSION_TYPE", "wayland")
         .env_remove("DISPLAY")
+        // libwayland prefers WAYLAND_SOCKET (an inherited connected fd) over
+        // WAYLAND_DISPLAY. Never let host-provided fds redirect child clients.
+        .env_remove("WAYLAND_SOCKET")
         .stdin(Stdio::null());
     Some(command)
 }
@@ -83,6 +86,12 @@ mod tests {
     fn child_does_not_inherit_x11_display() {
         let command = command(&["true".into()], OsStr::new("wayland-9"));
         assert_eq!(command.and_then(|c| env_of(&c, "DISPLAY")), Some(None));
+    }
+
+    #[test]
+    fn child_does_not_inherit_wayland_socket_override() {
+        let command = command(&["true".into()], OsStr::new("wayland-9"));
+        assert_eq!(command.and_then(|c| env_of(&c, "WAYLAND_SOCKET")), Some(None));
     }
 
     #[test]
