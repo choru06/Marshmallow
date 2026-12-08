@@ -106,3 +106,37 @@ class CalendarStoreOpenTests(unittest.TestCase):
                 first.close()
             with self.assertRaisesRegex(ValueError, 'unsupported-schema'):
                 CalendarStore(path)
+
+    def test_migration_rechecks_after_another_connection_migrates(self):
+        from contextlib import contextmanager
+        from apps.native.calendar_core import SCHEMA
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'private/store.sqlite3'
+            path.parent.mkdir(mode=0o700)
+            db = sqlite3.connect(path)
+            try:
+                db.execute(SCHEMA)
+                db.execute('PRAGMA user_version=1')
+                db.execute("INSERT INTO events VALUES ('a',1,'2026-12-09','event',1,'','','')")
+                db.commit()
+            finally:
+                db.close()
+            path.chmod(0o600)
+
+            class InterleavedStore(CalendarStore):
+                @contextmanager
+                def transaction(self, *, write=True):
+                    with super().transaction(write=write):
+                        yield
+                    if not write:
+                        other = CalendarStore(path)
+                        other.close()
+
+            store = InterleavedStore(path)
+            try:
+                self.assertEqual(store.db.execute('PRAGMA user_version').fetchone()[0], 2)
+                self.assertEqual(tuple(store.db.execute(
+                    'SELECT day,endDay,repeat FROM events').fetchone()),
+                    ('2026-12-09','2026-12-09','none'))
+            finally:
+                store.close()

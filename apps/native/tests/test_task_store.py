@@ -66,30 +66,6 @@ class TasksTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             TaskStore(link)
 
-class DailyWorkflowTests(unittest.TestCase):
-    def test_batch_schedule_and_checklist_revision(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            store = TaskStore(Path(tmp) / 'private/tasks.sqlite3')
-            try:
-                a = store.quick_add('A', '작업')
-                b = store.save('', 0, 'B', '', '', '', '- [ ] 하나\n- [x] 둘')
-                self.assertEqual(store.reschedule([(a, 1), (b, 1)], '2026-12-09'), 2)
-                with self.assertRaisesRegex(ValueError, 'conflict'):
-                    store.reschedule([(a, 2), (b, 1)], '2026-12-10')
-                rows = store.view('2026-12-08', 'upcoming')['rows']
-                self.assertEqual([r['planned'] for r in rows], ['2026-12-09'] * 2)
-                store.toggle_item(b, 2, 0)
-                row = next(r for r in store.view('2026-12-08', 'all')['rows'] if r['id'] == b)
-                self.assertEqual(row['checked'], 2)
-                self.assertEqual(row['revision'], 3)
-                with self.assertRaisesRegex(ValueError, 'conflict'):
-                    store.toggle_item(b, 2, 0)
-                with self.assertRaises(ValueError):
-                    store.reschedule([(a, 2), (a, 2)], '')
-                self.assertEqual(store.view('2026-12-08', 'upcoming')['counts']['upcoming'], 2)
-            finally:
-                store.close()
-
 
 class TaskStoreOpenTests(unittest.TestCase):
     def test_current_schema_opens_under_reserved_writer_lock(self):
@@ -117,3 +93,28 @@ class TaskStoreOpenTests(unittest.TestCase):
                 first.close()
             with self.assertRaisesRegex(ValueError, 'unsupported-schema'):
                 TaskStore(path)
+
+
+class DailyWorkflowTests(unittest.TestCase):
+    def test_batch_schedule_and_checklist_revision(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = TaskStore(Path(tmp) / 'private/tasks.sqlite3')
+            try:
+                a = store.quick_add('A', '작업')
+                b = store.save('', 0, 'B', '', '', '', '- [ ] 하나\n- [x] 둘')
+                self.assertEqual(store.reschedule([(a, 1), (b, 1)], '2026-12-09'), 2)
+                with self.assertRaisesRegex(ValueError, 'conflict'):
+                    store.reschedule([(a, 2), (b, 1)], '2026-12-10')
+                rows = store.view('2026-12-08', 'upcoming')['rows']
+                self.assertEqual([r['planned'] for r in rows], ['2026-12-09'] * 2)
+                store.toggle_item(b, 2, 0)
+                row = next(r for r in store.view('2026-12-08', 'all')['rows'] if r['id'] == b)
+                self.assertEqual(row['checked'], 2)
+                self.assertEqual(row['revision'], 3)
+                with self.assertRaisesRegex(ValueError, 'conflict'):
+                    store.toggle_item(b, 2, 0)
+                with self.assertRaises(ValueError):
+                    store.reschedule([(a, 2), (a, 2)], '')
+                self.assertEqual(store.view('2026-12-08', 'upcoming')['counts']['upcoming'], 2)
+            finally:
+                store.close()
