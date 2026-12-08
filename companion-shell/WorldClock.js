@@ -127,7 +127,7 @@ function localParts(cityId, utcMs) {
 }
 
 function localPartsForCity(c, utcMs) {
-    if (!c || !isFinite(utcMs)) return null;
+    if (!c || !Number.isFinite(utcMs)) return null;
     const offset = c.base + (dstActive(c.dst, c.base, utcMs) ? 60 : 0);
     const d = new Date(utcMs + offset * MINUTE);
     if (!Number.isFinite(d.getTime())) return null;
