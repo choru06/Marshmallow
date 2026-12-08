@@ -13,6 +13,7 @@ from .core import (CompatError, FILE_ENGINES, SCOPED_ENGINES, make_plan,
                    scoped_target, validate_plan_identity)
 from .identity import optional_fingerprint
 from .recipes import WineRecipe, apply_recipe
+from .experience import History
 
 ID = re.compile(r"[0-9a-f]{32}")
 MAX_RECORD = 32768
@@ -318,6 +319,13 @@ class Catalog:
                     pass
             os.close(fd)
 
+    def experience(self, app_id):
+        try:
+            return History(self).view(app_id)
+        except (OSError, CompatError):
+            return {"runs": [], "status": "unavailable",
+                    "verification": "local-invocation-and-user-report-only"}
+
     def diagnose(self, app_id, *, lookup=None):
         """Read-only registration diagnostics, even when its runtime is missing."""
         import shutil
@@ -354,6 +362,10 @@ class Catalog:
         if record["file_identity"] is not None:
             details = target_setup(record["target"], report, lookup=lookup)
             result.update(inspection=details["inspection"], recommendation=details["recommendation"])
+        if record["engine"] == "wine":
+            result["wine_recipe"] = {"id": app_id, "revision": revision_of(record),
+                                     "recipe": record.get("recipe", WineRecipe().public())}
+        result["experience"] = self.experience(app_id)
         if not unchanged():
             raise CompatError("진단 중 앱 등록 또는 대상이 변경되었습니다.")
         return result
@@ -403,6 +415,9 @@ class Catalog:
         try:
             self.lock_write(fd)
             self.read(fd, app_id)
+            # Remove only this registration's local history under the same
+            # lock; an in-flight invocation cannot recreate a removed ID.
+            History.clear_locked(fd, app_id)
             os.unlink(name, dir_fd=fd)
             os.fsync(fd)
         except OSError as exc:

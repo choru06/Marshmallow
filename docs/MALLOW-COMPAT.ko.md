@@ -354,3 +354,15 @@ CPU 경로는 ELF machine/class/byte order의 일치를 요구하고 AppImage/PE
 PE32/PE32+ 및 ELF32/64 little/big endian의 제한된 직접 메타데이터만 읽는다. DLL import에서 DXVK/Direct3D 8–11, VKD3D-Proton/Direct3D 12, 레거시 DirectX, Visual C++ 및 .NET 검토 항목을 표시한다. ELF는 게스트 로더/sysroot, Vulkan/OpenGL 검토 항목을 표시하고 APK는 네이티브 ABI와 호스트 CPU 계열의 불일치 가능성을 안내한다. 이는 필요 패키지 설치 명령 또는 최적 엔진 확정이 아니다.
 
 섹션 96개, ELF program header 256개, 직접 import 256개, dynamic entry 4096개, 이름 256바이트 한도를 적용한다. 읽을 수 없는 구조는 unavailable로 표시한다. 지연 import, 런타임 동적 로딩, 전이 의존성, .NET 메타데이터 상세, 라이브러리 존재 여부, Vulkan 드라이버, 실제 호환성은 검증하지 않는다. `ldd`, 프로그램 자체, 설치기, 임의 DLL을 실행하지 않으며 자동 설치/설정/그래픽 DLL 교체는 하지 않는다. UI에서 라이브러리 이름은 처음 16개를 표시하고 전체 직접 목록은 JSON에서 확인할 수 있다.
+
+## 로컬 실행 이력 및 Wine 앱별 프로필 (후속 통합 후보)
+
+앱 센터에서 승인한 등록 앱 실행과 `catalog run APP_ID`에서 실행 호출이 반환된 경우에만 최근 20건을 사용자 전용 등록 폴더의 `.experience`에 저장한다. 시작 실패, 승인 거절, 종료되지 않은 앱, VM, 일반 파일 직접 실행, scope 별도 실행은 기록하지 않는다. 반환 코드(0 포함)는 정상 앱 사용의 증거가 아니며 실행 시간은 호출 반환까지의 시간이다. 실제 사용자 평가(미평가/정상 사용/부분 작동/작동 실패)를 해당 실행에 명시적으로 저장한다.
+
+    python3 -B -m apps.compat catalog history APP_ID
+    python3 -B -m apps.compat catalog rate APP_ID RUN_ID partial
+    python3 -B -m apps.compat catalog clear-history APP_ID
+
+전체 실행 계획의 SHA-256과 현재 계획을 비교한다. 파일/엔진/등록 설정 등 계획이 바뀌면 이전 이력으로 표시하고, 현재 계획 작성 실패 시 비교 불가로 표시한다. 동일 digest도 외부 라이브러리, 게스트 환경이나 모든 런타임 상태의 동일성을 입증하지 않는다. 계획/명령/경로/환경값/로그/출력은 저장하지 않으며 네트워크 공유도 없다. 기록에는 시간, 지속시간, 반환 코드, 평가, 로컬 ID와 계획 digest만 포함한다. 0700/0600 권한 및 한도, 중복 JSON 항목 검사, 기존 등록 쓰기 잠금 및 atomic replace를 사용한다. 기록 실패는 실행의 반환 코드를 변경하지 않으며 자동 재시도하지 않는다. 이력 삭제 이후 진행 중인 실행이 끝나면 새 이력이 생길 수 있다. 등록 해제는 해당 이력을 함께 지우며 원본 프로그램은 보존한다.
+
+앱 진단에서 Wine 그래픽 DLL 우선순위, debug, DXVK HUD, FPS(0 또는 15–240)를 편집할 수 있다. 저장은 현재 revision CAS를 사용하고 앱 센터가 실행 중이면 거절한다. 기존 앱 등록과 대상 identity는 유지하며 실행/초기화/설치 없이 레시피만 저장한다. DLL, DXVK, VKD3D 설치 및 실제 적용 여부는 별도 검증 대상이다. 사용자 평가나 과거 기록으로 자동 실행 경로를 변경하지 않는다.

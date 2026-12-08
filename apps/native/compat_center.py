@@ -8,6 +8,7 @@ import subprocess
 import sys
 
 from apps.compat.catalog import Catalog, ENGINES
+from apps.compat.experience import recorded_execute
 from apps.compat.core import CompatError, FILE_ENGINES, SCOPED_ENGINES, execute, validate_plan_identity
 
 MAX_PAYLOAD = 65536
@@ -56,14 +57,15 @@ def run_catalog_approved(payload, store=None):
         if (not isinstance(request, dict) or set(request) != {"id", "plan"}
                 or not isinstance(request["id"], str) or not isinstance(request["plan"], dict)):
             raise ValueError("invalid approval")
-        plan = prepare_app(Catalog() if store is None else store, request["id"])
+        store = Catalog() if store is None else store
+        plan = prepare_app(store, request["id"])
         if json.loads(catalog_payload(request["id"], plan)) != request:
             raise CompatError("승인한 앱 실행 계획이 변경되었습니다. 다시 확인해 주세요.")
     except (OSError, ValueError, TypeError, RecursionError) as exc:
         if isinstance(exc, CompatError):
             raise
         raise CompatError("앱 실행 계획을 다시 확인해 주세요.") from exc
-    return execute(plan)
+    return recorded_execute(store, request["id"], plan, execute)
 
 
 def start_catalog_approved(app_id, plan):

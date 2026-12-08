@@ -9,6 +9,7 @@ from .core import CompatError, RUNTIMES, execute, make_plan, probe, routes
 from .resources import assess_budget, read_host_memory
 from .inspect import inspect_file
 from .catalog import Catalog
+from .experience import History, VERDICTS, recorded_execute
 from .inventory import android_inventory, flatpak_inventory, waydroid_status
 from .prefixes import PrefixManager
 from .recipes import DEBUG, GRAPHICS, HUD
@@ -125,6 +126,12 @@ def main(argv=None):
     catalog_sub = catalog.add_subparsers(dest="catalog_action", required=True)
     catalog_sub.add_parser("list")
     catalog_sub.add_parser("diagnose", help="read-only registered app preparation and dependencies").add_argument("app_id")
+    catalog_sub.add_parser("history", help="read private local invocation observations").add_argument("app_id")
+    rating = catalog_sub.add_parser("rate", help="explicitly rate a recorded invocation")
+    rating.add_argument("app_id")
+    rating.add_argument("run_id")
+    rating.add_argument("verdict", choices=VERDICTS)
+    catalog_sub.add_parser("clear-history", help="delete this registered app's local history").add_argument("app_id")
     add = catalog_sub.add_parser("add")
     add.add_argument("name")
     add.add_argument("engine", choices=["auto", *RUNTIMES])
@@ -261,6 +268,12 @@ def main(argv=None):
                 result = store.remove(args.app_id)
             elif action == "diagnose":
                 result = store.diagnose(args.app_id)
+            elif action == "history":
+                result = History(store).view(args.app_id)
+            elif action == "rate":
+                result = History(store).rate(args.app_id, args.run_id, args.verdict)
+            elif action == "clear-history":
+                result = History(store).clear(args.app_id)
             elif action == "recipe":
                 result = store.recipe(args.app_id)
             elif action == "configure":
@@ -270,7 +283,7 @@ def main(argv=None):
             else:
                 plan = store.plan(args.app_id)
                 if action == "run":
-                    returncode = execute(plan)
+                    returncode = recorded_execute(store, args.app_id, plan, execute)
                     return returncode if returncode >= 0 else 128 - returncode
                 result = plan.public()
             print(json.dumps(result, ensure_ascii=False, indent=2))

@@ -1082,6 +1082,14 @@ class QmlTests(unittest.TestCase):
                 self.assertIn("dxvk", {row["id"] for row in result["inspection"]["dependencies"]["hints"]})
                 self.assertFalse(self.host.plan.get("engine"))
                 self.assertTrue(self.item("compatDiagnosticDialog").property("visible"))
+                self.assertEqual(result["experience"]["runs"], [])
+                rev = result["wine_recipe"]["revision"]
+                self.assertTrue(self.host.saveWineRecipe(app["id"], rev, "builtin", "quiet", "fps", 60))
+                settled()
+                updated = self.host.appDiagnostic["wine_recipe"]
+                self.assertNotEqual(updated["revision"], rev)
+                self.assertEqual(store.recipe(app["id"])["recipe"]["graphics"], "builtin")
+                self.assertFalse(self.host.saveWineRecipe(app["id"], rev, "default", "default", "default", 0))
                 QTest.keyClick(self.window, Qt.Key.Key_Escape)
                 QTest.qWait(100)
                 spawn.assert_not_called()

@@ -96,6 +96,21 @@ MallowConfirmDialog {
                 visible: !!dialog.inspection.dependencies
                 details: dialog.inspection.dependencies || ({})
             }
+            CompatWineRecipeEditor {
+                theme: dialog.theme
+                Layout.fillWidth: true
+                visible: !!dialog.report.wine_recipe
+                host: dialog.host
+                recipeInfo: dialog.report.wine_recipe || ({})
+            }
+            CompatExperiencePanel {
+                theme: dialog.theme
+                Layout.fillWidth: true
+                visible: !!dialog.report.id
+                host: dialog.host
+                appId: dialog.report.id || ""
+                experience: dialog.report.experience || ({})
+            }
         }
     }
 }

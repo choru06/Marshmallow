@@ -6,6 +6,7 @@ from PySide6.QtCore import Property, QTimer, Signal, Slot
 from PySide6.QtGui import QGuiApplication
 
 from apps.compat.catalog import Catalog
+from apps.compat.experience import History
 from apps.compat.core import CompatError
 from apps.compat.setup import setup_report, prefix_commands, install_plan, runtime_version
 from apps.compat.runtime_manager import build_install_plan, package_version
@@ -225,6 +226,42 @@ class CompatHost(AppHost):
             return False
         self._app_diagnostic = {}
         return self._submit("app-diagnostic", self._store.diagnose, app_id)
+
+    def _diagnostic_selected(self, app_id):
+        return (not self._closed and not self.busy and not self.running
+                and self._app_diagnostic.get("id") == app_id and self._known(app_id))
+
+    @Slot(str, str, str, result=bool)
+    def rateAppRun(self, app_id, run_id, verdict):
+        if not self._diagnostic_selected(app_id):
+            return False
+        if not any(row["id"] == run_id for row in self._app_diagnostic.get("experience", {}).get("runs", [])):
+            return False
+        def update():
+            History(self._store).rate(app_id, run_id, verdict)
+            return self._store.experience(app_id)
+        return self._submit("experience-rate", update)
+
+    @Slot(str, result=bool)
+    def clearAppHistory(self, app_id):
+        if not self._diagnostic_selected(app_id):
+            return False
+        def update():
+            History(self._store).clear(app_id)
+            return self._store.experience(app_id)
+        return self._submit("experience-clear", update)
+
+    @Slot(str, str, str, str, str, int, result=bool)
+    def saveWineRecipe(self, app_id, revision, graphics, debug, hud, fps):
+        if not self._diagnostic_selected(app_id):
+            return False
+        if self._app_diagnostic.get("wine_recipe", {}).get("revision") != revision:
+            return False
+        def update():
+            result = self._store.configure(app_id, revision, {"graphics": graphics, "debug": debug,
+                                                            "hud": hud, "dxvk_fps": fps})
+            return result, self._store.experience(app_id)
+        return self._submit("recipe-save", update)
 
     @Slot(result=bool)
     def diagnoseRuntimes(self):
@@ -500,6 +537,14 @@ class CompatHost(AppHost):
             elif self._action == "app-diagnostic":
                 self._app_diagnostic = result
                 self._status = "앱의 준비 조건을 진단했습니다. 실제 실행 여부는 미검증입니다."
+            elif self._action in ("experience-rate", "experience-clear"):
+                self._app_diagnostic = dict(self._app_diagnostic, experience=result)
+                self._status = ("사용자 평가를 저장했습니다." if self._action == "experience-rate"
+                                else "이 앱의 로컬 실행 이력을 지웠습니다.")
+            elif self._action == "recipe-save":
+                recipe, experience = result
+                self._app_diagnostic = dict(self._app_diagnostic, wine_recipe=recipe, experience=experience)
+                self._status = "Wine 실행 설정을 저장했습니다. 앱을 실행하거나 DLL을 설치하지 않았습니다."
             elif self._action == "setup":
                 self._setup = result
                 self._status = "런타임 명령 존재 여부를 확인했습니다."
