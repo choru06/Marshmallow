@@ -23,6 +23,10 @@ TabButton {
         id: pressMotion
         theme: control.theme
         pressed: control.down
+        active: control.enabled && control.visible
+            && Window.visibility !== Window.Hidden && Window.visibility !== Window.Minimized
+        tactile: !control.checked && !control.visualFocus
+        hovered: control.hovered
     }
     readonly property real paintedScaleX: pressMotion.scaleX
     readonly property real paintedScaleY: pressMotion.scaleY
@@ -54,5 +58,10 @@ TabButton {
         border.width: control.visualFocus ? 2 : !control.enabled && control.checked ? 1 : 0
         border.color: !control.enabled ? control.theme.muted : control.down ? control.contentInk
             : control.checked ? control.theme.onAccent : control.theme.accent
+        MallowTactileRim {
+            theme: control.theme
+            motion: pressMotion
+            corner: parent.radius
+        }
     }
 }

@@ -16,6 +16,10 @@ Button {
         id: pressMotion
         theme: control.theme
         pressed: control.down
+        active: control.enabled && control.visible
+            && Window.visibility !== Window.Hidden && Window.visibility !== Window.Minimized
+        tactile: !control.primary && !control.checked && !control.visualFocus
+        hovered: control.hovered
     }
     readonly property bool motionSpatial: pressMotion.spatial
     readonly property real paintedScaleX: pressMotion.scaleX
@@ -74,5 +78,10 @@ Button {
             Rotation { origin.x: paintedBackground.width / 2; origin.y: paintedBackground.height / 2
                        angle: control.paintedRotation }
         ]
+        MallowTactileRim {
+            theme: control.theme
+            motion: pressMotion
+            corner: parent.radius
+        }
     }
 }
