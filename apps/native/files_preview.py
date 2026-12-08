@@ -61,9 +61,31 @@ def verified_file(path, expected):
         os.close(pinned)
 
 
+def read_bounded(fd, count, *, offset=None):
+    """Read at most count bytes, continuing short reads until EOF or the cap."""
+    if count == 0:
+        return b''
+
+    def read(remaining, consumed):
+        if offset is None:
+            return os.read(fd, remaining)
+        return os.pread(fd, remaining, offset + consumed)
+
+    first = read(count, 0)
+    if not first or len(first) == count:
+        return first
+    data = bytearray(first)
+    while len(data) < count:
+        chunk = read(count - len(data), len(data))
+        if not chunk:
+            break
+        data.extend(chunk)
+    return bytes(data)
+
+
 def glb_json_length(fd, size):
     """Read only the GLB 2.0 header and first (JSON) chunk header."""
-    header = os.read(fd, 20)
+    header = read_bounded(fd, 20)
     if len(header) != 20:
         raise ValueError('truncated glb header')
     magic, version, total, length, kind = struct.unpack('<4sIII4s', header)
@@ -82,7 +104,7 @@ def read_preview(path, expected):
         raise ValueError('unsupported preview')
     with verified_file(path, expected) as (fd, before):
         if kind == 'blend':
-            return read_blend_thumbnail(lambda offset, count: os.pread(fd, count, offset), before.st_size)
+            return read_blend_thumbnail(lambda offset, count: read_bounded(fd, count, offset=offset), before.st_size)
         if kind == 'image' and before.st_size > IMAGE_LIMIT:
             raise ValueError('image too large')
         limit = TEXT_LIMIT if kind == 'text' else IMAGE_LIMIT
@@ -96,6 +118,8 @@ def read_preview(path, expected):
             remaining -= len(chunk)
         if glb and remaining:
             raise ValueError('truncated glb JSON')
+        if not glb and limit + 1 - remaining < min(before.st_size, limit + 1):
+            raise ValueError('truncated preview input')
     data = b''.join(chunks)
     if kind == 'image':
         if len(data) > IMAGE_LIMIT:

@@ -5,7 +5,7 @@ import re
 import stat
 from pathlib import Path
 
-from .files_preview import file_identity
+from .files_preview import file_identity, read_bounded
 from .files_blend_compressed import validate_compressed_blend
 
 PREFIX_LIMIT = 4096
@@ -64,10 +64,12 @@ def validate_open(path, expected):
         try:
             if file_identity(os.fstat(fd)) != expected:
                 raise ValueError('file changed')
-            data = os.read(fd, PREFIX_LIMIT)
+            data = read_bounded(fd, PREFIX_LIMIT)
+            if len(data) < min(before.st_size, PREFIX_LIMIT):
+                raise ValueError('truncated document prefix')
             suffix = Path(path).suffix.casefold()
             if suffix == '.blend' and not data.startswith(b'BLENDER'):
-                validate_compressed_blend(lambda offset, count: os.pread(fd, count, offset),
+                validate_compressed_blend(lambda offset, count: read_bounded(fd, count, offset=offset),
                                           before.st_size, data[:4])
             elif not supported_prefix(suffix, data, before.st_size > len(data)):
                 raise ValueError('unsupported document prefix')
