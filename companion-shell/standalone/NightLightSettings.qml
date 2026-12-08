@@ -163,8 +163,8 @@ ColumnLayout {
             keyName: "nightLightStart"
             value: settings.current.startMinute
             minimum: 0
-            maximum: 1425
-            increment: 15
+            maximum: 1439
+            increment: 1
             formatValue: amount => Logic.clockLabel(Math.round(amount))
             onSettled: amount => settings.set("nightLightStartMinute", Math.round(amount))
         }
@@ -174,11 +174,70 @@ ColumnLayout {
             keyName: "nightLightEnd"
             value: settings.current.endMinute
             minimum: 0
-            maximum: 1425
-            increment: 15
+            maximum: 1439
+            increment: 1
             divider: false
             formatValue: amount => Logic.clockLabel(Math.round(amount))
             onSettled: amount => settings.set("nightLightEndMinute", Math.round(amount))
+        }
+    }
+    ColumnLayout {
+        id: preciseTimes
+        objectName: "nightLightPreciseTimes"
+        Layout.fillWidth: true
+        visible: settings.current.schedule === "custom"
+        spacing: 8
+        readonly property bool editing: startText.text.trim() !== "" || endText.text.trim() !== ""
+        readonly property var patch: Logic.scheduleTimePatch(startText.text, endText.text, settings.current)
+        function clearDraft() { startText.clear(); endText.clear(); }
+        onVisibleChanged: if (!visible && startText && endText) clearDraft()
+        Caption { text: "시각 직접 입력 · 비운 칸은 그대로 유지합니다." }
+        GridLayout {
+            Layout.fillWidth: true
+            columns: width >= 360 && settings.theme.typeScale.control <= 18 ? 2 : 1
+            columnSpacing: 8
+            rowSpacing: 8
+            Shell.ToolField {
+                id: startText
+                objectName: "nightLightStartText"
+                theme: settings.theme
+                Layout.minimumWidth: 48
+                label: "켜는 시간 직접 입력"
+                placeholderText: "켜기 · " + Logic.clockLabel(settings.current.startMinute)
+                maximumLength: 8
+                inputMethodHints: Qt.ImhPreferNumbers
+                Accessible.description: "24시간제, 예: 22:07"
+            }
+            Shell.ToolField {
+                id: endText
+                objectName: "nightLightEndText"
+                theme: settings.theme
+                Layout.minimumWidth: 48
+                label: "끄는 시간 직접 입력"
+                placeholderText: "끄기 · " + Logic.clockLabel(settings.current.endMinute)
+                maximumLength: 8
+                inputMethodHints: Qt.ImhPreferNumbers
+                Accessible.description: "24시간제, 예: 06:43"
+            }
+        }
+        Caption {
+            objectName: "nightLightTimeInputError"
+            visible: preciseTimes.editing && !preciseTimes.patch && !startText.inputMethodComposing && !endText.inputMethodComposing
+            text: "00:00~23:59 사이의 시각을 입력하세요."
+            color: settings.theme.berry
+            Accessible.role: Accessible.AlertMessage
+        }
+        Shell.TouchButton {
+            objectName: "nightLightApplyTimes"
+            theme: settings.theme
+            Layout.fillWidth: true
+            text: "입력한 시각 적용"
+            enabled: !!preciseTimes.patch && !startText.inputMethodComposing && !endText.inputMethodComposing
+                && typeof settings.theme.setOptions === "function"
+            onClicked: {
+                if (!enabled || !preciseTimes.visible) return;
+                if (settings.theme.setOptions(preciseTimes.patch)) preciseTimes.clearDraft();
+            }
         }
     }
     Caption {

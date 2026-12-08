@@ -342,6 +342,39 @@ Item {
             verify(findChild(page, "nightLightRampNote").text.indexOf("gammastep") >= 0);
         }
 
+        function test_precise_schedule_input_validates_and_applies_together() {
+            config.applyOptions(config.normalized({nightLightSchedule:"custom"}));
+            const view = createTemporaryObject(settingsFactory, root);
+            const page = view.page;
+            const start = findChild(page, "nightLightStartText");
+            const end = findChild(page, "nightLightEndText");
+            const apply = findChild(page, "nightLightApplyTimes");
+            verify(!apply.enabled);
+            start.text = "22:07";
+            end.text = "06:60";
+            verify(!apply.enabled);
+            verify(findChild(page, "nightLightTimeInputError").visible);
+            compare(config.editingOptions.nightLightStartMinute, 1260);
+            end.text = "06:43";
+            verify(apply.enabled);
+            tryVerify(() => apply.height >= 48);
+            apply.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            tryVerify(() => config.editingOptions.nightLightStartMinute === 1327
+                && config.editingOptions.nightLightEndMinute === 403);
+            compare(start.text, "");
+            compare(end.text, "");
+            tryCompare(findChild(page, "nightLightScheduleSummary"), "text", "22:07부터 다음 날 06:43까지 적용됩니다.");
+            end.text = "23:59";
+            apply.clicked();
+            tryVerify(() => config.editingOptions.nightLightEndMinute === 1439);
+            compare(config.editingOptions.nightLightStartMinute, 1327);
+            start.text = "21:01";
+            findChild(page, "nightLightScheduleChooser").chosen("sun");
+            tryCompare(start, "text", "");
+            verify(!findChild(page, "nightLightPreciseTimes").visible);
+        }
+
         function test_settings_page_offers_a_recheck_when_no_helper_is_installed() {
             const state = make({compositor: "labwc"});
             answerProbe(state, [false, false, false, false]);
