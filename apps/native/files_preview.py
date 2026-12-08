@@ -2,6 +2,7 @@
 import codecs
 import os
 import stat
+from contextlib import contextmanager
 from pathlib import Path
 
 TEXT_LIMIT = 64 * 1024
@@ -19,6 +20,19 @@ def file_identity(info):
     return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
 
 
+class PreviewPathChanged(ValueError):
+    """A previously verified file no longer matches its requested path."""
+
+
+def verify_path_identity(path, expected):
+    try:
+        info = os.lstat(path)
+    except OSError as error:
+        raise PreviewPathChanged('file changed') from error
+    if not stat.S_ISREG(info.st_mode) or file_identity(info) != expected:
+        raise PreviewPathChanged('file changed')
+
+
 def preview_kind(path):
     suffix = Path(path).suffix.casefold()
     if suffix in TEXT_SUFFIXES:
@@ -28,38 +42,50 @@ def preview_kind(path):
     return ''
 
 
-def read_preview(path, expected):
-    """Pin the inode before opening it for reading; never open a special file."""
-    kind = preview_kind(path)
-    if not kind:
-        raise ValueError('unsupported preview')
-    # Linux O_PATH does not open a device or block on a FIFO. NOFOLLOW pins
-    # a symlink itself, which is rejected by fstat before any content read.
+@contextmanager
+def verified_file(path, expected):
+    """Pin a regular file, check read access, then verify inode and path again."""
     pinned = os.open(path, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC)
     try:
         before = os.fstat(pinned)
         if not stat.S_ISREG(before.st_mode) or file_identity(before) != expected:
-            raise ValueError('file changed')
-        if kind == 'image' and before.st_size > IMAGE_LIMIT:
-            raise ValueError('image too large')
+            raise PreviewPathChanged('file changed')
         fd = os.open(f'/proc/self/fd/{pinned}', os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
         try:
             if file_identity(os.fstat(fd)) != expected:
-                raise ValueError('file changed')
-            limit = TEXT_LIMIT if kind == 'text' else IMAGE_LIMIT
-            chunks, remaining = [], limit + 1
-            while remaining:
-                chunk = os.read(fd, min(remaining, 65536))
-                if not chunk:
-                    break
-                chunks.append(chunk)
-                remaining -= len(chunk)
+                raise PreviewPathChanged('file changed')
+            yield fd, before
             if file_identity(os.fstat(fd)) != expected:
-                raise ValueError('file changed')
+                raise PreviewPathChanged('file changed')
+            verify_path_identity(path, expected)
         finally:
             os.close(fd)
     finally:
         os.close(pinned)
+
+
+def read_preview(path, expected, *, cancelled=None):
+    """Pin the inode before opening it for reading; never open a special file."""
+    if cancelled is not None and cancelled():
+        raise ValueError('preview cancelled')
+    kind = preview_kind(path)
+    if not kind:
+        raise ValueError('unsupported preview')
+    with verified_file(path, expected) as (fd, before):
+        if kind == 'image' and before.st_size > IMAGE_LIMIT:
+            raise ValueError('image too large')
+        limit = TEXT_LIMIT if kind == 'text' else IMAGE_LIMIT
+        chunks, remaining = [], limit + 1
+        while remaining:
+            if cancelled is not None and cancelled():
+                raise ValueError('preview cancelled')
+            chunk = os.read(fd, min(remaining, 65536))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
+    if cancelled is not None and cancelled():
+        raise ValueError('preview cancelled')
     data = b''.join(chunks)
     if kind == 'image':
         if len(data) > IMAGE_LIMIT:
