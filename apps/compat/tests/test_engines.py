@@ -2,6 +2,8 @@
 import contextlib
 import fcntl
 import io
+import json
+import shutil
 import os
 from pathlib import Path
 import tempfile
@@ -170,6 +172,55 @@ class EngineTests(unittest.TestCase):
         self.assertTrue((self.path / ".mallow-engine-required").exists())
         with self.assertRaises(CompatError):
             self.manager.plan_init("work")
+
+    def replacement_binding(self, original):
+        other = self.base / "Other Wine" / "bin"
+        shutil.copytree(self.bin, other)
+        folder, entries = capture_bundle(str(other))
+        value = json.loads(original)
+        value["bundle"] = folder
+        value["identities"] = [[p, d, list(fp)] for p, d, fp in entries]
+        return json.dumps(value).encode("utf-8"), folder
+
+    def test_link_boundary_never_publishes_a_different_valid_bundle(self):
+        link = os.link
+        retired = self.root / "retired-engine"
+        replacements = []
+        def swap(*args, **kwargs):
+            stage = next(self.root.glob(".tmp-engine-*"))
+            stage.rename(retired)
+            raw, folder = self.replacement_binding(retired.read_bytes())
+            stage.write_bytes(raw)
+            stage.chmod(0o600)
+            replacements.append((stage, folder))
+            return link(*args, **kwargs)
+        with patch("apps.compat.engines.os.link", side_effect=swap):
+            with self.assertRaises(CompatError):
+                self.bind()
+        record = self.root / ".engine-work.json"
+        self.assertEqual(json.loads(record.read_bytes())["bundle"], str(self.bin))
+        self.assertTrue(os.path.samefile(record, retired))
+        stage, folder = replacements[0]
+        self.assertEqual(json.loads(stage.read_bytes())["bundle"], folder)
+        self.assertTrue((self.path / ".mallow-engine-required").exists())
+
+    def test_postpublication_swap_of_valid_bundle_is_not_success(self):
+        sync = os.fsync
+        record = self.root / ".engine-work.json"
+        retired = self.root / "retired-engine"
+        def swap(fd):
+            sync(fd)
+            if record.exists() and not retired.exists():
+                record.rename(retired)
+                raw, _ = self.replacement_binding(retired.read_bytes())
+                record.write_bytes(raw)
+                record.chmod(0o600)
+        with patch("apps.compat.engines.os.fsync", side_effect=swap):
+            with self.assertRaises(CompatError):
+                self.bind()
+        self.assertEqual(json.loads(retired.read_bytes())["bundle"], str(self.bin))
+        self.assertNotEqual(json.loads(record.read_bytes())["bundle"], str(self.bin))
+        self.assertTrue((self.path / ".mallow-engine-required").exists())
 
     def test_version_query_scoped_and_bounded(self):
         self.bind()
