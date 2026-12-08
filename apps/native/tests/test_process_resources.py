@@ -355,18 +355,43 @@ class ColdGpuSamplerTests(unittest.TestCase):
         self.assertEqual(self.reader.call_args.kwargs, {'nvidia': False, 'intel': True})
         self.assertEqual(result['identities'][42]['startTicks'], 10)
 
-    def test_stale_baseline_overlaps_nvidia_and_failure_discards_it(self):
+    def test_stale_baseline_overlaps_nvidia_and_failure_preserves_fresh_cpu(self):
         self.sampler._previous = observation(1_000_000_000, 100), {'cpu': counters(100, 100)}, 1.0
         def fail(*args, **kwargs):
             self.read_gpu(*args, **kwargs)
             raise OSError('GPU fixture failure')
         self.reader.side_effect = fail
-        with self.assertRaisesRegex(OSError, 'GPU fixture failure'):
-            self.sampler(nvidia=True)
+        result = self.sampler(nvidia=True)
         self.assertEqual(self.scans.call_count, 2)
         self.assertTrue(self.gpu_finished.is_set())
-        self.assertIsNone(self.sampler._previous)
+        self.assertIsNotNone(self.sampler._previous)
+        self.assertEqual(result['rows'][0]['cpuPercent'], 100.)
+        self.assertEqual(result['resources']['cpuPercent'], 50.)
+        self.assertEqual(result['resources']['memory']['percent'], 50.)
+        self.assertEqual(result['resources']['gpu'], {'status': 'unavailable', 'devices': []})
         self.assertEqual(self.reader.call_args.kwargs, {'nvidia': True, 'intel': False})
+        self.clock += 1
+        self.reader.side_effect = lambda *args, **kwargs: self.gpu
+        result = self.sampler(nvidia=True)
+        self.assertEqual(self.scans.call_count, 3)
+        self.assertEqual(self.sleep.call_count, 1)
+        self.assertEqual(result['resources']['gpu'], self.gpu)
+        self.assertEqual(result['rows'][0]['cpuPercent'], 100.)
+
+    def test_optional_gpu_failure_on_warm_and_default_paths(self):
+        self.sleep.side_effect = lambda seconds: setattr(self, 'clock', self.clock + seconds)
+        self.reader.side_effect = ValueError('GPU fixture failure')
+        result = self.sampler()
+        self.assertEqual(result['resources']['cpuPercent'], 50.)
+        self.assertEqual(result['resources']['gpu'], {'status': 'unavailable', 'devices': []})
+        self.clock += 1
+        self.reader.side_effect = RuntimeError('GPU fixture failure')
+        result = self.sampler(intel=True)
+        self.assertEqual(result['rows'][0]['cpuPercent'], 100.)
+        self.assertEqual(result['resources']['memory']['percent'], 50.)
+        self.assertEqual(result['resources']['gpu'], {'status': 'unavailable', 'devices': []})
+        self.assertEqual(self.scans.call_count, 3)
+        self.assertEqual(self.sleep.call_count, 1)
 
     def test_cpu_failure_joins_gpu_and_discards_baseline(self):
         def fail(**kwargs):

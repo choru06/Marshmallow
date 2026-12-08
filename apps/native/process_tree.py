@@ -28,8 +28,15 @@ def tree_rows(rows, identities, query, order, limit=MAX_ROWS, *, collapsed=()):
     # searches, even two sorts touch at most half the original rows: the hits
     # and the bounded visible set. Broad searches retain the single full sort.
     sparse = searching and len(matched) + limit <= len(unique) // 2
+    collapsed = set(collapsed) if not searching else set()
+    # In large trees, collapsed subtrees and branches beyond the visible
+    # budget do not need sort keys. Keep the full sort for ordinary browsing
+    # and search; all parent identities are still checked below.
+    lazy = bool(collapsed) and len(unique) > max(128, limit)
     if sparse:
         matching = select_processes(matched, '', order, limit)
+    elif lazy:
+        ranked = unique
     else:
         ranked = select_processes(unique, '', order, len(unique))
         matching = [r for r in ranked if r['pid'] in matches] if searching else ranked
@@ -82,9 +89,14 @@ def tree_rows(rows, identities, query, order, limit=MAX_ROWS, *, collapsed=()):
             parent = parents.get(pid)
             children[parent if parent in shown else None].append(pid)
 
-    collapsed = set(collapsed) if not searching else set()
+    def ordered_branch(branch, budget):
+        if not lazy or len(branch) <= 1:
+            return branch
+        return [row['pid'] for row in select_processes(
+            (by_pid[pid] for pid in branch), '', order, budget)]
+
     output = []
-    stack = [(pid, 0) for pid in reversed(children[None])]
+    stack = [(pid, 0) for pid in reversed(ordered_branch(children[None], limit))]
     while stack and len(output) < limit:
         pid, depth = stack.pop()
         branch = children.get(pid, ())
@@ -92,8 +104,9 @@ def tree_rows(rows, identities, query, order, limit=MAX_ROWS, *, collapsed=()):
         output.append(dict(by_pid[pid], treeDepth=depth,
                            treeChildren=len(branch), contextOnly=pid not in matches,
                            treeCollapsed=is_collapsed and bool(branch)))
-        if branch and not is_collapsed:
-            stack.extend((child, depth+1) for child in reversed(branch))
+        if branch and not is_collapsed and len(output) < limit:
+            ordered = ordered_branch(branch, limit - len(output))
+            stack.extend((child, depth+1) for child in reversed(ordered))
     return output
 
 

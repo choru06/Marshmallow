@@ -6,6 +6,8 @@ from pathlib import Path
 
 MAX_ROWS = 32
 MAX_READ = 256 * 1024
+READ_CHUNK = 8192
+MAX_INTERVAL = 5
 MAX_COUNTER = 2**64 - 1
 MAX_RATE = 2**53 - 1
 _DEVICE_NAME = re.compile(r'[A-Za-z0-9_.!+@-]{1,64}')
@@ -70,8 +72,15 @@ def _parse(text, disk):
 def _read(path):
     try:
         with path.open('rb') as stream:
-            raw = stream.read(MAX_READ + 1)
-        return raw.decode('ascii') if len(raw) <= MAX_READ else None
+            chunks = []
+            remaining = MAX_READ + 1
+            while remaining:
+                chunk = stream.read(min(READ_CHUNK, remaining))
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                remaining -= len(chunk)
+        return b''.join(chunks).decode('ascii') if remaining else None
     except (OSError, UnicodeError):
         return None
 
@@ -79,7 +88,7 @@ def _read(path):
 def rates(before, after, elapsed):
     if after is None:
         return {'status': 'unavailable', 'devices': []}
-    valid = before is not None and math.isfinite(elapsed) and 0.1 <= elapsed <= 5
+    valid = before is not None and math.isfinite(elapsed) and 0.1 <= elapsed <= MAX_INTERVAL
     devices = []
     for key in sorted(after)[:MAX_ROWS]:
         name, a, b = after[key]
@@ -101,16 +110,25 @@ def _observation_clock():
         return float('nan')
 
 
+def _observe(path, clock):
+    start = clock()
+    text = _read(path)
+    end = clock()
+    # A read can itself span a suspend or a stall. Its completion time
+    # cannot make the earlier counters a fresh baseline in that case.
+    if not math.isfinite(start) or not math.isfinite(end) or not 0 <= end - start <= MAX_INTERVAL:
+        end = float('nan')
+    return text, end
+
+
 class IoSampler:
     def __init__(self):
         self.previous = None
 
     def __call__(self, root=Path('/proc'), clock=None):
         clock = _observation_clock if clock is None else clock
-        disk_text = _read(root / 'diskstats')
-        disk_stamp = clock()
-        net_text = _read(root / 'net/dev')
-        net_stamp = clock()
+        disk_text, disk_stamp = _observe(root / 'diskstats', clock)
+        net_text, net_stamp = _observe(root / 'net/dev', clock)
         disk = _parse(disk_text, True)
         net = _parse(net_text, False)
         old_disk, old_net, old_disk_stamp, old_net_stamp = self.previous or (

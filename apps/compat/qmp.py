@@ -102,11 +102,15 @@ class QMPClient:
             pass
         self.channel.close()
 
-    def remaining(self, deadline):
-        remaining = deadline - time.monotonic()
+    def seconds_left(self, deadline):
+        # BOOTTIME includes system suspend; stale actions must not resume.
+        remaining = deadline - time.clock_gettime(time.CLOCK_BOOTTIME)
         if remaining <= 0:
             raise QMPError("QMP 응답 시간이 초과되었습니다.")
-        self.channel.settimeout(remaining)
+        return remaining
+
+    def remaining(self, deadline):
+        self.channel.settimeout(self.seconds_left(deadline))
 
     def message(self, deadline):
         while True:
@@ -120,6 +124,7 @@ class QMPClient:
                 obj = json.loads(data, object_pairs_hook=unique_object, parse_constant=reject_constant)
                 if not isinstance(obj, dict):
                     raise QMPError("QMP 응답 형식이 올바르지 않습니다.")
+                self.seconds_left(deadline)
                 return obj
             if len(self.buffer) > MAX_MESSAGE:
                 raise QMPError("QMP 응답 크기가 한도를 초과했습니다.")
@@ -153,8 +158,8 @@ class QMPClient:
             raise QMPError("허용되지 않은 가상 머신 제어 요청입니다.")
         if self.closed:
             raise QMPError("QMP 제어 연결이 종료되었습니다. 게스트 상태는 알 수 없습니다.")
-        deadline = time.monotonic() + (self.timeout if self.ready else self.startup_timeout)
         try:
+            deadline = time.clock_gettime(time.CLOCK_BOOTTIME) + (self.timeout if self.ready else self.startup_timeout)
             if not self.ready:
                 greeting = self.message(deadline)
                 if (not isinstance(greeting.get("QMP"), dict)
