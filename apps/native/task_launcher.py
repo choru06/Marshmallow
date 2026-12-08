@@ -99,7 +99,10 @@ def _register(folder, directory, expected):
             if staged is None or _signature(staged) != _signature(os.fstat(stream.fileno())):
                 raise ValueError('launcher staging file changed')
             try:
-                os.link(temporary, DESKTOP_ID, src_dir_fd=directory, dst_dir_fd=directory, follow_symlinks=False)
+                # Publish the pinned, synced inode rather than resolving the
+                # staging name again. A removed staging inode fails safely.
+                os.link(f'/proc/self/fd/{stream.fileno()}', DESKTOP_ID,
+                        dst_dir_fd=directory, follow_symlinks=True)
             except FileExistsError:
                 pass
             else:
@@ -131,7 +134,7 @@ def manage_entry(data, expected, action):
         return 'absent'
     try:
         _check_directory(folder, directory)
-        fcntl.flock(directory, fcntl.LOCK_EX)
+        fcntl.flock(directory, (fcntl.LOCK_SH if action == 'status' else fcntl.LOCK_EX) | fcntl.LOCK_NB)
         _check_directory(folder, directory)
         state, signature = _inspect(directory, expected)
         _check_directory(folder, directory)

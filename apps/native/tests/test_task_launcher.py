@@ -1,5 +1,6 @@
 """User-scoped desktop entry ownership and non-destructive lifecycle."""
 import os
+import fcntl
 import stat
 from unittest.mock import patch
 from apps.native import task_launcher as launcher
@@ -188,3 +189,34 @@ class LauncherTests(unittest.TestCase):
         with patch.object(launcher.os, 'fsync', side_effect=replace):
             self.assertEqual(manage_entry(self.data, self.entry, 'register'), 'conflict')
         self.assertEqual(self.path.read_text(), 'external')
+
+    def test_link_uses_pinned_inode_even_if_staging_name_is_replaced(self):
+        link = os.link
+        replacements = []
+
+        def replace(source, target, **kwargs):
+            stage, = self.path.parent.glob('.mallow-task-*')
+            original = self.path.parent / 'retired-stage'
+            stage.rename(original)
+            stage.write_text('external')
+            replacements.append(stage)
+            return link(source, target, **kwargs)
+
+        with patch.object(launcher.os, 'link', side_effect=replace):
+            # The original still has its retired name, so its pinned inode
+            # can be linked, but the unexpected extra link is a conflict.
+            self.assertEqual(manage_entry(self.data, self.entry, 'register'), 'conflict')
+        self.assertEqual(self.path.read_bytes(), self.entry)
+        self.assertEqual(replacements[0].read_text(), 'external')
+
+    def test_lock_contention_returns_without_waiting(self):
+        self.path.parent.mkdir(parents=True)
+        fd = os.open(self.path.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            for action in ('status', 'register', 'remove'):
+                with self.subTest(action=action), self.assertRaises(BlockingIOError):
+                    manage_entry(self.data, self.entry, action)
+        finally:
+            os.close(fd)
+        self.assertFalse(self.path.exists())
