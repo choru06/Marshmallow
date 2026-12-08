@@ -177,6 +177,50 @@ impl<T: Clone + PartialEq> Stack<T> {
         self.raise(item)
     }
 
+    pub(super) fn can_move_batch_to_workspace(
+        &self,
+        members: &[T],
+        source: u8,
+        destination: u8,
+    ) -> bool {
+        source != destination
+            && (1..=WORKSPACE_COUNT).contains(&source)
+            && (1..=WORKSPACE_COUNT).contains(&destination)
+            && !members.is_empty()
+            && members.iter().enumerate().all(|(index, item)| {
+                !members[..index].contains(item) && self.workspace_of(item) == Some(source)
+            })
+    }
+
+    /// Move the whole batch above existing destination windows. Validate before
+    /// changing the stack, and keep the members' order and minimize history.
+    pub(super) fn move_batch_to_workspace(
+        &mut self,
+        members: &[T],
+        source: u8,
+        destination: u8,
+    ) -> bool {
+        if !self.can_move_batch_to_workspace(members, source, destination) {
+            return false;
+        }
+        let mut remaining = Vec::with_capacity(self.entries.len());
+        let mut moved = Vec::with_capacity(members.len());
+        for mut entry in self.entries.drain(..) {
+            if members.contains(&entry.item) {
+                entry.workspace = destination;
+                moved.push(entry);
+            } else {
+                remaining.push(entry);
+            }
+        }
+        remaining.extend(moved);
+        self.entries = remaining;
+        // These visibility actions own batches only on the original workspace.
+        self.desktop_hidden.retain(|item| !members.contains(item));
+        self.isolation_hidden.retain(|item| !members.contains(item));
+        true
+    }
+
     /// Adds a new window on top. Adding a known window only raises it.
     pub fn push(&mut self, item: T) {
         if self.contains(&item) {
@@ -557,6 +601,53 @@ mod tests {
         assert!(!stack.move_visible_to_workspace(&3, 9));
         stack.switch_workspace(2);
         assert_eq!(visible(&stack), vec![4, 3]);
+    }
+
+    #[test]
+    fn batch_relocation_validates_the_whole_batch_and_preserves_order_and_history() {
+        let mut stack = stack_of(&[1, 2, 3, 4, 5]);
+        assert!(stack.move_to_workspace(&5, 2));
+        assert!(stack.minimize(&2));
+        for members in [&[][..], &[1, 99], &[1, 1], &[1, 5]] {
+            assert!(!stack.move_batch_to_workspace(members, 1, 2));
+        }
+        assert!(!stack.move_batch_to_workspace(&[1], 1, 1));
+        assert!(!stack.move_batch_to_workspace(&[1], 1, 10));
+        assert_eq!(stack.workspace_of(&1), Some(1));
+        assert_eq!(visible(&stack), vec![1, 3, 4]);
+
+        assert!(stack.move_batch_to_workspace(&[3, 2, 1], 1, 2));
+        assert_eq!(stack.active_workspace(), 1);
+        assert_eq!(visible(&stack), vec![4]);
+        assert!(stack.switch_workspace(2));
+        assert_eq!(visible(&stack), vec![5, 1, 3]);
+        assert_eq!(stack.last_minimized(), Some(&2));
+        assert!(stack.restore(&2));
+        assert_eq!(visible(&stack), vec![5, 1, 3, 2]);
+    }
+
+    #[test]
+    fn batch_relocation_removes_only_moved_members_from_visibility_batches() {
+        for isolate in [false, true] {
+            let mut stack = stack_of(&[1, 2, 3, 4]);
+            let toggle = |stack: &mut Stack<_>| {
+                if isolate {
+                    stack.toggle_isolation(Some(&4))
+                } else {
+                    stack.toggle_desktop()
+                }
+            };
+            let DesktopChange::Hidden(_) = toggle(&mut stack) else {
+                panic!("expected a new visibility batch");
+            };
+            assert!(stack.restore(&1));
+            assert!(stack.move_batch_to_workspace(&[1, 2], 1, 2));
+            let restored = if isolate { vec![3] } else { vec![3, 4] };
+            assert_eq!(toggle(&mut stack), DesktopChange::Restored(restored));
+            assert!(stack.switch_workspace(2));
+            assert!(matches!(toggle(&mut stack), DesktopChange::Hidden(_)));
+            assert!(stack.is_minimized(&2));
+        }
     }
 
     #[test]

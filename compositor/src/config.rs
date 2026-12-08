@@ -35,13 +35,15 @@ pub enum AppWindowAction {
     RestoreAll,
 }
 
-/// Window actions scoped to an accepted snap group.
+/// Window actions that create or operate on a snap group.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SnapGroupAction {
     Next,
     Minimize,
     Restore,
     Dissolve,
+    Create,
+    MoveToWorkspace(u8),
 }
 
 /// Something a keybinding can do.
@@ -513,6 +515,7 @@ fn parse_binding(raw: &RawBinding, zones: &BTreeMap<String, SnapZone>) -> Result
         "snap-group-minimize" => Action::SnapGroup(SnapGroupAction::Minimize),
         "snap-group-restore" => Action::SnapGroup(SnapGroupAction::Restore),
         "snap-group-dissolve" => Action::SnapGroup(SnapGroupAction::Dissolve),
+        "snap-group-create" => Action::SnapGroup(SnapGroupAction::Create),
         "place-floating-top-left" => Action::PlaceFloating(FloatingAnchor::TopLeft),
         "place-floating-top" => Action::PlaceFloating(FloatingAnchor::Top),
         "place-floating-top-right" => Action::PlaceFloating(FloatingAnchor::TopRight),
@@ -550,6 +553,11 @@ fn parse_binding(raw: &RawBinding, zones: &BTreeMap<String, SnapZone>) -> Result
                 let zone = zones.get(name).copied()
                     .ok_or_else(|| error(&format!("unknown snap zone {name:?}")))?;
                 Action::Snap(SnapSide::Zone(zone))
+            } else if let Some(number) = other
+                .strip_prefix("snap-group-move-to-workspace-")
+                .and_then(target)
+            {
+                Action::SnapGroup(SnapGroupAction::MoveToWorkspace(number))
             } else if let Some(number) = other.strip_prefix("workspace-").and_then(target) {
                 Action::SwitchWorkspace(number)
             } else if let Some(number) = other.strip_prefix("move-to-workspace-").and_then(target) {
@@ -672,6 +680,7 @@ fn default_bindings() -> Vec<Binding> {
         ("Super+Alt+G", Action::SnapGroup(SnapGroupAction::Next)),
         ("Super+Alt+R", Action::SnapGroup(SnapGroupAction::Restore)),
         ("Super+Alt+Shift+G", Action::SnapGroup(SnapGroupAction::Dissolve)),
+        ("Super+Alt+Shift+J", Action::SnapGroup(SnapGroupAction::Create)),
         ("Super+Ctrl+C", Action::PlaceFloating(FloatingAnchor::Center)),
         ("Super+Shift+H", Action::NudgeFloating { direction: Nudge::Left, fine: false }),
         ("Super+Ctrl+Shift+H", Action::NudgeFloating { direction: Nudge::Left, fine: true }),
@@ -705,6 +714,10 @@ fn default_bindings() -> Vec<Binding> {
         for (keys, action) in [
             (format!("Super+{number}"), Action::SwitchWorkspace(number)),
             (format!("Super+Shift+{number}"), Action::MoveToWorkspace(number)),
+            (
+                format!("Super+Alt+Shift+{number}"),
+                Action::SnapGroup(SnapGroupAction::MoveToWorkspace(number)),
+            ),
             (format!("Super+Ctrl+Shift+{number}"), Action::NavigateWorkspace { target: WorkspaceTarget::Number(number), follow: true }),
         ] {
             if let Ok(combo) = parse_combo(&keys) {
@@ -739,6 +752,57 @@ mod tests {
             assert!(parse_zone_profile(bad).is_err(), "accepted {bad:?}");
         }
         assert!(parse_zone_profile("version = 1\n[snap_zones]\n").unwrap().is_empty());
+    }
+
+    #[test]
+    fn manual_group_actions_can_be_remapped() {
+        let custom = parse(
+            r#"default_bindings = false
+[[binding]]
+keys = "Alt+F1"
+action = "snap-group-create"
+[[binding]]
+keys = "Alt+F2"
+action = "snap-group-move-to-workspace-3""#,
+        );
+        let custom = custom.expect("manual group action names must parse");
+        assert_eq!(
+            action_for(&custom, "Alt+F1"),
+            Some(Action::SnapGroup(SnapGroupAction::Create))
+        );
+        assert_eq!(
+            action_for(&custom, "Alt+F2"),
+            Some(Action::SnapGroup(SnapGroupAction::MoveToWorkspace(3)))
+        );
+        for suffix in ["0", "10", "01", "-1", "x"] {
+            assert!(parse(&format!(
+                "[[binding]]\nkeys = \"Alt+F2\"\naction = \"snap-group-move-to-workspace-{suffix}\""
+            ))
+            .is_err());
+        }
+    }
+
+    #[test]
+    fn manual_group_defaults_keep_directional_focus_and_single_window_moves() {
+        let defaults = Config::default();
+        assert_eq!(
+            action_for(&defaults, "Super+Alt+J"),
+            Some(Action::FocusDirection(FocusDirection::Down))
+        );
+        assert_eq!(
+            action_for(&defaults, "Super+Alt+Shift+J"),
+            Some(Action::SnapGroup(SnapGroupAction::Create))
+        );
+        for number in 1..=WORKSPACE_COUNT {
+            assert_eq!(
+                action_for(&defaults, &format!("Super+Alt+Shift+{number}")),
+                Some(Action::SnapGroup(SnapGroupAction::MoveToWorkspace(number)))
+            );
+            assert_eq!(
+                action_for(&defaults, &format!("Super+Shift+{number}")),
+                Some(Action::MoveToWorkspace(number))
+            );
+        }
     }
 
     #[test]

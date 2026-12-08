@@ -65,6 +65,16 @@ use wayland_protocols::ext::session_lock::v1::client::{
 
 use crate::{backend::{self, Backend}, config::Config, state::{ClientState, InitParams, State}};
 
+mod membership_protocol {
+    use wayland_client;
+    pub mod __interfaces {
+        wayland_scanner::generate_interfaces!("../protocols/marshmallow-window-workspace-v1.xml");
+    }
+    use self::__interfaces::*;
+    wayland_scanner::generate_client_code!("../protocols/marshmallow-window-workspace-v1.xml");
+}
+use membership_protocol::marshmallow_window_workspace_manager_v1 as membership;
+
 static NEXT_ID: AtomicU32 = AtomicU32::new(1);
 static RUNTIME_INITIALIZED: OnceLock<()> = OnceLock::new();
 
@@ -260,6 +270,11 @@ pub(crate) struct TestClient {
 }
 
 impl TestClient {
+    pub fn watch_workspace_membership(&self) -> membership::MarshmallowWindowWorkspaceManagerV1 {
+        let (registry, name) = self.data.membership_global.as_ref().expect("membership global");
+        registry.bind(*name, 1, &self.queue.handle(), ())
+    }
+
     pub fn latest_configure(&self, surface: &XdgSurface) -> u32 {
         self.data.configures.iter().rev().find(|(candidate, _)| candidate == surface)
             .map(|(_, serial)| *serial).expect("xdg configure")
@@ -297,6 +312,9 @@ pub(crate) struct TestClientState {
     pub pointer_events: Vec<wl_pointer::Event>,
     pub keyboard_focus: Option<WlSurface>,
     pub keyboard_enter_serial: Option<u32>,
+    membership_global: Option<(WlRegistry, u32)>,
+    membership_pending: Vec<(String, u32)>,
+    pub membership_snapshots: Vec<Vec<(String, u32)>>,
     pub configures: Vec<(XdgSurface, u32)>,
     toplevel_sizes: Vec<(XdgToplevel, (i32, i32))>,
     syncs: usize,
@@ -315,7 +333,32 @@ impl Dispatch<WlRegistry, ()> for TestClientState {
                 "zwlr_layer_shell_v1" => state.layer_shell = Some(registry.bind(name, version.min(4), qh, ())),
                 "wl_output" => state.output = Some(registry.bind(name, version.min(4), qh, ())),
                 "ext_session_lock_manager_v1" => state.lock_manager = Some(registry.bind(name, 1, qh, ())),
+                "marshmallow_window_workspace_manager_v1" => {
+                    state.membership_global = Some((registry.clone(), name));
+                }
                 _ => {}
+            }
+        }
+    }
+}
+
+impl Dispatch<membership::MarshmallowWindowWorkspaceManagerV1, ()> for TestClientState {
+    fn event(
+        state: &mut Self,
+        _: &membership::MarshmallowWindowWorkspaceManagerV1,
+        event: membership::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            membership::Event::Begin { .. } => state.membership_pending.clear(),
+            membership::Event::Member { identifier, workspace } => {
+                state.membership_pending.push((identifier, workspace));
+            }
+            membership::Event::Done => {
+                state.membership_pending.sort_unstable();
+                state.membership_snapshots.push(std::mem::take(&mut state.membership_pending));
             }
         }
     }

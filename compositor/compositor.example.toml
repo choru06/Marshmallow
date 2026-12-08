@@ -118,3 +118,13 @@ action = "quit"
 # [[binding]]
 # keys = "Super+Alt+F1"
 # action = "snap-group-minimize"
+
+# Manual groups default to Super+Alt+Shift+J; group moves use Super+Alt+Shift+1..9.
+# To use your own layout, bind snap-group-create or snap-group-move-to-workspace-1
+# through snap-group-move-to-workspace-9. For example:
+# [[binding]]
+# keys = "Ctrl+Alt+J"
+# action = "snap-group-create"
+# [[binding]]
+# keys = "Ctrl+Alt+2"
+# action = "snap-group-move-to-workspace-2"
