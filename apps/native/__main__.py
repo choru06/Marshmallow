@@ -15,17 +15,17 @@ OPTIONAL_RUNTIME = {
 }
 
 
-def main(argv=None):
+def main(argv=None, *, diagnostic=False):
     root = Path(__file__).resolve().parents[2]
     try:
         with installed_bundle_guard(root):
-            return _main_locked(argv)
+            return _main_locked(argv, diagnostic=diagnostic)
     except (BlockingIOError, FileNotFoundError) as error:
         print("설치 변경 중이거나 필요한 파일이 없습니다: " + str(error), file=sys.stderr)
         return 1
 
 
-def _main_locked(argv):
+def _main_locked(argv, *, diagnostic=False):
     from .core import FLAVOURS
 
     parser = argparse.ArgumentParser(description=__doc__)
@@ -52,7 +52,7 @@ def _main_locked(argv):
             with TemporaryDirectory(prefix="mallow-native-check-") as tmp:
                 path_option = "board_path" if options.app == "reference" else options.app + "_path"
                 return _run(options, **{path_option: Path(tmp) / "private/store.sqlite3"})
-        if options.app not in ("processes", "video", "archive"):
+        if not diagnostic and options.app not in ("processes", "video", "archive"):
             parser.error("--check-runtime은 작업 관리자, 캘린더, 할 일, 동영상, 음악, 리더, 압축, 레퍼런스 앱에서 지원합니다.")
     return _run(options)
 
@@ -98,7 +98,8 @@ def _run(options, **app_options):
             print("계획 앱 저장소를 열지 못했습니다.", file=sys.stderr)
             return 1
         if options.check_runtime and (
-            (options.app == "music" and not host.musicAvailable)
+            (options.app == "notes" and not host.notesAvailable)
+            or (options.app == "music" and not host.musicAvailable)
             or (options.app == "reader" and not host.readerAvailable)
             or (options.app == "reference" and not host.boardAvailable)
         ):

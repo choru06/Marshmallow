@@ -23,6 +23,7 @@ REQUIRED = COMPAT_RUNTIME | frozenset({
     'apps/native/compat_vm.py', 'apps/native/qml/CompatVMDialog.qml',
     'apps/native/qml/CompatVMControlDialog.qml',
     'apps/native/__init__.py', 'apps/native/__main__.py', 'apps/native/core.py',
+    'apps/native/diagnostic.py',
     'apps/native/host.py', 'apps/native/process_host.py', 'apps/native/native_package.py',
     'apps/native/music_core.py', 'apps/native/music_host.py', 'apps/native/qml/Music.qml',
     'apps/native/video_core.py', 'apps/native/video_host.py', 'apps/native/qml/VideoPlayer.qml',
