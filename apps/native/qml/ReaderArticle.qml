@@ -42,8 +42,8 @@ MallowCard {
         }
         RowLayout {
             Layout.fillWidth: true
-            MallowButton { theme: panel.theme; text: "‹"; Accessible.name: qsTr("이전 기사"); onClicked: panel.previous() }
-            MallowButton { theme: panel.theme; text: "›"; Accessible.name: qsTr("다음 기사"); onClicked: panel.next() }
+            MallowButton { theme: panel.theme; objectName: "readerPreviousArticle"; text: "‹"; Accessible.name: qsTr("이전 기사"); onClicked: panel.previous() }
+            MallowButton { theme: panel.theme; objectName: "readerNextArticle"; text: "›"; Accessible.name: qsTr("다음 기사"); onClicked: panel.next() }
             MallowButton { theme: panel.theme; text: "A−"; Accessible.name: qsTr("글자 축소"); enabled: panel.readingSize > 12; onClicked: panel.sizeRequested(panel.readingSize - 2) }
             MallowLabel { theme: panel.theme; text: panel.readingSize + "px"; Layout.fillWidth: true; horizontalAlignment: Text.AlignHCenter }
             MallowButton { theme: panel.theme; text: "A+"; Accessible.name: qsTr("글자 확대"); enabled: panel.readingSize < 36; onClicked: panel.sizeRequested(panel.readingSize + 2) }

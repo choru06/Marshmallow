@@ -22,6 +22,10 @@ MallowWindow {
     readonly property int unreadTotal: feeds.reduce((sum, f) => sum + f.unread, 0)
     property string selectedId: ""
     property var rows: []
+    property int pageOffset: 0
+    property int pageTotal: 0
+    property int pageSize: 100
+    property bool pageError: false
     property var article: ({})
     property string pendingFeed: ""
     property string pendingArticle: ""
@@ -34,8 +38,16 @@ MallowWindow {
     function refresh() {
         debounce.stop()
         if (search.inputMethodComposing) return
-        if (feed && !feeds.some(f => f.id === feed)) feed = ""
-        rows = host.readerRowsAdvanced(feed, mode, search.text, bodySearch, oldest)
+        if (feed && !feeds.some(f => f.id === feed)) {
+            feed = ""
+            pageOffset = 0
+        }
+        const page = host.readerPage(feed, mode, search.text, bodySearch, oldest, pageOffset)
+        pageError = !page.ok
+        rows = page.rows
+        pageOffset = page.offset
+        pageTotal = page.total
+        pageSize = page.pageSize
         article = selectedId ? host.readerDetail(selectedId) : ({})
         if (!article.id || (feed && article.feed !== feed)) {
             selectedId = ""
@@ -43,6 +55,8 @@ MallowWindow {
         }
     }
     function resetSelection() {
+        if (search.inputMethodComposing) return
+        pageOffset = 0
         selectedId = ""
         article = ({})
         refresh()
@@ -52,10 +66,29 @@ MallowWindow {
         selectedId = id
         article = host.readerDetail(id)
     }
+    function movePage(delta, selectEdge) {
+        if (search.inputMethodComposing || pageError) return
+        const target = pageOffset + delta * pageSize
+        if (target < 0 || target >= pageTotal) return
+        pageOffset = target
+        selectedId = ""
+        article = ({})
+        refresh()
+        list.positionViewAtBeginning()
+        if (selectEdge && rows.length) {
+            const index = delta < 0 ? rows.length - 1 : 0
+            select(rows[index].id)
+            list.positionViewAtIndex(index, ListView.Contain)
+        }
+    }
     function stepArticle(delta) {
+        if (search.inputMethodComposing || pageError || !rows.length) return
         const current = rows.findIndex(r => r.id === selectedId)
-        const index = current < 0 ? 0 : current + delta
-        if (index < 0 || index >= rows.length) return
+        const index = current < 0 ? (delta < 0 ? rows.length - 1 : 0) : current + delta
+        if (index < 0 || index >= rows.length) {
+            movePage(delta, true)
+            return
+        }
         select(rows[index].id)
         list.positionViewAtIndex(index, ListView.Contain)
     }
@@ -71,7 +104,7 @@ MallowWindow {
             root.resetSelection()
         }
     }
-    Timer { id: debounce; interval: 120; onTriggered: root.refresh() }
+    Timer { id: debounce; interval: 120; onTriggered: root.resetSelection() }
     Shortcut {
         sequences: [StandardKey.Find]
         enabled: !addDialog.visible && !removeDialog.visible && !originalDialog.visible && !refreshAllDialog.visible && !opmlDialog.visible && !importDialog.visible && !exportDialog.visible
@@ -88,7 +121,7 @@ MallowWindow {
         theme: root.theme
         width: Math.min(460, parent.width-24)
         title: qsTr("표시된 기사 읽음 처리")
-        message: qsTr("현재 목록의 읽지 않은 기사 %1개를 읽음으로 변경합니다. 다른 기사와 즐겨찾기는 유지됩니다.").arg(root.batchIds.length)
+        message: qsTr("현재 페이지의 읽지 않은 기사 %1개를 읽음으로 변경합니다. 다른 페이지의 기사와 즐겨찾기는 유지됩니다.").arg(root.batchIds.length)
         confirmationText: qsTr("읽음 처리")
         onAccepted: root.host.markReaderBatch(root.batchIds)
         onClosed: root.batchIds = []
@@ -303,10 +336,10 @@ MallowWindow {
         GridLayout {
             Layout.fillWidth: true
             columns: root.wide ? 4 : 2
-            MallowButton { theme: root.theme; text: qsTr("본문 검색"); primary: root.bodySearch; Layout.fillWidth: true; visible: !root.focusReading; onClicked: { root.bodySearch = !root.bodySearch; root.refresh() } }
-            MallowButton { theme: root.theme; text: root.oldest ? qsTr("오래 수집된 순") : qsTr("최근 수집 순"); Layout.fillWidth: true; visible: !root.focusReading; onClicked: { root.oldest = !root.oldest; root.refresh() } }
+            MallowButton { theme: root.theme; text: qsTr("본문 검색"); primary: root.bodySearch; Layout.fillWidth: true; visible: !root.focusReading; onClicked: { root.bodySearch = !root.bodySearch; root.resetSelection() } }
+            MallowButton { theme: root.theme; text: root.oldest ? qsTr("오래 수집된 순") : qsTr("최근 수집 순"); Layout.fillWidth: true; visible: !root.focusReading; onClicked: { root.oldest = !root.oldest; root.resetSelection() } }
             MallowButton {
-                theme: root.theme; text: qsTr("목록 읽음"); Layout.fillWidth: true; visible: !root.focusReading
+                theme: root.theme; text: qsTr("페이지 읽음"); Layout.fillWidth: true; visible: !root.focusReading
                 enabled: root.rows.some(r => r.unread)
                 onClicked: { root.batchIds = root.rows.filter(r => r.unread).map(r => r.id); markDialog.open() }
             }
@@ -315,10 +348,38 @@ MallowWindow {
         MallowLabel {
             theme: root.theme
             Layout.fillWidth: true
-            text: root.host.readerStatus || qsTr("%1개 기사 표시 · 최대 500개").arg(root.rows.length)
+            text: root.pageError ? qsTr("기사 목록을 읽지 못했습니다. 다시 갱신하세요.")
+                : root.host.readerStatus || qsTr("%1개 기사").arg(root.pageTotal)
             maximumLineCount: 2
             elide: Text.ElideRight
             objectName: "readerStatus"
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            visible: !root.focusReading && root.pageTotal > root.pageSize
+            MallowButton {
+                theme: root.theme
+                objectName: "readerPreviousPage"
+                text: "‹"
+                Accessible.name: qsTr("이전 기사 페이지")
+                enabled: root.pageOffset > 0 && !root.pageError && !search.inputMethodComposing
+                onClicked: root.movePage(-1, false)
+            }
+            MallowLabel {
+                theme: root.theme
+                objectName: "readerPageRange"
+                Layout.fillWidth: true
+                horizontalAlignment: Text.AlignHCenter
+                text: qsTr("%1–%2 / %3").arg(root.pageOffset + 1).arg(root.pageOffset + root.rows.length).arg(root.pageTotal)
+            }
+            MallowButton {
+                theme: root.theme
+                objectName: "readerNextPage"
+                text: "›"
+                Accessible.name: qsTr("다음 기사 페이지")
+                enabled: root.pageOffset + root.pageSize < root.pageTotal && !root.pageError && !search.inputMethodComposing
+                onClicked: root.movePage(1, false)
+            }
         }
         GridLayout {
             Layout.fillWidth: true

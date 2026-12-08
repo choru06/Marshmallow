@@ -17,6 +17,7 @@ MAX_FEEDS = 32
 MAX_ARTICLES = 500
 MAX_BODY = 8192
 MAX_LIST = 500
+PAGE_SIZE = 100
 ATOM = '{http://www.w3.org/2005/Atom}'
 SCHEMAS = {
     'feeds': 'CREATE TABLE feeds (id TEXT PRIMARY KEY, url TEXT UNIQUE NOT NULL, title TEXT NOT NULL)',
@@ -179,8 +180,11 @@ class ReaderStore:
                 self.db.execute('DELETE FROM articles WHERE id IN (SELECT id FROM articles WHERE feed=? AND starred=0 ORDER BY seen,id LIMIT ?)', (feed,excess))
         return feed
 
-    def articles(self, feed='', mode='all', query='', body_search=False, oldest=False):
-        if mode not in ('all','unread','starred') or len(query)>120:
+    @staticmethod
+    def _article_filter(feed, mode, query, body_search, oldest):
+        if (type(feed) is not str or mode not in ('all','unread','starred')
+                or type(query) is not str or len(query)>120
+                or type(body_search) is not bool or type(oldest) is not bool):
             raise ValueError('invalid-filter')
         where, args = ['1'], []
         if feed:
@@ -190,8 +194,36 @@ class ReaderStore:
         for term in search_key(query).split():
             where.append('(instr(search_key(title),?)>0 OR instr(search_key(body),?)>0)' if body_search else 'instr(search_key(title),?)>0')
             args.extend([term, term] if body_search else [term])
-        sql = 'SELECT id,feed,title,published,unread,starred FROM articles WHERE ' + ' AND '.join(where) + ' ORDER BY seen ' + ('ASC' if oldest else 'DESC') + ',id LIMIT ?'
-        return [dict(row) for row in self.db.execute(sql, (*args,MAX_LIST))]
+        return ' AND '.join(where), args, 'ASC' if oldest else 'DESC'
+
+    def articles(self, feed='', mode='all', query='', body_search=False, oldest=False):
+        where, args, order = self._article_filter(feed, mode, query, body_search, oldest)
+        sql = ('SELECT id,feed,title,published,unread,starred FROM articles WHERE ' + where
+               + ' ORDER BY seen ' + order + ',id LIMIT ?')
+        return [dict(row) for row in self.db.execute(sql, (*args, MAX_LIST))]
+
+    def article_page(self, feed='', mode='all', query='', body_search=False, oldest=False, offset=0):
+        capacity = MAX_FEEDS * MAX_ARTICLES
+        if type(offset) is not int or not 0 <= offset <= capacity or offset % PAGE_SIZE:
+            raise ValueError('invalid-page')
+        where, args, order = self._article_filter(feed, mode, query, body_search, oldest)
+        # Count and page must describe the same SQLite read snapshot, even
+        # when another window refreshes or changes the reading state.
+        self.db.execute('BEGIN')
+        try:
+            total = self.db.execute('SELECT count(*) FROM articles WHERE ' + where, args).fetchone()[0]
+            if total > capacity:
+                raise ValueError('article-limit')
+            offset = min(offset, max(0, (total - 1) // PAGE_SIZE * PAGE_SIZE))
+            sql = ('SELECT id,feed,title,published,unread,starred FROM articles WHERE ' + where
+                   + ' ORDER BY seen ' + order + ',id LIMIT ? OFFSET ?')
+            rows = [dict(row) for row in self.db.execute(sql, (*args, PAGE_SIZE, offset))]
+            self.db.execute('COMMIT')
+        except BaseException:
+            if self.db.in_transaction:
+                self.db.execute('ROLLBACK')
+            raise
+        return dict(rows=rows, total=total, offset=offset, pageSize=PAGE_SIZE)
 
     def unread_counts(self):
         return {row['feed']: row['count'] for row in self.db.execute(

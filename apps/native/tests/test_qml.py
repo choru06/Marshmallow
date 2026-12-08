@@ -2959,6 +2959,38 @@ class QmlTests(unittest.TestCase):
             self.assertFalse(self.warnings, self.warnings)
             self.host.close_reader()
 
+    def test_reader_page_navigation_and_cross_page_reading(self):
+        from apps.native.reader_core import ReaderStore
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/"private/feeds.sqlite3"
+            store = ReaderStore(path)
+            try:
+                for f in range(3):
+                    store.merge(f"https://example.org/{f}", f"Feed {f}", [
+                        dict(key=str(i), title=f"Article {i}", link="", body="Body", published="")
+                        for i in range(200)])
+            finally:
+                store.close()
+            self.load("reader", reader_path=path)
+            self.window.resize(1060, 760)
+            QTest.qWait(80)
+            self.assertEqual(self.item("readerRows").property("count"), 100)
+            self.assertEqual(self.window.property("pageTotal"), 600)
+            self.click("readerNextPage")
+            self.assertEqual(self.window.property("pageOffset"), 100)
+            self.click("readerRow0")
+            self.click("readerPreviousArticle")
+            self.assertEqual(self.window.property("pageOffset"), 0)
+            self.assertEqual(self.window.property("selectedId"),
+                             self.host.readerPage("", "all", "", False, False, 0)["rows"][-1]["id"])
+            self.click("readerNextArticle")
+            self.assertEqual(self.window.property("pageOffset"), 100)
+            self.click("readerFilter_starred")
+            self.assertEqual(self.window.property("pageOffset"), 0)
+            self.assertEqual(self.item("readerRows").property("count"), 0)
+            self.assertFalse(self.warnings, self.warnings)
+            self.host.close_reader()
+
     def test_reader_batch_failure_and_stop(self):
         from threading import Event
         from PySide6.QtCore import QUrl

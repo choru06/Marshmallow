@@ -4,7 +4,7 @@ import sqlite3
 from PySide6.QtCore import Property, Signal, Slot, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices
 from .host import AppHost
-from .reader_core import ReaderStore, data_path, https_url
+from .reader_core import ReaderStore, data_path, https_url, PAGE_SIZE
 from .reader_network import fetch_feed
 from .reader_opml import load_opml, import_subscriptions, encode_opml, save_opml
 import xml.etree.ElementTree as ET
@@ -97,6 +97,15 @@ class ReaderHost(AppHost):
             return self._store.articles(feed, mode, query, body_search, oldest)
         except (ValueError, sqlite3.Error):
             return []
+
+    @Slot(str, str, str, bool, bool, int, result='QVariantMap')
+    def readerPage(self, feed, mode, query, body_search, oldest, offset):
+        if self._store is not None:
+            try:
+                return dict(ok=True, **self._store.article_page(feed, mode, query, body_search, oldest, offset))
+            except (ValueError, sqlite3.Error):
+                pass
+        return dict(ok=False, rows=[], total=0, offset=0, pageSize=PAGE_SIZE)
 
     @Slot('QVariantList', result=bool)
     def markReaderBatch(self, ids):
