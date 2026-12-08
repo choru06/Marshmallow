@@ -304,5 +304,153 @@ class SnapshotTests(unittest.TestCase):
         self.assertEqual(self.path.read_bytes(), before)
 
 
+    def test_archive_publishes_pinned_file_and_preserves_swapped_stage(self):
+        original = self.path.read_bytes()
+        folder = self.config / snapshots.FOLDER
+        retired = self.root / 'retired'
+        foreign = []
+        real_link = os.link
+        def swap(*args, **kwargs):
+            stage = next(folder.glob('.stage-*'))
+            stage.rename(retired)
+            stage.write_bytes(b'foreign')
+            foreign.append(stage)
+            return real_link(*args, **kwargs)
+        with patch.object(snapshots.os, 'link', side_effect=swap):
+            with self.assertRaises((OSError, ValueError)):
+                self.store.create()
+        self.assertEqual(foreign[0].read_bytes(), b'foreign')
+        self.assertEqual(retired.read_bytes(), original)
+        self.assertEqual([p.read_bytes() for p in folder.glob('snap-*.json')], [original])
+        self.assertEqual(self.path.read_bytes(), original)
+
+    def test_archive_sync_follows_staging_removal(self):
+        folder = self.config / snapshots.FOLDER
+        real_sync = os.fsync
+        seen = []
+        def sync(fd):
+            if folder.exists() and os.path.samestat(os.fstat(fd), folder.stat()):
+                seen.append(sorted(p.name for p in folder.iterdir()))
+            real_sync(fd)
+        with patch.object(snapshots.os, 'fsync', side_effect=sync):
+            name = self.store.create()
+        self.assertEqual(seen, [[name]])
+        self.assertEqual((folder / name).read_bytes(), self.path.read_bytes())
+
+    def test_restore_stage_replacement_before_rename_is_not_published_or_deleted(self):
+        name = self.store.create()
+        self.write(dict(self.original, flavour='Cream'))
+        raw = self.path.read_bytes()
+        preview = self.store.preview(name, ['appearance'])
+        archive = self.store._archive
+        foreign = []
+        def swap(payload):
+            before = archive(payload)
+            stage = next(self.config.glob('.stage-*'))
+            stage.rename(self.root / 'retired')
+            stage.write_bytes(b'foreign')
+            foreign.append(stage)
+            return before
+        with patch.object(self.store, '_archive', side_effect=swap):
+            with self.assertRaises((OSError, ValueError)):
+                self.store.restore(name, ['appearance'], preview['token'])
+        self.assertEqual(self.path.read_bytes(), raw)
+        self.assertEqual(foreign[0].read_bytes(), b'foreign')
+        self.assertEqual(len(self.store.list()), 2)
+
+    def test_restore_late_replacement_reports_failure_and_retains_backup(self):
+        name = self.store.create()
+        self.write(dict(self.original, flavour='Cream'))
+        raw = self.path.read_bytes()
+        preview = self.store.preview(name, ['appearance'])
+        real_sync = os.fsync
+        replaced = []
+        def sync(fd):
+            if os.path.samestat(os.fstat(fd), self.config.stat()) and not replaced:
+                self.path.rename(self.root / 'retired')
+                self.path.write_bytes(b'foreign')
+                replaced.append(True)
+            real_sync(fd)
+        with patch.object(snapshots.os, 'fsync', side_effect=sync):
+            with self.assertRaises((OSError, ValueError)):
+                self.store.restore(name, ['appearance'], preview['token'])
+        self.assertEqual(replaced, [True])
+        self.assertEqual(self.path.read_bytes(), b'foreign')
+        self.assertEqual(json.loads((self.root / 'retired').read_bytes())['flavour'], 'Mint')
+        self.assertIn(raw, [p.read_bytes() for p in (self.config / snapshots.FOLDER).glob('snap-*.json')])
+
+    def test_archive_rejects_replaced_directory_after_sync(self):
+        folder = self.config / snapshots.FOLDER
+        real_sync = os.fsync
+        retired = self.root / 'retired'
+        def sync(fd):
+            if folder.exists() and not retired.exists() and os.path.samestat(os.fstat(fd), folder.stat()):
+                folder.rename(retired)
+                folder.mkdir(mode=0o700)
+                (folder / 'foreign').write_bytes(b'keep')
+            real_sync(fd)
+        with patch.object(snapshots.os, 'fsync', side_effect=sync):
+            with self.assertRaises((OSError, ValueError)):
+                self.store.create()
+        self.assertEqual((folder / 'foreign').read_bytes(), b'keep')
+        self.assertEqual([p.read_bytes() for p in retired.glob('snap-*.json')], [self.path.read_bytes()])
+
+    def test_read_rejects_name_swap_after_descriptor_check(self):
+        original = self.path.read_bytes()
+        real_fstat = os.fstat
+        identity = self.path.stat()
+        checked = []
+        def fstat(fd):
+            info = real_fstat(fd)
+            if os.path.samestat(info, identity):
+                checked.append(True)
+                if len(checked) == 2:
+                    self.path.rename(self.root / 'retired')
+                    self.path.write_bytes(b'foreign')
+            return info
+        with patch.object(snapshots.os, 'fstat', side_effect=fstat):
+            with self.assertRaises((OSError, ValueError)):
+                snapshots._read(self.store.fd, snapshots.SETTINGS)
+        self.assertEqual(self.path.read_bytes(), b'foreign')
+        self.assertEqual((self.root / 'retired').read_bytes(), original)
+
+    def test_restore_refuses_backup_changed_after_archive(self):
+        name = self.store.create()
+        self.write(dict(self.original, flavour='Cream'))
+        raw = self.path.read_bytes()
+        preview = self.store.preview(name, ['appearance'])
+        archive = self.store._archive
+        def change(payload):
+            result = archive(payload)
+            before = next(p for p in (self.config / snapshots.FOLDER).glob('snap-*.json') if p.name != name)
+            before.write_bytes(b'foreign')
+            return result
+        with patch.object(self.store, '_archive', side_effect=change):
+            with self.assertRaises((OSError, ValueError)):
+                self.store.restore(name, ['appearance'], preview['token'])
+        self.assertEqual(self.path.read_bytes(), raw)
+        self.assertIn(b'foreign', [p.read_bytes() for p in (self.config / snapshots.FOLDER).glob('snap-*.json')])
+
+    def test_restore_refuses_backup_directory_changed_after_archive(self):
+        name = self.store.create()
+        self.write(dict(self.original, flavour='Cream'))
+        raw = self.path.read_bytes()
+        preview = self.store.preview(name, ['appearance'])
+        folder = self.config / snapshots.FOLDER
+        retired = self.root / 'retired'
+        archive = self.store._archive
+        def change(payload):
+            result = archive(payload)
+            folder.rename(retired)
+            folder.mkdir(mode=0o700)
+            (folder / 'foreign').write_bytes(b'keep')
+            return result
+        with patch.object(self.store, '_archive', side_effect=change):
+            with self.assertRaises((OSError, ValueError)):
+                self.store.restore(name, ['appearance'], preview['token'])
+        self.assertEqual(self.path.read_bytes(), raw)
+        self.assertIn(raw, [p.read_bytes() for p in retired.glob('snap-*.json')])
+        self.assertEqual((folder / 'foreign').read_bytes(), b'keep')
+
 if __name__ == '__main__':
     unittest.main()
