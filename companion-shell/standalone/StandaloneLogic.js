@@ -826,20 +826,36 @@ function outputMoveChoices(row,workspaces,screens,caps,epoch) {
     if (!row || typeof row.id!=="string" || !row.id || typeof row.appId!=="string" || !row.appId
             || !Number.isInteger(epoch) || epoch<1 || !caps.includes("workspace-list")
             || !caps.includes("window-move-workspace-ref")) return [];
-    const names=screens.map(screen=>screen.name).filter(name=>typeof name==="string" && name);
-    if (new Set(names).size!==names.length) return [];
-    const ids=workspaces.map(ws=>ws.id);
-    if (new Set(ids).size!==ids.length) return [];
-    const source=workspaces.find(ws=>ws.id===row.workspaceRef);
-    if (!source || !names.includes(source.output) || (row.output && row.output!==source.output)) return [];
-    const backend=source.id.startsWith("niri:")?"niri":"hyprland";
-    if (!validWorkspaceRef(source.id,backend)) return [];
-    const active=workspaces.filter(ws=>ws.active===true && names.includes(ws.output));
-    if (new Set(active.map(ws=>ws.output)).size!==active.length) return [];
-    return active.filter(ws=>ws.output!==source.output && validWorkspaceRef(ws.id,backend)
-        && canMoveToWorkspace(row,workspaces,ws.id,caps))
+    const names=new Set();
+    for (const screen of screens) {
+        const name=screen.name;
+        if (typeof name!=="string" || !name) continue;
+        if (names.has(name)) return [];
+        names.add(name);
+    }
+    // Index the topology once. Rechecking both endpoints for each candidate
+    // would repeatedly scan the same (potentially large) workspace list.
+    const ids=new Set(), activeOutputs=new Set(), active=[];
+    let source=null;
+    for (const ws of workspaces) {
+        const id=ws.id;
+        if (ids.has(id)) return [];
+        ids.add(id);
+        if (id===row.workspaceRef) source=ws;
+        if (ws.active===true && names.has(ws.output)) {
+            if (activeOutputs.has(ws.output)) return [];
+            activeOutputs.add(ws.output);
+            active.push(ws);
+        }
+    }
+    if (!source || !names.has(source.output) || (row.output && row.output!==source.output)) return [];
+    const backend=typeof row.workspaceRef==="string" && row.workspaceRef.startsWith("niri:")?"niri":"hyprland";
+    if (!validWorkspaceRef(row.workspaceRef,backend)) return [];
+    // Source and candidates are distinct entries of the same validated list;
+    // the required capabilities were checked above.
+    return active.filter(ws=>ws.output!==source.output && validWorkspaceRef(ws.id,backend))
         .sort((a,b)=>a.output.localeCompare(b.output)).map(ws=>({
-            id:row.id,appId:row.appId,from:source.id,fromOutput:source.output,output:ws.output,
+            id:row.id,appId:row.appId,from:row.workspaceRef,fromOutput:source.output,output:ws.output,
             workspaceRef:ws.id,sessionEpoch:epoch,label:ws.output+" · "+(ws.name || String(ws.index))
         }));
 }
