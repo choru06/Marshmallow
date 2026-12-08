@@ -324,6 +324,40 @@ Item {
             shadow.sceneGraphEnabled = false;
             tryVerify(() => findChild(shadow, "shadowRaster") !== null);
         }
+        function test_shadow_contact_core_redistributes_existing_bands() {
+            const fixture = createTemporaryObject(shadowFixture, root);
+            const shadow = findChild(fixture, "fixtureShadow");
+            shadow.paddingDepth = 1;
+            const size = Qt.size(shadow.width, shadow.height);
+            const padding = shadow.padding;
+            shadow.sceneGraphEnabled = true;
+            tryVerify(() => findChild(shadow,"shadowGeometryLayer-0") !== null);
+            let previousShare = 1;
+            for (const depth of [0.25,0.55,1]) {
+                shadow.depth = depth;
+                let core = 0, total = 0, remaining = 1;
+                for (let i=0; i<9; ++i) {
+                    const band = findChild(shadow,"shadowGeometryLayer-"+i);
+                    const weight = -Math.log(1-band.opacity);
+                    if (i >= 6) core += weight; // indices 6..8 are bands 2..0
+                    total += weight;
+                    remaining *= 1-band.opacity;
+                }
+                const share = core/total;
+                verify(share < previousShare);
+                previousShare = share;
+                fuzzyCompare(1-remaining, shadow.elevationValues(depth).opacity, 0.000001);
+                compare(shadow.padding,padding);
+                compare(Qt.size(shadow.width,shadow.height),size);
+            }
+            shadow.strength = 0;
+            compare(findChild(shadow,"shadowSceneGraph").visible,false);
+            shadow.strength = 1;
+            shadow.sceneGraphEnabled = false;
+            tryVerify(() => findChild(shadow,"shadowRaster") !== null);
+            compare(shadow.padding,padding);
+            compare(Qt.size(shadow.width,shadow.height),size);
+        }
         function test_shadow_bands_fit_fixed_padding_at_every_elevation() {
             const fixture = createTemporaryObject(shadowFixture, root);
             const shadow = findChild(fixture, "fixtureShadow");

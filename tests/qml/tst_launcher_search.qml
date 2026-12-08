@@ -1249,6 +1249,19 @@ Item {
             calls[0][2]();
             compare(retried.join(), "firefox:");
         }
+        function test_empty_search_mascot_tracks_results_without_launching() {
+            search.text = "zzqqxx";
+            const mascot = findChild(launcher, "launcherEmptyMascot");
+            verify(mascot !== null);
+            tryCompare(launcher, "noResults", true);
+            compare(mascot.mood, "curious");
+            verify(mascot.presentationActive);
+            verify(!mascot.celebrating);
+            search.text = "firefox";
+            tryCompare(launcher, "noResults", false);
+            compare(mascot.presentationActive, false);
+            compare(model.page, "apps");
+        }
         function test_no_results_offers_recovery() {
             search.text = "zzqqxx";
             const actions = findChild(launcher, "noResultsActions");

@@ -1,0 +1,46 @@
+// SPDX-License-Identifier: MIT
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const test = require("node:test");
+const vm = require("node:vm");
+const candy = vm.createContext({});
+vm.runInContext(fs.readFileSync(path.join(__dirname, "../companion-shell/DockCandy.js"), "utf8")
+    .replace(/^\.pragma library\s*$/m, ""), candy);
+const plain = value => JSON.parse(JSON.stringify(value));
+
+test("dock markers distinguish launch, foreground and multiple windows without color", () => {
+    for (const [count, front, pending, width, multi, outline, opacity] of [
+        [0,false,false,4,false,false,0], [0,true,true,8,false,true,1],
+        [1,false,false,14,false,false,1], [1,true,true,22,false,false,1],
+        [2,false,false,6,true,false,1], [2,true,false,16,true,false,1],
+        [99,true,true,16,true,false,1]]) {
+        assert.deepEqual(plain(candy.marker(count,front,pending)), {width,multi,outline,opacity});
+    }
+});
+
+test("hover rise and scale stay inside compact and wide resting icon slots", () => {
+    for (const size of [44, 46, 48, 56, 64, 80]) {
+        for (const presence of [0, 0.1, 0.5, 1, 1.5, -1]) {
+            const p = candy.hoverPose(presence,size,size,44);
+            assert.ok(p.lift >= 0 && p.lift <= 3);
+            assert.ok(p.scale >= 1 && p.scale <= 1.06);
+            assert.ok(p.lift + 22 * p.scale <= size / 2 + 1e-9);
+            if (presence <= 0 || size === 44) assert.deepEqual(plain(p), {lift:0,scale:1});
+        }
+    }
+    assert.deepEqual(plain(candy.hoverPose(1,0,48,44)), {lift:0,scale:1});
+    assert.deepEqual(plain(candy.hoverPose(NaN,48,48,44)), {lift:0,scale:1});
+    assert.ok(candy.hoverPose(1,56,56,44).lift > candy.hoverPose(1,48,48,44).lift);
+});
+
+test("multi-window marker group stays centered with a four pixel gap", () => {
+    for (const width of [6, 8, 14, 16, 22]) {
+        const left = candy.primaryOffset(true);
+        const right = candy.secondaryOffset(width);
+        assert.equal(right - 3 - (left + width / 2), 4);
+        assert.equal(left - width / 2 + right + 3, 0);
+        assert.ok(right + 3 <= 24);
+    }
+    assert.equal(candy.primaryOffset(false),0);
+});
