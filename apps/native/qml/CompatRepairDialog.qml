@@ -28,6 +28,7 @@ MallowConfirmDialog {
             targetField.text = info.current.target || ""
             prefixField.text = info.current.prefix || ""
             sysrootField.text = info.current.sysroot || ""
+            profileFields.reset(info.current.profile || null)
         }
     }
     function statusLabel(status) {
@@ -37,9 +38,11 @@ MallowConfirmDialog {
         return qsTr("해당 없음")
     }
     function routeText(route) {
-        return qsTr("엔진: %1\n대상: %2\nWine 환경: %3\n게스트 sysroot: %4")
+        const p = route.profile || ({})
+        return qsTr("엔진: %1\n대상: %2\nWine 환경: %3\n게스트 sysroot: %4\n실행 인수: %5\n작업 폴더: %6\nPython 가상환경: %7")
             .arg(route.engine || "—").arg(route.target || "—")
             .arg(route.prefix || "—").arg(route.sysroot || "—")
+            .arg(JSON.stringify(p.args || [])).arg(p.cwd || "—").arg(p.venv || "—")
     }
     contentItem: ScrollView {
         id: scroll
@@ -72,7 +75,8 @@ MallowConfirmDialog {
                 text: dialog.info.checks ? qsTr("등록 대상: %1 · Wine 환경: %2 · 게스트 sysroot: %3")
                     .arg(dialog.statusLabel(dialog.info.checks.target))
                     .arg(dialog.statusLabel(dialog.info.checks.prefix))
-                    .arg(dialog.statusLabel(dialog.info.checks.sysroot)) : ""
+                    .arg(dialog.statusLabel(dialog.info.checks.sysroot))
+                    + (dialog.info.checks.profile ? qsTr(" · 실행 설정: %1").arg(dialog.statusLabel(dialog.info.checks.profile)) : "") : ""
                 wrapMode: Text.Wrap
             }
             MallowLabel {
@@ -125,6 +129,23 @@ MallowConfirmDialog {
                 placeholderText: qsTr("게스트 sysroot 절대 경로 (선택)")
                 Accessible.name: placeholderText
             }
+            CompatLaunchProfileFields {
+                id: profileFields
+                theme: dialog.theme
+                Layout.fillWidth: true
+                supported: !!dialog.selected && dialog.selected.supports_profile
+                python: !!dialog.selected && dialog.selected.id === "python"
+                visible: !!dialog.info.id && !dialog.reviewing && supported
+                enabled: !dialog.host.busy && !dialog.host.running
+            }
+            MallowLabel {
+                theme: dialog.theme
+                Layout.fillWidth: true
+                visible: !!dialog.info.id && !dialog.reviewing && !!dialog.info.current.profile
+                    && !!dialog.selected && !dialog.selected.supports_profile
+                text: qsTr("선택한 엔진은 사용자 실행 설정을 지원하지 않아 새 등록에서 제거됩니다.")
+                wrapMode: Text.Wrap
+            }
             MallowButton {
                 objectName: "compatRepairPreview"
                 theme: dialog.theme
@@ -133,9 +154,11 @@ MallowConfirmDialog {
                 enabled: !dialog.host.busy && !dialog.host.running && !!dialog.selected
                     && targetField.text.length > 0 && (!dialog.selected.prefix || prefixField.text.length > 0)
                     && !targetField.inputMethodComposing && !prefixField.inputMethodComposing && !sysrootField.inputMethodComposing
+                    && profileFields.valid
                 text: qsTr("변경 계획 확인")
                 onClicked: dialog.host.previewRepair(dialog.info.id, dialog.selected.id, targetField.text,
-                    dialog.selected.prefix ? prefixField.text : "", dialog.selected.supports_sysroot ? sysrootField.text : "")
+                    dialog.selected.prefix ? prefixField.text : "", dialog.selected.supports_sysroot ? sysrootField.text : "",
+                    profileFields.profileJson)
             }
             MallowLabel {
                 theme: dialog.theme

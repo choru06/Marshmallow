@@ -292,6 +292,7 @@ MallowWindow {
             && engineBox.currentIndex >= 0 && (!needsPrefix || prefixField.text.length > 0)
             && !nameField.inputMethodComposing && !targetField.inputMethodComposing
             && !prefixField.inputMethodComposing && !sysrootField.inputMethodComposing && !root.host.busy
+            && profileFields.valid
         readonly property var engine: engineBox.currentIndex >= 0
             ? root.host.engines[engineBox.currentIndex] : null
         readonly property bool needsPrefix: !!engine && engine.prefix
@@ -301,13 +302,14 @@ MallowWindow {
             targetField.text = ""
             prefixField.text = ""
             sysrootField.text = ""
+            profileFields.reset(null)
             engineBox.currentIndex = -1
         }
         onAccepted: {
             if (engine)
                 root.host.registerApp(nameField.text, engine.id, targetField.text,
                                       needsPrefix ? prefixField.text : "",
-                                      supportsSysroot ? sysrootField.text : "")
+                                      supportsSysroot ? sysrootField.text : "", profileFields.profileJson)
         }
         contentItem: ScrollView {
             id: addScroll
@@ -372,6 +374,15 @@ MallowWindow {
                     Accessible.name: placeholderText
                     maximumLength: 4096
                 }
+                CompatLaunchProfileFields {
+                    id: profileFields
+                    theme: root.theme
+                    Layout.fillWidth: true
+                    supported: !!addDialog.engine && addDialog.engine.supports_profile
+                    python: !!addDialog.engine && addDialog.engine.id === "python"
+                    enabled: !root.host.busy
+                    visible: supported
+                }
             }
         }
     }
@@ -402,12 +413,23 @@ MallowWindow {
                     theme: root.theme
                     Layout.fillWidth: true
                     text: (root.host.plan.argv || []).map(arg => JSON.stringify(arg)).join("\n")
+                    textFormat: Text.PlainText
                     wrapMode: Text.WrapAnywhere
                 }
                 MallowLabel {
                     theme: root.theme
                     Layout.fillWidth: true
                     text: JSON.stringify(root.host.plan.environment || ({}), null, 2)
+                    textFormat: Text.PlainText
+                    wrapMode: Text.WrapAnywhere
+                }
+                MallowLabel {
+                    theme: root.theme
+                    Layout.fillWidth: true
+                    visible: !!root.host.plan.cwd || !!root.host.plan.python_venv
+                    text: qsTr("작업 폴더: %1\nPython 가상환경: %2").arg(root.host.plan.cwd || qsTr("기본"))
+                        .arg(root.host.plan.python_venv || qsTr("기본"))
+                    textFormat: Text.PlainText
                     wrapMode: Text.WrapAnywhere
                 }
                 MallowLabel {

@@ -8,6 +8,7 @@ from PySide6.QtGui import QGuiApplication
 from apps.compat.catalog import Catalog
 from apps.compat.components import ComponentManager
 from apps.compat.experience import History
+from apps.compat.launch_profile import LaunchProfile, parse_profile_json
 from apps.compat.core import CompatError
 from apps.compat.setup import setup_report, prefix_commands, install_plan, runtime_version
 from apps.compat.runtime_manager import build_install_plan, package_version
@@ -496,13 +497,15 @@ class CompatHost(AppHost):
         return self._submit("repair-info", self._store.repair_info, app_id)
 
     @Slot(str, str, str, str, str, result=bool)
-    def previewRepair(self, app_id, engine, target, prefix, sysroot):
+    @Slot(str, str, str, str, str, str, result=bool)
+    def previewRepair(self, app_id, engine, target, prefix, sysroot, profile_json=None):
         if (self._closed or self.busy or self.running or self._repair_id != app_id
                 or self._repair_info.get("id") != app_id or not self._known(app_id)):
             return False
         self._repair_plan = {}
         def review():
-            return self._store.preview_repair(app_id, engine, target, prefix or None, sysroot=sysroot or None)
+            return self._store.preview_repair(app_id, engine, target, prefix or None, sysroot=sysroot or None,
+                                              profile=parse_profile_json(profile_json))
         return self._submit("repair-plan", review)
 
     @Slot()
@@ -522,7 +525,8 @@ class CompatHost(AppHost):
         def save():
             new = review["proposed"]
             result = self._store.apply_repair(app_id, new["engine"], new["target"], new["prefix"],
-                                              sysroot=new["sysroot"], digest=review["digest"])
+                                              sysroot=new["sysroot"], digest=review["digest"],
+                                              profile=new.get("profile") or LaunchProfile().public())
             try:
                 listing = self._store.list()
             except (OSError, ValueError, RuntimeError):
@@ -580,14 +584,15 @@ class CompatHost(AppHost):
         return self._submit("discovered", self._register_discovered,
                             self._discovery["source"], engine, target)
 
-    def _register(self, name, engine, target, prefix, sysroot=""):
-        add_app(self._store, name, engine, target, prefix, sysroot)
+    def _register(self, name, engine, target, prefix, sysroot="", profile_json=None):
+        add_app(self._store, name, engine, target, prefix, sysroot, parse_profile_json(profile_json))
         return self._store.list()
 
     @Slot(str, str, str, str, result=bool)
     @Slot(str, str, str, str, str, result=bool)
-    def registerApp(self, name, engine, target, prefix, sysroot=""):
-        return self._submit("register", self._register, name, engine, target, prefix, sysroot)
+    @Slot(str, str, str, str, str, str, result=bool)
+    def registerApp(self, name, engine, target, prefix, sysroot="", profile_json=None):
+        return self._submit("register", self._register, name, engine, target, prefix, sysroot, profile_json)
 
     def _unregister(self, app_id):
         self._store.remove(app_id)

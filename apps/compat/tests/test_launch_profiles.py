@@ -9,7 +9,7 @@ from unittest.mock import patch
 from apps.compat.catalog import Catalog
 from apps.compat.core import CompatError, make_plan, execute, validate_plan_identity
 from apps.compat.experience import plan_digest
-from apps.compat.launch_profile import LaunchProfile, profiled_plan
+from apps.compat.launch_profile import LaunchProfile, profiled_plan, parse_profile_json
 
 
 class LaunchProfileTests(unittest.TestCase):
@@ -162,6 +162,13 @@ class LaunchProfileTests(unittest.TestCase):
         self.assertEqual(plan.public()['argv'][-2:], [str(target), '--flag'])
         self.assertEqual(plan.cwd, str(self.cwd))
         validate_plan_identity(plan)
+
+    def test_json_decoder_and_explicit_reset(self):
+        self.assertIsNone(parse_profile_json(None))
+        self.assertEqual(parse_profile_json('{"args":[],"cwd":null,"venv":null}'), self.profile())
+        for bad in ('null', '[]', '{', '{"args":[],"args":[],"cwd":null,"venv":null}', ' ' * 32769):
+            with self.subTest(bad=bad[:30]), self.assertRaises(CompatError):
+                parse_profile_json(bad)
 
     def test_legacy_digest_unchanged(self):
         from dataclasses import asdict

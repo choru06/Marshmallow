@@ -43,6 +43,25 @@ class LaunchProfile:
         return {'args': list(self.args), 'cwd': self.cwd, 'venv': self.venv}
 
 
+def parse_profile_json(raw):
+    if raw is None:
+        return None
+    if not isinstance(raw, str) or len(raw) > 32768:
+        raise CompatError('실행 설정 JSON 크기를 확인해 주세요.')
+    def unique(pairs):
+        value = {}
+        for key, item in pairs:
+            if key in value:
+                raise CompatError('실행 설정에 중복 항목이 있습니다.')
+            value[key] = item
+        return value
+    try:
+        value = json.loads(raw, object_pairs_hook=unique)
+    except (ValueError, RecursionError) as exc:
+        raise CompatError('실행 설정 JSON 형식을 확인해 주세요.') from exc
+    return LaunchProfile.parse(value).public()
+
+
 def directory(value):
     if not absolute(value) or value is None:
         raise CompatError('기존 디렉터리 절대 경로를 선택해 주세요.')

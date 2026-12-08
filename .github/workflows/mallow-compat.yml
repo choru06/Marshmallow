@@ -34,6 +34,8 @@ jobs:
           XDG_DATA_HOME="$profile/data" python3 -B -m apps.compat catalog audit
           python3 -B -m apps.compat catalog repair-plan --help
           python3 -B -m apps.compat catalog repair-apply --help
+          python3 -B -m apps.compat catalog add --help
+          python3 -B -m apps.compat plan --help
           python3 -B -m apps.compat catalog history --help
           python3 -B -m apps.compat catalog rate --help
           python3 -B -m apps.compat components plan --help
@@ -116,3 +118,24 @@ jobs:
           python3 -B -m apps.compat catalog run "$app_id"
           python3 -B -m apps.compat catalog history "$app_id" > "$temp/history.json"
           python3 -c 'import json,sys; rows=json.load(open(sys.argv[1]))["runs"]; assert len(rows)==3 and rows[0]["current_plan"] and not rows[1]["current_plan"] and not rows[2]["current_plan"]' "$temp/history.json"
+
+  real-python-profile:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Real venv, literal argv and cwd through catalog CLI
+        run: |
+          root=$(mktemp -d)
+          trap 'rm -rf -- "$root"' EXIT
+          python3 -m venv --without-pip "$root/venv"
+          mkdir "$root/work"
+          printf 'import os,sys,json\nopen("output.json","w").write(json.dumps([sys.prefix,sys.argv[1:],os.getcwd()]))\n' > "$root/tool.py"
+          profile=$(python3 -c 'import json,sys; print(json.dumps({"args":["한글 path","$(literal)",""],"cwd":sys.argv[1]+"/work","venv":sys.argv[1]+"/venv"}))' "$root")
+          export XDG_DATA_HOME="$root/data"
+          python3 -B -m apps.compat catalog add Tool python "$root/tool.py" --profile-json "$profile" > "$root/id.json"
+          id=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["id"])' "$root/id.json")
+          python3 -B -m apps.compat catalog run "$id"
+          python3 -c 'import json,sys; root=sys.argv[1]; assert json.load(open(root+"/work/output.json")) == [root+"/venv", ["한글 path","$(literal)",""],root+"/work"]' "$root"

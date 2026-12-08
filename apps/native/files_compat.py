@@ -101,7 +101,8 @@ def run_approved(payload, lookup=shutil.which):
         if (not isinstance(request["path"], str) or not isinstance(expected, list)
                 or len(expected) != 5 or any(type(value) is not int for value in expected)
                 or not isinstance(approved, dict)
-                or set(approved) != {"engine", "operation", "argv", "environment", "identities", "wine_engine_dir"}
+                or set(approved) != {"engine", "operation", "argv", "environment", "identities", "wine_engine_dir",
+                                     "arguments", "cwd", "python_venv"}
                 or not isinstance(approved["engine"], str)):
             raise ValueError("invalid snapshot")
         environment = dict(approved["environment"])

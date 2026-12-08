@@ -9,6 +9,7 @@ from .core import CompatError, RUNTIMES, execute, make_plan, probe, routes
 from .resources import assess_budget, read_host_memory
 from .inspect import inspect_file
 from .catalog import Catalog, ENGINES
+from .launch_profile import parse_profile_json, profiled_plan
 from .experience import History, VERDICTS, recorded_execute
 from .inventory import android_inventory, flatpak_inventory, waydroid_status
 from .prefixes import PrefixManager
@@ -138,6 +139,7 @@ def main(argv=None):
         repair.add_argument("target")
         repair.add_argument("--prefix")
         repair.add_argument("--sysroot")
+        repair.add_argument("--profile-json", help="explicit args/cwd/venv JSON; omit to preserve")
         if action == "repair-apply":
             repair.add_argument("--digest", required=True)
     catalog_sub.add_parser("diagnose", help="read-only registered app preparation and dependencies").add_argument("app_id")
@@ -153,6 +155,7 @@ def main(argv=None):
     add.add_argument("target")
     add.add_argument("--prefix")
     add.add_argument("--sysroot", help="existing QEMU guest interpreter prefix")
+    add.add_argument("--profile-json", help="explicit args/cwd/venv JSON")
     catalog_sub.add_parser("recipe", help="show saved Wine recipe and revision").add_argument("app_id")
     configure = catalog_sub.add_parser("configure", help="replace a Wine recipe explicitly")
     configure.add_argument("app_id")
@@ -169,6 +172,7 @@ def main(argv=None):
         cmd.add_argument("target")
         cmd.add_argument("--prefix", help="existing user-owned Wine prefix")
         cmd.add_argument("--sysroot", help="existing QEMU guest interpreter prefix")
+        cmd.add_argument("--profile-json", help="explicit args/cwd/venv JSON")
     args = parser.parse_args(argv)
     if args.action in FEATURES:
         parser.error("optional command must be the first argument")
@@ -290,12 +294,16 @@ def main(argv=None):
             elif action in ("repair-plan", "repair-apply"):
                 repair = store.preview_repair if action == "repair-plan" else store.apply_repair
                 options = {"sysroot": args.sysroot}
+                if args.profile_json is not None:
+                    options["profile"] = parse_profile_json(args.profile_json)
                 if action == "repair-apply":
                     options["digest"] = args.digest
                 result = repair(args.app_id, args.engine, args.target, args.prefix, **options)
             elif action == "add":
-                result = store.add(args.name, args.engine, args.target, args.prefix,
-                                   **({"sysroot": args.sysroot} if args.sysroot is not None else {}))
+                options = {"sysroot": args.sysroot} if args.sysroot is not None else {}
+                if args.profile_json is not None:
+                    options["profile"] = parse_profile_json(args.profile_json)
+                result = store.add(args.name, args.engine, args.target, args.prefix, **options)
             elif action == "remove":
                 result = store.remove(args.app_id)
             elif action == "diagnose":
@@ -320,8 +328,8 @@ def main(argv=None):
                 result = plan.public()
             print(json.dumps(result, ensure_ascii=False, indent=2))
             return 0
-        plan = make_plan(args.engine, args.target, args.prefix,
-                         **({"sysroot": args.sysroot} if args.sysroot is not None else {}))
+        plan = profiled_plan(make_plan, args.engine, args.target, args.prefix,
+                             sysroot=args.sysroot, profile=parse_profile_json(args.profile_json))
         if args.action == "plan":
             print(json.dumps(plan.public(), ensure_ascii=False, indent=2))
             return 0

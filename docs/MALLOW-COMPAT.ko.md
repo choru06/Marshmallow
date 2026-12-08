@@ -410,3 +410,17 @@ QEMU 명령이 설치되지 않은 경우에도 `python3 -B -m apps.compat runti
 프로그램이 업데이트되거나 이동하거나 Wine prefix/QEMU sysroot가 교체되면 기존 승인과 실행 계획은 계속 거절된다. **등록 복구 / 실행 경로 변경**에서 기존 등록을 삭제하지 않고 새 파일, 기존 prefix 또는 sysroot, 명시적 엔진을 선택할 수 있다. 미리보기는 읽기 전용이며 전체 새 실행 계획과 이전 레코드 및 식별 정보에 묶인 SHA-256 digest를 생성한다. 적용은 일반 사용자로만 허용하며 기존 디렉터리 쓰기 잠금에서 계획을 다시 작성·비교하고 최신 파일/환경/등록을 검증한다. 앱 ID·이름·메뉴 런처·이력을 보존하며 변경하지 않은 등록은 다시 쓰지 않는다. Wine→Wine 전환에서는 레시피 보존과 새 revision, Wine→다른 엔진 전환에서는 Wine 레시피 제거를 명시한다. 실제 프로그램, Wine 환경, sysroot 및 데이터는 이동/삭제/설치하지 않으며 실행하지 않는다. 변경 이후에는 별도의 새로운 실행 승인이 필요하다.
 
 등록 파일은 Linux O_PATH로 일반 파일 inode를 먼저 고정하고 소유권·권한·링크 수·크기를 확인하며, 읽기 전후와 현재 이름의 stamp를 비교한다. 등록 디렉터리 교체 및 오래된 파일 관찰을 거부한다. 저장은 기존 0600 임시 파일 fsync와 atomic replace를 사용한다. 외부 동일 UID 작성자에 대한 보안 경계 또는 완전한 스냅샷은 아니다. 복구 적용 직후 fsync 실패는 변경 여부를 다시 조회하도록 안내한다. 전체 카탈로그 audit는 파일시스템 메타데이터만 확인하며 손상 레코드는 자동 삭제하지 않는다.
+
+## 앱별 실행 인수, 작업 폴더 및 Python 가상환경
+
+앱 등록과 등록 복구 화면에서 선택형 실행 프로필을 구성할 수 있다. CLI의 plan/run/catalog add/repair-plan/repair-apply에서도 `--profile-json`으로 같은 구조를 전달한다.
+
+    python3 -B -m apps.compat plan python /absolute/tool.py --profile-json '{"args":["--project","my file"],"cwd":"/absolute/work","venv":"/absolute/venv"}'
+
+    python3 -B -m apps.compat catalog add Tool python /absolute/tool.py --profile-json '{"args":[],"cwd":"/absolute/work","venv":"/absolute/venv"}'
+
+native-elf, Wine(EXE 실행), Java, .NET, Mono, Python, Node, Ruby, Perl, Lua, Tcl, R 및 QEMU user-mode에서 명시적 앱 실행 인수와 작업 폴더를 지원한다. 설치 작업과 auto, 나머지 어댑터에는 비기본 프로필을 적용하지 않는다. 인수는 최대 32개(개별 2048자, 합계 UTF-8 8192바이트) 문자열로 전달하고 제어/형식 문자와 NUL을 거절한다. 셸 파싱·환경 변수 확장·명령 치환을 하지 않는다. 앱 자체의 인수 해석 및 파일 접근은 별도이며 보안 격리가 아니다. 비밀번호/토큰은 등록에 저장하거나 인수에 전달하지 않는다.
+
+Python에서는 기존 venv의 비공유 root/bin 및 pyvenv.cfg, bin/python 실행 파일 식별 정보를 확인하고 원래 bin/python 경로로 -E -s 옵션을 붙여 실행한다. 일반 venv의 시스템 Python 심볼릭 링크를 지원하며 활성화 스크립트, pip, 설치, 인터넷 조회, 임의 환경 변수 설정은 실행하지 않는다. PATH/VIRTUAL_ENV를 활성화 상태로 변경하지 않으며 venv 내부의 패키지 설치 여부, 전체 트리 무결성, 신뢰성과 실제 호환성은 미검증이다. 문서: https://docs.python.org/3/library/venv.html .
+
+기존 V1/V2/V3 등록은 유지하고 비기본 프로필만 V4로 저장한다. 등록 복구 계획은 기존/새 프로필과 해당 디렉터리·인터프리터 식별 정보를 포함한다. 같은 엔진 복구에서 생략한 프로필은 유지, 엔진 변경 시 비기본 기존 프로필은 명시적인 재검토를 요구한다. 빈 프로필 `{"args":[],"cwd":null,"venv":null}`로 초기화한다. 프로필 변경은 기존 실행 승인을 무효화하며 ID·메뉴·이력·Wine 레시피(Wine→Wine)는 유지한다. 작업 폴더 또는 venv 식별 정보가 바뀌면 새 복구 검토가 필요하다. 동일한 기본 설정 실행 이력의 기존 digest는 유지한다.
