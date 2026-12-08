@@ -8,6 +8,8 @@ from pathlib import Path
 from .files_preview import file_identity, read_exact
 from .files_blend_compressed import validate_compressed_blend
 
+# Opening a document also rejects DEL/C1 controls, unlike text preview.
+UNSAFE_TEXT = re.compile(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]')
 PREFIX_LIMIT = 4096
 TEXT_SUFFIXES = frozenset({'.txt', '.md', '.markdown', '.csv', '.log', '.obj'})
 ZIP_SUFFIXES = frozenset({'.docx', '.xlsx', '.pptx', '.odt', '.ods', '.odp'})
@@ -38,7 +40,7 @@ def supported_prefix(suffix, data, truncated):
             text = codecs.getincrementaldecoder('utf-8-sig')().decode(data, final=not truncated)
         except UnicodeError:
             return False
-        if any(ord(c) < 32 and c not in '\t\r\n' or 127 <= ord(c) <= 159 for c in text):
+        if UNSAFE_TEXT.search(text):
             return False
         folded = text.lstrip().casefold()
         return (not folded.startswith(('#!', '<html', '<!doctype html', '<?xml', '<svg'))
