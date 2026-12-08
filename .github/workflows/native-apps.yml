@@ -4,6 +4,7 @@ name: Native apps / MallowKit
     paths:
       - 'apps/native/**'
       - 'tests/test_native_installed.py'
+      - 'tests/render_mallowkit_touch.py'
       - 'touch_session.py'
       - 'tests/test_note_editor.js'
       - 'tests/test_file_viewport.js'
@@ -23,6 +24,7 @@ name: Native apps / MallowKit
     paths:
       - 'apps/native/**'
       - 'tests/test_native_installed.py'
+      - 'tests/render_mallowkit_touch.py'
       - 'touch_session.py'
       - 'tests/test_note_editor.js'
       - 'tests/test_file_viewport.js'
@@ -96,3 +98,55 @@ jobs:
           QT_QUICK_BACKEND: software
         run: |
           "$RUNNER_TEMP/mallowkit-qt/bin/python" -B tests/test_native_installed.py
+
+  tactile-evidence:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Scope capture to shared tactile controls
+        id: scope
+        shell: bash
+        run: |
+          set -euo pipefail
+          git rev-parse --verify HEAD^2
+          if git diff --quiet HEAD^1 HEAD -- apps/native/qml/Marshmallow/Kit tests/render_mallowkit_touch.py; then
+            echo capture=false >> "$GITHUB_OUTPUT"
+          else
+            echo capture=true >> "$GITHUB_OUTPUT"
+          fi
+      - name: Prepare Qt evidence runtime
+        if: steps.scope.outputs.capture == 'true'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libgl1 libegl1 ffmpeg
+          python3 -m venv "$RUNNER_TEMP/mallow-evidence-qt"
+          "$RUNNER_TEMP/mallow-evidence-qt/bin/python" -m pip install --disable-pip-version-check PySide6-Essentials==6.12.1
+      - name: Record same Gallery on base and proposed merge
+        if: steps.scope.outputs.capture == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          base="$RUNNER_TEMP/mallow-evidence-base"
+          output="$RUNNER_TEMP/mallow-evidence"
+          python="$RUNNER_TEMP/mallow-evidence-qt/bin/python"
+          git worktree add --detach "$base" HEAD^1
+          trap 'git worktree remove --force "$base"' EXIT
+          for theme in light dark; do
+            args=()
+            if [[ "$theme" == dark ]]; then args+=(--dark); fi
+            "$python" -B tests/render_mallowkit_touch.py --repo "$base" --output "$output/before-$theme" "${args[@]}"
+            "$python" -B tests/render_mallowkit_touch.py --repo . --output "$output/after-$theme" "${args[@]}"
+          done
+      - name: Upload real screenshots, recordings and timing reports
+        if: always() && steps.scope.outputs.capture == 'true'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: mallowkit-tactile-evidence
+          path: ${{ runner.temp }}/mallow-evidence/
+          if-no-files-found: warn
+          retention-days: 14
