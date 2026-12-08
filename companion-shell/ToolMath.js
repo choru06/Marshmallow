@@ -462,19 +462,52 @@ function suggestContrast(front, back, opacityText) {
 
  // Transfer planning uses the same SI/IEC scales as the converter. Efficiency
  // is the usable fraction of nominal speed, not a measured connection.
+// Keep the common path in ordinary arithmetic. When products become
+// subnormal, normalize each positive factor before combining its exponent;
+// an intermediate zero must not turn a representable ratio into infinity.
+function transferRatio(numerator, denominator) {
+    const top = numerator.reduce((a,b) => a*b, 1);
+    const bottom = denominator.reduce((a,b) => a*b, 1);
+    const minNormal = Math.pow(2,-1022);
+    if (Number.isFinite(top) && Number.isFinite(bottom) && top >= minNormal && bottom >= minNormal)
+        return top / bottom;
+    let mantissa = 1, exponent = 0;
+    for (const [factors, sign] of [[numerator,1],[denominator,-1]]) {
+        for (const value of factors) {
+            const power = Math.floor(Math.log2(value));
+            const fraction = value / Math.pow(2,power);
+            mantissa = sign > 0 ? mantissa * fraction : mantissa / fraction;
+            exponent += sign * power;
+        }
+    }
+    const shift = Math.floor(Math.log2(mantissa));
+    mantissa /= Math.pow(2,shift);
+    exponent += shift;
+    if (exponent < -1075) return 0;
+    if (exponent === -1075) return (mantissa / 2) * Number.MIN_VALUE;
+    return mantissa * Math.pow(2,exponent);
+}
+// Estimates are conservative to the next whole second, except when binary
+// arithmetic leaves only a few ULPs of noise above an exact integer.
+function transferWholeSeconds(seconds) {
+    const nearest = Math.round(seconds);
+    return nearest >= 1 && Math.abs(seconds-nearest) <= 4 * Number.EPSILON * nearest
+        ? nearest : Math.ceil(seconds);
+}
+
 function transferPlan(sizeText, sizeUnit, speedText, speedUnit, efficiencyText, mode, durationText, durationUnit) {
     const scale = (category, unit) => categories.find(c => c.id === category).units.find(u => u.id === unit)?.scale;
     const size = number(sizeText), sizeScale = scale("data",sizeUnit), efficiency = number(efficiencyText);
     if (!(size > 0) || !sizeScale) return failure("전송할 용량과 단위를 확인하세요.");
     if (!(efficiency > 0 && efficiency <= 100)) return failure("유효 전송률은 0% 초과, 100% 이하입니다.");
-    const bytes = size * sizeScale, fraction = efficiency / 100;
+    const numerator = [size, sizeScale, 100];
     if (mode === "time") {
         const speed = number(speedText), speedScale = scale("data-rate",speedUnit);
         if (!(speed > 0) || !speedScale) return failure("전송 속도와 단위를 확인하세요.");
-        const seconds = bytes / (speed * speedScale * fraction);
+        const seconds = transferRatio(numerator,[speed,speedScale,efficiency]);
         if (!(seconds > 0) || !Number.isFinite(seconds) || seconds > Number.MAX_SAFE_INTEGER)
             return failure("예상 시간이 계산 범위를 벗어났습니다.");
-        let rest = Math.ceil(seconds);
+        let rest = transferWholeSeconds(seconds);
         const days = Math.floor(rest / 86400); rest %= 86400;
         const hours = Math.floor(rest / 3600); rest %= 3600;
         const minutes = Math.floor(rest / 60); rest %= 60;
@@ -485,7 +518,7 @@ function transferPlan(sizeText, sizeUnit, speedText, speedUnit, efficiencyText, 
     if (mode === "rate") {
         const duration = number(durationText), durationScale = scale("duration",durationUnit);
         if (!(duration > 0) || !durationScale) return failure("목표 시간과 단위를 확인하세요.");
-        const megabits = bytes / (duration * durationScale) / fraction / 125000;
+        const megabits = transferRatio(numerator,[duration,durationScale,efficiency,125000]);
         if (!(megabits > 0) || !Number.isFinite(megabits) || megabits > Number.MAX_SAFE_INTEGER)
             return failure("필요 속도가 계산 범위를 벗어났습니다.");
         return {ok:true,megabits:megabits,unit:"Mbps",text:format(megabits)+" Mbps",
