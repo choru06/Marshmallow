@@ -16,3 +16,6 @@
 
 ## 증거 수집
 `tests/render_sugar_detents.py`는 동일한 fixture로 main/PR을 각각 실제 Qt에서 렌더한다. 시트의 press/drag/release는 생산 recognizer의 tracking/releaseCandidate/dismissals를 확인하며, 타이머의 실제 경과 0/50/100%와 테마 선택 및 즐겨찾기 독립성은 실제 QML 장면의 PNG로 남긴다. 별도 패스에서 QTest 입력→tracking 읽기와 frameSwapped 간격 분포, grip MP4를 수집한다. `.github/workflows/sugar-detents-evidence.yml`의 artifact를 확인하기 전에는 통과를 단정하지 않는다. 이전 #1218 artifact에서 light p95 20.4032→20.3387ms/dark 20.3765→20.3604ms였으며, 이번 변경의 측정값은 아니다.
+
+## 2026-12-09 CI 후속
+전용 evidence 성공 (run 48170538097, artifact 16223737915). 실제 Qt 6.12.1 software/offscreen frameSwapped P95 light 20.3537→20.3541ms, dark 20.3754→20.4086ms. press dispatch→tracking readback P95 light 0.6145→0.6192ms, dark 0.5388→0.6575ms. 12회 입력/모드, 144 간격/모드 모두 complete. 작은 표본 및 합성 환경이며 실기기 input-to-photon 또는 GPU 시간은 아니다. Native package checks 성공. runtime qml-state에서 기존 monitor fixture의 activateApp 3인자 호출 4건 실패. 독립 #1238의 후속 테스트 수정(c0fc1e2c2d85d0ea242c15a6dd5c805c545008d8)을 동일 파일로 반영하여 4인자 API/출력 존재 검증을 맞춘다. #1238과 동일한 CI 수정의 중복 통합에 주의. 최신 CI 결과는 아직 미확인.

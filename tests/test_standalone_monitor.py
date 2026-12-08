@@ -33,7 +33,7 @@ class MonitorTests(unittest.TestCase):
         io = root / "Quickshell/Io"
         io.mkdir(parents=True)
         (root / "Quickshell/qmldir").write_text("module Quickshell\nsingleton Quickshell 1.0 Quickshell.qml\n")
-        (root / "Quickshell/Quickshell.qml").write_text('pragma Singleton\nimport QtQml\nQtObject { property var screens: []; function env(key) { return key === "MARSHMALLOW_COMPOSITOR" ? "hyprland" : ""; } }\n')
+        (root / "Quickshell/Quickshell.qml").write_text('pragma Singleton\nimport QtQml\nQtObject { property var screens: [{name:"DP-1",x:0,y:0,width:1920,height:1080}]; function env(key) { return key === "MARSHMALLOW_COMPOSITOR" ? "hyprland" : ""; } }\n')
         (io / "qmldir").write_text("module Quickshell.Io\nProcess 1.0 Process.qml\nSplitParser 1.0 SplitParser.qml\n")
         (io / "SplitParser.qml").write_text("import QtQml\nQtObject { signal read(string line) }\n")
         (io / "Process.qml").write_text("""import QtQml
@@ -88,6 +88,13 @@ QtObject {
         self.accept({"version":1,"kind":"action","backend":"hyprland","sessionEpoch":1,
                      "requestId":prop(self.monitor,"pending"),"ok":ok,"completed":1 if ok else 0,
                      "error":"" if ok else "dispatch-failed"})
+
+    def test_activate_app_rejects_removed_output_before_writing(self):
+        self.accept({**SNAPSHOT,"sessionEpoch":1})
+        before = list(prop(self.worker,"writes"))
+        self.assertFalse(call(self.monitor,"activateApp","firefox",None,None,"DP-removed"))
+        self.assertEqual(prop(self.worker,"writes"),before)
+        self.assertTrue(call(self.monitor,"activateApp","firefox",None,None,"DP-1"))
 
     def test_workspace_undo_waits_for_observation_and_ack_and_is_single_use(self):
         self.accept(self.undo_snapshot())
@@ -253,7 +260,7 @@ QtObject {
         self.assertTrue(prop(self.monitor,"ready"))
         # send() takes undefined workspace; invoke through the real QML method
         # with a valid explicit request (no workspace field).
-        self.assertTrue(call(self.monitor, "activateApp", "firefox", None, None))
+        self.assertTrue(call(self.monitor, "activateApp", "firefox", None, None, "DP-1"))
         self.assertEqual(len(prop(self.worker,"writes")),1)
         self.worker.setProperty("running",False)
         self.assertFalse(prop(self.monitor,"ready"))
@@ -266,14 +273,14 @@ QtObject {
 
     def test_timeout_and_malformed_ack_restart_without_replay(self):
         self.accept(SNAPSHOT)
-        self.assertTrue(call(self.monitor,"activateApp","firefox",None,None))
+        self.assertTrue(call(self.monitor,"activateApp","firefox",None,None,"DP-1"))
         QTest.qWait(70)
         self.assertEqual(prop(self.worker,"kills"),1)
         self.assertFalse(prop(self.monitor,"ready"))
         self.assertEqual(len(self.events),1)
         QTest.qWait(35)
         self.accept(SNAPSHOT)
-        self.assertTrue(call(self.monitor,"activateApp","firefox",None,None))
+        self.assertTrue(call(self.monitor,"activateApp","firefox",None,None,"DP-1"))
         request = json.loads(prop(self.worker,"writes")[-1])
         self.accept({"version":1,"kind":"action","backend":"hyprland","requestId":request["requestId"],"ok":True,"completed":0})
         self.assertEqual(prop(self.worker,"kills"),2)
@@ -421,7 +428,7 @@ QtObject {
 
     def test_backend_mismatch_invalidates_pending_window_action(self):
         self.accept(SNAPSHOT)
-        self.assertTrue(call(self.monitor, "activateApp", "firefox", None, None))
+        self.assertTrue(call(self.monitor, "activateApp", "firefox", None, None, "DP-1"))
         request = json.loads(prop(self.worker, "writes")[-1])
         self.accept({"version":1,"backend":"ext-toplevel","ok":True,
                      "windows":[],"outputs":[],"capabilities":["window-list"]})
@@ -439,14 +446,14 @@ QtObject {
 
     def test_reconnect_epoch_rejects_old_ack(self):
         self.accept({**SNAPSHOT, "sessionEpoch": 1})
-        self.assertTrue(call(self.monitor,"activateApp","firefox",None,None))
+        self.assertTrue(call(self.monitor,"activateApp","firefox",None,None,"DP-1"))
         old = json.loads(prop(self.worker,"writes")[-1])
         self.assertEqual(old["sessionEpoch"],1)
         self.accept({**SNAPSHOT, "sessionEpoch": 2})
         self.assertEqual(len(self.events),1)
         self.assertFalse(self.events[0][1])
         self.assertTrue(prop(self.monitor,"ready"))
-        self.assertTrue(call(self.monitor,"activateApp","firefox",None,None))
+        self.assertTrue(call(self.monitor,"activateApp","firefox",None,None,"DP-1"))
         new = json.loads(prop(self.worker,"writes")[-1])
         self.assertEqual(new["sessionEpoch"],2)
         ack = {"version":1,"kind":"action","backend":"hyprland","requestId":new["requestId"],
