@@ -29,6 +29,8 @@ class InstalledNativeTests(unittest.TestCase):
             layout.bundle.parent.mkdir(parents=True)
             session.copy_payload(payloads["bundle"], layout.bundle)
             self.assertTrue((layout.bundle / "apps/native/qml/Processes.qml").is_file())
+            for relative in ("board_core.py", "board_host.py", "qml/ReferenceBoard.qml", "qml/ReferenceCard.qml"):
+                self.assertTrue((layout.bundle / "apps/native" / relative).is_file(), relative)
             for relative in ("archive_catalog.py", "archive_fs.py", "archive_host.py", "archive_zip.py",
                              "qml/ArchiveManager.qml"):
                 self.assertTrue((layout.bundle / "apps/native" / relative).is_file(), relative)
@@ -98,6 +100,18 @@ class InstalledNativeTests(unittest.TestCase):
                         self.assertIn("PySide6-Addons", check.stderr)
                         self.assertNotIn("Traceback", check.stderr)
             self.assertFalse((layout.data / "marshmallow/music/library.sqlite3").exists())
+            pillow_available = importlib.util.find_spec("PIL") is not None
+            reference = subprocess.run([*argv[:-2], "reference", "--check-runtime"],
+                                       cwd=layout.bundle, env=env, capture_output=True, text=True, timeout=30)
+            self.assertEqual(reference.returncode, 0 if pillow_available else 1,
+                             reference.stdout + reference.stderr)
+            if pillow_available:
+                self.assertIn("runtime check: ok", reference.stdout)
+            else:
+                self.assertIn("reference: PIL.Image 필요", reference.stderr)
+                self.assertIn("Pillow==12.3.0", reference.stderr)
+                self.assertNotIn("Traceback", reference.stderr)
+            self.assertFalse((layout.data / "marshmallow/reference").exists())
             self.assertEqual(session.recorded(session.signature(layout.bundle)), before)
 
 
