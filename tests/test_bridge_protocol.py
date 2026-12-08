@@ -1283,7 +1283,8 @@ class NetworkRoutingTests(unittest.TestCase):
         v6 = [{"dst": "default", "metric": 50, "nexthops": [
             {"gateway": "fe80::1", "dev": "eth0"}, {"gateway": "2001:db8::1", "dev": "eth1"}]}]
         with patch.object(bridge.shutil, "which", return_value="/usr/bin/ip"), \
-                patch.object(bridge, "output", side_effect=[json.dumps(v4), json.dumps(v6)]) as output, \
+                patch.object(bridge, "output", side_effect=lambda args, **_: json.dumps(
+                    {"-4": v4, "-6": v6}[args[2]])) as output, \
                 patch.object(bridge, "network_dns_servers", return_value=["127.0.0.53"]):
             result = bridge.main(["network-routing"])
         self.assertEqual(result, {"ipv4": [
@@ -1291,18 +1292,49 @@ class NetworkRoutingTests(unittest.TestCase):
             {"device": "wg0", "gateway": None, "metric": None}], "ipv6": [
             {"device": "eth0", "gateway": "fe80::1", "metric": 50},
             {"device": "eth1", "gateway": "2001:db8::1", "metric": 50}], "dns": ["127.0.0.53"]})
-        self.assertEqual([call.args[0] for call in output.call_args_list], [
+        self.assertCountEqual([call.args[0] for call in output.call_args_list], [
             ["ip", "-j", "-4", "route", "show", "table", "main", "default"],
             ["ip", "-j", "-6", "route", "show", "table", "main", "default"]])
 
-    def test_routing_sources_fail_independently(self):
+    def test_routing_reads_overlap_without_mixing_sources(self):
+        barrier = threading.Barrier(3)
+
+        def together(value):
+            try:
+                barrier.wait(timeout=2)
+            except threading.BrokenBarrierError:
+                return None
+            return value
+
+        def routes(family):
+            return together([{"device": "eth0", "gateway": "192.0.2.1" if family == 4 else "fe80::1",
+                              "metric": None}])
+
         with patch.object(bridge.shutil, "which", return_value="/usr/bin/ip"), \
-                patch.object(bridge, "output", side_effect=[subprocess.TimeoutExpired("ip", 1), "[]"]), \
+                patch.object(bridge, "network_default_routes", side_effect=routes), \
+                patch.object(bridge, "network_dns_servers", side_effect=lambda: together(["127.0.0.53"])):
+            result = bridge.main(["network-routing"])
+        self.assertEqual(result, {"ipv4": [{"device": "eth0", "gateway": "192.0.2.1", "metric": None}],
+                                  "ipv6": [{"device": "eth0", "gateway": "fe80::1", "metric": None}],
+                                  "dns": ["127.0.0.53"]})
+
+    def test_routing_sources_fail_independently(self):
+        def observe(args, *, timeout):
+            if args[2] == "-4":
+                raise subprocess.TimeoutExpired("ip", timeout)
+            return "[]"
+
+        with patch.object(bridge.shutil, "which", return_value="/usr/bin/ip"), \
+                patch.object(bridge, "output", side_effect=observe), \
                 patch.object(bridge, "network_dns_servers", return_value=None):
             self.assertEqual(bridge.main(["network-routing"]), {"ipv4": None, "ipv6": [], "dns": None})
+
+    def test_missing_ip_does_not_start_route_probes(self):
         with patch.object(bridge.shutil, "which", return_value=None), \
+                patch.object(bridge, "network_default_routes") as routes, \
                 patch.object(bridge, "network_dns_servers", return_value=["192.0.2.53"]):
             self.assertEqual(bridge.main(["network-routing"]), {"ipv4": None, "ipv6": None, "dns": ["192.0.2.53"]})
+            routes.assert_not_called()
 
     def test_unsupported_route_is_not_reported_as_direct(self):
         for row in ({"dst": "default", "nhid": 7, "dev": "eth0"},
