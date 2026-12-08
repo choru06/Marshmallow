@@ -451,6 +451,14 @@ var settingPages = [
     {id:"default-apps", name:"기본 앱과 연결 프로그램", keywords:["기본 앱","기본 프로그램","연결 프로그램","파일 연결","파일 형식","기본 브라우저","default apps","default browser","file associations","open with"], page:"controls", hint:"제어 센터 · 기본 앱과 연결 프로그램", feature:"standalone", focusTarget:"defaultAppsToggle"},
     {id:"magnifier", name:"화면 돋보기", keywords:["화면 확대","돋보기","화면 배율 확대","magnifier","magnification","screen zoom"], page:"controls", hint:"제어 센터 · 화면 돋보기", feature:"magnifier", focusTarget:"magnifierToggle"},
     {id:"auto-power", name:"자동 전원 모드", keywords:["자동 전원 모드","배터리 절전","전원 연결","전원 모드","power profile","automatic power mode","battery saver","power policy"], page:"controls", hint:"제어 센터 · 전원 모드", feature:"autoPower", focusTarget:"autoPowerModeToggle"},
+    {id:"screen-recording", name:"화면 녹화", keywords:["화면 녹화","스크린 레코딩","동영상 녹화","screen recording","screen recorder"], page:"controls", hint:"제어 센터 · 화면 녹화", feature:"recording", focusTarget:"screenRecordingToggle"},
+    {id:"clipboard-history", name:"클립보드 기록", keywords:["클립보드","복사 기록","붙여넣기 기록","clipboard","clipboard history","copy history"], page:"controls", hint:"제어 센터 · 클립보드 기록", feature:"clipboard", focusTarget:"clipboardCurrent"},
+    {id:"timer-settings", name:"타이머 설정", keywords:["타이머 설정","집중 타이머","휴식 타이머","timer settings","focus timer","countdown"], page:"controls", hint:"제어 센터 · 타이머", feature:"timer", focusTarget:"timerCurrent"},
+    {id:"audio-output", name:"소리 출력", keywords:["소리 출력","출력 장치","스피커 선택","헤드폰 선택","audio output","output device"], page:"controls", hint:"제어 센터 · 소리 출력", feature:"audioOutput", focusTarget:"audioOutputPicker"},
+    {id:"audio-input", name:"소리 입력", keywords:["소리 입력","입력 장치","마이크 선택","audio input","input device"], page:"controls", hint:"제어 센터 · 소리 입력", feature:"audioInput", focusTarget:"audioInputPicker"},
+    {id:"app-audio", name:"앱별 음량", keywords:["앱별 음량","앱 볼륨","볼륨 믹서","app volume","volume mixer","per app audio"], page:"controls", hint:"제어 센터 · 소리 장치와 앱 음량", feature:"audioDevices", focusTarget:"audioDevicesToggle"},
+    {id:"input-test", name:"키보드·마우스 테스트", keywords:["키보드 테스트","마우스 테스트","입력 테스트","keyboard test","mouse test","input test"], page:"controls", hint:"제어 센터 · 기기 정보 · 입력 테스트", focusTarget:"inputCheckToggle"},
+    {id:"keep-awake", name:"화면 켜 두기", keywords:["화면 켜 두기","화면 꺼짐 방지","절전 방지","keep awake","prevent sleep","keep screen on"], page:"controls", hint:"제어 센터 · 화면 켜 두기", feature:"keepAwake", focusTarget:"keepAwakeCurrent"},
     {id:"capture", name:"화면 캡처", keywords:["캡처","스크린샷","screenshot","capture"], page:"capture", hint:"화면 캡처 · Spectacle 필요", feature:"captureReady"},
     {id:"night-light", name:"야간 모드", keywords:["야간 모드","블루라이트 필터","블루라이트","색 온도","눈 보호","night light","blue light","color temperature"], page:"nightlight", hint:"독립 세션 · 야간 모드", feature:"nightLight"}
 ];
@@ -562,7 +570,8 @@ function settingSuggestions(text, features, taken) {
 // The only controls a settings result may ask the destination page to focus.
 var settingFocusTargets = ["wifiToggle", "networkInfoToggle", "brightnessSlider", "volumeSlider", "bluetoothToggle",
     "fontSelector", "backupSection", "highContrastToggle", "reduceTransparencyToggle", "textScaleSelector", "reducedMotionToggle", "defaultAppsToggle", "magnifierToggle", "autoPowerModeToggle", "autoLockToggle", "systemTimeToggle", "startupAppsToggle",
-    "homeStorageRefresh", "externalStorageRefresh", "recentFilesToggle", "deviceInfoToggle", "standaloneDiagnosticsToggle"];
+    "homeStorageRefresh", "externalStorageRefresh", "recentFilesToggle", "deviceInfoToggle", "standaloneDiagnosticsToggle",
+    "screenRecordingToggle", "clipboardCurrent", "timerCurrent", "audioOutputPicker", "audioInputPicker", "audioDevicesToggle", "inputCheckToggle", "keepAwakeCurrent"];
 function settingFocusTarget(entry) {
     if (entry && entry.module && entry.module === entry.focusTarget && inputSettingModules.includes(entry.module))
         return entry.focusTarget;

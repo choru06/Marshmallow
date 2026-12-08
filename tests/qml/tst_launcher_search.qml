@@ -70,6 +70,11 @@ Item {
         property string initialQuery: ""
         property bool captureReady: false
         property bool standaloneMode: false
+        property var recordingTool: null
+        property var sessionExtras: null
+        property var audioState: null
+        property var liveVolume: null
+        property var idleInhibit: null
         property var modules: []
         property var notify: null
         property bool calendarOpen: false
@@ -179,6 +184,11 @@ Item {
             model.customization = "";
             model.captureReady = false;
             model.standaloneMode = false;
+            model.recordingTool = null;
+            model.sessionExtras = null;
+            model.audioState = null;
+            model.liveVolume = null;
+            model.idleInhibit = null;
             model.modules = [];
             Quickshell.testLastLaunch = "";
             Quickshell.clipboardText = "";
@@ -852,6 +862,38 @@ Item {
             search.text = "설정: 10분";
             compare(launcher.actions.length, 0);
             compare(model.shellTimer.started, 0);
+        }
+        function test_everyday_settings_routes_reject_old_queries_and_lost_capabilities() {
+            let focused = "";
+            model.focusSetting = target => { focused = target; };
+            model.standaloneMode = true;
+            model.recordingTool = {};
+            model.sessionExtras = {};
+            model.audioState = {outputSelectionAvailable:true,outputNodes:[{}],sourceNodes:[{}]};
+            for (const [query,target] of [["화면 녹화","screenRecordingToggle"],["클립보드 기록","clipboardCurrent"],
+                    ["타이머 설정","timerCurrent"],["소리 출력","audioOutputPicker"],["소리 입력","audioInputPicker"],
+                    ["앱별 음량","audioDevicesToggle"],["키보드 테스트","inputCheckToggle"],["화면 켜 두기","keepAwakeCurrent"]]) {
+                model.page = "apps";
+                search.text = "설정: " + query;
+                const action = launcher.actions.find(row=>row.destination === "controls//" + target);
+                verify(!!action, query);
+                search.text = "설정: 글꼴";
+                action.run();
+                compare(model.page,"apps");
+                search.text = "설정: " + query;
+                launcher.actions.find(row=>row.destination === "controls//" + target).run();
+                compare(model.page,"controls");
+                compare(focused,target);
+                compare(model.shellTimer.started,0);
+                compare(Quickshell.testLastLaunch,"");
+            }
+            model.page = "apps";
+            search.text = "설정: 화면 녹화";
+            const stale = launcher.actions.find(row=>row.destination === "controls//screenRecordingToggle");
+            model.recordingTool = null;
+            stale.run();
+            compare(model.page,"apps");
+            verify(!launcher.actions.some(row=>row.destination === "controls//screenRecordingToggle"));
         }
         function test_input_settings_search_only_navigates_and_checks_availability() {
             let focused = "";
