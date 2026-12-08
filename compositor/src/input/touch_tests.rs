@@ -92,6 +92,9 @@ fn overlay_owns_touch_over_card_and_chooser_accepts_only_after_the_stream_ends()
     frame(&mut server);
     server.roundtrip(&mut app);
     assert!(server.state.is_snapped(&candidate.window));
+    assert!(server
+        .state
+        .can_snap_group_action(crate::config::SnapGroupAction::Minimize));
     assert!(app.data.touch_events.is_empty());
 }
 

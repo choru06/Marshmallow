@@ -8,10 +8,12 @@ class ThumbnailWindow:
         self.generation = 0
         self.pending = None
         self.visible = {}
+        self._by_path = {}
 
     def reset(self):
         self.generation += 1
         self.visible.clear()
+        self._by_path.clear()
 
     def retain_current(self, identities):
         """Keep viewport entries only while their scanned identities match."""
@@ -25,7 +27,7 @@ class ThumbnailWindow:
         desired = {key: value for key, value in self.visible.items() if current(key)}
         if len(desired) == len(self.visible):
             return False
-        self.visible = desired
+        self._replace_visible(desired)
         return True
 
     def set_visible(self, keys):
@@ -40,8 +42,16 @@ class ThumbnailWindow:
             self.generation += 1
         if list(desired) == list(self.visible):
             return False
-        self.visible = desired
+        self._replace_visible(desired)
         return True
+
+    def _replace_visible(self, desired):
+        self.visible = desired
+        self._by_path = {}
+        # Preserve the first key if a caller supplies two identities for
+        # the same path. Store keys only; encoded sources stay in visible.
+        for key in desired:
+            self._by_path.setdefault(key[0], key)
 
     def next_job(self):
         if self.pending is not None:
@@ -66,4 +76,4 @@ class ThumbnailWindow:
         return True
 
     def source(self, path):
-        return next((value or '' for key, value in self.visible.items() if key[0] == path), '')
+        return self.visible.get(self._by_path.get(path)) or ''

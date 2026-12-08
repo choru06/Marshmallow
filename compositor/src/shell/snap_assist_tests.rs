@@ -6,6 +6,7 @@ use std::{fs::File, path::Path};
 use smithay::{backend::input::KeyState, desktop::Window};
 
 use crate::{
+    config,
     test_support::{TestClient, TestServer},
     wm::geometry::SnapSide,
     zone_profile::Monitor,
@@ -236,4 +237,111 @@ fn live_profile_revokes_an_offer_as_soon_as_the_target_is_removed() {
         server.state.space.element_location(&candidate),
         floating_location
     );
+}
+
+fn enable_group_minimize(server: &mut TestServer) {
+    server.state.config = config::parse(
+        r#"[[binding]]
+keys = "Super+Alt+F1"
+action = "snap-group-minimize""#,
+    )
+    .expect("group minimize can be bound without replacing focus isolation");
+}
+
+#[test]
+fn group_minimize_requires_accepted_assist_and_restores_the_pair() {
+    let mut server = TestServer::new();
+    let mut client = server.connect();
+    enable_group_minimize(&mut server);
+    let candidate = window(&mut server, &mut client, (200, 140));
+    let anchor = window(&mut server, &mut client, (40, 60));
+
+    shortcut(&mut server, 105, false); // Super+Left
+    shortcut(&mut server, 30, true); // Super+Alt+A
+    shortcut(&mut server, 1, true); // Super+Alt+Escape
+    shortcut(&mut server, 28, true); // Super+Alt+Return
+    shortcut(&mut server, 59, true); // Super+Alt+F1
+    assert!(server.state.stack.is_visible(&anchor));
+    assert!(server.state.stack.is_visible(&candidate));
+
+    shortcut(&mut server, 30, true);
+    shortcut(&mut server, 28, true);
+    assert_eq!(server.state.focused_window().as_ref(), Some(&candidate));
+    shortcut(&mut server, 59, true);
+    assert!(server.state.stack.is_minimized(&anchor));
+    assert!(server.state.stack.is_minimized(&candidate));
+
+    shortcut(&mut server, 19, true); // Super+Alt+R, with no window focused
+    assert!(server.state.stack.is_visible(&anchor));
+    assert!(server.state.stack.is_visible(&candidate));
+    assert!(server.state.is_snapped(&anchor));
+    assert!(server.state.is_snapped(&candidate));
+    assert_eq!(server.state.focused_window().as_ref(), Some(&candidate));
+}
+
+#[test]
+fn same_app_restore_all_releases_group_restore_ownership() {
+    use crate::config::{Action, AppWindowAction, SnapGroupAction};
+
+    let mut server = TestServer::new();
+    let mut client = server.connect();
+    enable_group_minimize(&mut server);
+    let candidate = server.window(&mut client, 160, 120);
+    let anchor = server.window(&mut client, 160, 120);
+    for window in [&candidate, &anchor] {
+        window.toplevel.set_app_id("org.editor".into());
+    }
+    server.roundtrip(&mut client);
+    shortcut(&mut server, 105, false);
+    shortcut(&mut server, 30, true);
+    shortcut(&mut server, 28, true);
+    shortcut(&mut server, 59, true);
+    assert!(server.state.stack.is_minimized(&anchor.window));
+    assert!(server.state.stack.is_minimized(&candidate.window));
+
+    let peer = server.window(&mut client, 160, 120);
+    peer.toplevel.set_app_id("org.editor".into());
+    server.roundtrip(&mut client);
+    server
+        .state
+        .run_action(Action::AppWindow(AppWindowAction::RestoreAll));
+    assert!(server.state.stack.is_visible(&anchor.window));
+    assert!(server.state.stack.is_visible(&candidate.window));
+    assert!(!server.state.can_snap_group_action(SnapGroupAction::Restore));
+    server
+        .state
+        .run_action(Action::AppWindow(AppWindowAction::MinimizePeers));
+    shortcut(&mut server, 19, true);
+    assert!(server.state.stack.is_minimized(&anchor.window));
+    assert!(server.state.stack.is_minimized(&candidate.window));
+}
+
+#[test]
+fn move_and_follow_detaches_the_group_member_and_dissolves_the_pair() {
+    use crate::{config::Action, wm::stack::WorkspaceTarget};
+
+    let mut server = TestServer::new();
+    let mut client = server.connect();
+    enable_group_minimize(&mut server);
+    let candidate = window(&mut server, &mut client, (200, 140));
+    let anchor = window(&mut server, &mut client, (40, 60));
+    shortcut(&mut server, 105, false);
+    shortcut(&mut server, 30, true);
+    shortcut(&mut server, 28, true);
+
+    server.state.run_action(Action::NavigateWorkspace {
+        target: WorkspaceTarget::Next,
+        follow: true,
+    });
+    assert_eq!(server.state.stack.active_workspace(), 2);
+    assert_eq!(server.state.focused_window().as_ref(), Some(&candidate));
+    assert!(server.state.is_snapped(&candidate));
+    shortcut(&mut server, 59, true);
+    assert!(server.state.stack.is_visible(&candidate));
+
+    assert!(server.state.switch_workspace(1));
+    assert_eq!(server.state.focused_window().as_ref(), Some(&anchor));
+    assert!(server.state.is_snapped(&anchor));
+    shortcut(&mut server, 59, true);
+    assert!(server.state.stack.is_visible(&anchor));
 }

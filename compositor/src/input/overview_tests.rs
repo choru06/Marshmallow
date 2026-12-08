@@ -38,6 +38,25 @@ fn overview_cancels_snap_assist_pointer_pick_and_drains_its_release() {
 }
 
 #[test]
+fn snap_assist_pointer_release_creates_a_group() {
+    use crate::config::SnapGroupAction;
+
+    let mut server = TestServer::new();
+    let mut client = server.connect();
+    let candidate = server.window(&mut client, 240, 160);
+    let anchor = server.window(&mut client, 240, 160);
+    server.state.snap_window(&anchor.window, crate::wm::geometry::SnapSide::Left);
+    server.state.next_snap_assist();
+    server.state.on_pointer_motion((600.0, 300.0).into(), 1);
+    server.state.on_pointer_button(BTN_LEFT, ButtonState::Pressed, 2);
+    assert!(!server.state.can_snap_group_action(SnapGroupAction::Minimize));
+    server.state.on_pointer_button(BTN_LEFT, ButtonState::Released, 3);
+    server.state.run_action(Action::SnapGroup(SnapGroupAction::Minimize));
+    assert!(server.state.stack.is_minimized(&anchor.window));
+    assert!(server.state.stack.is_minimized(&candidate.window));
+}
+
+#[test]
 fn overview_lock_hides_entry_and_exit_previews_before_acknowledgment() {
     for exiting in [false, true] {
         let mut server = TestServer::new();

@@ -10,6 +10,9 @@ import "Format.js" as Format
 Scope {
     id: capture
     property bool available: false
+    // The shared shell supplies the existing session lifecycle policy.
+    property bool sessionAllowed: true
+    onSessionAllowedChanged: if (!sessionAllowed) revokeCapture()
     property bool standaloneMode: false
     property string outputName: ""
     property string captureOutput: ""
@@ -34,6 +37,7 @@ Scope {
     readonly property bool editingImage: opening && opener.editSource !== null
     readonly property string helper: Quickshell.shellPath("capture.py")
     property double scheduledAt: 0
+    property double lastClockAt: 0
     property bool cancelRequested: false
     property bool timedOut: false
     property int serial: 0
@@ -91,7 +95,7 @@ Scope {
     }
     function canRetry(selectedMode, seconds, pointer, selectedOutput) {
         const failed = failedRequest;
-        return !!failed && !busy && !opening && !opener.running && available && errorMessage !== ""
+        return !!failed && !busy && !opening && !opener.running && available && sessionAllowed && errorMessage !== ""
             && failed.standalone === standaloneMode && failed.portal === portalMode
             && failed.mode === selectedMode && failed.delay === seconds && failed.pointer === pointer
             && (failed.mode !== "current" || !failed.standalone || failed.output === selectedOutput);
@@ -103,6 +107,10 @@ Scope {
     }
     function startForOutput(selectedMode, seconds, pointer, selectedOutput) {
         if (busy || opening || opener.running || worker.running) return false;
+        if (!sessionAllowed) {
+            errorMessage = "활성 상태이며 잠금 해제된 세션에서 다시 캡처하세요.";
+            return false;
+        }
         failedRequest = null;
         if (!available) {
             errorMessage = portalMode ? "실행 중인 Screenshot Portal과 PyGObject를 확인하세요."
@@ -137,7 +145,8 @@ Scope {
         serial += 1;
         phase = "waiting";
         statusText = seconds ? seconds + "초 뒤에 캡처합니다." : "캡처를 준비하고 있습니다.";
-        scheduledAt = Date.now() + seconds * 1000;
+        lastClockAt = Date.now();
+        scheduledAt = lastClockAt + seconds * 1000;
         remainingSeconds = seconds;
         hideRequested();
         if (seconds === 0) prepareCapture(false);
@@ -148,8 +157,42 @@ Scope {
         return true;
     }
 
+    // The Qt timer remains the trigger. Wall time is a fail-safe veto,
+    // not permission to capture early; sleep or a clock correction can
+    // make the visible countdown and a delayed timer callback disagree.
+    function rejectPendingCapture(error, message) {
+        countdown.stop();
+        settle.stop();
+        preparationDeadline.stop();
+        presentResult({ok: false, error: error, message: message});
+    }
+    function revokeCapture() {
+        if (phase === "waiting" || phase === "settling")
+            rejectPendingCapture("session-changed", "세션 상태가 바뀌어 예약 캡처를 중단했습니다. 다시 시작하세요.");
+        else if (phase === "capturing")
+            cancel();
+    }
+    function checkPendingCapture(now, maxLate) {
+        if (phase !== "waiting" && phase !== "settling") return false;
+        if (!sessionAllowed) {
+            revokeCapture();
+            return false;
+        }
+        if (!Number.isFinite(now) || now < lastClockAt - 1000 || now > scheduledAt + maxLate) {
+            rejectPendingCapture("schedule-expired", "캡처 예정 시간이 바뀌었거나 지났습니다. 다시 시작하세요.");
+            return false;
+        }
+        lastClockAt = Math.max(lastClockAt, now);
+        return true;
+    }
+    function tickWaiting(now) {
+        if (phase !== "waiting" || !checkPendingCapture(now, 2000)) return;
+        // A small backwards clock correction must not grow the shown delay.
+        remainingSeconds = Math.min(remainingSeconds, Math.max(0, Math.ceil((scheduledAt - now) / 1000)));
+    }
+
     function prepareCapture(hideAgain) {
-        if (phase !== "waiting") return;
+        if (phase !== "waiting" || !checkPendingCapture(Date.now(), 2000)) return;
         if (operationBlocked()) {
             countdown.stop();
             presentResult({ok: false, error: "busy", message: busyMessage});
@@ -167,7 +210,7 @@ Scope {
     }
 
     function beginCapture() {
-        if (phase !== "settling" || !surfacesReady()) return;
+        if (phase !== "settling" || !checkPendingCapture(Date.now(), 10000) || !surfacesReady()) return;
         preparationDeadline.stop();
         const request = activeRequest;
         if (!request || request.standalone !== standaloneMode || request.portal !== portalMode || !available) {
@@ -416,7 +459,7 @@ Scope {
     }
     Timer {
         interval: 100; repeat: true; running: capture.phase === "waiting"
-        onTriggered: capture.remainingSeconds = Math.max(0, Math.ceil((capture.scheduledAt - Date.now()) / 1000))
+        onTriggered: capture.tickWaiting(Date.now())
     }
     Process {
         id: worker

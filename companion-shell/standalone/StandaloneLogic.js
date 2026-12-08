@@ -31,7 +31,7 @@ function decodeValue(v) {
         const idPattern = backend === "hyprland" ? /^0x[0-9a-fA-F]+$/ : backend === "niri" ? /^niri:[0-9]+$/ : backend === "wayfire" ? /^wayfire:[0-9]+$/ : backend === "labwc" ? /^labwc:[1-9][0-9]*$/ : backend === "ext-toplevel" ? /^ext-toplevel:[1-9][0-9]{0,19}$/ : /^kwin:(?:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\{[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\})$/;
         const ext = backend === "ext-toplevel";
         const membership = ext && capabilities.includes("window-workspace-membership");
-        const workspaceIds = membership && workspaceRows ? new Set(workspaceRows.map(ws=>ws.id)) : null;
+        const workspaceIds = workspaceRows ? new Set(workspaceRows.map(ws=>ws.id)) : null;
         const stateFlags = ["minimized", "minimizable", "maximized", "fullscreen", "maximizable", "fullscreenable"];
         const forbiddenExt = ["minimized","minimizable","maximized","fullscreen","maximizable","fullscreenable","closeable","geometry","urgent"];
         const counts = Object.create(null), seen = Object.create(null), asking = Object.create(null);
@@ -39,7 +39,8 @@ function decodeValue(v) {
         const windows = [];
         for (const row of v.windows) {
             if (!row || typeof row.id !== "string" || !idPattern.test(row.id) ||
-                    seen[row.id] || typeof row.appId !== "string" ||
+                    seen[row.id] || (backend === "niri" && !validWorkspaceRef(row.id, "niri")) ||
+                    (ext && !validU64(row.id.slice(13), false)) || typeof row.appId !== "string" ||
                     !(row.output === null || typeof row.output === "string") ||
                     typeof row.active !== "boolean") return null;
             if (ext && (row.active || row.output !== null || (row.workspace !== undefined && row.workspace !== null) || forbiddenExt.some(key => key in row))) return null;
@@ -50,11 +51,9 @@ function decodeValue(v) {
             // Niri workspace IDs are u64 and must not be rounded by JavaScript.
             if (backend === "hyprland" && validWorkspace(row.workspace)) {
                 normalized.workspace = row.workspace;
-                if (workspaceRows !== null) normalized.workspaceRef = "hyprland:" + row.workspace;
+                if (workspaceIds && workspaceIds.has("hyprland:" + row.workspace)) normalized.workspaceRef = "hyprland:" + row.workspace;
             }
-            if (backend === "niri" && validWorkspaceRef(row.workspaceRef, "niri"))
-                normalized.workspaceRef = row.workspaceRef;
-            if (workspaceIds && workspaceIds.has(row.workspaceRef))
+            if ((backend === "niri" || membership) && workspaceIds && workspaceIds.has(row.workspaceRef))
                 normalized.workspaceRef = row.workspaceRef;
             for (const flag of stateFlags)
                 if (typeof row[flag] === "boolean") normalized[flag] = row[flag];
@@ -149,6 +148,27 @@ function btPairedTarget(rows, candidate) {
     if (!btPairedSummary(rows) || !candidate || typeof candidate.address !== "string") return null;
     return rows.find(row => row.address.toUpperCase() === candidate.address.toUpperCase()
         && row.name === candidate.name && row.connected === candidate.connected) || null;
+}
+
+// Connectivity is NetworkManager's cached host-wide observation, not a
+// per-SSID reachability test. Do not infer a problem from missing telemetry.
+function wifiConnectivityPresentation(wifi, state) {
+    const normal = status => ({status:status, needsHelp:false, guidance:""});
+    if (state === "blocked") return normal("비행기 모드·하드웨어 스위치로 꺼짐");
+    if (state === "off") return normal("꺼짐");
+    if (state === "connecting") return normal("연결 중…");
+    if (state === "disconnected") return normal("켜짐 · 연결 안 됨");
+    if (state !== "connected" || !wifi) return normal("");
+    if (wifi.connectivity === "portal")
+        return {status:"로그인 필요", needsHelp:true,
+            guidance:"인터넷을 사용하려면 웹 브라우저에서 네트워크 로그인 안내를 확인하세요."};
+    if (wifi.connectivity === "limited")
+        return {status:"인터넷 연결 제한", needsHelp:true,
+            guidance:"인터넷 연결이 제한됩니다. 공유기 상태를 확인하거나 다른 네트워크에 연결하세요."};
+    if (wifi.connectivity === "none")
+        return {status:"인터넷 없음", needsHelp:true,
+            guidance:"인터넷에 연결되지 않았습니다. 공유기 상태를 확인하거나 다른 네트워크에 연결하세요."};
+    return normal(wifi.name ? "연결됨 · " + wifi.name : "연결됨");
 }
 
 function decodeDevice(record) {
@@ -347,6 +367,8 @@ function canWindowAction(row, verb, caps) {
 }
 function decodeDisplays(v) {
     if (!v.capabilities.includes("display-details") || !["hyprland","niri","kwin","labwc"].includes(v.backend)) return null;
+    // An invalid output inventory cannot authorize display details. Keep windows usable.
+    if (v.outputs.some(name=>typeof name!=="string" || !name) || new Set(v.outputs).size!==v.outputs.length) return null;
     return decodeDisplayRows(v.displays,v.outputs,["kwin","labwc"].includes(v.backend));
 }
 function decodeDisplayService(v) {
@@ -407,13 +429,16 @@ function mergeDisplayRows(native,wayland) {
         return match && match.scaleKind !== "integer-buffer" ? match : row;
     });
 }
+// Decimal identifiers cross the Rust/JavaScript boundary without rounding or aliases.
+function validU64(raw, allowZero) {
+    return typeof raw === "string" && /^(0|[1-9][0-9]{0,19})$/.test(raw)
+        && (allowZero || raw !== "0") && (raw.length < 20 || raw <= "18446744073709551615");
+}
 function validWorkspaceRef(id, backend) {
     if (typeof id !== "string") return false;
     if (backend === "hyprland") return /^hyprland:[1-9][0-9]{0,3}$/.test(id);
     if (backend === "ext-toplevel") return /^marshmallow:[1-9]$/.test(id);
-    if (backend !== "niri" || !/^niri:(0|[1-9][0-9]{0,19})$/.test(id)) return false;
-    const raw = id.slice(5);
-    return raw.length < 20 || raw <= "18446744073709551615";
+    return backend === "niri" && id.startsWith("niri:") && validU64(id.slice(5), true);
 }
 function decodeWorkspaces(v) {
     if (!v.capabilities.includes("workspace-list") || !["hyprland","niri","ext-toplevel"].includes(v.backend)
@@ -461,7 +486,8 @@ function canFocusWorkspace(rows,id,caps) {
 }
 function canMoveToWorkspace(row,rows,id,caps) {
     return !!row && caps.includes("window-move-workspace-ref") && typeof row.workspaceRef === "string" && row.workspaceRef !== id
-        && rows.some(workspace=>workspace.id===id);
+        && rows.filter(workspace=>workspace.id===row.workspaceRef).length === 1
+        && rows.filter(workspace=>workspace.id===id).length === 1;
 }
 function validWorkspace(value) {
     return Number.isInteger(value) && value >= 1 && value <= 9999;
@@ -688,6 +714,8 @@ function externalStorageRows(value) {
             || (row.url !== "" && (!row.mounted || !row.url.startsWith("file:///")))) return null;
         seen.add(row.device);
         const normalized = {device:row.device,label:row.label,mounted:row.mounted,url:row.url};
+        if (row.mounted && row.url && typeof row.openToken === "string" && /^[a-f0-9]{64}$/.test(row.openToken))
+            normalized.openToken = row.openToken;
         if (row.mounted && row.url && typeof row.unmountToken === "string" && /^[a-f0-9]{64}$/.test(row.unmountToken))
             normalized.unmountToken = row.unmountToken;
         if (!row.mounted && typeof row.mountToken === "string" && /^[a-f0-9]{64}$/.test(row.mountToken))
@@ -781,7 +809,9 @@ function outputMoveChoices(row,workspaces,screens,caps,epoch) {
     if (!row || typeof row.id!=="string" || !row.id || typeof row.appId!=="string" || !row.appId
             || !Number.isInteger(epoch) || epoch<1 || !caps.includes("workspace-list")
             || !caps.includes("window-move-workspace-ref")) return [];
-    const names=screens.map(screen=>screen.name).filter(name=>typeof name==="string" && name);
+    if (!Array.isArray(screens) || screens.length > 128 || screens.some(screen=>!screen
+            || typeof screen.name!=="string" || !screen.name || screen.name.length>128)) return [];
+    const names=screens.map(screen=>screen.name);
     if (new Set(names).size!==names.length) return [];
     const ids=workspaces.map(ws=>ws.id);
     if (new Set(ids).size!==ids.length) return [];

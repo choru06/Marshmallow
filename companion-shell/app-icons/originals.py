@@ -8,6 +8,7 @@ import json
 import os
 import re
 import stat
+import sys
 
 
 def data_dirs(environment=None):
@@ -222,4 +223,8 @@ def original_icons(environment=None):
 
 
 if __name__ == "__main__":
-    print(json.dumps(original_icons(), ensure_ascii=True, separators=(",", ":")))
+    value = original_icons()
+    # The existing raw-map CLI stays compatible with other callers.
+    if sys.argv[1:] == ["--bridge-reply"]:
+        value = {"ok": True, "value": value}
+    print(json.dumps(value, ensure_ascii=True, separators=(",", ":")))

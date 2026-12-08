@@ -2,6 +2,7 @@
 """Scope results and actions must describe the observed directory and object."""
 from contextlib import contextmanager
 import os
+import resource
 from pathlib import Path
 import sys
 import tempfile
@@ -82,7 +83,7 @@ class ScopeIdentityTests(unittest.TestCase):
                                   'limited': True, 'skipped': 0, 'failedRoots': 1})
         self.assertEqual(len(os.listdir('/proc/self/fd')), before)
 
-    def test_completed_scope_is_revalidated_after_later_scope(self):
+    def test_completed_batch_is_revalidated_after_later_scope(self):
         other = self.base / 'later'
         other.mkdir()
         valid = other / 'keep.blend'
@@ -99,16 +100,18 @@ class ScopeIdentityTests(unittest.TestCase):
                     self.replace_root()
                 yield entries
         before = len(os.listdir('/proc/self/fd'))
-        # The first scan has closed before the second root is read.
-        with patch.object(folders.os, 'scandir', replace):
+        # One admitted root per descriptor batch; the first scan has closed
+        # before the second root is read.
+        with patch.object(resource, 'getrlimit', return_value=(before + 5, before + 5)), \
+                patch.object(folders.os, 'scandir', replace):
             result = folders.search_all([str(self.root), str(other)], 'ext:blend')
         self.assertTrue(changed)
         self.assertEqual(result, {'rows': [{'path': str(valid), 'kind': 'file', 'root': str(other)}],
                                   'limited': True, 'skipped': 0, 'failedRoots': 1})
         self.assertEqual(len(os.listdir('/proc/self/fd')), before)
 
-    def test_budget_limited_scan_validates_after_iterator_close(self):
-        # The next entry exhausts the scan budget before the iterator closes.
+    def test_budget_limited_scan_validates_after_generator_close(self):
+        # The next entry leaves the iterator suspended when the budget ends.
         (self.parent / 'extra.blend').touch()
         before = len(os.listdir('/proc/self/fd'))
         with self.change_when_scan_closes(), patch.object(folders, 'SEARCH_SCAN', 2):

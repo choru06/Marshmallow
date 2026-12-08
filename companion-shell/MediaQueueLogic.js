@@ -9,7 +9,10 @@ function shuffleValue(player) {
 }
 function loopMode(player, modes) {
     if (!player || player.canControl !== true || player.loopSupported !== true) return null;
-    for (const mode of ["none", "playlist", "track"])
+    const keys = ["none", "playlist", "track"];
+    if (!modes || !keys.every(key => Number.isInteger(modes[key]))
+            || new Set(keys.map(key => modes[key])).size !== keys.length) return null;
+    for (const mode of keys)
         if (player.loopState === modes[mode]) return mode;
     return null;
 }
