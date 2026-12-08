@@ -2,6 +2,7 @@
 import QtQuick
 import QtTest
 import "shell" as Shell
+import "shell/RowCapsule.js" as Capsule
 
 Item {
     id: root
@@ -44,27 +45,50 @@ Item {
             verify(track !== null && knob !== null && face !== null);
             return {track: track, knob: knob, face: face};
         }
+        function roundedArea(width, height, radius) {
+            return width * height - (4 - Math.PI) * radius * radius;
+        }
         function verifyBounds(p) {
             const topLeft = p.face.mapToItem(p.track, 0, 0);
             const bottomRight = p.face.mapToItem(p.track, p.face.width, p.face.height);
             verify(topLeft.x >= 1.99 && topLeft.y >= 0, "face stays inside the track");
             verify(bottomRight.x <= p.track.width - 1.99 && bottomRight.y <= p.track.height);
-            fuzzyCompare(p.face.width * p.face.height, 24 * 24, 0.01, "area stays constant");
+            compare(p.face.radius, p.face.height / 2);
+            fuzzyCompare(roundedArea(p.face.width, p.face.height, p.face.radius),
+                         Math.PI * 12 * 12, 0.01, "painted capsule area stays constant");
         }
         function test_pose_geometry_and_overshoot() {
-            const p = parts();
             for (const strength of [0, 0.035, 0.16]) {
                 for (let position = -12; position <= 40; position += 0.5) {
-                    const pose = p.knob.paintPose(position, 52, 24, strength);
-                    verify(pose.scaleX >= 1 && pose.scaleX <= 1.22);
-                    fuzzyCompare(pose.scaleX * pose.scaleY, 1, 0.0001);
-                    verify(pose.x + 12 - 12 * pose.scaleX >= 1.999);
-                    verify(pose.x + 12 + 12 * pose.scaleX <= 50.001);
+                    const pose = Capsule.pose(position, 52, 24, strength);
+                    verify(pose.width >= 24 && pose.width <= 24 * 1.22);
+                    verify(pose.height > 0 && pose.height <= 24);
+                    fuzzyCompare(roundedArea(pose.width, pose.height, pose.height / 2),
+                                 Math.PI * 12 * 12, 0.0001);
+                    verify(pose.x >= 1.999);
+                    verify(pose.x + pose.width <= 50.001);
                 }
             }
-            compare(p.knob.paintPose(4, 52, 24, 0.16).scaleX, 1);
-            verify(p.knob.paintPose(14, 52, 24, 0.16).scaleX > 1.2);
-            compare(p.knob.paintPose(24, 52, 24, 0.16).scaleX, 1);
+            compare(Capsule.pose(4, 52, 24, 0.16).width, 24);
+            verify(Capsule.pose(14, 52, 24, 0.16).width > 24 * 1.2);
+            compare(Capsule.pose(24, 52, 24, 0.16).width, 24);
+        }
+        function test_interrupted_switch_snaps_to_its_target_data() {
+            return [{tag: "hidden", propertyName: "visible"},
+                    {tag: "disabled", propertyName: "enabled"}];
+        }
+        function test_interrupted_switch_snaps_to_its_target(data) {
+            const p = parts();
+            row.current = true;
+            tryVerify(() => p.face.width > 24.2, 1500);
+            failOnWarning(/setRunning\(\) cannot be used on non-root animation nodes/);
+            row[data.propertyName] = false;
+            compare(p.knob.x, 24);
+            compare(p.face.width, 24);
+            compare(p.face.height, 24);
+            wait(64);
+            compare(p.knob.x, 24, "the interrupted animation no longer writes to the knob");
+            compare(clicks.count, 0);
         }
         function test_actual_click_stretches_and_reversal_settles() {
             const p = parts();
