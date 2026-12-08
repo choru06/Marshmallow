@@ -42,6 +42,9 @@ Item {
         property int shadowStrength: 100
         property int glossStrength: 60
         property bool highContrast: false
+        property bool reduceTransparency: false
+        property bool animationsEnabled: true
+        property string effectiveGraphicsQuality: graphicsQuality
         property string graphicsQuality: "balanced"
         property var typeScale: ({caption: 13, control: 15, body: 16})
         function fontAxes(weight) { return {}; }
@@ -99,6 +102,9 @@ Item {
             theme.reducedMotion = false;
             theme.glossStrength = 60;
             theme.highContrast = false;
+            theme.reduceTransparency = false;
+            theme.animationsEnabled = true;
+            theme.effectiveGraphicsQuality = Qt.binding(() => theme.graphicsQuality);
             theme.graphicsQuality = "balanced";
             theme.touchGesturesEnabled = true;
             theme.motionBase = "house";
@@ -136,6 +142,40 @@ Item {
             return pendingTouch;
         }
         function release(touch) { touch.sequence.release(0, root, touch.x, touch.y).commit(); pendingTouch = null; wait(30); }
+        function test_gpu_trail_policy_stops_decorative_work_without_changing_shadow_padding() {
+            const host = createTemporaryObject(shadowFixture, root);
+            verify(host !== null);
+            const shadow = findChild(host,"fixtureShadow");
+            shadow.theme = theme;
+            shadow.motionBlurStrength = 1;
+            shadow.velocityX = 2000;
+            const padding = shadow.padding;
+            compare(shadow.trailPolicyAllowed,true);
+            for (const property of ["highContrast","reduceTransparency","reducedMotion"]) {
+                theme[property] = true;
+                compare(shadow.trailPolicyAllowed,false);
+                compare(shadow.gpuTrailAvailable,false);
+                compare(shadow.trailVector,[0,0]);
+                compare(shadow.padding,padding);
+                theme[property] = false;
+                compare(shadow.trailPolicyAllowed,true);
+            }
+            theme.effectiveGraphicsQuality = "simple";
+            compare(shadow.trailPolicyAllowed,false);
+            compare(shadow.gpuTrailAvailable,false);
+            theme.effectiveGraphicsQuality = Qt.binding(() => theme.graphicsQuality);
+            compare(shadow.trailPolicyAllowed,true);
+            theme.animationsEnabled = false;
+            compare(shadow.trailPolicyAllowed,false);
+            theme.animationsEnabled = true;
+            host.visible = false;
+            compare(shadow.trailPolicyAllowed,false);
+            host.visible = true;
+            compare(shadow.trailPolicyAllowed,true);
+            shadow.motionBlurStrength = 0;
+            compare(shadow.trailPolicyAllowed,false);
+            compare(shadow.padding,padding);
+        }
         // C17: a scroll attempt beside the sheet must not close it on release.
         function test_backdrop_drag_keeps_the_sheet_open() {
             const backdrop = findChild(surface, "sheetBackdrop");
