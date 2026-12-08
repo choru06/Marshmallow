@@ -133,6 +133,61 @@ Item {
             compare(state.applied, 0);
         }
 
+        function test_failed_live_write_restarts_even_at_startup_temperature() {
+            const state = make();
+            answerProbe(state, [true, true, false, false]);
+            const control = proc(state, "nightLightControl");
+            const helper = proc(state, "nightLightHelper");
+            enable();
+            tryCompare(control, "running", true);
+            finish(control, 1);
+            tryCompare(helper, "running", true);
+            tryCompare(state, "phase", "on", 4000);
+            compare(state.applied, 4000);
+            enable({nightLightTemperature: 3000});
+            tryCompare(control, "running", true);
+            finish(control, 0);
+            compare(state.applied, 3000);
+
+            // Returning to the original launch value still needs a restart
+            // when hyprctl fails: the running filter is no longer 4000K.
+            enable();
+            tryCompare(control, "running", true);
+            finish(control, 1);
+            tryCompare(helper, "sentSignals", [15]);
+            verify(state.controlBroken);
+            helper.running = false;
+            tryCompare(helper, "running", true);
+            compare(helper.command, ["hyprsunset", "-t", "4000"]);
+            tryCompare(state, "phase", "on", 4000);
+            compare(state.applied, 4000);
+            compare(state.failures, 0);
+            verify(!control.running);
+        }
+
+        function test_disabling_cancels_retry_and_failure_state() {
+            for (const failed of [false, true]) {
+                const state = make({compositor: "niri", autoProbe: false,
+                    installed: ({hyprsunset: false, hyprctl: false, gammastep: true, wlsunset: false})});
+                const helper = proc(state, "nightLightHelper");
+                const retry = proc(state, "nightLightRetry");
+                enable();
+                tryCompare(helper, "running", true);
+                if (failed) state.failures = 4;
+                helper.running = false;
+                tryVerify(() => failed ? state.gaveUp : retry.running);
+                config.applyOptions(config.normalized({nightLightEnabled: false}));
+                tryCompare(state, "phase", "off");
+                verify(!retry.running);
+                verify(!state.gaveUp);
+                compare(state.failures, 0);
+                compare(state.message, "");
+                compare(state.applied, 0);
+                verify(!helper.running);
+                state.shutdown();
+            }
+        }
+
         function test_an_existing_hyprsunset_is_reused_and_reset_on_exit() {
             const state = make();
             answerProbe(state, [true, true, false, false]);
