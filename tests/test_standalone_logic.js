@@ -1165,3 +1165,26 @@ test("clipboard session policy preserves legacy sessions and rejects observed lo
     for (const patch of [{lockedHint:true},{active:false},{preparingForSleep:true},{lockedHint:undefined}])
         assert.equal(allowed(true,{...ready,...patch},true,"unlocked",""),false);
 });
+
+test("paired Bluetooth name and address search composes with observed state without rewriting records", () => {
+    const a={address:"00:11:22:33:44:55",name:"ＵＳＢ Headset",connected:false};
+    const b={address:"00:11:22:33:44:66",name:"USB Headset",connected:true};
+    const c={address:"00:11:22:33:44:77",name:"한글 키보드",connected:true};
+    const d={address:"00:11:22:33:44:88",name:"",connected:false};
+    const rows=[a,b,c,d];
+    assert.deepEqual(Array.from(context.btPairedRows(rows,"","  headset ＵＳＢ "),r=>r.address),[b.address,a.address]);
+    assert.deepEqual(Array.from(context.btPairedRows(rows,"disconnected","headset"),r=>r.address),[a.address]);
+    assert.deepEqual(Array.from(context.btPairedRows(rows,"connected","headset 44:66"),r=>r.address),[b.address]);
+    assert.deepEqual(Array.from(context.btPairedRows(rows,"","001122334488"),r=>r.address),[d.address]);
+    assert.deepEqual(Array.from(context.btPairedRows(rows,"","한글 키보드".normalize("NFD")),r=>r.address),[c.address]);
+    assert.equal(context.btPairedRows(rows,"","[Headset]").length,0);
+    assert.equal(context.btPairedRows(rows,"","absent").length,0);
+    assert.equal(context.btPairedRows(rows,"","headset")[0],b);
+    assert.deepEqual(Array.from(context.btPairedRows(rows,"","  "),r=>r.address),[b.address,c.address,a.address,d.address]);
+    assert.equal(context.btPairedRows(rows,"","headset"+"x".repeat(120)).length,0);
+    assert.equal(context.btPairedRows(rows,"",{}).length,0);
+    assert.equal(context.btPairedRows(rows.concat({...a}),"","headset").length,0);
+    assert.equal(context.btPairedRows(rows,"invalid","headset").length,0);
+    assert.equal(context.btPairedTarget(rows,b),b);
+    assert.equal(rows[0],a);
+});
