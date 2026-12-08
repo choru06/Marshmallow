@@ -156,6 +156,40 @@ fn overview_cancels_snap_assist_touch_pick_and_reuses_the_slot() {
         wl_touch::Event::Down { surface, .. } if surface == &anchor.surface)));
 }
 
+#[test]
+fn live_profile_waits_for_a_snap_card_press_and_for_cancelled_physical_contacts() {
+    use crate::zone_profile::Monitor;
+    let mut server = TestServer::new();
+    let mut app = server.connect();
+    let candidate = server.window(&mut app, 240, 160);
+    let anchor = server.window(&mut app, 240, 160);
+    server.state.snap_window(&anchor.window, SnapSide::Left);
+    server.state.next_snap_assist();
+    send(&mut server, InputEvent::TouchDown { event: sample(0, 600.0, 300.0, 1) });
+    assert!(server.state.assist_touch.active());
+    let profile = "version = 1\n[snap_zones]\nnew = [0,0,7000,10000]\n";
+    server.state.zone_profile_monitor = Some(Monitor::with_sample(profile));
+    server.state.poll_zone_profile();
+    assert!(server.state.config.snap_zones.is_empty(), "chooser press owns the boundary");
+    send(&mut server, InputEvent::TouchUp { event: sample(0, 0.0, 0.0, 2) });
+    server.state.poll_zone_profile();
+    assert!(server.state.is_snapped(&candidate.window));
+    assert!(server.state.config.snap_zones.contains_key("new"));
+
+    // Cancel a real client gesture without releasing the physical contact.
+    send(&mut server, InputEvent::TouchDown { event: sample(1, 50.0, 50.0, 3) });
+    frame(&mut server);
+    server.state.cancel_touch_stream();
+    assert!(server.state.touch_input.has_contacts());
+    server.state.zone_profile_monitor = Some(Monitor::with_sample(
+        "version = 1\n[snap_zones]\nnext = [0,0,6000,10000]\n"));
+    server.state.poll_zone_profile();
+    assert!(server.state.config.snap_zones.contains_key("new"));
+    send(&mut server, InputEvent::TouchUp { event: sample(1, 0.0, 0.0, 4) });
+    server.state.poll_zone_profile();
+    assert!(server.state.config.snap_zones.contains_key("next"));
+}
+
 fn completed_contacts(server: &mut TestServer, client: &mut TestClient, target: &WlSurface) {
     assert!(client.data.touch.is_some(), "fixture must bind a real wl_touch resource");
     send(server, InputEvent::TouchDown { event: sample(0, 100.0, 12.0, 10) });
