@@ -6516,6 +6516,7 @@ class QmlTests(unittest.TestCase):
 
         self.click("noteFocusMode")
         self.assertTrue(self.window.property("focusMode"))
+        self.assertFalse(self.item("newNote").isVisible())
         pane = self.item("mallowAdaptivePane")
         nav = self.item("mallowNavigationSlot")
         detail = self.item("mallowDetailSlot")
