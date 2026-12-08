@@ -1802,7 +1802,7 @@ Item {
             mouseClick(pad,pad.width/2,pad.height/2,Qt.MiddleButton);
             mouseWheel(pad,pad.width/2,pad.height/2,0,120);
             compare(card.observation.pointer,["left-click","right-click","middle-click","wheel-up"]);
-            fuzzyCompare(findChild(card,"inputCheckPointerCoverage").fraction,4/9,0.0001);
+            fuzzyCompare(findChild(card,"inputCheckPointerCoverage").fraction,4/10,0.0001);
             // A pointer contact from the old test cannot confirm a target in
             // the new test when the reset occurs before release.
             mousePress(pad,pad.width/2,pad.height/2,Qt.LeftButton);
