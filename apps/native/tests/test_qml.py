@@ -298,6 +298,68 @@ class QmlTests(unittest.TestCase):
         self.assertFalse(self.item("clipImagePreview").property("imageReady"))
         self.assertFalse(self.warnings, self.warnings)
 
+    def test_clipboard_expiry_and_clear_during_capture_or_transform(self):
+        import hashlib
+        from unittest.mock import patch
+        from PySide6.QtCore import QMimeData
+        from apps.native.clipboard_history import transform_text
+
+        class FixtureClipboard:
+            def __init__(self):
+                self.mime = QMimeData()
+                self.mime.setText("private")
+                self.before_read = lambda: None
+                self.written = None
+
+            def mimeData(self):
+                self.before_read()
+                return self.mime
+
+            def setText(self, text):
+                self.written = text
+
+        clipboard = FixtureClipboard()
+        now = [0]
+        self.load("clipboard", clipboard=clipboard, clipboard_clock=lambda: now[0])
+        clears = []
+        self.host.historyCleared.connect(lambda: clears.append(True))
+        first = self.host.captureClipboard()
+        self.assertTrue(first)
+        self.assertTrue(self.host.pinClipboard(first, True))
+
+        now[0] = 899
+        original = hashlib.sha256
+        def expired(data):
+            now[0] = 900
+            return original(data)
+        with patch("apps.native.clipboard_history.hashlib.sha256", side_effect=expired):
+            self.assertEqual(self.host.captureClipboard(), "")
+        self.assertEqual(self.host.clipboardRows("", "all", False, False), [])
+        self.assertEqual(self.host.clipboardDetail(first), {})
+        self.assertEqual(len(clears), 1)
+
+        # An explicit new capture starts a fresh session. A reentrant clear
+        # while reading the platform clipboard invalidates that acquisition.
+        self.assertTrue(self.host.captureClipboard())
+        clipboard.before_read = self.host.clearClipboardHistory
+        self.assertEqual(self.host.captureClipboard(), "")
+        self.assertEqual(self.host.clipboardRows("", "all", False, False), [])
+        self.assertEqual(len(clears), 2)
+        clipboard.before_read = lambda: None
+
+        current = self.host.captureClipboard()
+        self.assertTrue(current)
+        now[0] = 1799
+        def transform(data, mode):
+            now[0] = 1800
+            return transform_text(data, mode)
+        with patch("apps.native.clipboard_host.transform_text", side_effect=transform):
+            self.assertFalse(self.host.copyClipboardTransform(current, "upper"))
+        self.assertIsNone(clipboard.written)
+        self.assertEqual(self.host.clipboardDetail(current), {})
+        self.assertEqual(len(clears), 3)
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_clipboard_session_end_resets_search_filters(self):
         from PySide6.QtCore import QMimeData
 
