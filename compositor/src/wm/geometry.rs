@@ -126,6 +126,28 @@ pub fn place_new_window(
             ));
         }
     }
+    // The diagonal path can cycle when either axis has little or no spare
+    // space. Preserve its normal placements, then search a coarse lattice
+    // (including the far edges) before using single-pixel positions.
+    // Every tested lattice index is unique. At most occupied.len() + 1
+    // probes per pass suffice to find a free origin if one exists.
+    let taken: std::collections::HashSet<_> = occupied.iter().map(|p| (p.x, p.y)).collect();
+    let span_x = i64::from(max.x) - i64::from(usable.loc.x);
+    let span_y = i64::from(max.y) - i64::from(usable.loc.y);
+    let budget = i64::try_from(taken.len()).unwrap_or(i64::MAX).saturating_add(1);
+    for stride in [i64::from(CASCADE_STEP), 1] {
+        let columns = (span_x + stride - 1) / stride + 1;
+        let rows = (span_y + stride - 1) / stride + 1;
+        for index in 0..budget.min(columns * rows) {
+            let x = i64::from(usable.loc.x) + ((index % columns) * stride).min(span_x);
+            let y = i64::from(usable.loc.y) + ((index / columns) * stride).min(span_y);
+            let point = (x as i32, y as i32);
+            if !taken.contains(&point) {
+                return Point::from(point);
+            }
+        }
+    }
+    // Every representable origin is occupied; overlap is unavoidable.
     centred
 }
 
@@ -1112,6 +1134,45 @@ mod tests {
         assert!(occupied
             .iter()
             .all(|p| p.x >= 0 && p.y >= 0 && p.x + 400 <= 500 && p.y + 200 <= 300));
+    }
+
+    #[test]
+    fn cascade_finds_free_origins_when_one_axis_cannot_move() {
+        for (area, size) in [
+            (rect(-250, 40, 800, 600), Size::from((500, 600))),
+            (rect(-250, 40, 800, 600), Size::from((800, 300))),
+        ] {
+            let mut occupied = Vec::new();
+            for _ in 0..12 {
+                let next = place_new_window(area, size, &occupied);
+                assert!(!occupied.contains(&next), "repeated origin: {next:?}");
+                assert!(next.x >= area.loc.x && next.y >= area.loc.y);
+                assert!(next.x + size.w <= area.loc.x + area.size.w);
+                assert!(next.y + size.h <= area.loc.y + area.size.h);
+                occupied.push(next);
+            }
+        }
+    }
+
+    #[test]
+    fn cascade_exhausts_tiny_domains_before_reusing_an_origin() {
+        for spare_x in 0..=4 {
+            for spare_y in 0..=4 {
+                let area = rect(-8, 11, 10 + spare_x, 10 + spare_y);
+                let size = Size::from((10, 10));
+                let capacity = (spare_x + 1) * (spare_y + 1);
+                let mut occupied = Vec::new();
+                for _ in 0..capacity {
+                    let next = place_new_window(area, size, &occupied);
+                    assert!(!occupied.contains(&next));
+                    assert!((area.loc.x..=area.loc.x + spare_x).contains(&next.x));
+                    assert!((area.loc.y..=area.loc.y + spare_y).contains(&next.y));
+                    occupied.push(next);
+                }
+                let next = place_new_window(area, size, &occupied);
+                assert!(occupied.contains(&next));
+            }
+        }
     }
 
     #[test]
