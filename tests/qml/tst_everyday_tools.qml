@@ -149,6 +149,33 @@ Item {
             verify(field.height >= 48 && choice.height >= 48);
             sampleTheme.radius = oldRadius;
         }
+        function test_transfer_planning_uses_live_inputs_and_explicit_copy() {
+            create(toolsComponent,{width:300,height:500});
+            click(child("transferPlanningToggle"));
+            const size=child("transferSize");
+            const speed=child("transferSpeed");
+            const efficiency=child("transferEfficiency");
+            const result=child("transferResult");
+            size.text="1";
+            speed.text="100";
+            efficiency.text="100";
+            tryVerify(()=>result.valid);
+            compare(result.value,"1분 20초");
+            click(findChild(result,"copyResult"));
+            compare(Quickshell.clipboardText,"80");
+            speed.text="0";
+            verify(!result.valid);
+            efficiency.text="80";
+            speed.text="100";
+            compare(result.value,"1분 40초");
+            const mode=child("transferMode");
+            mode.currentIndex=1;
+            child("transferDuration").text="2";
+            tryVerify(()=>result.valid && result.value.includes("Mbps"));
+            verify(!speed.visible);
+            click(child("transferPlanningToggle"));
+            verify(!result.visible);
+        }
         function test_unit_input_swap_invalid_and_copy() {
             create(toolsComponent);
             typeInto("unitAmount", "25.4");
@@ -1446,6 +1473,25 @@ Item {
             items.text = " , ";
             click(child("randomDraw"));
             verify(result.error.indexOf("항목을") === 0);
+        }
+        function test_random_groups_are_balanced_and_duplicate_policy_is_explicit() {
+            openRandom();
+            chooseByKeyboard("randomMode",1);
+            const items=child("randomItems");
+            items.text="가,나,다,라,마,가";
+            chooseByKeyboard("randomItemAction",2);
+            child("randomCount").text="2";
+            click(child("randomDraw"));
+            const result=child("randomResult");
+            verify(!result.valid);
+            verify(result.error.includes("중복"));
+            click(child("randomDeduplicate"));
+            click(child("randomDraw"));
+            verify(result.valid);
+            verify(result.value.includes("1팀 (3명)"));
+            verify(result.value.includes("2팀 (2명)"));
+            click(findChild(result,"copyResult"));
+            compare(Quickshell.clipboardText,result.value);
         }
         function test_random_dice_and_coins() {
             const values = [0, 0.5, 0.99999];
