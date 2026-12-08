@@ -34,7 +34,7 @@ use smithay::{
 use crate::{
     shell::window_size_limits,
     state::State,
-    wm::geometry::{anchored_origin, keep_reachable, resize_rect, Edges, SizeLimits},
+    wm::geometry::{anchored_origin, keep_reachable, resize_rect, restore_drag_origin, Edges, SizeLimits},
 };
 
 /// Pointer grab methods that simply forward to the inner handle.
@@ -496,22 +496,26 @@ impl State {
         let Some(original) = self.floating_drag_geometry(&window) else {
             return;
         };
+        // Capture the rendered footprint before changing the fixed placement.
+        // A delayed snap/maximize ack can still be displaying the old buffer.
+        let Some(rendered) = self.space.element_geometry(&window) else {
+            return;
+        };
         clear_resize_tracking(&window);
-        if self.is_snapped(&window) {
+        let restored = if self.is_snapped(&window) {
             self.unsnap_window(&window);
-            let width = original.size.w;
-            let usable = self.usable_area();
-            let location = Point::from((start.location.x as i32 - width / 2, usable.loc.y));
-            self.space.map_element(window.clone(), location, true);
+            true
         } else if window
             .toplevel()
             .is_some_and(|toplevel| toplevel.with_pending_state(|s| s.states.contains(xdg_toplevel::State::Maximized)))
         {
-            // Dragging a maximized window restores it under the pointer.
             self.set_maximized(&window, false);
-            let width = original.size.w;
-            let usable = self.usable_area();
-            let location = Point::from((start.location.x as i32 - width / 2, usable.loc.y));
+            true
+        } else {
+            false
+        };
+        if restored {
+            let location = restore_drag_origin(rendered, original.size, start.location, self.usable_area());
             self.space.map_element(window.clone(), location, true);
         }
         let Some(initial_location) = self.space.element_location(&window) else {
@@ -652,6 +656,68 @@ mod tests {
         window.toplevel.resize(client.data.seat.as_ref().unwrap(), serial.into(), ResizeEdge::Left);
         server.roundtrip(client);
         assert!(server.state.seat.get_pointer().unwrap().with_grab(|_, grab| grab.is::<ResizeGrab>()).unwrap_or(false));
+    }
+
+    #[test]
+    fn dragging_a_snapped_window_preserves_grip_before_and_after_size_ack() {
+        for ack in [false, true] {
+            let mut server = TestServer::new();
+            let mut client = server.connect();
+            let w = server.window(&mut client, 300, 200);
+            server.state.snap_window(&w.window, crate::wm::geometry::SnapSide::Left);
+            server.roundtrip(&mut client);
+            if ack {
+                let size = client.latest_toplevel_size(&w.toplevel).unwrap();
+                let buffer = server.buffer(&client, size.0, size.1);
+                w.xdg.ack_configure(client.latest_configure(&w.xdg));
+                w.xdg.set_window_geometry(0, 0, size.0, size.1);
+                w.surface.attach(Some(&buffer), 0, 0);
+                w.surface.commit();
+                server.roundtrip(&mut client);
+            }
+            let serial = server.pointer_press(&w.server_surface, LEFT);
+            w.toplevel._move(client.data.seat.as_ref().unwrap(), serial.into());
+            server.roundtrip(&mut client);
+            // The rendered width is 300 before the snap commit, 400 after.
+            let expected_x = if ack { 25 } else { 0 };
+            assert_eq!(server.state.space.element_location(&w.window), Some((expected_x,52).into()));
+            assert!(!server.state.is_snapped(&w.window));
+            assert_eq!(client.latest_toplevel_size(&w.toplevel), Some((300,200)));
+            server.pointer_motion((140.0,130.0).into());
+            server.pointer_release(LEFT);
+            assert_eq!(server.state.space.element_location(&w.window), Some((expected_x+40,82).into()));
+            let buffer = server.buffer(&client, 300, 200);
+            w.xdg.ack_configure(client.latest_configure(&w.xdg));
+            w.xdg.set_window_geometry(0,0,300,200);
+            w.surface.attach(Some(&buffer),0,0);
+            w.surface.commit();
+            server.roundtrip(&mut client);
+            assert_eq!(server.state.space.element_geometry(&w.window).unwrap().size, (300,200).into());
+            assert_eq!(server.state.space.element_location(&w.window), Some((expected_x+40,82).into()));
+        }
+    }
+
+    #[test]
+    fn dragging_maximized_window_uses_pointer_grip_not_window_center() {
+        let mut server = TestServer::new();
+        let mut client = server.connect();
+        let w = server.window(&mut client, 300, 200);
+        server.state.set_maximized(&w.window, true);
+        server.roundtrip(&mut client);
+        let size = client.latest_toplevel_size(&w.toplevel).unwrap();
+        let buffer = server.buffer(&client, size.0, size.1);
+        w.xdg.ack_configure(client.latest_configure(&w.xdg));
+        w.xdg.set_window_geometry(0,0,size.0,size.1);
+        w.surface.attach(Some(&buffer),0,0);
+        w.surface.commit();
+        server.roundtrip(&mut client);
+        let serial = server.pointer_press(&w.server_surface, LEFT);
+        w.toplevel._move(client.data.seat.as_ref().unwrap(), serial.into());
+        server.roundtrip(&mut client);
+        assert_eq!(server.state.space.element_location(&w.window), Some((62,52).into()));
+        assert!(server.state.can_move_floating(&w.window));
+        server.pointer_release(LEFT);
+        assert_eq!(client.latest_toplevel_size(&w.toplevel), Some((300,200)));
     }
 
     #[test]

@@ -25,10 +25,13 @@ use smithay::{
 use tracing::debug;
 
 use crate::{
+    config::Action,
     state::State,
     wm::{
-        focus::{choose_focus, FocusInputs, FocusTarget, Interactivity, LayerCandidate, LayerLevel},
-        geometry::{drag_snap_target, drag_zone_target, fit_size, floating_anchor_origin, keep_reachable, place_new_window, snap_rect, FloatingAnchor, PlacementMemory, SizeLimits, SnapSide},
+        focus::{choose_focus, directional_focus, FocusDirection, FocusInputs, FocusTarget, Interactivity, LayerCandidate, LayerLevel},
+        geometry::{drag_snap_target, drag_zone_target, fit_size, floating_anchor_origin, keep_reachable, place_new_window, smart_dialog_origin, smart_place_new_window, snap_rect, FloatingAnchor, PlacementMemory, SizeLimits, SnapSide, SMART_PLACEMENT_LIMIT},
+        keyboard_geometry::{nudge, preset_geometry},
+        batch_layout::{layout_zones, BatchLayout, MAX_BATCH_WINDOWS},
         stack::DesktopChange,
     },
 };
@@ -40,6 +43,8 @@ pub(crate) mod snap_assist;
 struct WindowExtra {
     /// Original floating geometry, preserved across snap/maximize/fullscreen.
     placement: PlacementMemory,
+    /// The current snap was created by an explicit workspace arrangement.
+    batch_arranged: bool,
     /// Where the window was when minimized or hidden on another workspace.
     minimized_at: Option<Point<i32, Logical>>,
     /// Entry in ext-foreign-toplevel-list while the window is mapped.
@@ -191,13 +196,10 @@ impl State {
     pub fn map_window(&mut self, window: Window) {
         self.unmapped.retain(|other| other != &window);
         let (title, app_id) = title_and_app_id(&window);
-        let parent_workspace = if self.config.app_workspaces.is_empty() {
-            None
-        } else {
-            window.toplevel().and_then(|toplevel| toplevel.parent())
-                .map(|surface| self.window_for_surface(&surface)
-                    .and_then(|parent| self.stack.workspace_of(&parent)))
-        };
+        let parent_surface = window.toplevel().and_then(|toplevel| toplevel.parent());
+        let parent = parent_surface.as_ref().and_then(|surface| self.window_for_surface(surface));
+        let parent_workspace = parent_surface.as_ref()
+            .map(|_| parent.as_ref().and_then(|parent| self.stack.workspace_of(parent)));
         let active = self.stack.active_workspace();
         let workspace = self.config.initial_workspace(&app_id, parent_workspace, active);
         let output = self.output_geometry();
@@ -206,6 +208,21 @@ impl State {
             output.loc
         } else if has_state(&window, xdg_toplevel::State::Maximized) {
             usable.loc
+        } else if self.config.smart_placement {
+            let size = window.geometry().size;
+            let dialog_origin = parent.as_ref()
+                .filter(|parent| self.stack.workspace_of(parent) == Some(workspace)
+                    && !self.stack.is_minimized(parent))
+                .and_then(|parent| self.window_geometry_for_restore(parent))
+                .and_then(|geometry| smart_dialog_origin(usable, size, geometry));
+            dialog_origin.unwrap_or_else(|| {
+                let occupied: Vec<_> = self.stack.non_minimized_in_workspace(workspace)
+                    .rev()
+                    .filter_map(|other| self.window_geometry_for_restore(other))
+                    .take(SMART_PLACEMENT_LIMIT)
+                    .collect();
+                smart_place_new_window(usable, size, &occupied)
+            })
         } else {
             let occupied: Vec<_> = self
                 .stack
@@ -243,7 +260,10 @@ impl State {
         crate::grabs::clear_resize_tracking(window);
         self.clear_drag_snap_for(window);
         if self.is_snapped(window) {
-            with_extra(window, |extra| { extra.placement = PlacementMemory::default(); });
+            with_extra(window, |extra| {
+                extra.placement = PlacementMemory::default();
+                extra.batch_arranged = false;
+            });
             set_tiled(window, false);
             if let Some(toplevel) = window.toplevel() {
                 toplevel.with_pending_state(|state| state.size = None);
@@ -425,6 +445,29 @@ impl State {
         if self.stack.cycle_visible(reverse) {
             self.sync_space();
             self.update_focus();
+        }
+    }
+
+    /// Shared eligibility and target calculation for key filtering and execution.
+    /// Do not escape modal input ownership, fullscreen, or the current workspace.
+    pub(crate) fn directional_focus_target(&self, direction: FocusDirection) -> Option<Window> {
+        if !self.can_toggle_desktop() || self.seat.keyboard_shortcuts_inhibited()
+            || self.overview.is_some() || self.top_fullscreen_window().is_some()
+        {
+            return None;
+        }
+        let source = self.focused_window()?;
+        let geometry = self.space.element_geometry(&source)?;
+        let candidates = self.stack.visible_bottom_to_top().rev()
+            .filter(|window| *window != &source)
+            .filter_map(|window| self.space.element_geometry(window).map(|rect| (window.clone(), rect)));
+        directional_focus(geometry, self.output_geometry(), candidates, direction)
+    }
+
+    pub(crate) fn focus_direction(&mut self, direction: FocusDirection) {
+        if let Some(target) = self.directional_focus_target(direction) {
+            self.activate_window(&target);
+            self.refresh_workspace_pointer();
         }
     }
 
@@ -624,6 +667,126 @@ impl State {
         self.refresh_workspace_pointer();
     }
 
+    /// The same eligibility and geometry policy applies to key filtering
+    /// and execution. Fixed placements and modal input retain ownership.
+    pub(crate) fn keyboard_geometry_target(&self, action: Action) -> Option<(Window, Rectangle<i32, Logical>)> {
+        if !self.can_toggle_desktop() || self.seat.keyboard_shortcuts_inhibited() || self.overview.is_some() {
+            return None;
+        }
+        let window = self.focused_window()?;
+        if !self.can_move_floating(&window) {
+            return None;
+        }
+        let current = self.space.element_geometry(&window)?;
+        let area = self.usable_area();
+        let target = match action {
+            Action::NudgeFloating { direction, fine } => nudge(current, area, direction, if fine { 8 } else { 32 })?,
+            Action::PresetFloating(preset) => preset_geometry(current, area, preset, window_size_limits(&window))?,
+            _ => return None,
+        };
+        Some((window, target))
+    }
+
+    pub(crate) fn apply_keyboard_geometry(&mut self, action: Action) {
+        let resize = matches!(&action, Action::PresetFloating(_));
+        let Some((window, target)) = self.keyboard_geometry_target(action) else {
+            return;
+        };
+        crate::grabs::clear_resize_tracking(&window);
+        self.clear_drag_snap_for(&window);
+        if resize {
+            if let Some(toplevel) = window.toplevel() {
+                // Absolute sizes, not deltas from a possibly stale client buffer.
+                // A new preset can supersede one that has not been committed.
+                toplevel.with_pending_state(|pending| pending.size = Some(target.size));
+                toplevel.send_pending_configure();
+            }
+        }
+        if self.space.element_location(&window) != Some(target.loc) {
+            self.space.map_element(window, target.loc, false);
+        }
+        self.sync_space();
+        self.refresh_workspace_pointer();
+    }
+
+    fn batch_input_available(&self) -> bool {
+        self.can_toggle_desktop() && !self.seat.keyboard_shortcuts_inhibited()
+            && self.overview.is_none() && self.overview_exit.is_none()
+            && self.top_fullscreen_window().is_none()
+            && !self.touch_input.has_contacts()
+            && !self.seat.get_touch().is_some_and(|touch| touch.is_grabbed())
+            && !self.assist_pointer.active()
+            && self.focused_window().is_some()
+    }
+
+    fn batch_owns(window: &Window) -> bool {
+        with_extra(window, |extra| extra.batch_arranged && extra.placement.side().is_some())
+    }
+
+    /// Preflight every visible window before changing any state. The action
+    /// is rejected instead of covering an unrelated fixed or transient window.
+    pub(crate) fn batch_layout_plan(&self, layout: BatchLayout) -> Option<Vec<(Window, SnapSide)>> {
+        if !self.batch_input_available() {
+            return None;
+        }
+        let focused = self.focused_window()?;
+        let mut windows: Vec<_> = self.stack.visible_bottom_to_top().rev()
+            .take(MAX_BATCH_WINDOWS + 1).cloned().collect();
+        let area = self.usable_area();
+        let sides = layout_zones(layout, windows.len(), area)?;
+        let index = windows.iter().position(|window| window == &focused)?;
+        let focused = windows.remove(index);
+        windows.insert(0, focused);
+
+        for (window, &side) in windows.iter().zip(&sides) {
+            let toplevel = window.toplevel()?;
+            if !toplevel.wl_surface().is_alive() || toplevel.parent().is_some()
+                || self.space.element_geometry(window).is_none()
+                || has_state(window, xdg_toplevel::State::Fullscreen)
+                || has_state(window, xdg_toplevel::State::Maximized)
+                || !(self.can_move_floating(window) || Self::batch_owns(window))
+            {
+                return None;
+            }
+            snap_rect(area, side, window_size_limits(window))?;
+        }
+        Some(windows.into_iter().zip(sides).collect())
+    }
+
+    pub(crate) fn arrange_windows(&mut self, layout: BatchLayout) {
+        let Some(plan) = self.batch_layout_plan(layout) else { return; };
+        self.clear_snap_assist();
+        self.clear_drag_snap();
+        for (window, side) in plan {
+            // apply_snap normally toggles an identical snap off; an explicit
+            // batch layout is idempotent and retains original geometry.
+            if with_extra(&window, |extra| extra.placement.side()) != Some(side) {
+                self.apply_snap(&window, side, None);
+            }
+            with_extra(&window, |extra| extra.batch_arranged = true);
+        }
+        self.refresh_workspace_pointer();
+    }
+
+    pub(crate) fn can_restore_arranged_windows(&self) -> bool {
+        self.batch_input_available() && self.stack.visible_bottom_to_top().any(Self::batch_owns)
+    }
+
+    pub(crate) fn restore_arranged_windows(&mut self) {
+        if !self.can_restore_arranged_windows() {
+            return;
+        }
+        let windows: Vec<_> = self.stack.visible_bottom_to_top()
+            .filter(|window| Self::batch_owns(window)).cloned().collect();
+        self.clear_snap_assist();
+        self.clear_drag_snap();
+        for window in windows {
+            self.unsnap_window(&window);
+        }
+        self.sync_space();
+        self.refresh_workspace_pointer();
+    }
+
     pub fn clear_drag_snap(&mut self) {
         if self.drag_snap.take().is_some() {
             self.needs_redraw = true;
@@ -711,7 +874,11 @@ impl State {
         };
         let Some(toplevel) = window.toplevel() else { return; };
         let current = original.or_else(|| self.window_geometry_for_restore(window));
-        with_extra(window, |extra| extra.placement.enter(current, Some(side)));
+        with_extra(window, |extra| {
+            extra.placement.enter(current, Some(side));
+            // An individual snap (including Snap Assist) supersedes the batch.
+            extra.batch_arranged = false;
+        });
         crate::grabs::clear_resize_tracking(window);
         set_tiled(window, true);
         toplevel.with_pending_state(|state| {
@@ -735,7 +902,10 @@ impl State {
     pub fn unsnap_window(&mut self, window: &Window) -> Option<Rectangle<i32, Logical>> {
         if !self.is_snapped(window) { return None; }
         let toplevel = window.toplevel()?;
-        let restore = with_extra(window, |extra| extra.placement.restore());
+        let restore = with_extra(window, |extra| {
+            extra.batch_arranged = false;
+            extra.placement.restore()
+        });
         set_tiled(window, false);
         let rect = restore.map(|rect| self.reachable_restore_rect(window, rect));
         toplevel.with_pending_state(|state| state.size = rect.map(|value| value.size));
@@ -771,7 +941,10 @@ impl State {
             self.clear_drag_snap_for(window);
             let usable = self.usable_area();
             let current = self.window_geometry_for_restore(window);
-            with_extra(window, |extra| extra.placement.enter(current, None));
+            with_extra(window, |extra| {
+                extra.batch_arranged = false;
+                extra.placement.enter(current, None);
+            });
             set_tiled(window, false);
             toplevel.with_pending_state(|state| {
                 state.states.set(xdg_toplevel::State::Maximized);
@@ -807,7 +980,10 @@ impl State {
             let output = self.output_geometry();
             let current = self.window_geometry_for_restore(window);
             let was_maximized = has_state(window, xdg_toplevel::State::Maximized);
-            with_extra(window, |extra| extra.placement.enter(current, None));
+            with_extra(window, |extra| {
+                extra.batch_arranged = false;
+                extra.placement.enter(current, None);
+            });
             set_tiled(window, false);
             toplevel.with_pending_state(|state| {
                 state.states.set(xdg_toplevel::State::Fullscreen);
@@ -981,3 +1157,16 @@ impl State {
 
 #[cfg(test)]
 mod snap_assist_tests;
+
+#[cfg(test)]
+#[path = "shell/placement_tests.rs"]
+mod placement_tests;
+
+#[cfg(test)]
+mod directional_focus_tests;
+
+#[cfg(test)]
+mod keyboard_geometry_tests;
+
+#[cfg(test)]
+mod batch_layout_tests;
