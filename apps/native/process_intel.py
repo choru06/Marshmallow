@@ -169,7 +169,34 @@ def engine_percent(before,after,paired):
     return round(100*delta[0]/denom,1) if denom>0 and delta[0]<=denom else None
 
 
+def _observation_clock():
+    try:
+        return time.clock_gettime(time.CLOCK_BOOTTIME)
+    except (AttributeError, OSError):
+        return float('nan')
+
+
 def _sample_engines(pmu,driver,engines):
+    # sysfs event-source names are symlinks. Pin the directory they refer
+    # to so discovery cannot mix attributes of two successive devices.
+    try:
+        pinned = os.open(pmu, os.O_PATH | os.O_DIRECTORY | os.O_CLOEXEC)
+    except OSError:
+        return []
+    try:
+        samples = _sample_pinned_engines(Path(f'/proc/self/fd/{pinned}'), driver, engines)
+        try:
+            current = os.path.samestat(os.fstat(pinned), pmu.stat())
+        except OSError:
+            current = False
+        if not current:
+            return [dict(sample, percent=None) for sample in samples]
+        return samples
+    finally:
+        os.close(pinned)
+
+
+def _sample_pinned_engines(pmu,driver,engines):
     typ=_text(pmu/'type'); mask=_text(pmu/'cpumask')
     if not re.fullmatch(r'[0-9]{1,9}',typ) or not re.fullmatch(r'[0-9]{1,6}(?:-[0-9]{1,6})?(?:,[0-9]{1,6}(?:-[0-9]{1,6})?)*',mask):
         return []
@@ -199,11 +226,20 @@ def _sample_engines(pmu,driver,engines):
                 return _counter(fd,paired)
             except OSError:
                 return None
+        start = _observation_clock()
         before=[read(fd,paired) for _,fd,paired in opened]
-        start=time.monotonic(); time.sleep(0.35)
-        if 0.1<=time.monotonic()-start<=5:
-            for a,(name,fd,paired) in zip(before,opened):
-                samples[name] = engine_percent(a,read(fd,paired),paired)
+        wait_start = _observation_clock()
+        if 0 <= wait_start - start < 5:
+            time.sleep(0.35)
+            wait_end = _observation_clock()
+            if 0.1 <= wait_end - wait_start and wait_end - start <= 5:
+                after = [read(fd,paired) for _,fd,paired in opened]
+                end = _observation_clock()
+                # Include both counter sweeps, and suspended time, in the
+                # observation interval. Never publish a partly stale sweep.
+                if 0 <= end - wait_end and end - start <= 5:
+                    for a,b,(name,_,paired) in zip(before,after,opened):
+                        samples[name] = engine_percent(a,b,paired)
         # A known engine without a valid observation is unknown, not absent.
         return [{'name':name,'percent':value} for name,value in samples.items()]
 
@@ -212,8 +248,11 @@ def query_intel(root,card,driver,*,dev_root=Path('/dev/dri'),pmu_root=Path('/sys
     empty={'engines':[],'vramUsedBytes':None,'vramTotalBytes':None}
     if not _abi_supported() or driver not in ('i915','xe') or not re.fullmatch(r'card[0-9]{1,6}',card):
         return empty
+    pinned = None
     try:
         device=(root/card/'device').resolve(strict=True)
+        pinned = os.open(device, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        observed = os.fstat(pinned)
         pci=pci_key(device.name)
         if pci is None or _text(device/'vendor').lower()!='0x8086' or (device/'driver').resolve(strict=True).name!=driver:
             return empty
@@ -255,8 +294,13 @@ def query_intel(root,card,driver,*,dev_root=Path('/dev/dri'),pmu_root=Path('/sys
         if driver=='i915' and pci=='0000:00:02.0' and not pmu.exists():
             pmu=pmu_root/'i915'
         samples=_sample_engines(pmu,driver,engines)
-        if (root/card/'device').resolve(strict=True)!=device or (device/'driver').resolve(strict=True).name!=driver:
+        if ((root/card/'device').resolve(strict=True)!=device
+                or not os.path.samestat(observed, device.stat())
+                or (device/'driver').resolve(strict=True).name!=driver):
             return empty
         return {'engines':samples,'vramUsedBytes':used,'vramTotalBytes':total}
     except (OSError,ValueError,OverflowError,RuntimeError):
         return empty
+    finally:
+        if pinned is not None:
+            os.close(pinned)
