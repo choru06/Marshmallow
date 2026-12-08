@@ -5,6 +5,7 @@ import QtQuick.Layouts
 import Quickshell
 import Quickshell.Io
 import "icons/Fluent.js" as Fluent
+import "Accessibility.js" as A11y
 import "SettingsSchema.js" as SettingsSchema
 import "Format.js" as Format
 import "design.js" as Design
@@ -491,6 +492,24 @@ Item {
     property string displayMessage: ""
     property int remainingSeconds: 0
     property double confirmationEnd: 0
+    property bool displayReturnFocus: false
+    // Keep focus on a reachable control while the confirmation is removed.
+    // Only return to display settings if the user stays on that fallback.
+    function dismissDisplayDecision() {
+        if (displayOpen && (displayRevert.activeFocus || displayKeep.activeFocus)) {
+            displayReturnFocus = true;
+            infoToggle.forceActiveFocus(Qt.TabFocusReason);
+        }
+        remainingSeconds = 0;
+    }
+    function restoreDisplayFocus() {
+        const restore = displayReturnFocus && displayOpen && infoToggle.activeFocus;
+        displayReturnFocus = false;
+        if (restore) Qt.callLater(() => {
+            if (displayOpen && infoToggle.activeFocus)
+                focusControl(displayDraftEditable ? "displayDraftScale" : "displayRefresh");
+        });
+    }
     readonly property var outputCommand: ["python3","-B",Quickshell.shellPath("standalone/outputctl.py")]
     function refreshDisplay() {
         editableOutput = null;
@@ -504,6 +523,7 @@ Item {
         displayPreviewEpoch++;
         displayMessage = "";
         if (!displayOpen) {
+            displayReturnFocus = false;
             stopDisplayIdentification();
             if (displayApply.running) answerDisplay(false);
         }
@@ -528,6 +548,7 @@ Item {
             controls.editableOutput = valid ? row : null;
             controls.displayExpectedState = valid ? value.expectedState : "";
             if (!valid) controls.displayMessage = (value && value.reason) || qsTr("화면 변경 기능을 확인할 수 없습니다.");
+            controls.restoreDisplayFocus();
         }
     }
     // Keep the single-attribute entry point for existing callers/tests.
@@ -562,14 +583,14 @@ Item {
         // Latch before writing: a late pending event cannot reopen confirmation
         // after the sheet closed or after the first decision was sent.
         displayDecisionSent = true;
-        remainingSeconds = 0;
+        dismissDisplayDecision();
         try { displayApply.write(keep ? "KEEP\n" : "REVERT\n"); }
         catch (_) { displayMessage = qsTr("확인 요청을 전달하지 못했습니다. 자동 복구를 기다려 주세요."); }
         return true;
     }
     function finishDisplay(code, status) {
         displayLaunchCheck.stop();
-        remainingSeconds = 0;
+        dismissDisplayDecision();
         displayRequest = null;
         displayDecisionSent = true;
         if (!displayStale && (code !== 0 || status !== 0))
@@ -601,16 +622,19 @@ Item {
                     controls.confirmationEnd = Date.now() + event.seconds * 1000;
                     controls.remainingSeconds = event.seconds;
                     Qt.callLater(() => {
-                        if (controls.displayOpen && controls.remainingSeconds > 0 && !controls.displayDecisionSent)
+                        if (controls.displayOpen && controls.displayRequest === request
+                                && controls.remainingSeconds > 0 && !controls.displayDecisionSent) {
                             controls.revealItem(displayDecision);
+                            controls.focusControl("displayRevert");
+                        }
                     });
                 } else if (event.event === "stale") {
                     controls.displayStale = true;
-                    controls.remainingSeconds = 0;
+                    controls.dismissDisplayDecision();
                     controls.displayDecisionSent = true;
                     controls.displayMessage = qsTr("화면 설정이 바뀌었습니다. 갱신된 값에서 다시 선택하세요.");
                 } else if (event.event === "kept" || event.event === "reverted") {
-                    controls.remainingSeconds = 0;
+                    controls.dismissDisplayDecision();
                     controls.displayDecisionSent = true;
                     controls.displayMessage = event.event === "kept" ? qsTr("변경을 유지했습니다.") : qsTr("이전 설정으로 되돌렸습니다.");
                 }
@@ -622,7 +646,11 @@ Item {
         interval: 200
         repeat: true
         running: controls.remainingSeconds > 0
-        onTriggered: controls.remainingSeconds = Math.max(0, Math.ceil((controls.confirmationEnd - Date.now()) / 1000))
+        onTriggered: {
+            const left = Math.max(0, Math.ceil((controls.confirmationEnd - Date.now()) / 1000));
+            if (left === 0) controls.dismissDisplayDecision();
+            else controls.remainingSeconds = left;
+        }
     }
     readonly property var idleInhibit: stateModel.standaloneMode === true ? (stateModel.idleInhibit || null) : null
     readonly property var autoLock: stateModel.standaloneMode === true ? (stateModel.autoLockState || null) : null
@@ -1309,8 +1337,7 @@ Item {
         leftPadding: 14
         rightPadding: 12
         curve: Math.min(controls.cardRadius, 24)
-        Accessible.expandable: true
-        Accessible.expanded: expanded
+        Component.onCompleted: A11y.bindDisclosure(Accessible, () => disclosureRow.expanded)
         Accessible.description: note
         contentItem: RowLayout {
             spacing: 10
@@ -1677,8 +1704,7 @@ Item {
             Layout.preferredWidth: 48
             Layout.fillHeight: true
             label: radio.drawerLabel
-            Accessible.expandable: true
-            Accessible.expanded: radio.expanded
+            Component.onCompleted: A11y.bindDisclosure(Accessible, () => radio.expanded)
             contentItem: Item {
                 transform: Translate {
                     x: toggleDrawer.background.contentOffsetX
@@ -2815,8 +2841,7 @@ Item {
                         note: (controls.activeOutput && controls.activeOutput.name) || (controls.nativeOutputSelection ? "기본 출력 미확인" : "기본 출력")
                         Accessible.description: note + (controls.sinkSelectionMessage ? " · " + controls.sinkSelectionMessage : "")
                         hasChevron: true
-                        Accessible.expandable: true
-                        Accessible.expanded: expanded
+                        Component.onCompleted: A11y.bindDisclosure(Accessible, () => outputPicker.expanded)
                         onClicked: {
                             expanded = !expanded;
                             if (expanded) sourcePicker.expanded = false;
@@ -3525,8 +3550,7 @@ Item {
                     text: controls.editingShortcuts ? "완료" : "편집"
                     label: controls.editingShortcuts ? "바로 가기 편집 완료" : "바로 가기 편집"
                     plain: true
-                    Accessible.expandable: true
-                    Accessible.expanded: controls.editingShortcuts
+                    Component.onCompleted: A11y.bindDisclosure(Accessible, () => controls.editingShortcuts)
                     onClicked: controls.editingShortcuts = !controls.editingShortcuts
                 }
             }
@@ -4790,8 +4814,26 @@ Item {
                         }
                         RowLayout {
                             Layout.fillWidth: true
-                            ActionButton { text: "되돌리기"; Layout.fillWidth: true; onClicked: controls.answerDisplay(false) }
-                            ActionButton { text: "변경 유지"; Layout.fillWidth: true; onClicked: controls.answerDisplay(true) }
+                            ActionButton {
+                                id: displayRevert
+                                objectName: "displayRevert"
+                                text: "되돌리기"
+                                Layout.fillWidth: true
+                                onClicked: controls.answerDisplay(false)
+                                Keys.onEscapePressed: event => { event.accepted = controls.answerDisplay(false); }
+                                KeyNavigation.tab: displayKeep
+                                KeyNavigation.backtab: displayKeep
+                            }
+                            ActionButton {
+                                id: displayKeep
+                                objectName: "displayKeep"
+                                text: "변경 유지"
+                                Layout.fillWidth: true
+                                onClicked: controls.answerDisplay(true)
+                                Keys.onEscapePressed: event => { event.accepted = controls.answerDisplay(false); }
+                                KeyNavigation.tab: displayRevert
+                                KeyNavigation.backtab: displayRevert
+                            }
                         }
                     }
                     Text {

@@ -202,7 +202,9 @@ Item {
             compare(findChild(widget, "unitComparison_mm"), null);
             toggle.forceActiveFocus(Qt.TabFocusReason);
             keyClick(Qt.Key_Return);
-            verify(toggle.Accessible.expanded);
+            const hasExpandedState = typeof toggle.Accessible.expanded === "boolean";
+            verify(hasExpandedState ? toggle.Accessible.expandable : toggle.Accessible.checkable);
+            verify(hasExpandedState ? toggle.Accessible.expanded : toggle.Accessible.checked);
             compare(child("unitComparisonValue_in").text, "1 in");
             compare(child("unitComparisonValue_cm").text, "2.54 cm");
             compare(child("unitResult").value, "2.54 cm");
@@ -239,7 +241,7 @@ Item {
             compare(Quickshell.clipboardText, "0.5");
             toggle.forceActiveFocus(Qt.TabFocusReason);
             keyClick(Qt.Key_Return);
-            verify(!toggle.Accessible.expanded);
+            verify(!(hasExpandedState ? toggle.Accessible.expanded : toggle.Accessible.checked));
             tryVerify(() => findChild(widget, "unitComparisonCopy_turn") === null);
             verify(toggle.activeFocus);
         }

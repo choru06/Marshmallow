@@ -2,8 +2,8 @@
 .pragma library
 
 // Fixed test targets only. No text, timestamps, event history or device IDs.
-var keys = ["a","left","right","up","down","space","enter","backspace","shift","ctrl","alt"];
-var pointer = ["left-click","right-click","middle-click","wheel-up","wheel-down","wheel-left","wheel-right"];
+var keys = ["a","left","right","up","down","space","enter","backspace","shift","ctrl","alt","delete","home","end","page-up","page-down"];
+var pointer = ["left-click","right-click","middle-click","wheel-up","wheel-down","wheel-left","wheel-right","back-click","forward-click"];
 function fresh() { return {seen:[], held:[], pointer:[]}; }
 function keyDown(state,id,repeat) {
     if (!keys.includes(id) || repeat || state.held.includes(id)) return state;

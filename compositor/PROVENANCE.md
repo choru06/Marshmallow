@@ -18,6 +18,12 @@
 | `src/backend/winit.rs` | `smallvil/src/winit.rs`, `anvil/src/winit.rs` (`run_winit`, `DmabufHandler`) | winit 창·출력 생성, dmabuf 전역과 기본 피드백, 이벤트 처리 | 호스트 배율을 출력 배율로 사용, 버퍼 나이 조회 제거(항상 전체 다시 그림), 손상 기반 렌더와 `request_redraw` 일정 |
 | `src/render.rs` | `anvil/src/state.rs` (`post_repaint`, `update_primary_scanout_output`, `take_presentation_feedback`) | 프레임 콜백·주 출력·presentation 피드백 수집 | fifo/syncobj·dmabuf 피드백 선택 제거, 잠금 화면 장면, 렌더러 제네릭 장면 구성과 PNG 캡처는 새로 작성 |
 
+## 저장소 브랜치에서 가져와 고친 코드
+
+| 출처 | 원본 파일·라이선스 | 이식 및 변경 |
+| --- | --- | --- |
+| Marshmallow native [`b250a28e`](https://github.com/choru06/Marshmallow/commit/b250a28e89b3d9f5149fc01d31236eeeea7b539b), [`12532290`](https://github.com/choru06/Marshmallow/commit/1253229001a8cd5803a17ba11273bff17a55f480) | `src/shell.rs`, `src/shell/snap_assist.rs`, `src/shell/snap_assist_tests.rs`, `src/backend/{mod,winit}.rs`, `src/render.rs`, `src/state.rs` (파일 SPDX `GPL-3.0-or-later`, 경로는 모두 `compositor/` 기준) | #723을 바탕으로 만든 native 추천의 창 생존 검사, 출력·호스트 포커스 변경 시 폐기, 드래그와 추천이 공유하는 대상 윤곽 렌더링, 실제 xdg-shell 회귀 검사 방식을 가져왔습니다. #723의 단일 출력, 실시간 사용자 정의 영역 검증과 `auto_snap_assist` 설정을 유지합니다. |
+
 ## 새로 작성한 코드 (명세 기반)
 
 다음은 다른 프로젝트의 코드를 보지 않고 프로토콜 XML과 Smithay API 문서만으로 작성했습니다.
@@ -92,3 +98,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+## Overview text
+
+The compositor embeds Marshmallow's existing `data/kwin/tabbox/org.marshmallow.switcher/contents/fonts/NanumSquareRoundR.ttf` (NAVER / NAVER Cultural Foundation). Its original copyright and SIL Open Font License text are in the adjacent `LICENSE-NanumSquareRound.txt`; include that notice when redistributing the compositor binary containing this font. `fontdue` (MIT OR Apache-2.0) and `ttf-parser` (MIT OR Apache-2.0) are separately licensed Cargo dependencies, pinned in Cargo.lock. No new font file is introduced.

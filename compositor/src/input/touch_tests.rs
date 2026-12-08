@@ -15,7 +15,7 @@ use wayland_protocols_wlr::layer_shell::v1::client::{
     zwlr_layer_surface_v1::{Anchor, ZwlrLayerSurfaceV1},
 };
 
-use crate::test_support::{TestClient, TestServer};
+use crate::{test_support::{TestClient, TestServer}, wm::geometry::SnapSide};
 
 struct TestLayer {
     surface: WlSurface,
@@ -54,6 +54,103 @@ fn sample(slot: u32, x: f64, y: f64, time: u32) -> TouchSample {
 
 fn frame(server: &mut TestServer) {
     send(server, InputEvent::TouchFrame { event: sample(0, 0.0, 0.0, 20) });
+}
+
+#[test]
+fn overlay_owns_touch_over_card_and_chooser_accepts_only_after_the_stream_ends() {
+    let mut server = TestServer::new();
+    let mut app = server.connect();
+    let candidate = server.window(&mut app, 240, 160);
+    let anchor = server.window(&mut app, 240, 160);
+    let mut shell = server.connect();
+    let overlay = layer(&mut server, &mut shell, Layer::Overlay);
+    server.state.snap_window(&anchor.window, SnapSide::Left);
+    server.state.next_snap_assist();
+    assert!(server.state.snap_assist_preview().is_some());
+
+    // The top strip of the card is behind the overlay.
+    send(&mut server, InputEvent::TouchDown { event: sample(0, 600.0, 40.0, 1) });
+    frame(&mut server);
+    server.roundtrip(&mut shell);
+    assert!(shell.data.touch_events.iter().any(|event| matches!(event,
+        wl_touch::Event::Down { surface, .. } if surface == &overlay.surface)));
+    assert!(!server.state.assist_touch.active());
+
+    overlay.surface.attach(None, 0, 0);
+    overlay.surface.commit();
+    server.roundtrip(&mut shell);
+    assert!(shell.data.touch_events.iter().any(|event| matches!(event, wl_touch::Event::Cancel)));
+    server.state.next_snap_assist();
+    assert!(server.state.snap_assist_preview().is_none());
+    send(&mut server, InputEvent::TouchUp { event: sample(0, 0.0, 0.0, 2) });
+
+    server.state.next_snap_assist();
+    send(&mut server, InputEvent::TouchDown { event: sample(0, 600.0, 300.0, 3) });
+    frame(&mut server);
+    assert!(server.state.assist_touch.active());
+    send(&mut server, InputEvent::TouchUp { event: sample(0, 0.0, 0.0, 4) });
+    frame(&mut server);
+    server.roundtrip(&mut app);
+    assert!(server.state.is_snapped(&candidate.window));
+    assert!(app.data.touch_events.is_empty());
+}
+
+#[test]
+fn lock_cancels_a_card_touch_and_its_release_cannot_select_after_unlock() {
+    let mut server = TestServer::new();
+    let mut app = server.connect();
+    let candidate = server.window(&mut app, 240, 160);
+    let anchor = server.window(&mut app, 240, 160);
+    server.state.snap_window(&anchor.window, SnapSide::Left);
+    server.state.next_snap_assist();
+    send(&mut server, InputEvent::TouchDown { event: sample(0, 600.0, 300.0, 1) });
+    assert!(server.state.assist_touch.active());
+
+    let mut locker = server.connect();
+    let lock = locker.data.lock_manager.as_ref().unwrap().lock(&locker.queue.handle(), ());
+    server.roundtrip(&mut locker);
+    server.state.render_frame();
+    server.roundtrip(&mut locker);
+    assert!(locker.data.locked);
+    lock.unlock_and_destroy();
+    server.roundtrip(&mut locker);
+
+    send(&mut server, InputEvent::TouchUp { event: sample(0, 0.0, 0.0, 2) });
+    frame(&mut server);
+    server.roundtrip(&mut app);
+    assert!(!server.state.is_snapped(&candidate.window));
+    assert!(!server.state.assist_touch.active());
+    assert!(app.data.touch_events.is_empty());
+}
+
+#[test]
+fn overview_cancels_snap_assist_touch_pick_and_reuses_the_slot() {
+    let mut server = TestServer::new();
+    let mut app = server.connect();
+    let candidate = server.window(&mut app, 240, 160);
+    let anchor = server.window(&mut app, 240, 160);
+    server.state.snap_window(&anchor.window, SnapSide::Left);
+    server.state.next_snap_assist();
+    send(&mut server, InputEvent::TouchDown { event: sample(0, 600.0, 300.0, 1) });
+    assert!(server.state.assist_touch.active());
+
+    server.state.toggle_overview();
+    assert!(server.state.overview.is_some());
+    assert!(server.state.snap_assist.is_none());
+    assert!(!server.state.assist_touch.active());
+    send(&mut server, InputEvent::TouchUp { event: sample(0, 0.0, 0.0, 2) });
+    assert!(server.state.overview.is_some());
+    assert!(!server.state.is_snapped(&candidate.window));
+    server.state.close_overview();
+    frame(&mut server);
+    server.roundtrip(&mut app);
+    assert!(app.data.touch_events.is_empty());
+
+    send(&mut server, InputEvent::TouchDown { event: sample(0, 50.0, 50.0, 3) });
+    frame(&mut server);
+    server.roundtrip(&mut app);
+    assert!(app.data.touch_events.iter().any(|event| matches!(event,
+        wl_touch::Event::Down { surface, .. } if surface == &anchor.surface)));
 }
 
 fn completed_contacts(server: &mut TestServer, client: &mut TestClient, target: &WlSurface) {

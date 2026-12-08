@@ -1448,6 +1448,18 @@ Item {
             mouseClick(pad,pad.width/2,pad.height/2,Qt.MiddleButton);
             mouseWheel(pad,pad.width/2,pad.height/2,0,120);
             compare(card.observation.pointer,["left-click","right-click","middle-click","wheel-up"]);
+            for (const key of [Qt.Key_Delete,Qt.Key_Home,Qt.Key_End,Qt.Key_PageUp,Qt.Key_PageDown]) keyClick(key);
+            compare(card.observation.seen,["a","left","delete","home","end","page-up","page-down"]);
+            for (const key of [Qt.Key_Tab,Qt.Key_Escape]) {
+                const navigation={key,modifiers:Qt.NoModifier,isAutoRepeat:false,accepted:true};
+                card.handleKey(navigation,true);
+                verify(!navigation.accepted);
+            }
+            mouseClick(pad,pad.width/2,pad.height/2,Qt.BackButton);
+            mouseClick(pad,pad.width/2,pad.height/2,Qt.ForwardButton);
+            compare(card.observation.pointer,["left-click","right-click","middle-click","wheel-up","back-click","forward-click"]);
+            verify(findChild(card,"inputCheckKey-delete").seen);
+            verify(findChild(card,"inputCheckPointer-back-click").text.includes("확인"));
             activate("inputCheckReset");
             tryVerify(()=>pad.activeFocus);
             compare(card.observation.seen,[]);
@@ -2354,6 +2366,45 @@ Item {
                 }
             }
         }
+        function test_display_confirmation_keyboard_defaults_to_revert_and_restores_focus() {
+            scene.standaloneMode = true;
+            controls.infoExpanded = true;
+            const preview = findChild(controls, "displayPreview");
+            const ready = {canApply:true, expectedState:"a".repeat(64), outputs:[{name:"DP-1", rotation:"normal", scale:1}]};
+            finishRequest(preview, ready);
+            const worker = findChild(controls, "displayApply");
+            for (const key of [Qt.Key_Return, Qt.Key_Escape, Qt.Key_Space]) {
+                verify(controls.stageDisplay("--rotation", "90"));
+                activate("displayDraftApply");
+                verify(worker.running);
+                const before = worker.writes.length;
+                worker.stdout.read(JSON.stringify({event:"pending", seconds:15, output:"DP-1", transform:"90", scale:1}));
+                const revert = findChild(controls, "displayRevert");
+                const keep = findChild(controls, "displayKeep");
+                verify(revert !== null && keep !== null);
+                tryVerify(() => revert.activeFocus && revert.visible && revert.enabled);
+                verify(revert.width >= 48 && revert.height >= 48);
+                verify(keep.width >= 48 && keep.height >= 48);
+                verify(!keep.activeFocus);
+                keyClick(Qt.Key_Tab);
+                verify(keep.activeFocus);
+                keyClick(Qt.Key_Tab);
+                verify(revert.activeFocus);
+                if (key === Qt.Key_Escape) keep.forceActiveFocus(Qt.TabFocusReason);
+                keyClick(key);
+                compare(worker.writes.slice(before), ["REVERT\n"]);
+                compare(controls.remainingSeconds, 0);
+                verify(controls.infoExpanded);
+                verify(!controls.answerDisplay(true));
+                worker.stdout.read(JSON.stringify({event:"reverted"}));
+                worker.running = false;
+                worker.exited(0, 0);
+                tryVerify(() => preview.running);
+                finishRequest(preview, ready);
+                const scale = findChild(controls, "displayDraftScale");
+                tryVerify(() => scale.activeFocus);
+            }
+        }
         function test_display_closed_request_cannot_reopen_confirmation() {
             scene.standaloneMode = true;
             controls.infoExpanded = true;
@@ -2605,10 +2656,12 @@ Item {
             }
             const more = button("moreShortcutsToggle");
             verify(more.activeFocus, "더 보기 follows the primary tiles");
-            compare(more.Accessible.expanded, false);
+            const hasExpandedState = typeof more.Accessible.expanded === "boolean";
+            verify(hasExpandedState ? more.Accessible.expandable : more.Accessible.checkable);
+            compare(hasExpandedState ? more.Accessible.expanded : more.Accessible.checked, false);
             keyClick(Qt.Key_Return);
             verify(controls.moreExpanded);
-            compare(more.Accessible.expanded, true);
+            compare(hasExpandedState ? more.Accessible.expanded : more.Accessible.checked, true);
             keyClick(Qt.Key_Tab);
             const secondary = [
                 ["openTools", "빠른 도구", "tools"], ["openWeather", "날씨와 배경", "weather"],
