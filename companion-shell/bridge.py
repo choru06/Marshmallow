@@ -560,7 +560,13 @@ def wifi_list():
         visible = signals_read.result()
     profiles = {}
     active_ids = {}
+    active_paths = Counter()
     for line in listing.split("\n"):
+        # Count every reported activation path, including other connection
+        # types and malformed rows; sharing a path invalidates authority.
+        path = line.rpartition(":")[2]
+        if path.startswith(WIFI_ACTIVE_PREFIX):
+            active_paths[path] += 1
         match = WIFI_PROFILE.fullmatch(line)
         if match:
             name = NMCLI_ESCAPE.sub(r"\1", match[1])
@@ -575,7 +581,6 @@ def wifi_list():
             name = NMCLI_ESCAPE.sub(r"\1", match[1])
             signal = int(match[2])
             signals[name] = max(signals.get(name, 0), signal)
-    identity_counts = Counter(candidate for values in active_ids.values() for candidate in values if candidate)
     rows = []
     for name, active in sorted(profiles.items(), key=lambda row: (not row[1], not row[1] and row[0] not in signals,
                                                                   -signals.get(row[0], 0) if not row[1] else 0,
@@ -585,7 +590,7 @@ def wifi_list():
         # Names are not identities. An ambiguous or incomplete observation
         # remains usable for display, but cannot authorize a disconnect.
         if (len(ids) == 1 and ids[0]
-                and identity_counts[ids[0]] == 1):
+                and active_paths[WIFI_ACTIVE_PREFIX + ids[0].split("@", 1)[1]] == 1):
             row["disconnectId"] = ids[0]
         rows.append(row)
     return rows

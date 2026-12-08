@@ -339,6 +339,21 @@ class SavedWifiIdentityTests(unittest.TestCase):
         self.assertEqual(wifi.wifi_profiles(lambda *a, **k: self.row(self.other, kind='vpn') + self.row(self.target)),
                          {self.target: 'Home'})
 
+    def test_shared_active_path_never_grants_identity(self):
+        path = bridge.WIFI_ACTIVE_PREFIX
+        for kind in ('802-11-wireless', '802-3-ethernet'):
+            with self.subTest(kind=kind):
+                listing = (f'Home:802-11-wireless:yes:{self.target}:{path}7\n'
+                           f'Other:{kind}:yes:{self.other}:{path}7\n'
+                           f'Valid:802-11-wireless:yes:{self.other}:{path}8\n')
+                with patch.object(bridge, 'quiet', return_value=listing), \
+                        patch.object(bridge, 'wifi_visible_signals', return_value=''):
+                    rows = {row['name']: row for row in bridge.wifi_list()}
+                self.assertNotIn('disconnectId', rows['Home'])
+                if kind == '802-11-wireless':
+                    self.assertNotIn('disconnectId', rows['Other'])
+                self.assertEqual(rows['Valid']['disconnectId'], self.other + '@8')
+
 
 if __name__ == "__main__":
     unittest.main()
