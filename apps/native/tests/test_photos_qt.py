@@ -44,6 +44,45 @@ class PhotosTests(unittest.TestCase):
         self.assertEqual((original.width(), original.height()), (120, 80))
         self.assertEqual(edit_photo(original, 1, "original", 0).width(), 80)
 
+    def test_brightness_geometry_cache_and_image_revision(self):
+        from unittest.mock import patch
+        from PySide6.QtCore import QSize
+        from apps.native import photos_host
+        host = make_host("photos", reduced_motion=True)
+        try:
+            source = read_photo(self.path)
+            host._photos = [self.path]
+            host._set_photo(0, source)
+            original = host.originalUrl
+            first_preview = host.previewUrl
+            host.rotate()
+            host.setRatio("square")
+            with patch.object(photos_host, "edit_geometry", wraps=photos_host.edit_geometry) as geometry:
+                host.beginBrightness()
+                for value in range(5, 101, 5):
+                    host.previewBrightness(value)
+                    expected = edit_photo(host._preview, 1, "square", value)
+                    self.assertEqual(host.images.edited, expected)
+                    self.assertEqual(host.originalUrl, original)
+                host.endBrightness()
+                self.assertEqual(geometry.call_count, 0)
+                host.rotate()
+                self.assertEqual(geometry.call_count, 1)
+                host.undo()
+                self.assertEqual(geometry.call_count, 2)
+            stale = host.images.requestImage(first_preview.removeprefix("image://photos/"), None, QSize())
+            self.assertEqual(stale.size(), QSize(1, 1))
+            self.assertEqual(stale.pixelColor(0, 0).alpha(), 0)
+            old_original = original.removeprefix("image://photos/")
+            second = QImage(120, 80, QImage.Format.Format_ARGB32)
+            second.fill(QColor("red"))
+            host._set_photo(0, second)
+            self.assertNotEqual(host.originalUrl, original)
+            self.assertEqual(host.images.requestImage(old_original, None, QSize()).size(), QSize(1, 1))
+            self.assertEqual(host.images.edited, second)
+        finally:
+            host.wait_for_photos()
+
     def test_copy_never_overwrites(self):
         before = self.path.read_bytes()
         image = edit_photo(read_photo(self.path), 0, "square", 0)
