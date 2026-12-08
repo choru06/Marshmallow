@@ -43,6 +43,18 @@ FocusScope {
         center.markRead([target]);
         return true;
     }
+    readonly property var historyUnreadTarget: historyReadEnabled && !floating && note
+        && center && typeof center.markUnread === "function" && center.readOrder != null
+        && center.list && center.list.includes(note)
+        && Policy.isRead(note, center.arrivalOrder, center.readOrder)
+        ? Policy.clearTargets([{key: Policy.noteKey(note), app: note.appName || "", note: note}],
+                              "", center.arrivalOrder)[0] : null
+    function markHistoryUnread(target) {
+        if (!visible || !historyUnreadTarget || dismissing || activationBlocked || swipe.active
+                || !Policy.sameClearTarget(target, historyUnreadTarget)) return false;
+        if (markOneUnread.activeFocus) visual.forceActiveFocus(Qt.TabFocusReason);
+        return center.markUnread([target]) === true;
+    }
     readonly property string copyableText: historyCopyEnabled && !floating ? Policy.copyText(note) : ""
     property bool copied: false
     function resetCopyFeedback() {
@@ -609,6 +621,26 @@ FocusScope {
                     const target = pressedTarget === null ? card.historyReadTarget : pressedTarget;
                     pressedTarget = null;
                     card.markHistoryRead(target);
+                }
+            }
+            TouchButton {
+                id: markOneUnread
+                objectName: "notificationMarkOneUnread"
+                theme: card.theme
+                Layout.fillWidth: true
+                visible: card.historyUnreadTarget !== null
+                enabled: !card.dismissing && !card.activationBlocked && !swipe.active
+                plain: true
+                baseHeight: 48
+                text: "읽지 않음으로 표시"
+                label: "이 알림을 읽지 않음으로 표시"
+                property var pressedTarget: null
+                onPressed: pressedTarget = card.historyUnreadTarget
+                onCanceled: pressedTarget = null
+                onClicked: {
+                    const target = pressedTarget === null ? card.historyUnreadTarget : pressedTarget;
+                    pressedTarget = null;
+                    card.markHistoryUnread(target);
                 }
             }
             Flow {
