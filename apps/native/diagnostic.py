@@ -21,12 +21,13 @@ MAX_TIMEOUT = 60
 def isolated_environment(directory, env=None):
     directory = Path(directory)
     result = dict(os.environ if env is None else env)
-    for key in ('DISPLAY', 'WAYLAND_DISPLAY', 'XAUTHORITY', 'DBUS_SESSION_BUS_ADDRESS',
-                'DBUS_STARTER_ADDRESS', 'DBUS_STARTER_BUS_TYPE', 'QML_IMPORT_PATH',
-                'QML2_IMPORT_PATH', 'QT_PLUGIN_PATH', 'QT_QPA_PLATFORM_PLUGIN_PATH',
-                'QT_QPA_PLATFORMTHEME', 'QT_STYLE_OVERRIDE', 'QT_QPA_PLATFORM',
-                'QT_QUICK_BACKEND', 'QT_QUICK_CONTROLS_STYLE', 'QT_FATAL_WARNINGS'):
-        result.pop(key, None)
+    session_keys = {'DISPLAY', 'WAYLAND_DISPLAY', 'XAUTHORITY', 'DBUS_SESSION_BUS_ADDRESS',
+                    'DBUS_STARTER_ADDRESS', 'DBUS_STARTER_BUS_TYPE', 'SESSION_MANAGER',
+                    'PULSE_SERVER', 'PIPEWIRE_REMOTE', 'PIPEWIRE_RUNTIME_DIR',
+                    'XDG_CONFIG_DIRS', 'XDG_CURRENT_DESKTOP', 'XDG_SESSION_ID'}
+    for key in tuple(result):
+        if key in session_keys or key.startswith(('QT_', 'QML_', 'QML2_', 'QSG_')):
+            result.pop(key)
     for key, name in (('HOME', 'home'), ('XDG_DATA_HOME', 'data'),
                       ('XDG_CONFIG_HOME', 'config'), ('XDG_CACHE_HOME', 'cache'),
                       ('XDG_STATE_HOME', 'state'), ('XDG_RUNTIME_DIR', 'runtime')):
@@ -42,9 +43,15 @@ def _plain_output(raw):
                    for c in raw.decode('utf-8', errors='replace'))
 
 
+def _clock():
+    return time.clock_gettime(time.CLOCK_BOOTTIME)
+
+
 def _stop(process):
     # Even a descendant retaining the inherited pipe must not keep this
     # diagnostic waiting. This is process-group cleanup, not a sandbox.
+    if process.returncode is not None:
+        return
     try:
         os.killpg(process.pid, signal.SIGKILL)
     except ProcessLookupError:
@@ -52,11 +59,23 @@ def _stop(process):
     process.wait()
 
 
+def _wait_for_exit(process, deadline):
+    # Observe exit without reaping the group leader. Its PID cannot be reused
+    # before we kill any surviving members and then reap it via Popen.wait().
+    while True:
+        remaining = deadline - _clock()
+        if remaining <= 0:
+            return False
+        if os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None:
+            return True
+        time.sleep(min(0.02, remaining))
+
+
 def run_command(argv, *, cwd, env, timeout=DEFAULT_TIMEOUT):
     if type(timeout) is not int or not 1 <= timeout <= MAX_TIMEOUT:
         raise ValueError('invalid diagnostic timeout')
     raw = bytearray()
-    start = time.monotonic()
+    start = _clock()
     deadline = start + timeout
     process = None
     status = 'launch-error'
@@ -68,17 +87,23 @@ def run_command(argv, *, cwd, env, timeout=DEFAULT_TIMEOUT):
         with selectors.DefaultSelector() as selector:
             selector.register(process.stdout, selectors.EVENT_READ)
             while True:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0 or not selector.select(remaining):
+                remaining = deadline - _clock()
+                if remaining <= 0:
                     status = 'timeout'
                     _stop(process)
                     break
+                # Recheck the suspend-aware deadline even on a silent pipe.
+                if not selector.select(min(remaining, 0.25)):
+                    continue
+                if _clock() >= deadline:
+                    continue
                 chunk = os.read(process.stdout.fileno(), min(4096, MAX_OUTPUT + 1 - len(raw)))
                 if not chunk:
-                    try:
-                        code = process.wait(timeout=max(0, deadline - time.monotonic()))
+                    if _wait_for_exit(process, deadline):
+                        _stop(process)
+                        code = process.returncode
                         status = 'ok' if code == 0 else 'failed'
-                    except subprocess.TimeoutExpired:
+                    else:
                         status = 'timeout'
                         _stop(process)
                     break
@@ -98,11 +123,11 @@ def run_command(argv, *, cwd, env, timeout=DEFAULT_TIMEOUT):
     finally:
         if process is not None:
             # Includes interruption or unexpected pipe/selector failure.
-            if process.poll() is None:
+            if process.returncode is None:
                 _stop(process)
             process.stdout.close()
     return dict(status=status, returncode=code, output=_plain_output(raw),
-                elapsed_ms=round((time.monotonic() - start) * 1000))
+                elapsed_ms=round((_clock() - start) * 1000))
 
 
 def check_app(repo, python, app_id, timeout=DEFAULT_TIMEOUT):
@@ -110,10 +135,16 @@ def check_app(repo, python, app_id, timeout=DEFAULT_TIMEOUT):
         raise ValueError('unknown app')
     # A fresh environment per app prevents one failing app from altering the
     # next app's settings, clipboard history or local database.
-    with tempfile.TemporaryDirectory(prefix='mallow-app-diagnostic-') as tmp:
-        env = isolated_environment(tmp)
-        result = run_command([str(python), '-E', '-s', '-B', '-m', 'apps.native',
-                              app_id, '--check-runtime'], cwd=repo, env=env, timeout=timeout)
+    start = _clock()
+    try:
+        with tempfile.TemporaryDirectory(prefix='mallow-app-diagnostic-') as tmp:
+            env = isolated_environment(tmp)
+            result = run_command([str(python), '-E', '-s', '-B', '-m', 'apps.native',
+                                  app_id, '--check-runtime'], cwd=repo, env=env, timeout=timeout)
+    except OSError as error:
+        result = dict(status='isolation-error', returncode=None,
+                      output=_plain_output(str(error).encode('utf-8', errors='replace')[:MAX_OUTPUT]),
+                      elapsed_ms=round((_clock() - start) * 1000))
     if result['status'] == 'ok' and 'runtime check: ok' not in result['output'].splitlines():
         result['status'] = 'missing-success-marker'
     return dict(app=app_id, **result)

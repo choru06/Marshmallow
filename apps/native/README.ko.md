@@ -293,3 +293,5 @@ MallowConfirmDialog는 입력 유효성, IME 조합, 초기 포커스를 선택�
 `python -m apps.native.planning_backup export calendar /path/events.jsonl`, `python -m apps.native.planning_backup export tasks /path/tasks.jsonl`은 원본 일정(반복 및 다일 포함), 완료 상태와 체크리스트, ID/revision을 UTF-8 JSONL로 내보냅니다. 백업은 평문이며 0600 새 파일로만 저장합니다. `inspect calendar /path/events.jsonl`은 DB를 열지 않고 형식/건수/SHA-256을 검증합니다. `restore calendar /path/events.jsonl --merge` 또는 `restore tasks ... --merge`는 없는 ID만 추가하고 같은 ID는 건너뜁니다. 기존 기록 덮어쓰기/삭제 없음, 모든 레코드 검증 및 단일 트랜잭션, 오류 발생 시 전체 롤백. 파일 종류/버전 혼용 거절. 최대 2000레코드, 96MiB/줄 64KiB. SHA-256은 손상 검사이지 인증이나 암호화가 아닙니다. 현재 CLI 제공; GUI 파일 관리 메뉴는 별도 개선입니다.
 
 캘린더·할 일의 상단 `백업` 버튼에서 새 JSONL 저장, 읽기 전용 검사, 검사한 파일의 비파괴 복원을 실행합니다. worker의 별도 SQLite 연결과 작업 취소를 사용합니다. 검사 이후 파일 내용이 바뀌면 동일 건수·유효 SHA-256의 다른 백업이라도 복원 전체를 롤백합니다. 기존 ID는 유지되며 암호화는 제공하지 않습니다.
+
+진단은 Linux CLOCK_BOOTTIME으로 절전 시간도 제한에 포함합니다. 정상 종료에서도 프로세스 그룹의 남은 자식을 정리하고 임시 환경 생성/정리 오류를 앱별 isolation-error로 기록합니다. 사용자 Qt/QML/렌더링·오디오 세션 환경 재정의를 제거합니다. 프로세스 그룹을 탈출한 자식이나 종료 불가능한 커널 I/O에 대한 강제 시간 보장은 아닙니다.

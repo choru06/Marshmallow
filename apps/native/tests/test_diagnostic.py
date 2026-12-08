@@ -1,6 +1,7 @@
 import os
 from pathlib import Path
 import sys
+import time
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -83,3 +84,38 @@ class DiagnosticTests(unittest.TestCase):
         with patch('apps.native.diagnostic.run_command', return_value={
             'status':'ok', 'returncode':0, 'output':'runtime check: ok\n', 'elapsed_ms':1}):
             self.assertEqual(check_app(self.root, sys.executable, 'calculator')['status'], 'ok')
+
+    def test_exited_leader_cannot_leave_background_group_running(self):
+        marker = self.root / 'late-write'
+        code = ("import os,time; from pathlib import Path\n"
+                "read_fd,write_fd=os.pipe()\n"
+                "if os.fork()==0:\n"
+                " os.close(read_fd); os.close(1); os.close(2)\n"
+                " os.write(write_fd,b'x'); os.close(write_fd); time.sleep(0.4)\n"
+                " Path(" + repr(str(marker)) + ").touch(); os._exit(0)\n"
+                "os.close(write_fd); os.read(read_fd,1); os.close(read_fd); os._exit(0)\n")
+        result = self.run_python(code)
+        self.assertEqual(result['status'], 'ok')
+        time.sleep(0.8)
+        self.assertFalse(marker.exists(), 'diagnostic child survived leader exit')
+
+    def test_user_plugin_and_session_overrides_are_removed(self):
+        overrides = {'QT_IM_MODULE':'custom', 'QT_QUICK_CONTROLS_CONF':'/real/qt.conf',
+                     'QSG_RHI_BACKEND':'vulkan', 'QML_IMPORT_TRACE':'1',
+                     'PULSE_SERVER':'unix:/real/pulse', 'PIPEWIRE_REMOTE':'custom',
+                     'SESSION_MANAGER':'real', 'XDG_CONFIG_DIRS':'/real/config'}
+        env = isolated_environment(self.root, overrides)
+        self.assertFalse(set(overrides) & set(env))
+
+    def test_isolation_failure_is_an_app_result(self):
+        with patch('apps.native.diagnostic.isolated_environment', side_effect=OSError('disk full')):
+            result = check_app(self.root, sys.executable, 'tasks')
+        self.assertEqual((result['app'], result['status'], result['returncode']),
+                         ('tasks', 'isolation-error', None))
+        self.assertIn('disk full', result['output'])
+
+    def test_elapsed_deadline_counts_suspend(self):
+        with patch('apps.native.diagnostic._clock', side_effect=[10, 12, 12]):
+            result = self.run_python('import time; time.sleep(10)', timeout=1)
+        self.assertEqual(result['status'], 'timeout')
+        self.assertEqual(result['elapsed_ms'], 2000)
