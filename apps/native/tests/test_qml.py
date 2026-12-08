@@ -2437,6 +2437,181 @@ class QmlTests(unittest.TestCase):
             self.assertFalse(self.host.canReopenTab)
             self.assertFalse(self.warnings, self.warnings)
 
+    def test_files_reopen_rejects_redirect_and_skips_only_failed_entry(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            older = home / "older"
+            closed = home / "closed"
+            target = home / "redirect"
+            for folder in (older, closed, target):
+                folder.mkdir()
+            (home / "active.txt").touch()
+            self.load("files", files_home=home)
+            self.window.resize(360, 760)
+            self.files_until(lambda: not self.host.busy)
+            for folder in (older, closed):
+                self.assertTrue(self.host.newTab())
+                self.host.openDirectory(str(folder))
+                self.files_until(lambda: not self.host.busy and self.host.currentPath == str(folder))
+                self.assertTrue(self.host.closeTab())
+            self.assertTrue(self.host.filterFiles("active", False, "document"))
+            listing = self.item("filesListing")
+            listing.setProperty("currentIndex", 0)
+            self.assertEqual(self.window.property("selectedPath"), str(home / "active.txt"))
+
+            closed.rmdir()
+            closed.symlink_to(target, target_is_directory=True)
+            self.assertTrue(self.host.reopenTab())
+            self.files_until(lambda: not self.host.busy)
+            self.assertEqual(self.host.currentPath, str(home))
+            self.assertEqual(len(self.host.tabs), 1)
+            self.assertTrue(self.host.tabRestoreFailed)
+            self.assertEqual(self.window.property("selectedPath"), str(home / "active.txt"))
+            self.click("filesTabActions")
+            self.click("filesDiscardFailedTab")
+            self.assertFalse(self.host.tabRestoreFailed)
+            self.assertTrue(self.host.canReopenTab)
+            self.assertEqual(self.host.searchQuery, "active")
+            self.assertEqual(self.window.property("selectedPath"), str(home / "active.txt"))
+            self.assertTrue(self.host.reopenTab())
+            self.files_until(lambda: not self.host.busy and self.host.currentPath == str(older))
+            self.assertFalse(self.host.canReopenTab)
+            self.assertEqual(self.host.searchQuery, "")
+            self.assertFalse(self.warnings, self.warnings)
+
+    def test_files_pending_reopen_locks_left_filters_and_view(self):
+        from threading import Event
+        from unittest.mock import patch
+        from apps.native.files import scan_directory
+
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            closed = home / "closed"
+            closed.mkdir()
+            (home / "active.txt").touch()
+            self.load("files", files_home=home)
+            self.window.resize(640, 820)
+            self.files_until(lambda: not self.host.busy)
+            self.assertTrue(self.host.newTab())
+            self.host.openDirectory(str(closed))
+            self.files_until(lambda: not self.host.busy and self.host.currentPath == str(closed))
+            self.assertTrue(self.host.closeTab())
+            self.assertTrue(self.host.filterFiles("active", False, "document"))
+            self.click("filesFilterTools")
+            entered, release = Event(), Event()
+
+            def scan(path):
+                if path == str(closed):
+                    entered.set()
+                    if not release.wait(8):
+                        raise RuntimeError("reopen test was not released")
+                return scan_directory(path)
+
+            with patch("apps.native.files_host.scan_directory", side_effect=scan):
+                try:
+                    self.assertTrue(self.host.reopenTab())
+                    self.files_until(entered.is_set)
+                    self.assertFalse(self.item("filesSearch").isEnabled())
+                    for name in ("filesClearSearch", "filesViewMode", "filesHidden",
+                                 "filesFilterTools", "filesFilter_all", "filesResetFilters"):
+                        self.assertFalse(self.item(name).isEnabled(), name)
+                    self.assertFalse(self.host.filterFiles("changed", True, "all"))
+                    self.host.setGridMode(True)
+                    self.assertEqual(self.host.searchQuery, "active")
+                    self.assertFalse(self.host.gridMode)
+                finally:
+                    release.set()
+                self.files_until(lambda: not self.host.busy and self.host.currentPath == str(closed))
+            self.assertTrue(self.item("filesSearch").isEnabled())
+            self.assertTrue(self.host.selectTab(0))
+            self.assertEqual(self.host.searchQuery, "active")
+            self.assertEqual(self.host.filterCategory, "document")
+            self.assertFalse(self.host.showHidden)
+            self.assertFalse(self.host.gridMode)
+            self.assertFalse(self.warnings, self.warnings)
+
+    def test_files_passive_scan_does_not_queue_foreground_navigation(self):
+        from threading import Event
+        from unittest.mock import patch
+        from apps.native.files import scan_directory
+
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "home"
+            other = Path(tmp) / "other"
+            home.mkdir()
+            other.mkdir()
+            (other / "destination.txt").touch()
+            self.load("files", files_home=home)
+            self.files_until(lambda: not self.host.busy)
+            entered, release, navigated = Event(), Event(), Event()
+
+            def scan(path):
+                result = scan_directory(path)
+                if path == str(home):
+                    entered.set()
+                    if not release.wait(8):
+                        raise RuntimeError("passive scan test was not released")
+                elif path == str(other):
+                    navigated.set()
+                return result
+
+            with patch("apps.native.files_host.scan_directory", side_effect=scan):
+                try:
+                    (home / "arrived.txt").touch()
+                    self.files_until(entered.is_set)
+                    self.assertFalse(self.host.busy)
+                    self.host.openDirectory(str(other))
+                    self.files_until(navigated.is_set)
+                    self.files_until(lambda: not self.host.busy and self.host.currentPath == str(other))
+                    self.assertFalse(release.is_set())
+                finally:
+                    release.set()
+                self.files_until(lambda: self.host._auto_future is None)
+            self.assertEqual(self.host.currentPath, str(other))
+            self.assertEqual([row["name"] for row in self.host.rows], ["destination.txt"])
+            self.assertFalse(self.warnings, self.warnings)
+
+    def test_files_passive_refresh_keeps_manual_navigation_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            self.load("files", files_home=home)
+            self.files_until(lambda: not self.host.busy)
+            self.host.openDirectory(str(home / "missing"))
+            self.files_until(lambda: not self.host.busy)
+            manual_error = self.host.error
+            self.assertTrue(manual_error)
+            self.assertEqual(self.host.currentPath, str(home))
+            (home / "arrived.txt").touch()
+            self.files_until(lambda: any(row["name"] == "arrived.txt" for row in self.host.rows))
+            self.assertEqual(self.host.error, manual_error)
+            self.host.refreshFiles()
+            self.files_until(lambda: not self.host.busy)
+            self.assertEqual(self.host.error, "")
+            self.assertFalse(self.warnings, self.warnings)
+
+    def test_files_tab_switch_catches_up_once_when_watch_registration_fails(self):
+        from unittest.mock import patch
+        from apps.native.files import scan_directory
+
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "home"
+            other = Path(tmp) / "other"
+            home.mkdir()
+            other.mkdir()
+            self.load("files", files_home=home)
+            self.files_until(lambda: not self.host.busy)
+            self.assertTrue(self.host.newTab())
+            self.host.openDirectory(str(other))
+            self.files_until(lambda: not self.host.busy and self.host.currentPath == str(other))
+            (home / "missed.txt").touch()
+            with patch.object(self.host._watcher, "addPath", return_value=False), patch(
+                    "apps.native.files_host.scan_directory", wraps=scan_directory) as read:
+                self.assertTrue(self.host.selectTab(0))
+                self.files_until(lambda: [row["name"] for row in self.host.rows] == ["missed.txt"])
+                self.assertFalse(self.host._refresh.pending)
+                self.assertFalse(self.host._refresh_delay.isActive())
+                read.assert_called_once_with(str(home))
+            self.assertFalse(self.warnings, self.warnings)
     def test_files_channel_delivery_rejects_replacement_after_cache_hit(self):
         from unittest.mock import patch
         from PySide6.QtGui import QImage
@@ -6324,6 +6499,154 @@ class QmlTests(unittest.TestCase):
         self.assertIs(self.item("noteBody"), editor)
         self.assertEqual(editor.property("text"), "보존할 초안")
         self.assertEqual(editor.property("cursorPosition"), 2)
+
+    def test_notes_focus_mode_keeps_editor_and_compact_navigation(self):
+        self.load("notes")
+        self.window.resize(1200, 760)
+        self.click("newNote")
+        body = self.item("noteBody")
+        self.item("noteTitle").setProperty("text", "작업")
+        body.setProperty("text", "😀\n# 첫 번째\n본문\n## 두 번째")
+        body.forceActiveFocus()
+        QTest.keyClick(self.window, Qt.Key.Key_End, Qt.KeyboardModifier.ControlModifier)
+        QTest.keyClick(self.window, Qt.Key.Key_Exclam)
+        text = "😀\n# 첫 번째\n본문\n## 두 번째!"
+        self.assertEqual(body.property("text"), text)
+        cursor = body.property("cursorPosition")
+
+        self.click("noteFocusMode")
+        self.assertTrue(self.window.property("focusMode"))
+        self.assertFalse(self.item("newNote").isVisible())
+        pane = self.item("mallowAdaptivePane")
+        nav = self.item("mallowNavigationSlot")
+        detail = self.item("mallowDetailSlot")
+        self.assertFalse(nav.isVisible() or nav.isEnabled())
+        self.assertEqual(detail.x(), 0)
+        self.assertEqual(detail.width(), pane.width())
+        self.assertLessEqual(self.item("noteEditorViewport").width(), 840)
+        pane.setProperty("mirroredLayout", True)
+        self.assertEqual(detail.x(), 0)
+        self.click("noteFocusMode")
+        self.assertTrue(nav.isEnabled())
+        self.assertAlmostEqual(nav.x(), detail.width() + 12, delta=0.01)
+        self.click("noteFocusMode")
+        self.assertFalse(nav.isEnabled())
+        self.assertFalse(self.item("undoNoteBody").isVisible())
+        self.assertTrue(body.hasActiveFocus())
+        self.assertEqual(body.property("cursorPosition"), cursor)
+        self.assertTrue(body.property("canUndo"))
+        self.click("focusTools")
+        self.click("undoNoteBody")
+        self.assertEqual(body.property("text"), text[:-1])
+        self.click("redoNoteBody")
+        self.assertEqual(body.property("text"), text)
+
+        self.window.resize(320, 700)
+        QTest.qWait(100)
+        self.assertTrue(body.isVisible())
+        self.assertIs(self.item("noteBody"), body)
+        self.click("openNoteOutline")
+        self.click("outlineHeading1")
+        QTest.qWait(75)
+        self.assertEqual(body.property("selectedText"), "## 두 번째!")
+        self.assertTrue(body.property("canUndo"))
+        self.assertTrue(self.window.property("dirty"))
+        self.shortcut(Qt.Key.Key_F)
+        self.assertFalse(self.window.property("focusMode"))
+        self.assertTrue(self.item("noteSearch").hasActiveFocus())
+        self.assertFalse(detail.isEnabled())
+        for _ in range(30):
+            if not body.isVisible():
+                break
+            QTest.qWait(20)
+        self.assertFalse(body.isVisible())
+        self.click("resumeDraft")
+        self.assertTrue(body.hasActiveFocus())
+        self.assertEqual(body.property("selectedText"), "## 두 번째!")
+        self.assertEqual(body.property("text"), text)
+        QTest.keyClick(self.window, Qt.Key.Key_J,
+                       Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier)
+        self.assertTrue(self.window.property("focusMode"))
+        QTest.keyClick(self.window, Qt.Key.Key_Escape)
+        self.assertFalse(self.window.property("focusMode"))
+        self.assertTrue(body.hasActiveFocus())
+        self.assertEqual(body.property("selectedText"), "## 두 번째!")
+        self.click("saveNote")
+        self.assertFalse(self.window.property("dirty"))
+        self.assertFalse(self.warnings, self.warnings)
+
+    def test_notes_outline_keyboard_jump_scrolls_and_cancel_restores_preview(self):
+        self.load("notes")
+        self.click("newNote")
+        body = self.item("noteBody")
+        self.click("openNoteOutline")
+        self.assertTrue(self.item("closeNoteOutline").hasActiveFocus())
+        self.shortcut(Qt.Key.Key_F)
+        self.assertTrue(self.item("closeNoteOutline").hasActiveFocus())
+        QTest.keyClick(self.window, Qt.Key.Key_Escape)
+        QTest.qWait(60)
+        self.assertTrue(body.hasActiveFocus())
+        text = "# 시작\n```\n# 코드\n```\n" + "원문\n" * 100 + "## 마지막 ##"
+        body.setProperty("text", text)
+        self.click("toggleNotePreview")
+        self.click("openNoteOutline")
+        outline = self.item("noteOutlineList")
+        self.assertTrue(outline.hasActiveFocus())
+        self.assertEqual(outline.property("count"), 2)
+        QTest.keyClick(self.window, Qt.Key.Key_Escape)
+        QTest.qWait(60)
+        self.assertTrue(self.item("notePreview").hasActiveFocus())
+
+        QTest.keyClick(self.window, Qt.Key.Key_O,
+                       Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier)
+        QTest.qWait(60)
+        self.assertTrue(outline.hasActiveFocus())
+        QTest.keyClick(self.window, Qt.Key.Key_Down)
+        QTest.keyClick(self.window, Qt.Key.Key_Return)
+        QTest.qWait(100)
+        self.assertFalse(self.window.property("previewOpen"))
+        self.assertTrue(body.hasActiveFocus())
+        self.assertEqual(body.property("selectedText"), "## 마지막 ##")
+        self.assertEqual(body.property("text"), text)
+        viewport = self.item("noteEditorViewport").property("contentItem")
+        self.assertGreater(viewport.property("contentY"), 0)
+        self.assertTrue(self.window.property("dirty"))
+        self.click("saveNote")
+        self.assertFalse(self.warnings, self.warnings)
+
+    def test_notes_outline_rejects_stale_source_and_keeps_replace_focus(self):
+        from PySide6.QtGui import QInputMethodEvent
+
+        self.load("notes")
+        self.click("newNote")
+        body = self.item("noteBody")
+        body.setProperty("text", "# 본문\n본문")
+        self.click("openBodySearch")
+        search = self.item("bodySearchField")
+        search.setProperty("text", "본문")
+        self.click("toggleBodyReplace")
+        replace = self.item("bodyReplaceField")
+        replace.forceActiveFocus()
+        QGuiApplication.sendEvent(replace, QInputMethodEvent("한", []))
+        self.assertTrue(replace.property("inputMethodComposing"))
+        self.assertFalse(self.item("openNoteOutline").isEnabled())
+        self.assertFalse(self.item("noteFocusMode").isEnabled())
+        QGuiApplication.sendEvent(replace, QInputMethodEvent())
+        self.assertFalse(replace.property("inputMethodComposing"))
+        self.click("noteFocusMode")
+        self.assertTrue(replace.hasActiveFocus())
+        self.click("openNoteOutline")
+        body.setProperty("text", "# 바뀐 본문")
+        self.click("outlineHeading0")
+        QTest.qWait(70)
+        self.assertTrue(replace.hasActiveFocus())
+        self.assertTrue(self.window.property("replaceOpen"))
+        self.assertTrue(self.window.property("bodySearchOpen"))
+        self.assertEqual(search.property("text"), "본문")
+        self.assertNotEqual(body.property("selectedText"), "# 바뀐 본문")
+        self.assertEqual(body.property("text"), "# 바뀐 본문")
+        self.click("saveNote")
+        self.assertFalse(self.warnings, self.warnings)
 
     def test_notes_compact_navigation_restores_focus_and_draft(self):
         self.load("notes")

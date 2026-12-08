@@ -195,7 +195,7 @@ MallowWindow {
         if (index >= 0) listing.positionViewAtIndex(index, GridView.Contain)
     }
     function applyFilters(query, hidden, category) {
-        if (restoringTab || searchField.inputMethodComposing) return
+        if (restoringTab || host.tabRestoreBusy || searchField.inputMethodComposing) return
         // Model resets can reuse an index for a different file.
         const path = host.busy ? "" : selectedPath
         if (!host.filterFiles(query, hidden, category)) return
@@ -206,7 +206,7 @@ MallowWindow {
         copyStatus = ""
     }
     function clearSearch(category) {
-        if (searchField.inputMethodComposing) return
+        if (host.tabRestoreBusy || searchField.inputMethodComposing) return
         applyFilters("", hiddenSwitch.checked, category)
         searchField.clear()
         searchField.forceActiveFocus()
@@ -406,7 +406,7 @@ MallowWindow {
     Shortcut {
         sequence: "Ctrl+F"
         enabled: !previewDialog.visible && !nameDialog.visible && !moveDialog.visible && !compatDialog.visible
-            && !pathField.inputMethodComposing && !searchField.inputMethodComposing
+            && !root.host.tabRestoreBusy && !pathField.inputMethodComposing && !searchField.inputMethodComposing
         onActivated: { root.returnToFiles(); searchField.forceActiveFocus(); searchField.selectAll() }
     }
     Shortcut { sequence: "Alt+Left"; enabled: !previewDialog.visible && !nameDialog.visible && !moveDialog.visible && !compatDialog.visible && !root.host.busy && root.host.canBack; onActivated: root.host.goBack() }
@@ -434,9 +434,9 @@ MallowWindow {
     Shortcut { sequence: "Ctrl+X"; enabled: listing.activeFocus && root.canCutFile; onActivated: root.host.cutEntry(root.selectedPath) }
     Shortcut { sequence: "Ctrl+V"; enabled: listing.activeFocus && root.canPasteFile; onActivated: root.pasteSelected() }
     Shortcut { sequence: "F5"; enabled: !previewDialog.visible && !nameDialog.visible && !moveDialog.visible && !compatDialog.visible && !root.host.busy; onActivated: root.host.refreshFiles(root.selectedPath) }
-    Shortcut { sequence: "Ctrl+T"; enabled: root.canChangeTabs && root.host.tabs.length < root.host.tabLimit && root.host.currentPath.length > 0; onActivated: root.host.newTab() }
-    Shortcut { sequence: "Ctrl+W"; enabled: root.canChangeTabs && root.host.tabs.length > 1; onActivated: root.host.closeTab() }
-    Shortcut { sequence: "Ctrl+Shift+T"; enabled: root.canChangeTabs && root.host.canReopenTab
+    Shortcut { sequence: "Ctrl+T"; autoRepeat: false; enabled: root.canChangeTabs && root.host.tabs.length < root.host.tabLimit && root.host.currentPath.length > 0; onActivated: root.host.newTab() }
+    Shortcut { sequence: "Ctrl+W"; autoRepeat: false; enabled: root.canChangeTabs && root.host.tabs.length > 1; onActivated: root.host.closeTab() }
+    Shortcut { sequence: "Ctrl+Shift+T"; autoRepeat: false; enabled: root.canChangeTabs && root.host.canReopenTab
         && !root.host.copySelectionMode && !pathField.inputMethodComposing && !searchField.inputMethodComposing
         && !splitPane.composing; onActivated: root.host.reopenTab() }
     Shortcut { sequence: "Ctrl+Alt+Left"; enabled: root.canChangeTabs && root.host.activeTab > 0
@@ -560,6 +560,14 @@ MallowWindow {
                         onTriggered: root.host.reopenTab()
                     }
                     MenuItem {
+                        objectName: "filesDiscardFailedTab"
+                        visible: root.host.tabRestoreFailed
+                        height: visible ? Math.max(root.theme.target, implicitHeight) : 0
+                        enabled: root.canChangeTabs && !root.host.copySelectionMode
+                        text: qsTr("복원에 실패한 탭 건너뛰기")
+                        onTriggered: root.host.discardFailedTab()
+                    }
+                    MenuItem {
                         text: qsTr("탭 왼쪽으로")
                         enabled: root.host.activeTab > 0
                         onTriggered: root.moveTab(-1)
@@ -644,6 +652,7 @@ MallowWindow {
                 Accessible.name: qsTr("이 폴더의 이름 검색")
                 Layout.fillWidth: true
                 maximumLength: 256
+                enabled: !root.host.tabRestoreBusy
                 onTextEdited: root.applyFilters(text, hiddenSwitch.checked, root.host.filterCategory)
                 onInputMethodComposingChanged: if (!inputMethodComposing)
                     root.applyFilters(text, hiddenSwitch.checked, root.host.filterCategory)
@@ -662,7 +671,7 @@ MallowWindow {
                 text: "×"
                 Accessible.name: qsTr("검색어 지우기")
                 Accessible.description: qsTr("검색창의 Esc 키로도 지울 수 있습니다.")
-                enabled: searchField.text.length > 0 && !searchField.inputMethodComposing
+                enabled: !root.host.tabRestoreBusy && searchField.text.length > 0 && !searchField.inputMethodComposing
                 onClicked: root.clearSearch(root.host.filterCategory)
             }
             MallowButton {
@@ -670,6 +679,7 @@ MallowWindow {
                 theme: root.theme
                 text: root.gridMode ? qsTr("목록") : qsTr("격자")
                 Accessible.name: root.gridMode ? qsTr("목록 보기로 전환") : qsTr("격자 보기로 전환")
+                enabled: !root.host.tabRestoreBusy
                 onClicked: root.toggleViewMode()
             }
         }
@@ -682,7 +692,7 @@ MallowWindow {
                 theme: root.theme
                 text: qsTr("숨김 파일 표시")
                 Layout.fillWidth: true
-                enabled: !searchField.inputMethodComposing
+                enabled: !root.host.tabRestoreBusy && !searchField.inputMethodComposing
                 onToggled: root.applyFilters(searchField.text, checked, root.host.filterCategory)
             }
             MallowButton {
@@ -691,7 +701,7 @@ MallowWindow {
                 theme: root.theme
                 text: qsTr("유형: %1").arg(root.filterLabel)
                 primary: root.toolPanel === "filter" || root.host.filterCategory !== "all"
-                enabled: !searchField.inputMethodComposing && !root.showingCompactPlaces
+                enabled: !root.host.tabRestoreBusy && !searchField.inputMethodComposing && !root.showingCompactPlaces
                 Accessible.name: qsTr("파일 유형 필터, 현재 %1").arg(root.filterLabel)
                 onClicked: root.toggleTools("filter")
             }
@@ -738,7 +748,7 @@ MallowWindow {
                         objectName: "filesFilter_" + modelData.category
                         theme: root.theme
                         Layout.fillWidth: true
-                        enabled: !searchField.inputMethodComposing
+                        enabled: !root.host.tabRestoreBusy && !searchField.inputMethodComposing
                         primary: root.host.filterCategory === modelData.category
                         text: modelData.label
                         Accessible.name: qsTr("%1 항목 필터").arg(modelData.label)
@@ -771,7 +781,7 @@ MallowWindow {
             theme: root.theme
             Layout.fillWidth: true
             visible: root.filtersActive && root.toolPanel === "filter"
-            enabled: !searchField.inputMethodComposing
+            enabled: !root.host.tabRestoreBusy && !searchField.inputMethodComposing
             text: qsTr("검색·유형 초기화")
             onClicked: root.resetFilters()
         }
