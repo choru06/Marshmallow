@@ -3,6 +3,7 @@ import QtQuick
 import QtQuick.Layouts
 import ".."
 import "../design.js" as Design
+import "../EmptyStateLogic.js" as Empty
 
 // What a screen shows when it has nothing yet: the mascot, one line in 해요체
 // and one button that fixes it. The mascot lands first, then the line and the
@@ -28,6 +29,16 @@ Item {
     property bool framed: true
     property int padding: Design.spacing[4]
     property bool animateEntry: true
+    // A containing page can supply the single entry clock; only decorative
+    // pixels consume this pose. The action never moves with that clock.
+    property bool externalPose: false
+    property real externalReveal: 1
+    property real externalEffect: 1
+    readonly property bool presentationActive: visible && enabled
+        && Window.visibility !== Window.Hidden && Window.visibility !== Window.Minimized
+    readonly property var pose: Empty.decorationPose(externalPose ? externalReveal : reveal,
+        externalPose ? externalEffect : effectProgress, motion.spatial && presentationActive,
+        motion.fade && presentationActive, travel)
     readonly property alias actionButton: recover
     signal action()
 
@@ -60,7 +71,7 @@ Item {
     }
     function playEntry() {
         settle();
-        if (!animateEntry || !visible) return;
+        if (!animateEntry || externalPose || !presentationActive) return;
         if (motion.spatial && motion.duration("enter") > 0) {
             reveal = 0;
             entry.restart();
@@ -94,7 +105,8 @@ Item {
         playEntry();
     }
     // Each time the screen becomes empty the guide arrives again.
-    onVisibleChanged: if (motionReady) playEntry()
+    onPresentationActiveChanged: if (motionReady) playEntry()
+    onExternalPoseChanged: if (motionReady) settle()
 
     MaterialSurface {
         anchors.fill: parent
@@ -118,17 +130,17 @@ Item {
             objectName: "emptyMascot"
             theme: empty.theme
             mood: empty.mood
-            presentationActive: empty.visible
+            presentationActive: empty.presentationActive
             Layout.alignment: Qt.AlignHCenter
-            opacity: motion.fade ? empty.shown : 1
+            opacity: empty.pose.mascotOpacity
             transform: [
                 Scale {
                     origin.x: 38
                     origin.y: 60
-                    xScale: motion.spatial ? 0.9 + 0.1 * empty.reveal : 1
+                    xScale: empty.pose.mascotScale
                     yScale: xScale
                 },
-                Translate { y: motion.spatial ? -(1 - empty.reveal) * empty.travel : 0 }
+                Translate { y: empty.pose.mascotY }
             ]
         }
         Text {
@@ -139,14 +151,14 @@ Item {
             textFormat: Text.PlainText
             horizontalAlignment: Text.AlignHCenter
             wrapMode: Text.Wrap
-            maximumLineCount: 2
-            elide: Text.ElideRight
+            // The message must remain readable at large text scales;
+            // the page's reading viewport handles vertical overflow.
             color: empty.theme.ink
             font.family: empty.theme.fontFamily
             font.variableAxes: empty.theme.fontAxes(Font.Normal)
             font.pixelSize: empty.theme.typeScale.body
-            opacity: motion.fade ? empty.trailingEffect : 1
-            transform: Translate { y: motion.spatial ? (1 - empty.trailing) * empty.travel : 0 }
+            opacity: empty.pose.messageOpacity
+            transform: Translate { y: empty.pose.messageY }
             Accessible.ignored: true
         }
         TouchButton {
@@ -161,17 +173,9 @@ Item {
             strong: true
             symbol: empty.actionSymbol
             text: empty.actionText
-            opacity: !enabled ? 0.48 : motion.fade ? empty.trailingEffect : 1
-            transform: [
-                Scale {
-                    origin.x: recover.width / 2
-                    origin.y: recover.height / 2
-                    xScale: motion.spatial ? 0.96 + 0.04 * empty.trailing : 1
-                    yScale: xScale
-                },
-                Translate { y: motion.spatial ? (1 - empty.trailing) * empty.travel * 1.5 : 0 }
-            ]
-            onClicked: empty.action()
+            // Keep a visible, fixed 48px action while mascot and text arrive.
+            Layout.maximumWidth: Math.max(Design.touchTarget, column.width)
+            onClicked: if (empty.presentationActive && visible && enabled) empty.action()
         }
     }
 }
