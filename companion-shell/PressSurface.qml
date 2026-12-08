@@ -31,11 +31,8 @@ MaterialSurface {
         if (!pull) return;
         stopRipple();
         snappingMotion = true;
-        if (pressureAnimation) pressureAnimation.stop();
-        if (hoverAnimation) hoverAnimation.stop();
-        if (colorAnimation) colorAnimation.stop();
         pressure = Qt.binding(() => surface.paintActive ? surface.targetPressure : 0);
-        hoverPresence = Qt.binding(() => surface.paintActive ? surface.targetHoverPresence : 0);
+        hoverPhase = Qt.binding(() => surface.animatePress ? surface.targetHoverPresence : 0);
         color = Qt.binding(() => surface.targetColor);
         snappingMotion = false;
     }
@@ -50,6 +47,7 @@ MaterialSurface {
     }
 
     readonly property bool animatePress: motion.spatial && paintActive
+    onAnimatePressChanged: if (!animatePress) snapPresentation()
     readonly property real rippleStrength: motion.resolved?.pressRipple ?? 0
     readonly property bool rippleEnabled: animatePress && decorativeFeedbackAllowed && rippleStrength > 0
     property real ripplePhase: 1
@@ -77,7 +75,8 @@ MaterialSurface {
     readonly property real targetPressure: animatePress && visualPressed ? 1 : 0
     readonly property real targetHoverPresence: animatePress && hovered && !visualPressed ? 1 : 0
     property real pressure: targetPressure
-    property real hoverPresence: targetHoverPresence
+    property real hoverPhase: targetHoverPresence
+    readonly property real hoverPresence: animatePress ? hoverPhase : 0
     readonly property real effectivePressure: !animatePress || pull.suppressed ? 0 : pressure
     readonly property string responseMode: ["squish", "lift", "tilt"].includes(theme.pressResponse) ? theme.pressResponse : "classic"
     // A response chooses the shape; the motion recipe supplies its timing and
@@ -206,7 +205,7 @@ MaterialSurface {
             easing.overshoot: motion.overshoot
         }
     }
-    Behavior on hoverPresence {
+    Behavior on hoverPhase {
         enabled: surface.animatePress && !surface.snappingMotion
         NumberAnimation {
             id: hoverAnimation

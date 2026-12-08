@@ -14,6 +14,7 @@ Item {
     Shell.Config { id: theme }
     Shell.MotionStyle { id: motion; theme: theme; channel: "controls" }
     Column {
+        id: controlsColumn
         x: 40
         y: 40
         width: 400
@@ -135,9 +136,12 @@ Item {
             button.visible = true;
             compare(face.pressure,0);
             compare(pull.offset.x,0);
+            controlsColumn.forceLayout();
+            verify(waitForRendering(button));
             compare(button.mapToItem(root,0,0),origin);
-            mouseClick(button);
-            compare(clicks.count,2);
+            const previousClicks = clicks.count;
+            mouseClick(button, 40, 36);
+            compare(clicks.count, previousClicks + 1);
         }
         function test_feedback_policy_disables_decoration_not_interaction() {
             theme.applyOptions(theme.normalized({material:"milk", animationsEnabled:true,
