@@ -19,6 +19,7 @@ REQUIRED = COMPAT_RUNTIME | REQUIRED_QML | frozenset({
     'apps/native/app_catalog.py', 'apps/native/launcher.py',
     'apps/native/files_compat.py', 'apps/native/qml/FilesCompatDialog.qml',
     'apps/native/qml/FilesPreviewDialog.qml', 'apps/native/qml/FilesSplitPane.qml',
+    'apps/native/files_trash.py', 'apps/native/qml/FilesTrashDialog.qml',
     'apps/native/compat_center.py', 'apps/native/compat_host.py',
     'apps/native/compat_discovery.py', 'apps/native/compat_launcher.py', 'apps/native/compat_wine.py',
     'apps/native/qml/CompatDiscoveryDialog.qml', 'apps/native/qml/CompatSetupDialog.qml', 'apps/native/qml/CompatDiagnosticDialog.qml', 'apps/native/qml/CompatDependencySummary.qml',

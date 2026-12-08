@@ -3400,6 +3400,104 @@ class QmlTests(unittest.TestCase):
             self.assertEqual(self.host.preview["text"], "new")
             self.assertFalse(self.warnings, self.warnings)
 
+    def test_files_trash_hides_actions_for_hardlinked_file(self):
+        from PySide6.QtCore import QObject
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home = root / "files"
+            home.mkdir()
+            file = home / "a-shared.txt"
+            file.write_text("shared")
+            alias = home / "b-alias.txt"
+            os.link(file, alias)
+            trash = root / "trash"
+            self.load("files", files_home=home, trash_root=trash)
+            self.window.resize(720, 820)
+            self.files_until(lambda: not self.host.busy)
+            self.click("fileEntry0")
+            self.assertEqual(self.window.property("selectedPath"), str(file))
+            self.assertFalse(self.host.trashEntry(self.host.mutationToken, str(file)))
+            QTest.keyClick(self.window, Qt.Key.Key_Delete)
+            dialog = self.window.findChild(QObject, "filesTrashConfirm")
+            self.assertIsNotNone(dialog)
+            self.assertFalse(dialog.property("visible"))
+            self.click("filesActionTools")
+            self.assertFalse(self.item("filesTrashEntry").isVisible())
+            self.assertEqual((file.read_text(), alias.read_text()), ("shared", "shared"))
+            self.assertFalse(trash.exists())
+            self.assertFalse(self.warnings, self.warnings)
+
+    def test_files_trash_confirm_cancel_conflict_and_exact_restore(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home = root / "files"
+            home.mkdir()
+            trash = root / "private" / "trash"
+            source = home / "  한글 <%>.txt "
+            source.write_bytes(b"fixture")
+            original = source.stat()
+            self.load("files", files_home=home, trash_root=trash)
+            self.window.resize(640, 790)
+            self.files_until(lambda: not self.host.busy)
+            self.click("fileEntry0")
+            QTest.keyClick(self.window, Qt.Key.Key_Delete)
+            confirm = self.item("confirmButton")
+            self.assertTrue(confirm.isVisible())
+            QTest.keyClick(self.window, Qt.Key.Key_Escape)
+            self.files_until(lambda: not confirm.isVisible())
+            self.assertEqual(source.read_bytes(), b"fixture")
+            self.assertFalse(trash.exists())
+
+            self.click("fileEntry0")
+            QTest.keyClick(self.window, Qt.Key.Key_Delete)
+            self.click("confirmButton")
+            self.files_until(lambda: not self.host.busy and self.item("filesListing").property("count") == 0)
+            self.assertFalse(source.exists())
+
+            self.window.resize(360, 760)
+            QTest.qWait(80)
+            self.click("filesPlaces")
+            self.click("filesShowTrash")
+            self.files_until(lambda: not self.host.busy and len(self.host.trashRows) == 1)
+            self.click("filesTrashRow0")
+            source.write_bytes(b"collision")
+            self.click("filesRestoreTrash")
+            self.files_until(lambda: not self.host.busy)
+            self.assertEqual(source.read_bytes(), b"collision")
+            self.assertIn("같은 이름", self.host.trashMessage)
+            self.assertEqual(len(self.host.trashRows), 1)
+
+            source.unlink()
+            self.click("filesRestoreTrash")
+            self.files_until(lambda: not self.host.busy and self.host.trashRows == [])
+            self.assertEqual(source.read_bytes(), b"fixture")
+            self.assertEqual(source.stat().st_ino, original.st_ino)
+            self.assertEqual(source.stat().st_mtime_ns, original.st_mtime_ns)
+            QTest.keyClick(self.window, Qt.Key.Key_Escape)
+            self.click("filesPlaces")
+            self.assertEqual(self.item("filesListing").property("count"), 1)
+            self.assertFalse(self.warnings, self.warnings)
+
+    def test_files_trash_uses_snapshot_approval_and_invalidates_other_tabs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home = root / "files"
+            home.mkdir()
+            source = home / "asset.txt"
+            source.write_bytes(b"before")
+            self.load("files", files_home=home, trash_root=root / "trash")
+            self.files_until(lambda: not self.host.busy)
+            self.assertTrue(self.host.newTab())
+            stale = self.host.mutationToken
+            self.assertTrue(self.host.filterFiles("asset", False))
+            self.assertFalse(self.host.trashEntry(stale, str(source)))
+            self.assertEqual(source.read_bytes(), b"before")
+            self.assertTrue(self.host.trashEntry(self.host.mutationToken, str(source)))
+            self.files_until(lambda: not self.host.busy and not self.host.rows)
+            self.assertFalse(source.exists())
+            self.assertIsNone(self.host._tabs.tabs[0].snapshot["directoryIdentity"])
+            self.assertFalse(self.warnings, self.warnings)
     def test_files_create_rename_collision_and_cancel(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)

@@ -34,14 +34,20 @@ MallowWindow {
     FolderDialog {
         id: folderDialog
         title: qsTr("사진 폴더 열기")
-        onAccepted: root.host.openFolder(selectedFolder)
+        onAccepted: {
+            const folder = selectedFolder
+            root.navigate(() => root.host.openFolder(folder))
+        }
     }
     FileDialog {
         id: openDialog
         title: qsTr("사진 열기")
         fileMode: FileDialog.OpenFile
         nameFilters: [qsTr("사진 (*.png *.jpg *.jpeg *.webp *.bmp)")]
-        onAccepted: root.host.openFile(selectedFile)
+        onAccepted: {
+            const file = selectedFile
+            root.navigate(() => root.host.openFile(file))
+        }
     }
     FileDialog {
         id: saveDialog
@@ -78,12 +84,12 @@ MallowWindow {
     Shortcut {
         sequences: [StandardKey.Open]
         enabled: !root.host.busy
-        onActivated: root.navigate(function() { openDialog.open() })
+        onActivated: openDialog.open()
     }
     Shortcut {
         sequence: "Ctrl+Shift+O"
         enabled: !root.host.busy
-        onActivated: root.navigate(function() { folderDialog.open() })
+        onActivated: folderDialog.open()
     }
     Shortcut {
         sequences: [StandardKey.Undo]
@@ -132,14 +138,14 @@ MallowWindow {
                 theme: root.theme
                 text: qsTr("사진 열기")
                 enabled: !root.host.busy
-                onClicked: root.navigate(function() { openDialog.open() })
+                onClicked: openDialog.open()
                 Layout.fillWidth: true
             }
             MallowButton {
                 theme: root.theme
                 text: qsTr("폴더 열기")
                 enabled: !root.host.busy
-                onClicked: root.navigate(function() { folderDialog.open() })
+                onClicked: folderDialog.open()
             }
             MallowButton {
                 theme: root.theme

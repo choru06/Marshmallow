@@ -135,6 +135,15 @@ class PdfQtTests(unittest.TestCase):
                 for width in (320, 1000):
                     window.resize(width, 700)
                     QTest.qWait(100)
+                    total = item_named('pdfPageTotal')
+                    self.assertTrue(total.isVisible())
+                    self.assertEqual(total.property('text'), '/ 2')
+                    self.assertEqual(page_jump.property('text'), '2')
+                    self.assertGreaterEqual(page_jump.width(), 48)
+                    self.assertGreaterEqual(page_jump.height(), 48)
+                host.removePage()
+                self.assertEqual(total.property('text'), '/ 1')
+                self.assertEqual(page_jump.property('text'), '1')
                 self.assertFalse(warnings, warnings)
             finally:
                 window.close()

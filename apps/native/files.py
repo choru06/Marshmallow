@@ -88,6 +88,7 @@ def _scan_once(directory, directory_id, limit):
     identities = {}
     mutation_identities = {}
     selection_identities = {}
+    uid = os.getuid()
     with open_directory(directory, directory_id) as fd, os.scandir(fd) as entries:
         before = entry_identity(os.fstat(fd))
         for index, entry in enumerate(entries):
@@ -116,6 +117,7 @@ def _scan_once(directory, directory_id, limit):
                 mutation_identities[entry_path] = entry_identity(info)
             rows.append({'name': entry.name, 'path': entry_path, 'kind': kind,
                          'previewKind': preview, 'canOpen': can_open, 'canCompat': can_compat,
+                         'canTrash': kind == 'file' and info.st_uid == uid and info.st_nlink == 1,
                          'hidden': entry.name.startswith('.'),
                          'size': info.st_size if kind == 'file' else 0,
                          'modifiedMs': info.st_mtime_ns // 1_000_000 if kind == 'file' else None})
