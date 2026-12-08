@@ -111,6 +111,12 @@ MallowWindow {
         const result = host.addVideoFiles(Array.from(urls))
         if (!result.ok) { statusText = result.error; return }
         statusText = ""
+        if (loaded && result.refreshed.includes(currentIndex)) {
+            // Do not silently resume a different version of the playing file.
+            unload()
+            statusText = qsTr("영상이 갱신되었습니다. 목록에서 다시 재생하세요.")
+            return
+        }
         if (!loaded && queue.length) playIndex(0)
     }
     function removeIndex(index) {

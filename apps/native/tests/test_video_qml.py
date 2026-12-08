@@ -132,6 +132,21 @@ class VideoQmlTests(unittest.TestCase):
                 QTest.qWait(100)
                 self.assertEqual(window.property('currentIndex'), 0)
                 self.assertFalse(warnings, warnings)
+                # An explicit re-selection of an updated current video retires
+                # the old playback and all of its per-video review state.
+                player.pause()
+                window.resize(1040, 720)
+                # Metadata-only change is enough to invalidate the identity.
+                info = path.stat()
+                os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns + 1_000_000_000))
+                self.assertFalse(host.videoSource(0)['ok'])
+                window.addFiles([QUrl.fromLocalFile(str(path))])
+                QTest.qWait(100)
+                self.assertEqual(window.property('currentIndex'), -1)
+                self.assertFalse(player.property('playing'))
+                self.assertEqual(len(host.videoQueue), 1)
+                self.assertTrue(host.videoSource(0)['ok'])
+                self.assertFalse(warnings, warnings)
             finally:
                 window.close()
                 dispose_native_host(host, engine)

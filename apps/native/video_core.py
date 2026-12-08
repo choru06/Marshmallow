@@ -35,15 +35,32 @@ class VideoQueue:
         if not paths or len(paths) > MAX_QUEUE:
             raise ValueError('queue-limit')
         rows = list(self.entries)
-        seen = {path for path, _ in rows}
+        indexes = {path: i for i, (path, _) in enumerate(rows)}
+        observed = {}
+        refreshed = []
         for value in paths:
-            path, identity = regular(value, VIDEO_SUFFIXES)
-            if path not in seen:
-                rows.append((path, identity))
-                seen.add(path)
+            path, stamp = regular(value, VIDEO_SUFFIXES)
+            if path in observed:
+                if observed[path] != stamp:
+                    raise ValueError('changed-file')
+                continue
+            observed[path] = stamp
+            if path in indexes:
+                index = indexes[path]
+                if rows[index][1] != stamp:
+                    rows[index] = (path, stamp)
+                    refreshed.append(index)
+            else:
+                indexes[path] = len(rows)
+                rows.append((path, stamp))
         if len(rows) > MAX_QUEUE:
             raise ValueError('queue-limit')
+        # Commit only after the whole explicit selection has been validated.
+        for path, stamp in observed.items():
+            if regular(path, VIDEO_SUFFIXES)[1] != stamp:
+                raise ValueError('changed-file')
         self.entries = rows
+        return refreshed
 
     def rows(self):
         return [{'name': path.name, 'path': str(path)} for path, _ in self.entries]
