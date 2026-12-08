@@ -1,0 +1,91 @@
+"""Disk and network rates use their own observation time, including suspend."""
+from pathlib import Path
+import unittest
+from unittest.mock import patch
+from apps.native import process_io as io
+
+
+class IoClockTests(unittest.TestCase):
+    def setUp(self):
+        self.now = 10.0
+        self.disk = 100
+        self.net = 1000
+        self.net_delay = 0.0
+        self.disk_delay = 0.0
+        self.sampler = io.IoSampler()
+        self.enterContext(patch.object(io, '_read', side_effect=self.read))
+        self.clock = self.enterContext(patch.object(io.time, 'clock_gettime', side_effect=lambda _: self.now))
+
+    def read(self, path):
+        if path.name == 'diskstats':
+            self.now += self.disk_delay
+            return f'8 0 sda 1 0 {self.disk} 0 2 0 {self.disk} 0 0 0 0\n'
+        self.now += self.net_delay
+        return f'header\nheader\neth0: {self.net} 0 0 0 0 0 0 0 {self.net} 0 0 0 0 0 0 0\n'
+
+    def sample(self, clock=None):
+        args = () if clock is None else (clock,)
+        return self.sampler(Path('/fixture'), *args)
+
+    def advance(self, seconds):
+        self.now += seconds
+        self.disk += 20
+        self.net += 400
+
+    def test_network_delay_does_not_dilute_disk_rate(self):
+        self.sample(lambda: self.now)
+        self.advance(1)
+        self.net_delay = 3
+        result = self.sample(lambda: self.now)
+        self.assertEqual(result['disk']['devices'][0]['first'], 10240.0)
+        self.assertEqual(result['network']['devices'][0]['first'], 100.0)
+
+    def test_disk_delay_changes_both_intervals_as_observed(self):
+        self.net_delay = 2
+        self.sample(lambda: self.now)
+        self.advance(1)
+        self.disk_delay = 1
+        self.net_delay = 0
+        result = self.sample(lambda: self.now)
+        self.assertEqual(result['disk']['devices'][0]['first'], 2560.0)
+        self.assertEqual(result['network']['devices'][0]['first'], 200.0)
+
+    def test_suspend_invalidates_old_rate_and_next_sample_recovers(self):
+        self.sample()
+        self.advance(60)
+        result = self.sample()
+        for domain in ('disk', 'network'):
+            self.assertIsNone(result[domain]['devices'][0]['first'])
+        self.advance(1)
+        result = self.sample()
+        self.assertEqual(result['disk']['devices'][0]['first'], 10240.0)
+        self.assertEqual(result['network']['devices'][0]['first'], 400.0)
+        self.clock.assert_called_with(io.time.CLOCK_BOOTTIME)
+
+    def test_clock_failure_is_unknown_until_two_valid_observations(self):
+        self.sample()
+        self.advance(1)
+        self.clock.side_effect = OSError('clock unavailable')
+        result = self.sample()
+        for domain in ('disk', 'network'):
+            self.assertIsNone(result[domain]['devices'][0]['first'])
+            self.assertEqual(result[domain]['status'], 'ok')
+        self.clock.side_effect = lambda _: self.now
+        self.advance(1)
+        result = self.sample()
+        self.assertIsNone(result['disk']['devices'][0]['first'])
+        self.advance(1)
+        self.assertEqual(self.sample()['disk']['devices'][0]['first'], 10240.0)
+
+    def test_network_failure_does_not_invalidate_disk_baseline(self):
+        self.sample(lambda: self.now)
+        self.advance(1)
+        read = self.read
+        with patch.object(io, '_read', side_effect=lambda p: None if p.name == 'dev' else read(p)):
+            result = self.sample(lambda: self.now)
+        self.assertEqual(result['network']['status'], 'unavailable')
+        self.assertEqual(result['disk']['devices'][0]['first'], 10240.0)
+        self.advance(1)
+        result = self.sample(lambda: self.now)
+        self.assertIsNone(result['network']['devices'][0]['first'])
+        self.assertEqual(result['disk']['devices'][0]['first'], 10240.0)
