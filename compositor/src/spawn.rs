@@ -3,7 +3,9 @@
 
 use std::{
     ffi::OsStr,
+    io,
     process::{Command, Stdio},
+    sync::mpsc,
     thread,
 };
 
@@ -24,31 +26,54 @@ pub fn command(argv: &[String], socket_name: &OsStr) -> Option<Command> {
         // libwayland prefers WAYLAND_SOCKET (an inherited connected fd) over
         // WAYLAND_DISPLAY. Never let host-provided fds redirect child clients.
         .env_remove("WAYLAND_SOCKET")
+        // Activation credentials belong to the launching display/session.
+        // This launch path has not issued a token for the nested client.
+        .env_remove("XDG_ACTIVATION_TOKEN")
+        .env_remove("DESKTOP_STARTUP_ID")
         .stdin(Stdio::null());
     Some(command)
 }
 
-/// Spawns `argv` and reaps it on a helper thread so it never becomes a zombie.
-pub fn spawn(argv: &[String], socket_name: &OsStr) {
-    let Some(mut command) = command(argv, socket_name) else {
-        return;
-    };
-    match command.spawn() {
+// The worker owns the command before any child exists. If creating the
+// worker fails (e.g. the process/thread limit is reached), no untracked child
+// can be launched. Keep the launch acknowledgement synchronous to preserve
+// autostart ordering; waiting for the child to exit stays off the event loop.
+type ReaperJob = Box<dyn FnOnce() + Send + 'static>;
+
+fn spawn_reaped(
+    mut command: Command,
+    start_worker: impl FnOnce(ReaperJob) -> io::Result<()>,
+) -> io::Result<u32> {
+    let (sender, receiver) = mpsc::sync_channel(1);
+    start_worker(Box::new(move || match command.spawn() {
         Ok(mut child) => {
-            info!(command = ?argv, pid = child.id(), "spawned");
-            let name = argv.first().cloned().unwrap_or_default();
-            let reaper = thread::Builder::new()
-                .name("reaper".into())
-                .spawn(move || match child.wait() {
-                    Ok(status) if !status.success() => info!(command = name, %status, "child exited"),
-                    Ok(_) => {}
-                    Err(err) => warn!(command = name, %err, "cannot wait for child"),
-                });
-            if let Err(err) = reaper {
-                warn!(%err, "cannot start reaper thread");
+            let pid = child.id();
+            // Arguments may contain credentials or private file names.
+            info!(pid, "spawned");
+            let _ = sender.send(Ok(pid));
+            // A dropped acknowledgement receiver must not skip reaping.
+            match child.wait() {
+                Ok(status) if !status.success() => info!(pid, %status, "child exited"),
+                Ok(_) => {}
+                Err(err) => warn!(pid, %err, "cannot wait for child"),
             }
         }
-        Err(err) => warn!(command = ?argv, %err, "cannot spawn"),
+        Err(err) => { let _ = sender.send(Err(err)); }
+    }))?;
+    receiver.recv().map_err(|_| io::Error::new(
+        io::ErrorKind::BrokenPipe, "child worker stopped before launch acknowledgement"
+    ))?
+}
+
+/// Spawns `argv` with an owner already available to wait for it.
+pub fn spawn(argv: &[String], socket_name: &OsStr) {
+    let Some(command) = command(argv, socket_name) else {
+        return;
+    };
+    if let Err(err) = spawn_reaped(command, |job| {
+        thread::Builder::new().name("reaper".into()).spawn(job).map(|_| ())
+    }) {
+        warn!(%err, "cannot launch child");
     }
 }
 
@@ -92,6 +117,52 @@ mod tests {
     fn child_does_not_inherit_wayland_socket_override() {
         let command = command(&["true".into()], OsStr::new("wayland-9"));
         assert_eq!(command.and_then(|c| env_of(&c, "WAYLAND_SOCKET")), Some(None));
+    }
+
+    #[test]
+    fn child_does_not_inherit_host_activation_credentials() {
+        let command = command(&["true".into()], OsStr::new("wayland-9")).unwrap();
+        assert_eq!(env_of(&command, "XDG_ACTIVATION_TOKEN"), Some(None));
+        assert_eq!(env_of(&command, "DESKTOP_STARTUP_ID"), Some(None));
+    }
+
+    #[test]
+    fn failed_worker_creation_does_not_start_a_child() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let directory = std::env::temp_dir().join(format!(
+            "mm-spawn-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir(&directory).unwrap();
+        let marker = directory.join("launched");
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args(["-c", "printf launched > \"$1\"", "sh"]).arg(&marker);
+        let result = spawn_reaped(cmd, |_| Err(io::Error::new(
+            io::ErrorKind::WouldBlock, "injected worker limit"
+        )));
+        let launched = marker.exists();
+        std::fs::remove_dir_all(directory).unwrap();
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert!(!launched);
+    }
+
+    #[test]
+    fn worker_reports_spawn_failure_and_reaps_successful_child() {
+        let mut worker = None;
+        let result = spawn_reaped(Command::new("/bin/true"), |job| {
+            worker = Some(thread::Builder::new().spawn(job)?);
+            Ok(())
+        });
+        assert!(result.unwrap() > 0);
+        worker.unwrap().join().unwrap();
+
+        let mut worker = None;
+        let result = spawn_reaped(Command::new(""), |job| {
+            worker = Some(thread::Builder::new().spawn(job)?);
+            Ok(())
+        });
+        assert!(result.is_err());
+        worker.unwrap().join().unwrap();
     }
 
     #[test]
