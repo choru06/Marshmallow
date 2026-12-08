@@ -3,6 +3,7 @@
 import contextlib
 import io
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -125,7 +126,7 @@ class MotionReport(unittest.TestCase):
     def test_paired_live_morph_requires_matching_valid_geometry(self):
         raw = sample()
         raw["intervals"] = [8]*60
-        raw["context"].update(channel="island",source="live",scenario="morph",captureTargetHz=120)
+        raw["context"].update(channel="island",source="live",scenario="morph",captureTargetHz=120,graphicsQuality="balanced")
         raw["ownerGeometry"] = {"widthChanges":0,"heightChanges":0,"morphRuns":3}
         valid = report.one_report(raw)
         self.assertEqual(report.paired_comparison([valid]*6)["medianP95DeltaMs"],0)
@@ -157,6 +158,88 @@ class MotionReport(unittest.TestCase):
             path.write_bytes(b" "*32769)
             with self.assertRaises(ValueError):
                 report.read_report(path)
+
+
+    def comparison_sample(self):
+        raw = sample()
+        raw["intervals"] = [8] * 60
+        raw["context"]["captureTargetHz"] = 120
+        return raw
+
+    def test_paired_comparison_preserves_exact_display_scale(self):
+        raw = self.comparison_sample()
+        valid = report.one_report(raw)
+        changed = dict(raw, context=dict(raw["context"], display=dict(raw["context"]["display"], dpr=1.251)))
+        self.assertEqual(report.one_report(changed)["context"]["display"]["dpr"], 1.251)
+        with self.assertRaises(ValueError):
+            report.paired_comparison([valid, report.one_report(changed)] * 3)
+
+    def test_fractional_logical_dimensions_do_not_authorize_comparison(self):
+        raw = self.comparison_sample()
+        raw["context"]["display"]["width"] = 1280.4
+        result = report.one_report(raw)
+        self.assertIsNone(result["context"]["display"])
+        with self.assertRaises(ValueError):
+            report.paired_comparison([result] * 6)
+
+    def test_missing_motion_context_does_not_prove_equal_conditions(self):
+        for key in ("quality", "inputDevice", "playbackRate"):
+            with self.subTest(key=key):
+                raw = self.comparison_sample()
+                del raw["context"][key]
+                with self.assertRaises(ValueError):
+                    report.paired_comparison([report.one_report(raw)] * 6)
+        # Synthetic curves and live observations need not name an input device.
+        for source in ("curve", "recorded", "live"):
+            raw = self.comparison_sample()
+            raw["context"]["source"] = source
+            if source == "live":
+                raw["context"].pop("quality")
+                raw["context"]["graphicsQuality"] = "balanced"
+            del raw["context"]["inputDevice"]
+            self.assertEqual(report.paired_comparison([report.one_report(raw)] * 6)["pairCount"], 3)
+
+    def test_live_pairs_require_known_equal_graphics_quality(self):
+        raw = self.comparison_sample()
+        raw["context"].update(source="live", graphicsQuality="balanced")
+        raw["context"].pop("quality")
+        valid = report.one_report(raw)
+        self.assertEqual(report.paired_comparison([valid] * 6)["pairCount"], 3)
+        for quality in ("unknown", "simple", "precise"):
+            changed = dict(raw, context=dict(raw["context"], graphicsQuality=quality))
+            with self.assertRaises(ValueError):
+                report.paired_comparison([valid, report.one_report(changed)] * 3)
+        missing = dict(raw, context={k: v for k, v in raw["context"].items() if k != "graphicsQuality"})
+        with self.assertRaises(ValueError):
+            report.paired_comparison([report.one_report(missing)] * 6)
+
+    def test_duplicate_json_keys_rejected_at_every_depth(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "report.json"
+            payload = json.dumps(self.comparison_sample())
+            for malformed in (payload.replace('"targetHz": 120', '"targetHz": 60, "targetHz": 120'),
+                              payload.replace('"dpr": 1.25', '"dpr": 1, "dpr": 1.25')):
+                path.write_text(malformed, encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    report.read_report(path)
+
+    def test_paired_cli_rejects_reused_files_including_aliases(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            paths = [folder / (str(i) + ".json") for i in range(6)]
+            for path in paths:
+                path.write_text(json.dumps(self.comparison_sample()), encoding="utf-8")
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(report.main([str(p) for p in paths] + ["--paired", "--json"]), 0)
+            alias = folder / "alias.json"
+            alias.symlink_to(paths[0])
+            hardlink = folder / "hardlink.json"
+            os.link(paths[0], hardlink)
+            for duplicate in (paths[0], alias, hardlink):
+                with self.subTest(duplicate=duplicate.name):
+                    with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()), self.assertRaises(SystemExit) as err:
+                        report.main([str(p) for p in paths[:5]] + [str(duplicate), "--paired", "--json"])
+                    self.assertEqual(err.exception.code, 2)
 
 
 if __name__=="__main__":
