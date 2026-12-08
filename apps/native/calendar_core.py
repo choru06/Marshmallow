@@ -73,9 +73,9 @@ def _text(value, limit, single=False):
     return value
 
 
-def _id_revision(event_id, revision):
+def _id_revision(event_id, revision, *, advance=True):
     if (type(event_id) is not str or not re.fullmatch(r'[0-9a-f]{32}', event_id)
-            or type(revision) is not int or not 1 <= revision < MAX_REVISION):
+            or type(revision) is not int or not 1 <= revision <= MAX_REVISION - int(advance)):
         raise ValueError('invalid-revision')
 
 
@@ -214,7 +214,7 @@ class CalendarStore:
         return event_id
 
     def remove(self, event_id, revision):
-        _id_revision(event_id, revision)
+        _id_revision(event_id, revision, advance=False)
         with self.transaction():
             if self.db.execute('DELETE FROM events WHERE id=? AND revision=?', (event_id, revision)).rowcount != 1:
                 raise ValueError('conflict')

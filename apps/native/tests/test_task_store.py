@@ -50,6 +50,28 @@ class TasksTests(unittest.TestCase):
         self.store.remove(task, 3)
         self.assertFalse(self.view('all')['rows'])
 
+    def test_terminal_revision_remains_removable_without_allowing_mutation(self):
+        from apps.native.task_store import MAX_REVISION
+        task = self.add()
+        self.store.db.execute('UPDATE tasks SET revision=? WHERE id=?', (MAX_REVISION-1, task))
+        self.store.set_done(task, MAX_REVISION-1, True)
+        self.assertEqual(self.view('done')['rows'][0]['revision'], MAX_REVISION)
+        for change in (
+            lambda: self.store.save(task, MAX_REVISION, 'new', '', '', '', ''),
+            lambda: self.store.set_done(task, MAX_REVISION, False),
+            lambda: self.store.toggle_item(task, MAX_REVISION, 0),
+            lambda: self.store.reschedule([(task, MAX_REVISION)], ''),
+        ):
+            with self.assertRaisesRegex(ValueError, 'invalid-revision'):
+                change()
+        with self.assertRaisesRegex(ValueError, 'conflict'):
+            self.store.remove(task, MAX_REVISION-1)
+        for invalid in (MAX_REVISION+1, True, 0):
+            with self.assertRaisesRegex(ValueError, 'invalid-revision'):
+                self.store.remove(task, invalid)
+        self.store.remove(task, MAX_REVISION)
+        self.assertEqual(self.view('done')['rows'], [])
+
     def test_validation_and_limit(self):
         for args in [(' ',), ('x', '', '2026-02-30'), ('x', '', '', 'bad'), ('x', '', '', '- [ ] x\n'*33)]:
             with self.assertRaises(ValueError):

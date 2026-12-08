@@ -53,8 +53,8 @@ def checklist_items(value):
     return items
 
 
-def identity(task_id, revision):
-    if type(task_id) is not str or not re.fullmatch(r'[0-9a-f]{32}', task_id) or type(revision) is not int or not 1 <= revision < MAX_REVISION:
+def identity(task_id, revision, *, advance=True):
+    if type(task_id) is not str or not re.fullmatch(r'[0-9a-f]{32}', task_id) or type(revision) is not int or not 1 <= revision <= MAX_REVISION - int(advance):
         raise ValueError('invalid-revision')
 
 
@@ -121,7 +121,7 @@ class TaskStore:
                 raise ValueError('conflict')
 
     def remove(self, task_id, revision):
-        identity(task_id, revision)
+        identity(task_id, revision, advance=False)
         with self.transaction():
             if self.db.execute('DELETE FROM tasks WHERE id=? AND revision=?', (task_id, revision)).rowcount != 1:
                 raise ValueError('conflict')
