@@ -203,6 +203,36 @@ Item {
                 notificationState.notify = notificationCenter;
             }
         }
+        function test_held_quiet_toggle_does_not_reverse_another_outputs_choice() {
+            const liveCenter = createTemporaryObject(timedCenterComponent, root);
+            verify(liveCenter !== null);
+            notificationState.notify = liveCenter;
+            try {
+                notificationTheme.reducedMotion = true;
+                const history = createTemporaryObject(historyComponent, root, {width:260, height:480});
+                verify(history !== null);
+                const toggle = findChild(history, "notificationTimedQuiet");
+                tryVerify(()=>toggle.visible && toggle.enabled);
+                toggle.forceActiveFocus(Qt.TabFocusReason);
+                keyPress(Qt.Key_Space);
+                verify(toggle.pressed);
+                verify(liveCenter.startTemporaryQuiet(15));
+                keyRelease(Qt.Key_Space);
+                compare(liveCenter.temporaryQuietRemaining,15);
+                toggle.forceActiveFocus(Qt.TabFocusReason);
+                keyPress(Qt.Key_Space);
+                verify(liveCenter.stopTemporaryQuiet());
+                verify(liveCenter.startTemporaryQuiet(30));
+                keyRelease(Qt.Key_Space);
+                compare(liveCenter.temporaryQuietRemaining,30);
+                keyClick(Qt.Key_Space);
+                tryCompare(liveCenter,"temporaryQuietRemaining",0);
+                keyClick(Qt.Key_Return);
+                tryCompare(liveCenter,"temporaryQuietRemaining",60);
+            } finally {
+                notificationState.notify = notificationCenter;
+            }
+        }
         function test_temporary_quiet_duration_presets_and_independent_manual_mode() {
             const liveCenter = createTemporaryObject(timedCenterComponent, root);
             verify(liveCenter !== null);

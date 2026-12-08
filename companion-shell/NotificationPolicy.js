@@ -57,6 +57,12 @@ function changeMutedApps(apps, app, muted) {
 // A temporary quiet period is session-only, with a small set of explicit
 // choices. A clock change beyond the originally selected duration ends it.
 var temporaryQuietDurations = [15, 30, 60, 120];
+// A held action belongs to the same quiet period and service. Remaining
+// minute ticks do not change that identity.
+function sameQuietIntent(a, b) {
+    return !!a && !!b && a.center === b.center && a.until === b.until
+        && a.active === b.active && a.allowed === b.allowed;
+}
 function temporaryQuietMinutes(until, now, duration = 60) {
     if (!temporaryQuietDurations.includes(duration) || !Number.isSafeInteger(until)
             || !Number.isSafeInteger(now) || until <= 0) return 0;
