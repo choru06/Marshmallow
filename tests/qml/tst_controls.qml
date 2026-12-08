@@ -732,6 +732,20 @@ Item {
             verify(button("timerStartToggle").activeFocus);
             verify(!countdown.active && !countdown.finished);
         }
+        function test_reset_paused_timer_from_controls() {
+            countdown.start(3);
+            const reset = button("timerResetPaused");
+            verify(!reset.visible);
+            countdown.pause();
+            countdown.pausedMilliseconds = 45000;
+            countdown.remaining = 45;
+            tryVerify(() => reset.visible && reset.enabled && reset.width >= 48 && reset.height >= 48);
+            activate("timerResetPaused");
+            compare(countdown.remaining,180);
+            verify(countdown.paused && !countdown.running);
+            verify(!reset.enabled);
+            verify(button("timerPause").activeFocus);
+        }
         function test_timer_subtract_minute_keyboard_and_boundary() {
             countdown.start(3);
             countdown.pause();

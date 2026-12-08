@@ -34,6 +34,7 @@ QtObject {
     readonly property bool running: endsAt > 0
     readonly property bool active: running || paused
     readonly property bool canSubtractMinute: active && remaining > 60 && total > 60
+    readonly property bool canResetPaused: paused && !running && !finished && Format.validTimerSeconds(total) && Number.isFinite(pausedMilliseconds) && pausedMilliseconds > 0 && pausedMilliseconds < total * 1000
     readonly property bool canRepeat: finished && !active && !lastWasFocus && !lastWasRest
         && Format.validTimerSeconds(total)
     readonly property real progress: total > 0 ? Math.max(0, Math.min(1, (total - remaining) / total)) : 0
@@ -223,6 +224,15 @@ QtObject {
         pausedMilliseconds = 0;
         tick();
         if (running) persist();
+    }
+    // Reset is explicit and only while paused. Preserve the current session,
+    // including focus's quiet ownership and the duration after +/- adjustments.
+    function resetPaused() {
+        if (!canResetPaused) return false;
+        pausedMilliseconds = total * 1000;
+        remaining = total;
+        persist();
+        return true;
     }
     function togglePause() {
         if (paused) resume();
