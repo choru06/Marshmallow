@@ -27,7 +27,7 @@ use tracing::debug;
 use crate::{
     state::State,
     wm::{
-        focus::{choose_focus, FocusInputs, FocusTarget, Interactivity, LayerCandidate, LayerLevel},
+        focus::{choose_focus, directional_focus, FocusDirection, FocusInputs, FocusTarget, Interactivity, LayerCandidate, LayerLevel},
         geometry::{drag_snap_target, drag_zone_target, fit_size, floating_anchor_origin, keep_reachable, place_new_window, smart_dialog_origin, smart_place_new_window, snap_rect, FloatingAnchor, PlacementMemory, SizeLimits, SnapSide, SMART_PLACEMENT_LIMIT},
         stack::DesktopChange,
     },
@@ -437,6 +437,29 @@ impl State {
         if self.stack.cycle_visible(reverse) {
             self.sync_space();
             self.update_focus();
+        }
+    }
+
+    /// Shared eligibility and target calculation for key filtering and execution.
+    /// Do not escape modal input ownership, fullscreen, or the current workspace.
+    pub(crate) fn directional_focus_target(&self, direction: FocusDirection) -> Option<Window> {
+        if !self.can_toggle_desktop() || self.seat.keyboard_shortcuts_inhibited()
+            || self.overview.is_some() || self.top_fullscreen_window().is_some()
+        {
+            return None;
+        }
+        let source = self.focused_window()?;
+        let geometry = self.space.element_geometry(&source)?;
+        let candidates = self.stack.visible_bottom_to_top().rev()
+            .filter(|window| *window != &source)
+            .filter_map(|window| self.space.element_geometry(window).map(|rect| (window.clone(), rect)));
+        directional_focus(geometry, self.output_geometry(), candidates, direction)
+    }
+
+    pub(crate) fn focus_direction(&mut self, direction: FocusDirection) {
+        if let Some(target) = self.directional_focus_target(direction) {
+            self.activate_window(&target);
+            self.refresh_workspace_pointer();
         }
     }
 
@@ -997,3 +1020,6 @@ mod snap_assist_tests;
 #[cfg(test)]
 #[path = "shell/placement_tests.rs"]
 mod placement_tests;
+
+#[cfg(test)]
+mod directional_focus_tests;

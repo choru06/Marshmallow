@@ -18,3 +18,6 @@
 QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software python -B -m unittest apps.native.tests.test_qml.QmlTests.test_switch_and_tab_use_shared_motion_and_real_input apps.native.tests.test_qml.QmlTests.test_tactile_rim_preserves_input_and_obeys_accessibility -v
 ```
 실제 Qt 테스트에서 압축 면적, 트랙 범위, 입력 평면, 모션 줄이기 도중 복원과 경고 여부를 검사한다. 동일 해상도·테마에서 Gallery의 휴식/hover/press/release를 전후 캡처하고, 60/120Hz Wayland 실제 프레임 및 입력→첫 프레임 시간을 비교하는 것은 별도의 실기 검증 필요. 로컬 Qt/Wayland 런타임이 제공되지 않아 실제 화면·영상·프레임 시간은 이번 작업에서 검증하지 못했다.
+
+실제 커밋의 capsuleHeight 함수 본문을 JS 런타임에서 그대로 실행: 폭 18–26px, 0.001px 간격 8,001개; 위치 5개씩 40,005개 트랙 경계 확인. 최대 면적 오차 1.137e-13 px², 높이 13.613–21.316px. 이는 기하 수식 검증이지 GPU/Qt 렌더링 프레임 측정이 아니다.
+작업 중 main이 c3181f59b5610884e5301485bf55f58224fda83a로 이동하여 컴포지터 변경 7개와 충돌하지 않는 것을 확인하고 통합했다.

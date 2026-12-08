@@ -17,7 +17,7 @@ Button {
         theme: control.theme
         pressed: control.down
         active: control.enabled && control.visible
-            && Window.visibility !== Window.Hidden && Window.visibility !== Window.Minimized
+            && control.Window.visibility !== Window.Hidden && control.Window.visibility !== Window.Minimized
         tactile: !control.primary && !control.checked && !control.visualFocus
         hovered: control.hovered
     }
