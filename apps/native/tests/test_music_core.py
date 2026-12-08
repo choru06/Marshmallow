@@ -134,3 +134,52 @@ class MusicTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'conflict'):
             self.library.update_playlist(row['id'], row['name'], row['trackIds'], '다른 이름')
         self.assertTrue(a.exists() and b.exists())
+
+
+    def test_playlist_snapshot_validates_shared_ids_and_does_not_mask_invalid_rows(self):
+        import json
+        from apps.native import music_core as core
+        ids = [f'{i:032x}' for i in range(12)]
+        self.library.db.executemany(
+            'INSERT INTO tracks VALUES (?,?,?,?,?,?,?,?)',
+            [(i, '/tmp/' + i + '.wav', 'identity', '', '', '', 0, b'') for i in ids])
+        stale = 'f' * 32
+        self.library.db.executemany('INSERT INTO playlists VALUES (?,?,?)',
+            [(f'{i:032x}', f'목록 {i}', json.dumps(ids + [stale])) for i in range(8)])
+        original = core.re.compile(r'[0-9a-f]{32}')
+        with patch.object(core.re, 'compile') as compile_pattern:
+            from unittest.mock import Mock
+            matcher = Mock(wraps=original.fullmatch)
+            compile_pattern.return_value.fullmatch = matcher
+            rows = self.library.playlists()
+        self.assertEqual(len(rows), 8)
+        self.assertTrue(all(r['trackIds'] == ids for r in rows))
+        self.assertEqual(matcher.call_count, 13)
+        # No persistent cache: a deleted track disappears from the next view.
+        self.library.remove(ids[0])
+        self.assertTrue(all(r['trackIds'] == ids[1:] for r in self.library.playlists()))
+        for invalid in ([ids[0], ids[0]], [ids[0], 'F'*32], [ids[0], []], [ids[0], None]):
+            self.library.db.execute('UPDATE playlists SET trackIds=? WHERE id=?',
+                                    (json.dumps(invalid), rows[-1]['id']))
+            with self.assertRaisesRegex(ValueError, 'invalid-playlist'):
+                self.library.playlists()
+
+    def test_playlist_mutations_reuse_one_transaction_track_snapshot(self):
+        self.library.add([inspect_track(self.audio())])
+        track = self.library.rows()[0]['id']
+        trace = []
+        self.library.db.set_trace_callback(trace.append)
+        try:
+            self.library.save_playlist('작업', [track])
+            self.assertEqual(sum('SELECT id FROM tracks' in q for q in trace), 1)
+            row = self.library.playlists()[0]
+            trace.clear()
+            self.library.update_playlist(row['id'], row['name'], row['trackIds'], '수정', [track])
+            self.assertEqual(sum('SELECT id FROM tracks' in q for q in trace), 1)
+            with self.assertRaisesRegex(ValueError, 'conflict'):
+                self.library.update_playlist(row['id'], row['name'], row['trackIds'], 'stale')
+            with self.assertRaisesRegex(ValueError, 'missing-track'):
+                self.library.save_playlist('missing', ['f'*32])
+            self.assertEqual(self.library.playlists()[0]['name'], '수정')
+        finally:
+            self.library.db.set_trace_callback(None)
