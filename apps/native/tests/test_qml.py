@@ -796,6 +796,107 @@ class QmlTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "image dimensions"):
                 load_preview(str(oversized), file_identity(oversized.stat()))
 
+    def test_files_progressive_preview_preserves_view_and_discards_late_result(self):
+        from PySide6.QtCore import QByteArray, QBuffer, QIODevice
+        from PySide6.QtGui import QImage, QColor
+        from threading import Event
+        from unittest.mock import patch
+
+        def image_url(color):
+            image = QImage(64, 64, QImage.Format.Format_RGBA8888)
+            image.fill(QColor(color))
+            data = QByteArray()
+            buffer = QBuffer(data)
+            self.assertTrue(buffer.open(QIODevice.OpenModeFlag.WriteOnly))
+            self.assertTrue(image.save(buffer, "PNG"))
+            return "data:image/png;base64," + bytes(data.toBase64()).decode("ascii")
+
+        fast, refined = image_url("#800000ff"), image_url("#80ff0000")
+        def result(url, sampling):
+            return {"kind": "image", "width": 8192, "height": 8192, "source": url,
+                    "imageInfo": {"format": "PNG", "fileBytes": 1000, "fileSizeLabel": "1 KB",
+                                  "aspectRatio": "1:1", "previewWidth": 64, "previewHeight": 64,
+                                  "previewHasAlpha": True, "powerOfTwo": True, "sampling": sampling}}
+
+        def wait_until(condition):
+            for _ in range(150):
+                if condition():
+                    return
+                QTest.qWait(20)
+            self.assertTrue(condition(), "operation did not settle")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "texture.png"
+            source.write_bytes(b"fixture")
+            self.load("files", files_home=Path(tmp))
+            self.window.resize(640, 900)
+            wait_until(lambda: not self.host.busy)
+            QTest.qWait(50)
+            self.click("fileEntry0")
+            for outcome in ("success", "failure", "cancel"):
+                release, stopped = Event(), Event()
+
+                def staged(path, expected, *, publish, cancelled):
+                    publish(result(fast, "nearest"))
+                    if not release.wait(10):
+                        raise RuntimeError("test preview was not released")
+                    if cancelled():
+                        stopped.set()
+                        # Return a late success deliberately to test the host guard.
+                    if outcome == "failure":
+                        raise ValueError("refinement failed")
+                    return result(refined, "box")
+
+                with patch("apps.native.files_host.load_preview", side_effect=staged):
+                    try:
+                        self.click("filesPreview")
+                        wait_until(lambda: self.host.preview.get("refining", False))
+                        self.assertTrue(self.host.previewBusy)
+                        self.assertFalse(self.host.requestPreviewChannel("r"))
+                        image = self.item("filesPreviewImage")
+                        overlay = self.item("filesPreviewRefinedImage")
+                        viewport = self.item("filesPreviewViewport")
+                        wait_until(lambda: image.property("previewReady"))
+                        self.assertTrue(image.isVisible())
+                        self.assertFalse(overlay.isVisible())
+                        for _ in range(4):
+                            self.click("filesPreviewZoomIn")
+                        viewport.setProperty("contentX", 30)
+                        viewport.setProperty("contentY", 40)
+                        viewport.forceActiveFocus()
+                        QTest.qWait(30)
+                        before = (viewport.property("zoom"), viewport.property("contentX"),
+                                  viewport.property("contentY"))
+                        if outcome == "cancel":
+                            QTest.keyClick(self.window, Qt.Key.Key_Escape)
+                            wait_until(lambda: not self.host.preview)
+                        release.set()
+                        wait_until(lambda: not self.host.previewBusy)
+                        if outcome == "cancel":
+                            self.assertTrue(stopped.is_set())
+                            self.assertEqual(self.host.preview, {})
+                            continue
+                        self.assertFalse(self.host.preview.get("refining", False))
+                        if outcome == "success":
+                            wait_until(lambda: overlay.isVisible())
+                            self.assertFalse(image.isVisible())
+                            self.assertEqual(self.host.preview["refinedSource"], refined)
+                            self.assertEqual(self.host.preview["imageInfo"]["sampling"], "box")
+                        else:
+                            self.assertTrue(self.host.preview["refinementFailed"])
+                            self.assertTrue(image.isVisible())
+                            self.assertFalse(overlay.isVisible())
+                        self.assertEqual(self.host.preview["source"], fast)
+                        self.assertEqual(before, (viewport.property("zoom"), viewport.property("contentX"),
+                                                  viewport.property("contentY")))
+                        self.assertTrue(viewport.hasActiveFocus())
+                        self.assertTrue(self.item("filesPreviewChannelMode").property("enabled"))
+                        QTest.keyClick(self.window, Qt.Key.Key_Escape)
+                        wait_until(lambda: not self.host.preview)
+                    finally:
+                        release.set()
+            self.assertFalse(self.warnings, self.warnings)
+
     def test_files_open_explicit_local_url_and_stale_target(self):
         from unittest.mock import patch
         from threading import Event
@@ -866,7 +967,7 @@ class QmlTests(unittest.TestCase):
 
         started, release = Event(), Event()
 
-        def slow_preview(path, expected):
+        def slow_preview(path, expected, **kwargs):
             started.set()
             if not release.wait(15):
                 raise RuntimeError("test preview was not released")
