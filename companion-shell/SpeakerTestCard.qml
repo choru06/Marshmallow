@@ -58,6 +58,7 @@ ColumnLayout {
         results = next;
         feedbackEpoch++;
         pendingChannel = "";
+        message = "";
         return true;
     }
     function channelLabel(channel) {
