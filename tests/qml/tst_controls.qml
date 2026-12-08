@@ -1792,7 +1792,7 @@ Item {
             compare(worker.command.slice(-3),["mount-external-storage","sdb1",token]);
             verify(request.running && !mount.enabled);
             const mounted = {rows:[{device:"sdb1",label:"USB",mounted:true,
-                url:"file:///run/media/test/USB",unmountToken:"c".repeat(64)}],truncated:false};
+                url:"file:///run/media/test/USB",openToken:"d".repeat(64),unmountToken:"c".repeat(64)}],truncated:false};
             finishRequest(request,mounted);
             verify(controls.externalStorageMessage.includes("연결을 확인"));
             verify(findChild(controls,"externalStorageOpen-0").visible);
@@ -1919,7 +1919,7 @@ Item {
             compare(findChild(request,"bridgeWorker").command.slice(-1),["external-storage"]);
             verify(!refresh.enabled);
             const value = {rows:[
-                {device:"sdb1",label:"USB <b>fixture</b>",mounted:true,url:"file:///run/media/test/USB"},
+                {device:"sdb1",label:"USB <b>fixture</b>",mounted:true,url:"file:///run/media/test/USB",openToken:"a".repeat(64)},
                 {device:"sdb2",label:"Other",mounted:false,url:""}],truncated:false};
             finishRequest(request,value);
             compare(controls.externalStorage.rows.length,2);
@@ -1930,8 +1930,10 @@ Item {
             verify(refresh.width >= 48 && refresh.height >= 48);
             // Opening goes through the bridge, which re-checks the mount and
             // hands it to the file manager; the shell never opens the URL itself.
+            controls.openExternalStorage(Object.assign({},value.rows[0],{openToken:"b".repeat(64)}));
+            verify(!request.running);
             activate("externalStorageOpen-0");
-            compare(findChild(request,"bridgeWorker").command.slice(-2),["open-external-storage","sdb1"]);
+            compare(findChild(request,"bridgeWorker").command.slice(-3),["open-external-storage","sdb1","a".repeat(64)]);
             verify(!findChild(controls,"externalStorageManager").enabled);
             finishRequest(request,{requested:true});
             compare(controls.externalStorage.rows.length,2);
