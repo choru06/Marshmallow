@@ -87,6 +87,8 @@ Item {
             theme.fades = false;
             theme.travel = 0;
             card.pickerOpen = false;
+            card.visible = true;
+            card.enabled = true;
             Mpris.players.values = [];
             media.preferredInstance = null;
             media.recentInstance = null;
@@ -837,6 +839,39 @@ Item {
             compare(media.player, first);
             verify(media.pinned);
             verify(!card.pickerOpen);
+            verify(opener.activeFocus);
+        }
+        function test_picker_navigation_and_hidden_session_do_not_redirect() {
+            Mpris.players.values = [first, second, third];
+            verify(media.selectPlayer(first.dbusName));
+            const opener = findChild(card, "mediaCardPickerToggle");
+            opener.click();
+            const a = findChild(card, "mediaPicker_" + first.dbusName);
+            const b = findChild(card, "mediaPicker_" + second.dbusName);
+            const c = findChild(card, "mediaPicker_" + third.dbusName);
+            a.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Down);
+            verify(b.activeFocus);
+            keyClick(Qt.Key_End);
+            verify(c.activeFocus);
+            keyClick(Qt.Key_Home);
+            verify(a.activeFocus);
+            const expected = card.choiceSnapshot(second);
+            card.visible = false;
+            verify(!card.pickerOpen);
+            verify(!card.choosePlayer(second, expected));
+            tryCompare(findChild(card,"mediaPickerTransition"),"running",false);
+            card.visible = true;
+            opener.click();
+            verify(card.pickerOpen);
+            verify(!card.choosePlayer(second, expected));
+            compare(media.player, first);
+            Mpris.players.values = [first,replacement,third];
+            verify(!card.choosePlayer(replacement, expected));
+            const row = findChild(card, "mediaPicker_" + replacement.dbusName);
+            row.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(media.player,replacement);
             verify(opener.activeFocus);
         }
         function test_card_names_the_position_and_next_player() {

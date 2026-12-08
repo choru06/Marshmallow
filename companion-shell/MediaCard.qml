@@ -5,6 +5,7 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import "Format.js" as Format
 import "ListSync.js" as ListSync
+import "MediaPickerLogic.js" as Picker
 
 // The control center and island can share one selected player. A standalone
 // card still works when its host cannot provide a MediaState.
@@ -19,6 +20,20 @@ Rectangle {
     readonly property var pickerPlayers: Array.isArray(playback.players) ? playback.players : []
     readonly property bool canPick: pickerPlayers.length > 1 && typeof playback.selectPlayerInstance === "function"
     property bool pickerOpen: false
+    property int pickerEpoch: 0
+    readonly property bool pickerAvailable: visible && enabled && canPick
+        && Window.visibility !== Window.Hidden && Window.visibility !== Window.Minimized
+    function choiceSnapshot(candidate) {
+        return {epoch:pickerEpoch, source:playback, candidate:candidate};
+    }
+    function focusPicker(index, command) {
+        if (!pickerOpen || !pickerAvailable) return false;
+        const next = Picker.navigationIndex(index, pickerRows.count, command);
+        const row = next < 0 ? null : pickerRows.itemAt(next);
+        if (!row || !row.enabled || !row.visible) return false;
+        row.forceActiveFocus(Qt.TabFocusReason);
+        return true;
+    }
     readonly property bool pickerRetaining: canPick && (pickerOpen || (pickerPose && pickerPose.retained))
     property var pickerRecords: []
     property int nextPickerKey: 0
@@ -49,21 +64,28 @@ Rectangle {
     }
     function closePicker(restoreFocus) {
         if (!pickerOpen) return;
-        if (restoreFocus && canPick) pickerToggle.forceActiveFocus(Qt.TabFocusReason);
+        if (restoreFocus && visible && enabled) {
+            if (canPick && pickerToggle.visible) pickerToggle.forceActiveFocus(Qt.TabFocusReason);
+            else if (selectionMode.visible && selectionMode.enabled) selectionMode.forceActiveFocus(Qt.TabFocusReason);
+        }
         pickerOpen = false;
     }
-    function choosePlayer(candidate) {
-        if (!pickerOpen || !canPick || !pickerPlayers.includes(candidate)) return false;
+    function choosePlayer(candidate, expected) {
+        const current = choiceSnapshot(candidate);
+        if (!Picker.validChoice(expected || current, current, pickerPlayers, pickerOpen && pickerAvailable)) return false;
         if (!playback.selectPlayerInstance(candidate)) return false;
         closePicker(true);
         return true;
     }
     onPickerOpenChanged: {
-        if (pickerOpen) syncPicker();
-        else if (pickerCleanup) pickerCleanup.restart();
+        if (pickerOpen) {
+            pickerEpoch = pickerEpoch === 2147483647 ? 0 : pickerEpoch + 1;
+            if (!pickerAvailable) { closePicker(false); return; }
+            syncPicker();
+        } else if (pickerCleanup) pickerCleanup.restart();
     }
     onPickerPlayersChanged: {
-        if (pickerOpen && !canPick) closePicker(false);
+        if (pickerOpen && !canPick) closePicker(pickerClip && pickerClip.containsPickerFocus());
         syncPicker();
     }
     // A retarget stops and restarts the animation in one turn. Do not
@@ -80,9 +102,10 @@ Rectangle {
         objectName: "mediaPickerTransition"
         style: pickerMotion
         shown: card.pickerOpen && card.canPick
+        presentationActive: card.pickerAvailable
     }
-    onCanPickChanged: if (!canPick) closePicker(false)
-    onVisibleChanged: if (!visible) closePicker(false)
+    onPickerAvailableChanged: if (!pickerAvailable) closePicker(pickerClip && pickerClip.containsPickerFocus())
+    onPlaybackChanged: closePicker(false)
     Keys.onEscapePressed: event => {
         if (!pickerOpen) { event.accepted = false; return; }
         closePicker(true);
@@ -285,14 +308,21 @@ Rectangle {
             Accessible.description: "원하는 재생기를 직접 선택하고 고정합니다."
             Accessible.checkable: true
             Accessible.checked: card.pickerOpen
-            onClicked: card.pickerOpen = !card.pickerOpen
+            onClicked: if (card.pickerAvailable) card.pickerOpen = !card.pickerOpen
         }
         Item {
             id: pickerClip
             objectName: "mediaPickerBody"
             readonly property real progress: pickerPose.progress
             visible: card.canPick && pickerPose.paintVisible
-            enabled: card.pickerOpen && card.canPick
+            enabled: card.pickerOpen && card.pickerAvailable
+            Accessible.ignored: !enabled
+            function containsPickerFocus() {
+                const window = card.Window.window;
+                for (let item = window ? window.activeFocusItem : null; item; item = item.parent)
+                    if (item === pickerClip) return true;
+                return false;
+            }
             Layout.fillWidth: true
             implicitHeight: pickerContent.implicitHeight * progress
             clip: progress < 1
@@ -310,6 +340,8 @@ Rectangle {
                     TouchButton {
                         id: choice
                         required property string entryKey
+                        required property int index
+                        property var pressedChoice: null
                         readonly property var candidate: card.pickerPlayer(entryKey)
                         readonly property string playerName: candidate ? candidate.identity || "미디어 플레이어" : ""
                         readonly property string trackName: candidate ? candidate.trackTitle || "" : ""
@@ -351,7 +383,19 @@ Rectangle {
                         ToolTip.visible: hovered || visualFocus
                         ToolTip.text: label
                         ToolTip.delay: 600
-                        onClicked: card.choosePlayer(candidate)
+                        onPressed: pressedChoice = card.choiceSnapshot(candidate)
+                        onCanceled: pressedChoice = null
+                        onClicked: {
+                            const expected = pressedChoice;
+                            pressedChoice = null;
+                            card.choosePlayer(candidate, expected);
+                        }
+                        Keys.onPressed: event => {
+                            if ((event.modifiers & ~Qt.KeypadModifier) !== Qt.NoModifier) return;
+                            const command = event.key === Qt.Key_Up ? "up" : event.key === Qt.Key_Down ? "down"
+                                : event.key === Qt.Key_Home ? "home" : event.key === Qt.Key_End ? "end" : "";
+                            if (command) event.accepted = card.focusPicker(index, command);
+                        }
                     }
                 }
             }
