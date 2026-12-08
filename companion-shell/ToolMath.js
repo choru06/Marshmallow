@@ -489,10 +489,12 @@ function transferRatio(numerator, denominator) {
 }
 // Estimates are conservative to the next whole second, except when binary
 // arithmetic leaves only a few ULPs of noise above an exact integer.
-function transferWholeSeconds(seconds) {
+function settledTransferSeconds(seconds) {
     const nearest = Math.round(seconds);
-    return nearest >= 1 && Math.abs(seconds-nearest) <= 4 * Number.EPSILON * nearest
-        ? nearest : Math.ceil(seconds);
+    // Cap the absolute tolerance as well: large, representable fractions
+    // (for example 1e15 + 0.25 seconds) must still be rounded upward.
+    const tolerance = Math.min(1e-7, 4 * Number.EPSILON * nearest);
+    return nearest >= 1 && Math.abs(seconds-nearest) <= tolerance ? nearest : seconds;
 }
 
 function transferPlan(sizeText, sizeUnit, speedText, speedUnit, efficiencyText, mode, durationText, durationUnit) {
@@ -507,11 +509,12 @@ function transferPlan(sizeText, sizeUnit, speedText, speedUnit, efficiencyText, 
         const seconds = transferRatio(numerator,[speed,speedScale,efficiency]);
         if (!(seconds > 0) || !Number.isFinite(seconds) || seconds > Number.MAX_SAFE_INTEGER)
             return failure("예상 시간이 계산 범위를 벗어났습니다.");
-        let rest = transferWholeSeconds(seconds);
+        const settled = settledTransferSeconds(seconds);
+        let rest = Math.ceil(settled);
         const days = Math.floor(rest / 86400); rest %= 86400;
         const hours = Math.floor(rest / 3600); rest %= 3600;
         const minutes = Math.floor(rest / 60); rest %= 60;
-        const text = seconds < 1 ? "1초 미만" : [days ? days + "일" : "", hours ? hours + "시간" : "",
+        const text = settled < 1 ? "1초 미만" : [days ? days + "일" : "", hours ? hours + "시간" : "",
             minutes ? minutes + "분" : "", rest ? rest + "초" : ""].filter(Boolean).join(" ");
         return {ok:true,seconds:seconds,text:text,copyValue:copy(seconds),detail:"초 단위 약 " + format(seconds) + " · 예상값"};
     }

@@ -23,3 +23,11 @@ test("subnormal factors may yield a normal ratio; true overflow is still rejecte
     assert.equal(M.transferPlan("1","GB","5e-324","bps","100","time").ok,false);
     assert.equal(M.transferPlan("5e-324","B","1","GB/s","100","time").ok,false);
 });
+
+test("settling noise never rounds away a meaningful fraction at large magnitudes", () => {
+    assert.equal(M.settledTransferSeconds(1-Number.EPSILON),1);
+    assert.equal(M.settledTransferSeconds(2+2*Number.EPSILON),2);
+    assert.equal(M.settledTransferSeconds(0.9999999),0.9999999);
+    assert.equal(M.settledTransferSeconds(1e15+0.25),1e15+0.25);
+    assert.equal(Math.ceil(M.settledTransferSeconds(1e15+0.25)),1e15+1);
+});
