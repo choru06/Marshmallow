@@ -1186,9 +1186,16 @@ Item {
     function focusControl(targetName) {
         // Resolve the timer's current surface when focus arrives, not when
         // the launcher created its search result (completion can race navigation).
-        const name = targetName === "timerCurrent"
-            ? (timerCard.counting ? "timerPause" : timerCard.finished ? "timerCancel" : "timerStartToggle")
-            : String(targetName || "");
+        let name = String(targetName || "");
+        if (name === "timerCurrent")
+            name = timerCard.counting ? "timerPause" : timerCard.finished ? "timerCancel" : "timerStartToggle";
+        else if (name === "clipboardCurrent") {
+            if (!extras) return false;
+            moreExpanded = true; // instantiate the existing lazy card, never start recording
+            name = extras.recording ? "clipboardHistorySearch" : "clipboardRecordingToggle";
+        } else if (name === "keepAwakeCurrent") {
+            name = keepAwakeActive ? "keepAwakeOff" : "keepAwake-15";
+        }
         const target = name ? (findControl(contents, name) || findControl(sessionFooter, name)) : null;
         if (!target) return false;
         openDisclosuresAround(target);
