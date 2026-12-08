@@ -46,6 +46,24 @@ Item {
                 verify(lease.message.includes("해제"));
             } finally { lease.phaseChanged.disconnect(revoke); }
         }
+        function test_revocation_during_mode_publication_clears_state() {
+            const revoke = () => {
+                if (lease.mode!=="") {
+                    lease.sessionAllowed=false;
+                    lease.sessionAllowed=true;
+                }
+            };
+            lease.modeChanged.connect(revoke);
+            try {
+                verify(!lease.startScreen(15));
+                compare(lease.minutes,0);
+                compare(lease.screenDeadline,0);
+                verify(!lease.start(15));
+                compare(lease.phase,"idle");
+                compare(lease.minutes,0);
+                verify(!worker().running);
+            } finally { lease.modeChanged.disconnect(revoke); }
+        }
         function test_late_started_signal_after_revocation_is_terminated() {
             verify(lease.start(15));
             lease.sessionAllowed=false;

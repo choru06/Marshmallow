@@ -32,27 +32,37 @@ Scope {
         : mode === "system" ? Math.max(0, Math.ceil((systemDeadline-lastSystemTick)/60000)) : 0
     readonly property bool screenRequested: mode === "screen" && phase === "active" && screenAvailable && sessionAllowed
     onScreenAvailableChanged: if (!screenAvailable && mode === "screen") releaseScreen("화면 유휴 억제 프로토콜 연결이 종료되었습니다.")
+    function stillStarting(generation, kind) {
+        return generation===ticket && phase==="starting" && mode===kind && sessionAllowed
+            && (kind!=="screen" || screenAvailable);
+    }
     function startScreen(duration) {
         if (busy || !sessionAllowed || !screenAvailable || ![15,30,60].includes(duration)) return false;
         const generation=++ticket;
         phase="starting";
         if (generation!==ticket || phase!=="starting") return false;
-        mode="screen";
-        minutes=duration;
-        lastScreenTick=Date.now();
-        screenDeadline=lastScreenTick+duration*60000;
-        if (generation!==ticket || phase!=="starting" || mode!=="screen") return false;
         if (!sessionAllowed || !screenAvailable) {
-            releaseScreen("화면 유휴 억제 연결이 변경되었습니다.");
+            stopSystem("화면 유휴 억제 연결이 변경되었습니다.");
             return false;
         }
+        mode="screen";
+        if (!stillStarting(generation,"screen")) return false;
+        minutes=duration;
+        if (!stillStarting(generation,"screen")) return false;
+        lastScreenTick=Date.now();
+        if (!stillStarting(generation,"screen")) return false;
+        screenDeadline=lastScreenTick+duration*60000;
+        if (!stillStarting(generation,"screen")) return false;
         message=duration+"분 동안 화면 유휴 억제 요청 중 (컴포지터 정책에 따름)";
-        if (generation!==ticket || phase!=="starting" || !sessionAllowed || !screenAvailable) return false;
+        if (!stillStarting(generation,"screen")) return false;
         phase="active";
         return generation===ticket && screenRequested;
     }
     function releaseScreen(notice) {
-        if (mode!=="screen") return false;
+        if (mode!=="screen" || phase==="stopping") return false;
+        // Invalidate the visible screen request before clearing its fields.
+        // Keep the phase busy until all state from the retired lease is gone.
+        phase="stopping";
         mode="";
         minutes=0;
         screenDeadline=0;
@@ -92,12 +102,14 @@ Scope {
         phase="starting";
         if (generation!==ticket || phase!=="starting") return false;
         mode="system";
+        if (!stillStarting(generation,"system")) return false;
         minutes=duration;
+        if (!stillStarting(generation,"system")) return false;
         message="유휴 절전 억제를 요청하는 중입니다.";
-        if (generation!==ticket || phase!=="starting" || mode!=="system" || !sessionAllowed) return false;
+        if (!stillStarting(generation,"system")) return false;
         worker.command=[executable,"--idle-inhibit",String(duration)];
         // Property changes above may synchronously revoke this lease.
-        if (generation!==ticket || phase!=="starting" || mode!=="system" || !sessionAllowed) return false;
+        if (!stillStarting(generation,"system")) return false;
         worker.running=true;
         if (generation===ticket && phase==="starting") startup.restart();
         return generation===ticket && (phase==="starting" || phase==="active");
@@ -121,11 +133,15 @@ Scope {
         try {value=JSON.parse(line);} catch (_) {return;}
         if (!value || value.version!==1 || value.kind!=="idle-inhibit") return;
         if (value.state==="active" && phase==="starting" && value.minutes===minutes) {
+            const generation=ticket;
             startup.stop();
             lastSystemTick=Date.now();
+            if (!stillStarting(generation,"system")) return;
             systemDeadline=lastSystemTick+minutes*60000;
-            phase="active";
+            if (!stillStarting(generation,"system")) return;
             message=minutes+"분 동안 시스템 유휴 절전 억제 중";
+            if (!stillStarting(generation,"system")) return;
+            phase="active";
         } else if (["expired","unavailable","cancelled"].includes(value.state)) {
             startup.stop();
             phase="stopping";
