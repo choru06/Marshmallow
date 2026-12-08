@@ -231,6 +231,16 @@ class MusicLibrary:
             raise ValueError('library-limit')
         return sorted(rows, key=lambda row: tuple(search_key(row[k]) for k in ('artist', 'album', 'title', 'path')))
 
+    def snapshot(self):
+        """Read tracks and playlists in one SQLite observation, without a writer lock."""
+        self.db.execute('SAVEPOINT music_snapshot')
+        try:
+            return self.rows(), self.playlists()
+        finally:
+            # This savepoint is read-only and can nest inside a caller's
+            # transaction. Never commit or roll back that outer transaction.
+            self.db.execute('RELEASE music_snapshot')
+
     def source(self, track_id):
         row = self.db.execute('SELECT path,identity,art FROM tracks WHERE id=?', (track_id,)).fetchone()
         if row is None:

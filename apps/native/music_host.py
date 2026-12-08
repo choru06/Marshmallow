@@ -29,8 +29,7 @@ class MusicHost(AppHost):
         self._poll.timeout.connect(self._finish)
         try:
             self._store = MusicLibrary(music_path if music_path is not None else data_path())
-            self._rows = self._store.rows()
-            self._playlists = self._store.playlists()
+            self._rows, self._playlists = self._store.snapshot()
         except (OSError, ValueError, sqlite3.Error):
             self._status = '음악 라이브러리를 열 수 없습니다.'
             if self._store is not None:
@@ -66,7 +65,7 @@ class MusicHost(AppHost):
         if self._store is None or self.musicBusy:
             return
         try:
-            rows, playlists = self._store.rows(), self._store.playlists()
+            rows, playlists = self._store.snapshot()
             self._rows, self._playlists = rows, playlists
             self.musicChanged.emit()
         except (OSError, ValueError, sqlite3.Error):
