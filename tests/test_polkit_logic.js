@@ -71,3 +71,10 @@ test("live authentication stays pinned until its screen disappears", () => {
     assert.equal(logic.screenFor([null,a], "missing", b), a);
     assert.equal(logic.screenFor([null], "missing", b), null);
 });
+
+test("cancelled or completed requests never accept a response", () => {
+    const flow = {isResponseRequired: true, isCompleted: false, isCancelled: false};
+    assert.equal(logic.canSubmit(flow, "fixture", false), true);
+    assert.equal(logic.canSubmit({...flow, isCancelled: true}, "fixture", false), false);
+    assert.equal(logic.canSubmit({...flow, isCompleted: true}, "fixture", false), false);
+});

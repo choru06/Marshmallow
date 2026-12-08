@@ -25,8 +25,10 @@ FocusScope {
     // Submitted and waiting for polkit's next prompt or its verdict.
     property bool waiting: false
 
-    readonly property bool responseRequired: !!flow && flow.isResponseRequired === true
-    readonly property bool canSubmit: Logic.canSubmit(flow, field.text, waiting)
+    // The exit pose may remain visible after the request is retired.
+    readonly property bool liveRequest: Logic.dialogShown(shown, flow)
+    readonly property bool responseRequired: liveRequest && flow.isResponseRequired === true
+    readonly property bool canSubmit: liveRequest && Logic.canSubmit(flow, field.text, waiting)
     readonly property var notice: flow ? Logic.feedback(failures, flow.supplementaryMessage, flow.supplementaryIsError)
                                        : Logic.feedback(0, "", false)
     readonly property bool settling: revealPose.running
@@ -36,29 +38,36 @@ FocusScope {
         field.clear();
     }
     function focusField() {
+        if (!liveRequest) return;
         if (field.enabled) field.forceActiveFocus(Qt.OtherFocusReason);
         else cancelButton.forceActiveFocus(Qt.OtherFocusReason);
     }
     function submit() {
         if (!canSubmit) return false;
+        const current = prompt.flow;
         const response = field.text;
         clearResponse();
+        if (!liveRequest || prompt.flow !== current) return false;
         waiting = true;
-        prompt.flow.submit(response);
+        current.submit(response);
         return true;
     }
     function cancel() {
-        clearResponse();
-        waiting = false;
         const current = prompt.flow;
-        if (current && current.isCompleted !== true) current.cancelAuthenticationRequest();
+        clearResponse();
+        if (!liveRequest || prompt.flow !== current) return;
+        waiting = false;
+        current.cancelAuthenticationRequest();
     }
     function chooseNextIdentity() {
-        const next = Logic.nextIdentity(prompt.flow);
+        if (!liveRequest) return false;
+        const current = prompt.flow;
+        const next = Logic.nextIdentity(current);
         if (!next) return false;
         clearResponse();
+        if (!liveRequest || prompt.flow !== current) return false;
         waiting = false;
-        prompt.flow.selectedIdentity = next;
+        current.selectedIdentity = next;
         focusField();
         return true;
     }
@@ -73,6 +82,7 @@ FocusScope {
         if (shown) Qt.callLater(prompt.focusField);
         else clearResponse();
     }
+    onLiveRequestChanged: if (!liveRequest) clearResponse()
     Component.onDestruction: clearResponse()
 
     Connections {
@@ -227,6 +237,7 @@ FocusScope {
                         objectName: "polkitSwitchIdentity"
                         theme: prompt.theme
                         visible: Logic.identityCount(prompt.flow) > 1
+                        enabled: prompt.liveRequest
                         plain: true
                         text: "다른 계정"
                         onClicked: prompt.chooseNextIdentity()
@@ -310,6 +321,7 @@ FocusScope {
                         Layout.row: prompt.narrow ? 1 : 0
                         Layout.column: 0
                         text: "취소"
+                        enabled: prompt.liveRequest
                         onClicked: prompt.cancel()
                         KeyNavigation.tab: field.enabled ? field : (confirmButton.enabled ? confirmButton : cancelButton)
                     }
