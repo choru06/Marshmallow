@@ -40,13 +40,20 @@ def enabled(env):
             and bool(env.get('MARSHMALLOW_SESSION_CONTROL')))
 
 
+def deadline_clock():
+    # Linux CLOCK_BOOTTIME includes time spent suspended.
+    return time.clock_gettime(time.CLOCK_BOOTTIME)
+
+
 def scalar(args, signature, deadline):
-    remaining = deadline - time.monotonic()
+    remaining = deadline - deadline_clock()
     if remaining <= 0:
         raise ValueError('Session query deadline expired')
     result = subprocess.run(['busctl', '--system', '--auto-start=no', '--json=short', *args],
                             check=True, capture_output=True, text=True,
                             timeout=min(0.4, remaining), env={**os.environ, 'LC_ALL': 'C'})
+    if deadline_clock() >= deadline:
+        raise ValueError('Session query deadline expired')
     record = json.loads(result.stdout)
     if not isinstance(record, dict) or record.get('type') != signature:
         raise ValueError('Unexpected logind reply')
@@ -70,7 +77,10 @@ def active_session(deadline):
         for key, expected in (('Active', True), ('Remote', False)):
             if scalar(['get-property', owner, path, SESSION, key], 'b', deadline) is not expected:
                 return None
-        return owner, path
+        if scalar(['call', 'org.freedesktop.DBus', '/org/freedesktop/DBus',
+                   'org.freedesktop.DBus', 'GetNameOwner', 's', LOGIN1], 's', deadline) != owner:
+            return None
+        return (owner, path) if deadline_clock() < deadline else None
     except (OSError, ValueError, subprocess.SubprocessError):
         return None
 
@@ -96,22 +106,24 @@ def singleton(path):
 
 
 def lock_before_deadline(executable, deadline):
-    if time.monotonic() >= deadline:
+    if deadline_clock() >= deadline:
         return False
     try:
         # An anonymous file avoids SIGPIPE if readiness arrives after timeout.
         # Ignore config to prevent daemonization or an overridden ready FD.
         with tempfile.TemporaryFile() as ready:
             fd = ready.fileno()
+            if deadline_clock() >= deadline:
+                return False
             child = subprocess.Popen([executable, '--config', '/dev/null', '--ready-fd', str(fd),
                                       '--color', 'f9eef1', '--ring-color', 'a64368'],
                                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                      stderr=subprocess.DEVNULL, start_new_session=True, pass_fds=(fd,))
-            while time.monotonic() < deadline and child.poll() is None:
+            while deadline_clock() < deadline and child.poll() is None:
                 data = os.pread(fd, 2, 0)
                 if data:
-                    return data == b'\n' and child.poll() is None and time.monotonic() < deadline
-                time.sleep(min(.05, max(0, deadline - time.monotonic())))
+                    return data == b'\n' and child.poll() is None and deadline_clock() < deadline
+                time.sleep(min(.05, max(0, deadline - deadline_clock())))
     except (OSError, ValueError, subprocess.SubprocessError):
         pass
     # A late lock may already be active. Never terminate it to recover.
@@ -120,7 +132,7 @@ def lock_before_deadline(executable, deadline):
 
 def shell_ipc(method, deadline):
     """One read of the shell's lock IPC (shell.qml lockForSleep/lockState)."""
-    remaining = deadline - time.monotonic()
+    remaining = deadline - deadline_clock()
     if remaining <= 0:
         return ''
     result = subprocess.run(['qs', 'ipc', '--path', str(SHELL), 'call', 'marshmallow', method],
@@ -136,6 +148,8 @@ def native_lock_before_deadline(deadline):
     whether the compositor confirmed the lock (WlSessionLock.secure) in time.
     A pending native lock is never raced with a second locker.
     """
+    if deadline_clock() >= deadline:
+        return False
     uncertain = False
     try:
         state = shell_ipc('lockForSleep', deadline)
@@ -150,30 +164,32 @@ def native_lock_before_deadline(deadline):
         return None
     # Once the native locker accepted the request, a failed observation is
     # not evidence that it stopped. Retry only the read, never another locker.
-    while state == 'pending' and time.monotonic() < deadline:
-        time.sleep(min(.05, max(0, deadline - time.monotonic())))
-        if time.monotonic() >= deadline:
+    while state == 'pending' and deadline_clock() < deadline:
+        time.sleep(min(.05, max(0, deadline - deadline_clock())))
+        if deadline_clock() >= deadline:
             break
         try:
             # An empty reply also means the observation was unavailable.
             observed = shell_ipc('lockState', deadline)
             if uncertain:
                 if observed == 'unavailable':
-                    return None if time.monotonic() < deadline else False
+                    return None if deadline_clock() < deadline else False
                 if observed not in ('secure', 'pending'):
                     continue
                 uncertain = False
-            state = observed or 'pending'
+            # Unknown/empty observations do not settle an accepted request.
+            if observed in ('secure', 'pending', 'unlocked', 'unavailable'):
+                state = observed
         except (OSError, ValueError, subprocess.SubprocessError):
             continue
-    return state == 'secure' and time.monotonic() < deadline
+    return state == 'secure' and deadline_clock() < deadline
 
 
 def before_sleep(expected):
-    deadline = time.monotonic() + BUDGET
+    deadline = deadline_clock() + BUDGET
     if not enabled(os.environ) or not bridge.managed_session_request('probe'):
         return False
-    if not expected or active_session(deadline) != expected:
+    if not expected or active_session(deadline) != expected or deadline_clock() >= deadline:
         return False
     native = native_lock_before_deadline(deadline)
     if native is not None:
@@ -238,7 +254,7 @@ def wait_watcher(child, parent, stopping):
 def watch():
     if not enabled(os.environ) or not bridge.managed_session_request('probe'):
         return 1
-    context = active_session(time.monotonic() + BUDGET)
+    context = active_session(deadline_clock() + BUDGET)
     idle = shutil.which('swayidle')
     # swaylock, or the shell's own lock reached over `qs ipc`.
     if not context or not idle or not (shutil.which('swaylock') or shutil.which('qs')):
