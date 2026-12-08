@@ -24,6 +24,7 @@ pub(super) const JOIN_TIMEOUT: Duration = Duration::from_secs(45);
 pub(super) const CLEANUP_RESERVE: Duration = Duration::from_secs(10);
 const CLEANUP_LIMIT: Duration = Duration::from_secs(6);
 const DEVICE_FAILED: u32 = 120;
+const JOIN_READS: usize = 8;
 
 /// A passphrase that cannot be printed and is overwritten when dropped.
 pub(super) struct Secret(Vec<u8>);
@@ -116,6 +117,11 @@ async fn get_u32(conn: &Connection, owner: &str, path: &str, interface: &str, na
 struct Point { device: OwnedObjectPath, access_point: OwnedObjectPath, key_management: Result<&'static str, &'static str> }
 
 async fn find_access_point(conn: &Connection, owner: &str, target: &JoinTarget) -> Result<Point, &'static str> {
+    find_access_point_with_limit(conn, owner, target, JOIN_READS).await
+}
+
+async fn find_access_point_with_limit(conn: &Connection, owner: &str, target: &JoinTarget,
+                                      limit: usize) -> Result<Point, &'static str> {
     let nm = Proxy::new(conn, owner, NM_PATH, NM).await.map_err(|_| "unavailable")?;
     let devices: Vec<OwnedObjectPath> = nm.call("GetDevices", &()).await.map_err(|_| "unavailable")?;
     let mut found = Vec::new();
@@ -123,15 +129,22 @@ async fn find_access_point(conn: &Connection, owner: &str, target: &JoinTarget) 
         if get_u32(conn, owner, device.as_str(), DEVICE, "DeviceType").await? != 2 { continue; }
         let points: Vec<OwnedObjectPath> = Vec::try_from(get(conn, owner, device.as_str(), WIRELESS, "AccessPoints").await?)
             .map_err(|_| "unavailable")?;
-        for point in points.iter().take(512) {
+        // Independent access-point reads, at most eight outstanding. Keep
+        // the provider's order and inspect every candidate for ambiguity.
+        // Only matching BSSID/SSID candidates need their security properties.
+        let reads = futures_util::stream::iter(points.iter().take(512).map(|point| async move {
             // An access point can vanish between the list and its properties.
-            let Ok(address) = get(conn, owner, point.as_str(), ACCESS_POINT, "HwAddress").await else { continue };
-            if !<&str>::try_from(&address).is_ok_and(|a| a.eq_ignore_ascii_case(&target.bssid)) { continue; }
-            let Ok(ssid) = get(conn, owner, point.as_str(), ACCESS_POINT, "Ssid").await else { continue };
-            if bytes(&ssid).as_deref() != Some(target.name.as_bytes()) { continue; }
-            let (Ok(wpa), Ok(rsn)) = (get_u32(conn, owner, point.as_str(), ACCESS_POINT, "WpaFlags").await,
-                                      get_u32(conn, owner, point.as_str(), ACCESS_POINT, "RsnFlags").await) else { continue };
-            found.push(Point { device: device.clone(), access_point: point.clone(), key_management: key_management(wpa, rsn) });
+            let address = get(conn, owner, point.as_str(), ACCESS_POINT, "HwAddress").await.ok()?;
+            if !<&str>::try_from(&address).is_ok_and(|a| a.eq_ignore_ascii_case(&target.bssid)) { return None; }
+            let ssid = get(conn, owner, point.as_str(), ACCESS_POINT, "Ssid").await.ok()?;
+            if bytes(&ssid).as_deref() != Some(target.name.as_bytes()) { return None; }
+            let wpa = get_u32(conn, owner, point.as_str(), ACCESS_POINT, "WpaFlags").await.ok()?;
+            let rsn = get_u32(conn, owner, point.as_str(), ACCESS_POINT, "RsnFlags").await.ok()?;
+            Some(Point { device: device.clone(), access_point: point.clone(), key_management: key_management(wpa, rsn) })
+        })).buffered(limit);
+        futures_util::pin_mut!(reads);
+        while let Some(result) = reads.next().await {
+            if let Some(point) = result { found.push(point); }
         }
     }
     match found.len() {
@@ -143,22 +156,43 @@ async fn find_access_point(conn: &Connection, owner: &str, target: &JoinTarget) 
 
 /// Wi-Fi profiles for this SSID or name, and every profile path seen.
 async fn profiles(conn: &Connection, owner: &str, target: &JoinTarget) -> Result<(Vec<OwnedObjectPath>, HashSet<OwnedObjectPath>), &'static str> {
+    profiles_with_limit(conn, owner, target, JOIN_READS).await
+}
+
+async fn profiles_with_limit(conn: &Connection, owner: &str, target: &JoinTarget,
+                             limit: usize) -> Result<(Vec<OwnedObjectPath>, HashSet<OwnedObjectPath>), &'static str> {
     let proxy = Proxy::new(conn, owner, SETTINGS_PATH, SETTINGS).await.map_err(|_| "unavailable")?;
     let paths: Vec<OwnedObjectPath> = proxy.call("ListConnections", &()).await.map_err(|_| "unavailable")?;
     if paths.len() > 512 { return Err("unavailable"); }
     let mut matching = Vec::new();
-    for path in &paths {
-        let profile = Proxy::new(conn, owner, path.as_str(), PROFILE).await.map_err(|_| "unavailable")?;
-        // GetSettings excludes secrets; never use GetSecrets here.
-        let data: Settings = profile.call("GetSettings", &()).await.map_err(|_| "unavailable")?;
-        let Some(props) = data.get("connection") else { continue };
-        if string(props, "type") != Some("802-11-wireless") { continue; }
-        let ssid = data.get("802-11-wireless").and_then(|w| w.get("ssid")).and_then(|v| bytes(v));
-        if string(props, "id") == Some(target.name.as_str()) || ssid.as_deref() == Some(target.name.as_bytes()) {
-            matching.push(path.clone());
+    {
+        // Read-only profile inspection also runs during failed-join cleanup.
+        // Keep a bounded ordered window, fail the whole inspection on any
+        // failed read, and never issue a mutation from an individual future.
+        let reads = futures_util::stream::iter(paths.iter().map(|path| async move {
+            let profile = Proxy::new(conn, owner, path.as_str(), PROFILE).await.map_err(|_| "unavailable")?;
+            // GetSettings excludes secrets; never use GetSecrets here.
+            let data: Settings = profile.call("GetSettings", &()).await.map_err(|_| "unavailable")?;
+            let Some(props) = data.get("connection") else { return Ok::<_, &'static str>(None); };
+            if string(props, "type") != Some("802-11-wireless") { return Ok(None); }
+            let ssid = data.get("802-11-wireless").and_then(|w| w.get("ssid")).and_then(|v| bytes(v));
+            Ok((string(props, "id") == Some(target.name.as_str()) || ssid.as_deref() == Some(target.name.as_bytes()))
+                .then(|| path.clone()))
+        })).buffered(limit);
+        futures_util::pin_mut!(reads);
+        while let Some(result) = reads.next().await {
+            if let Some(path) = result? { matching.push(path); }
         }
     }
     Ok((matching, paths.into_iter().collect()))
+}
+
+#[cfg(test)]
+pub(super) async fn inspect_for_test(conn: &Connection, owner: &str, target: &JoinTarget, limit: usize)
+    -> Result<(String, String, &'static str, Vec<OwnedObjectPath>, usize), &'static str> {
+    let point = find_access_point_with_limit(conn, owner, target, limit).await?;
+    let (matching, known) = profiles_with_limit(conn, owner, target, limit).await?;
+    Ok((point.device.to_string(), point.access_point.to_string(), point.key_management?, matching, known.len()))
 }
 
 struct Prepared { point: Point, key_management: &'static str, known: HashSet<OwnedObjectPath>, changes: MessageStream }
