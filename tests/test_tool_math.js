@@ -613,4 +613,26 @@ test("data transfer rates distinguish bits, bytes, decimal and binary prefixes",
     assert.equal(math.convert("5e-324","data-rate","bps","Gbps").ok,false);
 });
 
+
+test("transfer planning shares SI and binary units and applies explicit efficiency", () => {
+    let r = math.transferPlan("1", "GB", "100", "Mbps", "100", "time", "60", "s");
+    assert.equal(r.ok, true); near(r.seconds,80); assert.equal(r.text,"1분 20초");
+    r = math.transferPlan("1", "GiB", "1", "MiB/s", "80", "time", "60", "s");
+    near(r.seconds,1280); assert.equal(r.text,"21분 20초");
+    r = math.transferPlan("10", "GB", "100", "Mbps", "100", "rate", "2", "min");
+    near(r.megabits,666.6666666666666); assert.equal(r.unit,"Mbps");
+    r = math.transferPlan("1", "B", "1", "GB/s", "100", "time", "1", "s");
+    assert.equal(r.text,"1초 미만");
+});
+test("transfer planning rejects invalid active fields and does not depend on inactive fields", () => {
+    assert.equal(math.transferPlan("1","GB","0","Mbps","100","time","bad","bad").ok,false);
+    assert.equal(math.transferPlan("1","GB","1","Mbps","0","time","1","s").ok,false);
+    assert.equal(math.transferPlan("1","GB","1","Mbps","101","time","1","s").ok,false);
+    assert.equal(math.transferPlan("0","GB","1","Mbps","100","time","1","s").ok,false);
+    assert.equal(math.transferPlan("1","s","1","Mbps","100","time","1","s").ok,false);
+    assert.equal(math.transferPlan("1","GB","bad","bad","100","rate","0","s").ok,false);
+    assert.equal(math.transferPlan("1","GB","bad","bad","100","rate","1","min").ok,true);
+    assert.equal(math.transferPlan("1","GB","100","Mbps","100","time","bad","bad").ok,true);
+    assert.equal(math.transferPlan("1e12","TiB","1e-300","bps","1","time","1","s").ok,false);
+});
 console.log(`${count} calculation cases passed`);
