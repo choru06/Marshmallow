@@ -20,7 +20,12 @@ VERDICTS = ('untested', 'works', 'partial', 'fails')
 
 
 def plan_digest(plan):
-    return hashlib.sha256(json.dumps(asdict(plan), sort_keys=True, ensure_ascii=True,
+    data = asdict(plan)
+    # Preserve legacy observations for plans without custom launch settings.
+    for key in ("arguments", "cwd", "python_venv"):
+        if not data.get(key):
+            data.pop(key, None)
+    return hashlib.sha256(json.dumps(data, sort_keys=True, ensure_ascii=True,
                                      separators=(',', ':')).encode('ascii')).hexdigest()
 
 

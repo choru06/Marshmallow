@@ -128,10 +128,15 @@ class Plan:
     environment: tuple = ()
     identities: tuple = ()
     wine_engine_dir: str = None
+    arguments: tuple = ()
+    cwd: str = None
+    python_venv: str = None
 
     def public(self):
         return {"engine": self.engine, "operation": self.operation,
-                "argv": list(self.argv), "environment": dict(self.environment),
+                "argv": list(self.argv + self.arguments), "environment": dict(self.environment),
+                **({"cwd": self.cwd} if self.cwd else {}),
+                **({"python_venv": self.python_venv} if self.python_venv else {}),
                 **({"wine_engine_dir": self.wine_engine_dir} if self.wine_engine_dir else {}),
                 "verification": "not-tested",
                 "identity_snapshot": "captured" if self.identities and all(x[2] is not None for x in self.identities) else "incomplete",
@@ -266,6 +271,15 @@ def validate_plan_identity(plan):
     for path, directory, expected in plan.identities:
         if expected is None or optional_fingerprint(path, directory) != expected:
             raise CompatError("실행 파일 또는 환경이 바뀌었습니다. 다시 확인하고 실행해 주세요.")
+    if plan.arguments or plan.cwd is not None or plan.python_venv is not None:
+        from .launch_profile import capture, profile_from_plan
+        value, rows = capture(plan.engine, profile_from_plan(plan))
+        if (plan.operation != "launch" or value != profile_from_plan(plan)
+                or any(row not in plan.identities for row in rows)):
+            raise CompatError("앱 실행 설정이 변경되었습니다.")
+        if value.venv is not None and (len(plan.argv) != 4 or plan.argv[:3] !=
+                                      (str(Path(value.venv) / "bin/python"), "-E", "-s")):
+            raise CompatError("Python 가상환경 실행 계획이 변경되었습니다.")
     if plan.engine == "wine":
         checked_prefix(dict(plan.environment).get("WINEPREFIX"))
     if plan.engine == "native-elf":
@@ -424,7 +438,7 @@ def routes(target, lookup=shutil.which):
             "warning": "확장자·헤더·명령 존재 여부만 참고하세요. 호환성은 미검증이며 다른 엔진으로 자동 재실행하지 않습니다."}
 
 
-def make_plan(engine, target, prefix=None, lookup=shutil.which, *, sysroot=None):
+def make_plan(engine, target, prefix=None, lookup=shutil.which, *, sysroot=None, python_venv=None):
     """Plan an explicit target; never download, initialize, install, or spawn."""
     if sys.platform != "linux":
         raise CompatError("이 실행 계층은 Linux 호스트용입니다.")
@@ -439,6 +453,16 @@ def make_plan(engine, target, prefix=None, lookup=shutil.which, *, sysroot=None)
         raise CompatError("Wine 이외의 엔진에는 prefix를 지정할 수 없습니다.")
     if sysroot is not None and engine not in QEMU_ELF:
         raise CompatError("QEMU user-mode에만 게스트 sysroot를 지정할 수 있습니다.")
+    if python_venv is not None:
+        if engine != "python":
+            raise CompatError("Python 가상환경은 Python 엔진에만 지정할 수 있습니다.")
+        from .launch_profile import venv_evidence
+        path = checked_file(target, FILE_RUNTIME_ARGS["python"][0])
+        root, rows = venv_evidence(python_venv)
+        plan = Plan(engine, "launch", (str(Path(root) / "bin/python"), "-E", "-s", str(path)),
+                    identities=rows + ((str(path), False, optional_fingerprint(path)),), python_venv=root)
+        validate_plan_identity(plan)
+        return plan
     if engine == "native-elf":
         from .elf_launch import native_identities
         path = checked_file(target, None)
@@ -536,7 +560,8 @@ def execute(plan):
         env = wine_environment(dict(plan.environment)['WINEPREFIX'], plan.wine_engine_dir) if managed else os.environ.copy()
         env.update(dict(plan.environment))
         try:
-            result = subprocess.run(plan.argv, env=env, shell=False, check=False)
+            result = subprocess.run(plan.argv + plan.arguments, env=env, shell=False, check=False,
+                                    **({"cwd": plan.cwd} if plan.cwd is not None else {}))
         except OSError as exc:
             raise CompatError("실행 파일을 시작하지 못했습니다. 설치 상태와 권한을 확인해 주세요.") from exc
         # A return code describes the invocation, not a usable window or app.

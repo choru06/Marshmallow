@@ -15,6 +15,8 @@ from .core import (CompatError, FILE_ENGINES, SCOPED_ENGINES, QEMU_ELF, make_pla
 from .identity import optional_fingerprint
 from .recipes import WineRecipe, apply_recipe
 from .experience import History, plan_digest
+from .launch_profile import (LaunchProfile, SUPPORTED, capture, profile_digest,
+                             profile_record, profiled_plan)
 
 ID = re.compile(r"[0-9a-f]{32}")
 MAX_RECORD = 32768
@@ -46,7 +48,7 @@ def strict_object(pairs):
 
 def revision_of(record):
     # The immutable v1 ID serves as the initial compare-and-swap revision.
-    return record["id"] if record["version"] == 1 else record["revision"]
+    return record.get("revision", record["id"])
 
 
 def check_record(record, app_id):
@@ -55,20 +57,33 @@ def check_record(record, app_id):
         fields |= {"revision", "recipe"}
     if isinstance(record, dict) and type(record.get("version")) is int and record["version"] == 3:
         fields |= {"sysroot", "sysroot_identity"}
+    if isinstance(record, dict) and type(record.get("version")) is int and record["version"] == 4:
+        fields |= {"profile", "profile_digest"}
+        if record.get("engine") == "wine":
+            fields |= {"revision", "recipe"}
+        if "sysroot" in record or "sysroot_identity" in record:
+            fields |= {"sysroot", "sysroot_identity"}
     if (not isinstance(record, dict) or set(record) != fields or type(record["version"]) is not int
-            or record["version"] not in (1, 2, 3) or record["id"] != app_id
+            or record["version"] not in (1, 2, 3, 4) or record["id"] != app_id
             or not isinstance(record["engine"], str) or record["engine"] not in ENGINES
             or not isinstance(record["target"], str) or not 0 < len(record["target"]) <= 4096 or "\0" in record["target"]):
         raise CompatError("저장된 앱 정보 형식이 올바르지 않습니다.")
     name_value(record["name"])
     if record["engine"] in SCOPED_ENGINES:
         scoped_target(record["engine"], record["target"])
-    if record["version"] == 2:
+    if "recipe" in record:
         if (record["engine"] != "wine" or not isinstance(record["revision"], str)
                 or not ID.fullmatch(record["revision"])):
             raise CompatError("Wine 레시피의 리비전 정보가 올바르지 않습니다.")
         WineRecipe.parse(record["recipe"])
-    if record["version"] == 3:
+    if record["version"] == 4:
+        profile = LaunchProfile.parse(record["profile"])
+        if (profile == LaunchProfile() or record["engine"] not in SUPPORTED
+                or (profile.venv is not None and record["engine"] != "python")
+                or not isinstance(record["profile_digest"], str)
+                or not re.fullmatch(r"[0-9a-f]{64}", record["profile_digest"])):
+            raise CompatError("저장된 실행 설정이 올바르지 않습니다.")
+    if "sysroot" in record:
         root, identity = record["sysroot"], record["sysroot_identity"]
         if (record["engine"] not in QEMU_ELF or not isinstance(root, str)
                 or not os.path.isabs(root) or root == "/" or len(root) > 4096 or "\0" in root
@@ -215,10 +230,9 @@ class Catalog:
             os.close(fd)
 
     def _build_record(self, app_id, name, engine, target, prefix=None, *,
-                      expected_file_identity=None, expected_prefix_identity=None, sysroot=None):
+                      expected_file_identity=None, expected_prefix_identity=None, sysroot=None, profile=None):
         name = name_value(name)
-        plan = (self.planner(engine, target, prefix) if sysroot is None else
-                self.planner(engine, target, prefix, sysroot=sysroot))
+        plan = profiled_plan(self.planner, engine, target, prefix, sysroot=sysroot, profile=profile)
         if plan.operation != "launch" or plan.engine not in ENGINES:
             raise CompatError("설치 작업은 앱으로 등록하지 않습니다. 설치 후 앱을 등록해 주세요.")
         validate_plan_identity(plan)
@@ -256,15 +270,20 @@ class Catalog:
             if plan.engine not in QEMU_ELF or root_fp is None:
                 raise CompatError("게스트 sysroot 식별 정보를 확인하지 못했습니다.")
             record.update(version=3, sysroot=root, sysroot_identity=list(root_fp))
+        if profile is not None and LaunchProfile.parse(profile) != LaunchProfile():
+            value, digest = profile_record(plan)
+            record.update(version=4, profile=value, profile_digest=digest)
+            if plan.engine == "wine":
+                record.update(revision=app_id, recipe=WineRecipe().public())
         record = check_record(record, app_id)
         return record, plan
 
     def add(self, name, engine, target, prefix=None, *, reuse_existing=False,
-            expected_file_identity=None, expected_prefix_identity=None, sysroot=None):
+            expected_file_identity=None, expected_prefix_identity=None, sysroot=None, profile=None):
         app_id = uuid.uuid4().hex
         record, plan = self._build_record(app_id, name, engine, target, prefix,
                                           expected_file_identity=expected_file_identity,
-                                          expected_prefix_identity=expected_prefix_identity, sysroot=sysroot)
+                                          expected_prefix_identity=expected_prefix_identity, sysroot=sysroot, profile=profile)
         name = record["name"]
         raw = json.dumps(record, ensure_ascii=False).encode("utf-8")
         if len(raw) > MAX_RECORD:
@@ -282,7 +301,8 @@ class Catalog:
                     except CompatError:
                         continue
                     if all(existing.get(k) == record.get(k) for k in ("engine", "target", "prefix",
-                                                              "file_identity", "prefix_identity", "sysroot", "sysroot_identity")):
+                                                              "file_identity", "prefix_identity", "sysroot", "sysroot_identity",
+                                                              "profile", "profile_digest")):
                         self._check_root(fd)
                         validate_plan_identity(plan)
                         return {"id": existing_id, "name": existing["name"],
@@ -357,7 +377,8 @@ class Catalog:
             if recipe == record.get("recipe", WineRecipe().public()):
                 return {"id": app_id, "revision": expected_revision, "recipe": recipe, "changed": False}
             # Preserve registration target and identity evidence verbatim.
-            updated = dict(record, version=2, revision=uuid.uuid4().hex, recipe=recipe)
+            updated = dict(record, version=4 if "profile" in record else 2,
+                           revision=uuid.uuid4().hex, recipe=recipe)
             check_record(updated, app_id)
             raw = json.dumps(updated, ensure_ascii=False).encode("utf-8")
             if len(raw) > MAX_RECORD:
@@ -389,7 +410,7 @@ class Catalog:
 
     @staticmethod
     def _repair_fields(record):
-        return {key: record.get(key) for key in ("engine", "target", "prefix", "sysroot")}
+        return {key: record.get(key) for key in ("engine", "target", "prefix", "sysroot", "profile")}
 
     @staticmethod
     def _identity_checks(record):
@@ -404,6 +425,13 @@ class Catalog:
             current = optional_fingerprint(record[key], directory=directory)
             checks[key] = ("missing-or-unreadable" if current is None else
                            "matched" if current == tuple(expected) else "changed")
+        if "profile" in record:
+            try:
+                value, rows = capture(record["engine"], LaunchProfile.parse(record["profile"]))
+                checks["profile"] = ("matched" if value.public() == record["profile"]
+                                     and profile_digest(rows) == record["profile_digest"] else "changed")
+            except CompatError:
+                checks["profile"] = "missing-or-unreadable"
         return checks
 
     def audit(self):
@@ -447,22 +475,29 @@ class Catalog:
         finally:
             os.close(fd)
 
-    def _repair(self, fd, app_id, engine, target, prefix, sysroot):
+    def _repair(self, fd, app_id, engine, target, prefix, sysroot, profile):
         if not isinstance(engine, str) or engine not in ENGINES:
             raise CompatError("등록할 실행 엔진을 명시적으로 선택해 주세요.")
         record, before = self._snapshot(fd, app_id)
-        updated, plan = self._build_record(app_id, record["name"], engine, target, prefix, sysroot=sysroot)
+        if profile is None and "profile" in record:
+            if record["engine"] != engine:
+                raise CompatError("엔진 변경 시 기존 실행 설정을 명시적으로 다시 검토해 주세요.")
+            profile = record["profile"]
+        updated, plan = self._build_record(app_id, record["name"], engine, target, prefix,
+                                           sysroot=sysroot, profile=profile)
         changes = {key: record.get(key) != updated.get(key) for key in
-                   ("engine", "target", "prefix", "sysroot", "prefix_identity", "sysroot_identity")}
+                   ("engine", "target", "prefix", "sysroot", "prefix_identity", "sysroot_identity",
+                    "profile", "profile_digest")}
         changes["target_identity"] = record["file_identity"] != updated["file_identity"]
         changed = any(changes.values())
         recipe_action = "none"
         if record["engine"] == "wine" and engine == "wine":
             recipe_action = "preserve"
-            if record["version"] == 2:
-                updated.update(version=2, revision=record["revision"], recipe=record["recipe"])
+            if "recipe" in record:
+                updated.update(version=4 if "profile" in updated else 2,
+                               revision=record["revision"], recipe=record["recipe"])
                 plan = apply_recipe(plan, WineRecipe.parse(record["recipe"]))
-        elif record["engine"] == "wine" and record["version"] == 2:
+        elif record["engine"] == "wine" and "recipe" in record:
             recipe_action = "drop"
         # A same-engine no-op must not rewrite the registration or invalidate approvals.
         if not changed:
@@ -485,16 +520,16 @@ class Catalog:
                   "verification": "registration-plan-only"}
         return report, updated, plan, record, before
 
-    def preview_repair(self, app_id, engine, target, prefix=None, *, sysroot=None):
+    def preview_repair(self, app_id, engine, target, prefix=None, *, sysroot=None, profile=None):
         fd = self.open_dir()
         if fd is None:
             raise CompatError("등록된 앱이 없습니다.")
         try:
-            return self._repair(fd, app_id, engine, target, prefix, sysroot)[0]
+            return self._repair(fd, app_id, engine, target, prefix, sysroot, profile)[0]
         finally:
             os.close(fd)
 
-    def apply_repair(self, app_id, engine, target, prefix=None, *, sysroot=None, digest):
+    def apply_repair(self, app_id, engine, target, prefix=None, *, sysroot=None, profile=None, digest):
         if os.geteuid() == 0:
             raise CompatError("일반 사용자로 앱 등록을 복구해 주세요.")
         if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
@@ -508,14 +543,14 @@ class Catalog:
         published = False
         try:
             self.lock_write(fd)
-            report, updated, plan, old, before = self._repair(fd, app_id, engine, target, prefix, sysroot)
+            report, updated, plan, old, before = self._repair(fd, app_id, engine, target, prefix, sysroot, profile)
             if not hmac.compare_digest(report["digest"], digest):
                 raise CompatError("등록 복구 계획이 변경되었습니다. 다시 검토해 주세요.")
             if not report["changed"]:
                 return {"id": app_id, "changed": False}
             # Rotate the Wine CAS revision, including when switching into Wine.
             if updated["engine"] == "wine":
-                updated = dict(updated, version=2, revision=uuid.uuid4().hex,
+                updated = dict(updated, version=4 if "profile" in updated else 2, revision=uuid.uuid4().hex,
                                recipe=updated.get("recipe", WineRecipe().public()))
             check_record(updated, app_id)
             raw = json.dumps(updated, ensure_ascii=False).encode("utf-8")
@@ -639,13 +674,15 @@ class Catalog:
             if current is None or list(current) != record["prefix_identity"]:
                 raise CompatError("등록한 Wine prefix가 변경되었습니다. 등록 복구에서 검토 후 갱신해 주세요.")
         if record.get("sysroot"):
-            plan = self.planner(record["engine"], record["target"], record["prefix"], sysroot=record["sysroot"])
+            plan = profiled_plan(self.planner, record["engine"], record["target"], record["prefix"],
+                                 sysroot=record["sysroot"], profile=record.get("profile"))
             expected = tuple(record["sysroot_identity"])
             if (dict(plan.environment).get("QEMU_LD_PREFIX") != record["sysroot"]
                     or (record["sysroot"], True, expected) not in plan.identities):
                 raise CompatError("등록한 게스트 sysroot가 변경되었습니다. 등록 복구에서 검토 후 갱신해 주세요.")
         else:
-            plan = self.planner(record["engine"], record["target"], record["prefix"])
+            plan = profiled_plan(self.planner, record["engine"], record["target"], record["prefix"],
+                                 profile=record.get("profile"))
         if plan.operation != "launch":
             raise CompatError("등록한 실행 작업이 변경되었습니다.")
         if record["file_identity"] is not None:
@@ -656,7 +693,9 @@ class Catalog:
             expected = tuple(record["prefix_identity"])
             if not any(directory and fp == expected for _, directory, fp in plan.identities):
                 raise CompatError("실행 계획을 만드는 동안 Wine prefix가 변경되었습니다.")
-        if record["version"] == 2:
+        if "profile" in record and profile_record(plan) != (record["profile"], record["profile_digest"]):
+            raise CompatError("등록한 실행 설정이 변경되었습니다. 복구에서 검토해 주세요.")
+        if "recipe" in record:
             plan = apply_recipe(plan, WineRecipe.parse(record["recipe"]))
         plan = replace(plan, identities=plan.identities + ((str(path), False, before),))
         validate_plan_identity(plan)
