@@ -11,7 +11,8 @@ QtObject {
     property var nativeState: nativeLoader.item
     property var daemonReading: undefined
     readonly property var reading: Logic.reading(nativeState ? {
-        present: nativeState.present, plugged: nativeState.plugged, percent: nativeState.percent
+        present: nativeState.present, plugged: nativeState.plugged, percent: nativeState.percent,
+        deviceState: nativeState.deviceState, timeToEmpty: nativeState.timeToEmpty, timeToFull: nativeState.timeToFull
     } : undefined, daemonReading)
     readonly property bool present: reading !== null
     readonly property bool plugged: present && reading.plugged

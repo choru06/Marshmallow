@@ -12,3 +12,12 @@ function displayAnswer(answer) {
         grouped += "," + digits.slice(i, i + 3);
     return match[1] + grouped + (match[3] || "");
 }
+
+// Search only local history; preserve exact strings and stable record IDs.
+function filterHistory(entries, query) {
+    const needle = query.trim().toLowerCase();
+    if (!needle) return entries;
+    return entries.filter(row => row.expression.toLowerCase().includes(needle)
+        || row.answer.toLowerCase().includes(needle)
+        || displayAnswer(row.answer).toLowerCase().includes(needle));
+}

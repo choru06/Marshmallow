@@ -20,26 +20,18 @@ class CopyPlan:
     total: Optional[int]
 
 
-def _allowed_rows(snapshot, rows, selected=None):
-    allowed = {}
-    if not snapshot.get('directoryIdentity'):
-        return allowed
-    entries = snapshot.get('mutationIdentities', {})
-    files = snapshot.get('identities', {})
-    for row in rows:
-        path = row['path']
-        if selected is not None and path not in selected:
-            continue
-        kind = row['kind']
-        if path in entries and (kind == 'directory' or (kind == 'file' and path in files)):
-            allowed[path] = kind
-    return allowed
-
-
 class CopySelection:
     def __init__(self, snapshot, rows):
         self.paths = ()
-        self.allowed = _allowed_rows(snapshot, rows)
+        self.allowed = {}
+        if not snapshot.get('directoryIdentity'):
+            return
+        entries = snapshot.get('mutationIdentities', {})
+        files = snapshot.get('identities', {})
+        for row in rows:
+            path, kind = row['path'], row['kind']
+            if path in entries and (kind == 'directory' or (kind == 'file' and path in files)):
+                self.allowed[path] = kind
 
     def toggle(self, path):
         if path not in self.allowed:
@@ -54,28 +46,18 @@ class CopySelection:
         return True
 
     def select_all_files(self):
-        paths = []
-        for path, kind in self.allowed.items():
-            if kind == 'file':
-                if len(paths) == MAX_BATCH:
-                    return False
-                paths.append(path)
-        if not paths:
+        paths = tuple(path for path, kind in self.allowed.items() if kind == 'file')
+        if not 1 <= len(paths) <= MAX_BATCH:
             return False
-        self.paths = tuple(paths)
+        self.paths = paths
         return True
 
 
 def make_plan(snapshot, rows, paths):
     paths = tuple(paths)
-    if not 1 <= len(paths) <= MAX_BATCH:
-        raise ValueError('invalid selection')
-    selected = set(paths)
-    if len(selected) != len(paths):
-        raise ValueError('invalid selection')
-    # Validate visibility and identities only for paths in this plan.
-    allowed = _allowed_rows(snapshot, rows, selected)
-    if len(allowed) != len(selected):
+    allowed = CopySelection(snapshot, rows).allowed
+    if (not 1 <= len(paths) <= MAX_BATCH or len(set(paths)) != len(paths)
+            or any(path not in allowed for path in paths)):
         raise ValueError('invalid selection')
     folder = any(allowed[path] == 'directory' for path in paths)
     if folder and len(paths) != 1:

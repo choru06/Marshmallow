@@ -10,6 +10,7 @@ import uuid
 
 DESKTOP_ID = 'org.marshmallow.processes.desktop'
 SAFE_PATH = re.compile(r'/[A-Za-z0-9_./-]+')
+ENTRY_PATH = re.compile(r'/[A-Za-z0-9_./ -]+')
 
 
 def safe_path(path):
@@ -19,14 +20,28 @@ def safe_path(path):
     return str(path)
 
 
+def _entry_path(path):
+    path = Path(path)
+    if not ENTRY_PATH.fullmatch(str(path)) or '..' in path.parts:
+        raise ValueError('use an absolute ASCII path with only letters, digits, spaces, /, ., _ and -')
+    return str(path)
+
+
 def desktop_entry(repo, python):
-    root, executable = safe_path(repo), safe_path(python)
+    # Do not relax safe_path: other callers may interpolate its raw result
+    # into Exec. Only this key-aware serializer permits spaces.
+    root, executable = _entry_path(repo), _entry_path(python)
+    exec_arg = f'"{executable}"' if ' ' in executable else executable
+    # Path/TryExec are plain Desktop Entry strings, not command arguments.
+    # Escape spaces to preserve even trailing whitespace in a filename.
+    try_exec = executable.replace(' ', r'\s')
+    working_dir = root.replace(' ', r'\s')
     return ('[Desktop Entry]\nType=Application\nName=Marshmallow Task Manager\n'
             'Name[ko]=마시멜로 작업 관리자\nGenericName=System Monitor\n'
             'GenericName[ko]=시스템 모니터\nComment=Inspect processes and system resources\n'
             'Comment[ko]=프로세스와 시스템 자원 확인\n'
-            f'Exec={executable} -E -s -B -m apps.native processes\n'
-            f'TryExec={executable}\nPath={root}\n'
+            f'Exec={exec_arg} -E -s -B -m apps.native processes\n'
+            f'TryExec={try_exec}\nPath={working_dir}\n'
             'Icon=utilities-system-monitor\nTerminal=false\nCategories=System;Monitor;\n'
             'Keywords=CPU;RAM;GPU;Process;Task Manager;\nKeywords[ko]=CPU;RAM;GPU;프로세스;작업 관리자;성능;\n').encode('utf-8')
 
@@ -36,26 +51,90 @@ def data_home(env=os.environ, home=None):
     return value if value.is_absolute() else (home or Path.home()) / '.local/share'
 
 
+def _inode(info):
+    return info.st_dev, info.st_ino
+
+
 def _signature(info):
-    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+    return (*_inode(info), info.st_mode, info.st_uid, info.st_nlink,
+            info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+def _entry_stamp(directory, name):
+    try:
+        return os.stat(name, dir_fd=directory, follow_symlinks=False)
+    except FileNotFoundError:
+        return None
+
+
+def _check_directory(folder, directory):
+    current = os.fstat(directory)
+    named = os.lstat(folder)
+    if (not stat.S_ISDIR(named.st_mode) or _inode(named) != _inode(current)
+            or current.st_uid != os.getuid() or current.st_mode & 0o022
+            or named.st_uid != os.getuid() or named.st_mode & 0o022):
+        raise PermissionError('applications directory changed or is not exclusively user-writable')
 
 
 def _inspect(directory, expected):
-    try:
-        info = os.stat(DESKTOP_ID, dir_fd=directory, follow_symlinks=False)
-    except FileNotFoundError:
+    info = _entry_stamp(directory, DESKTOP_ID)
+    if info is None:
         return 'absent', None
-    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_size != len(expected):
+    if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+            or info.st_mode & 0o022 or info.st_nlink != 1 or info.st_size != len(expected)):
         return 'conflict', None
     fd = os.open(DESKTOP_ID, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
                  dir_fd=directory)
     with os.fdopen(fd, 'rb') as stream:
         current = os.fstat(stream.fileno())
-        if _signature(info) != _signature(current) or stream.read(len(expected)+1) != expected:
+        signature = _signature(current)
+        if _signature(info) != signature or stream.read(len(expected)+1) != expected:
             return 'conflict', None
-        if _signature(current) != _signature(os.fstat(stream.fileno())):
+        named = _entry_stamp(directory, DESKTOP_ID)
+        if (signature != _signature(os.fstat(stream.fileno())) or named is None
+                or signature != _signature(named)):
             return 'conflict', None
-    return 'registered', _signature(current)
+    return 'registered', signature
+
+
+def _register(folder, directory, expected):
+    temporary = '.mallow-task-' + uuid.uuid4().hex
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+                 0o600, dir_fd=directory)
+    with os.fdopen(fd, 'wb') as stream:
+        owned = _inode(os.fstat(stream.fileno()))
+        published = False
+        try:
+            stream.write(expected)
+            stream.flush()
+            os.fchmod(stream.fileno(), 0o644)
+            os.fsync(stream.fileno())
+            _check_directory(folder, directory)
+            staged = _entry_stamp(directory, temporary)
+            if staged is None or _signature(staged) != _signature(os.fstat(stream.fileno())):
+                raise ValueError('launcher staging file changed')
+            try:
+                # Publish the pinned, synced inode rather than resolving the
+                # staging name again. A removed staging inode fails safely.
+                os.link(f'/proc/self/fd/{stream.fileno()}', DESKTOP_ID,
+                        dst_dir_fd=directory, follow_symlinks=True)
+            except FileExistsError:
+                pass
+            else:
+                published = True
+        finally:
+            # Only clean up our own inode, never an observed replacement.
+            staged = _entry_stamp(directory, temporary)
+            if staged is not None and _inode(staged) == owned:
+                os.unlink(temporary, dir_fd=directory)
+                # Persist the publication and removal of the staging name.
+                os.fsync(directory)
+        _check_directory(folder, directory)
+        if published:
+            named = _entry_stamp(directory, DESKTOP_ID)
+            if named is None or _inode(named) != owned:
+                return 'conflict'
+        return _inspect(directory, expected)[0]
 
 
 def manage_entry(data, expected, action):
@@ -69,35 +148,21 @@ def manage_entry(data, expected, action):
     except FileNotFoundError:
         return 'absent'
     try:
-        info = os.fstat(directory)
-        if info.st_uid != os.getuid() or info.st_mode & 0o022:
-            raise PermissionError('applications directory is not exclusively user-writable')
-        fcntl.flock(directory, fcntl.LOCK_EX)
+        _check_directory(folder, directory)
+        fcntl.flock(directory, (fcntl.LOCK_SH if action == 'status' else fcntl.LOCK_EX) | fcntl.LOCK_NB)
+        _check_directory(folder, directory)
         state, signature = _inspect(directory, expected)
+        _check_directory(folder, directory)
         if action == 'register' and state == 'absent':
-            temporary = '.mallow-task-' + uuid.uuid4().hex
-            fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
-                         0o600, dir_fd=directory)
-            try:
-                with os.fdopen(fd, 'wb') as stream:
-                    stream.write(expected)
-                    stream.flush()
-                    os.fchmod(stream.fileno(), 0o644)
-                    os.fsync(stream.fileno())
-                try:
-                    os.link(temporary, DESKTOP_ID, src_dir_fd=directory, dst_dir_fd=directory, follow_symlinks=False)
-                except FileExistsError:
-                    return _inspect(directory, expected)[0]
-                os.fsync(directory)
-                return 'registered'
-            finally:
-                os.unlink(temporary, dir_fd=directory)
+            return _register(folder, directory, expected)
         if action == 'remove' and state == 'registered':
-            if _signature(os.stat(DESKTOP_ID, dir_fd=directory, follow_symlinks=False)) != signature:
+            named = _entry_stamp(directory, DESKTOP_ID)
+            if named is None or _signature(named) != signature:
                 return 'conflict'
             os.unlink(DESKTOP_ID, dir_fd=directory)
             os.fsync(directory)
-            return 'absent'
+            _check_directory(folder, directory)
+            return 'absent' if _entry_stamp(directory, DESKTOP_ID) is None else 'conflict'
         return state
     finally:
         os.close(directory)

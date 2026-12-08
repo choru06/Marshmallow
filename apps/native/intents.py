@@ -52,7 +52,9 @@ class CalculatorSession:
 
     def calculation_history(self):
         """Local UI only; never part of the model-facing observation."""
-        return deepcopy(self._calculations)
+        # Records contain only immutable integer IDs and strings. Copy every
+        # dictionary to isolate callers without recursively visiting scalars.
+        return [entry.copy() for entry in self._calculations]
 
     def _record_calculation(self):
         if not self._answer or self._error:

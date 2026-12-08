@@ -205,6 +205,15 @@ def observe_service(name, bus_name):
     identity = ownership(name, owner) if name in OWNERSHIP_NAMES else None
     detail = (portal_versions(owner) if name == "portal" else
               input_method_details(owner) if name == "fcitx5" else None)
+    if isinstance(owner, str) and (name in OWNERSHIP_NAMES or name == "portal"):
+        # Dependent reads target a pinned unique name, which may still exist
+        # after releasing the well-known name. Revalidate under the original
+        # deadline before associating those results with the current service.
+        current = get_owner(bus_name)
+        if current != owner:
+            owner = current
+            identity = ("unavailable" if current is False else "unknown") if name in OWNERSHIP_NAMES else None
+            detail = dict.fromkeys(INTERFACES) if name == "portal" else None
     return owner, identity, detail
 
 
@@ -222,7 +231,12 @@ def collect():
                    for name, bus_name in NAMES.items()}
         # The supervisor socket is independent of the session bus. Keep its
         # lazy bridge import on the caller thread while the probes run.
-        managed = managed_state()
+        try:
+            managed = managed_state()
+        except (OSError, ValueError, ImportError, subprocess.SubprocessError):
+            # An unavailable supervisor must not hide independent diagnostics.
+            # Never export exception details (they can contain local paths).
+            managed = "unavailable"
         observations = {name: future.result() for name, future in pending.items()}
     owners = {name: row[0] for name, row in observations.items()}
     # Keep unique bus names and all local paths out of exported results.

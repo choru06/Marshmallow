@@ -178,6 +178,198 @@ class SettingsRescue(unittest.TestCase):
             self.assertTrue(self.run_helper("quarantine")["ok"])
         self.assertEqual(unrelated.read_text(encoding="utf-8"), "keep")
 
+    def test_nonstandard_json_constants_never_replace_or_restore_backup(self):
+        backup = Path(str(self.path) + ".last-good")
+        for token in ("NaN", "Infinity", "-Infinity"):
+            with self.subTest(token=token):
+                invalid = '{"schemaVersion":5,"nested":[{"value":' + token + '}]}'
+                backup.write_text(GOOD, encoding="utf-8")
+                self.path.write_text(invalid, encoding="utf-8")
+                self.assertFalse(self.run_helper("backup")["ok"])
+                self.assertEqual(backup.read_text(encoding="utf-8"), GOOD)
+                backup.write_text(invalid, encoding="utf-8")
+                self.assertFalse(self.run_helper("status")["lastGood"])
+                self.path.write_text("damaged", encoding="utf-8")
+                self.assertFalse(self.run_helper("restore")["ok"])
+                self.assertEqual(self.path.read_text(encoding="utf-8"), "damaged")
+                self.assertEqual(self.broken(), [])
+                self.path.write_text(GOOD, encoding="utf-8")
+                self.assertTrue(self.run_helper("seed")["ok"])
+                self.assertEqual(backup.read_text(encoding="utf-8"), GOOD)
+        literal = '{"schemaVersion":5,"memo":"NaN Infinity -Infinity"}'
+        self.path.write_text(literal, encoding="utf-8")
+        self.assertTrue(self.run_helper("backup")["ok"])
+        self.assertEqual(backup.read_text(encoding="utf-8"), literal)
+
+    def test_quarantine_archives_backup_even_without_live_file(self):
+        backup = Path(str(self.path) + ".last-good")
+        backup.write_text(GOOD, encoding="utf-8")
+        reply = self.run_helper("quarantine")
+        self.assertTrue(reply["ok"])
+        self.assertEqual(reply["path"], "")
+        kept = Path(reply["lastGood"])
+        self.assertIn(kept, self.broken())
+        self.assertEqual(kept.read_text(encoding="utf-8"), GOOD)
+        self.assertEqual(self.mode(kept), 0o600)
+        self.assertFalse(backup.exists())
+        self.path.write_text('{"schemaVersion":5}', encoding="utf-8")
+        self.assertTrue(self.run_helper("seed")["ok"])
+        self.assertEqual(kept.read_text(encoding="utf-8"), GOOD)
+
+    def test_quarantine_backup_link_failure_keeps_both_original_names(self):
+        import contextlib
+        import io
+        backup = Path(str(self.path) + ".last-good")
+        self.path.write_text("damaged", encoding="utf-8")
+        backup.write_text(GOOD, encoding="utf-8")
+        helper = {"__name__": "settings_rescue"}
+        exec(HELPER_SOURCE, helper)
+        with patch.object(os, "link", side_effect=OSError("backup archive failed")), contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(helper["main"](["helper", "quarantine", str(self.path), "5"]), 1)
+        self.assertFalse(json.loads(out.getvalue())["ok"])
+        self.assertEqual(self.path.read_text(encoding="utf-8"), "damaged")
+        self.assertEqual(backup.read_text(encoding="utf-8"), GOOD)
+        self.assertEqual(self.broken(), [])
+
+    def test_quarantine_live_rename_failure_keeps_backup_discoverable(self):
+        backup = Path(str(self.path) + ".last-good")
+        self.path.write_text("damaged", encoding="utf-8")
+        backup.write_text(GOOD, encoding="utf-8")
+        helper = {"__name__": "settings_rescue"}
+        exec(HELPER_SOURCE, helper)
+        with patch.object(os, "rename", side_effect=OSError("live archive failed")):
+            self.assertEqual(helper["main"](["helper", "quarantine", str(self.path), "5"]), 1)
+        self.assertEqual(self.path.read_text(encoding="utf-8"), "damaged")
+        self.assertEqual(backup.read_text(encoding="utf-8"), GOOD)
+        self.assertEqual(len(self.broken()), 1)
+        self.assertEqual(self.broken()[0].read_text(encoding="utf-8"), GOOD)
+        self.assertTrue(self.run_helper("status")["lastGood"])
+
+    def test_quarantine_does_not_unlink_replaced_backup(self):
+        backup = Path(str(self.path) + ".last-good")
+        self.path.write_text("damaged", encoding="utf-8")
+        backup.write_text(GOOD, encoding="utf-8")
+        helper = {"__name__": "settings_rescue"}
+        exec(HELPER_SOURCE, helper)
+        rename = os.rename
+
+        def replace_backup(source, target):
+            rename(source, target)
+            if Path(source) == self.path:
+                fresh = backup.with_name("replacement")
+                fresh.write_text("new backup", encoding="utf-8")
+                os.replace(fresh, backup)
+
+        with patch.object(os, "rename", side_effect=replace_backup):
+            self.assertEqual(helper["main"](["helper", "quarantine", str(self.path), "5"]), 1)
+        self.assertFalse(self.path.exists())
+        self.assertEqual(backup.read_text(encoding="utf-8"), "new backup")
+        self.assertCountEqual([p.read_text(encoding="utf-8") for p in self.broken()], [GOOD, "damaged"])
+
+    def test_quarantine_inaccessible_folder_does_not_report_success(self):
+        if os.geteuid() == 0:
+            self.skipTest("root can inspect any folder")
+        backup = Path(str(self.path) + ".last-good")
+        self.path.write_text("damaged", encoding="utf-8")
+        backup.write_text(GOOD, encoding="utf-8")
+        folder = Path(self.folder.name)
+        folder.chmod(0o600)
+        try:
+            self.assertFalse(self.run_helper("quarantine")["ok"])
+        finally:
+            folder.chmod(0o700)
+        self.assertEqual(self.path.read_text(encoding="utf-8"), "damaged")
+        self.assertEqual(backup.read_text(encoding="utf-8"), GOOD)
+        self.assertEqual(self.broken(), [])
+
+    def test_quarantine_interruption_at_each_durable_boundary(self):
+        # Terminate an actual helper process after each directory fsync.
+        # Until the last step, the normal backup name must remain usable.
+        backup = Path(str(self.path) + ".last-good")
+        for boundary in (1, 2, 3):
+            with self.subTest(boundary=boundary):
+                for item in self.broken():
+                    item.unlink()
+                self.path.write_text("damaged", encoding="utf-8")
+                backup.write_text(GOOD, encoding="utf-8")
+                source = HELPER_SOURCE.rsplit('if __name__ == "__main__":', 1)[0] + """
+original_sync = sync_parent
+count = 0
+def interrupted_sync(path):
+    global count
+    original_sync(path)
+    count += 1
+    if count == int(sys.argv[3]):
+        os._exit(77)
+sync_parent = interrupted_sync
+sys.exit(main([sys.argv[0], sys.argv[1], sys.argv[2], "5"]))
+"""
+                result = subprocess.run([sys.executable, "-B", "-c", source, "quarantine", str(self.path), str(boundary)],
+                                        capture_output=True, text=True, timeout=20)
+                self.assertEqual(result.returncode, 77, result.stderr)
+                self.assertEqual(self.run_helper("status")["lastGood"], boundary < 3)
+                if boundary < 3:
+                    self.assertEqual(backup.read_text(encoding="utf-8"), GOOD)
+                    self.assertTrue(self.run_helper("restore")["ok"])
+                    self.assertEqual(self.path.read_text(encoding="utf-8"), GOOD)
+                else:
+                    self.assertFalse(self.path.exists())
+                    self.assertFalse(backup.exists())
+                    self.assertCountEqual([p.read_text(encoding="utf-8") for p in self.broken()], [GOOD, "damaged"])
+                # Reset the fixture without writing through an archived link.
+                self.path.unlink(missing_ok=True)
+                backup.unlink(missing_ok=True)
+
+    def test_prune_keeps_new_archive_even_if_clock_moves_backwards(self):
+        helper = {"__name__": "settings_rescue"}
+        exec(HELPER_SOURCE, helper)
+        for day in range(1, 6):
+            self.path.with_name(self.path.name + ".broken-209901%02d-000000-000000" % day).write_text("old")
+        self.path.write_text("damaged", encoding="utf-8")
+        reply = self.run_helper("quarantine")
+        self.assertTrue(reply["ok"])
+        self.assertIn(Path(reply["path"]), self.broken())
+        self.assertEqual(len(self.broken()), 5)
+        self.assertFalse(self.path.with_name(self.path.name + ".broken-20990101-000000-000000").exists())
+
+    def test_seed_does_not_replace_unreadable_backup(self):
+        if os.geteuid() == 0:
+            self.skipTest("root reads any file")
+        backup = Path(str(self.path) + ".last-good")
+        backup.write_text(GOOD, encoding="utf-8")
+        self.path.write_text('{"schemaVersion":5}', encoding="utf-8")
+        backup.chmod(0)
+        try:
+            self.assertFalse(self.run_helper("status")["ok"])
+            self.assertFalse(self.run_helper("seed")["ok"])
+        finally:
+            backup.chmod(0o600)
+        self.assertEqual(backup.read_text(encoding="utf-8"), GOOD)
+
+    def test_prepare_private_closes_fd_on_permission_failure(self):
+        helper = {"__name__": "settings_rescue"}
+        exec(HELPER_SOURCE, helper)
+        descriptors = []
+
+        def denied(fd, mode):
+            descriptors.append(fd)
+            raise OSError("chmod failed")
+
+        with patch.object(os, "fchmod", side_effect=denied):
+            with self.assertRaises(OSError):
+                helper["prepare_private"](str(self.path), b"private")
+        self.assertEqual(len(descriptors), 1)
+        try:
+            with self.assertRaises(OSError):
+                os.fstat(descriptors[0])
+        finally:
+            # Do not leak a descriptor even when running against the old helper.
+            try:
+                os.close(descriptors[0])
+            except OSError:
+                pass
+        self.assertEqual(list(Path(self.folder.name).iterdir()), [])
+
     def test_bad_usage_is_refused(self):
         result = subprocess.run([sys.executable, "-B", "-c", HELPER_SOURCE, "delete", str(self.path)],
                                 capture_output=True, text=True, timeout=20)

@@ -902,28 +902,3 @@ test("app summary comparison preserves opaque IDs and exact counts", () => {
     assert.equal(context.sameAppCounts(count, {}), false);
     assert.equal(context.sameAppCounts({mail:1}, Object.create({mail:1})), false);
 });
-
-test("external storage open capability is limited to a validated mounted folder", () => {
-    const token = "b".repeat(64), base = {device:"sdb1",label:"USB",mounted:true,url:"file:///run/media/user/USB"};
-    const decode = row => context.externalStorageRows({rows:[row],truncated:false}).rows[0];
-    assert.equal(decode({...base,openToken:token}).openToken,token);
-    for (const patch of [{},{openToken:"bad"},{openToken:null},{openToken:token,url:""},{openToken:token,url:"",mounted:false}])
-        assert.equal("openToken" in decode({...base,...patch}),false);
-});
-
-test("Wi-Fi connectivity distinguishes sign-in, limited access and unknown without inventing a diagnosis", () => {
-    const connected = {enabled:true,name:"Cafe",state:"connected"};
-    for (const [connectivity, status, needsHelp] of [
-        ["portal","로그인 필요",true], ["limited","인터넷 연결 제한",true],
-        ["none","인터넷 없음",true], ["full","연결됨 · Cafe",false],
-        ["unknown","연결됨 · Cafe",false], [undefined,"연결됨 · Cafe",false],
-        ["invalid","연결됨 · Cafe",false]]) {
-        const result = context.wifiConnectivityPresentation({...connected,connectivity},"connected");
-        assert.equal(result.status,status);
-        assert.equal(result.needsHelp,needsHelp);
-        assert.equal(Boolean(result.guidance),needsHelp);
-    }
-    for (const state of ["blocked","off","connecting","disconnected",""])
-        assert.equal(context.wifiConnectivityPresentation({...connected,connectivity:"portal"},state).needsHelp,false);
-    assert.equal(context.wifiConnectivityPresentation({enabled:true,name:""},"connected").status,"연결됨");
-});

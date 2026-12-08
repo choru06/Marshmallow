@@ -2,6 +2,7 @@
 from decimal import Decimal, DecimalException, Context, localcontext
 from functools import lru_cache
 import json
+import math
 import hashlib
 import os
 from datetime import datetime
@@ -120,6 +121,40 @@ def accessible_palette(colors, dark, minimum=4.5):
     return result
 
 
+def _read_shader_file(path, limit, *, digest=False):
+    """Pin a regular file, bound its read and verify its identity at EOF."""
+    pinned = os.open(path, os.O_PATH | os.O_CLOEXEC)
+    try:
+        info = os.fstat(pinned)
+        if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= limit:
+            raise ValueError("invalid shader file")
+        identity = _settings_stamp(info)
+        fd = os.open(f'/proc/self/fd/{pinned}', os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+        with os.fdopen(fd, "rb") as handle:
+            if _settings_stamp(os.fstat(handle.fileno())) != identity:
+                raise ValueError("shader changed before read")
+            if digest:
+                hasher = hashlib.sha256()
+                remaining = info.st_size
+                while remaining:
+                    chunk = handle.read(min(remaining, 65536))
+                    if not chunk:
+                        raise ValueError("truncated shader")
+                    hasher.update(chunk)
+                    remaining -= len(chunk)
+                value = hasher.hexdigest()
+            else:
+                value = handle.read(info.st_size)
+                if len(value) != info.st_size:
+                    raise ValueError("truncated shader stamp")
+            if (handle.read(1) or _settings_stamp(os.fstat(handle.fileno())) != identity
+                    or _settings_stamp(path.stat()) != identity):
+                raise ValueError("shader changed during read")
+        return value, identity
+    finally:
+        os.close(pinned)
+
+
 def shader_pack_ready(directory=None):
     """Verify the existing compiled edge shader and its source before loading."""
     directory = ROOT / "companion-shell" / "shaders" if directory is None else Path(directory)
@@ -127,15 +162,14 @@ def shader_pack_ready(directory=None):
         source = directory / "surface-glass.frag"
         binary = directory / "surface-glass.frag.qsb"
         stamp = directory / "surface-glass.frag.qsb.stamp"
-        def digest(path, limit):
-            with path.open("rb") as handle:
-                data = handle.read(limit + 1)
-            if not data or len(data) > limit:
-                raise ValueError("invalid shader size")
-            return hashlib.sha256(data).hexdigest()
-        with stamp.open("r", encoding="ascii") as handle:
-            recorded = handle.read(256).splitlines()
-        return recorded == [digest(source, 256 * 1024) + "  -", digest(binary, 16 * 1024 * 1024) + "  -"]
+        recorded, stamp_id = _read_shader_file(stamp, 256)
+        source_hash, source_id = _read_shader_file(source, 256 * 1024, digest=True)
+        binary_hash, binary_id = _read_shader_file(binary, 16 * 1024 * 1024, digest=True)
+        if recorded.decode("ascii").splitlines() != [source_hash + "  -", binary_hash + "  -"]:
+            return False
+        # A file can change while a different member of the pack is read.
+        return all(_settings_stamp(path.stat()) == identity for path, identity in
+                   ((stamp, stamp_id), (source, source_id), (binary, binary_id)))
     except (OSError, ValueError, UnicodeError):
         return False
 
@@ -220,14 +254,30 @@ def _read_shell_settings(path):
         with os.fdopen(fd, "rb") as source:
             if _settings_stamp(os.fstat(source.fileno())) != stamp:
                 raise ValueError("settings changed before read")
-            raw = source.read(SHELL_SETTINGS_LIMIT + 1)
-            if (len(raw) > SHELL_SETTINGS_LIMIT
+            raw = source.read(info.st_size + 1)
+            if (len(raw) != info.st_size
                     or _settings_stamp(os.fstat(source.fileno())) != stamp
                     or _settings_stamp(path.stat()) != stamp):
                 raise ValueError("settings changed during read")
         return raw
     finally:
         os.close(pinned)
+
+
+def _unique_settings_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate settings key")
+        result[key] = value
+    return result
+
+
+def _finite_settings_float(value):
+    number = float(value)
+    if not math.isfinite(number):
+        raise ValueError("nonfinite settings number")
+    return number
 
 
 def shell_preferences(path=None, *, hour=None, system_dark=False, strict=False):
@@ -238,7 +288,8 @@ def shell_preferences(path=None, *, hour=None, system_dark=False, strict=False):
         raw = _read_shell_settings(path)
         def invalid_constant(value):
             raise ValueError(value)
-        data = json.loads(raw, parse_constant=invalid_constant)
+        data = json.loads(raw, parse_constant=invalid_constant,
+                          parse_float=_finite_settings_float, object_pairs_hook=_unique_settings_object)
         if type(data) is not dict:
             return invalid
         version = data.get("schemaVersion", 0)

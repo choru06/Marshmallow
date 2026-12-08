@@ -94,6 +94,36 @@ Item {
             battery.daemonReading = null;
             compare(battery.reading,null);
         }
+        function test_native_runtime_survives_daemon_loss_and_recovery() {
+            battery.armed = true;
+            battery.nativeState = Object.assign(row(80), {deviceState:2,timeToEmpty:600,timeToFull:0});
+            verify(battery.low);
+            tryCompare(notices, "count", 1);
+            compare(notices.signalArguments[0][0], "low");
+            battery.nativeState = Object.assign(row(80), {deviceState:2,timeToEmpty:180,timeToFull:0});
+            verify(battery.critical);
+            compare(battery.spokenSummary, "배터리 80%, 배터리 매우 부족");
+            tryCompare(notices, "count", 2);
+            compare(notices.signalArguments[1][1], "배터리 80% · 약 3분 남음 · 지금 충전기를 연결하세요");
+            battery.daemonReading = Object.assign(row(80), {state:"discharging",remainingSeconds:180});
+            wait(10);
+            compare(notices.count, 2);
+            battery.daemonReading = undefined;
+            wait(10);
+            compare(notices.count, 2, "provider switch must not duplicate the warning");
+            battery.daemonReading = null;
+            verify(!battery.present);
+            battery.daemonReading = undefined;
+            verify(battery.critical);
+            wait(10);
+            compare(notices.count, 2);
+            battery.nativeState = Object.assign(row(80,true), {deviceState:1,timeToEmpty:180,timeToFull:3600});
+            verify(!battery.low);
+            compare(battery.reading.remainingSeconds,3600);
+            compare(battery.spokenSummary,"배터리 80%, 충전 중");
+            tryCompare(notices, "count", 3);
+            compare(notices.signalArguments[2][0], "plugged");
+        }
         function test_provider_loss_and_recovery() {
             battery.armed = true;
             battery.daemonReading = row(5);

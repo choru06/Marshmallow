@@ -37,9 +37,19 @@ def mat(matrix, values):
     return tuple(sum((a * x, b * y, c * z)) for a, b, c in matrix)
 
 
-def linear(channel):
+def _linear(channel):
     c = channel / 255
     return 100 * (c / 12.92 if c <= .04045 else ((c + .055) / 1.055) ** 2.4)
+
+
+# Fixed sRGB byte domain; no unbounded cache or image-specific state.
+_LINEAR_8BIT = tuple(_linear(channel) for channel in range(256))
+
+
+def linear(channel):
+    if type(channel) is int and 0 <= channel <= 255:
+        return _LINEAR_8BIT[channel]
+    return _linear(channel)
 
 
 def delinear(channel):
@@ -104,17 +114,26 @@ def hct_from_rgb(rgb):
     return hue, chroma, tone_from_y(xyz[1])
 
 
+def _hue_terms(hue):
+    radians = math.radians(hue)
+    sine, cosine = math.sin(radians), math.cos(radians)
+    p1 = .25 * (math.cos(radians + 2) + 3.8) * 50000 / 13 * _NBB
+    return sine, cosine, 23 * p1, 11 * cosine + 108 * sine
+
+
 def xyz_from_jch(j, chroma, hue):
     """Inverse CAM16 under the same fixed conditions."""
     if j <= 0:
         return (0., 0., 0.)
-    radians = math.radians(hue)
-    sine, cosine = math.sin(radians), math.cos(radians)
+    return _xyz_from_jch(j, chroma, _hue_terms(hue))
+
+
+def _xyz_from_jch(j, chroma, terms):
+    sine, cosine, base, direction = terms
     t = (chroma / math.sqrt(j / 100) / _ALPHA_SCALE) ** (1 / .9)
     ac = _AW * (j / 100) ** (1 / (_C * _Z))
     p2 = ac / _NBB
-    p1 = .25 * (math.cos(radians + 2) + 3.8) * 50000 / 13 * _NBB
-    denominator = 23 * p1 + t * (11 * cosine + 108 * sine)
+    denominator = base + t * direction
     if abs(denominator) < 1e-12:
         raise ValueError("Degenerate CAM16 response")
     gamma = 23 * (p2 + .305) * t / denominator
@@ -132,8 +151,15 @@ def rgb_at_tone(hue, chroma, tone):
     target = y_from_tone(tone)
     j = min(100., max(.001, math.sqrt(target) * 11))
     try:
+        return _rgb_at_tone(chroma, target, j, _hue_terms(hue))
+    except (OverflowError, ZeroDivisionError, ValueError):
+        return None
+
+
+def _rgb_at_tone(chroma, target, j, terms):
+    try:
         for _ in range(12):
-            xyz = xyz_from_jch(j, chroma, hue)
+            xyz = _xyz_from_jch(j, chroma, terms)
             current = xyz[1]
             if current <= 0 or not math.isfinite(current):
                 return None
@@ -146,7 +172,7 @@ def rgb_at_tone(hue, chroma, tone):
         else:
             # Only an exhausted loop advanced j since the last observation.
             # On convergence, the already computed XYZ is exactly the same.
-            xyz = xyz_from_jch(j, chroma, hue)
+            xyz = _xyz_from_jch(j, chroma, terms)
         rgb = mat(XYZ_RGB, xyz)
         if abs(xyz[1] - target) > .005 or any(not -.001 <= value <= 100.001 for value in rgb):
             return None
@@ -162,17 +188,21 @@ def solve_hct(hue, chroma, tone):
     hue %= 360
     chroma = min(150., max(0., chroma))
     tone = min(100., max(0., tone))
-    grey = delinear(y_from_tone(tone))
+    target = y_from_tone(tone)
+    grey = delinear(target)
     if chroma < .001 or tone < .001 or tone > 99.999:
         return (grey, grey, grey)
-    exact = rgb_at_tone(hue, chroma, tone)
+    # All gamut probes share hue, target Y and the initial Newton seed.
+    terms = _hue_terms(hue)
+    j = min(100., max(.001, math.sqrt(target) * 11))
+    exact = _rgb_at_tone(chroma, target, j, terms)
     if exact is not None:
         return exact
     low, high = 0., chroma
     best = (grey, grey, grey)
     for _ in range(17):
         candidate = (low + high) / 2
-        rgb = rgb_at_tone(hue, candidate, tone)
+        rgb = _rgb_at_tone(candidate, target, j, terms)
         if rgb is None:
             high = candidate
         else:

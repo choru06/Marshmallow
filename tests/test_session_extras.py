@@ -9,6 +9,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'companion-shell'))
+import cam16_hct as hct
 from cam16_hct import hct_from_rgb, solve_hct
 
 SPEC = importlib.util.spec_from_file_location("session_extras", Path(__file__).resolve().parents[1] / "companion-shell/session_extras.py")
@@ -129,6 +130,25 @@ class SessionExtrasTests(unittest.TestCase):
         for url in ["https://example.org/x.png", "file://other/tmp/x.png", "file:relative.png", "file:///tmp/x?y"]:
             with self.subTest(url=url), self.assertRaises(ValueError):
                 extras.local_path(url)
+
+    def test_solver_prepares_hue_and_tone_once(self):
+        with patch.object(hct.math, 'radians', wraps=hct.math.radians) as radians, \
+                patch.object(hct, 'y_from_tone', wraps=hct.y_from_tone) as tone:
+            result = hct.solve_hct(282, 150, 92)
+        self.assertTrue(all(0 <= channel <= 255 for channel in result))
+        radians.assert_called_once_with(282)
+        tone.assert_called_once_with(92)
+
+    def test_integer_channels_reuse_exact_linear_table(self):
+        self.assertTrue(hasattr(hct, "_LINEAR_8BIT"))
+        table = hct._LINEAR_8BIT
+        self.assertEqual(len(table), 256)
+        for channel in range(256):
+            self.assertEqual(hct.linear(channel), table[channel])
+        with patch.object(hct, '_linear', wraps=hct._linear) as calculate:
+            hct.hct_from_rgb((255, 127, 0))
+            calculate.assert_not_called()
+            self.assertEqual(hct.linear(127.5), calculate(127.5))
 
     def test_cam16_reference_primaries(self):
         # Reference values from Material Color Utilities hct_test.ts.

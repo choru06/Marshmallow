@@ -12,6 +12,7 @@ REQUIRED = frozenset({
     'apps/native/__init__.py', 'apps/native/__main__.py', 'apps/native/core.py',
     'apps/native/host.py', 'apps/native/process_host.py', 'apps/native/native_package.py',
     'apps/native/task_launcher.py', 'apps/native/processes.py', 'apps/native/process_stop.py',
+    'apps/native/process_io.py', 'apps/native/qml/ResourceIoPanel.qml',
     'apps/native/process_resources.py', 'apps/native/process_tree.py', 'apps/native/process_gpu.py',
     'apps/native/process_intel.py', 'apps/native/process_nvidia.py', 'apps/native/process_drm.py',
     'apps/native/process_gpu_refresh.py',
