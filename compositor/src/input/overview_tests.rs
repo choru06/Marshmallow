@@ -115,6 +115,76 @@ fn overview_lock_hides_entry_and_exit_previews_before_acknowledgment() {
 }
 
 #[test]
+fn host_focus_loss_discards_overview_press_without_selecting_or_leaking() {
+    let mut server = TestServer::new();
+    let mut client = server.connect();
+    let _a = server.window(&mut client, 300, 200);
+    let b = server.window(&mut client, 300, 200);
+    server.state.toggle_overview();
+    let layout = server.state.overview.as_ref().unwrap().layout(server.state.output_geometry()).unwrap();
+    let card = layout.cards[0].1;
+    server.state.on_pointer_motion((card.loc + Point::<i32, Logical>::from((card.size.w/2,card.size.h/2))).to_f64(), 1);
+    server.state.on_pointer_button(BTN_LEFT, ButtonState::Pressed, 2);
+    assert!(server.state.overview_pointer_press.is_some());
+    server.state.recover_host_input(&[], &[BTN_LEFT], 3);
+    assert!(server.state.overview.is_none());
+    assert!(server.state.overview_buttons.is_empty());
+    assert!(!server.state.discarded_overview_buttons.contains(&BTN_LEFT));
+    assert_eq!(server.state.focused_window().as_ref(), Some(&b.window));
+    server.roundtrip(&mut client);
+    assert!(client.data.pointer_buttons.is_empty());
+    let point = server.state.space.element_location(&b.window).unwrap() + Point::<i32, Logical>::from((50,50));
+    server.state.on_pointer_motion(point.to_f64(), 4);
+    server.state.on_pointer_button(BTN_LEFT, ButtonState::Pressed, 5);
+    server.state.on_pointer_button(BTN_LEFT, ButtonState::Released, 6);
+    server.roundtrip(&mut client);
+    assert_eq!(client.data.pointer_buttons.len(), 2);
+}
+
+#[test]
+fn host_focus_loss_cancels_snap_drop_and_releases_move_grab() {
+    let mut server = TestServer::new();
+    let mut client = server.connect();
+    let w = server.window(&mut client, 300, 200);
+    let point = server.state.space.element_location(&w.window).unwrap() + Point::<i32, Logical>::from((50,50));
+    let logo = smithay::input::keyboard::Keycode::new(133);
+    server.state.on_pointer_motion(point.to_f64(), 1);
+    server.state.on_key(logo, KeyState::Pressed, 2);
+    server.state.on_pointer_button(BTN_LEFT, ButtonState::Pressed, 3);
+    assert!(server.state.drag_snap.is_some());
+    server.state.on_pointer_motion((790.0,300.0).into(), 4);
+    assert!(server.state.snap_preview_rect().is_some());
+    let before = server.state.space.element_location(&w.window);
+    server.state.recover_host_input(&[logo], &[BTN_LEFT], 5);
+    assert!(server.state.drag_snap.is_none());
+    assert!(!server.state.is_snapped(&w.window));
+    assert!(!server.state.seat.get_pointer().unwrap().is_grabbed());
+    assert!(!server.state.seat.get_keyboard().unwrap().modifier_state().logo);
+    server.state.on_pointer_motion((400.0,300.0).into(), 6);
+    assert_eq!(server.state.space.element_location(&w.window), before);
+    server.roundtrip(&mut client);
+    assert!(client.data.pointer_buttons.is_empty());
+}
+
+#[test]
+fn host_focus_loss_delivers_balanced_release_to_ordinary_client_click() {
+    let mut server = TestServer::new();
+    let mut client = server.connect();
+    let w = server.window(&mut client, 300, 200);
+    let point = server.state.space.element_location(&w.window).unwrap() + Point::<i32, Logical>::from((50,50));
+    server.state.on_pointer_motion(point.to_f64(), 1);
+    server.state.on_pointer_button(BTN_LEFT, ButtonState::Pressed, 2);
+    server.state.on_pointer_button(BTN_RIGHT, ButtonState::Pressed, 3);
+    server.state.recover_host_input(&[], &[BTN_LEFT, BTN_RIGHT], 4);
+    assert!(!server.state.seat.get_pointer().unwrap().is_grabbed());
+    server.roundtrip(&mut client);
+    assert_eq!(client.data.pointer_buttons.len(), 4);
+    server.state.recover_host_input(&[], &[], 5);
+    server.roundtrip(&mut client);
+    assert_eq!(client.data.pointer_buttons.len(), 4);
+}
+
+#[test]
 fn overview_output_relayout_discards_an_in_flight_card_press() {
     let mut server = TestServer::new();
     let mut client = server.connect();
