@@ -28,6 +28,9 @@ default_bindings = true
 
 # Disable edge-drop snapping independently of keyboard shortcuts.
 drag_snap = true
+# New floating windows find empty space; transient dialogs centre over their parent.
+# Set false to keep the previous centred cascade. Reload affects future launches only.
+smart_placement = true
 # Opt in only in a trusted local Wayland session; all connected clients can request moves.
 workspace_window_control = false
 
