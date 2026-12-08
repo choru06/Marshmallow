@@ -75,6 +75,55 @@ class VMBackupTests(unittest.TestCase):
         self.assertEqual((self.root / "sparse-copy").read_bytes(), source.read_bytes())
         self.assertEqual((self.root / "dense-copy").read_bytes(), source.read_bytes())
 
+    def test_seek_hole_enxio_never_discards_known_data(self):
+        source = self.root / "hole-source"
+        with source.open("wb") as stream:
+            stream.seek(4096)
+            stream.write(b"guest")
+            stream.truncate(8192)
+        original = os.lseek
+        def seek(fd, offset, whence):
+            if whence == os.SEEK_DATA:
+                return 4096
+            if whence == os.SEEK_HOLE:
+                raise OSError(errno.ENXIO, "fixture")
+            return original(fd, offset, whence)
+        with source.open("rb") as stream:
+            directory = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                with patch("apps.compat.vm_backup.os.lseek", side_effect=seek):
+                    copy_bytes(stream.fileno(), 8192, directory, "hole-copy", time.monotonic() + 10)
+            finally:
+                os.close(directory)
+        self.assertEqual((self.root / "hole-copy").read_bytes(), source.read_bytes())
+
+    def test_known_extents_skip_holes_without_reading_them(self):
+        source = self.root / "extent-source"
+        size = 8 * 1024**2
+        with source.open("wb") as stream:
+            stream.seek(4096)
+            stream.write(b"x" * 4096)
+            stream.truncate(size)
+        original = os.lseek
+        def seek(fd, offset, whence):
+            if whence == os.SEEK_DATA:
+                if offset >= 8192:
+                    raise OSError(errno.ENXIO, "end")
+                return 4096
+            if whence == os.SEEK_HOLE:
+                return 8192
+            return original(fd, offset, whence)
+        with source.open("rb") as stream:
+            directory = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                with patch("apps.compat.vm_backup.os.lseek", side_effect=seek), patch(
+                        "apps.compat.vm_backup.os.pread", wraps=os.pread) as read:
+                    copy_bytes(stream.fileno(), size, directory, "extent-copy", time.monotonic() + 10)
+                    read.assert_called_once_with(stream.fileno(), 4096, 4096)
+            finally:
+                os.close(directory)
+        self.assertEqual((self.root / "extent-copy").read_bytes(), source.read_bytes())
+
     def test_backup_and_restore_all_components_without_launch(self):
         with patch("apps.compat.vm.subprocess.run") as run:
             result = backup_vm(self.id, str(self.backup), offline=True, store=self.store)

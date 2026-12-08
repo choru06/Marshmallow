@@ -127,21 +127,25 @@ def copy_bytes(fd, size, directory, name, deadline):
             if sparse:
                 try:
                     data_start = os.lseek(fd, offset, os.SEEK_DATA)
-                    if data_start >= size:
-                        break
-                    end = min(size, os.lseek(fd, data_start, os.SEEK_HOLE))
                 except OSError as exc:
                     if exc.errno == errno.ENXIO:
-                        # A missing data extent is valid only if the source
-                        # still has its original length.
                         if os.fstat(fd).st_size != size:
                             raise CompatError("원본 미디어가 복사 중 변경되었습니다.") from exc
                         break
                     if exc.errno not in unsupported:
                         raise
                     sparse = False
-                    end = size
                 else:
+                    if data_start >= size:
+                        break
+                    try:
+                        end = min(size, os.lseek(fd, data_start, os.SEEK_HOLE))
+                    except OSError as exc:
+                        # SEEK_HOLE failure is not evidence that data is absent.
+                        if exc.errno not in (*unsupported, errno.ENXIO):
+                            raise
+                        sparse = False
+                        end = size
                     if data_start < offset or end <= data_start:
                         raise CompatError("원본 미디어 범위를 확인할 수 없습니다.")
                     offset = data_start
