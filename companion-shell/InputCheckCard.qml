@@ -217,6 +217,12 @@ ColumnLayout {
         Accessible.role: Accessible.StaticText
     }
     ToolLabel {
+        objectName: "inputCheckOverall"
+        theme: card.theme
+        visible: card.testing
+        text: qsTr("전체 키 %1/%2 확인 · 종류를 바꿔도 확인 결과는 유지됩니다.").arg(card.observation.seen.length).arg(Logic.allKeys.length)
+    }
+    ToolLabel {
         theme: card.theme
         heading: true
         visible: card.testing
@@ -282,7 +288,7 @@ ColumnLayout {
     ToolLabel {
         theme: card.theme
         visible: card.testing
-        text: qsTr("미확인은 고장을 뜻하지 않습니다. 운영체제 단축키, 입력기, Num Lock 및 장치 종류에 따라 일부 입력은 전달되지 않을 수 있습니다. Tab으로 영역을 벗어나거나 Esc로 제어 센터를 닫을 수 있습니다.")
+        text: qsTr("미확인은 고장을 뜻하지 않습니다. 영문 키는 영문 입력 상태에서, 숫자패드는 Num Lock을 켠 상태에서 검사하세요. 수정 키를 조합한 단축키와 운영체제가 가로채는 입력은 검사하지 않습니다. Tab으로 영역을 벗어나거나 Esc로 제어 센터를 닫을 수 있습니다.")
     }
     TouchButton {
         objectName: "inputCheckReset"
