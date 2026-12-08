@@ -37,6 +37,7 @@ class CompatHost(AppHost):
         self._apps = []
         self._discovery = {}
         self._waydroid_readiness = {}
+        self._waydroid_wanted = False
         self._setup = {}
         self._app_diagnostic = {}
         self._audit = {}
@@ -91,7 +92,18 @@ class CompatHost(AppHost):
         from apps.compat.package_readiness import readiness
         self._discovery = {}
         self._waydroid_readiness = {}
-        return self._submit("waydroid-readiness", readiness, "waydroid")
+        self._waydroid_wanted = True
+        if not self._submit("waydroid-readiness", readiness, "waydroid"):
+            self._waydroid_wanted = False
+            return False
+        return True
+
+    @Slot()
+    def clearWaydroidReadiness(self):
+        self._waydroid_wanted = False
+        if self._waydroid_readiness:
+            self._waydroid_readiness = {}
+            self.changed.emit()
 
     @Slot(result=bool)
     def copyWaydroidSessionHint(self):
@@ -763,8 +775,10 @@ class CompatHost(AppHost):
                                 "absent": "메뉴 런처가 없습니다.",
                                 "conflict": "사용자 수정 또는 다른 런처와 충돌합니다. 변경하지 않았습니다."}[result]
             elif self._action == "waydroid-readiness":
-                self._waydroid_readiness = result
-                self._status = "Waydroid 상태를 조회했습니다. 세션 시작이나 설치는 요청하지 않았습니다."
+                if self._waydroid_wanted:
+                    self._waydroid_readiness = result
+                    self._status = "Waydroid 상태를 조회했습니다. 세션 시작이나 설치는 요청하지 않았습니다."
+                self._waydroid_wanted = False
             elif self._action == "discover":
                 self._discovery = result
                 self._status = "설치 앱 조회를 마쳤습니다. 실제 실행 가능 여부는 확인하지 않았습니다."
@@ -831,6 +845,8 @@ class CompatHost(AppHost):
         if self._closed:
             return
         self._closed = True
+        self._waydroid_wanted = False
+        self._waydroid_readiness = {}
         self._timer.stop()
         self._process_timer.stop()
         self._plan = None

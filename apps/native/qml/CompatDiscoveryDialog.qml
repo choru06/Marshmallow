@@ -14,6 +14,7 @@ MallowConfirmDialog {
     title: qsTr("설치된 앱 탐색")
     cancelText: qsTr("닫기")
     confirmationVisible: false
+    onClosed: host.clearWaydroidReadiness()
     contentItem: ColumnLayout {
         spacing: 8
         MallowLabel {
