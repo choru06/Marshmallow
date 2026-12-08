@@ -498,6 +498,11 @@ class CompatHost(AppHost):
         except (OSError, ValueError, RuntimeError) as exc:
             self._status = str(exc) if isinstance(exc, CompatError) else "앱 정보를 다시 확인해 주세요."
             self._plan_id = ""
+            if self._action == "recipe-save":
+                # CAS failure must not silently overwrite a newer edit.
+                self._app_diagnostic = {key: value for key, value in self._app_diagnostic.items()
+                                        if key != "wine_recipe"}
+                self._status = "Wine 설정을 저장하지 못했습니다. 진단을 닫고 다시 조회해 주세요."
             if self._action == "vm-control" and self._managed_vm is not None:
                 self._vm_control = {"status": "unavailable"}
         else:

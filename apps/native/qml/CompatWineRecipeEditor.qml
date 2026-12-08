@@ -8,15 +8,18 @@ ColumnLayout {
     required property var theme
     required property var host
     required property var recipeInfo
-    readonly property var recipe: recipeInfo.recipe || ({})
+    readonly property var recipe: (recipeInfo || ({})).recipe || ({})
     readonly property var graphicsValues: ["default", "builtin", "native-first"]
     readonly property var debugValues: ["default", "quiet", "dll-load"]
     readonly property var hudValues: ["default", "fps", "device-fps"]
     function reset() {
-        graphics.currentIndex = Math.max(0, graphicsValues.indexOf(recipe.graphics || "default"))
-        debug.currentIndex = Math.max(0, debugValues.indexOf(recipe.debug || "default"))
-        hud.currentIndex = Math.max(0, hudValues.indexOf(recipe.hud || "default"))
-        fps.value = recipe.dxvk_fps || 0
+        if (!graphics || !debug || !hud || !fps)
+            return
+        const values = (recipeInfo || ({})).recipe || ({})
+        graphics.currentIndex = Math.max(0, graphicsValues.indexOf(values.graphics || "default"))
+        debug.currentIndex = Math.max(0, debugValues.indexOf(values.debug || "default"))
+        hud.currentIndex = Math.max(0, hudValues.indexOf(values.hud || "default"))
+        fps.value = values.dxvk_fps || 0
     }
     onRecipeInfoChanged: reset()
     Component.onCompleted: reset()
@@ -99,7 +102,7 @@ ColumnLayout {
             theme: editor.theme
             Layout.fillWidth: true
             enabled: !editor.host.busy && !editor.host.running && !!editor.recipeInfo.revision
-                && (fps.value === 0 || fps.value >= 15)
+                && !fps.inputMethodComposing && (fps.value === 0 || fps.value >= 15)
             text: qsTr("설정 저장")
             onClicked: editor.host.saveWineRecipe(editor.recipeInfo.id, editor.recipeInfo.revision,
                 editor.graphicsValues[graphics.currentIndex], editor.debugValues[debug.currentIndex],

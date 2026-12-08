@@ -16,6 +16,7 @@ MallowConfirmDialog {
     title: qsTr("등록 앱 호환성 진단")
     cancelText: qsTr("닫기")
     confirmationVisible: false
+    onClosed: experiencePanel.clearFor = ""
     contentItem: ScrollView {
         id: scroll
         clip: true
@@ -104,6 +105,7 @@ MallowConfirmDialog {
                 recipeInfo: dialog.report.wine_recipe || ({})
             }
             CompatExperiencePanel {
+                id: experiencePanel
                 theme: dialog.theme
                 Layout.fillWidth: true
                 visible: !!dialog.report.id

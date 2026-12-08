@@ -1083,6 +1083,16 @@ class QmlTests(unittest.TestCase):
                 self.assertFalse(self.host.plan.get("engine"))
                 self.assertTrue(self.item("compatDiagnosticDialog").property("visible"))
                 self.assertEqual(result["experience"]["runs"], [])
+                from apps.compat.experience import History, plan_digest
+                with patch("apps.compat.experience.os.geteuid", return_value=1000):
+                    observation = History(store).append(app["id"], plan_digest(store.plan(app["id"])), 0, 120)
+                    self.assertTrue(self.host.diagnoseApp(app["id"]))
+                    settled()
+                    self.assertTrue(self.host.rateAppRun(app["id"], observation["id"], "partial"))
+                    settled()
+                    result = self.host.appDiagnostic
+                    self.assertEqual(result["experience"]["runs"][0]["verdict"], "partial")
+                    self.assertTrue(result["experience"]["runs"][0]["current_plan"])
                 rev = result["wine_recipe"]["revision"]
                 self.assertTrue(self.host.saveWineRecipe(app["id"], rev, "builtin", "quiet", "fps", 60))
                 settled()
@@ -1090,6 +1100,11 @@ class QmlTests(unittest.TestCase):
                 self.assertNotEqual(updated["revision"], rev)
                 self.assertEqual(store.recipe(app["id"])["recipe"]["graphics"], "builtin")
                 self.assertFalse(self.host.saveWineRecipe(app["id"], rev, "default", "default", "default", 0))
+                self.assertFalse(self.host.appDiagnostic["experience"]["runs"][0]["current_plan"])
+                with patch("apps.compat.experience.os.geteuid", return_value=1000):
+                    self.assertTrue(self.host.clearAppHistory(app["id"]))
+                    settled()
+                    self.assertEqual(self.host.appDiagnostic["experience"]["runs"], [])
                 QTest.keyClick(self.window, Qt.Key.Key_Escape)
                 QTest.qWait(100)
                 spawn.assert_not_called()
