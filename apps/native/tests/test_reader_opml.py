@@ -105,6 +105,43 @@ class OpmlTests(unittest.TestCase):
         self.assertEqual(path.read_bytes(), b'replacement')
         self.assertFalse(list(self.root.glob('.mallow-opml-*')))
 
+    def test_export_never_unlinks_replacement_staging_name(self):
+        path = self.root / 'feeds.opml'
+        data = b'<opml><body/></opml>'
+        for phase in ('before-link', 'after-link'):
+            with self.subTest(phase=phase), tempfile.TemporaryDirectory(dir=self.root) as tmp:
+                root = Path(tmp)
+                path = root / 'feeds.opml'
+                sync, link = os.fsync, os.link
+                replaced = []
+
+                def replace_staging():
+                    staging = next(root.glob('.mallow-opml-*'))
+                    staging.rename(root / 'retired')
+                    staging.write_bytes(b'keep foreign file')
+                    replaced.append(staging)
+
+                def after_sync(fd):
+                    if phase == 'before-link' and stat.S_ISREG(os.fstat(fd).st_mode):
+                        replace_staging()
+                    sync(fd)
+
+                def after_link(*args, **kwargs):
+                    link(*args, **kwargs)
+                    if phase == 'after-link':
+                        replace_staging()
+
+                with patch('os.fsync', side_effect=after_sync), patch('os.link', side_effect=after_link):
+                    if phase == 'before-link':
+                        with self.assertRaises(OSError):
+                            save_opml(path, data)
+                        self.assertFalse(path.exists())
+                    else:
+                        self.assertFalse(save_opml(path, data))
+                        self.assertEqual(path.read_bytes(), data)
+                self.assertEqual(len(replaced), 1)
+                self.assertEqual(replaced[0].read_bytes(), b'keep foreign file')
+
     def test_export_rejects_symlink_parent(self):
         alias = self.root / 'alias'
         target = self.root / 'target'

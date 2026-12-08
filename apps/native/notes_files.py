@@ -38,7 +38,7 @@ def publish_new_file(path, *, nofollow_parent=False, expected_directory=None, re
             pass
         else:
             raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), path)
-        if prefix not in (".mallow-notes-", ".mallow-zip-"):
+        if prefix not in (".mallow-notes-", ".mallow-zip-", ".mallow-opml-"):
             raise ValueError("invalid staging prefix")
         temporary = prefix + uuid.uuid4().hex
         mode = os.O_RDWR if readable else os.O_WRONLY
