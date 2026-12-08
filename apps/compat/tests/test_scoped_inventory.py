@@ -127,7 +127,10 @@ class ScopedInventoryTests(unittest.TestCase):
             self.assertEqual(self.query('bottles', 'Work')['status'], 'scope-changed')
         def changed_tool(argv):
             result = original(argv)
+            before = self.binary.stat()
             self.binary.write_text('changed')
+            # A same-size write may share a timestamp tick with fixture setup.
+            os.utime(self.binary, ns=(before.st_atime_ns, before.st_mtime_ns - 1_000_000_000))
             return result
         with patch.object(self, 'runner', side_effect=changed_tool):
             self.assertEqual(self.query('bottles')['status'], 'command-changed')
