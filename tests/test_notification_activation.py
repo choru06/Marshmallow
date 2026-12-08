@@ -91,6 +91,24 @@ class ActivationTests(unittest.TestCase):
                         self.desktop.prepare_or_open(self.bus, prepare_only=prepare)
                     self.invoke.assert_not_called()
 
+    def test_open_existing_does_not_fall_back_after_dispatch(self):
+        self.dbus.SessionBus.return_value = self.bus
+        self.evaluate.return_value = "1"
+        self.invoke.side_effect = [BusError(), None]
+        with patch.object(self.history, "open_accessible") as fallback:
+            self.assertEqual(self.history.open_existing(), 1)
+        fallback.assert_not_called()
+        self.invoke.assert_called_once()
+
+    def test_open_existing_can_fall_back_after_discovery_failure(self):
+        self.dbus.SessionBus.return_value = self.bus
+        self.evaluate.return_value = "1"
+        self.names.side_effect = BusError()
+        with patch.object(self.history, "open_accessible", return_value=0) as fallback:
+            self.assertEqual(self.history.open_existing(), 0)
+        fallback.assert_called_once_with(self.bus, ":1.10")
+        self.invoke.assert_not_called()
+
     def test_accessibility_never_replays_failed_press(self):
         atspi = SimpleNamespace(Role=SimpleNamespace(BUTTON=1))
         app = Mock()
