@@ -1080,3 +1080,26 @@ test("window output batch snapshots live screen geometry once and preserves expl
         [{...explicit[0]},{id:"unknown",output:""}]);
     assert.equal(reads,0);
 });
+
+test("Hyprland snapshot accepts only the daemon's canonical nonzero 64-bit window address", () => {
+    for (const id of ["0x1","0xabc","0xffffffffffffffff"]) {
+        assert.equal(decode({...base,windows:[{...row,id}]}).windows[0].id,id);
+    }
+    for (const id of ["0x0","0x000","0x00abc","0xABC","0x10000000000000000","0x","abc"]) {
+        assert.equal(decode({...base,windows:[{...row,id}]}),null,id);
+    }
+    assert.equal(decode({...base,windows:[row,{...row,id:"0xABC",active:false}]}),null);
+});
+
+test("power profile observations and action replies require unique supported profiles", () => {
+    const record = {version:1,kind:"device",service:"power-profiles",ok:true,
+        value:{powerProfile:"balanced",powerProfiles:["balanced","power-saver"],profileControl:true}};
+    assert.notEqual(context.decodeDevice(record),null);
+    for (const profiles of [["balanced","balanced"],["power-saver","balanced","power-saver"]]) {
+        const malformed = {...record,value:{...record.value,powerProfiles:profiles}};
+        assert.equal(context.decodeDevice(malformed),null);
+        assert.equal(context.radioResult({...malformed,kind:"device-action"},"power-profile","balanced"),null);
+        const records = {"power-profiles":record.value};
+        assert.equal(context.updateDeviceRecords(records,malformed)["power-profiles"],null);
+    }
+});
