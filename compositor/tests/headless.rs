@@ -24,6 +24,7 @@ use wayland_client::{
         wl_compositor::WlCompositor,
         wl_keyboard::{self, WlKeyboard},
         wl_output::WlOutput,
+        wl_pointer::{self, WlPointer},
         wl_registry::{self, WlRegistry},
         wl_seat::{self, WlSeat},
         wl_shm::{self, WlShm},
@@ -200,6 +201,7 @@ struct Client {
     lock_manager: Option<ExtSessionLockManagerV1>,
     output: Option<WlOutput>,
     output_mode: Option<(i32, i32)>,
+    output_refresh: Option<i32>,
     toplevel_list: Option<ExtForeignToplevelListV1>,
     workspace_manager: Option<workspace_manager::ExtWorkspaceManagerV1>,
     workspace_handles: std::collections::BTreeMap<u32, workspace_handle::ExtWorkspaceHandleV1>,
@@ -213,6 +215,7 @@ struct Client {
     membership_can_move: bool,
 
     keyboard_focus: Option<WlSurface>,
+    pointer_focus: Option<WlSurface>,
     keyboard_enters: Vec<WlSurface>,
     keyboard_keys: Vec<u32>,
     close_requests: Vec<XdgToplevel>,
@@ -326,6 +329,16 @@ impl Dispatch<WlKeyboard, ()> for Client {
             }
             wl_keyboard::Event::Leave { .. } => state.keyboard_focus = None,
             wl_keyboard::Event::Key { key, .. } => state.keyboard_keys.push(key),
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<WlPointer, ()> for Client {
+    fn event(state: &mut Self, _: &WlPointer, event: wl_pointer::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        match event {
+            wl_pointer::Event::Enter { surface, .. } => state.pointer_focus = Some(surface),
+            wl_pointer::Event::Leave { .. } => state.pointer_focus = None,
             _ => {}
         }
     }
@@ -1384,4 +1397,11 @@ fn read_png(path: &Path) -> Png {
 fn compositor_exits_after_requested_time() {
     let compositor = Compositor::start(&["--exit-after", "0.5"]);
     compositor.wait();
+}
+
+#[test]
+fn headless_output_advertises_requested_refresh() {
+    let compositor = Compositor::start(&["--refresh-mhz", "59940"]);
+    let (_connection, mut queue, mut client) = compositor.connect();
+    wait_until(&mut queue, &mut client, "output mode", |c| c.output_refresh == Some(59_940));
 }
