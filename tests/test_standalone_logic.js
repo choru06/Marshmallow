@@ -1165,3 +1165,51 @@ test("clipboard session policy preserves legacy sessions and rejects observed lo
     for (const patch of [{lockedHint:true},{active:false},{preparingForSleep:true},{lockedHint:undefined}])
         assert.equal(allowed(true,{...ready,...patch},true,"unlocked",""),false);
 });
+
+test("saved Wi-Fi name search preserves exact profile rows and order", () => {
+    const rows=[{name:"Home",active:true},{name:"Cafe 5G",active:false},{name:"Ｃａｆｅ 2G",active:false},{name:"한글 작업실",active:false}];
+    assert.deepEqual(Array.from(context.savedWifiFilter(rows," ＣＡＦＥ ")),[rows[1],rows[2]]);
+    assert.equal(context.savedWifiFilter(rows,"cafe")[0],rows[1]);
+    assert.deepEqual(Array.from(context.savedWifiFilter(rows,"작업실")),[rows[3]]);
+    assert.deepEqual(Array.from(context.savedWifiFilter(rows," ")),rows);
+    assert.deepEqual(Array.from(context.savedWifiFilter(rows,"missing")),[]);
+    assert.deepEqual(Array.from(context.savedWifiFilter(undefined,"")),[]);
+    assert.deepEqual(Array.from(context.savedWifiFilter([null,{},...rows],"")),rows);
+});
+test("saved Wi-Fi actions require an exact still-visible profile and unchanged connection status", () => {
+    const a={name:"Cafe",active:false}, b={name:"Ｃａｆｅ",active:false}, c={name:"Home",active:true,disconnectId:"id@1"};
+    const rows=[a,b,c], visible=context.savedWifiFilter(rows,"cafe");
+    assert.equal(context.savedWifiTarget(visible,a),a);
+    assert.equal(context.savedWifiTarget(visible,b),b);
+    assert.equal(context.savedWifiTarget(visible,c),null);
+    assert.equal(context.savedWifiTarget([b],a),null,"normalized match is not an action identity");
+    assert.equal(context.savedWifiTarget([{...a,active:true}],a),null);
+    assert.equal(context.savedWifiTarget([{...c,disconnectId:"id@2"}],c),null);
+    assert.equal(context.savedWifiTarget([a,{...a}],a),null);
+    assert.equal(context.savedWifiTarget(rows,null),null);
+    assert.equal(context.savedWifiTarget(rows,{name:"Cafe"}),null);
+    assert.equal(context.savedWifiTarget([null,a],a),a);
+});
+
+test("paired Bluetooth name and address search composes with observed state without rewriting records", () => {
+    const a={address:"00:11:22:33:44:55",name:"ＵＳＢ Headset",connected:false};
+    const b={address:"00:11:22:33:44:66",name:"USB Headset",connected:true};
+    const c={address:"00:11:22:33:44:77",name:"한글 키보드",connected:true};
+    const d={address:"00:11:22:33:44:88",name:"",connected:false};
+    const rows=[a,b,c,d];
+    assert.deepEqual(Array.from(context.btPairedRows(rows,"","  headset ＵＳＢ "),r=>r.address),[b.address,a.address]);
+    assert.deepEqual(Array.from(context.btPairedRows(rows,"disconnected","headset"),r=>r.address),[a.address]);
+    assert.deepEqual(Array.from(context.btPairedRows(rows,"connected","headset 44:66"),r=>r.address),[b.address]);
+    assert.deepEqual(Array.from(context.btPairedRows(rows,"","001122334488"),r=>r.address),[d.address]);
+    assert.deepEqual(Array.from(context.btPairedRows(rows,"","한글 키보드".normalize("NFD")),r=>r.address),[c.address]);
+    assert.equal(context.btPairedRows(rows,"","[Headset]").length,0);
+    assert.equal(context.btPairedRows(rows,"","absent").length,0);
+    assert.equal(context.btPairedRows(rows,"","headset")[0],b);
+    assert.deepEqual(Array.from(context.btPairedRows(rows,"","  "),r=>r.address),[b.address,c.address,a.address,d.address]);
+    assert.equal(context.btPairedRows(rows,"","headset"+"x".repeat(120)).length,0);
+    assert.equal(context.btPairedRows(rows,"",{}).length,0);
+    assert.equal(context.btPairedRows(rows.concat({...a}),"","headset").length,0);
+    assert.equal(context.btPairedRows(rows,"invalid","headset").length,0);
+    assert.equal(context.btPairedTarget(rows,b),b);
+    assert.equal(rows[0],a);
+});

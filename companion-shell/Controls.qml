@@ -141,6 +141,15 @@ Item {
         wifiConnectDeadline.restart();
         stateModel.runAction("wifi-connect", name);
     }
+    function connectSavedWifi(candidate) {
+        if (!radioDrawer.expanded || !radioDrawer.isWifi || !radioDrawer.radioOn
+                || savedWifiNameFilter.inputMethodComposing || wifiConnecting !== "" || nearbyJoining !== ""
+                || stateModel.deviceState?.mutationBusy === true || stateModel.deviceState?.stale === true) return false;
+        const target = Standalone.savedWifiTarget(radioDrawer.shownSavedWifiRows, candidate);
+        if (!target || target.active) return false;
+        connectWifi(target.name);
+        return true;
+    }
     function finishWifiConnect() { wifiConnecting = ""; wifiConnectDeadline.stop(); }
     // bridge.py gives nmcli 20 s; a reply always arrives before this.
     Timer { id: wifiConnectDeadline; interval: 25000; onTriggered: controls.wifiConnecting = "" }
@@ -376,6 +385,10 @@ Item {
     function endBtSession() {
         radioDrawer.btNearbyOpen = false;
         radioDrawer.btStateFilter = "";
+        if (btNameFilter) {
+            if (btNameFilter.inputMethodComposing) Qt.inputMethod.reset();
+            btNameFilter.clear();
+        }
         btForgetAddress = "";
         btPairingNotice = "";
         if (!btPairingAvailable || stateModel.btPairingOwned !== true || !btPairing) return;
@@ -2118,6 +2131,11 @@ Item {
                 readonly property bool loadFailed: radioOn && !entries && !!controls.stateModel.actionMessage
                 readonly property string module: isWifi ? "kcm_networkmanagement" : "kcm_bluetooth"
                 readonly property bool moduleReady: controls.modules.includes(module)
+                readonly property var savedWifiRows: Standalone.savedWifiFilter(isWifi ? entries : [], "")
+                readonly property var shownSavedWifiRows: Standalone.savedWifiFilter(savedWifiRows, savedWifiNameFilter.text)
+                function resetSavedWifiFilter() {
+                    if (savedWifiNameFilter) savedWifiNameFilter.clear();
+                }
                 property bool nearbyOpen: false
                 property int nearbyGeneration: 0
                 property var nearbyRows: []
@@ -2143,7 +2161,8 @@ Item {
                 }
                 property bool btNearbyOpen: false
                 property string btStateFilter: ""
-                readonly property var shownBtRows: Standalone.btPairedRows(controls.btPaired, btStateFilter)
+                readonly property bool btSearchActive: btNameFilter.text.trim() !== ""
+                readonly property var shownBtRows: Standalone.btPairedRows(controls.btPaired, btStateFilter, btNameFilter.text)
                 readonly property var btStateChoices: [
                     {id:"",label: controls.btFresh && controls.btSummary ? qsTr("모든 기기 · %1개").arg(controls.btSummary.total) : qsTr("모든 기기")},
                     {id:"connected",label: controls.btFresh && controls.btSummary ? qsTr("연결됨 · %1개").arg(controls.btSummary.connected) : qsTr("연결됨")},
@@ -2154,10 +2173,13 @@ Item {
                 property bool rowsBuilt: false
                 onExpandedChanged: {
                     if (expanded) rowsBuilt = true;
-                    else { clearNearby(); controls.endBtSession(); }
+                    else { resetSavedWifiFilter(); clearNearby(); controls.endBtSession(); }
                 }
-                onIsWifiChanged: if (!isWifi) clearNearby(); else controls.endBtSession()
-                onRadioOnChanged: if (!radioOn) { clearNearby(); if (!isWifi) controls.endBtSession(); }
+                onIsWifiChanged: {
+                    resetSavedWifiFilter();
+                    if (!isWifi) clearNearby(); else controls.endBtSession();
+                }
+                onRadioOnChanged: if (!radioOn) { resetSavedWifiFilter(); clearNearby(); if (!isWifi) controls.endBtSession(); }
 
                 Group {
                     theme: controls.theme
@@ -2212,6 +2234,25 @@ Item {
                         label: discovering ? "새 블루투스 기기 찾기 멈추기" : "새 블루투스 기기 찾기"
                         onClicked: controls.toggleBtDiscovery()
                     }
+                    ToolField {
+                        id: btNameFilter
+                        objectName: "btPairedNameFilter"
+                        theme: controls.theme
+                        Layout.fillWidth: true
+                        Layout.leftMargin: 12
+                        Layout.rightMargin: 12
+                        visible: !radioDrawer.isWifi && radioDrawer.radioOn && !!controls.btSummary
+                            && (controls.btSummary.total > 1 || text.length > 0)
+                        enabled: controls.btRowsEditable
+                        label: qsTr("페어링된 블루투스 기기 이름 또는 주소 검색")
+                        placeholderText: qsTr("기기 이름·주소 검색")
+                        maximumLength: 120
+                        Keys.onEscapePressed: event => {
+                            if (inputMethodComposing || !text.length) { event.accepted = false; return; }
+                            clear();
+                            event.accepted = true;
+                        }
+                    }
                     ToolChoice {
                         id: btStateChoice
                         objectName: "btPairedStateFilter"
@@ -2221,7 +2262,7 @@ Item {
                         Layout.rightMargin: 12
                         visible: !radioDrawer.isWifi && radioDrawer.radioOn && !!controls.btSummary
                             && (controls.btSummary.total > 1 || radioDrawer.btStateFilter !== "")
-                        enabled: controls.btRowsEditable
+                        enabled: controls.btRowsEditable && !btNameFilter.inputMethodComposing
                         label: qsTr("페어링된 블루투스 기기 연결 상태")
                         model: radioDrawer.btStateChoices
                         currentIndex: radioDrawer.btStateChoices.findIndex(option => option.id === radioDrawer.btStateFilter)
@@ -2237,9 +2278,36 @@ Item {
                         theme: controls.theme
                         Layout.leftMargin: 12
                         Layout.rightMargin: 12
-                        visible: !radioDrawer.isWifi && radioDrawer.radioOn && radioDrawer.btStateFilter !== ""
+                        visible: !radioDrawer.isWifi && radioDrawer.radioOn
+                            && (radioDrawer.btStateFilter !== "" || radioDrawer.btSearchActive)
                             && !!controls.btSummary && radioDrawer.shownBtRows.length === 0 && controls.btFresh
-                        text: qsTr("이 상태의 기기가 없습니다. 다른 조건을 선택하세요.")
+                        text: radioDrawer.btSearchActive ? qsTr("검색 조건에 맞는 기기가 없습니다. 검색어 또는 상태를 바꾸세요.")
+                            : qsTr("이 상태의 기기가 없습니다. 다른 조건을 선택하세요.")
+                    }
+                    ToolLabel {
+                        objectName: "btPairedSearchCount"
+                        theme: controls.theme
+                        Layout.leftMargin: 12
+                        Layout.rightMargin: 12
+                        visible: !radioDrawer.isWifi && radioDrawer.radioOn && radioDrawer.btSearchActive
+                            && controls.btFresh && !!controls.btSummary && radioDrawer.shownBtRows.length > 0
+                        text: visible ? qsTr("검색 결과 %1개 / %2개").arg(radioDrawer.shownBtRows.length).arg(controls.btSummary.total) : ""
+                        Accessible.role: Accessible.AlertMessage
+                    }
+                    TouchButton {
+                        objectName: "btPairedSearchClear"
+                        theme: controls.theme
+                        Layout.fillWidth: true
+                        Layout.leftMargin: 12
+                        Layout.rightMargin: 12
+                        visible: !radioDrawer.isWifi && radioDrawer.radioOn && btNameFilter.visible && btNameFilter.text.length > 0
+                        enabled: controls.btRowsEditable
+                        text: qsTr("검색어 지우기")
+                        onClicked: {
+                            if (btNameFilter.inputMethodComposing) Qt.inputMethod.reset();
+                            btNameFilter.forceActiveFocus(Qt.TabFocusReason);
+                            btNameFilter.clear();
+                        }
                     }
                     ToolLabel {
                         objectName: "btPairedStale"
@@ -2248,6 +2316,49 @@ Item {
                         Layout.rightMargin: 12
                         visible: !radioDrawer.isWifi && radioDrawer.radioOn && !controls.btFresh
                         text: qsTr("기기 상태를 다시 확인하는 중입니다.")
+                    }
+                    ColumnLayout {
+                        objectName: "wifiSavedFilters"
+                        Layout.fillWidth: true
+                        Layout.leftMargin: 12
+                        Layout.rightMargin: 12
+                        visible: radioDrawer.isWifi && radioDrawer.radioOn && !!radioDrawer.entries
+                            && (radioDrawer.savedWifiRows.length > 1 || savedWifiNameFilter.text !== "")
+                        spacing: 6
+                        ToolField {
+                            id: savedWifiNameFilter
+                            objectName: "wifiSavedNameFilter"
+                            theme: controls.theme
+                            label: qsTr("저장된 Wi-Fi 이름 검색")
+                            placeholderText: qsTr("저장된 Wi-Fi 검색")
+                            maximumLength: 256
+                            onTextChanged: if (radioList) radioList.contentY = 0
+                            Keys.onEscapePressed: event => {
+                                if (inputMethodComposing || !text.length) { event.accepted = false; return; }
+                                clear();
+                                event.accepted = true;
+                            }
+                        }
+                        ToolLabel {
+                            objectName: "wifiSavedFilterCount"
+                            theme: controls.theme
+                            visible: savedWifiNameFilter.text.trim() !== ""
+                            text: radioDrawer.shownSavedWifiRows.length
+                                ? qsTr("저장된 Wi-Fi %1개 / %2개").arg(radioDrawer.shownSavedWifiRows.length).arg(radioDrawer.savedWifiRows.length)
+                                : qsTr("조건에 맞는 저장된 Wi-Fi가 없습니다.")
+                            Accessible.role: Accessible.AlertMessage
+                        }
+                        TouchButton {
+                            objectName: "wifiSavedFilterReset"
+                            theme: controls.theme
+                            Layout.fillWidth: true
+                            visible: savedWifiNameFilter.text.length > 0
+                            text: qsTr("저장된 Wi-Fi 검색 지우기")
+                            onClicked: {
+                                savedWifiNameFilter.forceActiveFocus(Qt.TabFocusReason);
+                                radioDrawer.resetSavedWifiFilter();
+                            }
+                        }
                     }
                     ColumnLayout {
                         objectName: "wifiNearbyFilters"
@@ -2372,7 +2483,7 @@ Item {
                             spacing: 0
                             Repeater {
                                 model: (radioDrawer.expanded || radioDrawer.rowsBuilt) && radioDrawer.radioOn
-                                    ? (radioDrawer.isWifi ? radioDrawer.entries || [] : radioDrawer.shownBtRows) : []
+                                    ? (radioDrawer.isWifi ? radioDrawer.shownSavedWifiRows : radioDrawer.shownBtRows) : []
                                 RowLayout {
                                     id: entryRow
                                     required property var modelData
@@ -2397,17 +2508,29 @@ Item {
                                         duplicateName ? modelData.address : ""].filter(Boolean).join(" · ")
                                     label: radioDrawer.isWifi ? text : (current ? qsTr("%1 연결 해제") : qsTr("%1 연결"))
                                         .arg(text) + (duplicateName ? " · " + modelData.address : "")
-                                    enabled: radioDrawer.isWifi || controls.btRowsEditable
+                                    enabled: radioDrawer.isWifi
+                                        ? !savedWifiNameFilter.inputMethodComposing
+                                            && controls.stateModel.deviceState?.mutationBusy !== true
+                                            && controls.stateModel.deviceState?.stale !== true
+                                        : controls.btRowsEditable
                                     property var pressedBtTarget: null
-                                    onPressed: if (!radioDrawer.isWifi) pressedBtTarget = modelData
-                                    onCanceled: pressedBtTarget = null
+                                    property var pressedWifiTarget: null
+                                    onPressed: {
+                                        if (radioDrawer.isWifi) pressedWifiTarget = modelData;
+                                        else pressedBtTarget = modelData;
+                                    }
+                                    onCanceled: { pressedBtTarget = null; pressedWifiTarget = null; }
                                     onClicked: {
                                         if (radioDrawer.isWifi) {
-                                            if (!current) controls.connectWifi(modelData.name);
+                                            const target = pressedWifiTarget || modelData;
+                                            pressedWifiTarget = null;
+                                            if (target.name === modelData.name) controls.connectSavedWifi(target);
                                         } else {
                                             const target = pressedBtTarget || modelData;
                                             pressedBtTarget = null;
-                                            if (radioDrawer.btStateFilter !== "") {
+                                            if (radioDrawer.btSearchActive) {
+                                                controls.focusControl("bluetoothSettings");
+                                            } else if (radioDrawer.btStateFilter !== "") {
                                                 btStateChoice.forceActiveFocus(Qt.TabFocusReason);
                                             }
                                             controls.changePairedBt(target);
@@ -2430,9 +2553,15 @@ Item {
                                     label: entryRow.modelData.name + " Wi-Fi 연결 해제"
                                     curve: Math.min(controls.cardRadius, 12)
                                     Layout.minimumWidth: implicitWidth
+                                    property string pressedDisconnectId: ""
+                                    onPressed: pressedDisconnectId = targetId
+                                    onCanceled: pressedDisconnectId = ""
                                     onClicked: {
-                                        if (!enabled || !radioDrawer.entries?.some(row => row.active === true
-                                                && row.disconnectId === targetId)) return;
+                                        const expectedId = pressedDisconnectId || targetId;
+                                        pressedDisconnectId = "";
+                                        if (!enabled || expectedId !== targetId || savedWifiNameFilter.inputMethodComposing
+                                                || !radioDrawer.shownSavedWifiRows.some(row => row.active === true
+                                                && row.disconnectId === expectedId)) return;
                                         // The active row can disappear as soon as the state is published.
                                         controls.focusControl("wifiSettings");
                                         controls.stateModel.runAction("wifi-disconnect", targetId);
