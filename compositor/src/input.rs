@@ -309,6 +309,11 @@ impl State {
             {
                 return FilterResult::Forward;
             }
+            if matches!(&binding.action, Action::NudgeFloating { .. } | Action::PresetFloating(_))
+                && state.keyboard_geometry_target(binding.action.clone()).is_none()
+            {
+                return FilterResult::Forward;
+            }
             if let Action::ArrangeWindows(layout) = &binding.action {
                 if state.batch_layout_plan(*layout).is_none() {
                     return FilterResult::Forward;
@@ -416,6 +421,7 @@ impl State {
             Action::SnapAssistAccept => self.accept_snap_assist(),
             Action::SnapAssistCancel => self.clear_snap_assist(),
             Action::PlaceFloating(anchor) => self.place_focused_floating(anchor),
+            action @ (Action::NudgeFloating { .. } | Action::PresetFloating(_)) => self.apply_keyboard_geometry(action),
             Action::ArrangeWindows(layout) => self.arrange_windows(layout),
             Action::RestoreArrangedWindows => self.restore_arranged_windows(),
             Action::RestoreFloating => {
