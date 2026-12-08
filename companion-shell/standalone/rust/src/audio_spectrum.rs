@@ -91,25 +91,32 @@ impl Spectrum {
 
 // Compare the actual three-decimal wire representation rather than using
 // another rounding rule. The shell already ignores identical frames and has
-// no frame-count/heartbeat contract. Preserve the first and every changed
-// record; a new worker starts with an empty publication history.
+// no frame-count contract. Preserve the first and every changed record.
+// Retain one liveness write per second of incoming PCM so a closed reader
+// cannot keep the analyzer running indefinitely during stable silence.
+const FRAME_KEEPALIVE: usize = 30;
+
 struct Frames {
     last: Vec<u8>,
     next: Vec<u8>,
+    skipped: usize,
 }
 
 impl Frames {
-    fn new() -> Self { Self { last: Vec::with_capacity(64), next: Vec::with_capacity(64) } }
+    fn new() -> Self { Self { last: Vec::with_capacity(64), next: Vec::with_capacity(64), skipped: 0 } }
 
     fn publish(&mut self, output: &mut impl Write, bars: [f32; BANDS]) -> io::Result<()> {
         self.next.clear();
         writeln!(self.next, "{{\"bars\":[{:.3},{:.3},{:.3},{:.3},{:.3},{:.3}]}}",
             bars[0], bars[1], bars[2], bars[3], bars[4], bars[5])?;
-        if self.next != self.last {
-            output.write_all(&self.next)?;
-            output.flush()?;
-            std::mem::swap(&mut self.last, &mut self.next);
+        if self.next == self.last && self.skipped < FRAME_KEEPALIVE - 1 {
+            self.skipped += 1;
+            return Ok(());
         }
+        output.write_all(&self.next)?;
+        output.flush()?;
+        std::mem::swap(&mut self.last, &mut self.next);
+        self.skipped = 0;
         Ok(())
     }
 }
@@ -340,7 +347,7 @@ mod tests {
     }
 
     #[test]
-    fn wire_suppresses_only_identical_quantized_frames() {
+    fn wire_suppresses_only_identical_quantized_frames_with_liveness_bound() {
         #[derive(Default)]
         struct Output { bytes: Vec<u8>, writes: usize, flushes: usize }
         impl Write for Output {
@@ -354,15 +361,17 @@ mod tests {
         let mut expected = Vec::new();
         let mut last = Vec::new();
         let mut count = 0;
+        let mut last_sent = 0;
         let mut analyzer = Spectrum::new();
         let mut inputs = varied_frames();
         inputs.extend(vec![[0; FRAME * 2]; 240]);
-        for pcm in &inputs {
+        for (index, pcm) in inputs.iter().enumerate() {
             let bars = analyzer.process(pcm);
             let baseline = format!("{{\"bars\":[{:.3},{:.3},{:.3},{:.3},{:.3},{:.3}]}}\n",
                 bars[0],bars[1],bars[2],bars[3],bars[4],bars[5]).into_bytes();
-            if baseline != last {
+            if baseline != last || index - last_sent >= FRAME_KEEPALIVE {
                 expected.extend_from_slice(&baseline); last = baseline; count += 1;
+                last_sent = index;
             }
             frames.publish(&mut output, bars).unwrap();
         }
@@ -373,8 +382,20 @@ mod tests {
         let mut silence = Output::default();
         let mut publisher = Frames::new();
         for _ in 0..300 { publisher.publish(&mut silence, [0.0; BANDS]).unwrap(); }
-        assert_eq!((silence.writes,silence.flushes), (1,1));
-        assert_eq!(silence.bytes,b"{\"bars\":[0.000,0.000,0.000,0.000,0.000,0.000]}\n");
+        assert_eq!((silence.writes,silence.flushes), (10,10));
+        assert_eq!(silence.bytes,b"{\"bars\":[0.000,0.000,0.000,0.000,0.000,0.000]}\n".repeat(10));
+
+        struct Closed;
+        impl Write for Closed {
+            fn write(&mut self, _: &[u8]) -> io::Result<usize> { Err(io::ErrorKind::BrokenPipe.into()) }
+            fn flush(&mut self) -> io::Result<()> { Ok(()) }
+        }
+        // Last write succeeded; the reader then vanished. The next liveness
+        // record detects the broken pipe even if the input stays silent.
+        let mut publisher = Frames::new();
+        publisher.publish(&mut io::sink(), [0.0; BANDS]).unwrap();
+        for _ in 0..FRAME_KEEPALIVE - 1 { publisher.publish(&mut Closed, [0.0; BANDS]).unwrap(); }
+        assert_eq!(publisher.publish(&mut Closed, [0.0; BANDS]).unwrap_err().kind(),io::ErrorKind::BrokenPipe);
     }
 
     #[test]
