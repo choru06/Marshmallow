@@ -7,6 +7,7 @@ import os
 from datetime import datetime
 from pathlib import Path
 import re
+import stat
 
 ROOT = Path(__file__).resolve().parents[2]
 FLAVOURS = ("Strawberry", "Cream", "Lavender", "Mint")
@@ -198,15 +199,43 @@ def shell_settings_path():
     return (xdg if xdg.is_absolute() else Path.home() / ".config") / "marshmallow-touch.json"
 
 
+SHELL_SETTINGS_LIMIT = 1024 * 1024
+
+
+def _settings_stamp(info):
+    return (info.st_dev, info.st_ino, info.st_mode, info.st_size,
+            info.st_mtime_ns, info.st_ctime_ns)
+
+
+def _read_shell_settings(path):
+    # Preserve regular-file symlinks, but pin the resolved object before
+    # opening it for I/O. A FIFO must never block the GUI thread at open().
+    pinned = os.open(path, os.O_PATH | os.O_CLOEXEC)
+    try:
+        info = os.fstat(pinned)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > SHELL_SETTINGS_LIMIT:
+            raise ValueError("invalid settings file")
+        stamp = _settings_stamp(info)
+        fd = os.open(f'/proc/self/fd/{pinned}', os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+        with os.fdopen(fd, "rb") as source:
+            if _settings_stamp(os.fstat(source.fileno())) != stamp:
+                raise ValueError("settings changed before read")
+            raw = source.read(SHELL_SETTINGS_LIMIT + 1)
+            if (len(raw) > SHELL_SETTINGS_LIMIT
+                    or _settings_stamp(os.fstat(source.fileno())) != stamp
+                    or _settings_stamp(path.stat()) != stamp):
+                raise ValueError("settings changed during read")
+        return raw
+    finally:
+        os.close(pinned)
+
+
 def shell_preferences(path=None, *, hour=None, system_dark=False, strict=False):
     """Strict reads distinguish failed reads from valid default settings."""
     path = shell_settings_path() if path is None else Path(path)
     invalid = None if strict else {}
     try:
-        with Path(path).open("rb") as source:
-            raw = source.read(1024 * 1024 + 1)
-        if len(raw) > 1024 * 1024:
-            return invalid
+        raw = _read_shell_settings(path)
         def invalid_constant(value):
             raise ValueError(value)
         data = json.loads(raw, parse_constant=invalid_constant)

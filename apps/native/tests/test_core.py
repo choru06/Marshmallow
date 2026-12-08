@@ -179,6 +179,100 @@ def reference_luminance(color):
     return sum(x * w for x, w in zip(linear, (0.2126, 0.7152, 0.0722)))
 
 
+class ShellPreferenceReadTests(unittest.TestCase):
+    def setUp(self):
+        import os
+        self.os = os
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.path = self.root / 'settings.json'
+        self.path.write_text('{"schemaVersion":5,"flavour":"Mint"}')
+
+    def test_fifo_settings_never_block_native_app(self):
+        import subprocess
+        import sys
+        self.path.unlink()
+        self.os.mkfifo(self.path)
+        # A real FIFO with no writer. Isolate the old blocking read so a
+        # regression fails rather than hanging the entire test suite.
+        code = ('import sys; from apps.native.core import shell_preferences; '
+                'assert shell_preferences(sys.argv[1], strict=True) is None; '
+                'assert shell_preferences(sys.argv[1]) == {}')
+        subprocess.run([sys.executable, '-B', '-c', code, str(self.path)],
+                       cwd=Path(__file__).resolve().parents[3], check=True, timeout=2)
+
+    def test_regular_symlink_still_follows_theme(self):
+        link = self.root / 'linked.json'
+        link.symlink_to(self.path)
+        self.assertEqual(shell_preferences(link, strict=True), shell_preferences(self.path, strict=True))
+        self.assertEqual(shell_preferences(link)['flavour'], 'Mint')
+        self.path.unlink()
+        self.assertIsNone(shell_preferences(link, strict=True))
+
+    def test_changed_read_is_rejected_without_parsing(self):
+        from contextlib import contextmanager
+        from unittest.mock import Mock, patch
+        from apps.native import core
+        path_open, fdopen = Path.open, self.os.fdopen
+        original = self.path.read_bytes()
+
+        @contextmanager
+        def changing(stream):
+            with stream as source:
+                def read(size):
+                    raw = source.read(size)
+                    # The old bytes are valid JSON but no longer current.
+                    # Change size as well as contents, without relying on mtime resolution.
+                    with path_open(self.path, 'wb') as writer:
+                        writer.write(original.replace(b'Mint', b'Lavender'))
+                    return raw
+                wrapper = Mock(wraps=source)
+                wrapper.read.side_effect = read
+                yield wrapper
+
+        with patch.object(Path, 'open', lambda path, *a, **kw: changing(path_open(path, *a, **kw))), \
+                patch.object(self.os, 'fdopen', lambda fd, *a, **kw: changing(fdopen(fd, *a, **kw))), \
+                patch.object(core.json, 'loads', wraps=json.loads) as parse:
+            self.assertIsNone(shell_preferences(self.path, strict=True))
+            parse.assert_not_called()
+        self.assertEqual(shell_preferences(self.path, strict=True)['flavour'], 'Lavender')
+
+    def test_oversized_file_never_opened_for_reading(self):
+        from unittest.mock import patch
+        with self.path.open('wb') as stream:
+            stream.truncate(1024 * 1024 + 1)
+        with patch.object(Path, 'open', side_effect=AssertionError('content opened')), \
+                patch.object(self.os, 'fdopen', side_effect=AssertionError('content opened')):
+            self.assertIsNone(shell_preferences(self.path, strict=True))
+
+    def test_repointed_symlink_is_rejected_then_reloads(self):
+        from contextlib import contextmanager
+        from unittest.mock import Mock, patch
+        other = self.root / 'other.json'
+        other.write_text('{"schemaVersion":5,"flavour":"Cream"}')
+        link = self.root / 'linked.json'
+        link.symlink_to(self.path)
+        path_open, fdopen = Path.open, self.os.fdopen
+
+        @contextmanager
+        def changing(stream):
+            with stream as source:
+                def read(size):
+                    raw = source.read(size)
+                    link.unlink()
+                    link.symlink_to(other)
+                    return raw
+                wrapper = Mock(wraps=source)
+                wrapper.read.side_effect = read
+                yield wrapper
+
+        with patch.object(Path, 'open', lambda path, *a, **kw: changing(path_open(path, *a, **kw))), \
+                patch.object(self.os, 'fdopen', lambda fd, *a, **kw: changing(fdopen(fd, *a, **kw))):
+            self.assertIsNone(shell_preferences(link, strict=True))
+        self.assertEqual(shell_preferences(link, strict=True)['flavour'], 'Cream')
+
+
 class ThemeTests(unittest.TestCase):
     def test_luminance_matches_direct_formula_exactly(self):
         import random
