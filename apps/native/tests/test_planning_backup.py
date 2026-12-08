@@ -70,7 +70,7 @@ class PlanningBackupTests(unittest.TestCase):
                          (task, 2, 1, 2))
         self.assertEqual(backup.restore_backup('tasks', target, self.path), dict(added=0, skipped=2))
 
-    def test_late_checksum_failure_rolls_back_even_after_insert(self):
+    def test_late_checksum_failure_leaves_destination_unchanged(self):
         source = self.store('tasks', 'source')
         source.quick_add('A')
         source.quick_add('B')
@@ -160,6 +160,61 @@ class PlanningBackupTests(unittest.TestCase):
         with self.assertRaises(backup.PlanningCancelled):
             backup.export_backup('tasks', source, other, cancel=cancel)
         self.assertFalse(other.exists())
+
+    def test_restore_validation_does_not_reserve_writer_and_merge_sees_new_rows(self):
+        for kind in ('calendar', 'tasks'):
+            with self.subTest(kind=kind):
+                source = self.store(kind, kind + '-source')
+                target = self.store(kind, kind + '-target')
+                path = self.root / (kind + '.jsonl')
+                if kind == 'calendar':
+                    source.save('', 0, '2026-12-08', 'event', True, '', '', '')
+                else:
+                    source.quick_add('task')
+                backup.export_backup(kind, source, path)
+                other = backup.STORES[kind](self.root / (kind + '-target') / 'private/store.sqlite3')
+                self.addCleanup(other.close)
+                original = backup._validate
+                def interleave(which, row):
+                    values = original(which, row)
+                    # Another connection can commit the same ID during
+                    # validation; the subsequent merge must keep that row.
+                    self.assertFalse(target.db.in_transaction)
+                    with other.transaction():
+                        sql = 'INSERT INTO ' + backup.TABLES[kind] + ' VALUES (' + ','.join('?' for _ in values) + ')'
+                        other.db.execute(sql, values)
+                    return values
+                with patch.object(backup, '_validate', side_effect=interleave):
+                    result = backup.restore_backup(kind, target, path)
+                self.assertEqual(result, dict(added=0, skipped=1))
+                self.assertEqual(self.records(kind, target), self.records(kind, source))
+
+    def test_preview_mismatch_does_not_start_write_transaction(self):
+        source = self.store('tasks', 'source')
+        source.quick_add('A')
+        backup.export_backup('tasks', source, self.path)
+        target = self.store('tasks', 'target')
+        with patch.object(target, 'transaction', side_effect=AssertionError('unexpected write transaction')):
+            with self.assertRaisesRegex(ValueError, 'preview-changed'):
+                backup.restore_backup('tasks', target, self.path, expected={})
+        self.assertEqual(self.records('tasks', target), [])
+
+    def test_source_changed_during_insert_still_rolls_back(self):
+        source = self.store('tasks', 'source')
+        source.quick_add('A')
+        backup.export_backup('tasks', source, self.path)
+        target = self.store('tasks', 'target')
+        def mutate(sql):
+            if sql.startswith('INSERT'):
+                self.path.write_bytes(b'changed')
+        target.db.set_trace_callback(mutate)
+        try:
+            with self.assertRaisesRegex(ValueError, 'source-changed'):
+                backup.restore_backup('tasks', target, self.path)
+        finally:
+            target.db.set_trace_callback(None)
+        self.assertEqual(self.records('tasks', target), [])
+        self.assertFalse(target.db.in_transaction)
 
     def test_source_replacement_during_restore_rolls_back(self):
         source = self.store('tasks', 'source')
