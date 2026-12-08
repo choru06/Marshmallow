@@ -181,6 +181,26 @@ class RecordingTests(unittest.TestCase):
                                 lambda: True, progress=progress)
         self.assertEqual([c.args[0] for c in progress.call_args_list], ['recording', 'stopping'])
 
+    def test_recording_reports_the_actual_stop_reason(self):
+        for stopped, size, clock, expected in (
+                (True, record.STOP_AT_BYTES, [0], 'manual'),
+                (False, 100, [0, record.MAX_SECONDS], 'time-limit'),
+                (False, record.STOP_AT_BYTES, [0, 1], 'size-limit')):
+            with self.subTest(reason=expected):
+                proc = Mock()
+                proc.poll.return_value = None
+                proc.wait.return_value = 0
+                progress = Mock()
+                with patch.object(record.subprocess, 'Popen', return_value=proc), \
+                        patch.object(record, 'verify_video') as verify, \
+                        patch.object(record.time, 'monotonic', side_effect=clock), \
+                        patch.object(record.os, 'fstat', return_value=Mock(st_size=size)):
+                    record.encode_video('gst', 'probe', 42, 5, 7, lambda: stopped,
+                                        lambda: True, progress=progress)
+                self.assertEqual([c.args[0] for c in progress.call_args_list], ['recording', 'stopping'])
+                self.assertEqual(progress.call_args.kwargs, {'reason': expected})
+                verify.assert_called_once_with('probe', 7)
+
     def test_recording_never_publishes_when_owner_disappears(self):
         with tempfile.TemporaryDirectory() as root:
             folder = Path(root) / 'Recordings'

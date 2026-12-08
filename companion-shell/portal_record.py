@@ -105,7 +105,7 @@ def verify_video(probe, fd):
         raise ValueError('No video packet')
 
 
-def encode_video(executable, probe, node, remote_fd, output_fd, stopped, alive, *, progress=lambda phase: None):
+def encode_video(executable, probe, node, remote_fd, output_fd, stopped, alive, *, progress=lambda phase, **value: None):
     process = subprocess.Popen(pipeline(executable, node, remote_fd, output_fd),
                                pass_fds=(remote_fd, output_fd), start_new_session=True,
                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
@@ -120,10 +120,17 @@ def encode_video(executable, probe, node, remote_fd, output_fd, stopped, alive, 
             if not reported and size > 4:
                 progress('recording')
                 reported = True
-            if stopped() or time.monotonic() >= end or size >= STOP_AT_BYTES:
-                break
-            time.sleep(0.2)
-        progress('stopping')
+            if stopped():
+                reason = 'manual'
+            elif time.monotonic() >= end:
+                reason = 'time-limit'
+            elif size >= STOP_AT_BYTES:
+                reason = 'size-limit'
+            else:
+                time.sleep(0.2)
+                continue
+            break
+        progress('stopping', reason=reason)
         process.send_signal(signal.SIGINT)  # gst-launch -e finalizes the muxer.
         if process.wait(timeout=10) != 0 or not alive():
             raise ValueError('Recording did not finalize')
@@ -239,7 +246,7 @@ def recording_folder():
     return (base / 'Recordings').resolve()
 
 
-def record_session(connection, Gio, GLib, executable, probe, stopped, *, progress=lambda phase: None, parent_alive=lambda: True):
+def record_session(connection, Gio, GLib, executable, probe, stopped, *, progress=lambda phase, **value: None, parent_alive=lambda: True):
     identity = probe_interface(connection, Gio, GLib, SCREENCAST, 1)
     owner, sender = identity
     call = dbus_call(connection, Gio, GLib)
@@ -331,7 +338,10 @@ def main():
             messages = {'selecting': '녹화할 화면을 선택하세요. 소리는 녹음하지 않습니다.',
                         'connecting': '녹화 세션 연결 중 · Ctrl+C로 중지 및 저장',
                         'recording': '녹화 중', 'stopping': '녹화 저장 중', 'cancelled': '녹화를 취소했습니다.'}
-            print(value.get('message', messages.get(phase, '')), file=sys.stderr, flush=True)
+            limits = {'time-limit': '30분 녹화 제한에 도달하여 저장 중',
+                      'size-limit': '녹화 용량 제한에 도달하여 저장 중'}
+            message = limits.get(value.get('reason'), messages.get(phase, '')) if phase == 'stopping' else messages.get(phase, '')
+            print(value.get('message', message), file=sys.stderr, flush=True)
 
     executable, probe = shutil.which('gst-launch-1.0'), shutil.which('ffprobe')
     if not executable or not probe:
