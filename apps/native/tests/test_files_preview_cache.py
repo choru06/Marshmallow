@@ -121,3 +121,52 @@ class CacheTests(unittest.TestCase):
         os.mkfifo(path)
         with self.assertRaises(ValueError):
             read_preview(str(path), file_identity(path.lstat()))
+
+    def test_channels_share_budget_and_evict_oldest_derivative(self):
+        path = self.file('texture.png')
+        self.cache = PreviewCache(max_bytes=80)
+        source = self.load(path)['source']
+        derive = Mock(side_effect=lambda source, mode: 'data:image/png;base64,' + mode * 4)
+        for mode in ('r', 'g', 'r', 'b', 'r'):
+            self.cache.load_channel(*path, source, mode, derive)
+        self.assertEqual([call.args[1] for call in derive.call_args_list], ['r', 'g', 'b'])
+        self.cache.load_channel(*path, source, 'g', derive)
+        self.assertEqual(derive.call_count, 4)
+        self.assertEqual(self.load(path)['source'], source)
+        self.assertEqual(self.decode.call_count, 1)
+
+    def test_channel_hits_recheck_read_access_without_content_reads(self):
+        from unittest.mock import patch
+
+        path = self.file('texture.png')
+        source = self.load(path)['source']
+        derive = Mock(return_value=source)
+        self.cache.load_channel(*path, source, 'r', derive)
+        with patch('os.read', side_effect=AssertionError('cache hit read content')):
+            self.assertEqual(self.cache.load_channel(*path, source, 'r', derive), source)
+        self.assertEqual(derive.call_count, 1)
+        with patch('apps.native.files_preview.os.open', side_effect=PermissionError):
+            with self.assertRaises(PermissionError):
+                self.cache.load_channel(*path, source, 'r', derive)
+        self.load(path)
+        self.assertEqual(self.decode.call_count, 2)
+
+    def test_cancelled_or_replaced_channel_is_not_published(self):
+        from threading import Event
+
+        path = self.file('texture.png')
+        source = self.load(path)['source']
+        cancelled = Event()
+
+        def derive(source, mode):
+            cancelled.set()
+            return source
+
+        with self.assertRaises(ValueError):
+            self.cache.load_channel(*path, source, 'r', derive, cancelled=cancelled.is_set)
+        next_decode = Mock(return_value=source)
+        self.cache.load_channel(*path, source, 'r', next_decode)
+        next_decode.assert_called_once()
+        Path(path[0]).write_bytes(b'replaced')
+        with self.assertRaises(ValueError):
+            self.cache.load_channel(*path, source, 'r', next_decode)

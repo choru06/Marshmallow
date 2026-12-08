@@ -12,6 +12,21 @@ MallowWindow {
     width: 840
     height: 620
     readonly property bool gridMode: host.gridMode
+    property bool splitOpen: false
+    readonly property bool splitVisible: splitOpen && width >= 720 && height >= 560
+    function toggleSplit() {
+        splitOpen = !splitOpen
+        if (splitOpen) {
+            placesOpen = false
+            if (!host.splitPath) host.refreshSplit()
+        } else if (splitPane.activeFocus) {
+            listing.forceActiveFocus(Qt.TabFocusReason)
+        }
+    }
+    function moveTab(delta) {
+        if (host.moveActiveTab(delta))
+            Qt.callLater(() => root.revealTab(root.host.activeTab))
+    }
     property bool restoringTab: false
     property string refreshSelectionPath: ""
     readonly property var filterChoices: [
@@ -74,7 +89,7 @@ MallowWindow {
     }
     readonly property bool widePlaces: width >= 800
     property bool placesOpen: false
-    readonly property bool showingCompactPlaces: !widePlaces && placesOpen
+    readonly property bool showingCompactPlaces: !splitVisible && !widePlaces && placesOpen
     function togglePlaces() {
         if (widePlaces) return
         closeTools()
@@ -232,76 +247,13 @@ MallowWindow {
         interval: 2000
         onTriggered: root.copyStatus = ""
     }
-    MallowConfirmDialog {
+    FilesPreviewDialog {
         id: previewDialog
-        objectName: "filesPreviewDialog"
         parent: Overlay.overlay
         theme: root.theme
-        property string targetPath: ""
-        width: Math.min(680, parent.width - 32)
-        height: Math.min(580, parent.height - 32)
-        title: qsTr("빠른 미리보기")
-        cancelText: qsTr("닫기")
-        confirmationText: qsTr("경로 복사")
+        host: root.host
         onAccepted: root.copyPath(targetPath)
-        onClosed: {
-            root.host.cancelPreview()
-            if (root.visible) listing.forceActiveFocus()
-        }
-        contentItem: ColumnLayout {
-            spacing: 8
-            MallowLabel {
-                theme: root.theme
-                Layout.fillWidth: true
-                text: root.host.preview.name || ""
-                textFormat: Text.PlainText
-                wrapMode: Text.NoWrap
-                elide: Text.ElideMiddle
-            }
-            MallowLabel {
-                theme: root.theme
-                objectName: "filesPreviewStatus"
-                Layout.fillWidth: true
-                visible: text.length > 0
-                text: root.host.preview.kind === "loading" ? qsTr("미리보기를 읽는 중…")
-                    : root.host.preview.kind === "error" ? root.host.preview.message
-                    : root.host.preview.kind === "image" ? (root.host.preview.blendVersion
-                        ? qsTr("Blender %1 · 저장된 썸네일 · %2 × %3 px").arg(root.host.preview.blendVersion).arg(root.host.preview.width).arg(root.host.preview.height)
-                            + (root.host.preview.blendCompression ? " · " + root.host.preview.blendCompression.toUpperCase() : "")
-                        : qsTr("%1 × %2 px · 축소 미리보기").arg(root.host.preview.width).arg(root.host.preview.height))
-                    : root.host.preview.truncated ? qsTr("앞부분 64 KiB만 표시합니다.") : ""
-            }
-            ScrollView {
-                visible: root.host.preview.kind === "text"
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                contentWidth: availableWidth
-                clip: true
-                MallowTextArea {
-                    objectName: "filesPreviewText"
-                    theme: root.theme
-                    readOnly: true
-                    textFormat: TextEdit.PlainText
-                    text: root.host.preview.text || ""
-                    Accessible.name: qsTr("읽기 전용 파일 미리보기")
-                }
-            }
-            Image {
-                objectName: "filesPreviewImage"
-                readonly property bool previewReady: status === Image.Ready
-                visible: root.host.preview.kind === "image"
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                fillMode: Image.PreserveAspectFit
-                source: root.host.preview.source || ""
-                cache: false
-                Accessible.name: qsTr("이미지 미리보기")
-            }
-            Item {
-                Layout.fillHeight: true
-                visible: root.host.preview.kind !== "text" && root.host.preview.kind !== "image"
-            }
-        }
+        onClosed: if (root.visible) listing.forceActiveFocus()
     }
     FilesCompatDialog {
         id: compatDialog
@@ -484,6 +436,15 @@ MallowWindow {
     Shortcut { sequence: "F5"; enabled: !previewDialog.visible && !nameDialog.visible && !moveDialog.visible && !compatDialog.visible && !root.host.busy; onActivated: root.host.refreshFiles(root.selectedPath) }
     Shortcut { sequence: "Ctrl+T"; enabled: root.canChangeTabs && root.host.tabs.length < root.host.tabLimit && root.host.currentPath.length > 0; onActivated: root.host.newTab() }
     Shortcut { sequence: "Ctrl+W"; enabled: root.canChangeTabs && root.host.tabs.length > 1; onActivated: root.host.closeTab() }
+    Shortcut { sequence: "Ctrl+Shift+T"; enabled: root.canChangeTabs && root.host.canReopenTab
+        && !root.host.copySelectionMode && !pathField.inputMethodComposing && !searchField.inputMethodComposing
+        && !splitPane.composing; onActivated: root.host.reopenTab() }
+    Shortcut { sequence: "Ctrl+Alt+Left"; enabled: root.canChangeTabs && root.host.activeTab > 0
+        && !pathField.inputMethodComposing && !searchField.inputMethodComposing && !splitPane.composing
+        && !tabActions.visible; onActivated: root.moveTab(-1) }
+    Shortcut { sequence: "Ctrl+Alt+Right"; enabled: root.canChangeTabs && root.host.activeTab + 1 < root.host.tabs.length
+        && !pathField.inputMethodComposing && !searchField.inputMethodComposing && !splitPane.composing
+        && !tabActions.visible; onActivated: root.moveTab(1) }
     Shortcut { sequence: "Ctrl+Tab"; enabled: root.canChangeTabs && root.host.tabs.length > 1; onActivated: root.cycleTab(1) }
     Shortcut { sequence: "Ctrl+Shift+Tab"; enabled: root.canChangeTabs && root.host.tabs.length > 1; onActivated: root.cycleTab(-1) }
 
@@ -502,7 +463,7 @@ MallowWindow {
             MallowButton {
                 objectName: "filesPlaces"
                 theme: root.theme
-                visible: !root.widePlaces
+                visible: !root.widePlaces && !root.splitVisible
                 text: root.placesOpen ? qsTr("파일") : qsTr("장소")
                 Accessible.name: root.placesOpen ? qsTr("파일 목록으로 돌아가기") : qsTr("빠른 이동 장소 보기")
                 onClicked: root.togglePlaces()
@@ -513,6 +474,16 @@ MallowWindow {
                 text: qsTr("홈")
                 enabled: !root.host.busy
                 onClicked: { root.returnToFiles(); root.host.goHome() }
+            }
+            MallowButton {
+                objectName: "filesSplit"
+                theme: root.theme
+                visible: root.width >= 720 && root.height >= 560
+                enabled: root.canChangeTabs && !root.host.copySelectionMode && !splitPane.composing
+                text: root.splitOpen ? qsTr("분할 닫기") : qsTr("분할 보기")
+                checkable: true
+                checked: root.splitOpen
+                onClicked: root.toggleSplit()
             }
             MallowButton {
                 objectName: "filesRefresh"
@@ -572,6 +543,33 @@ MallowWindow {
                 Accessible.name: qsTr("새 탐색 탭 (Ctrl+T)")
                 enabled: root.canChangeTabs && root.host.tabs.length < root.host.tabLimit && root.host.currentPath.length > 0
                 onClicked: root.host.newTab()
+            }
+            MallowButton {
+                objectName: "filesTabActions"
+                theme: root.theme
+                text: "…"
+                Accessible.name: qsTr("탭 관리")
+                enabled: root.canChangeTabs && !pathField.inputMethodComposing
+                    && !searchField.inputMethodComposing && !splitPane.composing
+                onClicked: tabActions.open()
+                Menu {
+                    id: tabActions
+                    MenuItem {
+                        text: qsTr("닫은 탭 다시 열기")
+                        enabled: root.host.canReopenTab && !root.host.copySelectionMode
+                        onTriggered: root.host.reopenTab()
+                    }
+                    MenuItem {
+                        text: qsTr("탭 왼쪽으로")
+                        enabled: root.host.activeTab > 0
+                        onTriggered: root.moveTab(-1)
+                    }
+                    MenuItem {
+                        text: qsTr("탭 오른쪽으로")
+                        enabled: root.host.activeTab + 1 < root.host.tabs.length
+                        onTriggered: root.moveTab(1)
+                    }
+                }
             }
             MallowButton {
                 objectName: "filesCloseTab"
@@ -793,7 +791,7 @@ MallowWindow {
                 id: placesCard
                 objectName: "filesPlacesPanel"
                 theme: root.theme
-                visible: root.widePlaces || root.placesOpen
+                visible: !root.splitVisible && (root.widePlaces || root.placesOpen)
                 enabled: visible
                 Accessible.ignored: !visible
                 Layout.fillWidth: !root.widePlaces
@@ -929,6 +927,7 @@ MallowWindow {
                 enabled: visible
                 Accessible.ignored: !visible
                 Layout.fillWidth: true
+                Layout.preferredWidth: root.splitVisible ? Math.floor(root.width / 2) : -1
                 Layout.fillHeight: true
                 ColumnLayout {
                     anchors.fill: parent
@@ -1330,6 +1329,17 @@ MallowWindow {
                         onClicked: root.resetFilters()
                     }
                 }
+            }
+            FilesSplitPane {
+                id: splitPane
+                theme: root.theme
+                host: root.host
+                visible: root.splitVisible
+                enabled: visible
+                Accessible.ignored: !visible
+                Layout.fillWidth: true
+                Layout.preferredWidth: Math.floor(root.width / 2)
+                Layout.fillHeight: true
             }
         }
         MallowLabel {

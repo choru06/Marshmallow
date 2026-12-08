@@ -59,7 +59,7 @@ class BlendThumbnailFastTests(unittest.TestCase):
         for filename, stamp in ((path, expected), (raster_path, raster_expected), (jpeg_path, jpeg_expected)):
             with self.subTest(path=filename), patch.object(images, '_decode_raster', create=True, return_value=sentinel) as decode:
                 self.assertIs(images.load_thumbnail(filename, stamp), sentinel)
-                decode.assert_called_once_with(read_preview(filename, stamp), 128)
+                decode.assert_called_once_with(read_preview(filename, stamp), 128, cancelled=None)
 
     def test_cache_hit_and_file_replacement_preserve_identity_guard(self):
         path, expected = self.write('scene.blend', gzip.compress(fixture()))
