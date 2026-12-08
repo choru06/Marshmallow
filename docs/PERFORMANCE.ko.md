@@ -560,6 +560,32 @@ python3 -B tests/test_shell_latency.py
 python3 -B tests/test_session_extras.py
 ```
 
+## 파일 관리자 — 압축 Blender 썸네일의 순방향 읽기
+
+GZIP/Zstandard 해제 스트림에서 기존 썸네일 파서가 건너뛰는 REND
+데이터를 누적하지 않는다. 순방향으로 필요한 구간만 복사하며,
+이미 지나간 데이터로 되돌아가는 요청은 거부한다. 기존 16MiB
+압축·해제 상한, 4096단계 상한, Zstandard 윈도 상한, 블록·픽셀 제한,
+파일 식별 검증 및 압축 해제 오류 처리는 유지한다. 압축 해제 자체를
+건너뛰는 것은 아니며 실제 REND 크기가 작으면 절감량도 작다.
+
+원본 GitHub blob 해시와 일치하는 Python 모듈 3개 및 기존 테스트 2개를
+로컬에서 실행했다. 8MiB+7바이트의 합성 REND 블록과 1×2 썸네일에서
+Python 3.13.5 기준 tracemalloc 피크의 7회 중앙값은 GZIP
+9,264,317→343,295바이트, Zstandard 9,370,468→449,259바이트이다.
+별도 21회 교차 시간 측정 중앙값은 GZIP 18.347→17.626ms,
+Zstandard 1.768→1.293ms였다. 입력 압축과 기대 결과 생성은
+측정에서 제외한다. 실제 Blender 파일 분포, 네이티브 해제기 내부
+메모리, 전체 프로세스 RSS, Qt 표시 지연은 측정하지 않았다.
+
+```sh
+python3 -B -m unittest discover -s apps/native/tests -p 'test_files_blend*.py' -v
+```
+
+새 메모리 회귀 테스트는 기존 코드의 두 압축 형식에서 실패했고,
+변경 후 경계 교차·잘린 스트림 검사를 포함한 15개 테스트가 통과했다.
+실제 Qt 및 전체 파일 관리자 검사는 CI에서 확인한다.
+
 ## 파일 관리자 — 썸네일 완료 이벤트 전달
 
 격자 보기의 기존 128px 썸네일 전용 worker, 96개/8MiB LRU 및
