@@ -146,23 +146,32 @@ class BoardStore:
         try:
             self.db.execute('PRAGMA trusted_schema=OFF')
             self.db.execute('PRAGMA foreign_keys=ON')
-            with self.transaction():
-                version = self.db.execute('PRAGMA user_version').fetchone()[0]
-                objects = self.db.execute("SELECT type,name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'").fetchall()
-                if version == 0 and not objects:
-                    for schema in SCHEMAS.values():
-                        self.db.execute(schema)
-                    self.db.execute('PRAGMA user_version=1')
-                elif version != 1 or len(objects) != len(SCHEMAS) or any(
-                        o['type'] != 'table' or o['name'] not in SCHEMAS or ' '.join(o['sql'].split()) != ' '.join(SCHEMAS[o['name']].split()) for o in objects):
-                    raise ValueError('unsupported-schema')
+            # A current database needs only a read snapshot. Acquire a
+            # writer lock only to initialize and revalidate after the gap.
+            for write in (False, True):
+                with self.transaction(write=write):
+                    version = self.db.execute('PRAGMA user_version').fetchone()[0]
+                    objects = self.db.execute(
+                        "SELECT type,name,sql FROM sqlite_master WHERE name NOT GLOB 'sqlite_*' LIMIT ?",
+                        (len(SCHEMAS) + 1,)).fetchall()
+                    if version == 1 and len(objects) == len(SCHEMAS) and all(
+                            o['type'] == 'table' and o['name'] in SCHEMAS
+                            and ' '.join((o['sql'] or '').split()) == ' '.join(SCHEMAS[o['name']].split())
+                            for o in objects):
+                        break
+                    if version != 0 or objects:
+                        raise ValueError('unsupported-schema')
+                    if write:
+                        for schema in SCHEMAS.values():
+                            self.db.execute(schema)
+                        self.db.execute('PRAGMA user_version=1')
         except BaseException:
             self.db.close()
             raise
 
     @contextmanager
-    def transaction(self):
-        self.db.execute('BEGIN IMMEDIATE')
+    def transaction(self, *, write=True):
+        self.db.execute('BEGIN IMMEDIATE' if write else 'BEGIN')
         try:
             yield
             self.db.execute('COMMIT')
