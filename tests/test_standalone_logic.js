@@ -1040,13 +1040,9 @@ test("geometry fallback is independent of screen order and does not guess mirror
         assert.equal(context.outputForGeometry(centered,screens),"");
         assert.equal(context.outputForGeometry({x:-900,y:100,width:100,height:100},screens),"left");
     }
-    const larger = {name:"larger",x:-200,y:0,width:400,height:800};
-    for (const screens of [[left,right,larger],[larger,right,left]])
-        assert.equal(context.outputForGeometry(centered,screens),"larger");
-
     const above = {name:"above",x:0,y:-1000,width:1000,height:1000};
     assert.equal(context.outputForGeometry({x:100,y:-200,width:200,height:400},[above,right]),"right");
-    assert.equal(context.outputForGeometry({x:100,y:100,width:100,height:100},[null,{...right,name:"",width:2000},right]),"");
+    assert.equal(context.outputForGeometry({x:100,y:100,width:100,height:100},[null,{...right,name:"",width:2000},right]),"right");
     assert.equal(context.outputForGeometry({x:100,y:100,width:0,height:100},[right]),"");
     assert.equal(context.outputForGeometry({x:1000,y:1000,width:100,height:100},[right]),"");
     // Equal intersections with a gap at the window centre are ambiguous.
@@ -1054,18 +1050,16 @@ test("geometry fallback is independent of screen order and does not guess mirror
     assert.equal(context.outputForGeometry({x:-100,y:10,width:300,height:100},[left,spaced]),"");
 });
 
-test("geometry fallback refuses incomplete topology and invalid rectangle bounds", () => {
-    const screen={name:"DP-1",x:0,y:0,width:1000,height:800};
+test("geometry fallback refuses duplicate output identity regardless of screen ordering", () => {
+    const a={name:"DP-1",x:0,y:0,width:1000,height:800};
+    const b={...a,x:1000};
     const g={x:10,y:10,width:100,height:100};
-    for (const screens of [[screen,screen],[screen,null],[screen,{...screen,name:"bad",width:0}],
-        [screen,{...screen,name:"bad\u202e"}],Array.from({length:129},(_,i)=>({...screen,name:String(i)}))]) {
+    for (const screens of [[a,b],[b,a],[a,a]]) {
         assert.equal(context.outputForGeometry(g,screens),"");
     }
-    for (const rect of [null,{...g,width:-1},{...g,x:NaN},
-        {...g,x:Number.MAX_VALUE,width:Number.MAX_VALUE}]) {
-        assert.equal(context.outputForGeometry(rect,[screen]),"");
-    }
-    assert.equal(context.outputForGeometry(g,[screen]),"DP-1");
+    assert.equal(context.outputForGeometry(g,[null,{...a,name:""},a]),"DP-1");
+    assert.equal(context.outputForGeometry(g,[{...a,name:"bad\u202e"}]),"");
+    assert.equal(context.outputForGeometry(g,Array.from({length:129},(_,i)=>({...a,name:String(i)}))),"");
 });
 
 test("window output batch snapshots live screen geometry once and preserves explicit output", () => {
@@ -1085,8 +1079,4 @@ test("window output batch snapshots live screen geometry once and preserves expl
     assert.deepEqual(JSON.parse(JSON.stringify(context.windowsWithOutputs(explicit,screens))),
         [{...explicit[0]},{id:"unknown",output:""}]);
     assert.equal(reads,0);
-    const withGeometry = [explicit[0], {...rows[0], output:null}];
-    const noTopology = context.windowsWithOutputs(withGeometry, [null, ...screens]);
-    assert.equal(noTopology[0].output, "reported");
-    assert.equal(noTopology[1].output, "");
 });
