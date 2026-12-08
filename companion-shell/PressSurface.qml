@@ -31,8 +31,11 @@ MaterialSurface {
         if (!pull) return;
         stopRipple();
         snappingMotion = true;
-        pressure = Qt.binding(() => surface.targetPressure);
-        hoverPresence = Qt.binding(() => surface.targetHoverPresence);
+        if (pressureAnimation) pressureAnimation.stop();
+        if (hoverAnimation) hoverAnimation.stop();
+        if (colorAnimation) colorAnimation.stop();
+        pressure = Qt.binding(() => surface.paintActive ? surface.targetPressure : 0);
+        hoverPresence = Qt.binding(() => surface.paintActive ? surface.targetHoverPresence : 0);
         color = Qt.binding(() => surface.targetColor);
         snappingMotion = false;
     }
@@ -206,6 +209,7 @@ MaterialSurface {
     Behavior on hoverPresence {
         enabled: surface.animatePress && !surface.snappingMotion
         NumberAnimation {
+            id: hoverAnimation
             duration: motion.duration(surface.hovered ? "press" : "release")
             easing.type: motion.easing(surface.hovered ? "press" : "release")
             easing.bezierCurve: motion.bezierCurve(surface.hovered ? "press" : "release")

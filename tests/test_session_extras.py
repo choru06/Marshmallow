@@ -115,16 +115,18 @@ class SessionExtrasTests(unittest.TestCase):
                                  [["powerprofilesctl", "list"], ["powerprofilesctl", "set", "power-saver"],
                                   ["powerprofilesctl", "list"]])
 
-    def test_paste_refuses_wrong_focus_and_invalid_wayland_id(self):
+    @patch.object(extras.time, "time_ns", return_value=123_000_000_000)
+    @patch.object(extras.time, "clock_gettime_ns", return_value=42_000_000_000)
+    def test_paste_refuses_wrong_focus_and_invalid_wayland_id(self, _boot, _wall):
         with patch.dict(extras.os.environ, {"XDG_SESSION_TYPE": "x11"}, clear=True), \
                 patch.object(extras, "command", return_value="999\n") as command:
             with self.assertRaises(ValueError):
-                extras.paste_key("42")
+                extras.paste_key("42", "123000")
             command.assert_called_once_with(["xdotool", "getwindowfocus"], timeout=1)
         with patch.dict(extras.os.environ, {"WAYLAND_DISPLAY": "wayland-0"}, clear=True), \
                 patch.object(extras, "command") as command:
             with self.assertRaises(ValueError):
-                extras.paste_key("invalid")
+                extras.paste_key("invalid", "123000")
             command.assert_not_called()
 
     def test_local_image_only(self):

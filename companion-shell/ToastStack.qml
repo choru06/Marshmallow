@@ -44,7 +44,7 @@ PanelWindow {
         // Model changes may arrive in a burst before Column has polished.
         // Carry the first valid reading anchor through that burst.
         if (viewport && popupCards) {
-            if (viewport.moving) readingAnchor = null;
+            if (viewport.moving || viewport.contentY <= viewport.originY + 1) readingAnchor = null;
             else if (!readingAnchor || !liveKeys.has(readingAnchor.key))
                 readingAnchor = Geometry.anchor(cardRows(), liveKeys, viewport.contentY,
                     viewport.height, viewport.originY, viewport.moving);
