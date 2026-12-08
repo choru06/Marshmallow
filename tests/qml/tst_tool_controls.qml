@@ -10,11 +10,20 @@ Item {
     id: root
     width: 480
     height: 720
-    EverydayTheme { id: sampleTheme }
+    EverydayTheme {
+        id: sampleTheme
+        property bool highContrast: false
+        property bool reduceTransparency: false
+        property string graphicsQuality: "balanced"
+        property int glossStrength: 60
+        property int textureStrength: 45
+    }
 
     Column {
+        id: controls
         width: 400
         spacing: 12
+        LayoutMirroring.childrenInherit: true
         Shell.ToolChoice {
             id: choice
             width: 400
@@ -53,6 +62,10 @@ Item {
             activated.clear();
             copied.clear();
             root.forceActiveFocus();
+            controls.LayoutMirroring.enabled = false;
+            sampleTheme.highContrast = false;
+            sampleTheme.reduceTransparency = false;
+            sampleTheme.graphicsQuality = "balanced";
         }
         function resultText() {
             const text = findChild(result, "toolResultText");
@@ -145,12 +158,70 @@ Item {
             compare(field.background.border.width, 1);
         }
 
+        function test_shared_well_obeys_semantic_focus_and_finish_policy() {
+            const inputLip = findChild(field.background, "toolWellLip");
+            const choiceLip = findChild(choice.background, "toolWellLip");
+            verify(inputLip !== null && choiceLip !== null);
+            compare(inputLip.visible, true);
+            compare(choiceLip.visible, true);
+            field.forceActiveFocus(Qt.TabFocusReason);
+            compare(field.background.border.width, 2);
+            compare(field.background.border.color, sampleTheme.berry);
+            compare(inputLip.visible, false);
+            root.forceActiveFocus();
+            compare(inputLip.visible, true);
+            sampleTheme.highContrast = true;
+            compare(field.background.border.width, 2);
+            compare(choice.background.border.width, 2);
+            compare(inputLip.visible, false);
+            compare(choiceLip.visible, false);
+            sampleTheme.highContrast = false;
+            sampleTheme.reduceTransparency = true;
+            compare(inputLip.visible, false);
+            sampleTheme.reduceTransparency = false;
+            sampleTheme.graphicsQuality = "simple";
+            compare(choiceLip.visible, false);
+            sampleTheme.graphicsQuality = "balanced";
+            field.readOnly = true;
+            compare(inputLip.visible, false);
+            field.readOnly = false;
+        }
+        function test_disclosure_and_selection_stamp_follow_committed_state_in_rtl() {
+            controls.LayoutMirroring.enabled = true;
+            tryCompare(choice, "mirrored", true);
+            const chevron = findChild(choice, "toolChoiceChevron");
+            verify(chevron !== null);
+            verify(chevron.x < choice.width / 2);
+            verify(choice.leftPadding > choice.rightPadding);
+            choice.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Space);
+            tryCompare(choice.popup, "opened", true);
+            compare(chevron.rotation, 180);
+            const list = choice.popup.contentItem;
+            tryVerify(() => list.itemAtIndex(0) !== null && list.itemAtIndex(1) !== null);
+            const first = findChild(list.itemAtIndex(0), "toolChoiceSelectionStamp");
+            const second = findChild(list.itemAtIndex(1), "toolChoiceSelectionStamp");
+            verify(first !== null && second !== null);
+            compare(first.visible, true);
+            compare(second.visible, false);
+            keyClick(Qt.Key_Down);
+            compare(first.visible, true);
+            compare(second.visible, false);
+            keyClick(Qt.Key_Escape);
+            tryCompare(choice.popup, "visible", false);
+            compare(chevron.rotation, 0);
+            compare(choice.currentIndex, 0);
+            compare(activated.count, 0);
+        }
         function test_invalid_result_is_an_alert_without_copy() {
             result.error = "숫자를 입력해 주세요";
             const text = resultText();
             compare(text.text, "숫자를 입력해 주세요");
             compare(text.Accessible.role, Accessible.AlertMessage);
             compare(text.Accessible.name, "숫자를 입력해 주세요");
+            compare(result.border.width, 1);
+            sampleTheme.highContrast = true;
+            compare(result.border.width, 2);
             verify(!copyButton().visible);
             verify(!copyButton().enabled);
         }
