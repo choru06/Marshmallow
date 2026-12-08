@@ -362,7 +362,7 @@ class Store:
                     remove()
                 finally:
                     _sync_published(self.fd, SETTINGS, fd, written)
-                self._verify_config()
+                self._verify_archive(archive)
             return {'changed': plan['changed'], 'before': archive[0]}
 
 

@@ -452,5 +452,24 @@ class SnapshotTests(unittest.TestCase):
         self.assertIn(raw, [p.read_bytes() for p in retired.glob('snap-*.json')])
         self.assertEqual((folder / 'foreign').read_bytes(), b'keep')
 
+    def test_restore_refuses_success_if_backup_changes_during_final_sync(self):
+        name = self.store.create()
+        self.write(dict(self.original, flavour='Cream'))
+        preview = self.store.preview(name, ['appearance'])
+        real_sync = os.fsync
+        changed = []
+        def sync(fd):
+            if os.path.samestat(os.fstat(fd), self.config.stat()) and not changed:
+                before = next(p for p in (self.config / snapshots.FOLDER).glob('snap-*.json') if p.name != name)
+                before.write_bytes(b'foreign')
+                changed.append(True)
+            real_sync(fd)
+        with patch.object(snapshots.os, 'fsync', side_effect=sync):
+            with self.assertRaises((OSError, ValueError)):
+                self.store.restore(name, ['appearance'], preview['token'])
+        self.assertEqual(changed, [True])
+        self.assertEqual(json.loads(self.path.read_bytes())['flavour'], 'Mint')
+        self.assertIn(b'foreign', [p.read_bytes() for p in (self.config / snapshots.FOLDER).glob('snap-*.json')])
+
 if __name__ == '__main__':
     unittest.main()
