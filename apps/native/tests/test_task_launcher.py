@@ -3,7 +3,7 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
-from apps.native.task_launcher import desktop_entry, manage_entry, data_home, DESKTOP_ID
+from apps.native.task_launcher import desktop_entry, photos_desktop_entry, manage_entry, data_home, DESKTOP_ID
 
 
 class LauncherTests(unittest.TestCase):
@@ -75,3 +75,14 @@ class LauncherTests(unittest.TestCase):
         with self.assertRaises(OSError):
             manage_entry(self.data, self.entry, 'register')
         self.assertFalse((target/DESKTOP_ID).exists())
+
+    def test_photos_entry_independent(self):
+        photos_id = 'org.marshmallow.photos.desktop'
+        photos = photos_desktop_entry(Path('/opt/marshmallow'), Path('/opt/venv/bin/python'))
+        self.assertIn(b'-m apps.native photos\n', photos)
+        self.assertEqual(manage_entry(self.data, self.entry, 'register'), 'registered')
+        self.assertEqual(manage_entry(self.data, photos, 'register', photos_id), 'registered')
+        self.assertEqual(manage_entry(self.data, photos, 'status', photos_id), 'registered')
+        self.assertEqual(manage_entry(self.data, photos, 'remove', photos_id), 'absent')
+        self.assertEqual(self.path.read_bytes(), self.entry)
+        self.assertFalse((self.path.parent / photos_id).exists())

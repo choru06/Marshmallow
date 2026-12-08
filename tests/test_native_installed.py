@@ -47,6 +47,10 @@ class InstalledNativeTests(unittest.TestCase):
                                     capture_output=True, text=True, timeout=30)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn("runtime check: ok", result.stdout)
+            photos = subprocess.run(argv[:-2] + ["photos", "--check-runtime"], cwd=layout.bundle, env=env,
+                                    capture_output=True, text=True, timeout=30)
+            self.assertEqual(photos.returncode, 0, photos.stdout + photos.stderr)
+            self.assertIn("runtime check: ok", photos.stdout)
             self.assertEqual(session.recorded(session.signature(layout.bundle)), before)
 
 

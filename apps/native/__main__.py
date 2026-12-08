@@ -30,10 +30,10 @@ def _main_locked(argv):
     parser.add_argument("--reduced-motion", action="store_true")
     parser.add_argument("--ai-demo", action="store_true", help="show offline calculator proposal demo")
     parser.add_argument("--check-runtime", action="store_true",
-                        help="load task manager QML, check warnings and exit")
+                        help="load task manager or Photos QML, check warnings and exit")
     options = parser.parse_args(argv)
-    if options.check_runtime and options.app != "processes":
-        parser.error("--check-runtime은 작업 관리자 전용입니다.")
+    if options.check_runtime and options.app not in ("processes", "photos"):
+        parser.error("--check-runtime은 작업 관리자 및 사진 전용입니다.")
     return _run(options)
 
 

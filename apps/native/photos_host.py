@@ -82,7 +82,7 @@ def scaled(image, edge):
 
 def rotate_crop(crop):
     x, y, w, h = crop
-    return (1 - y - h, x, h, w)
+    return (max(0., 1 - y - h), x, h, w)
 
 
 def subcrop(crop, x, y, w, h):
@@ -248,7 +248,7 @@ class PhotosHost(AppHost):
 
     @Slot(int)
     def selectPhoto(self, index):
-        if not 0 <= index < len(self._paths) or index == self._index:
+        if not 0 <= index < len(self._paths) or (index == self._index and not self._source.isNull()):
             return
         self._index = index
         self._source = QImage()
