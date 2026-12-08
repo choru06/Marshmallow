@@ -7,6 +7,8 @@ import sys
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
+import stat
 
 spec = importlib.util.spec_from_file_location("snap_zone_profile", Path(__file__).resolve().parents[1] / "companion-shell" / "snap_zone_profile.py")
 profile = importlib.util.module_from_spec(spec)
@@ -97,6 +99,102 @@ class ZoneProfileTests(unittest.TestCase):
             self.assertIsNone(states[0]["revision"])
             self.assertEqual(states[1]["revision"], "missing")
             self.assertEqual(creative.read_text(), "bad format")
+
+    def test_competing_first_save_does_not_overwrite_external_file(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "profile.toml"
+            external = profile.encode([{"name": "external", "bounds": [0, 0, 10000, 10000]}])
+            sync = os.fsync
+            def compete(fd):
+                sync(fd)
+                if stat.S_ISREG(os.fstat(fd).st_mode):
+                    path.write_bytes(external)
+            with patch.object(profile.os, "fsync", side_effect=compete):
+                with self.assertRaisesRegex(ValueError, "conflict"):
+                    profile.save(path, [], "missing")
+            self.assertEqual(path.read_bytes(), external)
+            self.assertEqual(list(Path(root).glob(".snap-zones-*")), [])
+
+    def test_first_publication_is_atomic_against_late_competitor(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "profile.toml"
+            external = profile.encode([{"name": "external", "bounds": [0, 0, 10000, 10000]}])
+            link = os.link
+            def compete(*args, **kwargs):
+                path.write_bytes(external)
+                return link(*args, **kwargs)
+            with patch.object(profile.os, "link", side_effect=compete):
+                with self.assertRaisesRegex(ValueError, "conflict"):
+                    profile.save(path, [], "missing")
+            self.assertEqual(path.read_bytes(), external)
+            self.assertEqual(list(Path(root).glob(".snap-zones-*")), [])
+
+    def test_external_replacement_after_staging_is_not_overwritten(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "profile.toml"
+            _, revision = profile.save(path, [], "missing")
+            original = path.read_bytes()
+            replacement = Path(root) / "external"
+            replacement.write_bytes(original)
+            identity = replacement.stat().st_ino
+            sync = os.fsync
+            def compete(fd):
+                sync(fd)
+                if stat.S_ISREG(os.fstat(fd).st_mode):
+                    os.replace(replacement, path)
+            with patch.object(profile.os, "fsync", side_effect=compete):
+                with self.assertRaisesRegex(ValueError, "conflict"):
+                    profile.save(path, [{"name": "main", "bounds": [0, 0, 5000, 10000]}], revision)
+            self.assertEqual(path.read_bytes(), original)
+            self.assertEqual(path.stat().st_ino, identity)
+            self.assertEqual(list(Path(root).glob(".snap-zones-*")), [])
+
+    def test_save_syncs_file_then_directory_after_publication(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "profile.toml"
+            observations = []
+            sync = os.fsync
+            def observed(fd):
+                observations.append((stat.S_ISDIR(os.fstat(fd).st_mode), path.exists(),
+                                     len(list(Path(root).glob(".snap-zones-*")))))
+                sync(fd)
+            with patch.object(profile.os, "fsync", side_effect=observed):
+                _, revision = profile.save(path, [], "missing")
+            self.assertEqual(observations, [(False, False, 1), (True, True, 0)])
+            observations.clear()
+            with patch.object(profile.os, "fsync", side_effect=observed):
+                profile.save(path, [{"name": "main", "bounds": [0, 0, 5000, 10000]}], revision)
+            self.assertEqual(observations, [(False, True, 1), (True, True, 0)])
+
+    def test_replaced_config_directory_does_not_receive_staged_profile(self):
+        with tempfile.TemporaryDirectory() as root:
+            base = Path(root) / "config"
+            base.mkdir()
+            path = base / "profile.toml"
+            moved = Path(root) / "old-config"
+            sync = os.fsync
+            def compete(fd):
+                sync(fd)
+                if stat.S_ISREG(os.fstat(fd).st_mode):
+                    base.rename(moved)
+                    base.mkdir()
+            with patch.object(profile.os, "fsync", side_effect=compete):
+                with self.assertRaisesRegex(ValueError, "conflict"):
+                    profile.save(path, [], "missing")
+            self.assertFalse(path.exists())
+            self.assertFalse((moved / path.name).exists())
+            self.assertEqual(list(moved.glob(".snap-zones-*")), [])
+
+    def test_stage_sync_failure_preserves_existing_profile(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "profile.toml"
+            _, revision = profile.save(path, [], "missing")
+            original = path.read_bytes()
+            with patch.object(profile.os, "fsync", side_effect=OSError("disk error")):
+                with self.assertRaises(OSError):
+                    profile.save(path, [{"name": "main", "bounds": [0, 0, 5000, 10000]}], revision)
+            self.assertEqual(path.read_bytes(), original)
+            self.assertEqual(list(Path(root).glob(".snap-zones-*")), [])
 
     def test_invalid_rows_and_noncanonical_files_fail_closed(self):
         for rows in [[{"name": "bad name", "bounds": [0,0,10000,10000]}],
