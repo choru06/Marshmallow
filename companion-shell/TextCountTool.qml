@@ -52,9 +52,10 @@ ToolPage {
         return true;
     }
     property var transformResult: null
+    readonly property string transformPreview: transformResult === null ? "" : TextTools.previewText(transformResult)
     property string transformMessage: ""
     readonly property string transformSource: hasSelection ? selectedRange : input.text
-    readonly property string transformMode: transformChoice.currentValue || ""
+    readonly property string transformMode: transformChoice ? (transformChoice.currentValue || "") : ""
     readonly property bool canTransform: visible && enabled && !input.inputMethodComposing
         && transformSource.length > 0 && transformSource.length <= TextTools.transformLimit
     readonly property bool canCopyTransform: canTransform && transformResult !== null && transformResult.length > 0
@@ -239,7 +240,7 @@ ToolPage {
         theme: tool.theme
         visible: tool.transformResult !== null
         wrapMode: Text.WrapAnywhere
-        text: tool.transformResult === null ? "" : TextTools.previewText(tool.transformResult)
+        text: tool.transformPreview
     }
     ToolLabel {
         theme: tool.theme
@@ -248,7 +249,7 @@ ToolPage {
     }
     ToolLabel {
         theme: tool.theme
-        visible: tool.transformResult !== null && tool.transformResult.length > 2000
+        visible: tool.transformResult !== null && tool.transformPreview.length < tool.transformResult.length
         text: qsTr("앞부분만 표시합니다. 복사하면 변환 결과 전체를 복사합니다.")
     }
     TouchButton {
