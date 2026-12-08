@@ -81,9 +81,15 @@ def command(name, lookup):
 
 def probe(lookup=shutil.which):
     """Check PATH only; never start a session, service, or installer."""
+    # Several adapters share one executable. Deduplicate only within this
+    # observation, including misses; a later probe must re-check PATH.
+    statuses = {}
+
     def status(name):
-        value = lookup(name)
-        return "command-found" if isinstance(value, str) and os.path.isabs(value) else "command-missing"
+        if name not in statuses:
+            value = lookup(name)
+            statuses[name] = "command-found" if isinstance(value, str) and os.path.isabs(value) else "command-missing"
+        return statuses[name]
 
     return {
         "engines": {key: {"status": status(spec.command) if spec.command else "file-required",
