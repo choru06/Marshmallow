@@ -29,7 +29,7 @@ def stream_png_preview(data, max_edge=MAX_PREVIEW_EDGE, *, sampling='nearest'):
 
     Nearest preserves pixel-center samples; box averages bounded integer bins.
     Input stays compressed except for bounded blocks, scanlines and (for box)
-    at most two small strips. No full-size raster is allocated.
+    a bounded strip cache. No full-size raster is allocated.
     """
     if sampling not in ('nearest', 'box'):
         raise ValueError('invalid PNG sampling')
