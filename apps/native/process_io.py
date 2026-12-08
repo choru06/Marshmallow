@@ -26,8 +26,19 @@ def _name(value):
 def _parse(text, disk):
     if text is None or len(text) > MAX_READ:
         return None
+    lines = text.splitlines()
+    if not disk:
+        # Do not silently discard two data rows from a truncated or unrelated
+        # stream. The kernel exposes these two fixed column headers.
+        if (len(lines) < 2 or [part.strip() for part in lines[0].split('|')] !=
+                ['Inter-', 'Receive', 'Transmit'] or
+                [part.split() for part in lines[1].split('|')] !=
+                [['face'], ['bytes', 'packets', 'errs', 'drop', 'fifo', 'frame', 'compressed', 'multicast'],
+                 ['bytes', 'packets', 'errs', 'drop', 'fifo', 'colls', 'carrier', 'compressed']]):
+            return None
+        lines = lines[2:]
     rows = {}
-    for line in text.splitlines() if disk else text.splitlines()[2:]:
+    for line in lines:
         if not line.strip():
             continue
         try:
@@ -80,15 +91,26 @@ def rates(before, after, elapsed):
     return {'status': 'limited' if len(after) > MAX_ROWS else 'ok', 'devices': devices}
 
 
+def _boottime():
+    return time.clock_gettime(time.CLOCK_BOOTTIME)
+
+
 class IoSampler:
     def __init__(self):
         self.previous = None
 
-    def __call__(self, root=Path('/proc'), clock=time.monotonic):
-        disk = _parse(_read(root / 'diskstats'), True)
-        net = _parse(_read(root / 'net/dev'), False)
-        stamp = clock()
-        old_disk, old_net, old_stamp = self.previous or (None, None, stamp)
-        self.previous = disk, net, stamp
-        return {'disk': rates(old_disk, disk, stamp - old_stamp),
-                'network': rates(old_net, net, stamp - old_stamp)}
+    def __call__(self, root=Path('/proc'), clock=None):
+        # Each procfs read has its own observation time. A slow network read
+        # must not change the disk interval (or vice versa). BOOTTIME also
+        # invalidates a stale baseline after a long suspend.
+        clock = _boottime if clock is None else clock
+        raw_disk = _read(root / 'diskstats')
+        disk_stamp = clock()
+        raw_net = _read(root / 'net/dev')
+        net_stamp = clock()
+        disk, net = _parse(raw_disk, True), _parse(raw_net, False)
+        old_disk, old_net, old_disk_stamp, old_net_stamp = self.previous or (
+            None, None, disk_stamp, net_stamp)
+        self.previous = disk, net, disk_stamp, net_stamp
+        return {'disk': rates(old_disk, disk, disk_stamp - old_disk_stamp),
+                'network': rates(old_net, net, net_stamp - old_net_stamp)}
