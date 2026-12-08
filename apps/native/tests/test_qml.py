@@ -897,6 +897,82 @@ class QmlTests(unittest.TestCase):
                         release.set()
             self.assertFalse(self.warnings, self.warnings)
 
+    def test_files_preview_cache_reopen_channels_and_stale_identity(self):
+        from PySide6.QtGui import QImage, QColor
+        from unittest.mock import patch
+        from apps.native.files_image_preview import load_preview, load_preview_channel
+
+        def wait_until(condition):
+            for _ in range(150):
+                if condition():
+                    return
+                QTest.qWait(20)
+            self.assertTrue(condition(), "operation did not settle")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "texture.png"
+            image = QImage(32, 32, QImage.Format.Format_RGBA8888)
+            image.fill(QColor(32, 96, 192, 128))
+            self.assertTrue(image.save(str(source)))
+            self.load("files", files_home=Path(tmp))
+            self.window.resize(640, 900)
+            wait_until(lambda: not self.host.busy)
+            QTest.qWait(50)
+            self.click("fileEntry0")
+
+            def reopen():
+                self.click("filesPreview")
+                wait_until(lambda: not self.host.previewBusy)
+                self.assertEqual(self.host.preview["kind"], "image")
+                QTest.qWait(50)
+
+            def close_preview():
+                QTest.keyClick(self.window, Qt.Key.Key_Escape)
+                wait_until(lambda: not self.host.preview)
+                QTest.qWait(50)
+
+            with patch("apps.native.files_host.load_preview", wraps=load_preview) as decode, \
+                    patch("apps.native.files_host.load_preview_channel", wraps=load_preview_channel) as channel:
+                reopen()
+                original = self.host.preview["source"]
+                self.assertFalse(self.host.requestPreview(str(source)))
+                self.click("filesPreviewChannelMode")
+                wait_until(lambda: not self.host.previewBusy)
+                red = self.host.preview["channelSource"]
+                close_preview()
+                reopen()
+                self.assertEqual(self.host.preview["source"], original)
+                self.assertNotIn("channelSource", self.host.preview)
+                self.click("filesPreviewChannelMode")
+                wait_until(lambda: not self.host.previewBusy)
+                self.assertEqual(self.host.preview["channelSource"], red)
+                self.assertEqual(decode.call_count, 1)
+                self.assertEqual(channel.call_count, 1)
+                close_preview()
+
+                # Changed file under an old directory snapshot must not hit.
+                image.fill(QColor(255, 0, 0, 255))
+                self.assertTrue(image.save(str(source)))
+                self.click("filesPreview")
+                wait_until(lambda: not self.host.previewBusy)
+                self.assertEqual(self.host.preview["kind"], "error")
+                self.assertEqual(decode.call_count, 1)
+                close_preview()
+
+                self.host.refreshFiles()
+                wait_until(lambda: not self.host.busy)
+                QTest.qWait(50)
+                self.click("fileEntry0")
+                reopen()
+                self.assertNotEqual(self.host.preview["source"], original)
+                self.assertEqual(decode.call_count, 2)
+                self.click("filesPreviewChannelMode")
+                wait_until(lambda: not self.host.previewBusy)
+                self.assertNotEqual(self.host.preview["channelSource"], red)
+                self.assertEqual(channel.call_count, 2)
+                close_preview()
+            self.assertFalse(self.warnings, self.warnings)
+
     def test_files_open_explicit_local_url_and_stale_target(self):
         from unittest.mock import patch
         from threading import Event
