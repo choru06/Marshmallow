@@ -10,3 +10,6 @@
 
 ## 검증
 기준판에 공통 reading gate가 없는 RED 확인. 기존/신규 생산 JS 테스트 본문 4종 842 assertions V8 호환 실행. QML 회귀 3개 영역: 실제 timer/표시 동기화·숨김·manual·history, 키보드 modifier/숨긴 activation, 동일 닫기 경로. 실제 Qt/전체 CI는 별도 확인 필요.
+
+## 자동 증거
+실제 ToastCard의 정상/held/manual/keyboard-held 화면과 읽기·닫기 영상, 실제 pointer close의 frameSwapped 및 입력 dispatch readback, modifier Delete 비교를 같은 Qt 환경에서 base/head 각각 수집한다. 기존 fixture와 동일한 모의 notification이며 현재 workflow 실행 전이다. 실제 물리 입력 또는 GPU 측정과 구분한다.
