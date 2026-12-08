@@ -3,6 +3,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import "Format.js" as Format
+import "MediaTimeline.js" as Timeline
 
 ColumnLayout {
     id: progress
@@ -21,6 +22,11 @@ ColumnLayout {
     readonly property real previewPosition: editing && !invalidated ? draftPosition : playhead
     readonly property alias slider: seek
     readonly property string spokenValue: Format.spokenPosition(previewPosition, duration)
+    readonly property bool previewActive: editing && !invalidated && movedDuringEdit && seekable && durationKnown
+    readonly property var railPose: Timeline.geometry(seek.availableWidth, 20, paintedPosition, seek.mirrored)
+    readonly property var observedPose: Timeline.geometry(seek.availableWidth, 20,
+        durationKnown ? playhead / duration : 0, seek.mirrored)
+    readonly property bool originVisible: Timeline.showOrigin(previewActive, observedPose, railPose)
     property bool editing: false
     property bool invalidated: false
     property bool movedDuringEdit: false
@@ -162,6 +168,7 @@ ColumnLayout {
         Accessible.description: progress.spokenValue + ", "
             + (enabled ? "왼쪽과 오른쪽 화살표로 " + progress.seekStep + "초, Home과 End로 처음과 끝으로 이동, Escape로 이동 취소"
                        : "이 플레이어는 재생 위치 이동을 지원하지 않습니다")
+            + (progress.previewActive ? ", 이동 미리보기. 현재 재생 위치 " + progress.clock(progress.playhead) : "")
         Keys.onPressed: event => {
             if (event.key === Qt.Key_Escape && progress.editing && !event.modifiers) {
                 event.accepted = progress.cancelEdit();
@@ -228,28 +235,44 @@ ColumnLayout {
                 border.color: progress.foreground
             }
             Rectangle {
-                x: seek.leftPadding
+                id: rail
+                objectName: "mediaSeekRail"
+                x: seek.leftPadding + progress.railPose.railX
                 y: (parent.height - height) / 2
-                width: seek.availableWidth
+                width: progress.railPose.railWidth
                 height: 4
                 radius: 2
                 color: Qt.rgba(progress.foreground.r, progress.foreground.g, progress.foreground.b, 0.20)
+                Accessible.ignored: true
                 Rectangle {
-                    anchors.right: seek.mirrored ? parent.right : undefined
-                    width: progress.paintedPosition * parent.width
+                    objectName: "mediaSeekFill"
+                    x: progress.railPose.fillX - progress.railPose.railX
+                    width: progress.railPose.fillWidth
                     height: parent.height
-                    radius: parent.radius
+                    radius: Math.min(parent.radius, width / 2)
                     color: progress.foreground
                     opacity: seek.enabled ? 1 : 0.6
+                }
+                // A thin mark shows the player's latest observed position,
+                // separately from the uncommitted preview under the pointer.
+                Rectangle {
+                    objectName: "mediaSeekObservedMark"
+                    visible: progress.originVisible
+                    x: progress.observedPose.center - progress.railPose.railX - width / 2
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 2
+                    height: 12
+                    radius: 1
+                    color: progress.foreground
+                    Accessible.ignored: true
                 }
             }
         }
         handle: Rectangle {
-            x: seek.leftPadding + (seek.mirrored ? 1 - progress.paintedPosition : progress.paintedPosition)
-                * (seek.availableWidth - width)
+            x: seek.leftPadding + progress.railPose.handleX
             y: (seek.height - height) / 2
-            width: 20
-            height: 20
+            width: progress.railPose.handleSize
+            height: width
             radius: width / 2
             visible: seek.enabled
             color: progress.foreground
@@ -268,7 +291,8 @@ ColumnLayout {
             Accessible.ignored: true
             text: progress.clock(progress.previewPosition)
             textFormat: Text.PlainText
-            color: progress.secondary
+            color: progress.previewActive ? progress.foreground : progress.secondary
+            font.features: ({"tnum": 1})
             font.family: progress.theme.fontFamily
             font.variableAxes: progress.theme.fontAxes(Font.Normal)
             font.pixelSize: 12
@@ -280,6 +304,7 @@ ColumnLayout {
             text: Format.mediaLength(progress.duration)
             textFormat: Text.PlainText
             color: progress.secondary
+            font.features: ({"tnum": 1})
             font.family: progress.theme.fontFamily
             font.variableAxes: progress.theme.fontAxes(Font.Normal)
             font.pixelSize: 12

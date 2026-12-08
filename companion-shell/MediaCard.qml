@@ -227,6 +227,16 @@ Rectangle {
         RowLayout {
             Layout.fillWidth: true
             spacing: 8
+            ShellGlyph {
+                objectName: "mediaCardPlaybackMark"
+                visible: card.present && content.width >= 216
+                Layout.preferredWidth: 14
+                Layout.preferredHeight: 14
+                theme: card.theme
+                tone: card.theme.secondary
+                source: Fluent.urlFor(card.playback.playing ? "play" : "pause")
+                Accessible.ignored: true
+            }
             Text {
                 objectName: "mediaCardStatus"
                 Layout.fillWidth: true
