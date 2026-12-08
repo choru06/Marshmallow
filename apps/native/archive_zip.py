@@ -28,10 +28,17 @@ def _component(name):
     return name
 
 
-def _parts(name, directory):
+def _parts(name, directory, components=None):
     if directory and name.endswith('/'):
         name = name[:-1]
-    parts = tuple(_component(part) for part in name.split('/'))
+    raw_parts = name.split('/')
+    if components is None or len(raw_parts) == 1:
+        parts = tuple(_component(part) for part in raw_parts)
+    else:
+        parts = tuple(raw_parts)
+        for part in parts:
+            if part not in components:
+                components[part] = unicodedata.normalize('NFC', _component(part)).casefold()
     if len(parts) > MAX_DEPTH + 2 or len(name.encode('utf-8')) > 4096:
         raise ValueError('ZIP path limit')
     return parts
@@ -251,12 +258,13 @@ def _extract_plan(archive, count):
     if len(infos) != count:
         raise ValueError('ZIP entry count mismatch')
     paths, explicit, entries = {}, set(), []
+    components = {}
     total = 0
     for info in infos:
         directory = info.is_dir()
         if info.orig_filename != info.filename:
             raise ValueError('truncated ZIP name')
-        parts = _parts(info.filename, directory)
+        parts = _parts(info.filename, directory, components)
         mode = stat.S_IFMT(info.external_attr >> 16) if info.create_system == 3 else 0
         if (mode not in (0, stat.S_IFDIR if directory else stat.S_IFREG) or info.flag_bits & 1
                 or info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
@@ -265,9 +273,11 @@ def _extract_plan(archive, count):
         if parts in explicit:
             raise ValueError('duplicate ZIP entry')
         explicit.add(parts)
+        normalized = (tuple(components[part] for part in parts) if len(parts) > 1
+                      else (unicodedata.normalize('NFC', parts[0]).casefold(),))
         for i in range(1, len(parts) + 1):
             p = parts[:i]
-            key = tuple(unicodedata.normalize('NFC', x).casefold() for x in p)
+            key = normalized[:i]
             is_dir = i < len(parts) or directory
             if key in paths and paths[key] != (p, is_dir):
                 raise ValueError('conflicting ZIP paths')
