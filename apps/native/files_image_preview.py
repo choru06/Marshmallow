@@ -14,7 +14,7 @@ MAX_EDGE = MAX_PREVIEW_EDGE
 
 
 def load_preview(path, expected, *, publish=None, cancelled=None):
-    result = read_preview(path, expected)
+    result = read_preview(path, expected, cancelled=cancelled)
     if result['kind'] == 'text':
         return result
     data, image_format = result['data'], result['format']
