@@ -19,6 +19,7 @@ class UnifiedCLITests(unittest.TestCase):
     def test_features_delegate_exact_arguments_and_exit_codes(self):
         cases = {
             "graphics": ["plan", "dxvk", "--source", "/path with spaces"],
+            "components": ["plan", "work", "saved", "vcrun2022"],
             "backup": ["create", "work", "saved", "--confirm-offline"],
             "pressure": ["--peak-mib", "1024", "--reserve-mib", "512"],
             "energy": ["measure", "--duration", "60"],

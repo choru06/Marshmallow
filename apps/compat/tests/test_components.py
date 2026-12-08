@@ -47,7 +47,8 @@ class ComponentsTests(unittest.TestCase):
         self.backup = Mock()
         self.manager = ComponentManager(Prefixes(root), self.backup, resolve=lambda n: self.tools.get(n),
                                         binding=lambda *a: None, state=lambda fd: 'layout-present',
-                                        wait=lambda *a, **k: ('ok', ''), terminal=lambda: True)
+                                        wait=lambda *a, **k: ('ok', ''), terminal=lambda: True,
+                                        tree_snapshot=lambda fd: sorted(str(p.relative_to(self.prefix)) for p in self.prefix.rglob('*')))
         patcher = patch('apps.compat.components.os.geteuid', return_value=1000)
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -101,6 +102,14 @@ class ComponentsTests(unittest.TestCase):
     def test_change_during_backup_prevents_run(self):
         p = self.plan()
         self.backup.create.side_effect = lambda *a, **k: (self.prefix / 'user.reg').write_text('changed')
+        runner = Mock()
+        with self.assertRaises(CompatError):
+            self.apply(p, runner)
+        runner.assert_not_called()
+
+    def test_nested_change_during_backup_prevents_run(self):
+        p = self.plan()
+        self.backup.create.side_effect = lambda *a, **k: (self.prefix / 'drive_c' / 'new.dll').touch()
         runner = Mock()
         with self.assertRaises(CompatError):
             self.apply(p, runner)

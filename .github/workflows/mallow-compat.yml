@@ -33,6 +33,8 @@ jobs:
           XDG_DATA_HOME="$profile/data" python3 -B -m apps.compat catalog list
           python3 -B -m apps.compat catalog history --help
           python3 -B -m apps.compat catalog rate --help
+          python3 -B -m apps.compat components plan --help
+          python3 -B -m apps.compat components apply --help
           XDG_DATA_HOME="$profile/data" python3 -B -m apps.compat prefix list
           test ! -e "$profile/data"
 

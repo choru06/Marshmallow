@@ -6,6 +6,7 @@ from PySide6.QtCore import Property, QTimer, Signal, Slot
 from PySide6.QtGui import QGuiApplication
 
 from apps.compat.catalog import Catalog
+from apps.compat.components import ComponentManager
 from apps.compat.experience import History
 from apps.compat.core import CompatError
 from apps.compat.setup import setup_report, prefix_commands, install_plan, runtime_version
@@ -230,6 +231,46 @@ class CompatHost(AppHost):
     def _diagnostic_selected(self, app_id):
         return (not self._closed and not self.busy and not self.running
                 and self._app_diagnostic.get("id") == app_id and self._known(app_id))
+
+    @Slot(str, str, "QVariantList", result=bool)
+    def previewComponentPlan(self, app_id, backup, verbs):
+        if not self._diagnostic_selected(app_id):
+            return False
+        info = self._app_diagnostic.get("components", {})
+        if info.get("status") != "reviewable":
+            return False
+        self._app_diagnostic = {key: value for key, value in self._app_diagnostic.items()
+                                if key != "component_plan"}
+        def prepare():
+            fresh = self._store.diagnose(app_id).get("components", {})
+            if fresh.get("status") != "reviewable" or fresh.get("prefix_path") != info.get("prefix_path"):
+                raise CompatError("등록 환경이 변경되었습니다.")
+            plan = ComponentManager().plan(fresh["prefix"], backup, verbs)
+            if plan["prefix_path"] != fresh["prefix_path"]:
+                raise CompatError("등록 환경이 변경되었습니다.")
+            return {key: plan[key] for key in ("prefix", "backup", "verbs", "argv", "apply_command", "warning")}
+        return self._submit("component-plan", prepare)
+
+    @Slot(str, str, "QVariantList", result=bool)
+    def copyComponentApproval(self, app_id, backup, verbs):
+        if not self._diagnostic_selected(app_id):
+            return False
+        plan = self._app_diagnostic.get("component_plan", {})
+        if (not plan.get("apply_command") or plan["backup"] != backup
+                or not isinstance(verbs, list) or any(not isinstance(v, str) for v in verbs)
+                or sorted(set(verbs)) != sorted(plan["verbs"])):
+            return False
+        QGuiApplication.clipboard().setText(plan["apply_command"])
+        self._status = "검토된 설치 명령을 복사했습니다. 모든 Wine 앱을 종료한 후 일반 사용자 터미널에서 실행하세요."
+        self.changed.emit()
+        return True
+
+    @Slot()
+    def clearComponentPlan(self):
+        if "component_plan" in self._app_diagnostic:
+            self._app_diagnostic = {key: value for key, value in self._app_diagnostic.items()
+                                    if key != "component_plan"}
+            self.changed.emit()
 
     @Slot(str, str, str, result=bool)
     def rateAppRun(self, app_id, run_id, verdict):
@@ -542,6 +583,9 @@ class CompatHost(AppHost):
             elif self._action == "app-diagnostic":
                 self._app_diagnostic = result
                 self._status = "앱의 준비 조건을 진단했습니다. 실제 실행 여부는 미검증입니다."
+            elif self._action == "component-plan":
+                self._app_diagnostic = dict(self._app_diagnostic, component_plan=result)
+                self._status = "구성요소 설치 계획을 확인하세요. 백업 또는 설치는 시작하지 않았습니다."
             elif self._action in ("experience-rate", "experience-clear"):
                 self._app_diagnostic = dict(self._app_diagnostic, experience=result)
                 self._status = ("사용자 평가를 저장했습니다." if self._action == "experience-rate"

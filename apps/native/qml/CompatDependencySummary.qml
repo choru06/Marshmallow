@@ -45,6 +45,14 @@ ColumnLayout {
         textFormat: Text.PlainText
         wrapMode: Text.WrapAnywhere
     }
+    MallowLabel {
+        theme: root.theme
+        Layout.fillWidth: true
+        visible: (root.details.component_candidates || []).length > 0
+        text: qsTr("Windows 구성요소 검토 후보: %1").arg((root.details.component_candidates || []).map(row => row.label).join(", "))
+        textFormat: Text.PlainText
+        wrapMode: Text.WrapAnywhere
+    }
     Repeater {
         model: root.details.hints || []
         delegate: MallowLabel {

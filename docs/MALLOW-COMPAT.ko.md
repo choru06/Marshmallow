@@ -366,3 +366,18 @@ PE32/PE32+ 및 ELF32/64 little/big endian의 제한된 직접 메타데이터만
 전체 실행 계획의 SHA-256과 현재 계획을 비교한다. 파일/엔진/등록 설정 등 계획이 바뀌면 이전 이력으로 표시하고, 현재 계획 작성 실패 시 비교 불가로 표시한다. 동일 digest도 외부 라이브러리, 게스트 환경이나 모든 런타임 상태의 동일성을 입증하지 않는다. 계획/명령/경로/환경값/로그/출력은 저장하지 않으며 네트워크 공유도 없다. 기록에는 시간, 지속시간, 반환 코드, 평가, 로컬 ID와 계획 digest만 포함한다. 0700/0600 권한 및 한도, 중복 JSON 항목 검사, 기존 등록 쓰기 잠금 및 atomic replace를 사용한다. 기록 실패는 실행의 반환 코드를 변경하지 않으며 자동 재시도하지 않는다. 이력 삭제 이후 진행 중인 실행이 끝나면 새 이력이 생길 수 있다. 등록 해제는 해당 이력을 함께 지우며 원본 프로그램은 보존한다.
 
 앱 진단에서 Wine 그래픽 DLL 우선순위, debug, DXVK HUD, FPS(0 또는 15–240)를 편집할 수 있다. 저장은 현재 revision CAS를 사용하고 앱 센터가 실행 중이면 거절한다. 기존 앱 등록과 대상 identity는 유지하며 실행/초기화/설치 없이 레시피만 저장한다. DLL, DXVK, VKD3D 설치 및 실제 적용 여부는 별도 검증 대상이다. 사용자 평가나 과거 기록으로 자동 실행 경로를 변경하지 않는다.
+
+## Windows 구성요소 준비 및 백업 포함 승인 설치
+
+Winetricks의 고정 13개 verb를 지원한다: Visual C++ 2005/2008/2010/2012/2013/2015–2022, D3DX9, D3DCompiler 47, XInput, Core Fonts, DXVK, VKD3D, .NET Framework 4.8(별도 수동 선택). PE 직접 import에서 구체적인 VC DLL 세대·DirectX 구성요소·그래픽 계층 검토 후보를 표시한다. CLR import는 .NET 버전을 확정하지 못하므로 자동 후보에 넣지 않는다. 실제 누락 여부나 적합한 그래픽 버전/드라이버는 별도 확인 대상이다.
+
+    python3 -B -m apps.compat components status Creative
+    python3 -B -m apps.compat components plan Creative before-creative vcrun2022 dxvk
+
+앱 진단 화면에서 관리 환경의 후보와 선택지를 검토하고 새 백업 이름을 입력한 뒤 승인 명령을 복사할 수 있다. GUI는 다운로드·설치·백업을 시작하지 않는다. `plan`은 이름, 선택한 고정 verb, 시스템 Wine/Winetricks 도구 identity, prefix/주요 registry metadata 및 제한된 winetricks.log의 digest를 계산한다. `apply`는 이 digest가 일치하고 일반 사용자 대화형 터미널에서 `--confirm-offline`이 명시된 경우에만 실행한다.
+
+설치 전 협력적 prefix lock, wineserver --wait (4초) 및 계획 재검사, 기존 BackupManager의 새 오프라인 백업 생성/내용 해시 검증, 전체 트리 metadata의 백업 전후 비교를 수행한다. 백업 실패 또는 변화 발견 시 설치하지 않는다. 백업 후 설치 직전 다시 exclusive lock을 잡으며 외부 프로세스의 완전한 배제나 원자적 스냅샷을 보장하지 않는다. 설치기는 `--no-isolate --optout`과 고정 verb로 실행하며 sudo, shell, --force, --unattended, 임의 스크립트를 전달하지 않는다. Winetricks 자체의 다운로드·라이선스·설치 및 구성 변경은 사용자 확인 및 해당 도구에 위임된다. 버전은 설치된 Winetricks 릴리스에 종속되며 최신 버전으로 강제하지 않는다.
+
+초기화 구조가 있는 비공유 관리 환경 중 시스템 Wine만 지원한다. 명시적 Wine 번들, 외부 prefix, Proton/Bottles 환경은 미지원이다. 동일 prefix를 공유하는 모든 앱에 영향을 줄 수 있으므로 별도 환경을 권장한다. `winetricks.log`의 기록은 설치 증명이 아니고 DLL 실제 바이트 및 렌더러 검증은 기존 `graphics` 기능에서 별도 확인한다. 백업은 실패 후에도 보존하며 자동 재시도/롤백/삭제하지 않는다. 기존 `backup restore`로 새 이름에 복원하는 경로를 사용한다. 설치 결과의 반환 코드도 호환성 증명이 아니다.
+
+공식 verb 및 옵션 참조: https://github.com/Winetricks/winetricks/blob/master/files/verbs/all.txt , https://github.com/Winetricks/winetricks/blob/master/src/winetricks.1

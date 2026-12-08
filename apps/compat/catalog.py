@@ -363,8 +363,20 @@ class Catalog:
             details = target_setup(record["target"], report, lookup=lookup)
             result.update(inspection=details["inspection"], recommendation=details["recommendation"])
         if record["engine"] == "wine":
+            from .components import ComponentManager
+            from .prefixes import managed_location
             result["wine_recipe"] = {"id": app_id, "revision": revision_of(record),
                                      "recipe": record.get("recipe", WineRecipe().public())}
+            result["components"] = {"status": "manual-only"}
+            try:
+                manager, name = managed_location(record["prefix"])
+                if manager is not None:
+                    status = ComponentManager(prefixes=manager).status(name)
+                    if status["prefix_path"] == record["prefix"]:
+                        result["components"] = dict(status, status="reviewable")
+            except (OSError, CompatError, RuntimeError):
+                # Component preparation is optional; do not hide other diagnostics.
+                pass
         result["experience"] = self.experience(app_id)
         if not unchanged():
             raise CompatError("진단 중 앱 등록 또는 대상이 변경되었습니다.")

@@ -121,7 +121,7 @@ def session_env(plan):
 
 class ComponentManager:
     def __init__(self, prefixes=None, backup=None, *, resolve=resolve_tool, binding=None, state=None,
-                 wait=None, terminal=None):
+                 wait=None, terminal=None, tree_snapshot=None):
         if prefixes is None or binding is None or state is None:
             from .prefixes import PrefixManager, prefix_state
             from .engines import read_binding
@@ -134,6 +134,7 @@ class ComponentManager:
             from .inventory import bounded_query
             wait = bounded_query
         self.wait = wait
+        self.tree_snapshot = tree_snapshot
         self.terminal = terminal or (lambda: all(stream.isatty() for stream in (sys.stdin, sys.stdout, sys.stderr)))
 
     @contextmanager
@@ -208,8 +209,13 @@ class ComponentManager:
             if self.snapshot(name, backup, verbs, fd, path) != plan:
                 raise CompatError('Wine 서버 대기 중 환경이 변경되었습니다.')
             return plan
+        tree_snapshot = self.tree_snapshot
+        if tree_snapshot is None:
+            from .backup import scan_tree
+            tree_snapshot = scan_tree
         with self.locked(name) as (_, fd, path):
             check(fd, path)
+            before_tree = tree_snapshot(fd)
         # Existing backup manager takes its own exclusive lock. It verifies a
         # stable read, not an atomic snapshot. Never claim external quiescence.
         manager = self.backup
@@ -220,6 +226,10 @@ class ComponentManager:
         manager.verify(backup)
         with self.locked(name) as (root, fd, path):
             plan = check(fd, path)
+            if tree_snapshot(fd) != before_tree:
+                raise CompatError('백업 전후 Wine 환경의 파일 구조가 변경되었습니다. 새 계획을 검토해 주세요.')
+            if self.snapshot(name, backup, verbs, fd, path) != plan:
+                raise CompatError('검증 중 Wine 환경이 변경되었습니다.')
             if self.prefixes.checked_path(root, fd, name) != path:
                 raise CompatError('Wine 환경 경로가 변경되었습니다.')
             result = (runner or subprocess.run)(plan['argv'], shell=False, check=False, env=session_env(plan))

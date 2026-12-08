@@ -16,7 +16,10 @@ MallowConfirmDialog {
     title: qsTr("등록 앱 호환성 진단")
     cancelText: qsTr("닫기")
     confirmationVisible: false
-    onClosed: experiencePanel.clearFor = ""
+    onClosed: {
+        experiencePanel.clearFor = ""
+        componentPanel.reset()
+    }
     contentItem: ScrollView {
         id: scroll
         clip: true
@@ -96,6 +99,17 @@ MallowConfirmDialog {
                 Layout.fillWidth: true
                 visible: !!dialog.inspection.dependencies
                 details: dialog.inspection.dependencies || ({})
+            }
+            CompatComponentPanel {
+                id: componentPanel
+                theme: dialog.theme
+                Layout.fillWidth: true
+                visible: dialog.report.engine === "wine"
+                host: dialog.host
+                appId: dialog.report.id || ""
+                info: dialog.report.components || ({})
+                plan: dialog.report.component_plan || ({})
+                hints: (dialog.inspection.dependencies || ({})).component_candidates || []
             }
             CompatWineRecipeEditor {
                 theme: dialog.theme

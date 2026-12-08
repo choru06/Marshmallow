@@ -26,6 +26,7 @@ from .vm_backup import backup_vm, restore_vm, read_backup
 # avoids loading optional diagnostics/backup modules for ordinary launches.
 FEATURES = {
     "graphics": "inspect and compare graphics DLLs; preview only",
+    "components": "reviewed Winetricks components with offline backup",
     "backup": "explicit offline backup and new-prefix restore",
     "pressure": "one-shot visible cgroup/PSI diagnostics",
     "energy": "explicit whole-device battery energy measurement",

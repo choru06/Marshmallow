@@ -147,7 +147,9 @@ def inspect_file(value, host=None):
     if kind == "apk-candidate":
         dependencies = {"kind": "apk", "status": "parsed", "abis": abis, "host": host}
     if dependencies is not None:
+        from .components import candidates
         dependencies = dict(dependencies, hints=dependency_hints(dependencies),
+                            component_candidates=candidates(dependencies),
                             verification="direct-metadata-only")
     relation = "unknown"
     if architecture and architecture != "unknown":
