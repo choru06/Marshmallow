@@ -11,6 +11,8 @@ Item {
     // -1: up/left, +1: down/right, 0: either direction.
     property int direction: 0
     property real commitDistance: 88
+    // Optional detent for down/right; zero uses the shared distance.
+    property real positiveCommitDistance: 0
     property real minimumFlickDistance: 28
     property real flickVelocity: 650
     property int dragThreshold: 12
@@ -40,7 +42,10 @@ Item {
         if (holdCandidate !== 0) holdConfirmation.restart();
     }
     onHoldDurationChanged: if (tracking) cancel()
-    readonly property var effectiveThresholds: Gesture.thresholds(commitDistance,
+    // Select from the raw sample. A change in its sign is part of the same drag.
+    readonly property real directionalCommitDistance: positiveCommitDistance > 0 && displacement > 0
+        ? positiveCommitDistance : commitDistance
+    readonly property var effectiveThresholds: Gesture.thresholds(directionalCommitDistance,
         minimumFlickDistance, flickVelocity, dragThreshold, effectiveSensitivity.distance, effectiveSensitivity.flick)
     readonly property real effectiveCommitDistance: effectiveThresholds.distance
     readonly property real effectiveMinimumFlickDistance: effectiveThresholds.minimum
@@ -205,6 +210,7 @@ Item {
     // Thresholds and accepted devices are part of the active input contract.
     // A layout or accessibility change must not reinterpret a held drag.
     onCommitDistanceChanged: if (tracking) cancel()
+    onPositiveCommitDistanceChanged: if (tracking) cancel()
     onMinimumFlickDistanceChanged: if (tracking) cancel()
     onFlickVelocityChanged: if (tracking) cancel()
     onDragThresholdChanged: if (tracking) cancel()
