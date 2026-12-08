@@ -326,15 +326,48 @@ function layoutPreview(rows,width,height,padding) {
     return rows.map(r=>({name:r.name,x:x0+(r.x-left)*scale,y:y0+(r.y-top)*scale,
         width:r.width*scale,height:r.height*scale}));
 }
-function outputForGeometry(g, screens) {
-    if (!g) return "";
+// Snapshot each live QML screen once. Missing/ambiguous topology is not
+// sufficient evidence to infer a window's output from geometry.
+function windowOutputTopology(screens) {
+    if (!Array.isArray(screens) || screens.length > 128) return null;
+    const snapshot = screens.map(screen => screen && ({
+        name:screen.name, x:screen.x, y:screen.y, width:screen.width, height:screen.height
+    }));
+    const rows = screenLayout(snapshot);
+    if (rows.length !== screens.length || rows.some(row =>
+        /[\x00-\x1f\x7f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/.test(row.name))) return null;
+    return rows.map(row => ({name:row.name, left:row.x, top:row.y,
+        right:row.x+row.width, bottom:row.y+row.height}));
+}
+
+function inferWindowOutput(g, topology) {
+    const rect = validGeometry(g);
+    if (!rect || !topology) return "";
+    const right = rect.x + rect.width, bottom = rect.y + rect.height;
+    if (!Number.isFinite(right) || !Number.isFinite(bottom)) return "";
     let best="", area=0;
-    for (const s of screens) {
-        const w=Math.max(0, Math.min(g.x+g.width,s.x+s.width)-Math.max(g.x,s.x));
-        const h=Math.max(0, Math.min(g.y+g.height,s.y+s.height)-Math.max(g.y,s.y));
-        if (w*h>area) {best=s.name;area=w*h;}
+    for (const s of topology) {
+        const w=Math.max(0, Math.min(right,s.right)-Math.max(rect.x,s.left));
+        const h=Math.max(0, Math.min(bottom,s.bottom)-Math.max(rect.y,s.top));
+        const overlap=w*h;
+        if (overlap>area) {best=s.name;area=overlap;}
+        else if (overlap>0 && overlap===area) best="";
     }
     return best;
+}
+
+function outputForGeometry(g, screens) {
+    return inferWindowOutput(g, windowOutputTopology(screens));
+}
+
+// Keep explicit compositor observations intact, and only use geometry when
+// it is needed. All fallback windows see one consistent topology snapshot.
+function windowsWithOutputs(windows, screens) {
+    const topology = windows.some(row => !row.output && row.geometry)
+        ? windowOutputTopology(screens) : null;
+    return windows.map(row => Object.assign({}, row, {
+        output: row.output || inferWindowOutput(row.geometry, topology)
+    }));
 }
 
 // Dock semantics: only a single currently active, explicitly minimizable window
