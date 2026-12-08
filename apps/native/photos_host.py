@@ -3,11 +3,12 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Lock
 
-from PySide6.QtCore import Property, Signal, Slot, QTimer, QUrl, QSize, Qt
+from PySide6.QtCore import Property, Signal, Slot, QUrl, QSize, Qt
 from PySide6.QtGui import QImage
 from PySide6.QtQuick import QQuickImageProvider
 
 from .host import AppHost
+from .future_delivery import FutureDelivery
 from .photo_history import EditHistory
 from .notes_store import NotesError
 from .photos import list_photos, read_photo, edit_photo, save_copy, RATIOS, compose_crop, rotate_crop
@@ -52,9 +53,7 @@ class PhotosHost(AppHost):
         super().__init__(*args, **kwargs)
         self.images = PhotoImages()
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="mallow-photos")
-        self._timer = QTimer(self)
-        self._timer.setInterval(30)
-        self._timer.timeout.connect(self._finish)
+        self._completion = FutureDelivery(self, self._finish)
         self._future = None
         self._callback = None
         self._photos = []
@@ -159,14 +158,13 @@ class PhotosHost(AppHost):
         self._future = self._pool.submit(work)
         self._callback = done
         self._status = message
-        self._timer.start()
         self.changed.emit()
+        self._completion.watch(self._future)
 
     def _finish(self):
         future = self._future
         if future is None or not future.done():
             return
-        self._timer.stop()
         callback = self._callback
         self._future = self._callback = None
         try:
@@ -362,5 +360,5 @@ class PhotosHost(AppHost):
         self._start(work, done, "복사본을 저장하는 중입니다.")
 
     def wait_for_photos(self):
-        self._timer.stop()
+        self._completion.close()
         self._pool.shutdown(wait=True)

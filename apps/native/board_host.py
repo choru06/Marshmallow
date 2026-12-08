@@ -3,8 +3,9 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import sqlite3
 import tempfile
-from PySide6.QtCore import Property, Signal, Slot, QTimer, QUrl
+from PySide6.QtCore import Property, Signal, Slot, QUrl
 from .host import AppHost
+from .future_delivery import FutureDelivery
 from .board_core import BoardStore, data_path, inspect_batch, identity, MAX_BATCH
 
 
@@ -24,9 +25,7 @@ class BoardHost(AppHost):
         self._future = None
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='mallow-board')
         self._temp = tempfile.TemporaryDirectory(prefix='mallow-board-preview-')
-        self._poll = QTimer(self)
-        self._poll.setInterval(50)
-        self._poll.timeout.connect(self._finish)
+        self._completion = FutureDelivery(self, self._finish)
         try:
             self._store = BoardStore(board_path if board_path is not None else data_path())
             self._boards = self._store.boards()
@@ -155,13 +154,12 @@ class BoardHost(AppHost):
             return self._error(error)
         self._future = self._pool.submit(inspect_batch, paths)
         self._message('이미지 미리보기를 만드는 중…')
-        self._poll.start()
+        self._completion.watch(self._future)
         return True
 
     def _finish(self):
         if self._future is None or not self._future.done():
             return
-        self._poll.stop()
         future, self._future = self._future, None
         try:
             rows, skipped = future.result()
@@ -266,7 +264,7 @@ class BoardHost(AppHost):
             return self._error(error)
 
     def close_board(self):
-        self._poll.stop()
+        self._completion.close()
         self._pool.shutdown(wait=True, cancel_futures=True)
         self._future = None
         if self._store is not None:

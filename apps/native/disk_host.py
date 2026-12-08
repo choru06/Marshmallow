@@ -5,6 +5,7 @@ from threading import Event
 from PySide6.QtCore import Property, Signal, Slot, QTimer, QUrl
 from PySide6.QtGui import QGuiApplication
 from .host import AppHost
+from .future_delivery import FutureDelivery
 from .disk_scan import scan
 
 
@@ -31,7 +32,8 @@ class DiskHost(AppHost):
         self._going_back = False
         self._poll = QTimer(self)
         self._poll.setInterval(80)
-        self._poll.timeout.connect(self._finish)
+        self._poll.timeout.connect(self._progress_tick)
+        self._completion = FutureDelivery(self, self._finish)
 
     @Property('QVariantMap', notify=diskChanged)
     def diskResult(self):
@@ -67,6 +69,7 @@ class DiskHost(AppHost):
         self._future = self._pool.submit(scan, path, self._cancel.is_set, progress=self._update_progress)
         self._message('분석 중: ' + display(path))
         self._poll.start()
+        self._completion.watch(self._future)
         return True
 
     def _update_progress(self, count):
@@ -158,13 +161,14 @@ class DiskHost(AppHost):
             self._cancel.set()
             self._message('분석 중단 요청…')
 
+    def _progress_tick(self):
+        if (self._future is not None and not self._future.done()
+                and self._reported_count != self._progress_count):
+            self._reported_count = self._progress_count
+            self.diskStateChanged.emit()
+
     def _finish(self):
-        if self._future is None:
-            return
-        if not self._future.done():
-            if self._reported_count != self._progress_count:
-                self._reported_count = self._progress_count
-                self.diskStateChanged.emit()
+        if self._future is None or not self._future.done():
             return
         self._poll.stop()
         future, self._future = self._future, None
@@ -194,6 +198,7 @@ class DiskHost(AppHost):
                 self._message('폴더를 분석하지 못했습니다. 경로, 접근 권한 및 심볼릭 링크를 확인하세요. 이전 결과는 유지됩니다.')
 
     def close_disk(self):
+        self._completion.close()
         self._poll.stop()
         self._cancel.set()
         self._pool.shutdown(wait=True, cancel_futures=True)

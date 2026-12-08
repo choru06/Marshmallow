@@ -4,12 +4,13 @@ from dataclasses import replace
 from pathlib import Path
 from threading import Lock
 
-from PySide6.QtCore import Property, Signal, Slot, QTimer, QUrl, Qt
+from PySide6.QtCore import Property, Signal, Slot, QUrl, Qt
 from PySide6.QtGui import QImage
 from PySide6.QtQuick import QQuickImageProvider
 from pypdfium2 import PdfiumError
 
 from .host import AppHost
+from .future_delivery import FutureDelivery
 from .notes_files import read_regular_file, publish_new_file
 from .notes_store import NotesError
 from .pdf_core import MAX_BYTES, load_document, append_document, render_page, search_pages, export_pdf, page_indices
@@ -58,9 +59,7 @@ class PdfHost(AppHost):
         super().__init__(*args, **kwargs)
         self.images = PageImages()
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='mallow-pdf')
-        self._timer = QTimer(self)
-        self._timer.setInterval(35)
-        self._timer.timeout.connect(self._finish)
+        self._completion = FutureDelivery(self, self._finish)
         self._future = None
         self._done = None
         self._documents = ()
@@ -172,15 +171,14 @@ class PdfHost(AppHost):
         self._future = self._pool.submit(work)
         self._done = done
         self._status = status
-        self._timer.start()
         self.changed.emit()
+        self._completion.watch(self._future)
 
     def _finish(self):
         if self._future is None or not self._future.done():
             return
         future, done = self._future, self._done
         self._future = self._done = None
-        self._timer.stop()
         try:
             done(future.result())
         except FileExistsError:
@@ -333,5 +331,5 @@ class PdfHost(AppHost):
         self._start(work, done, 'PDF를 저장하는 중입니다.')
 
     def wait_for_pdf(self):
-        self._timer.stop()
+        self._completion.close()
         self._pool.shutdown(wait=True)
