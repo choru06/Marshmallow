@@ -94,10 +94,10 @@ class SpeakerTest(unittest.TestCase):
                     raise speaker.subprocess.TimeoutExpired("pw-play", timeout)
 
                 child.wait.side_effect = wait
-                clock = [0.0, 0.0 if cancel else 2.0]
+                clock = [0.0, 0.0, 0.0 if cancel else 2.0]
                 with patch.object(speaker.subprocess, "Popen", return_value=child), \
                      patch.object(os, "pidfd_open", side_effect=OSError("unsupported"), create=True), \
-                     patch.object(speaker.time, "monotonic", side_effect=clock), \
+                     patch.object(speaker, "audio_clock", side_effect=clock), \
                      patch.object(speaker.select, "select", side_effect=[([], [], []), ([0], [], [])]):
                     self.assertFalse(speaker.play(["pw-play"], b"pcm", 0, timeout=1))
                 child.kill.assert_called_once_with()
@@ -108,7 +108,7 @@ class SpeakerTest(unittest.TestCase):
         child.poll.return_value = 0
         with patch.object(speaker.subprocess, "Popen", return_value=child), \
              patch.object(os, "pidfd_open", side_effect=OSError("unsupported"), create=True), \
-             patch.object(speaker.time, "monotonic", side_effect=[0.0, 0.0, 2.0]), \
+             patch.object(speaker, "audio_clock", side_effect=[0.0, 0.0, 0.0, 2.0]), \
              patch.object(speaker.select, "select", return_value=([], [], [])):
             self.assertFalse(speaker.play(["pw-play"], b"pcm", 0, timeout=1))
         child.kill.assert_not_called()
