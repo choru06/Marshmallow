@@ -145,13 +145,9 @@ def main():
             rows, revision = save(path, request["rows"], request["revision"])
         else:
             raise ValueError("unknown operation")
-        slots = slot_statuses(base)
-        if len(args) == 2:
-            # Keep the revision paired with the actual snapshot read/written.
-            # A concurrent writer after that operation must not grant the
-            # editor permission to overwrite an unseen newer revision.
-            slots[SLOTS.index(args[1])] = {"id": args[1], "revision": revision, "count": len(rows)}
-        result = {"ok": True, "rows": rows, "revision": revision, "slots": slots}
+        result = {"ok": True, "rows": rows, "revision": revision}
+        if args == ["read"]:
+            result["slots"] = slot_statuses(base)
     except (OSError, ValueError, TypeError) as exc:
         result = {"ok": False, "error": "conflict" if str(exc) == "conflict" else "profile-error"}
     print(json.dumps(result, ensure_ascii=True))
