@@ -201,6 +201,7 @@ struct Client {
     lock_manager: Option<ExtSessionLockManagerV1>,
     output: Option<WlOutput>,
     output_mode: Option<(i32, i32)>,
+    output_refresh: Option<i32>,
     toplevel_list: Option<ExtForeignToplevelListV1>,
     workspace_manager: Option<workspace_manager::ExtWorkspaceManagerV1>,
     workspace_handles: std::collections::BTreeMap<u32, workspace_handle::ExtWorkspaceHandleV1>,
@@ -1396,4 +1397,11 @@ fn read_png(path: &Path) -> Png {
 fn compositor_exits_after_requested_time() {
     let compositor = Compositor::start(&["--exit-after", "0.5"]);
     compositor.wait();
+}
+
+#[test]
+fn headless_output_advertises_requested_refresh() {
+    let compositor = Compositor::start(&["--refresh-mhz", "59940"]);
+    let (_connection, mut queue, mut client) = compositor.connect();
+    wait_until(&mut queue, &mut client, "output mode", |c| c.output_refresh == Some(59_940));
 }
