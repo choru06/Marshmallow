@@ -342,3 +342,15 @@ CPU 경로는 ELF machine/class/byte order의 일치를 요구하고 AppImage/PE
 명령, 배포판, CPU, 선택 엔진의 상태, 패키지 목록 및 root 소유 비공유 쓰기 불가 /usr/bin 도구의 파일 identity를 포함한 SHA-256 계획을 생성한다. 앱 센터의 **재검증 설치 승인 명령 복사**는 이 계획의 명령만 복사하며 권한을 상승하거나 실행하지 않는다. 신뢰하는 checkout/설치 번들의 일반 사용자 대화형 터미널에서 사용자가 복사된 `runtime apply ENGINE ... --digest DIGEST`를 직접 실행한다. apply는 새 진단 및 계획의 digest와 도구 identity를 다시 비교하며 root/non-TTY/변경·잘못된 선택은 거절한다. sudo와 패키지 관리자는 고정 argv로 직접 호출하고 환경을 제한한다. apt-get은 --no-remove, apt/dnf는 assume-yes를 끈다. 사용자의 sudo 정책과 패키지 관리자 자체의 인증/설치 절차를 따른다.
 
 이는 패키지 해결 결과, 저장소 서명/네트워크/의존성, 정확한 설치 버전, 설치 성공 또는 앱 실행 준비를 보장하지 않는다. OS 패키지 DB·저장소 상태는 승인 시점 이후에도 변할 수 있고 일반 패키지 관리자의 의존성 변경은 발생할 수 있다. 실패 후 자동 재시도·업데이트·삭제·롤백·저장소 추가·Wine prefix/Waydroid 초기화는 하지 않는다. 설치 후 엔진 진단을 다시 실행한다.
+
+## 직접 의존성 진단 (후속 통합 후보)
+
+`inspect FILE`, `routes FILE`, `setup --target FILE`에서 기존 포맷/CPU 정보 외에 PE import DLL, CLR 헤더 힌트, ELF PT_INTERP 및 DT_NEEDED, APK ABI 준비 힌트를 제공한다. 파일 관리자와 앱 센터의 **호환성 및 의존성 진단**에서도 같은 정보를 표시한다.
+
+    python3 -B -m apps.compat catalog diagnose APP_ID
+
+등록 진단은 실행 엔진 명령이 없더라도 가능하다. 등록 정보 및 파일/prefix identity를 전후 비교하고, 변경되면 진단을 거절한다. 설치된 앱 ID의 경우 준비 조건만 표시한다.
+
+PE32/PE32+ 및 ELF32/64 little/big endian의 제한된 직접 메타데이터만 읽는다. DLL import에서 DXVK/Direct3D 8–11, VKD3D-Proton/Direct3D 12, 레거시 DirectX, Visual C++ 및 .NET 검토 항목을 표시한다. ELF는 게스트 로더/sysroot, Vulkan/OpenGL 검토 항목을 표시하고 APK는 네이티브 ABI와 호스트 CPU 계열의 불일치 가능성을 안내한다. 이는 필요 패키지 설치 명령 또는 최적 엔진 확정이 아니다.
+
+섹션 96개, ELF program header 256개, 직접 import 256개, dynamic entry 4096개, 이름 256바이트 한도를 적용한다. 읽을 수 없는 구조는 unavailable로 표시한다. 지연 import, 런타임 동적 로딩, 전이 의존성, .NET 메타데이터 상세, 라이브러리 존재 여부, Vulkan 드라이버, 실제 호환성은 검증하지 않는다. `ldd`, 프로그램 자체, 설치기, 임의 DLL을 실행하지 않으며 자동 설치/설정/그래픽 DLL 교체는 하지 않는다. UI에서 라이브러리 이름은 처음 16개를 표시하고 전체 직접 목록은 JSON에서 확인할 수 있다.

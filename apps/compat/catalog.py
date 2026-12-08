@@ -318,6 +318,46 @@ class Catalog:
                     pass
             os.close(fd)
 
+    def diagnose(self, app_id, *, lookup=None):
+        """Read-only registration diagnostics, even when its runtime is missing."""
+        import shutil
+        from .setup import setup_report, target_setup
+        lookup = shutil.which if lookup is None else lookup
+        filename = self.filename(app_id)
+        fd = self.open_dir()
+        if fd is None:
+            raise CompatError("등록된 앱이 없습니다.")
+        try:
+            path = self.root / filename
+            before = optional_fingerprint(path)
+            record = self.read(fd, app_id)
+            if before is None or optional_fingerprint(path) != before:
+                raise CompatError("앱 등록 정보가 변경되었습니다.")
+        finally:
+            os.close(fd)
+
+        def unchanged():
+            for key, identity_key, directory in (("target", "file_identity", False),
+                                                  ("prefix", "prefix_identity", True)):
+                expected = record[identity_key]
+                if expected is not None and optional_fingerprint(record[key], directory=directory) != tuple(expected):
+                    return False
+            return optional_fingerprint(path) == before
+
+        if not unchanged():
+            raise CompatError("등록한 파일 또는 환경이 변경되었습니다. 확인 후 다시 등록하세요.")
+        report = setup_report(lookup=lookup)
+        row = next((item for item in report["engines"] if item["engine"] == record["engine"]), None)
+        result = {"id": app_id, "name": record["name"], "engine": record["engine"],
+                  "preparation": row, "inspection": None, "recommendation": None,
+                  "verification": "hints-only"}
+        if record["file_identity"] is not None:
+            details = target_setup(record["target"], report, lookup=lookup)
+            result.update(inspection=details["inspection"], recommendation=details["recommendation"])
+        if not unchanged():
+            raise CompatError("진단 중 앱 등록 또는 대상이 변경되었습니다.")
+        return result
+
     def plan(self, app_id):
         self.filename(app_id)
         fd = self.open_dir()

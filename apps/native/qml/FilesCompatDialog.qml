@@ -75,6 +75,12 @@ MallowConfirmDialog {
                 textFormat: Text.PlainText
                 wrapMode: Text.Wrap
             }
+            CompatDependencySummary {
+                theme: dialog.theme
+                Layout.fillWidth: true
+                visible: !dialog.plan && !!dialog.inspection.dependencies
+                details: dialog.inspection.dependencies || ({})
+            }
             MallowLabel {
                 objectName: "filesCompatPreparation"
                 theme: dialog.theme

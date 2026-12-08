@@ -1,0 +1,96 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import Marshmallow.Kit 1.0
+
+MallowConfirmDialog {
+    id: dialog
+    required property var host
+    readonly property var report: host.appDiagnostic
+    readonly property var inspection: report.inspection || ({})
+    readonly property var preparation: report.preparation || ({})
+    readonly property var recommendation: report.recommendation || ({})
+    objectName: "compatDiagnosticDialog"
+    width: Math.min(580, parent.width - 24)
+    height: Math.min(580, parent.height - 24)
+    title: qsTr("등록 앱 호환성 진단")
+    cancelText: qsTr("닫기")
+    confirmationVisible: false
+    contentItem: ScrollView {
+        id: scroll
+        clip: true
+        contentWidth: availableWidth
+        ColumnLayout {
+            width: scroll.availableWidth
+            spacing: 8
+            MallowLabel {
+                theme: dialog.theme
+                Layout.fillWidth: true
+                heading: true
+                text: dialog.report.name || qsTr("앱 진단")
+                textFormat: Text.PlainText
+                wrapMode: Text.WrapAnywhere
+            }
+            MallowLabel {
+                theme: dialog.theme
+                Layout.fillWidth: true
+                text: dialog.host.busy ? qsTr("진단 중…") : dialog.host.status
+                textFormat: Text.PlainText
+                wrapMode: Text.WrapAnywhere
+            }
+            MallowLabel {
+                theme: dialog.theme
+                Layout.fillWidth: true
+                visible: !!dialog.report.engine
+                text: qsTr("등록 엔진: %1 · %2").arg(dialog.report.engine || "").arg(dialog.preparation.status || "")
+                textFormat: Text.PlainText
+                wrapMode: Text.WrapAnywhere
+            }
+            MallowLabel {
+                theme: dialog.theme
+                Layout.fillWidth: true
+                visible: !!dialog.preparation.preparation
+                text: dialog.preparation.preparation || ""
+                textFormat: Text.PlainText
+                wrapMode: Text.WrapAnywhere
+            }
+            MallowLabel {
+                theme: dialog.theme
+                Layout.fillWidth: true
+                visible: !!dialog.preparation.install_command
+                text: qsTr("설치 후보: %1").arg(dialog.preparation.install_command || "")
+                textFormat: Text.PlainText
+                wrapMode: Text.WrapAnywhere
+            }
+            MallowButton {
+                theme: dialog.theme
+                Layout.fillWidth: true
+                visible: !!dialog.preparation.documentation
+                text: qsTr("공식 준비 안내")
+                onClicked: Qt.openUrlExternally(dialog.preparation.documentation)
+            }
+            MallowLabel {
+                theme: dialog.theme
+                Layout.fillWidth: true
+                visible: !!dialog.inspection.format
+                text: qsTr("형식: %1 · CPU: %2").arg(dialog.inspection.format || "").arg(dialog.inspection.architecture || "—")
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+            }
+            MallowLabel {
+                theme: dialog.theme
+                Layout.fillWidth: true
+                visible: !!dialog.recommendation.message
+                text: dialog.recommendation.message || ""
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+            }
+            CompatDependencySummary {
+                theme: dialog.theme
+                Layout.fillWidth: true
+                visible: !!dialog.inspection.dependencies
+                details: dialog.inspection.dependencies || ({})
+            }
+        }
+    }
+}

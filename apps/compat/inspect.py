@@ -7,6 +7,7 @@ import stat
 import struct
 
 from .core import CompatError
+from .binary_details import pe_details, elf_details, dependency_hints
 
 PE_MACHINE = {0x14c: "x86", 0x8664: "x86_64", 0x1c0: "arm", 0x1c4: "arm",
               0xaa64: "aarch64", 0xa641: "arm64ec", 0xa64e: "arm64x"}
@@ -96,6 +97,7 @@ def inspect_file(value, host=None):
             head = stream.read(64)
             kind, architecture, candidate, abis = "unknown", None, None, None
             elf_class, elf_byte_order = None, None
+            dependencies = None
             if head[:2] == b"MZ":
                 kind = "mz-unclassified"
                 if len(head) >= 64:
@@ -106,6 +108,7 @@ def inspect_file(value, host=None):
                         if len(pe) == 24 and pe[:4] == b"PE\0\0":
                             kind, candidate = "windows-pe", "wine"
                             architecture = PE_MACHINE.get(struct.unpack_from("<H", pe, 4)[0], "unknown")
+                            dependencies = pe_details(stream, info.st_size, offset)
             elif head[:8] == bytes.fromhex("d0cf11e0a1b11ae1"):
                 kind = "compound-file"
                 if path.suffix.lower() == ".msi":
@@ -118,6 +121,8 @@ def inspect_file(value, host=None):
                 kind = "elf"
                 if head[8:11] in (b"AI\x01", b"AI\x02"):
                     kind, candidate = "appimage", "appimage"
+                else:
+                    dependencies = elf_details(stream, info.st_size)
             elif (len(head) >= 8 and head[:3] in (b"FWS", b"CWS", b"ZWS")
                   and head[3] > 0 and struct.unpack_from("<I", head, 4)[0] >= 8):
                 kind, candidate = "flash-swf", "ruffle"
@@ -139,6 +144,11 @@ def inspect_file(value, host=None):
         raise CompatError("선택한 파일을 검사할 수 없습니다.") from exc
     host = host or platform.machine().lower()
     host = {"amd64": "x86_64", "arm64": "aarch64", "i386": "x86", "i686": "x86"}.get(host, host)
+    if kind == "apk-candidate":
+        dependencies = {"kind": "apk", "status": "parsed", "abis": abis, "host": host}
+    if dependencies is not None:
+        dependencies = dict(dependencies, hints=dependency_hints(dependencies),
+                            verification="direct-metadata-only")
     relation = "unknown"
     if architecture and architecture != "unknown":
         relation = "same-architecture" if architecture == host else "different-architecture"
@@ -148,7 +158,7 @@ def inspect_file(value, host=None):
     return {"format": kind, "architecture": architecture, "host_architecture": host,
             "architecture_relation": relation, "android_native_abis": abis,
             "elf_class": elf_class, "elf_byte_order": elf_byte_order,
-            "engine_candidate": candidate,
+            "engine_candidate": candidate, "dependencies": dependencies,
             "extension_matches": path.suffix.lower() in expected[kind] if kind in expected else None,
             "verification": "header-hints-only",
             "warning": "파일 형식과 CPU 힌트입니다. 서명·안전성·설치·호환성은 검증하지 않았습니다."}

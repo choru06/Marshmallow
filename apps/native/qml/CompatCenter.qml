@@ -115,6 +115,17 @@ MallowWindow {
                         text: card.modelData.engine
                     }
                     MallowButton {
+                        objectName: "compatDiagnostic" + card.index
+                        theme: root.theme
+                        Layout.fillWidth: true
+                        text: qsTr("호환성 및 의존성 진단")
+                        enabled: !root.host.busy && !root.hasPlan
+                        onClicked: {
+                            if (root.host.diagnoseApp(card.modelData.id))
+                                diagnosticDialog.open()
+                        }
+                    }
+                    MallowButton {
                         objectName: "compatMenu" + card.index
                         theme: root.theme
                         Layout.fillWidth: true
@@ -194,6 +205,12 @@ MallowWindow {
     }
     CompatVMDialog {
         id: vmDialog
+        parent: Overlay.overlay
+        theme: root.theme
+        host: root.host
+    }
+    CompatDiagnosticDialog {
+        id: diagnosticDialog
         parent: Overlay.overlay
         theme: root.theme
         host: root.host

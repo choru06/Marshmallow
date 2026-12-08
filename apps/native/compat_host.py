@@ -34,6 +34,7 @@ class CompatHost(AppHost):
         self._apps = []
         self._discovery = {}
         self._setup = {}
+        self._app_diagnostic = {}
         self._vm_info = {}
         self._vm_profiles = {}
         self._vm_plan = None
@@ -213,6 +214,17 @@ class CompatHost(AppHost):
     @Property("QVariantMap", notify=changed)
     def prefixInfo(self):
         return self._prefixes
+
+    @Property("QVariantMap", notify=changed)
+    def appDiagnostic(self):
+        return self._app_diagnostic
+
+    @Slot(str, result=bool)
+    def diagnoseApp(self, app_id):
+        if self._closed or self.busy or self._plan is not None or self._vm_plan is not None or not self._known(app_id):
+            return False
+        self._app_diagnostic = {}
+        return self._submit("app-diagnostic", self._store.diagnose, app_id)
 
     @Slot(result=bool)
     def diagnoseRuntimes(self):
@@ -485,6 +497,9 @@ class CompatHost(AppHost):
                 if self._vm_wanted:
                     self._vm_plan = result
                     self._status = "가상 머신 실행 계획을 확인해 주세요."
+            elif self._action == "app-diagnostic":
+                self._app_diagnostic = result
+                self._status = "앱의 준비 조건을 진단했습니다. 실제 실행 여부는 미검증입니다."
             elif self._action == "setup":
                 self._setup = result
                 self._status = "런타임 명령 존재 여부를 확인했습니다."

@@ -124,6 +124,7 @@ def main(argv=None):
     catalog = sub.add_parser("catalog", help="explicit local app registrations")
     catalog_sub = catalog.add_subparsers(dest="catalog_action", required=True)
     catalog_sub.add_parser("list")
+    catalog_sub.add_parser("diagnose", help="read-only registered app preparation and dependencies").add_argument("app_id")
     add = catalog_sub.add_parser("add")
     add.add_argument("name")
     add.add_argument("engine", choices=["auto", *RUNTIMES])
@@ -258,6 +259,8 @@ def main(argv=None):
                 result = store.add(args.name, args.engine, args.target, args.prefix)
             elif action == "remove":
                 result = store.remove(args.app_id)
+            elif action == "diagnose":
+                result = store.diagnose(args.app_id)
             elif action == "recipe":
                 result = store.recipe(args.app_id)
             elif action == "configure":
