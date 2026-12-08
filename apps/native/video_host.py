@@ -30,7 +30,7 @@ class VideoHost(AppHost):
     def _error(error):
         messages = {'file-type': '지원되는 로컬 일반 파일을 선택하세요.',
                     'queue-limit': '재생 목록은 최대 128개입니다.',
-                    'changed-file': '파일이 변경되었습니다. 목록에서 제거한 뒤 다시 추가하세요.',
+                    'changed-file': '파일이 변경되었습니다. 파일을 다시 선택한 뒤 재생하세요.',
                     'subtitle-limit': '자막은 2 MiB, 5000개 구간까지 지원합니다.',
                     'subtitle-overlap-limit': '동시에 표시할 외부 자막은 최대 4개입니다.',
                     'subtitle-format': 'UTF-8 SRT 자막 형식을 확인하세요.'}
