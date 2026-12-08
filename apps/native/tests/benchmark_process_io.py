@@ -42,7 +42,7 @@ def parity(a, b):
             except ValueError as error:
                 return 'err', str(error)
         values = ['', '0', '0000', '0'*20, '0'*21, str(2**64-1), str(2**64), '١٢', '１２',
-                  '²', '\u00a0', '\n', '+1', '-1', 'a'*64, 'a'*65']
+                  '²', '\u00a0', '\n', '+1', '-1', 'a'*64, 'a'*65]
         values += [chr(i) for i in range(0x10000)]
         values += [''.join(rng.choices('0123456789abcdefghijklmnopqrstuvwxyz-+!_.@ ١２\n\t\x00',
                                       k=rng.randrange(0,80))) for _ in range(15000)]
