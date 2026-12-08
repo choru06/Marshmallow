@@ -6,6 +6,10 @@ import os
 import stat
 
 
+def _stamp(info):
+    return (info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
 def read_regular(path: Path, limit: int, *, follow_symlinks: bool = False) -> bytes:
     # Pin first: even a nonblocking read-open can activate a special device.
     flags = os.O_PATH | os.O_CLOEXEC
@@ -32,13 +36,14 @@ def read_regular(path: Path, limit: int, *, follow_symlinks: bool = False) -> by
                 if len(data) > limit or after.st_size > limit:
                     raise ValueError("The file grew beyond the size limit while reading.")
                 # Ignore atime; reading may change it. This is not a snapshot.
-                if (info.st_mode, info.st_size, info.st_mtime_ns, info.st_ctime_ns) != (
-                        after.st_mode, after.st_size, after.st_mtime_ns, after.st_ctime_ns):
+                if _stamp(info) != _stamp(after):
                     raise ValueError("The file changed while reading.")
                 # Renaming an ancestor can replace the selected path without
                 # altering the pinned file's metadata.
                 current = os.stat(path, follow_symlinks=follow_symlinks)
-                if not os.path.samestat(info, current):
+                if current.st_size > limit:
+                    raise ValueError("The file grew beyond the size limit while reading.")
+                if _stamp(info) != _stamp(current):
                     raise ValueError("The file changed while reading.")
         finally:
             os.close(descriptor)
