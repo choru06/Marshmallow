@@ -105,18 +105,23 @@ def parse_flatpak_refs(text):
     return sorted(refs), invalid
 
 
-def flatpak_inventory(lookup=shutil.which, runner=bounded_query):
+def flatpak_inventory(lookup=shutil.which, runner=bounded_query, *, scopes=('user', 'system')):
+    if scopes not in (('user',), ('system',), ('user', 'system')):
+        raise ValueError('invalid Flatpak scopes')
     try:
         binary = command("flatpak", lookup)
     except CompatError:
         return {"status": "command-missing", "apps": [], "sources": {}}
     # Independent read-only installations. Keep the existing per-query
     # limits and merge results in scope order, regardless of completion order.
-    scopes = ("user", "system")
-    with ThreadPoolExecutor(max_workers=len(scopes)) as pool:
-        pending = {scope: pool.submit(runner, (binary, "list", "--app", "--" + scope, "--columns=ref:full"))
-                   for scope in scopes}
-        results = {scope: future.result() for scope, future in pending.items()}
+    def argv(scope):
+        return (binary, "list", "--app", "--" + scope, "--columns=ref:full")
+    if len(scopes) == 1:
+        results = {scopes[0]: runner(argv(scopes[0]))}
+    else:
+        with ThreadPoolExecutor(max_workers=len(scopes)) as pool:
+            pending = {scope: pool.submit(runner, argv(scope)) for scope in scopes}
+            results = {scope: future.result() for scope, future in pending.items()}
     sources, apps = {}, []
     for scope in scopes:
         status, raw = results[scope]
