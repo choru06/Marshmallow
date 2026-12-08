@@ -8,7 +8,8 @@
 // Handler wiring follows Smithay's anvil `state.rs` (MIT); see PROVENANCE.md.
 
 mod compositor;
-mod layer;
+mod activation;
+pub(crate) mod layer;
 mod lock;
 mod xdg;
 

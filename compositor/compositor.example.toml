@@ -17,6 +17,9 @@ autostart = [
 # Super+Alt+Up/Down snap to the top/bottom half, on any output.
 # Super+Shift+Left/Right snap to the top corners; Super+Ctrl+Left/Right bottom corners.
 # Super+1..9 switch workspace; Super+Shift+1..9 move focused window without following.
+# Super+Shift+R reloads this file without restarting the compositor or autostart.
+# Invalid, missing or oversized reloads keep the current settings. Application
+# waits until the session is unlocked and held keys/grabs are released.
 # A binding below with the same keys
 # replaces the default one.
 default_bindings = true
@@ -33,6 +36,7 @@ layout = "kr"
 options = "korean:ralt_hangul,korean:rctrl_hanja"
 # repeat_delay = 200
 # repeat_rate = 25
+# repeat_delay: 0..60000 milliseconds; repeat_rate: 0..1000 Hz (0 disables repeat).
 
 [[binding]]
 keys = "Super+Return"

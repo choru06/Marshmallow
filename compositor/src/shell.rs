@@ -227,6 +227,7 @@ impl State {
 
     /// The client removed its buffer; it may map again later.
     pub fn unmap_window(&mut self, window: &Window) {
+        crate::grabs::clear_resize_tracking(window);
         self.clear_drag_snap_for(window);
         if self.is_snapped(window) {
             with_extra(window, |extra| { extra.placement = PlacementMemory::default(); });
@@ -246,6 +247,7 @@ impl State {
     }
 
     pub fn remove_window(&mut self, window: &Window) {
+        crate::grabs::clear_resize_tracking(window);
         self.clear_drag_snap_for(window);
         self.space.unmap_elem(window);
         self.stack.remove(window);
@@ -312,6 +314,7 @@ impl State {
 
     /// Hide a window in Space without changing its stack/minimized state.
     fn hide_workspace_window(&mut self, window: &Window) {
+        crate::grabs::clear_resize_tracking(window);
         if let Some(location) = self.space.element_location(window) {
             with_extra(window, |extra| extra.minimized_at = Some(location));
         }
@@ -716,6 +719,7 @@ impl State {
             toplevel.send_pending_configure();
             return;
         }
+        crate::grabs::clear_resize_tracking(window);
         if maximized {
             self.clear_drag_snap_for(window);
             let usable = self.usable_area();
@@ -750,6 +754,7 @@ impl State {
             toplevel.send_pending_configure();
             return;
         }
+        crate::grabs::clear_resize_tracking(window);
         if fullscreen {
             self.clear_drag_snap_for(window);
             let output = self.output_geometry();
