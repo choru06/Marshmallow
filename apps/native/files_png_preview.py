@@ -24,13 +24,15 @@ def _chunk(kind, payload):
             + struct.pack('>I', zlib.crc32(payload, zlib.crc32(kind))))
 
 
-def stream_png_preview(data, max_edge=MAX_PREVIEW_EDGE, *, sampling='nearest'):
+def stream_png_preview(data, max_edge=MAX_PREVIEW_EDGE, *, sampling='nearest', cancelled=None):
     """Return (PNG bytes, sampled width, sampled height, alpha-channel flag).
 
     Nearest preserves pixel-center samples; box averages bounded integer bins.
     Input stays compressed except for bounded blocks, scanlines and (for box)
     a bounded strip cache. No full-size raster is allocated.
     """
+    if cancelled is not None and cancelled():
+        raise ValueError('preview cancelled')
     if sampling not in ('nearest', 'box'):
         raise ValueError('invalid PNG sampling')
     width, height = png_dimensions(data)
@@ -74,6 +76,8 @@ def stream_png_preview(data, max_edge=MAX_PREVIEW_EDGE, *, sampling='nearest'):
 
     def consume(block):
         nonlocal pending, previous, rows, sampled, slow_work
+        if cancelled is not None and cancelled():
+            raise ValueError('preview cancelled')
         pending += block
         offset = 0
         while len(pending) - offset >= stride:
@@ -146,6 +150,8 @@ def stream_png_preview(data, max_edge=MAX_PREVIEW_EDGE, *, sampling='nearest'):
     view = memoryview(data)
     try:
         for _ in range(4096):
+            if cancelled is not None and cancelled():
+                raise ValueError('preview cancelled')
             if pos + 12 > len(data):
                 raise ValueError('PNG truncated chunk')
             length, kind = struct.unpack_from('>I4s', data, pos)
@@ -195,3 +201,14 @@ def stream_png_preview(data, max_edge=MAX_PREVIEW_EDGE, *, sampling='nearest'):
         raise ValueError('PNG chunk limit')
     except zlib.error as error:
         raise ValueError('PNG compression') from error
+
+
+def progressive_png_preview(data, max_edge=MAX_PREVIEW_EDGE, *, publish=None, cancelled=None):
+    """Publish one fully validated fast image, then refine the same immutable input."""
+    if publish is not None:
+        fast = stream_png_preview(data, max_edge, sampling='nearest', cancelled=cancelled)
+        if cancelled is not None and cancelled():
+            raise ValueError('preview cancelled')
+        publish(fast)
+        del fast
+    return stream_png_preview(data, max_edge, sampling='box', cancelled=cancelled)
