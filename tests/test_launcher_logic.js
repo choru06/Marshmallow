@@ -686,7 +686,7 @@ test('keyboard recovery stops after five exact matches and skips obsolete typo w
         get keyboardName() { reads++; return record.keyboardName; },
         get latinWords() { typoReads++; return record.latinWords; }}));
     const result = logic.recoverApps(observed, query, 'A');
-    assert.deepEqual(Array.from(result, r => r.entry.id), index.slice(0, 5).map(r => r.entry.id));
+    assert.deepEqual(Array.from(result, r => r.entry.id), Array.from(index.slice(0, 5), r => r.entry.id));
     assert.ok(result.every(r => r.tier === 10));
     assert.equal(reads, 5);
     assert.equal(typoReads, 0);
@@ -709,7 +709,7 @@ test('compact and Korean typo recovery stop only at five highest-tier results', 
             get [property]() { reads++; return record[property]; }}));
         const result = logic[method](observed, query, '');
         assert.deepEqual(Array.from(result, r => r.entry.id),
-            ordered.slice(8, 13).map(r => r.entry.id));
+            Array.from(ordered.slice(8, 13), r => r.entry.id));
         assert.ok(result.every(r => r.tier === tier));
         // Properties can be inspected more than once for a candidate; the
         // last four records must never be visited.
