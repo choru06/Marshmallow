@@ -426,6 +426,8 @@ FocusScope {
         if (done || ++settingAttempts >= 30) {
             settingRetry.stop();
             stateModel.pendingSettingTarget = "";
+            if (!done && typeof stateModel.showNotice === "function")
+                stateModel.showNotice("해당 설정을 지금 확인할 수 없습니다. 기기 상태를 확인하고 다시 시도하세요.");
         }
     }
     // A group such as a segmented choice is focused through its own tab stop.
