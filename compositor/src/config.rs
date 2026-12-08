@@ -21,7 +21,7 @@ use smithay::input::keyboard::{
     Keysym, ModifiersState,
 };
 
-use crate::wm::{geometry::{FloatingAnchor, SnapSide, SnapZone}, stack::WORKSPACE_COUNT};
+use crate::wm::{focus::FocusDirection, geometry::{FloatingAnchor, SnapSide, SnapZone}, stack::WORKSPACE_COUNT};
 
 const MAX_ZONE_PROFILE_BYTES: usize = 8192;
 
@@ -37,6 +37,7 @@ pub enum Action {
     ToggleMaximize,
     ToggleFullscreen,
     CycleWindows { reverse: bool },
+    FocusDirection(FocusDirection),
     ToggleDesktop,
     ToggleOverview,
     // Internal modal commands; only ToggleOverview is a configurable action.
@@ -433,6 +434,10 @@ fn parse_binding(raw: &RawBinding, zones: &BTreeMap<String, SnapZone>) -> Result
         "toggle-fullscreen" => Action::ToggleFullscreen,
         "cycle-windows" => Action::CycleWindows { reverse: false },
         "cycle-windows-reverse" => Action::CycleWindows { reverse: true },
+        "focus-left" => Action::FocusDirection(FocusDirection::Left),
+        "focus-right" => Action::FocusDirection(FocusDirection::Right),
+        "focus-up" => Action::FocusDirection(FocusDirection::Up),
+        "focus-down" => Action::FocusDirection(FocusDirection::Down),
         "toggle-desktop" => Action::ToggleDesktop,
         "toggle-overview" => Action::ToggleOverview,
         "snap-left" => Action::Snap(SnapSide::Left),
@@ -549,6 +554,10 @@ fn default_bindings() -> Vec<Binding> {
         ("Super+F", Action::ToggleFullscreen),
         ("Alt+Tab", Action::CycleWindows { reverse: false }),
         ("Alt+Shift+Tab", Action::CycleWindows { reverse: true }),
+        ("Super+Alt+H", Action::FocusDirection(FocusDirection::Left)),
+        ("Super+Alt+J", Action::FocusDirection(FocusDirection::Down)),
+        ("Super+Alt+K", Action::FocusDirection(FocusDirection::Up)),
+        ("Super+Alt+L", Action::FocusDirection(FocusDirection::Right)),
         ("Super+D", Action::ToggleDesktop),
         ("Super+Tab", Action::ToggleOverview),
         ("Super+Left", Action::Snap(SnapSide::Left)),
@@ -822,6 +831,25 @@ mod tests {
         let overridden = parse("[[binding]]\nkeys = \"Super+Ctrl+C\"\naction = \"close\"").unwrap();
         assert_eq!(action_for(&overridden, "Super+Ctrl+C"), Some(Action::CloseWindow));
         assert!(parse("[[binding]]\nkeys = \"Alt+F1\"\naction = \"place-floating-unknown\"").is_err());
+    }
+
+    #[test]
+    fn directional_focus_bindings_can_be_remapped_or_disabled() {
+        for (key, action, direction) in [
+            ("Super+Alt+H", "focus-left", FocusDirection::Left),
+            ("Super+Alt+J", "focus-down", FocusDirection::Down),
+            ("Super+Alt+K", "focus-up", FocusDirection::Up),
+            ("Super+Alt+L", "focus-right", FocusDirection::Right),
+        ] {
+            assert_eq!(action_for(&Config::default(), key), Some(Action::FocusDirection(direction)));
+            let text = format!("default_bindings = false\n[[binding]]\nkeys = \"Alt+F1\"\naction = \"{action}\"\n");
+            let custom = parse(&text).unwrap();
+            assert_eq!(action_for(&custom, "Alt+F1"), Some(Action::FocusDirection(direction)));
+            assert_eq!(action_for(&custom, key), None);
+        }
+        let overridden = parse("[[binding]]\nkeys = \"Super+Alt+H\"\naction = \"close\"").unwrap();
+        assert_eq!(action_for(&overridden, "Super+Alt+H"), Some(Action::CloseWindow));
+        assert!(parse("[[binding]]\nkeys = \"Alt+F1\"\naction = \"focus-diagonal\"").is_err());
     }
 
     #[test]
