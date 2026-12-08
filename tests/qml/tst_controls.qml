@@ -720,6 +720,68 @@ Item {
                        "both radios get the same width at " + width + ": " + wifi.width + " vs " + bluetooth.width);
             }
         }
+        function test_candy_tile_follows_observed_state_without_changing_layout() {
+            config.applyOptions(config.normalized({animationsEnabled: false, glossStrength: 60,
+                textureStrength: 45, graphicsQuality: "balanced", graphicsOnBattery: false}));
+            scene.device = {wifi: {enabled: false}, bluetooth: {enabled: false}};
+            const tile = button("wifiToggle");
+            const plate = findChild(tile, "tileCandyPlate");
+            const glyph = findChild(tile, "tileCandyGlyph");
+            const check = findChild(tile, "tileCandyCheck");
+            verify(plate !== null && glyph !== null && check !== null);
+            const size = Qt.size(tile.width, tile.height);
+            verify(size.width >= 48 && size.height >= 48);
+            compare(check.visible, false);
+            compare(plate.radius, 15);
+            mouseClick(tile);
+            compare(scene.actions[0], {action: "wifi", value: "on"});
+            compare(check.visible, false, "a request is not an observed state");
+            scene.device = {wifi: {enabled: true, name: "우리 집", state: "connected"},
+                bluetooth: {enabled: false}};
+            tryCompare(check, "visible", true);
+            compare(plate.radius, 10);
+            compare(tile.Accessible.checked, true);
+            verify(glyph.x + glyph.width <= check.x && glyph.y + glyph.height <= check.y);
+            compare(Qt.size(tile.width, tile.height), size);
+            tile.forceActiveFocus(Qt.TabFocusReason);
+            tryCompare(tile, "visualFocus", true);
+            verify(check.visible);
+            compare(tile.background.finishEnabled, false);
+            compare(tile.background.border.width, 2);
+            keyClick(Qt.Key_Space);
+            compare(scene.actions[1], {action: "wifi", value: "off"});
+            verify(check.visible, "keep confirmed state while the device responds");
+            scene.device = {wifi: {enabled: false}, bluetooth: {enabled: false}};
+            tryCompare(check, "visible", false);
+        }
+        function test_candy_finish_respects_graphics_and_contrast_settings() {
+            config.applyOptions(config.normalized({animationsEnabled: false, glossStrength: 60,
+                textureStrength: 45, graphicsQuality: "balanced", graphicsOnBattery: false}));
+            scene.device = {wifi: {enabled: true, name: "우리 집", state: "connected"}};
+            controls.forceActiveFocus(Qt.OtherFocusReason);
+            const tile = button("wifiToggle");
+            const face = tile.background;
+            tryVerify(() => !tile.visualFocus && face.finishEnabled);
+            compare(face.color, config.berry);
+            verify(face.edgeFraction * face.height <= 5);
+            config.glossStrength = 0;
+            config.textureStrength = 0;
+            tryCompare(face, "finishEnabled", false);
+            config.glossStrength = 60;
+            tryCompare(face, "finishEnabled", true);
+            config.graphicsQuality = "simple";
+            tryCompare(face, "finishEnabled", false);
+            config.graphicsQuality = "balanced";
+            tryCompare(face, "finishEnabled", true);
+            config.highContrast = true;
+            tryCompare(face, "finishEnabled", false);
+            verify(findChild(tile, "tileCandyCheck").visible);
+            config.highContrast = false;
+            config.reducedMotion = true;
+            tryCompare(face, "finishEnabled", true, 1000);
+            // Reduced motion keeps static decoration but no extra animation.
+            compare(face.scale, 1);
+        }
         function test_wifi_status_names_each_state() {
             const cases = [
                 [{enabled: true, name: "", state: "connecting"}, "연결 중…", true],
