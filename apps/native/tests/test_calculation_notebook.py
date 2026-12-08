@@ -1,0 +1,60 @@
+import unittest
+from apps.native.calculation_notebook import evaluate_notebook, validate_notebook_source, notebook_report
+
+
+class NotebookTests(unittest.TestCase):
+    def rows(self, source):
+        result = evaluate_notebook(source)
+        self.assertFalse(result['error'])
+        return result['rows']
+
+    def test_sequential_calculation_and_comments(self):
+        rows = self.rows('# 프로젝트 비용\nprice = 1,200\ncount = 3\n$price*$count # 합계\n$ans*(1-10%)\n$2 + $3')
+        self.assertEqual([r['result'] for r in rows], ['', '1200', '3', '3600', '3240', '1203'])
+        self.assertEqual(rows[1]['name'], 'price')
+
+    def test_negative_reference_and_scientific(self):
+        rows = self.rows('x=-2\n3*$x\n1e3+$ans\n(５０％)*$3')
+        self.assertEqual([r['result'] for r in rows], ['-2', '-6', '994', '497'])
+
+    def test_errors_do_not_use_stale_results(self):
+        rows = self.rows('x=3\nx=1/0\n$x\n$ans\n$1\nans=5\n$ans\n2+2')
+        self.assertEqual([r['kind'] for r in rows], ['result', 'error', 'error', 'error', 'result', 'error', 'error', 'result'])
+        self.assertEqual(rows[4]['result'], '3')
+        self.assertEqual(rows[-1]['result'], '4')
+
+    def test_invalid_syntax_and_unsafe_compatibility_characters(self):
+        rows = self.rows('x=2\n1$x\n$x2\n2²\n①+2\n__import__("os")\n1e999\n1e120*10\n2**3\n$99\n1,2\n$0')
+        self.assertEqual([r['kind'] for r in rows], ['result'] + ['error'] * 11)
+
+    def test_fullwidth_and_blank_lines(self):
+        rows = self.rows('x＝２\n\n# 메모\n＄x＋３')
+        self.assertEqual([r['kind'] for r in rows], ['result', 'note', 'note', 'result'])
+        self.assertEqual(rows[-1]['result'], '5')
+
+    def test_limits_and_independent_documents(self):
+        self.assertTrue(evaluate_notebook('x' * 16385)['error'])
+        self.assertTrue(evaluate_notebook('\n' * 128)['error'])
+        self.assertEqual(len(self.rows('\n' * 127)), 128)
+        self.assertEqual(self.rows('1' * 129)[0]['kind'], 'error')
+        self.assertEqual(self.rows('x=1/3\n$x+$x+$x+$x+$x')[1]['kind'], 'error')
+        self.rows('x=5')
+        self.assertEqual(self.rows('$x')[0]['kind'], 'error')
+
+    def test_korean_names_and_labelled_won_literals(self):
+        rows = self.rows('택배비 3500원 + 상품 12900원\n상품 = 12,900원\n수량 = 3\n$상품 * $수량 + 3500원\n$ans')
+        self.assertEqual([r['result'] for r in rows], ['16400', '12900', '3', '42200', '42200'])
+        self.assertEqual(rows[1]['name'], '상품')
+        invalid = self.rows('수량 3\n1원2\n1,2원\n$상품 300원\n1원 원\n$1한글\n1e3원')
+        self.assertTrue(all(r['kind'] == 'error' for r in invalid))
+
+    def test_source_validation_and_report(self):
+        source = '# 비용\n가격 = 1,200원\n$가격 * 3\n1/0\n'
+        report = notebook_report(source)
+        self.assertIn('가격 = 1,200원    = 1200', report)
+        self.assertIn('$가격 * 3    = 3600', report)
+        self.assertIn('1/0    [오류]', report)
+        self.assertTrue(report.endswith('\n'))
+        for invalid in ('a' * 16385, '\n' * 128, '\x00', '\ud800'):
+            with self.assertRaises(ValueError):
+                validate_notebook_source(invalid)
