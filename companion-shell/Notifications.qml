@@ -499,7 +499,7 @@ Item {
                     visible: parent.hintFits
                     text: Presentation.emptyHint(page.searchOpen && Policy.searchTerms(searchField.text).length > 0,
                         page.searchOpen && searchField.inputMethodComposing, page.unreadOnly,
-                        page.selectedApp !== "", page.selectedMuted)
+                        page.selectedApp !== "", page.selectedMuted, page.searchOpen)
                     textFormat: Text.PlainText
                     wrapMode: Text.Wrap
                     horizontalAlignment: Text.AlignHCenter

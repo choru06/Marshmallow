@@ -43,4 +43,6 @@ test('empty hints follow the active scope and do not interrupt IME composition',
             else if (app) assert.match(hint, /전체/);
             else assert.equal(hint, '');
         }
+    assert.match(presentation.emptyHint(false,false,false,true,true,true), /검색을 닫고 팝업 켜기/);
+    assert.match(presentation.emptyHint(false,false,false,true,true,false), /^팝업 켜기/);
 });

@@ -606,9 +606,11 @@ Item {
             const button = findChild(row,"notificationCopyText");
             verify(row.copyContents());
             compare(button.text,"복사했습니다");
+            verify(button.accent);
             const copiedText = Quickshell.clipboardText;
             notificationCenter.arrivalOrder = ({94:2});
             tryCompare(button,"text","내용 복사");
+            verify(!button.accent);
             compare(Quickshell.clipboardText,copiedText);
             verify(row.copyContents());
             row.visible = false;

@@ -21,9 +21,9 @@ FocusScope {
     property bool historyReadEnabled: false
     // Keep the same delivery identity used for bulk acknowledgement. Never
     // mark a replacement or a recycled notification ID from an older press.
-    readonly property string historyReadState: Presentation.deliveryState(note,
-        center ? center.arrivalOrder : null, center ? center.readOrder : null,
-        historyReadEnabled && !floating && !!center && !!center.list && center.list.includes(note))
+    readonly property string historyReadState: historyReadEnabled && !floating && center
+        ? Presentation.deliveryState(note, center.arrivalOrder, center.readOrder,
+            !!center.list && center.list.includes(note)) : "unknown"
     readonly property var historyReadTarget: historyReadState === "unread"
         && typeof center.markRead === "function"
         ? Policy.clearTargets([{key: Policy.noteKey(note), app: note.appName || "", note: note}],
@@ -580,6 +580,7 @@ FocusScope {
                 plain: true
                 baseHeight: 48
                 symbol: "edit-copy"
+                accent: card.copied
                 text: card.copied ? "복사했습니다" : "내용 복사"
                 label: card.copied ? "알림 내용을 복사했습니다" : "알림 제목과 전체 본문 복사"
                 onClicked: card.copyContents()
