@@ -3,6 +3,7 @@
 """Read-only Linux process CPU/PSS benchmark for a fixed set of session PIDs."""
 import argparse
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -23,6 +24,8 @@ def parse_stat(text):
 def sample(pid, proc=Path("/proc")):
     directory = proc / str(pid)
     ticks, started = parse_stat((directory / "stat").read_text())
+    # Pair the CPU counter with its own monotonic read, before PSS I/O.
+    sampled_at = time.monotonic()
     pss = None
     try:
         for line in (directory / "smaps_rollup").read_text().splitlines():
@@ -35,18 +38,22 @@ def sample(pid, proc=Path("/proc")):
     # Reject a PID recycled during the PSS read.
     if parse_stat((directory / "stat").read_text())[1] != started:
         raise ValueError("PID changed while sampling")
-    return {"ticks": ticks, "started": started, "pssKiB": pss}
+    return {"ticks": ticks, "started": started, "pssKiB": pss, "sampledAt": sampled_at}
 
 def report(label, roles, first, last, elapsed, hz):
-    if elapsed <= 0 or hz <= 0:
+    if not math.isfinite(elapsed) or elapsed <= 0 or hz <= 0:
         raise ValueError("invalid measurement interval")
     rows = []
     for role, pid in roles.items():
         a, b = first[role], last[role]
         if a["started"] != b["started"] or b["ticks"] < a["ticks"]:
             raise ValueError("process exited or PID reused: " + role)
+        interval = b["sampledAt"] - a["sampledAt"]
+        if not math.isfinite(interval) or interval <= 0:
+            raise ValueError("invalid CPU sample interval: " + role)
         rows.append({"role": role, "pid": pid,
-                     "cpuPercent": round(100 * (b["ticks"] - a["ticks"]) / hz / elapsed, 3),
+                     "cpuIntervalSeconds": round(interval, 6),
+                     "cpuPercent": round(100 * (b["ticks"] - a["ticks"]) / hz / interval, 3),
                      "pssStartKiB": a["pssKiB"], "pssEndKiB": b["pssKiB"]})
     pss = [row["pssEndKiB"] for row in rows]
     return {"schema": 1, "label": label, "elapsedSeconds": round(elapsed, 3),

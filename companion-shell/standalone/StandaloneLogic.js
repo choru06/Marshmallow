@@ -89,13 +89,27 @@ function decodeValue(v) {
     } catch (_) { return null; }
 }
 
+// Keep the first local/global match and the successor of the first active
+// match. One pass preserves wraparound without allocating filtered arrays.
+function scanAppWindows(windows, appId, output) {
+    let count = 0;
+    let first = null, next = null, active = false;
+    let localFirst = null, localNext = null, localActive = false;
+    for (const row of windows) {
+        if (row.appId !== appId) continue;
+        ++count;
+        if (!first) first = row;
+        if (active && !next) next = row;
+        if (row.active) active = true;
+        if (row.output !== output) continue;
+        if (!localFirst) localFirst = row;
+        if (localActive && !localNext) localNext = row;
+        if (row.active) localActive = true;
+    }
+    return {row: localNext || localFirst || next || first, count: count};
+}
 function chooseWindow(windows, appId, output) {
-    const matches = windows.filter(row => row.appId === appId);
-    const local = matches.filter(row => row.output === output);
-    const rows = local.length ? local : matches;
-    if (!rows.length) return null;
-    const active = rows.findIndex(row => row.active);
-    return rows[(active + 1) % rows.length];
+    return scanAppWindows(windows, appId, output).row;
 }
 
 // Keep every other service when a known device record is malformed.
@@ -320,10 +334,9 @@ function outputForGeometry(g, screens) {
 // Dock semantics: only a single currently active, explicitly minimizable window
 // may be minimized. Multi-window apps cycle; unsupported backends just focus.
 function dockAction(windows, appId, output, capabilities) {
-    const row = chooseWindow(windows, appId, output);
+    const {row, count} = scanAppWindows(windows, appId, output);
     if (!row) return null;
-    const matches = windows.filter(w => w.appId === appId);
-    if (matches.length === 1 && row.active && row.minimized === false && row.minimizable !== false && capabilities.includes("window-minimize"))
+    if (count === 1 && row.active && row.minimized === false && row.minimizable !== false && capabilities.includes("window-minimize"))
         return {verb: "minimize", row: row};
     return capabilities.includes("window-focus") ? {verb: "activate", row: row} : null;
 }
