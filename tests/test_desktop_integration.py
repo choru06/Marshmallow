@@ -149,18 +149,19 @@ class NotificationIntegrationTests(unittest.TestCase):
 
     def test_accelerator_failure_allows_accessibility_fallback(self):
         bus = Mock()
-        bus.name_has_owner.side_effect = BusError()
+        bus.get_name_owner.side_effect = BusError()
         self.assertFalse(self.history.shortcut(bus))
 
-    def test_stale_shortcut_does_not_hide_a_valid_widget_action(self):
+    def test_ambiguous_shortcut_is_not_replayed(self):
         bus = Mock()
         invoke = Mock(side_effect=[BusError(), None])
         names = Mock(return_value=["show notification history", "activate widget 7"])
         bus.get_object.return_value.get_dbus_method.side_effect = lambda name, interface: \
             names if name == "shortcutNames" else invoke
         with patch.object(self.history, "notification_widget_ids", return_value=["7"]):
-            self.assertTrue(self.history.shortcut(bus))
-        self.assertEqual(invoke.call_args.args[0], "activate widget 7")
+            with self.assertRaises(self.history.ActivationUncertain):
+                self.history.shortcut(bus)
+        invoke.assert_called_once_with("show notification history", signature="s", timeout=1.5)
 
 
 def required_files():
