@@ -2,6 +2,7 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
+import Quickshell
 import "InputCheckLogic.js" as Logic
 
 ColumnLayout {
@@ -9,6 +10,14 @@ ColumnLayout {
     required property var theme
     property bool requested: false
     property bool armed: false
+    property string keyGroup: "basic"
+    readonly property var groupOptions: [
+        {id:"basic", label:qsTr("기본 키")},
+        {id:"letters", label:qsTr("영문 A–Z")},
+        {id:"numbers", label:qsTr("숫자 · 숫자패드")},
+        {id:"functions", label:qsTr("기능 키 F1–F12")}
+    ]
+    readonly property var keyRows: Logic.keyTargets(keyGroup).map(id => ({id:id,label:card.keyLabel(id)}))
     property var observation: Logic.fresh()
     property int sessionGeneration: 0
     readonly property var coverage: Logic.coverage(observation)
@@ -16,6 +25,9 @@ ColumnLayout {
         sessionGeneration = sessionGeneration === 2147483647 ? 0 : sessionGeneration + 1;
         observation = Logic.fresh();
     }
+    property bool summaryCopied: false
+    onObservationChanged: summaryCopied = false
+    readonly property bool summaryReady: testing && (observation.seen.length > 0 || observation.pointer.length > 0)
     readonly property bool testing: requested && visible && enabled && armed
     spacing: 8
     Layout.fillWidth: true
@@ -23,8 +35,30 @@ ColumnLayout {
     onVisibleChanged: if (!visible) stop()
     onEnabledChanged: if (!enabled) stop()
 
+    function buildSummary() {
+        if (!summaryReady) return "";
+        const counts = Logic.summaryCounts(observation);
+        const lines = [qsTr("Marshmallow 입력 점검 요약 (개수만)"),
+            qsTr("전체 키 %1/%2").arg(counts.keyboard.seen).arg(counts.keyboard.total)];
+        for (const option of groupOptions) {
+            const group = counts[option.id];
+            lines.push(qsTr("%1 %2/%3").arg(option.label).arg(group.seen).arg(group.total));
+        }
+        lines.push(qsTr("포인터 %1/%2").arg(counts.pointer.seen).arg(counts.pointer.total));
+        lines.push(qsTr("미확인은 고장을 뜻하지 않습니다."));
+        return lines.join("\n");
+    }
+    function copySummary() {
+        const report = buildSummary();
+        if (report === "") return false;
+        Quickshell.clipboardText = report;
+        summaryCopied = true;
+        return true;
+    }
+
     function stop(restoreFocus) {
         armed = false;
+        keyGroup = "basic";
         newSession();
         if (testPad && testPad.activeFocus) testPad.focus = false;
         if (restoreFocus === true && requested && visible && enabled && startButton)
@@ -37,7 +71,46 @@ ColumnLayout {
         testPad.forceActiveFocus(Qt.TabFocusReason);
         return true;
     }
-    function keyId(key) {
+    function selectGroup(group) {
+        if (!testing || !Logic.keyTargets(group).length) return false;
+        if (keyGroup !== group) {
+            observation = Logic.releaseKeys(observation);
+            keyGroup = group;
+        }
+        testPad.forceActiveFocus(Qt.TabFocusReason);
+        return true;
+    }
+    function keyLabel(id) {
+        switch (id) {
+        case "left": return "←";
+        case "right": return "→";
+        case "up": return "↑";
+        case "down": return "↓";
+        case "space": return "Space";
+        case "enter": return "Enter";
+        case "backspace": return "Backspace";
+        case "shift": return "Shift";
+        case "ctrl": return "Ctrl";
+        case "alt": return "Alt";
+        case "delete": return "Delete";
+        case "home": return "Home";
+        case "end": return "End";
+        case "page-up": return "Page Up";
+        case "page-down": return "Page Down";
+        default: return id.startsWith("num-") ? qsTr("숫자패드 %1").arg(id.slice(4)) : id.toUpperCase();
+        }
+    }
+    function keyId(key, modifiers) {
+        if (keyGroup === "letters") {
+            return key >= Qt.Key_A && key <= Qt.Key_Z ? String.fromCharCode(97 + key - Qt.Key_A) : "";
+        }
+        if (keyGroup === "numbers") {
+            return key >= Qt.Key_0 && key <= Qt.Key_9
+                ? ((modifiers & Qt.KeypadModifier) ? "num-" : "") + String(key - Qt.Key_0) : "";
+        }
+        if (keyGroup === "functions") {
+            return key >= Qt.Key_F1 && key <= Qt.Key_F12 ? "f" + (key - Qt.Key_F1 + 1) : "";
+        }
         switch (key) {
         case Qt.Key_A: return "a";
         case Qt.Key_Left: return "left";
@@ -62,7 +135,7 @@ ColumnLayout {
     function handleKey(event,down) {
         event.accepted = false;
         if (!testing || !testPad.activeFocus) return;
-        const id = keyId(event.key);
+        const id = keyId(event.key,event.modifiers);
         if (!id) return;
         if (!down) {
             if (!observation.held.includes(id)) return;
@@ -75,7 +148,7 @@ ColumnLayout {
         const permitted = id === "shift" ? Qt.ShiftModifier
             : id === "ctrl" ? Qt.ControlModifier : id === "alt" ? Qt.AltModifier : Qt.NoModifier;
         if ((mods & ~permitted) !== 0) return;
-        observation = Logic.keyDown(observation,id,event.isAutoRepeat);
+        observation = Logic.keyDown(observation,id,event.isAutoRepeat,keyGroup);
         event.accepted = true;
     }
     function recordClick(button) {
@@ -84,6 +157,10 @@ ColumnLayout {
             : button === Qt.MiddleButton ? "middle-click" : button === Qt.BackButton ? "back-click"
             : button === Qt.ForwardButton ? "forward-click" : "";
         observation = Logic.observePointer(observation,id);
+    }
+    function recordDoubleClick(button) {
+        if (!testing || button !== Qt.LeftButton) return;
+        observation = Logic.observePointer(Logic.observePointer(observation,"left-click"),"double-click");
     }
     function recordWheel(event) {
         event.accepted = false;
@@ -109,6 +186,16 @@ ColumnLayout {
             if (card.testing) card.stop(true);
             else card.start();
         }
+    }
+    ToolChoice {
+        id: groupChoice
+        objectName: "inputCheckGroup"
+        theme: card.theme
+        label: qsTr("키보드 테스트 종류")
+        model: card.groupOptions
+        visible: card.testing
+        currentIndex: card.groupOptions.findIndex(option => option.id === card.keyGroup)
+        onActivated: index => card.selectGroup(card.groupOptions[index].id)
     }
     Rectangle {
         id: testPad
@@ -162,6 +249,7 @@ ColumnLayout {
                 testPad.forceActiveFocus(Qt.MouseFocusReason);
                 card.recordClick(event.button);
             }
+            onDoubleClicked: event => card.recordDoubleClick(event.button)
             onWheel: event => card.recordWheel(event)
         }
     }
@@ -169,8 +257,8 @@ ColumnLayout {
         objectName: "inputCheckSummary"
         theme: card.theme
         visible: card.testing
-        text: qsTr("키 %1/%2 · 포인터 %3/%4 확인").arg(card.observation.seen.length)
-            .arg(Logic.keys.length).arg(card.observation.pointer.length).arg(Logic.pointer.length)
+        text: qsTr("선택한 키 %1/%2 · 포인터 %3/%4 확인").arg(Logic.seenCount(card.observation,card.keyGroup))
+            .arg(card.keyRows.length).arg(card.observation.pointer.length).arg(Logic.pointer.length)
         Accessible.role: Accessible.StaticText
     }
     component CoverageTrack: Rectangle {
@@ -195,10 +283,16 @@ ColumnLayout {
         }
     }
     ToolLabel {
+        objectName: "inputCheckOverall"
+        theme: card.theme
+        visible: card.testing
+        text: qsTr("전체 키 %1/%2 확인 · 종류를 바꿔도 확인 결과는 유지됩니다.").arg(card.observation.seen.length).arg(Logic.allKeys.length)
+    }
+    ToolLabel {
         theme: card.theme
         heading: true
         visible: card.testing
-        text: qsTr("키보드")
+        text: qsTr("키보드 · %1").arg(card.groupOptions.find(option => option.id === card.keyGroup)?.label || "")
     }
     CoverageTrack {
         objectName: "inputCheckKeyboardCoverage"
@@ -214,12 +308,7 @@ ColumnLayout {
         rowSpacing: 4
         columnSpacing: 4
         Repeater {
-            model: [{id:"a",label:"A"},{id:"left",label:"←"},{id:"right",label:"→"},
-                {id:"up",label:"↑"},{id:"down",label:"↓"},{id:"space",label:"Space"},
-                {id:"enter",label:"Enter"},{id:"backspace",label:"Backspace"},{id:"shift",label:"Shift"},
-                {id:"ctrl",label:"Ctrl"},{id:"alt",label:"Alt"},{id:"delete",label:"Delete"},
-                {id:"home",label:"Home"},{id:"end",label:"End"},{id:"page-up",label:"Page Up"},
-                {id:"page-down",label:"Page Down"}]
+            model: card.testing ? card.keyRows : []
             Rectangle {
                 required property var modelData
                 objectName: "inputCheckKey-"+modelData.id
@@ -280,7 +369,7 @@ ColumnLayout {
             {id:"middle-click",label:qsTr("가운데 클릭")},{id:"wheel-up",label:qsTr("위로 스크롤")},
             {id:"wheel-down",label:qsTr("아래로 스크롤")},{id:"wheel-left",label:qsTr("왼쪽으로 스크롤")},
             {id:"wheel-right",label:qsTr("오른쪽으로 스크롤")},{id:"back-click",label:qsTr("뒤로 가기 버튼")},
-            {id:"forward-click",label:qsTr("앞으로 가기 버튼")}]
+            {id:"forward-click",label:qsTr("앞으로 가기 버튼")},{id:"double-click",label:qsTr("왼쪽 더블클릭")}]
         ToolLabel {
             required property var modelData
             objectName: "inputCheckPointer-"+modelData.id
@@ -292,7 +381,24 @@ ColumnLayout {
     ToolLabel {
         theme: card.theme
         visible: card.testing
-        text: qsTr("미확인은 고장을 뜻하지 않습니다. 운영체제 단축키, 입력기, 터치패드 및 장치 종류에 따라 일부 입력은 전달되지 않을 수 있습니다. Tab으로 영역을 벗어나거나 Esc로 제어 센터를 닫을 수 있습니다.")
+        text: qsTr("미확인은 고장을 뜻하지 않습니다. 영문 키는 영문 입력 상태에서, 숫자패드는 Num Lock을 켠 상태에서 검사하세요. 수정 키를 조합한 단축키와 운영체제가 가로채는 입력은 검사하지 않습니다. Tab으로 영역을 벗어나거나 Esc로 제어 센터를 닫을 수 있습니다.")
+    }
+    TouchButton {
+        objectName: "inputCheckCopySummary"
+        theme: card.theme
+        Layout.fillWidth: true
+        visible: card.testing
+        plain: true
+        text: qsTr("점검 결과 복사")
+        label: qsTr("입력 종류별 확인 개수만 복사")
+        enabled: card.summaryReady
+        onClicked: card.copySummary()
+    }
+    ToolLabel {
+        theme: card.theme
+        visible: card.testing && card.summaryCopied
+        text: qsTr("확인 개수만 복사했습니다.")
+        Accessible.role: Accessible.AlertMessage
     }
     TouchButton {
         objectName: "inputCheckReset"
