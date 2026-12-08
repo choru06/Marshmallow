@@ -91,7 +91,7 @@ class MicrophoneTest(unittest.TestCase):
                     return bytes(meter.BLOCK)
 
                 with patch.object(meter.subprocess, "Popen", return_value=child), \
-                     patch.object(meter.time, "monotonic", side_effect=lambda: clock[0]), \
+                     patch.object(meter, "audio_clock", side_effect=lambda: clock[0]), \
                      patch.object(meter.select, "select", side_effect=ready), \
                      patch.object(meter.os, "read", side_effect=read) as audio:
                     self.assertEqual(meter.measure(["pw-record"], 0, events.append, duration=1), "no-samples")
@@ -109,7 +109,7 @@ class MicrophoneTest(unittest.TestCase):
 
         child.wait.side_effect = wait
         with patch.object(meter.subprocess, "Popen", return_value=child), \
-             patch.object(meter.time, "monotonic", side_effect=[0.0, 2.0]), \
+             patch.object(meter, "audio_clock", side_effect=[0.0, 0.0, 2.0]), \
              patch.object(meter.select, "select", return_value=([], [], [])):
             with self.assertRaises(meter.subprocess.TimeoutExpired):
                 meter.measure(["pw-record"], 0, lambda _: self.fail("unexpected sample"), duration=1)
