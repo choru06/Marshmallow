@@ -115,6 +115,10 @@ Group {
     property int generation: 0
     property var pendingFolders: null
     property bool pendingAdd: false
+    property string pendingMove: ""
+    property bool pendingMoveFocus: false
+    property string moveFocusPath: ""
+    onBusyChanged: if (!busy && moveFocusPath) Qt.callLater(restoreMovedFocus)
     property var pendingInput: null
     readonly property var folders: settings && Array.isArray(settings.favoriteFolders) ? settings.favoriteFolders : []
     readonly property bool busy: request.running || pendingFolders !== null || (!!settings && settings.savingSettings === true)
@@ -161,10 +165,37 @@ Group {
         const next = Folders.removeFolder(folders, path);
         if (next !== null) save(next, false);
     }
+    function move(path, direction, expected, keyboardFocus = false) {
+        if (!canEdit || searchActive) return false;
+        const next = Folders.moveFolder(folders, expected, path, direction);
+        if (next === null) return false;
+        pendingMove = path;
+        pendingMoveFocus = keyboardFocus;
+        moveFocusPath = "";
+        // The path field and buttons are disabled while saving. Keep focus on
+        // the card itself, not an editor which is about to become disabled.
+        if (keyboardFocus) card.forceActiveFocus(Qt.TabFocusReason);
+        return save(next, false);
+    }
+    function queueMovedFocus(path, wanted) {
+        if (!wanted) return;
+        moveFocusPath = path;
+        Qt.callLater(restoreMovedFocus);
+    }
+    function restoreMovedFocus() {
+        if (busy || !moveFocusPath) return;
+        const path = moveFocusPath;
+        moveFocusPath = "";
+        // Do not take focus back from a user who navigated away during I/O.
+        if (!requested || !card.activeFocus) return;
+        const index = folders.indexOf(path);
+        const entry = index >= 0 ? favoriteRepeater.itemAt(index) : null;
+        if (entry && entry.openControl.enabled) entry.openControl.forceActiveFocus(Qt.TabFocusReason);
+    }
     function save(next, adding, inputText = null) {
         if (!canEdit) {
             message = qsTr("설정 저장을 마친 뒤 다시 시도하세요.");
-            return;
+            return false;
         }
         pendingFolders = next;
         pendingAdd = adding;
@@ -174,8 +205,13 @@ Group {
             pendingFolders = null;
             pendingAdd = false;
             pendingInput = null;
+            queueMovedFocus(pendingMove, pendingMoveFocus);
+            pendingMove = "";
+            pendingMoveFocus = false;
             message = qsTr("즐겨찾기를 저장하지 못했습니다. 다시 시도하세요.");
+            return false;
         }
+        return true;
     }
     function acceptedUri(uri, path) {
         return Folders.acceptedUri(uri, path);
@@ -186,6 +222,9 @@ Group {
         pendingFolders = null;
         pendingAdd = false;
         pendingInput = null;
+        pendingMove = "";
+        pendingMoveFocus = false;
+        moveFocusPath = "";
         if (!requested) {
             if (pathField) pathField.clear();
             closeSearch();
@@ -199,7 +238,11 @@ Group {
             if (JSON.stringify(snapshot.favoriteFolders) !== JSON.stringify(card.pendingFolders)) return;
             if (card.pendingAdd && card.pendingInput !== null && pathField.text === card.pendingInput)
                 pathField.clear();
-            card.message = card.pendingAdd ? qsTr("폴더를 즐겨찾기에 추가했습니다.") : qsTr("즐겨찾기를 해제했습니다.");
+            card.message = card.pendingMove ? qsTr("즐겨찾기 순서를 저장했습니다.")
+                : card.pendingAdd ? qsTr("폴더를 즐겨찾기에 추가했습니다.") : qsTr("즐겨찾기를 해제했습니다.");
+            card.queueMovedFocus(card.pendingMove, card.pendingMoveFocus);
+            card.pendingMove = "";
+            card.pendingMoveFocus = false;
             card.pendingFolders = null;
             card.pendingAdd = false;
             card.pendingInput = null;
@@ -209,6 +252,9 @@ Group {
             card.pendingFolders = null;
             card.pendingAdd = false;
             card.pendingInput = null;
+            card.queueMovedFocus(card.pendingMove, card.pendingMoveFocus);
+            card.pendingMove = "";
+            card.pendingMoveFocus = false;
             card.message = qsTr("저장하지 못했습니다. 이전 즐겨찾기를 유지합니다.");
         }
     }
@@ -521,6 +567,7 @@ Group {
                 required property string modelData
                 required property int index
                 readonly property alias searchControl: folderSearch
+                readonly property alias openControl: folderOpen
                 Layout.fillWidth: true
                 spacing: 4
                 ToolLabel {
@@ -541,6 +588,7 @@ Group {
                     columnSpacing: 4
                     rowSpacing: 4
                     TouchButton {
+                        id: folderOpen
                         objectName: "favoriteFolderOpen_" + entry.index
                         theme: card.theme
                         Layout.fillWidth: true
@@ -568,6 +616,38 @@ Group {
                         text: qsTr("해제")
                         label: qsTr("%1 즐겨찾기 해제 (파일 삭제 안 함)").arg(entry.modelData)
                         onClicked: card.remove(entry.modelData)
+                    }
+                    Repeater {
+                        model: card.folders.length > 1 ? [-1,1] : []
+                        TouchButton {
+                            id: moveButton
+                            required property int modelData
+                            readonly property int direction: modelData
+                            property var pressedFolders: null
+                            property string pressedPath: ""
+                            objectName: entry ? (direction < 0 ? "favoriteFolderUp_" : "favoriteFolderDown_") + entry.index : ""
+                            theme: card.theme
+                            Layout.fillWidth: true
+                            enabled: !!entry && card.canEdit && !card.searchActive && (direction < 0 ? entry.index > 0 : entry.index + 1 < card.folders.length)
+                            text: direction < 0 ? qsTr("위로 이동") : qsTr("아래로 이동")
+                            label: entry ? entry.modelData + " " + text : ""
+                            disabledReason: card.searchActive ? qsTr("폴더 검색을 닫은 뒤 순서를 바꾸세요.") : ""
+                            onPressed: {
+                                if (!entry) return;
+                                pressedFolders = card.folders.slice();
+                                pressedPath = entry.modelData;
+                            }
+                            onCanceled: { pressedFolders = null; pressedPath = ""; }
+                            onClicked: {
+                                if (!entry) return;
+                                const expected = pressedFolders === null ? card.folders.slice() : pressedFolders;
+                                const path = pressedPath || entry.modelData;
+                                pressedFolders = null;
+                                pressedPath = "";
+                                if (enabled && path === entry.modelData)
+                                    card.move(path, direction, expected, activeFocus);
+                            }
+                        }
                     }
                 }
             }

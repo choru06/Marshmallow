@@ -159,3 +159,21 @@ test('all search response binds each result to a registered root and rejects dup
     assert.equal(validAllSearchReply(good,[roots[0]]),false);
     assert.equal(validAllSearchReply({...good,rows:[]},['']),false);
 });
+
+test('favorite folder reorder changes only order and preserves literal paths', () => {
+    const {moveFolder} = load('FavoriteFolderLogic.js');
+    const rows=['/home/Work','/home/work','/home/작업 #','/'];
+    assert.deepEqual(plain(moveFolder(rows,rows.slice(),rows[2],-1)),[rows[0],rows[2],rows[1],rows[3]]);
+    assert.deepEqual(plain(moveFolder(rows,rows.slice(),rows[0],1)),[rows[1],rows[0],rows[2],rows[3]]);
+    assert.deepEqual(rows,['/home/Work','/home/work','/home/작업 #','/']);
+    for(const [path,direction] of [[rows[0],-1],[rows[3],1],['/missing',1],[rows[1],0],[rows[1],2],[rows[1],'1']])
+        assert.equal(moveFolder(rows,rows.slice(),path,direction),null);
+});
+test('favorite folder reorder rejects changed snapshots and malformed lists without losing entries', () => {
+    const {moveFolder} = load('FavoriteFolderLogic.js');
+    const rows=['/home/Work','/home/work','/home/작업'];
+    for(const old of [null,rows.slice(1),[rows[1],rows[0],rows[2]],rows.concat('/new')])
+        assert.equal(moveFolder(rows,old,rows[1],-1),null);
+    for(const bad of [[rows[0],rows[0],rows[1]],[rows[0]+'/',rows[1]],['invalid',rows[1]],Array.from({length:21},(_,i)=>'/folder/'+i)])
+        assert.equal(moveFolder(bad,bad.slice(),bad[1],-1),null);
+});
