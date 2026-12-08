@@ -165,3 +165,25 @@ test('replacement preview and edit agree for every offset and literal query', ()
         }
     }
 });
+
+
+test('formatting keeps the exact code-point limit across UTF-16 fast and slow paths', () => {
+    for (const unit of ['a', '한', '😀']) {
+        const fits = unit.repeat(65532);
+        const tooLong = unit.repeat(65533);
+        assert.ok(formatEdit(fits, 0, 0, 'bold'));
+        assert.equal(formatEdit(tooLong, 0, 0, 'bold'), null);
+    }
+    const mixed = 'a'.repeat(65530) + '😀😀';
+    assert.ok(formatEdit(mixed, 0, 0, 'bold'));
+    assert.equal(formatEdit(mixed + '한', 0, 0, 'bold'), null);
+});
+
+test('task toggle handles large mixed selections and ignores non-task lines', () => {
+    const checked = '- [x] done\n'.repeat(1000);
+    const source = checked + 'plain\n- [ ] last';
+    const edit = formatEdit(source, 0, source.length, 'toggleTask');
+    assert.equal(edit.text, checked + 'plain\n- [x] last');
+    const next = formatEdit(edit.text, 0, edit.text.length, 'toggleTask');
+    assert.equal(next.text, '- [ ] done\n'.repeat(1000) + 'plain\n- [ ] last');
+});

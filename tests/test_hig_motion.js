@@ -280,3 +280,37 @@ test("tool geometry follows design tokens and hidden material invalidations defe
     assert.match(material, /paintTurn\.stop\(\);\s+paintDirty = true/);
     assert.match(qml("ToolPage.qml"), /if \(!page\.visible \|\| !followFocus/);
 });
+
+test("surface lighting uses bounded shared geometry and stable palette tones", () => {
+    const lighting = require("./qml_js_loader")("ShadowLighting.js");
+    for (const reserved of [0,0.25,0.55,1,1.35,1.5]) {
+        const padding = lighting.paddingFor(reserved);
+        for (let step=0; step<=150; step++) {
+            const depth = step/100;
+            for (const strength of [0,0.35,1]) {
+                const v = lighting.elevationValues(depth,strength,padding);
+                for (const [w,h,r] of [[1,1,0],[48,48,24],[200,100,16],[1920,1080,40]]) {
+                    for (let band=0;band<=8;band++) {
+                        const p=lighting.bandGeometry(w,h,r,padding,v,band);
+                        assert.ok(p.x>=0 && p.y>=0 && p.x+p.width<=w+2*padding+1e-9
+                            && p.y+p.height<=h+2*padding+1e-9);
+                        assert.ok(p.opacity>=0 && p.opacity<=1);
+                        assert.ok(p.radius>=0 && p.radius<=Math.min(p.width,p.height)/2+1e-9);
+                    }
+                }
+            }
+        }
+    }
+    for (const dark of [false,true]) {
+        const a=lighting.shadowRgb({r:1,g:0,b:0},dark,false);
+        const b=lighting.shadowRgb({r:0,g:1,b:0},dark,false);
+        assert.notDeepEqual(a,b);
+        assert.deepEqual(lighting.shadowRgb({r:1,g:0,b:0},dark,true),
+                         lighting.shadowRgb({r:0,g:1,b:0},dark,true));
+        for (const rgb of [a,b,lighting.shadowRgb(null,dark,false)])
+            assert.ok(rgb.every(v=>v>=0&&v<0.4));
+    }
+    assert.equal(lighting.alphaAt(-10,20,100),0);
+    assert.equal(lighting.alphaAt(20,20,100),0);
+    assert.equal(lighting.alphaAt(120,20,100),1);
+});

@@ -14,6 +14,9 @@ PROTECTED = frozenset({
     'pipewire-pulse', 'wireplumber', 'hyprland', 'niri', 'kwin_wayland',
     'labwc', 'wayfire', 'quickshell', 'qs', 'swaylock', 'polkitd',
     'xdg-desktop-por', 'marshmallow-dae', 'sddm', 'gdm', 'greetd',
+    # Linux comm truncates executable names to 15 bytes. Protect the native
+    # compositor by its observed name as well as the full executable name.
+    'marshmallow-com', 'marshmallow-compositor',
 })
 
 
@@ -137,6 +140,9 @@ class StopRequest:
                 return 'changed'
             if _exited(self._fd):
                 return 'exited'
+            # Revalidation itself may have consumed the remaining lease.
+            if time.monotonic() >= self._deadline:
+                return 'expired'
             _send_term(self._fd)
             return 'sent'
         except ProcessLookupError:

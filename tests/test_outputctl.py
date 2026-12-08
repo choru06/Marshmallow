@@ -55,6 +55,96 @@ class OutputTests(unittest.TestCase):
             self.assertTrue(out.transact("kwin",original,1.5,"90","",lambda:True))
             self.assertEqual(apply.call_count,1)
 
+    def test_confirmation_ready_after_deadline_never_reads(self):
+        read, write = os.pipe()
+        clock = [0.0]
+        real_select = out.select.select
+        try:
+            os.write(write, b"KEEP\n")
+
+            def delayed_select(*args):
+                ready = real_select(*args)
+                clock[0] = 16.0
+                return ready
+
+            with patch.object(out.time, "monotonic", side_effect=lambda: clock[0]), \
+                 patch.object(out.select, "select", side_effect=delayed_select), \
+                 patch.object(out.os, "read", wraps=os.read) as receive:
+                self.assertFalse(out.read_confirmation(read))
+                receive.assert_not_called()
+        finally:
+            os.close(read)
+            os.close(write)
+
+    def test_confirmation_read_completes_at_or_after_deadline(self):
+        real_read = os.read
+        for finish in (14.999, 15.0, 16.0):
+            with self.subTest(finish=finish):
+                read, write = os.pipe()
+                clock = [0.0]
+                try:
+                    os.write(write, b"KEEP\n")
+
+                    def delayed_read(*args):
+                        data = real_read(*args)
+                        clock[0] = finish
+                        return data
+
+                    with patch.object(out.time, "monotonic", side_effect=lambda: clock[0]), \
+                         patch.object(out.os, "read", side_effect=delayed_read):
+                        self.assertEqual(out.read_confirmation(read), finish < 15.0)
+                finally:
+                    os.close(read)
+                    os.close(write)
+
+    def test_fragmented_confirmation_cannot_extend_deadline(self):
+        real_read = os.read
+        for finish in (14.999, 15.0):
+            with self.subTest(finish=finish):
+                read, write = os.pipe()
+                clock = [0.0]
+                try:
+                    os.write(write, b"KEEP\r\n")
+
+                    def fragmented(fd, size):
+                        data = real_read(fd, min(size, 2))
+                        clock[0] = finish if data.endswith(b"\n") else clock[0] + 4.0
+                        return data
+
+                    with patch.object(out.time, "monotonic", side_effect=lambda: clock[0]), \
+                         patch.object(out.os, "read", side_effect=fragmented):
+                        self.assertEqual(out.read_confirmation(read), finish < 15.0)
+                finally:
+                    os.close(read)
+                    os.close(write)
+
+    def test_late_gui_confirmation_restores_original_output(self):
+        original = out.row("DP-1", 1.0, "normal", id=7)
+        changed = dict(original, scale=1.5, rotation="90")
+        read, write = os.pipe()
+        clock = [0.0]
+        real_read = os.read
+        os.write(write, b"KEEP\n")
+        os.close(write)
+
+        def delayed_read(*args):
+            data = real_read(*args)
+            clock[0] = 15.0
+            return data
+
+        with os.fdopen(read) as source, patch.object(out.sys, "stdin", source), \
+             patch.object(out.time, "monotonic", side_effect=lambda: clock[0]), \
+             patch.object(out.os, "read", side_effect=delayed_read), \
+             patch.object(out, "apply_commands") as apply, \
+             patch.object(out, "verify", side_effect=lambda _, state, scale, rotation: dict(state, scale=scale, rotation=rotation)), \
+             patch.object(out, "single_output", return_value=changed), \
+             contextlib.redirect_stdout(io.StringIO()) as stream:
+            self.assertFalse(out.transact("kwin", original, 1.5, "90", "",
+                                         lambda: out.confirm_gui("DP-1", "90", 1.5)))
+        self.assertEqual(json.loads(stream.getvalue())["seconds"], 15)
+        self.assertEqual(apply.call_count, 2)
+        self.assertEqual(apply.call_args.args[0], out.plan("kwin", original, 1.0, "normal"))
+
     def test_confirmation_is_bounded_and_exact(self):
         for payload,expected in ((b"KEEP\n",True),(b"KEEP\r\n",True),(b"KEEP",False),
                                  (b"KEEP\nKEEP\n",False),(b" KEEP\n",False),(b"x"*32,False)):
