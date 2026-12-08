@@ -142,12 +142,14 @@ mod tests {
         assert!(!snapshot_size_allowed((4096, 2049).into()));
         assert!(!snapshot_size_allowed((i32::MAX, i32::MAX).into()));
         assert!(!snapshot_size_allowed((0, 10).into()));
-        assert!(!snapshot_size_allowed((-1, 10).into()));
+        let mut invalid_size = Size::from((0, 10));
+        invalid_size.w = -1;
+        assert!(!snapshot_size_allowed(invalid_size));
     }
 
     #[test]
     fn pixman_snapshot_renders_independent_content_with_alpha_and_scale() {
-        use smithay::backend::renderer::{element::{solid::SolidColorRenderElement, Id}, utils::CommitCounter, ExportMem};
+        use smithay::backend::renderer::{element::{solid::SolidColorRenderElement, Id}, utils::CommitCounter, Bind, ExportMem};
         let mut renderer = PixmanRenderer::new().unwrap();
         let size: Size<i32, Logical> = (40, 20).into();
         let image: Image<'static, 'static> = {
