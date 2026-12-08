@@ -20,26 +20,35 @@ MaterialSurface {
     decorative: false
     preserveContentColor: theme.highContrast === true || strong || keyboardFocus || visualPressed || baseColor.a === 0
     property bool snappingMotion: false
+    readonly property bool paintActive: visible && enabled
+        && Window.visibility !== Window.Hidden && Window.visibility !== Window.Minimized
+    readonly property bool decorativeFeedbackAllowed: paintActive
+        && theme.highContrast !== true && theme.reduceTransparency !== true
+        && (theme.effectiveGraphicsQuality || theme.graphicsQuality) !== "simple"
+    // Stop the actual property writers, not just the visible output. A hidden
+    // or disabled face cannot resume a half-finished release on its return.
+    function snapPresentation() {
+        if (!pull) return;
+        stopRipple();
+        snappingMotion = true;
+        pressure = Qt.binding(() => surface.targetPressure);
+        hoverPresence = Qt.binding(() => surface.targetHoverPresence);
+        color = Qt.binding(() => surface.targetColor);
+        snappingMotion = false;
+    }
+    onPaintActiveChanged: if (!paintActive) snapPresentation()
     readonly property color targetColor: strong ? (visualPressed ? theme.pressedStrong || theme.berry : theme.berry) : keyboardFocus || visualPressed ? theme.pressed
         : selected ? theme.tint : hovered ? theme.hover : baseColor
     MotionStyle {
         id: motion
         theme: surface.theme
         channel: "controls"
-        onSignatureChanged: {
-            if (!pull) return;
-            surface.stopRipple();
-            surface.snappingMotion = true;
-            surface.pressure = Qt.binding(() => surface.targetPressure);
-            surface.hoverPresence = Qt.binding(() => surface.targetHoverPresence);
-            surface.color = Qt.binding(() => surface.targetColor);
-            surface.snappingMotion = false;
-        }
+        onSignatureChanged: surface.snapPresentation()
     }
 
-    readonly property bool animatePress: motion.spatial
+    readonly property bool animatePress: motion.spatial && paintActive
     readonly property real rippleStrength: motion.resolved?.pressRipple ?? 0
-    readonly property bool rippleEnabled: animatePress && rippleStrength > 0
+    readonly property bool rippleEnabled: animatePress && decorativeFeedbackAllowed && rippleStrength > 0
     property real ripplePhase: 1
     readonly property bool rippleRunning: rippleMotion.running
     readonly property var ripplePose: Motion.rippleGeometry(width, height, radius, pull.contactPosition.x,
@@ -53,8 +62,6 @@ MaterialSurface {
     }
     onVisualPressedChanged: if (visualPressed) startRipple()
     onRippleEnabledChanged: if (!rippleEnabled) stopRipple()
-    onVisibleChanged: if (!visible) stopRipple()
-    onEnabledChanged: if (!enabled) stopRipple()
     NumberAnimation {
         id: rippleMotion
         target: surface
@@ -91,11 +98,10 @@ MaterialSurface {
     // Keep semantic fills, plain controls, reduced motion and low-power modes exact.
     // A cancelled pointer suppresses that contact, not later mouse hover.
     // After motion is re-enabled a fresh hover must work without a click.
-    readonly property bool tactileRimAllowed: animatePress
-        && (!pull.suppressed || (hovered && !visualPressed)) && visible && enabled
+    readonly property bool tactileRimAllowed: animatePress && decorativeFeedbackAllowed
+        && (!pull.suppressed || (hovered && !visualPressed))
         && width >= 8 && height >= 8 && !strong && !selected && !keyboardFocus
-        && theme.highContrast !== true && baseColor.a === 1 && color.a === 1
-        && (theme.effectiveGraphicsQuality || theme.graphicsQuality) !== "simple"
+        && baseColor.a === 1 && color.a === 1
     readonly property real rimPress: tactileRimAllowed ? responsePressure : 0
     readonly property real rimLift: tactileRimAllowed
         ? Math.max(responseHover, Math.max(0, Math.min(1, -effectivePressure * 2))) * (1 - rimPress) : 0
@@ -131,7 +137,7 @@ MaterialSurface {
     ]
     // Press and hover change colour quickly on the way in and ease back out.
     Behavior on color {
-        enabled: motion.enabled && !surface.snappingMotion
+        enabled: motion.enabled && surface.paintActive && !surface.snappingMotion
         ColorAnimation { id: colorAnimation; duration: motion.duration(surface.visualPressed ? "press" : "fade") }
     }
     PointerPull {
