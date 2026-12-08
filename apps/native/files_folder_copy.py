@@ -140,10 +140,13 @@ def copy_folder(source, expected, destination, destination_id, cancel, progress=
                         if progress is not None:
                             progress(done + count, total)
                     copied = copy_file(src, expected_file, parent, parent_id, cancel, report,
-                                       record_published=lambda stamp: created.append((target, False, stamp)))
+                                       record_published=lambda stamp: created.append((target, False, stamp)),
+                                       _defer_directory_sync=True)
                     if not copied:
                         raise OSError('file staging cleanup or sync failed')
                     done += identity[3]
+            # File data was synced individually; batch only private directory
+            # entries, children before parents, before the exclusive rename.
             for path, is_directory, identity in reversed(created):
                 if is_directory:
                     fd = os.open(path, FLAGS)

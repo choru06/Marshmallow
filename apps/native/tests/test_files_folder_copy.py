@@ -137,3 +137,40 @@ class FolderCopyTests(unittest.TestCase):
             self.assertFalse(self.copy())
         self.assertTrue((self.target / 'nested/scene.blend').exists())
         self.assertTrue(self.source.exists())
+
+    def test_sync_each_staged_directory_once_before_publication(self):
+        import stat
+        for i in range(12):
+            (self.source / 'nested' / f'texture{i}.txt').write_bytes(b'texture')
+        real_sync = os.fsync
+        before_publish = []
+        after_publish = []
+
+        def sync(fd):
+            info = os.fstat(fd)
+            path = Path(os.readlink(f'/proc/self/fd/{fd}'))
+            event = ('directory' if stat.S_ISDIR(info.st_mode) else 'file', path.name)
+            (after_publish if self.target.exists() else before_publish).append(event)
+            real_sync(fd)
+
+        with patch('apps.native.files_folder_copy.os.fsync', side_effect=sync):
+            self.assertTrue(self.copy())
+        self.assertEqual(before_publish, [('file', 'data')] * 14 +
+                         [('directory', 'nested'), ('directory', 'empty'), ('directory', self.source.name)])
+        self.assertEqual([kind for kind, _ in after_publish], ['directory', 'directory'])
+        self.assertEqual(after_publish[-1][1], self.dest.name)
+        self.assertEqual((self.target / 'nested/texture11.txt').read_bytes(), b'texture')
+
+    def test_staged_directory_sync_failure_never_publishes(self):
+        import stat
+        real_sync = os.fsync
+        def sync(fd):
+            if stat.S_ISDIR(os.fstat(fd).st_mode):
+                self.assertFalse(self.target.exists())
+                raise OSError(errno.EIO, 'directory sync')
+            real_sync(fd)
+        with patch('apps.native.files_folder_copy.os.fsync', side_effect=sync):
+            with self.assertRaises(OSError):
+                self.copy()
+        self.assertEqual(list(self.dest.iterdir()), [])
+        self.assertTrue((self.source / 'nested/scene.blend').exists())
