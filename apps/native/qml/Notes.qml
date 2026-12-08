@@ -4,6 +4,7 @@ import QtQuick.Dialogs as NativeDialogs
 import QtQuick.Layouts
 import Marshmallow.Kit 1.0
 import "NoteEditor.js" as NoteEditor
+import "NoteOutline.js" as NoteOutline
 
 MallowWindow {
     id: root
@@ -35,6 +36,12 @@ MallowWindow {
     readonly property bool replaceReady: selected && !noteTrashed && !previewOpen && replaceOpen
         && bodySearchReady && !replaceField.inputMethodComposing && bodyMatches.length > 0
         && replaceField.text !== bodySearchField.text
+    property bool focusMode: false
+    property bool focusTools: false
+    readonly property bool noteDetailActive: selected && (!pane.compact || pane.detailSelected)
+    readonly property bool noteArrangementReady: noteDetailActive && !dialogOpen && !arrangementInputComposing
+    readonly property bool arrangementInputComposing: composing || searchField.inputMethodComposing
+        || bodySearchField.inputMethodComposing || replaceField.inputMethodComposing
     property bool previewOpen: false
     property string previewHtml: ""
     property var bodyMatches: []
@@ -52,7 +59,7 @@ MallowWindow {
         || exportDocumentDialog.visible || importDocumentDialog.visible
         || recoveryDialog.visible || discardRecoveryDialog.visible
         || tagDialog.visible || tagFilterDialog.visible || formatDialog.visible || replaceDialog.visible
-        || managementDialog.visible
+        || managementDialog.visible || outlineDialog.visible
     readonly property bool composing: titleField.inputMethodComposing || editor.inputMethodComposing
     readonly property bool dirty: selected && !noteTrashed &&
         (recoveredDraft || composing || titleField.text !== originalTitle || editor.text !== originalBody)
@@ -157,6 +164,8 @@ MallowWindow {
         searchField.forceActiveFocus()
     }
     function fill(note, recovered = false) {
+        focusMode = false
+        focusTools = false
         navigating = true
         draftTimer.stop()
         recoveredDraft = recovered
@@ -409,7 +418,47 @@ MallowWindow {
         else if (!redo && editor.canUndo) editor.undo()
         editor.forceActiveFocus()
     }
+    function toggleFocus() {
+        if (!noteArrangementReady) return
+        focusMode = !focusMode
+        focusTools = false
+        resumeNoteDetail()
+    }
+    function openOutline() {
+        if (!noteArrangementReady) return
+        outlineDialog.documentSource = editor.text
+        outlineDialog.targetId = noteId
+        outlineDialog.targetRevision = revision
+        outlineDialog.outlineResult = NoteOutline.headings(editor.text)
+        outlineDialog.chosen = null
+        outlineDialog.open()
+    }
+    function jumpToHeading(heading, source, id, expectedRevision) {
+        if (!noteArrangementReady || source !== editor.text || id !== noteId
+                || expectedRevision !== revision) return false
+        closePreview(false)
+        closeBodySearch(false)
+        resumeNoteDetail()
+        editor.select(heading.start, heading.end)
+        Qt.callLater(() => {
+            if (!editor.activeFocus || source !== editor.text || id !== noteId || expectedRevision !== revision
+                    || editor.selectionStart !== heading.start || editor.selectionEnd !== heading.end) return
+            const view = editorViewport.contentItem
+            const rect = editor.positionToRectangle(heading.start)
+            const top = editor.mapToItem(view.contentItem, rect.x, rect.y).y
+            const minY = view.originY
+            const maxY = minY + Math.max(0, view.contentHeight - view.height)
+            if (top < view.contentY)
+                view.contentY = Math.max(minY, top - 12)
+            else if (top + rect.height > view.contentY + view.height)
+                view.contentY = Math.min(maxY, top + rect.height - view.height + 12)
+        })
+        return true
+    }
     function findNotes() {
+        if (focusMode && arrangementInputComposing) return
+        focusMode = false
+        focusTools = false
         if (pane.compact) pane.detailSelected = false
         searchField.forceActiveFocus()
         searchField.selectAll()
@@ -951,6 +1000,109 @@ MallowWindow {
         onAccepted: root.importDocument(selectedFile)
     }
 
+    Dialog {
+        id: outlineDialog
+        objectName: "noteOutlineDialog"
+        parent: Overlay.overlay
+        modal: true
+        focus: true
+        closePolicy: Popup.CloseOnEscape
+        anchors.centerIn: parent
+        width: Math.min(480, parent.width - 24)
+        height: Math.min(480, parent.height - 24)
+        title: qsTr("문서 목차")
+        property string documentSource: ""
+        property string targetId: ""
+        property double targetRevision: 0
+        property var outlineResult: ({items: [], limited: false})
+        property var chosen: null
+        background: Rectangle {
+            color: root.theme.card
+            radius: root.theme.radius
+            border.color: root.theme.tint
+        }
+        contentItem: ColumnLayout {
+            spacing: 8
+            MallowLabel {
+                theme: root.theme
+                Layout.fillWidth: true
+                text: outlineDialog.outlineResult.items.length
+                      ? qsTr("%1개 제목").arg(outlineDialog.outlineResult.items.length)
+                          + (outlineDialog.outlineResult.limited ? qsTr(" · 일부만 표시") : "")
+                      : outlineDialog.outlineResult.limited ? qsTr("본문이 목차 처리 한도를 초과했습니다.")
+                          : qsTr("# 제목 형식의 Markdown 제목이 없습니다.")
+            }
+            ListView {
+                id: outlineList
+                objectName: "noteOutlineList"
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                model: outlineDialog.outlineResult.items
+                clip: true
+                spacing: 4
+                keyNavigationEnabled: true
+                activeFocusOnTab: true
+                currentIndex: 0
+                ScrollBar.vertical: ScrollBar {}
+                function choose(index) {
+                    if (index < 0 || index >= count) return
+                    outlineDialog.chosen = outlineDialog.outlineResult.items[index]
+                    outlineDialog.close()
+                }
+                Keys.onReturnPressed: choose(currentIndex)
+                Keys.onEnterPressed: choose(currentIndex)
+                delegate: MallowButton {
+                    id: headingButton
+                    required property var modelData
+                    required property int index
+                    objectName: "outlineHeading" + index
+                    theme: root.theme
+                    width: outlineList.width
+                    text: qsTr("H%1 · %2").arg(modelData.level).arg(modelData.title)
+                    Accessible.name: qsTr("제목 수준 %1: %2").arg(modelData.level).arg(modelData.title)
+                    primary: ListView.isCurrentItem
+                    onClicked: outlineList.choose(index)
+                }
+            }
+            MallowButton {
+                theme: root.theme
+                text: qsTr("닫기")
+                id: closeOutline
+                objectName: "closeNoteOutline"
+                Layout.fillWidth: true
+                onClicked: outlineDialog.close()
+            }
+        }
+        onOpened: {
+            outlineList.currentIndex = outlineList.count ? 0 : -1
+            if (outlineList.count) outlineList.forceActiveFocus()
+            else closeOutline.forceActiveFocus()
+        }
+        onClosed: {
+            const chosen = outlineDialog.chosen
+            const source = outlineDialog.documentSource
+            const targetId = outlineDialog.targetId
+            const targetRevision = outlineDialog.targetRevision
+            outlineDialog.documentSource = ""
+            outlineDialog.chosen = null
+            outlineDialog.outlineResult = {items: [], limited: false}
+            Qt.callLater(() => {
+                if (!root.noteArrangementReady) return
+                if (!chosen || !root.jumpToHeading(chosen, source, targetId, targetRevision))
+                    root.resumeNoteDetail()
+            })
+        }
+    }
+    Shortcut {
+        sequence: "Ctrl+Shift+J"
+        enabled: root.noteArrangementReady
+        onActivated: root.toggleFocus()
+    }
+    Shortcut {
+        sequence: "Ctrl+Shift+O"
+        enabled: root.noteArrangementReady
+        onActivated: root.openOutline()
+    }
     Shortcut {
         sequences: [StandardKey.Save]
         enabled: !root.dialogOpen
@@ -1006,18 +1158,31 @@ MallowWindow {
                 theme: root.theme
                 objectName: "backToNotes"
                 text: qsTr("뒤로")
-                visible: pane.compact && pane.detailSelected
+                visible: !root.focusMode && pane.compact && pane.detailSelected
                 onClicked: root.showNoteList()
             }
             MallowLabel {
                 theme: root.theme
                 heading: true
-                text: qsTr("메모")
+                text: root.focusMode ? qsTr("집중 모드") : qsTr("메모")
                 Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                wrapMode: Text.NoWrap
+                elide: Text.ElideRight
+            }
+            MallowButton {
+                theme: root.theme
+                objectName: "noteFocusMode"
+                visible: root.noteDetailActive
+                text: root.focusMode ? qsTr("집중 종료") : qsTr("집중")
+                Accessible.name: root.focusMode ? qsTr("집중 모드 종료") : qsTr("집중 모드 시작")
+                enabled: root.noteArrangementReady
+                onClicked: root.toggleFocus()
             }
             MallowButton {
                 theme: root.theme
                 objectName: "newNote"
+                visible: !root.focusMode
                 text: qsTr("새 메모")
                 primary: true
                 // Match the kit's width estimate so the label is not elided.
@@ -1050,6 +1215,7 @@ MallowWindow {
         MallowAdaptivePane {
             id: pane
             theme: root.theme
+            detailOnly: root.focusMode
             Layout.fillWidth: true
             Layout.fillHeight: true
             navigation: [
@@ -1272,6 +1438,8 @@ MallowWindow {
                     ColumnLayout {
                         anchors.fill: parent
                         anchors.margins: 12
+                        anchors.leftMargin: root.focusMode ? Math.max(12, (parent.width - 840) / 2) : 12
+                        anchors.rightMargin: anchors.leftMargin
                         spacing: 8
                         MallowLabel {
                             theme: root.theme
@@ -1292,6 +1460,7 @@ MallowWindow {
                                 placeholderText: qsTr("제목")
                                 Accessible.name: qsTr("메모 제목")
                                 Layout.fillWidth: true
+                                Layout.minimumWidth: root.theme.target
                                 onTextChanged: root.scheduleDraft()
                             }
                             MallowButton {
@@ -1302,10 +1471,28 @@ MallowWindow {
                                 enabled: !root.composing && !bodySearchField.inputMethodComposing
                                 onClicked: root.previewOpen ? root.closePreview(true) : root.openPreview()
                             }
+                            MallowButton {
+                                theme: root.theme
+                                objectName: "openNoteOutline"
+                                text: qsTr("목차")
+                                Accessible.name: qsTr("Markdown 문서 목차")
+                                enabled: root.noteArrangementReady
+                                onClicked: root.openOutline()
+                            }
+                        }
+                        MallowButton {
+                            theme: root.theme
+                            objectName: "focusTools"
+                            visible: root.selected && root.focusMode && !root.previewOpen && !root.bodySearchOpen
+                            enabled: root.noteArrangementReady
+                            text: root.focusTools ? qsTr("도구 숨기기") : qsTr("편집 도구")
+                            Layout.fillWidth: true
+                            onClicked: root.focusTools = !root.focusTools
                         }
                         RowLayout {
                             id: editTools
-                            visible: root.selected && !root.bodySearchOpen && !root.previewOpen
+                            visible: root.selected && (!root.focusMode || root.focusTools)
+                                && !root.bodySearchOpen && !root.previewOpen
                             Layout.fillWidth: true
                             spacing: 4
                             MallowButton {
@@ -1500,6 +1687,7 @@ MallowWindow {
                             }
                         }
                         ScrollView {
+                            id: editorViewport
                             objectName: "noteEditorViewport"
                             visible: root.selected && !root.previewOpen
                             Layout.fillWidth: true
@@ -1519,6 +1707,11 @@ MallowWindow {
                                     root.scheduleDraft()
                                 }
                                 Keys.onEscapePressed: event => {
+                                    if (!root.bodySearchOpen && root.focusMode && root.noteArrangementReady) {
+                                        root.toggleFocus()
+                                        event.accepted = true
+                                        return
+                                    }
                                     if (!root.bodySearchOpen || inputMethodComposing) {
                                         event.accepted = false
                                         return
@@ -1581,7 +1774,7 @@ MallowWindow {
                             onClicked: root.save(true)
                         }
                         RowLayout {
-                            visible: root.selected && root.noteId.length > 0
+                            visible: root.selected && root.noteId.length > 0 && (!root.focusMode || root.noteTrashed)
                             Layout.fillWidth: true
                             spacing: 8
                             MallowLabel {
