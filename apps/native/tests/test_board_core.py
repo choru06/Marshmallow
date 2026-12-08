@@ -86,6 +86,54 @@ class BoardTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 preview_file(source)
 
+    def test_import_rejects_replaced_ancestor_path(self):
+        import os
+        folder = self.root / 'chosen'
+        folder.mkdir()
+        path = folder / 'item.png'
+        raw = self.image().read_bytes()
+        path.write_bytes(raw)
+        real_lstat = os.lstat
+
+        def replace(value, *args, **kwargs):
+            folder.rename(self.root / 'retired')
+            folder.mkdir()
+            path.write_bytes(raw)
+            return real_lstat(value, *args, **kwargs)
+
+        with patch('apps.native.notes_files.os.lstat', side_effect=replace):
+            with self.assertRaisesRegex(ValueError, 'changed-file'):
+                preview_file(path)
+
+    def test_import_rejects_same_size_edit_with_restored_mtime(self):
+        import os
+        path = self.image()
+        original = path.stat()
+        real_fstat = os.fstat
+        calls = 0
+
+        def edit(fd):
+            nonlocal calls
+            calls += 1
+            if calls == 3:
+                path.write_bytes(path.read_bytes())
+                os.utime(path, ns=(original.st_atime_ns, original.st_mtime_ns))
+            return real_fstat(fd)
+
+        with patch('apps.native.notes_files.os.fstat', side_effect=edit):
+            with self.assertRaisesRegex(ValueError, 'changed-file'):
+                preview_file(path)
+
+    def test_import_rejects_empty_and_fifo_without_opening_contents(self):
+        import os
+        empty = self.root / 'empty.png'
+        empty.touch()
+        fifo = self.root / 'pipe.png'
+        os.mkfifo(fifo)
+        for path in (empty, fifo):
+            with self.subTest(path=path), self.assertRaisesRegex(ValueError, 'invalid-file'):
+                preview_file(path)
+
     def test_arrange_undo_redo_preserves_geometry_and_preview(self):
         board = self.store.create('작업')
         self.store.add(board, [preview_file(self.image('a.png')), preview_file(self.image('b.png'))])

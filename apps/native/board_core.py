@@ -6,10 +6,10 @@ import math
 from pathlib import Path
 import re
 import sqlite3
-import stat
 import uuid
 from PIL import Image, ImageOps
-from .notes_store import private_path, search_key
+from .notes_store import NotesError, private_path, search_key
+from .notes_files import read_regular_file
 
 MAX_BOARDS = 32
 MAX_CARDS = 64
@@ -47,24 +47,20 @@ def identity(value):
     return value
 
 
-def fingerprint(info):
-    if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= MAX_FILE:
-        raise ValueError('invalid-file')
-    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
-
-
 def preview_file(value):
     path = Path(value)
     if not path.is_absolute() or path.suffix.lower() not in {'.png', '.jpg', '.jpeg', '.webp'}:
         raise ValueError('invalid-file')
-    before = fingerprint(path.lstat())
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
-    with os.fdopen(fd, 'rb') as stream:
-        if fingerprint(os.fstat(stream.fileno())) != before:
-            raise ValueError('changed-file')
-        raw = stream.read(MAX_FILE + 1)
-        if len(raw) != before[2] or fingerprint(os.fstat(stream.fileno())) != before:
-            raise ValueError('changed-file')
+    # Reuse the bounded inode-pinned reader used by local document imports.
+    # It checks ctime and the selected pathname as well as the opened file.
+    try:
+        raw = read_regular_file(path, MAX_FILE, 'invalid-file', 'invalid-file')
+    except NotesError as error:
+        if error.code == 'import-file-changed':
+            raise ValueError('changed-file') from error
+        raise
+    if not raw:
+        raise ValueError('invalid-file')
     with Image.open(BytesIO(raw), formats=['PNG', 'JPEG', 'WEBP']) as image:
         if max(image.size) > 8192 or image.width * image.height > 32_000_000 or getattr(image, 'is_animated', False):
             raise ValueError('image-limit')
