@@ -5,6 +5,7 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import "WorldClock.js" as WorldClock
 import "CivilDate.js" as CivilDate
+import "design.js" as Design
 
 // Current time in chosen cities, or one typed time converted to each of them.
 // The minute clock is bound from the shell; this page adds no timer.
@@ -186,7 +187,7 @@ ToolPage {
                         font.family: tool.theme.fontFamily
                         font.variableAxes: tool.theme.fontAxes(Font.Bold)
                         font.weight: Font.Bold
-                        font.pixelSize: tool.theme.typeScale.section
+                        font.pixelSize: tool.theme.typeScale.section ?? Design.typeScale.section
                         font.features: ({"tnum": 1})
                         Accessible.ignored: true
                     }

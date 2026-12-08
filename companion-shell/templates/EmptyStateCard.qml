@@ -171,6 +171,7 @@ Item {
             baseHeight: Design.touchTarget
             curve: Design.touchTarget / 2
             strong: true
+            animateAvailability: false
             symbol: empty.actionSymbol
             text: empty.actionText
             // Keep a visible, fixed 48px action while mascot and text arrive.
