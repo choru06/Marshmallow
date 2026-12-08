@@ -11,6 +11,7 @@ usage: marshmallow-compositor [options]
   --config PATH              config file (default: $XDG_CONFIG_HOME/marshmallow/compositor.toml)
   --socket NAME              Wayland socket name (default: first free wayland-N)
   --size WxH                 output size in logical pixels (default 1280x800)
+  --refresh-mhz RATE         headless refresh in millihertz (default 60000; 1000..1000000)
   --spawn COMMAND            run COMMAND with `sh -c` after start (repeatable)
   --no-autostart             ignore the config's autostart list
   --exit-after SECONDS       quit after SECONDS
@@ -32,6 +33,7 @@ pub struct Options {
     pub config: Option<PathBuf>,
     pub socket: Option<String>,
     pub size: (i32, i32),
+    pub headless_refresh: Option<i32>,
     pub spawn: Vec<String>,
     pub autostart: bool,
     pub exit_after: Option<Duration>,
@@ -46,6 +48,7 @@ impl Default for Options {
             config: None,
             socket: None,
             size: (1280, 800),
+            headless_refresh: None,
             spawn: Vec::new(),
             autostart: true,
             exit_after: None,
@@ -123,6 +126,12 @@ where
             "--config" => options.config = Some(PathBuf::from(value(&arg)?)),
             "--socket" => options.socket = Some(socket_name(&value(&arg)?)?),
             "--size" => options.size = size(&value(&arg)?)?,
+            "--refresh-mhz" => {
+                let raw = value(&arg)?;
+                options.headless_refresh = Some(raw.parse::<i32>().ok()
+                    .filter(|rate| (1_000..=1_000_000).contains(rate))
+                    .ok_or_else(|| format!("invalid refresh {raw:?}, expected 1000..1000000 mHz"))?);
+            }
             "--spawn" => options.spawn.push(value(&arg)?),
             "--no-autostart" => options.autostart = false,
             "--exit-after" => options.exit_after = Some(seconds(&value(&arg)?)?),
@@ -130,6 +139,9 @@ where
             "--screenshot-after" => options.screenshot_after = seconds(&value(&arg)?)?,
             other => return Err(format!("unknown option {other:?}")),
         }
+    }
+    if options.headless_refresh.is_some() && options.backend != BackendKind::Headless {
+        return Err("--refresh-mhz is only supported by the headless backend".into());
     }
     Ok(Command::Run(options))
 }
@@ -174,6 +186,15 @@ mod tests {
     #[test]
     fn size_is_parsed() {
         assert_eq!(run(&["--size", "800x600"]).map(|o| o.size), Ok((800, 600)));
+    }
+
+    #[test]
+    fn headless_refresh_accepts_fractional_hz_as_integer_millihertz() {
+        assert_eq!(run(&["--refresh-mhz", "59940", "--backend", "headless"]).map(|o| o.headless_refresh), Ok(Some(59_940)));
+        assert_eq!(run(&["--backend", "headless", "--refresh-mhz", "240000"]).map(|o| o.headless_refresh), Ok(Some(240_000)));
+        assert!(run(&["--refresh-mhz", "144000"]).is_err());
+        assert!(run(&["--backend", "headless", "--refresh-mhz", "0"]).is_err());
+        assert!(run(&["--backend", "headless", "--refresh-mhz", "1000001"]).is_err());
     }
 
     #[test]
