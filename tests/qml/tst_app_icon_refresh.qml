@@ -81,7 +81,10 @@ Item {
             const icons = Artwork.AppIcons;
             const original = findChild(icons, "appIconOriginalScan");
             const override = findChild(icons, "appIconOverrideScan");
-            verify(!original.running && !override.running);
+            // Also allow this test to run in isolation with startup scans.
+            if (original.running) finish(original);
+            if (override.running) finish(override);
+            tryVerify(() => !original.running && !override.running);
             icons.originals = ({old:"file:///old.svg"});
             icons.overrides = ({old:"file:///override.svg"});
             icons.profiles = ({old:"fixture"});
