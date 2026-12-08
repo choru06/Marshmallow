@@ -1,6 +1,8 @@
 """Qt host for the read-only file browser; scans and previews use independent workers."""
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from queue import Empty, Queue
+from threading import Event
 
 from PySide6.QtCore import Property, Signal, Slot, QTimer, QUrl
 from PySide6.QtGui import QGuiApplication, QDesktopServices
@@ -39,6 +41,8 @@ class FilesHost(AppHost):
         self._preview = {}
         self._preview_future = None
         self._preview_channel_mode = None
+        self._preview_updates = None
+        self._preview_cancel = None
         self._preview_wanted = False
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='mallow-files')
         # A cancelled preview may still be reading or decoding. Never queue
@@ -378,7 +382,11 @@ class FilesHost(AppHost):
         self._preview_wanted = True
         self._preview_channel_mode = None
         self._preview = {'kind': 'loading', 'name': row['name']}
-        self._preview_future = self._preview_pool.submit(load_preview, path, expected)
+        self._preview_updates = Queue(maxsize=1)
+        self._preview_cancel = Event()
+        self._preview_future = self._preview_pool.submit(
+            load_preview, path, expected, publish=self._preview_updates.put_nowait,
+            cancelled=self._preview_cancel.is_set)
         self._preview_poll.start()
         self.previewChanged.emit()
         return True
@@ -396,15 +404,36 @@ class FilesHost(AppHost):
             self.previewChanged.emit()
             return True
         self._preview_channel_mode = mode
-        self._preview_future = self._preview_pool.submit(load_preview_channel, self._preview['source'], mode)
+        self._preview_future = self._preview_pool.submit(
+            load_preview_channel, self._preview.get('refinedSource', self._preview['source']), mode)
         self._preview_poll.start()
         self.previewChanged.emit()
         return True
 
     def _finish_preview(self):
-        if self._preview_future is None or not self._preview_future.done():
+        if self._preview_future is None:
+            return
+        fast = None
+        if self._preview_updates is not None:
+            try:
+                fast = self._preview_updates.get_nowait()
+            except Empty:
+                pass
+        if not self._preview_future.done():
+            if fast is not None and self._preview_wanted and not self._closed:
+                self._preview = dict(fast, name=self._preview['name'], refining=True)
+                self.previewChanged.emit()
             return
         future, self._preview_future = self._preview_future, None
+        # If the worker published between the first queue read and completion,
+        # keep the validated fast result available for an error fallback.
+        if fast is None and self._preview_updates is not None:
+            try:
+                fast = self._preview_updates.get_nowait()
+            except Empty:
+                pass
+        self._preview_updates = None
+        self._preview_cancel = None
         self._preview_poll.stop()
         channel, self._preview_channel_mode = self._preview_channel_mode, None
         if channel is not None:
@@ -422,15 +451,33 @@ class FilesHost(AppHost):
         if self._preview_wanted and not self._closed:
             name = self._preview['name']
             try:
-                self._preview = dict(future.result(), name=name)
+                result = future.result()
             except (OSError, ValueError, RuntimeError):
-                self._preview = {'kind': 'error', 'name': name,
-                                 'message': '파일이 변경됐거나 형식·크기 제한 또는 읽기 오류로 미리 볼 수 없습니다.'}
+                if self._preview.get('refining') or fast is not None:
+                    if fast is not None:
+                        self._preview = dict(fast, name=name)
+                    self._preview.pop('refining', None)
+                    self._preview['refinementFailed'] = True
+                else:
+                    self._preview = {'kind': 'error', 'name': name,
+                                     'message': '파일이 변경됐거나 형식·크기 제한 또는 읽기 오류로 미리 볼 수 없습니다.'}
+            else:
+                if self._preview.get('refining'):
+                    # Keep the first image alive for stable viewport geometry.
+                    # QML swaps visibility only after the refined image is ready.
+                    if result['source'] != self._preview['source']:
+                        self._preview['refinedSource'] = result['source']
+                    self._preview['imageInfo'] = result['imageInfo']
+                    self._preview.pop('refining', None)
+                else:
+                    self._preview = dict(result, name=name)
         self.previewChanged.emit()
 
     @Slot()
     def cancelPreview(self):
         self._preview_wanted = False
+        if self._preview_cancel is not None:
+            self._preview_cancel.set()
         if self._preview:
             self._preview = {}
             self.previewChanged.emit()
