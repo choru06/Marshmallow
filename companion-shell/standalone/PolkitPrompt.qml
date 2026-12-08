@@ -45,7 +45,7 @@ FocusScope {
     }
     function promptChanged() {
         retireResponse();
-        if (responseRequired) {
+        if (liveRequest && flow && flow.isResponseRequired === true) {
             waiting = false;
             focusField();
         }
@@ -54,6 +54,11 @@ FocusScope {
         if (!liveRequest) return;
         if (field.enabled) field.forceActiveFocus(Qt.OtherFocusReason);
         else cancelButton.forceActiveFocus(Qt.OtherFocusReason);
+    }
+    function challengeCurrent(current, revision, identity, inputPrompt, echo) {
+        return liveRequest && prompt.flow === current && promptRevision === revision
+            && current.selectedIdentity === identity && current.inputPrompt === inputPrompt
+            && current.responseVisible === echo && current.isResponseRequired === true;
     }
     function submit() {
         if (!canSubmit) return false;
@@ -64,11 +69,10 @@ FocusScope {
         const echo = current.responseVisible;
         const response = field.text;
         clearResponse();
-        if (!liveRequest || prompt.flow !== current || promptRevision !== revision
-                || current.selectedIdentity !== identity || current.inputPrompt !== inputPrompt
-                || current.responseVisible !== echo || current.isResponseRequired !== true || waiting)
-            return false;
+        if (waiting || !challengeCurrent(current, revision, identity, inputPrompt, echo)) return false;
         waiting = true;
+        // waitingChanged can synchronously retire the challenge too.
+        if (!waiting || !challengeCurrent(current, revision, identity, inputPrompt, echo)) return false;
         current.submit(response);
         return true;
     }
