@@ -99,6 +99,21 @@ def settings_lock(runtime, *, exclusive):
         os.close(root)
 
 
+def boot_id():
+    # /proc exposes the kernel's per-boot identity. Unlike clock values, this
+    # distinguishes restored state in a persistent XDG_RUNTIME_DIR after reboot.
+    value = Path('/proc/sys/kernel/random/boot_id').read_text(encoding='ascii').strip()
+    if not re.fullmatch(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}', value):
+        raise ValueError('invalid kernel boot identity')
+    return value
+
+
+def _now():
+    # CLOCK_MONOTONIC pauses during suspend. A stale crash-loop block should
+    # expire while the computer is asleep, just as it does while awake.
+    return time.clock_gettime(time.CLOCK_BOOTTIME)
+
+
 def recent(failures, now):
     if (not isinstance(failures, list) or len(failures) > LIMIT or
             any(type(x) not in (int, float) or not math.isfinite(x) or not 0 <= x <= now for x in failures) or
@@ -127,8 +142,25 @@ def _load(directory, now):
     if len(raw) > MAX_RECORD:
         raise ValueError('oversized startup failure record')
     value = json.loads(raw)
-    if not isinstance(value, dict) or set(value) != {'version', 'failures'} or type(value['version']) is not int or value['version'] != 1:
+    if not isinstance(value, dict) or type(value.get('version')) is not int:
         raise ValueError('invalid startup failure record')
+    if value['version'] == 1 and set(value) == {'version', 'failures'}:
+        # Existing records use CLOCK_MONOTONIC, not CLOCK_BOOTTIME. Convert
+        # their still-recent timestamps into the new epoch on first read.
+        # If the old clock has restarted, future legacy timestamps are valid
+        # stale history, not grounds to prevent the session from launching.
+        legacy_now = time.monotonic()
+        recent(value['failures'], float('inf'))  # validate shape and ordering
+        if any(timestamp > legacy_now for timestamp in value['failures']):
+            return []
+        return [now - legacy_now + stamp for stamp in recent(value['failures'], legacy_now)]
+    if value['version'] != 2 or set(value) != {'version', 'boot', 'failures'} or not isinstance(value['boot'], str):
+        raise ValueError('invalid startup failure record')
+    if not re.fullmatch(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}', value['boot']):
+        raise ValueError('invalid startup failure record')
+    recent(value['failures'], float('inf'))  # validate before ignoring other boots
+    if value['boot'] != boot_id():
+        return []
     return recent(value['failures'], now)
 
 
@@ -138,7 +170,7 @@ def _save(directory, failures):
                  0o600, dir_fd=directory)
     try:
         with os.fdopen(fd, 'wb') as stream:
-            stream.write(json.dumps({'version': 1, 'failures': failures}).encode('ascii'))
+            stream.write(json.dumps({'version': 2, 'boot': boot_id(), 'failures': failures}).encode('ascii'))
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(name, 'state.json', src_dir_fd=directory, dst_dir_fd=directory)
@@ -155,7 +187,7 @@ def status(runtime, key):
         with session_directory(runtime, key) as directory:
             if directory is None:
                 return 'ready', 0
-            failures = _load(directory, time.monotonic())
+            failures = _load(directory, _now())
             return ('blocked' if len(failures) >= LIMIT else 'ready', len(failures))
     except BlockingIOError:
         return 'active', None
@@ -213,13 +245,13 @@ def _child(command):
 def run(runtime, key, command, *, retry=False):
     try:
         with settings_lock(runtime, exclusive=False), session_directory(runtime, key, create=True) as directory:
-            start = time.monotonic()
+            start = _now()
             failures = _load(directory, start)
             if len(failures) >= LIMIT and not retry:
                 print('셸 시작 실패가 반복되었습니다. --safe-mode로 점검하고 --retry로 한 번 다시 실행하세요.', file=sys.stderr)
                 return BLOCKED
             code, interrupted = _child(command)
-            failures = record_outcome(failures, start, time.monotonic(), code, interrupted)
+            failures = record_outcome(failures, start, _now(), code, interrupted)
             _save(directory, failures)
             if len(failures) >= LIMIT:
                 print('반복 시작 실패를 감지했습니다. 다음 일반 시작을 제한합니다.', file=sys.stderr)
