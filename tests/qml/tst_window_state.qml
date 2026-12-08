@@ -72,6 +72,8 @@ Item {
                 {maximized: 1, fullscreen: true, windows: 2},
                 {maximized: false, fullscreen: true, windows: -3},
                 {maximized: false, fullscreen: true, windows: 1.5},
+                {maximized: true, fullscreen: false, windows: 0},
+                {maximized: false, fullscreen: true, windows: 0},
                 null
             ]) compare(Logic.parseLine(root.line({a: entry})), null);
             compare(Logic.parseLine('{"ok":true,"screens":{}}'), null);
@@ -90,13 +92,30 @@ Item {
             const b = Logic.screenState(feed, "b", {});
             verify(b.expanded && b.fullscreen, "fullscreen also fills the screen");
             const missing = Logic.screenState(feed, "c", {expanded: true});
-            verify(!missing.expanded, "an unknown output has no window, whatever the active task says");
+            verify(missing.expanded && !missing.steady, "a not-yet-reported output uses its own active-task fallback");
+            compare(missing.source, "tasks");
+            feed.screens.c = {maximized: false, fullscreen: false, windows: 0};
+            verify(!Logic.screenState(feed, "c", {expanded: true}).expanded, "an observed empty output overrides fallback");
             feed.showingDesktop = true;
             verify(!Logic.screenState(feed, "a", {}).expanded, "Show Desktop hides every window");
+            verify(!Logic.screenState(feed, "unreported", {expanded: true}).expanded, "Show Desktop also covers newly connected outputs");
             const fallback = Logic.screenState({ready: false}, "a", {expanded: true, fullscreen: true});
             verify(fallback.expanded && fallback.fullscreen && !fallback.steady);
             compare(fallback.source, "tasks");
             verify(!Logic.screenState(null, "a", {expanded: false, fullscreen: true}).fullscreen);
+        }
+
+
+        function test_hotplug_feed_uses_fallback_until_output_is_observed() {
+            root.tasks.expanded = true;
+            root.tasks.fullscreen = true;
+            root.tasks.activeScreen = Qt.rect(1280, 0, 1920, 1080);
+            root.say(root.line({"eDP-1": {maximized: false, fullscreen: false, windows: 0}}));
+            verify(!first.expanded && first.focusIndependent);
+            verify(second.fullscreen && !second.focusIndependent);
+            root.say(root.line({"eDP-1": {maximized: false, fullscreen: false, windows: 0},
+                                "HDMI-A-1": {maximized: false, fullscreen: false, windows: 0}}));
+            verify(!second.fullscreen && second.focusIndependent);
         }
 
         function test_each_screen_follows_its_own_report() {
