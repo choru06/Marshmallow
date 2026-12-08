@@ -18,9 +18,7 @@ Scope {
         if (!busy) return false;
         if (mode==="screen") return releaseScreen("세션 상태가 변경되어 화면 유휴 억제를 해제했습니다.");
         if (phase==="stopping") return false;
-        const stopped=stop();
-        if (stopped) message="세션 상태가 변경되어 시스템 유휴 억제를 해제합니다.";
-        return stopped;
+        return stopSystem("세션 상태가 변경되어 시스템 유휴 억제를 해제합니다.");
     }
     property string mode: ""
     property double screenDeadline: 0
@@ -36,22 +34,31 @@ Scope {
     onScreenAvailableChanged: if (!screenAvailable && mode === "screen") releaseScreen("화면 유휴 억제 프로토콜 연결이 종료되었습니다.")
     function startScreen(duration) {
         if (busy || !sessionAllowed || !screenAvailable || ![15,30,60].includes(duration)) return false;
+        const generation=++ticket;
+        phase="starting";
+        if (generation!==ticket || phase!=="starting") return false;
         mode="screen";
         minutes=duration;
         lastScreenTick=Date.now();
         screenDeadline=lastScreenTick+duration*60000;
-        phase="active";
+        if (generation!==ticket || phase!=="starting" || mode!=="screen") return false;
+        if (!sessionAllowed || !screenAvailable) {
+            releaseScreen("화면 유휴 억제 연결이 변경되었습니다.");
+            return false;
+        }
         message=duration+"분 동안 화면 유휴 억제 요청 중 (컴포지터 정책에 따름)";
-        return true;
+        if (generation!==ticket || phase!=="starting" || !sessionAllowed || !screenAvailable) return false;
+        phase="active";
+        return generation===ticket && screenRequested;
     }
     function releaseScreen(notice) {
         if (mode!=="screen") return false;
-        phase="idle";
         mode="";
         minutes=0;
         screenDeadline=0;
         lastScreenTick=0;
         message=notice;
+        phase="idle";
         return true;
     }
     function tickScreen(now) {
@@ -81,22 +88,29 @@ Scope {
     readonly property bool busy: phase !== "idle" || worker.running
     function start(duration) {
         if (busy || !sessionAllowed || ![15,30,60].includes(duration)) return false;
-        ++ticket;
+        const generation=++ticket;
+        phase="starting";
+        if (generation!==ticket || phase!=="starting") return false;
         mode="system";
         minutes=duration;
-        phase="starting";
         message="유휴 절전 억제를 요청하는 중입니다.";
+        if (generation!==ticket || phase!=="starting" || mode!=="system" || !sessionAllowed) return false;
         worker.command=[executable,"--idle-inhibit",String(duration)];
+        // Property changes above may synchronously revoke this lease.
+        if (generation!==ticket || phase!=="starting" || mode!=="system" || !sessionAllowed) return false;
         worker.running=true;
-        startup.restart();
-        return true;
+        if (generation===ticket && phase==="starting") startup.restart();
+        return generation===ticket && (phase==="starting" || phase==="active");
     }
     function stop() {
         if (mode==="screen") return releaseScreen("화면 유휴 억제 요청을 해제했습니다.");
+        return stopSystem("유휴 절전 억제를 해제하는 중입니다.");
+    }
+    function stopSystem(notice) {
         if (phase==="idle" || phase==="stopping") return false;
         phase="stopping";
         startup.stop();
-        message="유휴 절전 억제를 해제하는 중입니다.";
+        message=notice;
         if (worker.running) { worker.signal(15); shutdown.restart(); }
         else finish(ticket);
         return true;
@@ -128,17 +142,25 @@ Scope {
         else if (message==="유휴 절전 억제를 해제하는 중입니다.") message="유휴 절전 억제를 해제했습니다.";
         else if (message==="세션 상태가 변경되어 시스템 유휴 억제를 해제합니다.")
             message="세션 상태가 변경되어 시스템 유휴 억제를 해제했습니다.";
-        phase="idle";
         mode="";
         minutes=0;
         systemDeadline=0;
         lastSystemTick=0;
+        phase="idle";
     }
     Process {
         id: worker
         objectName:"idleInhibitWorker"
         stdinEnabled:true
         stdout: SplitParser {onRead: line=>lease.accept(line)}
+        // The process may be reported started after the requested lease
+        // was revoked. Do not let it acquire or retain the logind inhibitor.
+        onStarted: {
+            if (!lease.sessionAllowed || lease.mode!=="system" || !["starting","active"].includes(lease.phase)) {
+                worker.signal(15);
+                if (lease.phase==="stopping") shutdown.restart();
+            }
+        }
         onRunningChanged: if (!running && lease.phase!=="idle") {
             const generation=lease.ticket;
             Qt.callLater(()=>lease.finish(generation));

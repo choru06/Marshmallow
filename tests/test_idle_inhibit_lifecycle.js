@@ -1,0 +1,42 @@
+// SPDX-License-Identifier: MIT
+const assert = require("node:assert/strict");
+const test = require("node:test");
+const fs = require("node:fs");
+const path = require("node:path");
+const source = fs.readFileSync(path.join(__dirname,"../companion-shell/standalone/IdleInhibitState.qml"),"utf8");
+function fixture() {
+    const timer=()=>({running:false,restart(){this.running=true},stop(){this.running=false}});
+    const s={ticket:0,phase:"idle",mode:"",minutes:0,sessionAllowed:true,screenAvailable:true,
+        screenDeadline:0,lastScreenTick:0,systemDeadline:0,lastSystemTick:0,message:"",executable:"daemon",
+        startup:timer(),shutdown:timer(),worker:{running:false,kills:[],signal(n){this.kills.push(n)}}};
+    Object.defineProperties(s,{busy:{get:()=>s.phase!=="idle"||s.worker.running},
+        screenRequested:{get:()=>s.mode==="screen"&&s.phase==="active"&&s.sessionAllowed&&s.screenAvailable}});
+    const names=[...source.matchAll(/^    function (\w+)\(/gm)].map(x=>x[1]);
+    const functions=names.map(n=>{const i=source.indexOf("    function "+n+"(");return source.slice(i,source.indexOf("\n    }",i)+6)}).join("\n");
+    Object.assign(s,new Function("s","with(s){"+functions+";return {"+names.join(",")+"};}")(s));
+    return s;
+}
+test("revocation while publishing the command never starts a stale system lease",()=>{
+    const s=fixture();
+    Object.defineProperty(s.worker,"command",{set(){s.sessionAllowed=false;s.revoke();s.sessionAllowed=true;}});
+    assert.equal(s.start(15),false);
+    assert.equal(s.phase,"idle");assert.equal(s.worker.running,false);assert.equal(s.startup.running,false);
+});
+test("screen lease revoked during activation cannot be resurrected",()=>{
+    const s=fixture();
+    let phase="idle";
+    Object.defineProperty(s,"phase",{get:()=>phase,set:v=>{phase=v;if(v==="active"){s.sessionAllowed=false;s.revoke();s.sessionAllowed=true;}}});
+    assert.equal(s.startScreen(15),false);
+    assert.equal(s.phase,"idle");assert.equal(s.screenRequested,false);
+    assert.ok(s.message.includes("해제"));
+});
+test("normal system and screen leases retain their explicit state",()=>{
+    const s=fixture();
+    assert.equal(s.start(15),true);assert.equal(s.worker.running,true);
+    s.accept(JSON.stringify({version:1,kind:"idle-inhibit",state:"active",minutes:15}));
+    assert.equal(s.phase,"active");
+    assert.equal(s.stop(),true);assert.deepEqual(s.worker.kills,[15]);
+    s.worker.running=false;s.finish(s.ticket);
+    assert.equal(s.startScreen(30),true);assert.equal(s.screenRequested,true);
+    assert.equal(s.stop(),true);assert.equal(s.phase,"idle");
+});
