@@ -150,6 +150,41 @@ class PlacesTests(unittest.TestCase):
                     self.path.unlink()
                 self.assertEqual(list(self.path.parent.iterdir()), [])
 
+    def test_first_save_staging_swap_at_link_preserves_verified_bytes(self):
+        link, sync = os.link, os.fsync
+        synced = []
+        def swap(*args, **kwargs):
+            stage = next(self.path.parent.glob('.favorites-*'))
+            stage.rename(self.path.parent / 'retired')
+            stage.write_bytes(b'foreign')
+            return link(*args, **kwargs)
+        def observe(fd):
+            synced.append(stat.S_ISDIR(os.fstat(fd).st_mode))
+            sync(fd)
+        with patch.object(os, 'link', side_effect=swap), patch.object(os, 'fsync', side_effect=observe):
+            with self.assertRaises(ValueError):
+                self.store.set('/first', True)
+        self.assertEqual(json.loads(self.path.read_bytes()), {'version': 1, 'paths': ['/first']})
+        self.assertTrue(os.path.samefile(self.path, self.path.parent / 'retired'))
+        self.assertEqual(next(self.path.parent.glob('.favorites-*')).read_bytes(), b'foreign')
+        self.assertEqual(synced, [False, True])
+
+    def test_first_save_cleanup_failure_attempts_directory_sync(self):
+        unlink, sync = os.unlink, os.fsync
+        synced = []
+        def fail(name, **kwargs):
+            if str(name).startswith('.favorites-'):
+                raise OSError('fixture cleanup failure')
+            return unlink(name, **kwargs)
+        def observe(fd):
+            synced.append(stat.S_ISDIR(os.fstat(fd).st_mode))
+            sync(fd)
+        with patch.object(os, 'unlink', side_effect=fail), patch.object(os, 'fsync', side_effect=observe):
+            with self.assertRaises(ValueError):
+                self.store.set('/first', True)
+        self.assertEqual(json.loads(self.path.read_bytes()), {'version': 1, 'paths': ['/first']})
+        self.assertEqual(synced, [False, True])
+
     def test_first_save_does_not_replace_concurrent_creation(self):
         external = b'{"version":1,"paths":["/external"]}'
         sync = os.fsync
