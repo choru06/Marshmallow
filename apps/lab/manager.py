@@ -210,8 +210,11 @@ class Manager:
                 previews.append({"style": style, "label": label, "available": False, "reason": str(exc)})
                 continue
             token = digest(entry["id"].encode("utf-8") + b"\0" + style.encode("ascii") + b"\0" + svg)
-            atomic_write(folder / (token + ".svg"), svg)
-            atomic_write(folder / (token + ".json"), json_bytes({"appId": entry["id"], "style": style, "sha256": digest(svg)}))
+            # Disposable previews are regenerated after interruption. Keep
+            # atomic publication, but reserve fsync for applied icons/state.
+            atomic_write(folder / (token + ".svg"), svg, durable=False)
+            atomic_write(folder / (token + ".json"), json_bytes({"appId": entry["id"], "style": style, "sha256": digest(svg)}),
+                         durable=False)
             previews.append({"style": style, "label": label, "available": True,
                              "url": (folder / (token + ".svg")).as_uri(), "token": token, "reason": ""})
         self.prune_previews(folder)

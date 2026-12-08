@@ -25,10 +25,19 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            pkg-config libwayland-dev libxkbcommon-dev libpixman-1-dev libegl-dev xkb-data
+            pkg-config libwayland-dev libxkbcommon-dev libpixman-1-dev libegl-dev xkb-data \
+            libegl-mesa0 libgl1-mesa-dri libxkbcommon-x11-0 xvfb xauth xdotool x11-utils wev imagemagick
       - run: cargo build --locked --manifest-path compositor/Cargo.toml
       # Unit tests plus the headless protocol tests (pixman rendering, no GPU or session).
       - run: cargo test --locked --manifest-path compositor/Cargo.toml
+      - name: Verify keyboard recovery on nested focus loss
+        run: bash compositor/tests/winit-focus.sh compositor/target/debug/marshmallow-compositor
+      - name: Verify Shift-drag preview and drop
+        timeout-minutes: 2
+        run: >-
+          xvfb-run --auto-servernum --server-args="-screen 0 1280x800x24 -nolisten tcp"
+          cargo test --locked --manifest-path compositor/Cargo.toml --test headless
+          shift_drag:: -- --ignored --test-threads=1
   msrv:
     runs-on: ubuntu-24.04
     timeout-minutes: 30

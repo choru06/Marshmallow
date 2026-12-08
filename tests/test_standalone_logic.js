@@ -889,3 +889,16 @@ test("idle lease eligibility rejects lock, sleep and inactive managed sessions",
     assert.equal(context.idleSessionAllowed(live,false,"secure",""),false);
     assert.equal(context.idleSessionAllowed(live,false,"unlocked","lock"),false);
 });
+
+
+test("app summary comparison preserves opaque IDs and exact counts", () => {
+    assert.equal(context.sameAppIds(["__proto__", "mail"], ["__proto__", "mail"]), true);
+    assert.equal(context.sameAppIds(["mail", "chat"], ["chat", "mail"]), false);
+    assert.equal(context.sameAppIds(["mail"], []), false);
+    const count = JSON.parse('{"__proto__":1,"constructor":2}');
+    assert.equal(context.sameAppCounts(count, JSON.parse('{"constructor":2,"__proto__":1}')), true);
+    assert.equal(context.sameAppCounts(count, JSON.parse('{"__proto__":2,"constructor":2}')), false);
+    assert.equal(context.sameAppCounts(count, JSON.parse('{"__proto__":1,"toString":2}')), false);
+    assert.equal(context.sameAppCounts(count, {}), false);
+    assert.equal(context.sameAppCounts({mail:1}, Object.create({mail:1})), false);
+});
