@@ -62,5 +62,38 @@ test("navigation keys and mouse side buttons are fixed, local test targets", () 
     assert.deepEqual(plain(state.pointer),["back-click","forward-click"]);
     assert.equal(context.observePointer(state,"back-click"),state);
     assert.equal(context.keys.length,16);
-    assert.equal(context.pointer.length,9);
+    assert.equal(context.pointer.length,10);
+});
+
+test("extended keyboard groups remain explicitly selected and retain fixed-order observations", () => {
+    let state=context.fresh();
+    assert.equal(context.keyDown(state,"z",false),state);
+    assert.equal(context.keyDown(state,"z",false,"numbers"),state);
+    state=context.keyDown(state,"z",false,"letters");
+    state=context.keyUp(state,"z",false);
+    state=context.keyDown(state,"b",false,"letters");
+    state=context.releaseKeys(state);
+    state=context.keyDown(state,"num-0",false,"numbers");
+    state=context.keyUp(state,"num-0",false);
+    state=context.keyDown(state,"0",false,"numbers");
+    state=context.keyDown(state,"f12",false,"functions");
+    assert.deepEqual(plain(state.seen),["b","z","0","num-0","f12"]);
+    assert.deepEqual(plain(state.held),["0","f12"]);
+    assert.equal(context.keyDown(state,"escape",false,"functions"),state);
+    assert.equal(context.keyDown(state,"tab",false,"functions"),state);
+    assert.equal(context.keyDown(state,"a",false,"invalid"),state);
+    assert.equal(context.keyTargets("letters").length,26);
+    assert.equal(context.keyTargets("numbers").length,20);
+    assert.equal(context.keyTargets("functions").length,12);
+    assert.equal(context.keyTargets("basic").length,16);
+    assert.equal(context.keyTargets("invalid").length,0);
+    assert.equal(context.seenCount(state,"letters"),2);
+    assert.equal(context.seenCount(state,"numbers"),2);
+    assert.equal(context.seenCount(state,"functions"),1);
+});
+test("double click observation is fixed and does not add duplicate results", () => {
+    const state=context.observePointer(context.fresh(),"double-click");
+    assert.deepEqual(plain(state.pointer),["double-click"]);
+    assert.equal(context.observePointer(state,"double-click"),state);
+    assert.deepEqual(plain(context.fresh().pointer),[]);
 });
