@@ -15,7 +15,9 @@ ColumnLayout {
     readonly property var sink: audio.defaultSink
     readonly property string serial: Logic.target(audio.ready,audio.outputs,sink,audio.outputRequest)
     readonly property bool stereo: Logic.stereo(sink)
-    readonly property bool eligible: requested && visible && enabled && serial !== ""
+    readonly property bool presentationActive: requested && visible && enabled
+        && Window.visibility !== Window.Hidden && Window.visibility !== Window.Minimized
+    readonly property bool eligible: presentationActive && serial !== ""
     property var target: null
     property string targetSerial: ""
     property bool targetStereo: false
@@ -42,9 +44,7 @@ ColumnLayout {
     onSinkChanged: { resetFeedback(); if (!awaitingExit) message = ""; }
     onSerialChanged: { resetFeedback(); if (!awaitingExit) message = ""; }
     onStereoChanged: resetFeedback()
-    onRequestedChanged: if (!requested) { resetFeedback(); stop(""); }
-    onVisibleChanged: if (!visible) { resetFeedback(); stop(""); }
-    onEnabledChanged: if (!enabled) { resetFeedback(); stop(""); }
+    onPresentationActiveChanged: if (!presentationActive) { resetFeedback(); stop(""); }
 
     function resetFeedback() {
         feedbackEpoch++;
@@ -141,7 +141,7 @@ ColumnLayout {
             ? qsTr("재생 요청이 끝났습니다. 실제로 소리가 들렸는지 확인하세요.")
             : qsTr("테스트 음을 재생하지 못했습니다. 장치 연결과 PipeWire 지원을 확인하세요.");
         if (restore && requested && visible && enabled) Qt.callLater(() => {
-            if (!card.busy && card.requested && card.visible && card.enabled) {
+            if (!card.busy && card.presentationActive) {
                 const next = previous && previous.visible && previous.enabled ? previous : bothButton;
                 if (next.visible && next.enabled) next.forceActiveFocus(Qt.TabFocusReason);
             }
@@ -207,7 +207,9 @@ ColumnLayout {
         onPressed: pressedEpoch = card.feedbackEpoch
         onCanceled: pressedEpoch = -1
         onClicked: {
-            const valid = pressedEpoch === card.feedbackEpoch;
+            // Return/accessibility click can activate without a pressed signal.
+            // A captured pointer/Space press must still match its observation.
+            const valid = card.feedbackReady && (pressedEpoch < 0 || pressedEpoch === card.feedbackEpoch);
             pressedEpoch = -1;
             const channel = card.pendingChannel;
             if (valid && card.confirmHearing(outcome)) {
