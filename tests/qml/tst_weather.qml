@@ -238,6 +238,38 @@ Item {
             compare(weather.results.length, 0);
             compare(weather.searchedQuery, "");
         }
+        function test_observation_and_automatic_retry_preserve_truth_and_focus() {
+            selectSaved();
+            const widget = findChild(settings, "weatherSettingsWidget");
+            const glyph = findChild(widget, "weatherObservationGlyph");
+            const temperature = findChild(widget, "weatherTemperature");
+            const status = findChild(widget, "weatherStatus");
+            const retry = findChild(widget, "weatherRetry");
+            compare(glyph.text, "");
+            network.respond(0, forecast(0, 12));
+            compare(glyph.text, "☀");
+            verify(weather.refresh());
+            network.respond(1, {error:true}, 503);
+            retry.forceActiveFocus(Qt.TabFocusReason);
+            verify(retry.activeFocus);
+            findChild(weather, "weatherOfflineRetry").stop();
+            verify(weather.refresh());
+            verify(weather.stale);
+            verify(status.text.startsWith("이전 날씨"));
+            verify(temperature.Accessible.name.startsWith("이전 날씨"));
+            verify(retry.visible && retry.busy && retry.activeFocus);
+            keyClick(Qt.Key_Space);
+            compare(network.requests.length, 3);
+            network.respond(2, forecast(61, 4));
+            tryCompare(retry, "visible", false);
+            tryCompare(findChild(widget, "weatherRefresh"), "activeFocus", true);
+            compare(glyph.text, "☂");
+            verify(!weather.stale);
+            verify(!temperature.Accessible.name.startsWith("이전 날씨"));
+            config.applyOptions(config.normalized({weatherEnabled: true, weatherLocationName: "부산",
+                weatherLatitude: 35.18, weatherLongitude: 129.07, animationsEnabled: false}));
+            compare(glyph.text, "");
+        }
         function test_failed_refresh_keeps_old_data_and_marks_it_stale() {
             selectSaved();
             network.respond(0, forecast(0, 12));
@@ -537,7 +569,7 @@ Item {
             verify(weather.stale);
             weather.tick();
             compare(network.requests.length, 2, "the first tick after waking refreshes");
-            compare(findChild(settings, "weatherStatus").text, "날씨를 새로 받는 중…");
+            compare(findChild(settings, "weatherStatus").text, "이전 날씨 · 날씨를 새로 받는 중…");
             network.respond(1, {error: true}, 503);
             const retry = findChild(weather, "weatherWakeRetry");
             verify(retry.running, "a failure right after waking is retried soon");
