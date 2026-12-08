@@ -376,7 +376,7 @@ class FilesHost(AppHost):
 
     @Slot(str, result=bool)
     def requestPreview(self, path):
-        if self._closed or self.busy or self.previewBusy or self._preview_wanted:
+        if self._closed or self.busy or self.previewBusy or self._preview_wanted or self._preview:
             return False
         row = next((row for row in self._rows
                     if row['path'] == path and row['kind'] == 'file' and row['previewKind']), None)
@@ -450,6 +450,9 @@ class FilesHost(AppHost):
             if self._preview_wanted and not self._closed:
                 try:
                     source = future.result()
+                except PreviewPathChanged:
+                    self._preview = {'kind': 'error', 'name': self._preview['name'],
+                                     'message': '파일이 변경됐거나 읽을 수 없습니다. 새로고침 후 다시 확인하세요.'}
                 except (OSError, ValueError, RuntimeError):
                     self._preview['channelError'] = '채널을 표시할 수 없습니다.'
                 else:
@@ -464,7 +467,7 @@ class FilesHost(AppHost):
                 result = future.result()
             except PreviewPathChanged:
                 self._preview = {'kind': 'error', 'name': name,
-                                 'message': '파일이 변경되었습니다. 새로고침 후 다시 확인하세요.'}
+                                 'message': '파일이 변경됐거나 읽을 수 없습니다. 새로고침 후 다시 확인하세요.'}
             except (OSError, ValueError, RuntimeError):
                 if self._preview.get('refining') or fast is not None:
                     if fast is not None:
@@ -487,12 +490,17 @@ class FilesHost(AppHost):
         self.previewChanged.emit()
 
     @Slot()
-    def cancelPreview(self):
+    def stopPreviewWork(self):
+        # Stop at the start of modal exit, but preserve its painted contents.
         self._preview_wanted = False
         self._preview_key = None
         if self._preview_cancel is not None:
             self._preview_cancel.set()
         self._preview_updates = None
+
+    @Slot()
+    def cancelPreview(self):
+        self.stopPreviewWork()
         if self._preview:
             self._preview = {}
             self.previewChanged.emit()
