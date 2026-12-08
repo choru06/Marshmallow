@@ -123,6 +123,36 @@ fn lock_cancels_a_card_touch_and_its_release_cannot_select_after_unlock() {
     assert!(app.data.touch_events.is_empty());
 }
 
+#[test]
+fn overview_cancels_snap_assist_touch_pick_and_reuses_the_slot() {
+    let mut server = TestServer::new();
+    let mut app = server.connect();
+    let candidate = server.window(&mut app, 240, 160);
+    let anchor = server.window(&mut app, 240, 160);
+    server.state.snap_window(&anchor.window, SnapSide::Left);
+    server.state.next_snap_assist();
+    send(&mut server, InputEvent::TouchDown { event: sample(0, 600.0, 300.0, 1) });
+    assert!(server.state.assist_touch.active());
+
+    server.state.toggle_overview();
+    assert!(server.state.overview.is_some());
+    assert!(server.state.snap_assist.is_none());
+    assert!(!server.state.assist_touch.active());
+    send(&mut server, InputEvent::TouchUp { event: sample(0, 0.0, 0.0, 2) });
+    assert!(server.state.overview.is_some());
+    assert!(!server.state.is_snapped(&candidate.window));
+    server.state.close_overview();
+    frame(&mut server);
+    server.roundtrip(&mut app);
+    assert!(app.data.touch_events.is_empty());
+
+    send(&mut server, InputEvent::TouchDown { event: sample(0, 50.0, 50.0, 3) });
+    frame(&mut server);
+    server.roundtrip(&mut app);
+    assert!(app.data.touch_events.iter().any(|event| matches!(event,
+        wl_touch::Event::Down { surface, .. } if surface == &anchor.surface)));
+}
+
 fn completed_contacts(server: &mut TestServer, client: &mut TestClient, target: &WlSurface) {
     assert!(client.data.touch.is_some(), "fixture must bind a real wl_touch resource");
     send(server, InputEvent::TouchDown { event: sample(0, 100.0, 12.0, 10) });

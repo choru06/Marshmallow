@@ -70,9 +70,6 @@ impl State {
     }
 
     pub(crate) fn on_touch_motion(&mut self, slot: TouchSlot, location: Point<f64, Logical>, time: u32) {
-        if self.assist_touch.is_orphaned(slot) {
-            return;
-        }
         if self.assist_touch.active() {
             self.assist_touch.motion(location);
             if self.assist_card_at(location).is_none() {
@@ -91,9 +88,6 @@ impl State {
     }
 
     pub(crate) fn on_touch_up(&mut self, slot: TouchSlot, time: u32) {
-        if self.assist_touch.forget_orphan(slot) {
-            return;
-        }
         if self.assist_touch.active() {
             let point = self.assist_touch.last_point();
             if let Some(card) = self.assist_touch.release(slot) {

@@ -55,6 +55,43 @@ if grep -q 'configure: width: 640; height: 800' "$logs/candidate.log"; then
 fi
 xdotool mousemove --window "$window" 200 200 click 1 key Super_L+Alt_L+a
 await card_visible
+
+# The chooser owns this press. Switching modals must cancel the pick,
+# swallow its release and deliver the first later desktop click normally.
+count() { grep -c -- "$1" "$2" || :; }
+anchor_leaves=$(count 'wl_keyboard.*leave:' "$logs/anchor.log")
+offer_pixel=$(pixel)
+import -window "$window" "$logs/snap-assist.png"
+xdotool mousemove --window "$window" 800 410 mousedown 1 key Super_L+Tab
+overview_open() {
+    [[ $(count 'wl_keyboard.*leave:' "$logs/anchor.log") -gt $anchor_leaves && $(pixel) != "$offer_pixel" ]]
+}
+await overview_open
+import -window "$window" "$logs/overview.png"
+anchor_enters=$(count 'wl_keyboard.*enter:' "$logs/anchor.log")
+candidate_enters=$(count 'wl_keyboard.*enter:' "$logs/candidate.log")
+xdotool mousemove --window "$window" 1000 410 mouseup 1
+sleep .25
+if [[ $(count 'wl_keyboard.*enter:' "$logs/anchor.log") -ne $anchor_enters ||
+      $(count 'wl_keyboard.*enter:' "$logs/candidate.log") -ne $candidate_enters ]] ||
+    grep -q 'configure: width: 640; height: 800' "$logs/candidate.log"; then
+    echo 'The old chooser release selected a window' >&2
+    exit 1
+fi
+xdotool key Escape
+desktop_restored() {
+    [[ $(count 'wl_keyboard.*enter:' "$logs/anchor.log") -gt $anchor_enters && $(pixel) == "$initial" ]]
+}
+await desktop_restored
+import -window "$window" "$logs/desktop-after-overview.png"
+anchor_buttons=$(count 'wl_pointer.*button:' "$logs/anchor.log")
+xdotool mousemove --window "$window" 200 200 click 1
+desktop_click_delivered() { [[ $(count 'wl_pointer.*button:' "$logs/anchor.log") -eq $((anchor_buttons + 2)) ]]; }
+await desktop_click_delivered
+echo 'Overview dismissed the held Snap Assist card, drained its release and preserved the next desktop click.'
+
+xdotool key Super_L+Alt_L+a
+await card_visible
 xdotool mousemove --window "$window" 800 410 click 1
 await grep -q 'configure: width: 640; height: 800' "$logs/candidate.log"
 echo 'The live card accepted a plain click and left the modified click to window commands.'

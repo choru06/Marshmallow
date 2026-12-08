@@ -147,6 +147,10 @@ pub struct State {
     /// Key codes whose press was consumed by a compositor binding; their
     /// release must not reach clients either.
     pub suppressed_keys: Vec<smithay::input::keyboard::Keycode>,
+    // Focus loss can discard a release at the host. Keep tombstones for
+    // consumed contacts until their next release or a fresh press.
+    pub discarded_overview_buttons: Vec<u32>,
+    pub discarded_overview_touches: Vec<smithay::backend::input::TouchSlot>,
     pub idle_inhibitors: HashSet<WlSurface>,
     pub(crate) touch_input: crate::touch::TouchInputState,
     pub activation_ledger: crate::activation::ActivationLedger<
@@ -157,6 +161,16 @@ pub struct State {
     pub needs_redraw: bool,
     pub drag_snap: Option<crate::grabs::DragSnap>,
     pub snap_preview_paint: crate::render::PreviewPaint,
+    pub overview: Option<crate::overview::Overview<Window>>,
+    pub overview_exit: Option<crate::render::OverviewExit>,
+    /// True only during a synchronous Overview stack edit or activation.
+    pub overview_editing: bool,
+    pub overview_paint: crate::render::OverviewPaint,
+    pub overview_scroll: crate::overview::OverviewScroll,
+    pub overview_buttons: Vec<u32>,
+    pub overview_pointer_press: Option<(u32, crate::overview::Press)>,
+    pub overview_touches: Vec<smithay::backend::input::TouchSlot>,
+    pub overview_touch_press: Option<(smithay::backend::input::TouchSlot, crate::overview::Press)>,
     pub snap_assist: Option<crate::shell::snap_assist::SnapAssist>,
     pub assist_candidate_paint: crate::render::PreviewPaint,
     pub assist_thumbnail_paint: crate::render::ThumbnailPaint,
@@ -351,12 +365,23 @@ impl State {
             cursor_status: CursorImageStatus::default_named(),
             dnd_icon: None,
             suppressed_keys: Vec::new(),
+            discarded_overview_buttons: Vec::new(),
+            discarded_overview_touches: Vec::new(),
             idle_inhibitors: HashSet::new(),
             touch_input: crate::touch::TouchInputState::default(),
             activation_ledger: crate::activation::ActivationLedger::default(),
             needs_redraw: true,
             drag_snap: None,
             snap_preview_paint: crate::render::PreviewPaint::default(),
+            overview: None,
+            overview_exit: None,
+            overview_editing: false,
+            overview_paint: crate::render::OverviewPaint::default(),
+            overview_scroll: crate::overview::OverviewScroll::default(),
+            overview_buttons: Vec::new(),
+            overview_pointer_press: None,
+            overview_touches: Vec::new(),
+            overview_touch_press: None,
             snap_assist: None,
             assist_candidate_paint: crate::render::PreviewPaint::candidate(),
             assist_thumbnail_paint: crate::render::ThumbnailPaint::default(),
@@ -401,6 +426,7 @@ impl State {
     /// Work done after every event-loop dispatch.
     pub fn refresh(&mut self) {
         self.space.refresh();
+        self.validate_overview();
         self.validate_snap_assist();
         self.popups.cleanup();
         self.refresh_layer_surfaces();

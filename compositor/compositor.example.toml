@@ -12,6 +12,10 @@ autostart = [
 # Super+Return kitty, Super+M minimize, Super+Shift+M restore,
 # Super+Up maximize, Super+F fullscreen, Alt+Tab/Alt+Shift+Tab cycle windows).
 # Super+D show desktop / restore the hidden windows.
+# Super+Tab window/workspace overview; 1..9 browse, Shift+1..9 move selected window.
+# Drag a card onto another numbered workspace tab with mouse or touch.
+# Ctrl+F or /: search all window titles/app IDs; Ctrl+Shift+1..9 moves a search result.
+# Ctrl+M: minimize/restore selected window; Ctrl+Q twice within 4s: request graceful close; Esc cancels confirmation.
 # Super+Left/Right snap to a half; Super+Down restores floating geometry.
 # Super+Ctrl+C centers a floating window without resizing it.
 # Super+Alt+Up/Down snap to the top/bottom half, on any output.
@@ -28,6 +32,8 @@ default_bindings = true
 
 # Disable edge-drop snapping independently of keyboard shortcuts.
 drag_snap = true
+# Disable the short Overview thumbnail reveal for reduced motion.
+overview_animations = true
 # Optional: preview a suggested window immediately after snapping.
 # Super+Alt+A cycles, Super+Alt+Return accepts, Super+Alt+Escape cancels.
 auto_snap_assist = false

@@ -191,6 +191,21 @@ impl TestServer {
         pointer.frame(&mut self.state);
     }
 
+    pub fn screenshot_pixels(&mut self) -> Vec<u8> {
+        let path = self.directory.join("capture.png");
+        if path.exists() {
+            fs::remove_file(&path).expect("discard previous capture");
+        }
+        self.state.take_screenshot(&path);
+        let mut reader = png::Decoder::new(File::open(path).expect("capture PNG"))
+            .read_info().expect("capture header");
+        let mut pixels = vec![0; reader.output_buffer_size()];
+        let frame = reader.next_frame(&mut pixels).expect("capture pixels");
+        assert_eq!(frame.color_type, png::ColorType::Rgba);
+        pixels.truncate(frame.buffer_size());
+        pixels
+    }
+
     pub fn pointer_press(&mut self, surface: &ServerSurface, button: u32) -> Serial {
         let pointer = self.state.seat.get_pointer().expect("pointer");
         pointer.motion(&mut self.state, Some((surface.clone(), (0.0, 0.0).into())), &MotionEvent {

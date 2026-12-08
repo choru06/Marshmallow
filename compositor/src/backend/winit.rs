@@ -192,6 +192,8 @@ pub fn register(state: &mut State, event_loop: WinitEventLoop, handle: &LoopHand
                 let was_drawable = backend.drawable;
                 backend.drawable = drawable_size(size, scale_factor);
                 if !backend.drawable {
+                    // No visible gallery while the host is minimized.
+                    state.close_overview();
                     // Host minimization/resize may transiently report 0x0.
                     // Keep the last valid logical layout; never advertise an
                     // invalid wl_output mode or spin on an unusable EGL target.
@@ -227,9 +229,7 @@ pub fn register(state: &mut State, event_loop: WinitEventLoop, handle: &LoopHand
                 state.loop_signal.stop();
             }
             WinitEvent::Focus(false) => {
-                state.clear_snap_assist();
-                state.assist_pointer.abandon();
-                state.assist_touch.abandon();
+                state.abandon_snap_assist();
                 state.invalidate_activation_tokens();
                 // Smithay filters winit's synthetic key events on host focus
                 // changes. Release the host keys through our shortcut filter.
@@ -237,6 +237,7 @@ pub fn register(state: &mut State, event_loop: WinitEventLoop, handle: &LoopHand
                 for key in host_pressed_keys.drain(..) {
                     state.on_key(key, KeyState::Released, time);
                 }
+                state.close_overview_on_host_focus_loss();
             }
             WinitEvent::Focus(true) => {}
         })

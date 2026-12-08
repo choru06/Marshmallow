@@ -41,6 +41,13 @@ impl State {
         }
     }
 
+    /// End chooser-owned input and retain its late releases for the dispatcher.
+    pub(crate) fn abandon_snap_assist(&mut self) {
+        self.clear_snap_assist();
+        self.assist_pointer.abandon();
+        self.assist_touch.abandon();
+    }
+
     pub(super) fn clear_snap_assist_for(&mut self, window: &Window) {
         if self.snap_assist.as_ref().is_some_and(|session| {
             &session.anchor.window == window
@@ -57,6 +64,8 @@ impl State {
     fn assist_anchor(&self) -> Option<Anchor> {
         if !self.can_toggle_desktop()
             || self.seat.keyboard_shortcuts_inhibited()
+            || self.overview.is_some()
+            || self.overview_exit.is_some()
             || self.drag_snap.is_some()
             || self.top_fullscreen_window().is_some()
             || self.touch_input.has_contacts()

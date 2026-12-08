@@ -82,6 +82,8 @@ macro_rules! scene {
             ],
             assist_cards: assist.map_or_else(Vec::new, |(_, _, cards)| cards.to_vec()),
             thumbnail_paint: &$state.assist_thumbnail_paint,
+            overview: $state.overview.as_ref().map(|view| (view, &$state.overview_paint)),
+            overview_exit: $state.overview_exit.as_ref().map(|exit| (exit, &$state.overview_paint)),
         }
     }};
 }
@@ -104,7 +106,10 @@ impl State {
 
     /// Renders one frame (if anything is damaged) and delivers frame callbacks.
     pub fn render_frame(&mut self) {
+        self.validate_overview();
         self.needs_redraw = false;
+        let animation_pending = self.advance_overview_animation();
+        self.refresh_overview_cursor();
         let cursor = self.cursor_surface();
         let fullscreen = self.top_fullscreen_window();
         let pointer_location = self
@@ -126,11 +131,22 @@ impl State {
             }
         };
         let time = Duration::from(self.clock.now());
+        let frame_succeeded = result.is_ok();
         match result {
             Ok(Some(states)) => self.after_render(&states, time),
             Ok(None) => {}
-            Err(err) => warn!(%err, "rendering failed"),
+            Err(err) => {
+                warn!(%err, "rendering failed");
+                // Retry on the backend's frame clock. In particular, a
+                // failed lock frame must never acknowledge the session lock.
+                if matches!(self.lock, LockState::Pending(_)) {
+                    self.needs_redraw = true;
+                }
+            }
         }
+
+        // Request another backend-paced frame only until the animation ends.
+        self.needs_redraw |= animation_pending;
 
         // Frame callbacks are due even when nothing was damaged, otherwise
         // clients waiting for one would stall.
@@ -141,12 +157,22 @@ impl State {
 
         // ext-session-lock: `locked` may only be sent once nothing but the
         // lock screen is on screen, which is the case after this frame.
-        if matches!(self.lock, LockState::Pending(_)) {
+        if frame_succeeded && matches!(self.lock, LockState::Pending(_)) {
             if let LockState::Pending(locker) = std::mem::replace(&mut self.lock, LockState::Locked) {
                 locker.lock();
                 info!("session locked");
             }
         }
+    }
+
+    /// The output may be completely idle while a hidden client has an
+    /// outstanding frame request. Service only those clients without
+    /// repainting or changing the active output's animation clock.
+    pub fn service_occluded_frames(&self) {
+        if self.overview.is_none() && self.overview_exit.is_none() && !self.lock.is_locked() {
+            return;
+        }
+        render::send_occluded_frames(&scene!(self, None, None), Duration::from(self.clock.now()));
     }
 
     fn after_render(&self, states: &RenderElementStates, time: Duration) {
@@ -165,6 +191,7 @@ impl State {
 
     /// Writes the composited output to `path` as PNG.
     pub fn take_screenshot(&mut self, path: &Path) {
+        self.validate_overview();
         let cursor = self.cursor_surface();
         let fullscreen = self.top_fullscreen_window();
         let scene = scene!(

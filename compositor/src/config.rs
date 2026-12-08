@@ -38,6 +38,17 @@ pub enum Action {
     ToggleFullscreen,
     CycleWindows { reverse: bool },
     ToggleDesktop,
+    ToggleOverview,
+    // Internal modal commands; only ToggleOverview is a configurable action.
+    OverviewStep { reverse: bool, page: bool },
+    OverviewConfirm,
+    OverviewWorkspace(u8),
+    OverviewMove(u8),
+    OverviewDirection(crate::overview::Direction),
+    OverviewCancel,
+    OverviewSearch,
+    OverviewManage(crate::overview::Manage),
+    OverviewSearchEdit(crate::overview::SearchEdit),
     Snap(SnapSide),
     SnapAssistNext,
     SnapAssistAccept,
@@ -135,6 +146,8 @@ pub struct Config {
     pub bindings: Vec<Binding>,
     /// Snap windows when a move grab ends at an output edge.
     pub drag_snap: bool,
+    /// Animate Overview thumbnail reveal; false provides reduced motion.
+    pub overview_animations: bool,
     /// Automatically offer a recommendation after a successful snap.
     pub auto_snap_assist: bool,
     /// Hold Shift alone during a move to select a configured snap zone.
@@ -154,6 +167,7 @@ impl Default for Config {
             keyboard: KeyboardConfig::default(),
             bindings: default_bindings(),
             drag_snap: true,
+            overview_animations: true,
             auto_snap_assist: false,
             drag_snap_zones: false,
             snap_zones: BTreeMap::new(),
@@ -194,6 +208,8 @@ struct RawConfig {
     default_bindings: bool,
     #[serde(default = "default_true")]
     drag_snap: bool,
+    #[serde(default = "default_true")]
+    overview_animations: bool,
     #[serde(default)]
     auto_snap_assist: bool,
     #[serde(default)]
@@ -310,6 +326,7 @@ pub fn parse(text: &str) -> Result<Config, ConfigError> {
         keyboard: raw.keyboard,
         bindings,
         drag_snap: raw.drag_snap,
+        overview_animations: raw.overview_animations,
         auto_snap_assist: raw.auto_snap_assist,
         drag_snap_zones: raw.drag_snap_zones,
         snap_zones: zones,
@@ -417,6 +434,7 @@ fn parse_binding(raw: &RawBinding, zones: &BTreeMap<String, SnapZone>) -> Result
         "cycle-windows" => Action::CycleWindows { reverse: false },
         "cycle-windows-reverse" => Action::CycleWindows { reverse: true },
         "toggle-desktop" => Action::ToggleDesktop,
+        "toggle-overview" => Action::ToggleOverview,
         "snap-left" => Action::Snap(SnapSide::Left),
         "snap-right" => Action::Snap(SnapSide::Right),
         "snap-top" => Action::Snap(SnapSide::Top),
@@ -532,6 +550,7 @@ fn default_bindings() -> Vec<Binding> {
         ("Alt+Tab", Action::CycleWindows { reverse: false }),
         ("Alt+Shift+Tab", Action::CycleWindows { reverse: true }),
         ("Super+D", Action::ToggleDesktop),
+        ("Super+Tab", Action::ToggleOverview),
         ("Super+Left", Action::Snap(SnapSide::Left)),
         ("Super+Right", Action::Snap(SnapSide::Right)),
         ("Super+Alt+Up", Action::Snap(SnapSide::Top)),
@@ -969,6 +988,22 @@ mod tests {
             config.ok().and_then(|c| action_for(&c, "Super+Return")),
             Some(Action::Spawn(vec!["foot".into()]))
         );
+    }
+
+    #[test]
+    fn overview_animation_can_be_disabled() {
+        assert!(Config::default().overview_animations);
+        assert!(parse("").unwrap().overview_animations);
+        assert!(!parse("overview_animations = false").unwrap().overview_animations);
+        assert!(parse("overview_animations = 123").is_err());
+    }
+
+    #[test]
+    fn overview_binding_is_configurable() {
+        assert_eq!(action_for(&Config::default(), "Super+Tab"), Some(Action::ToggleOverview));
+        let custom = parse("default_bindings = false\n[[binding]]\nkeys = \"Alt+F1\"\naction = \"toggle-overview\"").unwrap();
+        assert_eq!(action_for(&custom, "Alt+F1"), Some(Action::ToggleOverview));
+        assert_eq!(action_for(&custom, "Super+Tab"), None);
     }
 
     #[test]
