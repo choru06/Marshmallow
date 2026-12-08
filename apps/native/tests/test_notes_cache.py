@@ -180,5 +180,42 @@ class SearchCacheTests(unittest.TestCase):
         self.assertEqual([r["id"] for r in self.store.list("needlework")], [note["id"]])
 
 
+    def test_metadata_rows_are_materialized_only_for_results(self):
+        title = self.store.save("", 0, "needle", "title match")
+        body = self.store.save("", 0, "기록", "needle in body")
+        miss = self.store.save("", 0, "other", "other")
+        self.store.set_tags(title["id"], 1, "Work")
+        self.store.set_pinned(title["id"], 2, True)
+        converted = []
+
+        class MeasuredRow:
+            def __init__(self, row):
+                self.row = row
+
+            def keys(self):
+                converted.append(self.row["id"])
+                return self.row.keys()
+
+            def __getitem__(self, key):
+                return self.row[key]
+
+        def row_factory(cursor, values):
+            row = sqlite3.Row(cursor, values)
+            return MeasuredRow(row) if row.keys() == ["id", "title", "revision", "updated", "trashed", "pinned", "tags"] else row
+
+        self.store.db.row_factory = row_factory
+        self.addCleanup(setattr, self.store.db, "row_factory", sqlite3.Row)
+        for query, tag, expected in [("", "", [title["id"], miss["id"], body["id"]]),
+                                     ("", "work", [title["id"]]),
+                                     ("needle", "", [title["id"], body["id"]]),
+                                     ("missing", "", [])]:
+            with self.subTest(query=query, tag=tag):
+                converted.clear()
+                result = self.store.list(query, tag=tag)
+                self.assertEqual([r["id"] for r in result], expected)
+                self.assertCountEqual(converted, expected)
+                self.assertTrue(all("body" not in r for r in result))
+
+
 if __name__ == "__main__":
     unittest.main()

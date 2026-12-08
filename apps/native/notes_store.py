@@ -264,16 +264,19 @@ class NotesStore:
                 if (old_trashed == trashed and old_tag == tag_key
                         and all(any(old in new for new in terms) for old in old_terms)):
                     candidates = old_ids
-            found = []
-            pending = []
-            matched = set()
-            for row in rows:
-                if candidates is not None and row["id"] not in candidates:
-                    continue
-                note = dict(row)
-                if tag_key and tag_key not in (search_key(label) for label in note["tags"].split(", ")):
-                    continue
-                if terms:
+            # Metadata-only lists do not need search bookkeeping. For text
+            # searches keep SQLite rows until the final matching IDs are known.
+            if not terms:
+                found = [dict(row) for row in rows
+                         if not tag_key or tag_key in (search_key(label) for label in row["tags"].split(", "))]
+            else:
+                pending = []
+                matched = set()
+                for note in rows:
+                    if candidates is not None and note["id"] not in candidates:
+                        continue
+                    if tag_key and tag_key not in (search_key(label) for label in note["tags"].split(", ")):
+                        continue
                     title = search_key(note["title"])
                     missing = [term for term in terms if term not in title]
                     if missing:
@@ -287,9 +290,9 @@ class NotesStore:
                                 matched.update(self._match_body_batch(pending, cacheable))
                                 pending.clear()
                         continue
-                matched.add(note["id"])
-            matched.update(self._match_body_batch(pending, cacheable))
-            found = [dict(row) for row in rows if row["id"] in matched]
+                    matched.add(note["id"])
+                matched.update(self._match_body_batch(pending, cacheable))
+                found = [dict(row) for row in rows if row["id"] in matched]
         finally:
             # Read-only savepoint: release on failures without disturbing an
             # outer transaction, if any.
