@@ -110,17 +110,30 @@ def read(path):
         os.close(directory)
 
 
+def _check_lock(fd, directory, name):
+    info = os.fstat(fd)
+    if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+            or info.st_nlink != 1 or info.st_mode & 0o077):
+        raise ValueError("invalid profile lock")
+    try:
+        entry = os.stat(name, dir_fd=directory, follow_symlinks=False)
+    except FileNotFoundError as error:
+        raise ValueError("invalid profile lock") from error
+    if not os.path.samestat(info, entry):
+        raise ValueError("invalid profile lock")
+
+
 def save(path, rows, expected):
     data = encode(rows)
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
     try:
-        lock = os.open(path.with_suffix(".lock").name,
+        lock_name = path.with_suffix(".lock").name
+        lock = os.open(lock_name,
                        os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
                        0o600, dir_fd=directory)
         try:
-            if not stat.S_ISREG(os.fstat(lock).st_mode):
-                raise ValueError("not a regular lock")
+            _check_lock(lock, directory, lock_name)
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             _, revision, stamp = _read_at(directory, path.name)
             if revision != expected:
@@ -134,6 +147,8 @@ def save(path, rows, expected):
                     handle.flush()
                     os.fsync(handle.fileno())
                 _check_directory(path, directory)
+                # A replaced lock no longer coordinates editors opening this name.
+                _check_lock(lock, directory, lock_name)
                 if _stamp_at(directory, path.name) != stamp:
                     raise ValueError("conflict")
                 if stamp is None:
