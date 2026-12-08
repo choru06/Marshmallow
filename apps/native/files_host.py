@@ -31,6 +31,9 @@ from .files_operation_tabs import invalidate_operation_snapshots
 from .files_write_watch import DirectoryWriteWatch
 
 
+_AUTO_REFRESH_ERROR = '폴더 변경을 확인하지 못했습니다. 새로고침하거나 다른 폴더를 여세요.'
+
+
 class FilesHost(AppHost):
     snapshotChanged = Signal()
     pathChanged = Signal()
@@ -39,6 +42,7 @@ class FilesHost(AppHost):
     placesChanged = Signal()
     tabsChanged = Signal()
     activeTabChanged = Signal()
+    tabRestoreFailedChanged = Signal()
     viewChanged = Signal()
     openMessageChanged = Signal()
     compatChanged = Signal()
@@ -57,6 +61,7 @@ class FilesHost(AppHost):
         super().__init__(*args, **kwargs)
         self._home = str(Path.home() if files_home is None else files_home)
         self._tabs = BrowserTabs()
+        self._tab_restore_failed = False
         self._rows = []
         self._order = 'name'
         self._split = BrowserTab()
@@ -99,6 +104,7 @@ class FilesHost(AppHost):
         self._thumbnail_paused = True
         self._preserve_refresh_thumbnails = False
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='mallow-files')
+        self._refresh_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='mallow-refresh')
         # A cancelled preview may still be reading or decoding. Never queue
         # folder navigation behind it; each lane admits only one in-flight job.
         self._preview_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='mallow-preview')
@@ -158,13 +164,38 @@ class FilesHost(AppHost):
 
     @Property(bool, notify=tabsChanged)
     def canReopenTab(self):
-        return bool(self._tabs.closed_paths) and len(self._tabs.tabs) < MAX_TABS
+        return bool(self._tabs.reopen_path)
+
+    @Property(bool, notify=busyChanged)
+    def tabRestoreBusy(self):
+        return self.busy and self._action == 'reopen-tab'
+
+    @Property(bool, notify=tabRestoreFailedChanged)
+    def tabRestoreFailed(self):
+        return self._tab_restore_failed
+
+    def _set_tab_restore_failed(self, failed):
+        if failed != self._tab_restore_failed:
+            self._tab_restore_failed = failed
+            self.tabRestoreFailedChanged.emit()
+
+    @Slot(result=bool)
+    def discardFailedTab(self):
+        if not self._can_change_tabs() or self.copySelectionMode or not self.tabRestoreFailed:
+            return False
+        if not self._tabs.discard_closed():
+            return False
+        self._set_tab_restore_failed(False)
+        self._set_open_message('닫은 탭 기록에서 제외했습니다.')
+        self.tabsChanged.emit()
+        return True
 
     @Slot(result=bool)
     def reopenTab(self):
-        if not self._can_change_tabs() or self.copySelectionMode or not self.canReopenTab:
+        path = self._tabs.reopen_path
+        if not self._can_change_tabs() or self.copySelectionMode or not path:
             return False
-        self._start_aux_scan(self._tabs.closed_paths[-1], 'reopen-tab')
+        self._start_aux_scan(path, 'reopen-tab')
         return True
 
     @Slot(int, result=bool)
@@ -192,7 +223,7 @@ class FilesHost(AppHost):
 
     @Slot(bool)
     def setGridMode(self, grid):
-        if not self._closed and grid != self._tab.grid:
+        if not self._closed and not self.tabRestoreBusy and grid != self._tab.grid:
             self._tab.grid = grid
             self.viewChanged.emit()
 
@@ -202,7 +233,7 @@ class FilesHost(AppHost):
     def _activate_tab(self):
         self._mutation_serial += 1
         self._set_mutation_message('')
-        # Re-filter the cached snapshot; there is no new directory scan.
+        # Show cached rows immediately, then catch up with the active folder.
         self._rows = self._tab.visible_rows(self._order)
         self.snapshotChanged.emit()
         self.pathChanged.emit()
@@ -210,7 +241,7 @@ class FilesHost(AppHost):
         self.viewChanged.emit()
         self.tabsChanged.emit()
         self.activeTabChanged.emit()
-        self._watch_current()
+        self._watch_current(catch_up_if_unwatched=True)
 
     @Slot(result=bool)
     def newTab(self):
@@ -230,6 +261,9 @@ class FilesHost(AppHost):
     def closeTab(self):
         if not self._can_change_tabs() or not self._tabs.close_current():
             return False
+        if self.tabRestoreFailed:
+            self._set_tab_restore_failed(False)
+            self._set_open_message('')
         self._activate_tab()
         return True
 
@@ -308,7 +342,7 @@ class FilesHost(AppHost):
 
     @Property(str, notify=snapshotChanged)
     def error(self):
-        return self._tab.error
+        return self._tab.error or self._tab.refresh_error
 
     @Property(bool, notify=snapshotChanged)
     def limited(self):
@@ -334,7 +368,7 @@ class FilesHost(AppHost):
     def busy(self):
         return self._future is not None
 
-    def _watch_current(self):
+    def _watch_current(self, *, catch_up_if_unwatched=False):
         self._refresh_delay.stop()
         self._close_write_watch()
         self._write_watch_lost = False
@@ -345,7 +379,10 @@ class FilesHost(AppHost):
         watched_ok = bool(path and not self._closed and self._watcher.addPath(path))
         if watched_ok:
             self._open_write_watch(path)
-        self._refresh.reset(path if watched_ok else '', catch_up=watched_ok)
+        # Tab switches get one catch-up even when watch registration fails.
+        # Watch-rebind attempts in the refresh completion path must not poll.
+        catch_up = watched_ok or catch_up_if_unwatched
+        self._refresh.reset(path if catch_up else '', catch_up=catch_up)
         self._schedule_refresh()
 
     def _open_write_watch(self, path):
@@ -418,8 +455,8 @@ class FilesHost(AppHost):
         if token is None:
             return
         self._auto_token = token
-        # Reuse the serialized file worker; at most one background scan.
-        self._auto_future = self._pool.submit(scan_directory, token[1])
+        # A slow passive scan must not queue foreground navigation behind it.
+        self._auto_future = self._refresh_pool.submit(scan_directory, token[1])
         self._auto_poll.start()
 
     @Slot(str, result=bool)
@@ -437,7 +474,9 @@ class FilesHost(AppHost):
             self._refresh_candidate = None
         changed = result is not self._tab.snapshot
         if changed:
+            manual_error = self._tab.error
             self._tab.commit(result, 'refresh')
+            self._tab.error = manual_error
             self._mutation_serial += 1
             self._rows = self._tab.visible_rows(self._order)
         if error:
@@ -445,7 +484,7 @@ class FilesHost(AppHost):
             # against a directory whose current identity could not be read.
             invalidate_operation_snapshots((self._tab,))
             self._mutation_serial += 1
-        self._tab.error = error
+        self._tab.refresh_error = error
         self._preserve_refresh_thumbnails = changed and not error
         try:
             self.snapshotChanged.emit()
@@ -463,20 +502,19 @@ class FilesHost(AppHost):
             if not self._can_auto_refresh():
                 self._refresh.request(token[1])
             else:
-                message = '폴더 변경을 확인하지 못했습니다. 새로고침하거나 다른 폴더를 여세요.'
                 try:
                     result = future.result()
                     if result['path'] != token[1] or self.currentPath != token[1]:
                         raise ValueError('watched path changed')
                 except (OSError, ValueError, RuntimeError):
-                    if self._tab.error != message:
-                        self._publish_auto_refresh(self._tab.snapshot, message)
+                    if not self._tab.refresh_error:
+                        self._publish_auto_refresh(self._tab.snapshot, _AUTO_REFRESH_ERROR)
                 else:
                     rebind = self._write_watch_lost or watch_needs_reset(
                 self._tab.snapshot, result, self._watcher.directories())
                     if result != self._tab.snapshot:
                         self._publish_auto_refresh(result)
-                    elif self._tab.error == message:
+                    elif self._tab.refresh_error:
                         self._publish_auto_refresh(self._tab.snapshot)
                     if rebind:
                         self._watch_current()
@@ -535,6 +573,7 @@ class FilesHost(AppHost):
 
     def _start_aux_scan(self, path, action):
         # The right pane and failed tab reopens must not publish a left snapshot.
+        self._invalidate_auto_refresh()
         self._action = action
         self._future = self._pool.submit(scan_directory, path)
         self.busyChanged.emit()
@@ -544,11 +583,14 @@ class FilesHost(AppHost):
         split = self._action == 'split-scan'
         try:
             result = future.result()
+            if not split and not self._tabs.reopen(result):
+                raise ValueError('closed folder path changed')
         except (OSError, ValueError, RuntimeError):
             if split:
                 self._split.error = '다른 폴더를 열 수 없습니다. 경로와 접근 권한을 확인하세요.'
                 self.splitChanged.emit()
             else:
+                self._set_tab_restore_failed(True)
                 self._set_open_message('닫은 탭의 폴더를 열 수 없습니다. 경로와 접근 권한을 확인하세요.')
         else:
             if split:
@@ -556,7 +598,8 @@ class FilesHost(AppHost):
                 self._split_rows = self._split.visible_rows(self._split_order)
                 self.splitPathChanged.emit()
                 self.splitChanged.emit()
-            elif self._tabs.reopen(result):
+            else:
+                self._set_tab_restore_failed(False)
                 self._set_open_message('')
                 self._activate_tab()
         self.busyChanged.emit()
@@ -574,6 +617,7 @@ class FilesHost(AppHost):
         self._action = action
         self._future = self._pool.submit(scan_directory, path)
         self._tab.error = ''
+        self._tab.refresh_error = ''
         self.snapshotChanged.emit()
         self.busyChanged.emit()
         self._poll.start()
@@ -690,7 +734,7 @@ class FilesHost(AppHost):
         query = query[:256]
         if category is None:
             category = self._tab.category
-        if self._closed or category not in FILTER_CATEGORIES:
+        if self._closed or self.tabRestoreBusy or category not in FILTER_CATEGORIES:
             return False
         if (query, hidden, category) == (self._tab.query, self._tab.hidden, self._tab.category):
             return False
@@ -1527,11 +1571,13 @@ class FilesHost(AppHost):
             self._thumbnail_cache.close()
             self._copy_cancel.set()
             self._pool.shutdown(wait=False, cancel_futures=True)
+            self._refresh_pool.shutdown(wait=False, cancel_futures=True)
             self._preview_pool.shutdown(wait=False, cancel_futures=True)
             self._thumbnail_pool.shutdown(wait=False, cancel_futures=True)
 
     def wait_for_scan(self):
         self.closeBrowser()
         self._pool.shutdown(wait=True)
+        self._refresh_pool.shutdown(wait=True)
         self._preview_pool.shutdown(wait=True)
         self._thumbnail_pool.shutdown(wait=True)
