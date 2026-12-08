@@ -78,3 +78,31 @@ class CalendarTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             CalendarStore(link)
         self.assertEqual(self.store.view('2026-12-07', False)['events'], [])
+
+
+class CalendarStoreOpenTests(unittest.TestCase):
+    def test_current_schema_opens_under_reserved_writer_lock(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'private/store.sqlite3'
+            first = CalendarStore(path)
+            try:
+                first.db.execute('BEGIN IMMEDIATE')
+                other = CalendarStore(path)
+                try:
+                    self.assertFalse(other.db.in_transaction)
+                finally:
+                    other.close()
+            finally:
+                first.db.rollback()
+                first.close()
+
+    def test_nonreserved_sqlite_prefix_is_not_ignored(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'private/store.sqlite3'
+            first = CalendarStore(path)
+            try:
+                first.db.execute('CREATE TABLE sqliteXunexpected(x)')
+            finally:
+                first.close()
+            with self.assertRaisesRegex(ValueError, 'unsupported-schema'):
+                CalendarStore(path)

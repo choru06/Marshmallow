@@ -89,3 +89,31 @@ class DailyWorkflowTests(unittest.TestCase):
                 self.assertEqual(store.view('2026-12-08', 'upcoming')['counts']['upcoming'], 2)
             finally:
                 store.close()
+
+
+class TaskStoreOpenTests(unittest.TestCase):
+    def test_current_schema_opens_under_reserved_writer_lock(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'private/store.sqlite3'
+            first = TaskStore(path)
+            try:
+                first.db.execute('BEGIN IMMEDIATE')
+                other = TaskStore(path)
+                try:
+                    self.assertFalse(other.db.in_transaction)
+                finally:
+                    other.close()
+            finally:
+                first.db.rollback()
+                first.close()
+
+    def test_nonreserved_sqlite_prefix_is_not_ignored(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'private/store.sqlite3'
+            first = TaskStore(path)
+            try:
+                first.db.execute('CREATE TABLE sqliteXunexpected(x)')
+            finally:
+                first.close()
+            with self.assertRaisesRegex(ValueError, 'unsupported-schema'):
+                TaskStore(path)
