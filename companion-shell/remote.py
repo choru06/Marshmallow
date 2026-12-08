@@ -9,6 +9,8 @@ disk by this helper; they are read from stdin or stored via libsecret.
 """
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -19,7 +21,7 @@ import socket
 import stat
 import subprocess
 import sys
-import tempfile
+import uuid
 import threading
 import time
 
@@ -203,19 +205,82 @@ def load_profiles():
         raise RemoteError("profile-read-failed", "프로필 파일을 읽지 못했습니다. 기존 파일을 확인하세요.") from error
 
 
+@contextmanager
+def profile_transaction():
+    """Serialize cooperating catalog and keyring mutations, not read-only probes."""
+    path = config_path()
+    fd = None
+    try:
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            fd = os.open(path.with_name(path.name + '.lock'),
+                         os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, 0o600)
+            info = os.fstat(fd)
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                    or info.st_nlink != 1 or info.st_mode & 0o077):
+                raise ValueError('unsafe profile lock')
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise RemoteError('profile-busy', '다른 프로필 변경 작업이 진행 중입니다. 다시 시도하세요.') from error
+        except (OSError, ValueError) as error:
+            raise RemoteError('profile-write-failed', '프로필 변경 잠금을 확인하지 못했습니다.') from error
+        yield
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
+def _profile_stamp(info):
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
 def write_profiles(profiles):
+    if len(profiles) > MAX_PROFILES:
+        raise RemoteError('profile-limit', '프로필은 최대 12개입니다. 기존 프로필을 삭제한 뒤 추가하세요.')
     path = config_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    payload = json.dumps({"version": 1, "profiles": profiles[:MAX_PROFILES]}, ensure_ascii=False, indent=2) + "\n"
-    fd, tmp_name = tempfile.mkstemp(prefix=".marshmallow-remote-", suffix=".tmp", dir=path.parent)
-    tmp_path = Path(tmp_name)
+    payload = (json.dumps({'version': 1, 'profiles': profiles}, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
+    if len(payload) > MAX_PROFILE_BYTES:
+        raise RemoteError('profile-limit', '프로필 파일 용량 한도를 초과했습니다.')
+    directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    temporary = '.marshmallow-remote-' + uuid.uuid4().hex + '.tmp'
+    fd = None
+    published = False
     try:
-        os.chmod(fd, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+                     0o600, dir_fd=directory)
+        with os.fdopen(fd, 'wb', closefd=False) as handle:
             handle.write(payload)
-        os.replace(tmp_path, path)
+            handle.flush()
+            written = _profile_stamp(os.fstat(fd))
+            os.fsync(fd)
+        if (not os.path.samestat(os.fstat(directory), path.parent.stat())
+                or _profile_stamp(os.fstat(fd)) != written
+                or _profile_stamp(os.stat(temporary, dir_fd=directory, follow_symlinks=False)) != written):
+            raise OSError('profile staging changed')
+        os.replace(temporary, path.name, src_dir_fd=directory, dst_dir_fd=directory)
+        published = True
+        committed = _profile_stamp(os.fstat(fd))
+        # Rename can change ctime, but must not change the written data.
+        os.fsync(directory)
+        if (committed[:-1] != written[:-1] or _profile_stamp(os.fstat(fd)) != committed
+                or _profile_stamp(os.stat(path.name, dir_fd=directory, follow_symlinks=False)) != committed
+                or not os.path.samestat(os.fstat(directory), path.parent.stat())):
+            raise OSError('published profile changed')
     finally:
-        tmp_path.unlink(missing_ok=True)
+        try:
+            if fd is not None:
+                try:
+                    if not published:
+                        try:
+                            if os.path.samestat(os.fstat(fd), os.stat(temporary, dir_fd=directory, follow_symlinks=False)):
+                                os.unlink(temporary, dir_fd=directory)
+                        except FileNotFoundError:
+                            pass
+                finally:
+                    os.close(fd)
+        finally:
+            os.close(directory)
 
 
 def parse_kscreen_outputs(text):
@@ -694,45 +759,50 @@ def cmd_save_profile():
     save_password = bool(body.get("savePassword", False))
     if save_password and password and not profile["username"]:
         raise RemoteError("missing-credentials", "Windows 사용자 이름과 비밀번호를 입력하세요.")
-    profiles = load_profiles()
-    if not PROFILE_ID_RE.match(str(raw_profile.get("id", "")).strip()):
-        existing = next((item for item in profiles if item["server"] == profile["server"]), None)
-        if existing:
-            profile["id"] = existing["id"]
-        else:
-            used_ids = {item["id"] for item in profiles}
-            base_id = profile["id"]
-            suffix = 2
-            while profile["id"] in used_ids:
-                profile["id"] = f"{base_id}-{suffix}"
-                suffix += 1
-    profiles = [item for item in profiles if item["id"] != profile["id"]]
-    profiles.insert(0, profile)
-    write_profiles(profiles)
-    if save_password and password:
-        secret_store(profile["server"], profile["username"], password)
+    with profile_transaction():
+        profiles = load_profiles()
+        if not PROFILE_ID_RE.match(str(raw_profile.get("id", "")).strip()):
+            existing = next((item for item in profiles if item["server"] == profile["server"]), None)
+            if existing:
+                profile["id"] = existing["id"]
+            else:
+                used_ids = {item["id"] for item in profiles}
+                base_id = profile["id"]
+                suffix = 2
+                while profile["id"] in used_ids:
+                    profile["id"] = f"{base_id}-{suffix}"
+                    suffix += 1
+        profiles = [item for item in profiles if item["id"] != profile["id"]]
+        profiles.insert(0, profile)
+        try:
+            write_profiles(profiles)
+        except OSError as error:
+            raise RemoteError('profile-write-failed', '프로필 저장 완료를 확인하지 못했습니다. 목록을 새로 확인하세요.') from error
+        if save_password and password:
+            secret_store(profile["server"], profile["username"], password)
     return {**cmd_probe(), "savedId": profile["id"]}
 
 
 def cmd_delete_profile(profile_id):
     if not PROFILE_ID_RE.match(profile_id or ""):
         raise RemoteError("invalid-profile", "삭제할 프로필을 확인하지 못했습니다.")
-    profiles = load_profiles()
-    target = next((item for item in profiles if item["id"] == profile_id), None)
-    if target is None:
-        raise RemoteError("invalid-profile", "삭제할 프로필을 확인하지 못했습니다.")
-    remaining = [item for item in profiles if item["id"] != profile_id]
-    shared = any(other["server"] == target["server"] for other in remaining)
-    # Keep the last profile as the retry path until all keyring items are
-    # removed. Deleting the profile first can orphan a saved password.
-    if not shared:
-        secret_clear(target["server"])
-    try:
-        write_profiles(remaining)
-    except OSError as error:
-        message = ("프로필을 삭제하지 못했습니다. 다시 시도하세요." if shared else
-                   "저장된 비밀번호는 삭제했지만 프로필을 지우지 못했습니다. 다시 시도하세요.")
-        raise RemoteError("profile-delete-failed", message) from error
+    with profile_transaction():
+        profiles = load_profiles()
+        target = next((item for item in profiles if item["id"] == profile_id), None)
+        if target is None:
+            raise RemoteError("invalid-profile", "삭제할 프로필을 확인하지 못했습니다.")
+        remaining = [item for item in profiles if item["id"] != profile_id]
+        shared = any(other["server"] == target["server"] for other in remaining)
+        # Keep the last profile as the retry path until all keyring items are
+        # removed. Deleting the profile first can orphan a saved password.
+        if not shared:
+            secret_clear(target["server"])
+        try:
+            write_profiles(remaining)
+        except OSError as error:
+            message = ("프로필을 삭제하지 못했습니다. 다시 시도하세요." if shared else
+                       "저장된 비밀번호는 삭제했지만 프로필을 지우지 못했습니다. 다시 시도하세요.")
+            raise RemoteError("profile-delete-failed", message) from error
     return cmd_probe()
 
 
@@ -740,7 +810,8 @@ def cmd_clear_secret(server_raw):
     server = validate_server(server_raw)
     if not shutil.which("secret-tool"):
         raise RemoteError("no-keyring", "저장된 비밀번호를 지우려면 키링을 확인하세요.")
-    secret_clear(server)
+    with profile_transaction():
+        secret_clear(server)
     return cmd_probe()
 
 
