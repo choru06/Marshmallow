@@ -315,6 +315,7 @@ pub(crate) struct TestClientState {
     membership_global: Option<(WlRegistry, u32)>,
     membership_pending: Vec<(String, u32)>,
     pub membership_snapshots: Vec<Vec<(String, u32)>>,
+    pub membership_flags: Vec<(u32, u32)>,
     pub configures: Vec<(XdgSurface, u32)>,
     toplevel_sizes: Vec<(XdgToplevel, (i32, i32))>,
     syncs: usize,
@@ -353,7 +354,10 @@ impl Dispatch<membership::MarshmallowWindowWorkspaceManagerV1, ()> for TestClien
         _: &QueueHandle<Self>,
     ) {
         match event {
-            membership::Event::Begin { .. } => state.membership_pending.clear(),
+            membership::Event::Begin { available, can_move } => {
+                state.membership_pending.clear();
+                state.membership_flags.push((available, can_move));
+            }
             membership::Event::Member { identifier, workspace } => {
                 state.membership_pending.push((identifier, workspace));
             }
