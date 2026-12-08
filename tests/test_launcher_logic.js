@@ -227,7 +227,7 @@ test('settings only name allowlisted focus targets', () => {
         'device-info':'deviceInfoToggle', 'session-diagnostics':'standaloneDiagnosticsToggle',
         'screen-recording':'screenRecordingToggle', 'clipboard-history':'clipboardCurrent', 'timer-settings':'timerCurrent',
         'audio-output':'audioOutputPicker', 'audio-input':'audioInputPicker', 'app-audio':'audioDevicesToggle',
-        'input-test':'inputCheckToggle', 'keep-awake':'keepAwakeCurrent'});
+        'input-test':'inputCheckToggle', 'keep-awake':'keepAwakeCurrent', 'do-not-disturb':'dndToggle'});
     assert.equal(logic.settingFocusTarget({focusTarget: 'resetCustomization'}), '');
     assert.equal(logic.settingFocusTarget(null), '');
 });
@@ -957,4 +957,34 @@ test('forget one recent app rejects changed snapshots and malformed targets', ()
     for(const bad of [null,undefined,{},'bad/id',''])
         assert.equal(logic.forgetRecentApp(ids,ids.slice(),bad),ids);
     assert.equal(logic.forgetRecentApp(null,[],'a'),null);
+});
+
+test('common system setting names find display, storage and quiet controls', () => {
+    for (const query of ['해상도', '주사율', '화면 회전', 'resolution', 'refresh rate', 'orientation']) {
+        assert.equal(logic.settingMatches(query, {})[0].id, 'display', query);
+        assert.ok(logic.settingSuggestions(query, {}).some(entry => entry.id === 'display'), query);
+    }
+    for (const query of ['저장공간', '디스크 용량', 'storage']) {
+        assert.ok(logic.settingMatches(query, {}).some(entry => entry.id === 'home-storage'), query);
+    }
+    for (const query of ['방해 금지', '알림 일시 중지', 'do not disturb']) {
+        const entry = logic.settingMatches(query, {doNotDisturb:true}).find(row => row.id === 'do-not-disturb');
+        assert.ok(entry, query);
+        assert.equal(logic.settingFocusTarget(entry), 'dndToggle');
+        assert.equal(entry.run, undefined);
+    }
+    assert.equal(logic.settingMatches('방해 금지', {doNotDisturb:true})[0].id, 'do-not-disturb');
+});
+
+test('quiet mode exact navigation requires a live control and never guesses a command', () => {
+    for (const query of ['방해 금지', '방해금지', 'ＤＮＤ', '알림 끄기', '알림 일시 중지', 'do not disturb', 'silence notifications']) {
+        const row = logic.doNotDisturbNavigation(query, {doNotDisturb:true});
+        assert.equal(row.id, 'do-not-disturb');
+        assert.equal(logic.settingFocusTarget(row), 'dndToggle');
+        assert.equal(logic.doNotDisturbNavigation(query, {}), null);
+        assert.equal(logic.settingMatches(query, {}).some(entry => entry.id === 'do-not-disturb'), false);
+        assert.equal(logic.settingSuggestions(query, {}).some(entry => entry.id === 'do-not-disturb'), false);
+    }
+    for (const query of ['집중', 'focus', '알림', 'dnd 10', ''])
+        assert.equal(logic.doNotDisturbNavigation(query, {doNotDisturb:true}), null);
 });
