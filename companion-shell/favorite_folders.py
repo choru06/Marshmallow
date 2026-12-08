@@ -455,26 +455,35 @@ def preview_result(value, path):
                     raise FolderError('이 파일은 미리 볼 수 없습니다.')
                 if (image or pdf) and before.st_size > 16 * 1024 * 1024:
                     raise FolderError('파일이 너무 큽니다. 포함 폴더에서 확인하세요.')
-                fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
-                             dir_fd=parent_fd)
-                with os.fdopen(fd, 'rb') as stream:
-                    signature = recent.preview_signature(before)
-                    if recent.preview_signature(os.fstat(stream.fileno())) != signature:
+                # Match the recent-file preview's non-I/O pinning policy.
+                # A replaced FIFO/device must not be opened for reading just
+                # to discover that its identity differs from the stat result.
+                signature = recent.preview_signature(before)
+                pinned = os.open(parts[-1], os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC,
+                                 dir_fd=parent_fd)
+                try:
+                    if recent.preview_signature(os.fstat(pinned)) != signature:
                         raise FolderError('파일 상태가 바뀌었습니다. 다시 검색하세요.')
-                    preview = (recent.text_preview(stream) if text else recent.pdf_preview(stream)
-                               if pdf else recent.image_preview(stream, suffix))
-                    # Reopen the original root and chain after decoding. A
-                    # retained parent FD alone cannot detect a renamed parent.
-                    with scope_fd(value) as (_, current_root, _):
-                        current = os.fstat(current_root)
-                        if (current.st_dev, current.st_ino) != (root_info.st_dev, root_info.st_ino):
-                            raise FolderError('검색 폴더가 변경되었습니다. 다시 검색하세요.')
-                        with search_directory_fd(current_root, chain) as current_parent:
-                            current_file = os.stat(parts[-1], dir_fd=current_parent, follow_symlinks=False)
-                            if (recent.preview_signature(current_file) != signature
-                                    or recent.preview_signature(os.fstat(stream.fileno())) != signature):
-                                raise FolderError('파일 상태가 바뀌었습니다. 다시 검색하세요.')
-                    return {'path': path, **preview}
+                    fd = os.open(f'/proc/self/fd/{pinned}', os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+                    with os.fdopen(fd, 'rb') as stream:
+                        if recent.preview_signature(os.fstat(stream.fileno())) != signature:
+                            raise FolderError('파일 상태가 바뀌었습니다. 다시 검색하세요.')
+                        preview = (recent.text_preview(stream) if text else recent.pdf_preview(stream)
+                                   if pdf else recent.image_preview(stream, suffix))
+                        # Reopen the original root and chain after decoding. A
+                        # retained parent FD alone cannot detect a renamed parent.
+                        with scope_fd(value) as (_, current_root, _):
+                            current = os.fstat(current_root)
+                            if (current.st_dev, current.st_ino) != (root_info.st_dev, root_info.st_ino):
+                                raise FolderError('검색 폴더가 변경되었습니다. 다시 검색하세요.')
+                            with search_directory_fd(current_root, chain) as current_parent:
+                                current_file = os.stat(parts[-1], dir_fd=current_parent, follow_symlinks=False)
+                                if (recent.preview_signature(current_file) != signature
+                                        or recent.preview_signature(os.fstat(stream.fileno())) != signature):
+                                    raise FolderError('파일 상태가 바뀌었습니다. 다시 검색하세요.')
+                        return {'path': path, **preview}
+                finally:
+                    os.close(pinned)
             finally:
                 os.close(parent_fd)
     except FolderError:

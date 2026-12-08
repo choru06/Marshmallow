@@ -54,6 +54,82 @@ class FolderPreviewTests(unittest.TestCase):
             with self.subTest(path=path), self.assertRaises(folders.FolderError):
                 self.preview(path)
 
+    def test_replacement_before_pin_never_opens_fifo_for_reading(self):
+        real_open = os.open
+        flags_seen = []
+        def replace(path, flags, *args, **kwargs):
+            if path == self.target.name:
+                self.target.unlink()
+                os.mkfifo(self.target)
+                flags_seen.append(flags)
+            return real_open(path, flags, *args, **kwargs)
+        before = len(os.listdir('/proc/self/fd'))
+        with patch.object(folders.os, 'open', side_effect=replace), \
+                patch.object(recent, 'text_preview') as decode, self.assertRaises(folders.FolderError):
+            self.preview()
+        decode.assert_not_called()
+        self.assertEqual(len(flags_seen), 1)
+        self.assertTrue(flags_seen[0] & os.O_PATH)
+        self.assertEqual(len(os.listdir('/proc/self/fd')), before)
+
+    def test_content_open_uses_validated_descriptor(self):
+        real_open = os.open
+        leaf_opens = []
+        proc_opens = []
+        def record(path, flags, *args, **kwargs):
+            fd = real_open(path, flags, *args, **kwargs)
+            if path == self.target.name:
+                leaf_opens.append((fd, flags))
+            elif str(path).startswith('/proc/self/fd/'):
+                proc_opens.append((str(path), flags))
+                self.assertEqual(os.fstat(fd).st_ino, self.target.stat().st_ino)
+            return fd
+        before = len(os.listdir('/proc/self/fd'))
+        with patch.object(folders.os, 'open', side_effect=record):
+            value = self.preview()
+        self.assertEqual(value['kind'], 'text')
+        self.assertEqual(len(leaf_opens), 1)
+        pin, flags = leaf_opens[0]
+        self.assertTrue(flags & os.O_PATH)
+        self.assertEqual(len(proc_opens), 1)
+        self.assertEqual(proc_opens[0][0], f'/proc/self/fd/{pin}')
+        self.assertFalse(proc_opens[0][1] & os.O_PATH)
+        self.assertEqual(len(os.listdir('/proc/self/fd')), before)
+
+    def test_replacement_before_reopen_is_rejected_without_decoding(self):
+        real_open = os.open
+        reopened = []
+        def replace(path, flags, *args, **kwargs):
+            if str(path).startswith('/proc/self/fd/'):
+                self.target.rename(self.root / 'retired.txt')
+                os.mkfifo(self.target)
+                reopened.append(True)
+            return real_open(path, flags, *args, **kwargs)
+        before = len(os.listdir('/proc/self/fd'))
+        with patch.object(folders.os, 'open', side_effect=replace), \
+                patch.object(recent, 'text_preview', return_value={'kind': 'text'}) as decode, \
+                self.assertRaises(folders.FolderError):
+            self.preview()
+        self.assertEqual(reopened, [True])
+        decode.assert_not_called()
+        self.assertEqual(len(os.listdir('/proc/self/fd')), before)
+
+    def test_reopen_failure_closes_all_descriptors(self):
+        real_open = os.open
+        attempted = []
+        def fail(path, flags, *args, **kwargs):
+            if str(path).startswith('/proc/self/fd/'):
+                attempted.append(True)
+                raise PermissionError('simulated reopen failure')
+            return real_open(path, flags, *args, **kwargs)
+        before = len(os.listdir('/proc/self/fd'))
+        with patch.object(folders.os, 'open', side_effect=fail), \
+                patch.object(recent, 'text_preview') as decode, self.assertRaises(folders.FolderError):
+            self.preview()
+        self.assertEqual(attempted, [True])
+        decode.assert_not_called()
+        self.assertEqual(len(os.listdir('/proc/self/fd')), before)
+
     def test_replacement_during_read_is_rejected(self):
         original = recent.text_preview
         def replace(stream):
