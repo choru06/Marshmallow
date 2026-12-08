@@ -47,7 +47,7 @@ MallowWindow {
     }
     readonly property bool filtersActive: host.searchQuery.length > 0 || host.filterCategory !== "all"
     readonly property bool automaticRefreshBlocked: previewDialog.visible || nameDialog.visible
-        || moveDialog.visible || compatDialog.visible || trashConfirm.visible || trashDialog.visible
+        || transferDialog.visible || compatDialog.visible || trashConfirm.visible || trashDialog.visible
     onAutomaticRefreshBlockedChanged: host.setAutoRefreshBlocked(automaticRefreshBlocked)
     readonly property bool thumbnailsEnabled: root.visible && listing.visible && gridMode
         && !host.busy && !host.previewBusy && !root.automaticRefreshBlocked
@@ -150,13 +150,15 @@ MallowWindow {
     function pasteSelected() {
         if (!canPasteFile) return
         closeTools()
-        if (!host.cutMode) { host.pasteEntry(); return }
-        const token = host.prepareMove()
+        const moving = host.cutMode
+        if (!moving && !host.singleCopyStaged) { host.pasteEntry(); return }
+        const token = moving ? host.prepareMove() : host.prepareCopy()
         if (!token) return
-        moveDialog.token = token
-        moveDialog.source = host.copySourcePath
-        moveDialog.destination = host.currentPath
-        moveDialog.open()
+        transferDialog.moving = moving
+        transferDialog.token = token
+        transferDialog.source = host.copySourcePath
+        transferDialog.destination = host.currentPath
+        transferDialog.open()
     }
     property string toolPanel: ""
     property string operationMessage: ""
@@ -354,49 +356,31 @@ MallowWindow {
         }
     }
     MallowConfirmDialog {
-        id: moveDialog
-        objectName: "filesMoveConfirm"
+        id: transferDialog
+        objectName: moving ? "filesMoveConfirm" : "filesCopyConfirm"
         parent: Overlay.overlay
         theme: root.theme
         width: Math.min(480, parent.width - 32)
-        title: qsTr("파일 이동")
-        confirmationText: qsTr("이동")
+        title: moving ? qsTr("파일 이동") : qsTr("파일 복사")
+        confirmationText: moving ? qsTr("이동") : qsTr("복사")
+        property bool moving: true
         property string token: ""
         property string source: ""
         property string destination: ""
-        onAccepted: root.host.confirmMove(token)
+        message: qsTr("원본: %1").arg(source) + "\n\n"
+            + qsTr("대상 폴더: %1").arg(destination) + "\n\n"
+            + qsTr("같은 이름의 항목은 덮어쓰지 않습니다.")
+        onAccepted: {
+            if (moving) root.host.confirmMove(token)
+            else root.host.confirmCopy(token, source, destination)
+        }
         onClosed: {
-            root.host.cancelMoveApproval()
+            if (moving) root.host.cancelMoveApproval()
+            else root.host.cancelCopyApproval(token)
             token = ""
             source = ""
             destination = ""
             if (root.visible) listing.forceActiveFocus()
-        }
-        contentItem: ColumnLayout {
-            spacing: 8
-            MallowLabel {
-                theme: root.theme
-                Layout.fillWidth: true
-                textFormat: Text.PlainText
-                text: qsTr("원본: %1").arg(moveDialog.source)
-                wrapMode: Text.WrapAnywhere
-                maximumLineCount: 3
-                elide: Text.ElideMiddle
-            }
-            MallowLabel {
-                theme: root.theme
-                Layout.fillWidth: true
-                textFormat: Text.PlainText
-                text: qsTr("대상 폴더: %1").arg(moveDialog.destination)
-                wrapMode: Text.WrapAnywhere
-                maximumLineCount: 3
-                elide: Text.ElideMiddle
-            }
-            MallowLabel {
-                theme: root.theme
-                Layout.fillWidth: true
-                text: qsTr("같은 이름의 항목은 덮어쓰지 않습니다.")
-            }
         }
     }
     Component.onCompleted: {
@@ -1191,13 +1175,25 @@ MallowWindow {
                             }
                         }
                     }
-                    MallowLabel {
-                        theme: root.theme
+                    RowLayout {
                         Layout.fillWidth: true
                         visible: root.toolPanel === "actions" && root.host.copiedName.length > 0
-                        text: (root.host.cutMode ? qsTr("이동 대상: %1") : qsTr("복사 대상: %1")).arg(root.host.copiedName)
-                        wrapMode: Text.NoWrap
-                        elide: Text.ElideMiddle
+                        MallowLabel {
+                            theme: root.theme
+                            Layout.fillWidth: true
+                            text: (root.host.cutMode ? qsTr("이동 대상: %1") : qsTr("복사 대상: %1")).arg(root.host.copiedName)
+                            wrapMode: Text.NoWrap
+                            elide: Text.ElideMiddle
+                        }
+                        MallowButton {
+                            objectName: "filesClearCopy"
+                            theme: root.theme
+                            visible: root.host.singleCopyStaged
+                            enabled: root.listingActionsReady
+                            text: qsTr("선택 해제")
+                            Accessible.name: qsTr("복사 대상 선택 해제")
+                            onClicked: if (root.host.clearCopy()) listing.forceActiveFocus()
+                        }
                     }
                     MallowLabel {
                         objectName: "filesOperationStatus"
@@ -1207,6 +1203,15 @@ MallowWindow {
                         text: root.operationMessage + (root.host.copying && !root.host.moving
                             ? (root.host.copyPercent < 0 ? qsTr(" · 항목 조사 중") : qsTr(" · %1%").arg(root.host.copyPercent)) : "")
                         Accessible.role: Accessible.AlertMessage
+                    }
+                    ProgressBar {
+                        objectName: "filesCopyProgress"
+                        Layout.fillWidth: true
+                        visible: root.host.copying && root.host.singleCopyStaged
+                        from: 0
+                        to: 100
+                        value: Math.max(0, root.host.copyPercent)
+                        Accessible.name: qsTr("파일 복사 진행률")
                     }
                     GridView {
                         id: listing

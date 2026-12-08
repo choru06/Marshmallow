@@ -1035,9 +1035,13 @@ class QmlTests(unittest.TestCase):
             with patch('apps.native.files_host.copy_file', side_effect=paused_copy):
                 self.click("filesActionTools")
                 self.click("filesPasteFile")
+                self.click("confirmButton")
                 QTest.qWait(100)
                 self.assertEqual(self.host.copyPercent, 50)
                 self.assertIn("50%", self.item("filesOperationStatus").property("text"))
+                progress = self.item("filesCopyProgress")
+                self.assertTrue(progress.property("visible"))
+                self.assertEqual(progress.property("value"), 50)
                 self.click("filesActionTools")
                 settled()
             self.assertIn("취소", self.host.copyMessage)
@@ -3599,7 +3603,7 @@ class QmlTests(unittest.TestCase):
             path = Path(tmp)
             dest = path / "Folder"
             dest.mkdir()
-            source = path / "한글.blend"
+            source = path / "한글%2.blend"
             source.write_bytes(b"original")
             self.load("files", files_home=path)
 
@@ -3619,13 +3623,30 @@ class QmlTests(unittest.TestCase):
             settled()
             self.assertEqual(self.host.currentPath, str(dest))
             self.click("filesActionTools")
+            target = dest / source.name
             self.click("filesPasteFile")
             settled()
-            target = dest / source.name
+            self.assertFalse(target.exists(), "paste must wait for approval")
+            details = self.item("mallowDialogMessage")
+            self.assertTrue(details.property("visible"))
+            self.assertIn(str(source), details.property("text"))
+            self.assertIn(str(dest), details.property("text"))
+            self.assertFalse(target.exists())
+            QTest.keyClick(self.window, Qt.Key.Key_Escape)
+            QTest.qWait(100)
+            self.assertFalse(target.exists())
+            self.assertEqual(self.host.copiedName, source.name)
+            self.assertTrue(self.item("filesListing").hasActiveFocus())
+            self.shortcut(Qt.Key.Key_V)
+            self.assertTrue(self.item("mallowDialogMessage").property("visible"))
+            self.assertFalse(target.exists())
+            self.click("confirmButton")
+            settled()
             self.assertEqual(target.read_bytes(), b"original")
             self.assertEqual(source.read_bytes(), b"original")
             self.click("filesActionTools")
             self.click("filesPasteFile")
+            self.click("confirmButton")
             settled()
             self.assertIn("덮어쓰지", self.host.copyMessage)
             self.assertEqual(target.read_bytes(), b"original")
@@ -3633,17 +3654,81 @@ class QmlTests(unittest.TestCase):
             self.click("filesRefresh")
             settled()
             def wait_for_cancel(source, expected, destination, destination_id, cancel, progress=None):
+                progress(4)
                 if not cancel.wait(3):
                     raise AssertionError("cancel not requested")
                 raise CopyCancelled()
             with patch('apps.native.files_host.copy_file', side_effect=wait_for_cancel):
                 self.click("filesActionTools")
                 self.click("filesPasteFile")
+                self.click("confirmButton")
                 self.assertTrue(self.host.copying)
+                for _ in range(40):
+                    if self.host.copyPercent == 50:
+                        break
+                    QTest.qWait(20)
+                progress = self.item("filesCopyProgress")
+                self.assertTrue(progress.property("visible"))
+                self.assertEqual(progress.property("value"), 50)
                 self.click("filesActionTools")
                 settled()
             self.assertIn("취소", self.host.copyMessage)
             self.assertFalse(target.exists())
+            self.assertEqual(source.read_bytes(), b"original")
+            self.click("filesActionTools")
+            self.click("filesClearCopy")
+            self.assertEqual(self.host.copiedName, "")
+            self.assertFalse(self.item("filesPasteFile").property("enabled"))
+            self.assertFalse(self.warnings, self.warnings)
+
+    def test_files_copy_approval_rejects_stale_snapshot_and_different_paths(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "scene.blend"
+            source.write_bytes(b"original")
+            destination = root / "output"
+            destination.mkdir()
+            target = destination / source.name
+            self.load("files", files_home=root)
+
+            def settled():
+                for _ in range(150):
+                    if not self.host.busy:
+                        return
+                    QTest.qWait(20)
+                self.assertFalse(self.host.busy)
+
+            settled()
+            self.assertTrue(self.host.copyEntry(str(source)))
+            self.host.openDirectory(str(destination))
+            settled()
+            self.assertEqual(self.host.currentPath, str(destination))
+            for actual_source, actual_destination in (
+                (str(root / "other.blend"), str(destination)),
+                (str(source), f"{destination}/."),
+            ):
+                token = self.host.prepareCopy()
+                self.assertTrue(token)
+                self.assertFalse(self.host.confirmCopy(token, actual_source, actual_destination))
+                self.assertFalse(self.host.confirmCopy(token, str(source), str(destination)))
+                self.assertFalse(target.exists())
+
+            token = self.host.prepareCopy()
+            self.assertTrue(token)
+            self.host.refreshFiles()
+            settled()
+            self.assertFalse(self.host.confirmCopy(token, str(source), str(destination)))
+            self.assertFalse(target.exists())
+
+            old_token = self.host.prepareCopy()
+            token = self.host.prepareCopy()
+            self.assertTrue(old_token and token and old_token != token)
+            self.assertFalse(self.host.confirmCopy(old_token, str(source), str(destination)))
+            self.host.cancelCopyApproval(old_token)
+            self.assertTrue(self.host.confirmCopy(token, str(source), str(destination)))
+            settled()
+            self.assertEqual(target.read_bytes(), b"original")
+            self.assertFalse(self.host.confirmCopy(token, str(source), str(destination)))
             self.assertEqual(source.read_bytes(), b"original")
             self.assertFalse(self.warnings, self.warnings)
 
