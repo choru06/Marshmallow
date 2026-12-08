@@ -27,9 +27,16 @@ class NvidiaQueryTests(unittest.TestCase):
             raise subprocess.TimeoutExpired('fixture', timeout)
 
         child.wait.side_effect = wait
-        with patch.object(gpu.subprocess, 'Popen', return_value=child) as spawn, \
+        now = [100.0]
+
+        def empty_poll(timeout):
+            now[0] += timeout
+            return []
+
+        with patch.object(gpu.time, 'clock_gettime', side_effect=lambda _: now[0]), \
+                patch.object(gpu.subprocess, 'Popen', return_value=child) as spawn, \
                 patch.object(gpu.selectors, 'DefaultSelector') as selector:
-            selector.return_value.__enter__.return_value.select.return_value = []
+            selector.return_value.__enter__.return_value.select.side_effect = empty_poll
             self.assertIsNone(gpu._run_smi(()))
             child.kill.assert_called_once_with()
             child.stdout.close.assert_called_once_with()
@@ -53,3 +60,82 @@ class NvidiaQueryTests(unittest.TestCase):
             with self.subTest(code=code):
                 self.assertIsNone(gpu._run_smi(('-c', code)))
         self.assertEqual(gpu._run_smi(('-c', 'print("recovered")')), 'recovered\n')
+
+    def test_suspend_after_readiness_never_reads_late_output(self):
+        now = [100.0]
+        child = MagicMock()
+        child.poll.return_value = 0
+        def resumed(_):
+            now[0] += 2
+            return [object()]
+        with patch.object(gpu.time, 'clock_gettime', side_effect=lambda _: now[0]), \
+                patch.object(gpu.time, 'monotonic', return_value=100.0), \
+                patch.object(gpu.subprocess, 'Popen', return_value=child), \
+                patch.object(gpu.selectors, 'DefaultSelector') as selector, \
+                patch.object(gpu.os, 'read', return_value=b'') as read:
+            selector.return_value.__enter__.return_value.select.side_effect = resumed
+            child.wait.return_value = 0
+            self.assertIsNone(gpu._run_smi(()))
+            read.assert_not_called()
+        child.stdout.close.assert_called_once_with()
+
+    def test_no_input_rechecks_elapsed_time_after_short_wait(self):
+        now = [100.0]
+        child = MagicMock()
+        child.poll.return_value = 0
+        waits = []
+        def resumed(timeout):
+            waits.append(timeout)
+            now[0] += 2
+            return []
+        with patch.object(gpu.time, 'clock_gettime', side_effect=lambda _: now[0]), \
+                patch.object(gpu.time, 'monotonic', return_value=100.0), \
+                patch.object(gpu.subprocess, 'Popen', return_value=child), \
+                patch.object(gpu.selectors, 'DefaultSelector') as selector:
+            selector.return_value.__enter__.return_value.select.side_effect = resumed
+            self.assertIsNone(gpu._run_smi(()))
+        self.assertEqual(len(waits), 1)
+        self.assertLessEqual(waits[0], .25)
+
+    def test_valid_output_after_empty_poll_is_not_lost(self):
+        now = [100.0]
+        child = MagicMock()
+        child.poll.return_value = 0
+        child.wait.return_value = 0
+        ready = iter(([], [object()], [object()]))
+        def select(timeout):
+            now[0] += .1
+            return next(ready)
+        with patch.object(gpu.time, 'clock_gettime', side_effect=lambda _: now[0]), \
+                patch.object(gpu.time, 'monotonic', side_effect=lambda: now[0]), \
+                patch.object(gpu.subprocess, 'Popen', return_value=child), \
+                patch.object(gpu.selectors, 'DefaultSelector') as selector, \
+                patch.object(gpu.os, 'read', side_effect=[b'valid\n', b'']):
+            selector.return_value.__enter__.return_value.select.side_effect = select
+            self.assertEqual(gpu._run_smi(()), 'valid\n')
+
+    def test_suspend_during_wait_rejects_success(self):
+        now = [100.0]
+        child = MagicMock()
+        child.poll.return_value = 0
+        def wait(timeout):
+            now[0] += 2
+            return 0
+        child.wait.side_effect = wait
+        with patch.object(gpu.time, 'clock_gettime', side_effect=lambda _: now[0]), \
+                patch.object(gpu.time, 'monotonic', return_value=100.0), \
+                patch.object(gpu.subprocess, 'Popen', return_value=child), \
+                patch.object(gpu.selectors, 'DefaultSelector') as selector, \
+                patch.object(gpu.os, 'read', side_effect=[b'valid\n', b'']):
+            selector.return_value.__enter__.return_value.select.return_value = [object()]
+            self.assertIsNone(gpu._run_smi(()))
+        self.assertLessEqual(child.wait.call_args.kwargs['timeout'], .25)
+
+    def test_malformed_duplicate_device_is_ambiguous_in_either_order(self):
+        valid = '0000:01:00.0, 42, 1, 2'
+        other = '0000:02:00.0, 12, 1, 2'
+        for malformed in ('00000000:01:00.0, 5', '00000000:01:00.0, 5, 1, 2, extra'):
+            for rows in ((valid, malformed, other), (malformed, valid, other)):
+                with self.subTest(rows=rows):
+                    self.assertEqual(gpu.parse_nvidia('\n'.join(rows)),
+                                     {'0000:02:00.0': (12, 1048576, 2097152)})
