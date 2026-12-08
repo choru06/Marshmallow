@@ -64,22 +64,46 @@ class TaskStore:
         self.db.row_factory = sqlite3.Row
         try:
             self.db.execute('PRAGMA trusted_schema=OFF')
-            with self.transaction():
-                version = self.db.execute('PRAGMA user_version').fetchone()[0]
-                objects = self.db.execute("SELECT type,name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'").fetchall()
-                if version == 0 and not objects:
-                    self.db.execute(SCHEMA)
-                    self.db.execute('PRAGMA user_version=1')
-                elif (version != 1 or len(objects) != 1 or objects[0]['type'] != 'table' or objects[0]['name'] != 'tasks'
-                      or ' '.join((objects[0]['sql'] or '').split()) != ' '.join(SCHEMA.split())):
-                    raise ValueError('unsupported-schema')
+            self._initialize()
         except BaseException:
             self.db.close()
             raise
 
+    def _schema_state(self):
+        version = self.db.execute('PRAGMA user_version').fetchone()[0]
+        objects = self.db.execute(
+            "SELECT type,name,sql FROM sqlite_master WHERE name NOT GLOB 'sqlite_*' LIMIT 2").fetchall()
+        return version, objects
+
+    def _initialize(self):
+        def matches(objects, schema):
+            return (len(objects) == 1 and objects[0]['type'] == 'table'
+                    and objects[0]['name'] == 'tasks'
+                    and ' '.join((objects[0]['sql'] or '').split()) == ' '.join(schema.split()))
+
+        # Current schemas only need a consistent read snapshot. Do not acquire
+        # a writer reservation just to open a view or an export.
+        with self.transaction(write=False):
+            version, objects = self._schema_state()
+            if version == 1:
+                if not matches(objects, SCHEMA):
+                    raise ValueError('unsupported-schema')
+                return
+            if version not in (0,):
+                raise ValueError('unsupported-schema')
+        # Another process may create or migrate after the read transaction.
+        # Release the read lock, then recheck under the existing write lock.
+        with self.transaction():
+            version, objects = self._schema_state()
+            if version == 0 and not objects:
+                self.db.execute(SCHEMA)
+                self.db.execute('PRAGMA user_version=1')
+            elif version != 1 or not matches(objects, SCHEMA):
+                raise ValueError('unsupported-schema')
+
     @contextmanager
-    def transaction(self):
-        self.db.execute('BEGIN IMMEDIATE')
+    def transaction(self, *, write=True):
+        self.db.execute('BEGIN IMMEDIATE' if write else 'BEGIN')
         try:
             yield
             self.db.execute('COMMIT')
