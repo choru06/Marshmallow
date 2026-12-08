@@ -27,6 +27,8 @@ QtObject {
     property string memo: ""
     property string settingsMessage: ""
     property bool tipsSeen: true
+    signal optionsSaved(var snapshot)
+    signal optionsSaveFailed()
     function fontAxes(weight) { return {}; }
     function duration(ms) { return motionEnabled ? ms : 0; }
     function setOption(key, value) {}

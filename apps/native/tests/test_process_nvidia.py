@@ -1,5 +1,6 @@
 import unittest
 from unittest.mock import patch
+from apps.native import process_nvidia as nv
 from apps.native.process_nvidia import parse_mapping, parse_pmon, sample_nvidia_process
 
 MAP = '0, 00000000:01:00.0, GPU-12345678-1234-1234-1234-123456789abc\n'
@@ -8,6 +9,20 @@ IDENTITY = dict(pid=42, uid=1000, name='worker', startTicks=1, device=2, inode=3
 
 
 class NvidiaProcessTests(unittest.TestCase):
+    def test_unrelated_rows_do_not_allocate_field_maps(self):
+        mapping = nv.parse_mapping(MAP)
+        text = HEADER + ''.join(f'0 {pid} C 99 99 99 99 999 private name\n' for pid in range(100, 150))
+        text += '0 42 G 50 0 - 2 512 worker\n'
+        with patch.object(nv, 'dict', wraps=dict, create=True) as construct:
+            result = nv.parse_pmon(text, 42, mapping)
+        self.assertLessEqual(construct.call_count, 2)
+        self.assertEqual(result, [{'pci': '0000:01:00.0', 'type': 'G',
+                                   'metrics': {'sm': 50, 'mem': 0, 'enc': None, 'dec': 2},
+                                   'framebuffer': 512, 'unit': 'MB'}])
+        self.assertNotIn('private', repr(result))
+        for bad in ('1 999 C 0 0 0 0 0 other\n', '0 invalid C 0 0 0 0 0 other\n', '0 999 C\n'):
+            self.assertIsNone(nv.parse_pmon(text + bad, 42, mapping))
+
     def test_mapping(self):
         self.assertEqual(parse_mapping(MAP)[0][0], '0000:01:00.0')
         self.assertIsNone(parse_mapping(MAP+MAP))

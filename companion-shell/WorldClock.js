@@ -56,21 +56,22 @@ function wallToUtc(year, month, day, hour, offset) {
     return Date.UTC(year, month, day, hour) - offset * MINUTE;
 }
 
-function dstActive(rule, base, utcMs) {
-    if (!rule) return false;
-    const year = new Date(utcMs + base * MINUTE).getUTCFullYear();
+// The model's UTC rules depend only on rule, standard offset and year.
+// Keep one year per rule/offset, bounded even for unusual callers.
+const dstTransitionCache = new Map();
+function dstTransitions(rule, base, year) {
     const summer = base + 60;
     if (rule === "eu") {
         // Last Sunday of March to last Sunday of October, both at 01:00 UTC.
         const start = Date.UTC(year, 2, nthWeekday(year, 2, 0, -1), 1);
         const end = Date.UTC(year, 9, nthWeekday(year, 9, 0, -1), 1);
-        return utcMs >= start && utcMs < end;
+        return {start, end, southern: false};
     }
     if (rule === "us") {
         // Second Sunday of March 02:00 to first Sunday of November 02:00 local.
         const start = wallToUtc(year, 2, nthWeekday(year, 2, 0, 2), 2, base);
         const end = wallToUtc(year, 10, nthWeekday(year, 10, 0, 1), 2, summer);
-        return utcMs >= start && utcMs < end;
+        return {start, end, southern: false};
     }
     if (rule === "au" || rule === "nz") {
         // Southern summer: ends the first Sunday of April at 03:00 local
@@ -80,9 +81,32 @@ function dstActive(rule, base, utcMs) {
         const start = rule === "au"
             ? wallToUtc(year, 9, nthWeekday(year, 9, 0, 1), 2, base)
             : wallToUtc(year, 8, nthWeekday(year, 8, 0, -1), 2, base);
-        return utcMs < end || utcMs >= start;
+        return {start, end, southern: true};
     }
-    return false;
+    return null;
+}
+
+function dstActive(rule, base, utcMs) {
+    if (!rule) return false;
+    const year = new Date(utcMs + base * MINUTE).getUTCFullYear();
+    if (!Number.isFinite(year)) return false;
+    // Date.UTC is independent of the system time zone. Invalid or
+    // nonnumeric offsets do not participate in the cache.
+    const cacheable = typeof rule === "string" && typeof base === "number" && Number.isFinite(base);
+    const key = cacheable ? rule + ":" + base : "";
+    let entry = cacheable ? dstTransitionCache.get(key) : null;
+    if (!entry || entry.year !== year) {
+        const transitions = dstTransitions(rule, base, year);
+        if (!transitions) return false;
+        entry = {year, transitions};
+        if (cacheable) {
+            if (dstTransitionCache.size >= 16 && !dstTransitionCache.has(key))
+                dstTransitionCache.delete(dstTransitionCache.keys().next().value);
+            dstTransitionCache.set(key, entry);
+        }
+    }
+    const {start, end, southern} = entry.transitions;
+    return southern ? utcMs < end || utcMs >= start : utcMs >= start && utcMs < end;
 }
 
 // Minutes east of UTC for a city at an instant.
@@ -99,8 +123,12 @@ function isSummerTime(cityId, utcMs) {
 
 // Wall-clock fields of a city at an instant.
 function localParts(cityId, utcMs) {
-    const offset = offsetAt(cityId, utcMs);
-    if (offset === null) return null;
+    return localPartsForCity(city(cityId), utcMs);
+}
+
+function localPartsForCity(c, utcMs) {
+    if (!c || !Number.isFinite(utcMs)) return null;
+    const offset = c.base + (dstActive(c.dst, c.base, utcMs) ? 60 : 0);
     const d = new Date(utcMs + offset * MINUTE);
     if (!Number.isFinite(d.getTime())) return null;
     return {year: d.getUTCFullYear(), month: d.getUTCMonth() + 1, day: d.getUTCDate(),
@@ -214,13 +242,13 @@ function rows(cityIds, baseId, utcMs, includeYear = false) {
     for (let i = 0; i < cityIds.length; i++) {
         const c = city(cityIds[i]);
         if (!c) continue;
-        const parts = localParts(c.id, utcMs);
+        const parts = c.id === baseId ? baseParts : localPartsForCity(c, utcMs);
         if (!parts) continue;
         result.push({
             id: c.id, name: c.name, time: formatTime(parts),
             date: (includeYear ? parts.year + "년 " : "") + formatDate(parts),
             fullDate: parts.year + "년 " + formatDate(parts),
-            offset: formatOffset(parts.offset), summer: isSummerTime(c.id, utcMs),
+            offset: formatOffset(parts.offset), summer: parts.offset !== c.base,
             difference: c.id === baseId ? "기준" : differenceLabel(parts.offset - baseParts.offset),
             day: dayRelation(parts, baseParts)
         });
