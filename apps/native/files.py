@@ -140,12 +140,12 @@ def index_names(rows):
 
 
 def filter_rows(rows, query, show_hidden, order='name', *,
-                name_keys=None, name_ordered=False, category='all'):
+                name_keys=None, name_ordered=False, category='all', _needle=None):
     if order not in SORT_ORDERS:
         raise ValueError('invalid sort order')
     if category not in FILTER_CATEGORIES:
         raise ValueError('invalid filter category')
-    needle = _key(query)
+    needle = _key(query) if _needle is None else _needle
     name_key = _key if name_keys is None else name_keys.__getitem__
     visible = [row for row in rows if (show_hidden or not row['hidden'])
                and (not needle or needle in name_key(row['name']))

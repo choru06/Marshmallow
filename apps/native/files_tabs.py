@@ -2,6 +2,7 @@
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import files
 from .files import filter_rows, index_names
 
 MAX_TABS = 8
@@ -28,6 +29,8 @@ class BrowserTab:
     _cache_rows: list | None = field(default=None, init=False, repr=False, compare=False)
     _ordered_rows: dict = field(default_factory=dict, init=False, repr=False, compare=False)
     _name_keys: dict | None = field(default=None, init=False, repr=False, compare=False)
+    _last_view: tuple | None = field(default=None, init=False, repr=False, compare=False)
+    _last_matches: tuple = field(default=(), init=False, repr=False, compare=False)
 
     @property
     def path(self):
@@ -40,6 +43,8 @@ class BrowserTab:
         if rows is not self._cache_rows:
             self._ordered_rows.clear()
             self._name_keys = None
+            self._last_view = None
+            self._last_matches = ()
             self._cache_rows = rows
         if order != 'name':
             # Sorting is independent of the search and hidden-file filter.
@@ -51,9 +56,25 @@ class BrowserTab:
         # Build only on the first nonempty search, not on ordinary navigation.
         if self.query and self._name_keys is None:
             self._name_keys = index_names(self.snapshot['rows'])
-        # Name mode filters without reordering the supplied rows.
-        return filter_rows(rows, self.query, self.hidden, 'name', name_keys=self._name_keys,
-                           category=self.category)
+        needle = files._key(self.query)
+        view = (order, self.hidden, self.category, needle)
+        previous = self._last_view
+        if needle and previous is not None and previous[:3] == view[:3] and previous[3] in needle:
+            # Literal normalized substring matching is monotonic only when
+            # the previous normalized needle is contained in the new one.
+            # Raw prefixes are unsafe across Unicode composition/casefold.
+            if previous == view:
+                return list(self._last_matches)
+            result = filter_rows(self._last_matches, self.query, True, 'name',
+                                 name_keys=self._name_keys, _needle=needle)
+        else:
+            result = filter_rows(rows, self.query, self.hidden, 'name', name_keys=self._name_keys,
+                                 category=self.category, _needle=needle)
+        # One nonempty search per tab. Never cache write/approval identities;
+        # return a separate list so callers cannot mutate our candidate set.
+        self._last_view = view if needle else None
+        self._last_matches = tuple(result) if needle else ()
+        return result
 
     def commit(self, snapshot, action):
         previous = self.path
@@ -80,6 +101,8 @@ class BrowserTab:
             self._cache_rows = None
             self._ordered_rows.clear()
             self._name_keys = None
+            self._last_view = None
+            self._last_matches = ()
         self.error = ''
         self.refresh_error = ''
         return previous != self.path
