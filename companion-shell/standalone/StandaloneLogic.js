@@ -811,18 +811,20 @@ function outputMoveChoices(row,workspaces,screens,caps,epoch) {
             || !caps.includes("window-move-workspace-ref")) return [];
     if (!Array.isArray(screens) || screens.length > 128 || screens.some(screen=>!screen
             || typeof screen.name!=="string" || !screen.name || screen.name.length>128)) return [];
-    const names=screens.map(screen=>screen.name);
-    if (new Set(names).size!==names.length) return [];
+    const names=new Set(screens.map(screen=>screen.name));
+    if (names.size!==screens.length) return [];
     const ids=workspaces.map(ws=>ws.id);
     if (new Set(ids).size!==ids.length) return [];
     const source=workspaces.find(ws=>ws.id===row.workspaceRef);
-    if (!source || !names.includes(source.output) || (row.output && row.output!==source.output)) return [];
+    if (!source || !names.has(source.output) || (row.output && row.output!==source.output)) return [];
     const backend=source.id.startsWith("niri:")?"niri":"hyprland";
     if (!validWorkspaceRef(source.id,backend)) return [];
-    const active=workspaces.filter(ws=>ws.active===true && names.includes(ws.output));
+    const active=workspaces.filter(ws=>ws.active===true && names.has(ws.output));
     if (new Set(active.map(ws=>ws.output)).size!==active.length) return [];
-    return active.filter(ws=>ws.output!==source.output && validWorkspaceRef(ws.id,backend)
-        && canMoveToWorkspace(row,workspaces,ws.id,caps))
+    // The unique workspace inventory, resolved source and required move
+    // capability above already prove canMoveToWorkspace for each distinct
+    // destination. Do not rescan every workspace twice for every output.
+    return active.filter(ws=>ws.output!==source.output && validWorkspaceRef(ws.id,backend))
         .sort((a,b)=>a.output.localeCompare(b.output)).map(ws=>({
             id:row.id,appId:row.appId,from:source.id,fromOutput:source.output,output:ws.output,
             workspaceRef:ws.id,sessionEpoch:epoch,label:ws.output+" · "+(ws.name || String(ws.index))

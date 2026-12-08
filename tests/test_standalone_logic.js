@@ -969,3 +969,21 @@ test("malformed output inventories degrade only optional display metadata", () =
         assert.deepEqual(decoded.capabilities,["window-list"]);
     }
 });
+
+
+test("display move enumerates a large topology without rescanning workspace membership", () => {
+    const screens=Array.from({length:128},(_,i)=>({name:"DP-"+i}));
+    let reads=0;
+    const workspaces=Array.from({length:4096},(_,i)=>({
+        get id() { reads++; return "niri:"+i; },
+        output:"DP-"+(i%128),active:i<128,name:"Space "+i,index:i%32+1
+    }));
+    const row={id:"niri:9000",appId:"blender",output:"DP-0",workspaceRef:"niri:0"};
+    const choices=context.outputMoveChoices(row,workspaces,screens,moveCaps,7);
+    assert.equal(choices.length,127);
+    assert.equal(new Set(choices.map(choice=>choice.output)).size,127);
+    assert.ok(choices.every(choice=>choice.output!=="DP-0" && choice.from==="niri:0"));
+    assert.ok(reads < 2*workspaces.length, "workspace identity reads: "+reads);
+    const selected=choices.find(choice=>choice.output==="DP-1");
+    assert.equal(context.validOutputMove(row,selected,workspaces,screens,moveCaps,7),true);
+});
