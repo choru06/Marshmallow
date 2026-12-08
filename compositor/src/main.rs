@@ -19,6 +19,7 @@ mod group_inventory;
 mod group_control_client;
 mod group_auto_restore;
 mod group_overview;
+mod window_search;
 
 use std::{io::IsTerminal, process::ExitCode, time::Duration};
 
@@ -132,7 +133,7 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     }
 
     if state.config.snap_group_control && state.group_session_path.is_some() {
-        state.display_handle.create_global::<State, handlers::group_control::Manager, _>(3, ());
+        state.display_handle.create_global::<State, handlers::group_control::Manager, _>(4, ());
     }
 
     match winit_events {

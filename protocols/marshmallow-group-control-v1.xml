@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!-- SPDX-License-Identifier: MIT -->
 <protocol name="marshmallow_group_control_v1">
-  <interface name="marshmallow_group_control_v1" version="3">
+  <interface name="marshmallow_group_control_v1" version="4">
     <description summary="opt-in one-shot group profile control">
       Each object accepts one inspect or execute request and emits one JSON
       reply. Empty profile denotes the original unnamed slot. Execute must
@@ -44,6 +44,13 @@
       <arg name="destination" type="uint"/>
       <arg name="target" type="string"/>
       <arg name="epoch" type="string"/>
+    </request>
+    <request name="search" since="4">
+      <description summary="bounded live window search">Workspace zero searches all workspaces. Filters are all, visible, minimized, grouped, ungrouped. Results are paged and use existing navigation and relocation markers.</description>
+      <arg name="query" type="string"/>
+      <arg name="workspace" type="uint"/>
+      <arg name="filter" type="string"/>
+      <arg name="page" type="uint"/>
     </request>
   </interface>
 </protocol>

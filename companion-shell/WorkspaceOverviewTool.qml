@@ -25,6 +25,7 @@ ToolPage {
     property point dragStart: Qt.point(0,0)
     property bool dragging: false
     signal profilesRequested()
+    signal searchRequested()
 
     function clearPending() { pendingOperation=""; pendingTarget=""; pendingDestination=0; }
     function clearDrag() { dragTarget=""; dragOperation=""; dragDestination=0; dragging=false; }
@@ -156,6 +157,7 @@ ToolPage {
         }
     }
     ToolLabel { theme: overview.theme; heading: true; text: "작업 공간 Overview" }
+    TouchButton { theme: overview.theme; Layout.fillWidth: true; text: "전체 작업 공간 창 검색"; onClicked: overview.searchRequested() }
     ToolLabel { theme: overview.theme; text: "9개 작업 공간의 창과 그룹, 저장된 작업 환경을 한눈에 확인하세요. 실제 화면 캡처가 아닌 상대 배치 미리보기입니다." }
     TouchButton {
         theme: overview.theme; Layout.fillWidth: true

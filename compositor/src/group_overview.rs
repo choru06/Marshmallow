@@ -12,7 +12,7 @@ fn marker<T:Hash>(value:&T)->String {
     format!("{:016x}",h.finish())
 }
 
-fn group_marker(state:&State,window:&Window)->Option<String> {
+pub(crate) fn group_marker(state:&State,window:&Window)->Option<String> {
     let group=state.snap_groups.group_of(window)?;
     let mut members=group.members.iter().map(|w| {
         Some((State::foreign_identifier(w)?,state.stack.is_minimized(w)))
@@ -21,7 +21,7 @@ fn group_marker(state:&State,window:&Window)->Option<String> {
     Some(marker(&(group.workspace,members)))
 }
 
-fn window_marker(state:&State,window:&Window)->Option<String> {
+pub(crate) fn window_marker(state:&State,window:&Window)->Option<String> {
     Some(marker(&(State::foreign_identifier(window)?,state.stack.workspace_of(window)?,
         state.stack.is_minimized(window),group_marker(state,window),title_and_app_id(window))))
 }
@@ -42,13 +42,13 @@ fn normalized(rect:Rect,area:Rect)->Option<[i64;4]> {
     Some([l,t,r,b])
 }
 
-fn page_range(total:usize,page:u32)->(usize,usize,usize) {
+pub(crate) fn page_range(total:usize,page:u32)->(usize,usize,usize) {
     let pages=total.div_ceil(PAGE).max(1);
     let index=(page as usize).min(pages-1);
     (index,index*PAGE,((index+1)*PAGE).min(total))
 }
 
-fn label(value:&str,max:usize)->String {
+pub(crate) fn label(value:&str,max:usize)->String {
     value.chars().take(max).map(|c|if c.is_control()||matches!(c,'\u{061c}'|'\u{200e}'|'\u{200f}'|'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}') {'\u{fffd}'}else{c}).collect()
 }
 
@@ -94,7 +94,7 @@ pub fn inventory(state:&State,workspace:u32,page:u32)->String {
             }
         }
     }
-    format!("{{\"ok\":true,\"epoch\":{},\"canRelocate\":true,\"active\":{active},\"selected\":{selected},\"page\":{page},\"total\":{total},\"workspaces\":[{}],\"windows\":[{}],\"profiles\":[{}]}}",
+    format!("{{\"ok\":true,\"epoch\":{},\"canRelocate\":true,\"canSearch\":true,\"active\":{active},\"selected\":{selected},\"page\":{page},\"total\":{total},\"workspaces\":[{}],\"windows\":[{}],\"profiles\":[{}]}}",
         quoted(epoch()),workspaces.join(","),rows.join(","),profiles.join(","))
 }
 

@@ -102,3 +102,19 @@ fn overview_lists_empty_workspaces_and_validates_navigation() {
     assert!(session.cli(&["relocate","window","3","2","1","0000000000000000",epoch]).contains("stale-target"));
     assert!(session.cli(&["overview","0","0"]).contains("\"active\":3"));
 }
+
+#[test]
+fn search_is_opt_in_and_echoes_filtered_empty_results() {
+    let off=Session::start(false);
+    assert!(off.cli(&["search","blender","0","all","0"]).contains("control-unavailable"));
+    drop(off);
+    let session=Session::start(true);
+    let reply=session.cli(&["search","ㅂㄹㄷ","3","grouped","99"]);
+    assert!(reply.contains("\"ok\":true"),"{reply}");
+    assert!(reply.contains("\"query\":\"ㅂㄹㄷ\""));
+    assert!(reply.contains("\"scope\":3"));
+    assert!(reply.contains("\"filter\":\"grouped\""));
+    assert!(reply.contains("\"page\":0"));
+    assert!(reply.contains("\"total\":0"));
+    assert!(reply.contains("\"windows\":[]"));
+}

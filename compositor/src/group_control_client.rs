@@ -16,6 +16,7 @@ use protocol::marshmallow_group_control_v1::{Event,MarshmallowGroupControlV1 as 
 pub enum Request {
     Inspect(String),
     Overview { workspace:u32, page:u32 },
+    Search { query:String, workspace:u32, filter:String, page:u32 },
     Navigate { operation:String, source:u32, destination:u32, target:String, epoch:String },
     Relocate { operation:String, active:u32, origin:u32, destination:u32, target:String, epoch:String },
     Execute { operation:String, profile:String, workspace:u32, target:String, revision:String, epoch:String },
@@ -30,6 +31,14 @@ pub fn parse(args:&[OsString])->Result<Request,String> {
     };
     match parts.as_slice() {
         ["inspect",p]=>Ok(Request::Inspect(profile(p)?)),
+        ["search",query,w,filter,p]=>{
+            let workspace=w.parse::<u32>().ok().filter(|w|*w<=9).ok_or("invalid workspace")?;
+            let page=p.parse::<u32>().ok().filter(|p|*p<=65535).ok_or("invalid page")?;
+            if !crate::window_search::valid_query(query)||!crate::window_search::valid_filter(filter) {
+                return Err("invalid search".into());
+            }
+            Ok(Request::Search{query:(*query).into(),workspace,filter:(*filter).into(),page})
+        },
         ["overview",w,p]=>{
             let workspace=w.parse::<u32>().ok().filter(|w|*w<=9).ok_or("invalid workspace")?;
             let page=p.parse::<u32>().ok().filter(|p|*p<=65535).ok_or("invalid page")?;
@@ -68,7 +77,7 @@ impl Dispatch<WlRegistry,()> for Client {
     fn event(state:&mut Self,registry:&WlRegistry,event:wl_registry::Event,_:&(),_:&Connection,qh:&QueueHandle<Self>) {
         if let wl_registry::Event::Global{name,interface,version}=event {
             if interface==Manager::interface().name && version>=1 && state.manager.is_none() {
-                state.manager=Some(registry.bind(name,version.min(3),qh,()));
+                state.manager=Some(registry.bind(name,version.min(4),qh,()));
             }
         }
     }
@@ -93,8 +102,10 @@ fn exchange(request:Request)->Option<String> {
     let manager=client.manager.clone()?;
     if matches!(&request,Request::Overview{..}|Request::Navigate{..})&&manager.version()<2 { return None; }
     if matches!(&request,Request::Relocate{..})&&manager.version()<3 { return None; }
+    if matches!(&request,Request::Search{..})&&manager.version()<4 { return None; }
     match request {
         Request::Inspect(profile)=>manager.inspect(profile),
+        Request::Search{query,workspace,filter,page}=>manager.search(query,workspace,filter,page),
         Request::Relocate{operation,active,origin,destination,target,epoch}=>manager.relocate(operation,active,origin,destination,target,epoch),
         Request::Overview{workspace,page}=>manager.overview(workspace,page),
         Request::Navigate{operation,source,destination,target,epoch}=>manager.navigate(operation,source,destination,target,epoch),
@@ -118,6 +129,9 @@ mod tests {
         assert!(p(&["inspect","../escape"]).is_err());
         assert_eq!(p(&["overview","0","0"]),Ok(Request::Overview{workspace:0,page:0}));
         assert!(p(&["overview","10","0"]).is_err());
+        assert!(p(&["search","블렌더","0","grouped","0"]).is_ok());
+        assert!(p(&["search","x","10","all","0"]).is_err());
+        assert!(p(&["search","x","0","unknown","0"]).is_err());
         assert!(p(&["relocate","group","1","3","2","0123456789abcdef","0123456789abcdef"]).is_ok());
         assert!(p(&["relocate","window","1","3","3","0123456789abcdef","0123456789abcdef"]).is_err());
         assert!(p(&["navigate","window","1","2","bad","0123456789abcdef"]).is_err());

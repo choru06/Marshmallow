@@ -23,6 +23,8 @@ usage: marshmallow-compositor [options]
                              explicit workspace overview and navigation (protocol v2)
   --group-control relocate window|group ACTIVE ORIGIN DEST TARGET EPOCH
                              move without switching workspace (protocol v3)
+  --group-control search QUERY WORKSPACE FILTER PAGE
+                             cross-workspace window search (protocol v4; 0 = all)
   -h, --help                 show this help
   -V, --version              show the version
 ";

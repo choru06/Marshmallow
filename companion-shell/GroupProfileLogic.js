@@ -96,6 +96,7 @@ function errorLabel(code) {
         "busy":"잠금, 입력 잡기 또는 진행 중인 동작이 끝난 뒤 다시 시도하세요.",
         "stale-session":"컴포지터 세션이 바뀌었어요. 다시 확인하세요.",
         "stale-workspace":"작업 공간이 바뀌었어요. 다시 확인하세요.",
+        "invalid-search":"검색어 또는 필터가 올바르지 않아요.",
         "stale-target":"저장할 그룹이 바뀌었어요. 다시 확인하세요.",
         "stale-profile":"저장 파일이 바뀌었어요. 새로고침하세요.",
         "missing-or-ambiguous":"필요한 창이 없거나 같은 앱 ID의 창이 여러 개예요.",

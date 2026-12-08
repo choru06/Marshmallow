@@ -1,0 +1,52 @@
+// SPDX-License-Identifier: MIT
+const assert=require("node:assert/strict");
+const fs=require("node:fs"),path=require("node:path"),vm=require("node:vm");
+const {test}=require("node:test");
+const logic=vm.createContext({});
+vm.runInContext(fs.readFileSync(path.join(__dirname,"../companion-shell/WindowSearchLogic.js"),"utf8").replace(/^\.pragma library\s*/m,""),logic);
+const spec=()=>({query:"ㅂㄹㄷ",scope:0,filter:"all",page:0});
+const sample=()=>({ok:true,epoch:"0123456789abcdef",active:1,query:"ㅂㄹㄷ",scope:0,filter:"all",page:0,total:2,
+    windows:[{id:"1111111111111111",workspace:3,title:"블렌더",app:"org.blender.Blender",hidden:false,group:"3333333333333333",groupVisible:true,groupSize:2},
+        {id:"2222222222222222",workspace:3,title:"Krita",app:"org.kde.krita",hidden:true,group:"3333333333333333",groupVisible:true,groupSize:2}]});
+test("bounded query and CLI argv",()=>{
+    assert.equal(logic.command(spec()).join("|"),"marshmallow-compositor|--group-control|search|ㅂㄹㄷ|0|all|0");
+    for(const change of [s=>s.query="x".repeat(129),s=>s.query="a\nb",s=>s.query="a b c d e f g h i",s=>s.scope=10,s=>s.filter="bad",s=>s.page=-1]){
+        const s=spec();change(s);assert.equal(logic.command(s),null);
+    }
+    assert.equal(logic.validSpec({...spec(),query:""}),true);
+});
+test("reply rejects stale requests and malformed rows",()=>{
+    assert.equal(logic.validReply(sample(),spec()),true);
+    for(const change of [r=>r.query="old",r=>r.scope=3,r=>r.filter="visible",r=>r.page=1,r=>r.total=3,
+        r=>r.windows[0].workspace=0,r=>r.windows[1].id=r.windows[0].id,r=>r.windows[1].workspace=2,
+        r=>r.windows[0].groupSize=1,r=>r.windows[1].groupVisible=false,r=>r.windows[0].title=null]){
+        const r=sample();change(r);assert.equal(logic.validReply(r,spec()),false);
+    }
+    assert.equal(logic.validReply({...sample(),filter:"visible"},{...spec(),filter:"visible"}),false);
+    assert.equal(logic.validReply({...sample(),scope:2},{...spec(),scope:2}),false);
+    assert.equal(logic.validReply({...sample(),page:0,total:0,windows:[]},{...spec(),page:2}),true);
+});
+test("keyboard selection clamps and preserves existing identity",()=>{
+    const rows=sample().windows;
+    assert.equal(logic.nextIndex(rows,0,1),1);
+    assert.equal(logic.nextIndex(rows,1,1),1);
+    assert.equal(logic.nextIndex(rows,0,-1),0);
+    assert.equal(logic.nextIndex([],0,1),-1);
+    assert.equal(logic.selectedIndex(rows,rows[1].id),1);
+    assert.equal(logic.selectedIndex(rows,"bad"),0);
+    assert.equal(logic.safeLabel("a\u202eb"),"a\ufffdb");
+});
+test("navigation and relocation use each result's actual workspace",()=>{
+    const r=sample(),s=spec();
+    assert.equal(logic.actionCommand(r,s,0,"window",0).join("|"),"marshmallow-compositor|--group-control|navigate|window|1|3|1111111111111111|0123456789abcdef");
+    assert.equal(logic.actionCommand(r,s,1,"move-group",1).join("|"),"marshmallow-compositor|--group-control|relocate|group|1|3|1|2222222222222222|0123456789abcdef");
+    assert.equal(logic.actionCommand(r,s,1,"move-window",3),null);
+    assert.equal(logic.actionCommand(r,s,1,"move-window",0),null);
+    assert.equal(logic.actionCommand(r,s,9,"window",0),null);
+    assert.equal(logic.actionCommand(r,s,0,"close",0),null);
+    r.windows.forEach(w=>w.groupVisible=false);
+    assert.equal(logic.actionCommand(r,s,0,"group",0),null);
+    assert.equal(!!logic.actionCommand(r,s,0,"move-group",2),true);
+    assert.equal(logic.matchesAction({ok:true,operation:"group",workspace:1,destination:2},{operation:"group",workspace:1,destination:2}),true);
+    assert.equal(logic.matchesAction({ok:true,operation:"group",workspace:2,destination:2},{operation:"group",workspace:1,destination:2}),false);
+});

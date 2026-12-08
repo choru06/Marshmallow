@@ -11,6 +11,7 @@ Item {
     EverydayTheme { id: sampleTheme }
     EverydayState { id: sampleState; theme: sampleTheme }
     Component { id: toolsComponent; Shell.ToolsPanel { stateModel: sampleState; width: 400; height: 620 } }
+    Component { id: windowSearchComponent; Shell.WindowSearchTool { theme: sampleTheme; width: 400; height: 620 } }
     Component { id: overviewComponent; Shell.WorkspaceOverviewTool { theme: sampleTheme; width: 400; height: 620 } }
     Component { id: profilesComponent; Shell.GroupProfileTool { theme: sampleTheme; width: 400; height: 620 } }
     Component { id: zonesComponent; Shell.SnapZoneEditor { theme: sampleTheme; width: 400; height: 620; ready: true } }
@@ -127,6 +128,23 @@ Item {
             verify(!widget.acceptInventory({ok:false,error:"busy"}));
             compare(widget.pendingDestination,0);
             compare(widget.dragTarget,"");
+        }
+        function test_window_search_rejects_old_reply_and_clears_pending() {
+            create(windowSearchComponent);
+            const spec={query:"blender",scope:0,filter:"all",page:0};
+            const reply={ok:true,epoch:"0123456789abcdef",active:1,query:"blender",scope:0,filter:"all",page:0,total:1,
+                windows:[{id:"1111111111111111",workspace:3,title:"Blender",app:"blender",hidden:false,group:"",groupSize:0,groupVisible:false}]};
+            verify(widget.acceptReply(reply,spec));
+            compare(widget.selectedIndex,0);
+            widget.navigate(1);
+            compare(widget.selectedIndex,0);
+            widget.pendingOperation="move-window";
+            compare(child("windowSearchConfirm").enabled,false);
+            widget.destination=2;
+            compare(child("windowSearchConfirm").enabled,true);
+            verify(!widget.acceptReply(reply,{...spec,query:"krita"}));
+            compare(widget.result,null);
+            compare(widget.pendingOperation,"");
         }
         function test_workspace_overview_invalid_inventory_clears_pending() {
             create(overviewComponent);

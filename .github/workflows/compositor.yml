@@ -3,11 +3,13 @@ on:
   push:
     paths:
       - 'protocols/marshmallow-window-workspace-v1.xml'
+      - 'protocols/marshmallow-group-control-v1.xml'
       - 'compositor/**'
       - '.github/workflows/compositor.yml'
   pull_request:
     paths:
       - 'protocols/marshmallow-window-workspace-v1.xml'
+      - 'protocols/marshmallow-group-control-v1.xml'
       - 'compositor/**'
       - '.github/workflows/compositor.yml'
 permissions:
