@@ -50,11 +50,13 @@ Item {
             verify(!battery.critical);
             compare(battery.spokenSummary, "배터리 80%, 배터리 부족");
             tryCompare(notices, "count", 1);
-            compare(notices.signalArguments[0], ["low","배터리 80% · 약 10분 남음 · 충전기를 연결하세요"]);
+            compare(notices.signalArguments[0][0], "low");
+            compare(notices.signalArguments[0][1], "배터리 80% · 약 10분 남음 · 충전기를 연결하세요");
             battery.daemonReading = Object.assign(row(79), {state:"discharging",remainingSeconds:180});
             verify(battery.critical);
             tryCompare(notices, "count", 2);
-            compare(notices.signalArguments[1], ["critical","배터리 79% · 약 3분 남음 · 지금 충전기를 연결하세요"]);
+            compare(notices.signalArguments[1][0], "critical");
+            compare(notices.signalArguments[1][1], "배터리 79% · 약 3분 남음 · 지금 충전기를 연결하세요");
             battery.daemonReading = row(79);
             verify(!battery.low);
             wait(10);
