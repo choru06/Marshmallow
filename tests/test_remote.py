@@ -635,6 +635,11 @@ class RemoteCredentialTests(unittest.TestCase):
 
 class RemoteDeletionTests(unittest.TestCase):
     def setUp(self):
+        temp = tempfile.TemporaryDirectory(prefix='mm-remote-delete-')
+        self.addCleanup(temp.cleanup)
+        env = patch.dict(os.environ, {'XDG_CONFIG_HOME': temp.name})
+        env.start()
+        self.addCleanup(env.stop)
         self.target = {"id": "rdp-a", "server": "pc.local"}
         self.other = {"id": "rdp-b", "server": "other.local"}
         self.profiles = [self.target, self.other]
