@@ -22,7 +22,11 @@ ToolPage {
     property var result: null
     property int draws: 0
     readonly property bool counting: !(mode === "items" && itemAction === "order")
-    readonly property int itemCount: RandomPick.parseItems(itemsField.text).items.length
+    readonly property var parsedItems: RandomPick.parseItems(itemsField.text)
+    readonly property int itemCount: parsedItems.items.length
+    readonly property bool composing: (mode === "numbers" && (minField.inputMethodComposing || maxField.inputMethodComposing))
+        || (mode === "items" && itemsField.inputMethodComposing)
+        || (counting && countField.inputMethodComposing)
     readonly property string actionText: mode === "items" ? (itemAction === "order" ? "순서 섞기" : "뽑기")
         : mode === "chance" ? (chance === "coin" ? "던지기" : "굴리기") : "뽑기"
     readonly property string announcement: !result ? ""
@@ -33,6 +37,7 @@ ToolPage {
     onChanceChanged: result = null
 
     function draw() {
+        if (!visible || !enabled || composing) return false;
         const next = mode === "numbers"
             ? RandomPick.pickNumbers(minField.text, maxField.text, countField.text, allowRepeats, rng)
             : mode === "items"
@@ -45,6 +50,7 @@ ToolPage {
         if (next.ok) resultEntry.replay();
         // Announce every draw, including a repeat of the same value.
         Accessible.announce(announcement);
+        return true;
     }
 
     MotionStyle { id: resultMotion; theme: tool.theme; channel: "controls" }
@@ -54,6 +60,7 @@ ToolPage {
         visible: false
         style: resultMotion
         animateOnCompleted: false
+        presentationActive: tool.visible && resultCard.visible
         entryScale: resultMotion.spatial ? 0.94 : 1
         entryX: 0
         entryY: Math.min(10, resultMotion.travel)
@@ -131,7 +138,7 @@ ToolPage {
             objectName: "randomItemCount"
             theme: tool.theme
             text: "항목 " + tool.itemCount + "개"
-                + (tool.itemCount >= RandomPick.MAX_ITEMS ? " · 최대 " + RandomPick.MAX_ITEMS + "개까지 사용" : "")
+                + (tool.parsedItems.truncated ? " · 최대 " + RandomPick.MAX_ITEMS + "개까지 사용" : "")
         }
         ToolChoice {
             objectName: "randomItemAction"
@@ -190,6 +197,7 @@ ToolPage {
         theme: tool.theme
         Layout.fillWidth: true
         strong: true
+        enabled: !tool.composing
         text: tool.actionText
         label: tool.actionText + (tool.result ? ", 다시" : "")
         onClicked: tool.draw()

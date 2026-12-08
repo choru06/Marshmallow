@@ -290,15 +290,18 @@ test("tool geometry follows design tokens and hidden material invalidations defe
     for (const name of ["ToolField.qml", "ToolChoice.qml"]) {
         const source = qml(name);
         assert.match(source, /implicitHeight: Design\.touchTarget \+ Design\.spacing\[0\]/);
-        assert.match(source, /theme\.radius \?\? Design\.radius/);
+        assert.match(source, /background: ToolWell\s*\{/);
         assert.doesNotMatch(source, /radius: 14/);
     }
+    assert.match(qml("ToolWell.qml"), /theme\.radius \?\? Design\.radius/);
     assert.match(qml("ToolResult.qml"), /theme\.surfaceRoundness \?\? theme\.radius \?\? Design\.radius/);
     const material = qml("MaterialDecoration.qml");
     assert.match(material, /if \(visible && available && paintTurn && !paintTurn\.running\) paintTurn\.start\(\)/);
     assert.match(material, /onEffectLayersChanged: invalidatePaint\(\)/);
     assert.match(material, /paintTurn\.stop\(\);\s+paintDirty = true/);
-    assert.match(qml("ToolPage.qml"), /if \(!page\.visible \|\| !followFocus/);
+    const page = qml("ToolPage.qml");
+    assert.match(page, /if \(!page\.visible \|\| scroll\.height <= 0\) return/);
+    assert.match(page, /followFocus \? Geometry\.visibleBounds\(/);
 });
 
 test("surface lighting uses bounded shared geometry and stable palette tones", () => {

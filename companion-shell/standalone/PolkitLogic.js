@@ -71,10 +71,17 @@ function feedback(failures, supplementaryMessage, supplementaryIsError) {
     return {text: "", error: false, detail: ""};
 }
 
-// The output in use, else the first one.
-function screenFor(screens, outputName) {
+// The output in use, else the first live one. An existing dialog stays
+// on its current screen object until that object leaves the topology.
+function screenFor(screens, outputName, current) {
     if (!screens || !screens.length) return null;
-    for (let i = 0; i < screens.length; ++i)
-        if (screens[i] && screens[i].name === outputName) return screens[i];
-    return screens[0];
+    let preferred = null, first = null;
+    for (let i = 0; i < screens.length; ++i) {
+        const screen = screens[i];
+        if (!screen) continue;
+        if (screen === current) return screen;
+        if (!first) first = screen;
+        if (!preferred && screen.name === outputName) preferred = screen;
+    }
+    return preferred || first;
 }

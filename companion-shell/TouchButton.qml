@@ -20,6 +20,7 @@ Button {
     property string label: text
     // Why the action is unavailable, read to assistive technology only while disabled.
     property string disabledReason: ""
+    property bool animateAvailability: true
 
     property int baseHeight: 50
     implicitHeight: Math.max(Design.touchTarget, baseHeight)
@@ -34,7 +35,7 @@ Button {
     opacity: enabled ? 1 : 0.48
     // Disabling eases the dim instead of snapping; an effect, so no overshoot.
     Behavior on opacity {
-        enabled: dimMotion.enabled
+        enabled: control.animateAvailability && dimMotion.enabled
         NumberAnimation { duration: dimMotion.duration("fade"); easing.type: Easing.OutCubic }
     }
     MotionStyle {

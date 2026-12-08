@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls
+import "GripGeometry.js" as Geometry
 
 // The small painted grip has a full-size target and a keyboard/tap alternative.
 Button {
@@ -10,8 +11,59 @@ Button {
     property point feedbackOffset: Qt.point(0, 0)
     property bool pointerMoved: false
     // The grip stretches with the sheet it belongs to: the same motion recipe.
-    MotionStyle { id: motion; theme: handle.theme; channel: "sheet" }
+    MotionStyle {
+        id: motion
+        theme: handle.theme
+        channel: "sheet"
+        onSignatureChanged: handle.syncGrip(true)
+    }
     readonly property bool moving: motion.spatial
+    property bool gripReady: false
+    property real paintedProgress: 0
+    property real hintReveal: 0
+    readonly property bool presentationActive: visible && enabled
+        && Window.visibility !== Window.Hidden && Window.visibility !== Window.Minimized
+    readonly property string gestureHint: swipe.awaitingHold ? "잠시 유지"
+        : swipe.releaseCandidate !== 0 ? "놓아서 닫기"
+        : direction > 0 ? "아래로 밀어 닫기" : "위로 밀어 닫기"
+    // While held, only the finger writes the pose. After release, one group
+    // owns both tracks. A recipe change or a hidden window stops that group.
+    function syncGrip(immediate) {
+        if (!gripReady) return;
+        settle.stop();
+        if (!presentationActive) {
+            paintedProgress = 0;
+            hintReveal = 0;
+        } else if (swipe.active) {
+            paintedProgress = moving ? swipe.progress : 0;
+            hintReveal = 1;
+        } else if (immediate || !moving || !motion.duration("settle")) {
+            paintedProgress = 0;
+            hintReveal = 0;
+        } else if (paintedProgress !== 0 || hintReveal !== 0) {
+            settle.start();
+        }
+    }
+    Component.onCompleted: { gripReady = true; syncGrip(true); }
+    onPresentationActiveChanged: syncGrip(true)
+    Connections {
+        target: swipe
+        function onActiveChanged() { handle.syncGrip(false); }
+        function onProgressChanged() { if (swipe.active) handle.syncGrip(true); }
+    }
+    ParallelAnimation {
+        id: settle
+        NumberAnimation {
+            target: handle; property: "paintedProgress"; to: 0
+            duration: motion.duration("settle")
+            easing.bezierCurve: motion.bezierCurve("settle")
+        }
+        NumberAnimation {
+            target: handle; property: "hintReveal"; to: 0
+            duration: motion.duration("settle")
+            easing.bezierCurve: motion.bezierCurve("settle")
+        }
+    }
     readonly property alias gesture: swipe
     signal dismissed()
     implicitWidth: 176
@@ -20,19 +72,19 @@ Button {
     focusPolicy: Qt.StrongFocus
     Accessible.role: Accessible.Button
     Accessible.name: direction > 0 ? "아래로 밀어 닫기" : "위로 밀어 닫기"
-    Accessible.description: "누르거나 Enter 키를 눌러도 닫을 수 있습니다."
-    onClicked: if (!pointerMoved) dismissed()
+    Accessible.description: (swipe.active ? gestureHint + ". " : "") + "누르거나 Enter 키를 눌러도 닫을 수 있습니다."
+    onClicked: if (!pointerMoved && !swipe.active) dismissed()
     // Qt's Button answers only Space here; Return and keypad Enter close too,
     // as the description says. A held key closes once.
     Keys.onPressed: event => {
-        pointerMoved = false;
+        if (!swipe.pressed && !swipe.active) pointerMoved = false;
         event.accepted = false;
         if (event.key !== Qt.Key_Return && event.key !== Qt.Key_Enter) return;
         if ((event.modifiers & ~Qt.KeypadModifier) !== Qt.NoModifier) return;
         event.accepted = true;
-        if (!event.isAutoRepeat && enabled) dismissed();
+        if (!event.isAutoRepeat && enabled && !swipe.pressed && !swipe.active) dismissed();
     }
-    Accessible.onPressAction: dismissed()
+    Accessible.onPressAction: if (enabled && visible && !swipe.pressed && !swipe.active) dismissed()
     background: Rectangle {
         radius: height / 2
         color: handle.visualFocus || handle.down ? handle.theme.tint : "transparent"
@@ -40,41 +92,28 @@ Button {
     contentItem: Item {
         Rectangle {
             objectName: "sheetGrip"
+            readonly property var pose: Geometry.gripPose(handle.moving ? handle.paintedProgress : 0, motion.stretch)
             anchors.horizontalCenter: parent.horizontalCenter
-            y: swipe.active && handle.moving ? 8 : Math.round((parent.height - height) / 2)
-            width: swipe.active && handle.moving ? 44 + 20 * Math.min(1, swipe.progress) : 44
-            height: 5
+            y: Geometry.gripY(parent.height, height, handle.direction, handle.hintReveal)
+            width: pose.width
+            height: pose.height
             radius: height / 2
             color: swipe.active || handle.visualFocus ? handle.theme.berry : handle.theme.secondary
-            opacity: swipe.active || handle.visualFocus ? 1 : 0.5
-            // Tracks the finger 1:1 while held; on release the stretch settles
-            // back from wherever it was instead of snapping to rest.
-            Behavior on width {
-                enabled: handle.moving && !swipe.active && motion.duration("enter") > 0
-                NumberAnimation {
-                    duration: motion.duration("enter")
-                    easing.type: motion.easing("enter")
-                    easing.bezierCurve: motion.bezierCurve("enter")
-                }
-            }
-            Behavior on y {
-                enabled: handle.moving && !swipe.active && motion.duration("enter") > 0
-                NumberAnimation {
-                    duration: motion.duration("enter")
-                    easing.type: motion.easing("enter")
-                    easing.bezierCurve: motion.bezierCurve("enter")
-                }
-            }
+            opacity: swipe.active || handle.visualFocus || handle.theme.highContrast === true ? 1 : 0.65
+            Accessible.ignored: true
         }
         Text {
-            anchors.horizontalCenter: parent.horizontalCenter
-            anchors.bottom: parent.bottom
-            anchors.bottomMargin: 4
+            objectName: "sheetGestureHint"
+            width: parent.width
+            y: handle.direction > 0 ? Math.max(0, parent.height - height - 4) : 4
+            horizontalAlignment: Text.AlignHCenter
+            elide: Text.ElideRight
             visible: swipe.active
-            text: swipe.awaitingHold ? "잠시 유지" : swipe.releaseCandidate !== 0 ? "놓아서 닫기" : handle.direction > 0 ? "아래로 밀어 닫기" : "위로 밀어 닫기"
+            text: handle.gestureHint
             color: handle.theme.berry
             font.family: handle.theme.fontFamily
             font.pixelSize: handle.theme.typeScale.caption
+            Accessible.ignored: true
         }
     }
     ToolTip.visible: hovered && !swipe.active

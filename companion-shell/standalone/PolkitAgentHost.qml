@@ -24,10 +24,28 @@ Scope {
     readonly property bool shown: Logic.dialogShown(agent.isRegistered, agent.flow)
     property var targetScreen: null
 
-    function placeDialog() {
-        host.targetScreen = Logic.screenFor(Quickshell.screens, host.outputName);
+    function placeDialog(keepCurrent) {
+        const next = Logic.screenFor(Quickshell.screens, host.outputName,
+                                     keepCurrent ? host.targetScreen : null);
+        if (next === host.targetScreen) return;
+        // A partially typed response belongs to the old presentation.
+        // Do not carry it to a different screen, even a same-name reconnect.
+        if (prompt) prompt.clearResponse();
+        host.targetScreen = next;
+        if (next && host.shown && prompt) Qt.callLater(() => {
+            if (host.shown && host.targetScreen === next) prompt.focusField();
+        });
     }
-    onShownChanged: if (shown) placeDialog()
+    onShownChanged: if (shown) placeDialog(false)
+    Connections {
+        target: Quickshell
+        function onScreensChanged() {
+            if (host.shown) host.placeDialog(true);
+            // Never move a closing animation onto a new screen.
+            else if (host.targetScreen && Logic.screenFor(Quickshell.screens, "", host.targetScreen) !== host.targetScreen)
+                host.targetScreen = null;
+        }
+    }
 
     PolkitAgent { id: agent }
 
