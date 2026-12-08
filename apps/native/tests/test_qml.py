@@ -4628,6 +4628,48 @@ class QmlTests(unittest.TestCase):
         self.assertEqual(self.window.property("noteId"), note["id"])
         self.assertFalse(self.warnings, self.warnings)
 
+    def test_long_confirmation_message_scrolls_without_hiding_actions(self):
+        from PySide6.QtCore import QObject, QMetaObject
+        self.load("gallery", reduced_motion=True, appearance_settings={"textScale": 1.3})
+        self.window.resize(340, 440)
+        self.click("tabDialogs")
+        self.click("openConfirm")
+        dialog = self.window.findChild(QObject, "galleryConfirmDialog")
+        message = "변경 사항을 확인하세요. " * 140
+        dialog.setProperty("message", message)
+        QTest.qWait(80)
+        view = self.item("mallowDialogMessageView")
+        label = self.item("mallowDialogMessage")
+        cancel = self.item("cancelButton")
+        confirm = self.item("confirmButton")
+        self.assertEqual(label.property("text"), message)
+        self.assertGreater(view.property("contentHeight"), view.height())
+        self.assertGreater(view.height(), 0)
+        self.assertLessEqual(dialog.property("height"), self.window.height() - 32 + 1)
+        for button in (cancel, confirm):
+            top = button.mapToScene(button.boundingRect().topLeft())
+            bottom = button.mapToScene(button.boundingRect().bottomRight())
+            self.assertGreaterEqual(button.height(), 48)
+            self.assertGreaterEqual(top.y(), 0)
+            self.assertLessEqual(bottom.y(), self.window.height() + 1)
+        self.assertTrue(cancel.property("activeFocus"))
+        view.forceActiveFocus(Qt.FocusReason.TabFocusReason)
+        QTest.keyClick(self.window, Qt.Key.Key_End)
+        QTest.qWait(30)
+        flick = view.property("contentItem")
+        self.assertGreater(flick.property("contentY"), flick.property("originY"))
+        QTest.keyClick(self.window, Qt.Key.Key_Home)
+        QTest.qWait(30)
+        self.assertAlmostEqual(flick.property("contentY"), flick.property("originY"), delta=1)
+        QTest.keyClick(self.window, Qt.Key.Key_Escape)
+        QTest.qWait(60)
+        self.assertFalse(dialog.property("visible"))
+        QMetaObject.invokeMethod(dialog, "open")
+        QTest.qWait(60)
+        self.assertTrue(cancel.property("activeFocus"))
+        self.assertAlmostEqual(flick.property("contentY"), flick.property("originY"), delta=1)
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_confirmation_actions_reflow_without_losing_focus(self):
         from PySide6.QtCore import QObject
         self.load("gallery", appearance_settings={"textScale": 1.3})
