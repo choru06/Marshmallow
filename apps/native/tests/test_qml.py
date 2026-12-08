@@ -1289,6 +1289,39 @@ class QmlTests(unittest.TestCase):
             self.assertFalse((path / "stale").exists())
             self.assertFalse(self.warnings, self.warnings)
 
+    def test_files_postcommit_warning_refreshes_and_retires_approval(self):
+        from unittest.mock import patch
+        from apps.native.files_mutations import MutationCheckRequired
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            self.load("files", files_home=path)
+
+            def settled():
+                for _ in range(150):
+                    if not self.host.busy:
+                        break
+                    QTest.qWait(20)
+                self.assertFalse(self.host.busy)
+                QTest.qWait(50)
+
+            def created_but_unconfirmed(directory, expected, name):
+                (Path(directory) / name).mkdir()
+                raise MutationCheckRequired("sync failure")
+
+            settled()
+            token = self.host.mutationToken
+            self.assertTrue(token)
+            with patch("apps.native.files_host.create_folder", side_effect=created_but_unconfirmed):
+                self.assertTrue(self.host.mutateEntry(token, "", "new"))
+                settled()
+            self.assertTrue((path / "new").is_dir())
+            self.assertIn("작업은 실행됐지만", self.host.mutationMessage)
+            self.assertNotEqual(self.host.mutationToken, token)
+            self.assertFalse(self.host.mutateEntry(token, "", "stale"))
+            self.assertFalse((path / "stale").exists())
+            self.assertFalse(self.warnings, self.warnings)
+
     def test_files_copy_paste_collision_and_cancel(self):
         from unittest.mock import patch
         from apps.native.files_copy import CopyCancelled
