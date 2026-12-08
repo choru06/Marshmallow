@@ -149,6 +149,37 @@ Item {
             compare(findChild(mascot, "mascotBlink").running, false);
             compare(findChild(mascot, "mascotBreathing").running, false);
         }
+        function test_curious_and_relieved_moods_are_static_and_distinct() {
+            ambientTheme.reducedMotion = true;
+            const mascot = make(mascotComponent);
+            const left = findChild(mascot, "mascotLeftEye");
+            const right = findChild(mascot, "mascotRightEye");
+            const brow = findChild(mascot, "mascotRightBrow");
+            const mouth = findChild(mascot, "mascotMouth");
+            mascot.mood = "curious";
+            compare(left.height, 5);
+            compare(right.height, 8);
+            verify(brow.visible);
+            compare(mouth.width, 6);
+            verify(!mascot.celebrating);
+            ambientTheme.highContrast = true;
+            verify(brow.visible);
+            mascot.mood = "relieved";
+            compare(left.height, 2);
+            compare(right.height, 2);
+            compare(mouth.width, 10);
+            verify(!brow.visible);
+            verify(!findChild(mascot, "mascotLeftCatchlight").visible);
+            ambientTheme.reducedMotion = false;
+            compare(findChild(mascot, "mascotBlink").running, false);
+            compare(findChild(mascot, "mascotBreathing").running, false);
+            verify(!mascot.celebrating);
+            mascot.presentationActive = false;
+            mascot.mood = "curious";
+            verify(!mascot.celebrating);
+            compare(findChild(mascot, "mascotBlink").running, false);
+            compare(mascot.cheerPhase, 0);
+        }
         function test_mascot_contact_shadow_stays_on_the_ground() {
             const mascot = make(mascotComponent);
             const shadow = findChild(mascot, "mascotContactShadow");

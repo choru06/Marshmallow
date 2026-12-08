@@ -2294,9 +2294,16 @@ ColumnLayout {
                 y: Math.max(0, (emptyScroll.height - implicitHeight) / 2)
                 spacing: Design.spacing[2]
                 Mascot {
+                    objectName: "launcherEmptyMascot"
                     Layout.alignment: Qt.AlignHCenter
                     visible: emptyScroll.height >= 240
+                    presentationActive: library.noResults
                     theme: library.theme
+                    // Only ordinary completed searches get a curious face.
+                    // An unavailable window source or path prompt is not a miss.
+                    mood: library.folderQuery !== null || (library.windowSearching && !library.windowSearchReady)
+                        || (library.favoriteSearching && library.theme.settingsLoaded !== true)
+                        ? "calm" : "curious"
                 }
                 Text {
                     objectName: "noResultsText"
