@@ -1267,6 +1267,11 @@ impl State {
         let Some(group)=self.snap_groups.group_of(anchor) else { return false; };
         if group.workspace!=source { return false; }
         let members=group.members.clone();
+        // Refuse to move a group whose remembered snap no longer fits;
+        // otherwise the active-space refit could detach members immediately.
+        let usable=self.usable_area();
+        if members.iter().any(|w| with_extra(w,|extra|extra.placement.side())
+            .and_then(|side|snap_rect(usable,side,window_size_limits(w))).is_none()) { return false; }
         let visible:Vec<_>=self.stack.visible_bottom_to_top().filter(|w|members.contains(w)).cloned().collect();
         if !self.snap_groups.move_with_stack(&mut self.stack,anchor,source,destination) { return false; }
         self.clear_snap_assist();
@@ -1283,10 +1288,11 @@ impl State {
                 self.space.map_element(window,location,false);
             }
         }
-        self.refit_windows();
-        self.sync_space();
-        self.update_focus();
-        self.refresh_workspace_pointer();
+        if source==self.stack.active_workspace()||destination==self.stack.active_workspace() {
+            self.refit_windows();
+            self.update_focus();
+            self.refresh_workspace_pointer();
+        }
         self.refresh_membership_subscribers();
         debug!(source,destination,count=members.len(),"snap group moved");
         true

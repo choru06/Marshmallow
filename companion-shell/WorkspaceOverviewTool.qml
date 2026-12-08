@@ -66,6 +66,10 @@ ToolPage {
         pendingTarget=target;
         pendingDestination=Logic.destinations(snapshot).includes(destination)?destination:0;
         if (pendingDestination) focusConfirmation(pendingOperation,target);
+        else Qt.callLater(() => {
+            if (overview.active&&overview.visible&&overview.pendingOperation==="move-"+operation&&overview.pendingTarget===target)
+                destinationChoice.forceActiveFocus(Qt.TabFocusReason);
+        });
     }
     function focusConfirmation(operation,target) {
         Qt.callLater(() => {
@@ -76,6 +80,7 @@ ToolPage {
     function refresh(workspace,page) {
         if (!active||!visible||bridge.running) return;
         clearPending();
+        clearDrag();
         snapshot=null;
         requestKind="overview";
         requestGeneration=generation;
@@ -86,6 +91,7 @@ ToolPage {
     }
     function acceptInventory(result) {
         clearPending();
+        clearDrag();
         if (!Logic.validReply(result)||(requestedWorkspace!==0&&result.selected!==requestedWorkspace)) {
             snapshot=null;
             message=Profiles.errorLabel(result?result.error:"invalid-response");
@@ -97,6 +103,7 @@ ToolPage {
     }
     function choose(operation,target) {
         if (!active||!visible||bridge.running||!Logic.command(snapshot,operation,target)) return;
+        clearPending();
         pendingOperation=operation;
         pendingTarget=target;
         focusConfirmation(operation,target);
@@ -357,15 +364,16 @@ ToolPage {
         }
     }
     ToolChoice {
+        id: destinationChoice
         objectName: "overviewDestination"
         theme: overview.theme
         label: "이동할 작업 공간"
         visible: overview.pendingOperation.startsWith("move-")
         model: [{id:0,label:"작업 공간 선택"}].concat(Logic.destinations(overview.snapshot).map(n=>({id:n,label:"작업 공간 "+n})))
-        currentIndex: Math.max(0,model.findIndex(row=>row.id===overview.pendingDestination))
+        currentIndex: Math.max(0,destinationChoice.model.findIndex(row=>row.id===overview.pendingDestination))
         onActivated: index => {
-            overview.pendingDestination=model[index].id;
-            currentIndex=Qt.binding(()=>Math.max(0,model.findIndex(row=>row.id===overview.pendingDestination)));
+            overview.pendingDestination=destinationChoice.model[index].id;
+            currentIndex=Qt.binding(()=>Math.max(0,destinationChoice.model.findIndex(row=>row.id===overview.pendingDestination)));
         }
     }
     RowLayout {

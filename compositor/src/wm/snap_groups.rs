@@ -202,6 +202,25 @@ mod tests {
     }
 
     #[test]
+    fn move_from_inactive_space_to_active_and_between_inactive_spaces() {
+        let mut stack=Stack::default();
+        for item in 1..=4 { stack.push(item); }
+        assert!(stack.minimize(&2));
+        let mut groups=Groups::default();
+        assert!(groups.create(1,&[1,2,3]));
+        groups.record_hidden(&1,&[2]);
+        assert!(groups.move_with_stack(&mut stack,&1,1,3));
+        assert!(groups.move_with_stack(&mut stack,&2,3,4));
+        assert_eq!(stack.active_workspace(),1);
+        assert_eq!(stack.visible_bottom_to_top().copied().collect::<Vec<_>>(),vec![4]);
+        assert!(groups.move_with_stack(&mut stack,&2,4,1));
+        assert_eq!(stack.active_workspace(),1);
+        assert_eq!(stack.visible_bottom_to_top().copied().collect::<Vec<_>>(),vec![4,1,3]);
+        assert!(stack.is_minimized(&2));
+        assert_eq!(groups.take_latest_hidden(1),vec![2]);
+    }
+
+    #[test]
     fn moved_group_is_removed_from_old_show_desktop_batch() {
         use super::super::stack::DesktopChange;
         let mut stack=Stack::default();

@@ -94,7 +94,7 @@ pub fn inventory(state:&State,workspace:u32,page:u32)->String {
             }
         }
     }
-    format!("{{\"ok\":true,\"epoch\":{},\"active\":{active},\"selected\":{selected},\"page\":{page},\"total\":{total},\"workspaces\":[{}],\"windows\":[{}],\"profiles\":[{}]}}",
+    format!("{{\"ok\":true,\"epoch\":{},\"canRelocate\":true,\"active\":{active},\"selected\":{selected},\"page\":{page},\"total\":{total},\"workspaces\":[{}],\"windows\":[{}],\"profiles\":[{}]}}",
         quoted(epoch()),workspaces.join(","),rows.join(","),profiles.join(","))
 }
 
