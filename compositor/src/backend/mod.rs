@@ -19,7 +19,7 @@ use smithay::{
     reexports::{
         calloop::LoopHandle,
         pixman::Image, wayland_protocols::wp::presentation_time::server::wp_presentation_feedback,
-        wayland_server::protocol::wl_surface::WlSurface,
+        wayland_server::{protocol::wl_surface::WlSurface, Resource},
     },
     utils::{Logical, Monotonic, Point},
     wayland::{compositor::with_states, presentation::Refresh},
@@ -93,6 +93,9 @@ impl State {
         let CursorImageStatus::Surface(surface) = &self.cursor_status else {
             return None;
         };
+        if !surface.is_alive() {
+            return None;
+        }
         let hotspot = with_states(surface, |states| {
             states
                 .data_map
@@ -276,5 +279,15 @@ mod tests {
         server.state.render_frame();
         server.roundtrip(&mut client);
         assert!(client.data.overlay_frames.is_empty());
+
+        // A disappearing pointer surface must not leave a stale render
+        // reference or old pixels until an unrelated input arrives.
+        server.state.needs_redraw = false;
+        cursor.destroy();
+        icon.destroy();
+        server.roundtrip(&mut client);
+        assert!(server.state.dnd_icon.is_none());
+        assert!(matches!(server.state.cursor_status, CursorImageStatus::Named(_)));
+        assert!(server.state.needs_redraw);
     }
 }
