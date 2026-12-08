@@ -261,6 +261,30 @@ class CaptureStateTests(CaptureFixture):
             self.assertEqual(variant(self.state.property("lastCapture")), IMAGE)
             self.assertTrue(self.state.property("errorMessage"))
 
+    def test_session_revocation_cancels_delayed_capture_before_dispatch(self):
+        for seconds in (0, 3):
+            self.assertTrue(call(self.state, "start", "full", seconds, False))
+            self.state.setProperty("sessionAllowed", False)
+            self.assertEqual(self.state.property("phase"), "idle")
+            self.assertEqual(self.results[-1]["error"], "session-changed")
+            self.assertFalse(call(self.state, "start", "full", 0, False))
+            self.state.setProperty("sessionAllowed", True)
+            self.timer("captureCountdown")
+            self.timer("captureSettle")
+            self.assertEqual(self.worker.property("starts"), 0)
+        self.start_capture()
+        self.assertEqual(self.worker.property("starts"), 1)
+        self.complete()
+
+    def test_overdue_capture_is_rejected_at_both_timer_boundaries(self):
+        for seconds in (0, 3):
+            self.assertTrue(call(self.state, "start", "full", seconds, False))
+            self.state.setProperty("scheduledAt", 1.0)
+            self.timer("captureCountdown" if seconds else "captureSettle")
+            self.assertEqual(self.state.property("phase"), "idle")
+            self.assertEqual(self.results[-1]["error"], "schedule-expired")
+            self.assertEqual(self.worker.property("starts"), 0)
+
     def test_cancellation_while_waiting_never_starts_process(self):
         call(self.state, "start", "full", 5, False)
         self.assertTrue(call(self.state, "cancel"))

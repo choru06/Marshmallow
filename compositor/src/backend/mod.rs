@@ -138,11 +138,12 @@ impl State {
             Ok(None) => {}
             Err(err) => {
                 warn!(%err, "rendering failed");
-                // Retry on the backend's frame clock. In particular, a
-                // failed lock frame must never acknowledge the session lock.
-                if matches!(self.lock, LockState::Pending(_)) {
-                    self.needs_redraw = true;
-                }
+                // A transient EGL/pixman failure must not strand the desktop
+                // until an unrelated input or client commit triggers a redraw.
+                // Headless retries are frame-clock paced; nested retries are
+                // driven by the host's redraw event. Keep lock acknowledgement
+                // gated on a successful frame.
+                self.needs_redraw = true;
             }
         }
 
@@ -183,9 +184,8 @@ impl State {
         let refresh = self
             .output
             .current_mode()
-            .and_then(|mode| u64::try_from(mode.refresh).ok())
-            .filter(|millihertz| *millihertz > 0)
-            .map(|millihertz| Refresh::fixed(Duration::from_nanos(1_000_000_000_000 / millihertz)))
+            .and_then(|mode| self::frame_clock::FrameClock::interval_for(mode.refresh))
+            .map(Refresh::fixed)
             .unwrap_or(Refresh::Unknown);
         feedback.presented::<_, Monotonic>(time, refresh, 0, wp_presentation_feedback::Kind::empty());
     }

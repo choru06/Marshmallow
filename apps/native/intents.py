@@ -5,6 +5,7 @@ host owns this object; the model only sees the allowlisted tool description.
 """
 from collections import OrderedDict
 from copy import deepcopy
+import math
 import secrets
 import time
 import unicodedata
@@ -25,10 +26,19 @@ VISIBLE_CHARS = frozenset("0123456789.eE+-*/()% ×÷−")
 HISTORY_CHARS = VISIBLE_CHARS | frozenset(",")
 
 
+def _lease_clock():
+    # CLOCK_BOOTTIME includes suspend but ignores wall-clock adjustments.
+    # Without a trustworthy clock, expire access rather than extending it.
+    try:
+        return time.clock_gettime(time.CLOCK_BOOTTIME)
+    except (AttributeError, OSError):
+        return float("inf")
+
+
 class CalculatorSession:
     """One selected calculator instance. UI and native intent share one state."""
-    def __init__(self, clock=time.monotonic):
-        self._clock = clock
+    def __init__(self, clock=None):
+        self._clock = _lease_clock if clock is None else clock
         self._session = None
         self._expires = 0
         self._revision = 0
@@ -127,8 +137,11 @@ class CalculatorSession:
     def open(self):
         # Only a trusted UI/host may open this short-lived, non-persistent lease.
         self.close()
+        now = self._clock()
+        if not math.isfinite(now):
+            raise Rejected("session-closed")
         self._session = secrets.token_urlsafe(18)
-        self._expires = self._clock() + 300
+        self._expires = now + 300
         self._remember()
         return self.hello()
 
@@ -214,16 +227,26 @@ class CalculatorSession:
             raise Rejected("invalid-calculation")
         if self.pending() is not None:
             raise Rejected("approval-pending")
+        # Recheck after calculation and pending-state validation: either can
+        # cross the lease boundary, including while the machine is suspended.
+        now = self._clock()
+        if self._session is None or now >= self._expires:
+            self.close()
+            raise Rejected("session-closed")
         self._proposal = {"id": secrets.token_urlsafe(24), "baseRevision": self._revision,
                           "expression": expression, "answer": result["text"],
-                          "expires": min(self._expires, self._clock() + 120)}
+                          "expires": min(self._expires, now + 120)}
         # Model sees only status; the approval ID is for the trusted UI.
         return {"status": "approval-required", "baseRevision": self._revision}
 
     def pending(self):
         if not self.active or self._proposal is None:
             return None
-        if self._clock() >= self._proposal["expires"]:
+        now = self._clock()
+        if now >= self._expires:
+            self.close()
+            return None
+        if now >= self._proposal["expires"]:
             self._proposal = None
             return None
         return {key: value for key, value in self._proposal.items() if key != "expires"}

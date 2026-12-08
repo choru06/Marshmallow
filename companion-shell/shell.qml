@@ -298,6 +298,9 @@ ShellRoot {
     CaptureState {
         id: sharedCapture
         available: sharedCapabilities.state.capture
+        sessionAllowed: !root.standaloneMode || Standalone.idleSessionAllowed(
+            root.taskMonitor ? root.taskMonitor.sessionLifecycle : null,
+            Quickshell.env("MARSHMALLOW_SESSION_CONTROL") !== "", lockRouter.lockState, lockRouter.pending)
         standaloneMode: root.standaloneMode && Quickshell.env("MARSHMALLOW_COMPOSITOR") !== "kwin"
         portalMode: root.standaloneMode && Quickshell.env("MARSHMALLOW_CAPTURE_BACKEND") === "portal"
         outputName: root.activeOutput

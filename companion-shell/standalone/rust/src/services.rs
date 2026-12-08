@@ -20,6 +20,9 @@ const BUS: &str = "org.freedesktop.DBus";
 const PPD: &str = "org.freedesktop.UPower.PowerProfiles";
 const PPD_PATH: &str = "/org/freedesktop/UPower/PowerProfiles";
 const SERVICES: [&str; 4] = [NM, BLUEZ, POWER, PPD];
+const POWER_CAPABILITIES: &str = "power-capabilities";
+const SESSION_STATUS: &str = "session-services";
+const DIAGNOSTIC_SERVICES: [&str; 2] = [POWER_CAPABILITIES, SESSION_STATUS];
 #[path = "service_reads.rs"]
 mod service_reads;
 use service_reads::ServiceReads;
@@ -208,7 +211,7 @@ fn wifi_state(hardware: bool, states: &[u32]) -> &'static str {
 }
 
 fn connectivity(value: Option<u32>) -> &'static str {
-    match value { Some(4) => "full", Some(2 | 3) => "limited", Some(1) => "none", _ => "unknown" }
+    match value { Some(4) => "full", Some(2) => "portal", Some(3) => "limited", Some(1) => "none", _ => "unknown" }
 }
 
 async fn network(conn: &Connection, owner: &str) -> zbus::Result<Value> {
@@ -473,8 +476,15 @@ async fn session_services() -> Value {
     json!({"sessionServices":{"available":available,"services":services}})
 }
 
-async fn diagnostics(conn: &Connection) -> (Value, Value) {
-    tokio::join!(power_capabilities(conn), session_services())
+async fn read_diagnostic(conn: &Connection, service: &str, metrics: Value) -> Value {
+    if service == POWER_CAPABILITIES {
+        power_capabilities(conn).await
+    } else {
+        let mut session = session_services().await;
+        // Preserve the nested metrics field for older shell versions.
+        session["sessionServices"]["systemMetrics"] = metrics;
+        session
+    }
 }
 
 fn diagnostic_record(service: &str, value: Value) -> Value {
@@ -834,7 +844,7 @@ async fn run_once(publish: fn(&Value) -> io::Result<()>,requests:&mut mpsc::Rece
     let outcome: Option<()> = async {
     let mut last = BTreeMap::new();
     let mut recovery: BTreeMap<&'static str,Recovery> = SERVICES.into_iter().map(|s|(s,Recovery::default())).collect();
-    let mut reads = ServiceReads::new();
+    let mut reads = ServiceReads::new(SERVICES);
     // Subscribe before starting reads. Publish each service as it completes
     // rather than waiting for the slowest service at startup.
     for service in SERVICES {
@@ -843,8 +853,13 @@ async fn run_once(publish: fn(&Value) -> io::Result<()>,requests:&mut mpsc::Rece
     let mut backlight_timer = tokio::time::interval(Duration::from_secs(2));
     backlight_timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut backlight_read = None;
-    let mut diagnostic_timer = tokio::time::interval(Duration::from_secs(30));
-    let mut diagnostic_read = None;
+    // Power permissions and session-bus service ownership have independent
+    // lifetimes. A logind transition must not cancel a session-bus read.
+    let mut power_timer = tokio::time::interval(Duration::from_secs(30));
+    power_timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut session_timer = tokio::time::interval(Duration::from_secs(30));
+    session_timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut diagnostic_reads = ServiceReads::new(DIAGNOSTIC_SERVICES);
     // Independent from potentially slow D-Bus diagnostics. Skip missed ticks
     // instead of collecting a burst of near-identical /proc samples.
     let mut metrics_timer = tokio::time::interval(Duration::from_secs(5));
@@ -882,23 +897,17 @@ async fn run_once(publish: fn(&Value) -> io::Result<()>,requests:&mut mpsc::Rece
                 if last.get("system-metrics") != Some(&record) { publish(&record).ok()?; last.insert("system-metrics", record); }
                 continue;
             }
-            _ = diagnostic_timer.tick(), if diagnostic_read.is_none() => {
-                // Keep the old nested field for older shell versions; the new
-                // shell prioritizes the independently delivered reading.
-                let metrics = latest_metrics.clone();
-                diagnostic_read = Some(Box::pin(async {
-                    let (power, mut session) = diagnostics(&conn).await;
-                    session["sessionServices"]["systemMetrics"] = metrics;
-                    (power, session)
-                }));
+            _ = power_timer.tick(), if !diagnostic_reads.pending(POWER_CAPABILITIES) => {
+                diagnostic_reads.request(POWER_CAPABILITIES, || read_diagnostic(conn, POWER_CAPABILITIES, Value::Null));
                 continue;
             }
-            (power, session) = async { diagnostic_read.as_mut().unwrap().await }, if diagnostic_read.is_some() => {
-                diagnostic_read = None;
-                for (service, value) in [("power-capabilities", power), ("session-services", session)] {
-                    let record = diagnostic_record(service, value);
-                    if last.get(service) != Some(&record) { publish(&record).ok()?; last.insert(service, record); }
-                }
+            _ = session_timer.tick(), if !diagnostic_reads.pending(SESSION_STATUS) => {
+                diagnostic_reads.request(SESSION_STATUS, || read_diagnostic(conn, SESSION_STATUS, latest_metrics.clone()));
+                continue;
+            }
+            (service, value, _) = diagnostic_reads.next() => {
+                let record = diagnostic_record(service, value);
+                if last.get(service) != Some(&record) { publish(&record).ok()?; last.insert(service, record); }
                 continue;
             }
             req = requests.recv() => {
@@ -952,10 +961,10 @@ async fn run_once(publish: fn(&Value) -> io::Result<()>,requests:&mut mpsc::Rece
             m = login.next() => {
                 let m = m?.ok()?;
                 if relevant_logind(&m) {
-                    diagnostic_read = None;
+                    diagnostic_reads.cancel(POWER_CAPABILITIES);
                     let v = diagnostic_record("power-capabilities", normalized_capabilities(false, None, None, None));
                     if last.get("power-capabilities") != Some(&v) { publish(&v).ok()?; last.insert("power-capabilities", v); }
-                    diagnostic_timer.reset_immediately();
+                    power_timer.reset_immediately();
                 }
                 continue;
             }
@@ -973,10 +982,10 @@ async fn run_once(publish: fn(&Value) -> io::Result<()>,requests:&mut mpsc::Rece
                         let v = record(BACKLIGHT,None);
                         if last.get(BACKLIGHT)!=Some(&v){publish(&v).ok()?;last.insert(BACKLIGHT,v);}
                     }
-                    diagnostic_read = None;
+                    diagnostic_reads.cancel(POWER_CAPABILITIES);
                     let v = diagnostic_record("power-capabilities", normalized_capabilities(false, None, None, None));
                     if last.get("power-capabilities") != Some(&v) { publish(&v).ok()?; last.insert("power-capabilities", v); }
-                    diagnostic_timer.reset_immediately();
+                    power_timer.reset_immediately();
                     continue;
                 }
                 let Some(service) = SERVICES.iter().find(|s| **s == name) else {continue};
@@ -1783,7 +1792,7 @@ mod tests {
     #[test]
     fn connectivity_and_capability_values_are_normalized_conservatively() {
         for (input, expected) in [(None,"unknown"),(Some(0),"unknown"),(Some(1),"none"),
-            (Some(2),"limited"),(Some(3),"limited"),(Some(4),"full"),(Some(5),"unknown"),(Some(u32::MAX),"unknown")] {
+            (Some(2),"portal"),(Some(3),"limited"),(Some(4),"full"),(Some(5),"unknown"),(Some(u32::MAX),"unknown")] {
             assert_eq!(connectivity(input), expected);
         }
         assert!(capability(Some("yes")));

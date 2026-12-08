@@ -60,6 +60,9 @@ overview_animations = true
 # Optional: preview a suggested window immediately after snapping.
 # Super+Alt+A cycles, Super+Alt+Return accepts, Super+Alt+Escape cancels.
 auto_snap_assist = false
+# Accepting a Snap Assist candidate groups it with the snapped window for this session.
+# Super+Alt+G cycles groups; Super+Alt+R restores the latest group batch.
+# Super+Alt+Shift+G dissolves the focused group. Group minimize has no default.
 # Opt in only in a trusted local Wayland session; all connected clients can request moves.
 workspace_window_control = false
 
@@ -110,3 +113,8 @@ action = "quit"
 # [[binding]]
 # keys = "Super+Alt+3"
 # action = "snap-zone-reference"
+
+# Optional snap group minimize binding (Super+Alt+M is focus isolation):
+# [[binding]]
+# keys = "Super+Alt+F1"
+# action = "snap-group-minimize"

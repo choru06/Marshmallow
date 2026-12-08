@@ -201,3 +201,75 @@ async fn private_bus_session_removal_ends_stream_even_if_object_remains() {
 fn unavailable_never_reports_stale_state_or_claims_lock_confirmation() {
     assert_eq!(unavailable(), json!({"version":1,"kind":"session-lifecycle","available":false}));
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn private_bus_observer_recovers_after_logind_owner_replacement() {
+    let bus = PrivateBus::start();
+    let state = State::default();
+    let server = fixture(&bus, &state).await;
+    let address = bus.address.clone();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let task = tokio::spawn(async move {
+        observe_loop(|| {
+            let address = address.clone();
+            async move { zbus::connection::Builder::address(address.as_str())?.build().await }
+        }, |value| tx.send(value.clone()).map_err(io::Error::other)).await
+    });
+    assert_eq!(next(&mut rx).await["available"], true);
+    server.release_name(LOGIN).await.unwrap();
+    assert_eq!(next(&mut rx).await, unavailable());
+    // Multiple failed attempts do not keep publishing identical unavailable records.
+    assert!(tokio::time::timeout(Duration::from_millis(600), rx.recv()).await.is_err());
+    state.active.store(true, Ordering::SeqCst);
+    let replacement = fixture(&bus, &state).await;
+    let current = next(&mut rx).await;
+    assert_eq!(current["available"], true);
+    assert_eq!(current["active"], true);
+    state.locked.store(true, Ordering::SeqCst);
+    changed(&replacement, TARGET, "LockedHint", true).await;
+    assert_eq!(next(&mut rx).await["lockedHint"], true);
+    task.abort();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn private_bus_observer_never_adopts_different_login_session() {
+    let bus = PrivateBus::start();
+    let state = State::default();
+    let server = fixture(&bus, &state).await;
+    let address = bus.address.clone();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let task = tokio::spawn(async move {
+        observe_loop(|| {
+            let address = address.clone();
+            async move { zbus::connection::Builder::address(address.as_str())?.build().await }
+        }, |value| tx.send(value.clone()).map_err(io::Error::other)).await
+    });
+    assert_eq!(next(&mut rx).await["available"], true);
+    server.release_name(LOGIN).await.unwrap();
+    assert_eq!(next(&mut rx).await, unavailable());
+    state.moved.store(true, Ordering::SeqCst);
+    let _replacement = fixture(&bus, &state).await;
+    assert!(tokio::time::timeout(Duration::from_secs(3), task).await.unwrap().unwrap().is_ok());
+    assert!(rx.try_recv().is_err());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn private_bus_observer_retires_explicitly_removed_session() {
+    let bus = PrivateBus::start();
+    let state = State::default();
+    let server = fixture(&bus, &state).await;
+    let address = bus.address.clone();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let task = tokio::spawn(async move {
+        observe_loop(|| {
+            let address = address.clone();
+            async move { zbus::connection::Builder::address(address.as_str())?.build().await }
+        }, |value| tx.send(value.clone()).map_err(io::Error::other)).await
+    });
+    assert_eq!(next(&mut rx).await["available"], true);
+    server.emit_signal(None::<&str>, MANAGER_PATH, MANAGER, "SessionRemoved",
+                       &("1", OwnedObjectPath::try_from(TARGET).unwrap())).await.unwrap();
+    assert_eq!(next(&mut rx).await, unavailable());
+    assert!(tokio::time::timeout(Duration::from_secs(3), task).await.unwrap().unwrap().is_ok());
+    assert!(rx.try_recv().is_err());
+}
