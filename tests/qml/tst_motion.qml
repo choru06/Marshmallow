@@ -102,6 +102,33 @@ Item {
             compare(JSON.stringify(legacy.resolved), JSON.stringify(Motion.resolve(legacyTheme, "controls")));
         }
 
+        function test_shared_presentation_tracks_durations_and_legacy_mapping() {
+            const theme = config();
+            const first = style(theme, "controls");
+            const second = style(theme, "controls");
+            verify(first.presentation === second.presentation);
+            verify(first.times === second.times);
+            compare(first.signature, JSON.stringify([first.resolved, first.times]));
+            for (const role of Motion.roles)
+                compare(first.duration(role), first.scaledDuration(role));
+            const before = first.signature;
+            theme.animationScale = 0.5;
+            tryVerify(() => first.signature !== before);
+            verify(first.presentation === second.presentation);
+            compare(first.signature, second.signature);
+            for (const role of Motion.roles)
+                compare(first.duration(role), first.scaledDuration(role));
+            first.channel = "sheet";
+            verify(first.presentation === theme.resolveMotionPresentation("sheet"));
+            const legacy = style(legacyTheme, "controls");
+            compare(legacy.signature, JSON.stringify([legacy.resolved, legacy.times]));
+            for (const role of Motion.roles)
+                compare(legacy.duration(role), legacy.scaledDuration(role));
+            legacyTheme.motionEnabled = false;
+            tryCompare(legacy, "enabled", false);
+            compare(legacy.duration("press"), 0);
+        }
+
         function test_collision_plan_reflects_and_stays_inside_wall() {
             const options = {motionOverrides: {gestureCollision: 0.7, gestureSpringModel: "mechanical",
                 gestureDampingRatio: 0.2, springFrequency: 1.5}};

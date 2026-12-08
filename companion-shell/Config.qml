@@ -180,6 +180,22 @@ Scope {
         default: return motionControlsProfile;
         }
     }
+    readonly property var motionControlsPresentation: Motion.presentation(motionControlsProfile, config)
+    readonly property var motionDockPresentation: Motion.presentation(motionDockProfile, config)
+    readonly property var motionSheetPresentation: Motion.presentation(motionSheetProfile, config)
+    readonly property var motionLauncherPresentation: Motion.presentation(motionLauncherProfile, config)
+    readonly property var motionNotificationsPresentation: Motion.presentation(motionNotificationsProfile, config)
+    readonly property var motionAmbientPresentation: Motion.presentation(motionAmbientProfile, config)
+    function resolveMotionPresentation(channel) {
+        switch (Motion.normalizeChannel(channel)) {
+        case "dock": return motionDockPresentation;
+        case "sheet": return motionSheetPresentation;
+        case "launcher": return motionLauncherPresentation;
+        case "notifications": return motionNotificationsPresentation;
+        case "ambient": return motionAmbientPresentation;
+        default: return motionControlsPresentation;
+        }
+    }
     // Includes the brief store reload after a failed write; optionsSaving
     // below keeps its original meaning of "a snapshot awaits the disk".
     readonly property bool savingSettings: pendingOptions !== null || queuedOptions !== null || recoveringStore

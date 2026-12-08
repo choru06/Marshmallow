@@ -1730,3 +1730,28 @@ function resolve(settings, channel) {
         durations: durations, curves: curves
     };
 }
+
+// Share the full presentation across consumers of one committed theme/channel.
+function scaledDuration(resolved, theme, role) {
+    if (!resolved.enabled || (role === "ambient" && !resolved.ambient)
+            || (role === "fade" && !resolved.fade)) return 0;
+    const geometryAtRest = role === "enter" ? resolved.entryX === 0 && resolved.entryY === 0 && resolved.entryScale === 1
+            : role === "exit" ? resolved.exitX === 0 && resolved.exitY === 0 && resolved.exitScale === 1 : false;
+    const fadeOnly = !resolved.spatial || geometryAtRest;
+    if (fadeOnly && !resolved.fade) return 0;
+    let milliseconds = fadeOnly ? resolved.durations.fade
+            : resolved.durations[role] || resolved.durations.settle;
+    // Config.duration applies the existing speed/animationScale contract.
+    // Test themes and third-party themes can retain their own time mapping.
+    milliseconds = theme && typeof theme.duration === "function"
+            ? theme.duration(milliseconds) : milliseconds / resolved.speed;
+    const maximum = resolved.reduced ? 120 : fadeOnly || role === "fade" ? 400
+            : role === "ambient" ? 6000 : role === "press" ? 500 : 1600;
+    return Math.round(bounded(milliseconds, 0, 0, maximum));
+}
+
+function presentation(resolved, theme) {
+    var times = {};
+    for (const role of roles) times[role] = scaledDuration(resolved, theme, role);
+    return {resolved: resolved, times: times, signature: JSON.stringify([resolved, times])};
+}
