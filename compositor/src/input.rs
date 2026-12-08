@@ -12,7 +12,7 @@ use smithay::{
     input::{
         keyboard::FilterResult,
         pointer::{AxisFrame, ButtonEvent, GrabStartData, MotionEvent},
-        touch::{DownEvent, MotionEvent as TouchMotionEvent, UpEvent},
+        touch::{DownEvent, MotionEvent as TouchMotionEvent},
     },
     utils::{Logical, Point, SERIAL_COUNTER},
     wayland::keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitorSeat,
@@ -20,6 +20,7 @@ use smithay::{
 use tracing::{debug, info};
 
 use crate::{
+    activation::InputKind,
     config::{find_binding, Action, Modifiers},
     grabs::ResizeStart,
     shell::Hit,
@@ -30,6 +31,10 @@ use crate::{
 
 const BTN_LEFT: u32 = 0x110;
 const BTN_RIGHT: u32 = 0x111;
+
+#[cfg(test)]
+#[path = "input/touch_tests.rs"]
+mod touch_tests;
 
 impl State {
     pub fn process_input_event<B: InputBackend>(&mut self, event: InputEvent<B>) {
@@ -55,41 +60,13 @@ impl State {
             InputEvent::TouchMotion { event } => {
                 let output = self.output_geometry();
                 let location = event.position_transformed(output.size) + output.loc.to_f64();
-                if let Some(touch) = self.seat.get_touch() {
-                    let under = self.hit_test(location).map(|(_, surface, loc)| (surface, loc));
-                    touch.motion(
-                        self,
-                        under,
-                        &TouchMotionEvent {
-                            slot: event.slot(),
-                            location,
-                            time: event.time_msec(),
-                        },
-                    );
-                }
+                self.on_touch_motion(event.slot(), location, event.time_msec());
             }
             InputEvent::TouchUp { event } => {
-                if let Some(touch) = self.seat.get_touch() {
-                    touch.up(
-                        self,
-                        &UpEvent {
-                            slot: event.slot(),
-                            serial: SERIAL_COUNTER.next_serial(),
-                            time: event.time_msec(),
-                        },
-                    );
-                }
+                self.on_touch_up(event.slot(), event.time_msec());
             }
-            InputEvent::TouchFrame { .. } => {
-                if let Some(touch) = self.seat.get_touch() {
-                    touch.frame(self);
-                }
-            }
-            InputEvent::TouchCancel { .. } => {
-                if let Some(touch) = self.seat.get_touch() {
-                    touch.cancel(self);
-                }
-            }
+            InputEvent::TouchFrame { .. } => self.on_touch_frame(),
+            InputEvent::TouchCancel { .. } => self.on_touch_cancel(),
             // Relative motion, gestures, tablets and switches arrive with the
             // libinput backend in stage 1/2.
             _ => {}
@@ -107,6 +84,7 @@ impl State {
             None
         };
         let serial = SERIAL_COUNTER.next_serial();
+        let activation_focus = if keyboard.is_grabbed() { None } else { keyboard.current_focus() };
         let action = keyboard.input(self, keycode, key_state, serial, time, |state, modifiers, handle| {
             if key_state == KeyState::Released {
                 if let Some(index) = state.suppressed_keys.iter().position(|key| *key == keycode) {
@@ -151,6 +129,11 @@ impl State {
             {
                 return FilterResult::Forward;
             }
+            if let Action::PlaceFloating(anchor) = &binding.action {
+                if state.floating_anchor_target(*anchor).is_none() {
+                    return FilterResult::Forward;
+                }
+            }
             if matches!(&binding.action, Action::SwitchWorkspace(_) | Action::MoveToWorkspace(_))
                 && (!state.can_toggle_desktop() || (matches!(&binding.action, Action::MoveToWorkspace(_))
                     && state.focused_window().is_none()))
@@ -160,6 +143,11 @@ impl State {
             state.suppressed_keys.push(keycode);
             FilterResult::Intercept(Some(binding.action.clone()))
         });
+        if key_state == KeyState::Pressed && action.is_none() {
+            if let Some(surface) = activation_focus.filter(|surface| keyboard.current_focus().as_ref() == Some(surface)) {
+                self.record_activation_input(InputKind::Keyboard, serial, &surface);
+            }
+        }
         // Modifier-only changes must repaint the stationary pointer's preview.
         // Read after keyboard.input so the preview and button release use
         // the same live seat state; do not intercept the modifier itself.
@@ -181,6 +169,7 @@ impl State {
         }
         debug!(?action, "keybinding");
         match action {
+            Action::ReloadConfig => self.request_config_reload(),
             Action::Quit => {
                 info!("quit requested");
                 self.loop_signal.stop();
@@ -226,6 +215,7 @@ impl State {
             Action::SnapAssistNext => self.next_snap_assist(),
             Action::SnapAssistAccept => self.accept_snap_assist(),
             Action::SnapAssistCancel => self.clear_snap_assist(),
+            Action::PlaceFloating(anchor) => self.place_focused_floating(anchor),
             Action::RestoreFloating => {
                 if self.can_toggle_desktop() {
                     if let Some(window) = self.focused_window() {
@@ -323,6 +313,17 @@ impl State {
             },
         );
         pointer.frame(self);
+        if button_state == ButtonState::Released {
+            // Finish the current drop before the next move in this dispatch.
+            self.poll_zone_profile();
+        }
+        if button_state == ButtonState::Pressed
+            && pointer.with_grab(|_, grab| grab.is::<smithay::input::pointer::ClickGrab<Self>>()).unwrap_or(false)
+        {
+            if let Some(surface) = pointer.current_focus() {
+                self.record_activation_input(InputKind::Pointer, serial, &surface);
+            }
+        }
     }
 
     fn on_pointer_axis<B: InputBackend>(&mut self, event: &B::PointerAxisEvent) {
@@ -354,20 +355,148 @@ impl State {
         let Some(touch) = self.seat.get_touch() else {
             return;
         };
+        if !self.touch_input.begin(TouchMotionEvent { slot, location, time }) {
+            return;
+        }
         let hit = self.hit_test(location);
         if let Some((target, _, _)) = &hit {
             self.focus_on_press(target);
         }
         let under = hit.map(|(_, surface, loc)| (surface, loc));
+        let serial = SERIAL_COUNTER.next_serial();
+        let activation_focus = if touch.is_grabbed() { None } else { under.as_ref().map(|(surface, _)| surface.clone()) };
         touch.down(
             self,
             under,
             &DownEvent {
                 slot,
                 location,
-                serial: SERIAL_COUNTER.next_serial(),
+                serial,
                 time,
             },
         );
+        if touch.has_grab(serial) {
+            if let Some(surface) = activation_focus {
+                self.remember_touch_origin(&surface);
+                self.record_activation_input(InputKind::Touch, serial, &surface);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod activation_tests {
+    use super::*;
+    use crate::test_support::{TestClient, TestServer};
+    use wayland_client::protocol::wl_surface::WlSurface;
+
+    fn token_for(server: &mut TestServer, client: &mut TestClient, serial: u32, surface: Option<&WlSurface>) -> String {
+        let manager = client.data.activation.as_ref().expect("activation manager");
+        let token = manager.get_activation_token(&client.queue.handle(), ());
+        token.set_serial(serial, client.data.seat.as_ref().expect("seat"));
+        if let Some(surface) = surface { token.set_surface(surface); }
+        token.commit();
+        server.roundtrip(client);
+        let value = client.data.activation_tokens.pop().expect("activation token");
+        token.destroy();
+        value
+    }
+
+    #[test]
+    fn delivered_keyboard_press_authorizes_cross_client_launch_once_without_optional_surface() {
+        let mut server = TestServer::new();
+        let mut launcher = server.connect();
+        let source = server.window(&mut launcher, 300, 200);
+        let mut app = server.connect();
+        let target = server.window(&mut app, 300, 200);
+        server.state.activate_window(&source.window);
+        server.state.on_key(38u32.into(), KeyState::Pressed, 1);
+        server.roundtrip(&mut launcher);
+        let serial = launcher.data.keyboard_keys.last().expect("delivered key press").0;
+        let token = token_for(&mut server, &mut launcher, serial, None);
+
+        app.data.activation.as_ref().unwrap().activate(token.clone(), &target.surface);
+        server.roundtrip(&mut app);
+        assert_eq!(server.state.focused_window().as_ref(), Some(&target.window));
+        server.state.activate_window(&source.window);
+        app.data.activation.as_ref().unwrap().activate(token, &target.surface);
+        server.roundtrip(&mut app);
+        assert_eq!(server.state.focused_window().as_ref(), Some(&source.window));
+    }
+
+    #[test]
+    fn release_applies_a_ready_profile_before_the_next_drag_without_a_refresh() {
+        let mut server = TestServer::new();
+        let mut client = server.connect();
+        let window = server.window(&mut client, 300, 200);
+        let state = &mut server.state;
+        state.config.drag_snap_zones = true;
+        state.config.snap_zones = crate::config::parse_zone_profile(
+            "version = 1\n[snap_zones]\nbefore = [0, 0, 6000, 10000]",
+        ).unwrap();
+
+        let seat = state.seat.clone();
+        let geometry = state.space.element_geometry(&window.window).unwrap();
+        let location = (geometry.loc.x as f64 + 30.0, geometry.loc.y as f64 + 30.0).into();
+        let start = GrabStartData { focus: None, button: BTN_LEFT, location };
+        state.start_move(&seat, window.window.clone(), start.clone(), SERIAL_COUNTER.next_serial());
+        state.on_pointer_button(BTN_LEFT, ButtonState::Pressed, 1);
+        assert!(state.drag_snap.is_some());
+        state.zone_profile_monitor = Some(crate::zone_profile::Monitor::with_sample(
+            "version = 1\n[snap_zones]\nafter = [0, 0, 7000, 10000]",
+        ));
+        state.refresh();
+        assert!(state.config.snap_zones.contains_key("before"));
+
+        state.on_pointer_button(BTN_LEFT, ButtonState::Released, 2);
+        state.start_move(&seat, window.window, start, SERIAL_COUNTER.next_serial());
+
+        assert!(state.drag_snap.is_some());
+        assert!(state.config.snap_zones.contains_key("after"));
+    }
+
+    #[test]
+    fn delivered_pointer_press_is_accepted_but_another_issuer_cannot_reuse_its_serial() {
+        let mut server = TestServer::new();
+        let mut launcher = server.connect();
+        let source = server.window(&mut launcher, 300, 200);
+        let mut app = server.connect();
+        let target = server.window(&mut app, 300, 200);
+        server.state.activate_window(&source.window);
+        let geometry = server.state.space.element_geometry(&source.window).unwrap();
+        server.state.on_pointer_motion((geometry.loc.x as f64 + 30.0, geometry.loc.y as f64 + 30.0).into(), 1);
+        server.state.on_pointer_button(BTN_LEFT, ButtonState::Pressed, 1);
+        server.roundtrip(&mut launcher);
+        let serial = launcher.data.pointer_buttons.last().expect("delivered button").0;
+        let stolen = token_for(&mut server, &mut app, serial, Some(&target.surface));
+        app.data.activation.as_ref().unwrap().activate(stolen, &target.surface);
+        server.roundtrip(&mut app);
+        assert_eq!(server.state.focused_window().as_ref(), Some(&source.window));
+
+        let valid = token_for(&mut server, &mut launcher, serial, Some(&source.surface));
+        server.state.on_pointer_button(BTN_LEFT, ButtonState::Released, 2);
+        app.data.activation.as_ref().unwrap().activate(valid, &target.surface);
+        server.roundtrip(&mut app);
+        assert_eq!(server.state.focused_window().as_ref(), Some(&target.window));
+    }
+
+    #[test]
+    fn boundary_revocation_prevents_prelock_token_and_input_reuse() {
+        let mut server = TestServer::new();
+        let mut client = server.connect();
+        let target = server.window(&mut client, 300, 200);
+        let source = server.window(&mut client, 300, 200);
+        server.state.on_key(38u32.into(), KeyState::Pressed, 1);
+        server.roundtrip(&mut client);
+        let serial = client.data.keyboard_keys.last().expect("delivered key").0;
+        let token = token_for(&mut server, &mut client, serial, Some(&source.surface));
+        server.state.invalidate_activation_tokens();
+        client.data.activation.as_ref().unwrap().activate(token, &target.surface);
+        server.roundtrip(&mut client);
+        assert_eq!(server.state.focused_window().as_ref(), Some(&source.window));
+        let old_input = token_for(&mut server, &mut client, serial, None);
+        client.data.activation.as_ref().unwrap().activate(old_input, &target.surface);
+        server.roundtrip(&mut client);
+        assert_eq!(server.state.focused_window().as_ref(), Some(&source.window));
     }
 }

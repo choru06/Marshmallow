@@ -156,3 +156,15 @@ test("microphone test only accepts a live unmuted hardware source with exact ser
     for (const peak of [-1,101,1.5,"50",null]) assert.equal(logic.microphoneTestLevel({event:"level",peak}),null);
     assert.equal(logic.microphoneTestLevel({event:"end",peak:50}),null);
 });
+
+test('unknown and malformed volume never presents as silence', () => {
+    for (const value of [null, undefined, false, true, '', '0', '0.5', [], {}, NaN, Infinity, -Infinity, -0.1, Number.MAX_VALUE, 21474836.48])
+        assert.equal(logic.percent(node(1, {audio: {volume: value}})), -1, String(value));
+});
+
+test('real zero and amplified audio retain their values', () => {
+    for (const [volume, expected] of [[0,0],[0.456,46],[1,100],[1.5,150],[21474836.47,2147483647]])
+        assert.equal(logic.percent(node(1, {audio: {volume}})), expected);
+    assert.equal(logic.percent(node(1, {ready:false, audio:{volume:0.5}})), -1);
+    assert.equal(logic.percent(node(1, {audio:null})), -1);
+});

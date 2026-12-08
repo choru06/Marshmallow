@@ -151,6 +151,41 @@ QtObject {
         self.assertEqual(prop(self.monitor,"displays"),[])
         self.assertEqual(len(display_changes),3)
 
+    def test_app_summary_signals_only_change_with_their_own_content(self):
+        changes = dict(ids=0, counts=0, attention=0)
+        def changed(key):
+            changes[key] += 1
+        self.monitor.appIdsChanged.connect(lambda: changed("ids"))
+        self.monitor.appCountsChanged.connect(lambda: changed("counts"))
+        self.monitor.attentionIdsChanged.connect(lambda: changed("attention"))
+        self.accept({**SNAPSHOT, "sessionEpoch":1})
+        self.assertEqual(changes, dict(ids=1, counts=1, attention=0))
+        # Title, focus and unrelated capabilities are still observed by
+        # snapshot consumers, but must not republish running app badges.
+        self.accept({**SNAPSHOT, "sessionEpoch":1, "windows":[{**ROW,"title":"new title","active":False}]})
+        self.assertEqual(changes, dict(ids=1, counts=1, attention=0))
+        self.assertEqual(prop(self.monitor,"windows")[0]["title"],"new title")
+        self.assertEqual(prop(self.monitor,"activeAppId"),"")
+        second = {**ROW,"id":"0xdef","active":False}
+        self.accept({**SNAPSHOT, "sessionEpoch":1, "windows":[ROW, second]})
+        self.assertEqual(changes, dict(ids=1, counts=2, attention=0))
+        self.assertEqual(prop(self.monitor,"appCounts"),{"firefox":2})
+        self.accept({**SNAPSHOT, "sessionEpoch":1, "windows":[ROW,{**second,"urgent":True}]})
+        self.assertEqual(changes, dict(ids=1, counts=2, attention=1))
+        self.assertEqual(prop(self.monitor,"attentionIds"),["firefox"])
+        self.accept({**SNAPSHOT, "sessionEpoch":1, "windows":[ROW,{**second,"appId":"chat","urgent":True}]})
+        self.assertEqual(changes, dict(ids=2, counts=3, attention=2))
+        self.accept({"version":1,"backend":"hyprland","ok":False,"error":"disconnected","sessionEpoch":1})
+        self.assertEqual(changes, dict(ids=3, counts=4, attention=3))
+        self.assertEqual(prop(self.monitor,"appIds"),[])
+        self.assertEqual(prop(self.monitor,"appCounts"),{})
+        self.assertEqual(prop(self.monitor,"attentionIds"),[])
+        # An older connection cannot republish its retired app summary.
+        self.accept({**SNAPSHOT, "sessionEpoch":1})
+        self.assertEqual(changes, dict(ids=3, counts=4, attention=3))
+        self.accept({**SNAPSHOT, "sessionEpoch":2})
+        self.assertEqual(changes, dict(ids=4, counts=5, attention=3))
+
     def test_idle_protocol_availability_is_independent_and_revocable(self):
         self.accept({"version":1,"kind":"display","ok":False,"displays":[],"idleInhibitAvailable":True})
         self.assertTrue(prop(self.monitor,"idleInhibitAvailable"))
