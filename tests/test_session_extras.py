@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 import unittest
 from unittest.mock import patch
@@ -383,8 +384,14 @@ class PaletteIdentityTests(unittest.TestCase):
             with self.path.open('r+b') as stream:
                 stream.seek(-1, os.SEEK_END)
                 stream.write(b'x')
-            os.utime(self.path, ns=(before.st_atime_ns, before.st_mtime_ns))
-            return {'accent': '#123456'}
+            # Some filesystems report ctime at clock-tick granularity.
+            deadline = time.monotonic() + 1
+            while time.monotonic() < deadline:
+                os.utime(self.path, ns=(before.st_atime_ns, before.st_mtime_ns))
+                if self.path.stat().st_ctime_ns != before.st_ctime_ns:
+                    return {'accent': '#123456'}
+                time.sleep(0.001)
+            self.fail('the test filesystem did not report a changed ctime')
         with patch.object(extras, 'palette_from_pixels', side_effect=change):
             with self.assertRaises(ValueError):
                 extras.image_palette(self.path)
