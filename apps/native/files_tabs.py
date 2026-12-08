@@ -24,6 +24,7 @@ class BrowserTab:
     grid: bool = False
     error: str = ''
     category: str = 'all'
+    refresh_error: str = ''
     _cache_rows: list | None = field(default=None, init=False, repr=False, compare=False)
     _ordered_rows: dict = field(default_factory=dict, init=False, repr=False, compare=False)
     _name_keys: dict | None = field(default=None, init=False, repr=False, compare=False)
@@ -80,6 +81,7 @@ class BrowserTab:
             self._ordered_rows.clear()
             self._name_keys = None
         self.error = ''
+        self.refresh_error = ''
         return previous != self.path
 
 
@@ -120,8 +122,21 @@ class BrowserTabs:
         self.index = target
         return True
 
-    def reopen(self, snapshot):
+    @property
+    def reopen_path(self):
         if not self.closed_paths or len(self.tabs) >= MAX_TABS:
+            return ''
+        return self.closed_paths[-1]
+
+    def discard_closed(self):
+        if not self.closed_paths:
+            return False
+        self.closed_paths.pop()
+        return True
+
+    def reopen(self, snapshot):
+        path = self.reopen_path
+        if not path or snapshot['path'] != path:
             return False
         self.tabs.append(BrowserTab(snapshot=snapshot))
         self.index = len(self.tabs) - 1
