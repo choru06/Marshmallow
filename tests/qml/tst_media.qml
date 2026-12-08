@@ -131,6 +131,7 @@ Item {
             artwork.active = false;
             card.media = media;
             card.width = 360;
+            progress.width = 320;
             mouseMove(root, 700, 780);
             wait(20);
         }
@@ -1017,6 +1018,41 @@ Item {
             first.canSeek = false;
             keyClick(Qt.Key_End);
             compare(first.position, 0, "a player that cannot seek ignores End");
+        }
+        function test_remaining_media_time_tracks_preview_and_reflows() {
+            first.length = 3725;
+            first.position = 300;
+            const remaining = findChild(progress, "mediaRemainingLabel");
+            const narrow = findChild(progress, "mediaRemainingNarrowLabel");
+            const slider = findChild(progress, "mediaSeekSlider");
+            tryCompare(remaining, "text", "남은 0:57:05");
+            verify(remaining.visible);
+            verify(slider.Accessible.description.includes("57분 5초 남음"));
+            verify(findChild(card, "mediaRemainingLabel").visible);
+            tryVerify(() => remaining.visible && !narrow.visible);
+            progress.width = 140;
+            tryVerify(() => !remaining.visible && narrow.visible);
+            compare(narrow.text, "남은 0:57:05");
+            progress.width = 320;
+            tryVerify(() => remaining.visible && !narrow.visible);
+            const writes = first.positionWrites;
+            progress.beginEdit();
+            progress.draftPosition = 3724.8;
+            compare(remaining.text, "남은 0:00:01");
+            compare(first.positionWrites, writes, "preview must not seek");
+            progress.cancelEdit();
+            compare(remaining.text, "남은 0:57:05");
+            progress.finishEdit();
+            compare(first.positionWrites, writes, "cancelled preview must not seek");
+            first.position = 3725;
+            tryCompare(remaining, "text", "남은 0:00:00");
+            first.lengthSupported = false;
+            tryVerify(() => !remaining.visible && !narrow.visible);
+            verify(!slider.Accessible.description.includes("남음"));
+            first.lengthSupported = true;
+            first.position = 80;
+            first.length = 185;
+            tryCompare(remaining, "text", "남은 01:45");
         }
         function test_hour_long_and_unknown_length_times() {
             first.length = 3725;
