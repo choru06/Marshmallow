@@ -953,6 +953,7 @@ ColumnLayout {
     // Focus result row `index`; past the last row, the first app (or without apps,
     // the first setting or recovery button); before the first, the search field.
     function focusResult(index) {
+        cancelGridFocus();
         const rows = resultRows();
         if (index < 0) search.forceActiveFocus(Qt.TabFocusReason);
         else if (index < rows.length) rows[index].forceActiveFocus(Qt.TabFocusReason);
@@ -961,6 +962,7 @@ ColumnLayout {
         else if (noResults) clearSearchButton.forceActiveFocus(Qt.TabFocusReason);
     }
     function focusSettingRow(index) {
+        cancelGridFocus();
         if (index >= 0) {
             const row = settingRepeater.itemAt(Math.min(index, settingRepeater.count - 1));
             if (row) row.forceActiveFocus(Qt.TabFocusReason);
@@ -968,6 +970,7 @@ ColumnLayout {
         else focusResult(resultRows().length - 1);
     }
     function replaceSearch(text) {
+        cancelGridFocus();
         search.text = text;
         search.cursorPosition = search.length;
         search.forceActiveFocus(Qt.OtherFocusReason);
@@ -998,15 +1001,57 @@ ColumnLayout {
         setSearchScope("", "");
         return true;
     }
+    // Keyboard focus is an input transaction, not a delayed animation.
+    // A recycled GridView index may refer to a different app after searching.
+    // Only an unmodified request from the same live focus owner may retry.
+    function cancelGridFocus() {
+        if (!gridFocusRetry) return;
+        gridFocusRetry.stop();
+        gridFocusRetry.request = null;
+    }
     function focusEntry(index) {
-        if (grid.count === 0) return;
+        cancelGridFocus();
+        if (!Number.isInteger(index) || !visible || !enabled || !grid.visible
+                || stateModel.page !== "apps" || appMenu.visible || grid.count === 0) return false;
         const next = Math.min(grid.count - 1, Math.max(0, index));
+        const entry = entries[next];
+        if (!entry || !entry.id) return false;
+        const origin = Window.window ? Window.window.activeFocusItem : null;
         grid.currentIndex = next;
         grid.positionViewAtIndex(next, GridView.Contain);
-        Qt.callLater(() => {
-            const item = grid.itemAtIndex(next);
-            if (item) item.focusButton();
-        });
+        const item = grid.itemAtIndex(next);
+        if (item && item.modelData && item.modelData.id === entry.id) {
+            item.focusButton();
+            return true;
+        }
+        // Delegate creation may be deferred until polish. A single owned
+        // retry never steals focus after a search, menu or another navigation.
+        if (origin) {
+            gridFocusRetry.request = {index:next, id:entry.id, origin:origin, model:entries};
+            gridFocusRetry.start();
+        }
+        return true;
+    }
+    function finishGridFocus(request) {
+        if (!request || !visible || !enabled || !grid.visible || !Window.window
+                || stateModel.page !== "apps" || appMenu.visible || !request.origin
+                || request.origin !== Window.window.activeFocusItem
+                || request.model !== entries || grid.currentIndex !== request.index
+                || !entries[request.index] || entries[request.index].id !== request.id) return false;
+        const item = grid.itemAtIndex(request.index);
+        if (!item || !item.modelData || item.modelData.id !== request.id) return false;
+        item.focusButton();
+        return true;
+    }
+    Timer {
+        id: gridFocusRetry
+        interval: 0
+        property var request: null
+        onTriggered: {
+            const pending = request;
+            request = null;
+            library.finishGridFocus(pending);
+        }
     }
     spacing: 16
 
@@ -2065,9 +2110,11 @@ ColumnLayout {
             cellHeight: 136
             model: library.entries
             onModelChanged: {
+                library.cancelGridFocus();
                 currentIndex = count > 0 ? 0 : -1;
                 positionViewAtBeginning();
             }
+            onVisibleChanged: if (!visible) library.cancelGridFocus()
             ScrollBar.vertical: ScrollBar {
                 parent: gridFrame
                 x: gridFrame.width + 8
@@ -2131,8 +2178,12 @@ ColumnLayout {
                     focusPolicy: Qt.StrongFocus
                     activeFocusOnTab: cell.GridView.isCurrentItem
                     Accessible.name: cell.modelData ? cell.modelData.name : ""
-                    Keys.onLeftPressed: library.focusEntry(cell.index - 1)
-                    Keys.onRightPressed: library.focusEntry(cell.index + 1)
+                    onActiveFocusChanged: if (activeFocus) {
+                        library.cancelGridFocus();
+                        grid.currentIndex = cell.index;
+                    }
+                    Keys.onLeftPressed: library.focusEntry(cell.index + (grid.effectiveLayoutDirection === Qt.RightToLeft ? 1 : -1))
+                    Keys.onRightPressed: library.focusEntry(cell.index + (grid.effectiveLayoutDirection === Qt.RightToLeft ? -1 : 1))
                     Keys.onUpPressed: {
                         if (cell.index < grid.columns) library.focusResult(library.resultRows().length - 1);
                         else library.focusEntry(cell.index - grid.columns);
