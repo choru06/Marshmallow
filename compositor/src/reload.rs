@@ -292,6 +292,9 @@ mod tests {
         let file = ConfigFile::new("drag_snap = false\n[keyboard]\nlayout = 'us'\n\
             repeat_rate = 37\nrepeat_delay = 450");
         let mut server = TestServer::new();
+        // Start from a different keymap even when the system default is already US.
+        let initial = config::parse("[keyboard]\nlayout = 'de'").unwrap();
+        server.state.apply_config(initial).expect("install the initial German keymap");
         let mut client = server.connect();
         let window = server.window(&mut client, 120, 80);
         assert_eq!(client.data.keyboard_focus.as_ref(), Some(&window.surface));
