@@ -17,6 +17,7 @@ use smithay::{
     desktop::utils::send_frames_surface_tree,
     input::pointer::{CursorImageStatus, CursorImageSurfaceData},
     reexports::{
+        calloop::LoopHandle,
         pixman::Image, wayland_protocols::wp::presentation_time::server::wp_presentation_feedback,
         wayland_server::protocol::wl_surface::WlSurface,
     },
@@ -44,11 +45,10 @@ impl Backend {
     }
 
     /// Asks the backend to call [`State::render_frame`] soon.
-    pub fn schedule_redraw(&mut self) {
+    pub fn schedule_redraw(&mut self, handle: &LoopHandle<'static, State>) {
         match self {
             Self::Winit(backend) => backend.schedule_redraw(),
-            // The headless frame timer polls `State::needs_redraw`.
-            Self::Headless(_) => {}
+            Self::Headless(backend) => backend.schedule_redraw(handle),
         }
     }
 

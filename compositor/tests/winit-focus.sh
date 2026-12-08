@@ -57,3 +57,19 @@ xdotool windowfocus --sync "$window" key a
 await grep -Eq 'sym:[[:blank:]]+[aA][[:blank:]]' "$work/wev.log"
 grep -q 'key: 50; state: 0' "$work/wev.log"
 grep -Eq 'sym:[[:blank:]]+a[[:blank:]]' "$work/wev.log"
+
+# Keep the physical button pressed while the host window loses focus.
+# The nested client must see the synthesized release before X sends mouseup.
+xdotool mousemove --window "$window" 640 400
+await grep -q 'wl_pointer.*enter:' "$work/wev.log"
+xdotool mousedown 1
+await grep -Fq 'button: 272 (left), state: 1' "$work/wev.log"
+xdotool windowfocus --sync "$other"
+await grep -Fq 'button: 272 (left), state: 0' "$work/wev.log"
+
+xdotool mouseup 1
+xdotool windowfocus --sync "$window" click 1
+two_left_button_releases() {
+    [[ $(grep -Fc 'button: 272 (left), state: 0' "$work/wev.log") == 2 ]]
+}
+await two_left_button_releases
