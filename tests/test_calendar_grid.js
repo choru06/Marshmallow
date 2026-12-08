@@ -32,3 +32,21 @@ test("local date conversion never silently returns a different civil day",()=>{
     }
     assert.equal(G.localDate({year:2023,month:2,day:29}),null);
 });
+
+test("Pacific/Apia skipped 2011-12-30 stays a unique disabled civil cell", () => {
+    const {execFileSync} = require("node:child_process");
+    const loader = require.resolve("./qml_js_loader");
+    const source = `
+        const assert = require("node:assert/strict");
+        const load = require(${JSON.stringify(loader)});
+        const G = load("CalendarGrid.js");
+        const C = load("CivilDate.js");
+        const grid = G.monthGrid(2011,12,1);
+        const i = G.selectionIndex(grid,{year:2011,month:12,day:30});
+        assert.ok(i>=0);
+        assert.equal(G.localDate(grid.cells[i]),null);
+        assert.equal(C.formatIso(C.fromLocalDate(G.localDate(grid.cells[i-1]))),"2011-12-29");
+        assert.equal(C.formatIso(C.fromLocalDate(G.localDate(grid.cells[i+1]))),"2011-12-31");
+    `;
+    execFileSync(process.execPath, ["-e", source], {env:{...process.env,TZ:"Pacific/Apia"}, stdio:"pipe"});
+});
