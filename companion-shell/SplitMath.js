@@ -9,8 +9,14 @@ var MAX_PEOPLE = 999;
 var RATE_SCALE = 10000;          // 1% = 100, so rates keep two decimals.
 var UNITS = [1, 100, 1000];
 
-function trimmed(text) {
-    return String(text === undefined || text === null ? "" : text).replace(/\s+/g, "");
+function trimmed(text, suffix) {
+    if (text === undefined || text === null) return "";
+    if (typeof text !== "string" && typeof text !== "number") return "invalid";
+    // Only normalize width variants of the numeric alphabet, not arbitrary
+    // compatibility characters. Never concatenate separate numeric tokens.
+    var value = String(text).replace(/[\uFF10-\uFF19\uFF0C\uFF0E\uFF05\uFF0D]/g,
+        function (c) { return String.fromCharCode(c.charCodeAt(0) - 0xFEE0); }).trim();
+    return value.replace(suffix, "").trim();
 }
 
 // Exact floor(a / b) for non-negative safe integers.
@@ -43,7 +49,7 @@ function formatWon(value) {
 
 // Accepts "12500", "12,500" and "12,500원". Commas must group thousands.
 function parseWon(text) {
-    var s = trimmed(text).replace(/원$/, "");
+    var s = trimmed(text, /원$/);
     if (s === "") return {ok: false, error: "empty"};
     if (/^[-−]/.test(s)) return {ok: false, error: "negative"};
     if (!/^(\d+|\d{1,3}(,\d{3})+)$/.test(s)) return {ok: false, error: "invalid"};
@@ -53,7 +59,7 @@ function parseWon(text) {
 }
 
 function parsePeople(text) {
-    var s = trimmed(text).replace(/명$/, "");
+    var s = trimmed(text, /명$/);
     if (s === "") return {ok: false, error: "empty"};
     if (/^[-−]/.test(s)) return {ok: false, error: "negative"};
     if (!/^\d+$/.test(s)) return {ok: false, error: "invalid"};
@@ -65,7 +71,7 @@ function parsePeople(text) {
 
 // Percent with up to two decimals, returned in hundredths of a percent.
 function parseRate(text) {
-    var s = trimmed(text).replace(/%$/, "");
+    var s = trimmed(text, /%$/);
     if (s === "") return {ok: false, error: "empty"};
     if (/^[-−]/.test(s)) return {ok: false, error: "negative"};
     var match = /^(\d+)(?:\.(\d{0,2}))?$/.exec(s);

@@ -30,8 +30,15 @@ def bounded_read(fd, name, limit):
     try:
         if not stat.S_ISREG(os.fstat(child).st_mode):
             raise ValueError("not a regular proc file")
-        # The rollup fits one bounded read. Never traverse smaps mappings.
-        raw = os.read(child, limit + 1)
+        # A short read is not EOF. Consume at most the existing limit plus
+        # one byte, so a valid prefix cannot hide duplicate or excess data.
+        # Never traverse smaps mappings.
+        raw = bytearray()
+        while len(raw) <= limit:
+            chunk = os.read(child, limit + 1 - len(raw))
+            if not chunk:
+                break
+            raw.extend(chunk)
         if len(raw) > limit:
             raise ValueError("oversized proc file")
         # Process names in stat/status may contain arbitrary bytes. Only
