@@ -170,22 +170,48 @@ def sanitize_profile(raw):
     }
 
 
+def _unique_json_object(pairs):
+    value = {}
+    for key, item in pairs:
+        if key in value:
+            raise ValueError('duplicate JSON key')
+        value[key] = item
+    return value
+
+
+def _invalid_json_constant(value):
+    raise ValueError('nonstandard JSON constant')
+
+
+def _parse_json(raw):
+    return json.loads(raw, object_pairs_hook=_unique_json_object, parse_constant=_invalid_json_constant)
+
+
 def load_profiles():
     path = config_path()
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        pinned = os.open(path, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC)
     except FileNotFoundError:
         return []
     except OSError as error:
         raise RemoteError("profile-read-failed", "프로필 파일을 읽지 못했습니다. 기존 파일을 확인하세요.") from error
     try:
-        with os.fdopen(fd, "rb") as stream:
-            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
-                raise ValueError("not a regular profile file")
-            raw = stream.read(MAX_PROFILE_BYTES + 1)
-        if len(raw) > MAX_PROFILE_BYTES:
-            raise ValueError("profile file too large")
-        data = json.loads(raw.decode("utf-8"))
+        try:
+            info = os.fstat(pinned)
+            if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_PROFILE_BYTES:
+                raise ValueError('invalid profile file')
+            stamp = _profile_stamp(info)
+            fd = os.open(f'/proc/self/fd/{pinned}', os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+            with os.fdopen(fd, 'rb') as stream:
+                if _profile_stamp(os.fstat(fd)) != stamp:
+                    raise ValueError('profile file changed')
+                raw = stream.read(info.st_size + 1)
+                if (len(raw) != info.st_size or _profile_stamp(os.fstat(fd)) != stamp
+                        or _profile_stamp(path.lstat()) != stamp):
+                    raise ValueError('profile file changed')
+        finally:
+            os.close(pinned)
+        data = _parse_json(raw.decode("utf-8"))
         if (not isinstance(data, dict) or type(data.get("version", 1)) is not int
                 or data.get("version", 1) != 1 or not isinstance(data.get("profiles"), list)
                 or len(data["profiles"]) > MAX_PROFILES):
@@ -738,17 +764,21 @@ def restore_brightness(target, original, applied):
 
 def read_stdin_json():
     raw = os.environ.pop("MARSHMALLOW_RDP_PAYLOAD", "")
-    if not raw.strip() and not sys.stdin.isatty():
-        raw = sys.stdin.read()
-    if not raw.strip():
-        return {}
     try:
-        data = json.loads(raw)
-    except ValueError as exc:
+        if len(raw) > MAX_PROFILE_BYTES:
+            raise ValueError('oversized request')
+        if not raw.strip() and not sys.stdin.isatty():
+            raw = sys.stdin.read(MAX_PROFILE_BYTES + 1)
+        if len(raw) > MAX_PROFILE_BYTES or len(raw.encode('utf-8')) > MAX_PROFILE_BYTES:
+            raise ValueError('oversized request')
+        if not raw.strip():
+            return {}
+        data = _parse_json(raw)
+        if not isinstance(data, dict):
+            raise ValueError('invalid request object')
+        return data
+    except (ValueError, RecursionError) as exc:
         raise RemoteError("invalid-json", "요청 형식이 올바르지 않습니다.") from exc
-    if not isinstance(data, dict):
-        raise RemoteError("invalid-json", "요청 형식이 올바르지 않습니다.")
-    return data
 
 
 def cmd_save_profile():

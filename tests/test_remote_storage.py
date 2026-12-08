@@ -209,5 +209,72 @@ class TransactionTests(unittest.TestCase):
         self.assertEqual(next(self.path.parent.glob('.marshmallow-remote-*.tmp')).read_bytes(), b'foreign')
 
 
+class ReadBoundaryTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = Path(folder.name) / 'profiles.json'
+        config = patch.object(remote, 'config_path', return_value=self.path)
+        config.start()
+        self.addCleanup(config.stop)
+        self.row = remote.sanitize_profile({'server': 'original.local'})
+        remote.write_profiles([self.row])
+
+    def test_special_file_rejected_before_read_open(self):
+        self.path.unlink()
+        os.mkfifo(self.path)
+        real_open = os.open
+        def opened(path, flags, *args, **kwargs):
+            if path == self.path and not flags & os.O_PATH:
+                self.fail('special file was opened for reading')
+            return real_open(path, flags, *args, **kwargs)
+        with patch.object(os, 'open', side_effect=opened), self.assertRaises(remote.RemoteError):
+            remote.load_profiles()
+
+    def test_path_replacement_during_read_is_not_a_valid_catalog(self):
+        real_open = os.open
+        original = self.path.read_bytes()
+        replacement = self.path.with_name('replacement.json')
+        replacement.write_text('{"profiles":[]}')
+        def opened(path, flags, *args, **kwargs):
+            fd = real_open(path, flags, *args, **kwargs)
+            if isinstance(path, str) and path.startswith('/proc/self/fd/'):
+                replacement.replace(self.path)
+            return fd
+        with patch.object(os, 'open', side_effect=opened), self.assertRaises(remote.RemoteError):
+            remote.load_profiles()
+        self.assertNotEqual(self.path.read_bytes(), original)
+        self.assertEqual(remote.load_profiles(), [])
+
+    def test_ambiguous_catalog_cannot_trigger_profile_or_keyring_changes(self):
+        for raw in (b'{"profiles":[],"profiles":[]}', b'{"profiles":[{"server":"one","server":"two"}]}',
+                    b'{"profiles":[{"server":"one","dpiScale":NaN}]}'):
+            with self.subTest(raw=raw):
+                self.path.write_bytes(raw)
+                with patch.object(remote, 'read_stdin_json', return_value={'profile': {'server': 'new.local'}}), \
+                     patch.object(remote, 'secret_store') as store, \
+                     patch.object(remote, 'cmd_probe') as probe:
+                    with self.assertRaises(remote.RemoteError):
+                        remote.cmd_save_profile()
+                    store.assert_not_called()
+                    probe.assert_not_called()
+                self.assertEqual(self.path.read_bytes(), raw)
+
+    def test_stdin_is_bounded_and_ambiguous_or_recursive_requests_refused(self):
+        import io
+        import sys
+        for raw in ('{"server":"one","server":"two"}', '{"dpiScale":Infinity}',
+                    '[' * 3000 + ']' * 3000, '"' + 'x' * remote.MAX_PROFILE_BYTES + '"',
+                    '{"name":"' + '한' * (remote.MAX_PROFILE_BYTES // 3) + '"}'):
+            with self.subTest(length=len(raw)), patch.dict(os.environ, {'MARSHMALLOW_RDP_PAYLOAD': ''}), \
+                 patch.object(sys, 'stdin', io.StringIO(raw)):
+                with self.assertRaises(remote.RemoteError) as refused:
+                    remote.read_stdin_json()
+                self.assertEqual(refused.exception.code, 'invalid-json')
+        with patch.dict(os.environ, {'MARSHMALLOW_RDP_PAYLOAD': ''}), \
+             patch.object(sys, 'stdin', io.StringIO('{"profile":{"server":"pc.local"}}')):
+            self.assertEqual(remote.read_stdin_json(), {'profile': {'server': 'pc.local'}})
+
+
 if __name__ == '__main__':
     unittest.main()
