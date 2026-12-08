@@ -38,25 +38,14 @@ impl Spectrum {
     }
 
     fn process(&mut self, pcm: &[u8; FRAME * 2]) -> [f32; BANDS] {
-        let mut samples = [0.0; FRAME];
-        for (i, sample) in samples.iter_mut().enumerate() {
-            *sample = i16::from_le_bytes([pcm[2 * i], pcm[2 * i + 1]]) as f32
-                / 32768.0 * self.window[i];
-        }
-        let mut levels = [0.0_f32; BANDS];
-        for (band, level) in levels.iter_mut().enumerate() {
-            for &coefficient in &self.coefficients[band] {
-                let (mut previous, mut previous2) = (0.0_f32, 0.0_f32);
-                for &sample in &samples {
-                    let current = sample + coefficient * previous - previous2;
-                    previous2 = previous;
-                    previous = current;
-                }
-                let power = (previous * previous + previous2 * previous2
-                    - coefficient * previous * previous2).max(0.0);
-                *level = level.max(power.sqrt() * (4.0 / FRAME as f32));
-            }
-        }
+        // Digital silence has exactly zero power at every probe. Keep peak
+        // and bar decay identical to an ordinary frame, including the first
+        // silent frame after loud playback.
+        let levels = if pcm.iter().all(|&byte| byte == 0) {
+            [0.0; BANDS]
+        } else {
+            self.levels(pcm)
+        };
         let loudest = levels.iter().copied().fold(0.0_f32, f32::max);
         // A noise floor prevents silence and very low capture noise from being
         // amplified. The reference rises immediately and decays over seconds.
@@ -67,6 +56,61 @@ impl Spectrum {
             *bar = (*bar + smoothing * (target - *bar)).clamp(0.0, 1.0);
         }
         self.bars
+    }
+
+    fn levels(&self, pcm: &[u8; FRAME * 2]) -> [f32; BANDS] {
+        let mut samples = [0.0; FRAME];
+        for (i, sample) in samples.iter_mut().enumerate() {
+            *sample = i16::from_le_bytes([pcm[2 * i], pcm[2 * i + 1]]) as f32
+                / 32768.0 * self.window[i];
+        }
+        let mut levels = [0.0_f32; BANDS];
+        // Independent Goertzel recurrences for each probe share the same
+        // input. Place the independent lanes inside the sample loop so an
+        // optimized compiler can vectorize without reassociating any sum.
+        for (band, level) in levels.iter_mut().enumerate() {
+            let coefficients = &self.coefficients[band];
+            let mut previous = [0.0_f32; PROBES];
+            let mut previous2 = [0.0_f32; PROBES];
+            for &sample in &samples {
+                for probe in 0..PROBES {
+                    let current = sample + coefficients[probe] * previous[probe] - previous2[probe];
+                    previous2[probe] = previous[probe];
+                    previous[probe] = current;
+                }
+            }
+            for probe in 0..PROBES {
+                let power = (previous[probe] * previous[probe] + previous2[probe] * previous2[probe]
+                    - coefficients[probe] * previous[probe] * previous2[probe]).max(0.0);
+                *level = level.max(power.sqrt() * (4.0 / FRAME as f32));
+            }
+        }
+        levels
+    }
+}
+
+// Compare the actual three-decimal wire representation rather than using
+// another rounding rule. The shell already ignores identical frames and has
+// no frame-count/heartbeat contract. Preserve the first and every changed
+// record; a new worker starts with an empty publication history.
+struct Frames {
+    last: Vec<u8>,
+    next: Vec<u8>,
+}
+
+impl Frames {
+    fn new() -> Self { Self { last: Vec::with_capacity(64), next: Vec::with_capacity(64) } }
+
+    fn publish(&mut self, output: &mut impl Write, bars: [f32; BANDS]) -> io::Result<()> {
+        self.next.clear();
+        writeln!(self.next, "{{\"bars\":[{:.3},{:.3},{:.3},{:.3},{:.3},{:.3}]}}",
+            bars[0], bars[1], bars[2], bars[3], bars[4], bars[5])?;
+        if self.next != self.last {
+            output.write_all(&self.next)?;
+            output.flush()?;
+            std::mem::swap(&mut self.last, &mut self.next);
+        }
+        Ok(())
     }
 }
 
@@ -131,6 +175,7 @@ pub fn run() -> io::Result<()> {
     let stdout = io::stdout();
     let mut output = stdout.lock();
     let mut spectrum = Spectrum::new();
+    let mut frames = Frames::new();
     let mut frame = [0_u8; FRAME * 2];
     loop {
         match input.read_exact(&mut frame) {
@@ -139,9 +184,7 @@ pub fn run() -> io::Result<()> {
             Err(error) => return Err(error),
         }
         let bars = spectrum.process(&frame);
-        // Formatting writes directly to the locked stdout without a heap buffer.
-        match writeln!(output, "{{\"bars\":[{:.3},{:.3},{:.3},{:.3},{:.3},{:.3}]}}",
-            bars[0], bars[1], bars[2], bars[3], bars[4], bars[5]).and_then(|()| output.flush()) {
+        match frames.publish(&mut output, bars) {
             Err(error) if error.kind() == io::ErrorKind::BrokenPipe => return Ok(()),
             result => result?,
         }
@@ -228,6 +271,140 @@ mod tests {
         frame
     }
 
+
+    fn baseline_process(analyzer: &mut Spectrum, pcm: &[u8; FRAME * 2]) -> [f32; BANDS] {
+        let mut samples = [0.0; FRAME];
+        for (i, sample) in samples.iter_mut().enumerate() {
+            *sample = i16::from_le_bytes([pcm[2 * i], pcm[2 * i + 1]]) as f32
+                / 32768.0 * analyzer.window[i];
+        }
+        let mut levels = [0.0_f32; BANDS];
+        for (band, level) in levels.iter_mut().enumerate() {
+            for &coefficient in &analyzer.coefficients[band] {
+                let (mut previous, mut previous2) = (0.0_f32, 0.0_f32);
+                for &sample in &samples {
+                    let current = sample + coefficient * previous - previous2;
+                    previous2 = previous;
+                    previous = current;
+                }
+                let power = (previous * previous + previous2 * previous2
+                    - coefficient * previous * previous2).max(0.0);
+                *level = level.max(power.sqrt() * (4.0 / FRAME as f32));
+            }
+        }
+        let loudest = levels.iter().copied().fold(0.0_f32, f32::max);
+        // A noise floor prevents silence and very low capture noise from being
+        // amplified. The reference rises immediately and decays over seconds.
+        analyzer.peak = loudest.max(analyzer.peak * 0.995).max(0.001);
+        for (bar, level) in analyzer.bars.iter_mut().zip(levels) {
+            let target = ((level - 0.001).max(0.0) / analyzer.peak).sqrt().clamp(0.0, 1.0);
+            let smoothing = if target > *bar { 0.65 } else { 0.20 };
+            *bar = (*bar + smoothing * (target - *bar)).clamp(0.0, 1.0);
+        }
+        analyzer.bars
+    }
+
+    fn varied_frames() -> Vec<[u8; FRAME * 2]> {
+        let mut frames = vec![[0; FRAME * 2]; 4];
+        for frequency in [45.0, 90.0, 180.0, 450.0, 710.0, 2600.0, 7000.0, 8500.0] {
+            for amplitude in [0.0001, 0.01, 0.5, 0.95] {
+                frames.push(tone(frequency, amplitude));
+            }
+        }
+        let mut seed = 271828u32;
+        for _ in 0..32 {
+            let mut frame = [0; FRAME * 2];
+            for sample in frame.chunks_exact_mut(2) {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                sample.copy_from_slice(&((seed >> 16) as i16).to_le_bytes());
+            }
+            frames.push(frame);
+        }
+        // Exact silence, tiny nonzero PCM, and full-scale extrema.
+        frames.extend(vec![[0; FRAME * 2]; 80]);
+        let mut tiny = [0; FRAME * 2]; tiny[FRAME] = 1; frames.push(tiny);
+        frames.push([255; FRAME * 2]);
+        frames
+    }
+
+    #[test]
+    fn spectrum_exactly_preserves_baseline_and_silent_decay() {
+        let mut before = Spectrum::new();
+        let mut after = Spectrum::new();
+        for (i, pcm) in varied_frames().iter().enumerate() {
+            let a = baseline_process(&mut before, pcm);
+            let b = after.process(pcm);
+            assert_eq!(a.map(f32::to_bits), b.map(f32::to_bits), "frame {i}");
+            assert_eq!(before.peak.to_bits(), after.peak.to_bits(), "frame {i}");
+        }
+    }
+
+    #[test]
+    fn wire_suppresses_only_identical_quantized_frames() {
+        #[derive(Default)]
+        struct Output { bytes: Vec<u8>, writes: usize, flushes: usize }
+        impl Write for Output {
+            fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+                self.writes += 1; self.bytes.extend_from_slice(b); Ok(b.len())
+            }
+            fn flush(&mut self) -> io::Result<()> { self.flushes += 1; Ok(()) }
+        }
+        let mut output = Output::default();
+        let mut frames = Frames::new();
+        let mut expected = Vec::new();
+        let mut last = Vec::new();
+        let mut count = 0;
+        let mut analyzer = Spectrum::new();
+        let mut inputs = varied_frames();
+        inputs.extend(vec![[0; FRAME * 2]; 240]);
+        for pcm in &inputs {
+            let bars = analyzer.process(pcm);
+            let baseline = format!("{{\"bars\":[{:.3},{:.3},{:.3},{:.3},{:.3},{:.3}]}}\n",
+                bars[0],bars[1],bars[2],bars[3],bars[4],bars[5]).into_bytes();
+            if baseline != last {
+                expected.extend_from_slice(&baseline); last = baseline; count += 1;
+            }
+            frames.publish(&mut output, bars).unwrap();
+        }
+        assert_eq!(output.bytes, expected);
+        assert_eq!(output.writes, count);
+        assert_eq!(output.flushes, count);
+        assert!(count < inputs.len());
+        let mut silence = Output::default();
+        let mut publisher = Frames::new();
+        for _ in 0..300 { publisher.publish(&mut silence, [0.0; BANDS]).unwrap(); }
+        assert_eq!((silence.writes,silence.flushes), (1,1));
+        assert_eq!(silence.bytes,b"{\"bars\":[0.000,0.000,0.000,0.000,0.000,0.000]}\n");
+    }
+
+    #[test]
+    #[ignore = "optimized comparative timing; explicitly run by standalone CI"]
+    fn compare_spectrum_cost() {
+        use std::{hint::black_box, time::Instant};
+        let silent = vec![[0; FRAME * 2]; 120];
+        let mixed = varied_frames();
+        let active: Vec<_> = mixed.iter().filter(|frame| frame.iter().any(|&b| b != 0)).copied().collect();
+        for (label, inputs) in [("silence", &silent), ("mixed", &mixed), ("active", &active)] {
+            let mut times = [Vec::new(),Vec::new()];
+            for round in 0..8 {
+                for index in if round%2==0 {[0,1]} else {[1,0]} {
+                    let mut analyzer=Spectrum::new();
+                    let start=Instant::now();
+                    for _ in 0..20 {
+                        for pcm in inputs {
+                            black_box(if index==0 {baseline_process(&mut analyzer,black_box(pcm))}
+                                else {analyzer.process(black_box(pcm))});
+                        }
+                    }
+                    if round>0 { times[index].push(start.elapsed().as_secs_f64()*1000.0); }
+                }
+            }
+            let mut sorted=times.clone();
+            for sample in &mut sorted { sample.sort_by(f64::total_cmp); }
+            println!("{label}: frames={}, baseline_ms={:?}, candidate_ms={:?}, median_ms={:.3}->{:.3}",
+                inputs.len()*20,times[0],times[1],sorted[0][3],sorted[1][3]);
+        }
+    }
     #[test]
     fn separates_low_and_high_tones() {
         for (frequency, expected) in [(180.0, 1), (2600.0, 4)] {
