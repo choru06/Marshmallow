@@ -23,6 +23,7 @@ Scope {
     property bool restoreSaveFailed: false
     property string failureReason: ""
     property int lease: 0
+    property var bridge: null
     // If even the compensating save fails, preserve the old service for this
     // session and offer an explicit retry instead of pretending the disk agrees.
     property int runtimeOverride: -1
@@ -106,7 +107,8 @@ Scope {
         if (toShell ? !serviceReady : serviceLoaded) return;
         serviceWait.stop();
         phase = restoring ? "restoringService" : "applying";
-        if (!bridge.start(["python3", Quickshell.shellPath("bridge.py"), "notifier", toShell ? "shell" : "plasma"])) {
+        if (!bridge) bridge = bridgeComponent.createObject(state);
+        if (!bridge || !bridge.start(["python3", Quickshell.shellPath("bridge.py"), "notifier", toShell ? "shell" : "plasma"])) {
             if (restoring) finish(null, failureReason + " 이전 서비스를 복구하지 못했습니다. 다시 시도해 주세요.", true);
             else restore("알림 전환 작업을 시작하지 못했습니다.");
         }
@@ -157,10 +159,13 @@ Scope {
                 state.finish(null, state.failureReason + " 이전 서비스가 준비되지 않았습니다. 복구를 다시 시도해 주세요.", true);
         }
     }
-    BridgeProcess {
-        id: bridge
-        objectName: "notifierBridge"
-        onFinished: result => state.completed(result)
+    Component {
+        id: bridgeComponent
+        BridgeProcess {
+            id: bridgeTransport
+            objectName: "notifierBridge"
+            onFinished: result => state.completed(result)
+        }
     }
     Component.onDestruction: if (lease && deviceState) deviceState.forget(state)
 }

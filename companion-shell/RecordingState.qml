@@ -9,8 +9,9 @@ Scope {
     id: recording
     property bool allowed: false
     property string phase: "idle"
-    readonly property bool busy: phase !== "idle" || worker.running
-    readonly property bool stoppable: busy && phase !== "stopping" && !exitSeen && worker.running
+    property var worker: null
+    readonly property bool busy: phase !== "idle" || !!(worker && worker.running)
+    readonly property bool stoppable: busy && phase !== "stopping" && !exitSeen && !!(worker && worker.running)
     readonly property string statusLabel: phase === "recording" ? "녹화 중"
         : phase === "stopping" ? "녹화 종료 중" : busy ? "녹화 준비" : ""
     property string message: ""
@@ -29,6 +30,11 @@ Scope {
 
     function start() {
         if (!allowed || busy) return false;
+        if (!worker) worker = workerComponent.createObject(recording);
+        if (!worker) {
+            message = "녹화를 시작하지 못했습니다. 다시 시도하세요.";
+            return false;
+        }
         generation++;
         terminal=null;
         aborting=false;
@@ -110,7 +116,7 @@ Scope {
         }
     }
     function finish(ticket) {
-        if (ticket!==generation || worker.running || phase==="idle") return;
+        if (ticket!==generation || !worker || worker.running || phase==="idle") return;
         startup.stop(); preparation.stop(); shutdown.stop(); drain.stop();
         if (!aborting) {
             if (exitSeen && exitStatus===0 && exitCode===0 && terminal && terminal.phase==="saved") {
@@ -138,19 +144,22 @@ Scope {
         message="영상 경로를 복사했습니다.";
         return true;
     }
-    Process {
-        id: worker
-        objectName: "recordingWorker"
-        stdinEnabled: true
-        stdout: SplitParser { onRead: line => recording.accept(line) }
-        onExited: (code,status) => {
-            if (recording.phase==="idle") return;
-            recording.exitSeen=true;
-            recording.exitCode=code;
-            recording.exitStatus=status;
-            startup.stop(); preparation.stop(); shutdown.stop();
-            drain.ticket=recording.generation;
-            drain.restart();
+    Component {
+        id: workerComponent
+        Process {
+            id: workerTransport
+            objectName: "recordingWorker"
+            stdinEnabled: true
+            stdout: SplitParser { onRead: line => recording.accept(line) }
+            onExited: (code,status) => {
+                if (recording.phase==="idle") return;
+                recording.exitSeen=true;
+                recording.exitCode=code;
+                recording.exitStatus=status;
+                startup.stop(); preparation.stop(); shutdown.stop();
+                drain.ticket=recording.generation;
+                drain.restart();
+            }
         }
     }
     Timer {
@@ -185,5 +194,5 @@ Scope {
         onTriggered: recording.elapsed=Math.min(1800,Math.max(recording.elapsed,
             Math.floor((Date.now()-recording.startedAt)/1000)))
     }
-    Component.onDestruction: if (worker.running) worker.signal(15)
+    Component.onDestruction: if (worker && worker.running) worker.signal(15)
 }

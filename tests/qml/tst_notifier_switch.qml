@@ -57,7 +57,8 @@ Item {
         when: windowShown
         property var config: null
         property var controller: null
-        property var bridge: null
+        readonly property var bridge: controller ? controller.bridge : null
+        function commandCount() { return bridge ? bridge.commands.length : 0; }
         function init() {
             failOnWarning(/.?/);
             TestFileStore.reset();
@@ -72,8 +73,7 @@ Item {
             verify(config !== null);
             controller = createTemporaryObject(switchFactory, root);
             verify(controller !== null);
-            bridge = findChild(controller, "notifierBridge");
-            verify(bridge !== null);
+            compare(findChild(controller, "notifierBridge"), null);
         }
         function cleanup() {
             if (controller) controller.destroy();
@@ -95,11 +95,11 @@ Item {
         function finish(value) { bridge.complete(value); wait(0); }
         function test_failed_save_never_starts_a_native_handoff() {
             verify(controller.request(true));
-            compare(bridge.commands.length, 0);
+            compare(commandCount(), 0);
             compare(controller.shellEnabled, false);
             TestFileStore.failWrites = true;
             save();
-            compare(bridge.commands.length, 0);
+            compare(commandCount(), 0);
             compare(config.shellNotifications, false);
             compare(config.editingOptions.shellNotifications, false);
             compare(controller.shellEnabled, false);
@@ -111,7 +111,7 @@ Item {
             config.settingsWritable = false;
             verify(!controller.request(true));
             compare(TestFileStore.writes.length, 0);
-            compare(bridge.commands.length, 0);
+            compare(commandCount(), 0);
             config.settingsWritable = true;
             devices.mutationBusy = true;
             verify(!controller.request(true));
@@ -119,18 +119,19 @@ Item {
             devices.mutationBusy = false;
             controller.preparing = true;
             verify(!controller.request(true));
-            compare(bridge.commands.length, 0);
+            compare(commandCount(), 0);
         }
         function test_success_waits_for_saved_snapshot_and_loader_readiness() {
             devices.waitForModule = true;
             verify(controller.request(true));
             compare(config.shellNotifications, false);
-            compare(bridge.commands.length, 0);
+            compare(commandCount(), 0);
             save();
             compare(config.shellNotifications, true);
-            compare(bridge.commands.length, 0, "a saved preference is not a ready native service");
+            compare(commandCount(), 0, "a saved preference is not a ready native service");
+            compare(bridge, null);
             devices.waitForModule = false;
-            tryCompare(bridge, "running", true);
+            tryVerify(() => bridge !== null && bridge.running);
             compare(bridge.commands[0][3], "shell");
             verify(!controller.request(false), "a second output cannot interleave another handoff");
             finish(result("shell"));
@@ -145,9 +146,9 @@ Item {
             verify(controller.request(false));
             save();
             compare(config.shellNotifications, false);
-            compare(bridge.commands.length, 0);
+            compare(commandCount(), 0);
             devices.retainedShell = false;
-            tryCompare(bridge, "running", true);
+            tryVerify(() => bridge !== null && bridge.running);
             compare(bridge.commands[0][3], "plasma");
             finish(result("plasma"));
             compare(controller.shellEnabled, false);
@@ -160,10 +161,10 @@ Item {
             finish({ok: false, message: "전환 실패"});
             compare(controller.shellEnabled, true, "the old shell service is re-enabled while restoring");
             compare(config.shellNotifications, false, "the saved value still awaits its compensating write");
-            compare(bridge.commands.length, 1);
+            compare(commandCount(), 1);
             save();
             compare(config.shellNotifications, true);
-            compare(bridge.commands.length, 2);
+            compare(commandCount(), 2);
             compare(bridge.commands[1][3], "shell");
             finish(result("shell"));
             compare(controller.busy, false);
@@ -235,7 +236,7 @@ Item {
             finish({ok: false});
             save();
             compare(config.memo, "알림을 바꿀 때도 보관");
-            compare(bridge.commands.length, 1, "an older unrelated save cannot prematurely begin compensation");
+            compare(commandCount(), 1, "an older unrelated save cannot prematurely begin compensation");
             save();
             compare(bridge.commands[1][3], "plasma");
             finish(result("plasma"));
@@ -248,9 +249,9 @@ Item {
             verify(controller.request(true));
             save();
             compare(controller.phase, "restoring");
-            compare(bridge.commands.length, 0);
+            compare(commandCount(), 0);
             save();
-            compare(bridge.commands.length, 1);
+            compare(commandCount(), 1);
             compare(bridge.commands[0][3], "plasma");
             finish(result("plasma"));
             compare(config.shellNotifications, false);

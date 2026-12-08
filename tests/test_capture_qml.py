@@ -98,11 +98,14 @@ QtObject {
         self.state = self.create("CaptureState.qml")
         self.state.setProperty("available", True)
         self.worker = self.state.findChild(QObject, "captureWorker")
-        self.opener = self.state.findChild(QObject, "captureOpener")
         self.results = []
         self.hide_count = 0
         self.state.completed.connect(lambda value: self.results.append(variant(value)))
         self.state.hideRequested.connect(self.record_hide)
+
+    @property
+    def opener(self):
+        return self.state.findChild(QObject, "captureOpener")
 
     def create(self, filename, initial=None):
         component = QQmlComponent(self.engine, QUrl.fromLocalFile(str(SHELL / filename)))
@@ -145,6 +148,23 @@ QtObject {
 
 
 class CaptureStateTests(CaptureFixture):
+    def test_result_worker_is_deferred_and_reused(self):
+        self.assertIsNone(self.opener)
+        self.assertFalse(call(self.state, "openLastFile"))
+        self.assertIsNone(self.opener)
+        self.start_capture()
+        self.complete()
+        self.assertIsNone(self.opener)
+        self.assertTrue(call(self.state, "openLastFile"))
+        job = self.opener
+        self.assertIsNotNone(job)
+        call(job, "complete", '{"ok":true}', 0, 0)
+        QTest.qWait(5)
+        self.assertTrue(call(self.state, "openLastFolder"))
+        self.assertEqual(self.opener, job)
+        call(job, "complete", '{"ok":true}', 0, 0)
+        QTest.qWait(5)
+
     def test_portal_mode_never_reinterprets_legacy_ranges_or_cursor(self):
         self.state.setProperty("portalMode", True)
         self.assertEqual(variant(self.state.property("supportedModes")), ["portal"])
@@ -518,6 +538,7 @@ class CaptureStateTests(CaptureFixture):
     def test_opener_failed_start_is_still_detected_and_can_retry(self):
         self.start_capture()
         self.complete()
+        self.assertTrue(call(self.state, "ensureOpener"))
         self.opener.setProperty("failStart", True)
         call(self.state, "openLastFile")
         self.timer("captureOpenLaunchCheck")

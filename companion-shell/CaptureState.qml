@@ -30,6 +30,11 @@ Scope {
     property var activeRequest: null
     property var failedRequest: null
     property bool opening: false
+    property var opener: null
+    function ensureOpener() {
+        if (!opener) opener = openerComponent.createObject(capture);
+        return !!opener;
+    }
     readonly property bool copyingImage: opening && opener.copyImage
     readonly property bool editingImage: opening && opener.editSource !== null
     readonly property string helper: Quickshell.shellPath("capture.py")
@@ -91,7 +96,7 @@ Scope {
     }
     function canRetry(selectedMode, seconds, pointer, selectedOutput) {
         const failed = failedRequest;
-        return !!failed && !busy && !opening && !opener.running && available && errorMessage !== ""
+        return !!failed && !busy && !opening && !(opener && opener.running) && available && errorMessage !== ""
             && failed.standalone === standaloneMode && failed.portal === portalMode
             && failed.mode === selectedMode && failed.delay === seconds && failed.pointer === pointer
             && (failed.mode !== "current" || !failed.standalone || failed.output === selectedOutput);
@@ -102,7 +107,7 @@ Scope {
         return startForOutput(failed.mode, failed.delay, failed.pointer, failed.output);
     }
     function startForOutput(selectedMode, seconds, pointer, selectedOutput) {
-        if (busy || opening || opener.running || worker.running) return false;
+        if (busy || opening || (opener && opener.running) || worker.running) return false;
         failedRequest = null;
         if (!available) {
             errorMessage = portalMode ? "실행 중인 Screenshot Portal과 PyGObject를 확인하세요."
@@ -281,7 +286,7 @@ Scope {
         return !!lastCapture && openCapture(kind, lastCapture.path);
     }
     function forgetRecent(path) {
-        if (busy || opening || opener.running) return false;
+        if (busy || opening || (opener && opener.running)) return false;
         const next = History.forget(recentCaptures,path);
         if (next === recentCaptures) return false;
         recentCaptures = next;
@@ -291,7 +296,7 @@ Scope {
         return true;
     }
     function clearRecent() {
-        if (busy || opening || opener.running) return false;
+        if (busy || opening || (opener && opener.running)) return false;
         recentCaptures = [];
         failedRequest = null;
         statusText = "";
@@ -299,7 +304,11 @@ Scope {
         return true;
     }
     function runResultAction(args, markOwner) {
-        if (busy || opening || opener.running) return false;
+        if (busy || opening || (opener && opener.running)) return false;
+        if (!ensureOpener()) {
+            errorMessage = "결과 작업을 시작하지 못했습니다. 다시 시도하세요.";
+            return false;
+        }
         failedRequest = null;
         errorMessage = "";
         opener.copyImage = args[0] === "copy-image";
@@ -346,7 +355,7 @@ Scope {
     function copyLastPath() { return !!lastCapture && copyCapturePath(lastCapture.path); }
     function copyCapturePath(path) {
         const entry = lookupCapture(path);
-        if (!entry || busy || opening || opener.running) return false;
+        if (!entry || busy || opening || (opener && opener.running)) return false;
         Quickshell.clipboardText = entry.path;
         failedRequest = null;
         errorMessage = "";
@@ -480,49 +489,52 @@ Scope {
             else capture.finish(worker.ticket, -1, 0);
         }
     }
-    Process {
-        id: opener; objectName: "captureOpener"
-        property bool copyImage: false
-        property var editSource: null
-        property string editKind: ""
-        property var markOwner: null
-        property bool timedOut: false
-        property int ticket: 0
-        property string reply: ""
-        property bool outputDone: false
-        property bool exitDone: false
-        property int exitCode: -1
-        property int exitStatus: -1
-        stdout: StdioCollector {
-            onStreamFinished: {
+    Component {
+        id: openerComponent
+        Process {
+            id: openerTransport; objectName: "captureOpener"
+            property bool copyImage: false
+            property var editSource: null
+            property string editKind: ""
+            property var markOwner: null
+            property bool timedOut: false
+            property int ticket: 0
+            property string reply: ""
+            property bool outputDone: false
+            property bool exitDone: false
+            property int exitCode: -1
+            property int exitStatus: -1
+            stdout: StdioCollector {
+                onStreamFinished: {
+                    if (!capture.opening) return;
+                    openerTransport.reply = text;
+                    openerTransport.outputDone = true;
+                    if (openerTransport.exitDone) capture.finishOpen(openerTransport.exitCode, openerTransport.exitStatus);
+                }
+            }
+            onExited: (exitCode, exitStatus) => {
                 if (!capture.opening) return;
-                opener.reply = text;
-                opener.outputDone = true;
-                if (opener.exitDone) capture.finishOpen(opener.exitCode, opener.exitStatus);
+                openerTransport.exitCode = exitCode;
+                openerTransport.exitStatus = exitStatus;
+                openerTransport.exitDone = true;
+                openLaunchCheck.stop(); openDeadline.stop();
+                const done = ticket;
+                // Exit can arrive before the final JSON. Give it a separate,
+                // bounded drain, not the original process deadline.
+                if (!openerTransport.outputDone && !openerTransport.timedOut) {
+                    openResultDrain.ticket = done;
+                    openResultDrain.restart();
+                }
+                Qt.callLater(() => {
+                    if (openerTransport.ticket === done && (openerTransport.outputDone || openerTransport.timedOut))
+                        capture.finishOpen(exitCode, exitStatus);
+                });
             }
-        }
-        onExited: (exitCode, exitStatus) => {
-            if (!capture.opening) return;
-            opener.exitCode = exitCode;
-            opener.exitStatus = exitStatus;
-            opener.exitDone = true;
-            openLaunchCheck.stop(); openDeadline.stop();
-            const done = ticket;
-            // Exit can arrive before the final JSON. Give it a separate,
-            // bounded drain, not the original process deadline.
-            if (!opener.outputDone && !opener.timedOut) {
-                openResultDrain.ticket = done;
-                openResultDrain.restart();
-            }
-            Qt.callLater(() => {
-                if (opener.ticket === done && (opener.outputDone || opener.timedOut))
-                    capture.finishOpen(exitCode, exitStatus);
-            });
         }
     }
     Timer {
         id: openLaunchCheck; objectName: "captureOpenLaunchCheck"; interval: 1000
-        onTriggered: if (capture.opening && !opener.running && !opener.exitDone) capture.finishOpen(-1, 0)
+        onTriggered: if (capture.opening && !(opener && opener.running) && !opener.exitDone) capture.finishOpen(-1, 0)
     }
     Timer {
         id: openResultDrain; objectName: "captureOpenResultDrain"; interval: 2000
@@ -536,7 +548,7 @@ Scope {
         id: openDeadline; objectName: "captureOpenDeadline"; interval: 12000
         onTriggered: {
             if (!capture.opening) return;
-            if (opener.running) {
+            if ((opener && opener.running)) {
                 opener.timedOut = true;
                 capture.statusText = "시간 초과 · 결과 작업을 종료하고 있습니다.";
                 // Keep the shared action lease until the process exits.
@@ -548,6 +560,6 @@ Scope {
     }
     Component.onDestruction: {
         if (worker.running) worker.signal(15);
-        if (opener.running) opener.signal(15);
+        if ((opener && opener.running)) opener.signal(15);
     }
 }

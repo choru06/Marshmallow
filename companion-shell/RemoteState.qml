@@ -31,6 +31,8 @@ Scope {
     property bool probedOnce: false
     // ShellRoot defers the optional discovery to RemotePanel's first open.
     property bool preloadProbe: true
+    property var probeProcess: null
+    property var manageProcess: null
 
     signal hideRequested()
     signal notified(string message)
@@ -48,7 +50,13 @@ Scope {
     }
 
     function refresh() {
-        if (loading || probeProcess.running) return false;
+        if (loading || (probeProcess && probeProcess.running)) return false;
+        if (!probeProcess) probeProcess = probeComponent.createObject(remote);
+        if (!probeProcess) {
+            probeError = "원격 데스크톱 상태를 확인하지 못했습니다. 다시 시도하세요.";
+            probedOnce = true;
+            return false;
+        }
         loading = true;
         probeProcess.superseded = false;
         if (probeProcess.start(["python3", "-B", helper, "probe"])) return true;
@@ -57,7 +65,12 @@ Scope {
     }
 
     function startManagement(action, args, environment, message) {
-        if (saving || manageProcess.running) return false;
+        if (saving || (manageProcess && manageProcess.running)) return false;
+        if (!manageProcess) manageProcess = manageComponent.createObject(remote);
+        if (!manageProcess) {
+            errorMessage = "요청을 시작하지 못했습니다. 다시 시도하세요.";
+            return false;
+        }
         saving = true;
         errorMessage = "";
         if (message) statusText = message;
@@ -200,21 +213,26 @@ Scope {
     }
     // A full probe may perform multiple bounded keyring lookups for each of
     // twelve profiles. Allow that work to finish; never retry a mutation.
-    BridgeProcess {
-        id: probeProcess
-        objectName: "remoteProbeProcess"
-        timeoutMs: 240000
-        property bool superseded: false
-        onFinished: result => remote.finishProbe(result)
+    Component {
+        id: probeComponent
+        BridgeProcess {
+            id: probeProcessTransport
+            objectName: "remoteProbeProcess"
+            timeoutMs: 240000
+            property bool superseded: false
+            onFinished: result => remote.finishProbe(result)
+        }
     }
-    BridgeProcess {
-        id: manageProcess
-        objectName: "remoteManageProcess"
-        timeoutMs: 240000
-        property string action: ""
-        onFinished: result => remote.finishManagement(result)
+    Component {
+        id: manageComponent
+        BridgeProcess {
+            id: manageProcessTransport
+            objectName: "remoteManageProcess"
+            timeoutMs: 240000
+            property string action: ""
+            onFinished: result => remote.finishManagement(result)
+        }
     }
-
     Process {
         id: sessionProcess
         objectName: "remoteSessionProcess"

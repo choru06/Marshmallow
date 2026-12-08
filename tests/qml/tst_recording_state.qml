@@ -6,6 +6,7 @@ import "shell" as Shell
 Item {
     id: root
     Shell.RecordingState { id: recording; allowed: true }
+    Component { id: freshRecording; Shell.RecordingState {} }
     TestCase {
         name: "RecordingState"
         function worker() { return findChild(recording,"recordingWorker"); }
@@ -25,6 +26,25 @@ Item {
                 worker().exited(1,0);
                 tryCompare(recording,"phase","idle");
             }
+        }
+        function test_unused_worker_is_created_only_after_allowed_start() {
+            const fresh = createTemporaryObject(freshRecording, root);
+            verify(fresh !== null);
+            compare(findChild(fresh, "recordingWorker"), null);
+            verify(!fresh.start());
+            compare(findChild(fresh, "recordingWorker"), null);
+            fresh.allowed = true;
+            verify(fresh.start());
+            const job = findChild(fresh, "recordingWorker");
+            verify(job !== null && job.running);
+            job.running = false;
+            job.exited(1, 0);
+            tryCompare(fresh, "phase", "idle");
+            verify(fresh.start());
+            compare(findChild(fresh, "recordingWorker"), job);
+            job.running = false;
+            job.exited(1, 0);
+            tryCompare(fresh, "phase", "idle");
         }
         function test_progress_stop_and_exit_before_success() {
             verify(recording.start());

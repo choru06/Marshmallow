@@ -329,12 +329,14 @@ Item {
         function test_shell_remote_probe_waits_for_first_panel() {
             const state = createTemporaryObject(remoteComponent, root, {preloadProbe: false});
             verify(state !== null);
-            const probe = findChild(state, "remoteProbeProcess");
-            verify(probe !== null);
+            compare(findChild(state, "remoteProbeProcess"), null);
+            compare(findChild(state, "remoteManageProcess"), null);
             wait(20);
-            verify(!probe.running && !state.loading && !state.probedOnce);
+            verify(!state.loading && !state.probedOnce);
             create(panelComponent, {remoteState: state});
-            verify(state.loading && probe.running);
+            const probe = findChild(state, "remoteProbeProcess");
+            verify(probe !== null && state.loading && probe.running);
+            compare(findChild(state, "remoteManageProcess"), null);
             const another = createTemporaryObject(panelComponent, root, {remoteState: state});
             verify(another !== null);
             verify(probe.running);
@@ -452,9 +454,10 @@ Item {
             verify(state.refresh());
             finish(probe, {ok:true,value:probeResult(mockRemote.profiles)});
             verify(state.available);
+            compare(findChild(state, "remoteManageProcess"), null);
+            verify(state.saveProfile(mockRemote.profiles[0], "fixture-only", true));
             const manage = findChild(state, "remoteManageProcess");
             const worker = findChild(manage, "bridgeWorker");
-            verify(state.saveProfile(mockRemote.profiles[0], "fixture-only", true));
             verify(!state.deleteProfile(mockRemote.profiles[0].id));
             worker.running = false;
             tryCompare(state, "saving", false, 2000);
@@ -532,8 +535,8 @@ Item {
 
             state.errorMessage = "";
             child("remoteScroller").contentY = 0;
-            const manage = findChild(state, "remoteManageProcess");
             verify(state.saveProfile(mockRemote.profiles[0], "", false));
+            const manage = findChild(state, "remoteManageProcess");
             state.phase = "connecting";
             state.handleSessionLine(JSON.stringify({event: "finished", ok: false, message: "연결 실패"}));
             verify(probe.running);
