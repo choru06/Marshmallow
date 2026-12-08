@@ -97,12 +97,10 @@ Item {
                 Layout.fillWidth: true
                 Layout.preferredHeight: 116
             }
-            ColumnLayout {
+            RowLayout {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                Layout.leftMargin: applyButton.mirrored ? 50 : 0
-                Layout.rightMargin: applyButton.mirrored ? 0 : 50
-                spacing: 4
+                spacing: 0
                 Text {
                     Layout.fillWidth: true
                     objectName: "recipeTitle"
@@ -119,6 +117,7 @@ Item {
                     Layout.fillHeight: true
                     verticalAlignment: Text.AlignVCenter
                 }
+                Item { Layout.preferredWidth: 50; Layout.minimumWidth: 50 }
             }
         }
     }
