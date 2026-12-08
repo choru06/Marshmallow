@@ -79,12 +79,13 @@ Item {
         return true;
     }
     function close(restoreFocus) {
+        const wasAvailable = available;
         const hadFocus = cancel.activeFocus || confirm.activeFocus;
         const origin = opener;
         confirming = false;
         opener = null;
         deadline.stop();
-        if (!available || !(restoreFocus || hadFocus)) return;
+        if (!wasAvailable || !(restoreFocus || hadFocus)) return;
         const target = origin && origin.visible && origin.enabled ? origin : focusFallback;
         if (target && target.visible && target.enabled)
             target.forceActiveFocus(Qt.TabFocusReason);
