@@ -1,0 +1,141 @@
+"""Exercise the Wayland watcher with local sockets, never the desktop."""
+import importlib.util
+from pathlib import Path
+import socket
+import threading
+import time
+import unittest
+from unittest.mock import patch
+
+spec = importlib.util.spec_from_file_location('blur', Path(__file__).resolve().parents[1] / 'companion-shell/blur-capability.py')
+blur = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(blur)
+
+
+def message(sender, opcode, payload=b''):
+    return blur.HEADER.pack(sender, ((8 + len(payload)) << 16) | opcode) + payload
+
+
+def global_event(name, interface=blur.PROTOCOL, version=1):
+    return message(2, 0, blur.HEADER.pack(name, len(interface)) + interface.ljust((len(interface)+3)&~3, b'\0') + blur.UINT.pack(version))
+
+
+class BlurTests(unittest.TestCase):
+    def test_silent_registry_fails_within_deadline(self):
+        client, server = socket.socketpair()
+        with client, server:
+            client.settimeout(.6)  # safety limit for the old implementation
+            out = []
+            start = time.monotonic()
+            with patch.object(blur, 'HANDSHAKE_TIMEOUT', .05, create=True):
+                with self.assertRaises(TimeoutError):
+                    blur.watch_connection(client, out.append)
+            self.assertLess(time.monotonic() - start, .4)
+            self.assertEqual(out, [0])
+
+    def test_missing_capabilities_after_sync_expires(self):
+        client, server = socket.socketpair()
+        with client, server:
+            client.settimeout(.6)
+            server.sendall(global_event(7) + message(3, 0, blur.UINT.pack(1)))
+            out = []
+            start = time.monotonic()
+            with patch.object(blur, 'HANDSHAKE_TIMEOUT', .05, create=True):
+                with self.assertRaises(TimeoutError):
+                    blur.watch_connection(client, out.append)
+            self.assertLess(time.monotonic() - start, .4)
+            self.assertEqual(out, [0])
+
+    def test_duplicate_registry_name_cannot_retain_blur(self):
+        client, server = socket.socketpair()
+        with client, server:
+            server.sendall(global_event(7) + message(3, 0, blur.UINT.pack(1)) + message(4, 0, blur.UINT.pack(1)) + global_event(7, b'wl_output\0'))
+            server.shutdown(socket.SHUT_WR)
+            out = []
+            with self.assertRaises(ValueError):
+                blur.watch_connection(client, out.append)
+            self.assertEqual(out, [0, 1, 0])
+
+    def test_global_limit_bounds_live_registry(self):
+        client, server = socket.socketpair()
+        with client, server:
+            server.sendall(b''.join(global_event(i, b'wl_output\0') for i in range(1, 5)))
+            server.shutdown(socket.SHUT_WR)
+            with patch.object(blur, 'MAX_GLOBALS', 3, create=True):
+                with self.assertRaises(ValueError):
+                    blur.watch_connection(client, lambda _: None)
+
+    def test_fragmented_wire_handshake_and_rebind_ignore_retired_manager(self):
+        client, server = socket.socketpair()
+        with client, server:
+            server.settimeout(1)
+            out, errors = [], []
+            def watch():
+                try:
+                    blur.watch_connection(client, out.append)
+                except Exception as error:
+                    errors.append(error)
+            def exact(count):
+                data = b''
+                while len(data) < count:
+                    chunk = server.recv(count - len(data))
+                    if not chunk:
+                        raise EOFError('watcher disconnected')
+                    data += chunk
+                return data
+            def receive():
+                sender, header = blur.HEADER.unpack(exact(8))
+                return sender, header & 0xffff, exact((header >> 16) - 8)
+            worker = threading.Thread(target=watch)
+            worker.start()
+            try:
+                self.assertEqual(receive(), (1, 1, blur.UINT.pack(2)))
+                self.assertEqual(receive(), (1, 0, blur.UINT.pack(3)))
+                packet = global_event(7) + global_event(8) + message(3, 0, blur.UINT.pack(1))
+                server.sendall(packet[:5])
+                server.sendall(packet[5:])
+                sender, opcode, payload = receive()
+                self.assertEqual((sender, opcode), (2, 0))
+                self.assertEqual(blur.HEADER.unpack_from(payload)[0], 7)
+                self.assertEqual(blur.UINT.unpack(payload[-4:])[0], 4)
+                server.sendall(message(4, 0, blur.UINT.pack(1)) + message(2, 1, blur.UINT.pack(7)))
+                self.assertEqual(receive(), (4, 0, b''))
+                sender, opcode, payload = receive()
+                self.assertEqual((sender, opcode), (2, 0))
+                self.assertEqual(blur.HEADER.unpack_from(payload)[0], 8)
+                self.assertEqual(blur.UINT.unpack(payload[-4:])[0], 5)
+                server.sendall(message(4, 0, blur.UINT.pack(1)) + message(5, 0, blur.UINT.pack(1)))
+            finally:
+                server.shutdown(socket.SHUT_WR)
+                worker.join(2)
+            self.assertFalse(worker.is_alive())
+            self.assertEqual(errors, [])
+            self.assertEqual(out, [0, 1, 0, 1, 0])
+
+    def test_idle_after_sync_does_not_poll_or_expire(self):
+        client, server = socket.socketpair()
+        with client, server:
+            server.sendall(message(3, 0, blur.UINT.pack(1)))
+            out, errors = [], []
+            def watch():
+                try:
+                    blur.watch_connection(client, out.append)
+                except Exception as error:
+                    errors.append(error)
+            with patch.object(blur, 'HANDSHAKE_TIMEOUT', .05, create=True):
+                worker = threading.Thread(target=watch)
+                worker.start()
+                try:
+                    time.sleep(.15)
+                    self.assertTrue(worker.is_alive())
+                    server.sendall(global_event(7) + message(4, 0, blur.UINT.pack(1)) + message(2, 1, blur.UINT.pack(7)))
+                finally:
+                    server.shutdown(socket.SHUT_WR)
+                    worker.join(1)
+                self.assertFalse(worker.is_alive())
+            self.assertEqual(errors, [])
+            self.assertEqual(out, [0, 1, 0])
+
+
+if __name__ == '__main__':
+    unittest.main()
