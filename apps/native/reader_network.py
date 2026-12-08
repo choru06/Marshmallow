@@ -1,6 +1,7 @@
 """Explicit HTTPS fetch, public resolved addresses only, no redirects/proxies."""
 import http.client
 import ipaddress
+import re
 import socket
 import ssl
 import time
@@ -39,33 +40,57 @@ class PinnedHTTPS(http.client.HTTPSConnection):
             raise
 
 
+def _check_deadline(deadline):
+    if time.clock_gettime(time.CLOCK_BOOTTIME) >= deadline:
+        raise TimeoutError('feed-time-limit')
+
+
 def fetch_feed(url):
     url = urlsplit(https_url(url))
-    start = time.monotonic()
-    conn = PinnedHTTPS(url.hostname, resolve(url.hostname))
+    # Count suspend time and reject late results at each blocking boundary.
+    deadline = time.clock_gettime(time.CLOCK_BOOTTIME) + 20
+    row = resolve(url.hostname)
+    _check_deadline(deadline)
+    conn = PinnedHTTPS(url.hostname, row)
     try:
+        _check_deadline(deadline)
         path = url.path or '/'
         if url.query:
             path += '?' + url.query
         conn.request('GET', path, headers={'Accept': 'application/rss+xml, application/atom+xml, application/xml, text/xml', 'Accept-Encoding': 'identity', 'User-Agent': 'MarshmallowReader/1'})
+        _check_deadline(deadline)
         with conn.getresponse() as response:
+            _check_deadline(deadline)
             if response.status != 200 or response.getheader('Content-Encoding', 'identity').lower() != 'identity':
                 raise ValueError('unsupported-response')
             length = response.getheader('Content-Length')
-            if length is not None and not 0 <= int(length) <= MAX_FEED:
-                raise ValueError('feed-limit')
+            transfer = response.getheader('Transfer-Encoding')
+            # Only the framing understood by http.client is supported. Do
+            # not guess which header wins when both framing headers exist.
+            if transfer is not None and (length is not None or transfer.lower() != 'chunked'
+                                         or response.version != 11 or not response.chunked):
+                raise ValueError('unsupported-response')
+            if length is not None:
+                if not re.fullmatch(r'[0-9]+', length.strip(' \t')):
+                    raise ValueError('unsupported-response')
+                length = int(length)
+                if length > MAX_FEED:
+                    raise ValueError('feed-limit')
             data = bytearray()
             while True:
-                if time.monotonic()-start > 20:
-                    raise TimeoutError('feed-time-limit')
+                _check_deadline(deadline)
                 chunk = response.read1(min(65536, MAX_FEED+1-len(data)))
+                _check_deadline(deadline)
                 if not chunk:
                     break
                 data.extend(chunk)
                 if len(data)>MAX_FEED:
                     raise ValueError('feed-limit')
-            if length is not None and len(data) != int(length):
+            if length is not None and len(data) != length:
                 raise ValueError('incomplete-feed')
-        return parse_feed(bytes(data), url.geturl())
     finally:
         conn.close()
+    _check_deadline(deadline)
+    result = parse_feed(bytes(data), url.geturl())
+    _check_deadline(deadline)
+    return result
