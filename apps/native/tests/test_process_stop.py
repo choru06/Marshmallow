@@ -61,7 +61,7 @@ class StopTests(unittest.TestCase):
 
     def test_lease_expires_during_confirmation_revalidation(self):
         before = identity()
-        with self.prepare(before), patch('apps.native.process_stop._lease_clock', side_effect=[100, 129.9, 130]):
+        with self.prepare(before), patch('apps.native.process_stop.time.monotonic', side_effect=[100, 129.9, 130]):
             import apps.native.process_stop as mod
             req = StopRequest.prepare(before)
             self.assertEqual(req.confirm(), 'expired')
@@ -127,50 +127,12 @@ class StopTests(unittest.TestCase):
 
     def test_expired_lease_never_sends(self):
         before = identity()
-        with self.prepare(before), patch('apps.native.process_stop._lease_clock', side_effect=[100, 131]):
+        with self.prepare(before), patch('apps.native.process_stop.time.monotonic', side_effect=[100, 131]):
             import apps.native.process_stop as mod
             req = StopRequest.prepare(before)
             self.assertEqual(req.confirm(), 'expired')
             mod._send_term.assert_not_called()
             mod._close.assert_called_once_with(88)
-
-    def test_suspend_expires_lease_before_target_revalidation(self):
-        before = identity()
-        with self.prepare(before), patch('apps.native.process_stop.time.monotonic', return_value=100), \
-                patch('apps.native.process_stop.time.clock_gettime', side_effect=[100, 130]) as clock:
-            import apps.native.process_stop as mod
-            req = StopRequest.prepare(before)
-            self.assertEqual(req.confirm(), 'expired')
-            self.assertEqual(mod.read_identity.call_count, 1)
-            mod._send_term.assert_not_called()
-            mod._close.assert_called_once_with(88)
-            self.assertTrue(all(call.args == (mod.time.CLOCK_BOOTTIME,) for call in clock.call_args_list))
-
-    def test_suspend_during_revalidation_expires_before_signal(self):
-        before = identity()
-        with self.prepare(before), patch('apps.native.process_stop.time.monotonic', return_value=100), \
-                patch('apps.native.process_stop.time.clock_gettime', side_effect=[100, 101, 131]):
-            import apps.native.process_stop as mod
-            req = StopRequest.prepare(before)
-            self.assertEqual(req.confirm(), 'expired')
-            self.assertEqual(mod.read_identity.call_count, 2)
-            mod._send_term.assert_not_called()
-            mod._close.assert_called_once_with(88)
-
-    def test_clock_failure_never_leaks_handle_or_sends(self):
-        before = identity()
-        with self.prepare(before), patch('apps.native.process_stop.time.clock_gettime', side_effect=OSError('clock unavailable')):
-            import apps.native.process_stop as mod
-            with self.assertRaises(OSError):
-                StopRequest.prepare(before)
-            mod._close.assert_called_once_with(88)
-            mod._send_term.assert_not_called()
-        with self.prepare(before), patch('apps.native.process_stop.time.clock_gettime', side_effect=[100, OSError('clock unavailable')]):
-            import apps.native.process_stop as mod
-            req = StopRequest.prepare(before)
-            self.assertEqual(req.confirm(), 'failed')
-            mod._close.assert_called_once_with(88)
-            mod._send_term.assert_not_called()
 
     @unittest.skipUnless(os.getuid() != 0 and supported(), 'requires non-root Linux pidfd')
     def test_only_disposable_child(self):

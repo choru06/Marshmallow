@@ -11,7 +11,6 @@ import re
 import secrets
 import subprocess
 import sys
-import time
 from urllib.parse import unquote, urlsplit
 
 PORTAL = 'org.freedesktop.portal.Desktop'
@@ -23,7 +22,6 @@ BUS = 'org.freedesktop.DBus'
 BUS_PATH = '/org/freedesktop/DBus'
 TITLES = {'palette': '사진에서 색 추천', 'wallpaper': '바탕화면 사진'}
 EXTENSIONS = ('png', 'jpg', 'jpeg', 'webp', 'bmp', 'gif')
-REQUEST_TIMEOUT = 90.0
 
 
 class PortalUnavailable(Exception):
@@ -58,9 +56,7 @@ def selected_uri(response):
     if not isinstance(uris, (list, tuple)) or len(uris) != 1 or not isinstance(uris[0], str):
         raise ValueError('Expected a single file URI')
     uri = uris[0]
-    # urlsplit strips leading spaces and loses empty query/fragment markers.
-    if (uri[:5].lower() != 'file:' or '?' in uri or '#' in uri
-            or any(ord(c) < 32 or ord(c) == 127 for c in uri)):
+    if any(ord(c) < 32 or ord(c) == 127 for c in uri):
         raise ValueError('Invalid file URI')
     parsed = urlsplit(uri)
     if parsed.scheme != 'file' or parsed.netloc not in ('', 'localhost') or parsed.query or parsed.fragment:
@@ -112,9 +108,10 @@ def request_portal(connection, Gio, GLib, interface, minimum, method, signature,
     path = DESKTOP + '/request/' + sender[1:].replace('.', '_') + '/' + token
     loop = GLib.MainLoop()
     responses = []
-    deadline = None
+    expired = False
     timer = None
     submitted = False
+    cancel_timer = None
     owner_subscription = None
     owner_lost = False
 
@@ -123,7 +120,7 @@ def request_portal(connection, Gio, GLib, interface, minimum, method, signature,
         if (name, object_path, interface, member) != (BUS, BUS_PATH, BUS, 'NameOwnerChanged'):
             return
         service, old, new = parameters.unpack()
-        if service == PORTAL and old == owner and new != owner:
+        if service == PORTAL and old == owner and new != owner and not responses:
             owner_lost = True
             loop.quit()
 
@@ -133,14 +130,14 @@ def request_portal(connection, Gio, GLib, interface, minimum, method, signature,
             responses.append(parameters.unpack())
             loop.quit()
 
-    def poll():
-        # GLib's relative timers exclude suspend. Recheck a boottime
-        # deadline even when no response is delivered after resume.
-        try:
-            elapsed = time.clock_gettime(time.CLOCK_BOOTTIME) >= deadline
-        except OSError:
-            elapsed = True
-        if elapsed or (cancelled is not None and cancelled()):
+    def timeout():
+        nonlocal expired
+        expired = True
+        loop.quit()
+        return False
+
+    def poll_cancel():
+        if cancelled():
             loop.quit()
         # Keep the source registered until finally removes it.
         return True
@@ -159,7 +156,6 @@ def request_portal(connection, Gio, GLib, interface, minimum, method, signature,
         if cancelled is not None and cancelled():
             raise PortalCancelled()
         options = {**options, 'handle_token': GLib.Variant('s', token)}
-        deadline = time.clock_gettime(time.CLOCK_BOOTTIME) + REQUEST_TIMEOUT
         submitted = True
         handle, = call(owner, DESKTOP, interface, method, signature,
                        (*prefix, options), '(o)', timeout=2000 if cancelled is not None else 4000)
@@ -167,31 +163,32 @@ def request_portal(connection, Gio, GLib, interface, minimum, method, signature,
             raise PortalCancelled()
         if handle != path:
             raise ValueError('Unexpected portal request handle')
-        if (not responses and not owner_lost
-                and time.clock_gettime(time.CLOCK_BOOTTIME) < deadline):
-            timer = GLib.timeout_add(100 if cancelled is not None else 1000, poll)
+        if not responses and not owner_lost:
+            timer = GLib.timeout_add(90000, timeout)
+            if cancelled is not None:
+                cancel_timer = GLib.timeout_add(100, poll_cancel)
             loop.run()
         if cancelled is not None and cancelled():
             raise PortalCancelled()
         if owner_lost:
             raise ValueError('Portal service changed')
-        if not responses or time.clock_gettime(time.CLOCK_BOOTTIME) >= deadline:
+        if expired or not responses:
             raise ValueError('Portal selection timed out')
         # A response and a name change can be queued together. Do not return
         # a selection from an owner that has already been replaced.
         current, = call(BUS, BUS_PATH, BUS, 'GetNameOwner', '(s)', (PORTAL,), '(s)')
-        if current != owner or owner_lost:
+        if current != owner:
             raise ValueError('Portal service changed')
         if cancelled is not None and cancelled():
             raise PortalCancelled()
-        if time.clock_gettime(time.CLOCK_BOOTTIME) >= deadline:
-            raise ValueError('Portal selection timed out')
         return parse(responses[0])
     except GLib.Error as error:
         # A request may already be displayed even if OpenFile raised.
         raise ValueError('Portal selection failed') from error
     finally:
-        if timer is not None:
+        if cancel_timer is not None:
+            GLib.source_remove(cancel_timer)
+        if timer is not None and not expired:
             GLib.source_remove(timer)
         if owner_subscription is not None:
             connection.signal_unsubscribe(owner_subscription)

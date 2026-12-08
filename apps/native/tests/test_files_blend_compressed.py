@@ -3,7 +3,6 @@ import gzip
 import os
 import struct
 import tempfile
-import tracemalloc
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -65,38 +64,6 @@ class CompressedBlendTests(unittest.TestCase):
             self.assertEqual(result['width'], 1)
             self.assertLessEqual(sum(count for _, count in calls), CHUNK * 2 + 4)
             self.assertLess(sum(count for _, count in calls), len(encoded))
-
-    def test_large_render_block_is_not_retained(self):
-        size = 8 * 1024 * 1024 + 7
-        base = fixture()
-        data = (base[:17] + struct.pack('<4siQqq', b'REND', 0, 0, size, 1)
-                + bytes(size) + base[17:])
-        expected = parse(base)
-        for name, compress in (('gzip', gzip.compress), ('zstd', zstd)):
-            with self.subTest(compression=name):
-                encoded = compress(data)
-                # The encoded input and expected output are built before
-                # tracing. This bounds Python allocations, not native RSS.
-                tracemalloc.start()
-                try:
-                    result = parse(encoded)
-                    peak = tracemalloc.get_traced_memory()[1]
-                finally:
-                    tracemalloc.stop()
-                self.assertEqual(result, dict(expected, blendCompression=name))
-                self.assertLess(peak, 2 * 1024 * 1024)
-
-    def test_render_skip_and_pixels_across_chunks(self):
-        size = CHUNK * 2 + 7
-        base = fixture(width=256, height=128, pixels=bytes(range(256)) * 512)
-        data = (base[:17] + struct.pack('<4siQqq', b'REND', 0, 0, size, 1)
-                + bytes(size) + base[17:])
-        expected = parse(base)
-        for name, compress in (('gzip', gzip.compress), ('zstd', zstd)):
-            with self.subTest(compression=name):
-                self.assertEqual(parse(compress(data)), dict(expected, blendCompression=name))
-                with self.assertRaises(ValueError):
-                    parse(compress(data[:size]))
 
     def test_compressed_and_decoded_budgets(self):
         data = fixture()

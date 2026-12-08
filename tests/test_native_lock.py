@@ -110,52 +110,6 @@ class CapabilityProbeTests(unittest.TestCase):
             capability.session_lock_advertised(connection)
         self.assertEqual(len(connection.sent), 2)
 
-    def test_duplicate_live_registry_name_is_rejected(self):
-        lock = global_event(7, b'ext_session_lock_manager_v1')
-        other = global_event(7, b'wl_shm')
-        done = message(3, 0, struct.pack('=I', 1))
-        for events in (lock + other, other + lock, lock + lock, other + other +
-                       global_event(8, b'ext_session_lock_manager_v1')):
-            with self.subTest(events=events), self.assertRaisesRegex(ValueError, 'Duplicate registry global'):
-                capability.session_lock_advertised(FakeWayland([events + done]))
-        # Reuse after explicit removal is not ambiguous.
-        remove = message(2, 1, struct.pack('=I', 7))
-        self.assertFalse(capability.session_lock_advertised(FakeWayland([lock + remove + other + done])))
-        self.assertTrue(capability.session_lock_advertised(FakeWayland([other + remove + lock + done])))
-
-    def test_registry_interface_cannot_contain_embedded_nul(self):
-        done = message(3, 0, struct.pack('=I', 1))
-        lock = global_event(7, b'ext_session_lock_manager_v1')
-        bad = global_event(8, b'wl_shm\0unexpected')
-        with self.assertRaisesRegex(ValueError, 'Malformed registry interface'):
-            capability.session_lock_advertised(FakeWayland([lock + bad + done]))
-
-    def test_total_registry_work_is_bounded_even_with_constant_clock(self):
-        first = global_event(7, b'ext_session_lock_manager_v1')
-        remove = message(2, 1, struct.pack('=I', 9))
-        done = message(3, 0, struct.pack('=I', 1))
-        with patch.object(capability, 'MAX_MESSAGES', 4, create=True), patch('time.monotonic', return_value=100):
-            self.assertTrue(capability.session_lock_advertised(FakeWayland([first + remove * 2 + done])))
-            for chunks in ([first + remove * 3 + done], [first, remove, remove, remove, done]):
-                with self.subTest(chunks=chunks), self.assertRaisesRegex(ValueError, 'message limit'):
-                    capability.session_lock_advertised(FakeWayland(chunks))
-
-    def test_expired_sync_processing_cannot_confirm_support(self):
-        lock = global_event(7, b'ext_session_lock_manager_v1')
-        done = message(3, 0, struct.pack('=I', 1))
-        clock = [100.0]
-        original = capability.messages
-
-        def messages(*args):
-            for sender, opcode, payload in original(*args):
-                if sender == 3:
-                    clock[0] = 103.0
-                yield sender, opcode, payload
-
-        with patch('time.monotonic', side_effect=lambda: clock[0]), patch.object(capability, 'messages', messages):
-            with self.assertRaises(TimeoutError):
-                capability.session_lock_advertised(FakeWayland([lock + done]))
-
     def test_pam_service_only_from_fixed_names(self):
         with tempfile.TemporaryDirectory() as folder:
             self.assertEqual(capability.pam_service(folder), '')

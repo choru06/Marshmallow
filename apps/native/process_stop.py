@@ -21,8 +21,7 @@ PROTECTED = frozenset({
 
 
 def supported():
-    return (hasattr(os, 'pidfd_open') and hasattr(signal, 'pidfd_send_signal')
-            and hasattr(time, 'CLOCK_BOOTTIME') and hasattr(time, 'clock_gettime'))
+    return hasattr(os, 'pidfd_open') and hasattr(signal, 'pidfd_send_signal')
 
 
 def _caller_uid():
@@ -102,17 +101,11 @@ def _same(a, b):
     return all(a[key] == b[key] for key in ('pid', 'uid', 'startTicks', 'device', 'inode', 'name'))
 
 
-def _lease_clock():
-    # A confirmation lease expires while the user cannot interact (suspend),
-    # but is independent of wall-clock adjustments.
-    return time.clock_gettime(time.CLOCK_BOOTTIME)
-
-
 class StopRequest:
     def __init__(self, fd, identity):
         self._fd = fd
         self._identity = dict(identity)
-        self._deadline = _lease_clock() + LEASE_SECONDS
+        self._deadline = time.monotonic() + LEASE_SECONDS
 
     @classmethod
     def prepare(cls, identity):
@@ -138,7 +131,7 @@ class StopRequest:
         if self._fd is None:
             return 'expired'
         try:
-            if _lease_clock() >= self._deadline:
+            if time.monotonic() >= self._deadline:
                 return 'expired'
             if _exited(self._fd):
                 return 'exited'
@@ -148,7 +141,7 @@ class StopRequest:
             if _exited(self._fd):
                 return 'exited'
             # Revalidation itself may have consumed the remaining lease.
-            if _lease_clock() >= self._deadline:
+            if time.monotonic() >= self._deadline:
                 return 'expired'
             _send_term(self._fd)
             return 'sent'

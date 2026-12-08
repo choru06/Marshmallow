@@ -105,7 +105,7 @@ def verify_video(probe, fd):
         raise ValueError('No video packet')
 
 
-def encode_video(executable, probe, node, remote_fd, output_fd, stopped, alive, *, progress=lambda phase, **value: None):
+def encode_video(executable, probe, node, remote_fd, output_fd, stopped, alive, *, progress=lambda phase: None):
     process = subprocess.Popen(pipeline(executable, node, remote_fd, output_fd),
                                pass_fds=(remote_fd, output_fd), start_new_session=True,
                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
@@ -120,17 +120,10 @@ def encode_video(executable, probe, node, remote_fd, output_fd, stopped, alive, 
             if not reported and size > 4:
                 progress('recording')
                 reported = True
-            if stopped():
-                reason = 'manual'
-            elif time.monotonic() >= end:
-                reason = 'time-limit'
-            elif size >= STOP_AT_BYTES:
-                reason = 'size-limit'
-            else:
-                time.sleep(0.2)
-                continue
-            break
-        progress('stopping', reason=reason)
+            if stopped() or time.monotonic() >= end or size >= STOP_AT_BYTES:
+                break
+            time.sleep(0.2)
+        progress('stopping')
         process.send_signal(signal.SIGINT)  # gst-launch -e finalizes the muxer.
         if process.wait(timeout=10) != 0 or not alive():
             raise ValueError('Recording did not finalize')
@@ -147,86 +140,35 @@ def encode_video(executable, probe, node, remote_fd, output_fd, stopped, alive, 
                 process.wait(timeout=2)
 
 
-def _recording_stamp(info):
-    return (info.st_dev, info.st_ino, info.st_mode, info.st_uid, info.st_nlink,
-            info.st_size, info.st_mtime_ns, info.st_ctime_ns)
-
-
-def _remove_recording_stage(directory, stage, fd):
-    # Keep the descriptor open through cleanup. Do not unlink an observed
-    # replacement. The stat/unlink pair is not an atomic compare-and-swap.
-    try:
-        current = os.stat(stage, dir_fd=directory, follow_symlinks=False)
-    except FileNotFoundError:
-        return False
-    if not os.path.samestat(current, os.fstat(fd)):
-        return False
-    os.unlink(stage, dir_fd=directory)
-    return True
-
-
 def save_video(folder, encode, *, alive=lambda: True):
-    missing = []
-    parent = folder
-    while not parent.exists():
-        missing.append(parent)
-        parent = parent.parent
     folder.mkdir(parents=True, exist_ok=True)
-    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
-    directory = os.open(folder, flags)
+    directory = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     token = secrets.token_hex(16)
     stage = '.marshmallow-record-' + token + '.tmp'
     name = datetime.now().strftime('marshmallow-%Y%m%d-%H%M%S-') + token + '.webm'
     fd = None
-    published = False
     try:
-        fd = os.open(stage, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+        fd = os.open(stage, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
                      0o600, dir_fd=directory)
         encode(fd)
         info = os.fstat(fd)
+        current = os.stat(stage, dir_fd=directory, follow_symlinks=False)
+        opened, actual = os.fstat(directory), folder.stat()
         if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1
-                or info.st_mode & 0o077 or not 4 < info.st_size <= MAX_BYTES
-                or os.pread(fd, 4, 0) != b'\x1a\x45\xdf\xa3'):
+                or not 4 < info.st_size <= MAX_BYTES or os.pread(fd, 4, 0) != b'\x1a\x45\xdf\xa3'
+                or (info.st_dev, info.st_ino) != (current.st_dev, current.st_ino)
+                or (opened.st_dev, opened.st_ino) != (actual.st_dev, actual.st_ino)):
             raise ValueError('Invalid recording')
-        stamp = _recording_stamp(info)
         os.fsync(fd)
         if not alive():
             raise ValueError('Recording owner disappeared')
-        # The final owner check and fsync can take time. Revalidate both
-        # names and publish the verified inode, not a mutable staging path.
-        if (_recording_stamp(os.fstat(fd)) != stamp
-                or _recording_stamp(os.stat(stage, dir_fd=directory, follow_symlinks=False)) != stamp
-                or not os.path.samestat(os.fstat(directory), folder.lstat())):
-            raise ValueError('Recording changed before publication')
-        os.link(f'/proc/self/fd/{fd}', name, dst_dir_fd=directory, follow_symlinks=True)
-        published = True
-        try:
-            if not _remove_recording_stage(directory, stage, fd):
-                raise ValueError('Recording staging name changed')
-        finally:
-            # A published video is preserved even on a later failure.
-            os.fsync(directory)
-            for created in missing:
-                parent_fd = os.open(created.parent, flags)
-                try:
-                    os.fsync(parent_fd)
-                finally:
-                    os.close(parent_fd)
-        saved = os.fstat(fd)
-        if (saved.st_nlink != 1 or saved.st_mode != info.st_mode or saved.st_uid != info.st_uid
-                or saved.st_size != info.st_size or saved.st_mtime_ns != info.st_mtime_ns
-                or _recording_stamp(os.stat(name, dir_fd=directory, follow_symlinks=False)) != _recording_stamp(saved)
-                or not os.path.samestat(os.fstat(directory), folder.lstat())):
-            raise ValueError('Recording changed after publication')
+        os.link(stage, name, src_dir_fd=directory, dst_dir_fd=directory, follow_symlinks=False)
         return folder / name
     finally:
         try:
             if fd is not None:
-                try:
-                    if not published:
-                        _remove_recording_stage(directory, stage, fd)
-                finally:
-                    os.close(fd)
+                os.close(fd)
+                os.unlink(stage, dir_fd=directory)
         finally:
             os.close(directory)
 
@@ -246,7 +188,7 @@ def recording_folder():
     return (base / 'Recordings').resolve()
 
 
-def record_session(connection, Gio, GLib, executable, probe, stopped, *, progress=lambda phase, **value: None, parent_alive=lambda: True):
+def record_session(connection, Gio, GLib, executable, probe, stopped, *, progress=lambda phase: None, parent_alive=lambda: True):
     identity = probe_interface(connection, Gio, GLib, SCREENCAST, 1)
     owner, sender = identity
     call = dbus_call(connection, Gio, GLib)
@@ -338,10 +280,7 @@ def main():
             messages = {'selecting': '녹화할 화면을 선택하세요. 소리는 녹음하지 않습니다.',
                         'connecting': '녹화 세션 연결 중 · Ctrl+C로 중지 및 저장',
                         'recording': '녹화 중', 'stopping': '녹화 저장 중', 'cancelled': '녹화를 취소했습니다.'}
-            limits = {'time-limit': '30분 녹화 제한에 도달하여 저장 중',
-                      'size-limit': '녹화 용량 제한에 도달하여 저장 중'}
-            message = limits.get(value.get('reason'), messages.get(phase, '')) if phase == 'stopping' else messages.get(phase, '')
-            print(value.get('message', message), file=sys.stderr, flush=True)
+            print(value.get('message', messages.get(phase, '')), file=sys.stderr, flush=True)
 
     executable, probe = shutil.which('gst-launch-1.0'), shutil.which('ffprobe')
     if not executable or not probe:

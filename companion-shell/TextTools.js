@@ -239,16 +239,14 @@ function isControl(cp) {
     return cp === 0x0D || cp === 0x0A || inRanges(cp, controlRanges);
 }
 
-// ASCII and precomposed Hangul syllables cannot join one another.
-// CRLF is the only multi-code-unit cluster in this restricted alphabet.
-// Count directly; other Unicode text uses the full boundary rules below.
-function scanSimple(text) {
-    let characters = text.length, nonSpace = 0, words = 0, bytes = text.length;
+// ASCII has no combining marks, jamo or emoji. CRLF is its only
+// multi-code-unit cluster. Count directly without allocating code-point
+// strings or classifying each character with the Unicode rules below.
+function scanAscii(text) {
+    let characters = text.length, nonSpace = 0, words = 0;
     let lines = text.length ? 1 : 0, last = -1, inWord = false;
     for (let i = 0; i < text.length; ++i) {
         const cp = text.charCodeAt(i);
-        // Hangul syllables are non-whitespace, three-byte UTF-8 scalars.
-        if (cp > 0x7F) bytes += 2;
         // Exactly the ASCII subset of ECMAScript \s, including VT and FF.
         const whitespace = cp === 32 || (cp >= 9 && cp <= 13);
         if (!whitespace) {
@@ -260,14 +258,14 @@ function scanSimple(text) {
         else if (cp === 13 || cp === 10) lines++;
         last = cp;
     }
-    return {characters, nonSpace, words, lines, bytes};
+    return {characters, nonSpace, words, lines, bytes: text.length};
 }
 
 // UAX #29 Unicode 16 extended grapheme boundary rules, without requiring
 // Intl.Segmenter in QML. Keep the independent ASCII/Hangul fast path.
 function scan(text) {
     text = String(text);
-    if (!/[^\x00-\x7F\uAC00-\uD7A3]/.test(text)) return scanSimple(text);
+    if (!/[^\x00-\x7F]/.test(text)) return scanAscii(text);
     let characters = 0, nonSpace = 0, words = 0, lines = 0, bytes = 0;
     let base = -1, zwjBase = -1, last = -1, regionalRun = 0, indic = 0, inWord = false, clusterHasText = false;
     // Iterate directly: live counting need not allocate a code-point array.

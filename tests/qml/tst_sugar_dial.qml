@@ -30,7 +30,7 @@ Item {
             failOnWarning(/.?/);
             TestFileStore.reset();
             root.rtl = false;
-            row.visible = true; row.enabled = true; row.value = 50;
+            row.visible = true; row.enabled = true; row.width = 440; row.value = 50;
             config.applyOptions(config.normalized({animationsEnabled: true, reducedMotion: false,
                 motionStrength: 1, graphicsQuality: "balanced", glossStrength: 60, textureStrength: 45}));
             tryCompare(config, "savingSettings", false);
@@ -109,6 +109,17 @@ Item {
             row.visible = true;
             tryCompare(slider, "value", 50);
             checkRail();
+        }
+        function test_keyboard_focus_keeps_the_same_value_plane() {
+            const slider = part("Slider"), handle = part("Handle");
+            const x = handle.x;
+            slider.forceActiveFocus(Qt.TabFocusReason);
+            fuzzyCompare(handle.x, x, 0.01);
+            compare(handle.scaleX, 1);
+            keyClick(Qt.Key_Right);
+            tryCompare(row, "value", 51);
+            checkRail();
+            compare(commits.count, 1);
         }
         function test_finish_preferences() {
             const rim = part("FoamRim");

@@ -6,7 +6,7 @@ from contextlib import ExitStack
 
 from .files_copy import copy_file, check_cancel
 from .files_move import _rename_noreplace
-from .files_mutations import directory_identity, entry_identity, verify_published_entry
+from .files_mutations import directory_identity, entry_identity
 
 MAX_ENTRIES = 5000
 MAX_DEPTH = 32
@@ -17,8 +17,7 @@ def _plan(root, expected, destination_id, cancel):
     rows, seen = [], set()
 
     def visit(fd, relative, identity, depth):
-        if cancel is not None:
-            check_cancel(cancel)
+        check_cancel(cancel)
         if depth > MAX_DEPTH or len(rows) >= MAX_ENTRIES:
             raise ValueError('folder copy limit exceeded')
         info = os.fstat(fd)
@@ -30,8 +29,7 @@ def _plan(root, expected, destination_id, cancel):
         rows.append((relative, True, identity))
         with os.scandir(fd) as entries:
             for item in entries:
-                if cancel is not None:
-                    check_cancel(cancel)
+                check_cancel(cancel)
                 if len(rows) >= MAX_ENTRIES:
                     raise ValueError('folder copy limit exceeded')
                 item.name.encode('utf-8')
@@ -142,16 +140,12 @@ def copy_folder(source, expected, destination, destination_id, cancel, progress=
                         if progress is not None:
                             progress(done + count, total)
                     copied = copy_file(src, expected_file, parent, parent_id, cancel, report,
-                                       record_published=lambda stamp: created.append((target, False, stamp)),
-                                       _defer_directory_sync=True)
+                                       record_published=lambda stamp: created.append((target, False, stamp)))
                     if not copied:
                         raise OSError('file staging cleanup or sync failed')
                     done += identity[3]
-            # File data was synced individually; batch only private directory
-            # entries, children before parents, before the exclusive rename.
             for path, is_directory, identity in reversed(created):
                 if is_directory:
-                    check_cancel(cancel)
                     fd = os.open(path, FLAGS)
                     try:
                         if directory_identity(os.fstat(fd)) != identity:
@@ -168,9 +162,11 @@ def copy_folder(source, expected, destination, destination_id, cancel, progress=
                 raise ValueError('source or destination changed')
             # Refuse to publish if any unexpected or replaced staged entry is
             # present. Cleanup still removes only our recorded entries.
-            # Pin the verified root through publication and final sync.
-            staged_root = opened(name, dir_fd=stage)
-            staged = _plan(staged_root, entry_identity(os.fstat(staged_root)), destination_id, cancel)
+            staged_root = os.open(name, FLAGS, dir_fd=stage)
+            try:
+                staged = _plan(staged_root, entry_identity(os.fstat(staged_root)), destination_id, cancel)
+            finally:
+                os.close(staged_root)
             recorded = {path: (is_directory, identity) for path, is_directory, identity in created}
             actual = {}
             for relative, is_directory, identity in staged:
@@ -187,10 +183,6 @@ def copy_folder(source, expected, destination, destination_id, cancel, progress=
             check_cancel(cancel)
             _rename_noreplace(stage, name, dest)
             published = True
-            try:
-                receipt = entry_identity(os.fstat(staged_root))
-            except OSError:
-                receipt = None
             # The rename removed an entry from the staging directory.
             try:
                 os.fsync(stage)
@@ -213,15 +205,4 @@ def copy_folder(source, expected, destination, destination_id, cancel, progress=
             os.fsync(dest)
         except OSError:
             durable = False
-        if (receipt is None or receipt[:-1] != staged[0][2][:-1]
-                or entry_identity(os.fstat(staged_root)) != receipt):
-            raise ValueError('published folder changed')
-        # A descendant content edit does not change the root directory stamp.
-        # Check the entire bounded manifest again after the final sync, not
-        # just its root. Publication has committed: a late cancellation must
-        # not report an already published folder as cancelled.
-        expected_published = ((staged[0][0], True, receipt),) + staged[1:]
-        if _plan(staged_root, receipt, destination_id, None) != expected_published:
-            raise ValueError('published folder contents changed')
-        verify_published_entry(dest, destination, destination_id, name, receipt)
         return durable and clean

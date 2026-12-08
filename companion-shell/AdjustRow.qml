@@ -58,7 +58,7 @@ Item {
         id: dimMotion
         theme: row.theme
         channel: "controls"
-        onSignatureChanged: if (slider.handle && typeof slider.handle.snapFeedback === "function") slider.handle.snapFeedback()
+        onSignatureChanged: if (slider && slider.handle && typeof slider.handle.snapFeedback === "function") slider.handle.snapFeedback()
     }
     property bool syncingValue: false
     onValueChanged: reconcile()
@@ -124,6 +124,7 @@ Item {
             stepSize: row.increment
             snapMode: Slider.SnapAlways
             padding: 0 // One coordinate space for the input, rail and thumb.
+            leftInset: 0; rightInset: 0; topInset: 0; bottomInset: 0
             focusPolicy: Qt.StrongFocus
             Accessible.name: row.title
             Accessible.description: row.valueLabel(value) + ", " + row.valueLabel(row.minimum)
@@ -186,13 +187,12 @@ Item {
                     border.color: row.theme.berry
                 }
                 Rectangle {
-                    id: rail
                     objectName: row.keyName + "Rail"
                     anchors.verticalCenter: parent.verticalCenter
                     x: slider.handle ? slider.handle.width / 2 : 0
                     width: Math.max(0, slider.width - 2 * x)
                     height: 6
-                    radius: 3
+                    radius: Math.min(3, width / 2)
                     color: row.theme.tint
                     Rectangle {
                         objectName: row.keyName + "Fill"
@@ -246,6 +246,7 @@ Item {
                 }
                 Rectangle {
                     id: foamFace
+                    Accessible.ignored: true
                     objectName: row.keyName + "FoamFace"
                     anchors.centerIn: parent
                     width: Math.min(22, parent.width / 1.2)
@@ -265,6 +266,7 @@ Item {
                     // at its centre remains unchanged by decorative lighting.
                     Rectangle {
                         id: foamRim
+                        Accessible.ignored: true
                         objectName: row.keyName + "FoamRim"
                         anchors.fill: parent
                         radius: parent.radius

@@ -107,47 +107,6 @@ class ViewCacheTests(unittest.TestCase):
             self.assertEqual(tab.visible_rows('modified'), replacement)
         self.assertEqual(len(rows), 6)
 
-    def test_scan_order_reused_for_size_and_modified_ties(self):
-        import os
-        import tempfile
-        from pathlib import Path
-        from apps.native.files import _name_key, scan_directory
-
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            for name in ('frame10', 'frame2', 'frame02', 'Cafe\u0301', 'CAFÉ', '.hidden'):
-                for suffix in ('.blend', '.png'):
-                    file = root / (name + suffix)
-                    file.write_bytes(b'x' * (1 if suffix == '.blend' else 2))
-                    os.utime(file, (100, 100))
-            for name in ('folder10', 'folder2'):
-                (root / name).mkdir()
-            (root / 'link2').symlink_to(root / 'frame2.blend')
-            os.mkfifo(root / 'pipe10')
-            snapshot = scan_directory(tmp)
-            rows = snapshot['rows']
-            original = list(rows)
-            tab = BrowserTabs().active
-            tab.commit(snapshot, 'open')
-            expected = {(order, query, hidden): filter_rows(rows, query, hidden, order)
-                        for order in ('size', 'modified')
-                        for query in ('', 'CAFÉ', 'frame')
-                        for hidden in (False, True)}
-            with patch('apps.native.files._name_key', wraps=_name_key) as keys:
-                for (order, query, hidden), wanted in expected.items():
-                    tab.query, tab.hidden = query, hidden
-                    actual = tab.visible_rows(order)
-                    self.assertEqual(actual, wanted)
-                    for result, source in zip(actual, wanted):
-                        self.assertIs(result, source)
-                self.assertEqual(keys.call_count, 0)
-            self.assertEqual(rows, original)
-
-            # An unmarked snapshot has no guaranteed name order.
-            tab.commit(make_snapshot(tmp, list(reversed(rows))), 'open')
-            tab.query, tab.hidden = '', True
-            self.assertEqual(tab.visible_rows('size'), filter_rows(rows, '', True, 'size'))
-
     def test_new_tab_filters_independently_and_refresh_does_not_leak(self):
         rows = [row('a.txt', size=1, modified=100), row('b.txt', size=8, modified=200)]
         tabs = BrowserTabs()

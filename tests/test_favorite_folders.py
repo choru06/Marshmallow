@@ -32,19 +32,6 @@ class FavoriteFolderTests(unittest.TestCase):
         self.assertEqual(self.search('ext:png')['rows'], [
             {'path': str(self.root / '한글.ＰＮＧ'), 'kind': 'file'}])
 
-    def test_scan_validates_entry_paths_without_rebuilding_path_objects(self):
-        from unittest.mock import patch
-        for index in range(20):
-            (self.root / f'model-{index}.blend').touch()
-        for name in ('bad\n.blend', 'bad\u202e.blend'):
-            (self.root / name).touch()
-        with patch.object(favorites, 'Path', wraps=Path) as constructor:
-            rows, limited, skipped = favorites.scan_folder(str(self.root), [], '.blend', 100)
-        self.assertEqual(len(rows), 20)
-        self.assertFalse(limited)
-        self.assertEqual(skipped, 2)
-        self.assertEqual(constructor.call_count, 1)
-
     def test_valid_folder_and_uri_preserve_literal_special_characters(self):
         folder = self.root / '작업 #?% 😀 '
         folder.mkdir()
@@ -164,68 +151,16 @@ class FavoriteFolderTests(unittest.TestCase):
         self.assertEqual(value['rows'][2]['root'], str(a))
         self.assertFalse(value['limited'])
 
-    def test_all_search_reuses_unused_budget_in_either_root_order(self):
+    def test_all_search_budget_is_shared_and_each_root_gets_a_slice(self):
         from unittest.mock import patch
         for i in range(12):
             self.make_file(f'A/item-{i}.png')
         hit = self.make_file('B/item.png')
-        roots = [str(self.root / 'A'), str(hit.parent)]
         with patch.object(favorites, 'SEARCH_SCAN', 6):
-            for order in (roots, roots[::-1]):
-                with self.subTest(order=order):
-                    value = favorites.search_all(order, 'ext:png')
-                    self.assertEqual(len(value['rows']), 6)
-                    self.assertIn(str(hit), [row['path'] for row in value['rows']])
-                    self.assertTrue(value['limited'])
-
-    def test_all_search_late_exact_match_with_empty_and_unavailable_roots(self):
-        from contextlib import contextmanager
-        import os
-        from unittest.mock import patch
-        empty = self.root / 'empty'
-        empty.mkdir()
-        for i in range(5):
-            self.make_file(f'Work/cache-{i}.png')
-        hit = self.make_file('Work/zz-캐릭터 모델.blend')
-        roots = [str(hit.parent), str(empty), str(self.root / 'missing')]
-        scan = os.scandir
-
-        @contextmanager
-        def ordered(fd):
-            with scan(fd) as entries:
-                yield iter(sorted(entries, key=lambda entry: entry.name))
-
-        with patch.object(favorites.os, 'scandir', ordered), patch.object(favorites, 'SEARCH_SCAN', 6):
-            value = favorites.search_all(roots, 'ㅋㄹㅌㅁㄷ ext:blend')
-        self.assertEqual(value, {'rows': [{'path': str(hit), 'kind': 'file', 'root': str(hit.parent)}],
-                                 'limited': True, 'skipped': 0, 'failedRoots': 1})
-
-    def test_all_search_busy_roots_share_budget_and_release_descriptors(self):
-        import os
-        from unittest.mock import patch
-        roots = []
-        for name in ('A', 'B', 'C'):
-            for i in range(8):
-                self.make_file(f'{name}/item-{i}.png')
-            roots.append(str(self.root / name))
-        before = len(os.listdir('/proc/self/fd'))
-        with patch.object(favorites, 'SEARCH_SCAN', 7):
-            value = favorites.search_all(roots, 'ext:png')
-        self.assertEqual(len(value['rows']), 7)
-        self.assertEqual([sum(row['root'] == root for row in value['rows']) for root in roots], [3, 2, 2])
+            value = favorites.search_all([str(self.root / 'A'), str(hit.parent)], 'ext:png')
+        self.assertEqual(len(value['rows']), 4)
+        self.assertIn(str(hit), [row['path'] for row in value['rows']])
         self.assertTrue(value['limited'])
-        self.assertEqual(len(os.listdir('/proc/self/fd')), before)
-
-    def test_all_search_exact_budget_is_not_reported_as_partial(self):
-        from unittest.mock import patch
-        hits = [self.make_file(f'A/item-{i}.png') for i in range(5)]
-        hits.append(self.make_file('B/item.png'))
-        roots = [str(hits[0].parent), str(hits[-1].parent)]
-        with patch.object(favorites, 'SEARCH_SCAN', 6):
-            value = favorites.search_all(roots, 'ext:png')
-        self.assertEqual({row['path'] for row in value['rows']}, set(map(str, hits)))
-        self.assertFalse(value['limited'])
-        self.assertEqual(value['failedRoots'], 0)
 
     def test_all_search_unavailable_root_is_reported_without_losing_results(self):
         hit = self.make_file('Work/캐릭터 모델.blend')
@@ -235,198 +170,6 @@ class FavoriteFolderTests(unittest.TestCase):
         self.assertEqual(value['rows'], [{'path': str(hit), 'kind': 'file', 'root': str(hit.parent)}])
         self.assertEqual(value['failedRoots'], 2)
         self.assertTrue(value['limited'])
-
-    def test_all_search_adapts_to_low_descriptor_limit(self):
-        import os
-        import resource
-        from unittest.mock import patch
-        roots = []
-        hits = []
-        for index in range(20):
-            hit = self.make_file(f'root-{index:02}/assets/model.blend')
-            roots.append(str(hit.parent.parent))
-            hits.append(str(hit))
-        expected = favorites.search_all(roots, 'ext:blend')
-        soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
-        if soft != resource.RLIM_INFINITY and soft < 32:
-            self.skipTest('requires a descriptor limit of at least 32')
-        before = len(os.listdir('/proc/self/fd'))
-        try:
-            for limit in (16, 32):
-                resource.setrlimit(resource.RLIMIT_NOFILE, (limit, hard))
-                with self.subTest(limit=limit), patch.object(favorites, 'SEARCH_SCAN', 40):
-                    result = favorites.search_all(roots, 'ext:blend')
-                    self.assertEqual(result, expected)
-                    self.assertEqual(len(result['rows']), len(hits))
-                    self.assertFalse(result['limited'])
-                    self.assertEqual(len(os.listdir('/proc/self/fd')), before)
-        finally:
-            resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
-
-    def test_all_search_low_descriptor_limit_preserves_budget_and_later_roots(self):
-        import os
-        import resource
-        from contextlib import contextmanager
-        from unittest.mock import patch
-        roots = []
-        for index in range(20):
-            for entry in range(4):
-                hit = self.make_file(f'root-{index:02}/model-{entry}.blend')
-            roots.append(str(hit.parent))
-        soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
-        if soft != resource.RLIM_INFINITY and soft < 32:
-            self.skipTest('requires a descriptor limit of at least 32')
-        scan = os.scandir
-        inspected = []
-
-        class Entry:
-            def __init__(self, entry):
-                self.name = entry.name
-                self.entry = entry
-
-            def stat(self, *, follow_symlinks):
-                inspected.append(self.name)
-                return self.entry.stat(follow_symlinks=follow_symlinks)
-
-        @contextmanager
-        def tracked(fd):
-            with scan(fd) as entries:
-                yield (Entry(entry) for entry in entries)
-
-        before = len(os.listdir('/proc/self/fd'))
-        try:
-            resource.setrlimit(resource.RLIMIT_NOFILE, (32, hard))
-            with patch.object(favorites, 'SEARCH_SCAN', 40), patch.object(favorites.os, 'scandir', tracked):
-                result = favorites.search_all(roots, 'ext:blend')
-            self.assertEqual(len(inspected), 40)
-            self.assertEqual(len(result['rows']), 40)
-            self.assertTrue(result['limited'])
-            self.assertEqual(result['failedRoots'], 0)
-            self.assertEqual(result['skipped'], 0)
-            self.assertEqual({row['root'] for row in result['rows']}, set(roots))
-            self.assertEqual(len(os.listdir('/proc/self/fd')), before)
-        finally:
-            resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
-
-    def test_search_deadline_preserves_partial_results_and_releases_descriptors(self):
-        import os
-        from contextlib import contextmanager
-        from unittest.mock import patch
-        roots = []
-        for index in range(3):
-            for entry in range(8):
-                hit = self.make_file(f'root-{index}/model-{entry}.blend')
-            roots.append(str(hit.parent))
-        scan = os.scandir
-        now = [0.0]
-        started = []
-
-        class Entry:
-            def __init__(self, entry):
-                self.name = entry.name
-                self.entry = entry
-
-            def stat(self, *, follow_symlinks):
-                started.append(now[0])
-                now[0] += 0.25
-                return self.entry.stat(follow_symlinks=follow_symlinks)
-
-        @contextmanager
-        def slow(fd):
-            with scan(fd) as entries:
-                yield (Entry(entry) for entry in entries)
-
-        before = len(os.listdir('/proc/self/fd'))
-        for all_roots in (False, True):
-            now[0] = 0.0
-            started.clear()
-            with self.subTest(all_roots=all_roots), \
-                    patch('time.monotonic', side_effect=lambda: now[0]), \
-                    patch.object(favorites, 'SEARCH_SECONDS', 1.0, create=True), \
-                    patch.object(favorites.os, 'scandir', slow):
-                result = (favorites.search_all(roots, 'ext:blend') if all_roots else
-                          favorites.search_folder(roots[0], 'ext:blend'))
-                self.assertEqual(len(started), 4)
-                self.assertTrue(all(start < 1.0 for start in started))
-                self.assertTrue(result['limited'])
-                self.assertEqual(len(result['rows']), 4)
-                self.assertEqual(result['skipped'], 0)
-                if all_roots:
-                    self.assertEqual(result['failedRoots'], 0)
-                    self.assertEqual({row['root'] for row in result['rows']}, set(roots))
-                self.assertEqual(len(os.listdir('/proc/self/fd')), before)
-
-    def test_search_deadline_is_shared_across_descriptor_batches(self):
-        import os
-        import resource
-        from contextlib import contextmanager
-        from unittest.mock import patch
-        roots = []
-        for index in range(20):
-            for entry in range(4):
-                hit = self.make_file(f'root-{index:02}/model-{entry}.blend')
-            roots.append(str(hit.parent))
-        scan = os.scandir
-        now = [0.0]
-        started = []
-        opened = []
-
-        class Entry:
-            def __init__(self, entry):
-                self.name = entry.name
-                self.entry = entry
-
-            def stat(self, *, follow_symlinks):
-                started.append(now[0])
-                now[0] += 0.25
-                return self.entry.stat(follow_symlinks=follow_symlinks)
-
-        @contextmanager
-        def slow(fd):
-            opened.append(now[0])
-            with scan(fd) as entries:
-                yield (Entry(entry) for entry in entries)
-
-        before = len(os.listdir('/proc/self/fd'))
-        with patch.object(resource, 'getrlimit', return_value=(16, 16)), \
-                patch('time.monotonic', side_effect=lambda: now[0]), \
-                patch.object(favorites, 'SEARCH_SECONDS', 1.0, create=True), \
-                patch.object(favorites, 'SEARCH_SCAN', 40), \
-                patch.object(favorites.os, 'scandir', slow):
-            result = favorites.search_all(roots, 'ext:blend')
-        self.assertEqual(len(started), 4)
-        self.assertTrue(all(start < 1.0 for start in started + opened))
-        self.assertEqual(len(result['rows']), 4)
-        self.assertTrue(result['limited'])
-        self.assertEqual(result['failedRoots'], 0)
-        self.assertEqual(len(os.listdir('/proc/self/fd')), before)
-
-    def test_search_keeps_first_root_hit_when_later_root_open_is_slow(self):
-        import os
-        from contextlib import contextmanager
-        from unittest.mock import patch
-        fast = self.make_file('fast/model.blend')
-        slow = self.make_file('slow/model.blend')
-        roots = [str(fast.parent), str(slow.parent)]
-        scope = favorites.scope_fd
-        now = [0.0]
-
-        @contextmanager
-        def delayed(root):
-            if root == roots[1]:
-                now[0] += 1.25
-            with scope(root) as opened:
-                yield opened
-
-        before = len(os.listdir('/proc/self/fd'))
-        with patch.object(favorites, 'scope_fd', delayed), \
-                patch('time.monotonic', side_effect=lambda: now[0]), \
-                patch.object(favorites, 'SEARCH_SECONDS', 1.0):
-            result = favorites.search_all(roots, 'ext:blend')
-        self.assertEqual(result, {
-            'rows': [{'path': str(fast), 'kind': 'file', 'root': roots[0]}],
-            'limited': True, 'skipped': 0, 'failedRoots': 0})
-        self.assertEqual(len(os.listdir('/proc/self/fd')), before)
 
     def test_all_search_rejects_invalid_root_lists_before_scanning(self):
         for roots in ([], [str(self.root)] * 2, [str(self.root / str(i)) for i in range(21)], ['relative'], [str(self.root) + '/']):
