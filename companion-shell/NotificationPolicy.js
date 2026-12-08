@@ -102,6 +102,36 @@ function retainedTimes(notes, times) {
     return Object.keys(result).length === Object.keys(times).length ? times : result;
 }
 
+// Strip tag-like markup, not ordinary comparisons ("< 10", "<3").
+// A quoted '>' cannot end a tag. Scan each character at most once;
+// an incomplete candidate stays literal, as does a bare '<'.
+function stripTags(text) {
+    const end = text.lastIndexOf(">");
+    if (end < 0) return text;
+    const parts = [];
+    let kept = 0, at = 0;
+    while ((at = text.indexOf("<", at)) >= 0 && at < end) {
+        if (!/[A-Za-z_:/!?]/.test(text.charAt(at + 1))) {
+            ++at;
+            continue;
+        }
+        let quote = "", close = at + 1;
+        for (; close <= end; ++close) {
+            const c = text[close];
+            if (quote) {
+                if (c === quote) quote = "";
+            } else if (c === '"' || c === "'") quote = c;
+            else if (c === ">") break;
+        }
+        if (close > end) break;
+        parts.push(text.slice(kept, at));
+        kept = at = close + 1;
+    }
+    if (!kept) return text;
+    parts.push(text.slice(kept));
+    return parts.join("");
+}
+
 // Notification markup reduced to plain text. GLib's g_markup_escape_text and
 // many apps send numeric references such as &#39; next to the named ones.
 function cleanText(text) {
@@ -110,10 +140,7 @@ function cleanText(text) {
     // Plain notifications (and unmatched angle brackets) need no markup pass.
     if (firstTag >= 0 && plain.lastIndexOf(">") > firstTag) {
         const withBreaks = plain.replace(/<br\s*\/?>/gi, "\n");
-        // A tag cannot end after the last '>'. Keep that literal suffix out of
-        // the regex: repeated unmatched '<' otherwise retry the same scan.
-        const end = withBreaks.lastIndexOf(">") + 1;
-        plain = end ? withBreaks.slice(0, end).replace(/<[^>]*>/g, "") + withBreaks.slice(end) : withBreaks;
+        plain = stripTags(withBreaks);
     }
     if (!plain.includes("&")) return plain;
     const named = {lt: "<", gt: ">", quot: "\"", apos: "'", amp: "&", nbsp: " "};
