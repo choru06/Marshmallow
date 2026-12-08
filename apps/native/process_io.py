@@ -8,10 +8,12 @@ MAX_ROWS = 32
 MAX_READ = 256 * 1024
 MAX_COUNTER = 2**64 - 1
 MAX_RATE = 2**53 - 1
+_DEVICE_NAME = re.compile(r'[A-Za-z0-9_.!+@-]{1,64}')
 
 
 def _counter(token):
-    if not re.fullmatch(r'[0-9]{1,20}', token):
+    # isdecimal alone accepts non-ASCII digits; preserve the kernel grammar.
+    if not (1 <= len(token) <= 20 and token.isascii() and token.isdecimal()):
         raise ValueError('invalid counter')
     value = int(token)
     if value > MAX_COUNTER:
@@ -20,7 +22,7 @@ def _counter(token):
 
 
 def _name(value):
-    return re.fullmatch(r'[A-Za-z0-9_.!+@-]{1,64}', value) is not None
+    return _DEVICE_NAME.fullmatch(value) is not None
 
 
 def _parse(text, disk):
@@ -39,7 +41,7 @@ def _parse(text, disk):
         lines = lines[2:]
     rows = {}
     for line in lines:
-        if not line.strip():
+        if not line or line.isspace():
             continue
         try:
             if disk:

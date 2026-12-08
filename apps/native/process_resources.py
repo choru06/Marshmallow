@@ -241,6 +241,11 @@ def read_resources(before, proc_root=Path('/proc'), drm_root=Path('/sys/class/dr
                             nvidia=nvidia, intel=intel)
 
 
+def resource_clock():
+    """Use elapsed boot time so a suspended machine cannot retain stale baselines."""
+    return time.clock_gettime(time.CLOCK_BOOTTIME)
+
+
 class ProcessResourceSampler:
     """One worker-owned baseline; refresh only when explicitly requested."""
 
@@ -249,12 +254,12 @@ class ProcessResourceSampler:
 
     def __call__(self, *, nvidia=False, intel=False):
         previous, self._previous = self._previous, None
-        started = time.monotonic()
+        started = resource_clock()
         # Leave margin for a slow scan before the existing five-second
         # per-process validity limit. Too early or stale: take a fresh pair.
         if previous is not None and 0.1 <= started - previous[2] <= 4.0:
             return self._finish_sample(*previous, nvidia=nvidia, intel=intel)
-        before_stamp = time.monotonic()
+        before_stamp = resource_clock()
         before_cpu = read_cpu_rows()
         before = _read_snapshot(include_cpu=True)
         if nvidia or intel:
@@ -270,7 +275,7 @@ class ProcessResourceSampler:
         return self._finish_sample(before, before_cpu, before_stamp, nvidia=nvidia, intel=intel)
 
     def _finish_sample(self, before, before_cpu, before_stamp, **resource_options):
-        after_stamp = time.monotonic()
+        after_stamp = resource_clock()
         after_cpu = read_cpu_rows()
         after = _read_snapshot(include_cpu=True)
         result = combine_process_samples(before, after, os.sysconf('SC_CLK_TCK'), include_details=True)
@@ -279,7 +284,7 @@ class ProcessResourceSampler:
         cpu = cpu_usage(before_cpu.get('cpu'), after_cpu.get('cpu')) if valid else None
         result['resources'] = _resource_values(cpu, **resource_options)
         result['resources']['cores'] = cpu_core_usage(before_cpu if valid else {}, after_cpu)
-        result['resourceStamp'] = time.monotonic()
+        result['resourceStamp'] = resource_clock()
         # Commit only a completed observation; exceptions invalidate the old
         # baseline. Memory/GPU and process identities always come from now.
         self._previous = after, after_cpu, after_stamp

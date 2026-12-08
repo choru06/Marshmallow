@@ -214,7 +214,13 @@ fn connectivity(value: Option<u32>) -> &'static str {
     match value { Some(4) => "full", Some(2) => "portal", Some(3) => "limited", Some(1) => "none", _ => "unknown" }
 }
 
+const NETWORK_DEVICE_READS: usize = 8;
+
 async fn network(conn: &Connection, owner: &str) -> zbus::Result<Value> {
+    network_with_limit(conn, owner, NETWORK_DEVICE_READS).await
+}
+
+async fn network_with_limit(conn: &Connection, owner: &str, limit: usize) -> zbus::Result<Value> {
     let nm = Proxy::new(conn, owner, NM_PATH, NM).await?;
     let enabled: bool = nm.get_property("WirelessEnabled").await?;
     let hardware: bool = nm.get_property("WirelessHardwareEnabled").await?;
@@ -222,11 +228,21 @@ async fn network(conn: &Connection, owner: &str) -> zbus::Result<Value> {
     let mut present = false;
     let mut name = String::new();
     let mut states = Vec::new();
-    for path in devices.iter().take(128) {
+    // Read only a bounded window of independent device observations.
+    // buffered (not buffer_unordered) preserves GetDevices ordering and
+    // therefore the existing first-connected Wi-Fi selection.
+    let reads = futures_util::stream::iter(devices.iter().take(128).map(|path| async move {
         let device = Proxy::new(conn, owner, path.as_str(), "org.freedesktop.NetworkManager.Device").await?;
-        if device.get_property::<u32>("DeviceType").await? != 2 { continue; }
-        present = true;
+        if device.get_property::<u32>("DeviceType").await? != 2 {
+            return Ok::<_, zbus::Error>(None);
+        }
         let state: u32 = device.get_property("State").await?;
+        Ok(Some((device, state)))
+    })).buffered(limit);
+    futures_util::pin_mut!(reads);
+    while let Some(result) = reads.next().await {
+        let Some((device, state)) = result? else { continue; };
+        present = true;
         states.push(state);
         if state == 100 && name.is_empty() {
             let active: OwnedObjectPath = device.get_property("ActiveConnection").await?;
@@ -1333,6 +1349,93 @@ mod tests {
         fn wireless_hardware_enabled(&self)->bool{self.hardware.load(Ordering::SeqCst)}
         fn get_devices(&self)->Vec<OwnedObjectPath>{vec![OwnedObjectPath::try_from("/org/freedesktop/NetworkManager/Devices/1").unwrap()]}
     }
+
+    struct ObservedNetwork {
+        devices: Vec<OwnedObjectPath>,
+    }
+    #[zbus::interface(name="org.freedesktop.NetworkManager")]
+    impl ObservedNetwork {
+        #[zbus(property)] fn wireless_enabled(&self) -> bool { true }
+        #[zbus(property)] fn wireless_hardware_enabled(&self) -> bool { true }
+        #[zbus(property)] fn connectivity(&self) -> u32 { 4 }
+        fn get_devices(&self) -> Vec<OwnedObjectPath> { self.devices.clone() }
+    }
+
+    struct ObservedDevice {
+        kind: u32,
+        connection: OwnedObjectPath,
+        delay: Duration,
+        concurrent: Arc<AtomicUsize>,
+        peak: Arc<AtomicUsize>,
+    }
+    #[zbus::interface(name="org.freedesktop.NetworkManager.Device")]
+    impl ObservedDevice {
+        #[zbus(property)]
+        async fn device_type(&self) -> u32 {
+            struct InFlight<'a>(&'a AtomicUsize);
+            impl Drop for InFlight<'_> {
+                fn drop(&mut self) { self.0.fetch_sub(1, Ordering::SeqCst); }
+            }
+            let active = self.concurrent.fetch_add(1, Ordering::SeqCst) + 1;
+            let _guard = InFlight(&self.concurrent);
+            self.peak.fetch_max(active, Ordering::SeqCst);
+            tokio::time::sleep(self.delay).await;
+            self.kind
+        }
+        #[zbus(property)] fn state(&self) -> u32 { 100 }
+        #[zbus(property)] fn active_connection(&self) -> OwnedObjectPath { self.connection.clone() }
+    }
+    struct ObservedActive(&'static str);
+    #[zbus::interface(name="org.freedesktop.NetworkManager.Connection.Active")]
+    impl ObservedActive {
+        #[zbus(property)] fn id(&self) -> String { self.0.into() }
+    }
+
+    #[tokio::test(flavor="current_thread")]
+    #[ignore = "requires a private dbus-daemon executable; explicitly run in CI"]
+    async fn private_bus_network_devices_parallel_bounded_and_ordered() {
+        let bus = PrivateBus::start();
+        let concurrent = Arc::new(AtomicUsize::new(0));
+        let peak = Arc::new(AtomicUsize::new(0));
+        let devices: Vec<_> = (1..=12).map(|n| path(&format!("/org/freedesktop/NetworkManager/Devices/{n}"))).collect();
+        let mut builder = zbus::connection::Builder::address(bus.address.as_str()).unwrap()
+            .name(NM).unwrap().serve_at(NM_PATH, ObservedNetwork { devices: devices.clone() }).unwrap()
+            .serve_at("/org/freedesktop/NetworkManager/ActiveConnection/1", ObservedActive("First WiFi")).unwrap()
+            .serve_at("/org/freedesktop/NetworkManager/ActiveConnection/2", ObservedActive("Second WiFi")).unwrap();
+        for (index, device) in devices.iter().enumerate() {
+            let (kind, connection) = match index {
+                0 => (2, "/org/freedesktop/NetworkManager/ActiveConnection/1"),
+                1 => (2, "/org/freedesktop/NetworkManager/ActiveConnection/2"),
+                _ => (1, "/"),
+            };
+            // The first Wi-Fi is deliberately slower than the second. The
+            // selected name must still follow GetDevices order.
+            builder = builder.serve_at(device.clone(), ObservedDevice {
+                kind, connection: path(connection),
+                delay: Duration::from_millis(if index == 0 { 80 } else { 35 }),
+                concurrent: concurrent.clone(), peak: peak.clone(),
+            }).unwrap();
+        }
+        let server = builder.build().await.unwrap();
+        let client = bus.client().await;
+        let owner = unique_owner(&client, NM).await.unwrap().unwrap();
+        let start = Instant::now();
+        let serial = tokio::time::timeout(DEADLINE, network_with_limit(&client, &owner, 1)).await.unwrap().unwrap();
+        let serial_time = start.elapsed();
+        assert_eq!(peak.swap(0, Ordering::SeqCst), 1);
+        let start = Instant::now();
+        let parallel = tokio::time::timeout(DEADLINE, network(&client, &owner)).await.unwrap().unwrap();
+        let parallel_time = start.elapsed();
+        let parallel_peak = peak.load(Ordering::SeqCst);
+        assert!((2..=8).contains(&parallel_peak), "unexpected concurrent reads: {parallel_peak}");
+        assert_eq!(parallel, serial);
+        assert_eq!(parallel["wifi"], json!({"enabled":true,"name":"First WiFi","blocked":false,"state":"connected","connectivity":"full"}));
+        eprintln!("12 devices: serial {serial_time:?}, bounded {parallel_time:?}, concurrent peak 1 -> {parallel_peak}");
+        // A missing enumerated device is not silently treated as absent Wi-Fi.
+        server.object_server().remove::<ObservedDevice, _>(devices.last().unwrap().as_str()).await.unwrap();
+        assert!(tokio::time::timeout(DEADLINE, network(&client, &owner)).await.unwrap().is_err());
+    }
+
     struct FakeWifiDevice;
     #[zbus::interface(name="org.freedesktop.NetworkManager.Device")]
     impl FakeWifiDevice {

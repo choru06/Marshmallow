@@ -110,3 +110,65 @@ fn transient_and_fixed_windows_block_batch_without_partial_changes() {
     assert!(server.state.batch_layout_plan(BatchLayout::Grid).is_none());
     assert!(!server.state.is_snapped(&b.window));
 }
+
+#[test]
+fn committed_size_hint_invalidates_only_the_incompatible_snap() {
+    let mut server = TestServer::new();
+    let mut client = server.connect();
+    let a = server.window(&mut client, 300, 200);
+    let b = server.window(&mut client, 250, 180);
+    let original = server.state.space.element_location(&a.window);
+    server.state.arrange_windows(BatchLayout::Columns);
+    assert!(server.state.is_snapped(&a.window));
+    assert!(server.state.is_snapped(&b.window));
+    // A min_size request is double-buffered; before commit, it must have
+    // no effect on the current layout.
+    a.toplevel.set_min_size(500, 100);
+    server.roundtrip(&mut client);
+    assert!(server.state.is_snapped(&a.window));
+    a.surface.commit();
+    server.roundtrip(&mut client);
+    assert!(!server.state.is_snapped(&a.window));
+    assert!(server.state.is_snapped(&b.window));
+    assert_eq!(client.latest_toplevel_size(&a.toplevel), Some((500,200)));
+    assert_eq!(server.state.space.element_location(&a.window), original);
+    assert_eq!(server.state.focused_window().as_ref(), Some(&b.window));
+    server.state.restore_arranged_windows();
+    assert!(!server.state.is_snapped(&b.window));
+}
+
+#[test]
+fn compatible_hint_commit_does_not_unsnap_or_resize_a_valid_window() {
+    let mut server = TestServer::new();
+    let mut client = server.connect();
+    let a = server.window(&mut client, 300, 200);
+    server.state.snap_window(&a.window, SnapSide::Left);
+    server.roundtrip(&mut client);
+    let old = server.state.space.element_location(&a.window);
+    a.toplevel.set_min_size(200, 100);
+    a.toplevel.set_max_size(600, 700);
+    a.surface.commit();
+    server.roundtrip(&mut client);
+    assert!(server.state.is_snapped(&a.window));
+    assert_eq!(server.state.space.element_location(&a.window), old);
+    assert_eq!(client.latest_toplevel_size(&a.toplevel), Some((400,600)));
+}
+
+#[test]
+fn hidden_snapped_window_remains_hidden_when_committed_maximum_changes() {
+    let mut server = TestServer::new();
+    let mut client = server.connect();
+    let a = server.window(&mut client, 300, 200);
+    server.state.snap_window(&a.window, SnapSide::Left);
+    server.state.minimize(&a.window);
+    a.toplevel.set_max_size(350, 500);
+    a.surface.commit();
+    server.roundtrip(&mut client);
+    assert!(!server.state.is_snapped(&a.window));
+    assert!(server.state.stack.is_minimized(&a.window));
+    assert!(server.state.space.element_location(&a.window).is_none());
+    assert_eq!(client.latest_toplevel_size(&a.toplevel), Some((300,200)));
+    server.state.restore(&a.window);
+    assert!(!server.state.is_snapped(&a.window));
+    assert!(server.state.space.element_location(&a.window).is_some());
+}

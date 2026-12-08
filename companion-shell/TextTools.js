@@ -270,15 +270,31 @@ function scan(text) {
     if (!/[^\x00-\x7F\uAC00-\uD7A3]/.test(text)) return scanSimple(text);
     let characters = 0, nonSpace = 0, words = 0, lines = 0, bytes = 0;
     let base = -1, zwjBase = -1, last = -1, regionalRun = 0, indic = 0, inWord = false, clusterHasText = false;
+    let lastSimple = false;
     // Iterate directly: live counting need not allocate a code-point array.
     for (const ch of text) {
         const cp = ch.codePointAt(0);
-        const whitespace = /\s/.test(ch);
+        const simple = cp <= 0x7F || isSyllable(cp);
+        const whitespace = simple ? cp === 32 || (cp >= 9 && cp <= 13) : /\s/.test(ch);
         if (!whitespace && !inWord) words++;
         inWord = !whitespace;
         if (last < 0) lines = 1;
         if (cp === 0x0D || (cp === 0x0A && last !== 0x0D)) lines++;
         bytes += cp < 0x80 ? 1 : cp < 0x800 ? 2 : cp < 0x10000 ? 3 : 4;
+        // Two adjacent ASCII/precomposed Hangul scalars always break,
+        // except CRLF. The first scalar after a complex one still goes
+        // through all boundary rules (Prepend, jamo, marks, etc.).
+        if (simple && lastSimple) {
+            if (!(last === 0x0D && cp === 0x0A)) {
+                characters++;
+                if (!whitespace) nonSpace++;
+            }
+            clusterHasText = !whitespace;
+            base = last = cp;
+            regionalRun = indic = 0;
+            continue;
+        }
+        lastSimple = simple;
         const extend = isExtend(cp);
         const consonant = isIndicConsonant(cp);
         let joins = false;

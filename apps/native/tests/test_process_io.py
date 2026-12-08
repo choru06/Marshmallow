@@ -1,6 +1,8 @@
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
+from apps.native import process_io as io
 from apps.native.process_io import _parse, rates, IoSampler
 
 
@@ -78,3 +80,13 @@ class IoTests(unittest.TestCase):
             with self.subTest(raw=raw):
                 self.assertIsNone(_parse(raw, False))
         self.assertEqual(_parse(HEADER, False), {})
+
+    def test_counter_grammar_without_per_field_regex_dispatch(self):
+        with patch.object(io.re, 'fullmatch', side_effect=AssertionError('per-field regex dispatch')):
+            self.assertEqual(io._counter('0' * 20), 0)
+            self.assertEqual(io._counter(str(2**64 - 1)), 2**64 - 1)
+            for token in ('', '-1', '+1', '0' * 21, '１２', '١٢', '²', '1\n', str(2**64)):
+                with self.subTest(token=token), self.assertRaises(ValueError):
+                    io._counter(token)
+            self.assertEqual(_parse('\n\t\n' + disk(3, 4, 'disk-1'), True),
+                             {'8:0:disk-1': ('disk-1', 1536, 2048)})

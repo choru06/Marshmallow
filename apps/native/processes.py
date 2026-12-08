@@ -88,7 +88,7 @@ def _read_snapshot(root=Path("/proc"), *, uid=None, page_size=None,
                             row = parse_stat(raw.decode("utf-8", errors="replace"), pid, page_size,
                                              include_cpu=include_cpu)
                             if include_cpu:
-                                row["sampledNs"] = time.monotonic_ns()
+                                row["sampledNs"] = time.clock_gettime_ns(time.CLOCK_BOOTTIME)
                                 row.update(uid=owner.st_uid, device=owner.st_dev, inode=owner.st_ino)
                             rows.append(row)
                         finally:
@@ -200,24 +200,38 @@ def filter_processes(rows, query):
             text_terms.append(term)
 
     if exact_pid is not None:
+        # Snapshot PIDs are positive, canonical ASCII integers. Reject an
+        # impossible constraint without scanning; do not broaden pid:0042.
+        if (not 1 <= len(exact_pid) <= 10 or not exact_pid.isascii()
+                or not exact_pid.isdecimal() or exact_pid.startswith("0")):
+            return []
+        pid = int(exact_pid)
+        if pid > 2**31 - 1:
+            return []
         text_terms = [term for term in text_terms if term not in exact_pid]
+        # Terms not contained in the exact PID can only match the name.
+        # Avoid allocating a string for every unrelated process.
+        candidates = (row for row in rows if row["pid"] == pid)
+        if states is not None:
+            candidates = (row for row in candidates
+                          if isinstance(state := row.get("state"), str) and state in states)
+        if not text_terms:
+            return list(candidates)
+        def matches_name(row):
+            name = search_text(row["name"])
+            return all(term in name for term in text_terms)
 
-    # The common structured-only searches do not need a name or text loop.
+        return [row for row in candidates if matches_name(row)]
+
+    # State-only searches do not need a name or PID string.
     if not text_terms:
-        if states is None:
-            return [row for row in rows if str(row["pid"]) == exact_pid]
-        if exact_pid is None:
-            return [row for row in rows if isinstance(state := row.get("state"), str) and state in states]
-        return [row for row in rows if str(row["pid"]) == exact_pid
-                and isinstance(state := row.get("state"), str) and state in states]
+        return [row for row in rows if isinstance(state := row.get("state"), str) and state in states]
 
     # Only ASCII decimal text can match a PID from the Linux snapshot.
     try_pid_only = all(term.isascii() and term.isdecimal() for term in text_terms)
 
     def matches(row):
         pid = str(row["pid"])
-        if exact_pid is not None and pid != exact_pid:
-            return False
         if states is not None:
             state = row.get("state")
             if not isinstance(state, str) or state not in states:
