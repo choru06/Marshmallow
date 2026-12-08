@@ -1,0 +1,2 @@
+# Toast Reading Anchor
+알림 팝업 스택을 스크롤해 읽는 중 도착/제거가 발생하면 살아 있는 가시 카드의 화면 상대 위치를 보존한다. 상단에 있을 때는 새 알림이 먼저 보이는 기존 정책, 사용자의 진행 중 drag/flick 우선, 카드 identity/수명/expiry 계약 유지. 범위 밖에서만 clamp하고 변경 없는 경우 cancelFlick하지 않는다. Set으로 삭제 lookup 및 소유 Timer로 수명 관리. 실제 JS 검증 3996개 단언 통과. 기존 Qt 팝업 회귀 추가. Qt/Wayland 런타임 미확인.
