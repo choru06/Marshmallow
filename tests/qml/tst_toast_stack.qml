@@ -179,7 +179,7 @@ Item {
             compare(stack.visible, false, "an older shell keeps the first-screen rule");
         }
         function test_narrow_outputs_include_the_shadow_in_window_bounds_data() {
-            return [{tag: "320px", width: 320}, {tag: "360px", width: 360}];
+            return [{tag: "280px", width: 280}, {tag: "320px", width: 320}, {tag: "360px", width: 360}];
         }
         function test_narrow_outputs_include_the_shadow_in_window_bounds(data) {
             output.width = data.width;
@@ -194,6 +194,21 @@ Item {
                 verify(button.width >= 48 && button.height >= 48);
                 verify(position.x >= 0 && position.x + button.width <= stack.width);
             }
+        }
+        function test_shadow_budget_yields_on_short_outputs() {
+            output.width = 280;
+            output.height = 120;
+            make(1, {urgency: 2});
+            verify(stack.pad < 22);
+            verify(stack.x >= 0 && stack.x + stack.width <= output.width);
+            verify(stack.y >= 0 && stack.y + stack.height <= output.height);
+            assertInputBounds();
+            output.width = 360;
+            output.height = 480;
+            tryCompare(stack, "pad", 22);
+            tryVerify(() => stack.inputRegion.width === stack.width - 2 * stack.pad);
+            assertInputBounds();
+            compare(root.popupCalls, 0);
         }
         function test_popups_start_below_the_islands_own_row() {
             output.width = 800;
