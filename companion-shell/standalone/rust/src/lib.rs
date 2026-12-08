@@ -94,11 +94,28 @@ pub trait WindowBackend: Send + Sync {
     }
 }
 
+// IPC snapshots and event streams refer to the same hexadecimal address.
+// Keep it opaque on the JSON wire, without converting it through a JS number.
+fn canonical_hypr_digits(digits: &str) -> Option<String> {
+    if digits.is_empty() || digits.len() > 16 || !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let digits = digits.trim_start_matches('0');
+    if digits.is_empty() {
+        return None;
+    }
+    Some(format!("0x{}", digits.to_ascii_lowercase()))
+}
+
+fn canonical_hypr_address(address: &str) -> Option<String> {
+    canonical_hypr_digits(address.strip_prefix("0x")?)
+}
+
 pub fn normalize(clients: &Value, monitors: &Value, active: &Value) -> io::Result<Value> {
     let clients = clients.as_array().ok_or_else(invalid)?;
     let monitors = monitors.as_array().ok_or_else(invalid)?;
     let active = active.as_object().ok_or_else(invalid)?;
-    let active_id = active.get("address").and_then(Value::as_str);
+    let active_id = active.get("address").and_then(Value::as_str).and_then(canonical_hypr_address);
     let mut outputs = BTreeMap::new();
     for monitor in monitors {
         let id = monitor["id"].as_i64().ok_or_else(invalid)?;
@@ -115,16 +132,13 @@ pub fn normalize(clients: &Value, monitors: &Value, active: &Value) -> io::Resul
         if client["mapped"].as_bool() != Some(true) || client["hidden"].as_bool() == Some(true) {
             continue;
         }
-        let id = client["address"].as_str().ok_or_else(invalid)?;
-        if !id.strip_prefix("0x").is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_hexdigit())) {
-            return Err(invalid());
-        }
+        let id = client["address"].as_str().and_then(canonical_hypr_address).ok_or_else(invalid)?;
         let app = client["class"].as_str().unwrap_or("");
         let app = app.strip_suffix(".desktop").unwrap_or(app).to_lowercase();
         let output = client["monitor"].as_i64().and_then(|id| outputs.get(&id));
         let workspace = client["workspace"]["id"].as_i64();
         let mut record = json!({"id": id, "appId": app, "output": output,
-                            "workspace": workspace, "active": active_id == Some(id)});
+                            "workspace": workspace, "active": active_id.as_deref() == Some(id.as_str())});
         if let Some(mode) = client["fullscreen"].as_u64().filter(|n| *n <= 3) {
             record["maximized"] = json!(mode & 1 != 0);
             record["fullscreen"] = json!(mode & 2 != 0);
@@ -275,9 +289,7 @@ impl HyprlandBackend {
 
 // Only typed requests from the owning QML process, never arbitrary dispatcher strings.
 pub fn action_command(verb: &str, id: &str, workspace: Option<i64>) -> io::Result<String> {
-    if !id.strip_prefix("0x").is_some_and(|s| !s.is_empty() && s.len() <= 32 && s.bytes().all(|b| b.is_ascii_hexdigit())) {
-        return Err(invalid());
-    }
+    let id = canonical_hypr_address(id).ok_or_else(invalid)?;
     match (verb, workspace) {
         ("activate", None) => Ok(format!("dispatch focuswindow address:{id}")),
         ("close", None) => Ok(format!("dispatch closewindow address:{id}")),
@@ -290,7 +302,8 @@ pub fn action_command(verb: &str, id: &str, workspace: Option<i64>) -> io::Resul
 /// Hyprland 0.5x evaluates `dispatch` as Lua (`hl.dispatch(...)`) and rejects
 /// the legacy dispatcher strings before acting on them.
 pub fn lua_action_command(verb: &str, id: &str, workspace: Option<i64>) -> io::Result<String> {
-    action_command(verb, id, workspace)?;
+    let id = canonical_hypr_address(id).ok_or_else(invalid)?;
+    action_command(verb, &id, workspace)?;
     match (verb, workspace) {
         ("activate", None) => Ok(format!("dispatch hl.dsp.focus({{ window = \"address:{id}\" }})")),
         ("close", None) => Ok(format!("dispatch hl.dsp.window.close({{ window = \"address:{id}\" }})")),
@@ -521,11 +534,7 @@ const URGENT_LIMIT: usize = 4096;
 fn event_address(line: &[u8], event: &str) -> Option<String> {
     let text = std::str::from_utf8(line).ok()?.trim_end_matches('\n');
     let address = text.strip_prefix(event)?.strip_prefix(">>")?;
-    let digits = address.strip_prefix("0x").unwrap_or(address);
-    if digits.is_empty() || digits.len() > 16 || !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
-    }
-    Some(format!("0x{digits}"))
+    canonical_hypr_digits(address.strip_prefix("0x").unwrap_or(address))
 }
 
 /// Mark the remembered windows and forget those that are in front or gone.
@@ -607,10 +616,54 @@ mod tests {
         assert!(normalize(&json!({}), &m, &a).is_err());
     }
 
+
+    #[test]
+    fn hyprland_window_addresses_are_canonical_across_snapshot_and_events() {
+        let client = json!({"address":"0x000ABC","mapped":true,"class":"Editor","monitor":2});
+        let monitors = json!([{"id":2,"name":"DP-1"}]);
+        let active = json!({"address":"0xAbC"});
+        let snapshot = normalize(&json!([client.clone()]), &monitors, &active).unwrap();
+        assert_eq!(snapshot["windows"][0]["id"], "0xabc");
+        assert_eq!(snapshot["windows"][0]["active"], true);
+        let mut duplicate = client.clone();
+        duplicate["address"] = json!("0xabc");
+        assert!(normalize(&json!([client.clone(), duplicate]), &monitors, &active).is_err());
+
+        let backend = HyprlandBackend::new(PathBuf::from("/nonexistent"));
+        backend.apply_event(b"urgent>>000aBC\n").unwrap();
+        let mut snapshot = normalize(&json!([client]), &monitors, &json!({})).unwrap();
+        apply_urgent(&mut snapshot, &mut backend.urgent.lock().unwrap());
+        assert_eq!(snapshot["windows"][0]["urgent"], true);
+        backend.apply_event(b"activewindowv2>>0xABC\n").unwrap();
+        assert!(backend.urgent.lock().unwrap().is_empty());
+        backend.apply_event(b"urgent>>abc\n").unwrap();
+        backend.apply_event(b"closewindow>>000ABC\n").unwrap();
+        assert!(backend.urgent.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn hyprland_address_bounds_agree_between_observation_and_commands() {
+        for invalid_id in ["0x0", "0x000", "0x", "0x12345678901234567", "0x-1", "123"] {
+            let clients = json!([{"address":invalid_id,"mapped":true}]);
+            assert!(normalize(&clients, &json!([]), &json!({})).is_err(), "{invalid_id}");
+            assert!(action_command("activate", invalid_id, None).is_err(), "{invalid_id}");
+            assert!(lua_action_command("activate", invalid_id, None).is_err(), "{invalid_id}");
+        }
+        assert!(event_address(b"urgent>>0\n", "urgent").is_none());
+        let max = "0xFFFFFFFFFFFFFFFF";
+        let clients = json!([{"address":max,"mapped":true}]);
+        let snapshot = normalize(&clients, &json!([]), &json!({"address":"0x0"})).unwrap();
+        assert_eq!(snapshot["windows"][0]["id"], "0xffffffffffffffff");
+        assert_eq!(snapshot["windows"][0]["active"], false);
+        assert_eq!(action_command("activate", max, None).unwrap(), "dispatch focuswindow address:0xffffffffffffffff");
+        assert_eq!(lua_action_command("close", "0x000ABC", None).unwrap(),
+            "dispatch hl.dsp.window.close({ window = \"address:0xabc\" })");
+    }
+
     #[test]
     fn urgent_events_mark_windows_until_they_are_focused_or_closed() {
         assert_eq!(event_address(b"urgent>>abc\n","urgent").as_deref(),Some("0xabc"));
-        assert_eq!(event_address(b"urgent>>0xABC\n","urgent").as_deref(),Some("0xABC"));
+        assert_eq!(event_address(b"urgent>>0xABC\n","urgent").as_deref(),Some("0xabc"));
         assert_eq!(event_address(b"activewindowv2>>abc\n","activewindowv2").as_deref(),Some("0xabc"));
         for bad in [&b"urgent>>\n"[..],b"urgent>>xyz\n",b"urgent>>abc,def\n",b"urgentx>>abc\n",b"urgent>>0123456789abcdef0\n",b"activewindow>>class,title\n"] {
             assert!(event_address(bad,"urgent").is_none());
