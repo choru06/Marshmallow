@@ -969,3 +969,51 @@ test("malformed output inventories degrade only optional display metadata", () =
         assert.deepEqual(decoded.capabilities,["window-list"]);
     }
 });
+
+test("geometry fallback never arbitrarily assigns mirrored or equally overlapping screens", () => {
+    const left={name:"left",x:-1000,y:0,width:1000,height:800};
+    const right={name:"right",x:0,y:0,width:1000,height:800};
+    const g={x:-100,y:50,width:200,height:100};
+    for (const screens of [[left,right],[right,left],[left,{...left,name:"mirror"}]]) {
+        const geometry=screens[1].name==="mirror"?{...g,x:-300}:g;
+        assert.equal(context.outputForGeometry(geometry,screens),"");
+    }
+    assert.equal(context.outputForGeometry({...g,x:-99},[left,right]),"right");
+    assert.equal(context.outputForGeometry({...g,x:-101},[right,left]),"left");
+    assert.equal(context.outputForGeometry({...g,x:2000},[left,right]),"");
+    const larger={name:"larger",x:-200,y:0,width:400,height:800};
+    assert.equal(context.outputForGeometry(g,[left,right,larger]),"larger");
+});
+
+test("geometry fallback refuses incomplete topology and invalid rectangle bounds", () => {
+    const screen={name:"DP-1",x:0,y:0,width:1000,height:800};
+    const g={x:10,y:10,width:100,height:100};
+    for (const screens of [[screen,screen],[screen,null],[screen,{...screen,name:"bad",width:0}],
+        [screen,{...screen,name:"bad\u202e"}],Array.from({length:129},(_,i)=>({...screen,name:String(i)}))]) {
+        assert.equal(context.outputForGeometry(g,screens),"");
+    }
+    for (const rect of [null,{...g,width:-1},{...g,x:NaN},
+        {...g,x:Number.MAX_VALUE,width:Number.MAX_VALUE}]) {
+        assert.equal(context.outputForGeometry(rect,[screen]),"");
+    }
+    assert.equal(context.outputForGeometry(g,[screen]),"DP-1");
+});
+
+test("window output batch snapshots live screen geometry once and preserves explicit output", () => {
+    let reads=0;
+    const screens=Array.from({length:4},(_,i)=>{
+        const values={name:"DP-"+i,x:i*1000,y:0,width:1000,height:800};
+        return Object.fromEntries(Object.entries(values).map(([key,value])=>[key,{get:()=>{reads++;return value},enumerable:true}]));
+    }).map(descriptors=>Object.defineProperties({},descriptors));
+    const rows=Array.from({length:10000},(_,i)=>({id:String(i),appId:"app",output:null,
+        geometry:{x:(i%4)*1000+10,y:10,width:100,height:100}}));
+    const result=context.windowsWithOutputs(rows,screens);
+    assert.equal(reads,20);
+    assert.equal(result.length,rows.length);
+    assert.ok(result.every((row,i)=>row.output==="DP-"+(i%4) && rows[i].output===null && row!==rows[i]));
+    reads=0;
+    const explicit=[{id:"explicit",output:"reported",geometry:rows[0].geometry},{id:"unknown",output:null}];
+    assert.deepEqual(JSON.parse(JSON.stringify(context.windowsWithOutputs(explicit,screens))),
+        [{...explicit[0]},{id:"unknown",output:""}]);
+    assert.equal(reads,0);
+});
