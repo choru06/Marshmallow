@@ -11,6 +11,8 @@ from .host import AppHost
 from .files import scan_directory, filter_rows, SORT_ORDERS
 from .files_open import validate_open
 from .files_image_preview import load_preview, load_preview_channel
+from .files_preview import PreviewPathChanged
+from .files_preview_cache import PreviewCache
 from .files_places import PlacesStore, places_path
 from .files_tabs import BrowserTabs, MAX_TABS
 
@@ -41,6 +43,8 @@ class FilesHost(AppHost):
         self._preview = {}
         self._preview_future = None
         self._preview_channel_mode = None
+        self._preview_key = None
+        self._preview_cache = PreviewCache()
         self._preview_updates = None
         self._preview_cancel = None
         self._preview_wanted = False
@@ -372,7 +376,7 @@ class FilesHost(AppHost):
 
     @Slot(str, result=bool)
     def requestPreview(self, path):
-        if self._closed or self.busy or self.previewBusy:
+        if self._closed or self.busy or self.previewBusy or self._preview_wanted:
             return False
         row = next((row for row in self._rows
                     if row['path'] == path and row['kind'] == 'file' and row['previewKind']), None)
@@ -380,12 +384,14 @@ class FilesHost(AppHost):
         if row is None or expected is None:
             return False
         self._preview_wanted = True
+        self._preview_key = (path, expected)
         self._preview_channel_mode = None
         self._preview = {'kind': 'loading', 'name': row['name']}
         self._preview_updates = Queue(maxsize=1)
         self._preview_cancel = Event()
         self._preview_future = self._preview_pool.submit(
-            load_preview, path, expected, publish=self._preview_updates.put_nowait,
+            self._preview_cache.load, path, expected, load_preview,
+            publish=self._preview_updates.put_nowait,
             cancelled=self._preview_cancel.is_set)
         self._preview_poll.start()
         self.previewChanged.emit()
@@ -394,6 +400,7 @@ class FilesHost(AppHost):
     @Slot(str, result=bool)
     def requestPreviewChannel(self, mode):
         if (self._closed or self.busy or self.previewBusy or not self._preview_wanted
+                or self._preview_key is None
                 or self._preview.get('kind') != 'image' or not self._preview.get('source')
                 or self._preview.get('blendVersion') or mode not in ('rgba', 'r', 'g', 'b', 'a')):
             return False
@@ -404,8 +411,11 @@ class FilesHost(AppHost):
             self.previewChanged.emit()
             return True
         self._preview_channel_mode = mode
+        self._preview_cancel = Event()
         self._preview_future = self._preview_pool.submit(
-            load_preview_channel, self._preview.get('refinedSource', self._preview['source']), mode)
+            self._preview_cache.load_channel, *self._preview_key,
+            self._preview.get('refinedSource', self._preview['source']), mode, load_preview_channel,
+            cancelled=self._preview_cancel.is_set)
         self._preview_poll.start()
         self.previewChanged.emit()
         return True
@@ -452,6 +462,9 @@ class FilesHost(AppHost):
             name = self._preview['name']
             try:
                 result = future.result()
+            except PreviewPathChanged:
+                self._preview = {'kind': 'error', 'name': name,
+                                 'message': '파일이 변경되었습니다. 새로고침 후 다시 확인하세요.'}
             except (OSError, ValueError, RuntimeError):
                 if self._preview.get('refining') or fast is not None:
                     if fast is not None:
@@ -476,8 +489,10 @@ class FilesHost(AppHost):
     @Slot()
     def cancelPreview(self):
         self._preview_wanted = False
+        self._preview_key = None
         if self._preview_cancel is not None:
             self._preview_cancel.set()
+        self._preview_updates = None
         if self._preview:
             self._preview = {}
             self.previewChanged.emit()
@@ -490,6 +505,7 @@ class FilesHost(AppHost):
             self._poll.stop()
             self._preview_poll.stop()
             self.cancelPreview()
+            self._preview_cache.close()
             self._pool.shutdown(wait=False, cancel_futures=True)
             self._preview_pool.shutdown(wait=False, cancel_futures=True)
 
