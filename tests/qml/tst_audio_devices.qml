@@ -601,6 +601,13 @@ Item {
             verify(caption.x + caption.width <= value.x - 8,
                 "long labels must not overlap the numeric level");
             verify(caption.truncated);
+            // A metadata update on the same node must invalidate all peers' labels.
+            second.properties = Object.assign({}, second.properties, {"media.name": "노래"});
+            tryCompare(first, "label", "스트림 60 · Firefox");
+            tryCompare(other, "label", "스트림 63 · Firefox");
+            second.properties = Object.assign({}, second.properties, {"media.name": "동영상"});
+            tryCompare(first, "label", "노래 · Firefox");
+            tryCompare(other, "label", "동영상 · Firefox");
             mouseClick(findChild(panel, "appVolumeMute_63"));
             verify(mpvAudio.muted);
             verify(!playerAudio.muted, "only the intended live stream changes");
