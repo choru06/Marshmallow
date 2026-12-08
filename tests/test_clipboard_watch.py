@@ -5,13 +5,59 @@ from pathlib import Path
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'companion-shell'))
+import clipboard_event as worker
 import session_extras as extras
+
+
+class ClipboardEventTests(unittest.TestCase):
+    def test_stalled_input_discards_partial_text(self):
+        reader, writer = os.pipe()
+        os.write(writer, b'partial')
+        # Close eventually even on the original implementation, so RED cannot hang.
+        closer = threading.Timer(.3, os.close, args=(writer,))
+        closer.start()
+        try:
+            with os.fdopen(reader, 'r', encoding='utf-8') as source, \
+                 patch.dict(os.environ, {'CLIPBOARD_STATE': 'data'}), \
+                 patch.object(worker, 'TRANSFER_TIMEOUT', .05), \
+                 patch.object(worker.sys, 'stdin', source), \
+                 patch.object(worker, 'emit') as emit:
+                worker.clipboard_event(emit)
+                emit.assert_not_called()
+        finally:
+            closer.join()
+
+    def test_complete_input_preserves_text_and_existing_limits(self):
+        for raw, expected in ((b'hello\n', 'hello\n'), ('한글 😀'.encode(), '한글 😀'),
+                              (b'x' * worker.MAX_TEXT, 'x' * worker.MAX_TEXT),
+                              (b'x' * (worker.MAX_TEXT + 1), None), (b'', None),
+                              (b'\xff', None), (b'a\x00b', None), (b' \t\n', None)):
+            with self.subTest(size=len(raw)), tempfile.TemporaryFile(mode='w+', encoding='utf-8') as source:
+                source.buffer.write(raw)
+                source.seek(0)
+                with patch.dict(os.environ, {'CLIPBOARD_STATE': 'data'}), \
+                     patch.object(worker.sys, 'stdin', source), patch.object(worker, 'emit') as emit:
+                    worker.clipboard_event(emit)
+                    if expected is None:
+                        emit.assert_not_called()
+                    else:
+                        emit.assert_called_once_with({'text': expected})
+
+    def test_sensitive_and_unknown_states_do_not_access_input(self):
+        for state in ('sensitive', 'nil', 'clear', 'unknown'):
+            with patch.dict(os.environ, {'CLIPBOARD_STATE': state}), \
+                 patch.object(worker.sys, 'stdin') as source, patch.object(worker, 'emit') as emit:
+                worker.clipboard_event(emit)
+                source.fileno.assert_not_called()
+                source.buffer.read.assert_not_called()
+                emit.assert_not_called()
 
 
 @unittest.skipUnless(hasattr(os, 'pidfd_open'), 'pidfd API unavailable')

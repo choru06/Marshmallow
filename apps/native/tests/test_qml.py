@@ -3571,6 +3571,144 @@ class QmlTests(unittest.TestCase):
             self.assertEqual(self.host.preview["text"], "new")
             self.assertFalse(self.warnings, self.warnings)
 
+    def test_files_batch_trash_filters_selection_and_confirms_standard_store(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home = root / "home"
+            home.mkdir()
+            data = home / ".data"
+            private = root / "private"
+            first, second, linked = (home / name for name in ("a.txt", "b.txt", "c.txt"))
+            for path in (first, second, linked):
+                path.write_text(path.stem)
+            alias = home / "d.txt"
+            alias.hardlink_to(linked)
+            self.load("files", files_home=home, trash_root=private, standard_trash_data_home=data)
+            self.window.resize(360, 760)
+            self.files_until(lambda: not self.host.busy)
+            self.click("filesPlaces")
+            self.click("filesShowTrash")
+            self.files_until(lambda: not self.host.busy)
+            self.click("filesStandardTrashStore")
+            self.files_until(lambda: not self.host.busy)
+            QTest.keyClick(self.window, Qt.Key.Key_Escape)
+            self.click("filesPlaces")
+
+            self.click("filesSelectCopy")
+            self.shortcut(Qt.Key.Key_A)
+            self.assertEqual(len(self.host.copySelectionPaths), 4)
+            self.assertFalse(self.item("filesSelectionTrash").isEnabled())
+            self.assertFalse(self.host.prepareTrashBatch())
+            self.click("filesSelectionAllTrash")
+            self.assertEqual(self.host.copySelectionPaths, [str(first), str(second)])
+            QTest.keyClick(self.window, Qt.Key.Key_Delete)
+            message = self.item("mallowDialogMessage").property("text")
+            for detail in ("파일 2개", "표준 홈 휴지통", str(home)):
+                self.assertIn(detail, message)
+            QTest.keyClick(self.window, Qt.Key.Key_Escape)
+            self.assertTrue(first.is_file() and second.is_file())
+            self.assertFalse((data / "Trash").exists())
+            self.assertTrue(self.host.copySelectionMode)
+
+            self.click("filesSelectionTrash")
+            self.click("confirmButton")
+            self.files_until(lambda: not self.host.busy and not self.host.trashSelectionReady)
+            self.assertFalse(self.host.copySelectionMode)
+            self.assertIn("이동 2개 · 미시도 0개", self.host.trashMessage)
+            self.assertFalse(first.exists() or second.exists())
+            self.assertEqual((linked.read_text(), alias.read_text()), ("c", "c"))
+            self.assertFalse(private.exists())
+            self.assertEqual(len(list((data / "Trash" / "info").glob("*.trashinfo"))), 2)
+            self.assertFalse(self.warnings, self.warnings)
+
+    def test_files_batch_trash_cancel_preserves_committed_item_and_refreshes(self):
+        from threading import Event
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home = root / "home"
+            home.mkdir()
+            first, second = home / "a.txt", home / "b.txt"
+            first.write_text("a")
+            second.write_text("b")
+            self.load("files", files_home=home, trash_root=root / "private")
+            self.window.resize(360, 760)
+            self.files_until(lambda: not self.host.busy)
+            self.assertTrue(self.host.newTab())
+            self.click("filesSelectCopy")
+            self.click("filesSelectionAllTrash")
+            self.click("filesSelectionTrash")
+            committed, release = Event(), Event()
+            store = self.host._private_trash
+            real_put = store.put
+
+            def hold_after_commit(*args):
+                result = real_put(*args)
+                committed.set()
+                if not release.wait(15):
+                    raise RuntimeError("fixture did not release move")
+                return result
+
+            with patch.object(store, "put", side_effect=hold_after_commit) as put:
+                try:
+                    self.click("confirmButton")
+                    self.files_until(committed.is_set)
+                    self.assertTrue(self.host.trashBatchRunning)
+                    cancel = self.item("filesActionTools")
+                    self.assertIn("중단", cancel.property("text"))
+                    self.click("filesActionTools")
+                    self.assertTrue(self.host.trashBatchCancelPending)
+                    self.assertFalse(cancel.isEnabled())
+                finally:
+                    release.set()
+                self.files_until(lambda: not self.host.busy)
+                put.assert_called_once()
+            self.assertIn("이동 1개 · 미시도 1개", self.host.trashMessage)
+            self.assertEqual([row["path"] for row in self.host.rows], [str(second)])
+            self.assertFalse(first.exists())
+            self.assertEqual(second.read_text(), "b")
+            self.assertIsNone(self.host._tabs.tabs[0].snapshot["directoryIdentity"])
+            rows, _ = store.list()
+            self.assertEqual([row["path"] for row in rows], [str(first)])
+            store.restore(rows[0])
+            self.assertEqual(first.read_text(), "a")
+            self.assertFalse(self.warnings, self.warnings)
+
+    def test_files_batch_trash_approval_retires_on_selection_snapshot_and_store_changes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home = root / "home"
+            home.mkdir()
+            first, second = home / "a.txt", home / "b.txt"
+            first.write_text("a")
+            second.write_text("b")
+            trash = root / "private"
+            self.load("files", files_home=home, trash_root=trash, standard_trash_data_home=home / ".data")
+            self.files_until(lambda: not self.host.busy)
+            self.assertTrue(self.host.selectAllCopyFiles())
+            token = self.host.prepareTrashBatch()
+            self.assertTrue(token)
+            self.assertTrue(self.host.toggleCopySelection(str(first)))
+            self.assertTrue(self.host.toggleCopySelection(str(first)))
+            self.assertFalse(self.host.confirmTrashBatch(token))
+
+            token = self.host.prepareTrashBatch()
+            self.assertTrue(token)
+            self.assertTrue(self.host.filterFiles("a", False))
+            self.assertTrue(self.host.selectAllCopyFiles())
+            self.assertFalse(self.host.confirmTrashBatch(token))
+            token = self.host.prepareTrashBatch()
+            self.assertTrue(token)
+            self.assertTrue(self.host.setCopySelectionMode(False))
+            self.assertTrue(self.host.selectTrashStore("standard"))
+            self.assertTrue(self.host.selectAllCopyFiles())
+            self.assertFalse(self.host.confirmTrashBatch(token))
+            self.assertFalse(trash.exists())
+            self.assertEqual(first.read_text(), "a")
+            self.assertEqual(second.read_text(), "b")
+            self.assertFalse(self.warnings, self.warnings)
+
     def test_files_trash_hides_actions_for_hardlinked_file(self):
         from PySide6.QtCore import QObject
 

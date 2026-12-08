@@ -53,10 +53,10 @@ class CopySelection:
         self.paths += (path,)
         return True
 
-    def select_all_files(self):
+    def select_all_files(self, eligible=None):
         paths = []
         for path, kind in self.allowed.items():
-            if kind == 'file':
+            if kind == 'file' and (eligible is None or path in eligible):
                 if len(paths) == MAX_BATCH:
                     return False
                 paths.append(path)

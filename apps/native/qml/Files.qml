@@ -148,6 +148,8 @@ MallowWindow {
     readonly property bool canCutFile: canCopyFile && selectedFile
     readonly property bool canCopySelected: canSelectCopy && host.copySelectionMode
         && host.copySelectionPaths.length > 0
+    readonly property bool canTrashSelected: canSelectCopy && host.copySelectionMode && host.trashSelectionReady
+        && !pathField.inputMethodComposing && !searchField.inputMethodComposing && !splitPane.composing
     readonly property bool canPasteFile: listingActionsReady && !host.copySelectionMode && host.copiedName.length > 0
         && host.copyDestinationReady
     function pasteSelected() {
@@ -168,10 +170,12 @@ MallowWindow {
     function toggleTools(panel) { toolPanel = toolPanel === panel ? "" : panel }
     function closeTools() { toolPanel = "" }
     function confirmTrash() {
-        if (!canTrash) return
-        const token = host.prepareTrashEntry(selectedPath)
+        const batch = host.copySelectionMode
+        if (batch ? !canTrashSelected : !canTrash) return
+        const token = batch ? host.prepareTrashBatch() : host.prepareTrashEntry(selectedPath)
         if (!token) return
-        trashConfirm.targetPath = selectedPath
+        trashConfirm.batchCount = batch ? host.copySelectionPaths.length : 0
+        trashConfirm.targetPath = batch ? host.currentPath : selectedPath
         trashConfirm.storeLabel = root.trashStoreLabel
         trashConfirm.token = token
         closeTools()
@@ -282,6 +286,7 @@ MallowWindow {
     MallowConfirmDialog {
         id: trashConfirm
         objectName: "filesTrashConfirm"
+        property int batchCount: 0
         property string targetPath: ""
         property string storeLabel: ""
         property string token: ""
@@ -290,10 +295,15 @@ MallowWindow {
         width: Math.min(460, parent.width - 32)
         title: qsTr("휴지통으로 이동")
         confirmationText: qsTr("이동")
-        message: qsTr("보관 위치: %1\n원래 경로: %2\n\n원래 위치에 복원할 수 있습니다.").arg(storeLabel).arg(targetPath)
+        message: batchCount > 0
+            ? qsTr("파일 %1개\n보관 위치: %2\n원래 폴더: %3\n\n옮긴 파일은 하나씩 복원할 수 있습니다.")
+                .arg(batchCount).arg(storeLabel).arg(targetPath)
+            : qsTr("보관 위치: %1\n원래 경로: %2\n\n원래 위치에 복원할 수 있습니다.").arg(storeLabel).arg(targetPath)
         onRejected: root.host.cancelTrashApproval()
         onAccepted: {
-            if (!root.host.confirmTrashEntry(token, targetPath))
+            const accepted = batchCount > 0 ? root.host.confirmTrashBatch(token)
+                                            : root.host.confirmTrashEntry(token, targetPath)
+            if (!accepted)
                 root.operationMessage = qsTr("목록이 바뀌었습니다. 파일을 다시 선택하세요.")
         }
         onClosed: {
@@ -301,6 +311,7 @@ MallowWindow {
             token = ""
             targetPath = ""
             storeLabel = ""
+            batchCount = 0
             if (root.visible) listing.forceActiveFocus()
         }
     }
@@ -463,7 +474,7 @@ MallowWindow {
         autoRepeat: false
         onActivated: root.copyPath(root.copyTargetPath)
     }
-    Shortcut { sequence: "Delete"; autoRepeat: false; enabled: listing.activeFocus && root.canTrash; onActivated: root.confirmTrash() }
+    Shortcut { sequence: "Delete"; autoRepeat: false; enabled: listing.activeFocus && (root.canTrash || root.canTrashSelected); onActivated: root.confirmTrash() }
     Shortcut { sequence: "Ctrl+Shift+N"; enabled: root.canMutate && !nameDialog.visible; onActivated: root.askName(false) }
     Shortcut { sequence: "F2"; enabled: root.canRename && !nameDialog.visible; onActivated: root.askName(true) }
     Shortcut { sequence: "Ctrl+C"; enabled: listing.activeFocus && (root.canCopyFile || root.canCopySelected); onActivated: {
@@ -1035,11 +1046,15 @@ MallowWindow {
                             visible: !root.host.copySelectionMode
                             theme: root.theme
                             Layout.fillWidth: true
-                            text: root.host.copying ? (root.host.moving ? qsTr("이동 취소") : qsTr("복사 취소")) : qsTr("파일 작업")
+                            text: root.host.trashBatchRunning ? qsTr("휴지통 이동 중단")
+                                : root.host.copying ? (root.host.moving ? qsTr("이동 취소") : qsTr("복사 취소"))
+                                : qsTr("파일 작업")
                             primary: root.toolPanel === "actions"
-                            enabled: root.host.copying ? !root.host.copyCancelPending : !root.host.busy
+                            enabled: root.host.trashBatchRunning ? !root.host.trashBatchCancelPending
+                                : root.host.copying ? !root.host.copyCancelPending : !root.host.busy
                             onClicked: {
-                                if (root.host.copying) root.host.cancelCopy()
+                                if (root.host.trashBatchRunning) root.host.cancelTrashBatch()
+                                else if (root.host.copying) root.host.cancelCopy()
                                 else root.toggleTools("actions")
                             }
                         }
@@ -1049,7 +1064,7 @@ MallowWindow {
                             theme: root.theme
                             Layout.fillWidth: true
                             text: qsTr("선택")
-                            Accessible.name: qsTr("복사할 파일 또는 폴더 선택")
+                            Accessible.name: qsTr("작업할 파일 또는 폴더 선택")
                             enabled: root.canSelectCopy
                             onClicked: {
                                 root.closeTools()
@@ -1086,6 +1101,31 @@ MallowWindow {
                             Accessible.name: qsTr("선택 모드 종료")
                             enabled: root.canSelectCopy
                             onClicked: { root.host.setCopySelectionMode(false); listing.forceActiveFocus() }
+                        }
+                    }
+                    RowLayout {
+                        visible: root.host.copySelectionMode
+                        Layout.fillWidth: true
+                        spacing: 4
+                        MallowButton {
+                            objectName: "filesSelectionAllTrash"
+                            theme: root.theme
+                            Layout.fillWidth: true
+                            text: qsTr("휴지통 대상 선택")
+                            Accessible.description: qsTr("현재 휴지통에 옮길 수 있는 표시 파일 최대 100개 선택")
+                            enabled: root.canSelectCopy
+                            onClicked: { root.host.selectAllTrashFiles(); listing.forceActiveFocus() }
+                        }
+                        MallowButton {
+                            objectName: "filesSelectionTrash"
+                            theme: root.theme
+                            Layout.fillWidth: true
+                            text: qsTr("휴지통 이동 (%1)").arg(root.host.copySelectionPaths.length)
+                            Accessible.description: root.host.copySelectionPaths.length > 0 && !root.host.trashSelectionReady
+                                ? qsTr("선택에 휴지통으로 옮길 수 없는 항목이 있습니다.")
+                                : qsTr("선택 파일 휴지통으로 이동 · Delete")
+                            enabled: root.canTrashSelected
+                            onClicked: root.confirmTrash()
                         }
                     }
                     GridLayout {
