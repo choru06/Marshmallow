@@ -891,6 +891,39 @@ Item {
             tryCompare(expired, "count", 1, 1000);
         }
 
+        function test_reading_seal_and_expiry_gate_follow_visibility_and_user_pause() {
+            const value = root.note(77);
+            value.expireTimeout = 10000;
+            const card = makeCard({floating:true,note:value});
+            card.finishEntrance();
+            const seal = findChild(card, "notificationReadingSeal");
+            const timer = findChild(card, "notificationExpiry");
+            const surface = findChild(card, "notificationSurface");
+            verify(seal && timer && surface);
+            tryCompare(card, "popupReadingState", "reading");
+            verify(timer.running && !seal.visible);
+            card.expiryPaused = true;
+            compare(card.popupReadingState,"held");
+            verify(seal.visible && seal.held && !timer.running);
+            verify(surface.Accessible.description.includes("일시 정지"));
+            verify(!card.requestAutomaticExpiry());
+            compare(expired.count,0);
+            card.expiryPaused = false;
+            tryCompare(timer,"running",true);
+            card.visible = false;
+            compare(card.popupReadingState,"inactive");
+            verify(!timer.running && !card.requestAutomaticExpiry());
+            card.visible = true;
+            tryCompare(timer,"running",true);
+            timer.interval = 0;
+            compare(card.popupReadingState,"manual");
+            verify(seal.visible && seal.manual && !timer.running);
+            verify(surface.Accessible.description.includes("자동으로 닫히지"));
+            verify(!card.requestAutomaticExpiry());
+            card.floating = false;
+            compare(card.popupReadingState,"inactive");
+            verify(!seal.visible && !card.requestAutomaticExpiry());
+        }
         function test_replacement_interrupts_only_automatic_departure() {
             notificationTheme.fades = true;
             notificationTheme.motionOverrides = ({exitStyle: "shrink"});
@@ -1680,12 +1713,30 @@ Item {
             surface.forceActiveFocus();
             verify(surface.activeFocus);
             verify(surface.Accessible.description.indexOf("Delete") >= 0);
+            keyClick(Qt.Key_Delete, Qt.ControlModifier);
+            compare(closeRequested.count, 0);
+            verify(!card.dismissing);
             keyClick(Qt.Key_Delete);
-            compare(closeRequested.count, 1);
+            verify(card.dismissing && card.dismissalReason === "close");
+            tryCompare(closeRequested, "count", 1);
             compare(root.defaultCalls, 0);
-            card.dismissing = true;
             keyClick(Qt.Key_Delete);
             compare(closeRequested.count, 1);
+        }
+        function test_popup_keyboard_activation_rejects_modified_and_hidden_surface() {
+            const card = makeCard({floating:true});
+            card.finishEntrance();
+            const surface = findChild(card,"notificationSurface");
+            surface.forceActiveFocus();
+            keyClick(Qt.Key_Return, Qt.ControlModifier);
+            compare(root.defaultCalls,0);
+            keyClick(Qt.Key_Return);
+            compare(root.defaultCalls,1);
+            card.visible = false;
+            card.activate();
+            card.requestClose();
+            compare(root.defaultCalls,1);
+            compare(closeRequested.count,0);
         }
         function test_transient_popup_swipe_says_close() {
             const kept = makeCard({floating: true});

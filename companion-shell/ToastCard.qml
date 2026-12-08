@@ -132,6 +132,12 @@ FocusScope {
     }
     readonly property bool moving: notificationMotion.spatial
     readonly property bool interacting: contact.active || swipe.pressed || swipe.active || hover.hovered || card.activeFocus
+    readonly property bool readingAvailable: visible && enabled
+        && Window.visibility !== Window.Hidden && Window.visibility !== Window.Minimized
+    readonly property string popupReadingState: Presentation.readingWindow(floating, critical,
+        expiry ? expiry.interval : -1, readingAvailable, expiryPaused || interacting || bodyExpanded,
+        arriving || returning || expandingBody || (expiryRecovery && expiryRecovery.running), dismissing)
+    readonly property string popupReadingDescription: Presentation.readingDescription(popupReadingState)
     readonly property var dragResponse: notificationMotion.dragResponse(swipe.translation, swipe.effectiveCommitDistance, gestureStartOffset)
     readonly property real liveOffset: dragResponse.offset
     readonly property real dragOffset: moving ? (swipe.active ? liveOffset : restingOffset) : 0
@@ -265,7 +271,7 @@ FocusScope {
     implicitHeight: content.implicitHeight + 28
 
     function activate() {
-        if (activationBlocked || dismissing || swipe.active) return;
+        if (!visible || !enabled || !note || activationBlocked || dismissing || swipe.active) return;
         const main = note.actions.find(action => action.identifier === "default");
         if (main) main.invoke();
         activated();
@@ -298,7 +304,7 @@ FocusScope {
         if (departurePlan.duration === 0) restingOffset = destination;
     }
     function requestClose() {
-        if (dismissing || activationBlocked || swipe.active) return;
+        if (!visible || !enabled || dismissing || activationBlocked || swipe.active) return;
         activationBlocked = true;
         rebound.stop();
         dismissing = true;
@@ -307,6 +313,13 @@ FocusScope {
         prepareDeparture(notificationMotion.exitX, 0, false);
         departureY.to = notificationMotion.exitY;
         departure.restart();
+    }
+    // Timer delivery must use the same gate as running. Replacements, hiding,
+    // a changed timeout or an interruption may invalidate a queued trigger.
+    function requestAutomaticExpiry() {
+        if (popupReadingState !== "reading") return false;
+        expirePopup();
+        return dismissing;
     }
     function expirePopup() {
         if (dismissing || interacting || expiryPaused || bodyExpanded || expiryRecovery.running) return;
@@ -378,16 +391,23 @@ FocusScope {
         Accessible.name: [card.critical ? "중요 알림" : "",
             card.historyReadState === "read" ? "읽은 알림" : "",
             card.note.appName || "", card.when, card.center.clean(card.note.summary), card.center.clean(card.note.body)].filter(Boolean).join(". ")
-        Accessible.description: card.keepsInHistory ? "옆으로 밀어 보관하거나 닫기 버튼 또는 Delete 키로 지울 수 있습니다."
-            : card.floating ? "옆으로 밀거나 닫기 버튼 또는 Delete 키로 닫을 수 있습니다." : "옆으로 밀거나 닫기 버튼 또는 Delete 키로 지울 수 있습니다."
+        Accessible.description: (card.keepsInHistory ? "옆으로 밀어 보관하거나 닫기 버튼 또는 Delete 키로 지울 수 있습니다."
+            : card.floating ? "옆으로 밀거나 닫기 버튼 또는 Delete 키로 닫을 수 있습니다." : "옆으로 밀거나 닫기 버튼 또는 Delete 키로 지울 수 있습니다.")
+            + (card.popupReadingDescription ? " " + card.popupReadingDescription : "")
         Accessible.onPressAction: card.activate()
-        Keys.onReturnPressed: card.activate()
-        Keys.onEnterPressed: card.activate()
-        Keys.onSpacePressed: card.activate()
-        // Same request and guards as the close button, without tabbing to it.
-        Keys.onDeletePressed: event => {
+        // The focused surface uses the same guarded action and departure as
+        // its pointer alternatives. Modified shortcuts and auto-repeat do not
+        // repeatedly invoke an application action.
+        Keys.onPressed: event => {
+            if ((event.modifiers & ~Qt.KeypadModifier) !== Qt.NoModifier
+                    || ![Qt.Key_Return, Qt.Key_Enter, Qt.Key_Space, Qt.Key_Delete].includes(event.key)) {
+                event.accepted = false;
+                return;
+            }
             event.accepted = true;
-            if (!card.activationBlocked && !card.dismissing) card.closeRequested();
+            if (event.isAutoRepeat) return;
+            if (event.key === Qt.Key_Delete) card.requestClose();
+            else card.activate();
         }
 
         Loader {
@@ -465,6 +485,39 @@ FocusScope {
                         theme: card.theme
                         tone: card.theme.berry
                         source: Fluent.urlFor("notifications")
+                    }
+                    // A held or persistent popup is not counting down.
+                    // The icon's existing seal slot keeps text and input fixed.
+                    Rectangle {
+                        id: readingSeal
+                        objectName: "notificationReadingSeal"
+                        readonly property bool held: card.popupReadingState === "held"
+                        readonly property bool manual: card.popupReadingState === "manual"
+                        visible: held || manual
+                        anchors.right: parent.right
+                        anchors.bottom: parent.bottom
+                        anchors.margins: 1
+                        width: 16; height: 16; radius: 8
+                        color: card.theme.paper
+                        border.width: card.theme.highContrast === true ? 2 : 1
+                        border.color: card.theme.berry
+                        antialiasing: true
+                        Accessible.ignored: true
+                        Row {
+                            anchors.centerIn: parent
+                            visible: readingSeal.held
+                            spacing: 2
+                            Rectangle { width: 2.5; height: 7; radius: 1; color: card.theme.berry }
+                            Rectangle { width: 2.5; height: 7; radius: 1; color: card.theme.berry }
+                        }
+                        // An open-ended loop (no automatic expiry), not a lock.
+                        Item {
+                            anchors.centerIn: parent
+                            width: 11; height: 6
+                            visible: readingSeal.manual
+                            Rectangle { x: 0; width: 6; height: 6; radius: 3; color: "transparent"; border.width: 1.5; border.color: card.theme.berry }
+                            Rectangle { x: 5; width: 6; height: 6; radius: 3; color: "transparent"; border.width: 1.5; border.color: card.theme.berry }
+                        }
                     }
                     // A fixed-slot sugar seal: filled for a new delivery,
                     // outlined and checked only after observed acknowledgement.
@@ -891,8 +944,7 @@ FocusScope {
         id: expiry
         objectName: "notificationExpiry"
         interval: Policy.popupDuration(card.note.expireTimeout)
-        running: card.floating && !card.critical && interval > 0 && !card.expiryPaused && !card.interacting && !card.dismissing && !card.arriving && !card.returning
-            && !expiryRecovery.running && !card.bodyExpanded && !card.expandingBody
-        onTriggered: card.expirePopup()
+        running: card.popupReadingState === "reading"
+        onTriggered: card.requestAutomaticExpiry()
     }
 }
