@@ -213,3 +213,38 @@ fn grid_reassigns_a_constrained_peer_and_restores_every_window() {
         );
     }
 }
+
+#[test]
+fn grid_falls_back_to_rows_via_shortcut_and_restores_both_windows() {
+    let mut server = TestServer::new();
+    let mut client = server.connect();
+    let wide = server.window(&mut client, 600, 200);
+    let focused = server.window(&mut client, 300, 200);
+    wide.toplevel.set_min_size(600, 0);
+    wide.surface.commit();
+    server.roundtrip(&mut client);
+    let windows = [&focused, &wide];
+    let original = windows.map(|w| server.state.space.element_geometry(&w.window).unwrap());
+
+    chord(&mut server, 63); // Super+Alt+F5
+    server.roundtrip(&mut client);
+    for (window, expected_y) in windows.into_iter().zip([0, 300]) {
+        assert_eq!(
+            server.state.space.element_location(&window.window),
+            Some((0, expected_y).into())
+        );
+        assert_eq!(client.latest_toplevel_size(&window.toplevel), Some((800, 300)));
+    }
+    assert_eq!(server.state.focused_window().as_ref(), Some(&focused.window));
+
+    chord(&mut server, 68); // Super+Alt+F10
+    server.roundtrip(&mut client);
+    for (window, old) in windows.into_iter().zip(original) {
+        assert_eq!(server.state.space.element_location(&window.window), Some(old.loc));
+        assert_eq!(
+            client.latest_toplevel_size(&window.toplevel),
+            Some((old.size.w, old.size.h))
+        );
+        assert!(!server.state.is_snapped(&window.window));
+    }
+}
