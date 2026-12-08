@@ -3,10 +3,14 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
 import Quickshell
+import "SettingIntent.js" as Intent
 
 Group {
     id: card
     property bool requested: false
+    property bool ready: false
+    readonly property bool presentationActive: requested && visible && enabled
+        && Window.visibility !== Window.Hidden && Window.visibility !== Window.Minimized
     property int generation: 0
     property var snapshot: null
     property string choice: ""
@@ -27,7 +31,7 @@ Group {
             && value.factor >= 1 && value.factor <= 100;
     }
     function start(target) {
-        if (!requested || busy) return false;
+        if (!presentationActive || busy) return false;
         const args = ["python3", "-B", Quickshell.shellPath("bridge.py"), "magnifier"];
         if (target !== "") {
             if (!snapshot || !factors.some(row => row.id === target)
@@ -43,12 +47,14 @@ Group {
         message = qsTr("요청을 시작하지 못했습니다. 새로 고침하세요.");
         return false;
     }
-    onRequestedChanged: {
-        generation++;
+    Component.onCompleted: { ready = true; resetPresentation(); }
+    onPresentationActiveChanged: if (ready) resetPresentation()
+    function resetPresentation() {
+        generation = generation === 2147483647 ? 0 : generation + 1;
         snapshot = null;
         choice = "";
         message = "";
-        if (requested && !busy) start("");
+        if (presentationActive && !busy) start("");
     }
     BridgeProcess {
         id: request
@@ -57,7 +63,7 @@ Group {
         property int generation: -1
         property string target: ""
         onFinished: result => {
-            if (!card.requested) return;
+            if (!card.presentationActive) return;
             if (generation !== card.generation) {
                 Qt.callLater(() => card.start(""));
                 return;
@@ -73,6 +79,22 @@ Group {
         }
     }
 
+    // The release belongs to the action shown at the start of contact.
+    component ObservedButton: TouchButton {
+        property string intent: ""
+        property string heldIntent: ""
+        property bool invalidated: false
+        signal accepted()
+        onIntentChanged: if (heldIntent !== "" && heldIntent !== intent) invalidated = true
+        onPressed: { heldIntent = intent; invalidated = intent === ""; }
+        onCanceled: { heldIntent = ""; invalidated = false; }
+        onClicked: {
+            const valid = Intent.accepts(heldIntent,intent,invalidated);
+            heldIntent = "";
+            invalidated = false;
+            if (valid && enabled && visible) accepted();
+        }
+    }
     ColumnLayout {
         Layout.fillWidth: true
         Layout.margins: 12
@@ -97,13 +119,14 @@ Group {
             text: card.snapshot ? qsTr("확인한 배율: %1%").arg(Math.round(card.snapshot.factor * 100))
                 : qsTr("현재 배율: 확인되지 않음")
         }
-        TouchButton {
+        ObservedButton {
             objectName: "magnifierReset"
             theme: card.theme
             Layout.fillWidth: true
             text: qsTr("100%로 복귀")
-            enabled: card.requested && !card.busy && !!card.snapshot && card.snapshot.factor !== 1
-            onClicked: card.start("1")
+            enabled: card.presentationActive && !card.busy && !!card.snapshot && card.snapshot.factor !== 1
+            intent: Intent.intent(card.generation,"magnifier","1",card.snapshot ? card.snapshot.factor : null,enabled && visible)
+            onAccepted: card.start("1")
         }
         ToolChoice {
             objectName: "magnifierChoice"
@@ -111,24 +134,25 @@ Group {
             label: qsTr("확대 배율")
             model: card.factors
             currentIndex: Math.max(0, card.factors.findIndex(row => row.id === card.choice))
-            enabled: card.requested && !card.busy && !!card.snapshot
+            enabled: card.presentationActive && !card.busy && !!card.snapshot
             onActivated: card.choice = currentValue
         }
-        TouchButton {
+        ObservedButton {
             objectName: "magnifierApply"
             theme: card.theme
             Layout.fillWidth: true
             text: qsTr("확대 배율 적용")
-            enabled: card.requested && !card.busy && !!card.snapshot && card.choice !== ""
+            enabled: card.presentationActive && !card.busy && !!card.snapshot && card.choice !== ""
                 && Number(card.choice) !== card.snapshot.factor
-            onClicked: card.start(card.choice)
+            intent: Intent.intent(card.generation,"magnifier",card.choice,card.snapshot ? card.snapshot.factor : null,enabled && visible)
+            onAccepted: card.start(card.choice)
         }
         TouchButton {
             objectName: "magnifierRefresh"
             theme: card.theme
             Layout.fillWidth: true
             text: qsTr("새로 고침")
-            enabled: card.requested && !card.busy
+            enabled: card.presentationActive && !card.busy
             onClicked: card.start("")
         }
         ToolLabel {
