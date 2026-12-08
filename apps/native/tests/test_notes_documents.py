@@ -2,6 +2,7 @@ from contextlib import contextmanager
 import os
 from pathlib import Path
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -144,8 +145,18 @@ class NotesFileReadTests(unittest.TestCase):
 
                 def change():
                     path.write_bytes(replacement)
-                    # Even an editor preserving mtime must not hide a write.
-                    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+                    # Preserve mtime. For a same-size edit, retry only until ctime is observable.
+                    deadline = time.monotonic() + 1
+                    while True:
+                        os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+                        after = path.stat()
+                        if (after.st_size, after.st_ctime_ns) != (before.st_size, before.st_ctime_ns):
+                            break
+                        if time.monotonic() >= deadline:
+                            self.fail("the test filesystem did not report a changed ctime")
+                        time.sleep(0.001)
+                    self.assertTrue(os.path.samestat(before, after))
+                    self.assertEqual(after.st_mtime_ns, before.st_mtime_ns)
 
                 with change_during_read(change), self.assertRaisesRegex(NotesError, "import-file-changed"):
                     import_document(self.store, path)
