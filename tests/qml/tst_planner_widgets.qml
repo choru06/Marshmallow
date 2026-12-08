@@ -278,6 +278,24 @@ Item {
                 verify(!cell.enabled);
             }
         }
+        function test_goal_crystal_and_today_survive_clock_ticks_independently() {
+            config.ddayDate = "2024-02-28";
+            calendar.select(new Date(2024, 1, 29, 12), true);
+            const today = findChild(calendar, "calendarDay_" + (calendar.leadingDays + 27));
+            const goal = findChild(today, "calendarGoalDot_" + today.index);
+            const underline = findChild(today, "calendarTodayMark_" + today.index);
+            verify(goal && underline && goal.visible && underline.visible);
+            compare(goal.rotation, 45);
+            compare(calendar.todayIso, "2024-02-28");
+            calendar.today = new Date(2024, 1, 28, 23, 59);
+            compare(calendar.todayIso, "2024-02-28");
+            verify(goal.visible && underline.visible);
+            calendar.today = new Date(2024, 1, 29, 0, 1);
+            compare(calendar.todayIso, "2024-02-29");
+            verify(goal.visible && !underline.visible);
+            verify(selectedDay().currentDay && !selectedDay().goalDay);
+            verify(selectedDay().Accessible.checked);
+        }
         function test_calendar_month_navigation_clamps_leap_and_year_boundaries() {
             calendar.select(new Date(2024, 0, 31, 12), false);
             mouseClick(findChild(calendar, "calendarNext"));

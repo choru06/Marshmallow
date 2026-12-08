@@ -22,6 +22,7 @@ Item {
         property color secondary: "#7b5d66"
         property color ink: "#493239"
         property bool highContrast: false
+        property bool reduceTransparency: false
         property bool isDark: false
         property bool motionEnabled: false
         property real motionStrength: 1
@@ -119,6 +120,7 @@ Item {
 
         function init() {
             theme.highContrast = false;
+            theme.reduceTransparency = false;
             theme.motionEnabled = false;
             theme.travel = 0;
             setPalette(Palettes.light.Strawberry, false);
@@ -217,6 +219,28 @@ Item {
             compare(toggleRow.current, true, "Tab leaves the group in one step");
         }
 
+        function test_selection_mark_tracks_actual_choice_without_waiting_for_the_pill() {
+            const first = findChild(choices, "segmentSelectionMark_0");
+            const middle = findChild(choices, "segmentSelectionMark_1");
+            const last = findChild(choices, "segmentSelectionMark_2");
+            const indicator = findChild(choices, "segmentedIndicator");
+            verify(first && middle && last && indicator);
+            verify(first.visible && !middle.visible && !last.visible);
+            theme.motionEnabled = true;
+            theme.travel = 12;
+            choices.current = "system";
+            verify(!first.visible && !middle.visible && last.visible);
+            // An outline in the non-translucent preference is not a new input target.
+            theme.reduceTransparency = true;
+            compare(indicator.border.width, 1);
+            theme.highContrast = true;
+            compare(indicator.border.width, 2);
+            compare(choices.chosenIndex, 2);
+            choices.current = "not-an-option";
+            verify(!first.visible && !middle.visible && !last.visible && !indicator.visible);
+            choices.current = "light";
+            verify(first.visible);
+        }
         function test_power_mode_is_one_checked_radio_group() {
             const options = [];
             const walk = item => {

@@ -26,3 +26,18 @@ test("keyboard wrapping is safe for empty and arbitrary signed indices",()=>{
         assert.equal((i-v)%n || 0,0);
     }
 });
+
+test("invalid or empty inputs never produce a non-finite transform or phantom index", () => {
+    for (const count of [0,-1,NaN,Infinity,1.5,"3",Number.MAX_SAFE_INTEGER+1]) {
+        assert.equal(G.wrap(0,count),-1);
+        for (const width of [0,48,320,NaN,Infinity])
+            for (const mirrored of [false,true])
+                assert.deepEqual(JSON.parse(JSON.stringify(G.pose(0,count,width,.035,mirrored))),
+                    {x:0,scaleX:1,scaleY:1});
+    }
+    for (const width of [0,-1,NaN,Infinity]) {
+        const p=G.pose(1,3,width,.035,false);
+        assert.equal(p.x,0); assert.equal(p.scaleX,1); assert.equal(p.scaleY,1);
+    }
+    assert.equal(G.wrap(Number.MAX_SAFE_INTEGER+1,3),-1);
+});

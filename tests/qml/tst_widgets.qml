@@ -678,6 +678,35 @@ Item {
             theme.queuedHabitCount = 99;
             verify(!plus.enabled);
         }
+        function test_habit_pending_mark_distinguishes_add_and_remove_and_rollback() {
+            theme.habitCount = 1;
+            showCards(["habit"]);
+            const card = findChild(board, "widget-habit");
+            const plus = findChild(card, "widgetHabitPlus");
+            const minus = findChild(card, "widgetHabitMinus");
+            const pending = findChild(card, "widgetHabitPendingFill");
+            const mark = findChild(card, "widgetHabitPendingMark");
+            const increase = findChild(card, "widgetHabitPendingIncrease");
+            const track = findChild(card, "widgetHabitProgress");
+            verify(pending && mark && increase && track);
+            verify(!pending.visible);
+            theme.holdHabitWrites = true;
+            plus.clicked();
+            compare(pending.direction, 1);
+            verify(pending.visible && mark.visible && increase.visible);
+            verify(track.Accessible.description.includes("횟수 증가"));
+            minus.clicked();
+            compare(pending.direction, 0);
+            verify(!pending.visible);
+            minus.clicked();
+            compare(pending.direction, -1);
+            verify(pending.visible && mark.visible && !increase.visible);
+            verify(track.Accessible.description.includes("횟수 감소"));
+            theme.finishHabitWrite(false);
+            compare(pending.direction, 0);
+            verify(!pending.visible && !mark.visible);
+            compare(theme.habitCount, 1);
+        }
         function test_habit_count_save_feedback_and_retry() {
             showCards(["habit"]);
             const card = findChild(board, "widget-habit");

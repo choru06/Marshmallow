@@ -137,7 +137,7 @@ Rectangle {
             }
         ]
         Accessible.ignored: true
-        border.width: track.theme.highContrast === true ? 2 : 0
+        border.width: track.theme.highContrast === true ? 2 : track.theme.reduceTransparency === true ? 1 : 0
         border.color: track.theme.berry
     }
     Row {
@@ -189,7 +189,11 @@ Rectangle {
                     if (event.key === Qt.Key_Home || event.key === Qt.Key_End) {
                         track.chooseIndex(event.key === Qt.Key_Home ? 0 : track.options.length - 1);
                         event.accepted = true;
-                    }
+                    } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                        event.accepted = true;
+                        if (!event.isAutoRepeat && option.enabled && !option.on)
+                            track.chosen(option.modelData[0]);
+                    } else event.accepted = false;
                 }
                 background: Item {
                     Rectangle {
@@ -211,6 +215,23 @@ Rectangle {
                             enabled: motion.enabled && !track.snappingMotion && track.theme.highContrast !== true && track.paintActive
                             ColorAnimation { duration: motion.duration((option.pressed || option.down || pull.tracking) ? "press" : "fade") }
                         }
+                    }
+                    // The elastic pill may cross other choices; the fixed
+                    // sugar grain always belongs to the actual selected value.
+                    // It is independent of focus, the moving indicator and input.
+                    Rectangle {
+                        objectName: "segmentSelectionMark_" + option.index
+                        visible: option.on && option.width >= 32
+                            && option.height - option.contentItem.implicitHeight >= 16
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        anchors.bottom: parent.bottom
+                        anchors.bottomMargin: 7
+                        width: 12
+                        height: 3
+                        radius: 1.5
+                        transform: Translate { x: pull.offset.x; y: pull.offset.y }
+                        color: option.strongPress ? track.theme.paper : track.theme.berry
+                        Accessible.ignored: true
                     }
                     Rectangle {
                         objectName: "segmentFocusRing"
