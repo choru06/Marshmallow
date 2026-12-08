@@ -307,6 +307,8 @@ def require_niri_state(expected):
 
 
 def transact_niri(original, scale, rotation, confirm):
+    # Validate both requested values before the first possible write.
+    plan("niri", original, scale, rotation)
     # Niri's scale and transform are separate IPC operations. A successful
     # scale command is not permission to rotate a newly changed output.
     # Track the last verified state and, on an interrupted command, only
