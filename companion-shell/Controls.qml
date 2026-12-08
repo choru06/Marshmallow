@@ -3074,6 +3074,18 @@ Item {
                             else target.target.start();
                         }
                     }
+                    ToolLabel {
+                        theme: controls.theme
+                        Layout.fillWidth: true
+                        text: "최대 30분 · 약 2 GiB까지 녹화합니다."
+                        visible: !!controls.recording && !controls.recording.busy
+                    }
+                    ToolLabel {
+                        theme: controls.theme
+                        Layout.fillWidth: true
+                        text: "마지막으로 저장한 영상"
+                        visible: !!controls.recording && controls.recording.lastPath !== "" && !controls.recording.busy
+                    }
                     GridLayout {
                         Layout.fillWidth: true
                         visible: !!controls.recording && controls.recording.lastPath !== ""
