@@ -344,3 +344,75 @@ fn floating_anchor_centers_the_window_without_resizing_it() {
     queue.roundtrip(&mut client).expect("check centering events");
     assert!(client.xdg_configure.is_none(), "centering must not configure a new size");
 }
+
+#[test]
+#[ignore = "requires a private 1280x800x24 Xvfb, xdotool and ImageMagick import"]
+fn transient_dialog_uses_its_parent_and_the_output_at_first_buffer() {
+    const GREEN: [u8; 3] = [0, 255, 0];
+    let (compositor, host_window) = start_nested(|runtime, command| {
+        let config = runtime.join("compositor.toml");
+        fs::write(
+            &config,
+            r#"
+            [keyboard]
+            layout = "us"
+            [[binding]]
+            keys = "Ctrl+Alt+End"
+            action = "place-floating-bottom-right"
+            "#,
+        ).expect("write nested compositor configuration");
+        command.arg("--config").arg(config);
+    });
+    let (_connection, mut queue, mut client) = compositor.connect();
+    let qh = queue.handle();
+    let _pointer = Client::global(&client.seat, "wl_seat").get_pointer(&qh, ());
+    let (bar, _layer) = create_bar(&mut queue, &mut client, BAR_HEIGHT, 0xff_00_00_ff);
+    let parent = create_toplevel(&client, &qh, "dialog parent");
+    map_toplevel(&mut queue, &mut client, &parent, (300, 200), 0xff_ff_00_00);
+    wait_until(&mut queue, &mut client, "parent focused", |c| {
+        c.keyboard_focus.as_ref() == Some(&parent.surface)
+    });
+    client.xdg_configure = None;
+
+    xdotool(&["key", "ctrl+alt+End"]);
+    wait_pixel(&host_window, (980, 600), RED, "manual bottom-right anchor");
+    queue.roundtrip(&mut client).expect("check anchor configure events");
+    assert!(client.xdg_configure.is_none(), "manual placement must keep the size");
+
+    let dialog = create_toplevel(&client, &qh, "transient dialog");
+    dialog.toplevel.set_parent(Some(&parent.toplevel));
+    client.toplevel_size = None;
+    dialog.surface.commit();
+    wait_until(&mut queue, &mut client, "dialog's initial configure", |c| {
+        c.xdg_configure.as_ref().is_some_and(|(surface, _)| surface == &dialog.xdg_surface)
+    });
+    assert_eq!(client.toplevel_size, Some((0, 0)), "the dialog chooses its own size");
+    assert_eq!(client.keyboard_focus.as_ref(), Some(&parent.surface));
+
+    xdotool(&["windowsize", "--sync", &host_window, "900", "600"]);
+    wait_until(&mut queue, &mut client, "nested output resized", |c| {
+        c.output_mode == Some((900, 600))
+    });
+    wait_pixel(&host_window, (852, 552), RED, "parent still reachable after resize");
+    xdotool(&["mousemove", "--window", &host_window, "870", "575"]);
+    wait_until(&mut queue, &mut client, "pointer enters resized parent's visible corner", |c| {
+        c.pointer_focus.as_ref() == Some(&parent.surface)
+    });
+    xdotool(&["mousemove", "--window", &host_window, "30", "20"]);
+    wait_until(&mut queue, &mut client, "pointer reaches the panel before mapping", |c| {
+        c.pointer_focus.as_ref() == Some(&bar)
+    });
+
+    commit_toplevel_buffer(&mut client, &qh, &dialog, (400, 280), 0xff_00_ff_00);
+    wait_until(&mut queue, &mut client, "dialog maps and takes focus", |c| {
+        c.keyboard_focus.as_ref() == Some(&dialog.surface)
+    });
+    // The visible parent is 48×48 in the bottom-right corner; the dialog is
+    // centred on that portion and clamped to the resized work area.
+    wait_pixel(&host_window, (899, 599), GREEN, "dialog clamped to resized output");
+    assert_eq!(pixel(&host_window, (500, 320)), GREEN);
+    assert_ne!(pixel(&host_window, (499, 320)), GREEN);
+    assert_ne!(pixel(&host_window, (500, 319)), GREEN);
+    assert_eq!(pixel(&host_window, (30, 20)), BLUE);
+    assert_eq!(client.toplevel_size, Some((0, 0)));
+}
