@@ -81,6 +81,7 @@ pub fn catalog(state:&State,query:&str,kind:&str,page:u32)->String {
             workspace,count:bucket.members.len(),hidden:bucket.hidden,target,score:rank});
     }
     for (id,bucket) in groups {
+        if !(2..=32).contains(&bucket.members.len()) { continue; }
         let mut fields=vec![Field::new("스냅 그룹 snap group")];
         let mut names=Vec::new();
         for (window,_,_,_) in &bucket.members {

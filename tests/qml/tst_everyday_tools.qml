@@ -150,6 +150,8 @@ Item {
             compare(widget.selectedIndex,-1);
             verify(widget.acceptReply({ok:true,enabled:true,profiles:[legacy,creative]}));
             compare(widget.selected.name,"creative");
+            verify(widget.acceptReply({ok:true,enabled:true,profiles:[legacy]}));
+            compare(widget.selectedIndex,-1);
             verify(widget.requestProfile("deleted"));
             verify(widget.acceptReply({ok:true,enabled:true,profiles:[legacy,creative]}));
             compare(widget.selectedIndex,-1);

@@ -16,6 +16,9 @@ test("valid inventory and stable selection",()=>{
     assert.equal(logic.validReply(data),true);
     assert.equal(logic.validReply({ok:true,enabled:false,profiles:[]}),true);
     assert.equal(logic.selectIndex(data.profiles,"creative"),1);
+    assert.equal(logic.exactIndex(data.profiles,"creative"),1);
+    assert.equal(logic.exactIndex(data.profiles,"gone"),-1);
+    assert.equal(logic.exactIndex(data.profiles,""),0);
     assert.equal(logic.selectIndex(data.profiles,"gone"),0);
     assert.equal(logic.selectIndex([],"creative"),-1);
 });

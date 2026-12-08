@@ -30,7 +30,9 @@ ToolPage {
     signal overviewRequested()
     signal navigatorRequested()
     function openQuery(value) {
-        query=String(value).slice(0,128); scope=0; filter="all"; schedule(0);
+        query=String(value).slice(0,128); scope=0; filter="all";
+        field.text=Qt.binding(()=>search.query);
+        schedule(0);
     }
 
     function spec(page) { return {query:query.trim(),scope:scope,filter:filter,page:page}; }

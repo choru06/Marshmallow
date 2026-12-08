@@ -26,7 +26,7 @@ ToolPage {
     property var autoContext: null
     readonly property bool autoRunning: autoContext!==null
     readonly property bool controlBusy: controller.running
-    readonly property int selectedIndex: missingRequestedProfile||requestedProfile!==null?-1:Logic.selectIndex(profiles,selectedName)
+    readonly property int selectedIndex: missingRequestedProfile||requestedProfile!==null?-1:Logic.exactIndex(profiles,selectedName)
     readonly property var selected: selectedIndex>=0?profiles[selectedIndex]:null
     signal copyRequested(string text)
 
@@ -73,6 +73,7 @@ ToolPage {
             if (!exists) { message="선택한 프로필이 없어졌어요. 다른 프로필을 직접 선택하세요."; return true; }
         }
         if (selected) selectedName=selected.name;
+        else if (enabledProfiles&&selectedName!=="") { message="선택한 프로필이 없어졌어요. 다른 프로필을 직접 선택하세요."; return true; }
         message=enabledProfiles?"기본 설정과 저장 파일을 읽었어요. 실행 중인 세션의 확인 응답은 아닙니다.":"기본 설정에서 작업 그룹 저장 기능이 꺼져 있어요.";
         return true;
     }
@@ -80,10 +81,13 @@ ToolPage {
     onActiveChanged: {
         live=null;
         pendingOperation="";
-        if (!active) abandonAuto();
+        if (!active) { profileGeneration++; abandonAuto(); }
         if (active&&!reader.running&&!controller.running) refresh();
     }
-    onVisibleChanged: if (!visible) abandonAuto()
+    onVisibleChanged: {
+        if (!visible) { profileGeneration++; abandonAuto(); }
+        else if (active&&!reader.running&&!controller.running&&(requestedProfile!==null||!ready||readGeneration!==profileGeneration)) refresh();
+    }
     Component.onCompleted: if (active&&!reader.running&&!ready) refresh()
     BridgeProcess {
         id: reader
