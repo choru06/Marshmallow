@@ -377,3 +377,60 @@ class PreviewTests(unittest.TestCase):
                 self.assertEqual(sampler.push(row), bytes((value,)))
                 self.assertLessEqual(len(sampler.cache), STRIP_CACHE_LIMIT)
             self.assertEqual(reduce.call_count, 8)
+
+    def test_progressive_png_publishes_validated_nearest_before_box(self):
+        import struct
+        import zlib
+        from threading import Event
+        from apps.native.files_png_preview import progressive_png_preview
+
+        def chunk(kind, payload):
+            return (struct.pack('>I', len(payload)) + kind + payload
+                    + struct.pack('>I', zlib.crc32(kind + payload)))
+
+        width = height = 8
+        rows = [b'\0' + bytes(255 * ((x + y) % 2) for x in range(width))
+                for y in range(height)]
+        png = (b'\x89PNG\r\n\x1a\n'
+               + chunk(b'IHDR', struct.pack('>IIBBBBB', width, height, 8, 0, 0, 0, 0))
+               + chunk(b'IDAT', zlib.compress(b''.join(rows))) + chunk(b'IEND', b''))
+        published = []
+        final = progressive_png_preview(png, max_edge=1, publish=published.append)
+        self.assertEqual(len(published), 1)
+        self.assertEqual(published[0][1:], final[1:])
+        for result, sample in ((published[0], 0), (final, 128)):
+            length, kind = struct.unpack_from('>I4s', result[0], 33)
+            self.assertEqual(kind, b'IDAT')
+            self.assertEqual(zlib.decompress(result[0][41:41 + length]), bytes((0, sample)))
+
+        cancelled = Event()
+        def stop_after_fast(result):
+            published.append(result)
+            cancelled.set()
+        with self.assertRaisesRegex(ValueError, 'preview cancelled'):
+            progressive_png_preview(png, max_edge=1, publish=stop_after_fast,
+                                    cancelled=cancelled.is_set)
+        with self.assertRaisesRegex(ValueError, 'preview cancelled'):
+            progressive_png_preview(png, max_edge=1, cancelled=cancelled.is_set)
+        published.clear()
+        with self.assertRaises(ValueError):
+            progressive_png_preview(png[:-1], max_edge=1, publish=published.append)
+        self.assertEqual(published, [])
+
+    def test_png_stream_cancels_during_scanline_decode(self):
+        import struct
+        import zlib
+        from apps.native.files_png_preview import stream_png_preview
+
+        def chunk(kind, payload):
+            return (struct.pack('>I', len(payload)) + kind + payload
+                    + struct.pack('>I', zlib.crc32(kind + payload)))
+
+        png = (b'\x89PNG\r\n\x1a\n'
+               + chunk(b'IHDR', struct.pack('>IIBBBBB', 1024, 256, 8, 0, 0, 0, 0))
+               + chunk(b'IDAT', zlib.compress((b'\0' + b'x' * 1024) * 256))
+               + chunk(b'IEND', b''))
+        for sampling in ('nearest', 'box'):
+            checks = iter((False, False, True))
+            with self.assertRaisesRegex(ValueError, 'preview cancelled'):
+                stream_png_preview(png, sampling=sampling, cancelled=lambda: next(checks))
