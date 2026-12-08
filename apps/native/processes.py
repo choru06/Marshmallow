@@ -164,22 +164,38 @@ def filter_processes(rows, query):
     if not terms:
         return list(rows)
 
+    # Compile structured constraints once, not once per process. Evaluate
+    # them before normalizing names, even when the user types them last.
+    exact_pid = None
+    states = None
+    text_terms = []
+    for term in terms:
+        if term.startswith("pid:"):
+            value = term[4:]
+            if exact_pid is not None and exact_pid != value:
+                return []
+            exact_pid = value
+        elif term.startswith(("state:", "상태:")):
+            allowed = set(_STATE_GROUPS.get(term.split(":", 1)[1], ""))
+            states = allowed if states is None else states & allowed
+            if not states:
+                return []
+        else:
+            text_terms.append(term)
+
     def matches(row):
         pid = str(row["pid"])
-        name = search_text(row["name"])
-        # The explicit PID prefix is exact, never a substring or a name match.
-        # Unprefixed terms keep ordinary name/PID substring search.
-        state = row.get("state")
-        for term in terms:
-            if term.startswith("pid:"):
-                if term[4:] != pid:
-                    return False
-            elif term.startswith(("state:", "상태:")):
-                allowed = _STATE_GROUPS.get(term.split(":", 1)[1], "")
-                if not isinstance(state, str) or len(state) != 1 or state not in allowed:
-                    return False
-            elif term not in name and term not in pid:
+        if exact_pid is not None and pid != exact_pid:
+            return False
+        if states is not None:
+            state = row.get("state")
+            if not isinstance(state, str) or state not in states:
                 return False
+        if text_terms:
+            name = search_text(row["name"])
+            for term in text_terms:
+                if term not in name and term not in pid:
+                    return False
         return True
 
     return [row for row in rows if matches(row)]

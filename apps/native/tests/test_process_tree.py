@@ -111,6 +111,26 @@ class TreeTests(unittest.TestCase):
                     self.assertEqual([r['contextOnly'] for r in got], [False, False] if limit == 2 else [True, False, False])
                     self.assertEqual(sizes, [2, 2 if limit == 2 else 3])
 
+    def test_structured_search_normalizes_only_candidate_names(self):
+        from unittest.mock import patch
+        from apps.native.processes import filter_processes, search_text
+        rows = [row(42, name='Ｃａｆｅ\u0301 작업'), row(142, name='Blender Render'),
+                row(43, name='Blender 42')]
+        rows[0]['state'] = rows[2]['state'] = 'D'
+        for query, expected in [('ＰＩＤ:４２', rows[:1]), ('상태:입출력대기', [rows[0], rows[2]]),
+                                ('pid:42 state:d', rows[:1]), ('pid:42 pid:43', []),
+                                ('state:unknown', []), ('state:d state:s', [])]:
+            with self.subTest(query=query), \
+                    patch('apps.native.processes.search_text', wraps=search_text) as normalize:
+                self.assertEqual(filter_processes(rows, query), expected)
+                normalize.assert_called_once_with(query)
+        for query in ('pid:42 CAFÉ 작업', 'CAFÉ 작업 pid:42'):
+            with self.subTest(query=query), \
+                    patch('apps.native.processes.search_text', wraps=search_text) as normalize:
+                self.assertEqual(filter_processes(rows, query), rows[:1])
+                self.assertEqual([call.args[0] for call in normalize.call_args_list], [query, rows[0]['name']])
+        self.assertEqual(filter_processes(rows, '42'), rows)
+
     def test_broad_search_keeps_single_ranking(self):
         from unittest.mock import patch
         from apps.native.processes import select_processes
