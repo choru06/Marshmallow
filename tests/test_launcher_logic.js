@@ -224,7 +224,10 @@ test('settings only name allowlisted focus targets', () => {
         transparency:'reduceTransparencyToggle', 'text-size':'textScaleSelector',
         'reduce-motion':'reducedMotionToggle', profiles: 'backupSection', 'magnifier':'magnifierToggle', 'auto-power':'autoPowerModeToggle', 'auto-lock':'autoLockToggle', 'default-apps':'defaultAppsToggle', 'system-time':'systemTimeToggle',
         'home-storage':'homeStorageRefresh', 'external-storage':'externalStorageRefresh', 'recent-files':'recentFilesToggle',
-        'device-info':'deviceInfoToggle', 'session-diagnostics':'standaloneDiagnosticsToggle'});
+        'device-info':'deviceInfoToggle', 'session-diagnostics':'standaloneDiagnosticsToggle',
+        'screen-recording':'screenRecordingToggle', 'clipboard-history':'clipboardCurrent', 'timer-settings':'timerCurrent',
+        'audio-output':'audioOutputPicker', 'audio-input':'audioInputPicker', 'app-audio':'audioDevicesToggle',
+        'input-test':'inputCheckToggle', 'keep-awake':'keepAwakeCurrent'});
     assert.equal(logic.settingFocusTarget({focusTarget: 'resetCustomization'}), '');
     assert.equal(logic.settingFocusTarget(null), '');
 });
@@ -790,4 +793,32 @@ test('window search ranks literal Hangul title matches before keyboard-layout re
     ];
     assert.deepEqual(ids(logic.windowMatches(rows,'략ㄷ랱')), ['exact','prefix','keyboard']);
     assert.deepEqual(ids(logic.windowMatches(rows,'ㅅㅅㅌ ㅅㅈ')), ['settings']);
+});
+
+test('settings discover eight existing everyday controls without performing actions', () => {
+    const rows = [
+        ['screen-recording','recording','화면 녹화','screen recording','screenRecordingToggle'],
+        ['clipboard-history','clipboard','클립보드 기록','clipboard history','clipboardCurrent'],
+        ['timer-settings','timer','타이머 설정','timer settings','timerCurrent'],
+        ['audio-output','audioOutput','소리 출력','audio output','audioOutputPicker'],
+        ['audio-input','audioInput','소리 입력','audio input','audioInputPicker'],
+        ['app-audio','audioDevices','앱별 음량','app volume','audioDevicesToggle'],
+        ['input-test',null,'키보드 테스트','keyboard test','inputCheckToggle'],
+        ['keep-awake','keepAwake','화면 켜 두기','keep awake','keepAwakeCurrent']
+    ];
+    const all = Object.fromEntries(rows.filter(row=>row[1]).map(row=>[row[1],true]));
+    for (const [id, feature, ko, en, focus] of rows) {
+        for (const query of [ko,en]) {
+            const match = logic.settingMatches(query,all).find(row=>row.id===id);
+            assert.ok(match,query);
+            assert.equal(match.page,'controls');
+            assert.equal(logic.settingFocusTarget(match),focus);
+            assert.equal(match.run,undefined);
+            assert.ok(logic.settingSuggestions(query,all).some(row=>row.id===id),query);
+            if (feature) {
+                assert.equal(logic.settingMatches(query,{...all,[feature]:false}).some(row=>row.id===id),false);
+                assert.equal(logic.settingSuggestions(query,{...all,[feature]:false}).some(row=>row.id===id),false);
+            }
+        }
+    }
 });
