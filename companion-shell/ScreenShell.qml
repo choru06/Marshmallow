@@ -570,7 +570,7 @@ Scope {
         // Plasma's task model also cycles its windows and minimizes the one in front.
         if (row.running) {
             if (standaloneMonitor) {
-                if (!taskMonitor.activateApp(row.running, outputRect, scene))
+                if (!taskMonitor.activateApp(row.running, outputRect, scene, targetScreen ? targetScreen.name : null))
                     showNotice("창 전환을 시작할 수 없습니다.");
                 return;
             }
