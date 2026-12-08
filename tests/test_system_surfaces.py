@@ -149,6 +149,9 @@ class WindowReportTests(unittest.TestCase):
         self.assertEqual(decode(valid)["screens"]["DP-1"]["windows"], 1)
         for bad in ('{"screens":{},"screens":{}}',
                     valid.replace('"windows":1', '"windows":true'),
+                    valid.replace('"windows":1', '"windows":0'),
+                    valid.replace('"maximized":true,"fullscreen":false,"windows":1',
+                                  '"maximized":false,"fullscreen":true,"windows":0'),
                     valid.replace('"windows":1', '"windows":1,"windows":2'),
                     '{"screens":{},"unused":"' + '한' * 24000 + '"}',
                     '[' * 2000 + '0' + ']' * 2000,

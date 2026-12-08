@@ -29,7 +29,8 @@ def valid_report(data):
         if not (isinstance(name, str) and 0 < len(name) <= 128 and isinstance(screen, dict)
                 and not any(0xD800 <= ord(char) <= 0xDFFF for char in name)
                 and type(screen.get("maximized")) is bool and type(screen.get("fullscreen")) is bool
-                and type(screen.get("windows")) is int and 0 <= screen["windows"] < 100000):
+                and type(screen.get("windows")) is int and 0 <= screen["windows"] < 100000
+                and (screen["windows"] > 0 or not (screen["maximized"] or screen["fullscreen"]))):
             return False
     return True
 
