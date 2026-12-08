@@ -125,7 +125,9 @@ Item {
             toggle.forceActiveFocus(Qt.TabFocusReason);
             keyPress(Qt.Key_Space);
             verify(toggle.pressed);
-            config.autoPowerMode=true;
+            verify(config.setOption("autoPowerMode",true));
+            store.finishSave();
+            tryCompare(config,"autoPowerMode",true);
             keyRelease(Qt.Key_Space);
             verify(!config.optionsSaving && config.autoPowerMode);
             verify(power.toggle());
