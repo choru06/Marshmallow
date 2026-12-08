@@ -434,3 +434,36 @@ class PreviewTests(unittest.TestCase):
             checks = iter((False, False, True))
             with self.assertRaisesRegex(ValueError, 'preview cancelled'):
                 stream_png_preview(png, sampling=sampling, cancelled=lambda: next(checks))
+
+    def test_weighted_sum_integer_and_fallback(self):
+        import math
+        import random
+        from apps.native import files_png_box as box
+        rng = random.Random(713)
+        for length in (0, 1, 3, 64, 129, 8192):
+            for samples, alphas in ((bytes([255]) * length, bytes([255]) * length),
+                                    (rng.getrandbits(length * 8).to_bytes(length, 'little'),
+                                     rng.getrandbits(length * 8).to_bytes(length, 'little'))):
+                expected = sum(x * a for x, a in zip(samples, alphas))
+                self.assertEqual(box._weighted_sum_fallback(samples, alphas), expected)
+                self.assertEqual(box._weighted_sum(samples, alphas), expected)
+                self.assertIs(type(box._weighted_sum(samples, alphas)), int)
+        self.assertIs(box._weighted_sum, getattr(math, 'sumprod', box._weighted_sum_fallback))
+
+    def test_full_strip_matches_weighted_sum_fallback(self):
+        import random
+        from unittest.mock import patch
+        from apps.native import files_png_box as box
+        rng = random.Random(351)
+        for channels in (2, 4):
+            for w, h, ow, oh in ((64, 16, 8, 2), (65, 15, 8, 3), (9, 3, 4, 2)):
+                rows = tuple(rng.getrandbits(w * channels * 8).to_bytes(w * channels, 'little')
+                             for _ in range(h))
+
+                def reduce():
+                    sampler = box.BoxSampler(w, h, ow, oh, channels, True)
+                    return [out for row in rows if (out := sampler.push(row)) is not None]
+
+                expected = reduce()
+                with patch.object(box, '_weighted_sum', box._weighted_sum_fallback):
+                    self.assertEqual(reduce(), expected)
