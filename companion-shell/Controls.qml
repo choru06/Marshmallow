@@ -3435,6 +3435,18 @@ Item {
                             onClicked: timerCard.timer.togglePause()
                         }
                         TimerChip {
+                            objectName: "timerResetPaused"
+                            visible: timerCard.counting && timerCard.timer.paused
+                            enabled: visible && timerCard.timer.canResetPaused === true
+                            plain: true
+                            text: qsTr("시간 초기화")
+                            label: qsTr("일시 정지한 타이머를 전체 설정 시간으로 초기화")
+                            onClicked: {
+                                if (activeFocus) timerPause.forceActiveFocus(Qt.TabFocusReason);
+                                timerCard.timer.resetPaused();
+                            }
+                        }
+                        TimerChip {
                             objectName: "timerSubtractMinute"
                             visible: timerCard.counting
                             enabled: visible && timerCard.timer.canSubtractMinute === true

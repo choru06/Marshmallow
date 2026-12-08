@@ -63,6 +63,35 @@ Item {
             capture.errorMessage = "";
             completed.clear();
         }
+        function test_forget_undo_is_shared_single_use_and_invalidated_by_new_history() {
+            const file="marshmallow-20261203-101500-undo.png";
+            const row={file:file,path:"/tmp/shots/"+file,folder:"/tmp/shots",url:"file:///tmp/shots/"+file};
+            capture.clearRecent();
+            capture.presentResult({ok:true,value:row});
+            verify(capture.forgetRecent(row.path));
+            compare(capture.recentCaptures.length,0);
+            const saved=capture.forgetUndo;
+            verify(capture.canUndoForget);
+            verify(capture.undoForget(saved));
+            compare(capture.lastCapture.path,row.path);
+            verify(!capture.undoForget(saved));
+            verify(capture.forgetRecent(row.path));
+            verify(!capture.undoForget(saved),"old press cannot restore a newer removal");
+            capture.clearRecent();
+            verify(!capture.canUndoForget);
+            capture.presentResult({ok:true,value:row});
+            verify(capture.forgetRecent(row.path));
+            const stale=capture.forgetUndo;
+            capture.presentResult({ok:true,value:row});
+            verify(!capture.undoForget(stale));
+            compare(capture.recentCaptures.length,1);
+            verify(capture.forgetRecent(row.path));
+            const deadline=findChild(capture,"captureForgetUndoDeadline");
+            deadline.stop();
+            deadline.triggered();
+            verify(!capture.canUndoForget);
+            capture.clearRecent();
+        }
         function test_saved_toast_text_makes_sense_after_the_panel_closed() {
             verify(capture.start("full", 0, false));
             tryCompare(capture, "phase", "capturing");

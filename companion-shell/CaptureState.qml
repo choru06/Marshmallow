@@ -29,6 +29,27 @@ Scope {
     property string errorMessage: ""
     property var recentCaptures: []
     readonly property var lastCapture: recentCaptures.length ? recentCaptures[0] : null
+    // Shared across outputs; never persisted or used to restore files.
+    property var forgetUndo: null
+    readonly property bool canUndoForget: !!forgetUndo && !busy && !opening && !opener.running
+    signal forgetUndoAboutToDisappear()
+    onRecentCapturesChanged: discardForgetUndo()
+    function discardForgetUndo() {
+        if (forgetUndoDeadline) forgetUndoDeadline.stop();
+        if (forgetUndo) {
+            forgetUndoAboutToDisappear();
+            forgetUndo = null;
+        }
+    }
+    function undoForget(expected) {
+        if (!canUndoForget || expected !== forgetUndo) return false;
+        const restored = History.restoreForgotten(recentCaptures,expected,Date.now());
+        discardForgetUndo();
+        if (!restored) return false;
+        recentCaptures = restored;
+        statusText = "캡처 기록을 복원했습니다.";
+        return true;
+    }
     // Retry belongs to the shared request, not to a transient panel instance.
     property var activeRequest: null
     property var failedRequest: null
@@ -325,9 +346,11 @@ Scope {
     }
     function forgetRecent(path) {
         if (busy || opening || opener.running) return false;
-        const next = History.forget(recentCaptures,path);
-        if (next === recentCaptures) return false;
-        recentCaptures = next;
+        const snapshot = History.forgetSnapshot(recentCaptures,path,Date.now());
+        if (!snapshot) return false;
+        recentCaptures = snapshot.after;
+        forgetUndo = snapshot;
+        forgetUndoDeadline.restart();
         failedRequest = null;
         errorMessage = "";
         statusText = "캡처 기록에서 제외했습니다. 저장한 파일은 남습니다.";
@@ -335,6 +358,7 @@ Scope {
     }
     function clearRecent() {
         if (busy || opening || opener.running) return false;
+        discardForgetUndo();
         recentCaptures = [];
         failedRequest = null;
         statusText = "";
@@ -444,6 +468,12 @@ Scope {
         opener.markOwner = null;
     }
 
+    Timer {
+        id: forgetUndoDeadline
+        objectName: "captureForgetUndoDeadline"
+        interval: History.forgetUndoMilliseconds
+        onTriggered: capture.discardForgetUndo()
+    }
     Timer { id: countdown; objectName: "captureCountdown"; onTriggered: capture.prepareCapture(true) }
     // All outputs must remain ready for a few frames. Reopening a surface stops
     // this timer; animation and focus-release timing belong to each output.

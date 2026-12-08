@@ -160,6 +160,17 @@ function streamDisplayLabel(node, streams) {
     return "스트림 " + node.id + " · " + name;
 }
 
+// Search the same readable metadata used by the mixer, not technical IDs.
+function filterStreams(streams, query) {
+    const terms = labelKey(String(query || "")).split(" ").filter(Boolean);
+    const rows = Array.isArray(streams) ? streams : [];
+    if (!terms.length) return rows;
+    return rows.filter(node => {
+        const index = labelKey(streamLabel(node) + " " + streamMediaLabel(node));
+        return terms.every(term => index.includes(term));
+    });
+}
+
 // Candidate desktop-entry identities for the shared app-icon lookup, most
 // specific first. Lowercased, since AppIcons.entries is keyed that way.
 function streamIconKeys(node) {

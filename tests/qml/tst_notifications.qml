@@ -1262,6 +1262,103 @@ Item {
             compare(notificationCenter.list.length, 3);
         }
 
+        function test_keyboard_search_navigates_visible_history_without_actions() {
+            notificationTheme.motionEnabled = false;
+            const first = root.note(1);
+            first.summary = "회의 첫 번째";
+            const second = root.note(2);
+            second.summary = "다른 소식";
+            const third = root.note(3);
+            third.summary = "회의 두 번째";
+            notificationCenter.list = [first, second, third];
+            const history = createTemporaryObject(historyComponent, root);
+            verify(history !== null);
+            waitForRendering(history);
+            const field = findChild(history, "notificationSearch");
+            const list = findChild(history, "notificationHistory");
+            const toggle = findChild(history, "notificationSearchToggle");
+            const clear = findChild(history, "notificationClearAll");
+            mouseClick(clear);
+            verify(clear.armed);
+            keyClick(Qt.Key_F, Qt.ControlModifier);
+            tryVerify(() => field.activeFocus);
+            verify(history.searchOpen && !clear.armed);
+            field.text = "회의";
+            tryCompare(list, "count", 2);
+            keyClick(Qt.Key_F, Qt.ControlModifier);
+            compare(field.selectedText, "회의");
+            keyClick(Qt.Key_Down);
+            tryVerify(() => list.itemAtIndex(0).historySurfaceFocused);
+            keyClick(Qt.Key_Down);
+            tryVerify(() => list.itemAtIndex(1).historySurfaceFocused);
+            keyClick(Qt.Key_Up);
+            tryVerify(() => list.itemAtIndex(0).historySurfaceFocused);
+            keyClick(Qt.Key_Up);
+            tryVerify(() => field.activeFocus);
+            field.text = "no-such-result";
+            tryCompare(list, "count", 0);
+            keyClick(Qt.Key_Down);
+            verify(field.activeFocus);
+            keyClick(Qt.Key_Escape);
+            keyClick(Qt.Key_Escape);
+            tryVerify(() => toggle.activeFocus);
+            verify(!history.searchOpen);
+            compare(root.defaultCalls, 0);
+            compare(root.dismissCalls, 0);
+            compare(notificationCenter.list.length, 3);
+        }
+
+        function test_keyboard_focus_survives_insert_and_returns_on_removal() {
+            notificationTheme.motionEnabled = false;
+            const first = root.note(1);
+            const second = root.note(2);
+            const third = root.note(3);
+            notificationCenter.list = [first, second];
+            const history = createTemporaryObject(historyComponent, root, {height:480});
+            verify(history !== null);
+            waitForRendering(history);
+            const list = findChild(history, "notificationHistory");
+            const field = findChild(history, "notificationSearch");
+            const toggle = findChild(history, "notificationSearchToggle");
+            toggle.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_F, Qt.ControlModifier);
+            tryVerify(() => field.activeFocus);
+            keyClick(Qt.Key_Down);
+            tryVerify(() => list.itemAtIndex(0) && list.itemAtIndex(0).historySurfaceFocused);
+            const kept = list.itemAtIndex(0);
+            notificationCenter.list = [third, first, second];
+            tryCompare(list, "count", 3);
+            list.forceLayout();
+            compare(list.itemAtIndex(1), kept);
+            verify(kept.historySurfaceFocused);
+            verify(!history.stepHistoryRow(0, "1", 1), "stale index must not navigate");
+            keyClick(Qt.Key_Down);
+            tryVerify(() => list.itemAtIndex(2) && list.itemAtIndex(2).historySurfaceFocused);
+            notificationCenter.list = [third, first];
+            tryCompare(list, "count", 2);
+            tryVerify(() => field.activeFocus);
+            keyClick(Qt.Key_Down);
+            tryVerify(() => list.itemAtIndex(0) && list.itemAtIndex(0).historySurfaceFocused);
+            history.closeSearch();
+            tryVerify(() => toggle.activeFocus);
+            notificationCenter.arrivalOrder = ({1:2,3:3});
+            notificationCenter.readOrder = ({});
+            history.unreadOnly = true;
+            list.forceLayout();
+            verify(history.focusHistoryRow(0));
+            notificationCenter.readOrder = ({3:3});
+            tryCompare(list, "count", 1);
+            tryVerify(() => findChild(history, "notificationUnreadToggle").activeFocus);
+            history.unreadOnly = false;
+            list.forceLayout();
+            verify(history.focusHistoryRow(0));
+            notificationCenter.list = [first];
+            tryCompare(list, "count", 1);
+            tryVerify(() => toggle.activeFocus);
+            compare(root.defaultCalls, 0);
+            compare(root.dismissCalls, 0);
+        }
+
         function test_search_and_empty_state_use_shared_motion_and_preserve_rows() {
             notificationTheme.fades = true;
             notificationCenter.list = [root.note(1), root.note(2)];
