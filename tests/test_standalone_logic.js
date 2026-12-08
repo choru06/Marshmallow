@@ -902,3 +902,17 @@ test("app summary comparison preserves opaque IDs and exact counts", () => {
     assert.equal(context.sameAppCounts(count, {}), false);
     assert.equal(context.sameAppCounts({mail:1}, Object.create({mail:1})), false);
 });
+
+test("clipboard session policy preserves legacy sessions and rejects observed lock, sleep or inactive login", () => {
+    const ready = {active:true,preparingForSleep:false,lockedHint:false};
+    const allowed = context.clipboardSessionAllowed;
+    assert.equal(allowed(false,null,true,"unavailable",""),true);
+    assert.equal(allowed(true,ready,true,"unlocked",""),true);
+    assert.equal(allowed(true,null,false,"unavailable",""),true);
+    assert.equal(allowed(true,null,true,"unavailable",""),false);
+    for (const state of ["secure","pending"])
+        assert.equal(allowed(true,ready,false,state,""),false);
+    assert.equal(allowed(true,ready,true,"unlocked","suspend"),false);
+    for (const patch of [{lockedHint:true},{active:false},{preparingForSleep:true},{lockedHint:undefined}])
+        assert.equal(allowed(true,{...ready,...patch},true,"unlocked",""),false);
+});
