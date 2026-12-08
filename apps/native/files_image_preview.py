@@ -23,11 +23,11 @@ def load_preview(path, expected):
     if image_format == 'png':
         original_width, original_height = png_dimensions(data)
         if original_width * original_height > MAX_FULL_PIXELS:
-            encoded, width, height, alpha = stream_png_preview(data)
+            encoded, width, height, alpha = stream_png_preview(data, sampling='box')
             del data
             info = image_preview_info(original_width, original_height, width, height,
                                       file_bytes, image_format, alpha, streamed_png=True)
-            info['sampling'] = 'nearest'
+            info['sampling'] = 'box'
             return {'kind': 'image', 'width': original_width, 'height': original_height,
                     'imageInfo': info,
                     'source': 'data:image/png;base64,' + base64.b64encode(encoded).decode('ascii')}
