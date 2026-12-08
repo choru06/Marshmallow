@@ -111,3 +111,27 @@ test("drag reverses, clips and rounds outward at fractional pixels",()=>{
     assert.equal(mark.dragMark(20,20,20,30,200,100,preview),null);
     assert.equal(mark.dragMark(0,0,20,30,0,100,preview),null);
 });
+
+const undo = vm.runInNewContext(source + "\n({forgetSnapshot, restoreForgotten})");
+test("undo restores only the exact prior order, including the last remaining record", () => {
+    const first=shot(1), second=shot(2), third=shot(3);
+    const before=[first,second,third], snapshot=undo.forgetSnapshot(before,second.path,1000);
+    assert.deepEqual(Array.from(snapshot.after),[first,third]);
+    assert.equal(snapshot.path,second.path);
+    assert.equal(undo.restoreForgotten(snapshot.after,snapshot,1000),before);
+    assert.equal(undo.restoreForgotten(snapshot.after,snapshot,30999),before);
+    const last=undo.forgetSnapshot([first],first.path,1000);
+    assert.equal(last.after.length,0);
+    assert.equal(undo.restoreForgotten(last.after,last,1001)[0],first);
+    assert.equal(undo.forgetSnapshot(before,"absent",1000),null);
+    assert.equal(undo.forgetSnapshot(before,second.path,NaN),null);
+});
+test("undo never overwrites a changed or reordered history, and expires across clock changes", () => {
+    const first=shot(1),second=shot(2),third=shot(3);
+    const snapshot=undo.forgetSnapshot([first,second,third],second.path,1000);
+    for (const history of [[third,first],[first,shot(3)],[first],[shot(4),first,third],[]])
+        assert.equal(undo.restoreForgotten(history,snapshot,1001),null);
+    for (const now of [999,31000,Infinity,NaN])
+        assert.equal(undo.restoreForgotten(snapshot.after,snapshot,now),null);
+    assert.equal(undo.restoreForgotten(snapshot.after,null,1001),null);
+});
