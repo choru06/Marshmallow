@@ -800,3 +800,82 @@ test('network address information is discoverable without a Wi-Fi capability', (
         assert.equal(found.page, 'controls');
     }
 });
+
+test('closed navigation indexes omit unused recovery data but preserve direct ranks', () => {
+    for (const [entries, lean] of [[logic.settingPages, logic.settingIndex],
+                                   [logic.filePlaces, logic.filePlaceIndex]]) {
+        const full = logic.buildIndex(entries);
+        const queries = new Set(['', 'missing', 'ㄱㄲ', 'ㄹㅑㄱㄷ래ㅌ', 'ＦＯＮＴ']);
+        for (const entry of entries)
+            for (const term of [entry.name, ...entry.keywords]) {
+                queries.add(term);
+                queries.add(term.slice(0, 3));
+            }
+        assert.ok(lean.every(record => !record.keyboardName && !record.compactName
+            && !record.acronym && !record.koreanName && !record.koreanWords.length
+            && !record.latinWords.length));
+        for (const query of queries) {
+            const project = rows => Array.from(rows, row => [row.entry.id, row.tier]);
+            assert.deepEqual(project(logic.ranked(lean, query, '', false)),
+                             project(logic.ranked(full, query, '', false)), query);
+        }
+    }
+    assert.equal(logic.buildIndex([{id:'k',name:'블렌더'}])[0].keyboardName, 'qmffpsej');
+});
+
+test('bounded setting suggestions preserve ranking, features and destination deduplication', () => {
+    const queries = new Set(['', '설정: 밝기', 'ㄱ ㄲ', 'ㅅㅅ', '화면', 'ＦＯＮＴ', '없는검색']);
+    for (const entry of logic.settingPages)
+        for (const term of [entry.name, ...entry.keywords, ...(entry.aliases || [])]) {
+            queries.add(term);
+            queries.add(term.slice(0, 3));
+        }
+    const features = Object.fromEntries(logic.settingPages.filter(e => e.feature).map(e => [e.feature,true]));
+    features.modules = Array.from(logic.inputSettingModules);
+    const full = logic.buildIndex(logic.settingPages);
+    // Reference the previous exhaustive predicate and destination pipeline.
+    function oldPredicate(entry, query, tier) {
+        const terms = [entry.name].concat(entry.keywords).map(logic.normalized);
+        if (terms.includes(query)) return true;
+        if (logic.isInitialsQuery(query)) {
+            const compact = query.replace(/\s+/g, '');
+            return compact.length >= 2 && (tier === 4 || (entry.aliases || []).some(
+                alias => logic.initials(logic.normalized(alias)).includes(compact)));
+        }
+        const starts = text => {
+            const words = text.split(/[\s\-_.·]+/).filter(Boolean);
+            return words.length > 0 && words.every(word => terms.some(term =>
+                (' ' + term.replace(/[\s\-_.·]+/g, ' ')).includes(' ' + word)));
+        };
+        if (query.length >= (/^[\x00-\x7f]*$/.test(query) ? 3 : 2) && starts(query)) return true;
+        const keys = logic.keyboardText(query);
+        return keys.length >= 3 && starts(keys);
+    }
+    function key(entry) {
+        return logic.destinationKey(entry.page, entry.section, logic.settingFocusTarget(entry));
+    }
+    function reference(text, available, taken) {
+        const query = logic.normalized(text).slice(0,120);
+        if (!query || logic.settingQuery(text) !== null) return [];
+        const listed = Array.from(taken || []);
+        return logic.ranked(full, query, '', false)
+            .filter(row => logic.settingAllowed(row.entry, available) && oldPredicate(row.entry, query, row.tier))
+            .map(row => row.entry).filter(entry => {
+                const destination = key(entry);
+                if (listed.includes(destination)) return false;
+                listed.push(destination);
+                return true;
+            }).slice(0,2);
+    }
+    for (const query of queries)
+        for (const available of [{}, features, {brightness:true, standalone:true}]) {
+            const first = reference(query, available, []);
+            const taken = first.length ? {0:key(first[0]), length:1} : {length:0};
+            for (const exclude of [[], taken]) {
+                const actual = logic.settingSuggestions(query, available, exclude);
+                const expected = reference(query, available, exclude);
+                assert.deepEqual(Array.from(actual, e => e.id), Array.from(expected, e => e.id), query);
+                for (let i=0;i<actual.length;i++) assert.equal(actual[i], expected[i]);
+            }
+        }
+});
