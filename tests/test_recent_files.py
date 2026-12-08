@@ -1033,13 +1033,14 @@ class RecentFilesWorkTests(unittest.TestCase):
 
         with patch.object(Path, 'lstat', observe):
             self.assertEqual(recent.resolve(self.db, first['id'], 'file'), target.as_uri())
-            self.assertEqual(seen, [target])
+            self.assertEqual(seen, [self.db, target])
             seen.clear()
             self.assertEqual(recent.properties(self.db, first['id'])['sizeBytes'], '4')
-            self.assertEqual(seen, [target])
+            self.assertEqual(seen, [self.db, target])
             seen.clear()
             self.assertEqual(recent.resolve(self.db, last['id'], 'file'), (self.root / last['name']).as_uri())
-            self.assertEqual(len(seen), recent.LIMIT)
+            self.assertEqual(seen[0], self.db)
+            self.assertEqual(len(seen[1:]), recent.LIMIT)
         outside = self.root / '24.txt'
         import hashlib
         outside_id = hashlib.sha256(outside.as_uri().encode()).hexdigest()
