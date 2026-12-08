@@ -98,14 +98,23 @@ pub struct CardControls {
     pub close: Rectangle<i32, Logical>,
 }
 
-/// Both input and rendering use these exact logical rectangles. On compact
-/// cards, omit the buttons rather than overlap each other or the title.
+/// Both input and rendering use these exact logical rectangles. Keep
+/// management controls at least 48 logical pixels for direct touch, with a
+/// separating gap. On compact cards, omit both rather than steal the drag
+/// region or overlap the title. Keyboard close still requires a visible
+/// confirmation, as before.
 pub fn card_controls(card: Rectangle<i32, Logical>) -> Option<CardControls> {
-    if card.size.w < 104 || card.size.h < 88 { return None; }
+    const TARGET: i32 = 48;
+    const INSET: i32 = 4;
+    const GAP: i32 = 8;
+    if card.size.w < 2 * TARGET + 2 * INSET + GAP || card.size.h < 88 { return None; }
     let right = card.loc.x.checked_add(card.size.w)?;
-    let y = card.loc.y.checked_add(8)?;
-    let close = Rectangle::new((right.checked_sub(40)?, y).into(), (32, 32).into());
-    let minimize = Rectangle::new((right.checked_sub(80)?, y).into(), (32, 32).into());
+    card.loc.y.checked_add(card.size.h)?;
+    let y = card.loc.y.checked_add(INSET)?;
+    let close_x = right.checked_sub(INSET + TARGET)?;
+    let minimize_x = close_x.checked_sub(GAP + TARGET)?;
+    let close = Rectangle::new((close_x, y).into(), (TARGET, TARGET).into());
+    let minimize = Rectangle::new((minimize_x, y).into(), (TARGET, TARGET).into());
     Some(CardControls { minimize, close })
 }
 
@@ -1332,20 +1341,35 @@ mod tests {
 
     #[test]
     fn card_controls_do_not_overlap_title_or_card_drag_hit() {
-        for (w, h) in [(104, 88), (300, 240), (1200, 800)] {
+        for (w, h) in [(112, 88), (300, 240), (1200, 800)] {
             let card = Rectangle::new((-19, 23).into(), (w, h).into());
             let controls = card_controls(card).unwrap();
+            assert_eq!(controls.minimize.size, (48, 48).into());
+            assert_eq!(controls.close.size, (48, 48).into());
+            assert!(controls.minimize.loc.x >= card.loc.x + 4);
+            assert_eq!(controls.close.loc.x - controls.minimize.loc.x - controls.minimize.size.w, 8);
             assert!(controls.minimize.loc.x + controls.minimize.size.w < controls.close.loc.x);
             assert!(controls.close.loc.x + controls.close.size.w <= card.loc.x + w);
-            assert!(controls.close.loc.y + controls.close.size.h < card.loc.y + h - 24);
+            assert!(controls.close.loc.y + controls.close.size.h < card.loc.y + h - 32);
             let mut l = layout(Rectangle::new((0, 0).into(), (1280, 800).into()), 0, 1, false).unwrap();
             l.workspaces.clear(); l.search = None; l.cards = vec![(0, card)];
             assert_eq!(l.hit(controls.close.loc.to_f64()), Hit::Manage(0, Manage::Close));
             assert_eq!(l.hit(controls.minimize.loc.to_f64()), Hit::Manage(0, Manage::ToggleMinimized));
             assert_eq!(l.hit(card.loc.to_f64()), Hit::Window(0));
+            for (rect, action) in [(controls.minimize, Manage::ToggleMinimized), (controls.close, Manage::Close)] {
+                // Half-open bounds: all corners inside the displayed button
+                // are actionable; its first pixel outside is not.
+                for (dx, dy) in [(0, 0), (47, 0), (0, 47), (47, 47)] {
+                    let point = rect.loc.to_f64() + Point::from((f64::from(dx), f64::from(dy)));
+                    assert_eq!(l.hit(point), Hit::Manage(0, action));
+                }
+                assert_eq!(l.hit(rect.loc.to_f64() + Point::from((48.0, 24.0))), Hit::Window(0));
+            }
         }
-        assert!(card_controls(Rectangle::new((0, 0).into(), (103, 88).into())).is_none());
-        assert!(card_controls(Rectangle::new((0, 0).into(), (104, 87).into())).is_none());
+        assert!(card_controls(Rectangle::new((0, 0).into(), (111, 88).into())).is_none());
+        assert!(card_controls(Rectangle::new((0, 0).into(), (112, 87).into())).is_none());
+        assert!(card_controls(Rectangle::new((i32::MAX - 100, 0).into(), (112, 88).into())).is_none());
+        assert!(card_controls(Rectangle::new((0, i32::MAX - 80).into(), (112, 88).into())).is_none());
     }
 
     #[test]

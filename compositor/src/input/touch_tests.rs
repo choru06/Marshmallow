@@ -57,6 +57,36 @@ fn frame(server: &mut TestServer) {
 }
 
 #[test]
+fn overview_minimize_uses_the_full_touch_target_without_leaking_to_the_client() {
+    let mut server = TestServer::new();
+    let mut app = server.connect();
+    let window = server.window(&mut app, 240, 160);
+    server.state.toggle_overview();
+    let layout = server.state.overview.as_ref().unwrap().layout(server.state.output_geometry()).unwrap();
+    let card = layout.cards[0].1;
+    // This point was in the thumbnail, outside the old 32px button.
+    let x = f64::from(card.loc.x + card.size.w - 104);
+    let y = f64::from(card.loc.y + 6);
+    send(&mut server, InputEvent::TouchDown { event: sample(0, x, y, 1) });
+    frame(&mut server);
+    assert!(!server.state.stack.is_minimized(&window.window), "must wait for release");
+    send(&mut server, InputEvent::TouchUp { event: sample(0, 0.0, 0.0, 2) });
+    frame(&mut server);
+    server.roundtrip(&mut app);
+    assert!(server.state.stack.is_minimized(&window.window));
+    assert!(server.state.overview.is_some());
+    assert!(app.data.touch_events.is_empty(), "compositor-owned action must not leak to the guest");
+
+    // The same enlarged target restores the same window.
+    send(&mut server, InputEvent::TouchDown { event: sample(0, x, y, 3) });
+    send(&mut server, InputEvent::TouchUp { event: sample(0, 0.0, 0.0, 4) });
+    frame(&mut server);
+    server.roundtrip(&mut app);
+    assert!(!server.state.stack.is_minimized(&window.window));
+    assert!(app.data.touch_events.is_empty());
+}
+
+#[test]
 fn overview_touch_contact_discards_previous_fractional_scroll() {
     use crate::overview::ScrollTarget;
     let mut server = TestServer::new();
