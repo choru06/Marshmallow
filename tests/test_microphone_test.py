@@ -3,6 +3,7 @@
 import importlib.util
 import json
 import os
+import random
 from pathlib import Path
 import struct
 import sys
@@ -123,6 +124,27 @@ class MicrophoneTest(unittest.TestCase):
         self.assertEqual(reason,"finished")
         self.assertEqual(len(events),100)
         self.assertTrue(all(event == {"event":"level","peak":0} for event in events))
+
+
+
+class PeakWorkTests(unittest.TestCase):
+    def test_native_pcm_peak_no_unpack_and_releases_buffer(self):
+        rng = random.Random(2026)
+        fixtures = [[-32768], [32767], [0], [-1, 0], [8192, -16384]]
+        fixtures += [[rng.randrange(-32768, 32768) for _ in range(n)]
+                     for n in (1, 2, 3, 16, 1600) for _ in range(10)]
+        for samples in fixtures:
+            pcm = struct.pack('=' + 'h' * len(samples), *samples)
+            peak = max(map(abs, samples))
+            expected = min(100, (peak * 100 + 16384) // 32768)
+            with patch.object(meter.struct, 'iter_unpack', side_effect=AssertionError('tuple allocation')):
+                self.assertEqual(meter.peak_percent(pcm), expected)
+                mutable = bytearray(pcm)
+                self.assertEqual(meter.peak_percent(mutable), expected)
+                mutable.clear()
+            # Other buffer objects retain the previous general buffer contract.
+            self.assertEqual(meter.peak_percent(memoryview(pcm)), expected)
+
 
 
 if __name__ == "__main__":
