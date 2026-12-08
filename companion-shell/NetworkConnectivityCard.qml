@@ -8,6 +8,9 @@ ColumnLayout {
     id: card
     required property var theme
     property bool requested: false
+    property bool presentationReady: false
+    readonly property bool presentationActive: requested && visible && enabled
+        && Window.visibility !== Window.Hidden && Window.visibility !== Window.Minimized
     property bool acceptReply: false
     property var snapshot: null
     property string message: ""
@@ -16,7 +19,8 @@ ColumnLayout {
     spacing: 8
     visible: requested
 
-    onRequestedChanged: if (!requested) reset()
+    Component.onCompleted: presentationReady = true
+    onPresentationActiveChanged: if (presentationReady && !presentationActive) reset()
 
     function reset() {
         acceptReply = false;
@@ -72,7 +76,7 @@ ColumnLayout {
     }
 
     function startCheck() {
-        if (!requested || request.running) return false;
+        if (!presentationActive || request.running) return false;
         reset();
         acceptReply = true;
         message = qsTr("연결 확인 중…");
@@ -88,7 +92,7 @@ ColumnLayout {
         timeoutMs: 11000
         onFinished: result => {
             // An explicit external check is never restarted automatically.
-            if (!card.requested || !card.acceptReply) return;
+            if (!card.presentationActive || !card.acceptReply) return;
             card.acceptReply = false;
             card.snapshot = result.ok ? card.validatedSnapshot(result.value) : null;
             card.message = card.snapshot === null ? qsTr("연결 검사를 완료하지 못했습니다. 다시 시도하세요.") : "";
@@ -107,7 +111,7 @@ ColumnLayout {
         objectName: "networkConnectivityStart"
         theme: card.theme
         Layout.fillWidth: true
-        enabled: card.requested && !request.running
+        enabled: card.presentationActive && !request.running
         text: request.running ? qsTr("검사 중…") : qsTr("연결 검사 실행")
         onClicked: card.startCheck()
     }

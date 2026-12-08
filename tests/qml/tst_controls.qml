@@ -185,6 +185,11 @@ Item {
             compare(findChild(card, "networkLinkState_enp2s0").text, "링크 연결 안 됨");
             compare(findChild(card, "networkLinkState_wg0").text, "링크 상태 알 수 없음");
             verify(card.validatedRows({interfaces: [{name: "bad", linkState: "invalid", addresses: []}]}) === null);
+            for (const invalid of [{family:4,address:"256.1.1.1",prefix:24},
+                    {family:4,address:"01.1.1.1",prefix:24},
+                    {family:6,address:"2001:::1",prefix:64},
+                    {family:6,address:"1:2:3:4:5:6:7:8:9",prefix:64}])
+                verify(card.validatedRows({interfaces:[{name:"eth0",linkState:"up",addresses:[invalid]}]})===null);
             tryVerify(() => findChild(card, "networkAddressCopy_enp2s0_0") !== null);
             const copy = findChild(card, "networkAddressCopy_enp2s0_0");
             tryVerify(() => copy.visible && copy.enabled);
@@ -313,6 +318,42 @@ Item {
             verify(!request.running);
             fresh.visible = false;
             verify(!check.startCheck());
+        }
+        function test_network_disabled_disclosure_discards_private_observations() {
+            scene.standaloneMode = true;
+            scene.device = null;
+            const fresh = createTemporaryObject(freshControlsFactory,root,{width:300});
+            const card = findChild(fresh,"networkInfoCard");
+            const routing = findChild(card,"networkRoutingCard");
+            const check = findChild(card,"networkConnectivityCard");
+            const addrReq=findChild(card,"networkInfoRequest");
+            const routeReq=findChild(routing,"networkRoutingRequest");
+            const checkReq=findChild(check,"networkConnectivityRequest");
+            function reply(req,value) {
+                const worker=findChild(req,"bridgeWorker");
+                worker.stdout.text=JSON.stringify({ok:true,value:value});
+                worker.stdout.streamFinished();
+                worker.running=false;
+                worker.exited(0,0);
+            }
+            fresh.networkInfoExpanded=true;
+            tryVerify(()=>addrReq.running&&routeReq.running);
+            reply(addrReq,{interfaces:[{name:"eth0",linkState:"up",addresses:[{family:4,address:"192.0.2.8",prefix:24}]}]});
+            reply(routeReq,{ipv4:[],ipv6:[],dns:["127.0.0.53"]});
+            tryVerify(()=>card.summaryReady);
+            verify(check.startCheck());
+            fresh.enabled=false;
+            verify(card.rows===null && routing.snapshot===null && check.snapshot===null);
+            verify(!card.copyAddress("eth0","192.0.2.8",4,24));
+            verify(!routing.copyValue("dns","127.0.0.53",""));
+            verify(!card.copySummary() && !check.startCheck());
+            reply(checkReq,{connectivity:"full",resolution:"resolved"});
+            tryVerify(()=>!checkReq.running);
+            verify(check.snapshot===null);
+            fresh.enabled=true;
+            tryVerify(()=>addrReq.running&&routeReq.running);
+            verify(!checkReq.running && check.snapshot===null);
+            verify(!card.summaryReady);
         }
         function test_network_summary_copy_excludes_addresses_and_waits_for_current_results() {
             scene.standaloneMode = true;

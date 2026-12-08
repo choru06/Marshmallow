@@ -3,11 +3,15 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
 import Quickshell
+import "NetworkObservation.js" as Observation
 
 ColumnLayout {
     id: card
     required property var theme
     property bool requested: false
+    property bool presentationReady: false
+    readonly property bool presentationActive: requested && visible && enabled
+        && Window.visibility !== Window.Hidden && Window.visibility !== Window.Minimized
     property bool acceptReply: false
     property var snapshot: null
     property string message: ""
@@ -17,8 +21,10 @@ ColumnLayout {
     spacing: 8
     visible: requested
 
-    onRequestedChanged: {
-        if (requested) refresh();
+    Component.onCompleted: { presentationReady = true; if (presentationActive) refresh(); }
+    onPresentationActiveChanged: {
+        if (!presentationReady) return;
+        if (presentationActive) refresh();
         else {
             acceptReply = false;
             snapshot = null;
@@ -27,27 +33,7 @@ ColumnLayout {
         }
     }
 
-    function validIp(value, family, allowZone) {
-        if (typeof value !== "string" || !value.length || value.length > 64) return false;
-        const scoped = value.split("%");
-        if (scoped.length > 2 || (scoped.length === 2 &&
-                (!allowZone || !/^[A-Za-z0-9_.-]{1,15}$/.test(scoped[1])))) return false;
-        const host = scoped[0];
-        if (host.indexOf(":") === -1) {
-            return family !== 6 && scoped.length === 1
-                && /^(?:\d{1,3}\.){3}\d{1,3}$/.test(host)
-                && host.split(".").every(part => Number(part) <= 255);
-        }
-        if (family === 4 || !/^[0-9a-f:]+$/i.test(host)) return false;
-        const sides = host.split("::");
-        if (sides.length > 2) return false;
-        let groups = [];
-        for (const side of sides) {
-            if (side !== "") groups = groups.concat(side.split(":"));
-        }
-        return groups.every(group => /^[0-9a-f]{1,4}$/i.test(group))
-            && (sides.length === 2 ? groups.length < 8 : groups.length === 8);
-    }
+    function validIp(value,family,allowZone) { return Observation.validIp(value,family,allowZone); }
 
     function validatedRoutes(value, family) {
         if (!Array.isArray(value) || value.length > 32) return null;
@@ -69,7 +55,7 @@ ColumnLayout {
     }
 
     function refresh() {
-        if (!requested) return false;
+        if (!presentationActive) return false;
         if (request.running) return false;
         snapshot = null;
         copyMessage = "";
@@ -82,7 +68,7 @@ ColumnLayout {
     }
 
     function copyValue(kind, address, device) {
-        if (!requested || request.running || snapshot === null || typeof address !== "string") return false;
+        if (!presentationActive || request.running || snapshot === null || typeof address !== "string") return false;
         if (kind === "dns") {
             if (snapshot.dns === null || !snapshot.dns.includes(address)) return false;
         } else if (kind === "ipv4" || kind === "ipv6") {
@@ -99,7 +85,7 @@ ColumnLayout {
         objectName: "networkRoutingRequest"
         timeoutMs: 6000
         onFinished: result => {
-            if (!card.requested) return;
+            if (!card.presentationActive) return;
             if (!card.acceptReply) {
                 card.refresh();
                 return;
@@ -166,7 +152,7 @@ ColumnLayout {
                         theme: card.theme
                         plain: true
                         visible: routeRow.modelData.gateway !== null
-                        enabled: card.requested && !card.busy
+                        enabled: card.presentationActive && !card.busy
                         text: qsTr("복사")
                         label: qsTr("%1의 게이트웨이 %2 복사").arg(routeRow.modelData.device).arg(routeRow.modelData.gateway || "")
                         onClicked: card.copyValue(familyRow.modelData.key, routeRow.modelData.gateway, routeRow.modelData.device)
@@ -210,7 +196,7 @@ ColumnLayout {
                 objectName: "networkDnsCopy_" + dnsRow.index
                 theme: card.theme
                 plain: true
-                enabled: card.requested && !card.busy
+                enabled: card.presentationActive && !card.busy
                 text: qsTr("복사")
                 label: qsTr("DNS 주소 %1 복사").arg(dnsRow.modelData)
                 onClicked: card.copyValue("dns", dnsRow.modelData, "")
