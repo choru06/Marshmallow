@@ -68,7 +68,12 @@ class AppLabTests(unittest.TestCase):
         return result.returncode, json.loads(result.stdout)
 
     def test_disposable_preview_skips_sync_but_apply_keeps_durable_writes(self):
-        with patch("apps.lab.storage.os.fsync", wraps=os.fsync) as sync:
+        kinds = []
+        original_sync = os.fsync
+        def record(fd):
+            kinds.append('dir' if stat.S_ISDIR(os.fstat(fd).st_mode) else 'file')
+            original_sync(fd)
+        with patch("apps.lab.storage.os.fsync", side_effect=record) as sync:
             preview = self.preview()
             available = [item for item in preview["previews"] if item["available"]]
             self.assertEqual(len(available), 3)
@@ -79,7 +84,8 @@ class AppLabTests(unittest.TestCase):
             self.assertTrue((folder / (token + ".json")).is_file())
             result = self.request("apply-icon", token=token)
             self.assertTrue(result["ok"])
-            self.assertEqual(sync.call_count, 2)
+            self.assertEqual(kinds.count('file'), 2)
+            self.assertGreaterEqual(kinds.count('dir'), 2)
         self.assertTrue(self.manager.store.icon_path(token).is_file())
         self.assertEqual(self.manager.store.read()["icons"]["paint"]["token"], token)
 
@@ -474,6 +480,73 @@ class AppLabTests(unittest.TestCase):
         code, result = self.cli({"op": "overrides"})
         self.assertEqual((code, result["code"]), (1, "state-invalid"))
         self.assertEqual(self.manager.store.path.read_bytes(), raw)
+
+
+class DurableStorageTests(unittest.TestCase):
+    def test_replace_is_synced_before_success(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'state.json'
+            events = []
+            sync, replace = os.fsync, os.replace
+            def record_sync(fd):
+                events.append('dir' if stat.S_ISDIR(os.fstat(fd).st_mode) else 'file')
+                sync(fd)
+            def record_replace(*args):
+                events.append('replace')
+                replace(*args)
+            with patch('apps.lab.storage.os.fsync', side_effect=record_sync), \
+                    patch('apps.lab.storage.os.replace', side_effect=record_replace):
+                atomic_write(path, b'new')
+                self.assertEqual(events, ['file', 'replace', 'dir'])
+                events.clear()
+                atomic_write(path, b'preview', durable=False)
+                self.assertEqual(events, ['replace'])
+            self.assertEqual(path.read_bytes(), b'preview')
+
+    def test_new_directory_entries_are_synced(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            store = Store({'HOME': folder, 'XDG_DATA_HOME': str(root / 'data')})
+            seen = []
+            sync = os.fsync
+            def record(fd):
+                if stat.S_ISDIR(os.fstat(fd).st_mode):
+                    seen.append(Path(os.readlink(f'/proc/self/fd/{fd}')))
+                sync(fd)
+            with patch('apps.lab.storage.os.fsync', side_effect=record):
+                with store.locked():
+                    atomic_write(store.root / 'icons' / 'sample.svg', b'icon')
+                    store.write({'version': 1, 'icons': {}, 'profiles': {}})
+            for path in (root, root / 'data', store.root.parent, store.root, store.root / 'icons'):
+                self.assertIn(path, seen)
+            self.assertEqual(seen[-1], store.root)
+
+    def test_directory_sync_failure_is_not_reported_as_success(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'state.json'
+            atomic_write(path, b'old')
+            sync = os.fsync
+            def fail(fd):
+                if stat.S_ISDIR(os.fstat(fd).st_mode):
+                    raise OSError('directory sync failed')
+                sync(fd)
+            with patch('apps.lab.storage.os.fsync', side_effect=fail):
+                with self.assertRaisesRegex(OSError, 'directory sync failed'):
+                    atomic_write(path, b'new')
+            # Publication may already have happened; never roll back blindly.
+            self.assertEqual(path.read_bytes(), b'new')
+            self.assertEqual(list(path.parent.glob('.pending-*')), [])
+
+    def test_ambiguous_state_is_rejected_without_modification(self):
+        with tempfile.TemporaryDirectory() as folder:
+            store = Store({'HOME': folder, 'XDG_DATA_HOME': folder})
+            for raw in (b'{"version":2,"version":1,"icons":{},"profiles":{}}',
+                        b'{"version":1,"icons":{"a":{"token":"old","token":"new"}},"profiles":{}}',
+                        b'{"version":1,"icons":{},"profiles":{"a":{},"a":{}}}'):
+                atomic_write(store.path, raw)
+                with self.assertRaisesRegex(LabError, '저장된 실험실 설정'):
+                    store.read()
+                self.assertEqual(store.path.read_bytes(), raw)
 
 
 if __name__ == "__main__":
