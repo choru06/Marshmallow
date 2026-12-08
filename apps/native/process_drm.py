@@ -7,6 +7,7 @@ from .process_gpu import pci_key
 from .processes import MAX_STAT, parse_stat
 from .process_stop import _bounded_read, MAX_STATUS
 
+SCAN_BUDGET_NS = 750_000_000
 MAX_FDINFO = 16384
 MAX_FDS = 256
 MAX_CLIENTS = 32
@@ -133,26 +134,39 @@ def _verify(directory,identity):
         raise ValueError('uid changed')
 
 
+def _observation_clock():
+    # Include suspended time, not wall-clock adjustments.
+    return time.clock_gettime_ns(time.CLOCK_BOOTTIME)
+
+
 def scan_clients(identity,root=Path('/proc')):
     pid=identity['pid']
     if type(pid) is not int or not 0<pid<=2**31-1:
         raise ValueError('invalid pid')
+    deadline=_observation_clock()+SCAN_BUDGET_NS
     directory=os.open(root/str(pid),DIR_FLAGS)
     try:
         _verify(directory,identity)
+        if _observation_clock()>=deadline:
+            return [],True
         fdinfo=os.open('fdinfo',DIR_FLAGS,dir_fd=directory)
         try:
             clients={}; limited=False
-            deadline=time.monotonic()+0.75
             with os.scandir(fdinfo) as entries:
                 for i,entry in enumerate(entries):
-                    if i>=MAX_FDS or time.monotonic()>deadline:
+                    if i>=MAX_FDS or _observation_clock()>=deadline:
                         limited=True;break
                     if not re.fullmatch(r'[0-9]{1,10}',entry.name):
                         continue
                     try:
                         text=_bounded_read(fdinfo,entry.name,MAX_FDINFO)
+                        # Timestamp the read, not the cost of parsing it.
+                        stamp=_observation_clock()
+                        if stamp>=deadline:
+                            limited=True;break
                         row=parse_fdinfo(text)
+                        if _observation_clock()>=deadline:
+                            limited=True;break
                     except (OSError,ValueError):
                         limited=True;continue
                     if row is None:
@@ -164,10 +178,10 @@ def scan_clients(identity,root=Path('/proc')):
                         clients[key]['fds'].add(int(entry.name));continue
                     if len(clients)>=MAX_CLIENTS:
                         limited=True;continue
-                    row.update(stamp=time.monotonic_ns(),fds={int(entry.name)})
+                    row.update(stamp=stamp,fds={int(entry.name)})
                     clients[key]=row
             _verify(directory,identity)
-            return list(clients.values()),limited
+            return list(clients.values()),limited or _observation_clock()>=deadline
         finally:
             os.close(fdinfo)
     finally:

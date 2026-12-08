@@ -109,8 +109,129 @@ class DrmTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);p,identity=fixture(root)
             (p/'fdinfo/3').write_text(fdinfo())
-            with patch('apps.native.process_drm.time.sleep', side_effect=lambda _: (p/'fdinfo/3').write_text(fdinfo(extra='drm-engine-render: 200000000 ns\n'))), patch('apps.native.process_drm.time.monotonic_ns', side_effect=[1_000_000_000,2_000_000_000]):
+            now = [1_000_000_000]
+
+            def advance(_):
+                (p/'fdinfo/3').write_text(fdinfo(extra='drm-engine-render: 200000000 ns\n'))
+                now[0] += 1_000_000_000
+
+            with patch('apps.native.process_drm.time.sleep', side_effect=advance), patch('apps.native.process_drm._observation_clock', side_effect=lambda: now[0]):
                 result=sample_client_gpu(identity,root)
             self.assertEqual(result['status'],'ok');self.assertEqual(result['clients'][0]['engines'][0]['percent'],10.)
             with patch('apps.native.process_drm.time.sleep', side_effect=lambda _: (p/'stat').unlink()):
                 self.assertEqual(sample_client_gpu(identity,root)['status'],'unavailable')
+
+
+class DrmObservationClockTests(unittest.TestCase):
+    def setUp(self):
+        from apps.native import process_drm as drm
+        self.drm = drm
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.proc, self.identity = fixture(self.root)
+        self.entry = self.proc / 'fdinfo/3'
+        self.entry.write_text(fdinfo())
+        self.now = 1_000_000_000
+
+    def clock(self, clock_id):
+        self.assertEqual(clock_id, self.drm.time.CLOCK_BOOTTIME)
+        return self.now
+
+    def test_suspend_gap_rejects_both_time_and_cycle_utilization(self):
+        for driver, first, second in (
+                ('i915', 'drm-engine-render: 100000000 ns\n', 'drm-engine-render: 200000000 ns\n'),
+                ('xe', 'drm-cycles-render: 100\ndrm-total-cycles-render: 1000\n',
+                 'drm-cycles-render: 200\ndrm-total-cycles-render: 1200\n')):
+            with self.subTest(driver=driver):
+                self.now = 1_000_000_000
+                self.entry.write_text(fdinfo(driver, extra=first))
+
+                def resume(_):
+                    self.now += 60_000_000_000
+                    self.entry.write_text(fdinfo(driver, extra=second + 'drm-resident-local0: 64 KiB\n'))
+
+                with patch.object(self.drm.time, 'clock_gettime_ns', side_effect=self.clock), \
+                     patch.object(self.drm.time, 'monotonic_ns', side_effect=[1_000_000_000, 2_000_000_000]), \
+                     patch.object(self.drm.time, 'sleep', side_effect=resume):
+                    result = sample_client_gpu(self.identity, self.root)
+                self.assertEqual(result['status'], 'ok')
+                self.assertIsNone(result['clients'][0]['engines'][0]['percent'])
+                self.assertEqual(result['clients'][0]['memory'], [{'region': 'local0', 'bytes': 65536}])
+
+    def test_late_read_is_not_admitted_and_not_reported_empty(self):
+        read = self.drm._bounded_read
+
+        def delayed(directory, name, limit):
+            data = read(directory, name, limit)
+            if name == '3':
+                self.now += 1_000_000_000
+            return data
+
+        with patch.object(self.drm.time, 'clock_gettime_ns', side_effect=self.clock), \
+             patch.object(self.drm, '_bounded_read', side_effect=delayed):
+            self.assertEqual(scan_clients(self.identity, self.root), ([], True))
+
+    def test_initial_identity_verification_consumes_scan_budget(self):
+        verify = self.drm._verify
+
+        def delayed(*args):
+            verify(*args)
+            self.now += 1_000_000_000
+
+        with patch.object(self.drm.time, 'clock_gettime_ns', side_effect=self.clock), \
+             patch.object(self.drm, '_verify', side_effect=delayed), \
+             patch.object(self.drm, 'parse_fdinfo', wraps=parse_fdinfo) as parse:
+            self.assertEqual(scan_clients(self.identity, self.root), ([], True))
+            parse.assert_not_called()
+
+    def test_late_final_identity_verification_marks_scan_limited(self):
+        verify = self.drm._verify
+        count = 0
+
+        def delayed(*args):
+            nonlocal count
+            verify(*args)
+            count += 1
+            if count == 2:
+                self.now += 1_000_000_000
+
+        with patch.object(self.drm.time, 'clock_gettime_ns', side_effect=self.clock), \
+             patch.object(self.drm, '_verify', side_effect=delayed):
+            rows, limited = scan_clients(self.identity, self.root)
+        self.assertEqual(count, 2)
+        self.assertTrue(limited)
+        self.assertEqual(len(rows), 1)
+
+    def test_parse_cost_does_not_shift_observation_timestamp(self):
+        def delayed(text):
+            self.now += 100_000_000
+            return parse_fdinfo(text)
+
+        with patch.object(self.drm.time, 'clock_gettime_ns', side_effect=self.clock), \
+             patch.object(self.drm.time, 'monotonic_ns', side_effect=lambda: self.now), \
+             patch.object(self.drm, 'parse_fdinfo', side_effect=delayed):
+            rows, limited = scan_clients(self.identity, self.root)
+        self.assertFalse(limited)
+        self.assertEqual(rows[0]['stamp'], 1_000_000_000)
+
+    def test_late_row_preserves_only_earlier_timely_clients(self):
+        (self.proc / 'fdinfo/4').write_text(fdinfo(client=8))
+        read = self.drm._bounded_read
+        count = 0
+
+        def delayed(directory, name, limit):
+            nonlocal count
+            data = read(directory, name, limit)
+            if name in ('3', '4'):
+                count += 1
+                if count == 2:
+                    self.now += 1_000_000_000
+            return data
+
+        with patch.object(self.drm.time, 'clock_gettime_ns', side_effect=self.clock), \
+             patch.object(self.drm, '_bounded_read', side_effect=delayed):
+            rows, limited = scan_clients(self.identity, self.root)
+        self.assertTrue(limited)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]['stamp'], 1_000_000_000)
