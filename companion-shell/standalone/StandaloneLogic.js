@@ -88,13 +88,27 @@ function decodeValue(v) {
     } catch (_) { return null; }
 }
 
+// One pass preserves snapshot order, local-output preference and wraparound.
+// Keep the global count for dock minimization, without allocating filtered lists.
+function windowSelection(windows, appId, output) {
+    let count = 0;
+    let first = null, next = null, activeSeen = false;
+    let localFirst = null, localNext = null, localActiveSeen = false;
+    for (const row of windows) {
+        if (row.appId !== appId) continue;
+        ++count;
+        if (!first) first = row;
+        if (activeSeen && !next) next = row;
+        if (row.active) activeSeen = true;
+        if (row.output !== output) continue;
+        if (!localFirst) localFirst = row;
+        if (localActiveSeen && !localNext) localNext = row;
+        if (row.active) localActiveSeen = true;
+    }
+    return {row: localFirst ? (localNext || localFirst) : (next || first), count};
+}
 function chooseWindow(windows, appId, output) {
-    const matches = windows.filter(row => row.appId === appId);
-    const local = matches.filter(row => row.output === output);
-    const rows = local.length ? local : matches;
-    if (!rows.length) return null;
-    const active = rows.findIndex(row => row.active);
-    return rows[(active + 1) % rows.length];
+    return windowSelection(windows, appId, output).row;
 }
 
 // Keep every other service when a known device record is malformed.
@@ -327,23 +341,38 @@ function layoutPreview(rows,width,height,padding) {
         width:r.width*scale,height:r.height*scale}));
 }
 function outputForGeometry(g, screens) {
-    if (!g) return "";
-    let best="", area=0;
-    for (const s of screens) {
-        const w=Math.max(0, Math.min(g.x+g.width,s.x+s.width)-Math.max(g.x,s.x));
-        const h=Math.max(0, Math.min(g.y+g.height,s.y+s.height)-Math.max(g.y,s.y));
-        if (w*h>area) {best=s.name;area=w*h;}
+    if (!validGeometry(g)) return "";
+    const right=g.x+g.width, bottom=g.y+g.height;
+    const cx=g.x+g.width/2, cy=g.y+g.height/2;
+    if (![right,bottom,cx,cy].every(Number.isFinite)) return "";
+    let best="", area=0, centered=false, ambiguous=false;
+    for (const s of screens || []) {
+        if (!s || typeof s.name !== "string" || !s.name || !validGeometry(s)) continue;
+        const sr=s.x+s.width, sb=s.y+s.height;
+        if (![sr,sb].every(Number.isFinite)) continue;
+        const w=Math.max(0, Math.min(right,sr)-Math.max(g.x,s.x));
+        const h=Math.max(0, Math.min(bottom,sb)-Math.max(g.y,s.y));
+        const overlap=w*h;
+        if (!Number.isFinite(overlap) || overlap<=0) continue;
+        // Largest intersection wins. At an exact tie, use the half-open
+        // logical rectangle containing the window centre. Mirror/gap ties
+        // with no unique winner stay unknown rather than following list order.
+        const contains=cx>=s.x && cx<sr && cy>=s.y && cy<sb;
+        if (overlap>area || (overlap===area && contains && !centered)) {
+            best=s.name; area=overlap; centered=contains; ambiguous=false;
+        } else if (overlap===area && contains===centered && s.name!==best) {
+            ambiguous=true;
+        }
     }
-    return best;
+    return ambiguous ? "" : best;
 }
 
 // Dock semantics: only a single currently active, explicitly minimizable window
 // may be minimized. Multi-window apps cycle; unsupported backends just focus.
 function dockAction(windows, appId, output, capabilities) {
-    const row = chooseWindow(windows, appId, output);
+    const {row, count} = windowSelection(windows, appId, output);
     if (!row) return null;
-    const matches = windows.filter(w => w.appId === appId);
-    if (matches.length === 1 && row.active && row.minimized === false && row.minimizable !== false && capabilities.includes("window-minimize"))
+    if (count === 1 && row.active && row.minimized === false && row.minimizable !== false && capabilities.includes("window-minimize"))
         return {verb: "minimize", row: row};
     return capabilities.includes("window-focus") ? {verb: "activate", row: row} : null;
 }
@@ -809,22 +838,38 @@ function outputMoveChoices(row,workspaces,screens,caps,epoch) {
     if (!row || typeof row.id!=="string" || !row.id || typeof row.appId!=="string" || !row.appId
             || !Number.isInteger(epoch) || epoch<1 || !caps.includes("workspace-list")
             || !caps.includes("window-move-workspace-ref")) return [];
-    if (!Array.isArray(screens) || screens.length > 128 || screens.some(screen=>!screen
-            || typeof screen.name!=="string" || !screen.name || screen.name.length>128)) return [];
-    const names=screens.map(screen=>screen.name);
-    if (new Set(names).size!==names.length) return [];
-    const ids=workspaces.map(ws=>ws.id);
-    if (new Set(ids).size!==ids.length) return [];
-    const source=workspaces.find(ws=>ws.id===row.workspaceRef);
-    if (!source || !names.includes(source.output) || (row.output && row.output!==source.output)) return [];
-    const backend=source.id.startsWith("niri:")?"niri":"hyprland";
-    if (!validWorkspaceRef(source.id,backend)) return [];
-    const active=workspaces.filter(ws=>ws.active===true && names.includes(ws.output));
-    if (new Set(active.map(ws=>ws.output)).size!==active.length) return [];
-    return active.filter(ws=>ws.output!==source.output && validWorkspaceRef(ws.id,backend)
-        && canMoveToWorkspace(row,workspaces,ws.id,caps))
+    if (!Array.isArray(screens) || screens.length > 128) return [];
+    const names = new Set();
+    for (const screen of screens) {
+        const name = screen && screen.name;
+        if (typeof name !== "string" || !name || name.length > 128 || names.has(name)) return [];
+        names.add(name);
+    }
+
+    const sourceRef = row.workspaceRef;
+    const backend = typeof sourceRef === "string" && sourceRef.startsWith("niri:") ? "niri" : "hyprland";
+    if (!validWorkspaceRef(sourceRef,backend)) return [];
+
+    // Index the live topology once. Duplicate IDs or active outputs make it ambiguous.
+    const ids = new Set(), activeByOutput = new Map();
+    let source = null;
+    for (const ws of workspaces) {
+        const id = ws.id;
+        if (ids.has(id)) return [];
+        ids.add(id);
+        if (id === sourceRef) source = ws;
+        if (ws.active === true && names.has(ws.output)) {
+            if (activeByOutput.has(ws.output)) return [];
+            activeByOutput.set(ws.output, ws);
+        }
+    }
+    if (!source || !names.has(source.output) || (row.output && row.output !== source.output)) return [];
+
+    // The validated list already guarantees distinct, uniquely present endpoints.
+    return Array.from(activeByOutput.values())
+        .filter(ws => ws.output !== source.output && validWorkspaceRef(ws.id,backend))
         .sort((a,b)=>a.output.localeCompare(b.output)).map(ws=>({
-            id:row.id,appId:row.appId,from:source.id,fromOutput:source.output,output:ws.output,
+            id:row.id,appId:row.appId,from:sourceRef,fromOutput:source.output,output:ws.output,
             workspaceRef:ws.id,sessionEpoch:epoch,label:ws.output+" · "+(ws.name || String(ws.index))
         }));
 }
