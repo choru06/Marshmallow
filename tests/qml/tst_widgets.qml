@@ -373,6 +373,8 @@ Item {
             compare(findChild(button, "systemSparkline_cpu"), cpuCanvas, "CPU canvas survives all samples");
             compare(findChild(button, "systemSparkline_memory"), ramCanvas, "RAM canvas survives all samples");
             compare(cpuCanvas.samples.join(","), "80,70");
+            compare(cpuCanvas.parent.objectName, "systemMetric_cpu");
+            compare(ramCanvas.parent.objectName, "systemMetric_memory");
             reader.sampled({cpuPercent: 75, memPercent: 50}, 24000);
             const points = cpuCanvas.points;
             compare(points.length, 3);
@@ -380,7 +382,7 @@ Item {
             reader.sampled({cpuPercent: 70, memPercent: 50}, 24000);
             compare(cpuCanvas.points.length, 3);
             compare(ramCanvas.samples.join(","), "50,50,50");
-            compare(button.Accessible.description, "CPU 최근 1분 최저 70%, 최고 80%, RAM 최근 1분 최저 50%, 최고 50%");
+            compare(button.Accessible.description, "CPU 관측 4초 최저 70%, 최고 80%, RAM 관측 4초 최저 50%, 최고 50%");
             board.presentationActive = false;
             verify(!reader.active);
             compare(button.cpuHistory.length, 0);
@@ -406,6 +408,7 @@ Item {
                 button.resetHistory();
                 reader.sample();
                 const display = reader.value;
+                wait(2); // distinct observation timestamp
                 reader.sample();
                 verify(reader.value === display, "display value stays deduplicated");
                 compare(button.memoryHistory.join(","), "50,50");

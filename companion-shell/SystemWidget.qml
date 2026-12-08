@@ -35,8 +35,8 @@ TouchButton {
     property var memorySamples: []
     readonly property var cpuHistory: cpuSamples.map(sample => sample.value)
     readonly property var memoryHistory: memorySamples.map(sample => sample.value)
-    readonly property string trendDescription: [Metrics.trendSummary(cpuHistory, "CPU"),
-        Metrics.trendSummary(memoryHistory, "RAM")].filter(value => value).join(", ")
+    readonly property string trendDescription: [Metrics.timedTrendSummary(cpuSamples, "CPU"),
+        Metrics.timedTrendSummary(memorySamples, "RAM")].filter(value => value).join(", ")
     function resetHistory() {
         lastSampleAt = -1;
         cpuSamples = [];
@@ -67,57 +67,80 @@ TouchButton {
     contentItem: Flow {
         spacing: 8
         transform: Translate { x: widget.background.contentOffsetX; y: widget.background.contentOffset }
-        Repeater {
-            model: widget.readings
-            Text {
-                required property string modelData
-                text: modelData
-                color: widget.theme.ink
-                font.family: widget.theme.fontFamily
-                font.pixelSize: widget.theme.typeScale.control
-                font.weight: Font.DemiBold
-                font.variableAxes: widget.theme.fontAxes(Font.DemiBold)
-                font.features: ({"tnum": 1})
-            }
+        // Keep each graph attached to its own reading, including when a
+        // battery is absent or the Flow wraps at a narrow widget width.
+        Text {
+            visible: widget.charge !== ""
+            text: visible ? "배터리 " + widget.charge : ""
+            color: widget.theme.ink
+            font.family: widget.theme.fontFamily
+            font.pixelSize: widget.theme.typeScale.control
+            font.weight: Font.DemiBold
+            font.variableAxes: widget.theme.fontAxes(Font.DemiBold)
+            font.features: ({"tnum": 1})
+            Accessible.ignored: true
         }
         Repeater {
-            // Stable series identities: updating the histories must not
-            // rebuild the two Canvas delegates or their rendering resources.
             model: ["cpu", "memory"]
-            Canvas {
-                id: spark
+            Row {
+                id: metric
                 required property string modelData
-                readonly property var timedSamples: modelData === "cpu" ? widget.cpuSamples : widget.memorySamples
-                readonly property var samples: timedSamples.map(sample => sample.value)
-                readonly property var points: Metrics.sparkPoints(timedSamples, widget.lastSampleAt,
-                    widget.historyWindowMs, width, height)
-                readonly property color lineColor: widget.theme.highContrast === true ? widget.theme.ink : widget.theme.secondary
-                objectName: "systemSparkline_" + modelData
-                visible: samples.length >= 2
-                width: 40
-                height: widget.theme.typeScale.control
-                renderStrategy: Canvas.Cooperative
-                function repaintVisible() { if (available && visible && widget.visible) requestPaint(); }
-                onPointsChanged: repaintVisible()
-                onVisibleChanged: repaintVisible()
-                onAvailableChanged: repaintVisible()
-                onLineColorChanged: repaintVisible()
-                onWidthChanged: repaintVisible()
-                onHeightChanged: repaintVisible()
-                onPaint: {
-                    const context = getContext("2d");
-                    context.reset();
-                    if (points.length < 2) return;
-                    context.strokeStyle = lineColor;
-                    context.lineWidth = 1.5;
-                    context.lineJoin = "round";
-                    context.beginPath();
-                    for (let index = 0; index < points.length; index++) {
-                        const point = points[index];
-                        if (index === 0) context.moveTo(point.x, point.y);
-                        else context.lineTo(point.x, point.y);
+                readonly property string readingText: modelData === "cpu" ? (widget.cpu ? "CPU " + widget.cpu : "")
+                    : (widget.memory ? "RAM " + widget.memory : "")
+                objectName: "systemMetric_" + modelData
+                visible: readingText !== ""
+                spacing: 4
+                Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: metric.readingText
+                    color: widget.theme.ink
+                    font.family: widget.theme.fontFamily
+                    font.pixelSize: widget.theme.typeScale.control
+                    font.weight: Font.DemiBold
+                    font.variableAxes: widget.theme.fontAxes(Font.DemiBold)
+                    font.features: ({"tnum": 1})
+                    Accessible.ignored: true
+                }
+                Canvas {
+                    id: spark
+                    readonly property var timedSamples: metric.modelData === "cpu" ? widget.cpuSamples
+                        : widget.memorySamples
+                    readonly property var samples: timedSamples.map(point => point.value)
+                    readonly property var points: Metrics.sparkPoints(timedSamples, widget.lastSampleAt,
+                        widget.historyWindowMs, width, height)
+                    readonly property color lineColor: widget.theme.highContrast === true ? widget.theme.ink : widget.theme.secondary
+                    readonly property real lineWidth: widget.theme.highContrast === true ? 2 : 1.5
+                    objectName: "systemSparkline_" + metric.modelData
+                    visible: points.length >= 2
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 40
+                    height: widget.theme.typeScale.control
+                    Accessible.ignored: true
+                    renderStrategy: Canvas.Cooperative
+                    function repaintVisible() { if (available && visible && widget.visible) requestPaint(); }
+                    onPointsChanged: repaintVisible()
+                    onVisibleChanged: repaintVisible()
+                    onAvailableChanged: repaintVisible()
+                    onLineColorChanged: repaintVisible()
+                    onLineWidthChanged: repaintVisible()
+                    onWidthChanged: repaintVisible()
+                    onHeightChanged: repaintVisible()
+                    onPaint: {
+                        const context = getContext("2d");
+                        context.reset();
+                        if (points.length < 2) return;
+                        context.strokeStyle = lineColor;
+                        context.lineWidth = lineWidth;
+                        context.lineJoin = "round";
+                        context.beginPath();
+                        for (let index = 0; index < points.length; index++) {
+                            const point = points[index];
+                            const x = point.x;
+                            const y = point.y;
+                            if (index === 0) context.moveTo(x, y); else context.lineTo(x, y);
+                        }
+                        context.stroke();
                     }
-                    context.stroke();
                 }
             }
         }

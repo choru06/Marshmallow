@@ -99,3 +99,15 @@ function sparkPoints(history, end, windowMs, width, height) {
         y: 1 + (height - 2) * (1 - sample.value / 100)
     }));
 }
+
+// Describe the observed interval, not the maximum configured window.
+function timedTrendSummary(points, label) {
+    if (!Array.isArray(points) || points.length < 2) return "";
+    var elapsed = points[points.length - 1].at - points[0].at;
+    if (!Number.isFinite(elapsed) || elapsed <= 0) return "";
+    var values = points.map(point => point.value);
+    if (!values.every(value => Number.isFinite(value) && value >= 0 && value <= 100)) return "";
+    return label + " 관측 " + (elapsed < 1000 ? elapsed + "밀리초" : elapsed / 1000 + "초")
+        + " 최저 " + Math.round(Math.min.apply(null, values)) + "%, 최고 "
+        + Math.round(Math.max.apply(null, values)) + "%";
+}
