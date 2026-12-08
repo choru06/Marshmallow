@@ -314,7 +314,11 @@ impl State {
             return;
         }
         if button_state == ButtonState::Pressed {
-            if button == BTN_LEFT && !pointer.is_grabbed() && !self.assist_touch.active()
+            let modified = self.seat.get_keyboard().is_some_and(|keyboard| {
+                let mods = keyboard.modifier_state();
+                mods.logo || mods.ctrl || mods.alt || mods.shift
+            });
+            if button == BTN_LEFT && !modified && !pointer.is_grabbed() && !self.assist_touch.active()
                 && self.client_touch_slots.is_empty() {
                 if let Some(card) = self.assist_card_at(pointer.current_location()) {
                     self.assist_pointer.begin(button,card,pointer.current_location());

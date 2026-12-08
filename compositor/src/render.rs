@@ -83,6 +83,7 @@ render_elements! {
 type Element<R> = WaylandSurfaceRenderElement<R>;
 type Fitted<E> = CropRenderElement<RelocateRenderElement<RescaleRenderElement<CropRenderElement<E>>>>;
 type ThumbnailElement<R> = ThumbnailCopy<Fitted<Element<R>>>;
+const MAX_THUMBNAIL_ELEMENTS: usize = 48;
 
 /// The same surface can be visible in both its real window and the chooser.
 /// Use a separate render identity and do not offer transformed copies for
@@ -142,7 +143,9 @@ impl ThumbnailPaint {
                 let offset = Point::from((inner.loc.x+dx-source.loc.x,inner.loc.y+dy-source.loc.y));
                 // Crop before and after scaling: decorations, child surfaces
                 // and fractional rounding cannot escape the card.
-                for element in window_elements(renderer, scene.space, &card.choice.window, scale) {
+                for element in window_elements(renderer, scene.space, &card.choice.window, scale)
+                    .into_iter().take(MAX_THUMBNAIL_ELEMENTS)
+                {
                     let original = element.id().clone();
                     let Some(cropped) = CropRenderElement::from_element(element, scale, source) else { continue; };
                     let resized = RescaleRenderElement::from_element(cropped, source.loc, ratio);
