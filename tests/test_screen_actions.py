@@ -209,7 +209,8 @@ QtObject {
     function signal(number) { finish(128 + number, 1); }
 }
 """)
-        for name in ("DeviceState.qml", "BridgeProcess.qml", "ActionQueue.js", "FavoriteFolderLogic.js"):
+        for name in ("DeviceState.qml", "BridgeProcess.qml", "BridgeRequestLogic.js",
+                     "ActionQueue.js", "FavoriteFolderLogic.js"):
             shutil.copy2(ROOT / "companion-shell" / name, work / name)
         for name in ("StandaloneWindowMonitor.qml", "StandaloneLogic.js",
                      "WorkspacePresetState.qml", "WorkspacePresetLogic.js"):
