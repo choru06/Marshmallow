@@ -510,3 +510,54 @@ class PreviewTests(unittest.TestCase):
                     sampler = box.BoxSampler(width, 4, out_width, 1, channels, alpha)
                     with self.subTest(channels=channels, width=width, out_width=out_width, mismatch=mismatch):
                         self.assertEqual(sampler._reduce(rows), expected)
+
+    def test_box_planar_bins_match_scalar_and_fallback(self):
+        import random
+        from unittest.mock import patch
+        from apps.native import files_png_box as box
+        rng = random.Random(829)
+        for channels in (1, 2, 3, 4):
+            alpha = channels in (2, 4)
+            for width, out_width, height, accelerated in ((512, 256, 2, True),
+                    (1024, 256, 4, True), (2048, 256, 8, True),
+                    (2051, 256, 8, False), (4096, 256, 16, False),
+                    (512, 128, 4, False), (1024, 256, 1, False)):
+                for opacity in ('mixed', 'opaque', 'transparent') if alpha else ('opaque',):
+                    rows = [rng.randbytes(width * channels) for _ in range(height)]
+                    if alpha and opacity != 'mixed':
+                        value = 255 if opacity == 'opaque' else 0
+                        for i, row in enumerate(rows):
+                            changed = bytearray(row)
+                            changed[channels - 1::channels] = bytes([value]) * width
+                            rows[i] = bytes(changed)
+                    expected = bytearray()
+                    for x in range(out_width):
+                        pixels = [row[i * channels:(i + 1) * channels] for row in rows
+                                  for i in range(x * width // out_width, (x + 1) * width // out_width)]
+                        n = len(pixels)
+                        a = sum(p[-1] for p in pixels) if alpha else 0
+                        for c in range(channels):
+                            if alpha and c == channels - 1:
+                                total, divisor = a, n
+                            elif alpha and a:
+                                total, divisor = sum(p[c] * p[-1] for p in pixels), a
+                            else:
+                                total, divisor = sum(p[c] for p in pixels), n
+                            expected.append((total + divisor // 2) // divisor)
+                    sampler = box.BoxSampler(width, height, out_width, 1, channels, alpha)
+                    with self.subTest(channels=channels, width=width, opacity=opacity), \
+                            patch.object(box, '_bin_planes', wraps=box._bin_planes) as planes:
+                        self.assertEqual(sampler._reduce(rows), expected)
+                        self.assertEqual(planes.call_count, int(accelerated))
+
+    def test_box_planar_preserves_exact_tile_shortcut(self):
+        import random
+        from unittest.mock import patch
+        from apps.native import files_png_box as box
+        rng = random.Random(830)
+        rows = [rng.randbytes(32) * 256 for _ in range(8)]
+        sampler = box.BoxSampler(2048, 8, 256, 1, 4, True)
+        with patch.object(box, '_bin_planes', wraps=box._bin_planes) as planes:
+            out = sampler._reduce(rows)
+        self.assertEqual(planes.call_count, 0)
+        self.assertEqual(out, out[:4] * 256)
