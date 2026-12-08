@@ -4,7 +4,7 @@
 use std::{
     ffi::OsStr,
     io,
-    process::{Command, Stdio},
+    process::{Child, Command, Stdio},
     sync::mpsc,
     thread,
 };
@@ -41,11 +41,11 @@ pub fn command(argv: &[String], socket_name: &OsStr) -> Option<Command> {
 type ReaperJob = Box<dyn FnOnce() + Send + 'static>;
 
 fn spawn_reaped(
-    mut command: Command,
+    launch: impl FnOnce() -> io::Result<Child> + Send + 'static,
     start_worker: impl FnOnce(ReaperJob) -> io::Result<()>,
 ) -> io::Result<u32> {
     let (sender, receiver) = mpsc::sync_channel(1);
-    start_worker(Box::new(move || match command.spawn() {
+    start_worker(Box::new(move || match launch() {
         Ok(mut child) => {
             let pid = child.id();
             // Arguments may contain credentials or private file names.
@@ -67,10 +67,10 @@ fn spawn_reaped(
 
 /// Spawns `argv` with an owner already available to wait for it.
 pub fn spawn(argv: &[String], socket_name: &OsStr) {
-    let Some(command) = command(argv, socket_name) else {
+    let Some(mut command) = command(argv, socket_name) else {
         return;
     };
-    if let Err(err) = spawn_reaped(command, |job| {
+    if let Err(err) = spawn_reaped(move || command.spawn(), |job| {
         thread::Builder::new().name("reaper".into()).spawn(job).map(|_| ())
     }) {
         warn!(%err, "cannot launch child");
@@ -128,28 +128,23 @@ mod tests {
 
     #[test]
     fn failed_worker_creation_does_not_start_a_child() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let directory = std::env::temp_dir().join(format!(
-            "mm-spawn-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir(&directory).unwrap();
-        let marker = directory.join("launched");
-        let mut cmd = Command::new("/bin/sh");
-        cmd.args(["-c", "printf launched > \"$1\"", "sh"]).arg(&marker);
-        let result = spawn_reaped(cmd, |_| Err(io::Error::new(
+        use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+        let launched = Arc::new(AtomicBool::new(false));
+        let observed = launched.clone();
+        let result = spawn_reaped(move || {
+            observed.store(true, Ordering::Relaxed);
+            Command::new("/bin/true").spawn()
+        }, |_| Err(io::Error::new(
             io::ErrorKind::WouldBlock, "injected worker limit"
         )));
-        let launched = marker.exists();
-        std::fs::remove_dir_all(directory).unwrap();
         assert_eq!(result.unwrap_err().kind(), io::ErrorKind::WouldBlock);
-        assert!(!launched);
+        assert!(!launched.load(Ordering::Relaxed));
     }
 
     #[test]
     fn worker_reports_spawn_failure_and_reaps_successful_child() {
         let mut worker = None;
-        let result = spawn_reaped(Command::new("/bin/true"), |job| {
+        let result = spawn_reaped(|| Command::new("/bin/true").spawn(), |job| {
             worker = Some(thread::Builder::new().spawn(job)?);
             Ok(())
         });
@@ -157,7 +152,7 @@ mod tests {
         worker.unwrap().join().unwrap();
 
         let mut worker = None;
-        let result = spawn_reaped(Command::new(""), |job| {
+        let result = spawn_reaped(|| Command::new("").spawn(), |job| {
             worker = Some(thread::Builder::new().spawn(job)?);
             Ok(())
         });
