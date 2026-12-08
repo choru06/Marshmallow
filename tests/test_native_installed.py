@@ -50,6 +50,13 @@ class InstalledNativeTests(unittest.TestCase):
                                     capture_output=True, text=True, timeout=30)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn("runtime check: ok", result.stdout)
+            for app_name, data_file in (("calendar", "calendar/events.sqlite3"),
+                                        ("tasks", "tasks/tasks.sqlite3")):
+                check = subprocess.run([*argv[:-2], app_name, "--check-runtime"],
+                                       cwd=layout.bundle, env=env, capture_output=True, text=True, timeout=30)
+                self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
+                self.assertIn("runtime check: ok", check.stdout)
+                self.assertFalse((layout.data / "marshmallow" / data_file).exists())
             photo_argv = [sys.executable, "-E", "-s", "-B", "-m", "apps.native", "photos", "--check-runtime"]
             photo = subprocess.run(photo_argv, cwd=layout.bundle, env=env,
                                    capture_output=True, text=True, timeout=30)

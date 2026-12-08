@@ -1,0 +1,208 @@
+"""Private local task planner; separate from shell task settings."""
+from contextlib import contextmanager
+from datetime import date
+import os
+from pathlib import Path
+import re
+import sqlite3
+import uuid
+from .notes_store import private_path, search_key
+
+MAX_TASKS = 2000
+MAX_REVISION = 2**53 - 1
+SCHEMA = '''CREATE TABLE tasks (
+    id TEXT PRIMARY KEY NOT NULL, revision INTEGER NOT NULL CHECK(revision>=1),
+    title TEXT NOT NULL, project TEXT NOT NULL, planned TEXT NOT NULL,
+    details TEXT NOT NULL, checklist TEXT NOT NULL,
+    done INTEGER NOT NULL CHECK(done IN (0,1))
+)'''
+
+
+def data_path():
+    configured = os.environ.get('XDG_DATA_HOME', '')
+    root = Path(configured) if configured and Path(configured).is_absolute() else Path.home() / '.local/share'
+    return root / 'marshmallow' / 'tasks' / 'tasks.sqlite3'
+
+
+def civil(value):
+    if type(value) is not str or not re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}', value):
+        raise ValueError('invalid-date')
+    return date.fromisoformat(value).isoformat()
+
+
+def text(value, limit, single=False):
+    if type(value) is not str or len(value) > limit or '\0' in value or (single and any(c in value for c in '\r\n')):
+        raise ValueError('invalid-content')
+    value.encode('utf-8')
+    return value
+
+
+def checklist_items(value):
+    value = text(value, 4096)
+    lines = value.splitlines()
+    if len(lines) > 32:
+        raise ValueError('invalid-checklist')
+    items = []
+    for line in lines:
+        if not line.strip():
+            continue
+        match = re.fullmatch(r'- \[([ x])\] (.{1,120})', line)
+        if not match or not match[2].strip():
+            raise ValueError('invalid-checklist')
+        items.append({'done': match[1] == 'x', 'title': match[2].strip()})
+    return items
+
+
+def identity(task_id, revision):
+    if type(task_id) is not str or not re.fullmatch(r'[0-9a-f]{32}', task_id) or type(revision) is not int or not 1 <= revision < MAX_REVISION:
+        raise ValueError('invalid-revision')
+
+
+class TaskStore:
+    def __init__(self, path):
+        self.db = sqlite3.connect(private_path(path), timeout=0.2, isolation_level=None)
+        self.db.row_factory = sqlite3.Row
+        try:
+            self.db.execute('PRAGMA trusted_schema=OFF')
+            with self.transaction():
+                version = self.db.execute('PRAGMA user_version').fetchone()[0]
+                objects = self.db.execute("SELECT type,name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'").fetchall()
+                if version == 0 and not objects:
+                    self.db.execute(SCHEMA)
+                    self.db.execute('PRAGMA user_version=1')
+                elif (version != 1 or len(objects) != 1 or objects[0]['type'] != 'table' or objects[0]['name'] != 'tasks'
+                      or ' '.join((objects[0]['sql'] or '').split()) != ' '.join(SCHEMA.split())):
+                    raise ValueError('unsupported-schema')
+        except BaseException:
+            self.db.close()
+            raise
+
+    @contextmanager
+    def transaction(self):
+        self.db.execute('BEGIN IMMEDIATE')
+        try:
+            yield
+            self.db.execute('COMMIT')
+        except BaseException:
+            if self.db.in_transaction:
+                self.db.execute('ROLLBACK')
+            raise
+
+    def close(self):
+        self.db.close()
+
+    def save(self, task_id, revision, title, project, planned, details, checklist):
+        title, project = text(title, 160, True).strip(), text(project, 80, True).strip()
+        if not title:
+            raise ValueError('invalid-content')
+        planned = civil(planned) if planned else ''
+        details = text(details, 2000)
+        items = checklist_items(checklist)
+        checklist = '\n'.join('- [' + ('x' if item['done'] else ' ') + '] ' + item['title'] for item in items)
+        content = title, project, planned, details, checklist
+        with self.transaction():
+            if task_id == '' and type(revision) is int and revision == 0:
+                if self.db.execute('SELECT count(*) FROM tasks').fetchone()[0] >= MAX_TASKS:
+                    raise ValueError('task-limit')
+                task_id = uuid.uuid4().hex
+                self.db.execute('INSERT INTO tasks VALUES (?,1,?,?,?,?,?,0)', (task_id, *content))
+            else:
+                identity(task_id, revision)
+                if self.db.execute('UPDATE tasks SET revision=revision+1,title=?,project=?,planned=?,details=?,checklist=? WHERE id=? AND revision=?', (*content, task_id, revision)).rowcount != 1:
+                    raise ValueError('conflict')
+        return task_id
+
+    def set_done(self, task_id, revision, done):
+        identity(task_id, revision)
+        if type(done) is not bool:
+            raise ValueError('invalid-content')
+        with self.transaction():
+            if self.db.execute('UPDATE tasks SET done=?,revision=revision+1 WHERE id=? AND revision=?', (int(done), task_id, revision)).rowcount != 1:
+                raise ValueError('conflict')
+
+    def remove(self, task_id, revision):
+        identity(task_id, revision)
+        with self.transaction():
+            if self.db.execute('DELETE FROM tasks WHERE id=? AND revision=?', (task_id, revision)).rowcount != 1:
+                raise ValueError('conflict')
+
+    def reschedule(self, expected, planned):
+        planned = civil(planned) if planned else ''
+        if not 0 < len(expected) <= MAX_TASKS:
+            raise ValueError('invalid-content')
+        seen = set()
+        with self.transaction():
+            for task_id, revision in expected:
+                identity(task_id, revision)
+                if task_id in seen:
+                    raise ValueError('invalid-content')
+                seen.add(task_id)
+                row = self.db.execute('SELECT planned,done FROM tasks WHERE id=? AND revision=?',
+                                      (task_id, revision)).fetchone()
+                if row is None or row['done']:
+                    raise ValueError('conflict')
+                if row['planned'] != planned:
+                    self.db.execute('UPDATE tasks SET planned=?,revision=revision+1 WHERE id=? AND revision=?',
+                                    (planned, task_id, revision))
+        return len(seen)
+
+    def quick_add(self, title, project='', planned=''):
+        return self.save('', 0, title, project, planned, '', '')
+
+    def toggle_item(self, task_id, revision, index):
+        identity(task_id, revision)
+        if type(index) is not int or index < 0:
+            raise ValueError('invalid-checklist')
+        with self.transaction():
+            row = self.db.execute('SELECT checklist FROM tasks WHERE id=? AND revision=?',
+                                  (task_id, revision)).fetchone()
+            if row is None:
+                raise ValueError('conflict')
+            items = checklist_items(row['checklist'])
+            if index >= len(items):
+                raise ValueError('invalid-checklist')
+            items[index]['done'] = not items[index]['done']
+            value = '\n'.join('- [' + ('x' if item['done'] else ' ') + '] ' + item['title'] for item in items)
+            self.db.execute('UPDATE tasks SET checklist=?,revision=revision+1 WHERE id=? AND revision=?',
+                            (value, task_id, revision))
+        return True
+
+    def view(self, today, mode, project='', query=''):
+        today = civil(today)
+        if mode not in ('inbox', 'today', 'upcoming', 'projects', 'done', 'all'):
+            raise ValueError('invalid-view')
+        project = text(project, 80, True)
+        terms = search_key(text(query, 120, True)).split()
+        rows = [dict(row) for row in self.db.execute('SELECT * FROM tasks ORDER BY planned,title,id LIMIT ?', (MAX_TASKS + 1,))]
+        if len(rows) > MAX_TASKS:
+            raise ValueError('task-limit')
+        counts = dict(inbox=0, today=0, upcoming=0, projects=0, done=0, all=0)
+        projects = {}
+        visible = []
+        for row in rows:
+            row['done'] = bool(row['done'])
+            if row['done']:
+                groups = ['done']
+            else:
+                groups = ['all']
+                if row['project']:
+                    groups.append('projects')
+                    projects[row['project']] = projects.get(row['project'], 0) + 1
+                if not row['planned'] and not row['project']:
+                    groups.append('inbox')
+                if row['planned']:
+                    groups.append('today' if row['planned'] <= today else 'upcoming')
+            for group in groups:
+                counts[group] += 1
+            if mode not in groups or (mode == 'projects' and project and project != row['project']):
+                continue
+            if terms:
+                key = search_key(' '.join(row[k] for k in ('title', 'project', 'details', 'checklist')))
+                if not all(term in key for term in terms):
+                    continue
+            items = checklist_items(row['checklist'])
+            row['items'] = items
+            row['checked'] = sum(item['done'] for item in items)
+            row['total'] = len(items)
+            visible.append(row)
+        return {'rows': visible, 'counts': counts, 'projects': [{'name': name, 'count': count} for name, count in sorted(projects.items(), key=lambda pair: search_key(pair[0]))]}

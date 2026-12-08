@@ -21,7 +21,7 @@ def _main_locked(argv):
     from .core import FLAVOURS
 
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("app", choices=("calculator", "gallery", "notes", "processes", "files", "photos", "pdf"))
+    parser.add_argument("app", choices=("calculator", "gallery", "notes", "processes", "files", "photos", "pdf", "calendar", "tasks"))
     parser.add_argument("--flavour", choices=FLAVOURS)
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--dark", action="store_true")
@@ -35,12 +35,17 @@ def _main_locked(argv):
     options = parser.parse_args(argv)
     if options.photo_path is not None and options.app != "photos":
         parser.error("사진 경로는 사진 앱 전용입니다.")
-    if options.check_runtime and options.app not in ("processes", "photos", "pdf"):
-        parser.error("--check-runtime은 작업 관리자, 사진, PDF 앱 전용입니다.")
+    if options.check_runtime and options.app not in ("processes", "photos", "pdf", "calendar", "tasks"):
+        parser.error("--check-runtime은 작업 관리자, 사진, PDF, 캘린더, 할 일 앱 전용입니다.")
+    if options.check_runtime and options.app in ("calendar", "tasks"):
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory(prefix="mallow-planning-check-") as tmp:
+            name = "calendar_path" if options.app == "calendar" else "tasks_path"
+            return _run(options, **{name: Path(tmp) / "private/store.sqlite3"})
     return _run(options)
 
 
-def _run(options):
+def _run(options, **app_options):
     try:
         from PySide6.QtGui import QGuiApplication
         from PySide6.QtCore import Qt, QTimer, QUrl
@@ -75,11 +80,15 @@ def _run(options):
         overrides["reduced_motion"] = True
     preferences.update(overrides)
     try:
-        host = make_host(options.app, ai_demo=options.ai_demo, **preferences)
+        host = make_host(options.app, ai_demo=options.ai_demo, **preferences, **app_options)
     except ImportError as error:
         print("선택한 앱의 런타임을 확인하세요: " + str(error), file=sys.stderr)
         return 1
     try:
+        if options.check_runtime and options.app == "calendar" and not host.calendarAvailable:
+            return 1
+        if options.check_runtime and options.app == "tasks" and not host.tasksAvailable:
+            return 1
         host.follow_shell(overrides=overrides)
         engine, url = create_engine(options.app, host)
         warnings = []
@@ -111,6 +120,10 @@ def _run(options):
             host.wait_for_photos()
         elif options.app == "pdf":
             host.wait_for_pdf()
+        elif options.app == "calendar":
+            host.close_calendar()
+        elif options.app == "tasks":
+            host.close_tasks()
 
 
 if __name__ == "__main__":
