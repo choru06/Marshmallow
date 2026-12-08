@@ -1,4 +1,5 @@
 """A bounded read may return fewer bytes without reaching EOF."""
+import gzip
 import os
 import struct
 import tempfile
@@ -8,6 +9,8 @@ from unittest.mock import patch
 
 from apps.native.files_open import PREFIX_LIMIT, validate_open
 from apps.native.files_preview import TEXT_LIMIT, file_identity, read_preview
+from test_files_blend_compressed import zstd
+from test_files_blend_preview import fixture as blend_fixture
 
 
 class ExactReadTests(unittest.TestCase):
@@ -91,3 +94,80 @@ class ExactReadTests(unittest.TestCase):
         with patch('os.read', wraps=self.read) as read:
             self.assertEqual(read_preview(*pair), {'kind': 'text', 'text': '', 'truncated': False})
             read.assert_not_called()
+
+    def test_open_trims_an_incomplete_utf8_character_at_the_prefix_limit(self):
+        data = b'a' * (PREFIX_LIMIT - 1) + '😀'.encode() + b'\x00'
+        pair = self.write('long.txt', data)
+        seen = []
+
+        def short_read(fd, count):
+            chunk = self.read(fd, min(count, 101))
+            seen.append(len(chunk))
+            return chunk
+
+        with patch('os.read', side_effect=short_read):
+            self.assertEqual(validate_open(*pair), pair[0])
+        self.assertEqual(sum(seen), PREFIX_LIMIT)
+
+    def test_short_read_does_not_hide_a_replaced_path(self):
+        parent = self.root / 'parent'
+        parent.mkdir()
+        pair = self.write('parent/note.txt', b'original')
+        moved = self.root / 'moved'
+        replacement = self.root / 'replacement'
+        replacement.mkdir()
+        self.write('replacement/note.txt', b'new')
+
+        def short_read(fd, count):
+            result = self.read(fd, min(count, 2))
+            if replacement.exists():
+                parent.rename(moved)
+                replacement.rename(parent)
+            return result
+
+        with patch('os.read', side_effect=short_read), self.assertRaisesRegex(ValueError, 'file changed'):
+            validate_open(*pair)
+        self.assertEqual(Path(pair[0]).read_bytes(), b'new')
+        self.assertEqual((moved / 'note.txt').read_bytes(), b'original')
+
+    def test_blend_thumbnail_and_open_complete_short_positional_reads(self):
+        raw = blend_fixture('64')
+        plain = read_preview(*self.write('plain.blend', raw))
+        pread = os.pread
+
+        def short_pread(fd, count, offset):
+            return pread(fd, min(3, count), offset)
+
+        for compression, data in ((None, raw), ('gzip', gzip.compress(raw)), ('zstd', zstd(raw))):
+            with self.subTest(compression=compression):
+                pair = self.write('scene.blend', data)
+                expected = dict(plain, blendCompression=compression) if compression else plain
+                with patch('os.read', side_effect=self.short_read), patch('os.pread', side_effect=short_pread):
+                    self.assertEqual(validate_open(*pair), pair[0])
+                    self.assertEqual(read_preview(*pair), expected)
+
+    def test_blend_rejects_positional_eof_without_retrying_empty_reads(self):
+        data = gzip.compress(blend_fixture())
+        pair = self.write('scene.blend', data)
+        pread = os.pread
+
+        def short_pread(fd, count, offset):
+            return pread(fd, min(count, max(0, 5 - offset)), offset)
+
+        for operation in (validate_open, read_preview):
+            with self.subTest(operation=operation.__name__):
+                with patch('os.pread', side_effect=short_pread) as read, self.assertRaises(ValueError):
+                    operation(*pair)
+                requests = [(call.args[2], call.args[1]) for call in read.call_args_list]
+                prefix = [(0, 4)] if operation is read_preview else []
+                self.assertEqual(requests, prefix + [(0, len(data)), (5, len(data) - 5)])
+
+    def test_compressed_blend_full_reads_use_one_call_per_range(self):
+        data = gzip.compress(blend_fixture())
+        pair = self.write('scene.blend', data)
+        with patch('os.pread', wraps=os.pread) as read:
+            self.assertEqual(validate_open(*pair), pair[0])
+        self.assertEqual([(call.args[2], call.args[1]) for call in read.call_args_list], [(0, len(data))])
+        with patch('os.pread', wraps=os.pread) as read:
+            self.assertEqual(read_preview(*pair)['blendCompression'], 'gzip')
+        self.assertEqual([(call.args[2], call.args[1]) for call in read.call_args_list], [(0, 4), (0, len(data))])

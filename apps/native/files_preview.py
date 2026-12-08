@@ -61,23 +61,23 @@ def verified_file(path, expected):
         os.close(pinned)
 
 
-def read_exact(fd, count):
-    """Read a known, caller-bounded byte count or reject premature EOF."""
+def read_exact(fd, count, *, offset=None):
+    """Read a caller-bounded byte count at the cursor or offset, rejecting early EOF."""
     if count == 0:
         return b''
-    first = os.read(fd, min(count, 65536))
-    if len(first) == count:
-        return first
     chunks = []
     remaining = count
-    chunk = first
     while remaining:
+        if offset is None:
+            chunk = os.read(fd, min(remaining, 65536))
+        else:
+            chunk = os.pread(fd, remaining, offset + (count - remaining))
         if not chunk:
             raise ValueError('file ended before expected read boundary')
+        if len(chunk) == count:
+            return chunk
         chunks.append(chunk)
         remaining -= len(chunk)
-        if remaining:
-            chunk = os.read(fd, min(remaining, 65536))
     return b''.join(chunks)
 
 
@@ -100,7 +100,8 @@ def read_preview(path, expected):
         raise ValueError('unsupported preview')
     with verified_file(path, expected) as (fd, before):
         if kind == 'blend':
-            return read_blend_thumbnail(lambda offset, count: os.pread(fd, count, offset), before.st_size)
+            return read_blend_thumbnail(
+                lambda offset, count: read_exact(fd, count, offset=offset), before.st_size)
         if kind == 'image' and before.st_size > IMAGE_LIMIT:
             raise ValueError('image too large')
         limit = TEXT_LIMIT if kind == 'text' else IMAGE_LIMIT
