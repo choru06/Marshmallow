@@ -76,6 +76,8 @@ use membership_protocol::marshmallow_window_workspace_manager_v1 as membership;
 
 #[path = "headless/layer_lifecycle.rs"]
 mod layer_lifecycle;
+#[path = "headless/overview_output.rs"]
+mod overview_output;
 #[path = "headless/overview_security.rs"]
 mod overview_security;
 #[path = "headless/shift_drag.rs"]
@@ -197,6 +199,7 @@ struct Client {
     layer_shell: Option<ZwlrLayerShellV1>,
     lock_manager: Option<ExtSessionLockManagerV1>,
     output: Option<WlOutput>,
+    output_mode: Option<(i32, i32)>,
     toplevel_list: Option<ExtForeignToplevelListV1>,
     workspace_manager: Option<workspace_manager::ExtWorkspaceManagerV1>,
     workspace_handles: std::collections::BTreeMap<u32, workspace_handle::ExtWorkspaceHandleV1>,
@@ -477,7 +480,6 @@ impl Dispatch<WlSurface, ()> for Client {
 delegate_noop!(Client: ignore WlShm);
 delegate_noop!(Client: ignore WlShmPool);
 delegate_noop!(Client: ignore WlBuffer);
-delegate_noop!(Client: ignore WlOutput);
 delegate_noop!(Client: ignore ZwlrLayerShellV1);
 delegate_noop!(Client: ignore ExtSessionLockManagerV1);
 

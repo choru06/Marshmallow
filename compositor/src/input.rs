@@ -36,6 +36,9 @@ const BTN_RIGHT: u32 = 0x111;
 #[cfg(test)]
 #[path = "input/touch_tests.rs"]
 mod touch_tests;
+#[cfg(test)]
+#[path = "input/overview_tests.rs"]
+mod overview_tests;
 
 /// A discarded contact cannot leak a late release into the next client.
 /// A fresh down event with the same identifier begins a new transaction.
