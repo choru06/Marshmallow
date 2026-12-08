@@ -370,6 +370,48 @@ def network_routing():
             "dns": network_dns_servers()}
 
 
+def network_connectivity_state():
+    if not shutil.which("nmcli"):
+        return "unavailable"
+    try:
+        state = output(["nmcli", "--wait", "8", "networking", "connectivity", "check"], timeout=9).strip()
+        return state if state in ("full", "limited", "portal", "none", "unknown") else "unknown"
+    except (OSError, subprocess.SubprocessError):
+        return "unknown"
+
+
+def network_name_resolution():
+    if not shutil.which("getent"):
+        return "unavailable"
+    try:
+        raw = output(["getent", "ahosts", "example.com."], timeout=5)
+        if len(raw) > 65536:
+            return "unknown"
+        for line in raw.splitlines():
+            fields = line.split()
+            if len(fields) < 2 or fields[1] not in ("STREAM", "DGRAM", "RAW"):
+                continue
+            try:
+                address = ipaddress.ip_address(fields[0])
+            except ValueError:
+                continue
+            if not address.is_unspecified and not address.is_multicast:
+                return "resolved"
+        return "unknown"
+    except subprocess.CalledProcessError as error:
+        return "unresolved" if error.returncode == 2 else "unknown"
+    except (OSError, subprocess.SubprocessError):
+        return "unknown"
+
+
+def network_connectivity_check():
+    """Explicit user action only; no fixed third-party HTTP probe or result logging."""
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        connectivity = pool.submit(network_connectivity_state)
+        resolution = pool.submit(network_name_resolution)
+        return {"connectivity": connectivity.result(), "resolution": resolution.result()}
+
+
 def network_addresses():
     """Read assigned addresses, not Internet reachability or connection secrets."""
     if not shutil.which("ip"):
@@ -2405,6 +2447,8 @@ def main(args):
         return network_addresses()
     if args == ["network-routing"]:
         return network_routing()
+    if args == ["network-connectivity-check"]:
+        return network_connectivity_check()
     if args == ["storage"]:
         return home_storage()
     if args == ["storage-breakdown"]:
