@@ -50,8 +50,9 @@ class StandaloneInstallTests(unittest.TestCase):
         for name in ("touch_session.py", "manage.py", "touch_rollback.py"):
             shutil.copy2(ROOT / name, self.source / name)
         shutil.copy2(ROOT / "apps/__init__.py", self.source / "apps/__init__.py")
-        shutil.copytree(ROOT / "apps/native", self.source / "apps/native",
-                        ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "tests"))
+        for module in ("native", "compat"):
+            shutil.copytree(ROOT / "apps" / module, self.source / "apps" / module,
+                            ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "tests"))
         shutil.copy2(ROOT / "source/design.json", self.source / "source/design.json")
         self.write("companion-shell/start.sh", "#!/bin/sh\nexit 0\n", executable=True)
         self.write("companion-shell/standalone/start.sh", "#!/bin/sh\nexit 0\n", executable=True)
@@ -92,6 +93,10 @@ class StandaloneInstallTests(unittest.TestCase):
         binary = self.standalone.bundle / "companion-shell/bin/marshmallow-daemon"
         self.assertEqual(binary.read_text(), "daemon-v1\n")
         self.assertTrue(os.access(binary, os.X_OK))
+        self.assertTrue((self.standalone.bundle / "apps/compat/vm.py").is_file())
+        self.assertTrue((self.standalone.bundle / "apps/compat/qcow.py").is_file())
+        self.assertTrue((self.standalone.bundle / "apps/compat/vm_backup.py").is_file())
+        self.assertFalse((self.standalone.bundle / "apps/compat/tests").exists())
         for name in session.STANDALONE_DOCS:
             self.assertTrue((self.standalone.bundle / name).is_file())
         record = json.loads(self.standalone.receipt.read_bytes())

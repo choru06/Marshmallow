@@ -21,7 +21,7 @@ def _main_locked(argv):
     from .core import FLAVOURS
 
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("app", choices=("calculator", "gallery", "notes", "processes", "files"))
+    parser.add_argument("app", choices=("calculator", "gallery", "notes", "processes", "files", "compat"))
     parser.add_argument("--flavour", choices=FLAVOURS)
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--dark", action="store_true")
@@ -31,7 +31,12 @@ def _main_locked(argv):
     parser.add_argument("--ai-demo", action="store_true", help="show offline calculator proposal demo")
     parser.add_argument("--check-runtime", action="store_true",
                         help="load task manager QML, check warnings and exit")
+    parser.add_argument("--app-id", help="open a registered compatibility app's launch plan")
     options = parser.parse_args(argv)
+    if options.app_id is not None:
+        from apps.compat.catalog import ID
+        if options.app != "compat" or not ID.fullmatch(options.app_id):
+            parser.error("--app-id는 호환 앱 센터의 등록 ID 전용입니다.")
     if options.check_runtime and options.app != "processes":
         parser.error("--check-runtime은 작업 관리자 전용입니다.")
     return _run(options)
@@ -64,7 +69,7 @@ def _run(options):
     if options.reduced_motion:
         overrides["reduced_motion"] = True
     preferences.update(overrides)
-    host = make_host(options.app, ai_demo=options.ai_demo, **preferences)
+    host = make_host(options.app, ai_demo=options.ai_demo, compat_app_id=options.app_id, **preferences)
     engine = None
     try:
         host.follow_shell(overrides=overrides)

@@ -5,13 +5,19 @@ from importlib import import_module
 import json
 import sys
 
-from .core import CompatError, RUNTIMES, execute, make_plan, probe
+from .core import CompatError, RUNTIMES, execute, make_plan, probe, routes
 from .resources import assess_budget, read_host_memory
 from .inspect import inspect_file
 from .catalog import Catalog
 from .inventory import android_inventory, flatpak_inventory, waydroid_status
 from .prefixes import PrefixManager
 from .recipes import DEBUG, GRAPHICS, HUD
+from .setup import setup_report
+from .vm import VMRequest, create_disk, copy_disk, make_vm_plan, execute_vm, vm_status
+from .vm_profiles import VMProfiles
+from .firmware import create_vars
+from .tpm import create_state
+from .vm_backup import backup_vm, restore_vm, read_backup
 
 
 # Fixed module map, not a user-supplied import path. Keeping imports lazy
@@ -37,6 +43,51 @@ def main(argv=None):
     for name, help_text in FEATURES.items():
         sub.add_parser(name, help=help_text, add_help=False)
     sub.add_parser("doctor", help="read-only executable discovery")
+    sub.add_parser("setup", help="read-only runtime preparation guidance")
+    vm = sub.add_parser("vm", help="explicit local x86-64 PC system emulation")
+    vm_sub = vm.add_subparsers(dest="vm_action", required=True)
+    vm_sub.add_parser("status")
+    disk = vm_sub.add_parser("create-disk", help="create a new RAW/QCOW2 file, never overwrite")
+    disk.add_argument("path")
+    disk.add_argument("--size-gib", type=int, required=True)
+    backup = vm_sub.add_parser("copy-disk", help="copy an offline disk to a new file (disk only)")
+    backup.add_argument("source")
+    backup.add_argument("destination")
+    backup.add_argument("--offline", action="store_true", required=True,
+                        help="confirm all guests using the source disk are stopped")
+    nvram = vm_sub.add_parser("create-vars", help="copy a trusted OVMF VARS template without overwrite")
+    nvram.add_argument("template")
+    nvram.add_argument("destination")
+    tpm = vm_sub.add_parser("create-tpm", help="create a new private software TPM state directory")
+    tpm.add_argument("path")
+    full = vm_sub.add_parser("backup", help="copy stopped saved VM to a new directory")
+    full.add_argument("profile_id")
+    full.add_argument("destination")
+    full.add_argument("--offline", action="store_true", required=True)
+    restore = vm_sub.add_parser("restore", help="restore backup to new directory and profile")
+    restore.add_argument("source")
+    restore.add_argument("destination")
+    restore.add_argument("name")
+    restore.add_argument("--offline", action="store_true", required=True)
+    examine = vm_sub.add_parser("inspect-backup", help="read backup layout (not a full integrity check)")
+    examine.add_argument("source")
+    vm_sub.add_parser("list", help="list saved VM profiles")
+    for action in ("plan-saved", "run-saved", "remove"):
+        vm_sub.add_parser(action).add_argument("profile_id")
+    for action in ("plan", "run", "save"):
+        guest = vm_sub.add_parser(action)
+        if action == "save":
+            guest.add_argument("name")
+        guest.add_argument("--disk", default="")
+        guest.add_argument("--iso", default="")
+        guest.add_argument("--memory-mib", type=int, default=2048)
+        guest.add_argument("--vcpus", type=int, default=2)
+        guest.add_argument("--accelerator", choices=("tcg", "kvm"), required=True)
+        guest.add_argument("--write-disk", action="store_true", help="explicitly allow guest writes to RAW/QCOW2 disk")
+        guest.add_argument("--firmware", choices=("bios", "uefi"), default="bios")
+        guest.add_argument("--firmware-code", default="")
+        guest.add_argument("--firmware-vars", default="")
+        guest.add_argument("--tpm-state", default="", help="explicit private TPM 2.0 state folder (UEFI only)")
     budget = sub.add_parser("budget", help="one-shot host memory advisory, no limits applied")
     budget.add_argument("--peak-mib", type=int, help="measured or explicitly estimated incremental peak")
     budget.add_argument("--reserve-mib", type=int, help="user-selected memory headroom")
@@ -44,6 +95,7 @@ def main(argv=None):
     inventory.add_argument("engine", choices=["flatpak", "waydroid", "android-apps"])
     inspect = sub.add_parser("inspect", help="read-only local file format and architecture hints")
     inspect.add_argument("target")
+    sub.add_parser("routes", help="read-only file routing candidates and engine presence").add_argument("target")
     prefix = sub.add_parser("prefix", help="manage explicit private Wine environments")
     prefix_sub = prefix.add_subparsers(dest="prefix_action", required=True)
     prefix_sub.add_parser("list")
@@ -85,6 +137,48 @@ def main(argv=None):
         if args.action == "doctor":
             print(json.dumps(probe(), ensure_ascii=False, indent=2))
             return 0
+        if args.action == "setup":
+            print(json.dumps(setup_report(), ensure_ascii=False, indent=2))
+            return 0
+        if args.action == "vm":
+            if args.vm_action == "status":
+                result = vm_status()
+            elif args.vm_action == "create-disk":
+                result = create_disk(args.path, args.size_gib)
+            elif args.vm_action == "copy-disk":
+                result = copy_disk(args.source, args.destination)
+            elif args.vm_action == "create-vars":
+                result = create_vars(args.template, args.destination)
+            elif args.vm_action == "create-tpm":
+                result = create_state(args.path)
+            elif args.vm_action == "backup":
+                result = backup_vm(args.profile_id, args.destination, offline=args.offline)
+            elif args.vm_action == "restore":
+                result = restore_vm(args.source, args.destination, args.name, offline=args.offline)
+            elif args.vm_action == "inspect-backup":
+                from dataclasses import asdict
+                result = {"request": asdict(read_backup(args.source)), "verification": "layout-only"}
+            elif args.vm_action == "list":
+                result = VMProfiles().list()
+            elif args.vm_action == "remove":
+                result = VMProfiles().remove(args.profile_id)
+            else:
+                if args.vm_action in ("plan-saved", "run-saved"):
+                    plan = VMProfiles().plan(args.profile_id)
+                else:
+                    request = VMRequest(args.disk, args.iso, args.memory_mib,
+                                        args.vcpus, args.accelerator, args.write_disk,
+                                        args.firmware, args.firmware_code, args.firmware_vars, args.tpm_state)
+                    if args.vm_action == "save":
+                        print(json.dumps(VMProfiles().add(args.name, request), ensure_ascii=False, indent=2))
+                        return 0
+                    plan = make_vm_plan(request)
+                if args.vm_action in ("run", "run-saved"):
+                    code = execute_vm(plan)
+                    return code if code >= 0 else 128 - code
+                result = plan.public()
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+            return 0
         if args.action == "budget":
             print(json.dumps(assess_budget(read_host_memory(), args.peak_mib, args.reserve_mib),
                              ensure_ascii=False, indent=2))
@@ -93,6 +187,9 @@ def main(argv=None):
             readers = {"flatpak": flatpak_inventory, "waydroid": waydroid_status, "android-apps": android_inventory}
             result = readers[args.engine]()
             print(json.dumps(result, ensure_ascii=False, indent=2))
+            return 0
+        if args.action == "routes":
+            print(json.dumps(routes(args.target), ensure_ascii=False, indent=2))
             return 0
         if args.action == "inspect":
             print(json.dumps(inspect_file(args.target), ensure_ascii=False, indent=2))

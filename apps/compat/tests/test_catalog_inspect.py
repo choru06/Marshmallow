@@ -121,7 +121,7 @@ class IdentityTests(Fixture):
     def test_file_replacement_blocks_execute(self):
         target = self.pe()
         plan = self.plan("wine", target, str(self.prefix))
-        target.unlink()
+        target.rename(target.with_name("retired-" + target.name))
         self.pe()
         with patch("apps.compat.core.os.geteuid", return_value=1000), patch("apps.compat.core.subprocess.run") as run:
             with self.assertRaises(core.CompatError):

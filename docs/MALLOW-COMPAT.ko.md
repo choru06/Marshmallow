@@ -93,6 +93,113 @@ Waydroid status는 session/container의 보고 상태만 보여 주며 앱이 �
 
 새 빈 관리 환경에 `prefix bind NAME /absolute/wine/bin`으로 설치된 Wine 번들을 연결한다. `prefix engine NAME`으로 확인하고 초기화·앱 실행·자연 종료 대기에 동일한 entrypoint를 사용한다. 실제 버전/ABI 확인이나 자동 설치·업그레이드는 아니다. [엔진 연결 계약](MALLOW-COMPAT-ENGINES.ko.md) 참조.
 
+## 실행 엔진 확장과 파일별 경로 조회 (확장 Phase 0.7)
+
+기존 Wine·Waydroid·Flatpak·Snap·Steam·AppImage 경로와 명시적 실행 계약을 유지하며 설치된 엔진에 다음 경로를 추가한다. 추가 런타임은 기본 번들에 포함하지 않고 필요한 경우에만 사용한다.
+
+| 엔진 | 대상 | 실행 계약 및 제한 |
+| --- | --- | --- |
+| java | 실행 가능한 JAR | `java -jar`; Main-Class 및 JRE 버전·의존성 필요 |
+| dotnet | framework-dependent 앱 DLL | `dotnet exec`; 호환 Linux .NET runtime과 runtimeconfig/dependencies 필요. 일반 DLL이나 Windows 전용 UI 지원 보장 없음 |
+| mono | 관리형 EXE | `mono`; Mono API 호환 앱만 가능, 일반 Win32 EXE는 Wine 선택 |
+| python | .py/.pyw | `python3`; 설치된 의존성 사용, pip/venv 자동 생성 없음 |
+| node | .js/.mjs/.cjs | `node`; 브라우저 전용 JS 및 npm 의존성 자동 설치 없음 |
+| dosbox | .exe/.com | `dosbox FILE`; DOS 전용, 엔진이 파일의 상위 디렉터리를 게스트에 마운트할 수 있음. 신뢰하는 별도 게임 폴더에서 사용 |
+| scummvm | 사용자가 설정한 게임 target | `scummvm TARGET`; 게임 데이터·설정 및 지원 엔진 필요, 일반 EXE 에뮬레이션 아님 |
+| box64 | x86_64 Linux ELF (확장자 무관) | `box64 FILE`; 호스트/CPU·라이브러리 조건 필요, PE/APK/AppImage를 Box64에 직접 넘기지 않음 |
+
+    python3 -B -m apps.compat routes "/path/to/app.exe"
+    python3 -B -m apps.compat plan auto "/path/to/app.jar"
+    python3 -B -m apps.compat plan dotnet "/path/to/app.dll"
+    python3 -B -m apps.compat plan mono "/path/to/managed.exe"
+    python3 -B -m apps.compat plan dosbox "/path/to/game.com"
+    python3 -B -m apps.compat plan scummvm configured-target
+    python3 -B -m apps.compat plan box64 "/path/to/linux-x86_64-app"
+    python3 -B -m apps.compat catalog add "Java 앱" java "/path/to/app.jar"
+
+`routes`는 기존 bounded inspector의 파일 헤더 힌트, 확장자 기반 후보, PATH 명령 탐지, 설치/실행 구분과 Wine prefix 필요 여부를 JSON으로 보여 준다. 후보는 성공 가능성 순위나 실제 파일 유효성 판단이 아니다. `.exe`에 Wine·Mono·DOSBox가 표시되어도 기본 auto는 Wine 그대로이며, Mono·DOSBox는 사용자가 명시적으로 고른다. JAR만 auto 대상에 추가한다. DLL, 스크립트, DOS 파일, Box64는 명시적 선택만 허용한다. 명령이 없거나 실행에 실패해도 다른 엔진으로 자동 실행하지 않는다. 새 파일 기반 앱도 기존 canonical path/identity 재검증과 등록 계약을 따른다. 등록된 앱은 의존 DLL/JAR/게임 데이터 전체의 해시 또는 런타임 버전까지 고정하지 않는다.
+
+실제 엔진 바이너리를 번들하거나 설치/업데이트하지 않으며, 외부 엔진의 자체 설정·다운로드·파일 접근을 격리하지 않는다. DOSBox의 경로는 따옴표 및 제어 문자를 거절하고 임의 guest command 옵션을 받지 않는다. ScummVM은 보수적인 target 이름만 받으며 설치 상태를 조회하지 않는다. Box64는 ELF/CPU 헤더 힌트만 확인하고 실제 ABI·동적 링커·호스트 지원·GPU는 검증하지 않는다. FEX/QEMU user-mode/Distrobox/Bottles는 다음 단계에서 추가한다. QEMU system-mode는 별도 후보이다. CLI와 catalog 범위이며 런처 GUI와 MIME 통합, 엔진별 실제 앱 시험은 별도 단계다.
+
+upstream 실행 계약: [Java](https://docs.oracle.com/en/java/javase/17/docs/specs/man/java.html) · [.NET](https://learn.microsoft.com/en-us/dotnet/core/tools/dotnet) · [Mono](https://www.mono-project.com/docs/advanced/runtime/) · [DOSBox](https://manpages.debian.org/bookworm/dosbox/dosbox.1.en.html) · [ScummVM](https://docs.scummvm.org/en/v2026.3.0/advanced_topics/command_line.html) · [Box64](https://github.com/ptitSeb/box64).
+
+## CPU 변환 및 기존 실행 환경 연동 (Phase 0.8)
+
+추가 어댑터는 기존 `plan`, `run`, `catalog`, `doctor`를 그대로 사용한다.
+
+| 엔진 | 대상 및 전제 |
+| --- | --- |
+| fex | x86/x86-64 little-endian ELF, 설치된 FEXInterpreter 및 호환 호스트/RootFS |
+| qemu-i386 / qemu-x86_64 | x86 32/64비트 ELF |
+| qemu-arm / qemu-aarch64 | ARM 32/64비트 ELF |
+| qemu-riscv32 / qemu-riscv64 | RISC-V 32/64비트 ELF |
+| bottles | 이미 구성한 Bottle/Program, 설치된 bottles-cli |
+| bottles-flatpak | 이미 구성한 Flatpak Bottles의 Bottle/Program |
+| distrobox | 이미 구성한 rootless Distrobox의 Container/Command |
+
+    python3 -B -m apps.compat routes "/path/to/arm64-app"
+    python3 -B -m apps.compat plan qemu-aarch64 "/path/to/arm64-app"
+    python3 -B -m apps.compat plan fex "/path/to/x86-app"
+    python3 -B -m apps.compat plan bottles-flatpak "Creative Bottle/Program"
+    python3 -B -m apps.compat plan distrobox "fedora-work/krita"
+    python3 -B -m apps.compat catalog add "Fedora Krita" distrobox "fedora-work/krita"
+
+CPU 후보는 ELF machine, 32/64비트 class, little-endian byte order를 함께 확인한다. Box64도 같은 기준으로 보강했다. RISC-V 비트 수를 구분하고 PE/APK/AppImage는 CPU user-mode 엔진에 직접 넘기지 않는다. 헤더가 맞아도 Linux ABI, 실행 가능한 ELF인지, 동적 링커 및 라이브러리, 호스트 ISA/GPU/커널 지원은 확인하지 않는다. QEMU user-mode는 다른 OS의 커널·드라이버·VM 전체를 실행하는 시스템 에뮬레이터가 아니다. 추가 CPU 후보도 auto 실행 대상이 아니다.
+
+Bottles·Distrobox는 정확한 환경과 프로그램을 명시하는 두 부분의 selector를 등록한다. 이름에 제한된 ASCII 문자만 허용하며 임의 명령 인수·셸 문법·root 옵션을 전달하지 않는다. 지원되는 selector의 범위와 엔진 자체의 설정/동작은 별개다. Flatpak 명령 존재 여부는 Bottles 설치 여부가 아니다. Distrobox의 `enter`는 기존 환경의 초기화·시작 등 upstream 동작을 수행할 수 있다. 구성된 신뢰할 수 있는 rootless 환경을 사용해야 하며 공유 홈/장치/Wayland 연결은 샌드박스가 아니다. 컨테이너나 Bottle의 생성·설치·삭제는 구현하지 않는다. 앱 등록을 삭제해도 실행 환경과 앱 데이터는 남는다.
+
+upstream: [QEMU user-mode](https://www.qemu.org/docs/master/user/main.html) · [FEX](https://github.com/FEX-Emu/FEX) · [Bottles CLI](https://docs.usebottles.com/advanced/cli) · [Distrobox enter](https://distrobox.it/usage/distrobox-enter/).
+
+## 파일 관리자에서 호환 경로 확인 (Phase 0.9)
+
+`python3 -B -m apps.native files`에서 프로그램 파일을 선택한 뒤 **호환 엔진 확인** 또는 Ctrl+Shift+O로 `routes`의 후보를 조회한다. 기존 문서 열기/미리보기와 별도 경로이며, 설치 여부 대신 명령 발견 여부를 정확히 표시한다. 알려진 프로그램 확장자, 확장자 없는 파일 및 실행 권한이 있는 일반 파일을 metadata 기준으로 표시한다. 선택 요청에서만 bounded inspector를 호출한다. 파일 identity 재검사, 닫기/검색 변경 시 늦은 결과 폐기, 기본 문서 열기 정책을 유지한다. 이 모달은 실행·설치 또는 명령 복사/실행을 하지 않는다. 실제 실행은 기존 명시적 CLI로 한다. standalone native bundle에는 필요한 compat Python runtime만 포함하고 테스트·캐시는 제외한다.
+
+## 파일 관리자 명시적 실행 및 설치 요청 (Phase 0.10)
+
+호환 엔진 조회 → 엔진 선택 → 계획 확인 → 실행/설치 요청의 두 단계 승인으로 연결한다. Wine은 기존 사용자 소유 prefix 경로가 필수이며 관리 환경 초기화 계약을 유지한다. plan은 순수 Python planner를 재사용하고 파일의 scan identity 및 엔진/prefix fingerprint를 포함한다. 확인 직전 검사한 snapshot을 별도 Python supervisor에 제한된 JSON 인수로 전달한다. supervisor는 같은 허용된 파일 route로 계획을 다시 생성하고 전체 snapshot을 비교한 후 기존 `execute`를 호출하므로 임의 argv, shell, root, 자동 fallback을 허용하지 않는다. 확인은 1회 소비되며 취소·검색 변경·탭 이동·파일 교체 시 계획을 폐기한다.
+
+MSI/APK는 일반 실행과 별도 설치 요청으로 표시한다. EXE도 설치 프로그램일 수 있다. 설치/실행은 사용자 권한으로 파일을 수정할 수 있으며 sandbox가 아니다. supervisor는 설치 번들 협력 잠금을 유지하고 관리 Wine prefix guard를 기존과 동일하게 적용한다. 파일 관리자는 supervisor 종료를 비차단 조회하고 호출 결과만 표시하며 한 창에서 동시에 하나의 supervisor만 시작한다. 파일 관리자 종료는 승인한 앱을 종료하지 않는다. 표준 입출력은 폐기하며 터미널·interactive CLI 지원, 실제 앱 readiness, 자식 전체 수명 추적, 런타임 설치 마법사는 별도 단계이다.
+
+## 통합 호환 앱 센터 (Phase 0.11)
+
+`python3 -B -m apps.native compat`에서 기존 카탈로그 앱 목록을 확인하고 등록·검색·실행 계획 확인·등록 해제를 수행한다. CLI와 동일한 저장소 및 schema, 파일/prefix identity, Wine 레시피를 재사용한다. 파일 경로는 절대 경로, 환경 selector와 앱 ID는 기존 검증을 따르며 설치 작업을 등록하지 않는다. 승인 시 별도 supervisor가 카탈로그를 다시 조회하고 전체 계획 snapshot을 비교하며, 변경/삭제된 등록이나 엔진/파일은 거절한다. no-shell/root 금지, Wine guard, 설치 번들 잠금을 유지한다. 실행 중 UI는 비차단이며 창 종료가 앱 종료를 의미하지 않는다. 한 창에서 하나의 실행 호출을 추적한다. 카탈로그 조회/변경은 worker에서 수행한다. 자동 설치·앱 스캔·MIME 연결·실제 준비 상태 확인 및 셸 런처 등록은 아직 미구현이다.
+
+## 설치 앱 탐색 및 런처 연결 (Phase 0.12)
+
+앱 센터에서 Flatpak/Android 원본을 명시적으로 조회하고 목록에서 선택해 등록한다. 기존 inventory의 시간/출력 제한, scope 및 Waydroid running-state gate를 재사용한다. 조회 결과는 설치 보고이며 호환성 결과가 아니다. Android 상태가 바뀌면 후보를 폐기하며 세션 시작 요청은 하지 않는다. 재등록 시 동일한 엔진/target/prefix/identity의 레코드를 협력 쓰기 잠금 아래 재사용한다. 일반 수동 등록은 기존 중복 허용 동작을 유지한다.
+
+사용자 메뉴의 앱 센터 항목은 `python3 -B -m apps.native.compat_launcher register`로 명시적으로 등록한다. `status`/`remove`도 제공하고 기존 task manager entry와 충돌하지 않는다. 표준 desktop entry를 읽는 기존 셸 런처에서도 발견될 수 있다. 사용자 수정 파일은 변경하지 않으며, 앱별 desktop entry/독 자동 고정 및 설치 번들 자동 등록은 별도 단계이다.
+
+## Wine 후보 탐색 및 앱별 메뉴 런처 (Phase 0.13)
+
+사용자가 지정한 기존 Wine prefix의 Program Files/Program Files (x86)에서 bounded PE 헤더 후보를 찾는다. 심볼릭 링크/특수 파일은 열지 않으며 descriptor-relative 디렉터리 탐색, 6,000개 항목 및 6단계 깊이 제한을 적용한다. 등록 전 동일 후보와 file/prefix identity를 재검사하고 catalog planner에서 해당 identity를 다시 비교한다. 설치된 앱임을 보장하지 않으며 .lnk/레지스트리 실행, Wine 시작 또는 자동 설치는 수행하지 않는다.
+
+앱별 표준 desktop entry는 고정된 카탈로그 ID만 인수로 전달하여 앱 센터에서 계획을 열고 별도 승인한다. 앱 경로나 실행 명령을 desktop entry에 넣지 않는다. 메뉴 런처 관리 또는 compat_launcher CLI에서 명시적으로 등록/제거하며 사용자 수정 파일을 보존한다. 앱 등록 해제 전에 런처를 제거해야 한다. 독 고정/실제 창 그룹핑 및 Bottles/Distrobox 탐색은 별도 단계이다.
+
+## 런타임 준비 마법사 (Phase 0.14)
+
+`python3 -B -m apps.compat setup` 또는 앱 센터 런타임 준비에서 모든 실행 엔진의 PATH 상태, os-release의 제한된 ID/version/variant, CPU, 공식 문서 및 준비 조건을 확인한다. OS release는 제한된 일반 파일의 데이터만 읽으며 쉘 평가하지 않는다. Debian/Ubuntu/Fedora/Arch x86-64의 일부 고정 패키지에 대해서만 package manager와 sudo 존재를 확인하고 설치 후보 argv를 제공한다. ID_LIKE로 추측하지 않고 불변 호스트/기타 배포판/CPU에서는 문서 안내만 제공한다. 패키지 버전, 저장소 설정 및 실제 설치 가능 여부는 미검증이다. 앱 센터는 명령 복사만 지원하고 권한 상승/다운로드/저장소 수정/자동 설치를 수행하지 않는다. Wine 환경 탭에서 기존 PrefixManager의 목록 및 빈 디렉터리 생성, 초기화 계획/실행 CLI 복사를 지원한다. 초기화 자체는 기존 CLI에서 명시적으로 수행한다.
+
+공식 참고: [Debian Wine](https://wiki.debian.org/Wine), [Fedora Wine](https://packages.fedoraproject.org/pkgs/wine/wine/), [Arch QEMU](https://archlinux.org/packages/extra/x86_64/qemu-user/), [Waydroid](https://docs.waydro.id/usage/install-on-desktops).
+
+## QEMU/KVM 전체 시스템 가상화 (Phase 0.15)
+
+`python3 -B -m apps.compat vm status`는 QEMU 명령 및 x86-64 호스트의 /dev/kvm API를 확인한다. KVM과 TCG는 명시적 선택이며 실패 시 자동 전환하지 않는다. 첫 단계는 BIOS 기반 x86-64 PC와 GTK 화면, 기존 사용자 소유 .raw/.iso 미디어로 제한한다. `vm create-disk /절대/경로.raw --size-gib 32`는 새 희소 RAW 파일을 0600으로 생성하며 덮어쓰지 않는다.
+
+`vm plan --disk /절대/경로.raw --write-disk --iso /절대/설치.iso --accelerator tcg` 또는 `vm run`에 동일 인수를 사용한다. ISO 단독 부팅도 가능하다. RAW 디스크는 쓰기 승인 필수, ISO는 읽기 전용이다. 임의 QEMU 옵션, QCOW2 backing chain, 호스트 블록 장치, 네트워크, 공유 폴더, USB 패스스루 및 모니터/시리얼 연결은 제공하지 않는다. Linux O_PATH와 FD 검증 후 QEMU fdset으로 전달하며 raw/file 드라이버를 명시해 자동 포맷 감지를 피한다. 파일/엔진 identity를 재검사하며 root를 거절한다. 쓰기 디스크에는 supervisor가 협력 flock을 유지하며 QEMU 자체 이미지 잠금도 해제하지 않는다. 다른 도구의 쓰기나 같은 사용자에 의한 파일 변경을 모두 배제하는 보안 경계는 아니다. 앱 센터에서 실행 계획을 승인하면 별도 supervisor가 같은 계획을 다시 생성해 비교 후 실행한다. RAM 512~16384 MiB/CPU 1~16 범위를 제한하고 호스트 RAM 여유는 추정치로 안내한다. QEMU 자체는 샌드박스가 아니고 게스트 준비 상태/실제 호환성은 미검증이다. UEFI/TPM, 네트워크, QCOW2, VM 영구 카탈로그, 게스트 앱 전달, 종료/일시정지 관리는 후속 단계이다.
+
+공식 참고: [QEMU system invocation](https://www.qemu.org/docs/master/system/invocation.html).
+
+## 영구 가상 머신 프로필 (Phase 0.16)
+
+`vm save NAME --disk /절대/경로.raw --write-disk --accelerator tcg`로 검증된 설정을 사용자 전용 별도 저장소에 등록한다. `vm list`, `vm plan-saved ID`, `vm run-saved ID`, `vm remove ID` 및 앱 센터의 가상 머신 화면에서 동일한 설정을 관리한다. 저장소는 catalog의 private directory/ID/lock을 재사용하되 앱 레코드와 별도 schema를 사용한다. 임의 argv를 저장하지 않으며 원자적 신규 등록과 보존형 등록 해제를 제공한다. 읽기 실패 레코드는 자동 삭제하지 않는다.
+
+정상 게스트 쓰기로 변경되는 RAW mtime/ctime은 영구 프로필의 비교에서 제외하고 경로/장치/inode/소유권/모드/크기를 유지한다. ISO는 전체 fingerprint를 비교한다. 모든 실행은 새 전체 fingerprint의 기존 VMPlan을 작성하며 GUI 1회 승인 및 supervisor 재검사를 유지한다. 프로필은 설정의 편의 저장소이지 실행 권한이 아니다. 승인한 계획 이후 프로필 삭제는 별도 실행 취소가 아니며 미디어 변경 검증은 유지한다. ISO 분리 및 리소스 변경은 새 프로필 저장으로 가능하며 원본 프로필/미디어는 보존한다. 기존 부팅한 디스크는 수정 없이 저장 프로필에서 재실행할 수 있다. UEFI/TPM, QCOW2, VM lifecycle 관리 및 게스트 앱 통합은 별도 단계이다.
+
+## UEFI/OVMF 부팅 (Phase 0.17)
+
+BIOS 기본값과 기존 v1 프로필을 유지한다. 선택적 `--firmware uefi --firmware-code /절대/CODE.fd --firmware-vars /절대/VM_VARS.fd`는 Q35와 두 개의 명시적 raw pflash 노드를 사용한다. CODE는 읽기 전용, VARS는 사용자 전용 0600 단일 링크 파일로 쓰기 가능하다. 2/4MiB 합계 및 플래시 정렬은 형식 힌트이며 진짜 OVMF 쌍 또는 Secure Boot를 검증하지 않는다. `vm create-vars TEMPLATE.fd DEST.fd`는 신뢰하는 배포판 템플릿을 배타적으로 복사하며 덮어쓰지 않는다. 파일 FD pin, 실행 전 전체 fingerprint 및 협력 NVRAM 잠금을 적용한다. v2 프로필은 CODE 전체 identity 및 NVRAM 안정 identity를 보존하고 정상 게스트 변수 쓰기를 허용한다. v1 BIOS 프로필을 읽기 전용 호환 방식으로 지원한다. GUI에서도 펌웨어 선택 및 NVRAM 복사를 제공한다. swtpm 명령 존재는 진단하되 TPM 장치 연결은 미구현이며 Secure Boot 및 Windows 11 호환성을 보장하지 않는다. 펌웨어 패키지와 일치하는 CODE/VARS 조합은 사용자가 신뢰하는 배포판에서 준비한다. UEFI는 장치별 bootindex를 사용해 ISO를 우선하고 BIOS의 -boot order/once와 혼합하지 않는다. 설치 후에는 ISO를 분리한 프로필로 부팅한다. [QEMU bootindex 참고](https://www.qemu.org/docs/master/system/bootindex.html).
+
 ## 목표 구조
 
     기존 앱 보관함 / MallowKit 앱 센터
@@ -144,3 +251,29 @@ Darling(macOS CLI 등 일부) 및 기타 연구용 시스템은 실험 후보로
 - https://github.com/ValveSoftware/Proton (Steam Play용; upstream 기여 정책 존중)
 - https://github.com/AppImage/AppImageSpec
 - https://specifications.freedesktop.org/desktop-entry-spec/latest/
+
+## Phase 0.18 — 소프트웨어 TPM 2.0
+
+명시적 UEFI 요청에서만 swtpm foreground sidecar를 연결한다. `vm create-tpm PATH`로 기존 폴더를 덮어쓰지 않는 사용자 전용 0700 디렉터리를 만들고 `--tpm-state PATH`로 사용한다. 상태 파일은 허용된 swtpm 이름의 일반 파일로 제한하고, 공유/배타 flock 및 전체 실행 승인 스냅샷을 사용한다. VM 프로필 v3은 상태 디렉터리의 안정적인 identity를 저장하므로 정상 TPM 쓰기를 허용하되 폴더 교체는 거절한다. v1/v2 읽기 호환 유지. 시작 시에만 임시 private Unix socket을 생성하고 QEMU의 emulator/tpm-tis에 연결하며 소유한 sidecar만 종료한다. 물리 TPM, 네트워크, 자동 패키지 설치, Secure Boot 보장, EK 인증서 발급, 실제 OS 호환성 보장은 제공하지 않는다. TPM 상태를 NVRAM 및 디스크와 함께 백업한다. [QEMU TPM 문서](https://www.qemu.org/docs/master/specs/tpm.html), [swtpm 매뉴얼](https://manpages.debian.org/unstable/swtpm/swtpm.8.en.html).
+
+## Phase 0.19 — QMP VM 라이프사이클
+
+네이티브 앱 센터가 승인한 VM 실행에만 제어 채널을 추가한다. 0700 임시 디렉터리 안의 Unix listener에 미리 클라이언트를 연결하고 경로를 즉시 제거한 뒤 listener FD를 supervisor 및 QEMU에 상속한다. 고정된 -chardev socket,fd 및 -mon mode=control 옵션만 추가하고 기존 미디어/TPM 승인과 잠금을 유지한다. QMP capability handshake, ID 일치, 64 KiB 프레임, 이벤트 수 및 전체 시간 제한을 적용한다. 허용 동작은 query-status/stop/cont/system_powerdown/system_reset뿐이다. ACPI 종료 요청은 완료가 아니며 자동 kill/quit으로 전환하지 않는다. 하드웨어 재설정은 데이터 손실 위험 확인을 요구한다. 오류/시간 초과는 요청 적용 여부 불명으로 표시하고 연결을 닫으며 재전송하지 않는다. 제어는 동일 앱 센터 창에서 시작한 단일 VM에 국한되고 창 종료 시 게스트는 유지되지만 재접속은 지원하지 않는다. 기존 CLI는 QMP 없이 동작한다. [QEMU QMP reference](https://www.qemu.org/docs/master/interop/qemu-qmp-ref.html), [QEMU invocation](https://www.qemu.org/docs/master/system/invocation.html).
+
+QMP 제어 요청 직전에는 GUI의 이전 상태와 별도로 query-status를 다시 요청한다. 현재 상태가 작업 조건과 맞지 않으면 변경 명령을 전송하지 않고 최신 상태를 반환하며 채널은 유지한다. 조회와 실제 명령은 원자적이지 않다. 중복 JSON 키 및 비표준 JSON 숫자는 연결 오류로 처리한다. 자동 재시도나 강제 종료 전환은 없다.
+
+## Phase 0.20 — 독립 QCOW2 및 디스크 복제
+
+명시적인 .raw/.qcow2 파일 형식과 FD pin을 유지하고 QCOW2는 clean v3 단독 파일의 제한된 header만 지원한다. backing/data 파일, 암호화, 내부 snapshot, dirty/corrupt 또는 추가 feature/extension을 거절하고 QEMU blockdev에는 backing=null을 지정한다. header gate는 전체 무결성 검사가 아니다. QCOW2 프로필은 정상 컨테이너 파일 성장 때문에 물리 크기를 영구 identity에서 제외하되 경로/장치/inode/소유권/mode를 비교한다. 모든 실행 계획의 전체 fingerprint 비교는 유지한다. `vm create-disk PATH.qcow2 --size-gib N` 및 `vm copy-disk SOURCE DEST --offline`은 qemu-img의 명시적 포맷과 제한된 옵션, 기본 이미지 잠금, 300초 timeout, pinned private staging 및 no-replace publication으로 새 파일만 만든다. 원본 복제 전 모든 게스트 종료를 명시적으로 확인하고 flock 및 전후 identity를 검사한다. 외부 비협력 작성자나 원본의 스토리지 일관성을 보장하지 않는다. 복제본은 새 프로필로 등록해 복구한다. 메모리/NVRAM/TPM은 포함하지 않으며 live/internal snapshot 및 자동 in-place restore는 미구현이다. 복제 작업은 worker에서 수행하며 개별 진행률/취소는 아직 제공하지 않는다. 종료 시 실행 중인 작업의 제한 시간까지 대기할 수 있다. CI에는 Ubuntu qemu-utils를 설치한 별도 작업을 추가해 실제 QCOW2 생성, 데이터 쓰기, 복제, qemu-img check/compare를 검증하도록 한다. [QCOW2 format](https://www.qemu.org/docs/master/interop/qcow2.html), [qemu-img](https://www.qemu.org/docs/master/tools/qemu-img.html).
+
+## Phase 0.21 — 종료된 VM 구성 전체 백업 / 복구
+
+`vm backup PROFILE_ID NEW_DIRECTORY --offline`은 등록된 종료 VM의 디스크, 선택 ISO, UEFI CODE/VARS, TPM 영구 상태 및 설정을 0700 새 폴더에 복제한다. 협력 disk/NVRAM/TPM 잠금을 모두 확보한 후 복사를 시작하고 끝에서 원본 identity를 다시 확인한다. qemu-img의 기존 300초 디스크 복제 계약을 재사용하며 다른 미디어 복사에는 추가 300초 제한을 적용한다. TPM의 임시 .lock 파일은 제외한다. 상대 경로가 고정된 manifest를 마지막에 배타적으로 기록하며 실패한 부분 폴더에는 정상 manifest가 없다. `vm inspect-backup DIRECTORY`는 경로/schema/폴더 구조를 확인하고 `vm restore BACKUP NEW_DIRECTORY NAME --offline`은 원본 백업을 보존하며 새 미디어와 새 프로필을 생성한다. 등록 실패 시 새 파일을 보존한다. 원본 및 기존 경로 덮어쓰기, 자동 실행, live RAM, 외부 비협력 작성자 차단, 백업 서명/암호화 및 게스트 애플리케이션 일관성 보장은 제공하지 않는다. 복구 호스트에 동일하게 필요한 QEMU/펌웨어/TPM 실행 환경이 있어야 한다. TPM 상태에는 게스트의 비밀 데이터가 포함될 수 있으므로 사용자가 전용 백업 폴더를 보호해야 한다. 앱 센터 가상 머신 화면에서도 저장 VM 선택 후 전체 백업 및 복구를 명시적으로 확인하며, worker 완료 시 등록 목록을 갱신한다.
+
+전체 백업 round-trip의 실제 RAW 이미지 복제·비교와 NVRAM/TPM/ISO 내용 비교는 qemu-utils CI 작업에 포함한다. 백업 manifest는 링크가 아닌 일반 파일로 pin하여 읽으며, 허용된 상대 미디어 이름 외의 파일을 거절한다.
+
+## main 동기화
+
+독립 세션 파일 관리자의 최신 자동 새로고침, 파일 변경/복사/이동, 썸네일 기능 및 명시적 Wine 엔진 연결·진단을 유지하면서 호환 실행과 VM 관리 기능을 통합한다. 호환 실행 확인 중 자동 새로고침 및 다른 파일 작업을 제한하고 파일 식별 정보가 변경되면 새 승인 계획을 요구한다.
+
+파일 관리자의 Wine 실행 승인은 main의 명시적 Wine 엔진 연결을 포함하여 재검증한다. PATH에서 Wine을 찾지 못하더라도 사용자가 연결된 관리 prefix를 선택했다면 해당 엔진을 계획할 수 있다. 연결 파일 및 실행 엔진이 변경되면 재승인을 요구하며 임의 argv는 실행하지 않는다.

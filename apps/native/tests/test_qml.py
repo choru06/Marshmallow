@@ -6,7 +6,7 @@ import unittest
 import tempfile
 import json
 from pathlib import Path
-from PySide6.QtCore import Qt, QPoint
+from PySide6.QtCore import QEventLoop, QPoint, QTimer, Qt
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtQuickControls2 import QQuickStyle
 from PySide6.QtTest import QTest
@@ -718,6 +718,536 @@ class QmlTests(unittest.TestCase):
             QTest.qWait(100)
             self.assertFalse(self.warnings, self.warnings)
 
+    def test_compat_uefi_plan_requires_confirmation(self):
+        from unittest.mock import patch
+        from apps.compat.catalog import Catalog
+        from apps.compat.vm import make_vm_plan
+        from apps.compat.vm_profiles import VMProfiles
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            binary = root / "qemu"
+            binary.write_bytes(b"fixture")
+            binary.chmod(0o700)
+            iso = root / "boot.iso"
+            iso.write_bytes(bytes(4096))
+            code = root / "CODE.fd"
+            code.write_bytes(bytes(1966080))
+            variables = root / "guest.fd"
+            variables.write_bytes(bytes(131072))
+            variables.chmod(0o600)
+            planner = lambda req: make_vm_plan(req, lookup=lambda _: str(binary),
+                                               machine="x86_64", kvm_check=lambda: False)
+            self.load("compat", compat_store=Catalog(root / "registry"))
+            self.window.resize(480, 760)
+
+            def settled():
+                for _ in range(150):
+                    if not self.host.busy:
+                        break
+                    QTest.qWait(20)
+                self.assertFalse(self.host.busy)
+                QTest.qWait(40)
+
+            settled()
+            with patch("apps.native.compat_host.VMProfiles", return_value=VMProfiles(root / "profiles", planner)), patch(
+                    "apps.native.compat_host.vm_status", return_value={
+                        "status": "command-found", "kvm": "unavailable", "swtpm": "command-missing"}), patch(
+                    "apps.native.compat_host.make_vm_plan", side_effect=planner), patch(
+                    "apps.native.compat_host.start_vm") as start:
+                self.click("compatVM")
+                settled()
+                self.assertTrue(self.host.prepareVM("", str(iso), 1024, 1, "tcg", False,
+                                                    "uefi", str(code), str(variables)))
+                settled()
+                self.assertEqual(self.host.vmInfo["plan"]["request"]["firmware"], "uefi")
+                start.assert_not_called()
+                self.host.cancelVM()
+                self.assertFalse(self.host.confirmVM())
+                QTest.keyClick(self.window, Qt.Key.Key_Escape)
+                QTest.qWait(100)
+            self.assertFalse(self.warnings, self.warnings)
+
+    def test_compat_tpm_plan_does_not_start_sidecar(self):
+        from unittest.mock import patch
+        from apps.compat.catalog import Catalog
+        from apps.compat.vm import make_vm_plan
+        from apps.compat.vm_profiles import VMProfiles
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            binary = root / "engine"
+            binary.write_bytes(b"fixture")
+            binary.chmod(0o700)
+            iso = root / "boot.iso"
+            iso.write_bytes(bytes(4096))
+            code = root / "code.fd"
+            code.write_bytes(bytes(1966080))
+            variables = root / "vars.fd"
+            variables.write_bytes(bytes(131072))
+            variables.chmod(0o600)
+            state = root / "tpm"
+            self.load("compat", compat_store=Catalog(root / "registry"))
+            self.window.resize(480, 760)
+
+            def settled():
+                for _ in range(150):
+                    if not self.host.busy:
+                        break
+                    QTest.qWait(20)
+                self.assertFalse(self.host.busy)
+                QTest.qWait(40)
+
+            settled()
+            with patch("apps.native.compat_host.VMProfiles", return_value=VMProfiles(root / "profiles")), patch(
+                    "apps.native.compat_host.vm_status", return_value={"status": "command-found",
+                        "kvm": "unavailable", "swtpm": "command-found"}), patch(
+                    "apps.native.compat_host.make_vm_plan", side_effect=lambda req: make_vm_plan(
+                        req, lookup=lambda _: str(binary), machine="x86_64", kvm_check=lambda: False)), patch(
+                    "apps.compat.tpm.os.geteuid", return_value=1000), patch(
+                    "apps.native.compat_host.start_vm") as start:
+                self.click("compatVM")
+                settled()
+                self.assertTrue(self.host.createVMTpm(str(state)))
+                settled()
+                self.assertTrue(self.host.prepareVM("", str(iso), 2048, 2, "tcg", False,
+                                                    "uefi", str(code), str(variables), str(state)))
+                settled()
+                self.assertTrue(self.host.vmInfo["plan"]["tpm"]["enabled"])
+                start.assert_not_called()
+                self.host.cancelVM()
+                self.assertFalse(self.host.confirmVM())
+                self.assertEqual(list(state.iterdir()), [])
+                QTest.keyClick(self.window, Qt.Key.Key_Escape)
+                QTest.qWait(100)
+            self.assertFalse(self.warnings, self.warnings)
+
+    def test_compat_full_backup_restore_requires_offline_and_never_launches(self):
+        from unittest.mock import patch
+        from apps.compat.catalog import Catalog
+        from apps.compat.vm_profiles import VMProfiles
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            profile_id = "0" * 32
+            profile = {"id": profile_id, "name": "Guest", "request": {}}
+            store = VMProfiles(root / "profiles")
+            self.load("compat", compat_store=Catalog(root / "registry"))
+            self.window.resize(480, 760)
+
+            def settled():
+                for _ in range(150):
+                    if not self.host.busy:
+                        break
+                    QTest.qWait(20)
+                self.assertFalse(self.host.busy)
+                QTest.qWait(40)
+
+            settled()
+            source, target = str(root / "backup"), str(root / "recovered")
+            with patch("apps.native.compat_host.VMProfiles", return_value=store), patch.object(
+                    store, "list", return_value={"profiles": [profile], "invalid_count": 0}), patch(
+                    "apps.native.compat_host.vm_status", return_value={"status": "command-found",
+                        "qemu_img": "command-found", "kvm": "unavailable"}), patch(
+                    "apps.native.compat_host.backup_vm", return_value={"path": source}) as backup, patch(
+                    "apps.native.compat_host.restore_vm", return_value={"path": target}) as restore, patch(
+                    "apps.native.compat_host.start_vm") as start:
+                self.click("compatVM")
+                settled()
+                self.assertFalse(self.host.backupVMProfile(profile_id, source, False))
+                self.assertFalse(self.host.backupVMProfile("unknown", source, True))
+                self.assertFalse(self.host.restoreVMProfile(source, target, "Recovered", False))
+                backup.assert_not_called()
+                restore.assert_not_called()
+                self.assertTrue(self.host.backupVMProfile(profile_id, source, True))
+                settled()
+                backup.assert_called_once_with(profile_id, source, offline=True)
+                self.assertTrue(self.host.restoreVMProfile(source, target, "Recovered", True))
+                settled()
+                restore.assert_called_once_with(source, target, "Recovered", offline=True, store=store)
+                self.assertIn(target, self.host.status)
+                start.assert_not_called()
+                QTest.keyClick(self.window, Qt.Key.Key_Escape)
+                QTest.qWait(100)
+            self.assertFalse(self.warnings, self.warnings)
+
+    def test_compat_disk_copy_requires_offline_confirmation(self):
+        from unittest.mock import patch
+        from apps.compat.catalog import Catalog
+        from apps.compat.vm_profiles import VMProfiles
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.load("compat", compat_store=Catalog(root / "registry"))
+            self.window.resize(480, 760)
+            def settled():
+                for _ in range(150):
+                    if not self.host.busy:
+                        break
+                    QTest.qWait(20)
+                self.assertFalse(self.host.busy)
+                QTest.qWait(40)
+            settled()
+            source, target = str(root / "old.qcow2"), str(root / "new.qcow2")
+            with patch("apps.native.compat_host.VMProfiles", return_value=VMProfiles(root / "profiles")), patch(
+                    "apps.native.compat_host.vm_status", return_value={"status": "command-found",
+                        "qemu_img": "command-found", "kvm": "unavailable"}), patch(
+                    "apps.native.compat_host.copy_disk", return_value={"path": target}) as copy:
+                self.click("compatVM")
+                settled()
+                self.assertFalse(self.host.copyVMDisk(source, target, False))
+                copy.assert_not_called()
+                self.assertTrue(self.host.copyVMDisk(source, target, True))
+                settled()
+                copy.assert_called_once_with(source, target)
+                self.assertIn(target, self.host.status)
+                QTest.keyClick(self.window, Qt.Key.Key_Escape)
+                QTest.qWait(100)
+            self.assertFalse(self.warnings, self.warnings)
+
+    def test_compat_saved_vm_reopens_and_never_launches_without_approval(self):
+        from unittest.mock import patch
+        from apps.compat.catalog import Catalog
+        from apps.compat.vm import make_vm_plan
+        from apps.compat.vm_profiles import VMProfiles
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            binary = root / "qemu"
+            binary.write_bytes(b"fixture")
+            binary.chmod(0o700)
+            disk = root / "guest.raw"
+            disk.write_bytes(bytes(1024 * 1024))
+            disk.chmod(0o600)
+            store = VMProfiles(root / "profiles", planner=lambda req: make_vm_plan(
+                req, lookup=lambda _: str(binary), machine="x86_64", kvm_check=lambda: False))
+            self.load("compat", compat_store=Catalog(root / "registry"))
+            self.window.resize(480, 760)
+
+            def settled():
+                for _ in range(150):
+                    if not self.host.busy:
+                        break
+                    QTest.qWait(20)
+                self.assertFalse(self.host.busy)
+                QTest.qWait(40)
+
+            settled()
+            with patch("apps.native.compat_host.VMProfiles", return_value=store), patch(
+                    "apps.native.compat_host.vm_status", return_value={
+                        "status": "command-found", "kvm": "unavailable"}), patch(
+                    "apps.native.compat_host.start_vm") as start:
+                self.click("compatVM")
+                settled()
+                self.assertEqual(self.host.vmInfo["profiles"], [])
+                self.assertTrue(self.host.saveVMProfile("Guest", str(disk), "", 2048, 2, "tcg", True))
+                settled()
+                profile_id = self.host.vmInfo["profiles"][0]["id"]
+                with disk.open("r+b") as stream:
+                    stream.write(b"guest write")
+                self.assertTrue(self.host.prepareSavedVM(profile_id))
+                settled()
+                self.assertEqual(self.host.vmInfo["plan"]["request"]["disk"], str(disk))
+                start.assert_not_called()
+                self.host.cancelVM()
+                self.assertFalse(self.host.confirmVM())
+                self.assertTrue(self.host.removeVMProfile(profile_id))
+                settled()
+                self.assertEqual(self.host.vmInfo["profiles"], [])
+                self.assertTrue(disk.exists())
+                start.assert_not_called()
+                QTest.keyClick(self.window, Qt.Key.Key_Escape)
+                QTest.qWait(100)
+            self.assertFalse(self.warnings, self.warnings)
+
+    def test_compat_vm_controls_require_running_owned_session(self):
+        from unittest.mock import patch
+        from apps.compat.catalog import Catalog
+        from apps.compat.vm import make_vm_plan
+        from apps.compat.vm_profiles import VMProfiles
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            binary = root / "qemu"
+            binary.write_bytes(b"fixture")
+            binary.chmod(0o700)
+            iso = root / "boot.iso"
+            iso.write_bytes(bytes(4096))
+            self.load("compat", compat_store=Catalog(root / "registry"))
+            self.window.resize(480, 760)
+
+            def settled():
+                for _ in range(150):
+                    if not self.host.busy:
+                        break
+                    QTest.qWait(20)
+                self.assertFalse(self.host.busy)
+                QTest.qWait(40)
+
+            settled()
+            self.assertFalse(self.host.controlVM("status"))
+            with patch("apps.native.compat_host.VMProfiles", return_value=VMProfiles(root / "profiles")), patch(
+                    "apps.native.compat_host.vm_status", return_value={"status": "command-found",
+                        "kvm": "unavailable"}), patch(
+                    "apps.native.compat_host.make_vm_plan", side_effect=lambda req: make_vm_plan(
+                        req, lookup=lambda _: str(binary), machine="x86_64", kvm_check=lambda: False)), patch(
+                    "apps.native.compat_host.start_vm") as start:
+                managed = start.return_value
+                managed.poll.return_value = None
+                managed.control.side_effect = lambda action: {
+                    "status": {"status": "running", "running": True},
+                    "pause": {"status": "paused", "running": False},
+                    "resume": {"status": "running", "running": True},
+                    "shutdown": {"status": "shutdown-requested"}}[action]
+                self.click("compatVM")
+                settled()
+                self.assertTrue(self.host.prepareVM("", str(iso), 2048, 2, "tcg", False))
+                settled()
+                self.assertTrue(self.host.confirmVM())
+                self.assertFalse(self.host.controlVM("pause"))
+                QTest.keyClick(self.window, Qt.Key.Key_Escape)
+                QTest.qWait(100)
+                self.click("compatVM")
+                settled()
+                self.assertEqual(self.host.vmControlInfo["status"], "running")
+                self.assertFalse(self.item("compatVMReset").property("enabled"))
+                self.assertFalse(self.host.controlVM("arbitrary"))
+                self.assertTrue(self.host.controlVM("pause"))
+                settled()
+                self.assertEqual(self.host.vmControlInfo["status"], "paused")
+                self.assertFalse(self.host.controlVM("shutdown"))
+                self.assertTrue(self.host.controlVM("resume"))
+                settled()
+                self.assertTrue(self.host.controlVM("shutdown"))
+                settled()
+                self.assertEqual(self.host.vmControlInfo["status"], "shutdown-requested")
+                self.assertTrue(self.host.running)
+                self.host.closeCenter()
+                managed.detach.assert_called_once()
+                managed.terminate.assert_not_called()
+            self.assertFalse(self.warnings, self.warnings)
+
+    def test_compat_vm_plan_cancel_and_single_use_approval(self):
+        from unittest.mock import patch
+        from apps.compat.catalog import Catalog
+        from apps.compat.vm import make_vm_plan
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            binary = root / "qemu"
+            binary.write_bytes(b"fixture")
+            binary.chmod(0o700)
+            iso = root / "boot.iso"
+            iso.write_bytes(bytes(4096))
+            store = Catalog(root / "registry")
+            self.load("compat", compat_store=store)
+            self.window.resize(480, 760)
+
+            def settled():
+                for _ in range(150):
+                    if not self.host.busy:
+                        break
+                    QTest.qWait(20)
+                self.assertFalse(self.host.busy)
+                QTest.qWait(40)
+
+            settled()
+            status = {"status": "command-found", "kvm": "unavailable"}
+            from apps.compat.vm_profiles import VMProfiles
+            with patch("apps.native.compat_host.vm_status", return_value=status), patch(
+                    "apps.native.compat_host.VMProfiles", return_value=VMProfiles(root / "profiles")), patch(
+                    "apps.native.compat_host.make_vm_plan",
+                    side_effect=lambda request: make_vm_plan(request, lookup=lambda _: str(binary),
+                        machine="x86_64", kvm_check=lambda: False)), patch(
+                    "apps.native.compat_host.start_vm") as start:
+                start.return_value.poll.return_value = None
+                self.click("compatVM")
+                settled()
+                self.assertEqual(self.host.vmInfo["status"], "command-found")
+                self.assertFalse(self.host.confirmVM())
+                self.assertTrue(self.host.prepareVM("", str(iso), 1024, 1, "tcg", False))
+                settled()
+                self.assertEqual(self.host.vmInfo["plan"]["request"]["iso"], str(iso))
+                start.assert_not_called()
+                self.host.cancelVM()
+                self.assertFalse(self.host.confirmVM())
+                self.assertTrue(self.host.prepareVM("", str(iso), 1024, 1, "tcg", False))
+                settled()
+                self.assertTrue(self.host.confirmVM())
+                self.assertFalse(self.host.confirmVM())
+                start.assert_called_once()
+                QTest.keyClick(self.window, Qt.Key.Key_Escape)
+                QTest.qWait(100)
+            self.assertFalse(self.warnings, self.warnings)
+
+    def test_compat_setup_diagnosis_and_prefix_guidance(self):
+        from unittest.mock import patch
+        from apps.compat.catalog import Catalog
+        from apps.compat.setup import setup_report
+        from apps.compat.prefixes import PrefixManager
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            manager = PrefixManager(root / "prefixes")
+            store = Catalog(root / "registry")
+            result = setup_report(distro={"id": "ubuntu", "version": "24.04", "variant": ""},
+                                  machine="x86_64", immutable=False,
+                                  lookup=lambda c: "/usr/bin/" + c if c in ("apt", "sudo") else None)
+            self.load("compat", compat_store=store)
+            self.window.resize(480, 760)
+
+            def settled():
+                for _ in range(150):
+                    if not self.host.busy:
+                        break
+                    QTest.qWait(20)
+                self.assertFalse(self.host.busy)
+                QTest.qWait(40)
+
+            settled()
+            with patch("apps.native.compat_host.setup_report", return_value=result), patch(
+                    "apps.native.compat_host.PrefixManager", return_value=manager), patch(
+                    "apps.compat.core.subprocess.run") as run, patch(
+                    "apps.compat.prefixes.os.geteuid", return_value=1000):
+                self.click("compatSetup")
+                settled()
+                self.assertEqual(self.host.setupInfo["distribution"]["id"], "ubuntu")
+                self.assertTrue(self.host.copyInstallHint("wine"))
+                self.assertEqual(self.app.clipboard().text(), "sudo apt install wine")
+                self.assertTrue(self.host.refreshPrefixes())
+                settled()
+                self.assertTrue(self.host.createPrefix("Creative"))
+                settled()
+                self.assertEqual(self.host.prefixInfo["prefixes"], [{"name": "Creative", "state": "empty"}])
+                self.assertTrue(self.host.copyPrefixPath("Creative"))
+                settled()
+                self.assertEqual(self.app.clipboard().text(), str(manager.root / "Creative"))
+                self.assertTrue(self.host.copyPrefixHint("Creative", "plan"))
+                self.assertTrue(self.app.clipboard().text().endswith("plan-init Creative"))
+                self.assertFalse(self.host.copyPrefixHint("Creative;sh", "initialize"))
+                self.assertFalse(self.host.copyInstallHint("dotnet"))
+                run.assert_not_called()
+                QTest.keyClick(self.window, Qt.Key.Key_Escape)
+                QTest.qWait(100)
+            self.assertFalse(self.warnings, self.warnings)
+
+    def test_compat_app_launcher_opens_plan_without_invocation(self):
+        from unittest.mock import patch
+        from apps.compat.catalog import Catalog
+        from apps.compat.core import make_plan
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            engine = root / "engine"
+            engine.write_bytes(b"fixture")
+            engine.chmod(0o700)
+            store = Catalog(root / "registry",
+                            planner=lambda e, t, p=None: make_plan(e, t, p, lookup=lambda _: str(engine)))
+            app = store.add("Example", "android", "com.example.app")
+            with patch("apps.native.compat_host.start_catalog_approved") as spawn:
+                self.load("compat", compat_store=store, compat_app_id=app["id"])
+                for _ in range(150):
+                    if not self.host.busy and self.host.plan.get("engine"):
+                        break
+                    QTest.qWait(20)
+                self.assertEqual(self.host.plan["engine"], "android")
+                spawn.assert_not_called()
+                self.host.discardPlan()
+                QTest.qWait(100)
+                self.assertFalse(self.host.confirmLaunch())
+                spawn.assert_not_called()
+            self.assertFalse(self.warnings, self.warnings)
+
+    def test_compat_center_discovery_registers_only_explicit_candidate(self):
+        from unittest.mock import patch
+        from apps.compat.catalog import Catalog
+        from apps.compat.core import make_plan
+        from apps.native.compat_discovery import register_discovered
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            engine = root / "engine"
+            engine.write_bytes(b"fixture")
+            engine.chmod(0o700)
+            store = Catalog(root / "registry",
+                            planner=lambda e, t, p=None: make_plan(e, t, p, lookup=lambda _: str(engine)))
+            candidate = {"name": "Krita", "engine": "flatpak-user", "target": "app/org.kde.krita/x86_64/stable"}
+            result = {"source": "flatpak", "status": "snapshot", "apps": [candidate],
+                      "limited": False, "invalid_count": 0, "sources": {}, "verification": "reported-only"}
+            self.load("compat", compat_store=store)
+            self.window.resize(480, 760)
+
+            def settled():
+                for _ in range(150):
+                    if not self.host.busy:
+                        break
+                    QTest.qWait(20)
+                self.assertFalse(self.host.busy)
+                QTest.qWait(40)
+
+            settled()
+            with patch("apps.native.compat_host.discover", return_value=result) as query, patch(
+                    "apps.native.compat_host.register_discovered",
+                    side_effect=lambda s, source, e, t: register_discovered(s, source, e, t,
+                        query=lambda _: result)) as register:
+                self.assertFalse(self.host.registerDiscovered(candidate["engine"], candidate["target"]))
+                self.click("compatDiscover")
+                query.assert_not_called()
+                self.assertTrue(self.host.discoverApps("flatpak"))
+                settled()
+                self.assertEqual(self.host.discovery["apps"], [candidate])
+                self.assertEqual(self.host.apps, [])
+                self.assertTrue(self.host.registerDiscovered(candidate["engine"], candidate["target"]))
+                settled()
+                self.assertEqual(len(self.host.apps), 1)
+                register.assert_called_once()
+                QTest.keyClick(self.window, Qt.Key.Key_Escape)
+                QTest.qWait(100)
+            self.assertFalse(self.warnings, self.warnings)
+
+    def test_compat_center_catalog_and_single_use_approval(self):
+        from unittest.mock import patch
+        from apps.compat.catalog import Catalog
+        from apps.compat.core import make_plan
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            engine = root / "engine"
+            engine.write_bytes(b"fixture")
+            engine.chmod(0o700)
+            app = root / "app.jar"
+            app.write_bytes(b"fixture")
+            store = Catalog(root / "registry",
+                            planner=lambda e, t, p=None: make_plan(e, t, p, lookup=lambda _: str(engine)))
+            self.load("compat", compat_store=store)
+            self.window.resize(480, 760)
+
+            def settled():
+                for _ in range(150):
+                    if not self.host.busy:
+                        break
+                    QTest.qWait(20)
+                self.assertFalse(self.host.busy)
+                QTest.qWait(40)
+
+            settled()
+            self.assertEqual(self.host.apps, [])
+            self.assertTrue(self.host.registerApp("Java 앱", "java", str(app), ""))
+            settled()
+            self.assertEqual(len(self.host.apps), 1)
+            self.assertEqual(self.host.apps[0]["name"], "Java 앱")
+            app_id = self.host.apps[0]["id"]
+            with patch("apps.native.compat_host.start_catalog_approved") as spawn:
+                spawn.return_value.poll.return_value = None
+                self.assertFalse(self.host.confirmLaunch())
+                self.click("compatPlan0")
+                settled()
+                self.assertEqual(self.host.plan["engine"], "java")
+                spawn.assert_not_called()
+                QTest.keyClick(self.window, Qt.Key.Key_Escape)
+                QTest.qWait(100)
+                self.assertEqual(self.host.plan, {})
+                self.click("compatPlan0")
+                settled()
+                self.assertEqual(self.host.plan["engine"], "java")
+                self.assertTrue(self.host.confirmLaunch())
+                self.assertFalse(self.host.confirmLaunch())
+                spawn.assert_called_once()
+            self.assertTrue(self.host.unregisterApp(app_id))
+            settled()
+            self.assertEqual(self.host.apps, [])
+            self.assertTrue(app.exists())
+            self.assertFalse(self.warnings, self.warnings)
+
     def test_files_tabs_preserve_navigation_and_filters(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
@@ -1067,7 +1597,7 @@ class QmlTests(unittest.TestCase):
             blocked = path / "b.desktop"
             blocked.write_text("[Desktop Entry]")
             self.load("files", files_home=path)
-            self.window.resize(320, 700)
+            self.window.resize(640, 820)
             opened = []
             self.host._open_url = lambda url: opened.append(url.toLocalFile()) or True
 
@@ -1106,6 +1636,8 @@ class QmlTests(unittest.TestCase):
                 try:
                     self.assertTrue(self.host.openEntry(str(document)))
                     self.host.filterFiles("b.desktop", False)
+                    self.assertIsNone(self.host._open_target)
+                    self.assertNotIn(str(document), [row["path"] for row in self.host.rows])
                 finally:
                     gate.set()
                 settled()
@@ -1158,6 +1690,96 @@ class QmlTests(unittest.TestCase):
             self.assertTrue(self.host.openEntry(str(document)))
             until(lambda: not self.host.busy)
             self.assertEqual(opened, [str(document)])
+            self.assertFalse(self.warnings, self.warnings)
+
+    def test_files_compat_dialog_is_explicit_and_read_only(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            exe = path / "app.exe"
+            exe.write_bytes(b"MZ")
+            (path / "notes.txt").write_text("hello")
+            self.load("files", files_home=path)
+            self.window.resize(640, 820)
+            def settled():
+                loop = QEventLoop()
+                for _ in range(150):
+                    if not self.host.busy:
+                        break
+                    # Process Qt events without blocking the Python worker.
+                    QTimer.singleShot(20, loop.quit)
+                    loop.exec()
+                self.assertFalse(self.host.busy)
+                QTest.qWait(40)
+            settled()
+            with patch("apps.compat.core.subprocess.run") as run:
+                self.click("fileEntry0")
+                self.assertFalse(self.item("filesOpen").property("enabled"))
+                self.click("filesCompat")
+                settled()
+                self.assertEqual(self.host.compatInfo["auto_engine"], "wine")
+                self.assertIn("wine", {c["engine"] for c in self.host.compatInfo["candidates"]})
+                self.assertFalse(self.host.setCopySelectionMode(True))
+                self.assertFalse(self.host.newTab())
+                self.assertFalse(self.host._can_auto_refresh())
+                QTest.keyClick(self.window, Qt.Key.Key_Escape)
+                QTest.qWait(100)
+                self.assertEqual(self.host.compatInfo, {})
+                listing = self.item("filesListing")
+                listing.forceActiveFocus()
+                QTest.keyClick(self.window, Qt.Key.Key_Down)
+                QTest.qWait(100)
+                self.assertEqual(self.window.property("selectedPath"), str(path / "notes.txt"))
+                self.assertFalse(self.item("filesCompat").property("enabled"))
+                self.host.filterFiles("notes", False)
+                self.assertFalse(self.host.requestCompat(str(exe)))
+                run.assert_not_called()
+            self.assertFalse(self.warnings, self.warnings)
+
+    def test_files_compat_launch_requires_prepared_single_use_approval(self):
+        from unittest.mock import patch
+        from apps.native.files_compat import inspect_compat, prepare_compat
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            app = path / "app.jar"
+            app.write_bytes(b"fixture")
+            binary = path / "engine"
+            binary.write_bytes(b"fixture")
+            binary.chmod(0o700)
+            lookup = lambda _: str(binary)
+            self.load("files", files_home=path)
+
+            def settled():
+                loop = QEventLoop()
+                for _ in range(150):
+                    if not self.host.busy:
+                        break
+                    # Process Qt events without blocking the Python worker.
+                    QTimer.singleShot(20, loop.quit)
+                    loop.exec()
+                self.assertFalse(self.host.busy)
+                QTest.qWait(40)
+
+            settled()
+            with patch("apps.native.files_host.inspect_compat",
+                       side_effect=lambda p, e: inspect_compat(p, e, lookup)), patch(
+                       "apps.native.files_host.prepare_compat",
+                       side_effect=lambda p, e, n, x: prepare_compat(p, e, n, x, lookup)), patch(
+                       "apps.native.files_host.start_approved") as spawn:
+                spawn.return_value.poll.return_value = None
+                self.assertFalse(self.host.confirmCompat())
+                self.click("fileEntry0")
+                self.click("filesCompat")
+                settled()
+                self.assertFalse(self.host.confirmCompat())
+                self.assertTrue(self.host.planCompat("java", ""))
+                settled()
+                self.assertEqual(self.host.compatInfo["plan"]["operation"], "launch")
+                spawn.assert_not_called()
+                self.assertTrue(self.host.confirmCompat())
+                self.assertFalse(self.host.confirmCompat())
+                spawn.assert_called_once()
+                self.host.cancelCompat()
             self.assertFalse(self.warnings, self.warnings)
 
     def test_files_navigation_does_not_wait_for_cancelled_preview(self):

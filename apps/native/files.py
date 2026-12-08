@@ -7,6 +7,7 @@ from pathlib import Path
 
 from .files_preview import file_identity, preview_kind
 from .files_open import open_candidate
+from .files_compat import compat_candidate
 from .files_mutations import directory_identity, entry_identity, open_directory
 
 MAX_ENTRIES = 5000
@@ -83,12 +84,13 @@ def _scan_once(directory, directory_id, limit):
             selection_identities[entry_path] = (info.st_dev, info.st_ino, stat.S_IFMT(mode), info.st_ctime_ns)
             preview = preview_kind(entry_path) if kind == 'file' else ''
             can_open = open_candidate(entry_path, mode)
+            can_compat = compat_candidate(entry_path, mode)
             if kind == 'file':
                 identities[entry_path] = file_identity(info)
             if kind in ('file', 'directory'):
                 mutation_identities[entry_path] = entry_identity(info)
             rows.append({'name': entry.name, 'path': entry_path, 'kind': kind,
-                         'previewKind': preview, 'canOpen': can_open,
+                         'previewKind': preview, 'canOpen': can_open, 'canCompat': can_compat,
                          'hidden': entry.name.startswith('.'),
                          'size': info.st_size if kind == 'file' else 0,
                          'modifiedMs': info.st_mtime_ns // 1_000_000 if kind == 'file' else None})

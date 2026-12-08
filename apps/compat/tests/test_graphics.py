@@ -168,7 +168,7 @@ class GraphicsTests(unittest.TestCase):
         original = graphics.os.read
         def change(fd, length):
             data = original(fd, length)
-            path.write_bytes(fixture(tag=b"new!"))
+            path.write_bytes(fixture(tag=b"new!") + b"\0")
             return data
         with patch("apps.compat.graphics.os.read", side_effect=change):
             result = self.inspect()["files"]["dxgi.dll"]

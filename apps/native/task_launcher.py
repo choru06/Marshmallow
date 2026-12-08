@@ -76,28 +76,28 @@ def _check_directory(folder, directory):
         raise PermissionError('applications directory changed or is not exclusively user-writable')
 
 
-def _inspect(directory, expected):
-    info = _entry_stamp(directory, DESKTOP_ID)
+def _inspect(directory, expected, desktop_id):
+    info = _entry_stamp(directory, desktop_id)
     if info is None:
         return 'absent', None
     if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
             or info.st_mode & 0o022 or info.st_nlink != 1 or info.st_size != len(expected)):
         return 'conflict', None
-    fd = os.open(DESKTOP_ID, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
+    fd = os.open(desktop_id, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
                  dir_fd=directory)
     with os.fdopen(fd, 'rb') as stream:
         current = os.fstat(stream.fileno())
         signature = _signature(current)
         if _signature(info) != signature or stream.read(len(expected)+1) != expected:
             return 'conflict', None
-        named = _entry_stamp(directory, DESKTOP_ID)
+        named = _entry_stamp(directory, desktop_id)
         if (signature != _signature(os.fstat(stream.fileno())) or named is None
                 or signature != _signature(named)):
             return 'conflict', None
     return 'registered', signature
 
 
-def _register(folder, directory, expected):
+def _register(folder, directory, expected, desktop_id):
     temporary = '.mallow-task-' + uuid.uuid4().hex
     fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
                  0o600, dir_fd=directory)
@@ -116,7 +116,7 @@ def _register(folder, directory, expected):
             try:
                 # Publish the pinned, synced inode rather than resolving the
                 # staging name again. A removed staging inode fails safely.
-                os.link(f'/proc/self/fd/{stream.fileno()}', DESKTOP_ID,
+                os.link(f'/proc/self/fd/{stream.fileno()}', desktop_id,
                         dst_dir_fd=directory, follow_symlinks=True)
             except FileExistsError:
                 pass
@@ -131,13 +131,16 @@ def _register(folder, directory, expected):
                 os.fsync(directory)
         _check_directory(folder, directory)
         if published:
-            named = _entry_stamp(directory, DESKTOP_ID)
+            named = _entry_stamp(directory, desktop_id)
             if named is None or _inode(named) != owned:
                 return 'conflict'
-        return _inspect(directory, expected)[0]
+        return _inspect(directory, expected, desktop_id)[0]
 
 
-def manage_entry(data, expected, action):
+def manage_entry(data, expected, action, *, desktop_id=DESKTOP_ID):
+    if (desktop_id not in (DESKTOP_ID, 'org.marshmallow.compat.desktop')
+            and not re.fullmatch(r'org\.marshmallow\.compat\.[0-9a-f]{32}\.desktop', desktop_id)):
+        raise ValueError('unsupported desktop entry ID')
     if action not in ('status', 'register', 'remove'):
         raise ValueError('invalid action')
     folder = Path(data) / 'applications'
@@ -151,18 +154,18 @@ def manage_entry(data, expected, action):
         _check_directory(folder, directory)
         fcntl.flock(directory, (fcntl.LOCK_SH if action == 'status' else fcntl.LOCK_EX) | fcntl.LOCK_NB)
         _check_directory(folder, directory)
-        state, signature = _inspect(directory, expected)
+        state, signature = _inspect(directory, expected, desktop_id)
         _check_directory(folder, directory)
         if action == 'register' and state == 'absent':
-            return _register(folder, directory, expected)
+            return _register(folder, directory, expected, desktop_id)
         if action == 'remove' and state == 'registered':
-            named = _entry_stamp(directory, DESKTOP_ID)
+            named = _entry_stamp(directory, desktop_id)
             if named is None or _signature(named) != signature:
                 return 'conflict'
-            os.unlink(DESKTOP_ID, dir_fd=directory)
+            os.unlink(desktop_id, dir_fd=directory)
             os.fsync(directory)
             _check_directory(folder, directory)
-            return 'absent' if _entry_stamp(directory, DESKTOP_ID) is None else 'conflict'
+            return 'absent' if _entry_stamp(directory, desktop_id) is None else 'conflict'
         return state
     finally:
         os.close(directory)

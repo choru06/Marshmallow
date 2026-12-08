@@ -3,6 +3,7 @@ name: Native apps / MallowKit
   push:
     paths:
       - 'apps/native/**'
+      - 'apps/compat/**'
       - 'tests/test_native_installed.py'
       - 'touch_session.py'
       - 'tests/test_note_editor.js'
@@ -23,6 +24,7 @@ name: Native apps / MallowKit
   pull_request:
     paths:
       - 'apps/native/**'
+      - 'apps/compat/**'
       - 'tests/test_native_installed.py'
       - 'touch_session.py'
       - 'tests/test_note_editor.js'
@@ -56,6 +58,9 @@ jobs:
           python3 -B -m unittest discover -s apps/native/tests -p test_settings_integrity.py -v
           # Discover every pure-Python file manager regression, including new modules.
           python3 -B -m unittest discover -s apps/native/tests -p 'test_files*.py' -v
+          python3 -B -m unittest discover -s apps/native/tests -p test_compat_center.py -v
+          python3 -B -m unittest discover -s apps/native/tests -p test_compat_discovery.py -v
+          python3 -B -m unittest discover -s apps/native/tests -p test_compat_wine.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_intents.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_intent_lease.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_notes.py -v

@@ -14,10 +14,10 @@ MallowWindow {
     readonly property bool gridMode: host.gridMode
     property bool restoringTab: false
     property string refreshSelectionPath: ""
-    readonly property bool automaticRefreshBlocked: previewDialog.visible || nameDialog.visible || moveDialog.visible
+    readonly property bool automaticRefreshBlocked: previewDialog.visible || nameDialog.visible || moveDialog.visible || compatDialog.visible
     onAutomaticRefreshBlockedChanged: host.setAutoRefreshBlocked(automaticRefreshBlocked)
     readonly property bool thumbnailsEnabled: root.visible && listing.visible && gridMode
-        && !host.busy && !host.previewBusy && !previewDialog.visible && !nameDialog.visible && !moveDialog.visible
+        && !host.busy && !host.previewBusy && !previewDialog.visible && !nameDialog.visible && !moveDialog.visible && !compatDialog.visible
     function scheduleThumbnails() {
         if (!thumbnailTimer) return
         if (!thumbnailsEnabled) {
@@ -40,7 +40,7 @@ MallowWindow {
             root.host.setThumbnailRange(range[0], range[1], !listing.moving)
         }
     }
-    readonly property bool canChangeTabs: !host.busy && !host.previewBusy && !previewDialog.visible && !nameDialog.visible && !moveDialog.visible
+    readonly property bool canChangeTabs: !host.busy && !host.previewBusy && !previewDialog.visible && !nameDialog.visible && !moveDialog.visible && !compatDialog.visible
         && !pathField.inputMethodComposing && !searchField.inputMethodComposing
     function revealTab(index) {
         const tab = tabRepeater.itemAt(index)
@@ -81,9 +81,13 @@ MallowWindow {
     readonly property bool selectedFile: !!listing.currentItem
         && listing.currentItem.modelData.kind === "file"
     readonly property bool canOpen: !host.copySelectionMode && selectedFile && listing.currentItem.modelData.canOpen === true
-        && !host.busy && !host.previewBusy && !previewDialog.visible && !nameDialog.visible && !moveDialog.visible && !showingCompactPlaces
+        && !host.busy && !host.previewBusy && !previewDialog.visible && !nameDialog.visible && !moveDialog.visible && !compatDialog.visible && !showingCompactPlaces
+    readonly property bool canCompat: !host.copySelectionMode && selectedFile && listing.currentIndex >= 0
+        && listing.currentIndex < host.rows.length && host.rows[listing.currentIndex].path === selectedPath
+        && host.rows[listing.currentIndex].canCompat === true
+        && !host.busy && !host.previewBusy && !previewDialog.visible && !nameDialog.visible && !moveDialog.visible && !compatDialog.visible && !showingCompactPlaces
     readonly property bool canMutate: !host.copySelectionMode && !host.busy && !host.previewBusy
-        && host.mutationToken.length > 0 && !previewDialog.visible && !nameDialog.visible && !moveDialog.visible && !showingCompactPlaces
+        && host.mutationToken.length > 0 && !previewDialog.visible && !nameDialog.visible && !moveDialog.visible && !compatDialog.visible && !showingCompactPlaces
     readonly property bool canRename: canMutate && !!listing.currentItem
         && ["file", "directory"].includes(listing.currentItem.modelData.kind)
     function askName(rename) {
@@ -96,7 +100,7 @@ MallowWindow {
         nameDialog.open()
     }
     readonly property bool copyActionsReady: !host.busy && !host.previewBusy
-        && !previewDialog.visible && !nameDialog.visible && !moveDialog.visible && !showingCompactPlaces
+        && !previewDialog.visible && !nameDialog.visible && !moveDialog.visible && !compatDialog.visible && !showingCompactPlaces
     readonly property bool canSelectCopy: copyActionsReady && host.copyDestinationReady
     readonly property bool canCopyFile: canSelectCopy && !host.copySelectionMode && !!listing.currentItem
         && ["file", "directory"].includes(listing.currentItem.modelData.kind)
@@ -121,9 +125,15 @@ MallowWindow {
     function toggleTools(panel) { toolPanel = toolPanel === panel ? "" : panel }
     function closeTools() { toolPanel = "" }
     function showPreview() {
-        if (canPreview && !previewDialog.visible && !nameDialog.visible && !moveDialog.visible && host.requestPreview(selectedPath)) {
+        if (canPreview && !previewDialog.visible && !nameDialog.visible && !moveDialog.visible && !compatDialog.visible && host.requestPreview(selectedPath)) {
             previewDialog.targetPath = selectedPath
             previewDialog.open()
+        }
+    }
+    function showCompat() {
+        if (canCompat && host.requestCompat(selectedPath)) {
+            closeTools()
+            compatDialog.open()
         }
     }
     function activateCurrent(previewFile) {
@@ -237,6 +247,16 @@ MallowWindow {
                 Layout.fillHeight: true
                 visible: root.host.preview.kind !== "text" && root.host.preview.kind !== "image"
             }
+        }
+    }
+    FilesCompatDialog {
+        id: compatDialog
+        parent: Overlay.overlay
+        theme: root.theme
+        host: root.host
+        onClosed: {
+            root.host.cancelCompat()
+            if (root.visible) listing.forceActiveFocus()
         }
     }
     MallowConfirmDialog {
@@ -373,18 +393,19 @@ MallowWindow {
     }
     Shortcut {
         sequence: "Ctrl+L"
-        enabled: !previewDialog.visible && !nameDialog.visible && !moveDialog.visible
+        enabled: !previewDialog.visible && !nameDialog.visible && !moveDialog.visible && !compatDialog.visible
         onActivated: { root.returnToFiles(); pathField.forceActiveFocus(); pathField.selectAll() }
     }
     Shortcut {
         sequence: "Ctrl+F"
-        enabled: !previewDialog.visible && !nameDialog.visible && !moveDialog.visible
+        enabled: !previewDialog.visible && !nameDialog.visible && !moveDialog.visible && !compatDialog.visible
         onActivated: { root.returnToFiles(); searchField.forceActiveFocus(); searchField.selectAll() }
     }
-    Shortcut { sequence: "Alt+Left"; enabled: !previewDialog.visible && !nameDialog.visible && !moveDialog.visible && !root.host.busy && root.host.canBack; onActivated: root.host.goBack() }
-    Shortcut { sequence: "Alt+Right"; enabled: !previewDialog.visible && !nameDialog.visible && !moveDialog.visible && !root.host.busy && root.host.canForward; onActivated: root.host.goForward() }
-    Shortcut { sequence: "Alt+Up"; enabled: !previewDialog.visible && !nameDialog.visible && !moveDialog.visible && !root.host.busy && root.host.canUp; onActivated: root.host.goUp() }
+    Shortcut { sequence: "Alt+Left"; enabled: !previewDialog.visible && !nameDialog.visible && !moveDialog.visible && !compatDialog.visible && !root.host.busy && root.host.canBack; onActivated: root.host.goBack() }
+    Shortcut { sequence: "Alt+Right"; enabled: !previewDialog.visible && !nameDialog.visible && !moveDialog.visible && !compatDialog.visible && !root.host.busy && root.host.canForward; onActivated: root.host.goForward() }
+    Shortcut { sequence: "Alt+Up"; enabled: !previewDialog.visible && !nameDialog.visible && !moveDialog.visible && !compatDialog.visible && !root.host.busy && root.host.canUp; onActivated: root.host.goUp() }
     Shortcut { sequence: "Ctrl+O"; enabled: root.canOpen; onActivated: root.host.openEntry(root.selectedPath) }
+    Shortcut { sequence: "Ctrl+Shift+O"; enabled: root.canCompat; onActivated: root.showCompat() }
     Shortcut { sequence: "Ctrl+Shift+N"; enabled: root.canMutate && !nameDialog.visible; onActivated: root.askName(false) }
     Shortcut { sequence: "F2"; enabled: root.canRename && !nameDialog.visible; onActivated: root.askName(true) }
     Shortcut { sequence: "Ctrl+C"; enabled: listing.activeFocus && (root.canCopyFile || root.canCopySelected); onActivated: {
@@ -397,7 +418,7 @@ MallowWindow {
     Shortcut { sequence: "Escape"; enabled: listing.activeFocus && root.host.copySelectionMode && root.canSelectCopy; onActivated: root.host.setCopySelectionMode(false) }
     Shortcut { sequence: "Ctrl+X"; enabled: listing.activeFocus && root.canCutFile; onActivated: root.host.cutEntry(root.selectedPath) }
     Shortcut { sequence: "Ctrl+V"; enabled: listing.activeFocus && root.canPasteFile; onActivated: root.pasteSelected() }
-    Shortcut { sequence: "F5"; enabled: !previewDialog.visible && !nameDialog.visible && !moveDialog.visible && !root.host.busy; onActivated: root.host.refreshFiles(root.selectedPath) }
+    Shortcut { sequence: "F5"; enabled: !previewDialog.visible && !nameDialog.visible && !moveDialog.visible && !compatDialog.visible && !root.host.busy; onActivated: root.host.refreshFiles(root.selectedPath) }
     Shortcut { sequence: "Ctrl+T"; enabled: root.canChangeTabs && root.host.tabs.length < root.host.tabLimit && root.host.currentPath.length > 0; onActivated: root.host.newTab() }
     Shortcut { sequence: "Ctrl+W"; enabled: root.canChangeTabs && root.host.tabs.length > 1; onActivated: root.host.closeTab() }
     Shortcut { sequence: "Ctrl+Tab"; enabled: root.canChangeTabs && root.host.tabs.length > 1; onActivated: root.cycleTab(1) }
@@ -506,7 +527,7 @@ MallowWindow {
                 theme: root.theme
                 text: "←"
                 Accessible.name: qsTr("이전 폴더")
-                enabled: !previewDialog.visible && !nameDialog.visible && !moveDialog.visible && !root.host.busy && root.host.canBack
+                enabled: !previewDialog.visible && !nameDialog.visible && !moveDialog.visible && !compatDialog.visible && !root.host.busy && root.host.canBack
                 onClicked: root.host.goBack()
             }
             MallowButton {
@@ -514,7 +535,7 @@ MallowWindow {
                 theme: root.theme
                 text: "→"
                 Accessible.name: qsTr("다음 폴더")
-                enabled: !previewDialog.visible && !nameDialog.visible && !moveDialog.visible && !root.host.busy && root.host.canForward
+                enabled: !previewDialog.visible && !nameDialog.visible && !moveDialog.visible && !compatDialog.visible && !root.host.busy && root.host.canForward
                 onClicked: root.host.goForward()
             }
             MallowButton {
@@ -522,7 +543,7 @@ MallowWindow {
                 theme: root.theme
                 text: "↑"
                 Accessible.name: qsTr("상위 폴더")
-                enabled: !previewDialog.visible && !nameDialog.visible && !moveDialog.visible && !root.host.busy && root.host.canUp
+                enabled: !previewDialog.visible && !nameDialog.visible && !moveDialog.visible && !compatDialog.visible && !root.host.busy && root.host.canUp
                 onClicked: root.host.goUp()
             }
             MallowField {
@@ -842,7 +863,7 @@ MallowWindow {
                                 objectName: modelData.key
                                 theme: root.theme
                                 Layout.fillWidth: true
-                                enabled: !root.host.busy && !previewDialog.visible && !nameDialog.visible && !moveDialog.visible
+                                enabled: !root.host.busy && !previewDialog.visible && !nameDialog.visible && !moveDialog.visible && !compatDialog.visible
                                 primary: root.host.order === modelData.order
                                 text: modelData.label
                                 Accessible.name: modelData.spoken
@@ -1107,16 +1128,31 @@ MallowWindow {
             visible: root.host.placesError.length > 0
             text: root.host.placesError
         }
-        MallowButton {
-            objectName: "filesOpen"
-            theme: root.theme
+        RowLayout {
             Layout.fillWidth: true
-            visible: !root.showingCompactPlaces && root.selectedFile
-            enabled: root.canOpen
-            text: qsTr("기본 앱으로 열기")
-            Accessible.name: text
-            Accessible.description: enabled ? qsTr("Ctrl+O") : qsTr("지원하는 일반 파일만 열 수 있습니다.")
-            onClicked: root.host.openEntry(root.selectedPath)
+            visible: !root.showingCompactPlaces && root.selectedFile && !root.host.copySelectionMode
+            MallowButton {
+                objectName: "filesOpen"
+                theme: root.theme
+                Layout.fillWidth: true
+                visible: !root.showingCompactPlaces && root.selectedFile
+                enabled: root.canOpen
+                text: qsTr("기본 앱으로 열기")
+                Accessible.name: text
+                Accessible.description: enabled ? qsTr("Ctrl+O") : qsTr("지원하는 일반 파일만 열 수 있습니다.")
+                onClicked: root.host.openEntry(root.selectedPath)
+            }
+            MallowButton {
+                objectName: "filesCompat"
+                theme: root.theme
+                Layout.fillWidth: true
+                visible: !root.showingCompactPlaces && root.selectedFile
+                enabled: root.canCompat
+                text: qsTr("호환 엔진 확인")
+                Accessible.name: text
+                Accessible.description: qsTr("Ctrl+Shift+O · 실행하지 않고 호환 경로 확인")
+                onClicked: root.showCompat()
+            }
         }
         MallowLabel {
             objectName: "filesOpenStatus"

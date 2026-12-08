@@ -9,15 +9,15 @@ import re
 import stat
 import uuid
 
-from .core import CompatError, make_plan, validate_plan_identity
+from .core import (CompatError, FILE_ENGINES, SCOPED_ENGINES, make_plan,
+                   scoped_target, validate_plan_identity)
 from .identity import optional_fingerprint
 from .recipes import WineRecipe, apply_recipe
 
 ID = re.compile(r"[0-9a-f]{32}")
 MAX_RECORD = 32768
 MAX_APPS = 4096
-FILE_ENGINES = {"wine", "appimage"}
-ENGINES = FILE_ENGINES | {"android", "flatpak", "flatpak-user", "flatpak-system", "snap", "steam"}
+ENGINES = FILE_ENGINES | SCOPED_ENGINES | {"android", "flatpak", "flatpak-user", "flatpak-system", "snap", "steam", "scummvm"}
 
 
 def default_root():
@@ -57,6 +57,8 @@ def check_record(record, app_id):
             or not isinstance(record["target"], str) or not 0 < len(record["target"]) <= 4096 or "\0" in record["target"]):
         raise CompatError("저장된 앱 정보 형식이 올바르지 않습니다.")
     name_value(record["name"])
+    if record["engine"] in SCOPED_ENGINES:
+        scoped_target(record["engine"], record["target"])
     if record["version"] == 2:
         if (record["engine"] != "wine" or not isinstance(record["revision"], str)
                 or not ID.fullmatch(record["revision"])):
@@ -196,7 +198,8 @@ class Catalog:
         finally:
             os.close(fd)
 
-    def add(self, name, engine, target, prefix=None):
+    def add(self, name, engine, target, prefix=None, *, reuse_existing=False,
+            expected_file_identity=None, expected_prefix_identity=None):
         name = name_value(name)
         plan = self.planner(engine, target, prefix)
         if plan.operation != "launch" or plan.engine not in ENGINES:
@@ -217,8 +220,16 @@ class Catalog:
             # Preserve the canonical file path and fingerprint.
             target = identity[0]
             identity = list(identity)
+        elif plan.engine in SCOPED_ENGINES:
+            # Both environment and program are part of the registered identity.
+            # Revalidate the original selector rather than storing argv[-1].
+            target = "/".join(scoped_target(plan.engine, target))
+            identity = None
         else:
             target, identity = plan.argv[-1], None
+        if ((expected_file_identity is not None and identity != list(expected_file_identity))
+                or (expected_prefix_identity is not None and prefix_identity != list(expected_prefix_identity))):
+            raise CompatError("탐색한 파일이나 환경이 변경되었습니다. 다시 확인해 주세요.")
         app_id = uuid.uuid4().hex
         record = check_record({"version": 1, "id": app_id, "name": name, "engine": plan.engine,
                                "target": target, "prefix": dict(plan.environment).get("WINEPREFIX"),
@@ -230,7 +241,19 @@ class Catalog:
         temp = ".tmp-" + uuid.uuid4().hex
         created = False
         try:
-            if len(self.entries(fd)) >= MAX_APPS:
+            self.lock_write(fd)
+            ids = self.entries(fd)
+            if reuse_existing:
+                for existing_id in ids:
+                    try:
+                        existing = self.read(fd, existing_id)
+                    except CompatError:
+                        continue
+                    if all(existing[k] == record[k] for k in ("engine", "target", "prefix",
+                                                              "file_identity", "prefix_identity")):
+                        return {"id": existing_id, "name": existing["name"],
+                                "engine": existing["engine"], "existing": True}
+            if len(ids) >= MAX_APPS:
                 raise CompatError("앱 등록 수가 한도에 도달했습니다.")
             child = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
                             0o600, dir_fd=fd)
