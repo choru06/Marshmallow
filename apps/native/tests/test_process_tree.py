@@ -177,6 +177,48 @@ class TreeTests(unittest.TestCase):
             result = tree_rows(ordered, ids, 'pid:1', 'pid', limit=2)
             self.assertEqual([(r['pid'], r['treeDepth']) for r in result], [(1, 0)])
 
+    def test_pid_index_reads_snapshot_once_and_excludes_all_duplicates(self):
+        class Measured(list):
+            passes = 0
+
+            def __iter__(self):
+                self.passes += 1
+                return super().__iter__()
+
+        rows = Measured([row(1), row(2, 1), row(1, name='duplicate'),
+                         row(1, name='duplicate again'), row(3, 2)])
+        ids = identities(list(rows))
+        for query in ('', 'pid:1', 'pid:3'):
+            with self.subTest(query=query):
+                rows.passes = 0
+                got = tree_rows(rows, ids, query, 'pid')
+                self.assertEqual([(r['pid'], r['treeDepth']) for r in got],
+                                 [] if query == 'pid:1' else [(2, 0), (3, 1)])
+                self.assertEqual(rows.passes, 1)
+
+    def test_root_and_self_parent_need_no_identity_reads(self):
+        class Measured(dict):
+            def get(self, key, default=None):
+                raise AssertionError('impossible parent link must not read identities')
+
+        rows = [row(1), row(2, 99), row(3, 3)]
+        got = tree_rows(rows, Measured(), '', 'pid', collapsed={1, 3})
+        self.assertEqual([(r['pid'], r['treeDepth'], r['treeChildren'], r['treeCollapsed'])
+                          for r in got], [(1, 0, 0, False), (2, 0, 0, False), (3, 0, 0, False)])
+
+    def test_state_only_filter_does_not_format_pid(self):
+        from apps.native.processes import filter_processes
+
+        class Measured(int):
+            def __str__(self):
+                raise AssertionError('state-only filter must not format PID')
+
+        rows = [row(Measured(1), name='worker'), row(Measured(2), name='other')]
+        rows[0]['state'] = 'D'
+        self.assertEqual(filter_processes(rows, '상태:입출력대기'), rows[:1])
+        self.assertEqual(filter_processes(rows, 'state:s'), rows[1:])
+        self.assertEqual(filter_processes(rows, 'state:d state:s'), [])
+
     def test_duplicate_pid_is_not_used_for_parent_links(self):
         rows = [row(1), row(1, name='duplicate'), row(2, 1)]
         got = tree_rows(rows, identities(rows), '', 'memory')

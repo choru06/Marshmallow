@@ -199,6 +199,15 @@ def filter_processes(rows, query):
         else:
             text_terms.append(term)
 
+    # The common structured-only searches do not need a name or text loop.
+    if not text_terms:
+        if states is None:
+            return [row for row in rows if str(row["pid"]) == exact_pid]
+        if exact_pid is None:
+            return [row for row in rows if isinstance(state := row.get("state"), str) and state in states]
+        return [row for row in rows if str(row["pid"]) == exact_pid
+                and isinstance(state := row.get("state"), str) and state in states]
+
     def matches(row):
         pid = str(row["pid"])
         if exact_pid is not None and pid != exact_pid:
@@ -207,11 +216,10 @@ def filter_processes(rows, query):
             state = row.get("state")
             if not isinstance(state, str) or state not in states:
                 return False
-        if text_terms:
-            name = search_text(row["name"])
-            for term in text_terms:
-                if term not in name and term not in pid:
-                    return False
+        name = search_text(row["name"])
+        for term in text_terms:
+            if term not in name and term not in pid:
+                return False
         return True
 
     return [row for row in rows if matches(row)]
