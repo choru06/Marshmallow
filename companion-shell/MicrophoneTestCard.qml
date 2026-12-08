@@ -22,6 +22,10 @@ ColumnLayout {
     property bool hasSample: false
     property int peak: 0
     property int maximum: 0
+    property int sampleCount: 0
+    property int nearFullCount: 0
+    property bool completedMeasurement: false
+    readonly property bool measurementReady: eligible && !busy && completedMeasurement && hasSample
     property string message: ""
     property string endReason: ""
     readonly property bool busy: awaitingExit || worker.running || accepting
@@ -41,6 +45,9 @@ ColumnLayout {
         hasSample = false;
         peak = 0;
         maximum = 0;
+        sampleCount = 0;
+        nearFullCount = 0;
+        completedMeasurement = false;
     }
     function start() {
         if (!eligible || busy) return false;
@@ -75,6 +82,13 @@ ColumnLayout {
         if (launchCheck && !awaitingExit) launchCheck.stop();
         if (deadline) deadline.stop();
     }
+    function measurementAdvice() {
+        if (!measurementReady) return "";
+        if (maximum === 0) return qsTr("입력 신호가 0%였습니다. 입력 장치와 연결을 확인하세요.");
+        if (nearFullCount > 0) return qsTr("일부 신호가 디지털 최대치에 가까웠습니다. 소리가 왜곡된다면 입력 감도를 낮추고 다시 확인하세요.");
+        if (maximum <= 5) return qsTr("이번 측정의 신호가 작았습니다. 말하는 거리와 입력 감도를 확인하세요.");
+        return qsTr("입력 신호를 확인했습니다. 이 검사는 음질이나 실제 녹음의 성공을 보장하지 않습니다.");
+    }
     function read(line) {
         if (!accepting || !validTarget || endReason !== "") return;
         let record;
@@ -82,6 +96,10 @@ ColumnLayout {
         if (!record || record.run !== String(runId)) return;
         const value = Logic.microphoneTestLevel(record);
         if (value !== null) {
+            // The helper emits at most 100 complete 100ms blocks.
+            if (sampleCount >= 100) return;
+            sampleCount++;
+            if (value >= 95) nearFullCount++;
             hasSample = true;
             peak = value;
             maximum = Math.max(maximum,value);
@@ -102,6 +120,7 @@ ColumnLayout {
         targetSerial = "";
         peak = 0;
         if (measured) {
+            completedMeasurement = true;
             message = maximum > 0 ? qsTr("테스트 완료 · 최대 신호 %1%").arg(maximum)
                 : qsTr("샘플은 받았지만 신호가 0%였습니다. 마이크와 입력 감도를 확인하세요.");
         } else {
@@ -188,6 +207,25 @@ ColumnLayout {
         theme: meter.theme
         visible: meter.accepting && meter.hasSample
         text: qsTr("신호 %1% · 최대 %2%").arg(meter.peak).arg(meter.maximum)
+    }
+    ToolLabel {
+        objectName: "microphoneTestProgress"
+        theme: meter.theme
+        visible: meter.accepting && meter.hasSample
+        text: qsTr("수신한 신호 구간 %1/100").arg(meter.sampleCount)
+    }
+    ToolLabel {
+        objectName: "microphoneMeasurementSummary"
+        theme: meter.theme
+        visible: meter.measurementReady
+        text: qsTr("수신한 0.1초 신호 구간 %1개 · 최대 신호 %2% · 최대치 근접 구간 %3개")
+            .arg(meter.sampleCount).arg(meter.maximum).arg(meter.nearFullCount)
+    }
+    ToolLabel {
+        objectName: "microphoneMeasurementAdvice"
+        theme: meter.theme
+        visible: meter.measurementReady
+        text: meter.measurementAdvice()
     }
     ToolLabel {
         objectName: "microphoneTestMessage"
