@@ -16,7 +16,7 @@ MallowWindow {
     property bool logicalMode: false
     property bool typeMode: false
     property string filterText: ""
-    property string selectedPath: ""
+    property int selectedRank: -1
     readonly property var categoryLabels: ({images:qsTr("이미지·텍스처"), models:qsTr("3D 모델·프로젝트"), video:qsTr("동영상"), audio:qsTr("음악·오디오"), archives:qsTr("압축 파일"), documents:qsTr("문서"), code:qsTr("코드·설정"), other:qsTr("기타 파일")})
     readonly property string metric: logicalMode ? "logical" : "allocated"
     readonly property real total: hasResult ? Number(result[metric]) : 0
@@ -44,7 +44,7 @@ MallowWindow {
     }
     Connections {
         target: root.host
-        function onDiskChanged() { root.selectedPath = ""; list.positionViewAtBeginning() }
+        function onDiskChanged() { root.selectedRank = -1; copyError.visible = false; list.positionViewAtBeginning() }
     }
     NativeDialogs.FolderDialog {
         id: folderDialog
@@ -122,7 +122,7 @@ MallowWindow {
                 theme: root.theme
                 text: qsTr("요약 복사")
                 enabled: root.hasResult && !root.host.diskBusy
-                onClicked: root.host.copyDiskSummary(root.logicalMode)
+                onClicked: { copyError.visible = !root.host.copyDiskSummary(root.logicalMode) }
             }
         }
         MallowLabel {
@@ -174,7 +174,7 @@ MallowWindow {
                         if (row.directory) root.host.drillDiskRank(index, root.logicalMode)
                         else {
                             root.typeMode = false; root.largest = false; root.filterText = ""; filter.clear()
-                            root.selectedPath = row.path
+                            root.selectedRank = row.rankIndex
                             list.positionViewAtIndex(index, ListView.Contain)
                         }
                     }
@@ -198,7 +198,7 @@ MallowWindow {
                 text: qsTr("할당량")
                 primary: !root.logicalMode
                 Layout.fillWidth: true
-                onClicked: { root.logicalMode = false; list.positionViewAtBeginning() }
+                onClicked: { root.logicalMode = false; root.selectedRank = -1; list.positionViewAtBeginning() }
             }
             MallowButton {
                 theme: root.theme
@@ -206,7 +206,7 @@ MallowWindow {
                 text: qsTr("논리 크기")
                 primary: root.logicalMode
                 Layout.fillWidth: true
-                onClicked: { root.logicalMode = true; list.positionViewAtBeginning() }
+                onClicked: { root.logicalMode = true; root.selectedRank = -1; list.positionViewAtBeginning() }
             }
         }
         RowLayout {
@@ -217,7 +217,7 @@ MallowWindow {
                 Layout.fillWidth: true
                 text: qsTr("하위 항목")
                 primary: !root.largest && !root.typeMode
-                onClicked: { root.typeMode = false; root.largest = false; list.positionViewAtBeginning() }
+                onClicked: { root.typeMode = false; root.largest = false; root.selectedRank = -1; list.positionViewAtBeginning() }
             }
             MallowButton {
                 theme: root.theme
@@ -225,7 +225,7 @@ MallowWindow {
                 Layout.fillWidth: true
                 text: qsTr("대용량 파일")
                 primary: root.largest && !root.typeMode
-                onClicked: { root.typeMode = false; root.largest = true; list.positionViewAtBeginning() }
+                onClicked: { root.typeMode = false; root.largest = true; root.selectedRank = -1; list.positionViewAtBeginning() }
             }
             MallowButton {
                 theme: root.theme
@@ -276,7 +276,7 @@ MallowWindow {
                 text: root.typeMode ? (root.categoryLabels[modelData.name] || modelData.name) : root.largest ? modelData.path : modelData.name
                 Accessible.name: (modelData.directory ? qsTr("폴더 분석: ") : qsTr("파일: ")) + text
                     + " · " + root.bytes(modelData[root.metric])
-                primary: !root.typeMode && root.selectedPath === modelData.path
+                primary: !root.typeMode && root.selectedRank === modelData.rankIndex
                 enabled: !root.host.diskBusy && !root.typeMode
                 contentItem: ColumnLayout {
                     spacing: 3
@@ -312,12 +312,12 @@ MallowWindow {
                     }
                 }
                 onClicked: {
-                    const sourceIndex = root.sourceRows.findIndex(r => r.path === modelData.path)
+                    const sourceIndex = modelData.rankIndex
                     if (sourceIndex < 0) return
                     if (modelData.directory && !root.largest) root.host.drillDiskRank(sourceIndex, root.logicalMode)
                     else {
-                        root.selectedPath = modelData.path
-                        root.host.copyDiskPath(sourceIndex, root.logicalMode, root.largest)
+                        root.selectedRank = modelData.rankIndex
+                        copyError.visible = !root.host.copyDiskPath(sourceIndex, root.logicalMode, root.largest)
                     }
                 }
             }

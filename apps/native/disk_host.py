@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Event
 from PySide6.QtCore import Property, Signal, Slot, QTimer, QUrl
+from PySide6.QtGui import QGuiApplication
 from .host import AppHost
 from .disk_scan import scan
 
@@ -89,7 +90,9 @@ class DiskHost(AppHost):
             path.encode('utf-8', 'strict')
         except UnicodeError:
             return False
-        return self.copyText(path)
+        QGuiApplication.clipboard().setText(path)
+        self._message('파일 경로를 복사했습니다.')
+        return True
 
     @Slot(bool, result=bool)
     def copyDiskSummary(self, logical):
@@ -104,7 +107,12 @@ class DiskHost(AppHost):
                  '읽기 전용; 실제 볼륨 사용량과 다를 수 있음', '', '상위 항목 (' + key + ', B)']
         for row in result['logicalChildren' if logical else 'children'][:20]:
             lines.append(str(row[key]) + '  ' + display(row['name']))
-        return self.copyText('\n'.join(lines))
+        text = '\n'.join(lines)
+        if len(text) > 32768:
+            return False
+        QGuiApplication.clipboard().setText(text)
+        self._message('분석 요약을 복사했습니다.')
+        return True
 
     @Slot(QUrl, result=bool)
     def scanDisk(self, url):
@@ -155,7 +163,8 @@ class DiskHost(AppHost):
         try:
             result = future.result()
             def rows(key):
-                return [dict(r, path=display(r['path']), name=display(r['name'])) for r in result[key]]
+                return [dict(r, path=display(r['path']), name=display(r['name']), rankIndex=i)
+                        for i, r in enumerate(result[key])]
             previous = self._result.get('path')
             if previous and previous != result['path']:
                 if self._going_back and self._history and self._history[-1] == result['path']:
