@@ -32,7 +32,9 @@ def _bytes(value):
 
 
 def parse_fdinfo(text):
-    if len(text) > MAX_FDINFO:
+    # Ordinary fdinfo records have no DRM driver field. Avoid splitting
+    # them or attempting PCI/counter parsing, but validate every candidate.
+    if len(text) > MAX_FDINFO or 'drm-driver:' not in text:
         return None
     fields = {}
     for line in text.splitlines():
@@ -87,7 +89,7 @@ def _key(row):
 
 
 def _percent(a,b,name):
-    if a is None or not a['fds'] & b['fds']:
+    if a is None or a['fds'].isdisjoint(b['fds']):
         return None
     elapsed=b['stamp']-a['stamp']
     cap=b['capacity'].get(name,1)
@@ -110,7 +112,8 @@ def compare_clients(before,after):
     old={_key(row):row for row in before}
     result=[]
     for row in sorted(after,key=_key)[:MAX_CLIENTS]:
-        engines=[{'name':name,'percent':_percent(old.get(_key(row)),row,name)}
+        previous=old.get(_key(row))
+        engines=[{'name':name,'percent':_percent(previous,row,name)}
                  for name in sorted(row['time'].keys()|row['cycles'].keys())[:MAX_FIELDS]]
         memory=[{'region':name,'bytes':size} for name,size in sorted(row['memory'].items())]
         result.append({'driver':row['driver'],'pci':row['pci'],'engines':engines,'memory':memory})

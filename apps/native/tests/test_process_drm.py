@@ -3,6 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+from apps.native import process_drm as drm
 from apps.native.process_drm import parse_fdinfo, compare_clients, sample_client_gpu, scan_clients
 
 
@@ -20,6 +21,28 @@ def fixture(root, pid=42):
 
 
 class DrmTests(unittest.TestCase):
+    def test_non_drm_fdinfo_skips_line_splitting(self):
+        class Ordinary(str):
+            def splitlines(self):
+                raise AssertionError('non-DRM record split unnecessarily')
+        with patch.object(drm, 'pci_key', side_effect=AssertionError('no PCI field')):
+            self.assertIsNone(drm.parse_fdinfo(Ordinary('pos: 0\nflags: 0100002\nino: 43\n')))
+        # A substring in a non-DRM field must not invent a client.
+        self.assertIsNone(drm.parse_fdinfo('note: drm-driver: i915\n'))
+
+    def test_client_identity_key_computed_once_per_row(self):
+        a = drm.parse_fdinfo('drm-driver: i915\ndrm-pdev: 0000:01:00.0\ndrm-client-id: 4\n'
+                             + ''.join(f'drm-engine-render{i}: 100000000 ns\n' for i in range(8)))
+        b = dict(a, time={name: 200000000 for name in a['time']})
+        a.update(stamp=1_000_000_000, fds={3, 4})
+        b.update(stamp=2_000_000_000, fds={4, 5})
+        with patch.object(drm, '_key', wraps=drm._key) as key:
+            result = drm.compare_clients([a], [b])
+        self.assertEqual([v['percent'] for v in result[0]['engines']], [10.] * 8)
+        self.assertLessEqual(key.call_count, 3)
+        b['fds'] = {9}
+        self.assertTrue(all(v['percent'] is None for v in drm.compare_clients([a], [b])[0]['engines']))
+
     def test_i915_time_capacity_and_resident(self):
         a=parse_fdinfo(fdinfo(extra='drm-engine-render: 100000000 ns\ndrm-engine-capacity-render: 2\n'))
         b=parse_fdinfo(fdinfo(extra='drm-engine-render: 500000000 ns\ndrm-engine-capacity-render: 2\ndrm-resident-local0: 64 KiB\n'))
