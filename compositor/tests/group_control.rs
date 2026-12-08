@@ -14,7 +14,7 @@ impl Session {
         fs::create_dir(root.join("runtime")).unwrap();
         fs::set_permissions(root.join("runtime"),fs::Permissions::from_mode(0o700)).unwrap();
         fs::write(root.join("config/marshmallow/compositor.toml"),format!(
-            "snap_group_session = true\nsnap_group_control = {enabled}\nsnap_group_profiles = [\"creative\"]\n")).unwrap();
+            "snap_group_session = true\nsnap_group_control = {enabled}\nsnap_group_profiles = [\"creative\"]\n[snap_group_launch.creative]\none = [\"/bin/true\"]\ntwo = [\"/bin/true\"]\n")).unwrap();
         let child=Command::new(env!("CARGO_BIN_EXE_marshmallow-compositor"))
             .args(["--backend","headless","--socket","wayland-test","--no-autostart","--exit-after","15"])
             .env("XDG_RUNTIME_DIR",root.join("runtime")).env("XDG_CONFIG_HOME",root.join("config"))
@@ -58,4 +58,28 @@ fn control_is_opt_in_and_rejects_stale_session_and_missing_profile() {
     thread::sleep(Duration::from_millis(300));
     assert!(session.cli(&["auto-start","creative","1","","missing",epoch]).contains("missing-profile"));
     assert!(session.cli(&["auto-poll","creative","1","0000000000000001","missing",epoch]).contains("auto-ended"));
+}
+
+#[test]
+fn auto_restore_waits_for_windows_and_cancel_does_not_accept_stale_job() {
+    let session=Session::start(true);
+    fs::write(session.root.join("config/marshmallow/snap-group-session-creative.toml"),
+        "version = 1\nworkspace = 1\n[[member]]\napp_id_hex = \"6f6e65\"\nside = \"left\"\n[[member]]\napp_id_hex = \"74776f\"\nside = \"right\"\n").unwrap();
+    let reply=session.cli(&["inspect","creative"]);
+    let field=|name:&str| {
+        reply.split(&format!("\"{name}\":\"")).nth(1).unwrap().split('"').next().unwrap().to_owned()
+    };
+    let epoch=field("epoch");
+    let rev=field("revision");
+    let start=session.cli(&["auto-start","creative","1","",&rev,&epoch]);
+    assert!(start.contains("\"status\":\"waiting\""),"{start}");
+    assert!(start.contains("\"launched\":2"),"{start}");
+    let job=start.split("\"job\":\"").nth(1).unwrap().split('"').next().unwrap();
+    assert!(session.cli(&["auto-cancel","creative","1","ffffffffffffffff",&rev,&epoch]).contains("stale-job"));
+    thread::sleep(Duration::from_millis(600));
+    let poll=session.cli(&["auto-poll","creative","1",job,&rev,&epoch]);
+    assert!(poll.contains("\"status\":\"waiting\""),"{poll}");
+    assert!(poll.contains("\"ready\":0"),"{poll}");
+    assert!(session.cli(&["auto-cancel","creative","1",job,&rev,&epoch]).contains("\"status\":\"cancelled\""));
+    assert!(session.cli(&["auto-poll","creative","1",job,&rev,&epoch]).contains("auto-ended"));
 }

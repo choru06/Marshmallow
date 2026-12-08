@@ -1069,7 +1069,7 @@ impl State {
             let mut matches=mapped.iter().filter(|(id,_)|id==&member.app_id);
             let first=matches.next();
             let pending=unmapped.iter().filter(|id|*id==&member.app_id).count();
-            if matches.next().is_some() || pending+usize::from(first.is_some())>1 {
+            if matches.next().is_some() || pending+(if first.is_some() { 1 } else { 0 })>1 {
                 return Err("ambiguous-window");
             }
             let limits=if let Some((_,window))=first {

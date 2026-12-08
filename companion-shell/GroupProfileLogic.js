@@ -107,6 +107,7 @@ function errorLabel(code) {
         "auto-in-progress":"다른 작업 환경 복원이 진행 중이에요. 먼저 완료하거나 취소하세요.",
         "auto-ended":"자동 복원 요청이 종료됐어요. 작업 공간, 잠금 또는 시간 제한을 확인하세요.",
         "stale-job":"이전 복원 요청이에요. 다시 확인하세요.",
+        "rate-limited":"확인 요청 간격이 너무 짧아요. 상태를 다시 확인하세요.",
         "auto-timeout":"30초 안에 창이 준비되지 않았어요. 실행된 앱은 그대로 유지됩니다.",
         "ambiguous-window":"같은 앱 ID의 창이 여러 개 발견되어 자동 복원을 중단했어요.",
         "launch-cooldown":"최근에 이미 실행을 요청했어요.",
