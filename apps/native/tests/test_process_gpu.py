@@ -20,6 +20,17 @@ class GpuTests(unittest.TestCase):
         self.assertEqual(parse_nvidia('0000:01:00.0, 0, 0, 1\n00000000:01:00.0, 2, 0, 1'), {})
         self.assertEqual(parse_nvidia('x'*8193), {})
 
+    def test_malformed_duplicate_invalidates_only_its_canonical_pci_device(self):
+        valid = '0000:0a:00.0, 42, 1, 2'
+        other = '0000:0a:00.1, 12, 1, 2'
+        for malformed in ('00000000:0A:00.0', '00000000:0A:00.0, 5',
+                          '00000000:0A:00.0, 5, 1, 2, extra'):
+            for rows in ((valid, malformed, other), (malformed, valid, other),
+                         (valid, malformed, valid, other)):
+                with self.subTest(rows=rows):
+                    self.assertEqual(parse_nvidia('\n'.join(rows)),
+                                     {'0000:0a:00.1': (12, 1048576, 2097152)})
+
     def test_optional_query_and_pci_join(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
