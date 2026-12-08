@@ -116,7 +116,10 @@ def _read(folder, name, *, private=False):
         if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_size > LIMIT
                 or info.st_mode & (0o077 if private else 0o022)):
             raise ValueError('unsafe settings file')
-        raw = stream.read(LIMIT + 1)
+        # The observed size is a hint, not a replacement for the byte limit.
+        raw = stream.read(min(info.st_size, LIMIT) + 1)
+        if len(raw) > info.st_size and len(raw) <= LIMIT:
+            raw += stream.read(LIMIT + 1 - len(raw))
         if len(raw) > LIMIT or _stamp(info) != _stamp(os.fstat(stream.fileno())):
             raise ValueError('settings changed during read')
     return raw, _stamp(info)

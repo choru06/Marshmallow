@@ -64,7 +64,10 @@ def read_bookmarks(path):
             info = os.fstat(stream.fileno())
             if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
                 raise RecentError('최근 파일 기록을 확인할 수 없습니다.')
-            raw = stream.read(MAX_BYTES + 1)
+            # The observed size is a hint, not a replacement for the byte limit.
+            raw = stream.read(min(info.st_size, MAX_BYTES) + 1)
+            if len(raw) > info.st_size and len(raw) <= MAX_BYTES:
+                raw += stream.read(MAX_BYTES + 1 - len(raw))
         if len(raw) > MAX_BYTES or b'\0' in raw:
             raise RecentError('최근 파일 기록의 크기나 형식을 확인하세요.')
         text = raw.decode('utf-8-sig')

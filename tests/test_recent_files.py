@@ -827,5 +827,51 @@ class RecentFilesTests(unittest.TestCase):
                     recent.reveal(self.db, key)
                 call.assert_called_once()
 
+
+class BookmarkReadAllocationTests(unittest.TestCase):
+    def test_size_hint_and_underreported_data_keep_existing_bounds(self):
+        from contextlib import contextmanager
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'recently-used.xbel'
+            raw = b'<xbel><bookmark href="file:///tmp/a.txt"/></xbel>'
+            path.write_bytes(raw)
+            fdopen = os.fdopen
+            requests = []
+
+            @contextmanager
+            def observe(fd, mode):
+                with fdopen(fd, mode) as stream:
+                    with patch.object(stream, 'read', wraps=stream.read) as read:
+                        yield stream
+                        requests.extend(call.args[0] for call in read.call_args_list)
+
+            with patch.object(recent.os, 'fdopen', side_effect=observe):
+                self.assertEqual(recent.read_bookmarks(path)[0].get('href'), 'file:///tmp/a.txt')
+            self.assertEqual(requests, [len(raw) + 1])
+            fstat = os.fstat
+
+            def underreported(fd):
+                info = fstat(fd)
+                return SimpleNamespace(st_mode=info.st_mode, st_uid=info.st_uid, st_size=0)
+
+            with patch.object(recent.os, 'fstat', side_effect=underreported):
+                with patch.object(recent, 'MAX_BYTES', len(raw)):
+                    self.assertEqual(len(recent.read_bookmarks(path)), 1)
+                with patch.object(recent, 'MAX_BYTES', len(raw) - 1):
+                    with self.assertRaises(recent.RecentError):
+                        recent.read_bookmarks(path)
+            with patch.object(recent, 'MAX_BYTES', len(raw) - 1):
+                with self.assertRaises(recent.RecentError):
+                    recent.read_bookmarks(path)
+            path.write_bytes(b'<!DOCTYPE xbel><xbel/>')
+            with self.assertRaises(recent.RecentError):
+                recent.read_bookmarks(path)
+            path.write_bytes(b'<xbel/>\0')
+            with self.assertRaises(recent.RecentError):
+                recent.read_bookmarks(path)
+
+
 if __name__ == '__main__':
     unittest.main()
