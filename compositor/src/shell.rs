@@ -1437,3 +1437,6 @@ mod app_window_tests;
 
 #[cfg(test)]
 mod focus_isolation_tests;
+
+#[cfg(test)]
+mod transient_tests;

@@ -1,0 +1,264 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Real protocol regressions for popup placement, authority, and grab cleanup.
+
+use smithay::{backend::input::KeyState, input::keyboard::Keycode, output::Mode};
+use wayland_client::protocol::wl_surface::WlSurface;
+use wayland_protocols::xdg::shell::client::{
+    xdg_popup::XdgPopup,
+    xdg_positioner::{Anchor, ConstraintAdjustment, Gravity},
+    xdg_surface::XdgSurface,
+};
+
+use crate::test_support::{TestClient, TestServer};
+
+const BTN_LEFT: u32 = 0x110;
+
+struct Popup {
+    surface: WlSurface,
+    xdg: XdgSurface,
+    role: XdgPopup,
+}
+
+fn popup(
+    server: &mut TestServer,
+    client: &mut TestClient,
+    parent: &XdgSurface,
+    anchor: (i32, i32),
+    reactive: bool,
+    grab: Option<u32>,
+) -> Popup {
+    let qh = client.queue.handle();
+    let wm = client.data.wm_base.as_ref().unwrap();
+    let positioner = wm.create_positioner(&qh, ());
+    positioner.set_size(120, 80);
+    positioner.set_anchor_rect(anchor.0, anchor.1, 10, 10);
+    positioner.set_anchor(Anchor::BottomRight);
+    positioner.set_gravity(Gravity::BottomRight);
+    positioner.set_constraint_adjustment(ConstraintAdjustment::SlideX | ConstraintAdjustment::SlideY);
+    if reactive { positioner.set_reactive(); }
+    let surface = client.data.compositor.as_ref().unwrap().create_surface(&qh, ());
+    let xdg = wm.get_xdg_surface(&surface, &qh, ());
+    let role = xdg.get_popup(Some(parent), &positioner, &qh, ());
+    positioner.destroy();
+    if let Some(serial) = grab { role.grab(client.data.seat.as_ref().unwrap(), serial); }
+    surface.commit();
+    server.roundtrip(client);
+    Popup { surface, xdg, role }
+}
+
+fn map_popup(server: &mut TestServer, client: &mut TestClient, popup: &Popup) {
+    popup.xdg.ack_configure(client.latest_configure(&popup.xdg));
+    let buffer = server.buffer(client, 120, 80);
+    popup.xdg.set_window_geometry(0, 0, 120, 80);
+    popup.surface.attach(Some(&buffer), 0, 0);
+    popup.surface.damage_buffer(0, 0, 120, 80);
+    popup.surface.commit();
+    server.roundtrip(client);
+}
+
+fn geometry(client: &TestClient, popup: &Popup) -> (i32, i32, i32, i32) {
+    client.data.popup_configures.iter().rev().find(|(role, _)| role == &popup.role).unwrap().1
+}
+
+#[test]
+fn reactive_popup_follows_parent_movement_without_waiting_for_client_reposition() {
+    let mut server = TestServer::new();
+    let mut client = server.connect();
+    let window = server.window(&mut client, 300, 200);
+    server.state.space.map_element(window.window.clone(), (100, 100), false);
+    let menu = popup(&mut server, &mut client, &window.xdg, (290, 190), true, None);
+    map_popup(&mut server, &mut client, &menu);
+    assert_eq!(geometry(&client, &menu), (300, 200, 120, 80));
+
+    server.state.space.map_element(window.window.clone(), (600, 450), false);
+    server.roundtrip(&mut client);
+    assert_eq!(geometry(&client, &menu), (80, 70, 120, 80), "menu must remain inside the 800x600 output");
+}
+
+#[test]
+fn reactive_popup_reconstrains_after_output_resize() {
+    let mut server = TestServer::new();
+    let mut client = server.connect();
+    let window = server.window(&mut client, 300, 200);
+    server.state.space.map_element(window.window.clone(), (100, 100), false);
+    let menu = popup(&mut server, &mut client, &window.xdg, (290, 190), true, None);
+    map_popup(&mut server, &mut client, &menu);
+
+    server.state.output.change_current_state(Some(Mode { size: (500, 400).into(), refresh: 60_000 }), None, None, None);
+    server.state.output_layout_changed();
+    server.roundtrip(&mut client);
+    assert_eq!(geometry(&client, &menu), (280, 200, 120, 80));
+}
+
+#[test]
+fn nonreactive_popup_keeps_its_original_configure() {
+    let mut server = TestServer::new();
+    let mut client = server.connect();
+    let window = server.window(&mut client, 300, 200);
+    server.state.space.map_element(window.window.clone(), (100, 100), false);
+    let menu = popup(&mut server, &mut client, &window.xdg, (290, 190), false, None);
+    map_popup(&mut server, &mut client, &menu);
+    let before = client.data.popup_configures.len();
+
+    server.state.space.map_element(window.window.clone(), (600, 450), false);
+    server.roundtrip(&mut client);
+    assert_eq!(client.data.popup_configures.len(), before, "the client did not opt into reactive placement");
+}
+
+#[test]
+fn unchanged_popup_constraints_do_not_generate_configure_storms() {
+    let mut server = TestServer::new();
+    let mut client = server.connect();
+    let window = server.window(&mut client, 300, 200);
+    let menu = popup(&mut server, &mut client, &window.xdg, (290, 190), true, None);
+    map_popup(&mut server, &mut client, &menu);
+    let before = client.data.popup_configures.len();
+    for _ in 0..8 { server.roundtrip(&mut client); }
+    assert_eq!(client.data.popup_configures.len(), before);
+}
+
+#[test]
+fn reactive_submenu_uses_committed_parent_popup_coordinates() {
+    let mut server = TestServer::new();
+    let mut client = server.connect();
+    let window = server.window(&mut client, 300, 200);
+    server.state.space.map_element(window.window.clone(), (100, 100), false);
+    let menu = popup(&mut server, &mut client, &window.xdg, (290, 190), true, None);
+    map_popup(&mut server, &mut client, &menu);
+    let submenu = popup(&mut server, &mut client, &menu.xdg, (110, 70), true, None);
+    map_popup(&mut server, &mut client, &submenu);
+
+    server.state.space.map_element(window.window.clone(), (600, 450), false);
+    server.roundtrip(&mut client);
+    menu.xdg.ack_configure(client.latest_configure(&menu.xdg));
+    menu.surface.commit();
+    server.roundtrip(&mut client);
+    assert_eq!(geometry(&client, &submenu), (0, 0, 120, 80), "nested menu remains bounded after its parent acknowledges movement");
+}
+
+#[test]
+fn explicit_reposition_keeps_token_and_does_not_require_reactive_flag() {
+    let mut server = TestServer::new();
+    let mut client = server.connect();
+    let window = server.window(&mut client, 300, 200);
+    server.state.space.map_element(window.window.clone(), (600, 450), false);
+    let menu = popup(&mut server, &mut client, &window.xdg, (10, 10), false, None);
+    map_popup(&mut server, &mut client, &menu);
+    let positioner = client.data.wm_base.as_ref().unwrap().create_positioner(&client.queue.handle(), ());
+    positioner.set_size(120, 80);
+    positioner.set_anchor_rect(290, 190, 10, 10);
+    positioner.set_anchor(Anchor::BottomRight);
+    positioner.set_gravity(Gravity::BottomRight);
+    positioner.set_constraint_adjustment(ConstraintAdjustment::SlideX | ConstraintAdjustment::SlideY);
+    menu.role.reposition(&positioner, 42);
+    positioner.destroy();
+    server.roundtrip(&mut client);
+    assert!(client.data.popup_repositions.contains(&(menu.role.clone(), 42)));
+    assert_eq!(geometry(&client, &menu), (80, 70, 120, 80));
+}
+
+#[test]
+fn forged_popup_serial_cannot_take_keyboard_focus() {
+    let mut server = TestServer::new();
+    let mut client = server.connect();
+    let window = server.window(&mut client, 300, 200);
+    let menu = popup(&mut server, &mut client, &window.xdg, (10, 10), false, Some(0));
+    assert!(client.data.dismissed_popups.contains(&menu.role));
+    assert!(!server.state.seat.get_keyboard().unwrap().is_grabbed());
+    assert_eq!(client.data.keyboard_focus, Some(window.surface));
+}
+
+#[test]
+fn pointer_serial_from_another_window_of_the_same_client_cannot_authorize_popup() {
+    let mut server = TestServer::new();
+    let mut client = server.connect();
+    let unrelated = server.window(&mut client, 300, 200);
+    let focused = server.window(&mut client, 200, 100);
+    let serial = server.pointer_press(&focused.server_surface, BTN_LEFT);
+    let menu = popup(&mut server, &mut client, &unrelated.xdg, (10, 10), false, Some(serial.into()));
+    assert!(client.data.dismissed_popups.contains(&menu.role));
+    assert_eq!(client.data.keyboard_focus, Some(focused.surface));
+    assert!(!server.state.seat.get_keyboard().unwrap().is_grabbed());
+}
+
+#[test]
+fn invalid_popup_grab_does_not_leave_a_partial_keyboard_grab() {
+    let mut server = TestServer::new();
+    let mut client = server.connect();
+    let window = server.window(&mut client, 300, 200);
+    let serial = server.pointer_press(&window.server_surface, BTN_LEFT);
+    let menu = popup(&mut server, &mut client, &window.xdg, (10, 10), false, Some(u32::from(serial).wrapping_add(100)));
+    assert!(client.data.dismissed_popups.contains(&menu.role));
+    assert!(!server.state.seat.get_keyboard().unwrap().is_grabbed());
+    assert_eq!(client.data.keyboard_focus, Some(window.surface));
+}
+
+#[test]
+fn real_keyboard_press_can_authorize_a_popup_after_key_release() {
+    let mut server = TestServer::new();
+    let mut client = server.connect();
+    let window = server.window(&mut client, 300, 200);
+    server.state.on_key(Keycode::new(38), KeyState::Pressed, 1);
+    server.roundtrip(&mut client);
+    let serial = client.data.keyboard_keys.last().unwrap().0;
+    server.state.on_key(Keycode::new(38), KeyState::Released, 2);
+    let menu = popup(&mut server, &mut client, &window.xdg, (10, 10), false, Some(serial));
+    assert!(!client.data.dismissed_popups.contains(&menu.role));
+    assert_eq!(client.data.keyboard_focus, Some(menu.surface));
+    assert!(server.state.seat.get_keyboard().unwrap().is_grabbed());
+}
+
+#[test]
+fn parent_minimization_dismisses_popup_and_restores_reachable_focus() {
+    let mut server = TestServer::new();
+    let mut client = server.connect();
+    let next = server.window(&mut client, 200, 100);
+    let parent = server.window(&mut client, 300, 200);
+    let serial = server.pointer_press(&parent.server_surface, BTN_LEFT);
+    let menu = popup(&mut server, &mut client, &parent.xdg, (10, 10), false, Some(serial.into()));
+    map_popup(&mut server, &mut client, &menu);
+    parent.toplevel.set_minimized();
+    server.roundtrip(&mut client);
+    assert!(client.data.dismissed_popups.contains(&menu.role));
+    assert_eq!(client.data.keyboard_focus, Some(next.surface));
+    assert!(!server.state.seat.get_keyboard().unwrap().is_grabbed());
+    client.data.pointer_buttons.clear();
+    server.pointer_release(BTN_LEFT);
+    server.roundtrip(&mut client);
+    assert!(client.data.pointer_buttons.is_empty(), "the held popup button must not release into a new target");
+}
+
+#[test]
+fn destroying_last_popup_restores_focus_without_another_input_event() {
+    let mut server = TestServer::new();
+    let mut client = server.connect();
+    let parent = server.window(&mut client, 300, 200);
+    let serial = server.pointer_press(&parent.server_surface, BTN_LEFT);
+    let menu = popup(&mut server, &mut client, &parent.xdg, (10, 10), false, Some(serial.into()));
+    map_popup(&mut server, &mut client, &menu);
+    menu.role.destroy();
+    menu.xdg.destroy();
+    menu.surface.destroy();
+    server.roundtrip(&mut client);
+    assert_eq!(client.data.keyboard_focus, Some(parent.surface));
+    assert!(!server.state.seat.get_keyboard().unwrap().is_grabbed());
+}
+
+#[test]
+fn nested_popup_can_inherit_its_parents_valid_grab_serial() {
+    let mut server = TestServer::new();
+    let mut client = server.connect();
+    let parent = server.window(&mut client, 300, 200);
+    let serial = server.pointer_press(&parent.server_surface, BTN_LEFT);
+    let menu = popup(&mut server, &mut client, &parent.xdg, (10, 10), false, Some(serial.into()));
+    map_popup(&mut server, &mut client, &menu);
+    let submenu = popup(&mut server, &mut client, &menu.xdg, (20, 20), false, Some(serial.into()));
+    map_popup(&mut server, &mut client, &submenu);
+    assert!(!client.data.dismissed_popups.contains(&submenu.role));
+    assert_eq!(client.data.keyboard_focus, Some(submenu.surface.clone()));
+    submenu.role.destroy();
+    submenu.xdg.destroy();
+    submenu.surface.destroy();
+    server.roundtrip(&mut client);
+    assert_eq!(client.data.keyboard_focus, Some(menu.surface));
+}

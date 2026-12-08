@@ -327,6 +327,8 @@ pub(crate) struct TestClientState {
     pub configures: Vec<(XdgSurface, u32)>,
     pub close_requests: Vec<XdgToplevel>,
     pub dismissed_popups: Vec<XdgPopup>,
+    pub popup_configures: Vec<(XdgPopup, (i32, i32, i32, i32))>,
+    pub popup_repositions: Vec<(XdgPopup, u32)>,
     toplevel_sizes: Vec<(XdgToplevel, (i32, i32))>,
     syncs: usize,
     pub overlay_frames: Vec<u32>,
@@ -528,8 +530,13 @@ delegate_noop!(TestClientState: ignore XdgPositioner);
 
 impl Dispatch<XdgPopup, ()> for TestClientState {
     fn event(state: &mut Self, popup: &XdgPopup, event: xdg_popup::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
-        if matches!(event, xdg_popup::Event::PopupDone) {
-            state.dismissed_popups.push(popup.clone());
+        match event {
+            xdg_popup::Event::PopupDone => state.dismissed_popups.push(popup.clone()),
+            xdg_popup::Event::Configure { x, y, width, height } => {
+                state.popup_configures.push((popup.clone(), (x, y, width, height)));
+            }
+            xdg_popup::Event::Repositioned { token } => state.popup_repositions.push((popup.clone(), token)),
+            _ => {}
         }
     }
 }

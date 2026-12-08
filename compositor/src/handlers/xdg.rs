@@ -343,3 +343,7 @@ impl XdgDecorationHandler for State {
     }
 }
 delegate_xdg_decoration!(State);
+
+#[cfg(test)]
+#[path = "xdg_tests.rs"]
+mod tests;

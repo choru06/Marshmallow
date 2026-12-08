@@ -849,3 +849,6 @@ impl InputBackend for TouchBackend {
     type SwitchToggleEvent = UnusedEvent;
     type SpecialEvent = UnusedEvent;
 }
+
+#[path = "touch_window_tests.rs"]
+mod window_grabs;

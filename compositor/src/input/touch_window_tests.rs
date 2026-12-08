@@ -1,0 +1,228 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Real xdg_toplevel requests authorized by backend-delivered wl_touch serials.
+
+use super::*;
+use crate::test_support::TestWindow;
+use smithay::utils::Point;
+use wayland_protocols::xdg::shell::client::xdg_toplevel::ResizeEdge;
+
+fn placed_window(server: &mut TestServer, client: &mut TestClient) -> TestWindow {
+    let window = server.window(client, 300, 200);
+    server.state.space.map_element(window.window.clone(), (100, 100), true);
+    window
+}
+
+fn down_serial(server: &mut TestServer, client: &mut TestClient, slot: u32, x: f64, y: f64) -> u32 {
+    send(server, InputEvent::TouchDown { event: sample(slot, x, y, 1) });
+    frame(server);
+    server.roundtrip(client);
+    client.data.touch_events.iter().rev().find_map(|event| match event {
+        wl_touch::Event::Down { serial, id, .. } if *id == slot as i32 => Some(*serial),
+        _ => None,
+    }).expect("touch down delivered to the window")
+}
+
+#[test]
+fn client_touch_move_cancels_the_app_stream_and_moves_by_the_finger_delta() {
+    let mut server = TestServer::new();
+    let mut app = server.connect();
+    let window = placed_window(&mut server, &mut app);
+    let serial = down_serial(&mut server, &mut app, 0, 120.0, 120.0);
+    window.toplevel._move(app.data.seat.as_ref().unwrap(), serial);
+    server.roundtrip(&mut app);
+    assert_eq!(app.data.touch_events.iter().filter(|event| matches!(event, wl_touch::Event::Cancel)).count(), 1);
+    app.data.touch_events.clear();
+
+    send(&mut server, InputEvent::TouchMotion { event: sample(0, 190.0, 160.0, 2) });
+    send(&mut server, InputEvent::TouchUp { event: sample(0, 0.0, 0.0, 3) });
+    frame(&mut server);
+    server.roundtrip(&mut app);
+    assert_eq!(server.state.space.element_location(&window.window), Some((170, 140).into()));
+    assert!(app.data.touch_events.is_empty(), "the consumed gesture must not reach the client again");
+    assert!(!server.state.seat.get_touch().unwrap().is_grabbed());
+    down_serial(&mut server, &mut app, 0, 190.0, 160.0);
+}
+
+#[test]
+fn extra_fingers_cannot_move_or_refocus_a_touch_drag_and_are_drained_after_release() {
+    let mut server = TestServer::new();
+    let mut other = server.connect();
+    let peer = server.window(&mut other, 200, 180);
+    server.state.space.map_element(peer.window.clone(), (500, 100), false);
+    let mut app = server.connect();
+    let window = placed_window(&mut server, &mut app);
+    let serial = down_serial(&mut server, &mut app, 0, 120.0, 120.0);
+    window.toplevel._move(app.data.seat.as_ref().unwrap(), serial);
+    server.roundtrip(&mut app);
+    app.data.touch_events.clear();
+
+    send(&mut server, InputEvent::TouchDown { event: sample(1, 550.0, 130.0, 2) });
+    send(&mut server, InputEvent::TouchMotion { event: sample(1, 650.0, 160.0, 3) });
+    frame(&mut server);
+    assert_eq!(server.state.focused_window(), Some(window.window.clone()));
+    assert_eq!(server.state.space.element_location(&window.window), Some((100, 100).into()));
+    send(&mut server, InputEvent::TouchMotion { event: sample(0, 170.0, 150.0, 4) });
+    send(&mut server, InputEvent::TouchUp { event: sample(0, 0.0, 0.0, 5) });
+    send(&mut server, InputEvent::TouchDown { event: sample(2, 550.0, 140.0, 6) });
+    send(&mut server, InputEvent::TouchUp { event: sample(1, 0.0, 0.0, 7) });
+    send(&mut server, InputEvent::TouchUp { event: sample(2, 0.0, 0.0, 8) });
+    frame(&mut server);
+    server.roundtrip(&mut other);
+    server.roundtrip(&mut app);
+    assert_eq!(server.state.space.element_location(&window.window), Some((150, 130).into()));
+    assert!(other.data.touch_events.is_empty());
+    assert!(app.data.touch_events.is_empty());
+    down_serial(&mut server, &mut other, 0, 550.0, 140.0);
+}
+
+#[test]
+fn touch_left_resize_honors_minimum_size_and_anchors_the_final_buffer_commit() {
+    let mut server = TestServer::new();
+    let mut app = server.connect();
+    let window = placed_window(&mut server, &mut app);
+    window.toplevel.set_min_size(220, 120);
+    window.surface.commit();
+    server.roundtrip(&mut app);
+    let serial = down_serial(&mut server, &mut app, 0, 110.0, 130.0);
+    window.toplevel.resize(app.data.seat.as_ref().unwrap(), serial, ResizeEdge::Left);
+    server.roundtrip(&mut app);
+    assert!(window.window.toplevel().unwrap().with_pending_state(|state| state.states.contains(
+        smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State::Resizing)));
+    send(&mut server, InputEvent::TouchMotion { event: sample(0, 280.0, 130.0, 2) });
+    send(&mut server, InputEvent::TouchUp { event: sample(0, 0.0, 0.0, 3) });
+    server.roundtrip(&mut app);
+    assert_eq!(app.latest_toplevel_size(&window.toplevel), Some((220, 200)));
+    let final_serial = app.latest_configure(&window.xdg);
+    // An old buffer commit must not consume the final left-edge anchor.
+    window.surface.commit();
+    server.roundtrip(&mut app);
+    let buffer = server.buffer(&app, 220, 200);
+    window.xdg.ack_configure(final_serial);
+    window.xdg.set_window_geometry(0, 0, 220, 200);
+    window.surface.attach(Some(&buffer), 0, 0);
+    window.surface.commit();
+    server.roundtrip(&mut app);
+    let geometry = server.state.space.element_geometry(&window.window).unwrap();
+    assert_eq!(geometry.loc, Point::from((180, 100)));
+    assert_eq!(geometry.size, (220, 200).into());
+    assert!(!window.window.toplevel().unwrap().with_pending_state(|state| state.states.contains(
+        smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State::Resizing)));
+}
+
+#[test]
+fn touch_move_restores_a_snapped_window_and_can_drop_it_on_another_edge() {
+    let mut server = TestServer::new();
+    let mut app = server.connect();
+    let window = placed_window(&mut server, &mut app);
+    server.state.config.drag_snap = true;
+    server.state.snap_window(&window.window, SnapSide::Left);
+    server.roundtrip(&mut app);
+    let serial = down_serial(&mut server, &mut app, 0, 100.0, 100.0);
+    window.toplevel._move(app.data.seat.as_ref().unwrap(), serial);
+    server.roundtrip(&mut app);
+    assert!(!server.state.is_snapped(&window.window));
+    send(&mut server, InputEvent::TouchMotion { event: sample(0, 799.0, 300.0, 2) });
+    assert!(server.state.snap_preview_rect().is_some());
+    send(&mut server, InputEvent::TouchUp { event: sample(0, 0.0, 0.0, 3) });
+    server.roundtrip(&mut app);
+    assert!(server.state.is_snapped(&window.window));
+    assert_eq!(server.state.space.element_location(&window.window), Some((400, 0).into()));
+    assert_eq!(app.latest_toplevel_size(&window.toplevel), Some((400, 600)));
+}
+
+#[test]
+fn released_touch_serial_cannot_start_a_move_while_another_finger_is_still_down() {
+    let mut server = TestServer::new();
+    let mut app = server.connect();
+    let window = placed_window(&mut server, &mut app);
+    let serial = down_serial(&mut server, &mut app, 0, 120.0, 120.0);
+    down_serial(&mut server, &mut app, 1, 140.0, 140.0);
+    send(&mut server, InputEvent::TouchUp { event: sample(0, 0.0, 0.0, 2) });
+    frame(&mut server);
+    window.toplevel._move(app.data.seat.as_ref().unwrap(), serial);
+    server.roundtrip(&mut app);
+    send(&mut server, InputEvent::TouchMotion { event: sample(1, 250.0, 200.0, 3) });
+    assert_eq!(server.state.space.element_location(&window.window), Some((100, 100).into()));
+    assert!(!app.data.touch_events.iter().any(|event| matches!(event, wl_touch::Event::Cancel)));
+}
+
+#[test]
+fn touch_serial_is_bound_to_the_toplevel_tree_and_cannot_be_reused_after_takeover() {
+    let mut server = TestServer::new();
+    let mut app = server.connect();
+    let peer = server.window(&mut app, 200, 160);
+    server.state.space.map_element(peer.window.clone(), (500, 100), false);
+    let window = placed_window(&mut server, &mut app);
+    let serial = down_serial(&mut server, &mut app, 0, 120.0, 120.0);
+    // Keep the wrong requested window focused to exercise surface ownership.
+    server.state.activate_window(&peer.window);
+    peer.toplevel._move(app.data.seat.as_ref().unwrap(), serial);
+    server.roundtrip(&mut app);
+    assert!(server.state.drag_snap.is_none());
+    server.state.activate_window(&window.window);
+    window.toplevel._move(app.data.seat.as_ref().unwrap(), serial);
+    server.roundtrip(&mut app);
+    window.toplevel.resize(app.data.seat.as_ref().unwrap(), serial, ResizeEdge::Right);
+    server.roundtrip(&mut app);
+    send(&mut server, InputEvent::TouchMotion { event: sample(0, 170.0, 160.0, 2) });
+    assert_eq!(server.state.space.element_location(&window.window), Some((150, 140).into()));
+    assert_eq!(server.state.space.element_geometry(&window.window).unwrap().size, (300, 200).into());
+}
+
+#[test]
+fn hiding_or_destroying_touch_drag_target_never_remaps_it_or_leaks_releases() {
+    for destroy in [false, true] {
+        let mut server = TestServer::new();
+        let mut app = server.connect();
+        let window = placed_window(&mut server, &mut app);
+        let serial = down_serial(&mut server, &mut app, 0, 120.0, 120.0);
+        window.toplevel._move(app.data.seat.as_ref().unwrap(), serial);
+        server.roundtrip(&mut app);
+        app.data.touch_events.clear();
+        if destroy {
+            window.toplevel.destroy();
+            window.xdg.destroy();
+            window.surface.destroy();
+            server.roundtrip(&mut app);
+        } else {
+            server.state.minimize(&window.window);
+        }
+        send(&mut server, InputEvent::TouchMotion { event: sample(0, 300.0, 200.0, 2) });
+        send(&mut server, InputEvent::TouchDown { event: sample(1, 300.0, 200.0, 3) });
+        send(&mut server, InputEvent::TouchUp { event: sample(0, 0.0, 0.0, 4) });
+        send(&mut server, InputEvent::TouchUp { event: sample(1, 0.0, 0.0, 5) });
+        frame(&mut server);
+        server.roundtrip(&mut app);
+        assert!(server.state.space.element_location(&window.window).is_none());
+        assert!(server.state.drag_snap.is_none());
+        assert!(app.data.touch_events.is_empty());
+    }
+}
+
+#[test]
+fn lock_cancels_touch_resize_and_the_old_contact_cannot_resume_after_unlock() {
+    let mut server = TestServer::new();
+    let mut app = server.connect();
+    let window = placed_window(&mut server, &mut app);
+    let serial = down_serial(&mut server, &mut app, 0, 120.0, 120.0);
+    window.toplevel.resize(app.data.seat.as_ref().unwrap(), serial, ResizeEdge::Right);
+    server.roundtrip(&mut app);
+    send(&mut server, InputEvent::TouchMotion { event: sample(0, 160.0, 120.0, 2) });
+    server.roundtrip(&mut app);
+    assert_eq!(app.latest_toplevel_size(&window.toplevel), Some((340, 200)));
+    let mut locker = server.connect();
+    let lock = locker.data.lock_manager.as_ref().unwrap().lock(&locker.queue.handle(), ());
+    server.roundtrip(&mut locker);
+    server.state.render_frame();
+    server.roundtrip(&mut locker);
+    assert!(locker.data.locked);
+    lock.unlock_and_destroy();
+    server.roundtrip(&mut locker);
+    send(&mut server, InputEvent::TouchMotion { event: sample(0, 250.0, 120.0, 3) });
+    send(&mut server, InputEvent::TouchUp { event: sample(0, 0.0, 0.0, 4) });
+    frame(&mut server);
+    server.roundtrip(&mut app);
+    assert_eq!(app.latest_toplevel_size(&window.toplevel), Some((340, 200)));
+    assert!(!window.window.toplevel().unwrap().with_pending_state(|state| state.states.contains(
+        smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State::Resizing)));
+}
