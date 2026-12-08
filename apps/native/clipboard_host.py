@@ -5,7 +5,7 @@ import time
 from PySide6.QtCore import QByteArray, QBuffer, QIODevice, Property, Signal, Slot, QTimer
 from PySide6.QtGui import QGuiApplication, QImage, QPainter
 from .host import AppHost
-from .clipboard_history import History, MAX_TEXT, MAX_IMAGE, sensitive
+from .clipboard_history import History, MAX_TEXT, MAX_IMAGE, sensitive, transform_text
 
 
 def boot_clock():
@@ -179,6 +179,30 @@ class ClipboardHost(AppHost):
             self._message('복사 요청을 완료하지 못했습니다.')
             return False
         self._message('시스템 클립보드에 복사 요청했습니다. 원하는 앱에서 직접 붙여넣으세요.')
+        return True
+
+    @Slot(str, str, result='QVariantMap')
+    def previewClipboardTransform(self, entry_id, mode):
+        self._expire()
+        entry = self._history.get(entry_id)
+        if entry is None or entry.kind != 'text':
+            return {'ok': False}
+        try:
+            return {'ok': True, 'text': transform_text(entry.data, mode)}
+        except ValueError:
+            return {'ok': False}
+
+    @Slot(str, str, result=bool)
+    def copyClipboardTransform(self, entry_id, mode):
+        result = self.previewClipboardTransform(entry_id, mode)
+        if not result['ok']:
+            self._message('만료되었거나 변환 결과가 보관 한도를 초과했습니다.')
+            return False
+        try:
+            self._clipboard.setText(result['text'])
+        except RuntimeError:
+            return False
+        self._message('변환된 텍스트를 복사했습니다. 보관 원문은 유지됩니다.')
         return True
 
     @Slot()

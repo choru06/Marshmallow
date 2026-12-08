@@ -12,6 +12,7 @@ MallowWindow {
     property string kind: "all"
     property bool pinned: false
     property bool literal: false
+    property bool concealed: false
     property string selectedId: ""
     property var rows: []
     property var detail: ({})
@@ -22,7 +23,7 @@ MallowWindow {
         if (search.inputMethodComposing) return
         rows = host.clipboardRows(search.text, kind, pinned, literal)
         if (!rows.some(r => r.id === selectedId)) selectedId = rows.length ? rows[0].id : ""
-        detail = selectedId ? host.clipboardDetail(selectedId) : ({})
+        detail = selectedId && !concealed ? host.clipboardDetail(selectedId) : ({})
     }
     function capture() {
         const id = host.captureClipboard()
@@ -41,14 +42,15 @@ MallowWindow {
             root.selectedId = ""
             root.detail = ({})
             root.rows = []
+            transformDialog.close()
             search.clear()
             debounce.stop()
         }
     }
     Timer { id: debounce; interval: 120; onTriggered: root.refresh() }
     Shortcut {
-        sequence: StandardKey.Find
-        enabled: !captureDialog.visible && !clearDialog.visible
+        sequences: [StandardKey.Find]
+        enabled: !root.concealed && !captureDialog.visible && !clearDialog.visible && !transformDialog.visible
         onActivated: search.forceActiveFocus()
     }
     MallowConfirmDialog {
@@ -71,6 +73,64 @@ MallowWindow {
         confirmationText: qsTr("모두 지우기")
         onAccepted: root.host.clearClipboardHistory()
     }
+    Dialog {
+        id: transformDialog
+        parent: Overlay.overlay
+        modal: true
+        anchors.centerIn: parent
+        width: Math.min(520, parent.width - 20)
+        height: Math.min(450, parent.height - 20)
+        title: qsTr("텍스트 변환")
+        property string entryId: ""
+        property var previewData: ({ok:false})
+        function refreshPreview() {
+            previewData = root.host.previewClipboardTransform(entryId, transformMode.currentValue)
+        }
+        onOpened: { transformMode.currentIndex = 0; refreshPreview() }
+        onClosed: { entryId = ""; previewData = ({ok:false}) }
+        background: Rectangle { color: root.theme.card; radius: root.theme.radius; border.color: root.theme.tint }
+        contentItem: ColumnLayout {
+            ComboBox {
+                id: transformMode
+                Layout.fillWidth: true
+                Layout.minimumHeight: root.theme.target
+                textRole: "label"
+                valueRole: "value"
+                model: [{label:qsTr("앞뒤 공백 제거"),value:"trim"}, {label:qsTr("한 줄로"),value:"single-line"},
+                    {label:qsTr("중복 줄 제거"),value:"unique-lines"}, {label:qsTr("대문자"),value:"upper"}, {label:qsTr("소문자"),value:"lower"}]
+                onActivated: transformDialog.refreshPreview()
+            }
+            ScrollView {
+                id: transformScroll
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                contentWidth: availableWidth
+                clip: true
+                Text {
+                    width: transformScroll.availableWidth
+                    text: transformDialog.previewData.ok ? transformDialog.previewData.text : qsTr("변환 결과를 표시할 수 없습니다.")
+                    textFormat: Text.PlainText
+                    wrapMode: Text.WrapAnywhere
+                    color: root.theme.ink
+                }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                MallowButton { theme: root.theme; text: qsTr("취소"); Layout.fillWidth: true; onClicked: transformDialog.close() }
+                MallowButton {
+                    theme: root.theme
+                    text: qsTr("변환 결과 복사")
+                    Layout.fillWidth: true
+                    primary: true
+                    enabled: transformDialog.previewData.ok
+                    onClicked: {
+                        if (root.host.copyClipboardTransform(transformDialog.entryId, transformMode.currentValue))
+                            transformDialog.close()
+                    }
+                }
+            }
+        }
+    }
     ColumnLayout {
         anchors.fill: parent
         anchors.margins: 10
@@ -89,6 +149,7 @@ MallowWindow {
             MallowButton {
                 theme: root.theme
                 objectName: "clipCapture"
+                enabled: !root.concealed
                 text: qsTr("가져오기")
                 primary: true
                 onClicked: captureDialog.open()
@@ -109,12 +170,24 @@ MallowWindow {
                 : qsTr("자동 수집 꺼짐 · 가져오기만 지원")
             objectName: "clipExpiry"
         }
+        MallowButton {
+            theme: root.theme
+            objectName: "clipConceal"
+            text: root.concealed ? qsTr("내용 표시") : qsTr("내용 숨기기")
+            Layout.fillWidth: true
+            onClicked: {
+                root.concealed = !root.concealed
+                if (root.concealed) { root.detail = ({}); search.clear(); transformDialog.close() }
+                root.refresh()
+            }
+        }
         MallowField {
             id: search
             theme: root.theme
             objectName: "clipSearch"
             Layout.fillWidth: true
             maximumLength: 128
+            enabled: !root.concealed
             placeholderText: qsTr("보관함 검색")
             Accessible.name: placeholderText
             onTextChanged: if (!inputMethodComposing) debounce.restart()
@@ -190,11 +263,11 @@ MallowWindow {
                     width: list.width
                     height: Math.max(54, implicitHeight)
                     primary: root.selectedId === modelData.id
-                    text: (modelData.pinned ? "★ " : "") + modelData.summary
+                    text: (modelData.pinned ? "★ " : "") + (root.concealed ? (modelData.kind === "text" ? qsTr("숨긴 텍스트") : qsTr("숨긴 이미지")) : modelData.summary)
                     Accessible.name: (modelData.kind === "image" ? qsTr("이미지") : qsTr("텍스트")) + " · " + text
                     onClicked: {
                         root.selectedId = modelData.id
-                        root.detail = root.host.clipboardDetail(modelData.id)
+                        root.detail = root.concealed ? ({}) : root.host.clipboardDetail(modelData.id)
                     }
                 }
             }
@@ -249,6 +322,13 @@ MallowWindow {
                         Accessible.name: qsTr("보관한 이미지")
                     }
                     Item { visible: !root.detail.id; Layout.fillHeight: true }
+                    MallowButton {
+                        theme: root.theme
+                        text: qsTr("텍스트 변환…")
+                        Layout.fillWidth: true
+                        visible: root.detail.kind === "text" && !root.concealed
+                        onClicked: { transformDialog.entryId = root.selectedId; transformDialog.open() }
+                    }
                     RowLayout {
                         Layout.fillWidth: true
                         MallowButton {

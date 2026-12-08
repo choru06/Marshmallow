@@ -65,3 +65,17 @@ class HistoryTests(unittest.TestCase):
         self.assertTrue(sensitive(['text/plain', 'application/x-kde-passwordManagerHint']))
         self.assertTrue(sensitive(['org.nspasteboard.ConcealedType']))
         self.assertFalse(sensitive(['text/plain']))
+
+
+class TextTransformTests(unittest.TestCase):
+    def test_transforms_do_not_modify_history(self):
+        from apps.native.clipboard_history import transform_text, History
+        history = History(lambda: 0)
+        source = '  한글  \nA\nA\nB  '.encode()
+        entry = history.add('text', source)
+        self.assertEqual(transform_text(source, 'trim'), '한글  \nA\nA\nB')
+        self.assertEqual(transform_text(source, 'single-line'), '한글 A A B')
+        self.assertEqual(transform_text(source, 'unique-lines'), '  한글  \nA\nB  ')
+        self.assertEqual(history.get(entry).data, source)
+        with self.assertRaises(ValueError):
+            transform_text(source, 'unsupported')

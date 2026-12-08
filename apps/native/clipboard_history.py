@@ -25,6 +25,28 @@ def fold(text):
     return unicodedata.normalize('NFC', text).casefold()
 
 
+def transform_text(data, mode):
+    if type(data) is not bytes or not 0 < len(data) <= MAX_TEXT:
+        raise ValueError('text-limit')
+    text = data.decode('utf-8')
+    if mode == 'trim':
+        result = text.strip()
+    elif mode == 'single-line':
+        result = ' '.join(text.split())
+    elif mode == 'unique-lines':
+        result = '\n'.join(dict.fromkeys(text.splitlines()))
+    elif mode == 'upper':
+        result = text.upper()
+    elif mode == 'lower':
+        result = text.lower()
+    else:
+        raise ValueError('invalid-transform')
+    encoded = result.encode('utf-8')
+    if not result.strip() or len(encoded) > MAX_TEXT:
+        raise ValueError('text-limit')
+    return result
+
+
 @dataclass
 class Entry:
     id: str
