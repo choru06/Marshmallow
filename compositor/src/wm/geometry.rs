@@ -1230,7 +1230,7 @@ mod tests {
         if obstacles.iter().all(|(bounds, _, _, _)| center.overlap(*bounds) == 0) {
             return Point::from((center_x as i32, center_y as i32));
         }
-    
+
         let max_x = (area.right - width).min(i64::from(i32::MAX));
         let max_y = (area.bottom - height).min(i64::from(i32::MAX));
         let mut xs = vec![area.left, center_x, max_x];
@@ -1251,7 +1251,7 @@ mod tests {
         xs.dedup();
         ys.sort_unstable();
         ys.dedup();
-    
+
         let mut best = None;
         for y in ys {
             for &x in &xs {
