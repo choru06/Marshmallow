@@ -131,6 +131,62 @@ Item {
             compare(fixture.requests.length,1);
             verify(!preset.canRestore);
         }
+
+        function test_external_move_of_queued_window_does_not_get_overwritten() {
+            let before=root.snapshot("niri:2","niri:1");
+            before.workspaces.push({id:"niri:3",output:"DP-2"});
+            fixture.snapshot=before;
+            verify(preset.restore());
+            compare(fixture.requests.length,1);
+            fixture.ack(true);
+            let changed=root.snapshot("niri:1","niri:3");
+            changed.workspaces.push({id:"niri:3",output:"DP-2"});
+            fixture.snapshot=changed;
+            tryCompare(preset,"busy",false);
+            compare(fixture.requests.length,1);
+            compare(preset.confirmed,1);
+            verify(preset.message.includes("중단"));
+            compare(preset.savedCount,2);
+        }
+        function test_external_move_to_saved_destination_needs_no_second_dispatch() {
+            verify(preset.restore());
+            compare(fixture.requests.length,1);
+            fixture.ack(true);
+            fixture.snapshot=root.snapshot("niri:1","niri:2");
+            tryCompare(preset,"busy",false);
+            compare(fixture.requests.length,1);
+            compare(preset.confirmed,2);
+            verify(preset.message.includes("확인"));
+        }
+
+        function test_observed_conflict_cannot_be_revived_before_dispatch() {
+            verify(preset.restore());
+            let changed=root.snapshot("niri:2","niri:3");
+            changed.workspaces.push({id:"niri:3",output:"DP-3"});
+            fixture.snapshot=changed;
+            verify(!preset.busy);
+            compare(preset.savedCount,2);
+            // Even returning to the reviewed source cannot revive the request.
+            fixture.snapshot=root.snapshot("niri:2","niri:1");
+            fixture.ack(true);
+            fixture.snapshot=root.snapshot("niri:1","niri:1");
+            wait(20);
+            compare(fixture.requests.length,1);
+        }
+        function test_changed_source_output_stops_restore_without_forgetting_checkpoint() {
+            let initial=root.snapshot("niri:2","niri:3");
+            initial.workspaces.push({id:"niri:3",output:"DP-3"});
+            fixture.snapshot=initial;
+            verify(preset.restore());
+            let changed=root.snapshot("niri:2","niri:3");
+            changed.workspaces.push({id:"niri:3",output:"DP-4"});
+            fixture.snapshot=changed;
+            verify(!preset.busy);
+            compare(preset.savedCount,2);
+            fixture.ack(true);
+            wait(20);
+            compare(fixture.requests.length,1);
+        }
         function test_ack_without_observation_times_out() {
             preset.observationDeadline.interval=30;
             verify(preset.restore());

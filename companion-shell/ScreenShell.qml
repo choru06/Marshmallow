@@ -570,7 +570,7 @@ Scope {
         // Plasma's task model also cycles its windows and minimizes the one in front.
         if (row.running) {
             if (standaloneMonitor) {
-                if (!taskMonitor.activateApp(row.running, outputRect, scene))
+                if (!taskMonitor.activateApp(row.running, outputRect, scene, targetScreen ? targetScreen.name : null))
                     showNotice("창 전환을 시작할 수 없습니다.");
                 return;
             }
@@ -609,8 +609,7 @@ Scope {
     function rowIsApp(row, appId) {
         const id = String(appId || "").toLowerCase();
         if (!id || !row || !row.entry) return false;
-        return id === row.running || id === String(row.entry.id).toLowerCase()
-            || (Artwork.AppIcons.entries || {})[id] === row.entry;
+        return (Artwork.AppIcons.entries || {})[id] === row.entry;
     }
     // Plasma's task model (window-state/ActiveWindowMonitor.qml), shared by
     // every output through shell.qml. Null where it is not available.

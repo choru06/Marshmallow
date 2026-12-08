@@ -2465,6 +2465,49 @@ Item {
             verify(!button("magnifierApply").enabled);
             controls.magnifierExpanded = false;
         }
+        function test_system_setting_held_action_never_follows_new_choice() {
+            scene.standaloneMode = true;
+            scene.magnifierAvailable = true;
+            activate("magnifierToggle");
+            const magnifier = findChild(controls,"magnifierCard");
+            const mr = findChild(magnifier,"magnifierRequest");
+            tryVerify(() => mr.running);
+            finishRequest(mr,{factor:1});
+            magnifier.choice="2";
+            const apply=button("magnifierApply");
+            apply.forceActiveFocus(Qt.TabFocusReason);
+            keyPress(Qt.Key_Space);
+            verify(apply.pressed);
+            magnifier.choice="3";
+            magnifier.choice="2";
+            keyRelease(Qt.Key_Space);
+            verify(!mr.running);
+            activate("magnifierApply");
+            finishRequest(mr,{factor:2});
+            controls.magnifierExpanded=false;
+            verify(!magnifier.start("1"));
+            activate("systemTimeToggle");
+            const clock=findChild(controls,"systemTimeCard");
+            const cr=findChild(clock,"systemTimeRequest");
+            tryVerify(() => cr.running);
+            const observed={zone:"UTC",canNtp:true,ntp:true,synchronized:false,zones:["UTC","Asia/Seoul","Asia/Tokyo"]};
+            finishRequest(cr,observed);
+            const search=findChild(clock,"systemTimeZoneSearch");
+            search.text="Asia Seoul";
+            compare(clock.visibleZones,["Asia/Seoul"]);
+            const ntp=button("systemTimeNtp");
+            ntp.forceActiveFocus(Qt.TabFocusReason);
+            keyPress(Qt.Key_Space);
+            verify(ntp.pressed);
+            clock.snapshot=Object.assign({},observed,{ntp:false});
+            keyRelease(Qt.Key_Space);
+            verify(!cr.running);
+            activate("systemTimeNtp");
+            finishRequest(cr,observed);
+            controls.systemTimeExpanded=false;
+            verify(clock.snapshot===null);
+            verify(!clock.start("ntp","off"));
+        }
         function test_system_time_only_writes_on_explicit_apply_and_checks_observed_state() {
             const request = findChild(controls, "systemTimeRequest");
             const card = findChild(controls, "systemTimeCard");
