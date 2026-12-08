@@ -216,7 +216,8 @@ function decodeDevice(record) {
     }
     if (record.service === "power-profiles") {
         const allowed = ["power-saver","balanced","performance"];
-        if (!Array.isArray(value.powerProfiles) || !value.powerProfiles.every(p => allowed.includes(p)) || !value.powerProfiles.includes(value.powerProfile)) return null;
+        if (!Array.isArray(value.powerProfiles) || new Set(value.powerProfiles).size !== value.powerProfiles.length
+                || !value.powerProfiles.every(p => allowed.includes(p)) || !value.powerProfiles.includes(value.powerProfile)) return null;
         return {service:record.service,value:{powerProfile:value.powerProfile,powerProfiles:value.powerProfiles}};
     }
     const b = value.battery;

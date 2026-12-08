@@ -122,7 +122,8 @@ Scope {
     readonly property var snapshotFields: ({
         systemMetrics: item => MetricFeed.validReading(item),
         powerProfile: item => ["power-saver","balanced","performance"].includes(item),
-        powerProfiles: item => Array.isArray(item) && item.every(profile => ["power-saver","balanced","performance"].includes(profile)),
+        powerProfiles: item => Array.isArray(item) && new Set(item).size === item.length
+            && item.every(profile => ["power-saver","balanced","performance"].includes(profile)),
         wifi: item => item === null || (object(item) && typeof item.enabled === "boolean"
             && typeof item.name === "string" && (item.blocked === undefined || typeof item.blocked === "boolean")
             && (item.state === undefined || wifiStates.includes(item.state))
@@ -152,7 +153,9 @@ Scope {
     })
     function plainSnapshot(snapshot) {
         if (!object(snapshot)) return snapshot;
-        const result = {};
+        // Preserve every own key for validation. Assigning JSON's __proto__
+        // to a normal object changes its prototype instead of adding a key.
+        const result = Object.create(null);
         for (const key of Object.keys(snapshot)) {
             const item = snapshot[key];
             if (item === undefined) result[key] = undefined;
