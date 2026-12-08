@@ -286,27 +286,51 @@ class OwnerBridgeTests(unittest.TestCase):
         from types import SimpleNamespace
         from unittest.mock import Mock, patch
 
-        glib = SimpleNamespace(io_add_watch=Mock(return_value=7), source_remove=Mock(),
-                               IO_IN=1, IO_HUP=2, IO_ERR=4)
-        stop = Mock()
-        old_handler = signal.signal(signal.SIGTERM, lambda *_: None)
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            with self.subTest(sig=sig):
+                glib = SimpleNamespace(io_add_watch=Mock(return_value=7), source_remove=Mock(),
+                                       IO_IN=1, IO_HUP=2, IO_ERR=4)
+                stop = Mock()
+                old_handler = signal.signal(sig, lambda *_: None)
+                reader, writer = os.pipe2(os.O_NONBLOCK | os.O_CLOEXEC)
+                old_fd = signal.set_wakeup_fd(writer)
+                try:
+                    with patch.object(panel.lifecycle, 'stopping', False), panel.stop_wakeup(glib, stop):
+                        fd, _, callback = glib.io_add_watch.call_args.args
+                        signal.raise_signal(sig)
+                        self.assertEqual(select.select([fd], [], [], 1)[0], [fd])
+                        self.assertTrue(callback(fd, glib.IO_IN))
+                        stop.assert_called_once()
+                        self.assertEqual(select.select([fd], [], [], 0)[0], [])
+                    glib.source_remove.assert_called_once_with(7)
+                    self.assertEqual(signal.set_wakeup_fd(writer), writer)
+                    with self.assertRaises(OSError):
+                        os.fstat(fd)
+                finally:
+                    signal.set_wakeup_fd(old_fd)
+                    signal.signal(sig, old_handler)
+                    os.close(reader)
+                    os.close(writer)
+
+    def test_stop_wakeup_setup_failure_restores_fd(self):
+        import os
+        import signal
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+
         reader, writer = os.pipe2(os.O_NONBLOCK | os.O_CLOEXEC)
-        old_fd = signal.set_wakeup_fd(writer)
+        old = signal.set_wakeup_fd(writer)
+        before = len(os.listdir('/proc/self/fd'))
         try:
-            with patch.object(panel.lifecycle, 'stopping', False), panel.stop_wakeup(glib, stop):
-                fd, _, callback = glib.io_add_watch.call_args.args
-                signal.raise_signal(signal.SIGTERM)
-                self.assertEqual(select.select([fd], [], [], 1)[0], [fd])
-                self.assertTrue(callback(fd, glib.IO_IN))
-                stop.assert_called_once()
-                self.assertEqual(select.select([fd], [], [], 0)[0], [])
-            glib.source_remove.assert_called_once_with(7)
+            glib = SimpleNamespace(io_add_watch=Mock(side_effect=RuntimeError('injected')),
+                                   source_remove=Mock(), IO_IN=1, IO_HUP=2, IO_ERR=4)
+            with self.assertRaisesRegex(RuntimeError, 'injected'):
+                with panel.stop_wakeup(glib, Mock()):
+                    self.fail('setup unexpectedly succeeded')
             self.assertEqual(signal.set_wakeup_fd(writer), writer)
-            with self.assertRaises(OSError):
-                os.fstat(fd)
+            self.assertEqual(len(os.listdir('/proc/self/fd')), before)
         finally:
-            signal.set_wakeup_fd(old_fd)
-            signal.signal(signal.SIGTERM, old_handler)
+            signal.set_wakeup_fd(old)
             os.close(reader)
             os.close(writer)
 
