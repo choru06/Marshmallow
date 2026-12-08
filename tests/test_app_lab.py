@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: MIT
 """Exercise real catalog, icon state and launch plans in an isolated XDG tree."""
 from pathlib import Path
-from unittest.mock import patch
+from contextlib import contextmanager
+from unittest.mock import patch, Mock
 import hashlib
 import json
 import os
@@ -21,6 +22,63 @@ from apps.lab.manager import Manager, normalize_profile
 from apps.lab.storage import LabError, Store, atomic_write, json_bytes, too_deep
 
 SVG = b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><circle cx="32" cy="32" r="24" fill="#b42b39"/></svg>'
+
+
+class RegularReadTests(unittest.TestCase):
+    def test_small_file_read_requests_actual_size(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'sample'
+            path.write_bytes(b'hello')
+            sizes = []
+            fdopen = os.fdopen
+            @contextmanager
+            def observe(fd, mode):
+                with fdopen(fd, mode) as source:
+                    wrapper = Mock(wraps=source)
+                    def read(size):
+                        sizes.append(size)
+                        return source.read(size)
+                    wrapper.read.side_effect = read
+                    yield wrapper
+            with patch('apps.lab.file_io.os.fdopen', side_effect=observe):
+                self.assertEqual(read_regular(path, 4 * 1024 * 1024), b'hello')
+            self.assertEqual(sizes, [6])
+
+    def test_underreported_size_keeps_original_limit_and_reads_all(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'sample'
+            for length in (0, 1, 63, 64, 65):
+                with self.subTest(length=length):
+                    data = b'x' * length
+                    path.write_bytes(data)
+                    real = path.stat()
+                    reported = os.stat_result((*real[:6], 0, *real[7:]))
+                    with patch('apps.lab.file_io.os.fstat', return_value=reported):
+                        if length > 64:
+                            with self.assertRaises(ValueError):
+                                read_regular(path, 64)
+                        else:
+                            self.assertEqual(read_regular(path, 64), data)
+
+    def test_regular_symlink_fifo_and_mutation_contract(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'sample'
+            path.write_bytes(b'abc')
+            link = path.with_name('link')
+            link.symlink_to(path)
+            with self.assertRaises(OSError):
+                read_regular(link, 8)
+            self.assertEqual(read_regular(link, 8, follow_symlinks=True), b'abc')
+            fifo = path.with_name('fifo')
+            os.mkfifo(fifo)
+            with self.assertRaises(ValueError):
+                read_regular(fifo, 8)
+            before = path.stat()
+            path.write_bytes(b'abcde')
+            after = path.stat()
+            with patch('apps.lab.file_io.os.fstat', side_effect=[before, after]):
+                with self.assertRaisesRegex(ValueError, 'changed while reading'):
+                    read_regular(path, 8)
 
 
 class AppLabTests(unittest.TestCase):
