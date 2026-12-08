@@ -8,6 +8,7 @@ python3 -m venv .venv-native
 . .venv-native/bin/activate
 python -m pip install PySide6-Essentials==6.12.1
 python -m apps.native calculator
+python -m apps.native photos
 python -m apps.native gallery --flavour Mint --dark --reduced-motion
 ```
 Qt 플랫폼 플러그인 및 디스플레이 환경은 배포판에 맞게 준비한다.
@@ -175,3 +176,15 @@ cd "${XDG_DATA_HOME:-$HOME/.local/share}/marshmallow-standalone/0.1.0"
 ```
 
 프로세스 조회가 종료되기 전에 설치 잠금이 풀리지 않도록 앱 종료 시 worker를 기다립니다. 커널 I/O 자체가 오래 걸리면 창이 닫힌 뒤에도 프로세스가 남을 수 있으므로 종료 완료 후 업데이트하세요. 앱 실행과 설치 변경이 겹쳐 번들 디렉터리 식별자가 바뀌거나 파일이 사라지면 실행을 거부합니다. 이 검사는 협력 잠금과 시작 시점 확인이며 외부의 모든 파일 수정 경합을 방지하지 않습니다.
+
+## 사진 (photos) · 첫 독립 사진 앱
+
+`python -m apps.native photos`로 실행한다. MallowKit 갤러리와 별개이며 셸의 팔레트·글꼴·접근성 설정을 따른다. 사진을 중심으로 한 캔버스, 가로 필름스트립, 접을 수 있는 보정 도구를 사용한다. 좁은 창에서는 보정 도구가 아래로 이동한다.
+
+- 폴더 열기(Ctrl+O), 이전/다음 사진(←/→), 밝기, 시계 방향 90° 회전, 자르기(캔버스에서 남길 영역 드래그), 원본/보정본 전환, 보정 초기화.
+- 같은 폴더 안의 사진별 보정 상태를 세션 동안 유지한다. 다른 폴더를 선택하거나 앱을 종료하면 미저장 보정은 사라진다. 원본 파일은 변경하지 않는다.
+- 복사본 저장(Ctrl+Shift+S)은 선택한 폴더에 전체 해상도 PNG를 새 이름으로 저장한다. 이름 충돌 시 번호를 붙이며 기존 파일을 덮어쓰지 않는다. 임시 파일을 완성한 뒤 배타적으로 하드 링크를 생성하므로 하드 링크 미지원 파일시스템에서는 저장하지 못한다. EXIF 등 메타데이터 보존은 보장하지 않는다.
+- 일반 PNG/JPEG/WebP/BMP의 정지 프레임만 지원한다. 최대 파일 32 MiB, 2,400만 픽셀, 폴더 5,000개 항목 조사 및 사진 1,000장. 링크/특수 파일 제외, EXIF 방향 자동 적용, 썸네일 비동기 축소. 사진 읽기·보정·내보내기는 현재 선택한 사진에서 동기 처리하므로 느린 저장소에서는 일시적으로 지연될 수 있다. RAW·AI·히스토그램·영구 보정 카탈로그는 후속.
+- 런타임 테스트: `QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software python -m unittest discover -s apps/native/tests -p test_photos_qt.py -v`. 실제 Wayland/터치 기기와 색 관리 검증은 별도 필요.
+
+사용자 앱 서랍 등록은 `python -m apps.native.task_launcher register --app photos`, 해제는 `python -m apps.native.task_launcher remove --app photos`로 명시적으로 수행한다. 기존 작업 관리자 등록과 독립적이며 설치 번들의 자동 등록은 하지 않는다.

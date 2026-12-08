@@ -10,6 +10,7 @@ from .task_launcher import desktop_entry
 
 REQUIRED = frozenset({
     'apps/native/__init__.py', 'apps/native/__main__.py', 'apps/native/core.py',
+    'apps/native/photos_host.py', 'apps/native/qml/Photos.qml',
     'apps/native/host.py', 'apps/native/process_host.py', 'apps/native/native_package.py',
     'apps/native/task_launcher.py', 'apps/native/processes.py', 'apps/native/process_stop.py',
     'apps/native/process_resources.py', 'apps/native/process_tree.py', 'apps/native/process_gpu.py',

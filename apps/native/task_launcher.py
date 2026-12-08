@@ -19,6 +19,16 @@ def safe_path(path):
     return str(path)
 
 
+def photos_desktop_entry(repo, python):
+    root, executable = safe_path(repo), safe_path(python)
+    return ('[Desktop Entry]\nType=Application\nName=Marshmallow Photos\n'
+            'Name[ko]=마시멜로 사진\nGenericName=Photo Viewer\n'
+            'GenericName[ko]=사진 보기 및 보정\n'
+            f'Exec={executable} -E -s -B -m apps.native photos\n'
+            f'TryExec={executable}\nPath={root}\n'
+            'Icon=image-x-generic\nTerminal=false\nCategories=Graphics;Photography;\n').encode('utf-8')
+
+
 def desktop_entry(repo, python):
     root, executable = safe_path(repo), safe_path(python)
     return ('[Desktop Entry]\nType=Application\nName=Marshmallow Task Manager\n'
@@ -40,9 +50,9 @@ def _signature(info):
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
-def _inspect(directory, expected):
+def _inspect(directory, expected, desktop_id=DESKTOP_ID):
     try:
-        info = os.stat(DESKTOP_ID, dir_fd=directory, follow_symlinks=False)
+        info = os.stat(desktop_id, dir_fd=directory, follow_symlinks=False)
     except FileNotFoundError:
         return 'absent', None
     if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_size != len(expected):
@@ -58,7 +68,9 @@ def _inspect(directory, expected):
     return 'registered', _signature(current)
 
 
-def manage_entry(data, expected, action):
+def manage_entry(data, expected, action, desktop_id=DESKTOP_ID):
+    if desktop_id not in (DESKTOP_ID, 'org.marshmallow.photos.desktop'):
+        raise ValueError('invalid desktop entry')
     if action not in ('status', 'register', 'remove'):
         raise ValueError('invalid action')
     folder = Path(data) / 'applications'
@@ -73,7 +85,7 @@ def manage_entry(data, expected, action):
         if info.st_uid != os.getuid() or info.st_mode & 0o022:
             raise PermissionError('applications directory is not exclusively user-writable')
         fcntl.flock(directory, fcntl.LOCK_EX)
-        state, signature = _inspect(directory, expected)
+        state, signature = _inspect(directory, expected, desktop_id)
         if action == 'register' and state == 'absent':
             temporary = '.mallow-task-' + uuid.uuid4().hex
             fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
@@ -85,17 +97,17 @@ def manage_entry(data, expected, action):
                     os.fchmod(stream.fileno(), 0o644)
                     os.fsync(stream.fileno())
                 try:
-                    os.link(temporary, DESKTOP_ID, src_dir_fd=directory, dst_dir_fd=directory, follow_symlinks=False)
+                    os.link(temporary, desktop_id, src_dir_fd=directory, dst_dir_fd=directory, follow_symlinks=False)
                 except FileExistsError:
-                    return _inspect(directory, expected)[0]
+                    return _inspect(directory, expected, desktop_id)[0]
                 os.fsync(directory)
                 return 'registered'
             finally:
                 os.unlink(temporary, dir_fd=directory)
         if action == 'remove' and state == 'registered':
-            if _signature(os.stat(DESKTOP_ID, dir_fd=directory, follow_symlinks=False)) != signature:
+            if _signature(os.stat(desktop_id, dir_fd=directory, follow_symlinks=False)) != signature:
                 return 'conflict'
-            os.unlink(DESKTOP_ID, dir_fd=directory)
+            os.unlink(desktop_id, dir_fd=directory)
             os.fsync(directory)
             return 'absent'
         return state
@@ -106,16 +118,22 @@ def manage_entry(data, expected, action):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action', choices=('status', 'register', 'remove'))
+    parser.add_argument('--app', choices=('processes', 'photos'), default='processes')
     args = parser.parse_args(argv)
     try:
         if os.getuid() == 0 or os.getuid() != os.geteuid():
             raise ValueError('run as the desktop user, not root')
         repo = Path(__file__).resolve().parents[2]
         python = Path(sys.executable)
+        qml = 'Photos.qml' if args.app == 'photos' else 'Processes.qml'
         if args.action == 'register' and (not python.is_file() or not os.access(python, os.X_OK)
-                                           or not (repo/'apps/native/qml/Processes.qml').is_file()):
+                                           or not (repo/'apps/native/qml'/qml).is_file()):
             raise ValueError('native app or interpreter missing')
-        result = manage_entry(data_home(), desktop_entry(repo, python), args.action)
+        if args.app == 'photos':
+            result = manage_entry(data_home(), photos_desktop_entry(repo, python), args.action,
+                                  'org.marshmallow.photos.desktop')
+        else:
+            result = manage_entry(data_home(), desktop_entry(repo, python), args.action)
     except (OSError, ValueError) as error:
         print(str(error), file=sys.stderr)
         return 1
