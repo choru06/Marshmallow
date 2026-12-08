@@ -16,9 +16,9 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("QT_QUICK_BACKEND", "software")
 
 try:
-    from PySide6.QtCore import QObject, QCoreApplication, QEvent, QMetaObject, QUrl, Q_ARG, Q_RETURN_ARG, qInstallMessageHandler
+    from PySide6.QtCore import QObject, QCoreApplication, QEvent, QUrl, qInstallMessageHandler
     from PySide6.QtGui import QGuiApplication
-    from PySide6.QtQml import QQmlComponent, QQmlEngine
+    from PySide6.QtQml import QJSValue, QQmlComponent, QQmlEngine
     from PySide6.QtTest import QTest
 except ImportError:
     if "--require-runtime" in sys.argv:
@@ -35,12 +35,14 @@ def variant(value):
 
 
 def call(obj, method, *args):
-    # Production callers pass JavaScript arrays. A Python list in QVariant is a
-    # Qt sequence wrapper, for which Array.isArray correctly returns false.
+    # Invoke from JavaScript like production QML. Crossing through QVariant
+    # can turn an actual JavaScript array back into a Qt sequence wrapper.
     engine = QQmlEngine.contextForObject(obj).engine()
-    args = [engine.evaluate("(" + json.dumps(arg) + ")") if isinstance(arg, (list, dict)) else arg for arg in args]
-    return variant(QMetaObject.invokeMethod(obj, method, Q_RETURN_ARG("QVariant"),
-                   *[Q_ARG("QVariant", arg) for arg in args]))
+    invoke = engine.evaluate("(target, name, args) => target[name](...JSON.parse(args))")
+    result = invoke.call([engine.newQObject(obj), QJSValue(method), QJSValue(json.dumps(args))])
+    if result.isError():
+        raise AssertionError(result.toString())
+    return result.toVariant()
 
 
 class BridgeProcessTests(unittest.TestCase):
