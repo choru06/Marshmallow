@@ -197,6 +197,43 @@ class BoardStore:
             raise ValueError('card-limit')
         return rows
 
+    def card_snapshot(self, board, cached=(), version=None):
+        """Read metadata and missing immutable previews in one read snapshot."""
+        identity(board)
+        self.db.execute('BEGIN')
+        try:
+            rows = [dict(row) for row in self.db.execute(
+                'SELECT id,board,revision,name,groupName,x,y,size,length(preview) AS previewSize,'
+                'typeof(preview) AS previewType FROM cards WHERE board=? ORDER BY rowid LIMIT ?',
+                (board, MAX_CARDS + 1))]
+            if len(rows) > MAX_CARDS or any(row['previewType'] != 'blob'
+                    or not 0 < row['previewSize'] <= MAX_PREVIEW for row in rows):
+                raise ValueError('card-limit')
+            # Observe data_version after the metadata SELECT established a
+            # snapshot. External writes invalidate cached payloads; local
+            # board edits do not change the immutable preview of a card ID.
+            observed = self.db.execute('PRAGMA data_version').fetchone()[0]
+            known = set(cached) if version == observed else set()
+            sizes = {identity(row['id']): row.pop('previewSize') for row in rows}
+            for row in rows:
+                row.pop('previewType')
+            missing = [card for card in sizes if card not in known]
+            payloads = {}
+            if missing:
+                placeholders = ','.join('?' for _ in missing)
+                payloads = dict(self.db.execute(
+                    'SELECT id,preview FROM cards WHERE board=? AND id IN (' + placeholders + ')',
+                    (board, *missing)))
+                if set(payloads) != set(missing) or any(type(raw) is not bytes or len(raw) != sizes[card]
+                        for card, raw in payloads.items()):
+                    raise ValueError('card-limit')
+            self.db.execute('COMMIT')
+            return rows, payloads, observed
+        except BaseException:
+            if self.db.in_transaction:
+                self.db.execute('ROLLBACK')
+            raise
+
     def add(self, board, rows):
         identity(board)
         if len(rows) > MAX_BATCH:

@@ -3,6 +3,8 @@ import os
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 os.environ.setdefault('QT_QUICK_BACKEND', 'software')
 import tempfile
+from contextlib import closing
+import sqlite3
 import unittest
 from pathlib import Path
 from PIL import Image
@@ -75,6 +77,19 @@ class BoardQmlTests(unittest.TestCase):
                 QTest.mouseRelease(window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, end)
                 QTest.qWait(100)
                 moved = host.boardCards[0]
+                # A local metadata edit must not re-fetch immutable previews.
+                trace = []
+                host._store.db.set_trace_callback(trace.append)
+                try:
+                    host.refreshBoard()
+                finally:
+                    host._store.db.set_trace_callback(None)
+                self.assertFalse(any('SELECT id,preview FROM' in sql for sql in trace))
+                cached = Path(host.boardCards[0]['source'].toLocalFile())
+                raw = cached.read_bytes()
+                cached.unlink()
+                host.refreshBoard()
+                self.assertEqual(cached.read_bytes(), raw)
                 self.assertGreater(moved['x'], old['x'])
                 self.assertGreater(moved['y'], old['y'])
                 item('boardGroup').setProperty('text', '캐릭터')
@@ -115,6 +130,17 @@ class BoardQmlTests(unittest.TestCase):
                 window.resize(320, 700)
                 QTest.qWait(100)
                 self.assertEqual(host.boardCards[0]['groupName'], '캐릭터')
+                # An external same-ID payload replacement must change the URL.
+                from apps.native.board_core import preview_file
+                old_url = Path(host.boardCards[0]['source'].toLocalFile())
+                replacement = preview_file(second)[1]
+                with closing(sqlite3.connect(root / 'private/boards.sqlite3', isolation_level=None)) as other:
+                    other.execute('UPDATE cards SET preview=? WHERE id=?',
+                                  (replacement, host.boardCards[0]['id']))
+                host.refreshBoard()
+                new_url = Path(host.boardCards[0]['source'].toLocalFile())
+                self.assertNotEqual(new_url, old_url)
+                self.assertEqual(new_url.read_bytes(), replacement)
                 self.assertFalse(warnings, warnings)
             finally:
                 window.close()

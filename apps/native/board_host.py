@@ -1,5 +1,6 @@
 """Qt bridge; imported image decoding runs on one bounded worker."""
 from concurrent.futures import ThreadPoolExecutor
+import hashlib
 from pathlib import Path
 import sqlite3
 import tempfile
@@ -23,6 +24,8 @@ class BoardHost(AppHost):
         self._layout_redo = None
         self._future = None
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='mallow-board')
+        self._preview_paths = {}
+        self._preview_version = None
         self._temp = tempfile.TemporaryDirectory(prefix='mallow-board-preview-')
         self._poll = QTimer(self)
         self._poll.setInterval(50)
@@ -86,21 +89,41 @@ class BoardHost(AppHost):
         boards = self._store.boards()
         if not any(row['id'] == board for row in boards):
             board = boards[0]['id'] if boards else ''
-        rows = self._store.cards(board) if board else []
-        paths = set()
+        cached = {card: path for card, path in self._preview_paths.items() if path.is_file()}
+        if board:
+            rows, payloads, version = self._store.card_snapshot(board, cached, self._preview_version)
+        else:
+            rows, payloads, version = [], {}, None
+        paths = {}
         for row in rows:
-            target = Path(self._temp.name) / (identity(row['id']) + '.jpg')
-            raw = row.pop('preview')
-            if not target.exists():
-                target.write_bytes(raw)
-            paths.add(target)
+            card = row['id']
+            if card in payloads:
+                raw = payloads[card]
+                # A different payload for a reused ID must change its URL,
+                # not leave QML's image cache displaying the previous bytes.
+                target = Path(self._temp.name) / (card + '-' + hashlib.sha256(raw).hexdigest() + '.jpg')
+                if not target.exists():
+                    stage = None
+                    try:
+                        with tempfile.NamedTemporaryFile(dir=self._temp.name, prefix='.preview-', delete=False) as stream:
+                            stage = Path(stream.name)
+                            stream.write(raw)
+                        stage.replace(target)
+                    finally:
+                        if stage is not None:
+                            stage.unlink(missing_ok=True)
+            else:
+                target = cached[card]
+            paths[card] = target
             row['source'] = QUrl.fromLocalFile(str(target))
         if board != self._board:
             self._layout_undo = self._layout_redo = None
         self._boards, self._board, self._cards = boards, board, rows
+        self._preview_paths, self._preview_version = paths, version
         self.boardChanged.emit()
+        current = set(paths.values())
         for path in Path(self._temp.name).glob('*.jpg'):
-            if path not in paths:
+            if path not in current:
                 path.unlink(missing_ok=True)
 
     @Slot()
