@@ -64,6 +64,10 @@ class ELFLaunchTests(unittest.TestCase):
         raw[8:11] = b'AI\x02'
         with self.assertRaises(CompatError):
             executable_elf(self.file('app', raw))
+        raw = elf()
+        raw[7] = 9  # FreeBSD ABI, not a Linux/SysV candidate.
+        with self.assertRaises(CompatError):
+            executable_elf(self.file('app', raw))
 
     def test_native_permission_and_exact_architecture(self):
         app = self.file('app', elf(), 0o600)

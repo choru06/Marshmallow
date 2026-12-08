@@ -1043,6 +1043,48 @@ class QmlTests(unittest.TestCase):
                 QTest.qWait(100)
             self.assertFalse(self.warnings, self.warnings)
 
+    def test_compat_register_guest_sysroot_and_plan(self):
+        from unittest.mock import patch
+        from apps.compat.catalog import Catalog
+        from apps.compat.core import make_plan
+        from apps.compat.tests.test_elf_launch import elf
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            engine = root / "engine"
+            engine.write_bytes(b"fixture")
+            engine.chmod(0o700)
+            target = root / "arm.elf"
+            target.write_bytes(elf(183, interpreter="/lib/ld.so"))
+            guest = root / "guest"
+            (guest / "lib").mkdir(parents=True)
+            (guest / "lib/ld.so").write_bytes(elf(183))
+            store = Catalog(root / "registry",
+                            planner=lambda e, t, p=None, **kw: make_plan(e, t, p, lookup=lambda _: str(engine), **kw))
+            self.load("compat", compat_store=store)
+
+            def settled():
+                for _ in range(150):
+                    if not self.host.busy:
+                        break
+                    QTest.qWait(20)
+                self.assertFalse(self.host.busy)
+                QTest.qWait(40)
+
+            settled()
+            with patch("apps.native.compat_host.start_catalog_approved") as spawn, patch(
+                    "apps.compat.core.subprocess.run") as run:
+                self.assertTrue(self.host.registerApp("Guest", "qemu-aarch64", str(target), "", str(guest)))
+                settled()
+                app_id = self.host.apps[0]["id"]
+                self.assertTrue(self.host.prepareLaunch(app_id))
+                settled()
+                self.assertEqual(self.host.plan["argv"][1:3], ["-L", str(guest)])
+                self.assertEqual(self.host.plan["environment"]["QEMU_LD_PREFIX"], str(guest))
+                self.host.discardPlan()
+                spawn.assert_not_called()
+                run.assert_not_called()
+            self.assertFalse(self.warnings, self.warnings)
+
     def test_compat_registered_app_diagnostics_never_launch(self):
         from unittest.mock import patch
         from apps.compat.catalog import Catalog

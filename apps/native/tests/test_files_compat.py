@@ -164,6 +164,33 @@ class FilesCompatTests(unittest.TestCase):
                 run_approved(payload, lookup=lookup)
             run.assert_not_called()
 
+    def test_sysroot_approval_rebuilds_exact_loader_and_root(self):
+        import json
+        from apps.compat.tests.test_elf_launch import elf
+        engine = self.file("engine")
+        engine.chmod(0o700)
+        root = self.root / "guest"
+        (root / "lib").mkdir(parents=True)
+        loader = root / "lib/ld.so"
+        loader.write_bytes(elf(183))
+        target = self.file("arm.elf", elf(183, interpreter="/lib/ld.so"))
+        expected = file_identity(target.lstat())
+        lookup = lambda _: str(engine)
+        plan = prepare_compat(str(target), expected, "qemu-aarch64", lookup=lookup, sysroot=str(root))
+        payload = approval_payload(str(target), expected, plan)
+        with patch("apps.native.files_compat.execute", return_value=0) as run:
+            self.assertEqual(run_approved(payload, lookup=lookup), 0)
+            run.assert_called_once_with(plan)
+            run.reset_mock()
+            tampered = json.loads(payload)
+            tampered["plan"]["argv"][2] = "/"
+            with self.assertRaises(ValueError):
+                run_approved(json.dumps(tampered), lookup=lookup)
+            loader.write_bytes(elf(62))
+            with self.assertRaises(ValueError):
+                run_approved(payload, lookup=lookup)
+            run.assert_not_called()
+
     def test_bound_wine_without_path_and_approval_schema(self):
         import json
         from apps.compat.prefixes import PrefixManager

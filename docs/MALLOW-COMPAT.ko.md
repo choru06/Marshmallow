@@ -395,3 +395,5 @@ Winetricks의 고정 13개 verb를 지원한다: Visual C++ 2005/2008/2010/2012/
     python3 -B -m apps.compat catalog add "ARM app" qemu-aarch64 /absolute/path/program --sysroot /usr/aarch64-linux-gnu
 
 파일 관리자와 앱 센터에서 경로를 직접 지정할 수 있다. 설치/다운로드/변경은 하지 않는다. 검증은 ELF 구조·로더와 파일 identity 수준이며 전이 라이브러리/ABI 세부 변형/호스트 CPU 확장 명령어/그래픽/실제 앱 호환성을 입증하지 않는다. sysroot는 chroot, 컨테이너 또는 보안 샌드박스가 아니며 QEMU는 일부 경로를 호스트로 전달할 수 있다. 반드시 신뢰하는 파일과 게스트 라이브러리를 선택한다. 문서: https://www.qemu.org/docs/master/user/main.html , https://man7.org/linux/man-pages/man5/elf.5.html .
+
+QEMU 명령이 설치되지 않은 경우에도 `python3 -B -m apps.compat runtime check-sysroot FILE ROOT`로 게스트 로더를 먼저 확인할 수 있다. 반환된 status는 PT_INTERP/로더 메타데이터 상태이며 실행 확인이 아니다.

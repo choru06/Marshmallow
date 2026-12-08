@@ -46,7 +46,7 @@ def executable_elf(path):
                 return data
             ident = read(0, 16)
             if (ident[:4] != b'\x7fELF' or ident[4] not in (1, 2) or ident[5] not in (1, 2)
-                    or ident[6] != 1 or ident[8:11] in (b'AI\x01', b'AI\x02')):
+                    or ident[6] != 1 or ident[7] not in (0, 3) or ident[8:11] in (b'AI\x01', b'AI\x02')):
                 raise ValueError('invalid ident')
             wide, endian = ident[4] == 2, 'little' if ident[5] == 1 else 'big'
             order = '<' if endian == 'little' else '>'
@@ -138,8 +138,8 @@ def sysroot_identities(path, value):
                 or info.st_mode & 0o022 or not os.access(root, os.R_OK | os.X_OK)):
             raise ValueError('invalid sysroot')
         root_fp = optional_fingerprint(root, directory=True)
-        if root_fp is None:
-            raise ValueError('missing sysroot')
+        if root_fp != (str(root), info.st_dev, info.st_ino, info.st_uid, info.st_mode):
+            raise ValueError('changed sysroot')
         details = executable_elf(path)
         identities = [(str(path), False, details['identity']), (str(root), True, root_fp)]
         if details['interpreter']:
@@ -157,3 +157,15 @@ def sysroot_identities(path, value):
         return str(root), tuple(identities)
     except (OSError, ValueError, RuntimeError) as exc:
         raise CompatError('게스트 sysroot 또는 일치하는 ELF 로더를 확인하지 못했습니다.') from exc
+
+
+def sysroot_report(target, root):
+    """Read-only loader preflight, independent of QEMU command availability."""
+    from .core import checked_file
+    path = checked_file(target, None)
+    resolved, captured = sysroot_identities(path, root)
+    return {'target': str(path), 'sysroot': resolved,
+            'loader': captured[2][0] if len(captured) == 3 else None,
+            'status': 'loader-reviewed' if len(captured) == 3 else 'no-pt-interp',
+            'verification': 'loader-metadata-only',
+            'warning': 'PT_INTERP와 파일 identity만 확인했습니다. 게스트 라이브러리 및 실제 실행 호환성은 미검증입니다.'}

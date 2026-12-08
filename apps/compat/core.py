@@ -338,14 +338,14 @@ def route_guidance(path, evidence, candidates):
             "riscv64": {("riscv", 64, "little")},
             "loongarch64": {("loongarch", 64, "little")},
         }
+        if "native-elf" in by_engine:
+            row = by_engine["native-elf"]
+            return suggest("native-elf", "cpu-header-hint", "native-loader-reviewed" if row.get("native_ready") else "native-loader-review",
+                           "호스트와 일치하는 ELF입니다. 실행 권한·로더를 확인하세요. 라이브러리와 실제 호환성은 미검증입니다.")
         if host not in native:
             return no_suggestion("host-unknown", "호스트 CPU 조건을 판단할 수 없습니다. 엔진을 직접 확인하세요.")
         guest = (evidence["architecture"], evidence["elf_class"], evidence["elf_byte_order"])
         if guest in native[host]:
-            if "native-elf" in by_engine:
-                row = by_engine["native-elf"]
-                return suggest("native-elf", "cpu-header-hint", "native-loader-reviewed" if row.get("native_ready") else "native-loader-review",
-                               "호스트와 일치하는 ELF입니다. 실행 권한·로더를 확인하세요. 라이브러리와 실제 호환성은 미검증입니다.")
             return no_suggestion("native-family", "같거나 호환 가능한 CPU 계열입니다. 먼저 Linux 기본 실행 조건을 확인하세요.")
         qemu = next((row for row in candidates if row["engine"] in QEMU_ELF), None)
         # QEMU has an exact machine/class/order match. Prefer it as a

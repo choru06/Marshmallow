@@ -76,6 +76,7 @@ jobs:
         run: |
           set -o pipefail
           python3 -B -m apps.compat run native-elf "$ELF_FIXTURE_DIR/native-app" | grep -Fx mallow-elf-ok
+          python3 -B -m apps.compat runtime check-sysroot "$ELF_FIXTURE_DIR/arm-app" /usr/aarch64-linux-gnu
           python3 -B -m apps.compat run qemu-aarch64 "$ELF_FIXTURE_DIR/arm-app" --sysroot /usr/aarch64-linux-gnu | grep -Fx mallow-elf-ok
           XDG_DATA_HOME="$ELF_FIXTURE_DIR/data" python3 -B -m apps.compat catalog add ARM qemu-aarch64 "$ELF_FIXTURE_DIR/arm-app" --sysroot /usr/aarch64-linux-gnu > "$ELF_FIXTURE_DIR/registration.json"
           app_id=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["id"])' "$ELF_FIXTURE_DIR/registration.json")

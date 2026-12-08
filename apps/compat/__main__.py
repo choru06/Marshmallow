@@ -51,12 +51,15 @@ def main(argv=None):
     setup_options.add_argument("--version", dest="runtime_version", choices=RUNTIMES)
     setup_options.add_argument("--install-plan", nargs="+", choices=RUNTIMES)
     setup_options.add_argument("--target", help="read-only preparation for a selected file")
-    runtime = sub.add_parser("runtime", help="reviewed system package transactions")
+    runtime = sub.add_parser("runtime", help="reviewed package transactions and guest loader diagnostics")
     runtime_sub = runtime.add_subparsers(dest="runtime_action", required=True)
     runtime_sub.add_parser("plan", help="preview and digest a batch install").add_argument(
         "engines", nargs="+", choices=RUNTIMES)
     runtime_sub.add_parser("package-version", help="query installed package metadata").add_argument(
         "engine", choices=RUNTIMES)
+    sysroot_check = runtime_sub.add_parser("check-sysroot", help="read-only guest ELF loader preflight")
+    sysroot_check.add_argument("target")
+    sysroot_check.add_argument("sysroot")
     apply = runtime_sub.add_parser("apply", help="apply a matching plan in an interactive user terminal")
     apply.add_argument("engines", nargs="+", choices=RUNTIMES)
     apply.add_argument("--digest", required=True)
@@ -177,9 +180,13 @@ def main(argv=None):
             if args.runtime_action == "apply":
                 code = apply_install(args.engines, args.digest)
                 return code if code >= 0 else 128 - code
-            report = setup_report()
-            result = (build_install_plan(report, args.engines) if args.runtime_action == "plan"
-                      else package_version(report, args.engine))
+            if args.runtime_action == "check-sysroot":
+                from .elf_launch import sysroot_report
+                result = sysroot_report(args.target, args.sysroot)
+            else:
+                report = setup_report()
+                result = (build_install_plan(report, args.engines) if args.runtime_action == "plan"
+                          else package_version(report, args.engine))
             print(json.dumps(result, ensure_ascii=False, indent=2))
             return 0
         if args.action == "vm":
