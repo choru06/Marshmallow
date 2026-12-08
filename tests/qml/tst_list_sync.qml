@@ -53,6 +53,25 @@ TestCase {
         compare(removals.count, 1);
     }
 
+    function test_contiguous_insertion_notifications() {
+        const original = Array.from({length: 40}, (_, i) => String(i));
+        ListSync.syncKeyed(rows, "entryKey", original);
+        compare(keys(), original);
+        compare(inserts.count, 1);
+        ListSync.syncKeyed(rows, "entryKey", ["10", "11", "30"]);
+        compare(keys(), ["10", "11", "30"]);
+        inserts.clear();
+        removals.clear();
+        moves.clear();
+        ListSync.syncKeyed(rows, "entryKey", original);
+        compare(keys(), original);
+        compare(inserts.count, 3);
+        compare(removals.count, 0);
+        compare(moves.count, 0);
+        ListSync.syncKeyed(rows, "entryKey", original);
+        compare(inserts.count, 3);
+    }
+
     function test_mixed_changes_and_roles() {
         ListSync.syncKeyed(rows, "entryKey", ["a", "b", "c", "d"],
             {a: {label: "A"}, b: {label: "B"}, c: {label: "C"}, d: {label: "D"}});
