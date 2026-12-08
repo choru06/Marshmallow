@@ -76,6 +76,18 @@ class MusicQmlTests(unittest.TestCase):
                 click('musicSavePlaylist')
                 self.assertEqual(host.musicPlaylists[0]['name'], '작업 음악')
                 click('musicClosePlaylist')
+                click('musicOpenPlaylists')
+                click('musicRemovePlaylist')
+                old = host.musicPlaylists[0]
+                self.assertTrue(host.updateMusicPlaylist(old['id'], old['name'], old['trackIds'],
+                                                         '변경된 목록', [], False)['ok'])
+                click('musicRemovePlaylist')
+                self.assertEqual(host.musicPlaylists[0]['name'], '변경된 목록')
+                click('musicRemovePlaylist')
+                click('musicRemovePlaylist')
+                self.assertEqual(host.musicPlaylists, [])
+                self.assertTrue(all(path.exists() for path in paths))
+                click('musicClosePlaylist')
                 window.resize(320, 700)
                 QTest.qWait(100)
                 self.assertEqual(item('musicTrackList').property('count'), 2)

@@ -115,7 +115,10 @@ class MusicHost(AppHost):
             self.refreshMusic()
             self._message(f'{len(rows)}개 추가 또는 갱신 · {skipped}개 건너뜀')
         except ValueError as error:
-            self._message('폴더는 최대 256곡, 5000개 항목까지 가져올 수 있습니다.' if str(error) == 'folder-limit' else '라이브러리 한도 또는 파일 형식을 확인하세요.')
+            messages = {'folder-limit': '폴더는 최대 256곡, 5000개 항목까지 가져올 수 있습니다.',
+                        'changed-file': '가져오는 동안 파일이 변경되었습니다. 다시 선택하세요.',
+                        'changed-folder': '가져오는 동안 폴더가 변경되었습니다. 다시 선택하세요.'}
+            self._message(messages.get(str(error), '라이브러리 한도 또는 파일 형식을 확인하세요.'))
         except Exception:
             # A parser failure or a failed transaction cannot silently appear successful.
             self._message('음악을 가져오지 못했습니다. 라이브러리 한도(1000곡)와 파일을 확인하세요.')
@@ -181,14 +184,15 @@ class MusicHost(AppHost):
         self.refreshMusic()
         return {'ok': True}
 
-    @Slot(str, result='QVariantMap')
-    def removeMusicPlaylist(self, playlist_id):
+    @Slot(str, str, 'QVariantList', result='QVariantMap')
+    def removeMusicPlaylist(self, playlist_id, expected_name, expected_ids):
         if self._store is None or self.musicBusy:
             return {'ok': False, 'error': '라이브러리를 사용할 수 없습니다.'}
         try:
-            self._store.remove_playlist(playlist_id)
-        except (OSError, ValueError, sqlite3.Error):
-            return {'ok': False, 'error': '재생 목록을 제거하지 못했습니다.'}
+            self._store.remove_playlist(playlist_id, expected_name, list(expected_ids))
+        except (OSError, ValueError, sqlite3.Error) as error:
+            self.refreshMusic()
+            return {'ok': False, 'error': '목록이 변경되었습니다. 다시 확인하세요.' if str(error) == 'conflict' else '재생 목록을 제거하지 못했습니다.'}
         self.refreshMusic()
         return {'ok': True}
 

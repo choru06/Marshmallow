@@ -94,7 +94,8 @@ class MusicTests(unittest.TestCase):
         self.assertEqual(row['trackIds'], ids)
         self.library.remove(ids[0])
         self.assertEqual(other.playlists()[0]['trackIds'], ids[1:])
-        other.remove_playlist(row['id'])
+        current = other.playlists()[0]
+        other.remove_playlist(current['id'], current['name'], current['trackIds'])
         self.assertEqual(self.library.playlists(), [])
         self.assertTrue(a.exists() and b.exists())
 

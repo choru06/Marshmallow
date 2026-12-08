@@ -42,7 +42,15 @@ def data_path():
 def fingerprint(info):
     if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= MAX_FILE:
         raise ValueError('file-type')
-    return ':'.join(str(v) for v in (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns))
+    return ':'.join(str(v) for v in (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns))
+
+
+def _validate_observation(row):
+    path = Path(row['path'])
+    if not path.is_absolute() or path.suffix.lower() not in SUFFIXES:
+        raise ValueError('file-type')
+    if fingerprint(path.lstat()) != row['identity']:
+        raise ValueError('changed-file')
 
 
 def safe_text(value):
@@ -74,34 +82,41 @@ def inspect_track(value):
     if not path.is_absolute() or path.suffix.lower() not in SUFFIXES:
         raise ValueError('file-type')
     before = fingerprint(path.lstat())
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
-    with os.fdopen(fd, 'rb') as stream:
-        if fingerprint(os.fstat(stream.fileno())) != before:
+    pinned = os.open(path, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        if fingerprint(os.fstat(pinned)) != before:
             raise ValueError('changed-file')
-        media = mutagen.File(stream)
-        if media is None or not hasattr(media.info, 'length'):
-            raise ValueError('file-type')
-        length = media.info.length
-        if not math.isfinite(length) or not 0 < length <= 86400:
-            raise ValueError('file-type')
-        tags = media.tags or {}
-        def field(*keys):
-            return next((result for key in keys if (result := safe_text(tags.get(key)))), '')
-        art = b''
-        pictures = getattr(media, 'pictures', [])
-        if pictures:
-            art = pictures[0].data
-        elif hasattr(tags, 'getall'):
-            pictures = tags.getall('APIC')
+        fd = os.open(f'/proc/self/fd/{pinned}', os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+        with os.fdopen(fd, 'rb') as stream:
+            if fingerprint(os.fstat(stream.fileno())) != before:
+                raise ValueError('changed-file')
+            media = mutagen.File(stream)
+            if media is None or not hasattr(media.info, 'length'):
+                raise ValueError('file-type')
+            length = media.info.length
+            if not math.isfinite(length) or not 0 < length <= 86400:
+                raise ValueError('file-type')
+            tags = media.tags or {}
+            def field(*keys):
+                return next((result for key in keys if (result := safe_text(tags.get(key)))), '')
+            art = b''
+            pictures = getattr(media, 'pictures', [])
             if pictures:
                 art = pictures[0].data
-        elif tags.get('covr'):
-            art = tags['covr'][0]
-        row = {'path': str(path), 'identity': before, 'title': field('TIT2', 'title', '\xa9nam') or safe_text(path.stem) or '—',
-               'artist': field('TPE1', 'artist', '\xa9ART'), 'album': field('TALB', 'album', '\xa9alb'),
-               'duration': round(length * 1000), 'art': thumbnail(art)}
-        if fingerprint(os.fstat(stream.fileno())) != before:
-            raise ValueError('changed-file')
+            elif hasattr(tags, 'getall'):
+                pictures = tags.getall('APIC')
+                if pictures:
+                    art = pictures[0].data
+            elif tags.get('covr'):
+                art = tags['covr'][0]
+            row = {'path': str(path), 'identity': before, 'title': field('TIT2', 'title', '\xa9nam') or safe_text(path.stem) or '—',
+                   'artist': field('TPE1', 'artist', '\xa9ART'), 'album': field('TALB', 'album', '\xa9alb'),
+                   'duration': round(length * 1000), 'art': thumbnail(art)}
+            if (fingerprint(os.fstat(stream.fileno())) != before
+                    or fingerprint(path.lstat()) != before):
+                raise ValueError('changed-file')
+    finally:
+        os.close(pinned)
     return row
 
 
@@ -121,18 +136,33 @@ def inspect_folder(value):
     folder = Path(value)
     if not folder.is_absolute() or not stat.S_ISDIR(folder.lstat().st_mode):
         raise ValueError('folder-type')
-    paths = []
-    with os.scandir(folder) as entries:
-        for index, entry in enumerate(entries):
-            if index >= MAX_FOLDER_ENTRIES:
-                raise ValueError('folder-limit')
-            if Path(entry.name).suffix.lower() in SUFFIXES and entry.is_file(follow_symlinks=False):
-                paths.append(folder / entry.name)
-                if len(paths) > MAX_FOLDER_TRACKS:
+    def stamp(info):
+        return (info.st_dev, info.st_ino, info.st_mode, info.st_mtime_ns, info.st_ctime_ns)
+
+    before = stamp(folder.lstat())
+    fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        if stamp(os.fstat(fd)) != before:
+            raise ValueError('changed-folder')
+        paths = []
+        pinned = Path(f'/proc/self/fd/{fd}')
+        with os.scandir(fd) as entries:
+            for index, entry in enumerate(entries):
+                if index >= MAX_FOLDER_ENTRIES:
                     raise ValueError('folder-limit')
-    if not paths:
-        return [], 0
-    return inspect_batch(sorted(paths, key=lambda p: (p.name.casefold(), p.name)), MAX_FOLDER_TRACKS)
+                if Path(entry.name).suffix.lower() in SUFFIXES and entry.is_file(follow_symlinks=False):
+                    paths.append(pinned / entry.name)
+                    if len(paths) > MAX_FOLDER_TRACKS:
+                        raise ValueError('folder-limit')
+        rows, skipped = inspect_batch(sorted(paths, key=lambda p: (p.name.casefold(), p.name)), MAX_FOLDER_TRACKS) if paths else ([], 0)
+        if stamp(os.fstat(fd)) != before or stamp(folder.lstat()) != before:
+            raise ValueError('changed-folder')
+        for row in rows:
+            row['path'] = str(folder / Path(row['path']).name)
+            _validate_observation(row)
+        return rows, skipped
+    finally:
+        os.close(fd)
 
 
 class MusicLibrary:
@@ -182,6 +212,7 @@ class MusicLibrary:
         with self.transaction():
             count = self.db.execute('SELECT count(*) FROM tracks').fetchone()[0]
             for row in rows:
+                _validate_observation(row)
                 old = self.db.execute('SELECT id FROM tracks WHERE path=?', (row['path'],)).fetchone()
                 if old is None:
                     if count >= MAX_TRACKS:
@@ -189,6 +220,10 @@ class MusicLibrary:
                     count += 1
                 self.db.execute('INSERT INTO tracks VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(path) DO UPDATE SET identity=excluded.identity,title=excluded.title,artist=excluded.artist,album=excluded.album,duration=excluded.duration,art=excluded.art',
                                 (old['id'] if old else uuid.uuid4().hex, *(row[k] for k in ('path', 'identity', 'title', 'artist', 'album', 'duration', 'art'))))
+
+            # Recheck all observations before committing the batch.
+            for row in rows:
+                _validate_observation(row)
 
     def rows(self):
         rows = [dict(row) for row in self.db.execute('SELECT id,path,title,artist,album,duration,length(art)>0 AS hasArt FROM tracks LIMIT ?', (MAX_TRACKS + 1,))]
@@ -201,7 +236,10 @@ class MusicLibrary:
         if row is None:
             raise ValueError('missing-track')
         path = Path(row['path'])
-        if fingerprint(path.lstat()) != row['identity']:
+        observed = fingerprint(path.lstat())
+        # Older databases stored four fields. Preserve playback compatibility
+        # without silently upgrading metadata; reimport establishes ctime.
+        if row['identity'] not in (observed, observed.rsplit(':', 1)[0]):
             raise ValueError('changed-file')
         return str(path), row['art']
 
@@ -270,7 +308,9 @@ class MusicLibrary:
                     raise ValueError('missing-track')
                 self.db.execute('UPDATE playlists SET name=?,trackIds=? WHERE id=?', (name, json.dumps(ids), playlist_id))
 
-    def remove_playlist(self, playlist_id):
+    def remove_playlist(self, playlist_id, expected_name, expected_ids):
         with self.transaction():
-            if self.db.execute('DELETE FROM playlists WHERE id=?', (playlist_id,)).rowcount != 1:
-                raise ValueError('missing-playlist')
+            current = next((row for row in self.playlists() if row['id'] == playlist_id), None)
+            if current is None or current['name'] != expected_name or current['trackIds'] != expected_ids:
+                raise ValueError('conflict')
+            self.db.execute('DELETE FROM playlists WHERE id=?', (playlist_id,))

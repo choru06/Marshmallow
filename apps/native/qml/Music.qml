@@ -171,12 +171,13 @@ MallowWindow {
         closePolicy: Popup.CloseOnEscape
         padding: 10
         property string message: ""
-        property string deleteId: ""
+        property var deleteSnapshot: null
+        readonly property string deleteId: deleteSnapshot ? deleteSnapshot.id : ""
         property var editSnapshot: null
         title: qsTr("재생 목록")
         onOpened: {
             message = ""
-            deleteId = ""
+            deleteSnapshot = null
             editSnapshot = null
             playlistName.clear()
             playlistSelector.currentIndex = root.playlists.length ? 0 : -1
@@ -203,7 +204,7 @@ MallowWindow {
                 textRole: "name"
                 valueRole: "id"
                 Accessible.name: qsTr("저장된 재생 목록")
-                onActivated: { playlistDialog.deleteId = ""; playlistDialog.editSnapshot = null; playlistName.clear() }
+                onActivated: { playlistDialog.deleteSnapshot = null; playlistDialog.editSnapshot = null; playlistDialog.message = ""; playlistName.clear() }
             }
             MallowLabel {
                 theme: root.theme
@@ -232,22 +233,33 @@ MallowWindow {
                 }
                 MallowButton {
                     theme: root.theme
-                    text: playlistDialog.deleteId ? qsTr("제거 확인") : qsTr("제거…")
+                    objectName: "musicRemovePlaylist"
+                    text: playlistDialog.deleteSnapshot ? qsTr("제거 확인") : qsTr("제거…")
                     Layout.fillWidth: true
-                    enabled: playlistSelector.currentIndex >= 0 && !root.host.musicBusy
+                    enabled: (playlistDialog.deleteSnapshot !== null || playlistSelector.currentIndex >= 0)
+                        && !root.host.musicBusy && !playlistName.inputMethodComposing
                     onClicked: {
-                        const row = root.playlists[playlistSelector.currentIndex]
-                        if (!row) return
-                        if (playlistDialog.deleteId !== row.id) {
-                            playlistDialog.deleteId = row.id
-                            playlistDialog.message = qsTr("재생 목록만 제거합니다. 원본 음악은 유지됩니다.")
+                        if (!playlistDialog.deleteSnapshot) {
+                            const row = root.playlists[playlistSelector.currentIndex]
+                            if (!row) return
+                            playlistDialog.deleteSnapshot = {id:row.id, name:row.name, trackIds:row.trackIds.slice()}
+                            playlistDialog.editSnapshot = null
+                            playlistDialog.message = qsTr("‘%1’ (%2곡) 목록만 제거합니다. 원본 음악은 유지됩니다.").arg(row.name).arg(row.trackIds.length)
                             return
                         }
-                        const result = root.host.removeMusicPlaylist(row.id)
-                        playlistDialog.deleteId = ""
+                        const old = playlistDialog.deleteSnapshot
+                        playlistDialog.deleteSnapshot = null
+                        const result = root.host.removeMusicPlaylist(old.id, old.name, old.trackIds)
                         playlistDialog.message = result.ok ? qsTr("재생 목록을 제거했습니다.") : result.error
                     }
                 }
+            }
+            MallowButton {
+                theme: root.theme
+                visible: playlistDialog.deleteSnapshot !== null
+                Layout.fillWidth: true
+                text: qsTr("제거 취소")
+                onClicked: { playlistDialog.deleteSnapshot = null; playlistDialog.message = "" }
             }
             MallowField {
                 id: playlistName
