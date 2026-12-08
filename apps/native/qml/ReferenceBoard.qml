@@ -94,7 +94,7 @@ MallowWindow {
         }
     }
     Shortcut {
-        sequence: StandardKey.Open
+        sequences: [StandardKey.Open]
         enabled: root.editable && !!root.host.activeBoard && !importDialog.visible && !createDialog.visible && !removeDialog.visible && !renameDialog.visible && !layoutDialog.visible
         onActivated: { importDialog.board = root.host.activeBoard; importDialog.open() }
     }
@@ -104,18 +104,18 @@ MallowWindow {
         onActivated: root.host.refreshBoard()
     }
     Shortcut {
-        sequence: StandardKey.Find
+        sequences: [StandardKey.Find]
         enabled: root.editable
         onActivated: searchField.forceActiveFocus()
     }
     Shortcut {
-        sequence: StandardKey.Undo
+        sequences: [StandardKey.Undo]
         enabled: root.editable && root.host.canUndoLayout && !searchField.activeFocus && !groupField.activeFocus
                  && !layoutDialog.visible && !renameDialog.visible && !createDialog.visible && !removeDialog.visible
         onActivated: root.host.undoLayout()
     }
     Shortcut {
-        sequence: StandardKey.Redo
+        sequences: [StandardKey.Redo]
         enabled: root.editable && root.host.canRedoLayout && !searchField.activeFocus && !groupField.activeFocus
                  && !layoutDialog.visible && !renameDialog.visible && !createDialog.visible && !removeDialog.visible
         onActivated: root.host.redoLayout()
