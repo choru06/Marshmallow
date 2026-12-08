@@ -546,6 +546,39 @@ class QmlTests(unittest.TestCase):
             self.assertEqual(self.item("readerRows").property("count"), 1)
             self.assertFalse(self.warnings, self.warnings)
 
+    def test_reader_focus_entry_and_subscription_removal_recover_list(self):
+        from apps.native.reader_core import ReaderStore
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "private/feeds.sqlite3"
+            store = ReaderStore(path)
+            try:
+                store.merge("https://example.org/one", "One", [
+                    dict(key="a", title="First", link="", body="Body", published="")])
+                store.merge("https://example.org/two", "Two", [
+                    dict(key="b", title="Second", link="", body="Body", published="")])
+            finally:
+                store.close()
+            self.load("reader", reader_path=path)
+            self.window.resize(1060, 760)
+            QTest.qWait(100)
+            self.assertEqual(self.window.property("selectedId"), "")
+            self.click("readerFocusReading")
+            self.assertTrue(self.window.property("focusReading"))
+            self.assertTrue(self.window.property("selectedId"))
+            self.click("readerFocusReading")
+            self.window.setProperty("feed", self.host.readerFeeds[0]["id"])
+            self.window.refresh()
+            QTest.qWait(50)
+            self.click("readerFocusReading")
+            self.click("readerRemoveFeed")
+            self.click("confirmButton")
+            self.assertEqual(self.window.property("feed"), "")
+            self.assertEqual(self.window.property("selectedId"), "")
+            self.assertFalse(self.window.property("focusReading"))
+            self.assertEqual(self.window.property("pageOffset"), 0)
+            self.assertEqual(self.item("readerRows").property("count"), 1)
+            self.assertFalse(self.warnings, self.warnings)
+
     def test_reader_page_navigation_and_cross_page_reading(self):
         from apps.native.reader_core import ReaderStore
         with tempfile.TemporaryDirectory() as tmp:
