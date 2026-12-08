@@ -17,7 +17,8 @@ def _plan(root, expected, destination_id, cancel):
     rows, seen = [], set()
 
     def visit(fd, relative, identity, depth):
-        check_cancel(cancel)
+        if cancel is not None:
+            check_cancel(cancel)
         if depth > MAX_DEPTH or len(rows) >= MAX_ENTRIES:
             raise ValueError('folder copy limit exceeded')
         info = os.fstat(fd)
@@ -29,7 +30,8 @@ def _plan(root, expected, destination_id, cancel):
         rows.append((relative, True, identity))
         with os.scandir(fd) as entries:
             for item in entries:
-                check_cancel(cancel)
+                if cancel is not None:
+                    check_cancel(cancel)
                 if len(rows) >= MAX_ENTRIES:
                     raise ValueError('folder copy limit exceeded')
                 item.name.encode('utf-8')
@@ -214,5 +216,12 @@ def copy_folder(source, expected, destination, destination_id, cancel, progress=
         if (receipt is None or receipt[:-1] != staged[0][2][:-1]
                 or entry_identity(os.fstat(staged_root)) != receipt):
             raise ValueError('published folder changed')
+        # A descendant content edit does not change the root directory stamp.
+        # Check the entire bounded manifest again after the final sync, not
+        # just its root. Publication has committed: a late cancellation must
+        # not report an already published folder as cancelled.
+        expected_published = ((staged[0][0], True, receipt),) + staged[1:]
+        if _plan(staged_root, receipt, destination_id, None) != expected_published:
+            raise ValueError('published folder contents changed')
         verify_published_entry(dest, destination, destination_id, name, receipt)
         return durable and clean

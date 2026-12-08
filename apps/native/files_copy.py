@@ -183,7 +183,10 @@ def copy_file(source, expected, destination, destination_id, cancel, progress=No
                     or file_identity(os.stat('data', dir_fd=stage, follow_symlinks=False)) != written):
                 raise ValueError('staging entry changed')
             # Publish the complete inode only if the destination name is free.
-            os.link('data', name, src_dir_fd=stage, dst_dir_fd=dst, follow_symlinks=False)
+            # Link the pinned output, never resolve the staging name again.
+            # A name swap between validation and link must not publish a
+            # foreign inode. Linux linkat follows this procfd magic link.
+            os.link(f'/proc/self/fd/{out}', name, dst_dir_fd=dst, follow_symlinks=True)
             published = True
         finally:
             try:

@@ -137,3 +137,40 @@ class PublicationIdentityTests(unittest.TestCase):
             copy_file(str(self.file), file_identity(self.file.stat()), str(self.destination), self.dest_id, self.cancel)
         self.assertEqual(list(self.destination.iterdir()), [])
         self.assertEqual(self.file.read_bytes(), b'original')
+
+    def test_copy_publishes_pinned_inode_when_staging_name_swapped_at_link(self):
+        target = self.destination / self.file.name
+        retired = self.root / 'retired'
+        real_link = os.link
+        foreign = []
+
+        def replace(*args, **kwargs):
+            stage = next(self.destination.glob('.mallow-copy-*'))
+            (stage / 'data').rename(retired)
+            (stage / 'data').write_bytes(b'foreign')
+            foreign.append(stage / 'data')
+            return real_link(*args, **kwargs)
+
+        with patch('apps.native.files_copy.os.link', side_effect=replace):
+            self.assertFalse(copy_file(str(self.file), file_identity(self.file.stat()),
+                                       str(self.destination), self.dest_id, self.cancel))
+        self.assertEqual(target.read_bytes(), b'original')
+        self.assertEqual(foreign[0].read_bytes(), b'foreign')
+        self.assertEqual(retired.read_bytes(), b'original')
+        self.assertEqual(self.file.read_bytes(), b'original')
+
+    def test_folder_descendant_edit_during_sync_is_not_success(self):
+        sub = self.source / 'nested'
+        sub.mkdir()
+        (sub / 'texture').write_bytes(b'original')
+        target = self.destination / self.source.name / 'nested/texture'
+        with self.during_final_sync(lambda: target.write_bytes(b'foreign!')), self.assertRaises(ValueError):
+            copy_folder(str(self.source), entry_identity(self.source.stat()), str(self.destination), self.dest_id, self.cancel)
+        self.assertEqual(target.read_bytes(), b'foreign!')
+        self.assertEqual((sub / 'texture').read_bytes(), b'original')
+
+    def test_cancel_after_publication_does_not_relabel_success(self):
+        with self.during_final_sync(self.cancel.set):
+            self.assertTrue(copy_folder(str(self.source), entry_identity(self.source.stat()),
+                                        str(self.destination), self.dest_id, self.cancel))
+        self.assertEqual((self.destination / self.source.name / self.file.name).read_bytes(), b'original')
