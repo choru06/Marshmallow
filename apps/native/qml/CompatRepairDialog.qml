@@ -16,9 +16,14 @@ MallowConfirmDialog {
     title: qsTr("등록 복구 / 실행 경로 변경")
     confirmationVisible: false
     cancelText: qsTr("닫기")
-    onClosed: host.cancelRepair()
+    property string loadedId: ""
+    onClosed: {
+        loadedId = ""
+        host.cancelRepair()
+    }
     onInfoChanged: {
-        if (info.id && engineBox && targetField && prefixField && sysrootField) {
+        if (info.id && info.id !== loadedId && engineBox && targetField && prefixField && sysrootField) {
+            loadedId = info.id
             engineBox.currentIndex = host.engines.findIndex(row => row.id === info.current.engine)
             targetField.text = info.current.target || ""
             prefixField.text = info.current.prefix || ""
@@ -165,6 +170,7 @@ MallowConfirmDialog {
                 text: dialog.reviewing ? (dialog.review.recipe_action === "drop"
                     ? qsTr("다른 엔진으로 전환하면 Wine 전용 실행 설정은 제거됩니다. 기존 Wine 폴더와 앱 데이터는 보존됩니다.")
                     : qsTr("기존 실행 이력은 보존됩니다. 새 등록은 이전 실행 승인을 무효화합니다. 프로그램은 실행하지 않습니다.")) : ""
+                textFormat: Text.PlainText
                 wrapMode: Text.Wrap
             }
             MallowButton {

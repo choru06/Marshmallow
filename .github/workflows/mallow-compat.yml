@@ -84,3 +84,35 @@ jobs:
           XDG_DATA_HOME="$ELF_FIXTURE_DIR/data" python3 -B -m apps.compat catalog add ARM qemu-aarch64 "$ELF_FIXTURE_DIR/arm-app" --sysroot /usr/aarch64-linux-gnu > "$ELF_FIXTURE_DIR/registration.json"
           app_id=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["id"])' "$ELF_FIXTURE_DIR/registration.json")
           XDG_DATA_HOME="$ELF_FIXTURE_DIR/data" python3 -B -m apps.compat catalog run "$app_id" | grep -Fx mallow-elf-ok
+
+  real-registration-recovery:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Real Python app update, reviewed repair and native migration
+        run: |
+          set -o pipefail
+          temp=$(mktemp -d)
+          trap 'rm -rf -- "$temp"' EXIT
+          export XDG_DATA_HOME="$temp/data"
+          printf 'print("mallow-before")\n' > "$temp/tool.py"
+          python3 -B -m apps.compat catalog add Tool python "$temp/tool.py" > "$temp/registration.json"
+          app_id=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["id"])' "$temp/registration.json")
+          python3 -B -m apps.compat catalog run "$app_id" | grep -Fx mallow-before
+          printf 'print("mallow-after-update")\n' > "$temp/tool.py"
+          if python3 -B -m apps.compat catalog plan "$app_id"; then exit 1; fi
+          python3 -B -m apps.compat catalog audit > "$temp/audit.json"
+          python3 -c 'import json,sys; assert json.load(open(sys.argv[1]))["counts"]["needs-repair"] == 1' "$temp/audit.json"
+          python3 -B -m apps.compat catalog repair-plan "$app_id" python "$temp/tool.py" > "$temp/review.json"
+          digest=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["digest"])' "$temp/review.json")
+          python3 -B -m apps.compat catalog repair-apply "$app_id" python "$temp/tool.py" --digest "$digest"
+          python3 -B -m apps.compat catalog run "$app_id" | grep -Fx mallow-after-update
+          python3 -B -m apps.compat catalog repair-plan "$app_id" native-elf /usr/bin/true > "$temp/review.json"
+          digest=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["digest"])' "$temp/review.json")
+          python3 -B -m apps.compat catalog repair-apply "$app_id" native-elf /usr/bin/true --digest "$digest"
+          python3 -B -m apps.compat catalog run "$app_id"
+          python3 -B -m apps.compat catalog history "$app_id" > "$temp/history.json"
+          python3 -c 'import json,sys; rows=json.load(open(sys.argv[1]))["runs"]; assert len(rows)==3 and rows[0]["current_plan"] and not rows[1]["current_plan"] and not rows[2]["current_plan"]' "$temp/history.json"
