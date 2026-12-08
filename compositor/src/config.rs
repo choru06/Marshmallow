@@ -21,7 +21,7 @@ use smithay::input::keyboard::{
     Keysym, ModifiersState,
 };
 
-use crate::wm::{batch_layout::BatchLayout, focus::FocusDirection, geometry::{FloatingAnchor, SnapSide, SnapZone}, keyboard_geometry::{Nudge, SizePreset}, stack::WORKSPACE_COUNT};
+use crate::wm::{batch_layout::BatchLayout, focus::FocusDirection, geometry::{FloatingAnchor, SnapSide, SnapZone}, keyboard_geometry::{Nudge, SizePreset}, stack::{WorkspaceTarget, WORKSPACE_COUNT}};
 
 const MAX_ZONE_PROFILE_BYTES: usize = 8192;
 
@@ -62,6 +62,7 @@ pub enum Action {
     RestoreArrangedWindows,
     SwitchWorkspace(u8),
     MoveToWorkspace(u8),
+    NavigateWorkspace { target: WorkspaceTarget, follow: bool },
 }
 
 /// Modifier set of a keybinding. Only these four are matched; lock keys are ignored.
@@ -458,6 +459,14 @@ fn parse_binding(raw: &RawBinding, zones: &BTreeMap<String, SnapZone>) -> Result
         "focus-up" => Action::FocusDirection(FocusDirection::Up),
         "focus-down" => Action::FocusDirection(FocusDirection::Down),
         "toggle-desktop" => Action::ToggleDesktop,
+        "workspace-previous" => Action::NavigateWorkspace { target: WorkspaceTarget::Previous, follow: false },
+        "workspace-next" => Action::NavigateWorkspace { target: WorkspaceTarget::Next, follow: false },
+        "workspace-last" => Action::NavigateWorkspace { target: WorkspaceTarget::Last, follow: false },
+        "workspace-previous-occupied" => Action::NavigateWorkspace { target: WorkspaceTarget::PreviousOccupied, follow: false },
+        "workspace-next-occupied" => Action::NavigateWorkspace { target: WorkspaceTarget::NextOccupied, follow: false },
+        "workspace-next-empty" => Action::NavigateWorkspace { target: WorkspaceTarget::NextEmpty, follow: false },
+        "move-follow-previous" => Action::NavigateWorkspace { target: WorkspaceTarget::Previous, follow: true },
+        "move-follow-next" => Action::NavigateWorkspace { target: WorkspaceTarget::Next, follow: true },
         "toggle-overview" => Action::ToggleOverview,
         "snap-left" => Action::Snap(SnapSide::Left),
         "snap-right" => Action::Snap(SnapSide::Right),
@@ -512,6 +521,8 @@ fn parse_binding(raw: &RawBinding, zones: &BTreeMap<String, SnapZone>) -> Result
                 Action::SwitchWorkspace(number)
             } else if let Some(number) = other.strip_prefix("move-to-workspace-").and_then(target) {
                 Action::MoveToWorkspace(number)
+            } else if let Some(number) = other.strip_prefix("move-follow-workspace-").and_then(target) {
+                Action::NavigateWorkspace { target: WorkspaceTarget::Number(number), follow: true }
             } else {
                 return Err(error(&format!("unknown action {other:?}")));
             }
@@ -597,6 +608,14 @@ fn default_bindings() -> Vec<Binding> {
         ("Super+Alt+K", Action::FocusDirection(FocusDirection::Up)),
         ("Super+Alt+L", Action::FocusDirection(FocusDirection::Right)),
         ("Super+D", Action::ToggleDesktop),
+        ("Super+Page_Up", Action::NavigateWorkspace { target: WorkspaceTarget::Previous, follow: false }),
+        ("Super+Page_Down", Action::NavigateWorkspace { target: WorkspaceTarget::Next, follow: false }),
+        ("Super+grave", Action::NavigateWorkspace { target: WorkspaceTarget::Last, follow: false }),
+        ("Super+Alt+Page_Up", Action::NavigateWorkspace { target: WorkspaceTarget::PreviousOccupied, follow: false }),
+        ("Super+Alt+Page_Down", Action::NavigateWorkspace { target: WorkspaceTarget::NextOccupied, follow: false }),
+        ("Super+Alt+N", Action::NavigateWorkspace { target: WorkspaceTarget::NextEmpty, follow: false }),
+        ("Super+Shift+Page_Up", Action::NavigateWorkspace { target: WorkspaceTarget::Previous, follow: true }),
+        ("Super+Shift+Page_Down", Action::NavigateWorkspace { target: WorkspaceTarget::Next, follow: true }),
         ("Super+Tab", Action::ToggleOverview),
         ("Super+Left", Action::Snap(SnapSide::Left)),
         ("Super+Right", Action::Snap(SnapSide::Right)),
@@ -643,6 +662,7 @@ fn default_bindings() -> Vec<Binding> {
         for (keys, action) in [
             (format!("Super+{number}"), Action::SwitchWorkspace(number)),
             (format!("Super+Shift+{number}"), Action::MoveToWorkspace(number)),
+            (format!("Super+Ctrl+Shift+{number}"), Action::NavigateWorkspace { target: WorkspaceTarget::Number(number), follow: true }),
         ] {
             if let Ok(combo) = parse_combo(&keys) {
                 bindings.push(Binding { combo, action });
@@ -1053,6 +1073,34 @@ mod tests {
             let custom = parse(&format!("default_bindings = false\n[[binding]]\nkeys = \"Alt+F1\"\naction = \"{action}\"")).unwrap();
             assert_eq!(action_for(&custom, "Alt+F1"), Some(Action::Snap(side)));
             assert_eq!(action_for(&custom, "Super+Shift+Left"), None);
+        }
+    }
+
+    #[test]
+    fn workspace_navigation_bindings_are_configurable_and_distinct() {
+        for (key, name, action) in [
+            ("Super+Page_Up", "workspace-previous", Action::NavigateWorkspace { target: WorkspaceTarget::Previous, follow: false }),
+            ("Super+Page_Down", "workspace-next", Action::NavigateWorkspace { target: WorkspaceTarget::Next, follow: false }),
+            ("Super+grave", "workspace-last", Action::NavigateWorkspace { target: WorkspaceTarget::Last, follow: false }),
+            ("Super+Alt+Page_Up", "workspace-previous-occupied", Action::NavigateWorkspace { target: WorkspaceTarget::PreviousOccupied, follow: false }),
+            ("Super+Alt+Page_Down", "workspace-next-occupied", Action::NavigateWorkspace { target: WorkspaceTarget::NextOccupied, follow: false }),
+            ("Super+Alt+N", "workspace-next-empty", Action::NavigateWorkspace { target: WorkspaceTarget::NextEmpty, follow: false }),
+            ("Super+Shift+Page_Up", "move-follow-previous", Action::NavigateWorkspace { target: WorkspaceTarget::Previous, follow: true }),
+            ("Super+Shift+Page_Down", "move-follow-next", Action::NavigateWorkspace { target: WorkspaceTarget::Next, follow: true }),
+        ] {
+            assert_eq!(action_for(&Config::default(), key), Some(action.clone()));
+            let custom = parse(&format!("default_bindings = false\n[[binding]]\nkeys = \"Alt+F1\"\naction = \"{name}\"")).unwrap();
+            assert_eq!(action_for(&custom, "Alt+F1"), Some(action));
+            assert_eq!(action_for(&custom, key), None);
+        }
+        for number in 1..=WORKSPACE_COUNT {
+            let action = Action::NavigateWorkspace { target: WorkspaceTarget::Number(number), follow: true };
+            assert_eq!(action_for(&Config::default(), &format!("Super+Ctrl+Shift+{number}")), Some(action.clone()));
+            let custom = parse(&format!("[[binding]]\nkeys = \"Alt+F1\"\naction = \"move-follow-workspace-{number}\"")).unwrap();
+            assert_eq!(action_for(&custom, "Alt+F1"), Some(action));
+        }
+        for invalid in ["0", "10", "01", "-1"] {
+            assert!(parse(&format!("[[binding]]\nkeys = \"Alt+F1\"\naction = \"move-follow-workspace-{invalid}\"")).is_err());
         }
     }
 

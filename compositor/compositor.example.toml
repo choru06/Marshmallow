@@ -29,6 +29,11 @@ autostart = [
 # Super+Alt+Up/Down snap to the top/bottom half, on any output.
 # Super+Shift+Left/Right snap to the top corners; Super+Ctrl+Left/Right bottom corners.
 # Super+1..9 switch workspace; Super+Shift+1..9 move focused window without following.
+# Super+Page_Up/Page_Down: previous/next numbered workspace (wrap).
+# Super+Alt+Page_Up/Page_Down: previous/next occupied workspace.
+# Super+grave: return to the last visited workspace; Super+Alt+N: next empty workspace.
+# Super+Shift+Page_Up/Page_Down: move focused window and follow to previous/next.
+# Super+Ctrl+Shift+1..9: move focused window and follow to a numbered workspace.
 # Super+Shift+R reloads this file without restarting the compositor or autostart.
 # Invalid, missing or oversized reloads keep the current settings. Application
 # waits until the session is unlocked and held keys/grabs are released.
