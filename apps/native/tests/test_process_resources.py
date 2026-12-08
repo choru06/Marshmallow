@@ -313,3 +313,16 @@ class ColdGpuSamplerTests(unittest.TestCase):
         self.assertEqual(self.gpu_threads, [self.owner, self.owner])
         self.assertEqual(self.scans.call_count, 3)
         self.sleep.assert_called_once_with(.35)
+
+
+class ResourceDetailTests(unittest.TestCase):
+    def test_per_core_and_swap(self):
+        from apps.native.process_resources import cpu_core_usage, parse_swap, parse_load
+        before = {'cpu0':(10,0,0,90,0,0,0,0), 'cpu1':(10,0,0,90,0,0,0,0)}
+        after = {'cpu0':(20,0,0,100,0,0,0,0), 'cpu1':(9,0,0,100,0,0,0,0), 'cpu2':(1,0,0,1,0,0,0,0)}
+        self.assertEqual([r['percent'] for r in cpu_core_usage(before, after)], [50.0, None, None])
+        self.assertEqual(parse_swap('SwapTotal: 100 kB\nSwapFree: 25 kB')['percent'], 75.0)
+        self.assertIsNone(parse_swap('SwapTotal: 0 kB\nSwapFree: 0 kB')['percent'])
+        self.assertIsNone(parse_swap('SwapTotal: 10 kB\nSwapFree: 20 kB'))
+        self.assertEqual(parse_load('1.23 0.50 0.01 1/50 123'), [1.23,0.5,0.01])
+        self.assertIsNone(parse_load('nan 0.00 0.00'))

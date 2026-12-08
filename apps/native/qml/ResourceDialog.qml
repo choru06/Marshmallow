@@ -12,6 +12,8 @@ Dialog {
     signal liveRequested(bool enabled)
     readonly property var io: dataSnapshot.io || ({})
     readonly property var memory: dataSnapshot.memory || ({})
+    readonly property var swap: dataSnapshot.swap || ({})
+    property bool showCores: false
     readonly property var gpu: dataSnapshot.gpu || ({ status: "unavailable", devices: [] })
     readonly property var processGpu: dataSnapshot.processGpu || ({})
     readonly property var processNvidia: processGpu.nvidia || ({})
@@ -105,6 +107,49 @@ Dialog {
                 Layout.fillWidth: true
                 text: qsTr("RAM 사용 %1 / 전체 %2").arg(panel.memorySize(panel.memory.usedBytes))
                     .arg(panel.memorySize(panel.memory.totalBytes))
+            }
+            MallowLabel {
+                theme: panel.theme
+                Layout.fillWidth: true
+                text: panel.swap.totalBytes === 0 ? qsTr("스왑 없음") : qsTr("스왑 사용 %1 / 전체 %2 · %3").arg(panel.memorySize(panel.swap.usedBytes)).arg(panel.memorySize(panel.swap.totalBytes)).arg(panel.percent(panel.swap.percent))
+            }
+            MallowLabel {
+                theme: panel.theme
+                Layout.fillWidth: true
+                text: qsTr("평균 부하 (1 / 5 / 15분): %1").arg(panel.dataSnapshot.load ? panel.dataSnapshot.load.map(v => v.toFixed(2)).join(" / ") : qsTr("미확인"))
+            }
+            MallowButton {
+                theme: panel.theme
+                Layout.fillWidth: true
+                text: panel.showCores ? qsTr("논리 CPU 접기") : qsTr("논리 CPU %1개 보기").arg((panel.dataSnapshot.cores || []).length)
+                enabled: (panel.dataSnapshot.cores || []).length > 0
+                onClicked: panel.showCores = !panel.showCores
+            }
+            GridLayout {
+                Layout.fillWidth: true
+                columns: width >= 560 ? 4 : width >= 280 ? 2 : 1
+                visible: panel.showCores
+                Repeater {
+                    model: panel.showCores ? (panel.dataSnapshot.cores || []) : []
+                    delegate: ColumnLayout {
+                        required property var modelData
+                        Layout.fillWidth: true
+                        spacing: 2
+                        MallowLabel { theme: panel.theme; Layout.fillWidth: true; text: modelData.name.toUpperCase() + " · " + panel.percent(modelData.percent); font.pixelSize: panel.theme.caption }
+                        Rectangle {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 6
+                            radius: 3
+                            color: panel.theme.view
+                            Rectangle {
+                                height: parent.height
+                                width: typeof modelData.percent === "number" ? parent.width * Math.max(0, Math.min(1, modelData.percent/100)) : 0
+                                radius: 3
+                                color: panel.theme.accent
+                            }
+                        }
+                    }
+                }
             }
             ResourceIoPanel {
                 theme: panel.theme

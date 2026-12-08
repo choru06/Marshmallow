@@ -41,6 +41,57 @@ def read_cpu(root=Path('/proc')):
         return None
 
 
+def read_cpu_rows(root=Path('/proc')):
+    result = {}
+    text = _read(root/'stat', 256*1024)
+    if text is None:
+        return result
+    for line in text.splitlines():
+        fields = line.split()
+        if not fields or not re.fullmatch(r'cpu(?:[0-9]{1,6})?', fields[0]):
+            break
+        if len(result) >= 257:
+            break
+        key = fields[0]
+        values = parse_cpu('cpu ' + ' '.join(fields[1:]))
+        if key in result or values is None:
+            return {}
+        result[key] = values
+    return result
+
+
+def cpu_core_usage(before, after):
+    before = before or {}
+    return [{'name': key, 'percent': cpu_usage(before.get(key), after[key])}
+            for key in sorted((k for k in after if k != 'cpu'), key=lambda k:int(k[3:]))]
+
+
+def parse_swap(text):
+    values = {}
+    for line in (text or '').splitlines():
+        key = line.partition(':')[0]
+        if key not in ('SwapTotal', 'SwapFree'):
+            continue
+        match = re.fullmatch(r'(SwapTotal|SwapFree):\s+([0-9]{1,13})\s+kB\s*', line)
+        if not match or key in values:
+            return None
+        values[key] = int(match[2])*1024
+    total, free = values.get('SwapTotal', -1), values.get('SwapFree', -1)
+    if not 0 <= free <= total <= MAX_VALUE:
+        return None
+    return {'totalBytes':total, 'usedBytes':total-free,
+            'percent':round(100*(total-free)/total, 1) if total else None}
+
+
+def parse_load(text):
+    fields = (text or '').split()
+    if len(fields) < 3:
+        return None
+    if any(not re.fullmatch(r'[0-9]{1,8}\.[0-9]{2}', s) for s in fields[:3]):
+        return None
+    return [float(s) for s in fields[:3]]
+
+
 def cpu_usage(before, after):
     if before is None or after is None or len(before) != 8 or len(after) != 8:
         return None
@@ -137,8 +188,11 @@ def read_gpus(root=Path('/sys/class/drm'), *, nvidia=False, intel=False):
 
 def _resource_values(cpu, proc_root=Path('/proc'), drm_root=Path('/sys/class/drm'), *,
                      nvidia=False, intel=False, gpu_future=None):
+    memory_text = _read(proc_root/'meminfo', 65536)
     return {'cpuPercent': cpu,
-            'memory': parse_memory(_read(proc_root/'meminfo', 65536)),
+            'memory': parse_memory(memory_text),
+            'swap': parse_swap(memory_text),
+            'load': parse_load(_read(proc_root/'loadavg', 1024)),
             'gpu': (read_gpus(drm_root, nvidia=nvidia, intel=intel)
                     if gpu_future is None else gpu_future.result())}
 
@@ -162,7 +216,7 @@ class ProcessResourceSampler:
         if previous is not None and 0.1 <= started - previous[2] <= 4.0:
             return self._finish_sample(*previous, nvidia=nvidia, intel=intel)
         before_stamp = time.monotonic()
-        before_cpu = read_cpu()
+        before_cpu = read_cpu_rows()
         before = _read_snapshot(include_cpu=True)
         if nvidia or intel:
             # Explicit GPU telemetry can block for its own sample interval.
@@ -178,12 +232,14 @@ class ProcessResourceSampler:
 
     def _finish_sample(self, before, before_cpu, before_stamp, **resource_options):
         after_stamp = time.monotonic()
-        after_cpu = read_cpu()
+        after_cpu = read_cpu_rows()
         after = _read_snapshot(include_cpu=True)
         result = combine_process_samples(before, after, os.sysconf('SC_CLK_TCK'), include_details=True)
         elapsed = after_stamp - before_stamp
-        cpu = cpu_usage(before_cpu, after_cpu) if 0.1 <= elapsed <= 5.0 else None
+        valid = 0.1 <= elapsed <= 5.0
+        cpu = cpu_usage(before_cpu.get('cpu'), after_cpu.get('cpu')) if valid else None
         result['resources'] = _resource_values(cpu, **resource_options)
+        result['resources']['cores'] = cpu_core_usage(before_cpu if valid else {}, after_cpu)
         result['resourceStamp'] = time.monotonic()
         # Commit only a completed observation; exceptions invalidate the old
         # baseline. Memory/GPU and process identities always come from now.
