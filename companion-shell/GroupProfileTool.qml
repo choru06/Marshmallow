@@ -9,6 +9,7 @@ ToolPage {
     id: manager
     required property var theme
     property bool active: false
+    property bool entryReady: false
     property var entryIntent: null
     property int consumedIntent: 0
     property var requestedProfile: null
@@ -40,7 +41,7 @@ ToolPage {
         live=null; pendingOperation="";
         return true;
     }
-    onEntryIntentChanged: if (consumeIntent()) refresh()
+    onEntryIntentChanged: if (entryReady&&consumeIntent()) refresh()
     function refresh() {
         if (reader.running||controller.running||autoRunning) return;
         live=null;
@@ -64,7 +65,7 @@ ToolPage {
         profiles=reply.profiles;
         enabledProfiles=reply.enabled;
         ready=true;
-        if (enabledProfiles&&selectedIndex<0) {
+        if ((enabledProfiles||requestedProfile!==null)&&selectedIndex<0) {
             message="요청한 작업 환경을 찾지 못했어요. 다른 프로필을 직접 선택하세요.";
             return true;
         }
@@ -75,6 +76,7 @@ ToolPage {
     }
     onSelectedNameChanged: { viewGeneration++; live=null; pendingOperation=""; abandonAuto(); }
     onActiveChanged: {
+        if (!entryReady) return;
         viewGeneration++;
         live=null;
         pendingOperation="";
@@ -82,12 +84,13 @@ ToolPage {
         if (active&&visible) { consumeIntent(); refresh(); }
     }
     onVisibleChanged: {
+        if (!entryReady) return;
         viewGeneration++;
         live=null; pendingOperation="";
         if (!visible) abandonAuto();
         else if (active) { consumeIntent(); refresh(); }
     }
-    Component.onCompleted: if (active&&visible&&!reader.running&&!ready) { consumeIntent(); refresh(); }
+    Component.onCompleted: { entryReady=true; if (active&&visible&&!reader.running&&!ready) { consumeIntent(); refresh(); } }
     BridgeProcess {
         id: reader
         timeoutMs: 5000

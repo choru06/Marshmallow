@@ -9,6 +9,7 @@ ToolPage {
     id: search
     required property var theme
     property bool active: false
+    property bool entryReady: false
     property var entryIntent: null
     property int consumedIntent: 0
     property string query: ""
@@ -114,24 +115,26 @@ ToolPage {
         message="컴포지터 응답을 확인하고 있어요.";
         if (!bridge.start(args)) { requestAction=null; message="요청을 시작하지 못했어요."; }
     }
-    onQueryChanged: schedule(0)
-    onScopeChanged: schedule(0)
-    onFilterChanged: schedule(0)
+    onQueryChanged: if (entryReady) schedule(0)
+    onScopeChanged: if (entryReady) schedule(0)
+    onFilterChanged: if (entryReady) schedule(0)
     function consumeIntent() {
         if (!entryIntent||entryIntent.serial===consumedIntent) return;
         consumedIntent=entryIntent.serial;
         scope=0; filter="all"; query=entryIntent.query;
     }
-    onEntryIntentChanged: if (active&&visible) { consumeIntent(); schedule(0); }
+    onEntryIntentChanged: if (entryReady&&active&&visible) { consumeIntent(); schedule(0); }
     onActiveChanged: {
+        if (!entryReady) return;
         if (active&&visible) { consumeIntent(); schedule(0); }
         else { debounce.stop(); invalidate(); actionMessage=""; }
     }
     onVisibleChanged: {
+        if (!entryReady) return;
         if (!visible) { debounce.stop(); invalidate(); actionMessage=""; }
         else if (active) { consumeIntent(); schedule(0); }
     }
-    Component.onCompleted: if (active&&visible) { consumeIntent(); schedule(0); }
+    Component.onCompleted: { entryReady=true; if (active&&visible) { consumeIntent(); schedule(0); } }
     Timer { id: debounce; interval: 250; onTriggered: search.requestPage() }
     BridgeProcess {
         id: bridge
@@ -172,6 +175,7 @@ ToolPage {
         text: search.query
         onTextEdited: search.query=text
         onInputMethodComposingChanged: {
+            if (!search.entryReady) return;
             if (inputMethodComposing) { debounce.stop(); search.invalidate(); }
             else if (search.active) search.schedule(0);
         }

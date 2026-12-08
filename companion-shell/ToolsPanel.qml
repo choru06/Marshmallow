@@ -4,6 +4,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import Quickshell
+import "DesktopPaletteLogic.js" as Palette
 
 ColumnLayout {
     id: tools
@@ -25,7 +26,7 @@ ColumnLayout {
         } else if (route.kind==="workspace"&&Number.isInteger(route.workspace)&&route.workspace>=1&&route.workspace<=9) {
             overviewIntent={serial:++routeSerial,workspace:route.workspace};
             stateModel.toolTab="overview";
-        } else if (route.kind==="search"&&typeof route.query==="string"&&route.query.length<=256) {
+        } else if (route.kind==="search"&&Palette.validQuery(route.query)) {
             searchIntent={serial:++routeSerial,query:route.query};
             stateModel.toolTab="window-search";
         } else if (route.kind==="tool"&&tabs.some(row=>row[0]===route.tab)&&route.tab!=="palette") {

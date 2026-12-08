@@ -9,6 +9,7 @@ ToolPage {
     id: overview
     required property var theme
     property bool active: false
+    property bool entryReady: false
     property var entryIntent: null
     property int consumedIntent: 0
     property int entryWorkspace: 0
@@ -118,7 +119,7 @@ ToolPage {
         entryWorkspace=0;
         refresh(workspace,0);
     }
-    onEntryIntentChanged: if (active&&visible) { generation++; consumeIntent(); openEntry(); }
+    onEntryIntentChanged: if (entryReady&&active&&visible) { generation++; consumeIntent(); openEntry(); }
     function refresh(workspace,page) {
         if (!active||!visible||bridge.running) return;
         clearPending();
@@ -166,6 +167,7 @@ ToolPage {
         if (!bridge.start(command)) message="이동 요청을 시작하지 못했어요.";
     }
     onActiveChanged: {
+        if (!entryReady) return;
         generation++;
         clearPending();
         clearDrag();
@@ -173,10 +175,11 @@ ToolPage {
         if (active&&visible&&!bridge.running) openEntry();
     }
     onVisibleChanged: {
+        if (!entryReady) return;
         if (!visible) { generation++; clearPending(); clearDrag(); snapshot=null; }
         else if (active&&!bridge.running&&!snapshot) openEntry();
     }
-    Component.onCompleted: if (active&&visible&&!bridge.running&&!snapshot) openEntry()
+    Component.onCompleted: { entryReady=true; if (active&&visible&&!bridge.running&&!snapshot) openEntry(); }
     BridgeProcess {
         id: bridge
         timeoutMs: 5000

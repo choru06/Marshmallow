@@ -10,6 +10,7 @@ ToolPage {
     id: palette
     required property var theme
     property bool active: false
+    property bool initialized: false
     property string query: ""
     property string category: "all"
     property var profileRows: []
@@ -29,7 +30,7 @@ ToolPage {
     property var requestSpec: null
     property var requestAction: null
     readonly property bool actionBusy: !!requestAction&&windowBridge.running
-    readonly property var rows: field.inputMethodComposing?[]:Palette.combinedRows(query,category,profileRows,windowReply)
+    readonly property var rows: field&&field.inputMethodComposing?[]:Palette.combinedRows(query,category,profileRows,windowReply)
     readonly property var selected: rows?rows.find(r=>r.key===selectedKey)||null:null
     signal routeRequested(var route)
 
@@ -134,14 +135,15 @@ ToolPage {
         profileRows=[]; actionMessage=""; profileMessage=""; selectedKey="";
     }
     onRowsChanged: {
+        if (!rows) return;
         const next=Palette.selection(rows,explicitSelection?selectedKey:"");
         if (next!==selectedKey) { cancelPending(); selectedKey=next; }
     }
-    onQueryChanged: schedule()
-    onCategoryChanged: schedule()
-    onActiveChanged: if (active) activate(); else deactivate()
-    onVisibleChanged: if (visible&&active) activate(); else if (!visible) deactivate()
-    Component.onCompleted: if (active&&visible) activate()
+    onQueryChanged: if (initialized) schedule()
+    onCategoryChanged: if (initialized) schedule()
+    onActiveChanged: { if (initialized) { if (active) activate(); else deactivate(); } }
+    onVisibleChanged: { if (initialized) { if (visible&&active) activate(); else if (!visible) deactivate(); } }
+    Component.onCompleted: { initialized=true; if (active&&visible) activate(); }
     Timer { id: debounce; interval: 250; onTriggered: palette.requestWindows() }
     BridgeProcess {
         id: profileBridge
@@ -185,6 +187,7 @@ ToolPage {
         text: palette.query
         onTextEdited: palette.query=text
         onInputMethodComposingChanged: {
+            if (!palette.initialized) return;
             if (inputMethodComposing) { debounce.stop(); palette.resetWindows(); }
             else if (palette.active) palette.schedule();
         }

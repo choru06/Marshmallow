@@ -130,6 +130,26 @@ Item {
             compare(widget.pendingDestination,0);
             compare(widget.dragTarget,"");
         }
+        function test_palette_route_validation_and_destination() {
+            create(toolsComponent);
+            widget.openRoute({kind:"tool",tab:"exec"});
+            compare(sampleState.toolTab,"units");
+            widget.openRoute({kind:"workspace",workspace:10});
+            compare(sampleState.toolTab,"units");
+            widget.openRoute({kind:"tool",tab:"world"});
+            compare(sampleState.toolTab,"world");
+            widget.openRoute({kind:"workspace",workspace:3});
+            compare(sampleState.toolTab,"overview");
+            compare(widget.overviewIntent.workspace,3);
+            widget.openRoute({kind:"profile",name:"creative"});
+            compare(sampleState.toolTab,"profiles");
+            compare(widget.profileIntent.name,"creative");
+            widget.openRoute({kind:"search",query:"blender"});
+            compare(sampleState.toolTab,"window-search");
+            compare(widget.searchIntent.query,"blender");
+            widget.openRoute({kind:"search",query:"a b c d e f g h i"});
+            compare(widget.searchIntent.query,"blender");
+        }
         function test_palette_offline_routes_and_selection() {
             create(paletteComponent);
             widget.query="색상";
