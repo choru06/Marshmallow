@@ -21,7 +21,7 @@ use smithay::input::keyboard::{
     Keysym, ModifiersState,
 };
 
-use crate::wm::{geometry::{FloatingAnchor, SnapSide, SnapZone}, stack::WORKSPACE_COUNT};
+use crate::wm::{focus::FocusDirection, geometry::{FloatingAnchor, SnapSide, SnapZone}, stack::WORKSPACE_COUNT};
 
 const MAX_ZONE_PROFILE_BYTES: usize = 8192;
 
@@ -37,6 +37,7 @@ pub enum Action {
     ToggleMaximize,
     ToggleFullscreen,
     CycleWindows { reverse: bool },
+    FocusDirection(FocusDirection),
     ToggleDesktop,
     ToggleOverview,
     // Internal modal commands; only ToggleOverview is a configurable action.
@@ -146,6 +147,8 @@ pub struct Config {
     pub bindings: Vec<Binding>,
     /// Snap windows when a move grab ends at an output edge.
     pub drag_snap: bool,
+    /// Prefer empty desktop space and parent-centred transient dialogs on launch.
+    pub smart_placement: bool,
     /// Magnetic alignment distance in logical pixels; zero disables it.
     pub window_magnet_distance: u8,
     /// Animate Overview thumbnail reveal; false provides reduced motion.
@@ -169,6 +172,7 @@ impl Default for Config {
             keyboard: KeyboardConfig::default(),
             bindings: default_bindings(),
             drag_snap: true,
+            smart_placement: true,
             window_magnet_distance: 0,
             overview_animations: true,
             auto_snap_assist: false,
@@ -213,6 +217,8 @@ struct RawConfig {
     drag_snap: bool,
     #[serde(default)]
     window_magnet_distance: u8,
+    #[serde(default = "default_true")]
+    smart_placement: bool,
     #[serde(default = "default_true")]
     overview_animations: bool,
     #[serde(default)]
@@ -334,6 +340,7 @@ pub fn parse(text: &str) -> Result<Config, ConfigError> {
         keyboard: raw.keyboard,
         bindings,
         drag_snap: raw.drag_snap,
+        smart_placement: raw.smart_placement,
         window_magnet_distance: raw.window_magnet_distance,
         overview_animations: raw.overview_animations,
         auto_snap_assist: raw.auto_snap_assist,
@@ -442,6 +449,10 @@ fn parse_binding(raw: &RawBinding, zones: &BTreeMap<String, SnapZone>) -> Result
         "toggle-fullscreen" => Action::ToggleFullscreen,
         "cycle-windows" => Action::CycleWindows { reverse: false },
         "cycle-windows-reverse" => Action::CycleWindows { reverse: true },
+        "focus-left" => Action::FocusDirection(FocusDirection::Left),
+        "focus-right" => Action::FocusDirection(FocusDirection::Right),
+        "focus-up" => Action::FocusDirection(FocusDirection::Up),
+        "focus-down" => Action::FocusDirection(FocusDirection::Down),
         "toggle-desktop" => Action::ToggleDesktop,
         "toggle-overview" => Action::ToggleOverview,
         "snap-left" => Action::Snap(SnapSide::Left),
@@ -558,6 +569,10 @@ fn default_bindings() -> Vec<Binding> {
         ("Super+F", Action::ToggleFullscreen),
         ("Alt+Tab", Action::CycleWindows { reverse: false }),
         ("Alt+Shift+Tab", Action::CycleWindows { reverse: true }),
+        ("Super+Alt+H", Action::FocusDirection(FocusDirection::Left)),
+        ("Super+Alt+J", Action::FocusDirection(FocusDirection::Down)),
+        ("Super+Alt+K", Action::FocusDirection(FocusDirection::Up)),
+        ("Super+Alt+L", Action::FocusDirection(FocusDirection::Right)),
         ("Super+D", Action::ToggleDesktop),
         ("Super+Tab", Action::ToggleOverview),
         ("Super+Left", Action::Snap(SnapSide::Left)),
@@ -652,6 +667,15 @@ mod tests {
         assert_eq!(config.snap_zones.get("left").copied(), SnapZone::new([0, 0, 4000, 10000]));
         assert!(!parse("drag_snap_zones = false").unwrap().drag_snap_zones);
         assert!(parse("drag_snap_zones = \"true\"").is_err());
+    }
+
+    #[test]
+    fn smart_placement_defaults_on_and_can_be_disabled() {
+        assert!(Config::default().smart_placement);
+        assert!(parse("").unwrap().smart_placement);
+        assert!(parse("smart_placement = true").unwrap().smart_placement);
+        assert!(!parse("smart_placement = false").unwrap().smart_placement);
+        assert!(parse("smart_placement = 'false'").is_err());
     }
 
     #[test]
@@ -841,6 +865,25 @@ mod tests {
         let overridden = parse("[[binding]]\nkeys = \"Super+Ctrl+C\"\naction = \"close\"").unwrap();
         assert_eq!(action_for(&overridden, "Super+Ctrl+C"), Some(Action::CloseWindow));
         assert!(parse("[[binding]]\nkeys = \"Alt+F1\"\naction = \"place-floating-unknown\"").is_err());
+    }
+
+    #[test]
+    fn directional_focus_bindings_can_be_remapped_or_disabled() {
+        for (key, action, direction) in [
+            ("Super+Alt+H", "focus-left", FocusDirection::Left),
+            ("Super+Alt+J", "focus-down", FocusDirection::Down),
+            ("Super+Alt+K", "focus-up", FocusDirection::Up),
+            ("Super+Alt+L", "focus-right", FocusDirection::Right),
+        ] {
+            assert_eq!(action_for(&Config::default(), key), Some(Action::FocusDirection(direction)));
+            let text = format!("default_bindings = false\n[[binding]]\nkeys = \"Alt+F1\"\naction = \"{action}\"\n");
+            let custom = parse(&text).unwrap();
+            assert_eq!(action_for(&custom, "Alt+F1"), Some(Action::FocusDirection(direction)));
+            assert_eq!(action_for(&custom, key), None);
+        }
+        let overridden = parse("[[binding]]\nkeys = \"Super+Alt+H\"\naction = \"close\"").unwrap();
+        assert_eq!(action_for(&overridden, "Super+Alt+H"), Some(Action::CloseWindow));
+        assert!(parse("[[binding]]\nkeys = \"Alt+F1\"\naction = \"focus-diagonal\"").is_err());
     }
 
     #[test]
