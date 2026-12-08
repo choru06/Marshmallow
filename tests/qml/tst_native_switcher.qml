@@ -223,6 +223,61 @@ Item {
             tryCompare(switcher,"shown",false);
             compare(root.activated,["b"]);
         }
+        function test_window_schematic_preserves_snapshot_and_yields_to_icon() {
+            output.width = 1024;
+            output.height = 720;
+            testTheme.applyOptions(testTheme.normalized({animationsEnabled: false, textScale: 1,
+                graphicsQuality: "balanced", graphicsOnBattery: false}));
+            testMonitor.windows = [
+                {id:"wide", title:"Blender", appId:"blender", active:true,
+                    geometry:{x:0,y:0,width:1920,height:1080}},
+                {id:"tall", title:"Blender", appId:"blender", active:false,
+                    geometry:{x:0,y:0,width:1080,height:1920}},
+                {id:"unknown", title:"Blender", appId:"blender", active:false}
+            ];
+            show();
+            const strip = part("nativeSwitcherStrip");
+            const a = strip.itemAtIndex(0);
+            const b = strip.itemAtIndex(1);
+            const c = strip.itemAtIndex(2);
+            verify(a && b && c);
+            const wide = findChild(a, "nativeSwitcherCandyFrame");
+            const tall = findChild(b, "nativeSwitcherCandyFrame");
+            const fallback = findChild(c, "nativeSwitcherCandyFrame");
+            const slot = findChild(b, "nativeSwitcherWindowSlot");
+            const icon = findChild(b, "nativeSwitcherCandyIcon");
+            const fallbackIcon = findChild(c, "nativeSwitcherCandyIcon");
+            verify(wide.visible && tall.visible && !fallback.visible);
+            fuzzyCompare(wide.width / wide.height, 1920 / 1080, 0.0001);
+            fuzzyCompare(tall.width / tall.height, 1080 / 1920, 0.0001);
+            verify(icon.x >= tall.x && icon.x + icon.width <= tall.x + tall.width);
+            compare(fallbackIcon.width, slot.height);
+            verify(b.Accessible.description.includes("1080 × 1920"));
+            const before = Qt.size(b.width,b.height);
+            switcher.select(0);
+            compare(wide.border.width,2);
+            compare(tall.border.width,1);
+            compare(Qt.size(b.width,b.height),before);
+            testTheme.graphicsQuality = "simple";
+            tryCompare(slot,"shaded",false);
+            verify(tall.visible);
+            testMonitor.windows = testMonitor.windows.map(row => row.id === "tall"
+                ? Object.assign({},row,{geometry:{x:0,y:0,width:800,height:800}}) : row);
+            fuzzyCompare(tall.width / tall.height,1080 / 1920,0.0001);
+            switcher.cancel();
+            tryCompare(switcher,"shown",false);
+            show();
+            const current = strip.itemAtIndex(1);
+            const fresh = findChild(current,"nativeSwitcherCandyFrame");
+            fuzzyCompare(fresh.width / fresh.height,1,0.0001);
+            output.width = 180;
+            output.height = 120;
+            tryVerify(() => inView(switcher.currentIndex));
+            const compact = strip.itemAtIndex(switcher.currentIndex);
+            tryCompare(findChild(compact,"nativeSwitcherCandyFrame"),"visible",false);
+            assertBounds();
+            compare(root.activated.length,0);
+        }
         function test_selection_ring_and_position_follow_exact_target() {
             output.width = 800;
             output.height = 480;
