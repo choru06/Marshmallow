@@ -9,6 +9,13 @@ MallowWindow {
     width: 680
     height: 720
     readonly property bool hasPlan: !!host.plan.engine
+    readonly property var audit: host.auditInfo || ({})
+    readonly property var auditRows: {
+        const rows = {}
+        for (const row of (audit.apps || []))
+            rows[row.id] = row.status
+        return rows
+    }
     Component.onCompleted: host.refresh()
     onClosing: host.closeCenter()
 
@@ -83,6 +90,32 @@ MallowWindow {
                     vmDialog.open()
             }
         }
+        RowLayout {
+            Layout.fillWidth: true
+            MallowButton {
+                objectName: "compatAudit"
+                theme: root.theme
+                Layout.fillWidth: true
+                enabled: !root.host.busy && !root.hasPlan
+                text: qsTr("등록 상태 점검")
+                onClicked: root.host.auditRegistrations()
+            }
+            CheckBox {
+                id: repairOnly
+                enabled: !!root.audit.counts
+                text: qsTr("복구 필요만")
+                onEnabledChanged: if (!enabled) checked = false
+            }
+        }
+        MallowLabel {
+            objectName: "compatAuditSummary"
+            theme: root.theme
+            Layout.fillWidth: true
+            visible: !!root.audit.counts
+            text: root.audit.counts ? qsTr("등록 일치 %1 · 복구 필요 %2 · 읽기 오류 %3 (점검 시점)")
+                .arg(root.audit.counts.matched).arg(root.audit.counts["needs-repair"]).arg(root.audit.counts.invalid) : ""
+            wrapMode: Text.Wrap
+        }
         ListView {
             id: listing
             Layout.fillWidth: true
@@ -90,7 +123,8 @@ MallowWindow {
             clip: true
             spacing: 8
             model: root.host.apps.filter(row => (row.name + " " + row.engine)
-                .toLocaleLowerCase().includes(search.text.toLocaleLowerCase()))
+                .toLocaleLowerCase().includes(search.text.toLocaleLowerCase())
+                && (!repairOnly.checked || root.auditRows[row.id] === "needs-repair"))
             delegate: MallowCard {
                 id: card
                 required property var modelData
@@ -113,6 +147,19 @@ MallowWindow {
                         theme: root.theme
                         Layout.fillWidth: true
                         text: card.modelData.engine
+                            + (root.auditRows[card.modelData.id] === "needs-repair" ? qsTr(" · 복구 필요")
+                            : root.auditRows[card.modelData.id] === "matched" ? qsTr(" · 등록 정보 일치") : "")
+                    }
+                    MallowButton {
+                        objectName: "compatRepair" + card.index
+                        theme: root.theme
+                        Layout.fillWidth: true
+                        text: qsTr("등록 복구 / 실행 경로 변경")
+                        enabled: !root.host.busy && !root.host.running && !root.hasPlan
+                        onClicked: {
+                            if (root.host.openRepair(card.modelData.id))
+                                repairDialog.open()
+                        }
                     }
                     MallowButton {
                         objectName: "compatDiagnostic" + card.index
@@ -205,6 +252,12 @@ MallowWindow {
     }
     CompatVMDialog {
         id: vmDialog
+        parent: Overlay.overlay
+        theme: root.theme
+        host: root.host
+    }
+    CompatRepairDialog {
+        id: repairDialog
         parent: Overlay.overlay
         theme: root.theme
         host: root.host

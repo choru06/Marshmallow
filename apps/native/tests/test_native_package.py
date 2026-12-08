@@ -46,6 +46,7 @@ class NativePackageTests(unittest.TestCase):
         self.assertIn('apps/compat/experience.py', files)
         self.assertIn('apps/compat/components.py', files)
         self.assertIn('apps/native/qml/CompatComponentPanel.qml', files)
+        self.assertIn('apps/native/qml/CompatRepairDialog.qml', files)
         self.assertIn('apps/native/qml/CompatWineRecipeEditor.qml', files)
         self.assertIn('apps/native/qml/CompatExperiencePanel.qml', files)
         self.assertIn('apps/native/qml/CompatDiagnosticDialog.qml', files)

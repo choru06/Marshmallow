@@ -1280,6 +1280,62 @@ class QmlTests(unittest.TestCase):
                 QTest.qWait(100)
             self.assertFalse(self.warnings, self.warnings)
 
+    def test_compat_catalog_recovery_keeps_id_and_never_launches(self):
+        from unittest.mock import patch
+        from apps.compat.catalog import Catalog
+        from apps.compat.core import make_plan
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            engine = root / "engine"
+            engine.write_bytes(b"fixture")
+            engine.chmod(0o700)
+            app = root / "tool.py"
+            app.write_text("print(1)")
+            store = Catalog(root / "registry",
+                            planner=lambda e, t, p=None: make_plan(e, t, p, lookup=lambda _: str(engine)))
+            item = store.add("Tool", "python", str(app))
+            app.write_text("print(2)")
+            self.load("compat", compat_store=store)
+            self.window.resize(640, 820)
+
+            def settled():
+                for _ in range(150):
+                    if not self.host.busy:
+                        break
+                    QTest.qWait(20)
+                self.assertFalse(self.host.busy)
+                QTest.qWait(40)
+
+            settled()
+            with patch("apps.native.compat_host.start_catalog_approved") as spawn, patch(
+                    "apps.compat.core.subprocess.run") as run, patch("apps.compat.catalog.os.geteuid", return_value=1000):
+                self.assertTrue(self.host.auditRegistrations())
+                settled()
+                self.assertEqual(self.host.auditInfo["counts"]["needs-repair"], 1)
+                self.click("compatRepair0")
+                settled()
+                self.assertTrue(self.item("compatRepairDialog").property("visible"))
+                self.assertEqual(self.host.repairInfo["checks"]["target"], "changed")
+                self.assertEqual(self.item("compatRepairTarget").property("text"), str(app))
+                self.assertTrue(self.host.previewRepair(item["id"], "python", str(app), "", ""))
+                settled()
+                self.assertTrue(self.host.repairPlan["changed"])
+                self.host.discardRepairPlan()
+                self.assertFalse(self.host.applyRepair(item["id"]))
+                self.assertTrue(self.host.previewRepair(item["id"], "python", str(app), "", ""))
+                settled()
+                self.assertTrue(self.host.applyRepair(item["id"]))
+                self.assertFalse(self.host.applyRepair(item["id"]))
+                settled()
+                self.assertEqual(self.host.apps, [item])
+                self.assertEqual(self.host.auditInfo, {})
+                self.assertEqual(store.plan(item["id"]).argv[-1], str(app))
+                QTest.keyClick(self.window, Qt.Key.Key_Escape)
+                QTest.qWait(100)
+                spawn.assert_not_called()
+                run.assert_not_called()
+            self.assertFalse(self.warnings, self.warnings)
+
     def test_compat_center_catalog_and_single_use_approval(self):
         from unittest.mock import patch
         from apps.compat.catalog import Catalog

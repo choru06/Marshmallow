@@ -31,6 +31,9 @@ jobs:
           profile=$(mktemp -d)
           trap 'rm -rf -- "$profile"' EXIT
           XDG_DATA_HOME="$profile/data" python3 -B -m apps.compat catalog list
+          XDG_DATA_HOME="$profile/data" python3 -B -m apps.compat catalog audit
+          python3 -B -m apps.compat catalog repair-plan --help
+          python3 -B -m apps.compat catalog repair-apply --help
           python3 -B -m apps.compat catalog history --help
           python3 -B -m apps.compat catalog rate --help
           python3 -B -m apps.compat components plan --help

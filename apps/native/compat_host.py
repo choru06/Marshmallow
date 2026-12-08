@@ -37,6 +37,10 @@ class CompatHost(AppHost):
         self._discovery = {}
         self._setup = {}
         self._app_diagnostic = {}
+        self._audit = {}
+        self._repair_id = ""
+        self._repair_info = {}
+        self._repair_plan = {}
         self._component_wanted = False
         self._vm_info = {}
         self._vm_profiles = {}
@@ -462,6 +466,77 @@ class CompatHost(AppHost):
         self.changed.emit()
         return True
 
+    @Property("QVariantMap", notify=changed)
+    def auditInfo(self):
+        return self._audit
+
+    @Property("QVariantMap", notify=changed)
+    def repairInfo(self):
+        return self._repair_info
+
+    @Property("QVariantMap", notify=changed)
+    def repairPlan(self):
+        return self._repair_plan
+
+    @Slot(result=bool)
+    def auditRegistrations(self):
+        if self._closed or self.busy or self._plan is not None or self._vm_plan is not None:
+            return False
+        self._audit = {}
+        return self._submit("catalog-audit", self._store.audit)
+
+    @Slot(str, result=bool)
+    def openRepair(self, app_id):
+        if (self._closed or self.busy or self.running or self._plan is not None
+                or self._vm_plan is not None or not self._known(app_id)):
+            return False
+        self._repair_id = app_id
+        self._repair_info = {}
+        self._repair_plan = {}
+        return self._submit("repair-info", self._store.repair_info, app_id)
+
+    @Slot(str, str, str, str, str, result=bool)
+    def previewRepair(self, app_id, engine, target, prefix, sysroot):
+        if (self._closed or self.busy or self.running or self._repair_id != app_id
+                or self._repair_info.get("id") != app_id or not self._known(app_id)):
+            return False
+        self._repair_plan = {}
+        def review():
+            return self._store.preview_repair(app_id, engine, target, prefix or None, sysroot=sysroot or None)
+        return self._submit("repair-plan", review)
+
+    @Slot()
+    def discardRepairPlan(self):
+        if not self.busy and self._repair_plan:
+            self._repair_plan = {}
+            self.changed.emit()
+
+    @Slot(str, result=bool)
+    def applyRepair(self, app_id):
+        if (self._closed or self.busy or self.running or self._plan is not None
+                or self._vm_plan is not None or self._repair_id != app_id or not self._known(app_id)
+                or self._repair_plan.get("id") != app_id or not self._repair_plan.get("changed")):
+            return False
+        review, self._repair_plan = self._repair_plan, {}
+        self._repair_info = {}
+        def save():
+            new = review["proposed"]
+            result = self._store.apply_repair(app_id, new["engine"], new["target"], new["prefix"],
+                                              sysroot=new["sysroot"], digest=review["digest"])
+            try:
+                listing = self._store.list()
+            except (OSError, ValueError, RuntimeError):
+                listing = None
+            return result, listing
+        return self._submit("repair-apply", save)
+
+    @Slot()
+    def cancelRepair(self):
+        self._repair_id = ""
+        self._repair_info = {}
+        self._repair_plan = {}
+        self.changed.emit()
+
     @Slot(result=bool)
     def refresh(self):
         return self._submit("refresh", self._store.list)
@@ -545,6 +620,11 @@ class CompatHost(AppHost):
         except (OSError, ValueError, RuntimeError) as exc:
             self._status = str(exc) if isinstance(exc, CompatError) else "앱 정보를 다시 확인해 주세요."
             self._plan_id = ""
+            if self._action in ("repair-info", "repair-plan", "repair-apply"):
+                self._repair_plan = {}
+                if self._action == "repair-apply":
+                    self._audit = {}
+                    self._app_diagnostic = {}
             if self._action == "recipe-save":
                 # CAS failure must not silently overwrite a newer edit.
                 self._app_diagnostic = {key: value for key, value in self._app_diagnostic.items()
@@ -586,6 +666,29 @@ class CompatHost(AppHost):
                 if self._vm_wanted:
                     self._vm_plan = result
                     self._status = "가상 머신 실행 계획을 확인해 주세요."
+            elif self._action == "catalog-audit":
+                self._audit = result
+                self._status = "등록 파일과 환경의 식별 정보를 점검했습니다. 런타임 및 호환성은 미검증입니다."
+            elif self._action == "repair-info":
+                if self._repair_id == result["id"]:
+                    self._repair_info = result
+                    self._status = "현재 등록 정보를 확인했습니다. 변경할 경로 또는 엔진을 선택하세요."
+            elif self._action == "repair-plan":
+                if self._repair_id == result["id"]:
+                    self._repair_plan = result
+                    self._status = "변경 전후 실행 경로를 검토하세요." if result["changed"] else "등록 변경 사항이 없습니다."
+            elif self._action == "repair-apply":
+                saved, listing = result
+                self._audit = {}
+                self._app_diagnostic = {}
+                self._repair_info = {}
+                self._repair_id = ""
+                self._status = "등록 정보를 갱신했습니다. 앱 ID와 실행 이력은 유지됩니다. 프로그램은 실행하지 않았습니다."
+                if listing is not None:
+                    self._apps = listing["apps"]
+                    self._invalid = listing["invalid_count"]
+                else:
+                    self._status += " 앱 목록 새로고침에 실패했습니다. 직접 새로고침해 주세요."
             elif self._action == "app-diagnostic":
                 self._app_diagnostic = result
                 self._status = "앱의 준비 조건을 진단했습니다. 실제 실행 여부는 미검증입니다."
@@ -636,6 +739,7 @@ class CompatHost(AppHost):
                 if self._action == "discovered":
                     result, registration = result
                     existing = registration.get("existing", False)
+                self._audit = {}
                 self._apps = result["apps"]
                 self._invalid = result["invalid_count"]
                 self._status = {"refresh": "", "register": "앱 등록을 완료했습니다.",
@@ -698,6 +802,9 @@ class CompatHost(AppHost):
         self._plan = None
         self._vm_plan = None
         self._vm_wanted = False
+        self._repair_id = ""
+        self._repair_info = {}
+        self._repair_plan = {}
         if self._managed_vm is not None:
             self._managed_vm.detach()
             self._managed_vm = None

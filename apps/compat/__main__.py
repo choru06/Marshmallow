@@ -8,7 +8,7 @@ import sys
 from .core import CompatError, RUNTIMES, execute, make_plan, probe, routes
 from .resources import assess_budget, read_host_memory
 from .inspect import inspect_file
-from .catalog import Catalog
+from .catalog import Catalog, ENGINES
 from .experience import History, VERDICTS, recorded_execute
 from .inventory import android_inventory, flatpak_inventory, waydroid_status
 from .prefixes import PrefixManager
@@ -129,6 +129,17 @@ def main(argv=None):
     catalog = sub.add_parser("catalog", help="explicit local app registrations")
     catalog_sub = catalog.add_subparsers(dest="catalog_action", required=True)
     catalog_sub.add_parser("list")
+    catalog_sub.add_parser("audit", help="read-only registration identity audit")
+    catalog_sub.add_parser("repair-info", help="read registration even when the target changed").add_argument("app_id")
+    for action in ("repair-plan", "repair-apply"):
+        repair = catalog_sub.add_parser(action, help="review or explicitly update a registration")
+        repair.add_argument("app_id")
+        repair.add_argument("engine", choices=sorted(ENGINES))
+        repair.add_argument("target")
+        repair.add_argument("--prefix")
+        repair.add_argument("--sysroot")
+        if action == "repair-apply":
+            repair.add_argument("--digest", required=True)
     catalog_sub.add_parser("diagnose", help="read-only registered app preparation and dependencies").add_argument("app_id")
     catalog_sub.add_parser("history", help="read private local invocation observations").add_argument("app_id")
     rating = catalog_sub.add_parser("rate", help="explicitly rate a recorded invocation")
@@ -272,6 +283,16 @@ def main(argv=None):
             action = args.catalog_action
             if action == "list":
                 result = store.list()
+            elif action == "audit":
+                result = store.audit()
+            elif action == "repair-info":
+                result = store.repair_info(args.app_id)
+            elif action in ("repair-plan", "repair-apply"):
+                repair = store.preview_repair if action == "repair-plan" else store.apply_repair
+                options = {"sysroot": args.sysroot}
+                if action == "repair-apply":
+                    options["digest"] = args.digest
+                result = repair(args.app_id, args.engine, args.target, args.prefix, **options)
             elif action == "add":
                 result = store.add(args.name, args.engine, args.target, args.prefix,
                                    **({"sysroot": args.sysroot} if args.sysroot is not None else {}))

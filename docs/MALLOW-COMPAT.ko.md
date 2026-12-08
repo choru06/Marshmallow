@@ -397,3 +397,16 @@ Winetricks의 고정 13개 verb를 지원한다: Visual C++ 2005/2008/2010/2012/
 파일 관리자와 앱 센터에서 경로를 직접 지정할 수 있다. 설치/다운로드/변경은 하지 않는다. 검증은 ELF 구조·로더와 파일 identity 수준이며 전이 라이브러리/ABI 세부 변형/호스트 CPU 확장 명령어/그래픽/실제 앱 호환성을 입증하지 않는다. sysroot는 chroot, 컨테이너 또는 보안 샌드박스가 아니며 QEMU는 일부 경로를 호스트로 전달할 수 있다. 반드시 신뢰하는 파일과 게스트 라이브러리를 선택한다. 문서: https://www.qemu.org/docs/master/user/main.html , https://man7.org/linux/man-pages/man5/elf.5.html .
 
 QEMU 명령이 설치되지 않은 경우에도 `python3 -B -m apps.compat runtime check-sysroot FILE ROOT`로 게스트 로더를 먼저 확인할 수 있다. 반환된 status는 PT_INTERP/로더 메타데이터 상태이며 실행 확인이 아니다.
+
+## 앱 등록 점검과 복구 (후속 통합 후보)
+
+앱 센터의 **등록 상태 점검** 또는 `catalog audit`로 기존 카탈로그의 최대 등록 수 한도 내에서 파일/prefix/sysroot 식별 정보가 일치하는지 확인한다. 등록 일치/복구 필요/읽기 오류를 구분한다. 목록에는 경로나 실행 인수 없이 이름·ID·엔진·상태만 제공한다. 엔진을 실행하거나 설치하지 않으며 명령 존재, 앱 ID 설치 상태, 라이브러리 및 실제 호환성을 검사하지 않는다. 결과는 점검 시점의 관찰이며 자동 갱신/자동 복구는 하지 않는다.
+
+    python3 -B -m apps.compat catalog audit
+    python3 -B -m apps.compat catalog repair-info APP_ID
+    python3 -B -m apps.compat catalog repair-plan APP_ID python /absolute/path/tool.py
+    python3 -B -m apps.compat catalog repair-apply APP_ID python /absolute/path/tool.py --digest REVIEWED_DIGEST
+
+프로그램이 업데이트되거나 이동하거나 Wine prefix/QEMU sysroot가 교체되면 기존 승인과 실행 계획은 계속 거절된다. **등록 복구 / 실행 경로 변경**에서 기존 등록을 삭제하지 않고 새 파일, 기존 prefix 또는 sysroot, 명시적 엔진을 선택할 수 있다. 미리보기는 읽기 전용이며 전체 새 실행 계획과 이전 레코드 및 식별 정보에 묶인 SHA-256 digest를 생성한다. 적용은 일반 사용자로만 허용하며 기존 디렉터리 쓰기 잠금에서 계획을 다시 작성·비교하고 최신 파일/환경/등록을 검증한다. 앱 ID·이름·메뉴 런처·이력을 보존하며 변경하지 않은 등록은 다시 쓰지 않는다. Wine→Wine 전환에서는 레시피 보존과 새 revision, Wine→다른 엔진 전환에서는 Wine 레시피 제거를 명시한다. 실제 프로그램, Wine 환경, sysroot 및 데이터는 이동/삭제/설치하지 않으며 실행하지 않는다. 변경 이후에는 별도의 새로운 실행 승인이 필요하다.
+
+등록 파일은 Linux O_PATH로 일반 파일 inode를 먼저 고정하고 소유권·권한·링크 수·크기를 확인하며, 읽기 전후와 현재 이름의 stamp를 비교한다. 등록 디렉터리 교체 및 오래된 파일 관찰을 거부한다. 저장은 기존 0600 임시 파일 fsync와 atomic replace를 사용한다. 외부 동일 UID 작성자에 대한 보안 경계 또는 완전한 스냅샷은 아니다. 복구 적용 직후 fsync 실패는 변경 여부를 다시 조회하도록 안내한다. 전체 카탈로그 audit는 파일시스템 메타데이터만 확인하며 손상 레코드는 자동 삭제하지 않는다.
