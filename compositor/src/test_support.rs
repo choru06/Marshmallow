@@ -90,7 +90,7 @@ impl TestServer {
         fs::create_dir(&directory).expect("private test directory");
         fs::set_permissions(&directory, fs::Permissions::from_mode(0o700)).expect("private permissions");
         let event_loop = EventLoop::try_new().expect("event loop");
-        let (backend, output) = backend::headless::init((800, 600)).expect("pixman backend");
+        let (backend, output) = backend::headless::init((800, 600), 60_000).expect("pixman backend");
         let state = State::new(InitParams {
             display: Display::new().expect("Wayland display"),
             loop_handle: event_loop.handle(),
