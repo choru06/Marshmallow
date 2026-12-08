@@ -304,7 +304,8 @@ class BridgeHelperTests(unittest.TestCase):
         spec = importlib.util.spec_from_file_location("bridge_external_open", BRIDGE)
         bridge = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(bridge)
-        listing = {"rows":[{"device":"sdb1","label":"USB","mounted":True,"url":"file:///run/media/test/USB%20%231"},
+        token = "a" * 64
+        listing = {"rows":[{"device":"sdb1","label":"USB","mounted":True,"url":"file:///run/media/test/USB%20%231","openToken":token},
                            {"device":"sdb2","label":"Other","mounted":True,"url":""}],"truncated":False}
         tools = {"gio":"/usr/bin/gio","kioclient6":None,"kioclient":None}
         with patch.object(bridge,"external_storage",return_value=listing), \
@@ -312,23 +313,27 @@ class BridgeHelperTests(unittest.TestCase):
              patch.dict(os.environ,{"XDG_CURRENT_DESKTOP":"niri"}), \
              patch.object(bridge.os.path,"ismount",return_value=True) as ismount, \
              patch.object(bridge,"handoff_file_manager") as run:
-            self.assertEqual(bridge.main(["open-external-storage","sdb1"]),{"requested":True})
+            self.assertEqual(bridge.main(["open-external-storage","sdb1",token]),{"requested":True})
             ismount.assert_called_once_with(Path("/run/media/test/USB #1"))
             run.assert_called_once_with(["/usr/bin/gio","open","file:///run/media/test/USB%20%231"])
             run.reset_mock()
             for device in ("sdb2","sdb9"):
                 with self.assertRaises(bridge.BridgeError) as caught:
-                    bridge.main(["open-external-storage",device])
+                    bridge.main(["open-external-storage",device,token])
+                self.assertEqual(caught.exception.code,"storage-changed")
+            for stale in ("b" * 64, "c" * 64):
+                with self.assertRaises(bridge.BridgeError) as caught:
+                    bridge.main(["open-external-storage","sdb1",stale])
                 self.assertEqual(caught.exception.code,"storage-changed")
             ismount.return_value = False
             with self.assertRaises(bridge.BridgeError) as caught:
-                bridge.main(["open-external-storage","sdb1"])
+                bridge.main(["open-external-storage","sdb1",token])
             self.assertEqual(caught.exception.code,"storage-changed")
             with self.assertRaises(bridge.BridgeError) as caught:
-                bridge.main(["open-external-storage","../sdb1"])
+                bridge.main(["open-external-storage","../sdb1",token])
             self.assertEqual(caught.exception.code,"storage-device")
             run.assert_not_called()
-        reply, calls = self.bridge({"busctl":"exit 1","gio":"exit 0"},"open-external-storage","sdb1")
+        reply, calls = self.bridge({"busctl":"exit 1","gio":"exit 0"},"open-external-storage","sdb1",token)
         self.assertEqual(reply["error"],"storage-unavailable")
         self.assertEqual(calls,["busctl --system --auto-start=no --json=short call org.freedesktop.UDisks2 "
                                 "/org/freedesktop/UDisks2 org.freedesktop.DBus.ObjectManager GetManagedObjects"])
@@ -423,6 +428,12 @@ class BridgeHelperTests(unittest.TestCase):
         unmounted = listing([])
         self.assertEqual(unmounted["rows"][0]["storageIdentity"],row["storageIdentity"])
         self.assertNotIn("unmountToken",unmounted["rows"][0])
+        self.assertNotIn("openToken",unmounted["rows"][0])
+        self.assertRegex(row["openToken"],r"^[a-f0-9]{64}$")
+        self.assertNotEqual(row["openToken"],token)
+        for changed in (listing(["/run/media/test/Other"]),
+                        listing(["/run/media/test/USB"],IdUUID=field("s","replacement"))):
+            self.assertNotEqual(changed["rows"][0].get("openToken"),row["openToken"])
         for changed in (listing([mount("/run/media/test/USB")],IdUUID=field("s","other")),
                         listing([mount("/run/media/test/USB2")]), listing([mount("/run/media/other/USB")]),
                         listing([mount("/run/media/test/USB"),mount("/mnt/second")]),
