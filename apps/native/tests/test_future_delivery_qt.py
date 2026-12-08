@@ -1,9 +1,12 @@
 """Regression tests using actual Qt queued delivery (no timer events needed)."""
+import os
+os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 import threading
 import unittest
 from concurrent.futures import Future, ThreadPoolExecutor
 
 from PySide6.QtCore import QCoreApplication, QEvent, QObject
+from PySide6.QtGui import QGuiApplication
 
 from apps.native.future_delivery import FutureDelivery
 
@@ -21,7 +24,7 @@ class Owner(QObject):
 class TestFutureDelivery(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.app = QCoreApplication.instance() or QCoreApplication([])
+        cls.app = QGuiApplication.instance() or QGuiApplication([])
 
     def setUp(self):
         self.owner = Owner()
@@ -84,3 +87,30 @@ class TestFutureDelivery(unittest.TestCase):
             pool.submit(second.set_result, None).result(timeout=5)
         self.drain()
         self.assertEqual(self.owner.calls, [])
+
+    def test_files_foreground_scan_publishes_without_timer(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        from apps.native.files import scan_directory
+        from apps.native.host import make_host, dispose_native_host
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'document.txt').touch()
+            host = make_host('files', files_home=root,
+                             favorites_path=root / '.private/favorites.json')
+            try:
+                future = Future()
+                future.set_result(scan_directory(tmp))
+                with patch.object(host._pool, 'submit', return_value=future):
+                    host._start(tmp)
+                self.assertTrue(host.busy)
+                self.assertFalse(host._poll.isActive())
+                QCoreApplication.sendPostedEvents(host._completion, QEvent.Type.MetaCall.value)
+                self.assertFalse(host.busy)
+                self.assertEqual(host.currentPath, tmp)
+                self.assertEqual([row['path'] for row in host.rows],
+                                 [str(root / 'document.txt')])
+            finally:
+                dispose_native_host(host)
