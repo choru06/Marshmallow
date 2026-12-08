@@ -448,6 +448,9 @@ def make_host(app_name, *args, ai_demo=False, notes_path=None, process_reader=No
     if app_name == "reference":
         from .board_host import BoardHost
         return BoardHost(*args, board_path=board_path, **kwargs)
+    if app_name == "disk":
+        from .disk_host import DiskHost
+        return DiskHost(*args, **kwargs)
     if app_name == "gallery":
         return AppHost(*args, **kwargs)
     raise ValueError("Unknown application")
@@ -460,7 +463,7 @@ def create_engine(app_name, host):
                 "calculator": "Calculator.qml", "gallery": "Gallery.qml", "notes": "Notes.qml", "processes": "Processes.qml", "files": "Files.qml", "compat": "CompatCenter.qml",
                 "calendar": "Calendar.qml", "tasks": "Tasks.qml", "video": "VideoPlayer.qml",
                 "music": "Music.qml", "reader": "Reader.qml", "archive": "ArchiveManager.qml",
-                "reference": "ReferenceBoard.qml"}[app_name]
+                "reference": "ReferenceBoard.qml", "disk": "DiskAnalyzer.qml"}[app_name]
     engine = QQmlApplicationEngine()
     engine.addImportPath(str(directory))
     engine.setInitialProperties({"host": host})
@@ -491,6 +494,8 @@ def dispose_native_host(host, engine=None):
         host.close_reader()
     if hasattr(host, "close_board"):
         host.close_board()
+    if hasattr(host, "close_disk"):
+        host.close_disk()
     # QML still references the host until the engine has been destroyed.
     for obj in (engine, host):
         if obj is not None:

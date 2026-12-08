@@ -197,6 +197,129 @@ class QmlTests(unittest.TestCase):
         self.assertFalse(self.item("clipImagePreview").property("imageReady"))
         self.assertFalse(self.warnings, self.warnings)
 
+    def wait_for_disk(self):
+        loop = QEventLoop()
+        timer = QTimer()
+        timer.setSingleShot(True)
+        timer.timeout.connect(loop.quit)
+
+        def on_state_changed():
+            if not self.host.diskBusy:
+                loop.quit()
+
+        self.host.diskStateChanged.connect(on_state_changed)
+        try:
+            if self.host.diskBusy:
+                timer.start(4000)
+                loop.exec()
+        finally:
+            self.host.diskStateChanged.disconnect(on_state_changed)
+        self.assertFalse(self.host.diskBusy, self.host.diskStatus)
+        QTest.qWait(30)
+
+    def test_disk_metrics_categories_chart_and_exact_filtered_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            sub = path / "sub"
+            sub.mkdir()
+            (sub / "big.EXR").write_bytes(b"x" * 8192)
+            exact = path / "한글\tmesh.blend"
+            exact.write_bytes(b"y" * 16)
+            self.load("disk")
+            self.window.resize(980, 720)
+            self.assertFalse(self.host.scanDisk(QUrl("https://example.invalid/")))
+            self.assertTrue(self.host.scanDisk(QUrl.fromLocalFile(str(path))))
+            self.wait_for_disk()
+            self.assertEqual(self.host.diskResult["logical"], 8208)
+            self.assertEqual(self.item("diskRows").property("count"), 2)
+            self.click("diskLogicalMode")
+            self.assertTrue(self.window.property("logicalMode"))
+            self.click("diskTypes")
+            self.assertEqual(self.item("diskRows").property("count"), 2)
+            self.assertIn("이미지", self.item("diskRow0").property("text"))
+            self.assertIn("3D", self.item("diskRow1").property("text"))
+
+            # At 90 degrees clockwise from the top, the logical ring selects sub.
+            ring = self.item("diskRing")
+            self.assertTrue(ring.property("available"))
+            point = ring.mapToScene(QPoint(round(ring.width() - 10), round(ring.height() / 2)))
+            QTest.mouseClick(self.window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+                             QPoint(round(point.x()), round(point.y())))
+            self.wait_for_disk()
+            self.assertEqual(self.host.diskResult["path"], str(sub))
+            self.click("diskBack")
+            self.wait_for_disk()
+            self.assertEqual(self.host.diskResult["path"], str(path))
+            self.click("diskChildren")
+            self.click("diskLargest")
+            self.assertEqual(self.host.diskResult["logicalFiles"][0]["name"], "big.EXR")
+            self.item("diskFilter").forceActiveFocus()
+            for key in (Qt.Key.Key_M, Qt.Key.Key_E, Qt.Key.Key_S, Qt.Key.Key_H):
+                QTest.keyClick(self.window, key)
+            QTest.qWait(30)
+            self.assertEqual(self.item("diskRows").property("count"), 1)
+            self.assertFalse(self.host.copyDiskPath(-1, True, True))
+            self.assertIn("복사할 파일", self.item("diskStatus").property("text"))
+            self.click("diskRow0")
+            self.assertEqual(QGuiApplication.clipboard().text(), str(exact))
+            self.assertIn("복사했습니다", self.item("diskStatus").property("text"))
+            self.click("diskCopySummary")
+            self.assertIn("Marshmallow Disk", QGuiApplication.clipboard().text())
+            self.assertIn("8208", QGuiApplication.clipboard().text())
+            self.click("diskAllocatedMode")
+            self.assertFalse(self.window.property("logicalMode"))
+            self.window.resize(320, 700)
+            QTest.qWait(80)
+            self.assertEqual(self.item("diskRows").property("count"), 1)
+            self.assertFalse(self.warnings, self.warnings)
+
+    def test_disk_observation_and_replaced_root_keep_previous_result(self):
+        from unittest.mock import patch
+        from apps.native.disk_scan import scan
+
+        with tempfile.TemporaryDirectory() as tmp:
+            prior = Path(tmp) / "prior"
+            prior.mkdir()
+            child = prior / "child"
+            child.mkdir()
+            replaced = Path(tmp) / "replaced"
+            replaced.mkdir()
+            for folder in (child, replaced):
+                for index in range(256):
+                    (folder / str(index)).write_bytes(b"x")
+
+            os.utime(child, ns=(1_000_000_000, 1_000_000_000))
+
+            def observe_change(path, cancelled, progress):
+                def change(count):
+                    progress(count)
+                    (child / "new").write_bytes(b"new")
+
+                return scan(path, cancelled, progress=change)
+
+            self.load("disk")
+            with patch("apps.native.disk_host.scan", side_effect=observe_change):
+                self.assertTrue(self.host.scanDisk(QUrl.fromLocalFile(str(prior))))
+                self.wait_for_disk()
+            self.assertFalse(self.host.diskResult["complete"])
+            self.assertTrue(self.item("diskPartial").isVisible())
+            self.assertIn("폴더 변경 감지", self.item("diskPartial").property("text"))
+
+            def replace_root(path, cancelled, progress):
+                def replace(count):
+                    progress(count)
+                    replaced.rename(replaced.with_name("moved"))
+                    replaced.mkdir()
+
+                return scan(path, cancelled, progress=replace)
+
+            with patch("apps.native.disk_host.scan", side_effect=replace_root):
+                self.assertTrue(self.host.scanDisk(QUrl.fromLocalFile(str(replaced))))
+                self.wait_for_disk()
+            self.assertEqual(self.host.diskResult["path"], str(prior))
+            self.assertIn("교체되었습니다", self.item("diskStatus").property("text"))
+            self.assertTrue(self.item("diskPartial").isVisible())
+            self.assertFalse(self.warnings, self.warnings)
 
     def test_reader_subscription_flags_and_narrow(self):
         from apps.native.reader_core import parse_feed

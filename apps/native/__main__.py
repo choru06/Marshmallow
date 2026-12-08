@@ -30,7 +30,7 @@ def _main_locked(argv):
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("app", choices=("clipboard", "calculator", "gallery", "notes", "processes", "files", "compat",
-                                                "calendar", "tasks", "video", "music", "reader", "archive", "reference"))
+                                                "calendar", "tasks", "video", "music", "reader", "archive", "reference", "disk"))
     parser.add_argument("--flavour", choices=FLAVOURS)
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--dark", action="store_true")
@@ -52,8 +52,8 @@ def _main_locked(argv):
             with TemporaryDirectory(prefix="mallow-native-check-") as tmp:
                 path_option = "board_path" if options.app == "reference" else options.app + "_path"
                 return _run(options, **{path_option: Path(tmp) / "private/store.sqlite3"})
-        if options.app not in ("processes", "video", "archive", "clipboard"):
-            parser.error("--check-runtime은 작업 관리자, 캘린더, 할 일, 동영상, 음악, 리더, 압축, 레퍼런스, 클립보드 앱에서 지원합니다.")
+        if options.app not in ("processes", "video", "archive", "clipboard", "disk"):
+            parser.error("--check-runtime은 작업 관리자, 캘린더, 할 일, 동영상, 음악, 리더, 압축, 레퍼런스, 클립보드, 디스크 공간 앱에서 지원합니다.")
     return _run(options)
 
 
