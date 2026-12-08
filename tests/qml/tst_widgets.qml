@@ -563,6 +563,29 @@ Item {
                 DesktopEntries.applications = original;
             }
         }
+        function test_shortcuts_mirror_physical_arrows_and_reject_hidden_launch() {
+            theme.pinnedApps = ["firefox", "org.kde.kate"];
+            showCards(["shortcuts"]);
+            const widget = findChild(board, "widgetShortcuts");
+            const first = findChild(widget,"widgetApp-firefox");
+            const second = findChild(widget,"widgetApp-org.kde.kate");
+            verify(first && second);
+            widget.LayoutMirroring.enabled = true;
+            widget.LayoutMirroring.childrenInherit = true;
+            tryCompare(widget,"mirroredGrid",true);
+            first.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Left);
+            tryCompare(second,"activeFocus",true);
+            keyClick(Qt.Key_Right);
+            tryCompare(first,"activeFocus",true);
+            const entry = first.modelData;
+            widget.visible = false;
+            verify(!widget.launchEntry(entry,first));
+            verify(!widget.launchEntry(entry,null));
+            widget.visible = true;
+            widget.LayoutMirroring.enabled = false;
+            tryCompare(widget,"mirroredGrid",false);
+        }
         function test_shortcuts_pages_preserve_live_delegate_and_guard_removed_pin() {
             const original = DesktopEntries.applications;
             const entries = Array.from({length: 8}, (_, i) => ({

@@ -9,7 +9,17 @@ import "ShortcutsNavigation.js" as ShortcutsNavigation
 
 ColumnLayout {
     id: widget
-    MotionStyle { id: motion; theme: widget.theme; channel: "controls" }
+    MotionStyle {
+        id: motion; theme: widget.theme; channel: "controls"
+        onSignatureChanged: if (widget.rowsReady) {
+            for (let i = 0; i < apps.count; i++) {
+                const app = apps.itemAt(i);
+                if (app) app.settleGlyph();
+            }
+        }
+    }
+    readonly property bool mirroredGrid: shortcutGrid.mirroredLayout
+
     required property var theme
     property bool compact: false
     objectName: "widgetShortcuts"
@@ -40,7 +50,8 @@ ColumnLayout {
         return record ? record.entry : null;
     }
     function launchEntry(entry, source) {
-        if (!entry || !entries.includes(entry)) return false;
+        if (!visible || !enabled || !entry || !entries.includes(entry)) return false;
+        if (source && (!source.visible || !source.enabled || source.modelData !== entry)) return false;
         launchRequested(entry, source);
         return true;
     }
@@ -63,12 +74,12 @@ ColumnLayout {
     }
     // Arrow keys, Home and End move between pins, turning the page at its edges.
     function handleNavigationKey(event, entry) {
-        if (event.modifiers !== Qt.NoModifier && event.modifiers !== Qt.KeypadModifier) return;
+        if (!visible || !enabled || (event.modifiers !== Qt.NoModifier && event.modifiers !== Qt.KeypadModifier)) return;
         const move = ({[Qt.Key_Left]: "left", [Qt.Key_Right]: "right", [Qt.Key_Up]: "up",
             [Qt.Key_Down]: "down", [Qt.Key_Home]: "home", [Qt.Key_End]: "end"})[event.key];
         if (!move) return;
         const next = ShortcutsNavigation.target(move, allEntries.indexOf(entry), allEntries.length,
-            pageSize, shortcutGrid.columns);
+            pageSize, shortcutGrid.columns, mirroredGrid);
         if (next < 0) return;
         event.accepted = true;
         requestedPage = Math.floor(next / pageSize);
@@ -86,6 +97,7 @@ ColumnLayout {
 
     GridLayout {
         id: shortcutGrid
+        readonly property bool mirroredLayout: LayoutMirroring.enabled !== (layoutDirection === Qt.RightToLeft)
         visible: widget.entries.length > 0
         // Keep the card the same height on short last pages; paging does not
         // reflow the board or move a neighbouring card under the pointer.
@@ -112,10 +124,12 @@ ColumnLayout {
                 label: modelData ? modelData.name : ""
                 enabled: !!modelData
                 onClicked: widget.launchEntry(modelData, app)
+                function settleGlyph() { if (glyph) glyph.settle(); }
                 Keys.onPressed: event => widget.handleNavigationKey(event, app.modelData)
                 contentItem: Item {
                     transform: Translate { x: app.background.contentOffsetX; y: app.background.contentOffset }
                     ShellGlyph {
+                        id: glyph
                         anchors.centerIn: parent
                         width: 28
                         height: 28
@@ -123,15 +137,26 @@ ColumnLayout {
                         monochrome: false
                         source: Artwork.AppIcons.source(app.modelData, "", "application-x-executable")
                         // Hover lifts only the glyph; the 48 px input cell stays put.
-                        scale: motion.spatial && app.enabled && (app.hovered || app.visualFocus) && !app.down ? 1.08 : 1
-                        Behavior on scale {
-                            enabled: motion.spatial
-                            NumberAnimation {
-                                duration: motion.duration("settle")
-                                easing.type: motion.easing("settle")
-                                easing.bezierCurve: motion.bezierCurve("settle")
-                                easing.overshoot: motion.overshoot
-                            }
+                        objectName: "shortcutPinGlyph"
+                        readonly property real targetScale: visible && widget.visible && motion.spatial
+                            && app.enabled && (app.hovered || app.visualFocus) && !app.down ? 1.08 : 1
+                        property bool ready: false
+                        function settle() {
+                            lift.stop();
+                            scale = targetScale;
+                        }
+                        onTargetScaleChanged: if (ready) {
+                            lift.stop();
+                            if (!visible || !widget.visible || !motion.spatial || !motion.duration("settle")) settle();
+                            else { lift.to = targetScale; lift.start(); }
+                        }
+                        onVisibleChanged: if (ready && !visible) settle()
+                        Component.onCompleted: { ready = true; settle(); }
+                        NumberAnimation {
+                            id: lift
+                            target: glyph; property: "scale"
+                            duration: motion.duration("settle")
+                            easing.type: Easing.OutCubic
                         }
                     }
                 }
