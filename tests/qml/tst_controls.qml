@@ -116,6 +116,7 @@ Item {
         property bool sinkSelectionBusy: false
         property string sinkSelectionMessage: ""
         property var requestedSink: null
+        readonly property var pendingSink: requestedSink
         function selectOutputNode(node) {
             if (!outputNodes.includes(node) || sinkSelectionBusy) return false;
             requestedSink = node;
@@ -3848,6 +3849,7 @@ Item {
             verify(picker.expanded);
             verify(picker.activeFocus);
             compare(picker.note, "내장 스피커");
+            compare(row.status, "전환 중…");
             verify(!row.enabled);
             verify(!findChild(controls, "volumeSlider").enabled);
             verify(!button("muteToggle").enabled);
