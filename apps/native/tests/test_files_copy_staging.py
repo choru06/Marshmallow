@@ -55,7 +55,10 @@ class CopyStagingTests(unittest.TestCase):
 
     def test_in_place_staging_edit_is_not_published(self):
         def rewrite(stage):
-            (stage / 'data').write_bytes(b'changed scene!')
+            data = stage / 'data'
+            before = data.stat()
+            data.write_bytes(b'changed scene!')
+            os.utime(data, ns=(before.st_atime_ns, before.st_mtime_ns - 1_000_000_000))
 
         with self.intervene(rewrite), self.assertRaises((ValueError, OSError)):
             self.copy()
