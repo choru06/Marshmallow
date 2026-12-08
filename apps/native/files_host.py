@@ -2,10 +2,11 @@
 import errno
 from threading import Event
 from uuid import uuid4
+from weakref import ref
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from PySide6.QtCore import Property, Signal, Slot, QTimer, QUrl, QFileSystemWatcher
+from PySide6.QtCore import Property, Signal, Slot, QTimer, QUrl, QFileSystemWatcher, Qt
 from PySide6.QtGui import QGuiApplication, QDesktopServices
 
 from .host import AppHost
@@ -38,6 +39,7 @@ class FilesHost(AppHost):
     viewChanged = Signal()
     openMessageChanged = Signal()
     thumbnailsChanged = Signal()
+    _thumbnail_ready = Signal()
     mutationChanged = Signal()
     copyChanged = Signal()
     copySelectionChanged = Signal()
@@ -91,9 +93,9 @@ class FilesHost(AppHost):
         self._preview_poll = QTimer(self)
         self._preview_poll.setInterval(30)
         self._preview_poll.timeout.connect(self._finish_preview)
-        self._thumbnail_poll = QTimer(self)
-        self._thumbnail_poll.setInterval(40)
-        self._thumbnail_poll.timeout.connect(self._finish_thumbnail)
+        # Always queue delivery, including an already completed Future.
+        # Only the host thread may change viewport state or start another job.
+        self._thumbnail_ready.connect(self._finish_thumbnail, Qt.ConnectionType.QueuedConnection)
         self.snapshotChanged.connect(self._thumbnail_snapshot_changed)
         self.viewChanged.connect(self.suspendThumbnails)
         self.busyChanged.connect(self._thumbnail_busy_changed)
@@ -980,14 +982,27 @@ class FilesHost(AppHost):
         path, expected = job[1]
         self._thumbnail_future = self._thumbnail_pool.submit(
             self._thumbnail_cache.load, path, expected, load_thumbnail)
-        self._thumbnail_poll.start()
+        owner_ref = ref(self)
 
+        def ready(_future):
+            # Do not retain the window in a worker callback or touch its
+            # models. A close/destruction may race with the completion.
+            owner = owner_ref()
+            if owner is not None and not owner._closed:
+                try:
+                    owner._thumbnail_ready.emit()
+                except RuntimeError:
+                    # The underlying QObject was deleted during shutdown.
+                    pass
+
+        self._thumbnail_future.add_done_callback(ready)
+
+    @Slot()
     def _finish_thumbnail(self):
-        if self._thumbnail_future is None or not self._thumbnail_future.done():
+        if self._closed or self._thumbnail_future is None or not self._thumbnail_future.done():
             return
         future, self._thumbnail_future = self._thumbnail_future, None
         job, self._thumbnail_job = self._thumbnail_job, None
-        self._thumbnail_poll.stop()
         try:
             source = future.result().get('source', '')
         except (OSError, ValueError, RuntimeError):
@@ -1053,7 +1068,6 @@ class FilesHost(AppHost):
             self._closed = True
             self._poll.stop()
             self._preview_poll.stop()
-            self._thumbnail_poll.stop()
             self._auto_poll.stop()
             self._refresh_delay.stop()
             self._refresh.reset('')
