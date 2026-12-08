@@ -124,6 +124,7 @@ pub struct State {
     pub stack: Stack<Window>,
     pub workspace_subscribers: Vec<crate::handlers::workspace::Subscription>,
     pub membership_subscribers: Vec<crate::handlers::window_workspace::Manager>,
+    pub(crate) membership_publication: Option<crate::handlers::window_workspace::Publication>,
     /// Toplevels that exist but have not committed a buffer yet (or unmapped).
     pub unmapped: Vec<Window>,
     /// Includes pending layers; only buffer-mapped entries enter LayerMap.
@@ -354,6 +355,7 @@ impl State {
             stack: Stack::default(),
             workspace_subscribers: Vec::new(),
             membership_subscribers: Vec::new(),
+            membership_publication: None,
             unmapped: Vec::new(),
             layer_surfaces: Vec::new(),
             popups: PopupManager::default(),
@@ -438,7 +440,7 @@ impl State {
         }
         self.foreign_toplevel_state.cleanup_closed_handles();
         self.refresh_workspace_subscribers();
-        self.membership_subscribers.retain(|manager| smithay::reexports::wayland_server::Resource::is_alive(manager));
+        self.prune_membership_subscribers();
         if let Err(err) = self.display_handle.flush_clients() {
             warn!(%err, "cannot flush clients");
         }

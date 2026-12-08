@@ -46,24 +46,54 @@ fn snapshot(state: &State) -> Option<BTreeMap<String, (u32, &Window)>> {
 fn target<'a, T>(rows: &'a BTreeMap<String, (u32, T)>, identifier: &str, source: u8) -> Option<&'a T> {
     rows.get(identifier).filter(|(workspace, _)| *workspace == u32::from(source)).map(|(_, window)| window)
 }
-fn send(manager: &Manager, rows: Option<&BTreeMap<String, (u32, &Window)>>, can_move: bool) {
-    manager.begin(u32::from(rows.is_some()), u32::from(rows.is_some() && can_move));
-    if let Some(rows) = rows {
-        for (id, (workspace, _)) in rows {
-            manager.member(id.clone(), *workspace);
-        }
+/// Only wire-visible state is cached; no Window/Wayland resource is retained.
+#[derive(PartialEq, Eq)]
+pub(crate) struct Publication {
+    rows: Option<BTreeMap<String, u32>>,
+    can_move: bool,
+}
+
+impl Publication {
+    fn current(state: &State) -> Self {
+        let rows = snapshot(state).map(|rows| rows.into_iter()
+            .map(|(id, (workspace, _))| (id, workspace)).collect());
+        Self { can_move: rows.is_some() && state.config.workspace_window_control, rows }
     }
-    manager.done();
+
+    fn unavailable() -> Self {
+        Self { rows: None, can_move: false }
+    }
+
+    fn send(&self, manager: &Manager) {
+        manager.begin(u32::from(self.rows.is_some()), u32::from(self.can_move));
+        if let Some(rows) = &self.rows {
+            for (id, workspace) in rows {
+                manager.member(id.clone(), *workspace);
+            }
+        }
+        manager.done();
+    }
 }
 
 impl State {
-    pub fn refresh_membership_subscribers(&mut self) {
+    pub(crate) fn prune_membership_subscribers(&mut self) {
         self.membership_subscribers.retain(|manager| manager.is_alive());
-        if self.membership_subscribers.is_empty() { return; }
-        let rows = snapshot(self);
-        for manager in &self.membership_subscribers {
-            send(manager, rows.as_ref(), self.config.workspace_window_control);
+        if self.membership_subscribers.is_empty() {
+            self.membership_publication = None;
         }
+    }
+
+    pub fn refresh_membership_subscribers(&mut self) {
+        self.prune_membership_subscribers();
+        if self.membership_subscribers.is_empty() { return; }
+        let next = Publication::current(self);
+        // The capability is part of the snapshot. Invalid/empty inventories
+        // are distinct, and a capability-only change is still observable.
+        if self.membership_publication.as_ref() == Some(&next) { return; }
+        for manager in &self.membership_subscribers {
+            next.send(manager);
+        }
+        self.membership_publication = Some(next);
     }
 }
 
@@ -74,12 +104,20 @@ impl GlobalDispatch<Manager, ()> for State {
 
     fn bind(state: &mut Self, _: &DisplayHandle, _: &Client, resource: New<Manager>, _: &(), init: &mut DataInit<'_, Self>) {
         let manager = init.init(resource, ());
-        state.membership_subscribers.retain(|manager| manager.is_alive());
+        state.prune_membership_subscribers();
         if state.membership_subscribers.len() >= MAX_SUBSCRIBERS {
-            send(&manager, None, false);
+            Publication::unavailable().send(&manager);
             return;
         }
-        send(&manager, snapshot(state).as_ref(), state.config.workspace_window_control);
+        // Bring existing observers up to date before sharing their snapshot
+        // with a new observer. Never suppress its initial begin/member/done.
+        state.refresh_membership_subscribers();
+        if state.membership_publication.is_none() {
+            state.membership_publication = Some(Publication::current(state));
+        }
+        if let Some(publication) = &state.membership_publication {
+            publication.send(&manager);
+        }
         state.membership_subscribers.push(manager);
     }
 }
@@ -99,7 +137,10 @@ impl Dispatch<Manager, ()> for State {
                     target(&rows, &identifier, source).map(|window| (**window).clone()));
                 if let Some(window) = window { state.move_window_to_workspace(&window, destination); }
             }
-            Request::Destroy => state.membership_subscribers.retain(|manager| manager != resource),
+            Request::Destroy => {
+                state.membership_subscribers.retain(|manager| manager != resource);
+                state.prune_membership_subscribers();
+            }
         }
     }
 }
@@ -128,6 +169,63 @@ mod tests {
             entries.push(invalid);
             assert!(inventory(entries).is_none());
         }
+    }
+
+
+    #[test]
+    fn unchanged_publications_are_suppressed_but_each_new_subscriber_gets_initial_state() {
+        use crate::test_support::TestServer;
+
+        let mut server = TestServer::new();
+        let mut first = server.connect();
+        let first_manager = first.watch_workspace_membership();
+        server.roundtrip(&mut first);
+        assert_eq!(first.data.membership_snapshots, vec![Vec::<(String, u32)>::new()]);
+        assert_eq!(first.data.membership_flags, vec![(1, 0)]);
+
+        let window = server.window(&mut first, 100, 100);
+        server.roundtrip(&mut first);
+        let mapped = first.data.membership_snapshots.last().unwrap().clone();
+        assert_eq!(mapped.len(), 1);
+        assert_eq!(mapped[0].1, 1);
+        let before = first.data.membership_snapshots.len();
+        for _ in 0..32 {
+            server.state.refresh_membership_subscribers();
+        }
+        server.roundtrip(&mut first);
+        assert_eq!(first.data.membership_snapshots.len(), before);
+
+        let mut second = server.connect();
+        let second_manager = second.watch_workspace_membership();
+        server.roundtrip(&mut second);
+        server.roundtrip(&mut first);
+        assert_eq!(second.data.membership_snapshots, vec![mapped.clone()]);
+        assert_eq!(first.data.membership_snapshots.len(), before);
+
+        server.state.config.workspace_window_control = true;
+        server.state.refresh_membership_subscribers();
+        server.roundtrip(&mut first);
+        server.roundtrip(&mut second);
+        assert_eq!(first.data.membership_snapshots.len(), before + 1);
+        assert_eq!(second.data.membership_snapshots.len(), 2);
+        assert_eq!(first.data.membership_flags.last(), Some(&(1, 1)));
+        assert_eq!(second.data.membership_flags.last(), Some(&(1, 1)));
+
+        assert!(server.state.move_window_to_workspace(&window.window, 2));
+        server.roundtrip(&mut first);
+        server.roundtrip(&mut second);
+        assert_eq!(first.data.membership_snapshots.last().unwrap()[0].1, 2);
+        assert_eq!(second.data.membership_snapshots.last().unwrap()[0].1, 2);
+
+        first_manager.destroy();
+        second_manager.destroy();
+        server.roundtrip(&mut first);
+        server.roundtrip(&mut second);
+        assert!(server.state.membership_subscribers.is_empty());
+        assert!(server.state.membership_publication.is_none());
+        let _new_manager = first.watch_workspace_membership();
+        server.roundtrip(&mut first);
+        assert_eq!(first.data.membership_snapshots.last().unwrap()[0].1, 2);
     }
 
     #[test]
