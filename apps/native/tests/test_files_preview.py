@@ -283,6 +283,9 @@ class PreviewTests(unittest.TestCase):
                + gamma + chunk(b'IDAT', data) + chunk(b'IEND', b''))
         out, w, h, alpha = stream_png_preview(png)
         self.assertEqual((w, h, alpha), (1024, 1024, True))
+        averaged, bw, bh, ba = stream_png_preview(png, sampling='box')
+        self.assertEqual((bw, bh, ba), (w, h, alpha))
+        self.assertEqual(averaged, out)
         self.assertIn(gamma, out)
         pos = 8 + 25 + len(gamma)
         length, kind = struct.unpack_from('>I4s', out, pos)
@@ -294,3 +297,71 @@ class PreviewTests(unittest.TestCase):
         with patch('apps.native.files_png_preview.SLOW_FILTER_LIMIT', 2):
             with self.assertRaisesRegex(ValueError, 'filter work limit'):
                 stream_png_preview(slow)
+
+    def test_stream_png_box_sampling_checker_and_alpha(self):
+        import struct
+        import zlib
+        from apps.native.files_png_preview import stream_png_preview
+
+        def chunk(kind, payload):
+            return (struct.pack('>I', len(payload)) + kind + payload
+                    + struct.pack('>I', zlib.crc32(kind + payload)))
+
+        def sample(width, height, color, rows, edge, sampling):
+            png = (b'\x89PNG\r\n\x1a\n'
+                   + chunk(b'IHDR', struct.pack('>IIBBBBB', width, height, 8, color, 0, 0, 0))
+                   + chunk(b'IDAT', zlib.compress(b''.join(b'\0' + row for row in rows)))
+                   + chunk(b'IEND', b''))
+            out, w, h, alpha = stream_png_preview(png, max_edge=edge, sampling=sampling)
+            length, kind = struct.unpack_from('>I4s', out, 33)
+            self.assertEqual(kind, b'IDAT')
+            return zlib.decompress(out[41:41 + length]), w, h, alpha
+
+        checker = [bytes(255 * ((x + y) % 2) for x in range(8)) for y in range(8)]
+        self.assertEqual(sample(8, 8, 0, checker, 1, 'nearest'), (b'\0\0', 1, 1, False))
+        self.assertEqual(sample(8, 8, 0, checker, 1, 'box'), (b'\0\x80', 1, 1, False))
+        rgba = [bytes((255, 0, 0, 255, 0, 0, 255, 0))] * 2
+        self.assertEqual(sample(2, 2, 6, rgba, 1, 'box'),
+                         (bytes((0, 255, 0, 0, 128)), 1, 1, True))
+        hidden = [bytes((255, 0, 0, 0, 0, 0, 255, 0))] * 2
+        self.assertEqual(sample(2, 2, 6, hidden, 1, 'box'),
+                         (bytes((0, 128, 0, 128, 0)), 1, 1, True))
+        # Noninteger bins cover every source pixel without double counting.
+        self.assertEqual(sample(5, 3, 0, [bytes((0, 10, 20, 30, 40))] * 3, 3, 'box'),
+                         (bytes((0, 0, 15, 35, 0, 0, 15, 35)), 3, 2, False))
+        with self.assertRaises(ValueError):
+            sample(8, 8, 0, checker, 1, 'invalid')
+
+    def test_box_sampler_matches_scalar_reference(self):
+        import random
+        from apps.native.files_png_box import BoxSampler
+        rng = random.Random(123)
+        for channels in range(1, 5):
+            for w, h, ow, oh in ((7, 5, 3, 2), (8, 8, 1, 1), (9, 11, 4, 5),
+                                 (3, 3, 3, 3), (1, 13, 1, 1)):
+                rows = [rng.getrandbits(w * channels * 8).to_bytes(w * channels, 'little')
+                        for _ in range(h)]
+                alpha = channels in (2, 4)
+                expected = []
+                for y in range(oh):
+                    out = []
+                    for x in range(ow):
+                        pixels = [rows[j][i * channels:(i + 1) * channels]
+                                  for j in range(y * h // oh, (y + 1) * h // oh)
+                                  for i in range(x * w // ow, (x + 1) * w // ow)]
+                        n = len(pixels)
+                        a = sum(p[-1] for p in pixels) if alpha else 0
+                        for k in range(channels):
+                            if alpha and k == channels - 1:
+                                s, d = a, n
+                            elif alpha and a:
+                                s, d = sum(p[k] * p[-1] for p in pixels), a
+                            else:
+                                s, d = sum(p[k] for p in pixels), n
+                            out.append((s + d // 2) // d)
+                    expected.append(bytes(out))
+                sampler = BoxSampler(w, h, ow, oh, channels, alpha)
+                actual = [out for row in rows if (out := sampler.push(row)) is not None]
+                self.assertEqual(actual, expected)
+        with self.assertRaisesRegex(ValueError, 'strip limit'):
+            BoxSampler(1, 8192, 1, 1, 1, False)
