@@ -320,6 +320,62 @@ class CalculatorHost(AppHost):
             self._lease_timer.stop()
         self.assistantChanged.emit()
 
+    @Slot(str, result="QVariantMap")
+    def evaluateNotebook(self, source):
+        from .calculation_notebook import evaluate_notebook
+        return evaluate_notebook(source)
+
+    @Slot(QUrl, result="QVariantMap")
+    def loadNotebook(self, url):
+        from .calculation_notebook import validate_notebook_source, MAX_SOURCE
+        from .notes_files import read_regular_file
+        from .notes_store import NotesError
+        if not url.isLocalFile():
+            return {"ok": False, "error": "로컬 노트 파일을 선택하세요."}
+        path = Path(url.toLocalFile())
+        try:
+            if path.suffix.lower() != ".txt":
+                raise ValueError("text-only")
+            data = read_regular_file(path, MAX_SOURCE * 4 + 3, "notebook-invalid", "notebook-limit")
+            source = validate_notebook_source(data.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n"))
+        except (OSError, ValueError, NotesError):
+            return {"ok": False, "error": "UTF-8 텍스트 노트를 읽을 수 없습니다. 파일 형식과 크기를 확인하세요."}
+        return {"ok": True, "source": source}
+
+    @Slot(QUrl, str, bool, result="QVariantMap")
+    def saveNotebook(self, url, source, report):
+        from .calculation_notebook import validate_notebook_source, notebook_report
+        from .notes_files import publish_new_file
+        from .notes_store import NotesError
+        if not url.isLocalFile():
+            return {"ok": False, "error": "로컬 저장 위치를 선택하세요."}
+        path = Path(url.toLocalFile())
+        try:
+            if path.suffix.lower() != ".txt":
+                raise ValueError("text-only")
+            text = notebook_report(source) if report else validate_notebook_source(source)
+            with publish_new_file(path) as target:
+                target.write(text.encode("utf-8"))
+        except FileExistsError:
+            return {"ok": False, "error": "같은 이름이 있습니다. 기존 파일은 변경하지 않았습니다."}
+        except NotesError as error:
+            if error.code == "export-sync-failed":
+                return {"ok": False, "error": "파일을 생성했지만 저장 완료를 확인하지 못했습니다. 저장 위치를 확인하세요."}
+            return {"ok": False, "error": "계산 노트를 저장하지 못했습니다."}
+        except (OSError, ValueError):
+            return {"ok": False, "error": "텍스트 형식, 입력 한도와 저장 위치를 확인하세요."}
+        return {"ok": True}
+
+    @Slot(str, result=bool)
+    def copyNotebookReport(self, source):
+        from .calculation_notebook import notebook_report
+        try:
+            text = notebook_report(source)
+        except ValueError:
+            return False
+        QGuiApplication.clipboard().setText(text)
+        return True
+
     @Slot(str)
     def editCalculator(self, expression):
         before = self._calculator.revision
