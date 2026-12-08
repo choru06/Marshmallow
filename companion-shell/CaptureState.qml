@@ -249,9 +249,9 @@ Scope {
         worker.command = request.mode === "portal" ? ["python3", helper, "capture-portal"]
             : request.standalone ? ["python3", helper, "capture-wayland", request.mode, request.pointer ? "true" : "false", request.output]
             : ["python3", helper, "capture", request.mode, request.pointer ? "true" : "false"];
-        worker.running = true;
         launchCheck.restart();
         deadline.restart();
+        worker.running = true;
     }
 
     function cancel() {
@@ -383,9 +383,9 @@ Scope {
         opener.outputDone = false;
         opener.exitDone = false;
         opener.command = ["python3", helper].concat(args);
-        opener.running = true;
         openLaunchCheck.restart();
         openDeadline.restart();
+        opener.running = true;
         return true;
     }
     function openLastFile() { return openLast("file"); }
@@ -502,12 +502,14 @@ Scope {
         property int exitStatus: -1
         stdout: StdioCollector {
             onStreamFinished: {
+                if (!capture.busy || worker.outputDone) return;
                 worker.reply = text;
                 worker.outputDone = true;
                 capture.maybeFinish(worker.ticket);
             }
         }
         onExited: (exitCode, exitStatus) => {
+            if (!capture.busy || worker.exitDone) return;
             worker.exitCode = exitCode;
             worker.exitStatus = exitStatus;
             worker.exitDone = true;
@@ -568,14 +570,14 @@ Scope {
         property int exitStatus: -1
         stdout: StdioCollector {
             onStreamFinished: {
-                if (!capture.opening) return;
+                if (!capture.opening || opener.outputDone) return;
                 opener.reply = text;
                 opener.outputDone = true;
                 if (opener.exitDone) capture.finishOpen(opener.exitCode, opener.exitStatus);
             }
         }
         onExited: (exitCode, exitStatus) => {
-            if (!capture.opening) return;
+            if (!capture.opening || opener.exitDone) return;
             opener.exitCode = exitCode;
             opener.exitStatus = exitStatus;
             opener.exitDone = true;
@@ -608,7 +610,8 @@ Scope {
     Timer {
         id: openDeadline; objectName: "captureOpenDeadline"; interval: 12000
         onTriggered: {
-            if (!capture.opening) return;
+            // A completed process owns only the bounded stdout drain.
+            if (!capture.opening || opener.exitDone) return;
             if (opener.running) {
                 opener.timedOut = true;
                 capture.statusText = "시간 초과 · 결과 작업을 종료하고 있습니다.";

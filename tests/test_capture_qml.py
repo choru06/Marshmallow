@@ -539,6 +539,28 @@ class CaptureStateTests(CaptureFixture):
         self.assertFalse(self.state.property("opening"))
         self.assertEqual(self.state.property("statusText"), "열기 요청을 전달했습니다.")
 
+    def test_opener_deadline_after_exit_preserves_late_stdout(self):
+        self.start_capture()
+        self.complete()
+        self.assertTrue(call(self.state, "openLastFile"))
+        call(self.opener, "finish", 0, 0)
+        self.timer("captureOpenDeadline")
+        self.assertTrue(self.state.property("opening"))
+        self.assertEqual(variant(self.opener.property("kills")), [])
+        call(self.opener, "output", '{"ok":true}')
+        self.assertFalse(self.state.property("opening"))
+        self.assertEqual(self.state.property("statusText"), "열기 요청을 전달했습니다.")
+
+    def test_duplicate_capture_callbacks_preserve_first_evidence(self):
+        self.start_capture()
+        call(self.worker, "output", json.dumps({"ok": True, "value": IMAGE}))
+        call(self.worker, "output", '{"ok":false}')
+        call(self.worker, "finish", 0, 0)
+        call(self.worker, "finish", 1, 1)
+        QTest.qWait(10)
+        self.assertEqual(variant(self.state.property("lastCapture")), IMAGE)
+        self.assertEqual(self.state.property("errorMessage"), "")
+
     def test_opener_failed_start_is_still_detected_and_can_retry(self):
         self.start_capture()
         self.complete()
