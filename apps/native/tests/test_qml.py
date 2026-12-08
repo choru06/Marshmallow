@@ -133,6 +133,41 @@ class QmlTests(unittest.TestCase):
             self.assertFalse(self.host.canBack)
             self.assertFalse(self.warnings, self.warnings)
 
+    def test_files_live_refresh_updates_in_place_save(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            chosen = folder / "scene.txt"
+            chosen.write_text("old")
+            self.load("files", files_home=folder)
+
+            def until(predicate):
+                for _ in range(250):
+                    if predicate():
+                        return
+                    QTest.qWait(20)
+                self.assertTrue(predicate(), self.warnings)
+
+            until(lambda: not self.host.busy and self.host.currentPath == tmp
+                  and self.host._auto_future is None and not self.host._refresh.pending)
+            self.assertIsNotNone(self.host._write_watch)
+            before = chosen.stat().st_ino
+            token = self.host.mutationToken
+            self.host.setAutoRefreshBlocked(True)
+            with chosen.open("a") as stream:
+                stream.write(" more data")
+            self.assertEqual(chosen.stat().st_ino, before)
+            until(lambda: self.host._refresh.pending)
+            QTest.qWait(400)
+            self.assertEqual(self.host.rows[0]["size"], 3)
+            self.host.setAutoRefreshBlocked(False)
+            until(lambda: self.host.rows[0]["size"] == 13)
+            self.assertNotEqual(self.host.mutationToken, token)
+            self.assertFalse(self.host.canBack)
+            watch = self.host._write_watch
+            self.host.closeBrowser()
+            self.assertEqual(watch.fd, -1)
+            self.assertFalse(self.warnings, self.warnings)
+
     def test_files_live_refresh_rebinds_replaced_directory(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

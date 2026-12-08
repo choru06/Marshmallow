@@ -6,7 +6,7 @@ from weakref import ref
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from PySide6.QtCore import Property, Signal, Slot, QTimer, QUrl, QFileSystemWatcher, Qt
+from PySide6.QtCore import Property, Signal, Slot, QTimer, QUrl, QFileSystemWatcher, QSocketNotifier, Qt
 from PySide6.QtGui import QGuiApplication, QDesktopServices
 
 from .host import AppHost
@@ -26,6 +26,7 @@ from .files_batch_copy import BatchItem, copy_batch
 from .files_folder_copy import copy_folder
 from .files_copy_selection import CopySelection, make_plan
 from .files_operation_tabs import invalidate_operation_snapshots
+from .files_write_watch import DirectoryWriteWatch
 
 
 class FilesHost(AppHost):
@@ -107,6 +108,9 @@ class FilesHost(AppHost):
         self._manual_refresh_path = ''
         self._watcher = QFileSystemWatcher(self)
         self._watcher.directoryChanged.connect(self._directory_changed)
+        self._write_watch = None
+        self._write_notifier = None
+        self._write_watch_lost = False
         self._refresh_delay = QTimer(self)
         self._refresh_delay.setSingleShot(True)
         self._refresh_delay.setInterval(350)
@@ -295,13 +299,55 @@ class FilesHost(AppHost):
 
     def _watch_current(self):
         self._refresh_delay.stop()
+        self._close_write_watch()
+        self._write_watch_lost = False
         watched = self._watcher.directories()
         if watched:
             self._watcher.removePaths(watched)
         path = self.currentPath
         watched_ok = bool(path and not self._closed and self._watcher.addPath(path))
+        if watched_ok:
+            self._open_write_watch(path)
         self._refresh.reset(path if watched_ok else '', catch_up=watched_ok)
         self._schedule_refresh()
+
+    def _open_write_watch(self, path):
+        try:
+            watch = DirectoryWriteWatch(path)
+        except (OSError, AttributeError, NotImplementedError):
+            # Keep the original Qt structural watch when inotify is unavailable.
+            return
+        self._write_watch = watch
+        try:
+            notifier = QSocketNotifier(watch.fd, QSocketNotifier.Type.Read, self)
+            self._write_notifier = notifier
+            notifier.activated.connect(
+                lambda *_, current=watch: self._file_write_ready(current, path))
+        except (OSError, RuntimeError, TypeError):
+            self._close_write_watch()
+
+    def _close_write_watch(self):
+        notifier, self._write_notifier = self._write_notifier, None
+        watch, self._write_watch = self._write_watch, None
+        if notifier is not None:
+            # Retire the notifier before closing its fd; a new watch may reuse it.
+            notifier.setEnabled(False)
+            notifier.deleteLater()
+        if watch is not None:
+            watch.close()
+
+    def _file_write_ready(self, watch, path):
+        if self._closed or self._write_watch is not watch:
+            return
+        try:
+            dirty, retired = watch.drain()
+        except (OSError, ValueError):
+            dirty = retired = True
+        if retired:
+            self._close_write_watch()
+            self._write_watch_lost = True
+        if dirty:
+            self._directory_changed(path)
 
     def _directory_changed(self, path):
         if not self._closed and self._refresh.request(path):
@@ -389,7 +435,8 @@ class FilesHost(AppHost):
                     if self._tab.error != message:
                         self._publish_auto_refresh(self._tab.snapshot, message)
                 else:
-                    rebind = watch_needs_reset(self._tab.snapshot, result, self._watcher.directories())
+                    rebind = self._write_watch_lost or watch_needs_reset(
+                self._tab.snapshot, result, self._watcher.directories())
                     if result != self._tab.snapshot:
                         self._publish_auto_refresh(result)
                     elif self._tab.error == message:
@@ -451,7 +498,8 @@ class FilesHost(AppHost):
         else:
             if selected_path and retains_selection(self._tab.snapshot, result, selected_path):
                 retained_path = selected_path
-            rebind = watch_needs_reset(self._tab.snapshot, result, self._watcher.directories())
+            rebind = self._write_watch_lost or watch_needs_reset(
+                        self._tab.snapshot, result, self._watcher.directories())
             changed = self._tab.commit(result, 'refresh' if self._action == 'mutation-refresh' else self._action)
             self._mutation_serial += 1
             self._rows = self._tab.visible_rows(self._order)
@@ -1071,6 +1119,7 @@ class FilesHost(AppHost):
             self._auto_poll.stop()
             self._refresh_delay.stop()
             self._refresh.reset('')
+            self._close_write_watch()
             watched = self._watcher.directories()
             if watched:
                 self._watcher.removePaths(watched)
