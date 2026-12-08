@@ -139,3 +139,20 @@ test("local sensitivity detents are bounded and independent of cancellation",()=
     assert.equal(tested,2187);
     console.log("local sensitivity",{tested});
 });
+
+test("triple tracking orders contacts once and preserves release-only action",()=>{
+    const start=[{id:0,x:30,y:100},{id:1,x:70,y:102},{id:2,x:110,y:104}];
+    const points=[{id:2,x:150,y:104},{id:0,x:70,y:100},{id:1,x:110,y:102}];
+    let state=G.tripleUpdate(G.pairIdle(),start,1);
+    const original=Array.prototype.sort;
+    let calls=0;
+    try {
+        Array.prototype.sort=function(...args){calls++;return original.apply(this,args);};
+        state=G.tripleUpdate(state,points,1);
+    } finally { Array.prototype.sort=original; }
+    assert.equal(calls,1);
+    assert.equal(state.progress,1);
+    assert.equal(state.candidate,1);
+    assert.equal(state.action,0);
+    assert.equal(G.tripleUpdate(state,[],1).action,1);
+});
