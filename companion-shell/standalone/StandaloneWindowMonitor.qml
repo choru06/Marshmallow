@@ -592,10 +592,9 @@ QtObject {
     function windowAction(verb, id, owner, workspace) {
         return send(verb, windows.filter(row => row.id === id), owner, workspace);
     }
-    function activateApp(appId, rect, owner) {
-        let output = "";
-        if (rect) for (const screen of Quickshell.screens)
-            if (screen.x === rect.x && screen.y === rect.y) { output = screen.name; break; }
+    function activateApp(appId, rect, owner, outputName) {
+        const output = Logic.dockOutput(Array.from(Quickshell.screens), rect, outputName);
+        if (output === null) return false;
         const action = Logic.dockAction(windows, appId, output, capabilities);
         return action !== null && send(action.verb, [action.row], owner);
     }
