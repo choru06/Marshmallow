@@ -9,7 +9,7 @@ import subprocess
 import uuid
 
 from .core import CompatError, command
-from .identity import optional_fingerprint
+from .identity import file_stamp, optional_fingerprint
 
 MAX_DISK = 2 * 1024**4
 QCOW_OPTIONS = "compat=1.1,lazy_refcounts=off,cluster_size=65536,preallocation=off"
@@ -67,7 +67,8 @@ def publish_image(path, fmt, arguments, expected_size, *, source_fd=None, verify
     path = Path(path)
     if fmt not in ("raw", "qcow2") or not path.is_absolute():
         raise CompatError("가상 디스크 형식을 확인해 주세요.")
-    parent = staging = None
+    parent = staging = fd = None
+    stage_info = output_info = None
     created = False
     temporary = ".mallow-image-" + uuid.uuid4().hex
     try:
@@ -89,6 +90,7 @@ def publish_image(path, fmt, arguments, expected_size, *, source_fd=None, verify
         os.mkdir(temporary, 0o700, dir_fd=parent)
         created = True
         staging = os.open(temporary, DIR_FLAGS, dir_fd=parent)
+        stage_info = os.fstat(staging)
         binary = command("qemu-img", shutil.which)
         before = optional_fingerprint(binary)
         if before is None or optional_fingerprint(binary) != before:
@@ -103,26 +105,46 @@ def publish_image(path, fmt, arguments, expected_size, *, source_fd=None, verify
             verify_source()
         fd = os.open("image", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
                      dir_fd=staging)
-        try:
-            info = os.fstat(fd)
-            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1:
-                raise CompatError("새 디스크 파일을 확인할 수 없습니다.")
-            size = qcow_size(fd) if fmt == "qcow2" else info.st_size
-            if size != expected_size:
-                raise CompatError("생성된 디스크 용량이 요청과 다릅니다.")
-            os.fchmod(fd, 0o600)
-            os.fsync(fd)
-        finally:
-            os.close(fd)
+        output_info = os.fstat(fd)
+        if not stat.S_ISREG(output_info.st_mode) or output_info.st_uid != os.getuid() or output_info.st_nlink != 1:
+            raise CompatError("새 디스크 파일을 확인할 수 없습니다.")
+        size = qcow_size(fd) if fmt == "qcow2" else output_info.st_size
+        if size != expected_size:
+            raise CompatError("생성된 디스크 용량이 요청과 다릅니다.")
+        if file_stamp(os.fstat(fd)) != file_stamp(output_info):
+            raise CompatError("검사 중 디스크가 변경되었습니다.")
+        os.fchmod(fd, 0o600)
+        written = file_stamp(os.fstat(fd))
+        os.fsync(fd)
         info = os.fstat(parent)
         if ((str(path.parent), info.st_dev, info.st_ino, info.st_uid, info.st_mode) != directory_identity
                 or optional_fingerprint(path.parent, directory=True) != directory_identity):
             raise CompatError("출력 폴더가 변경되었습니다.")
         if verify_source is not None:
             verify_source()
-        os.link("image", path.name, src_dir_fd=staging, dst_dir_fd=parent, follow_symlinks=False)
+        if (file_stamp(os.fstat(fd)) != written
+                or file_stamp(os.stat("image", dir_fd=staging, follow_symlinks=False)) != written
+                or not os.path.samestat(stage_info, os.stat(temporary, dir_fd=parent, follow_symlinks=False))):
+            raise CompatError("공개할 디스크 또는 임시 폴더가 변경되었습니다.")
+        # Link the verified inode, not a name that can be replaced between
+        # the check and publication. Keep its descriptor through final sync.
+        os.link(f"/proc/self/fd/{fd}", path.name, dst_dir_fd=parent, follow_symlinks=True)
+        if not os.path.samestat(output_info, os.stat("image", dir_fd=staging, follow_symlinks=False)):
+            raise CompatError("임시 디스크 이름이 변경되었습니다. 출력 폴더를 확인해 주세요.")
         os.unlink("image", dir_fd=staging)
+        receipt = file_stamp(os.fstat(fd))
+        # Hard-link publication and unlink legitimately change ctime.
+        if receipt[:-1] != written[:-1]:
+            raise CompatError("공개된 디스크가 변경되었습니다.")
+        if not os.path.samestat(stage_info, os.stat(temporary, dir_fd=parent, follow_symlinks=False)):
+            raise CompatError("임시 폴더가 변경되었습니다.")
+        os.rmdir(temporary, dir_fd=parent)
+        created = False
         os.fsync(parent)
+        if (file_stamp(os.fstat(fd)) != receipt
+                or file_stamp(os.stat(path.name, dir_fd=parent, follow_symlinks=False)) != receipt
+                or optional_fingerprint(path.parent, directory=True) != directory_identity):
+            raise CompatError("공개된 디스크 또는 출력 폴더가 변경되었습니다. 직접 확인해 주세요.")
         return {"path": str(path), "format": fmt, "size_bytes": size,
                 "warning": "게스트 데이터에 따라 실제 호스트 저장 공간이 사용됩니다."}
     except (OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
@@ -130,14 +152,21 @@ def publish_image(path, fmt, arguments, expected_size, *, source_fd=None, verify
     finally:
         if staging is not None:
             try:
-                os.unlink("image", dir_fd=staging)
+                # If the tool failed before validation, clean its private
+                # output. Once observed, never remove a different inode.
+                current = os.stat("image", dir_fd=staging, follow_symlinks=False)
+                if output_info is None or os.path.samestat(output_info, current):
+                    os.unlink("image", dir_fd=staging)
             except OSError:
                 pass
             os.close(staging)
+        if fd is not None:
+            os.close(fd)
         if parent is not None:
-            if created:
+            if created and stage_info is not None:
                 try:
-                    os.rmdir(temporary, dir_fd=parent)
+                    if os.path.samestat(stage_info, os.stat(temporary, dir_fd=parent, follow_symlinks=False)):
+                        os.rmdir(temporary, dir_fd=parent)
                 except OSError:
                     pass
             os.close(parent)
