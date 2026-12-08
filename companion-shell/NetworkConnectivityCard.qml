@@ -11,6 +11,7 @@ ColumnLayout {
     property bool acceptReply: false
     property var snapshot: null
     property string message: ""
+    readonly property bool busy: request.running
     Layout.fillWidth: true
     spacing: 8
     visible: requested
