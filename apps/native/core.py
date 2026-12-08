@@ -475,11 +475,13 @@ def calculate(expression):
         return value
 
     try:
-        # Explicit bounds and traps; no caller's global decimal context.
-        context = Context(prec=34, Emin=-120, Emax=120)
-        from decimal import Underflow, Subnormal
-        context.traps[Underflow] = True
-        context.traps[Subnormal] = True
+        # Context() otherwise inherits mutable decimal.DefaultContext fields,
+        # including rounding, exponent case, clamp and enabled traps.
+        from decimal import (ROUND_HALF_EVEN, InvalidOperation, DivisionByZero,
+                             Overflow, Underflow, Subnormal)
+        context = Context(prec=34, Emin=-120, Emax=120, rounding=ROUND_HALF_EVEN,
+                          capitals=1, clamp=0, flags=[],
+                          traps=[InvalidOperation, DivisionByZero, Overflow, Underflow, Subnormal])
         with localcontext(context):
             result = total(0)
             if at != len(tokens):
