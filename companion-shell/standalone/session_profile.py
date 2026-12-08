@@ -6,12 +6,17 @@ No installation, compositor start, systemd change, or existing config edit.
 All generated files are inside a new directory owned by the caller.
 """
 import argparse
+from contextlib import contextmanager
+import ctypes
+import errno
 import json
 import os
 from pathlib import Path
 import re
 import shlex
+import shutil
 import sys
+import tempfile
 import xml.etree.ElementTree as ET
 
 BACKENDS = ("kwin", "wayfire", "labwc", "hyprland", "niri")
@@ -220,7 +225,82 @@ def write_new(path, content, executable=False):
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("x", encoding="utf-8") as out:
         out.write(content)
-    path.chmod(0o700 if executable else 0o600)
+        out.flush()
+        os.fchmod(out.fileno(), 0o700 if executable else 0o600)
+        os.fsync(out.fileno())
+
+
+def rename_noreplace(directory, source, target):
+    # Linux's no-replace rename protects even an empty competing directory.
+    rename = getattr(ctypes.CDLL(None, use_errno=True), "renameat2", None)
+    if rename is None:
+        raise OSError(errno.ENOSYS, "renameat2 unavailable")
+    rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int,
+                       ctypes.c_char_p, ctypes.c_uint]
+    rename.restype = ctypes.c_int
+    if rename(directory, os.fsencode(source), directory, os.fsencode(target), 1):
+        code = ctypes.get_errno()
+        raise OSError(code, os.strerror(code), target)
+
+
+def same_entry(directory, name, fd):
+    try:
+        return os.path.samestat(os.stat(name, dir_fd=directory, follow_symlinks=False), os.fstat(fd))
+    except FileNotFoundError:
+        return False
+
+
+def check_parent(dest, directory):
+    if (dest.parent.resolve(strict=True) != dest.parent
+            or not os.path.samestat(dest.parent.stat(), os.fstat(directory))):
+        raise OSError(errno.ESTALE, "Destination parent changed", str(dest.parent))
+
+
+def sync_error(error):
+    raise error
+
+
+@contextmanager
+def staged_profile(dest):
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+    directory = os.open(dest.parent, flags)
+    try:
+        check_parent(dest, directory)
+        try:
+            os.stat(dest.name, dir_fd=directory, follow_symlinks=False)
+        except FileNotFoundError:
+            pass
+        else:
+            raise FileExistsError(errno.EEXIST, "Destination already exists", str(dest))
+        # Pin both directories. All staging writes/cleanup stay under the
+        # originally opened parent even if its public pathname is replaced.
+        temporary = Path(tempfile.mkdtemp(prefix=".mallow-profile-", dir=f"/proc/self/fd/{directory}"))
+        stage = os.open(temporary.name, flags, dir_fd=directory)
+        published = False
+        try:
+            yield Path(f"/proc/self/fd/{stage}")
+            # Sync files in write_new, then all directory entries bottom-up.
+            for _, _, _, fd in os.fwalk(".", topdown=False, onerror=sync_error, dir_fd=stage):
+                os.fsync(fd)
+            check_parent(dest, directory)
+            if not same_entry(directory, temporary.name, stage):
+                raise OSError(errno.ESTALE, "Staging directory changed")
+            rename_noreplace(directory, temporary.name, dest.name)
+            published = True
+            os.fsync(directory)
+            check_parent(dest, directory)
+            if not same_entry(directory, dest.name, stage):
+                raise OSError(errno.ESTALE, "Published profile changed")
+        finally:
+            try:
+                # Never delete the final profile after publication, even
+                # when the directory sync or final verification fails.
+                if not published and same_entry(directory, temporary.name, stage):
+                    shutil.rmtree(temporary)
+            finally:
+                os.close(stage)
+    finally:
+        os.close(directory)
 
 
 def generate(backend, destination, repo, hypr_format="lua", *, session_bus="inherit", sleep_guard=False, startup_apps=False, shortcuts=(), task_manager_python=None):
@@ -261,7 +341,7 @@ def generate(backend, destination, repo, hypr_format="lua", *, session_bus="inhe
     # Restrict creation to one new private leaf in an existing parent.
     if dest.parent.resolve(strict=True) != dest.parent:
         raise ValueError("Destination parent must be a canonical directory")
-    dest.mkdir(mode=0o700, exist_ok=False)
+    files = []
     child = root + "/shell.sh"
     desktop = {"kwin": "KDE", "wayfire": "Wayfire", "labwc": "labwc", "hyprland": "Hyprland", "niri": "niri"}[backend]
     cmd = launch_command(backend, root, child, hypr_format, session_bus)
@@ -273,8 +353,8 @@ def generate(backend, destination, repo, hypr_format="lua", *, session_bus="inhe
                         else "unset MARSHMALLOW_MAGNIFIER_RESET\n")
     shortcut_marker += ("export MARSHMALLOW_PROFILE_KEYMAP=" + shlex.quote(json.dumps(keymap, separators=(",", ":"))) + "\n"
                         if backend != "kwin" else "unset MARSHMALLOW_PROFILE_KEYMAP\n")
-    write_new(dest / "shell.sh", "#!/bin/sh\nset -eu\n" + shortcut_marker
-              + "exec " + shlex.quote(start) + " --run\n", True)
+    files.append(("shell.sh", "#!/bin/sh\nset -eu\n" + shortcut_marker
+              + "exec " + shlex.quote(start) + " --run\n", True))
     login = """#!/bin/sh
 set -eu
 # Do not accidentally replace a running graphical session.
@@ -325,24 +405,27 @@ export MARSHMALLOW_DAEMON="$daemon"
     else:
         # Preserve existing login behavior when compatibility is requested.
         login += 'if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then\n' + private_bus + 'fi\nexec ' + command + '\n'
-    write_new(dest / "login.sh", login, True)
-    (dest / "config").mkdir(mode=0o700)
-    write_new(dest / "config/xdg-desktop-portal/portals.conf", portal_preferences(backend))
+    files.append(("login.sh", login, True))
+    files.append(("config/xdg-desktop-portal/portals.conf", portal_preferences(backend), False))
     if task_manager:
-        write_new(dest / "task-manager.sh", "#!/bin/sh\nset -eu\ncd " + shlex.quote(str(repo))
-                  + "\nexec " + shlex.quote(python) + " -E -s -B -m apps.native processes\n", True)
+        files.append(("task-manager.sh", "#!/bin/sh\nset -eu\ncd " + shlex.quote(str(repo))
+                  + "\nexec " + shlex.quote(python) + " -E -s -B -m apps.native processes\n", True))
     for name, content in configs(backend, root, child, gesture, hypr_format, shortcuts=shortcuts, task_manager=task_manager).items():
-        write_new(dest / name, content)
+        files.append((name, content, False))
     # Display manager installation is a separate, explicit admin operation.
     entry = ("[Desktop Entry]\nType=Application\nName=Marshmallow (" + backend + " experimental)\n"
              "Comment=Disposable standalone compositor test session\nExec=" + root + "/login.sh\n"
              "TryExec=" + root + "/login.sh\nDesktopNames=" + desktop + ";\n")
-    write_new(dest / ("marshmallow-" + backend + ".desktop"), entry)
-    write_new(dest / "profile.json", json.dumps({"version": 1, "backend": backend, "repo": str(repo),
+    files.append(("marshmallow-" + backend + ".desktop", entry, False))
+    files.append(("profile.json", json.dumps({"version": 1, "backend": backend, "repo": str(repo),
               "command": cmd, "configuration": root + "/config", "sessionBus": session_bus, "sleepGuard": bool(sleep_guard), "startupApps": bool(startup_apps),
               "hyprlandFormat": hypr_format if backend == "hyprland" else None,
               "shortcuts": keymap if backend != "kwin" else {},
-              **({"taskManagerShortcut": "Ctrl+Shift+Escape"} if task_manager else {})}, indent=2) + "\n")
+              **({"taskManagerShortcut": "Ctrl+Shift+Escape"} if task_manager else {})}, indent=2) + "\n", False))
+    with staged_profile(dest) as stage:
+        (stage / "config").mkdir(mode=0o700)
+        for name, content, executable in files:
+            write_new(stage / name, content, executable)
     return dest
 
 
