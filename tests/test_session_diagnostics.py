@@ -292,10 +292,79 @@ class ManagedOverlapTests(unittest.TestCase):
 
         with patch.object(diagnostics, 'get_owner', side_effect=owner), \
              patch.object(diagnostics, 'managed_state', side_effect=managed):
-            with self.assertRaisesRegex(OSError, 'supervisor unavailable'):
-                diagnostics.diagnose()
+            report = diagnostics.diagnose()
+        self.assertEqual(report['managedSession'], 'unavailable')
+        self.assertEqual(set(report['services'].values()), {'not-running'})
         self.assertCountEqual(completed, diagnostics.NAMES.values())
         self.assertIsNone(diagnostics.QUERY_DEADLINE.get())
+
+
+class ServiceReplacementTests(unittest.TestCase):
+    def test_portal_replacement_discards_stale_versions(self):
+        versions = dict.fromkeys(diagnostics.INTERFACES, 2)
+        for current in (':1.10', False, None):
+            with self.subTest(current=current), \
+                 patch.object(diagnostics, 'get_owner', side_effect=[':1.9', current]) as owner, \
+                 patch.object(diagnostics, 'portal_versions', return_value=versions) as read:
+                observed = diagnostics.observe_service('portal', diagnostics.PORTAL)
+                self.assertEqual(observed, (current, None, dict.fromkeys(diagnostics.INTERFACES)))
+                self.assertEqual(owner.call_count, 2)
+                read.assert_called_once_with(':1.9')
+
+    def test_ime_and_identity_details_are_discarded_when_service_changes(self):
+        for name in diagnostics.OWNERSHIP_NAMES:
+            for current in (':1.10', False, None):
+                with self.subTest(name=name, current=current), \
+                     patch.object(diagnostics, 'get_owner', side_effect=[':1.9', current]), \
+                     patch.object(diagnostics, 'ownership', return_value='ready') as read, \
+                     patch.object(diagnostics, 'input_method_details', return_value={'current': 'hangul'}) as ime:
+                    expected = 'unavailable' if current is False else 'unknown'
+                    self.assertEqual(diagnostics.observe_service(name, diagnostics.NAMES[name]), (current, expected, None))
+                    read.assert_called_once_with(name, ':1.9')
+                    if name == 'fcitx5':
+                        ime.assert_called_once_with(':1.9')
+                    else:
+                        ime.assert_not_called()
+
+    def test_absent_or_simple_services_do_not_require_extra_owner_reads(self):
+        for name, value in [('portal', False), ('tray', None), ('screensaver', ':1.9')]:
+            with self.subTest(name=name, value=value), patch.object(diagnostics, 'get_owner', return_value=value) as owner:
+                self.assertEqual(diagnostics.observe_service(name, diagnostics.NAMES[name])[0], value)
+                owner.assert_called_once_with(diagnostics.NAMES[name])
+
+    def test_expired_revalidation_budget_does_not_publish_stale_detail(self):
+        token = diagnostics.QUERY_DEADLINE.set(time.monotonic() - 1)
+        try:
+            get_owner = diagnostics.get_owner
+            calls = []
+            def owner(name):
+                calls.append(name)
+                return ':1.9' if len(calls) == 1 else get_owner(name)
+            with patch.object(diagnostics, 'get_owner', side_effect=owner), \
+                 patch.object(diagnostics.subprocess, 'run') as run, \
+                 patch.object(diagnostics, 'portal_versions', return_value=dict.fromkeys(diagnostics.INTERFACES, 2)):
+                # Only initial discovery is simulated; revalidation sees the expired budget.
+                self.assertEqual(diagnostics.observe_service('portal', diagnostics.PORTAL),
+                                 (None, None, dict.fromkeys(diagnostics.INTERFACES)))
+                run.assert_not_called()
+                self.assertEqual(calls, [diagnostics.PORTAL, diagnostics.PORTAL])
+        finally:
+            diagnostics.QUERY_DEADLINE.reset(token)
+
+    def test_partial_diagnostic_envelope_still_succeeds_on_optional_probe_failure(self):
+        for failure in (OSError('private path'), ValueError('private payload'), ImportError('private module'),
+                        subprocess.TimeoutExpired('private command', 1)):
+            with self.subTest(failure=type(failure).__name__), \
+                 patch.dict(os.environ, {'MARSHMALLOW_STANDALONE': '1'}, clear=True), \
+                 patch.object(diagnostics, 'get_owner', return_value=False), \
+                 patch.object(diagnostics, 'managed_state', side_effect=failure), \
+                 contextlib.redirect_stdout(io.StringIO()) as stream:
+                self.assertEqual(diagnostics.main(['--bridge']), 0)
+                result = json.loads(stream.getvalue())
+                self.assertTrue(result['ok'])
+                self.assertEqual(result['value']['managedSession'], 'unavailable')
+                self.assertEqual(set(result['value']['services'].values()), {'not-running'})
+                self.assertNotIn('private', stream.getvalue())
 
 
 if __name__ == "__main__":
