@@ -2,6 +2,7 @@
 from dataclasses import replace
 from pathlib import Path
 import tempfile
+import os
 import socket
 import sys
 import unittest
@@ -43,6 +44,23 @@ class TPMTests(unittest.TestCase):
         self.assertEqual(self.state.stat().st_mode & 0o777, 0o700)
         with patch("apps.compat.tpm.os.geteuid", return_value=1000), self.assertRaises(ValueError):
             create_state(str(self.state))
+
+    def test_creation_rejects_parent_replacement_during_sync(self):
+        parent = self.root / "target"
+        parent.mkdir()
+        old = self.root / "old"
+        original = os.fsync
+        def swap(fd):
+            original(fd)
+            if not old.exists():
+                parent.rename(old)
+                parent.mkdir()
+        with patch("apps.compat.tpm.os.geteuid", return_value=1000), patch(
+                "apps.compat.tpm.os.fsync", side_effect=swap):
+            with self.assertRaises(ValueError):
+                create_state(str(parent / "state"))
+        self.assertFalse((parent / "state").exists())
+        self.assertTrue((old / "state").is_dir())
 
     def test_no_follow_and_exclusive_lock(self):
         with state_fd(str(self.state), exclusive=True):
