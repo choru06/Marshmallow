@@ -3,6 +3,7 @@
 """Exercise real catalog, icon state and launch plans in an isolated XDG tree."""
 from pathlib import Path
 from contextlib import contextmanager
+from types import SimpleNamespace
 from unittest.mock import patch, Mock
 import hashlib
 import json
@@ -52,10 +53,14 @@ class RegularReadTests(unittest.TestCase):
                     data = b'x' * length
                     path.write_bytes(data)
                     real = path.stat()
-                    reported = os.stat_result((*real[:6], 0, *real[7:]))
-                    with patch('apps.lab.file_io.os.fstat', return_value=reported):
+                    reported = SimpleNamespace(
+                        st_dev=real.st_dev, st_ino=real.st_ino, st_mode=real.st_mode,
+                        st_size=0, st_mtime_ns=real.st_mtime_ns, st_ctime_ns=real.st_ctime_ns,
+                    )
+                    with (patch('apps.lab.file_io.os.fstat', return_value=reported),
+                          patch('apps.lab.file_io.os.stat', return_value=reported)):
                         if length > 64:
-                            with self.assertRaises(ValueError):
+                            with self.assertRaisesRegex(ValueError, 'size limit'):
                                 read_regular(path, 64)
                         else:
                             self.assertEqual(read_regular(path, 64), data)
