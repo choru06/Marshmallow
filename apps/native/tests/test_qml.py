@@ -4018,6 +4018,27 @@ class QmlTests(unittest.TestCase):
         self.assertGreaterEqual(contrast(background, theme["view"]), minimum)
         self.assertGreaterEqual(contrast(foreground, background), minimum)
 
+    def test_input_well_focus_and_accessibility_are_immediate(self):
+        self.load("gallery", reduced_motion=False,
+                  appearance_settings={"graphicsQuality": "detail", "graphicsOnBattery": False})
+        field = self.item("sampleField")
+        field.setProperty("text", "한글 ABC")
+        field.forceActiveFocus()
+        self.shortcut(Qt.Key.Key_A)
+        well = field.property("background")
+        self.assertEqual(well.property("objectName"), "mallowInputWell")
+        self.assertTrue(well.property("focused"))
+        self.assertEqual(well.property("outlineWidth"), 2)
+        self.host._appearance_settings.update(highContrast=True)
+        self.assertTrue(self.host.selectTheme("Mint", True, 16, True))
+        self.assertFalse(well.property("finishAllowed"))
+        self.assertFalse(well.property("animateFinish"))
+        self.assertEqual(field.property("selectedText"), "한글 ABC")
+        self.item("sampleNormalButton").forceActiveFocus()
+        self.assertFalse(well.property("focused"))
+        self.assertEqual(well.property("outlineWidth"), 2)
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_field_selection_visible_across_live_themes(self):
         self.load("gallery")
         field = self.item("sampleField")
