@@ -329,7 +329,6 @@ def check_objects(objects_fd, manifest, target_fd=None):
         if kind == "directory" and target_fd is not None:
             with parent_view(target_fd, key) as (parent, name):
                 os.mkdir(name, mode=0o700, dir_fd=parent)
-                os.fsync(parent)
         if kind != "file":
             continue
         filename = object_name(index)
@@ -349,12 +348,24 @@ def check_objects(objects_fd, manifest, target_fd=None):
                         os.fsync(dest)
                     finally:
                         os.close(dest)
-                    os.fsync(parent)
             if (digest != item["sha256"] or stamp(os.fstat(source)) != stamp(info)
                     or stamp(os.stat(filename, dir_fd=objects_fd, follow_symlinks=False)) != stamp(info)):
                 raise CompatError("백업 객체의 SHA-256 또는 식별 정보가 일치하지 않습니다.")
         finally:
             os.close(source)
+
+
+def sync_restore_directories(target_fd, manifest):
+    # The validated manifest lists parents before children. Sync each private
+    # directory once, bottom-up, after all files and links are complete.
+    for item in reversed(manifest["entries"]):
+        if item["type"] == "directory":
+            with parent_view(target_fd, tuple(item["path"])) as (parent, name):
+                child = os.open(name, DIR, dir_fd=parent)
+                try:
+                    os.fsync(child)
+                finally:
+                    os.close(child)
 
 
 def external_link(key, target):
@@ -499,11 +510,11 @@ class BackupManager:
                         if item["type"] == "link":
                             with parent_view(dest, tuple(item["path"])) as (parent, entry):
                                 os.symlink(item["target"], entry, dir_fd=parent)
-                                os.fsync(parent)
                     if prefix_state(dest) != "layout-present":
                         raise CompatError("복원한 환경의 구조가 올바르지 않습니다.")
                 if not absent(root_fd, ".engine-" + prefix + ".json"):
                     raise CompatError("복원 이름의 엔진 연결 정보가 변경되었습니다.")
+                sync_restore_directories(dest, manifest)
                 os.fsync(dest)
                 publish(root_fd, temporary, prefix)
         return {**summary(name, manifest), "prefix": prefix, "verification": "new-prefix-content-restored",
