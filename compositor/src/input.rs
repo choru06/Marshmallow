@@ -256,6 +256,11 @@ impl State {
             if matches!(&binding.action, Action::CycleWindows { .. }) && state.focused_window().is_none() {
                 return FilterResult::Forward;
             }
+            if let Action::FocusDirection(direction) = &binding.action {
+                if state.directional_focus_target(*direction).is_none() {
+                    return FilterResult::Forward;
+                }
+            }
             if binding.action == Action::ToggleOverview && !state.can_open_overview() {
                 return FilterResult::Forward;
             }
@@ -353,6 +358,7 @@ impl State {
                 }
             }
             Action::CycleWindows { reverse } => self.cycle_windows(reverse),
+            Action::FocusDirection(direction) => self.focus_direction(direction),
             Action::ToggleDesktop => self.toggle_desktop(),
             Action::ToggleOverview => self.toggle_overview(),
             Action::OverviewStep { reverse, page } => self.step_overview(reverse, page),

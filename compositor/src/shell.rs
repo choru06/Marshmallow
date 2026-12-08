@@ -28,8 +28,8 @@ use crate::{
     config::Action,
     state::State,
     wm::{
-        focus::{choose_focus, FocusInputs, FocusTarget, Interactivity, LayerCandidate, LayerLevel},
-        geometry::{drag_snap_target, drag_zone_target, fit_size, floating_anchor_origin, keep_reachable, place_new_window, snap_rect, FloatingAnchor, PlacementMemory, SizeLimits, SnapSide},
+        focus::{choose_focus, directional_focus, FocusDirection, FocusInputs, FocusTarget, Interactivity, LayerCandidate, LayerLevel},
+        geometry::{drag_snap_target, drag_zone_target, fit_size, floating_anchor_origin, keep_reachable, place_new_window, smart_dialog_origin, smart_place_new_window, snap_rect, FloatingAnchor, PlacementMemory, SizeLimits, SnapSide, SMART_PLACEMENT_LIMIT},
         keyboard_geometry::{nudge, preset_geometry},
         stack::DesktopChange,
     },
@@ -193,13 +193,10 @@ impl State {
     pub fn map_window(&mut self, window: Window) {
         self.unmapped.retain(|other| other != &window);
         let (title, app_id) = title_and_app_id(&window);
-        let parent_workspace = if self.config.app_workspaces.is_empty() {
-            None
-        } else {
-            window.toplevel().and_then(|toplevel| toplevel.parent())
-                .map(|surface| self.window_for_surface(&surface)
-                    .and_then(|parent| self.stack.workspace_of(&parent)))
-        };
+        let parent_surface = window.toplevel().and_then(|toplevel| toplevel.parent());
+        let parent = parent_surface.as_ref().and_then(|surface| self.window_for_surface(surface));
+        let parent_workspace = parent_surface.as_ref()
+            .map(|_| parent.as_ref().and_then(|parent| self.stack.workspace_of(parent)));
         let active = self.stack.active_workspace();
         let workspace = self.config.initial_workspace(&app_id, parent_workspace, active);
         let output = self.output_geometry();
@@ -208,6 +205,21 @@ impl State {
             output.loc
         } else if has_state(&window, xdg_toplevel::State::Maximized) {
             usable.loc
+        } else if self.config.smart_placement {
+            let size = window.geometry().size;
+            let dialog_origin = parent.as_ref()
+                .filter(|parent| self.stack.workspace_of(parent) == Some(workspace)
+                    && !self.stack.is_minimized(parent))
+                .and_then(|parent| self.window_geometry_for_restore(parent))
+                .and_then(|geometry| smart_dialog_origin(usable, size, geometry));
+            dialog_origin.unwrap_or_else(|| {
+                let occupied: Vec<_> = self.stack.non_minimized_in_workspace(workspace)
+                    .rev()
+                    .filter_map(|other| self.window_geometry_for_restore(other))
+                    .take(SMART_PLACEMENT_LIMIT)
+                    .collect();
+                smart_place_new_window(usable, size, &occupied)
+            })
         } else {
             let occupied: Vec<_> = self
                 .stack
@@ -427,6 +439,29 @@ impl State {
         if self.stack.cycle_visible(reverse) {
             self.sync_space();
             self.update_focus();
+        }
+    }
+
+    /// Shared eligibility and target calculation for key filtering and execution.
+    /// Do not escape modal input ownership, fullscreen, or the current workspace.
+    pub(crate) fn directional_focus_target(&self, direction: FocusDirection) -> Option<Window> {
+        if !self.can_toggle_desktop() || self.seat.keyboard_shortcuts_inhibited()
+            || self.overview.is_some() || self.top_fullscreen_window().is_some()
+        {
+            return None;
+        }
+        let source = self.focused_window()?;
+        let geometry = self.space.element_geometry(&source)?;
+        let candidates = self.stack.visible_bottom_to_top().rev()
+            .filter(|window| *window != &source)
+            .filter_map(|window| self.space.element_geometry(window).map(|rect| (window.clone(), rect)));
+        directional_focus(geometry, self.output_geometry(), candidates, direction)
+    }
+
+    pub(crate) fn focus_direction(&mut self, direction: FocusDirection) {
+        if let Some(target) = self.directional_focus_target(direction) {
+            self.activate_window(&target);
+            self.refresh_workspace_pointer();
         }
     }
 
@@ -1025,6 +1060,13 @@ impl State {
 
 #[cfg(test)]
 mod snap_assist_tests;
+
+#[cfg(test)]
+#[path = "shell/placement_tests.rs"]
+mod placement_tests;
+
+#[cfg(test)]
+mod directional_focus_tests;
 
 #[cfg(test)]
 mod keyboard_geometry_tests;
