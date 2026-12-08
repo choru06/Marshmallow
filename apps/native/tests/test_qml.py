@@ -546,6 +546,7 @@ class QmlTests(unittest.TestCase):
 
     def test_files_grid_thumbnails_only_visible_and_reset(self):
         import gzip
+        from PySide6.QtCore import QMetaObject
         from test_files_blend_compressed import zstd
         from test_files_blend_preview import fixture
         with tempfile.TemporaryDirectory() as tmp:
@@ -572,8 +573,16 @@ class QmlTests(unittest.TestCase):
             until(lambda: bool(self.item("fileThumbnail0").property("visible")))
             self.assertEqual(self.host.thumbnailSource(last), "")
             listing = self.item("filesListing")
-            listing.setProperty("contentY", listing.property("contentHeight") - listing.height())
+            # GridView may have a nonzero origin or estimated contentHeight.
+            # Use Qt's layout-aware navigation instead of setting contentY.
+            self.assertTrue(QMetaObject.invokeMethod(listing, "forceLayout", Qt.ConnectionType.DirectConnection))
+            self.assertTrue(QMetaObject.invokeMethod(listing, "positionViewAtEnd", Qt.ConnectionType.DirectConnection))
+            until(lambda: listing.property("atYEnd"))
             until(lambda: bool(self.host.thumbnailSource(last)))
+            last_item = self.item("fileEntry119")
+            pos = last_item.mapToItem(listing, last_item.boundingRect().center())
+            self.assertGreater(pos.y() + last_item.height() / 2, 0)
+            self.assertLess(pos.y() - last_item.height() / 2, listing.height())
             self.assertEqual(self.host.thumbnailSource(first), "")
             self.click("filesViewMode")
             self.assertEqual(self.host.thumbnailSource(last), "")
