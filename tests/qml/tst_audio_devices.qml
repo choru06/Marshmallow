@@ -284,7 +284,18 @@ Item {
             verify(card.confirmHearing("not-heard"));
             compare(card.results.right,"not-heard");
             compare(card.results.left,"heard");
+            Quickshell.clipboardText="기존";
+            const copy=findChild(card,"speakerTestCopyResults");
+            tryVerify(()=>copy.visible && copy.enabled && copy.height>=48);
+            copy.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            const report=Quickshell.clipboardText;
+            verify(report.includes("왼쪽: 들림"));
+            verify(report.includes("오른쪽: 들리지 않음"));
+            verify(!report.includes("140"));
             verify(card.start("left"));
+            verify(!card.copyResults());
+            compare(Quickshell.clipboardText,report);
             finish(1);
             compare(card.results.left,"untested");
             compare(card.results.right,"not-heard");
@@ -295,6 +306,7 @@ Item {
             tryCompare(card,"pendingChannel","");
             verify(!card.confirmHearing("heard"));
             compare(card.results.right,"untested");
+            verify(!card.copyResults());
             verify(card.start("both"));
             finish(0);
             verify(card.confirmHearing("heard"));
@@ -332,7 +344,18 @@ Item {
             worker.exited(0,0);
             verify(card.measurementReady);
             verify(card.measurementAdvice().includes("최대치"));
+            Quickshell.clipboardText="기존";
+            const copy=findChild(card,"microphoneMeasurementCopy");
+            tryVerify(()=>copy.visible && copy.enabled && copy.height>=48);
+            copy.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            const summary=Quickshell.clipboardText;
+            verify(summary.includes("최대 신호: 100%"));
+            verify(summary.includes("95% 이상 구간: 2개"));
+            verify(!summary.includes("150"));
             verify(card.start());
+            verify(!card.copyMeasurement());
+            compare(Quickshell.clipboardText,summary);
             compare(card.sampleCount,0);
             compare(card.nearFullCount,0);
             verify(!card.measurementReady);
@@ -345,6 +368,7 @@ Item {
             tryVerify(()=>!card.measurementReady);
             compare(card.sampleCount,0);
             compare(card.nearFullCount,0);
+            verify(!card.copyMeasurement());
         }
 
         function test_unplug_or_pipewire_loss_while_waiting() {
