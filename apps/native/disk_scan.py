@@ -10,6 +10,17 @@ MAX_DEPTH = 48
 MAX_ROWS = 100
 MAX_SECONDS = 15
 DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+TYPE_SUFFIXES = {
+    'images': '.png .jpg .jpeg .webp .tif .tiff .exr .hdr .tga .bmp .gif .svg .psd .kra',
+    'models': '.blend .fbx .obj .stl .glb .gltf .usd .usda .usdc .abc .dae .ma .mb .max .ztl .spp',
+    'video': '.mp4 .mkv .mov .avi .webm .m4v .mpeg .mpg',
+    'audio': '.wav .flac .mp3 .ogg .opus .m4a .aac',
+    'archives': '.zip .7z .rar .tar .gz .xz .bz2 .zst',
+    'documents': '.pdf .txt .md .doc .docx .odt .ppt .pptx .xls .xlsx .csv .epub',
+    'code': '.py .js .ts .qml .rs .c .cpp .h .json .yaml .yml .toml .html .css .sh',
+}
+SUFFIX_TYPE = {suffix: category for category, suffixes in TYPE_SUFFIXES.items() for suffix in suffixes.split()}
+
 
 
 def open_directory(path):
@@ -28,13 +39,14 @@ def open_directory(path):
         raise
 
 
-def scan(path, cancelled=lambda: False, clock=time.monotonic):
+def scan(path, cancelled=lambda: False, clock=time.monotonic, progress=None):
     path = Path(path)
     fd = open_directory(path)
     start = clock()
     visited, dirs = set(), set()
     files, children = [], []
     logical_files, logical_children = [], []
+    by_type = {}
     counters = dict(entries=0, errors=0, links=0, mounts=0, duplicates=0, special=0, depth=0)
     reason = ''
     root = os.fstat(fd)
@@ -73,6 +85,8 @@ def scan(path, cancelled=lambda: False, clock=time.monotonic):
                     if stop():
                         break
                     counters['entries'] += 1
+                    if progress is not None and counters['entries'] % 256 == 0:
+                        progress(counters['entries'])
                     try:
                         info = entry.stat(follow_symlinks=False)
                         name = entry.name
@@ -109,6 +123,11 @@ def scan(path, cancelled=lambda: False, clock=time.monotonic):
                                     continue
                                 visited.add(ident)
                             a, l = info.st_blocks * 512, info.st_size
+                            category = SUFFIX_TYPE.get(Path(name).suffix.lower(), 'other')
+                            aggregate = by_type.setdefault(category, dict(name=category, allocated=0, logical=0, count=0))
+                            aggregate['allocated'] += a
+                            aggregate['logical'] += l
+                            aggregate['count'] += 1
                             row = dict(path=str(target), name=name, allocated=a, logical=l, directory=False)
                             keep(files, row, 'allocated')
                             keep(logical_files, row, 'logical')
@@ -139,4 +158,5 @@ def scan(path, cancelled=lambda: False, clock=time.monotonic):
                 logicalChildren=logical_rows,
                 logicalFiles=[r for _, _, r in sorted(logical_files, reverse=True)],
                 logicalOther=max(0, logical-sum(r['logical'] for r in logical_rows)), counters=counters,
+                categories=sorted(by_type.values(), key=lambda r: r['name']),
                 reason=reason, complete=not reason and not counters['errors'] and not counters['depth'])

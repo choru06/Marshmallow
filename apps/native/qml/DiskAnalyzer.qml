@@ -14,10 +14,16 @@ MallowWindow {
     readonly property bool hasResult: !!result.path
     property bool largest: false
     property bool logicalMode: false
+    property bool typeMode: false
+    property string filterText: ""
+    property string selectedPath: ""
+    readonly property var categoryLabels: ({images:qsTr("이미지·텍스처"), models:qsTr("3D 모델·프로젝트"), video:qsTr("동영상"), audio:qsTr("음악·오디오"), archives:qsTr("압축 파일"), documents:qsTr("문서"), code:qsTr("코드·설정"), other:qsTr("기타 파일")})
     readonly property string metric: logicalMode ? "logical" : "allocated"
     readonly property real total: hasResult ? Number(result[metric]) : 0
     readonly property var childRows: hasResult ? (logicalMode ? result.logicalChildren : result.children) : []
-    readonly property var rows: hasResult ? (largest ? (logicalMode ? result.logicalFiles : result.files) : childRows) : []
+    readonly property var sourceRows: hasResult ? (largest ? (logicalMode ? result.logicalFiles : result.files) : childRows) : []
+    readonly property var rows: typeMode && hasResult ? result.categories.slice().sort((a,b) => b[metric]-a[metric])
+        : sourceRows.filter(r => !filterText || r.name.toLocaleLowerCase().includes(filterText.toLocaleLowerCase()) || r.path.toLocaleLowerCase().includes(filterText.toLocaleLowerCase()))
     readonly property var reasons: ({
         "cancelled": qsTr("사용자 중단"), "entry-limit": qsTr("항목 한도"),
         "time-limit": qsTr("시간 한도")
@@ -35,6 +41,10 @@ MallowWindow {
         const c = result.counters
         return qsTr("%1개 조사 · 오류 %2 · 깊이 제한 %3\n링크 %4 · 다른 장치 %5 · 중복 %6 · 특수 파일 %7 제외")
             .arg(c.entries).arg(c.errors).arg(c.depth).arg(c.links).arg(c.mounts).arg(c.duplicates).arg(c.special)
+    }
+    Connections {
+        target: root.host
+        function onDiskChanged() { root.selectedPath = ""; list.positionViewAtBeginning() }
     }
     NativeDialogs.FolderDialog {
         id: folderDialog
@@ -86,6 +96,13 @@ MallowWindow {
             Layout.fillWidth: true
             MallowButton {
                 theme: root.theme
+                text: "‹"
+                Accessible.name: qsTr("이전 분석 폴더")
+                enabled: root.host.diskCanBack
+                onClicked: root.host.backDisk()
+            }
+            MallowButton {
+                theme: root.theme
                 objectName: "diskParent"
                 text: "↑"
                 Accessible.name: qsTr("상위 폴더 분석")
@@ -101,13 +118,19 @@ MallowWindow {
                 wrapMode: Text.NoWrap
                 elide: Text.ElideMiddle
             }
+            MallowButton {
+                theme: root.theme
+                text: qsTr("요약 복사")
+                enabled: root.hasResult && !root.host.diskBusy
+                onClicked: root.host.copyDiskSummary(root.logicalMode)
+            }
         }
         MallowLabel {
             theme: root.theme
             Layout.fillWidth: true
             objectName: "diskStatus"
             visible: text.length > 0
-            text: root.host.diskStatus
+            text: root.host.diskStatus + (root.host.diskBusy ? " · " + qsTr("%1개 조사").arg(root.host.diskEntries) : "")
             maximumLineCount: 2
             elide: Text.ElideRight
         }
@@ -144,6 +167,17 @@ MallowWindow {
                     metric: root.metric
                     total: root.total
                     formatBytes: root.bytes
+                    interactive: !root.host.diskBusy
+                    onSegmentPicked: index => {
+                        const row = root.childRows[index]
+                        if (!row) return
+                        if (row.directory) root.host.drillDiskRank(index, root.logicalMode)
+                        else {
+                            root.typeMode = false; root.largest = false; root.filterText = ""; filter.clear()
+                            root.selectedPath = row.path
+                            list.positionViewAtIndex(index, ListView.Contain)
+                        }
+                    }
                 }
                 MallowLabel {
                     theme: root.theme
@@ -182,23 +216,41 @@ MallowWindow {
                 objectName: "diskChildren"
                 Layout.fillWidth: true
                 text: qsTr("하위 항목")
-                primary: !root.largest
-                onClicked: { root.largest = false; list.positionViewAtBeginning() }
+                primary: !root.largest && !root.typeMode
+                onClicked: { root.typeMode = false; root.largest = false; list.positionViewAtBeginning() }
             }
             MallowButton {
                 theme: root.theme
                 objectName: "diskLargest"
                 Layout.fillWidth: true
                 text: qsTr("대용량 파일")
-                primary: root.largest
-                onClicked: { root.largest = true; list.positionViewAtBeginning() }
+                primary: root.largest && !root.typeMode
+                onClicked: { root.typeMode = false; root.largest = true; list.positionViewAtBeginning() }
             }
+            MallowButton {
+                theme: root.theme
+                Layout.fillWidth: true
+                text: qsTr("파일 유형")
+                primary: root.typeMode
+                onClicked: { root.typeMode = true; list.positionViewAtBeginning() }
+            }
+        }
+        MallowField {
+            id: filter
+            theme: root.theme
+            Layout.fillWidth: true
+            visible: root.hasResult && !root.typeMode
+            maximumLength: 120
+            placeholderText: qsTr("상위 목록의 파일명·경로 검색")
+            Accessible.name: placeholderText
+            onTextEdited: if (!inputMethodComposing) root.filterText = text
+            onInputMethodComposingChanged: if (!inputMethodComposing) root.filterText = text
         }
         MallowLabel {
             theme: root.theme
             Layout.fillWidth: true
             visible: root.hasResult
-            text: qsTr("%1 기준 상위 %2개 · %3").arg(root.logicalMode ? qsTr("논리 크기") : qsTr("할당량")).arg(root.rows.length)
+            text: root.typeMode ? qsTr("확장자 기준 파일 분류 · 디렉터리 자체 할당량 제외") : qsTr("%1 기준 상위 %2개 · %3").arg(root.logicalMode ? qsTr("논리 크기") : qsTr("할당량")).arg(root.rows.length)
                 .arg(root.largest ? qsTr("전체 하위 파일") : qsTr("직접 하위 항목"))
             font.pixelSize: root.theme.caption
         }
@@ -221,15 +273,16 @@ MallowWindow {
                 theme: root.theme
                 width: list.width
                 height: Math.max(66, implicitHeight)
-                text: root.largest ? modelData.path : modelData.name
+                text: root.typeMode ? (root.categoryLabels[modelData.name] || modelData.name) : root.largest ? modelData.path : modelData.name
                 Accessible.name: (modelData.directory ? qsTr("폴더 분석: ") : qsTr("파일: ")) + text
                     + " · " + root.bytes(modelData[root.metric])
-                enabled: !root.host.diskBusy && modelData.directory && !root.largest
+                primary: !root.typeMode && root.selectedPath === modelData.path
+                enabled: !root.host.diskBusy && !root.typeMode
                 contentItem: ColumnLayout {
                     spacing: 3
                     Text {
                         Layout.fillWidth: true
-                        text: (!root.largest && entry.index < 8 ? String(entry.index + 1) + ". " : "") + (entry.modelData.directory ? "▸ " : "") + entry.text
+                        text: (!root.typeMode && !root.filterText && !root.largest && entry.index < 8 ? String(entry.index + 1) + ". " : "") + (entry.modelData.directory ? "▸ " : "") + entry.text
                         textFormat: Text.PlainText
                         color: root.theme.ink
                         font.pixelSize: root.theme.body
@@ -237,7 +290,7 @@ MallowWindow {
                     }
                     Text {
                         Layout.fillWidth: true
-                        text: qsTr("%1 할당 · %2 논리 · %3%").arg(root.bytes(entry.modelData.allocated)).arg(root.bytes(entry.modelData.logical))
+                        text: (root.typeMode ? qsTr("%1개 · ").arg(entry.modelData.count) : "") + qsTr("%1 할당 · %2 논리 · %3%").arg(root.bytes(entry.modelData.allocated)).arg(root.bytes(entry.modelData.logical))
                             .arg((root.total > 0 ? entry.modelData[root.metric] / root.total * 100 : 0).toFixed(1))
                         textFormat: Text.PlainText
                         color: root.theme.muted
@@ -252,20 +305,28 @@ MallowWindow {
                         Rectangle {
                             height: parent.height
                             width: parent.width * (root.total > 0 ? Math.min(1, entry.modelData[root.metric] / root.total) : 0)
-                            color: !root.largest && entry.index < 8 ? breakdown.shades[entry.index % breakdown.shades.length] : root.theme.accent
-                            opacity: !root.largest && entry.index >= 4 && entry.index < 8 ? 0.65 : 1
+                            color: !root.typeMode && !root.filterText && !root.largest && entry.index < 8 ? breakdown.shades[entry.index % breakdown.shades.length] : root.theme.accent
+                            opacity: !root.typeMode && !root.filterText && !root.largest && entry.index >= 4 && entry.index < 8 ? 0.65 : 1
                             radius: 2
                         }
                     }
                 }
-                onClicked: root.host.drillDiskRank(index, root.logicalMode)
+                onClicked: {
+                    const sourceIndex = root.sourceRows.findIndex(r => r.path === modelData.path)
+                    if (sourceIndex < 0) return
+                    if (modelData.directory && !root.largest) root.host.drillDiskRank(sourceIndex, root.logicalMode)
+                    else {
+                        root.selectedPath = modelData.path
+                        root.host.copyDiskPath(sourceIndex, root.logicalMode, root.largest)
+                    }
+                }
             }
         }
         MallowLabel {
             theme: root.theme
             Layout.fillWidth: true
             font.pixelSize: root.theme.caption
-            text: qsTr("읽기 전용 · 실제 볼륨 사용량과 다를 수 있습니다.")
+            text: qsTr("읽기 전용 · 파일 선택 시 경로 복사 · 실제 볼륨 사용량과 다를 수 있습니다.")
         }
     }
 }

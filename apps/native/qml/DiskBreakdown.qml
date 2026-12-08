@@ -9,6 +9,8 @@ RowLayout {
     required property real total
     required property string metric
     required property var formatBytes
+    property bool interactive: false
+    signal segmentPicked(int index)
     readonly property var segments: rows.slice(0, 8)
     readonly property real remaining: Math.max(0, total-segments.reduce((s, r) => s+Number(r[metric]), 0))
     readonly property var shades: [theme.accent, theme.ink, theme.muted, theme.tint]
@@ -71,6 +73,23 @@ RowLayout {
                 angle = end
             }
         }
+        MouseArea {
+            anchors.fill: parent
+            enabled: panel.interactive && panel.total > 0
+            cursorShape: Qt.PointingHandCursor
+            onClicked: mouse => {
+                const x = mouse.x - ring.width/2, y = mouse.y - ring.height/2
+                const distance = Math.sqrt(x*x+y*y)
+                const radius = Math.min(ring.width,ring.height)/2-10
+                if (distance < radius-8 || distance > radius+8) return
+                let angle = (Math.atan2(y,x) + Math.PI/2 + 2*Math.PI) % (2*Math.PI)
+                let end = 0
+                for (let i=0; i<panel.segments.length; i++) {
+                    end += Math.max(0, Number(panel.segments[i][panel.metric])/panel.total)*2*Math.PI
+                    if (angle < end) { panel.segmentPicked(i); return }
+                }
+            }
+        }
         Text {
             anchors.centerIn: parent
             width: 66
@@ -97,7 +116,7 @@ RowLayout {
         MallowLabel {
             theme: panel.theme
             Layout.fillWidth: true
-            text: qsTr("상위 8개 · 번호는 하위 항목 목록과 대응")
+            text: qsTr("상위 8개 · 원형 영역을 선택해 이동")
         }
         MallowLabel {
             theme: panel.theme

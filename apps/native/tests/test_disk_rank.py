@@ -56,3 +56,16 @@ class DiskRankTests(unittest.TestCase):
         self.assertEqual(result['reason'], 'entry-limit')
         self.assertEqual(sum(r['logical'] for r in result['logicalChildren']) + result['logicalOther'], result['logical'])
         self.assertEqual(len(result['logicalFiles']), 2)
+
+    def test_category_aggregation_excludes_hardlink_duplicates(self):
+        (self.root / 'material.EXR').write_bytes(b'a' * 120)
+        (self.root / 'mesh.blend').write_bytes(b'b' * 240)
+        (self.root / 'readme.txt').write_bytes(b'c' * 20)
+        os.link(self.root / 'material.EXR', self.root / 'same.EXR')
+        result = scan(self.root)
+        categories = {r['name']: r for r in result['categories']}
+        self.assertEqual(categories['images']['logical'], 120)
+        self.assertEqual(categories['images']['count'], 1)
+        self.assertEqual(categories['models']['logical'], 240)
+        self.assertEqual(categories['documents']['logical'], 20)
+        self.assertEqual(sum(r['logical'] for r in categories.values()), result['logical'])

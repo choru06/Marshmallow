@@ -24,6 +24,10 @@ class DiskHost(AppHost):
         self._view = {}
         self._target = ''
         self._status = ''
+        self._progress_count = 0
+        self._reported_count = 0
+        self._history = []
+        self._going_back = False
         self._poll = QTimer(self)
         self._poll.setInterval(80)
         self._poll.timeout.connect(self._finish)
@@ -36,6 +40,14 @@ class DiskHost(AppHost):
     def diskBusy(self):
         return self._future is not None
 
+    @Property(bool, notify=diskStateChanged)
+    def diskCanBack(self):
+        return bool(self._history) and not self.diskBusy
+
+    @Property(int, notify=diskStateChanged)
+    def diskEntries(self):
+        return self._reported_count
+
     @Property(str, notify=diskStateChanged)
     def diskStatus(self):
         return self._status
@@ -44,15 +56,55 @@ class DiskHost(AppHost):
         self._status = value
         self.diskStateChanged.emit()
 
-    def _start(self, path):
+    def _start(self, path, going_back=False):
         if self.diskBusy:
             return False
         self._cancel.clear()
         self._target = path
-        self._future = self._pool.submit(scan, path, self._cancel.is_set)
+        self._going_back = going_back
+        self._progress_count = self._reported_count = 0
+        self._future = self._pool.submit(scan, path, self._cancel.is_set, progress=self._update_progress)
         self._message('분석 중: ' + display(path))
         self._poll.start()
         return True
+
+    def _update_progress(self, count):
+        # The worker publishes only an integer; Qt signals stay on the owner thread.
+        self._progress_count = count
+
+    @Slot(result=bool)
+    def backDisk(self):
+        if not self.diskCanBack:
+            return False
+        return self._start(self._history[-1], True)
+
+    @Slot(int, bool, bool, result=bool)
+    def copyDiskPath(self, index, logical, largest):
+        rows = self._result.get(('logicalFiles' if logical else 'files') if largest
+                                else ('logicalChildren' if logical else 'children'), [])
+        if not 0 <= index < len(rows):
+            return False
+        path = rows[index]['path']
+        try:
+            path.encode('utf-8', 'strict')
+        except UnicodeError:
+            return False
+        return self.copyText(path)
+
+    @Slot(bool, result=bool)
+    def copyDiskSummary(self, logical):
+        if not self._result:
+            return False
+        result = self._result
+        key = 'logical' if logical else 'allocated'
+        lines = ['Marshmallow Disk', '폴더: ' + display(result['path']),
+                 '부분 결과' if not result['complete'] else '분석 결과',
+                 '할당량(B): ' + str(result['allocated']), '논리 크기(B): ' + str(result['logical']),
+                 '조사 항목: ' + str(result['counters']['entries']),
+                 '읽기 전용; 실제 볼륨 사용량과 다를 수 있음', '', '상위 항목 (' + key + ', B)']
+        for row in result['logicalChildren' if logical else 'children'][:20]:
+            lines.append(str(row[key]) + '  ' + display(row['name']))
+        return self.copyText('\n'.join(lines))
 
     @Slot(QUrl, result=bool)
     def scanDisk(self, url):
@@ -91,7 +143,12 @@ class DiskHost(AppHost):
             self._message('분석 중단 요청…')
 
     def _finish(self):
-        if self._future is None or not self._future.done():
+        if self._future is None:
+            return
+        if not self._future.done():
+            if self._reported_count != self._progress_count:
+                self._reported_count = self._progress_count
+                self.diskStateChanged.emit()
             return
         self._poll.stop()
         future, self._future = self._future, None
@@ -99,6 +156,14 @@ class DiskHost(AppHost):
             result = future.result()
             def rows(key):
                 return [dict(r, path=display(r['path']), name=display(r['name'])) for r in result[key]]
+            previous = self._result.get('path')
+            if previous and previous != result['path']:
+                if self._going_back and self._history and self._history[-1] == result['path']:
+                    self._history.pop()
+                else:
+                    self._history.append(previous)
+                    self._history = self._history[-32:]
+            self._reported_count = result['counters']['entries']
             self._result = result
             self._view = dict(result, path=display(result['path']), children=rows('children'), files=rows('files'),
                               logicalChildren=rows('logicalChildren'), logicalFiles=rows('logicalFiles'),
