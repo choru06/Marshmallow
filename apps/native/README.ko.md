@@ -264,3 +264,11 @@ python -m apps.native.planning_backup restore calendar /path/events.jsonl --merg
 할 일에는 `calendar` 대신 `tasks`를 사용합니다. `inspect`는 저장소를 열지 않고 형식과 건수, SHA-256을 확인합니다. 복원은 없는 ID만 추가하고 기존 ID의 항목을 유지합니다. 검증이나 저장 중 오류가 발생하면 복원 트랜잭션 전체를 롤백합니다. 반복·다일 일정, 완료 상태, 체크리스트 및 ID·revision을 보존합니다.
 
 백업은 최대 2,000개 레코드, 총 96 MiB, 줄당 64 KiB의 UTF-8 JSONL입니다. 새 파일은 0600 권한으로 만들며 같은 이름의 파일이 있으면 저장을 거부합니다. 백업은 평문이며 SHA-256은 전송·저장 중의 손상 검사에 쓰입니다.
+
+
+### 사용자 앱 메뉴 등록
+
+- `python -m apps.native --list-apps`는 번들에 들어 있는 일반 데스크톱 앱을 Qt 없이 표시합니다. Gallery와 호환 앱 센터는 각각 기존 명령과 전용 등록 경로로 실행할 수 있습니다.
+- `python -m apps.native.launcher list`는 앱 목록과 선택 패키지를 표시합니다. `doctor all`은 QML 파일 존재와 기본 Qt 및 앱별 모듈 import를 점검합니다. QML 렌더링과 실행은 기존 `APP --check-runtime` 지원 범위를 따릅니다.
+- `python -m apps.native.launcher register files`로 앱 메뉴에 추가합니다. `status`, `register`, `remove`는 앱 이름 또는 `all`을 받으며 데스크톱 사용자 권한으로 실행합니다. 기본 작업 범위는 `$XDG_DATA_HOME/applications`입니다. XDG 데이터 경로가 지정되지 않으면 `~/.local/share/applications`를 사용합니다.
+- 일괄 등록·제거는 앱별로 처리합니다. 사용자 편집본, 심볼릭 링크, 다른 설치의 엔트리는 보존합니다. 같은 번들을 가리키는 설치 관리자 형식의 작업 관리자 엔트리는 관리 상태로 표시합니다. 일괄 등록은 이 엔트리를 성공으로 처리하며, 제거는 엔트리를 보존하고 종료 코드 1로 안내합니다.

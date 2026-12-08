@@ -5,32 +5,27 @@ import sys
 from pathlib import Path
 
 sys.dont_write_bytecode = True
+from .app_catalog import CATALOG, available_apps
 from .native_package import installed_bundle_guard
-
-MULTIMEDIA_RUNTIME = ("PySide6.QtMultimedia", "PySide6-Addons==6.12.1")
-OPTIONAL_RUNTIME = {
-    "video": (MULTIMEDIA_RUNTIME,),
-    "music": (MULTIMEDIA_RUNTIME, ("mutagen", "mutagen==1.47.0"), ("PIL.Image", "Pillow==12.3.0")),
-    "reference": (("PIL.Image", "Pillow==12.3.0"),),
-}
 
 
 def main(argv=None):
     root = Path(__file__).resolve().parents[2]
     try:
         with installed_bundle_guard(root):
-            return _main_locked(argv)
+            return _main_locked(argv, root)
     except (BlockingIOError, FileNotFoundError) as error:
         print("설치 변경 중이거나 필요한 파일이 없습니다: " + str(error), file=sys.stderr)
         return 1
 
 
-def _main_locked(argv):
+def _main_locked(argv, root):
     from .core import FLAVOURS
 
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("app", choices=("calculator", "gallery", "notes", "processes", "files", "compat",
-                                                "calendar", "tasks", "video", "music", "reader", "archive", "reference"))
+    available = available_apps(root)
+    parser.add_argument("app", nargs="?", choices=tuple(app.id for app in available))
+    parser.add_argument("--list-apps", action="store_true", help="list bundled desktop apps without importing Qt")
     parser.add_argument("--flavour", choices=FLAVOURS)
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--dark", action="store_true")
@@ -42,6 +37,15 @@ def _main_locked(argv):
                         help="load the app QML, check warnings and exit")
     parser.add_argument("--app-id", help="open a registered compatibility app's launch plan")
     options = parser.parse_args(argv)
+    if options.list_apps:
+        if options.app is not None or options.app_id is not None:
+            parser.error("--list-apps는 앱 이름이나 --app-id 없이 사용하세요.")
+        for app in available:
+            if app.menu:
+                print(f"{app.id:12} 마시멜로 {app.ko}")
+        return 0
+    if options.app is None:
+        parser.error("앱 이름을 입력하거나 --list-apps를 사용하세요.")
     if options.app_id is not None:
         from apps.compat.catalog import ID
         if options.app != "compat" or not ID.fullmatch(options.app_id):
@@ -66,7 +70,7 @@ def _run(options, **app_options):
     except ImportError as error:
         print("PySide6 Qt Quick 런타임을 확인하세요: " + str(error), file=sys.stderr)
         return 1
-    for module, package in OPTIONAL_RUNTIME.get(options.app, ()):
+    for module, package in CATALOG[options.app].optional:
         try:
             import_module(module)
         except (ImportError, OSError):

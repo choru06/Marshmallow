@@ -6,6 +6,7 @@ import stat
 from contextlib import contextmanager
 from pathlib import Path
 
+from .app_catalog import REQUIRED_QML
 from .task_launcher import desktop_entry
 
 COMPAT_RUNTIME = frozenset('apps/compat/' + name for name in (
@@ -14,9 +15,10 @@ COMPAT_RUNTIME = frozenset('apps/compat/' + name for name in (
     'backup.py', 'energy.py', 'engines.py', 'graphics.py', 'measurement.py', 'pressure.py', 'scopes.py',
 ))
 
-REQUIRED = COMPAT_RUNTIME | frozenset({
+REQUIRED = COMPAT_RUNTIME | REQUIRED_QML | frozenset({
+    'apps/native/app_catalog.py', 'apps/native/launcher.py',
     'apps/native/files_compat.py', 'apps/native/qml/FilesCompatDialog.qml',
-    'apps/native/compat_center.py', 'apps/native/compat_host.py', 'apps/native/qml/CompatCenter.qml',
+    'apps/native/compat_center.py', 'apps/native/compat_host.py',
     'apps/native/compat_discovery.py', 'apps/native/compat_launcher.py', 'apps/native/compat_wine.py',
     'apps/native/qml/CompatDiscoveryDialog.qml', 'apps/native/qml/CompatSetupDialog.qml', 'apps/native/qml/CompatDiagnosticDialog.qml', 'apps/native/qml/CompatDependencySummary.qml',
     'apps/native/qml/CompatWineRecipeEditor.qml', 'apps/native/qml/CompatExperiencePanel.qml', 'apps/native/qml/CompatComponentPanel.qml', 'apps/native/qml/CompatRepairDialog.qml', 'apps/native/qml/CompatLaunchProfileFields.qml', 'apps/native/qml/CompatScopedDialog.qml', 'apps/native/qml/CompatPackageReadinessPanel.qml', 'apps/native/qml/CompatElfLibrariesPanel.qml',
@@ -24,28 +26,28 @@ REQUIRED = COMPAT_RUNTIME | frozenset({
     'apps/native/qml/CompatVMControlDialog.qml',
     'apps/native/__init__.py', 'apps/native/__main__.py', 'apps/native/core.py',
     'apps/native/host.py', 'apps/native/process_host.py', 'apps/native/native_package.py',
-    'apps/native/music_core.py', 'apps/native/music_host.py', 'apps/native/qml/Music.qml',
-    'apps/native/video_core.py', 'apps/native/video_host.py', 'apps/native/qml/VideoPlayer.qml',
+    'apps/native/music_core.py', 'apps/native/music_host.py',
+    'apps/native/video_core.py', 'apps/native/video_host.py',
     'apps/native/qml/VideoReview.js',
     'apps/native/reader_core.py', 'apps/native/reader_host.py', 'apps/native/reader_network.py',
-    'apps/native/reader_opml.py', 'apps/native/qml/Reader.qml', 'apps/native/qml/ReaderArticle.qml',
+    'apps/native/reader_opml.py', 'apps/native/qml/ReaderArticle.qml',
     'apps/native/board_core.py', 'apps/native/board_host.py',
-    'apps/native/qml/ReferenceBoard.qml', 'apps/native/qml/ReferenceCard.qml',
+    'apps/native/qml/ReferenceCard.qml',
     'apps/native/notes_files.py', 'apps/native/notes_store.py',
     'apps/native/task_launcher.py', 'apps/native/processes.py', 'apps/native/process_stop.py',
     'apps/native/archive_catalog.py', 'apps/native/archive_fs.py',
-    'apps/native/archive_host.py', 'apps/native/archive_zip.py', 'apps/native/qml/ArchiveManager.qml',
+    'apps/native/archive_host.py', 'apps/native/archive_zip.py',
     'apps/native/calendar_core.py', 'apps/native/calendar_host.py',
-    'apps/native/qml/Calendar.qml', 'apps/native/qml/CalendarEditor.qml',
+    'apps/native/qml/CalendarEditor.qml',
     'apps/native/task_store.py', 'apps/native/tasks_host.py',
-    'apps/native/qml/Tasks.qml', 'apps/native/qml/TaskEditor.qml',
+    'apps/native/qml/TaskEditor.qml',
     'apps/native/planning_backup.py', 'apps/native/planning_backup_host.py',
     'apps/native/qml/PlanningBackupDialog.qml', 'apps/native/qml/PlanningDateDialog.qml',
     'apps/native/process_io.py', 'apps/native/qml/ResourceIoPanel.qml',
     'apps/native/process_resources.py', 'apps/native/process_tree.py', 'apps/native/process_gpu.py',
     'apps/native/process_intel.py', 'apps/native/process_nvidia.py', 'apps/native/process_drm.py',
     'apps/native/process_gpu_refresh.py', 'apps/native/process_view.py',
-    'apps/native/intents.py', 'apps/native/qml/Processes.qml', 'apps/native/qml/ResourceDialog.qml',
+    'apps/native/intents.py', 'apps/native/qml/ResourceDialog.qml',
     'apps/native/qml/ResourceGraph.qml',
     'apps/native/qml/Marshmallow/Kit/qmldir', 'source/design.json',
     *('apps/native/qml/Marshmallow/Kit/' + name for name in (
