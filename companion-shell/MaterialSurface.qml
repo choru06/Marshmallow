@@ -1,6 +1,7 @@
 import QtQuick
 import Quickshell
 import "motion.js" as Motion
+import "MaterialFinishPolicy.js" as FinishPolicy
 
 // A normal Rectangle with a painted finish. Callers retain their own colour,
 // radius, children and hit areas; the finish never creates an input surface.
@@ -24,7 +25,9 @@ Rectangle {
     // the compositor or change the rectangle, content, or input bounds.
     property real glassStrength: 0
     property bool nativeBackdropBlur: false
-    readonly property bool gpuGlassSurface: glassStrength>0 && visible && color.a>0 && color.a<1
+    readonly property string finishQuality: theme.effectiveGraphicsQuality || theme.graphicsQuality || "balanced"
+    readonly property bool gpuGlassSurface: glassStrength>0 && visible
+        && FinishPolicy.glass(finishQuality, theme.highContrast, theme.reduceTransparency, preserveContentColor, color.a)
         && Motion.surfaceGlassAllowed(width,height,Screen.devicePixelRatio,glassStrength,nativeBackdropBlur,1.04)
         && Quickshell.env("MARSHMALLOW_SURFACE_GLASS_SHADER")==="1"
         && GraphicsInfo.api!==GraphicsInfo.Software && GraphicsInfo.api!==GraphicsInfo.Unknown
@@ -89,9 +92,7 @@ Rectangle {
         texture: surface.setting(surface.textureOverride, "textureStrength", 45) / 100
         // Fallbacks are Config's defaults (SettingsSchema).
         ornaments: surface.setting(surface.decorationStrengthOverride, "decorationStrength", 40) / 100
-        visible: (surface.theme.effectiveGraphicsQuality || surface.theme.graphicsQuality) !== "simple" && !surface.preserveContentColor && surface.color.a > 0
-                 && (["pudding", "glass", "jelly", "marshmallow", "porcelain", "paper", "honey", "sorbet", "knit", "sticker", "pearl"].includes(surface.finish)
-                     || surface.decorative && surface.ornament !== "none"
-                     || surface.activeEffects.length > 0)
+        visible: FinishPolicy.raster(surface.finishQuality, surface.theme.highContrast, surface.preserveContentColor,
+            surface.color.a, material, decoration, effectLayers.length)
     }
 }

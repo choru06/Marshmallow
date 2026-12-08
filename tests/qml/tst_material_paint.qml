@@ -35,6 +35,32 @@ Item {
             finishPaints.clear();
             return surface;
         }
+        function test_finish_policy_is_live_and_noop_recipes_do_not_paint() {
+            const surface = make();
+            const finish = findChild(surface, "materialFinish");
+            surface.materialOverride = "milk";
+            surface.glossOverride = 0;
+            surface.textureOverride = 0;
+            surface.decorationOverride = "none";
+            surface.effectLayersOverride = [];
+            compare(finish.visible, false);
+            const oldWidth = finish.width;
+            surface.width += 50;
+            wait(100);
+            compare(finish.width, oldWidth);
+            surface.materialOverride = "marshmallow";
+            surface.glossOverride = 60;
+            tryCompare(finish, "visible", true);
+            tryCompare(finish, "width", surface.width);
+            config.applyOptions({highContrast:true});
+            compare(finish.visible, false);
+            compare(surface.gpuGlassSurface, false);
+            config.applyOptions({highContrast:false});
+            tryCompare(finish, "visible", true);
+            surface.preserveContentColor = true;
+            compare(finish.visible, false);
+            compare(surface.gpuGlassSurface, false);
+        }
         function test_colour_fade_does_not_repaint_the_finish() {
             const surface = make();
             surface.hovered = true;
