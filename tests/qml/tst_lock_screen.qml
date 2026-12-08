@@ -225,6 +225,61 @@ TestCase {
         }
     }
 
+    function test_output_resize_keeps_the_focused_unlock_control_visible() {
+        verify(control.lock());
+        lock.secure = true;
+        const viewport = findChild(surface, "lockPromptViewport");
+        const submit = findChild(surface, "lockSubmit");
+        submit.forceActiveFocus(Qt.TabFocusReason);
+        verify(submit.activeFocus);
+
+        surface.width = 220;
+        surface.height = 140;
+        tryCompare(viewport, "interactive", true);
+        tryVerify(() => {
+            const position = submit.mapToItem(viewport, 0, 0);
+            return position.y >= -1 && position.y + submit.height <= viewport.height + 1;
+        });
+        verify(submit.activeFocus);
+        compare(surface.lockPresentation, "secure");
+        compare(pam.starts, 0);
+    }
+
+    function test_hidden_output_and_retired_reply_do_not_confirm_or_unlock_replacement() {
+        verify(control.lock());
+        lock.secure = true;
+        surface.showPassword = true;
+        typeAndSubmit("fixture");
+        compare(pam.starts, 1);
+        verify(!surface.showPassword);
+
+        surface.visible = false;
+        verify(!findChild(surface, "lockConfirmedSeal").visible);
+        lock.locked = false;
+        compare(pam.aborts, 1);
+        compare(surface.field.text, "");
+
+        const replacement = createTemporaryObject(surfaceComponent, test, {
+            controller: control, width: 220, height: 140
+        });
+        verify(replacement);
+        verify(control.lock());
+        compare(replacement.lockPresentation, "pending");
+        const seal = findChild(replacement, "lockConfirmedSeal");
+        verify(!seal.visible);
+        control.pamCompleted("success"); // Callback from the retired attempt.
+        compare(replacement.lockPresentation, "pending");
+        verify(lock.locked);
+        verify(!seal.visible);
+
+        lock.secure = true;
+        compare(replacement.lockPresentation, "secure");
+        verify(seal.visible);
+        compare(replacement.field.text, "");
+        compare(pam.starts, 1);
+        compare(pam.responses, 0);
+    }
+
     function test_lock_is_reported_only_after_compositor_confirms() {
         compare(control.state, "unlocked");
         verify(control.lock());

@@ -207,10 +207,20 @@ FocusScope {
         contentHeight: Math.max(height, promptCard.height)
         interactive: contentHeight > height
         onInteractiveChanged: if (!interactive) contentY = 0
+        onHeightChanged: Qt.callLater(revealFocusedControl)
+        onVisibleChanged: if (visible) Qt.callLater(revealFocusedControl)
         boundsBehavior: Flickable.StopAtBounds
         clip: true
+        function revealFocusedControl() {
+            // Resizing can move the active control without changing focus.
+            // Check focus after bindings settle, including any output switch.
+            if (!visible) return;
+            if (passwordField.activeFocus) revealControl(passwordField);
+            else if (togglePassword.activeFocus) revealControl(togglePassword);
+            else if (submitButton.activeFocus) revealControl(submitButton);
+        }
         function revealControl(control) {
-            if (!interactive || !control) return;
+            if (!visible || !interactive || !control) return;
             const top = control.mapToItem(promptCard, 0, 0).y;
             if (top < contentY) contentY = Math.max(0, top);
             else if (top + control.height > contentY + height)
@@ -357,6 +367,8 @@ FocusScope {
                 readonly property bool compact: stacked || width < 120 + toggleWidth + submitButton.implicitWidth + 2 * gap
                 readonly property real pairWidth: Math.max(0, (width - gap) / 2)
                 height: stacked ? 3 * rowHeight + 2 * gap : compact ? 2 * rowHeight + gap : rowHeight
+                onHeightChanged: Qt.callLater(promptViewport.revealFocusedControl)
+                onYChanged: Qt.callLater(promptViewport.revealFocusedControl)
                 TextField {
                     id: passwordField
                     objectName: "lockPasswordField"
