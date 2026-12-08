@@ -101,11 +101,17 @@ Item {
             verify(!widget.applyFields());
             compare(widget.rows[0].bounds[2],7025);
             widget.beginDraw();
-            widget.addBounds([7025,0,10000,10000]);
+            verify(!widget.drawing);
+            compare(widget.selected,0);
+            child("zoneCoordinate2").text="72.5";
+            widget.beginDraw();
+            verify(widget.drawing);
+            compare(widget.rows[0].bounds[2],7250);
+            widget.addBounds([7250,0,10000,10000]);
             compare(widget.rows.length,2);
-            compare(widget.rows[1].bounds[0],7025);
+            compare(widget.rows[1].bounds[0],7250);
             widget.select(0);
-            compare(child("zoneCoordinate2").text,"70.25");
+            compare(child("zoneCoordinate2").text,"72.5");
         }
         function test_shared_tool_geometry_tracks_theme_radius_and_touch_minimum() {
             create(toolsComponent);

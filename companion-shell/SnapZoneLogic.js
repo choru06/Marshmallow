@@ -1,44 +1,47 @@
 // SPDX-License-Identifier: MIT
 .pragma library
-
-function validName(name) { return typeof name==="string" && /^[a-z0-9_-]{1,32}$/.test(name); }
+function validName(name) {
+    return typeof name === "string" && /^[a-z0-9_-]{1,32}$/.test(name);
+}
 function validBounds(b) {
-    return Array.isArray(b) && b.length===4 && b.every(n=>Number.isInteger(n)&&n>=0&&n<=10000)
-        && b[0]<b[2] && b[1]<b[3];
+    return Array.isArray(b) && b.length === 4 && b.every(n => Number.isInteger(n) && n >= 0 && n <= 10000)
+        && b[0] < b[2] && b[1] < b[3];
 }
 function validRows(rows) {
-    if (!Array.isArray(rows)||rows.length>32) return false;
-    const names=new Set();
+    if (!Array.isArray(rows) || rows.length > 32) return false;
+    const names = new Set();
     for (const row of rows) {
-        if (!row||!validName(row.name)||!validBounds(row.bounds)||names.has(row.name)) return false;
+        if (!row || !validName(row.name) || !validBounds(row.bounds) || names.has(row.name)) return false;
         names.add(row.name);
     }
     return true;
 }
-function point(x,y,w,h) {
-    if (![x,y,w,h].every(Number.isFinite)||w<=0||h<=0) return null;
-    const unit=(v,n)=>Math.max(0,Math.min(10000,Math.round(v/n*10000)));
-    return [unit(x,w),unit(y,h)];
+function point(x,y,width,height) {
+    if (![x,y,width,height].every(Number.isFinite) || width <= 0 || height <= 0) return null;
+    const unit = (value,length) => Math.max(0,Math.min(10000,Math.round(value / length * 10000)));
+    return [unit(x,width),unit(y,height)];
 }
-function dragBounds(a,b) {
-    if (!a||!b) return null;
-    const bounds=[Math.min(a[0],b[0]),Math.min(a[1],b[1]),Math.max(a[0],b[0]),Math.max(a[1],b[1])];
-    return validBounds(bounds)?bounds:null;
+function dragBounds(start,end) {
+    if (!start || !end) return null;
+    const b=[Math.min(start[0],end[0]),Math.min(start[1],end[1]),Math.max(start[0],end[0]),Math.max(start[1],end[1])];
+    return validBounds(b) ? b : null;
 }
 function nextName(rows) {
     for (let i=1;i<=32;i++) if (!rows.some(row=>row.name==="zone"+i)) return "zone"+i;
     return "";
 }
 function put(rows,index,name,bounds) {
-    if (!validRows(rows)||!validName(name)||!validBounds(bounds)||!Number.isInteger(index)
-            ||index<-1||index>=rows.length||(index===-1&&rows.length>=32)
-            ||rows.some((row,i)=>i!==index&&row.name===name)) return null;
-    const next=rows.slice(),row={name:name,bounds:bounds.slice()};
+    if (!validRows(rows) || !validName(name) || !validBounds(bounds)
+            || !Number.isInteger(index) || index < -1 || index >= rows.length
+            || (index===-1 && rows.length>=32)
+            || rows.some((row,i)=>i!==index && row.name===name)) return null;
+    const next=rows.slice();
+    const row={name:name,bounds:bounds.slice()};
     if (index===-1) next.push(row); else next[index]=row;
     return next;
 }
 function remove(rows,index) {
-    if (!validRows(rows)||!Number.isInteger(index)||index<0||index>=rows.length) return rows;
+    if (!validRows(rows) || !Number.isInteger(index) || index<0 || index>=rows.length) return rows;
     return rows.filter((row,i)=>i!==index);
 }
 function percent(value) {
@@ -46,5 +49,5 @@ function percent(value) {
     if (!/^\d{1,3}(?:\.\d{1,2})?$/.test(text)) return null;
     const [whole,fraction=""]=text.split(".");
     const units=Number(whole)*100+Number(fraction.padEnd(2,"0"));
-    return units<=10000?units:null;
+    return units<=10000 ? units : null;
 }

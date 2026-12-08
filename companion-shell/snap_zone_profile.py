@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Editor-owned profile; never rewrite compositor.toml."""
+"""Editor-owned, bounded TOML profile; never rewrite compositor.toml."""
 import fcntl
 import hashlib
 import json
