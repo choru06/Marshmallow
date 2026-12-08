@@ -308,11 +308,27 @@ Scope {
     readonly property bool usesBackdropBlur: !reduceTransparency && (ThemeCatalog.isTranslucent(ThemeCatalog.effectiveMaterial(materialOptions, "panel"))
         || ThemeCatalog.isTranslucent(ThemeCatalog.effectiveMaterial(materialOptions, "dock")))
     readonly property bool glassInk: [undefined].concat(ThemeCatalog.surfaceRoles).some(role => ThemeCatalog.isTranslucent(ThemeCatalog.effectiveMaterial(materialOptions, role)))
+    // Share the actual color values across every surface in this theme.
+    // The binding follows the palette, role overrides and opacity; there is
+    // no cross-theme cache or stale entry after a committed setting change.
+    readonly property var surfaceColors: {
+        const result = [];
+        const byMaterial = Object.create(null);
+        for (const role of [undefined].concat(ThemeCatalog.surfaceRoles)) {
+            const selected = ThemeCatalog.effectiveMaterial(materialOptions, role);
+            if (!byMaterial[selected]) {
+                const body = ThemeCatalog.rgb(ThemeCatalog.surfaceTone(palette, selected));
+                const solid = Qt.rgba(body[0] / 255, body[1] / 255, body[2] / 255, 1);
+                byMaterial[selected] = {solid: solid, blurred: ThemeCatalog.isTranslucent(selected)
+                    ? Qt.rgba(body[0] / 255, body[1] / 255, body[2] / 255, translucentOpacity) : solid};
+            }
+            result.push(byMaterial[selected]);
+        }
+        return result;
+    }
     function surfaceColor(blurAvailable, role) {
-        const selected = ThemeCatalog.effectiveMaterial(materialOptions, role);
-        const body = ThemeCatalog.rgb(ThemeCatalog.surfaceTone(palette, selected));
-        return Qt.rgba(body[0] / 255, body[1] / 255, body[2] / 255,
-            ThemeCatalog.isTranslucent(selected) && blurAvailable ? translucentOpacity : 1);
+        const entry = surfaceColors[ThemeCatalog.surfaceRoles.indexOf(role) + 1];
+        return blurAvailable ? entry.blurred : entry.solid;
     }
     readonly property color card: palette.card
     readonly property color ink: palette.ink

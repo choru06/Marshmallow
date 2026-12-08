@@ -53,6 +53,33 @@ Item {
             store.persistedText = "";
             wait(20);
         }
+        function test_shared_surface_colors_follow_palette_roles_and_opacity() {
+            function checkColors() {
+                for (const role of [undefined, null, "unknown"].concat(Catalog.surfaceRoles)) {
+                    const material = Catalog.effectiveMaterial(config.materialOptions, role);
+                    const body = Catalog.rgb(Catalog.surfaceTone(config.palette, material));
+                    for (const blur of [false, true]) {
+                        const expected = Qt.rgba(body[0] / 255, body[1] / 255, body[2] / 255,
+                            Catalog.isTranslucent(material) && blur ? config.translucentOpacity : 1);
+                        compare(config.surfaceColor(blur, role), expected);
+                    }
+                }
+            }
+            config.applyOptions(config.normalized({appearanceMode: "light", material: "glass", opacityPercent: 82,
+                surfaceMaterials: {panel: "inherit", dock: "jelly", widget: "pearl", control: "honey"}}));
+            checkColors();
+            const before = config.surfaceColor(true, "panel");
+            config.opacityPercent = 96;
+            checkColors();
+            verify(config.surfaceColor(true, "panel").a > before.a);
+            config.applyOptions(config.normalized({appearanceMode: "light", flavour: "Mint", material: "jelly",
+                surfaceMaterials: {panel: "translucent", dock: "inherit", widget: "knit", control: "glass"},
+                reduceTransparency: true}));
+            checkColors();
+            compare(config.surfaceColor(true, "panel").a, 1);
+            verify(config.surfaceColor(true, "panel") !== before);
+        }
+
         function test_visual_accessibility_switches_persist_independently() {
             failOnWarning(/.*/);
             config.applyOptions(config.normalized({material: "glass", opacityPercent: 82}));
