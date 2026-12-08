@@ -2,6 +2,7 @@
 //! Real-time monitor spectrum, independent of the window-system backend.
 use std::f32::consts::PI;
 use std::io::{self, Read, Write};
+use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
 
 const RATE: f32 = 24_000.0;
@@ -69,7 +70,36 @@ impl Spectrum {
     }
 }
 
-// Always reap the recorder, including on output errors and partial frames.
+// Only these Linux syscalls run in the child between fork and exec. The
+// expected parent check closes the race where it dies before prctl.
+fn bind_parent(expected: libc::pid_t) -> io::Result<()> {
+    // SAFETY: PR_SET_PDEATHSIG consumes a signal number, not a pointer.
+    // getppid has no arguments and neither operation touches Rust state.
+    if unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL as libc::c_ulong,
+                            0 as libc::c_ulong, 0 as libc::c_ulong, 0 as libc::c_ulong) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if unsafe { libc::getppid() } != expected {
+        return Err(io::Error::from_raw_os_error(libc::ESRCH));
+    }
+    Ok(())
+}
+
+fn guard_parent() -> io::Result<()> {
+    let parent = unsafe { libc::getppid() };
+    if parent <= 1 { return Err(io::Error::from_raw_os_error(libc::ESRCH)); }
+    bind_parent(parent)
+}
+
+fn guard_recorder(command: &mut Command) {
+    let parent = std::process::id() as libc::pid_t;
+    // SAFETY: the closure captures only a PID and calls prctl/getppid;
+    // errors contain raw OS codes. No locks, allocation or I/O in pre_exec.
+    unsafe { command.pre_exec(move || bind_parent(parent)); }
+}
+
+// Reap on normal return/error. The parent-death signal covers exits that
+// cannot run Drop, including SIGTERM/SIGKILL and a crashed shell.
 struct Recorder(Child);
 impl Drop for Recorder {
     fn drop(&mut self) {
@@ -84,6 +114,7 @@ fn recorder() -> io::Result<Option<Recorder>> {
     let mut pipewire = Command::new("pw-record");
     pipewire.args(["--format=s16", "--rate=24000", "--channels=1", "--target=@DEFAULT_MONITOR@", "-"]);
     for command in [&mut pulse, &mut pipewire] {
+        guard_recorder(command);
         match command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() {
             Ok(child) => return Ok(Some(Recorder(child))),
             Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
@@ -94,6 +125,7 @@ fn recorder() -> io::Result<Option<Recorder>> {
 }
 
 pub fn run() -> io::Result<()> {
+    guard_parent()?;
     let Some(mut child) = recorder()? else { return Ok(()); };
     let Some(mut input) = child.0.stdout.take() else { return Ok(()); };
     let stdout = io::stdout();
@@ -119,6 +151,72 @@ pub fn run() -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Run in a separate process so the test runner's own parent-death
+    // policy never changes. The synthetic recorder produces no PCM.
+    #[test]
+    fn recorder_lifetime_fixture() {
+        if std::env::var_os("MARSHMALLOW_TEST_SPECTRUM_LIFETIME").is_none() { return; }
+        guard_parent().unwrap();
+        let mut command = Command::new("sleep");
+        command.arg("10").stdin(Stdio::null());
+        guard_recorder(&mut command);
+        let mut recorder = Recorder(command.spawn().unwrap());
+        println!("SPECTRUM_RECORDER_READY");
+        io::stdout().flush().unwrap();
+        recorder.0.wait().unwrap();
+    }
+
+    fn assert_lifetime(cascade: bool) {
+        use std::{io::{BufRead, BufReader}, sync::mpsc, thread, time::{Duration, Instant}};
+        let executable = std::env::current_exe().unwrap();
+        let mut command = if cascade {
+            let mut shell = Command::new("sh");
+            shell.args(["-c", "\"$@\" & wait", "spectrum-test"]).arg(&executable);
+            shell
+        } else {
+            Command::new(executable)
+        };
+        command.args(["--exact", "audio_spectrum::tests::recorder_lifetime_fixture", "--nocapture"])
+            .env("MARSHMALLOW_TEST_SPECTRUM_LIFETIME", "1")
+            .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+        let mut worker = Recorder(command.spawn().unwrap());
+        let stdout = worker.0.stdout.take().unwrap();
+        let (tx, rx) = mpsc::channel();
+        let reader = thread::spawn(move || {
+            for line in BufReader::new(stdout).lines() {
+                if tx.send(line).is_err() { break; }
+            }
+        });
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            let line = rx.recv_timeout(deadline.saturating_duration_since(Instant::now())).unwrap().unwrap();
+            if line == "SPECTRUM_RECORDER_READY" { break; }
+        }
+        worker.0.kill().unwrap();
+        worker.0.wait().unwrap();
+        // The recorder inherits the pipe. EOF requires all writers to close,
+        // not merely the analyzer (or shell wrapper) to have exited.
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                Ok(Ok(_)) => continue,
+                other => panic!("recorder pipe survived parent exit: {other:?}"),
+            }
+        }
+        reader.join().unwrap();
+    }
+
+    #[test]
+    fn forced_analyzer_exit_closes_recorder_pipe() {
+        assert_lifetime(false);
+    }
+
+    #[test]
+    fn shell_exit_terminates_analyzer_and_recorder() {
+        assert_lifetime(true);
+    }
 
     fn tone(frequency: f32, amplitude: f32) -> [u8; FRAME * 2] {
         let mut frame = [0; FRAME * 2];
