@@ -17,6 +17,7 @@ pub enum Request {
     Inspect(String),
     Overview { workspace:u32, page:u32 },
     Search { query:String, workspace:u32, filter:String, page:u32 },
+    Catalog { query:String, kind:String, page:u32 },
     Navigate { operation:String, source:u32, destination:u32, target:String, epoch:String },
     Relocate { operation:String, active:u32, origin:u32, destination:u32, target:String, epoch:String },
     Execute { operation:String, profile:String, workspace:u32, target:String, revision:String, epoch:String },
@@ -31,6 +32,11 @@ pub fn parse(args:&[OsString])->Result<Request,String> {
     };
     match parts.as_slice() {
         ["inspect",p]=>Ok(Request::Inspect(profile(p)?)),
+        ["catalog",query,kind,p]=>{
+            let page=p.parse::<u32>().ok().filter(|p|*p<=65535).ok_or("invalid page")?;
+            if !crate::window_search::valid_query(query)||!crate::desktop_catalog::valid_kind(kind) { return Err("invalid catalog search".into()); }
+            Ok(Request::Catalog{query:(*query).into(),kind:(*kind).into(),page})
+        },
         ["search",query,w,filter,p]=>{
             let workspace=w.parse::<u32>().ok().filter(|w|*w<=9).ok_or("invalid workspace")?;
             let page=p.parse::<u32>().ok().filter(|p|*p<=65535).ok_or("invalid page")?;
@@ -77,7 +83,7 @@ impl Dispatch<WlRegistry,()> for Client {
     fn event(state:&mut Self,registry:&WlRegistry,event:wl_registry::Event,_:&(),_:&Connection,qh:&QueueHandle<Self>) {
         if let wl_registry::Event::Global{name,interface,version}=event {
             if interface==Manager::interface().name && version>=1 && state.manager.is_none() {
-                state.manager=Some(registry.bind(name,version.min(4),qh,()));
+                state.manager=Some(registry.bind(name,version.min(5),qh,()));
             }
         }
     }
@@ -103,8 +109,10 @@ fn exchange(request:Request)->Option<String> {
     if matches!(&request,Request::Overview{..}|Request::Navigate{..})&&manager.version()<2 { return None; }
     if matches!(&request,Request::Relocate{..})&&manager.version()<3 { return None; }
     if matches!(&request,Request::Search{..})&&manager.version()<4 { return None; }
+    if matches!(&request,Request::Catalog{..})&&manager.version()<5 { return None; }
     match request {
         Request::Inspect(profile)=>manager.inspect(profile),
+        Request::Catalog{query,kind,page}=>manager.catalog(query,kind,page),
         Request::Search{query,workspace,filter,page}=>manager.search(query,workspace,filter,page),
         Request::Relocate{operation,active,origin,destination,target,epoch}=>manager.relocate(operation,active,origin,destination,target,epoch),
         Request::Overview{workspace,page}=>manager.overview(workspace,page),
@@ -132,6 +140,8 @@ mod tests {
         assert!(p(&["search","블렌더","0","grouped","0"]).is_ok());
         assert!(p(&["search","x","10","all","0"]).is_err());
         assert!(p(&["search","x","0","unknown","0"]).is_err());
+        assert!(p(&["catalog","blender","apps","0"]).is_ok());
+        assert!(p(&["catalog","x","profiles","0"]).is_err());
         assert!(p(&["relocate","group","1","3","2","0123456789abcdef","0123456789abcdef"]).is_ok());
         assert!(p(&["relocate","window","1","3","3","0123456789abcdef","0123456789abcdef"]).is_err());
         assert!(p(&["navigate","window","1","2","bad","0123456789abcdef"]).is_err());

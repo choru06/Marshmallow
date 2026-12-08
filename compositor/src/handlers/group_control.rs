@@ -155,6 +155,7 @@ impl Dispatch<Manager,AtomicBool> for State {
             Request::Inspect{profile}=>inspect(state,&profile),
             Request::Overview{workspace,page}=>crate::group_overview::inventory(state,workspace,page),
             Request::Search{query,workspace,filter,page}=>crate::window_search::search(state,&query,workspace,&filter,page),
+            Request::Catalog{query,kind,page}=>crate::desktop_catalog::catalog(state,&query,&kind,page),
             Request::Navigate{operation,source,destination,target,epoch}=>crate::group_overview::navigate(state,&operation,source,destination,&target,&epoch),
             Request::Relocate{operation,active,origin,destination,target,epoch}=>crate::group_overview::relocate(state,&operation,active,origin,destination,&target,&epoch),
             Request::Execute{operation,profile,workspace,target,revision,epoch}=>execute(state,&operation,&profile,workspace,&target,&revision,&epoch),

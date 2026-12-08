@@ -10,11 +10,20 @@ ColumnLayout {
     required property var stateModel
     readonly property var theme: stateModel.theme
     readonly property string currentTool: stateModel.toolTab || "units"
-    readonly property var tabs: [["units", "단위"], ["ratio", "비율"], ["color", "색상"], ["date", "날짜"], ["text", "글자"], ["world", "세계"], ["split", "정산"], ["zones", "창 배치"], ["profiles", "작업 환경"], ["overview", "작업 공간"], ["window-search", "창 검색"], ["random", "뽑기"]]
+    readonly property var tabs: [["units", "단위"], ["ratio", "비율"], ["color", "색상"], ["date", "날짜"], ["text", "글자"], ["world", "세계"], ["split", "정산"], ["zones", "창 배치"], ["profiles", "작업 환경"], ["overview", "작업 공간"], ["window-search", "창 검색"], ["navigator", "통합 탐색"], ["random", "뽑기"]]
     readonly property int currentIndex: Math.max(0, tabs.findIndex(row => row[0] === currentTool))
     property string copyMessage: ""
     implicitHeight: 620
     spacing: 12
+    function openProfile(name) {
+        if (!profilePane.loadedItem||!profilePane.loadedItem.requestProfile(name)) return;
+        tools.stateModel.toolTab="profiles";
+    }
+    function openWindowSearch(query) {
+        if (!windowSearchPane.loadedItem) return;
+        windowSearchPane.loadedItem.openQuery(query);
+        tools.stateModel.toolTab="window-search";
+    }
     function copy(text) {
         if (!text) return;
         Quickshell.clipboardText = text;
@@ -109,7 +118,8 @@ ColumnLayout {
         transformOrigin: Item.Top
         scale: tabMotion.spatial ? entry.poseScale : 1
         transform: Translate { y: tabMotion.spatial ? entry.poseY : 0 }
-        Loader { anchors.fill: parent; sourceComponent: pane.form }
+        readonly property alias loadedItem: loader.item
+        Loader { id: loader; anchors.fill: parent; sourceComponent: pane.form }
         MotionTransition {
             id: entry
             style: tabMotion
@@ -160,19 +170,31 @@ ColumnLayout {
             form: Component { SnapZoneEditor { theme: tools.theme; active: tools.currentTool === "zones" } }
         }
         ToolPane {
+            id: profilePane
             index: 8
             form: Component { GroupProfileTool { theme: tools.theme; active: tools.currentTool === "profiles"; onCopyRequested: text => tools.copy(text) } }
         }
         ToolPane {
             index: 9
-            form: Component { WorkspaceOverviewTool { theme: tools.theme; active: tools.currentTool === "overview"; onProfilesRequested: tools.stateModel.toolTab = "profiles"; onSearchRequested: tools.stateModel.toolTab = "window-search" } }
+            form: Component { WorkspaceOverviewTool { theme: tools.theme; active: tools.currentTool === "overview"; onProfilesRequested: tools.stateModel.toolTab = "profiles"; onSearchRequested: tools.stateModel.toolTab = "window-search"; onProfileRequested: name => tools.openProfile(name); onNavigatorRequested: tools.stateModel.toolTab = "navigator" } }
         }
         ToolPane {
+            id: windowSearchPane
             index: 10
-            form: Component { WindowSearchTool { theme: tools.theme; active: tools.currentTool === "window-search"; onOverviewRequested: tools.stateModel.toolTab = "overview" } }
+            form: Component { WindowSearchTool { theme: tools.theme; active: tools.currentTool === "window-search"; onOverviewRequested: tools.stateModel.toolTab = "overview"; onNavigatorRequested: tools.stateModel.toolTab = "navigator" } }
         }
         ToolPane {
             index: 11
+            form: Component { DesktopNavigatorTool {
+                theme: tools.theme
+                active: tools.currentTool === "navigator"
+                onProfileRequested: name => tools.openProfile(name)
+                onWindowSearchRequested: query => tools.openWindowSearch(query)
+                onToolRequested: name => { if (tools.tabs.some(row=>row[0]===name)) tools.stateModel.toolTab=name; }
+            } }
+        }
+        ToolPane {
+            index: 12
             form: Component { RandomTool { theme: tools.theme; onCopyRequested: text => tools.copy(text) } }
         }
     }

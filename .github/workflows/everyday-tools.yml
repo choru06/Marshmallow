@@ -49,7 +49,7 @@ jobs:
           TZ=UTC node tests/test_date_math.js
           TZ=America/New_York node tests/test_date_math.js
           TZ=Asia/Seoul node tests/test_date_math.js
-          node --test tests/test_group_profile_logic.js tests/test_workspace_overview_logic.js tests/test_window_search_logic.js
+          node --test tests/test_group_profile_logic.js tests/test_workspace_overview_logic.js tests/test_window_search_logic.js tests/test_desktop_navigator_logic.js
 
       - name: 캡처·설치 복구·환경 점검 / Capture, updates and diagnostics
         run: |

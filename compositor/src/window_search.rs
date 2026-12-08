@@ -32,14 +32,14 @@ fn initials(s:&str)->String {
 fn compact(s:&str)->String { s.chars().filter(|c|c.is_alphanumeric()).collect() }
 
 #[derive(Clone)]
-struct Field { text:String, compact:String, initials:String }
+pub(crate) struct Field { text:String, compact:String, initials:String }
 impl Field {
-    fn new(s:&str)->Self {
+    pub(crate) fn new(s:&str)->Self {
         // Bound processing of arbitrary client-supplied titles.
         let text:String=s.chars().take(256).flat_map(char::to_lowercase).collect();
         Self { compact:compact(&text),initials:initials(&text),text }
     }
-    fn score(&self,t:&str)->u32 {
+    pub(crate) fn score(&self,t:&str)->u32 {
         if self.text==t { return 100; }
         if self.text.starts_with(t) { return 85; }
         if self.text.split(|c:char|!c.is_alphanumeric()).any(|word|word==t) { return 75; }
@@ -70,7 +70,7 @@ impl Fields {
     fn new(title:&str,app:&str)->Self { Self{title:Field::new(title),app:Field::new(app)} }
     fn score(&self,t:&str)->u32 { self.title.score(t).max(self.app.score(t)) }
 }
-fn tokens(q:&str)->Vec<String> {
+pub(crate) fn tokens(q:&str)->Vec<String> {
     q.split_whitespace().map(str::to_lowercase).collect()
 }
 /// Every token must match. A direct title/app match always outranks the

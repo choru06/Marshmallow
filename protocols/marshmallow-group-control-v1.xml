@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!-- SPDX-License-Identifier: MIT -->
 <protocol name="marshmallow_group_control_v1">
-  <interface name="marshmallow_group_control_v1" version="4">
+  <interface name="marshmallow_group_control_v1" version="5">
     <description summary="opt-in one-shot group profile control">
       Each object accepts one inspect or execute request and emits one JSON
       reply. Empty profile denotes the original unnamed slot. Execute must
@@ -51,6 +51,10 @@
       <arg name="workspace" type="uint"/>
       <arg name="filter" type="string"/>
       <arg name="page" type="uint"/>
+    </request>
+    <request name="catalog" since="5">
+      <description summary="ranked running apps, snap groups and workspaces">Read-only paged catalog, no disk reads or launches. Kind is all, apps, groups or workspaces. App and group entries use existing representative window navigation markers.</description>
+      <arg name="query" type="string"/><arg name="kind" type="string"/><arg name="page" type="uint"/>
     </request>
   </interface>
 </protocol>

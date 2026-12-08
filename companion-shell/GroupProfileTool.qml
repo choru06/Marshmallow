@@ -13,6 +13,8 @@ ToolPage {
     property bool enabledProfiles: false
     property var profiles: []
     property string selectedName: ""
+    property var requestedProfile: null
+    property bool missingRequestedProfile: false
     property string message: ""
     property var live: null
     property string controlMessage: ""
@@ -22,10 +24,20 @@ ToolPage {
     property var autoContext: null
     readonly property bool autoRunning: autoContext!==null
     readonly property bool controlBusy: controller.running
-    readonly property int selectedIndex: Logic.selectIndex(profiles,selectedName)
+    readonly property int selectedIndex: missingRequestedProfile||requestedProfile!==null?-1:Logic.selectIndex(profiles,selectedName)
     readonly property var selected: selectedIndex>=0?profiles[selectedIndex]:null
     signal copyRequested(string text)
 
+    // A handoff must resolve the exact name against a freshly read list.
+    // Never silently choose the unnamed slot if the target disappeared.
+    function requestProfile(name) {
+        if (!Logic.validName(name)||controller.running||autoRunning) return false;
+        requestedProfile=name;
+        missingRequestedProfile=false;
+        live=null; pendingOperation="";
+        if (active&&!reader.running) refresh();
+        return true;
+    }
     function refresh() {
         if (reader.running||controller.running||autoRunning) return;
         live=null;
@@ -48,6 +60,14 @@ ToolPage {
         profiles=reply.profiles;
         enabledProfiles=reply.enabled;
         ready=true;
+        if (requestedProfile!==null) {
+            const name=requestedProfile;
+            const exists=profiles.some(p=>p.name===name);
+            selectedName=name;
+            missingRequestedProfile=!exists;
+            requestedProfile=null;
+            if (!exists) { message="선택한 프로필이 없어졌어요. 다른 프로필을 직접 선택하세요."; return true; }
+        }
         if (selected) selectedName=selected.name;
         message=enabledProfiles?"기본 설정과 저장 파일을 읽었어요. 실행 중인 세션의 확인 응답은 아닙니다.":"기본 설정에서 작업 그룹 저장 기능이 꺼져 있어요.";
         return true;
@@ -176,7 +196,11 @@ ToolPage {
         currentIndex: manager.selectedIndex
         onModelChanged: currentIndex=Qt.binding(()=>manager.selectedIndex)
         onActivated: index => {
-            if (manager.profiles[index]) manager.selectedName=manager.profiles[index].name;
+            if (manager.profiles[index]) {
+                manager.requestedProfile=null;
+                manager.missingRequestedProfile=false;
+                manager.selectedName=manager.profiles[index].name;
+            }
             currentIndex=Qt.binding(()=>manager.selectedIndex);
         }
     }

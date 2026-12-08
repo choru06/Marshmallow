@@ -25,6 +25,8 @@ usage: marshmallow-compositor [options]
                              move without switching workspace (protocol v3)
   --group-control search QUERY WORKSPACE FILTER PAGE
                              cross-workspace window search (protocol v4; 0 = all)
+  --group-control catalog QUERY all|apps|groups|workspaces PAGE
+                             live desktop catalog (protocol v5)
   -h, --help                 show this help
   -V, --version              show the version
 ";

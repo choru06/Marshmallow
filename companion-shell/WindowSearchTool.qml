@@ -28,6 +28,10 @@ ToolPage {
     property var requestAction: null
     property int queuedPage: 0
     signal overviewRequested()
+    signal navigatorRequested()
+    function openQuery(value) {
+        query=String(value).slice(0,128); scope=0; filter="all"; schedule(0);
+    }
 
     function spec(page) { return {query:query.trim(),scope:scope,filter:filter,page:page}; }
     function clearPending() { pendingOperation=""; destination=0; }
@@ -207,6 +211,7 @@ ToolPage {
         Layout.fillWidth: true
         TouchButton { theme: search.theme; Layout.fillWidth: true; text: "새로고침"; enabled: !bridge.running; onClicked: search.schedule(search.result?search.result.page:0,true) }
         TouchButton { theme: search.theme; Layout.fillWidth: true; text: "Overview"; onClicked: search.overviewRequested() }
+        TouchButton { theme: search.theme; Layout.fillWidth: true; text: "통합 탐색"; onClicked: search.navigatorRequested() }
     }
     ToolLabel { theme: search.theme; text: search.message; Accessible.role: Accessible.AlertMessage }
     ToolLabel { theme: search.theme; visible: search.actionMessage!==""; text: search.actionMessage; Accessible.role: Accessible.AlertMessage }
