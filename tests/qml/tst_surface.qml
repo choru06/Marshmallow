@@ -413,7 +413,7 @@ Item {
             theme.motionStrength = 1;
         }
         function test_grip_area_direction_and_interruption() {
-            const handle = createTemporaryObject(standaloneHandle, root, {theme: theme, direction: 1});
+            const handle = createTemporaryObject(standaloneHandle, root, {theme: theme, direction: 1, y: 200});
             waitForRendering(handle);
             const bar = findChild(handle, "sheetGrip");
             const hint = findChild(handle, "sheetGestureHint");
