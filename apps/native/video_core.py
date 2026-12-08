@@ -35,12 +35,20 @@ class VideoQueue:
         if not paths or len(paths) > MAX_QUEUE:
             raise ValueError('queue-limit')
         rows = list(self.entries)
-        seen = {path for path, _ in rows}
+        positions = {path: index for index, (path, _) in enumerate(rows)}
+        observed = {}
         for value in paths:
-            path, identity = regular(value, VIDEO_SUFFIXES)
-            if path not in seen:
-                rows.append((path, identity))
-                seen.add(path)
+            path, current = regular(value, VIDEO_SUFFIXES)
+            if path in observed and observed[path] != current:
+                raise ValueError('changed-file')
+            observed[path] = current
+            # A new explicit selection renews only that path's approval.
+            # Keep its existing position and publish the batch all at once.
+            if path in positions:
+                rows[positions[path]] = (path, current)
+            else:
+                positions[path] = len(rows)
+                rows.append((path, current))
         if len(rows) > MAX_QUEUE:
             raise ValueError('queue-limit')
         self.entries = rows
@@ -131,13 +139,16 @@ def load_subtitles(value):
         if not stat.S_ISREG(info.st_mode) or identity(info) != expected:
             raise ValueError('changed-file')
         fd = os.open(f'/proc/self/fd/{pinned}', os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
-        with os.fdopen(fd, 'rb') as stream:
-            if identity(os.fstat(stream.fileno())) != expected:
-                raise ValueError('changed-file')
-            raw = stream.read(expected[2] + 1)
-            if (len(raw) != expected[2] or identity(os.fstat(stream.fileno())) != expected
-                    or identity(path.lstat()) != expected):
-                raise ValueError('changed-file')
+        try:
+            with os.fdopen(fd, 'rb', closefd=False) as stream:
+                if identity(os.fstat(stream.fileno())) != expected:
+                    raise ValueError('changed-file')
+                raw = stream.read(expected[2] + 1)
+                if (len(raw) != expected[2] or identity(os.fstat(stream.fileno())) != expected
+                        or identity(path.lstat()) != expected):
+                    raise ValueError('changed-file')
+        finally:
+            os.close(fd)
     finally:
         os.close(pinned)
     return Subtitles(raw)
