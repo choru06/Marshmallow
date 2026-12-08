@@ -82,6 +82,7 @@ jobs:
           python3 -B -m unittest discover -s apps/native/tests -p test_notes_terminal_export.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_notes_publish.py -v
           python3 -B -m unittest discover -s apps/native/tests -p 'test_archive*.py' -v
+          python3 -B -m unittest discover -s apps/native/tests -p 'test_disk*.py' -v
           python3 -B -m unittest discover -s apps/native/tests -p test_notes_drafts.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_notes_tags.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_notes_preview.py -v

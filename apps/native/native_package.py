@@ -33,6 +33,8 @@ REQUIRED = COMPAT_RUNTIME | frozenset({
     'apps/native/task_launcher.py', 'apps/native/processes.py', 'apps/native/process_stop.py',
     'apps/native/archive_catalog.py', 'apps/native/archive_fs.py',
     'apps/native/archive_host.py', 'apps/native/archive_zip.py', 'apps/native/qml/ArchiveManager.qml',
+    'apps/native/disk_host.py', 'apps/native/disk_scan.py',
+    'apps/native/qml/DiskAnalyzer.qml', 'apps/native/qml/DiskBreakdown.qml',
     'apps/native/calendar_core.py', 'apps/native/calendar_host.py',
     'apps/native/qml/Calendar.qml', 'apps/native/qml/CalendarEditor.qml',
     'apps/native/task_store.py', 'apps/native/tasks_host.py',
