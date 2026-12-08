@@ -2,12 +2,13 @@
 .pragma library
 
 // Preserve the first running identity (direct ID or alias) and pinned order.
-// Index each running ID only once instead of scanning all open apps per row.
+// Index the same case-folded catalogue keys used by the launcher. Keep the
+// original compositor ID in runningIds for exact dispatch, never send the key.
 function pinnedRows(pinnedIds, runningIds, entries) {
     const firstId = new Map();
     const firstEntry = new Map();
     for (let i = 0; i < runningIds.length; ++i) {
-        const id = runningIds[i];
+        const id = String(runningIds[i]).toLowerCase();
         if (!firstId.has(id)) firstId.set(id, i);
         const entry = entries[id];
         if (entry && !firstEntry.has(entry)) firstEntry.set(entry, i);

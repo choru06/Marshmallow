@@ -609,7 +609,7 @@ Scope {
     function rowIsApp(row, appId) {
         const id = String(appId || "").toLowerCase();
         if (!id || !row || !row.entry) return false;
-        return id === row.running || id === String(row.entry.id).toLowerCase()
+        return id === String(row.running || "").toLowerCase() || id === String(row.entry.id).toLowerCase()
             || (Artwork.AppIcons.entries || {})[id] === row.entry;
     }
     // Plasma's task model (window-state/ActiveWindowMonitor.qml), shared by

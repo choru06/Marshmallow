@@ -5,14 +5,15 @@ const load = require("./qml_js_loader");
 const {pinnedRows} = load("DockEntries.js");
 const plain = value => JSON.parse(JSON.stringify(value));
 
-// The pre-indexing implementation, kept as an oracle for output equivalence.
+// Straightforward case-folded reference, independent of the indexed path.
 function previous(pinned, runningIds, entries) {
     const rows = [];
     const add = (id, pinned) => {
         const entry = entries[String(id).toLowerCase()];
         if (!entry || rows.some(row => row.entry === entry)) return;
         const own = String(entry.id).toLowerCase();
-        const live = runningIds.find(open => open === own || entries[open] === entry);
+        const live = runningIds.find(open => String(open).toLowerCase() === own
+            || entries[String(open).toLowerCase()] === entry);
         if (pinned || live) rows.push({entry, pinned, running: live || ""});
     };
     for (const id of pinned || []) add(id, true);
@@ -30,7 +31,7 @@ test("dock preserves first alias, pinned order, object identity and ambiguity", 
     assert.equal(result[1].entry, first);
 });
 
-test("indexed dock matches the previous algorithm on 1000 deterministic cases", () => {
+test("indexed dock matches the case-folded reference on 1000 deterministic cases", () => {
     let seed = 1234567;
     const random = n => ((seed = (Math.imul(seed,1664525)+1013904223)>>>0)%n);
     for (let t=0;t<1000;t++) {
@@ -40,7 +41,7 @@ test("indexed dock matches the previous algorithm on 1000 deterministic cases", 
             entries[entry.id]=random(8)?entry:null;
             entries["alias"+i]=entry;
         }
-        const pool=Array.from({length:50},(_,i)=>["app"+i,"alias"+i,"APP"+i]).flat()
+        const pool=Array.from({length:50},(_,i)=>["app"+i,"alias"+i,"APP"+i,"ALIAS"+i]).flat()
             .concat(["unknown","","__proto__","constructor"]);
         const pinned=Array.from({length:random(80)},()=>pool[random(pool.length)]);
         const running=Array.from({length:random(80)},()=>pool[random(pool.length)]);
@@ -48,3 +49,15 @@ test("indexed dock matches the previous algorithm on 1000 deterministic cases", 
     }
 });
 module.exports = {previous};
+
+test("mixed-case direct and alias IDs resolve without rewriting the dispatch identity", () => {
+    const first = {id:"org.KDE.krita"}, second = {id:"Blender"};
+    const entries = Object.assign(Object.create(null), {"org.kde.krita":first, blender:second, alias:first, ambiguous:null});
+    assert.deepEqual(plain(pinnedRows(["org.KDE.krita"], ["org.KDE.krita"], entries)),
+        plain([{entry:first,pinned:true,running:"org.KDE.krita"}]));
+    assert.deepEqual(plain(pinnedRows([], ["ALIAS","BLENDER"], entries)),
+        plain([{entry:first,pinned:false,running:"ALIAS"},{entry:second,pinned:false,running:"BLENDER"}]));
+    assert.deepEqual(plain(pinnedRows(["ORG.KDE.KRITA"], ["ALIAS","org.KDE.krita"], entries)),
+        plain([{entry:first,pinned:true,running:"ALIAS"}]));
+    assert.deepEqual(plain(pinnedRows([], ["AMBIGUOUS"], entries)), []);
+});
