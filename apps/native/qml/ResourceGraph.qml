@@ -10,6 +10,8 @@ MallowCard {
     required property string currentText
     property real maximum: 100
     property string scaleText: "0–100%"
+    readonly property int sampleCount: Math.min(60, samples.length)
+    readonly property int sampleDelegateCount: bars.count
     implicitHeight: content.implicitHeight + 24
 
     ColumnLayout {
@@ -35,16 +37,18 @@ MallowCard {
             clip: true
 
             Repeater {
-                model: 60
+                id: bars
+                model: graph.visible ? graph.sampleCount : 0
                 delegate: Rectangle {
                     required property int index
-                    readonly property int sampleIndex: index - (60 - graph.samples.length)
-                    readonly property var value: sampleIndex >= 0 ? graph.samples[sampleIndex][graph.metric] : null
+                    readonly property int sampleIndex: graph.samples.length - graph.sampleCount + index
+                    readonly property var value: graph.samples[sampleIndex][graph.metric]
                     readonly property bool known: typeof value === "number" && isFinite(value)
                     visible: known
                     width: Math.max(1, plot.width / 60 - 1)
                     height: known ? Math.max(1, plot.height * Math.max(0, Math.min(graph.maximum, value)) / Math.max(1, graph.maximum)) : 0
-                    x: index * plot.width / 60
+                    // The time slots stay right-aligned even during the first samples.
+                    x: (60 - graph.sampleCount + index) * plot.width / 60
                     y: plot.height - height
                     color: graph.theme.accent
                 }

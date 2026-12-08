@@ -5503,17 +5503,38 @@ class QmlTests(unittest.TestCase):
         self.assertFalse(self.host.busy)
         self.assertEqual(self.host.resources["cpuPercent"], 20.0)
         self.assertEqual(self.host.resourceHistory[-1]["memory"], 50.0)
-        self.click("openResources")
-        QTest.qWait(50)
-        # Popup is a QObject rather than a QQuickWindow; find by QObject.
         from PySide6.QtCore import QObject
         dialog = self.window.findChild(QObject, "resourceDialog")
         self.assertIsNotNone(dialog)
+        self.assertFalse(dialog.property("visible"))
+        self.assertEqual(dialog.property("historySnapshot"), [])
+        self.click("openResources")
+        QTest.qWait(50)
         self.assertTrue(dialog.property("visible"))
+        cpu = self.item("systemCpuGraph")
+        memory = self.item("systemMemoryGraph")
+        self.assertEqual(cpu.property("sampleDelegateCount"), 1)
+        self.assertEqual(memory.property("sampleDelegateCount"), 1)
         self.assertEqual(self.item("systemMemoryDetail").property("text"), "RAM 사용 512.0 MiB / 전체 1.0 GiB")
         QTest.keyClick(self.window, Qt.Key.Key_Escape)
-        QTest.qWait(50)
+        QTest.qWait(80)
         self.assertFalse(dialog.property("visible"))
+        self.assertEqual(dialog.property("historySnapshot"), [])
+        self.assertEqual(cpu.property("sampleDelegateCount"), 0)
+        self.assertEqual(memory.property("sampleDelegateCount"), 0)
+        self.host.refreshProcesses()
+        for _ in range(50):
+            if not self.host.busy:
+                break
+            QTest.qWait(20)
+        self.assertFalse(self.host.busy)
+        self.assertEqual(len(self.host.resourceHistory), 2)
+        self.assertEqual(dialog.property("historySnapshot"), [])
+        self.assertEqual(cpu.property("sampleDelegateCount"), 0)
+        self.click("openResources")
+        QTest.qWait(80)
+        self.assertEqual(cpu.property("sampleDelegateCount"), 2)
+        self.assertEqual(memory.property("sampleDelegateCount"), 2)
         self.assertEqual(self.warnings, [])
 
     def test_process_io_dashboard_device_selection_and_failure(self):
