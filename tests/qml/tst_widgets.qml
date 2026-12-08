@@ -1304,7 +1304,7 @@ Item {
             media.present = true;
             fitBoard.alignBottom = false;
         }
-        function cleanup() { fitBoard.fitWidth = 0; fitBoard.fitHeight = 0; theme.memo = ""; }
+        function cleanup() { fitBoard.visible = false; fitBoard.fitWidth = 0; fitBoard.fitHeight = 0; theme.memo = ""; }
         function settle() {
             // Two passes: a compaction re-measures the cards once.
             for (let i = 0; i < 4; i++) wait(30);
@@ -1322,6 +1322,8 @@ Item {
             }
         }
         function test_settings_header_cannot_oscillate_at_fit_boundary() {
+            // The fit fixture is intentionally hidden in other tests.
+            fitBoard.visible = true;
             theme.widgetOrder = ["clock", "timer", "memo", "media"];
             theme.widgetEnabled = ["clock"];
             theme.widgetSize = "compact";
