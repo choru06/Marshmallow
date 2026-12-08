@@ -273,6 +273,10 @@ def transact(backend,original,scale,rotation,hypr_format,confirm):
         return True
     if backend in ("wayfire","labwc"):
         run(["wlr-randr","--dryrun",*commands[0][1:]])
+        # A dry run is a separate round trip, not a reservation. Refuse a
+        # changed topology or setting before claiming any write/rollback.
+        if single_output(backend,name)!=original:
+            raise ValueError("output changed after dry run; run again with current state")
     changed=False
     applied=None
     try:
