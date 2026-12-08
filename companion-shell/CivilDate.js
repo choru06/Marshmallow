@@ -74,6 +74,21 @@ function weekday(value) {
     return number === null ? -1 : weekdayNumber(number);
 }
 
+// ISO 8601 week-year is the year of the week's Thursday. Counting in
+// civil UTC days avoids local DST shifts and Date's special years 0..99.
+function isoWeekLabel(value) {
+    const number = dayNumber(value);
+    if (number === null) return "";
+    const mondayOffset = (weekdayNumber(number) + 6) % 7;
+    const thursday = number + 3 - mondayOffset;
+    const weekYear = fromDayNumber(thursday);
+    if (!weekYear) return "";
+    const jan4 = dayNumber({year: weekYear.year, month: 1, day: 4});
+    const firstMonday = jan4 - (weekdayNumber(jan4) + 6) % 7;
+    const week = Math.floor((number - firstMonday) / 7) + 1;
+    return String(weekYear.year).padStart(4, "0") + "-W" + String(week).padStart(2, "0");
+}
+
 function fullLabel(value) {
     return valid(value) ? value.year + "년 " + value.month + "월 " + value.day + "일 " + weekdayNames[weekday(value)] : "";
 }
