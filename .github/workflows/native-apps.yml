@@ -59,6 +59,7 @@ jobs:
           python3 -B -m unittest discover -s apps/native/tests -p test_calendar_core.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_calendar_series.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_task_store.py -v
+          python3 -B -m unittest discover -s apps/native/tests -p test_planning_backup.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_font_catalog.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_disk_rank.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_disk_scan.py -v

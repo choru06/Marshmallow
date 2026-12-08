@@ -287,3 +287,7 @@ MallowConfirmDialog는 입력 유효성, IME 조합, 초기 포커스를 선택�
 ### 실제 런타임 진단
 
 `python -m apps.native.launcher doctor all --run`은 16종을 각자 독립 프로세스, 임시 HOME/XDG 저장소, offscreen/software 모드에서 실행합니다. `--timeout 20`으로 앱별 제한(1~60초), `--json`으로 버전 1의 결과를 얻습니다. 성공 마커가 없는 종료, 비정상 종료, 시간 초과, 64KiB 출력 초과 및 실행 오류를 구분하고 다른 앱의 검사를 계속합니다. 실제 Wayland, 오디오/코덱, GPU 또는 네트워크 테스트가 아니며 OS 샌드박스가 아닙니다. 기존 doctor는 모듈 존재 확인만 수행합니다.
+
+### 캘린더·할 일 백업 및 복구 (CLI)
+
+`python -m apps.native.planning_backup export calendar /path/events.jsonl`, `python -m apps.native.planning_backup export tasks /path/tasks.jsonl`은 원본 일정(반복 및 다일 포함), 완료 상태와 체크리스트, ID/revision을 UTF-8 JSONL로 내보냅니다. 백업은 평문이며 0600 새 파일로만 저장합니다. `inspect calendar /path/events.jsonl`은 DB를 열지 않고 형식/건수/SHA-256을 검증합니다. `restore calendar /path/events.jsonl --merge` 또는 `restore tasks ... --merge`는 없는 ID만 추가하고 같은 ID는 건너뜁니다. 기존 기록 덮어쓰기/삭제 없음, 모든 레코드 검증 및 단일 트랜잭션, 오류 발생 시 전체 롤백. 파일 종류/버전 혼용 거절. 최대 2000레코드, 96MiB/줄 64KiB. SHA-256은 손상 검사이지 인증이나 암호화가 아닙니다. 현재 CLI 제공; GUI 파일 관리 메뉴는 별도 개선입니다.

@@ -35,7 +35,7 @@ REQUIRED = frozenset({
     'apps/native/qml/Pdf.qml', 'apps/native/qml/PdfTools.qml',
     'apps/native/calendar_core.py', 'apps/native/calendar_host.py',
     'apps/native/qml/Calendar.qml', 'apps/native/qml/CalendarEditor.qml',
-    'apps/native/task_store.py', 'apps/native/tasks_host.py',
+    'apps/native/task_store.py', 'apps/native/tasks_host.py', 'apps/native/planning_backup.py',
     'apps/native/qml/Tasks.qml', 'apps/native/qml/TaskEditor.qml',
     'apps/native/font_catalog.py',
     'apps/native/fonts_host.py',
