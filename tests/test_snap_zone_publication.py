@@ -29,13 +29,17 @@ class PublicationTests(unittest.TestCase):
 
     def test_stage_edit_during_file_sync_does_not_publish(self):
         sync = os.fsync
+        stamp = profile._stamp
+        self.assertEqual(len(EXTERNAL), len(profile.encode(ROWS)))
 
         def mutate(fd):
             sync(fd)
             if stat.S_ISREG(os.fstat(fd).st_mode):
                 self.stage().write_bytes(EXTERNAL)
 
-        with patch.object(profile.os, 'fsync', side_effect=mutate):
+        # A same-size rewrite can fall in one filesystem timestamp tick.
+        with (patch.object(profile.os, 'fsync', side_effect=mutate),
+              patch.object(profile, '_stamp', side_effect=lambda info: stamp(info)[:4] + (0, 0))):
             with self.assertRaisesRegex(ValueError, 'conflict'):
                 profile.save(self.path, ROWS, 'missing')
         self.assertFalse(self.path.exists())
