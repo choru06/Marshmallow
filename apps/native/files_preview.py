@@ -1,6 +1,7 @@
 """Bounded read-only preview input; no Qt or external application needed."""
 import codecs
 import os
+import re
 import stat
 import struct
 from contextlib import contextmanager
@@ -8,6 +9,8 @@ from pathlib import Path
 
 from .files_blend_compressed import read_blend_thumbnail
 
+# Preview accepts tab, LF and CR; keep its existing C0-only policy.
+BINARY_TEXT = re.compile(r'[\x00-\x08\x0b\x0c\x0e-\x1f]')
 TEXT_LIMIT = 64 * 1024
 IMAGE_LIMIT = 16 * 1024 * 1024
 TEXT_SUFFIXES = frozenset({'.txt', '.md', '.markdown', '.log', '.csv', '.json', '.py',
@@ -113,7 +116,7 @@ def read_preview(path, expected):
     # A prefix can end in the middle of a UTF-8 code point. Only tolerate
     # that final incomplete sequence when we explicitly truncated the file.
     text = codecs.getincrementaldecoder('utf-8-sig')().decode(data[:TEXT_LIMIT], final=not truncated)
-    if any(ord(c) < 32 and c not in '\n\r\t' for c in text):
+    if BINARY_TEXT.search(text):
         raise ValueError('binary content')
     return {'kind': 'text', 'text': text, 'truncated': truncated}
 
