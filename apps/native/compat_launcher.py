@@ -8,20 +8,20 @@ import unicodedata
 
 from apps.compat.catalog import Catalog, ID, name_value
 
-from .task_launcher import data_home, manage_entry, safe_path
+from .task_launcher import data_home, desktop_paths, manage_entry
 
 DESKTOP_ID = "org.marshmallow.compat.desktop"
 
 
 def desktop_entry(repo, python):
-    root, executable = safe_path(repo), safe_path(python)
+    exec_arg, try_exec, working_dir = desktop_paths(repo, python)
     return ("[Desktop Entry]\nType=Application\nName=Marshmallow Compatibility Center\n"
             "Name[ko]=마시멜로 앱 센터\nGenericName=Compatibility Apps\n"
             "GenericName[ko]=호환 앱 관리\n"
             "Comment=Manage and explicitly launch registered compatibility apps\n"
             "Comment[ko]=등록된 호환 앱 관리 및 실행 계획 확인\n"
-            f"Exec={executable} -E -s -B -m apps.native compat\n"
-            f"TryExec={executable}\nPath={root}\n"
+            f"Exec={exec_arg} -E -s -B -m apps.native compat\n"
+            f"TryExec={try_exec}\nPath={working_dir}\n"
             "Icon=applications-system\nTerminal=false\nCategories=System;Utility;\n").encode("utf-8")
 
 
@@ -40,14 +40,14 @@ def app_desktop_entry(repo, python, app_id, name):
     name = name_value(name)
     if any(unicodedata.category(ch) in ("Cc", "Cf", "Cs") for ch in name):
         raise ValueError("앱 이름에 제어 문자를 사용할 수 없습니다.")
-    root, executable = safe_path(repo), safe_path(python)
+    exec_arg, try_exec, working_dir = desktop_paths(repo, python)
     escaped_name = name.replace("\\", "\\\\")
     return ("[Desktop Entry]\nType=Application\n"
             f"Name={escaped_name}\n"
             "Comment=Review the compatibility launch plan\n"
             "Comment[ko]=호환 실행 계획 확인\n"
-            f"Exec={executable} -E -s -B -m apps.native compat --app-id {app_id}\n"
-            f"TryExec={executable}\nPath={root}\n"
+            f"Exec={exec_arg} -E -s -B -m apps.native compat --app-id {app_id}\n"
+            f"TryExec={try_exec}\nPath={working_dir}\n"
             "Icon=application-x-executable\nTerminal=false\nCategories=Utility;\n").encode("utf-8")
 
 
