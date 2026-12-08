@@ -318,6 +318,73 @@ Item {
             compare(button.mapToItem(root, 0, 0), origin);
         }
 
+        function test_contact_rim_mirrors_mouse_and_keeps_the_fixed_hit_area() {
+            theme.applyOptions(theme.normalized({material:"milk", animationsEnabled:true,
+                reducedMotion:false, motionStrength:1, motionDistance:12, graphicsQuality:"balanced",
+                glossStrength:60, textureStrength:45}));
+            settleSettings();
+            const face = button.background;
+            const side = part(face,"pressContactRim");
+            const pull = part(face,"pressPointerPull");
+            const origin = button.mapToItem(root,0,0);
+            compare(side.visible,false);
+            root.mouseHeld = true;
+            mousePress(button,12,36);
+            tryVerify(() => face.rimPress > 0.9 && side.visible);
+            verify(face.rimPose.leftShade > 0 && face.rimPose.rightLight > 0);
+            compare(face.rimPose.leftLight,0);
+            compare(face.rimPose.rightShade,0);
+            verify(side.edgeFraction * side.width <= 6.001);
+            mouseMove(button,165,36,20);
+            compare(pull.contactPosition.x,12/180);
+            verify(face.rimPose.leftShade > 0, "lighting stays anchored through a pull");
+            releaseButton(165,36);
+            root.mouseHeld = true;
+            mousePress(button,168,36);
+            tryVerify(() => face.rimPress > 0.9 && face.rimPose.rightShade > 0);
+            verify(face.rimPose.leftLight > 0 && face.rimPose.leftShade === 0);
+            compare(button.mapToItem(root,0,0),origin);
+            compare(button.width,180);
+            compare(button.height,72);
+            theme.setOption("reduceTransparency",true);
+            settleSettings();
+            compare(side.visible,false);
+            releaseButton(168,36);
+            compare(clicks.count,2);
+            theme.setOption("reduceTransparency",false);
+            settleSettings();
+            mouseMove(root,root.width-1,root.height-1);
+            tryVerify(() => face.rimPress === 0 && !side.visible);
+        }
+
+        function test_contact_rim_touch_and_keyboard_policy() {
+            theme.applyOptions(theme.normalized({material:"milk", animationsEnabled:true,
+                reducedMotion:false, motionStrength:1, motionDistance:12, graphicsQuality:"balanced",
+                glossStrength:60, textureStrength:45}));
+            settleSettings();
+            const face = button.background;
+            const side = part(face,"pressContactRim");
+            root.touchHeld = true;
+            touchEvent(button).press(0,button,165,60).commit();
+            tryVerify(() => face.rimPress > 0.9 && side.visible);
+            verify(face.rimPose.rightShade > 0);
+            verify(face.rimPose.topLight > 0, "bottom contact reverses part of the vertical rim");
+            theme.setOption("reducedMotion",true);
+            settleSettings();
+            compare(side.visible,false);
+            compare(face.rimPress,0);
+            touchEvent(button).release(0,button,165,60).commit();
+            root.touchHeld = false;
+            theme.setOption("reducedMotion",false);
+            settleSettings();
+            button.forceActiveFocus(Qt.TabFocusReason);
+            keyPress(Qt.Key_Space);
+            tryVerify(() => button.down);
+            compare(side.visible,false);
+            keyRelease(Qt.Key_Space);
+            compare(clicks.count,2);
+        }
+
         function test_opt_in_ripple_uses_contact_and_stops_on_accessibility_change() {
             theme.setMotionOption("pressRipple", 1);
             theme.setMotionOption("speed", 0.5);
