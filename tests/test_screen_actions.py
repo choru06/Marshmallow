@@ -105,7 +105,7 @@ def screen_fixture(source):
         block(source, r"^    Component\.onDestruction: \{"),
     ])
     declarations = []
-    for name in ("deviceVerbs", "actionQueue", "nativeRadioTokens", "nativeRadioBusy", "volumeTarget", "device", "actionMessage", "pendingSettingTarget",
+    for name in ("deviceVerbs", "actionQueue", "nativeRadioTokens", "nativeRadioBusy", "sinkSelectionBusy", "volumeTarget", "device", "actionMessage", "pendingSettingTarget",
                  "wallpaperPicking", "wallpaperPickerMessage", "filePlacePending",
                  "filePlaceFavorite", "filePlaceMessage", "filePlaceBusy", "wifiSecureJoinReady",
                  "microphoneSelectionBusy", "microphoneTarget", "wifiDisconnecting"):
@@ -121,8 +121,8 @@ def screen_fixture(source):
         if len(signals) != 1:
             raise AssertionError(f"Expected the production {name} signal")
         declarations.extend(signals)
-    for name in ("onMicrophoneTargetChanged", "onMicrophoneSelectionBusyChanged"):
-        matches = re.findall(r"^    " + name + r": [^\n]+", source, re.MULTILINE)
+    for name in ("onMicrophoneTargetChanged", "onMicrophoneSelectionBusyChanged", "onSinkSelectionBusyChanged"):
+        matches = re.findall(r"^    " + name + r": [^\n]+(?:\n {8,}[^\n]+)*", source, re.MULTILINE)
         if len(matches) != 1:
             raise AssertionError(f"Expected the production {name} handler")
         declarations.extend(matches)
@@ -209,7 +209,8 @@ QtObject {
     function signal(number) { finish(128 + number, 1); }
 }
 """)
-        for name in ("DeviceState.qml", "BridgeProcess.qml", "ActionQueue.js", "FavoriteFolderLogic.js"):
+        for name in ("DeviceState.qml", "BridgeProcess.qml", "BridgeRequestLogic.js",
+                     "ActionQueue.js", "FavoriteFolderLogic.js"):
             shutil.copy2(ROOT / "companion-shell" / name, work / name)
         for name in ("StandaloneWindowMonitor.qml", "StandaloneLogic.js",
                      "WorkspacePresetState.qml", "WorkspacePresetLogic.js"):
@@ -229,6 +230,7 @@ QtObject {
         property var sink: null
         property var source: null
         property bool sourceSelectionBusy: false
+        property bool sinkSelectionBusy: false
         property int micPercent: 45
         property int percent: 30
         property int defaultSink: 1
@@ -756,6 +758,27 @@ QtObject {
         self.assertEqual(self.command(self.worker_b),["brightness","50"])
         self.assertEqual(value(self.state,"value")["sound"]["value"],70)
         self.assertEqual(self.worker_a.property("starts"),0)
+
+    def test_pending_output_selection_drops_only_output_commands_across_screens(self):
+        self.enable_native_radios()
+        self.a.setProperty("audioState", self.audio)
+        self.b.setProperty("audioState", self.audio)
+        call(self.a, "runAction", "brightness", "80")
+        for verb, argument in (("volume", "65"), ("sound", "mute"), ("set-sink", "9"), ("brightness", "50")):
+            call(self.b, "runAction", verb, argument)
+        self.assertEqual(len(value(self.b, "actionQueue")), 4)
+        self.audio.setProperty("sinkSelectionBusy", True)
+        self.assertEqual(value(self.b, "actionQueue"), [["brightness", "50"]])
+        for screen in (self.a, self.b):
+            for verb, argument in (("volume", "80"), ("sound", "up"), ("set-sink", "9")):
+                self.assertFalse(call(screen, "runAction", verb, argument))
+        self.assertEqual(self.audio.property("writes"), 0)
+        self.complete(self.worker_a, {"ok": True, "value": {**FULL, "brightness": 80}})
+        self.assertEqual(self.command(self.worker_b), ["brightness", "50"])
+        self.complete(self.worker_b, {"ok": True, "value": {**FULL, "brightness": 50}})
+        self.audio.setProperty("sinkSelectionBusy", False)
+        self.assertTrue(call(self.b, "runAction", "volume", "25"))
+        self.assertEqual(self.audio.property("writes"), 1)
 
     def test_output_change_discards_only_queued_absolute_volume(self):
         self.enable_native_radios()
