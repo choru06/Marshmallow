@@ -403,9 +403,9 @@ MallowWindow {
     }
     function openOutline() {
         if (!selected || composing || dialogOpen) return
-        outlineDialog.source = editor.text
+        outlineDialog.documentSource = editor.text
         outlineDialog.targetId = noteId
-        outlineDialog.result = NoteOutline.headings(editor.text)
+        outlineDialog.outlineResult = NoteOutline.headings(editor.text)
         outlineDialog.chosen = null
         outlineDialog.open()
     }
@@ -977,9 +977,9 @@ MallowWindow {
         width: Math.min(480, parent.width - 24)
         height: Math.min(480, parent.height - 24)
         title: qsTr("문서 목차")
-        property string source: ""
+        property string documentSource: ""
         property string targetId: ""
-        property var result: ({items: [], limited: false})
+        property var outlineResult: ({items: [], limited: false})
         property var chosen: null
         background: Rectangle {
             color: root.theme.card
@@ -991,10 +991,10 @@ MallowWindow {
             MallowLabel {
                 theme: root.theme
                 Layout.fillWidth: true
-                text: outlineDialog.result.items.length
-                      ? qsTr("%1개 제목").arg(outlineDialog.result.items.length)
-                          + (outlineDialog.result.limited ? qsTr(" · 일부만 표시") : "")
-                      : outlineDialog.result.limited ? qsTr("본문이 목차 처리 한도를 초과했습니다.")
+                text: outlineDialog.outlineResult.items.length
+                      ? qsTr("%1개 제목").arg(outlineDialog.outlineResult.items.length)
+                          + (outlineDialog.outlineResult.limited ? qsTr(" · 일부만 표시") : "")
+                      : outlineDialog.outlineResult.limited ? qsTr("본문이 목차 처리 한도를 초과했습니다.")
                           : qsTr("# 제목 형식의 Markdown 제목이 없습니다.")
             }
             ListView {
@@ -1002,7 +1002,7 @@ MallowWindow {
                 objectName: "noteOutlineList"
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                model: outlineDialog.result.items
+                model: outlineDialog.outlineResult.items
                 clip: true
                 spacing: 4
                 keyNavigationEnabled: true
@@ -1011,7 +1011,7 @@ MallowWindow {
                 ScrollBar.vertical: ScrollBar {}
                 function choose(index) {
                     if (index < 0 || index >= count) return
-                    outlineDialog.chosen = outlineDialog.result.items[index]
+                    outlineDialog.chosen = outlineDialog.outlineResult.items[index]
                     outlineDialog.close()
                 }
                 Keys.onReturnPressed: choose(currentIndex)
@@ -1043,11 +1043,11 @@ MallowWindow {
         }
         onClosed: {
             const chosen = outlineDialog.chosen
-            const source = outlineDialog.source
+            const source = outlineDialog.documentSource
             const targetId = outlineDialog.targetId
-            outlineDialog.source = ""
+            outlineDialog.documentSource = ""
             outlineDialog.chosen = null
-            outlineDialog.result = {items: [], limited: false}
+            outlineDialog.outlineResult = {items: [], limited: false}
             Qt.callLater(() => {
                 if (root.dialogOpen || !root.selected) return
                 if (chosen) root.jumpToHeading(chosen, source, targetId)
