@@ -101,6 +101,19 @@ class SnapshotUiTests(unittest.TestCase):
             self.selection.accept(request, {'changed': ['memo'], 'token': 'a' * 64})
         self.assertIsNone(self.selection.take(True))
 
+    def test_selection_label_follows_the_authoritative_index(self):
+        self.assertEqual(self.selection.selected_label, '')
+        self.prepare()
+        self.assertEqual(self.selection.selected_label, self.selection.rows[self.selection.index]['label'])
+        self.selection.select(100)
+        self.assertEqual(self.selection.selected_label, '')
+        self.assertIsNone(self.selection.request())
+        self.selection.select(0)
+        self.assertTrue(self.selection.selected_label)
+        self.selection.set_rows(self.action('list'))
+        self.assertEqual(self.selection.selected_label, '')
+        self.assertEqual(self.selection.index, -1)
+
     def test_no_personal_values_in_display(self):
         self.prepare()
         self.assertNotIn('private', str(self.selection.rows))
