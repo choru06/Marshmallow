@@ -5882,6 +5882,40 @@ class QmlTests(unittest.TestCase):
         self.assertTrue(self.item("historySearchField").hasActiveFocus())
         self.assertFalse(self.warnings, self.warnings)
 
+    def test_calculator_window_close_protects_unsaved_notebook(self):
+        self.load("calculator")
+        self.window.resize(880, 620)
+        field = self.item("expression")
+        field.setProperty("text", "2+3")
+        self.host.evaluateCalculator()
+        history = self.host.calculationHistory
+        self.assertTrue(history)
+        self.click("openCalculationNotebook")
+        editor = self.item("calculationNotebookSource")
+        editor.setProperty("text", "가격 = 1200원\n$가격*3")
+        QTest.qWait(230)
+        self.click("closeCalculationNotebook")
+        self.assertFalse(editor.isVisible())
+        self.assertFalse(self.window.close())
+        QTest.qWait(100)
+        self.assertTrue(self.window.isVisible())
+        self.assertEqual(self.host.calculationHistory, history)
+        cancel = self.item("cancelButton")
+        self.assertTrue(cancel.hasActiveFocus())
+        self.click("cancelButton")
+        QTest.qWait(100)
+        self.assertTrue(editor.isVisible())
+        self.assertTrue(editor.hasActiveFocus())
+        self.assertEqual(editor.property("text"), "가격 = 1200원\n$가격*3")
+        self.assertEqual(self.host.calculationHistory, history)
+        self.assertFalse(self.window.close())
+        QTest.qWait(100)
+        self.click("confirmButton")
+        QTest.qWait(150)
+        self.assertFalse(self.window.isVisible())
+        self.assertEqual(self.host.calculationHistory, [])
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_calculator_notebook_preedit_blocks_result_actions_and_close(self):
         from PySide6.QtGui import QInputMethodEvent
 
