@@ -123,6 +123,22 @@ class CapabilityProbeTests(unittest.TestCase):
         self.assertFalse(capability.session_lock_advertised(FakeWayland([lock + remove + other + done])))
         self.assertTrue(capability.session_lock_advertised(FakeWayland([other + remove + lock + done])))
 
+    def test_unexpected_events_cannot_confirm_lock_support(self):
+        lock = global_event(7, b'ext_session_lock_manager_v1')
+        done = message(3, 0, struct.pack('=I', 1))
+        for invalid in (message(2, 9), message(3, 1), message(99, 0),
+                        message(1, 1, struct.pack('=I', 2)), message(1, 1)):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                capability.session_lock_advertised(FakeWayland([lock + invalid + done]))
+
+    def test_registry_parser_keeps_partial_frame_after_dense_batch(self):
+        lock = global_event(7, b'ext_session_lock_manager_v1')
+        done = message(3, 0, struct.pack('=I', 1))
+        batch = b''.join(global_event(i, b'wl_shm') for i in range(100, 1100))
+        for split in range(1, len(done)):
+            self.assertTrue(capability.session_lock_advertised(
+                FakeWayland([lock + batch + done[:split], done[split:]])))
+
     def test_registry_interface_cannot_contain_embedded_nul(self):
         done = message(3, 0, struct.pack('=I', 1))
         lock = global_event(7, b'ext_session_lock_manager_v1')

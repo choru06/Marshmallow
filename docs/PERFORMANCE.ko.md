@@ -52,7 +52,7 @@ python3 -B tests/motion_report.py island-motion.json --json --require-island-geo
 
 - 30초 또는 240점까지, 실제 모핑 중에만 Qt FrameAnimation 콜백을 수집한다. 첫 콜백은 제외한다. 기본적으로 꺼져 있다.
 - `ownerGeometry.widthChanges/heightChanges`는 안정된 화면/설정에서 각각 0이어야 한다. `morphRuns > 0` 및 유효 콜백을 확인한다. 이는 Qt 창 치수 변경의 증거이며 Wayland 버퍼 할당/컴포지터 present 횟수를 직접 재는 것은 아니다.
-- 화면/배율/예약 크기 변경 또는 창 숨김은 해당 측정을 무효화한다. 측정 실패나 샘플 없음은 정상 측정으로 간주하지 않는다.
+- 측정 중 화면/배율/예약 크기·유효 그래픽 품질 변경 또는 창 숨김은 해당 측정을 무효화한다. 소수 주사율(예: 59.94 Hz)과 DPR을 반올림하지 않고 기록하며 성공한 측정 결과는 한 번만 읽을 수 있다. 측정 실패나 샘플 없음은 정상 측정으로 간주하지 않는다.
 - 동일 조건으로 60/120/144Hz 및 DPR 1/1.25/2, 가로/세로 화면을 비교한다. CPU/RSS는 위 perf_probe, GPU/전력/실제 present 및 buffer allocation은 KWin/드라이버 프로파일러의 별도 결과가 필요하다.
 - 실제 터치/마우스로 독·아일랜드 경계 바깥의 다른 창이 클릭되는지, 축소 모션 전환 중 터치/키보드 입력이 유지되는지 확인한다. Alt+Tab 실제 KWin 렌더 및 메모 IME 보존도 기록한다.
 - `--require-island-geometry`는 실제 모핑 콜백, 일치하는 주사율 메타데이터, 창 치수 변경 0회가 모두 확인된 경우에만 종료 코드 0을 반환한다. 프레임 성능 자체의 합격 기준은 아니다.
@@ -67,7 +67,7 @@ python3 -B tests/motion_report.py island-motion.json --json --require-island-geo
 python3 -B tests/motion_report.py baseline1.json candidate1.json baseline2.json candidate2.json baseline3.json candidate3.json --paired --json
 ```
 
-- 기록된 표시 환경 및 모션 메타데이터가 다르거나 핵심 정보가 누락되면 비교를 거부한다. 도구에서 기록하지 않는 설정과 장비 상태는 실험자가 동일하게 유지해야 한다.
+- 기록된 표시 환경 및 모션 메타데이터가 다르거나 핵심 정보가 누락되면 비교를 거부한다. 라이브 측정은 유효 그래픽 품질, 스튜디오 측정은 모션 품질, 드래그는 입력 기기 정보도 필요하다. 기존 반올림된 DPR 또는 라이브 그래픽 품질이 없는 보고서는 정밀한 비교를 위해 다시 측정한다. 같은 파일 또는 그 하드링크·심볼릭 링크는 독립적인 측정으로 세지 않으며 JSON 중복 키도 거부한다. 서로 다른 파일의 내용이 실제 독립 실행에서 왔는지, 도구에서 기록하지 않는 설정과 장비 상태가 동일한지는 실험자가 확인해야 한다.
 - 각 실행의 p95/p99와 지연 비율을 먼저 계산하고, candidate−baseline 차이의 중앙값을 보고한다. 음수는 개선 방향이며 단위는 ms와 퍼센트포인트다. 길이가 다른 실행을 무작정 합치지 않는다.
 - 이것은 Qt FrameAnimation 콜백 간격 비교이며 GPU present, 실제 드롭 프레임, 입력 지연, 통계적 유의성 또는 성능 합격 여부를 보장하지 않는다. 원본 보고서와 실험 조건을 보존한다.
 

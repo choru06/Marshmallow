@@ -77,6 +77,23 @@ test("actual island callback report keeps a distinct source and removes identify
     assert.ok(!JSON.stringify(report).includes("private"));
 });
 
+
+test("frame report preserves exact DPR, fractional refresh and live graphics quality", () => {
+    const data = {channel:"island", source:"live", scenario:"morph", graphicsQuality:"balanced",
+        display:{width:1280,height:800,dpr:1.251,renderer:"opengl"}, captureTargetHz:59.94};
+    const record = JSON.parse(motion.frameReportJSON([16,17],59.94,data));
+    assert.equal(record.targetHz,59.94);
+    assert.equal(record.context.captureTargetHz,59.94);
+    assert.equal(record.context.display.dpr,1.251);
+    assert.equal(record.context.graphicsQuality,"balanced");
+    const invalid = JSON.parse(motion.frameReportJSON([16],60,
+        {...data, graphicsQuality:"private", display:{...data.display,width:1280.4}}));
+    assert.equal(invalid.context.display,undefined);
+    assert.equal(invalid.context.graphicsQuality,undefined);
+    const studio = JSON.parse(motion.frameReportJSON([16],60,{...data,source:"curve"}));
+    assert.equal(studio.context.graphicsQuality,undefined);
+});
+
 test("shared press responses are bounded and zero motion has identity paint", () => {
     for (const mode of ["classic", "squish", "lift", "tilt"]) {
         const still = motion.pressResponsePose(mode, 0, 1, 1);

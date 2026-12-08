@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
+from contextlib import nullcontext
 import importlib.util
 import json
 import os
+import random
 from pathlib import Path
 import struct
 import sys
@@ -91,7 +93,8 @@ class MicrophoneTest(unittest.TestCase):
                     return bytes(meter.BLOCK)
 
                 with patch.object(meter.subprocess, "Popen", return_value=child), \
-                     patch.object(meter.time, "monotonic", side_effect=lambda: clock[0]), \
+                     patch.object(meter, "audio_clock", side_effect=lambda: clock[0]), \
+                     patch.object(meter, "capture_timer", return_value=nullcontext(None)), \
                      patch.object(meter.select, "select", side_effect=ready), \
                      patch.object(meter.os, "read", side_effect=read) as audio:
                     self.assertEqual(meter.measure(["pw-record"], 0, events.append, duration=1), "no-samples")
@@ -109,7 +112,8 @@ class MicrophoneTest(unittest.TestCase):
 
         child.wait.side_effect = wait
         with patch.object(meter.subprocess, "Popen", return_value=child), \
-             patch.object(meter.time, "monotonic", side_effect=[0.0, 2.0]), \
+             patch.object(meter, "audio_clock", side_effect=[0.0, 0.0, 2.0]), \
+             patch.object(meter, "capture_timer", return_value=nullcontext(None)), \
              patch.object(meter.select, "select", return_value=([], [], [])):
             with self.assertRaises(meter.subprocess.TimeoutExpired):
                 meter.measure(["pw-record"], 0, lambda _: self.fail("unexpected sample"), duration=1)
@@ -117,12 +121,138 @@ class MicrophoneTest(unittest.TestCase):
         child.wait.assert_called_once_with(timeout=0.2)
         child.stdout.close.assert_called_once_with()
 
+    def test_suspend_expiry_discards_audio_before_read(self):
+        child = Mock()
+        child.stdout.fileno.return_value = 9
+        now = [100.0]
+        events = []
+
+        def ready(fds, *_):
+            if len(fds) == 1:
+                return [], [], []
+            now[0] = 111.0  # BOOTTIME jumped while monotonic did not.
+            return [9], [], []
+
+        with patch.object(meter.subprocess, "Popen", return_value=child), \
+             patch.object(meter.time, "clock_gettime", side_effect=lambda _: now[0]), \
+             patch.object(meter.select, "select", side_effect=ready), \
+             patch.object(meter.os, "timerfd_create", side_effect=OSError("unsupported"), create=True), \
+             patch.object(meter.os, "read", return_value=b"") as audio:
+            self.assertEqual(meter.measure(["pw-record"], 0, events.append), "no-samples")
+        audio.assert_not_called()
+        self.assertEqual(events, [])
+        child.kill.assert_called_once_with()
+
+    def test_fallback_checks_expiry_with_silent_recorder(self):
+        child = Mock()
+        child.stdout.fileno.return_value = 9
+        now = [100.0]
+        waits = []
+
+        def ready(fds, _w, _x, timeout):
+            if len(fds) == 1:
+                return [], [], []
+            waits.append(timeout)
+            now[0] = 111.0
+            return [], [], []
+
+        with patch.object(meter.subprocess, "Popen", return_value=child), \
+             patch.object(meter, "audio_clock", side_effect=lambda: now[0]), \
+             patch.object(meter, "capture_timer", return_value=nullcontext(None)), \
+             patch.object(meter.select, "select", side_effect=ready):
+            self.assertEqual(meter.measure(["pw-record"], 0, lambda _: self.fail("late audio")), "no-samples")
+        self.assertEqual(waits, [meter.FALLBACK_WAIT])
+
+    @unittest.skipUnless(hasattr(os, "timerfd_create"), "timerfd API unavailable")
+    def test_absolute_boottime_timer_is_readable_and_closed(self):
+        with meter.capture_timer(meter.audio_clock() + .05) as fd:
+            if fd is None:
+                self.skipTest("timerfd syscall unavailable")
+            self.assertEqual(meter.select.select([fd], [], [], 1)[0], [fd])
+            self.assertFalse(os.get_inheritable(fd))
+        with self.assertRaises(OSError):
+            os.fstat(fd)
+
+    def test_expired_pcm_processing_does_not_publish_peak(self):
+        child = Mock()
+        child.stdout.fileno.return_value = 9
+        now = [0.0]
+        events = []
+
+        def peak(_):
+            now[0] = 11.0
+            return 50
+
+        with patch.object(meter.subprocess, "Popen", return_value=child), \
+             patch.object(meter, "audio_clock", side_effect=lambda: now[0]), \
+             patch.object(meter, "capture_timer", return_value=nullcontext(None)), \
+             patch.object(meter.select, "select", side_effect=[([], [], []), ([9], [], [])]), \
+             patch.object(meter.os, "read", return_value=bytes(meter.BLOCK)), \
+             patch.object(meter, "peak_percent", side_effect=peak):
+            self.assertEqual(meter.measure(["pw-record"], 0, events.append), "no-samples")
+        self.assertEqual(events, [])
+
+    @unittest.skipUnless(hasattr(os, "timerfd_create"), "timerfd API unavailable")
+    def test_silent_capture_waits_on_kernel_timer_without_periodic_polling(self):
+        real_select = meter.select.select
+        waits = []
+
+        def observed(readers, writers, errors, timeout):
+            if len(readers) > 1:
+                waits.append((len(readers), timeout))
+            return real_select(readers, writers, errors, timeout)
+
+        with meter.capture_timer(meter.audio_clock() + .05) as fd:
+            if fd is None:
+                self.skipTest("timerfd syscall unavailable")
+        with patch.object(meter.select, "select", side_effect=observed):
+            result = self.run_measure("import time; time.sleep(5)", duration=.6)
+        self.assertEqual(result, ("no-samples", []))
+        self.assertEqual(len(waits), 1, waits)
+        self.assertEqual(waits[0][0], 3)
+        self.assertGreater(waits[0][1], .25)
+
+    def test_timer_arm_failure_closes_descriptor_and_falls_back(self):
+        r, w = os.pipe()
+        try:
+            with patch.object(meter.os, "timerfd_create", return_value=r, create=True), \
+                 patch.object(meter.os, "TFD_CLOEXEC", 0, create=True), \
+                 patch.object(meter.os, "TFD_TIMER_ABSTIME", 1, create=True), \
+                 patch.object(meter.os, "timerfd_settime", side_effect=OSError("unsupported"), create=True):
+                with meter.capture_timer(1) as fd:
+                    self.assertIsNone(fd)
+            with self.assertRaises(OSError):
+                os.fstat(r)
+        finally:
+            os.close(w)
+
     def test_fast_provider_cannot_exceed_sample_budget(self):
         code="import os,time; b=bytes(3200); [os.write(1,b) for _ in range(150)]; time.sleep(5)"
         reason,events=self.run_measure(code,duration=3)
         self.assertEqual(reason,"finished")
         self.assertEqual(len(events),100)
         self.assertTrue(all(event == {"event":"level","peak":0} for event in events))
+
+
+
+class PeakWorkTests(unittest.TestCase):
+    def test_native_pcm_peak_no_unpack_and_releases_buffer(self):
+        rng = random.Random(2026)
+        fixtures = [[-32768], [32767], [0], [-1, 0], [8192, -16384]]
+        fixtures += [[rng.randrange(-32768, 32768) for _ in range(n)]
+                     for n in (1, 2, 3, 16, 1600) for _ in range(10)]
+        for samples in fixtures:
+            pcm = struct.pack('=' + 'h' * len(samples), *samples)
+            peak = max(map(abs, samples))
+            expected = min(100, (peak * 100 + 16384) // 32768)
+            with patch.object(meter.struct, 'iter_unpack', side_effect=AssertionError('tuple allocation')):
+                self.assertEqual(meter.peak_percent(pcm), expected)
+                mutable = bytearray(pcm)
+                self.assertEqual(meter.peak_percent(mutable), expected)
+                mutable.clear()
+            # Other buffer objects retain the previous general buffer contract.
+            self.assertEqual(meter.peak_percent(memoryview(pcm)), expected)
+
 
 
 if __name__ == "__main__":

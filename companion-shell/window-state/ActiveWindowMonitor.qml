@@ -2,6 +2,7 @@
 pragma Singleton
 import QtQml
 import org.kde.taskmanager as TaskManager
+import "WindowStateLogic.js" as Logic
 
 // One Plasma task model serves every output. It reads the active window's state and screen
 // geometry and application IDs. Captions are read only for an opened dock menu.
@@ -13,7 +14,7 @@ QtObject {
     property bool fullscreen: false
     property var appIds: []
     // Open windows per application ID, for the dock's one or two dots.
-    property var appCounts: ({})
+    property var appCounts: Object.create(null)
     // Applications with a window that asks for attention.
     property var attentionIds: []
     property string activeAppId: ""
@@ -82,37 +83,19 @@ QtObject {
     }
 
     function refreshApps() {
-        const ids = []
-        const counts = {}
-        for (let row = 0; row < tasks.count; ++row) {
-            const id = appIdAt(row)
-            if (!id)
-                continue
-            if (ids.indexOf(id) === -1)
-                ids.push(id)
-            counts[id] = (counts[id] || 0) + 1
-        }
-        if (ids.join("\n") !== appIds.join("\n"))
-            appIds = ids
-        if (JSON.stringify(counts) !== JSON.stringify(appCounts))
-            appCounts = counts
-        refreshAttention()
+        const role = TaskManager.AbstractTasksModel.IsDemandingAttention
+        const summary = Logic.summarizeApps(tasks.count, row => appIdAt(row),
+            row => role !== undefined && tasks.data(tasks.makeModelIndex(row), role) === true)
+        if (!Logic.sameIds(summary.ids, appIds)) appIds = summary.ids
+        if (!Logic.sameCounts(summary.counts, appCounts)) appCounts = summary.counts
+        if (!Logic.sameIds(summary.attentionIds, attentionIds)) attentionIds = summary.attentionIds
     }
 
     function refreshAttention() {
         const role = TaskManager.AbstractTasksModel.IsDemandingAttention
-        const ids = []
-        if (role !== undefined) {
-            for (let row = 0; row < tasks.count; ++row) {
-                if (tasks.data(tasks.makeModelIndex(row), role) !== true)
-                    continue
-                const id = appIdAt(row)
-                if (id && ids.indexOf(id) === -1)
-                    ids.push(id)
-            }
-        }
-        if (ids.join("\n") !== attentionIds.join("\n"))
-            attentionIds = ids
+        const ids = Logic.collectAttentionIds(tasks.count, row => appIdAt(row),
+            row => role !== undefined && tasks.data(tasks.makeModelIndex(row), role) === true)
+        if (!Logic.sameIds(ids, attentionIds)) attentionIds = ids
     }
 
     function validRect(rect) {

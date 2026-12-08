@@ -446,6 +446,7 @@ name = "marshmallow-daemon"
 version = "0.1.0"
 dependencies = [
  "futures-util",
+ "libc",
  "serde_json",
  "tokio",
  "wayland-backend",

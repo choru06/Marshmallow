@@ -147,3 +147,15 @@ test('local illustrative twilight is continuous and yields to observed daylight'
     assert.equal(W.daylightForMinute(1140), 0.5);
     for (const value of [NaN, Infinity, -1, 1440, undefined, "360"]) assert.equal(W.daylightForMinute(value), 0);
 });
+
+const O = vm.runInNewContext(source.replace(/^\.pragma library\s*$/m, '') + '\n({observationGlyph, observationSummary})');
+test("condition glyph uses only a real observation", () => {
+    for(const r of [null,undefined,{}, {code:-1}, {code:"0"}, {code:0}])
+        assert.equal(O.observationGlyph(r), "");
+    for(const [code,isDay,glyph] of [[0,true,"☀"],[0,false,"☾"],[3,false,"☁"],[61,true,"☂"],[73,true,"❄"],[95,true,"ϟ"],[45,true,"≋"]])
+        assert.equal(O.observationGlyph({code,isDay}),glyph);
+    const reading={code:0,temperature:3,apparent:1};
+    assert.equal(O.observationSummary("서울",reading,"celsius",true),"이전 날씨, 서울, 맑음, 3도, 체감 1도");
+    assert.equal(O.observationSummary("서울",reading,"celsius",false),"서울, 맑음, 3도, 체감 1도");
+    assert.equal(O.observationSummary("서울",null,"celsius",true),"날씨 정보 없음");
+});

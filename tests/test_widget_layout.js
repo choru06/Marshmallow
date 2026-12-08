@@ -28,19 +28,19 @@ function assertWhole(result, heights, limit) {
 test("all eleven cards flow into three columns at 1920x900 and keep their order", () => {
     const limit = 900 - 64 - 88 - 32;
     const result = layout.fit(ids, heights, limit, layout.maxColumns(1920 - 16 - 32, 368, 12), 12);
-    assert.deepEqual(result.shown, ids);
-    assert.deepEqual(result.omitted, []);
+    assert.deepEqual(Array.from(result.shown), ids);
+    assert.deepEqual(Array.from(result.omitted), []);
     assert.equal(result.columns, 3);
     assertWhole(result, heights, limit);
     // Reading order: column by column, top to bottom.
     const order = result.shown.slice().sort((a, b) => result.positions[a].column - result.positions[b].column
         || result.positions[a].y - result.positions[b].y);
-    assert.deepEqual(order, ids);
+    assert.deepEqual(Array.from(order), ids);
 });
 test("the fewest columns are used when there is room", () => {
     const result = layout.fit(ids, heights, 2100 - 152 - 32, layout.maxColumns(2560 - 48, 368, 12), 12);
     assert.equal(result.columns, 1);
-    assert.deepEqual(result.omitted, []);
+    assert.deepEqual(Array.from(result.omitted), []);
 });
 test("cards that do not fit are left out from the end of the order, never cut", () => {
     const limit = 400;
@@ -49,8 +49,8 @@ test("cards that do not fit are left out from the end of the order, never cut", 
     assert.ok(result.omitted.length > 0);
     // The shown cards are a prefix of the order, apart from cards taller than the area.
     const fitting = ids.filter(id => heights[id] <= limit);
-    assert.deepEqual(result.shown, fitting.slice(0, result.shown.length));
-    assert.deepEqual(result.omitted, ids.filter(id => !result.shown.includes(id)));
+    assert.deepEqual(Array.from(result.shown), fitting.slice(0, result.shown.length));
+    assert.deepEqual(Array.from(result.omitted), ids.filter(id => !result.shown.includes(id)));
     assert.ok(result.omitted.includes("calendar"), "a card taller than the area is left out");
 });
 test("every combination fits at the four reference sizes without a clipped card", () => {
@@ -63,14 +63,30 @@ test("every combination fits at the four reference sizes without a clipped card"
                 const result = layout.fit(chosen, heights, limit, layout.maxColumns(w - 48, column, 12), 12);
                 assertWhole(result, heights, limit);
                 assert.ok(result.columns * column + (result.columns - 1) * 12 <= w - 48);
-                assert.deepEqual(result.shown.concat(result.omitted).sort(), chosen.slice().sort());
+                assert.deepEqual(Array.from(result.shown.concat(result.omitted).sort()), chosen.slice().sort());
             }
         }
     }
 });
 test("an empty board and a single narrow area stay valid", () => {
-    assert.deepEqual(layout.fit([], heights, 100, 1, 12).shown, []);
+    assert.deepEqual(Array.from(layout.fit([], heights, 100, 1, 12).shown), []);
     assert.equal(layout.maxColumns(200, 368, 12), 1);
     assert.equal(layout.maxColumns(0, 368, 12), 1);
 });
+
+test("overflowing board reads each height once and keeps the same fitting prefix", () => {
+    const keys = Array.from({length: 256}, (_, i) => "card" + i);
+    let reads = 0;
+    const sizes = Object.fromEntries(keys.map((id,i) => [id, i % 9 === 0 ? 120 : 20]));
+    const measured = {};
+    for (const id of keys) Object.defineProperty(measured,id,{get(){reads++;return sizes[id];}});
+    const result = layout.fit(keys, measured, 100, 2, 4);
+    const eligible = keys.filter(id => sizes[id] <= 100);
+    assert.deepEqual(Array.from(result.shown), eligible.slice(0,8));
+    assert.deepEqual(Array.from(result.omitted), keys.filter(id => !result.shown.includes(id)));
+    assert.equal(result.columns,2);
+    assert.equal(result.height,92);
+    assert.equal(reads,keys.length);
+});
+
 console.log(`${count} widget layout tests passed`);
