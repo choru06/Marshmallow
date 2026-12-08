@@ -56,11 +56,12 @@ def parse_pmon(text,pid,mapping):
         fields=line.split(None,len(header)-1)
         if len(fields)!=len(header):
             return None
-        values=dict(zip(header,fields))
-        index=_number(values['gpu'],65535)
+        # The validated header fixes the GPU and PID columns. Do not build
+        # a field map for another process or an empty GPU row.
+        index=_number(fields[0],65535)
         if index not in mapping:
             return None
-        if values['pid']=='-':
+        if fields[1]=='-':
             if index in observed_devices or any(value != '-' for value in fields[1:]):
                 return None
             observed_devices.add(index)
@@ -69,11 +70,12 @@ def parse_pmon(text,pid,mapping):
         if index in empty_devices:
             return None
         observed_devices.add(index)
-        observed=_number(values['pid'],2**31-1)
+        observed=_number(fields[1],2**31-1)
         if not observed:
             return None
         if observed!=pid:
             continue
+        values=dict(zip(header,fields))
         if index in rows or values['type'] not in ('C','G','C+G','M','M+C','O'):
             return None
         rows[index]={'pci':mapping[index][0],'type':values['type'],
