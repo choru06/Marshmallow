@@ -61,7 +61,7 @@ Item {
             setFiles(cpu(100, 900), memory(1024 * 1024, 512 * 1024));
             const reader = create(true);
             setFiles(cpu(130, 970), memory(1024 * 1024, 512 * 1024));
-            reader.sample();
+            reader.sample(reader.previousSampleAt + 1000);
             compare(reader.value.cpuPercent, 30);
             compare(reader.value.memPercent, 50);
         }
@@ -70,11 +70,11 @@ Item {
             setFiles(cpu(100, 900), memory(1024 * 1024, 512 * 1024));
             const reader = create(true);
             setFiles(cpu(150, 950), memory(1024 * 1024, 512 * 1024));
-            reader.sample();
+            reader.sample(reader.previousSampleAt + 1000);
             compare(reader.value.cpuPercent, 50);
             valueSpy.clear();
             setFiles(cpu(200, 1000), memory(1024 * 1024, 512 * 1024));
-            reader.sample();
+            reader.sample(reader.previousSampleAt + 1000);
             compare(reader.value.cpuPercent, 50);
             compare(valueSpy.count, 0, "an unchanged reading must not rebind every consumer");
         }
@@ -83,11 +83,27 @@ Item {
             setFiles(cpu(500, 500), memory(1024 * 1024, 512 * 1024));
             const reader = create(true);
             setFiles(cpu(400, 700), memory(1024 * 1024, 512 * 1024));
-            reader.sample();
+            reader.sample(reader.previousSampleAt + 1000);
             compare(reader.value.cpuPercent, null);
             setFiles(cpu(410, 790), memory(1024 * 1024, 512 * 1024));
-            reader.sample();
+            reader.sample(reader.previousSampleAt + 1000);
             compare(reader.value.cpuPercent, 10, "the backwards sample becomes the new baseline");
+        }
+
+        function test_sampling_gap_keeps_ram_and_recovers_cpu() {
+            setFiles(cpu(100, 900), memory(1024 * 1024, 512 * 1024));
+            const reader = create(true);
+            const firstAt = reader.previousSampleAt;
+            setFiles(cpu(150, 950), memory(1024 * 1024, 256 * 1024));
+            reader.sample(firstAt + 60000);
+            compare(reader.value.cpuPercent, null);
+            compare(reader.value.memPercent, 75);
+            setFiles(cpu(160, 1040), memory(1024 * 1024, 256 * 1024));
+            reader.sample(firstAt + 61000);
+            compare(reader.value.cpuPercent, 10);
+            reader.sample(firstAt);
+            compare(reader.value.cpuPercent, null);
+            compare(reader.value.memPercent, 75);
         }
 
         function test_pause_drops_the_stale_baseline() {
@@ -116,7 +132,7 @@ Item {
             setFiles(data.cpu, data.memory);
             const reader = create(true);
             compare(reader.value, null);
-            reader.sample();
+            reader.sample(reader.previousSampleAt + 1000);
             compare(reader.value, null);
             compare(valueSpy.count, 0);
         }
@@ -125,7 +141,7 @@ Item {
             setFiles(cpu(100, 900), memory(1024 * 1024, 512 * 1024));
             const reader = create(true);
             setFiles(cpu(120, 980), undefined);
-            reader.sample();
+            reader.sample(reader.previousSampleAt + 1000);
             compare(reader.value.cpuPercent, 20);
             compare(reader.value.memPercent, null);
             compare(reader.value.memTotalMb, null);
@@ -141,7 +157,7 @@ Item {
             verify(ticker.running);
             compare(ticker.interval, 1000, "the second CPU sample comes early");
             setFiles(cpu(110, 990), memory(1024 * 1024, 512 * 1024));
-            reader.sample();
+            reader.sample(reader.previousSampleAt + 1000);
             compare(ticker.interval, 3000);
             reader.active = false;
             verify(!ticker.running);

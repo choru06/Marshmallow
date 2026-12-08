@@ -22,6 +22,16 @@ function parseCpu(text) {
     }
     return {total: total, idle: idle, counters: counters};
 }
+// A delayed frame, suspend or wall-clock correction must not average CPU
+// activity over a gap and present it as a current observation. Keep the new
+// counters for the next interval, but skip this one. Allow ordinary jitter.
+function continuousCpuBaseline(previous, previousAt, now, interval) {
+    if (!previous || !Number.isFinite(previousAt) || !Number.isFinite(now)
+            || previousAt < 0 || !Number.isFinite(interval) || interval <= 0) return null;
+    const elapsed = now - previousAt;
+    return elapsed > 0 && elapsed <= Math.max(4500, interval * 1.5) ? previous : null;
+}
+
 // Whole percent between two samples; null for a reset, a wrap or no elapsed time.
 function cpuPercent(previous, current) {
     if (!previous || !current || previous.counters.length !== current.counters.length) return null;
