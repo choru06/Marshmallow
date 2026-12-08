@@ -191,7 +191,8 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(3);
         loop {
             let line = rx.recv_timeout(deadline.saturating_duration_since(Instant::now())).unwrap().unwrap();
-            if line == "SPECTRUM_RECORDER_READY" { break; }
+            // libtest may prefix the marker with its running-test label.
+            if line.ends_with("SPECTRUM_RECORDER_READY") { break; }
         }
         worker.0.kill().unwrap();
         worker.0.wait().unwrap();
