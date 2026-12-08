@@ -68,6 +68,8 @@ class BoardQmlTests(unittest.TestCase):
                 QTest.qWait(100)
                 self.assertEqual(len(host.boardCards), 1)
                 old = host.boardCards[0]
+                from shiboken6 import isValid
+                first_card = item('referenceCard0')
                 start = point('referenceCard0')
                 end = start + QPoint(48, 32)
                 QTest.mousePress(window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, start)
@@ -77,11 +79,14 @@ class BoardQmlTests(unittest.TestCase):
                 moved = host.boardCards[0]
                 self.assertGreater(moved['x'], old['x'])
                 self.assertGreater(moved['y'], old['y'])
+                self.assertTrue(isValid(first_card))
+                self.assertIs(item('referenceCard0'), first_card)
                 item('boardGroup').setProperty('text', '캐릭터')
                 click('boardApplyGroup')
                 self.assertEqual(host.boardCards[0]['groupName'], '캐릭터')
                 click('boardGrow')
                 self.assertEqual(host.boardCards[0]['size'], 280)
+                self.assertIs(item('referenceCard0'), first_card)
                 second = root / 'other.png'
                 Image.new('RGB', (240, 320), 'blue').save(second)
                 self.assertTrue(host.importBoardImages(board, [QUrl.fromLocalFile(str(second))]))
@@ -91,12 +96,16 @@ class BoardQmlTests(unittest.TestCase):
                     QTest.qWait(50)
                 self.assertFalse(host.boardBusy)
                 self.assertEqual(len(host.boardCards), 2)
+                self.assertIs(item('referenceCard0'), first_card)
+                second_card = item('referenceCard1')
                 before = [(r['x'], r['y']) for r in host.boardCards]
                 click('boardLayout')
                 click('confirmButton')
                 arranged = [(r['x'], r['y']) for r in host.boardCards]
                 self.assertNotEqual(arranged, before)
                 self.assertEqual(arranged[0][1], arranged[1][1])
+                self.assertIs(item('referenceCard0'), first_card)
+                self.assertIs(item('referenceCard1'), second_card)
                 self.assertTrue(host.canUndoLayout)
                 QTest.keyClick(window, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
                 QTest.qWait(60)
@@ -106,6 +115,8 @@ class BoardQmlTests(unittest.TestCase):
                                Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier)
                 QTest.qWait(60)
                 self.assertEqual([(r['x'], r['y']) for r in host.boardCards], arranged)
+                self.assertIs(item('referenceCard0'), first_card)
+                self.assertIs(item('referenceCard1'), second_card)
                 self.assertTrue(host.renameBoard(board, '작업 보드', '레퍼런스 작업'))
                 self.assertEqual(host.boardList[0]['name'], '레퍼런스 작업')
                 source.unlink()
