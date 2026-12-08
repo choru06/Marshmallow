@@ -21,7 +21,7 @@ def _main_locked(argv):
     from .core import FLAVOURS
 
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("app", choices=("calculator", "gallery", "notes", "processes", "files", "photos", "pdf", "calendar", "tasks"))
+    parser.add_argument("app", choices=("calculator", "gallery", "notes", "processes", "files", "photos", "pdf", "calendar", "tasks", "fonts", "disk", "clipboard", "reader"))
     parser.add_argument("--flavour", choices=FLAVOURS)
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--dark", action="store_true")
@@ -35,13 +35,13 @@ def _main_locked(argv):
     options = parser.parse_args(argv)
     if options.photo_path is not None and options.app != "photos":
         parser.error("사진 경로는 사진 앱 전용입니다.")
-    if options.check_runtime and options.app not in ("processes", "photos", "pdf", "calendar", "tasks"):
-        parser.error("--check-runtime은 작업 관리자, 사진, PDF, 캘린더, 할 일 앱 전용입니다.")
-    if options.check_runtime and options.app in ("calendar", "tasks"):
+    if options.check_runtime and options.app not in ("processes", "photos", "pdf", "calendar", "tasks", "fonts", "disk", "clipboard", "reader"):
+        parser.error("--check-runtime을 지원하지 않는 앱입니다.")
+    stores = {"calendar": "calendar_path", "tasks": "tasks_path", "fonts": "fonts_path", "reader": "reader_path"}
+    if options.check_runtime and options.app in stores:
         from tempfile import TemporaryDirectory
-        with TemporaryDirectory(prefix="mallow-planning-check-") as tmp:
-            name = "calendar_path" if options.app == "calendar" else "tasks_path"
-            return _run(options, **{name: Path(tmp) / "private/store.sqlite3"})
+        with TemporaryDirectory(prefix="mallow-native-check-") as tmp:
+            return _run(options, **{stores[options.app]: Path(tmp) / "private/store.sqlite3"})
     return _run(options)
 
 
@@ -89,6 +89,10 @@ def _run(options, **app_options):
             return 1
         if options.check_runtime and options.app == "tasks" and not host.tasksAvailable:
             return 1
+        if options.check_runtime and options.app == "fonts" and not host.favoritesAvailable:
+            return 1
+        if options.check_runtime and options.app == "reader" and not host.readerAvailable:
+            return 1
         host.follow_shell(overrides=overrides)
         engine, url = create_engine(options.app, host)
         warnings = []
@@ -124,6 +128,14 @@ def _run(options, **app_options):
             host.close_calendar()
         elif options.app == "tasks":
             host.close_tasks()
+        elif options.app == "fonts":
+            host.close_fonts()
+        elif options.app == "disk":
+            host.close_disk()
+        elif options.app == "clipboard":
+            host.close_clipboard()
+        elif options.app == "reader":
+            host.close_reader()
 
 
 if __name__ == "__main__":

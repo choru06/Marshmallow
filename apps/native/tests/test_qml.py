@@ -59,6 +59,14 @@ class QmlTests(unittest.TestCase):
             self.host.wait_for_monitor()
         if hasattr(self.host, "wait_for_scan"):
             self.host.wait_for_scan()
+        if hasattr(self.host, "close_fonts"):
+            self.host.close_fonts()
+        if hasattr(self.host, "close_disk"):
+            self.host.close_disk()
+        if hasattr(self.host, "close_clipboard"):
+            self.host.close_clipboard()
+        if hasattr(self.host, "close_reader"):
+            self.host.close_reader()
         self.engine.deleteLater()
         QTest.qWait(30)
         if hasattr(self.host, "close_calendar"):
@@ -2726,6 +2734,258 @@ class QmlTests(unittest.TestCase):
         self.assertEqual(self.host.taskView("all", "", "")["value"]["rows"][0]["planned"], "2027-01-02")
         self.assertFalse(self.warnings, self.warnings)
 
+
+    def test_font_catalog_preview_and_favorites(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.load("fonts", fonts_path=Path(tmp) / "private/favorites.sqlite3")
+            self.window.resize(1060, 760)
+            QTest.qWait(120)
+            names = self.host.fontFamilies
+            self.assertTrue(names)
+            self.click("fontFamily0")
+            self.assertEqual(self.window.property("familyA"), names[0])
+            self.item("fontSample").setProperty("text", "한글 ABC <b>plain</b>")
+            QTest.qWait(60)
+            self.assertEqual(self.item("fontSpecimenA").property("text"), "한글 ABC <b>plain</b>")
+            self.click("fontCompare")
+            self.assertTrue(self.window.property("compare"))
+            self.assertEqual(self.item("fontSpecimenB").property("text"), "한글 ABC <b>plain</b>")
+            self.click("fontChooseB")
+            self.click("fontFamily0")
+            self.assertEqual(self.window.property("familyB"), names[0])
+            self.item("fontSample").setProperty("text", "x" * 511 + "😀" + "y")
+            QTest.qWait(50)
+            self.assertEqual(self.window.property("sample"), "x" * 511)
+            self.item("fontSample").setProperty("text", "한글 ABC <b>plain</b>")
+            QTest.qWait(50)
+            self.click("fontFavorite0")
+            self.click("fontFavoritesFilter")
+            self.assertEqual(self.item("fontFamilyList").property("count"), 1)
+            self.window.resize(320, 700)
+            QTest.qWait(100)
+            self.assertEqual(self.item("fontFamilyList").property("count"), 1)
+            self.assertEqual(self.window.property("sample"), "한글 ABC <b>plain</b>")
+            self.assertFalse(self.warnings, self.warnings)
+            self.host.close_fonts()
+
+    def test_disk_scan_drill_and_largest_files(self):
+        from PySide6.QtCore import QUrl
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            sub = path / "sub"
+            sub.mkdir()
+            (sub / "big.bin").write_bytes(b"x" * 8192)
+            self.load("disk")
+            self.window.resize(980, 720)
+            def settle():
+                for _ in range(100):
+                    if not self.host.diskBusy:
+                        break
+                    QTest.qWait(30)
+                self.assertFalse(self.host.diskBusy)
+                QTest.qWait(80)
+            self.assertFalse(self.host.scanDisk(QUrl("https://example.invalid/")))
+            self.assertTrue(self.host.scanDisk(QUrl.fromLocalFile(str(path))))
+            settle()
+            self.assertEqual(self.host.diskResult["logical"], 8192)
+            self.assertEqual(self.item("diskRows").property("count"), 1)
+            self.click("diskLargest")
+            self.assertEqual(self.item("diskRows").property("count"), 1)
+            self.click("diskLogicalMode")
+            self.assertTrue(self.window.property("logicalMode"))
+            self.assertEqual(self.host.diskResult["logicalFiles"][0]["name"], "big.bin")
+            self.assertTrue(self.item("diskRing").property("available"))
+            self.click("diskChildren")
+            self.click("diskRow0")
+            settle()
+            self.assertEqual(self.host.diskResult["path"], str(sub))
+            self.click("diskAllocatedMode")
+            self.assertFalse(self.window.property("logicalMode"))
+            self.click("diskParent")
+            settle()
+            self.assertEqual(self.host.diskResult["path"], str(path))
+            self.window.resize(320, 700)
+            QTest.qWait(80)
+            self.assertEqual(self.item("diskRows").property("count"), 1)
+            self.assertFalse(self.warnings, self.warnings)
+
+    def test_clipboard_manual_capture_filters_and_expiry(self):
+        from PySide6.QtCore import QMimeData
+        from PySide6.QtGui import QImage, QColor
+
+        class FixtureClipboard:
+            def __init__(self):
+                self.mime = QMimeData()
+                self.mime.setText("<b>한글 ABC</b>")
+                self.reads = 0
+                self.written = None
+
+            def mimeData(self):
+                self.reads += 1
+                return self.mime
+
+            def image(self):
+                return self.mime.imageData()
+
+            def setText(self, text):
+                self.written = text
+
+            def setImage(self, image):
+                self.written = image
+
+        clipboard = FixtureClipboard()
+        now = [0]
+        self.load("clipboard", clipboard=clipboard, clipboard_clock=lambda: now[0])
+        self.window.resize(960, 740)
+        QTest.qWait(60)
+        self.assertEqual(clipboard.reads, 0)
+        self.click("clipCapture")
+        self.assertEqual(clipboard.reads, 0)
+        self.click("confirmButton")
+        self.assertEqual(clipboard.reads, 1)
+        self.assertEqual(self.item("clipRows").property("count"), 1)
+        self.assertEqual(self.item("clipTextPreview").property("text"), "<b>한글 ABC</b>")
+        self.click("clipPin")
+        self.click("clipCopy")
+        self.assertEqual(clipboard.written, "<b>한글 ABC</b>")
+        clipboard.mime = QMimeData()
+        clipboard.mime.setText("secret fixture")
+        clipboard.mime.setData("application/x-kde-passwordManagerHint", b"1")
+        self.click("clipCapture")
+        self.click("confirmButton")
+        self.assertEqual(self.item("clipRows").property("count"), 1)
+        clipboard.mime = QMimeData()
+        image = QImage(16, 12, QImage.Format.Format_ARGB32)
+        image.fill(QColor("red"))
+        clipboard.mime.setImageData(image)
+        self.click("clipCapture")
+        self.click("confirmButton")
+        self.click("clipKind_image")
+        self.assertEqual(self.item("clipRows").property("count"), 1)
+        self.assertTrue(self.item("clipImagePreview").property("source").toString().startswith("data:image/png"))
+        self.assertEqual(self.item("clipImagePreview").property("status"), 1)
+        self.click("clipCopy")
+        self.assertEqual(clipboard.written.size(), image.size())
+        self.assertEqual(clipboard.written.pixelColor(0, 0), QColor("red"))
+        self.window.resize(320, 700)
+        QTest.qWait(80)
+        now[0] = 900
+        QTest.qWait(600)
+        self.assertEqual(self.item("clipRows").property("count"), 0)
+        self.assertEqual(self.window.property("selectedId"), "")
+        self.assertEqual(self.item("clipImagePreview").property("source").toString(), "")
+        self.assertFalse(self.warnings, self.warnings)
+
+    def test_reader_subscription_flags_and_narrow(self):
+        from apps.native.reader_core import parse_feed
+        raw = b'<rss version="2.0"><channel><title>Fixture</title><item><guid>id</guid><title>Article</title><description>&lt;b&gt;Body&lt;/b&gt;</description></item></channel></rss>'
+        calls = []
+
+        def fixture(url):
+            calls.append(url)
+            return parse_feed(raw, url)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            self.load("reader", reader_path=Path(tmp)/"private/feeds.sqlite3", reader_fetcher=fixture)
+            self.window.resize(1060, 760)
+            QTest.qWait(100)
+            self.assertEqual(calls, [])
+            self.click("readerSubscribe")
+            self.item("readerFeedUrl").setProperty("text", "https://example.org/feed")
+            self.click("confirmButton")
+
+            def settle():
+                for _ in range(100):
+                    if not self.host.readerBusy:
+                        break
+                    QTest.qWait(40)
+                self.assertFalse(self.host.readerBusy)
+                QTest.qWait(80)
+
+            settle()
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(self.item("readerRows").property("count"), 1)
+            self.click("readerRow0")
+            self.assertEqual(self.item("readerArticleBody").property("text"), "Body")
+            self.click("readerStar")
+            self.click("readerMarkRead")
+            self.click("readerRefresh")
+            settle()
+            self.click("readerFilter_unread")
+            self.assertEqual(self.item("readerRows").property("count"), 0)
+            self.click("readerFilter_starred")
+            self.assertEqual(self.item("readerRows").property("count"), 1)
+            self.click("readerRow0")
+            self.window.resize(320, 700)
+            QTest.qWait(100)
+            self.assertEqual(self.item("readerArticleBody").property("text"), "Body")
+            self.window.resize(1060, 760)
+            from PySide6.QtCore import QUrl
+            opml = Path(tmp) / "import.opml"
+            opml.write_text('<opml><body><outline text="Other" xmlUrl="https://example.com/rss"/></body></opml>')
+            previous = len(calls)
+            self.assertTrue(self.host.importReaderOpml(QUrl.fromLocalFile(str(opml))))
+            self.assertEqual(len(calls), previous)
+            self.assertEqual(len(self.host.readerFeeds), 2)
+            export = Path(tmp) / "export.opml"
+            self.assertTrue(self.host.exportReaderOpml(QUrl.fromLocalFile(str(export))))
+            self.assertFalse(self.host.exportReaderOpml(QUrl.fromLocalFile(str(export))))
+            self.assertTrue(self.host.refreshAllReader())
+            settle()
+            self.assertEqual(len(calls), previous + 2)
+            self.assertEqual(self.item("readerRows").property("count"), 1)
+            self.assertFalse(self.warnings, self.warnings)
+            self.host.close_reader()
+
+    def test_reader_batch_failure_and_stop(self):
+        from threading import Event
+        from PySide6.QtCore import QUrl
+        from apps.native.reader_core import parse_feed
+        calls = []
+        entered, release = Event(), Event()
+        phase = ["failure"]
+        raw = b'<rss><channel><title>Fixture</title><item><guid>1</guid><title>Article</title></item></channel></rss>'
+
+        def fixture(url):
+            calls.append(url)
+            if phase[0] == "stop":
+                entered.set()
+                if not release.wait(5):
+                    raise ValueError("fixture timeout")
+            elif url.endswith("/a"):
+                raise ValueError("fixture failure")
+            return parse_feed(raw, url)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            self.load("reader", reader_path=Path(tmp)/"private/feeds.sqlite3", reader_fetcher=fixture)
+            try:
+                opml = Path(tmp) / "subscriptions.opml"
+                opml.write_text('<opml><body><outline text="A" xmlUrl="https://example.org/a"/><outline text="B" xmlUrl="https://example.org/b"/></body></opml>')
+                self.assertTrue(self.host.importReaderOpml(QUrl.fromLocalFile(str(opml))))
+                self.assertTrue(self.host.refreshAllReader())
+                for _ in range(100):
+                    if not self.host.readerBusy:
+                        break
+                    QTest.qWait(30)
+                self.assertFalse(self.host.readerBusy)
+                self.assertEqual(len(calls), 2)
+                self.assertIn("성공 1 · 실패 1", self.host.readerStatus)
+                phase[0] = "stop"
+                calls.clear()
+                self.assertTrue(self.host.refreshAllReader())
+                self.assertTrue(entered.wait(2))
+                self.host.stopReaderBatch()
+                release.set()
+                for _ in range(100):
+                    if not self.host.readerBusy:
+                        break
+                    QTest.qWait(30)
+                self.assertFalse(self.host.readerBusy)
+                self.assertEqual(len(calls), 1)
+                self.assertIn("미실행 1", self.host.readerStatus)
+            finally:
+                release.set()
+                self.host.close_reader()
 
 if __name__ == "__main__":
     unittest.main()

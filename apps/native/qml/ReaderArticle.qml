@@ -1,0 +1,105 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import Marshmallow.Kit 1.0
+
+MallowCard {
+    id: panel
+    required property var article
+    signal markRead(bool unread)
+    signal star(bool starred)
+    signal original()
+    required property int readingSize
+    signal sizeRequested(int value)
+    signal previous()
+    signal next()
+    implicitHeight: 220
+    clip: true
+
+    ColumnLayout {
+        anchors.fill: parent
+        anchors.margins: 10
+        spacing: 6
+        MallowLabel {
+            theme: panel.theme
+            heading: true
+            objectName: "readerArticleTitle"
+            Layout.fillWidth: true
+            text: panel.article.title || qsTr("읽을 기사를 선택하세요.")
+            wrapMode: Text.WrapAnywhere
+            maximumLineCount: 3
+            elide: Text.ElideRight
+        }
+        MallowLabel {
+            theme: panel.theme
+            Layout.fillWidth: true
+            text: panel.article.published || ""
+            visible: text.length > 0
+            font.pixelSize: panel.theme.caption
+            wrapMode: Text.WrapAnywhere
+            maximumLineCount: 1
+            elide: Text.ElideRight
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            MallowButton { theme: panel.theme; text: "‹"; Accessible.name: qsTr("이전 기사"); onClicked: panel.previous() }
+            MallowButton { theme: panel.theme; text: "›"; Accessible.name: qsTr("다음 기사"); onClicked: panel.next() }
+            MallowButton { theme: panel.theme; text: "A−"; Accessible.name: qsTr("글자 축소"); enabled: panel.readingSize > 12; onClicked: panel.sizeRequested(panel.readingSize - 2) }
+            MallowLabel { theme: panel.theme; text: panel.readingSize + "px"; Layout.fillWidth: true; horizontalAlignment: Text.AlignHCenter }
+            MallowButton { theme: panel.theme; text: "A+"; Accessible.name: qsTr("글자 확대"); enabled: panel.readingSize < 36; onClicked: panel.sizeRequested(panel.readingSize + 2) }
+        }
+        ScrollView {
+            id: articleScroll
+            objectName: "readerArticleScroll"
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            contentWidth: availableWidth
+            contentHeight: body.implicitHeight
+            clip: true
+            ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+            Text {
+                id: body
+                objectName: "readerArticleBody"
+                width: articleScroll.availableWidth
+                text: panel.article.id ? (panel.article.body || qsTr("피드에 본문이 없습니다.")) : ""
+                textFormat: Text.PlainText
+                color: panel.theme.ink
+                font.pixelSize: panel.readingSize
+                wrapMode: Text.WrapAnywhere
+                lineHeight: 1.35
+            }
+            Connections {
+                target: panel
+                function onArticleChanged() {
+                    if (articleScroll.contentItem) articleScroll.contentItem.contentY = 0
+                }
+            }
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            visible: !!panel.article.id
+            MallowButton {
+                theme: panel.theme
+                objectName: "readerMarkRead"
+                Layout.fillWidth: true
+                text: panel.article.unread ? qsTr("읽음") : qsTr("읽지 않음")
+                Accessible.name: panel.article.unread ? qsTr("읽은 기사로 표시") : qsTr("읽지 않은 기사로 표시")
+                onClicked: panel.markRead(!panel.article.unread)
+            }
+            MallowButton {
+                theme: panel.theme
+                objectName: "readerStar"
+                text: panel.article.starred ? "★" : "☆"
+                Accessible.name: panel.article.starred ? qsTr("즐겨찾기 해제") : qsTr("즐겨찾기 추가")
+                onClicked: panel.star(!panel.article.starred)
+            }
+            MallowButton {
+                theme: panel.theme
+                text: qsTr("원문")
+                enabled: !!panel.article.link
+                Accessible.name: qsTr("외부 브라우저에서 원문 열기")
+                onClicked: panel.original()
+            }
+        }
+    }
+}

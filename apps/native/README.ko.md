@@ -253,3 +253,7 @@ QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software python -m unittest discover 
 ### 3차 통합: 캘린더 · 할 일
 
 `python -m apps.native calendar` 및 `python -m apps.native tasks`를 동일 번들에서 실행합니다. 캘린더는 월간/주간/반복/다일 일정, 한글 빠른 입력 미리보기, 검색/복제. 할 일은 스마트 목록, 프로젝트, 체크리스트, 빠른 등록, 일괄 일정 변경 및 최근 완료 복구. 두 앱은 별도 로컬 SQLite 저장소를 유지하며 `--check-runtime`은 임시 저장소만 사용합니다.
+
+### 4차 통합: 글꼴 · 디스크 · 클립보드 · 리더
+
+`python -m apps.native fonts|disk|clipboard|reader` 중 한 앱 이름을 선택해 실행합니다. 글꼴 견본/조합, 디스크 유형별 크기 집계, 클립보드 텍스트 변환 및 숨김, 리더 본문 검색/일괄 읽음/집중 읽기를 포함합니다. 각각의 기존 로컬 저장 정책과 안전 한도를 유지합니다.
