@@ -4,6 +4,7 @@ import QtQuick
 import QtQuick.Layouts
 import Quickshell
 import "SessionExtrasLogic.js" as Logic
+import "PaletteSelection.js" as Selection
 
 ColumnLayout {
     id: picker
@@ -21,15 +22,7 @@ ColumnLayout {
     readonly property bool canApply: visible && enabled && !reader.running && !saving
         && theme.settingsWritable !== false && theme.optionsSaving !== true
         && !!suggestion && (!coverRequest || !coverStale)
-    function samePair(a, b) {
-        return !!a && !!b && a.accent === b.accent && a.tint === b.tint;
-    }
-    function matchesSaved(pair, snapshot) {
-        return !!pair && !!snapshot && snapshot.colorMode === "custom"
-            && String(snapshot.customAccent).toUpperCase() === pair.accent
-            && String(snapshot.customTint).toUpperCase() === pair.tint;
-    }
-    onSuggestionChanged: if (pressedSuggestion && !samePair(pressedSuggestion, suggestion)) invalidatedPress = true
+    onSuggestionChanged: if (pressedSuggestion && !Selection.samePair(pressedSuggestion, suggestion)) invalidatedPress = true
     onVisibleChanged: if (!visible) {
         if (reader && reader.running) requestHidden = true;
         if (pressedSuggestion) invalidatedPress = true;
@@ -44,7 +37,7 @@ ColumnLayout {
         ignoreUnknownSignals: true
         function onOptionsSaved(snapshot) {
             if (!picker.submitted) return;
-            if (picker.matchesSaved(picker.submitted, snapshot)) picker.finishApply(true);
+            if (Selection.matchesSaved(picker.submitted, snapshot)) picker.finishApply(true);
             else if (picker.theme.optionsSaving !== true) picker.finishApply(false);
         }
         function onOptionsSaveFailed() {
@@ -75,7 +68,7 @@ ColumnLayout {
         }
         // An identical choice may be accepted without an asynchronous signal.
         if (submitted && theme.optionsSaving !== true)
-            finishApply(matchesSaved(pair, theme));
+            finishApply(Selection.matchesSaved(pair, theme));
         return true;
     }
     function request(cover) {
@@ -168,7 +161,7 @@ ColumnLayout {
                 Accessible.role: Accessible.RadioButton
                 Accessible.checkable: true
                 Accessible.checked: accent
-                onClicked: if (enabled && visible && picker.samePair(picker.suggestions[index], modelData)) picker.selectedIndex = index
+                onClicked: if (enabled && visible && Selection.samePair(picker.suggestions[index], modelData)) picker.selectedIndex = index
                 Keys.onLeftPressed: event => { event.accepted = picker.moveSelection(LayoutMirroring.enabled ? 1 : -1); }
                 Keys.onRightPressed: event => { event.accepted = picker.moveSelection(LayoutMirroring.enabled ? -1 : 1); }
                 Keys.onUpPressed: event => { event.accepted = picker.moveSelection(-1); }
@@ -209,8 +202,7 @@ ColumnLayout {
             }
             onCanceled: { picker.pressedSuggestion = null; picker.invalidatedPress = false; }
             onClicked: {
-                const valid = !picker.invalidatedPress
-                    && (!picker.pressedSuggestion || picker.samePair(picker.pressedSuggestion, picker.suggestion));
+                const valid = Selection.canCommit(picker.pressedSuggestion, picker.suggestion, picker.invalidatedPress);
                 picker.pressedSuggestion = null;
                 picker.invalidatedPress = false;
                 if (valid) picker.applySuggestion();
