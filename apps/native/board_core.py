@@ -10,6 +10,7 @@ import stat
 import uuid
 from PIL import Image, ImageOps
 from .notes_store import private_path, search_key
+from .files_preview import file_identity, read_exact, verified_file
 
 MAX_BOARDS = 32
 MAX_CARDS = 64
@@ -50,7 +51,7 @@ def identity(value):
 def fingerprint(info):
     if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= MAX_FILE:
         raise ValueError('invalid-file')
-    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
+    return file_identity(info)
 
 
 def preview_file(value):
@@ -58,26 +59,23 @@ def preview_file(value):
     if not path.is_absolute() or path.suffix.lower() not in {'.png', '.jpg', '.jpeg', '.webp'}:
         raise ValueError('invalid-file')
     before = fingerprint(path.lstat())
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
-    with os.fdopen(fd, 'rb') as stream:
-        if fingerprint(os.fstat(stream.fileno())) != before:
-            raise ValueError('changed-file')
-        raw = stream.read(MAX_FILE + 1)
-        if len(raw) != before[2] or fingerprint(os.fstat(stream.fileno())) != before:
-            raise ValueError('changed-file')
-    with Image.open(BytesIO(raw), formats=['PNG', 'JPEG', 'WEBP']) as image:
-        if max(image.size) > 8192 or image.width * image.height > 32_000_000 or getattr(image, 'is_animated', False):
-            raise ValueError('image-limit')
-        image = ImageOps.exif_transpose(image)
-        image.thumbnail((512, 512))
-        rgba = image.convert('RGBA')
-        flattened = Image.new('RGB', rgba.size, 'white')
-        flattened.paste(rgba, mask=rgba.getchannel('A'))
-        output = BytesIO()
-        flattened.save(output, 'JPEG', quality=78)
-        if len(output.getvalue()) > MAX_PREVIEW:
-            raise ValueError('image-limit')
-        return label(path.name, 256), output.getvalue()
+    # Use the file browser's pinned read and final pathname validation.
+    # Keep the selected inode pinned through preview encoding, not just input.
+    with verified_file(path, before) as (fd, _):
+        raw = read_exact(fd, before[2])
+        with Image.open(BytesIO(raw), formats=['PNG', 'JPEG', 'WEBP']) as image:
+            if max(image.size) > 8192 or image.width * image.height > 32_000_000 or getattr(image, 'is_animated', False):
+                raise ValueError('image-limit')
+            image = ImageOps.exif_transpose(image)
+            image.thumbnail((512, 512))
+            rgba = image.convert('RGBA')
+            flattened = Image.new('RGB', rgba.size, 'white')
+            flattened.paste(rgba, mask=rgba.getchannel('A'))
+            output = BytesIO()
+            flattened.save(output, 'JPEG', quality=78)
+            if len(output.getvalue()) > MAX_PREVIEW:
+                raise ValueError('image-limit')
+            return label(path.name, 256), output.getvalue()
 
 
 def inspect_batch(paths):
