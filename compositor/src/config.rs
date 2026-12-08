@@ -7,6 +7,7 @@
 //! way to quit.
 
 use std::{
+    collections::BTreeMap,
     fmt,
     path::{Path, PathBuf},
 };
@@ -17,7 +18,7 @@ use smithay::input::keyboard::{
     Keysym, ModifiersState,
 };
 
-use crate::wm::{geometry::SnapSide, stack::WORKSPACE_COUNT};
+use crate::wm::{geometry::{SnapSide, SnapZone}, stack::WORKSPACE_COUNT};
 
 /// Something a keybinding can do.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -89,8 +90,13 @@ pub struct Config {
     pub bindings: Vec<Binding>,
     /// Snap windows when a move grab ends at an output edge.
     pub drag_snap: bool,
+    /// Hold Shift alone during a move to select a configured snap zone.
+    pub drag_snap_zones: bool,
+    pub snap_zones: BTreeMap<String, SnapZone>,
     /// Allow connected Wayland clients to request moves of other windows.
     pub workspace_window_control: bool,
+    /// Exact, case-sensitive xdg app IDs assigned to initial workspaces.
+    pub app_workspaces: BTreeMap<String, u8>,
     /// Commands started once the compositor socket is ready (argv form).
     pub autostart: Vec<Vec<String>>,
 }
@@ -101,7 +107,10 @@ impl Default for Config {
             keyboard: KeyboardConfig::default(),
             bindings: default_bindings(),
             drag_snap: true,
+            drag_snap_zones: false,
+            snap_zones: BTreeMap::new(),
             workspace_window_control: false,
+            app_workspaces: BTreeMap::new(),
             autostart: Vec::new(),
         }
     }
@@ -136,9 +145,15 @@ struct RawConfig {
     #[serde(default = "default_true")]
     drag_snap: bool,
     #[serde(default)]
+    drag_snap_zones: bool,
+    #[serde(default)]
     workspace_window_control: bool,
     #[serde(default)]
+    app_workspaces: BTreeMap<String, u8>,
+    #[serde(default)]
     binding: Vec<RawBinding>,
+    #[serde(default)]
+    snap_zones: BTreeMap<String, Vec<u16>>,
     #[serde(default)]
     autostart: Vec<Vec<String>>,
 }
@@ -176,13 +191,44 @@ pub fn load(path: &Path) -> Result<Config, ConfigError> {
 
 pub fn parse(text: &str) -> Result<Config, ConfigError> {
     let raw: RawConfig = toml::from_str(text).map_err(|err| ConfigError::Toml(err.to_string()))?;
+    if raw.app_workspaces.len() > 128 {
+        return Err(ConfigError::Toml("app_workspaces accepts at most 128 entries".into()));
+    }
+    for (app_id, workspace) in &raw.app_workspaces {
+        if app_id.is_empty() || app_id.len() > 256 || app_id.trim() != app_id
+            || app_id.chars().any(char::is_control)
+            || !(1..=WORKSPACE_COUNT).contains(workspace)
+        {
+            return Err(ConfigError::Toml(format!(
+                "invalid app_workspaces entry {app_id:?}: expected a nonempty exact app ID (up to 256 bytes) and workspace 1..={WORKSPACE_COUNT}"
+            )));
+        }
+    }
+
+    if raw.snap_zones.len() > 32 {
+        return Err(ConfigError::Toml("snap_zones accepts at most 32 named zones".into()));
+    }
+    let mut zones = BTreeMap::new();
+    for (name, bounds) in raw.snap_zones {
+        if name.is_empty() || name.len() > 32
+            || !name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+        {
+            return Err(ConfigError::Toml(format!("invalid snap zone name {name:?}")));
+        }
+        let zone = bounds.try_into().ok().and_then(SnapZone::new).ok_or_else(|| {
+            ConfigError::Toml(format!(
+                "invalid snap zone {name:?}: expected exactly four coordinates [left, top, right, bottom] in 0..=10000 with positive area"
+            ))
+        })?;
+        zones.insert(name, zone);
+    }
     let mut bindings = if raw.default_bindings {
         default_bindings()
     } else {
         Vec::new()
     };
     for raw_binding in raw.binding {
-        let binding = parse_binding(&raw_binding)?;
+        let binding = parse_binding(&raw_binding, &zones)?;
         // A user binding replaces any default on the same key combination.
         bindings.retain(|existing| existing.combo != binding.combo);
         bindings.push(binding);
@@ -196,12 +242,30 @@ pub fn parse(text: &str) -> Result<Config, ConfigError> {
         keyboard: raw.keyboard,
         bindings,
         drag_snap: raw.drag_snap,
+        drag_snap_zones: raw.drag_snap_zones,
+        snap_zones: zones,
         workspace_window_control: raw.workspace_window_control,
+        app_workspaces: raw.app_workspaces,
         autostart,
     })
 }
 
-fn parse_binding(raw: &RawBinding) -> Result<Binding, ConfigError> {
+impl Config {
+    /// Parent placement takes precedence whenever routing is enabled. An
+    /// unmapped/unknown parent falls back to the current workspace, never to
+    /// the child's app rule. With no rules, preserve the previous behaviour.
+    pub fn initial_workspace(&self, app_id: &str, parent_workspace: Option<Option<u8>>, current: u8) -> u8 {
+        if self.app_workspaces.is_empty() {
+            return current;
+        }
+        match parent_workspace {
+            Some(parent) => parent.unwrap_or(current),
+            None => self.app_workspaces.get(app_id).copied().unwrap_or(current),
+        }
+    }
+}
+
+fn parse_binding(raw: &RawBinding, zones: &BTreeMap<String, SnapZone>) -> Result<Binding, ConfigError> {
     let error = |reason: &str| ConfigError::Binding {
         keys: raw.keys.clone(),
         reason: reason.to_owned(),
@@ -234,7 +298,11 @@ fn parse_binding(raw: &RawBinding) -> Result<Binding, ConfigError> {
         other => {
             let target = |suffix: &str| suffix.parse::<u8>().ok()
                 .filter(|number| (1..=WORKSPACE_COUNT).contains(number) && suffix == number.to_string());
-            if let Some(number) = other.strip_prefix("workspace-").and_then(target) {
+            if let Some(name) = other.strip_prefix("snap-zone-") {
+                let zone = zones.get(name).copied()
+                    .ok_or_else(|| error(&format!("unknown snap zone {name:?}")))?;
+                Action::Snap(SnapSide::Zone(zone))
+            } else if let Some(number) = other.strip_prefix("workspace-").and_then(target) {
                 Action::SwitchWorkspace(number)
             } else if let Some(number) = other.strip_prefix("move-to-workspace-").and_then(target) {
                 Action::MoveToWorkspace(number)
@@ -353,6 +421,109 @@ mod tests {
     fn action_for(config: &Config, keys: &str) -> Option<Action> {
         let combo = parse_combo(keys).ok()?;
         find_binding(&config.bindings, combo.modifiers, &[combo.keysym]).map(|b| b.action.clone())
+    }
+
+    #[test]
+    fn drag_zone_selection_is_opt_in_and_retains_unbound_zones() {
+        let defaults = Config::default();
+        assert!(!defaults.drag_snap_zones);
+        assert!(defaults.snap_zones.is_empty());
+        let config = parse(r#"
+            drag_snap_zones = true
+            [snap_zones]
+            left = [0, 0, 4000, 10000]
+            right = [4000, 0, 10000, 10000]
+        "#).unwrap();
+        assert!(config.drag_snap_zones);
+        assert!(config.drag_snap);
+        assert_eq!(config.snap_zones.len(), 2);
+        assert_eq!(config.snap_zones.get("left").copied(), SnapZone::new([0, 0, 4000, 10000]));
+        assert!(!parse("drag_snap_zones = false").unwrap().drag_snap_zones);
+        assert!(parse("drag_snap_zones = \"true\"").is_err());
+    }
+
+    #[test]
+    fn app_workspace_rules_are_opt_in_exact_and_parent_aware() {
+        let default = Config::default();
+        assert_eq!(default.initial_workspace("blender", Some(Some(3)), 1), 1);
+        let config = parse(r#"
+            [app_workspaces]
+            "blender" = 3
+            "org.example.Editor" = 2
+            "#).unwrap();
+        assert_eq!(config.initial_workspace("blender", None, 1), 3);
+        assert_eq!(config.initial_workspace("org.example.Editor", None, 1), 2);
+        assert_eq!(config.initial_workspace("Blender", None, 1), 1);
+        assert_eq!(config.initial_workspace("", None, 4), 4);
+        assert_eq!(config.initial_workspace("other", None, 4), 4);
+        assert_eq!(config.initial_workspace("blender", Some(Some(6)), 1), 6);
+        assert_eq!(config.initial_workspace("blender", Some(None), 1), 1);
+        assert_eq!(config.initial_workspace("other", Some(Some(6)), 1), 6);
+        assert!(!config.workspace_window_control);
+    }
+
+    #[test]
+    fn app_workspace_rules_reject_invalid_entries_and_duplicates() {
+        for text in [
+            "[app_workspaces]\nblender = 0",
+            "[app_workspaces]\nblender = 10",
+            "[app_workspaces]\nblender = -1",
+            "[app_workspaces]\nblender = \"3\"",
+            "[app_workspaces]\nblender = 3.0",
+            "[app_workspaces]\n\"\" = 3",
+            "[app_workspaces]\n\" blender\" = 3",
+            "[app_workspaces]\n\"bad\\nname\" = 3",
+            "[app_workspaces]\nblender = 3\nblender = 4",
+        ] {
+            assert!(parse(text).is_err(), "accepted {text:?}");
+        }
+        assert!(parse(&format!("[app_workspaces]\n\"{}\" = 1", "a".repeat(257))).is_err());
+        let oversized = (0..129).map(|i| format!("app{i} = 1\n")).collect::<String>();
+        assert!(parse(&format!("[app_workspaces]\n{oversized}")).is_err());
+    }
+
+    #[test]
+    fn named_custom_zones_are_opt_in_and_keep_existing_bindings() {
+        let config = parse(r#"
+            [app_workspaces]
+            "org.example.Editor" = 3
+            [snap_zones]
+            main = [0, 0, 7000, 10000]
+            reference = [7000, 5000, 10000, 10000]
+            [[binding]]
+            keys = "Super+Alt+1"
+            action = "snap-zone-main"
+            [[binding]]
+            keys = "Super+Alt+2"
+            action = "snap-zone-reference"
+        "#).unwrap();
+        assert_eq!(config.initial_workspace("org.example.Editor", None, 1), 3);
+        assert_eq!(action_for(&config, "Super+Alt+1"),
+            Some(Action::Snap(SnapSide::Zone(SnapZone::new([0, 0, 7000, 10000]).unwrap()))));
+        assert_eq!(action_for(&config, "Super+Alt+2"),
+            Some(Action::Snap(SnapSide::Zone(SnapZone::new([7000, 5000, 10000, 10000]).unwrap()))));
+        assert_eq!(action_for(&config, "Super+Left"), Some(Action::Snap(SnapSide::Left)));
+        assert_eq!(action_for(&config, "Super+1"), Some(Action::SwitchWorkspace(1)));
+        assert_eq!(action_for(&Config::default(), "Super+Alt+1"), None);
+        assert!(parse("[[binding]]\nkeys = \"Super+Alt+1\"\naction = \"snap-zone-missing\"").is_err());
+    }
+
+    #[test]
+    fn custom_zone_config_rejects_bad_or_oversized_tables() {
+        for text in [
+            "[snap_zones]\nmain = [0, 0, 0, 10000]",
+            "[snap_zones]\nmain = [0, 0, 10001, 10000]",
+            "[snap_zones]\nmain = [-1, 0, 10000, 10000]",
+            "[snap_zones]\nmain = [0, 0, 10000]",
+            "[snap_zones]\nmain = [0, 0, 10000, 10000, 0]",
+            "[snap_zones]\nmain = [0, 0, 10000.0, 10000]",
+            "[snap_zones]\n\"bad name\" = [0, 0, 10000, 10000]",
+            "[snap_zones]\nmain = [0, 0, 10000, 10000]\nmain = [0, 0, 5000, 5000]",
+        ] {
+            assert!(parse(text).is_err(), "accepted {text:?}");
+        }
+        let oversized = (0..33).map(|i| format!("zone{i} = [0, 0, 10000, 10000]\n")).collect::<String>();
+        assert!(parse(&format!("[snap_zones]\n{oversized}")).is_err());
     }
 
     #[test]

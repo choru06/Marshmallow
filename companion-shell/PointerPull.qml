@@ -1,5 +1,6 @@
 import QtQuick
 import "design.js" as Design
+import "PointerPullLogic.js" as PullLogic
 
 // Observe the button's fixed input area while only its painted contents move.
 // While the control is held it also keeps the surrounding scrolling still.
@@ -20,8 +21,11 @@ Item {
     MotionStyle { id: motion; theme: pull.theme; channel: "controls"; onSignatureChanged: if (rebound) pull.reset() }
     readonly property real limit: Math.min(6, motion.follow)
     readonly property bool available: control && control.enabled && control.visible && motion.spatial && limit > 0
-    readonly property point offset: Qt.point(displacement.x * fraction, displacement.y * fraction)
+    readonly property var boundedPose: PullLogic.boundedOffset(displacement.x * fraction, displacement.y * fraction,
+        available && !suppressed ? limit : 0)
+    readonly property point offset: Qt.point(boundedPose.x, boundedPose.y)
     property point displacement: Qt.point(0, 0)
+    property point contactAnchor: Qt.point(0, 0)
     property real fraction: 1
     readonly property bool activeMotion: tracking || rebound.running || (pressed && (offset.x !== 0 || offset.y !== 0))
     property bool tracking: false
@@ -67,7 +71,21 @@ Item {
         rebound.stop();
         tracking = false;
         displacement = Qt.point(0, 0);
+        contactAnchor = Qt.point(0, 0);
         fraction = 1;
+    }
+    function beginContact(localX, localY) {
+        // Snapshot the live pose before stopping its animation. Repressing
+        // while the old contact rebounds must not teleport the surface.
+        const prior = offset;
+        rebound.stop();
+        contactAnchor = Qt.point(prior.x, prior.y);
+        displacement = contactAnchor;
+        fraction = 1;
+        contactPosition = Qt.point(Math.max(0, Math.min(1, localX / Math.max(1, control.width))),
+            Math.max(0, Math.min(1, localY / Math.max(1, control.height))));
+        suppressed = false;
+        tracking = true;
     }
     function cancel() {
         suppressed = true;
@@ -78,8 +96,8 @@ Item {
         if (!pointer.active || !tracking || !(pressed || holding) || !available) return;
         const dx = pointer.point.scenePosition.x - pointer.point.scenePressPosition.x;
         const dy = pointer.point.scenePosition.y - pointer.point.scenePressPosition.y;
-        const scale = limit / (14 + Math.hypot(dx, dy));
-        displacement = Qt.point(dx * scale, dy * scale);
+        const next = PullLogic.followOffset(contactAnchor.x, contactAnchor.y, dx, dy, limit);
+        displacement = Qt.point(next.x, next.y);
     }
     function release() {
         if (!tracking) return;
@@ -110,12 +128,8 @@ Item {
         acceptedButtons: Qt.LeftButton
         onGrabChanged: (transition, point) => {
             if (transition === PointerDevice.GrabPassive) {
-                pull.reset();
                 const local = pull.control.mapFromItem(null, point.scenePosition.x, point.scenePosition.y);
-                pull.contactPosition = Qt.point(Math.max(0, Math.min(1, local.x / Math.max(1, pull.control.width))),
-                    Math.max(0, Math.min(1, local.y / Math.max(1, pull.control.height))));
-                pull.suppressed = false;
-                pull.tracking = true;
+                pull.beginContact(local.x, local.y);
             } else if (transition === PointerDevice.UngrabPassive) {
                 pull.release();
             } else if (transition === PointerDevice.CancelGrabPassive) {

@@ -82,6 +82,54 @@ class ProbeTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertEqual(output[-1]["reason"], "process-unavailable")
 
+    def test_pss_parser_and_opt_in_tree(self):
+        with tempfile.TemporaryDirectory() as directory:
+            proc = Path(directory)
+            entry = proc / "10"
+            (entry / "fd").mkdir(parents=True)
+            fields = ["S"] + ["0"] * 21
+            fields[1], fields[17], fields[19], fields[21] = "1", "1", "10", "256"
+            (entry / "stat").write_text("10 (private) " + " ".join(fields))
+            path = entry / "smaps_rollup"
+            path.write_text("Rss: 999 kB\nPss: 512 kB\nPss_Anon: 111 kB\n")
+            self.assertEqual(probe.read_pss(path), 512)
+            self.assertNotIn("pss_kib", probe.process_tree(10, proc)[10])
+            self.assertEqual(probe.process_tree(10, proc, include_pss=True)[10]["pss_kib"], 512)
+            for invalid in ("Pss: -1 kB", "Pss: 123 MB", "Pss: 1.5 kB", "Pss_Anon: 4 kB", "Pss: １２ kB"):
+                path.write_text(invalid, encoding="utf-8")
+                self.assertIsNone(probe.read_pss(path))
+            path.unlink()
+            self.assertIsNone(probe.process_tree(10, proc, include_pss=True)[10]["pss_kib"])
+
+    def test_pss_complete_or_unknown_never_partial_sum(self):
+        def snapshot(a, b):
+            return {10: dict(record(), pss_kib=a), 11: dict(record(parent=10), pss_kib=b)}
+        code, output = self.run_collection([snapshot(512,512), snapshot(1024,512), snapshot(1024,1024)])
+        self.assertEqual(code, 0)
+        self.assertEqual(output[0]["pss_mib"], 1)
+        self.assertEqual(output[-1]["pss_peak_mib"], 2)
+        self.assertEqual(output[-1]["pss_delta_mib"], 1)
+        self.assertTrue(output[-1]["pss_complete"])
+        code, output = self.run_collection([snapshot(512,512), snapshot(1024,None), snapshot(1024,1024)])
+        self.assertEqual(code, 0)
+        self.assertIsNone(output[1]["pss_mib"])
+        self.assertEqual(output[1]["pss_processes"], 1)
+        self.assertEqual(output[-1]["pss_valid_samples"], 2)
+        self.assertFalse(output[-1]["pss_complete"])
+        self.assertIsNone(output[-1]["pss_peak_mib"])
+        self.assertIsNone(output[-1]["pss_delta_mib"])
+        code, output = self.run_collection([snapshot(512,512), {}])
+        self.assertEqual(code, 1)
+        self.assertFalse(output[-1]["pss_complete"])
+        self.assertIsNone(output[-1]["pss_delta_mib"])
+        output = []
+        code = probe.collect(10, 1, 1, output.append, snapshot=lambda _: {},
+                             clock=lambda: 0, page_size=4096, clock_ticks=100,
+                             include_pss=True)
+        self.assertEqual(code, 1)
+        self.assertFalse(output[-1]["pss_complete"])
+        self.assertIsNone(output[-1]["pss_start_mib"])
+
     def test_cli_refuses_unbounded_or_invalid_arguments(self):
         for args in (["--pid", "0"], ["--pid", "1", "--interval", "0"],
                      ["--pid", "1", "--duration", "172801"]):
