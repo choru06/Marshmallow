@@ -278,11 +278,16 @@ ColumnLayout {
     }
     function submit() {
         if (submitting) return;
+        submissionMessage = "";
+        // Validate the visible preedit before committing: Qt's maximumLength
+        // may otherwise cut a composed character or suffix at the boundary.
+        if (!tasks.validateText(draftText())) return;
         // Tapping "추가" does not move the keyboard focus, so the input method
         // may still hold the last Korean syllable. Commit it first, and if it
         // stays composing, add what is shown rather than drop the syllable.
         if (entry.inputMethodComposing && entry.activeFocus) Qt.inputMethod.commit();
-        const draft = draftText().slice(0, tasks.textLimit);
+        const draft = draftText();
+        if (!tasks.validateText(draft)) return;
         if (editId) {
             submissionMessage = "";
             if (!tasks.rename(editId, editOriginal, draft)) return;
@@ -313,7 +318,7 @@ ColumnLayout {
         if (!pendingAdd) return;
         if (tasks.savedItems.some(item => item.id === pendingAdd)) {
             // Clear only what was submitted; clear() also cancels a pre-edit.
-            if (draftText().slice(0, tasks.textLimit) === submittedDraft || entry.text === submittedBase) entry.clear();
+            if (draftText() === submittedDraft || entry.text === submittedBase) entry.clear();
             pendingAdd = "";
             submittedDraft = "";
             submittedBase = "";
