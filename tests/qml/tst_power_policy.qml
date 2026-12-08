@@ -185,6 +185,8 @@ Item {
             verify(other.devices.mutationBusy);
             compare(other.devices.completions.length,0);
             other.devices.finishMutation(1,null);
+            // Allow the new instance to establish a baseline before the next edge.
+            tryVerify(() => p.baseline !== null && !p.baseline.plugged);
             m.power(true,"power-saver");
             tryVerify(() => p.busy);
             m.deviceActionFinished(oldOwner,"power-profile",{ok:true,value:{powerProfile:"balanced"}});
