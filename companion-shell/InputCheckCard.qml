@@ -10,6 +10,12 @@ ColumnLayout {
     property bool requested: false
     property bool armed: false
     property var observation: Logic.fresh()
+    property int sessionGeneration: 0
+    readonly property var coverage: Logic.coverage(observation)
+    function newSession() {
+        sessionGeneration = sessionGeneration === 2147483647 ? 0 : sessionGeneration + 1;
+        observation = Logic.fresh();
+    }
     readonly property bool testing: requested && visible && enabled && armed
     spacing: 8
     Layout.fillWidth: true
@@ -17,14 +23,16 @@ ColumnLayout {
     onVisibleChanged: if (!visible) stop()
     onEnabledChanged: if (!enabled) stop()
 
-    function stop() {
+    function stop(restoreFocus) {
         armed = false;
-        observation = Logic.fresh();
+        newSession();
         if (testPad && testPad.activeFocus) testPad.focus = false;
+        if (restoreFocus === true && requested && visible && enabled && startButton)
+            startButton.forceActiveFocus(Qt.TabFocusReason);
     }
     function start() {
         if (!requested || !visible || !enabled || !testPad) return false;
-        observation = Logic.fresh();
+        newSession();
         armed = true;
         testPad.forceActiveFocus(Qt.TabFocusReason);
         return true;
@@ -82,7 +90,7 @@ ColumnLayout {
         if (!testing) return;
         const directions = Logic.wheelDirections(event.angleDelta.x,event.angleDelta.y,event.pixelDelta.x,event.pixelDelta.y);
         if (!directions.length) return;
-        for (const id of directions) observation = Logic.observePointer(observation,id);
+        observation = Logic.observePointers(observation, directions);
         event.accepted = true;
     }
 
@@ -98,7 +106,7 @@ ColumnLayout {
         accent: !card.testing
         text: card.testing ? qsTr("테스트 끝내기") : qsTr("입력 테스트 시작")
         onClicked: {
-            if (card.testing) card.stop();
+            if (card.testing) card.stop(true);
             else card.start();
         }
     }
@@ -112,8 +120,8 @@ ColumnLayout {
         activeFocusOnTab: card.testing
         radius: Math.min(card.theme.radius, height/2)
         color: card.theme.paper
-        border.color: activeFocus ? card.theme.berry : card.theme.stroke
-        border.width: activeFocus ? 2 : 1
+        border.color: activeFocus || card.theme.highContrast === true ? card.theme.berry : card.theme.stroke
+        border.width: activeFocus || card.theme.highContrast === true ? 2 : 1
         Accessible.role: Accessible.Client
         Accessible.name: qsTr("입력 테스트 영역")
         Accessible.description: instructions.text
@@ -138,7 +146,19 @@ ColumnLayout {
             objectName: "inputCheckPointer"
             anchors.fill: parent
             acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton | Qt.BackButton | Qt.ForwardButton
+            property int pressedGeneration: -1
+            property int pressedButton: Qt.NoButton
+            onPressed: event => {
+                pressedGeneration = card.testing ? card.sessionGeneration : -1;
+                pressedButton = event.button;
+            }
+            onCanceled: { pressedGeneration = -1; pressedButton = Qt.NoButton; }
             onClicked: event => {
+                const valid = Logic.contactValid(pressedGeneration, card.sessionGeneration,
+                    card.testing, pressedButton === event.button);
+                pressedGeneration = -1;
+                pressedButton = Qt.NoButton;
+                if (!valid) return;
                 testPad.forceActiveFocus(Qt.MouseFocusReason);
                 card.recordClick(event.button);
             }
@@ -153,11 +173,38 @@ ColumnLayout {
             .arg(Logic.keys.length).arg(card.observation.pointer.length).arg(Logic.pointer.length)
         Accessible.role: Accessible.StaticText
     }
+    component CoverageTrack: Rectangle {
+        required property real fraction
+        required property string spoken
+        Layout.fillWidth: true
+        implicitHeight: 8
+        radius: height / 2
+        color: card.theme.tint
+        border.width: card.theme.highContrast === true ? 1 : 0
+        border.color: card.theme.berry
+        Accessible.role: Accessible.ProgressBar
+        Accessible.name: spoken
+        Rectangle {
+            width: parent.width * parent.fraction
+            x: card.LayoutMirroring.enabled ? parent.width - width : 0
+            height: parent.height
+            radius: Math.min(height, width) / 2
+            color: card.theme.berry
+            visible: width > 0
+            Accessible.ignored: true
+        }
+    }
     ToolLabel {
         theme: card.theme
         heading: true
         visible: card.testing
         text: qsTr("키보드")
+    }
+    CoverageTrack {
+        objectName: "inputCheckKeyboardCoverage"
+        visible: card.testing
+        fraction: card.coverage.keys
+        spoken: qsTr("키보드 확인 %1/%2").arg(card.observation.seen.length).arg(Logic.keys.length)
     }
     GridLayout {
         Layout.fillWidth: true
@@ -184,7 +231,22 @@ ColumnLayout {
                 radius: Math.min(card.theme.radius, height/2)
                 color: held ? card.theme.tint : card.theme.card
                 border.color: seen ? card.theme.berry : card.theme.stroke
-                border.width: held ? 2 : 1
+                border.width: held || card.theme.highContrast === true ? 2 : 1
+                // The physical key state is immediate; only a narrow,
+                // decorative pressed lip conveys depth. No layout motion.
+                Rectangle {
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.margins: 3
+                    height: Math.min(4, parent.height / 4)
+                    radius: height / 2
+                    visible: parent.held && card.theme.highContrast !== true
+                        && card.theme.reduceTransparency !== true
+                        && (card.theme.effectiveGraphicsQuality || card.theme.graphicsQuality) !== "simple"
+                    color: Qt.rgba(card.theme.ink.r, card.theme.ink.g, card.theme.ink.b, 0.12)
+                    Accessible.ignored: true
+                }
                 Accessible.role: Accessible.StaticText
                 Accessible.name: keyLabel.text
                 Text {
@@ -206,6 +268,12 @@ ColumnLayout {
         heading: true
         visible: card.testing
         text: qsTr("마우스·스크롤")
+    }
+    CoverageTrack {
+        objectName: "inputCheckPointerCoverage"
+        visible: card.testing
+        fraction: card.coverage.pointer
+        spoken: qsTr("포인터 확인 %1/%2").arg(card.observation.pointer.length).arg(Logic.pointer.length)
     }
     Repeater {
         model: [{id:"left-click",label:qsTr("왼쪽 클릭")},{id:"right-click",label:qsTr("오른쪽 클릭")},

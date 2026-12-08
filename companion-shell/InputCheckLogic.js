@@ -27,3 +27,18 @@ function wheelDirections(angleX,angleY,pixelX,pixelY) {
     const x = angleX || pixelX, y = angleY || pixelY;
     return [y>0?"wheel-up":y<0?"wheel-down":"", x>0?"wheel-left":x<0?"wheel-right":""].filter(Boolean);
 }
+
+// One immutable state publication per wheel event, even when both axes move.
+// Never retain an event, sequence, position or timestamp.
+function observePointers(state, ids) {
+    const targets = pointer.filter(id => state.pointer.includes(id) || ids.includes(id));
+    if (targets.length === state.pointer.length) return state;
+    return {seen:state.seen, held:state.held, pointer:targets};
+}
+function coverage(state) {
+    return {keys:state.seen.length / keys.length, pointer:state.pointer.length / pointer.length};
+}
+function contactValid(start, current, testing, sameButton) {
+    return testing === true && sameButton === true && Number.isSafeInteger(start)
+        && start >= 0 && start === current;
+}
