@@ -5,7 +5,7 @@ from importlib import import_module
 import json
 import sys
 
-from .core import CompatError, RUNTIMES, execute, make_plan, probe, routes
+from .core import CompatError, RUNTIMES, SCOPED_ENGINES, execute, make_plan, probe, routes
 from .recipes import DEBUG, GRAPHICS, HUD
 
 
@@ -144,7 +144,6 @@ def main(argv=None):
     budget.add_argument("--peak-mib", type=int, help="measured or explicitly estimated incremental peak")
     budget.add_argument("--reserve-mib", type=int, help="user-selected memory headroom")
     inventory = sub.add_parser("inventory", help="one-shot installed-app or runtime status query")
-    from .scoped_inventory import SCOPED_ENGINES
     inventory.add_argument("engine", choices=["flatpak", "waydroid", "android-apps"] + sorted(SCOPED_ENGINES))
     inventory.add_argument("--environment", help="explicit Bottles or Distrobox environment")
     inspect = sub.add_parser("inspect", help="read-only local file format and architecture hints")
