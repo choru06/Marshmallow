@@ -3,7 +3,7 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
-from apps.native.task_launcher import desktop_entry, manage_entry, data_home, DESKTOP_ID
+from apps.native.task_launcher import desktop_entry, manage_entry, data_home, DESKTOP_ID, safe_path
 
 
 class LauncherTests(unittest.TestCase):
@@ -21,9 +21,35 @@ class LauncherTests(unittest.TestCase):
         self.assertIn('TryExec=/opt/venv/bin/python\n', text)
         self.assertIn('Name[ko]=마시멜로 작업 관리자\n', text)
         self.assertNotIn('OnlyShowIn=', text)
-        for value in ('relative', '/tmp/a b', '/tmp/a%f', '/tmp/a/../b', '/tmp/한글'):
+        for value in ('relative', '/tmp/a%f', '/tmp/a/../b', '/tmp/한글', '/tmp/a\nb', '/tmp/a\tb', '/tmp/a\x00b', '/tmp/a"b', '/tmp/a$b', '/tmp/a\\b', '/tmp/a;b'):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 desktop_entry(Path(value), Path('/usr/bin/python3'))
+
+    def test_paths_with_spaces_are_encoded_by_key_type(self):
+        import shlex
+        for root, python in (('/opt/My Project', '/opt/Python Env/bin/python'),
+                             ('/opt/My Project ', '/opt/Python Env/bin/python '),
+                             ('/opt/My Project', '/usr/bin/python3')):
+            with self.subTest(root=root, python=python):
+                entry = desktop_entry(root, python).decode()
+                values = dict(line.split('=', 1) for line in entry.splitlines()[1:])
+                self.assertEqual(shlex.split(values['Exec']),
+                                 [python, '-E', '-s', '-B', '-m', 'apps.native', 'processes'])
+                self.assertEqual(values['Path'].replace('\\s', ' '), root)
+                self.assertEqual(values['TryExec'].replace('\\s', ' '), python)
+                self.assertEqual(values['Path'], root.replace(' ', '\\s'))
+                self.assertEqual(values['TryExec'], python.replace(' ', '\\s'))
+        # Raw-path consumers must not silently inherit the new quoting policy.
+        with self.assertRaises(ValueError):
+            safe_path('/tmp/a b')
+
+    def test_spaced_entry_lifecycle_and_distinct_path_conflict(self):
+        entry = desktop_entry('/opt/My Project', '/opt/Python Env/bin/python')
+        self.assertEqual(manage_entry(self.data, entry, 'register'), 'registered')
+        self.assertEqual(manage_entry(self.data, entry, 'status'), 'registered')
+        self.assertEqual(manage_entry(self.data, self.entry, 'remove'), 'conflict')
+        self.assertEqual(self.path.read_bytes(), entry)
+        self.assertEqual(manage_entry(self.data, entry, 'remove'), 'absent')
 
     def test_lifecycle_and_idempotence(self):
         self.assertEqual(manage_entry(self.data, self.entry, 'status'), 'absent')

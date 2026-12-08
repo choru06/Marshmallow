@@ -10,6 +10,7 @@ import uuid
 
 DESKTOP_ID = 'org.marshmallow.processes.desktop'
 SAFE_PATH = re.compile(r'/[A-Za-z0-9_./-]+')
+ENTRY_PATH = re.compile(r'/[A-Za-z0-9_./ -]+')
 
 
 def safe_path(path):
@@ -19,14 +20,28 @@ def safe_path(path):
     return str(path)
 
 
+def _entry_path(path):
+    path = Path(path)
+    if not ENTRY_PATH.fullmatch(str(path)) or '..' in path.parts:
+        raise ValueError('use an absolute ASCII path with only letters, digits, spaces, /, ., _ and -')
+    return str(path)
+
+
 def desktop_entry(repo, python):
-    root, executable = safe_path(repo), safe_path(python)
+    # Do not relax safe_path: other callers may interpolate its raw result
+    # into Exec. Only this key-aware serializer permits spaces.
+    root, executable = _entry_path(repo), _entry_path(python)
+    exec_arg = f'"{executable}"' if ' ' in executable else executable
+    # Path/TryExec are plain Desktop Entry strings, not command arguments.
+    # Escape spaces to preserve even trailing whitespace in a filename.
+    try_exec = executable.replace(' ', r'\s')
+    working_dir = root.replace(' ', r'\s')
     return ('[Desktop Entry]\nType=Application\nName=Marshmallow Task Manager\n'
             'Name[ko]=마시멜로 작업 관리자\nGenericName=System Monitor\n'
             'GenericName[ko]=시스템 모니터\nComment=Inspect processes and system resources\n'
             'Comment[ko]=프로세스와 시스템 자원 확인\n'
-            f'Exec={executable} -E -s -B -m apps.native processes\n'
-            f'TryExec={executable}\nPath={root}\n'
+            f'Exec={exec_arg} -E -s -B -m apps.native processes\n'
+            f'TryExec={try_exec}\nPath={working_dir}\n'
             'Icon=utilities-system-monitor\nTerminal=false\nCategories=System;Monitor;\n'
             'Keywords=CPU;RAM;GPU;Process;Task Manager;\nKeywords[ko]=CPU;RAM;GPU;프로세스;작업 관리자;성능;\n').encode('utf-8')
 
