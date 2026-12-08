@@ -725,7 +725,8 @@ Item {
                 [{enabled: true, name: "", state: "connecting"}, "연결 중…", true],
                 [{enabled: true, name: "우리 집", state: "connected", connectivity: "full"}, "연결됨 · 우리 집", true],
                 [{enabled: true, name: "우리 집", state: "connected"}, "연결됨 · 우리 집", true],
-                [{enabled: true, name: "카페", state: "connected", connectivity: "limited"}, "인터넷 없음", true],
+                [{enabled: true, name: "카페", state: "connected", connectivity: "portal"}, "로그인 필요", true],
+                [{enabled: true, name: "카페", state: "connected", connectivity: "limited"}, "인터넷 연결 제한", true],
                 [{enabled: true, name: "카페", state: "connected", connectivity: "none"}, "인터넷 없음", true],
                 [{enabled: true, name: "", state: "disconnected"}, "켜짐 · 연결 안 됨", true],
                 [{enabled: false, name: "", state: "blocked"}, "비행기 모드·하드웨어 스위치로 꺼짐", false],
@@ -741,6 +742,26 @@ Item {
                 compare(tile.on, on, JSON.stringify(wifi));
                 compare(tile.Accessible.checked, on);
             }
+        }
+        function test_wifi_connectivity_help_keeps_radio_on_and_clears_after_recovery() {
+            for (const connectivity of ["portal", "limited", "none"]) {
+                scene.device = {wifi: {enabled:true, name:"Cafe", state:"connected", connectivity:connectivity},
+                    wifiList:[{name:"Cafe",active:true}]};
+                const tile = button("wifiToggle");
+                const drawer = findChild(controls,"radioDrawer");
+                tile.forceActiveFocus(Qt.TabFocusReason);
+                keyClick(Qt.Key_Return);
+                tryVerify(() => drawer.expanded);
+                compare(scene.actions[scene.actions.length-1],{action:"wifi-list",value:""});
+                const guidance = findChild(controls,"wifiConnectivityGuidance");
+                verify(guidance.visible && guidance.text !== "");
+                verify(findChild(controls,"wifiDrawerTurnOff").visible);
+                scene.device = {wifi:{enabled:true,name:"Cafe",state:"connected",connectivity:"full"},
+                    wifiList:[{name:"Cafe",active:true}]};
+                tryVerify(() => !guidance.visible);
+                verify(!findChild(controls,"wifiDrawerTurnOff").visible);
+            }
+            verify(scene.actions.every(action => action.action === "wifi-list"));
         }
         function test_disconnected_wifi_tile_opens_the_network_list() {
             scene.device = {wifi: {enabled: true, name: "", state: "disconnected"},

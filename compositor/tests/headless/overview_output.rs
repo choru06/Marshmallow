@@ -17,11 +17,12 @@ impl Dispatch<WlOutput, ()> for Client {
             flags: WEnum::Value(flags),
             width,
             height,
-            ..
+            refresh,
         } = event
         {
             if flags.contains(wl_output::Mode::Current) {
                 state.output_mode = Some((width, height));
+                state.output_refresh = Some(refresh);
             }
         }
     }
