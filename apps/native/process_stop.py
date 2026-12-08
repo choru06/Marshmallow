@@ -101,11 +101,16 @@ def _same(a, b):
     return all(a[key] == b[key] for key in ('pid', 'uid', 'startTicks', 'device', 'inode', 'name'))
 
 
+def _lease_clock():
+    # User approval must age even while the machine is suspended.
+    return time.clock_gettime(time.CLOCK_BOOTTIME)
+
+
 class StopRequest:
     def __init__(self, fd, identity):
         self._fd = fd
         self._identity = dict(identity)
-        self._deadline = time.monotonic() + LEASE_SECONDS
+        self._deadline = _lease_clock() + LEASE_SECONDS
 
     @classmethod
     def prepare(cls, identity):
@@ -131,7 +136,7 @@ class StopRequest:
         if self._fd is None:
             return 'expired'
         try:
-            if time.monotonic() >= self._deadline:
+            if _lease_clock() >= self._deadline:
                 return 'expired'
             if _exited(self._fd):
                 return 'exited'
@@ -141,7 +146,7 @@ class StopRequest:
             if _exited(self._fd):
                 return 'exited'
             # Revalidation itself may have consumed the remaining lease.
-            if time.monotonic() >= self._deadline:
+            if _lease_clock() >= self._deadline:
                 return 'expired'
             _send_term(self._fd)
             return 'sent'

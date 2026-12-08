@@ -6,6 +6,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch, Mock
 from apps.native.process_stop import StopRequest, eligible, supported, read_identity
@@ -61,7 +62,7 @@ class StopTests(unittest.TestCase):
 
     def test_lease_expires_during_confirmation_revalidation(self):
         before = identity()
-        with self.prepare(before), patch('apps.native.process_stop.time.monotonic', side_effect=[100, 129.9, 130]):
+        with self.prepare(before), patch('apps.native.process_stop._lease_clock', side_effect=[100, 129.9, 130]):
             import apps.native.process_stop as mod
             req = StopRequest.prepare(before)
             self.assertEqual(req.confirm(), 'expired')
@@ -75,6 +76,17 @@ class StopTests(unittest.TestCase):
                               read_identity=Mock(side_effect=[before, after or before]),
                               _open_pidfd=Mock(return_value=88), _exited=Mock(return_value=False),
                               _send_term=Mock(), _close=Mock())
+
+    def test_suspend_time_expires_approval_without_signal(self):
+        before = identity()
+        with self.prepare(before), patch('apps.native.process_stop.time.clock_gettime',
+                                         side_effect=[100, 131]) as clock:
+            import apps.native.process_stop as mod
+            req = StopRequest.prepare(before)
+            self.assertEqual(req.confirm(), 'expired')
+            self.assertEqual([call.args for call in clock.call_args_list], [(time.CLOCK_BOOTTIME,)] * 2)
+            mod._send_term.assert_not_called()
+            mod._close.assert_called_once_with(88)
 
     def test_confirm_once(self):
         before = identity()
@@ -127,7 +139,7 @@ class StopTests(unittest.TestCase):
 
     def test_expired_lease_never_sends(self):
         before = identity()
-        with self.prepare(before), patch('apps.native.process_stop.time.monotonic', side_effect=[100, 131]):
+        with self.prepare(before), patch('apps.native.process_stop._lease_clock', side_effect=[100, 131]):
             import apps.native.process_stop as mod
             req = StopRequest.prepare(before)
             self.assertEqual(req.confirm(), 'expired')
