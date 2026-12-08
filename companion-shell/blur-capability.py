@@ -11,7 +11,8 @@ HEADER = struct.Struct("=II")
 PROTOCOL = b"ext_background_effect_manager_v1\0"
 HANDSHAKE_TIMEOUT = 2
 MAX_GLOBALS = 8192
-MAX_CLIENT_ID = 0xFEFFFFFF
+FIRST_MANAGER_ID = 4
+MAX_MANAGER_OBJECTS = 64
 
 
 def request(connection, object_id, opcode, payload):
@@ -24,7 +25,10 @@ def registry_global(payload):
     end = 8 + ((length + 3) & ~3)
     if not length or len(payload) != end + UINT.size or payload[8 + length - 1] != 0:
         raise ValueError("Malformed registry global")
-    return name, bytes(payload[8:8 + length]), UINT.unpack_from(payload, end)[0]
+    interface = bytes(payload[8:8 + length])
+    if b"\0" in interface[:-1]:
+        raise ValueError("Embedded NUL in registry interface")
+    return name, interface, UINT.unpack_from(payload, end)[0]
 
 
 def remaining(deadline):
@@ -73,7 +77,10 @@ def watch_connection(connection, emit):
     globals_seen = {}
     managers = {}
     manager_global = manager_id = None
-    next_id = 4
+    next_id = FIRST_MANAGER_ID
+    retired_ids = set()
+    free_ids = []
+    sync_deleted = False
     registry_deadline = time.monotonic() + HANDSHAKE_TIMEOUT
     capability_deadline = None
 
@@ -90,11 +97,15 @@ def watch_connection(connection, emit):
         nonlocal manager_global, manager_id, next_id, capability_deadline
         if manager_id is not None or not managers:
             return
-        if next_id > MAX_CLIENT_ID:
-            raise ValueError("Wayland client ID limit reached")
         manager_global = next(iter(managers))
-        manager_id = next_id
-        next_id += 1
+        # Never reuse a client ID before the server acknowledges its deletion.
+        if free_ids:
+            manager_id = free_ids.pop()
+        else:
+            if next_id >= FIRST_MANAGER_ID + MAX_MANAGER_OBJECTS:
+                raise ValueError("Too many outstanding blur manager objects")
+            manager_id = next_id
+            next_id += 1
         interface = PROTOCOL.ljust((len(PROTOCOL) + 3) & ~3, b"\0")
         args = HEADER.pack(manager_global, len(PROTOCOL)) + interface + HEADER.pack(1, manager_id)
         capability_deadline = time.monotonic() + HANDSHAKE_TIMEOUT
@@ -105,8 +116,20 @@ def watch_connection(connection, emit):
         send(1, 1, UINT.pack(2))  # wl_display.get_registry
         send(1, 0, UINT.pack(3))  # wl_display.sync
         for sender, opcode, payload in events(connection, deadline):
-            if sender == 1 and opcode == 0:  # wl_display.error is fatal
-                break
+            if sender == 1:
+                if opcode == 0:  # wl_display.error is fatal
+                    break
+                if opcode != 1 or len(payload) != UINT.size:
+                    raise ValueError("Malformed display event")
+                object_id = UINT.unpack(payload)[0]  # wl_display.delete_id
+                if object_id == 3 and registry_deadline is None and not sync_deleted:
+                    sync_deleted = True
+                elif object_id in retired_ids:
+                    retired_ids.remove(object_id)
+                    free_ids.append(object_id)
+                else:
+                    raise ValueError("Unexpected object deletion")
+                continue
             if sender == 3 and opcode == 0:  # wl_callback.done
                 if registry_deadline is None or len(payload) != UINT.size:
                     raise ValueError("Malformed registry sync")
@@ -129,14 +152,18 @@ def watch_connection(connection, emit):
                     report(False)
                     # Removed globals leave their bound objects alive until destroyed.
                     send(manager_id, 0, b"")
+                    retired_ids.add(manager_id)
                     manager_global = manager_id = None
                     capability_deadline = None
                     bind_next()
-            elif sender == manager_id and opcode == 0:  # manager.capabilities
-                if len(payload) != UINT.size:
+            elif sender == manager_id:  # manager.capabilities
+                if opcode != 0 or len(payload) != UINT.size:
                     raise ValueError("Malformed blur capabilities")
                 capability_deadline = None
                 report(bool(UINT.unpack(payload)[0] & 1))
+            elif sender not in retired_ids:
+                raise ValueError("Unexpected Wayland object or opcode")
+            # In-flight events of retired managers have no current authority.
     finally:
         report(False)
 
