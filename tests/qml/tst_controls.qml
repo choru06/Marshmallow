@@ -1473,6 +1473,57 @@ Item {
             compare(scene.actions.length,before,"test never dispatches device actions");
         }
 
+        function test_input_check_extended_groups_preserve_progress_without_capturing_shortcuts() {
+            controls.width=260;
+            activate("deviceInfoToggle");
+            activate("inputCheckToggle");
+            const card=findChild(controls,"inputCheckCard");
+            const pad=findChild(controls,"inputCheckPad");
+            const choice=findChild(controls,"inputCheckGroup");
+            verify(!card.selectGroup("letters"));
+            activate("inputCheckStart");
+            tryVerify(()=>card.testing && pad.activeFocus && choice.visible);
+            verify(choice.width>=48 && choice.height>=48);
+            compare(card.keyGroup,"basic");
+            keyClick(Qt.Key_Z);
+            compare(card.observation.seen,[]);
+            verify(card.selectGroup("letters"));
+            tryVerify(()=>pad.activeFocus);
+            keyPress(Qt.Key_Z);
+            compare(card.observation.held,["z"]);
+            verify(card.selectGroup("numbers"));
+            compare(card.observation.held,[]);
+            compare(card.observation.seen,["z"]);
+            keyRelease(Qt.Key_Z);
+            keyClick(Qt.Key_0);
+            const num={key:Qt.Key_0,modifiers:Qt.KeypadModifier,isAutoRepeat:false,accepted:false};
+            card.handleKey(num,true);
+            verify(num.accepted);
+            card.handleKey(num,false);
+            compare(card.observation.seen,["z","0","num-0"]);
+            verify(card.selectGroup("functions"));
+            tryVerify(()=>pad.activeFocus);
+            keyClick(Qt.Key_F12);
+            compare(card.observation.seen,["z","0","num-0","f12"]);
+            const shortcut={key:Qt.Key_F4,modifiers:Qt.AltModifier,isAutoRepeat:false,accepted:true};
+            card.handleKey(shortcut,true);
+            verify(!shortcut.accepted);
+            verify(card.selectGroup("letters"));
+            verify(findChild(card,"inputCheckKey-z").seen);
+            verify(!card.selectGroup("unknown"));
+            card.recordDoubleClick(Qt.LeftButton);
+            compare(card.observation.pointer,["left-click","double-click"]);
+            card.recordDoubleClick(Qt.RightButton);
+            compare(card.observation.pointer,["left-click","double-click"]);
+            activate("inputCheckReset");
+            compare(card.observation.seen,[]);
+            compare(card.observation.pointer,[]);
+            compare(card.keyGroup,"letters");
+            controls.infoExpanded=false;
+            tryVerify(()=>!card.testing);
+            compare(card.keyGroup,"basic");
+        }
+
         function test_display_identify_is_explicit_shared_and_stops_on_topology_change() {
             scene.standaloneMode=true;
             const a={name:"DP-1",x:0,y:0,width:1280,height:720};
