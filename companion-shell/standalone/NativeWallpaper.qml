@@ -4,6 +4,7 @@ import QtQuick
 import QtQuick.Shapes
 import "../weather" as Weather
 import "../weather/WeatherLogic.js" as WeatherLogic
+import "WallpaperComposition.js" as Composition
 import ".." as Shell
 
 // The standalone session's own wallpaper: the drawing of Plasma's
@@ -260,6 +261,55 @@ Item {
                     control2X: artwork.width * 0.92; control2Y: artwork.height * 0.80
                 }
                 PathLine { x: artwork.width * 1.1; y: artwork.height }
+            }
+        }
+
+        // Signature artwork only in theme mode; personal photos retain the
+        // plain hills as the fallback for transparent or unavailable pixels.
+        readonly property var dessertBounds: Composition.dessertBounds(width, height)
+        Loader {
+            id: dessert
+            objectName: "nativeWallpaperDessert"
+            x: artwork.dessertBounds.x
+            y: artwork.dessertBounds.y
+            width: artwork.dessertBounds.width
+            height: artwork.dessertBounds.height
+            active: root.effectiveMode === "theme" && width > 0 && height > 0
+            sourceComponent: Item {
+                id: composition
+                Accessible.ignored: true
+                Item {
+                    width: 320; height: 190
+                    transformOrigin: Item.TopLeft
+                    scale: composition.width / width
+                    WallpaperPuff {
+                        objectName: "wallpaperSmallPuff"
+                        x: 5; y: 53
+                        scale: 0.82
+                        rotation: -8
+                        sleepy: true
+                        lightColor: root.blend(root.card, root.tint, 0.48)
+                        middleColor: root.blend(root.tint, root.accent, root.dark ? 0.12 : 0.08)
+                        shadeColor: root.blend(root.tint, root.accent, 0.24)
+                        highlightColor: root.blend(root.card, root.ink, root.dark ? 0.14 : 0.02)
+                        faceColor: root.ink
+                        blushColor: root.accent
+                        shadowColor: root.dark ? root.paper : root.ink
+                    }
+                    WallpaperPuff {
+                        objectName: "wallpaperLargePuff"
+                        x: 140; y: 31
+                        scale: 1.08
+                        rotation: 5
+                        lightColor: root.blend(root.paper, root.card, 0.28)
+                        middleColor: root.blend(root.card, root.tint, 0.48)
+                        shadeColor: root.blend(root.tint, root.accent, root.dark ? 0.18 : 0.15)
+                        highlightColor: root.blend(root.paper, root.ink, root.dark ? 0.20 : 0.0)
+                        faceColor: root.ink
+                        blushColor: root.accent
+                        shadowColor: root.dark ? root.paper : root.ink
+                    }
+                }
             }
         }
     }

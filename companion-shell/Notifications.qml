@@ -4,6 +4,7 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import "NotificationPolicy.js" as Policy
 import "ListSync.js" as ListSync
+import "MascotExpression.js" as Expression
 
 // Everything that has arrived and was not dismissed, newest first.
 Item {
@@ -458,12 +459,15 @@ Item {
                 transform: Translate { y: historyMotion.spatial ? emptyPose.poseY : 0 }
                 Mascot {
                     id: resting
+                    objectName: "notificationEmptyMascot"
                     visible: !page.searchOpen || list.height >= height + 48
                     presentationActive: emptyPose.shown
                     anchors.horizontalCenter: parent.horizontalCenter
                     y: Math.max(0, parent.height / 2 - height - 8)
                     theme: page.theme
-                    mood: "sleep"
+                    mood: Expression.notificationMood(page.searchOpen && Policy.searchTerms(searchField.text).length > 0,
+                        page.unreadOnly, page.selectedMuted,
+                        page.selectedApp ? page.history.apps[page.selectedApp] || 0 : page.history.entries.length)
                 }
                 Text {
                     anchors.horizontalCenter: parent.horizontalCenter

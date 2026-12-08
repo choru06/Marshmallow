@@ -21,6 +21,8 @@ Item {
         property color ink: "#493239"
         property color stroke: "#d4b4bd"
         property bool isDark: false
+        property bool highContrast: false
+        property string graphicsQuality: "balanced"
         property bool motionEnabled: false
         property bool fades: false
         property bool reducedMotion: false
@@ -47,6 +49,7 @@ Item {
         property var theme: testTheme
         property string page: "apps"
         property string initialQuery: ""
+        property var runningIds: []
         property string actionMessage: ""
         property var notify: null
         property bool captureReady: false
@@ -81,6 +84,9 @@ Item {
             root.width = 800;
             root.height = 800;
             testTheme.pinnedApps = [];
+            testTheme.highContrast = false;
+            testTheme.graphicsQuality = "balanced";
+            scene.runningIds = [];
             testTheme.recentApps = [];
             testTheme.motionEnabled = false;
             testTheme.reducedMotion = false;
@@ -140,6 +146,46 @@ Item {
             tryVerify(() => launcher.searchIndex !== before);
             tryVerify(() => launcher.entries.length === 1);
             compare(launcher.entries[0].id, "replacement");
+        }
+        function test_shelf_preserves_icon_menu_and_running_state() {
+            const grid = part("appGrid");
+            const tile = part("appTile-0");
+            const plate = part("appShelf-0");
+            const icon = part("appShelfIcon-0");
+            const menu = part("appOptions-0");
+            const running = part("appRunningMark-0");
+            const pin = part("appPinnedMark-0");
+            const originalSource = icon.source;
+            const originalCellHeight = grid.cellHeight;
+            const originalTileSize = Qt.size(tile.width, tile.height);
+            verify(plate.visible);
+            verify(!running.visible && !pin.visible);
+            compare(icon.width, 56);
+            verify(menu.width >= 48 && menu.height >= 48);
+            verify(icon.mapToItem(tile, icon.width, 0).x <= menu.x - 4);
+            scene.runningIds = ["TEST.APP0"];
+            tryVerify(() => running.visible && tile.running);
+            verify(tile.Accessible.description.includes("실행 중"));
+            testTheme.pinnedApps = ["test.app0"];
+            tryVerify(() => pin.visible);
+            verify(pin.mapToItem(tile, pin.width, 0).x <= menu.x);
+            compare(icon.source, originalSource);
+            compare(grid.cellHeight, originalCellHeight);
+            compare(Qt.size(tile.width, tile.height), originalTileSize);
+            testTheme.graphicsQuality = "simple";
+            tryCompare(plate, "visible", false);
+            verify(running.visible && pin.visible);
+            testTheme.graphicsQuality = "balanced";
+            tryCompare(plate, "visible", true);
+            testTheme.highContrast = true;
+            tryCompare(plate, "visible", false);
+            verify(running.visible);
+            testTheme.reducedMotion = true;
+            scene.runningIds = [];
+            tryCompare(running, "visible", false);
+            verify(!tile.Accessible.description.includes("실행 중"));
+            compare(scene.page, "apps");
+            compare(launcher.appLauncher.launches, 0);
         }
         function test_tap_launches_but_options_only_opens_menu() {
             mouseClick(part("appOptions-0"));

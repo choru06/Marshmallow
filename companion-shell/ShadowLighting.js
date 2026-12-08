@@ -25,6 +25,21 @@ function paddingFor(depth) {
     return Math.ceil((Design.elevation.panel.blur + Design.elevation.panel.y)
         * Math.max(1, d * 2 - 1)) + 1;
 }
+// Two normalized lobes share the existing nine nested silhouettes. A narrow
+// contact core carries more of the budget at low elevation; a broad lobe
+// carries it as the surface rises. Compute the kernels once, not per band.
+function normalizedKernel(denominator) {
+    var weights = [], sum = 0;
+    for (var i = 0; i <= 8; ++i) {
+        var weight = Math.exp(-i * i / denominator);
+        weights.push(weight);
+        sum += weight;
+    }
+    return weights.map(function (weight) { return weight / sum; });
+}
+var contactKernel = normalizedKernel(3.5);
+var ambientKernel = normalizedKernel(38);
+
 function elevationValues(depth, strength, padding) {
     var elevation = bounded(depth, 0, 0, 1.5);
     var low, high, t;
@@ -48,18 +63,22 @@ function elevationValues(depth, strength, padding) {
     var room = Math.max(0, bounded(padding, 0, 0, 1000000) - 1);
     var fit = blur + offset > 0 ? Math.min(1, room / (blur + offset)) : 1;
     return {blur: blur * fit, offset: offset * fit,
+        contactMix: 0.75 * (1 - Math.min(1, elevation)),
         opacity: bounded((low.opacity + (high.opacity - low.opacity) * t)
             * bounded(strength, 0, 0, 1), 0, 0, 1)};
 }
 function bandGeometry(width, height, radius, padding, values, band) {
-    var spread = bounded(band, 0, 0, 8) * values.blur / 8;
+    var index = Math.round(bounded(band, 0, 0, 8));
+    var spread = index * values.blur / 8;
+    var mix = bounded(values.contactMix, 0, 0, 1);
+    var weight = ambientKernel[index] * (1 - mix) + contactKernel[index] * mix;
     // Translate the entire blurred silhouette by the same offset. The
     // gradient is transparent above the body, so don't push large bands down
     // a second time merely to hide their upper edge.
     return {x: padding - spread, y: padding + values.offset - spread,
         width: width + 2 * spread, height: height + 2 * spread,
         radius: Math.max(0, Math.min(radius, width / 2, height / 2)) + spread,
-        opacity: 1 - Math.pow(1 - values.opacity, Math.exp(-band * band / 38) / 5.6863)};
+        opacity: 1 - Math.pow(1 - values.opacity, weight)};
 }
 function alphaAt(y, padding, height) {
     var t = bounded((y - padding) / Math.max(1, height), 0, 0, 1);

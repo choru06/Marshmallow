@@ -6,6 +6,7 @@ import Quickshell.Wayland
 import ".." as Shell
 import "../app-icons" as Artwork
 import "SwitcherLayout.js" as Layout
+import "SwitcherCandyFrame.js" as CandyFrame
 import "StandaloneLogic.js" as Standalone
 
 // Alt+Tab / Super+Tab for the standalone session: KWin's tabbox
@@ -90,6 +91,7 @@ Scope {
                             appId: String(entry.row.appId || ""), icon: String(entry.row.icon || entry.row.appId || ""),
                             active: entry.row.active === true, output: String(entry.row.output || ""),
                             context: Layout.windowContext(entry.row, Standalone.workspaceLabel(entry.row, workspaces)),
+                            geometry: Standalone.validGeometry(entry.row.geometry),
                             revision: presentationRevision}));
     }
     function sameWindow(a, b) {
@@ -422,6 +424,8 @@ Scope {
                                 + (modelData.context ? ", " + modelData.context : "")
                                 + ", " + (index + 1) + "/" + switcher.rows.length
                             Accessible.selected: selected
+                            Accessible.description: modelData.geometry
+                                ? "창 크기 " + Math.round(modelData.geometry.width) + " × " + Math.round(modelData.geometry.height) + " 논리 픽셀" : ""
                             Accessible.onPressAction: if (switcher.selectRow(card.modelData)) switcher.commit()
 
                             // The selection itself is immediate; only the
@@ -486,17 +490,69 @@ Scope {
                                 width: Math.max(0, parent.width - 2 * panel.metrics.cardInset)
                                 spacing: 0
                                 scale: face.scale
-                                Image {
-                                    anchors.horizontalCenter: parent.horizontalCenter
-                                    visible: panel.metrics.iconSize > 0
-                                    source: panel.metrics.iconSize > 0
-                                        ? Artwork.AppIcons.windowSource({icon: card.modelData.icon, appId: card.modelData.appId}) : ""
-                                    sourceSize: Qt.size(128, 128)
-                                    width: panel.metrics.iconSize
+                                Item {
+                                    id: windowSlot
+                                    objectName: "nativeSwitcherWindowSlot"
+                                    width: parent.width
                                     height: panel.metrics.iconSize
-                                    fillMode: Image.PreserveAspectFit
-                                    asynchronous: true
-                                    smooth: true
+                                    visible: height > 0
+                                    readonly property var framePose: CandyFrame.pose(width, height, card.modelData.geometry)
+                                    readonly property bool shaded: framePose !== null
+                                        && switcher.theme.highContrast !== true
+                                        && (switcher.theme.effectiveGraphicsQuality || switcher.theme.graphicsQuality) !== "simple"
+                                    // A single schematic from frozen observed geometry. No
+                                    // screenshot capture, synthetic document contents or input.
+                                    Rectangle {
+                                        visible: windowSlot.shaded
+                                        x: windowFrame.x
+                                        y: windowFrame.y + 3
+                                        width: windowFrame.width
+                                        height: windowFrame.height
+                                        radius: windowFrame.radius
+                                        color: switcher.theme.isDark ? switcher.theme.paper : switcher.theme.ink
+                                        opacity: card.selected ? 0.17 : 0.09
+                                        Accessible.ignored: true
+                                    }
+                                    Rectangle {
+                                        id: windowFrame
+                                        objectName: "nativeSwitcherCandyFrame"
+                                        visible: windowSlot.framePose !== null
+                                        width: visible ? windowSlot.framePose.width : 0
+                                        height: visible ? windowSlot.framePose.height : 0
+                                        x: (windowSlot.width - width) / 2
+                                        y: (windowSlot.height - height - 3) / 2
+                                        radius: Math.min(9, width / 4, height / 4)
+                                        color: switcher.theme.paper
+                                        border.width: card.selected ? 2 : 1
+                                        border.color: card.selected || switcher.theme.highContrast
+                                            ? switcher.theme.berry : switcher.theme.secondary
+                                        antialiasing: true
+                                        Accessible.ignored: true
+                                        Rectangle {
+                                            anchors.horizontalCenter: parent.horizontalCenter
+                                            y: 4
+                                            width: Math.min(18, parent.width / 3)
+                                            height: 2
+                                            radius: 1
+                                            color: card.selected ? switcher.theme.berry : switcher.theme.secondary
+                                            Accessible.ignored: true
+                                        }
+                                    }
+                                    Image {
+                                        objectName: "nativeSwitcherCandyIcon"
+                                        x: (windowSlot.width - width) / 2
+                                        y: windowFrame.visible ? windowFrame.y + (windowFrame.height - height) / 2 + 2
+                                            : (windowSlot.height - height) / 2
+                                        source: windowSlot.height > 0
+                                            ? Artwork.AppIcons.windowSource({icon: card.modelData.icon, appId: card.modelData.appId}) : ""
+                                        sourceSize: Qt.size(128, 128)
+                                        width: windowSlot.framePose !== null ? windowSlot.framePose.icon : windowSlot.height
+                                        height: width
+                                        fillMode: Image.PreserveAspectFit
+                                        asynchronous: true
+                                        smooth: true
+                                        Accessible.ignored: true
+                                    }
                                 }
                                 Item {
                                     width: 1

@@ -6,6 +6,7 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import "icons/Fluent.js" as Fluent
 import "Format.js" as Format
+import "IslandTimerDial.js" as TimerDial
 
 // One compact glance, with all ongoing activities available together when opened.
 // Transient feedback never destroys the expanded controls or the selected player.
@@ -124,6 +125,14 @@ FocusScope {
     property string heldKind: ""
     property string heldLabel: ""
     property string heldSymbol: "timer"
+    // Keep the last painted reading while the last activity fades away.
+    // Never derive progress from elapsed animation time or a guessed duration.
+    property var heldTimerDial: null
+    readonly property var liveTimerDial: primaryKind === "timer" && timer
+        ? TimerDial.pose(primaryKind, timer.progress, timer.paused) : null
+    onLiveTimerDialChanged: if (primaryKind === "timer") heldTimerDial = liveTimerDial
+    readonly property var compactTimerDial: primaryKind !== "" ? liveTimerDial
+        : heldKind === "timer" ? heldTimerDial : null
     function holdShown() {
         if (primaryKind === "") return;
         heldKind = primaryKind;
@@ -515,7 +524,10 @@ FocusScope {
             present();
         } else finishMotion();
     }
-    Component.onCompleted: { motionReady = true; syncPresentation(); syncSpectrum(); }
+    Component.onCompleted: {
+        if (primaryKind === "timer") heldTimerDial = liveTimerDial;
+        motionReady = true; syncPresentation(); syncSpectrum();
+    }
     // Showing the window is itself driven by displayOpacity, so prepare the
     // entry pose after that change settles instead of from inside it.
     onPresentationVisibleChanged: if (presentationVisible) Qt.callLater(syncPresentation)
@@ -814,7 +826,8 @@ FocusScope {
             enabled: island.active
             focusPolicy: Qt.StrongFocus
             Accessible.name: island.compactLabel + " · 자세히 보기"
-            Accessible.description: island.compactMediaToggle ? "가운데 버튼: 재생 또는 일시 정지" : ""
+            Accessible.description: island.compactMediaToggle ? "가운데 버튼: 재생 또는 일시 정지"
+                : island.liveTimerDial !== null ? "경과 " + Math.round(island.liveTimerDial.fraction * 100) + "%" : ""
             onClicked: island.expand()
             // The pill and its input area stay put; only the folded row follows.
             PointerPull { id: compactPull; objectName: "islandCompactPull"; control: compactButton; theme: island.theme; pressed: compactButton.down }
@@ -877,9 +890,24 @@ FocusScope {
                     radius: 10
                 }
             }
+            // Reuse the exact 18px glyph slot: the reading never changes the
+            // pill's measured width, native input bounds or morph geometry.
+            Loader {
+                objectName: "islandCompactTimerDial"
+                visible: island.compactTimerDial !== null
+                active: visible && island.presentationVisible
+                Layout.preferredWidth: 18
+                Layout.preferredHeight: 18
+                Accessible.ignored: true
+                sourceComponent: TimerProgressDial {
+                    pose: island.compactTimerDial || ({fraction: 0, sweep: 0, paused: false})
+                    foreground: island.text
+                    highContrast: island.theme.highContrast === true
+                }
+            }
             ShellGlyph {
                 objectName: "islandCompactGlyph"
-                visible: !compactArtwork.showingArtwork
+                visible: !compactArtwork.showingArtwork && island.compactTimerDial === null
                 theme: island.theme
                 tone: island.text
                 source: Fluent.urlFor(island.compactSymbol)

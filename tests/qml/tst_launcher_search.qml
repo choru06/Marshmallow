@@ -1252,7 +1252,12 @@ Item {
         function test_no_results_offers_recovery() {
             search.text = "zzqqxx";
             const actions = findChild(launcher, "noResultsActions");
+            const mascot = findChild(launcher, "launcherEmptyMascot");
+            verify(mascot !== null);
             tryCompare(actions, "visible", true);
+            compare(mascot.mood, "curious");
+            compare(mascot.presentationActive, true);
+            compare(mascot.celebrating, false);
             waitForPolish(launcher);
             search.forceActiveFocus(Qt.TabFocusReason);
             keyClick(Qt.Key_Down);
@@ -1262,6 +1267,8 @@ Item {
             compare(search.text, "");
             verify(search.activeFocus);
             compare(actions.visible, false);
+            compare(mascot.presentationActive, false);
+            compare(mascot.celebrating, false);
             search.text = "zzqqxx";
             waitForPolish(launcher);
             mouseClick(findChild(launcher, "noResultsSettings"));

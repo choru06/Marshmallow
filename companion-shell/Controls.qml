@@ -10,6 +10,7 @@ import "SettingsSchema.js" as SettingsSchema
 import "Format.js" as Format
 import "design.js" as Design
 import "BatteryLogic.js" as BatteryLogic
+import "ControlTileFinish.js" as TileFinish
 import "standalone/StandaloneLogic.js" as Standalone
 
 // The control center in three short tiers: 연결과 소리, 지금 and 바로 가기.
@@ -1761,9 +1762,38 @@ Item {
             readonly property color targetColor: tile.visualPressed && tile.on ? controls.theme.pressedStrong
                 : tile.visualPressed || tile.visualFocus ? controls.theme.pressed
                 // A switched-on tile stays recognisably on under the pointer.
-                : tile.on ? (tile.hovered ? Qt.tint(controls.theme.berry, Qt.rgba(controls.theme.paper.r, controls.theme.paper.g, controls.theme.paper.b, 0.14)) : controls.theme.berry)
+                : tile.on ? controls.theme.berry
                 : tile.hovered ? controls.theme.hover : controls.theme.card
             color: targetColor
+            // Restrict the sugar-coated finish to the edges. The central
+            // semantic fill, including text and icons, stays unchanged.
+            readonly property var finishProfile: TileFinish.profile(width, height,
+                Math.max(34, tileTextColumn.implicitHeight),
+                controls.theme.glossStrength, controls.theme.textureStrength,
+                !tile.enabled || tile.visualFocus || tile.visualPressed
+                    || controls.theme.highContrast === true || color.a !== 1
+                    || (controls.theme.effectiveGraphicsQuality || controls.theme.graphicsQuality) === "simple",
+                tile.hovered)
+            readonly property bool finishEnabled: finishProfile.enabled
+            readonly property real edgeFraction: finishProfile.edge / Math.max(1, height)
+            readonly property color rimLight: controls.theme.isDark ? controls.theme.ink : controls.theme.paper
+            readonly property color rimShade: controls.theme.isDark ? controls.theme.paper : controls.theme.ink
+            gradient: finishEnabled ? candyGradient : null
+            Gradient {
+                id: candyGradient
+                GradientStop {
+                    position: 0
+                    color: Qt.tint(tileFace.color, Qt.rgba(tileFace.rimLight.r, tileFace.rimLight.g,
+                        tileFace.rimLight.b, tileFace.finishProfile.light))
+                }
+                GradientStop { position: tileFace.edgeFraction; color: tileFace.color }
+                GradientStop { position: 1 - tileFace.edgeFraction; color: tileFace.color }
+                GradientStop {
+                    position: 1
+                    color: Qt.tint(tileFace.color, Qt.rgba(tileFace.rimShade.r, tileFace.rimShade.g,
+                        tileFace.rimShade.b, tileFace.finishProfile.shade))
+                }
+            }
             Behavior on color {
                 enabled: motion.enabled && !tileFace.snappingMotion
                 ColorAnimation { id: tileColorMotion; duration: motion.duration(tile.visualPressed ? "press" : "fade") }
@@ -1796,21 +1826,37 @@ Item {
             spacing: 8
             transform: Translate { x: tilePull.offset.x; y: tilePull.offset.y }
             Rectangle {
+                id: iconPlate
+                objectName: "tileCandyPlate"
                 Layout.preferredWidth: 30
                 Layout.preferredHeight: 30
-                radius: 15
+                radius: tile.on ? 10 : 15
                 color: tile.lit ? Qt.rgba(controls.theme.paper.r, controls.theme.paper.g, controls.theme.paper.b, 0.18)
                                 : controls.theme.tint
+                Accessible.ignored: true
                 ShellGlyph {
-                    anchors.centerIn: parent
-                    width: 18
-                    height: 18
+                    objectName: "tileCandyGlyph"
+                    x: tile.on ? 3 : (iconPlate.width - width) / 2
+                    y: tile.on ? 3 : (iconPlate.height - height) / 2
+                    width: tile.on ? 16 : 18
+                    height: width
                     theme: controls.theme
                     tone: tile.lit ? controls.theme.paper : controls.theme.berry
                     source: Fluent.urlFor(tile.symbol)
                 }
+                // Shape follows reported state, not a press or a pending command.
+                // The mark is inside the existing icon slot and adds no hit area.
+                ControlTileMark {
+                    objectName: "tileCandyCheck"
+                    anchors.right: parent.right
+                    anchors.bottom: parent.bottom
+                    visible: tile.on
+                    color: tile.lit ? controls.theme.paper : controls.theme.berry
+                    markColor: tile.lit ? controls.theme.berry : controls.theme.paper
+                }
             }
             ColumnLayout {
+                id: tileTextColumn
                 Layout.fillWidth: true
                 spacing: 3
                 Text {
