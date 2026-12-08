@@ -1,12 +1,16 @@
 from contextlib import contextmanager
 import importlib.util
 import os
+import sys
 from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
 
-spec = importlib.util.spec_from_file_location('favorite_folders', Path(__file__).resolve().parents[1] / 'companion-shell/favorite_folders.py')
+# Match the production helper's script directory for its sibling imports.
+SHELL = Path(__file__).resolve().parents[1] / 'companion-shell'
+sys.path.insert(0, str(SHELL))
+spec = importlib.util.spec_from_file_location('favorite_folders', SHELL / 'favorite_folders.py')
 favorites = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(favorites)
 
