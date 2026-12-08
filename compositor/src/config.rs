@@ -21,7 +21,7 @@ use smithay::input::keyboard::{
     Keysym, ModifiersState,
 };
 
-use crate::wm::{geometry::{FloatingAnchor, SnapSide, SnapZone}, stack::WORKSPACE_COUNT};
+use crate::wm::{batch_layout::BatchLayout, focus::FocusDirection, geometry::{FloatingAnchor, SnapSide, SnapZone}, keyboard_geometry::{Nudge, SizePreset}, stack::WORKSPACE_COUNT};
 
 const MAX_ZONE_PROFILE_BYTES: usize = 8192;
 
@@ -37,6 +37,7 @@ pub enum Action {
     ToggleMaximize,
     ToggleFullscreen,
     CycleWindows { reverse: bool },
+    FocusDirection(FocusDirection),
     ToggleDesktop,
     ToggleOverview,
     // Internal modal commands; only ToggleOverview is a configurable action.
@@ -55,6 +56,10 @@ pub enum Action {
     SnapAssistCancel,
     RestoreFloating,
     PlaceFloating(FloatingAnchor),
+    NudgeFloating { direction: Nudge, fine: bool },
+    PresetFloating(SizePreset),
+    ArrangeWindows(BatchLayout),
+    RestoreArrangedWindows,
     SwitchWorkspace(u8),
     MoveToWorkspace(u8),
 }
@@ -146,6 +151,8 @@ pub struct Config {
     pub bindings: Vec<Binding>,
     /// Snap windows when a move grab ends at an output edge.
     pub drag_snap: bool,
+    /// Prefer empty desktop space and parent-centred transient dialogs on launch.
+    pub smart_placement: bool,
     /// Animate Overview thumbnail reveal; false provides reduced motion.
     pub overview_animations: bool,
     /// Automatically offer a recommendation after a successful snap.
@@ -167,6 +174,7 @@ impl Default for Config {
             keyboard: KeyboardConfig::default(),
             bindings: default_bindings(),
             drag_snap: true,
+            smart_placement: true,
             overview_animations: true,
             auto_snap_assist: false,
             drag_snap_zones: false,
@@ -208,6 +216,8 @@ struct RawConfig {
     default_bindings: bool,
     #[serde(default = "default_true")]
     drag_snap: bool,
+    #[serde(default = "default_true")]
+    smart_placement: bool,
     #[serde(default = "default_true")]
     overview_animations: bool,
     #[serde(default)]
@@ -326,6 +336,7 @@ pub fn parse(text: &str) -> Result<Config, ConfigError> {
         keyboard: raw.keyboard,
         bindings,
         drag_snap: raw.drag_snap,
+        smart_placement: raw.smart_placement,
         overview_animations: raw.overview_animations,
         auto_snap_assist: raw.auto_snap_assist,
         drag_snap_zones: raw.drag_snap_zones,
@@ -433,6 +444,10 @@ fn parse_binding(raw: &RawBinding, zones: &BTreeMap<String, SnapZone>) -> Result
         "toggle-fullscreen" => Action::ToggleFullscreen,
         "cycle-windows" => Action::CycleWindows { reverse: false },
         "cycle-windows-reverse" => Action::CycleWindows { reverse: true },
+        "focus-left" => Action::FocusDirection(FocusDirection::Left),
+        "focus-right" => Action::FocusDirection(FocusDirection::Right),
+        "focus-up" => Action::FocusDirection(FocusDirection::Up),
+        "focus-down" => Action::FocusDirection(FocusDirection::Down),
         "toggle-desktop" => Action::ToggleDesktop,
         "toggle-overview" => Action::ToggleOverview,
         "snap-left" => Action::Snap(SnapSide::Left),
@@ -452,6 +467,25 @@ fn parse_binding(raw: &RawBinding, zones: &BTreeMap<String, SnapZone>) -> Result
         "place-floating-top-right" => Action::PlaceFloating(FloatingAnchor::TopRight),
         "place-floating-left" => Action::PlaceFloating(FloatingAnchor::Left),
         "place-floating-center" => Action::PlaceFloating(FloatingAnchor::Center),
+        "nudge-floating-left" => Action::NudgeFloating { direction: Nudge::Left, fine: false },
+        "nudge-floating-left-fine" => Action::NudgeFloating { direction: Nudge::Left, fine: true },
+        "nudge-floating-down" => Action::NudgeFloating { direction: Nudge::Down, fine: false },
+        "nudge-floating-down-fine" => Action::NudgeFloating { direction: Nudge::Down, fine: true },
+        "nudge-floating-up" => Action::NudgeFloating { direction: Nudge::Up, fine: false },
+        "nudge-floating-up-fine" => Action::NudgeFloating { direction: Nudge::Up, fine: true },
+        "nudge-floating-right" => Action::NudgeFloating { direction: Nudge::Right, fine: false },
+        "nudge-floating-right-fine" => Action::NudgeFloating { direction: Nudge::Right, fine: true },
+        "size-floating-half" => Action::PresetFloating(SizePreset::Half),
+        "size-floating-three-quarters" => Action::PresetFloating(SizePreset::ThreeQuarters),
+        "size-floating-large" => Action::PresetFloating(SizePreset::Large),
+        "size-floating-width" => Action::PresetFloating(SizePreset::Width),
+        "size-floating-height" => Action::PresetFloating(SizePreset::Height),
+        "arrange-grid" => Action::ArrangeWindows(BatchLayout::Grid),
+        "arrange-columns" => Action::ArrangeWindows(BatchLayout::Columns),
+        "arrange-rows" => Action::ArrangeWindows(BatchLayout::Rows),
+        "arrange-main-left" => Action::ArrangeWindows(BatchLayout::MainLeft),
+        "arrange-main-right" => Action::ArrangeWindows(BatchLayout::MainRight),
+        "restore-arranged-windows" => Action::RestoreArrangedWindows,
         "place-floating-right" => Action::PlaceFloating(FloatingAnchor::Right),
         "place-floating-bottom-left" => Action::PlaceFloating(FloatingAnchor::BottomLeft),
         "place-floating-bottom" => Action::PlaceFloating(FloatingAnchor::Bottom),
@@ -549,6 +583,10 @@ fn default_bindings() -> Vec<Binding> {
         ("Super+F", Action::ToggleFullscreen),
         ("Alt+Tab", Action::CycleWindows { reverse: false }),
         ("Alt+Shift+Tab", Action::CycleWindows { reverse: true }),
+        ("Super+Alt+H", Action::FocusDirection(FocusDirection::Left)),
+        ("Super+Alt+J", Action::FocusDirection(FocusDirection::Down)),
+        ("Super+Alt+K", Action::FocusDirection(FocusDirection::Up)),
+        ("Super+Alt+L", Action::FocusDirection(FocusDirection::Right)),
         ("Super+D", Action::ToggleDesktop),
         ("Super+Tab", Action::ToggleOverview),
         ("Super+Left", Action::Snap(SnapSide::Left)),
@@ -564,6 +602,25 @@ fn default_bindings() -> Vec<Binding> {
         ("Super+Alt+Return", Action::SnapAssistAccept),
         ("Super+Alt+Escape", Action::SnapAssistCancel),
         ("Super+Ctrl+C", Action::PlaceFloating(FloatingAnchor::Center)),
+        ("Super+Shift+H", Action::NudgeFloating { direction: Nudge::Left, fine: false }),
+        ("Super+Ctrl+Shift+H", Action::NudgeFloating { direction: Nudge::Left, fine: true }),
+        ("Super+Shift+J", Action::NudgeFloating { direction: Nudge::Down, fine: false }),
+        ("Super+Ctrl+Shift+J", Action::NudgeFloating { direction: Nudge::Down, fine: true }),
+        ("Super+Shift+K", Action::NudgeFloating { direction: Nudge::Up, fine: false }),
+        ("Super+Ctrl+Shift+K", Action::NudgeFloating { direction: Nudge::Up, fine: true }),
+        ("Super+Shift+L", Action::NudgeFloating { direction: Nudge::Right, fine: false }),
+        ("Super+Ctrl+Shift+L", Action::NudgeFloating { direction: Nudge::Right, fine: true }),
+        ("Super+Ctrl+1", Action::PresetFloating(SizePreset::Half)),
+        ("Super+Ctrl+2", Action::PresetFloating(SizePreset::ThreeQuarters)),
+        ("Super+Ctrl+3", Action::PresetFloating(SizePreset::Large)),
+        ("Super+Ctrl+W", Action::PresetFloating(SizePreset::Width)),
+        ("Super+Ctrl+H", Action::PresetFloating(SizePreset::Height)),
+        ("Super+Alt+F5", Action::ArrangeWindows(BatchLayout::Grid)),
+        ("Super+Alt+F6", Action::ArrangeWindows(BatchLayout::Columns)),
+        ("Super+Alt+F7", Action::ArrangeWindows(BatchLayout::Rows)),
+        ("Super+Alt+F8", Action::ArrangeWindows(BatchLayout::MainLeft)),
+        ("Super+Alt+F9", Action::ArrangeWindows(BatchLayout::MainRight)),
+        ("Super+Alt+F10", Action::RestoreArrangedWindows),
     ];
     let mut bindings: Vec<_> = table
         .into_iter()
@@ -643,6 +700,15 @@ mod tests {
         assert_eq!(config.snap_zones.get("left").copied(), SnapZone::new([0, 0, 4000, 10000]));
         assert!(!parse("drag_snap_zones = false").unwrap().drag_snap_zones);
         assert!(parse("drag_snap_zones = \"true\"").is_err());
+    }
+
+    #[test]
+    fn smart_placement_defaults_on_and_can_be_disabled() {
+        assert!(Config::default().smart_placement);
+        assert!(parse("").unwrap().smart_placement);
+        assert!(parse("smart_placement = true").unwrap().smart_placement);
+        assert!(!parse("smart_placement = false").unwrap().smart_placement);
+        assert!(parse("smart_placement = 'false'").is_err());
     }
 
     #[test]
@@ -822,6 +888,66 @@ mod tests {
         let overridden = parse("[[binding]]\nkeys = \"Super+Ctrl+C\"\naction = \"close\"").unwrap();
         assert_eq!(action_for(&overridden, "Super+Ctrl+C"), Some(Action::CloseWindow));
         assert!(parse("[[binding]]\nkeys = \"Alt+F1\"\naction = \"place-floating-unknown\"").is_err());
+    }
+
+    #[test]
+    fn directional_focus_bindings_can_be_remapped_or_disabled() {
+        for (key, action, direction) in [
+            ("Super+Alt+H", "focus-left", FocusDirection::Left),
+            ("Super+Alt+J", "focus-down", FocusDirection::Down),
+            ("Super+Alt+K", "focus-up", FocusDirection::Up),
+            ("Super+Alt+L", "focus-right", FocusDirection::Right),
+        ] {
+            assert_eq!(action_for(&Config::default(), key), Some(Action::FocusDirection(direction)));
+            let text = format!("default_bindings = false\n[[binding]]\nkeys = \"Alt+F1\"\naction = \"{action}\"\n");
+            let custom = parse(&text).unwrap();
+            assert_eq!(action_for(&custom, "Alt+F1"), Some(Action::FocusDirection(direction)));
+            assert_eq!(action_for(&custom, key), None);
+        }
+        let overridden = parse("[[binding]]\nkeys = \"Super+Alt+H\"\naction = \"close\"").unwrap();
+        assert_eq!(action_for(&overridden, "Super+Alt+H"), Some(Action::CloseWindow));
+        assert!(parse("[[binding]]\nkeys = \"Alt+F1\"\naction = \"focus-diagonal\"").is_err());
+    }
+
+    #[test]
+    fn keyboard_geometry_bindings_are_configurable_and_nonconflicting() {
+        for (key, name, action) in [
+            ("Super+Shift+H", "nudge-floating-left", Action::NudgeFloating { direction: Nudge::Left, fine: false }),
+            ("Super+Ctrl+Shift+H", "nudge-floating-left-fine", Action::NudgeFloating { direction: Nudge::Left, fine: true }),
+            ("Super+Shift+J", "nudge-floating-down", Action::NudgeFloating { direction: Nudge::Down, fine: false }),
+            ("Super+Ctrl+Shift+J", "nudge-floating-down-fine", Action::NudgeFloating { direction: Nudge::Down, fine: true }),
+            ("Super+Shift+K", "nudge-floating-up", Action::NudgeFloating { direction: Nudge::Up, fine: false }),
+            ("Super+Ctrl+Shift+K", "nudge-floating-up-fine", Action::NudgeFloating { direction: Nudge::Up, fine: true }),
+            ("Super+Shift+L", "nudge-floating-right", Action::NudgeFloating { direction: Nudge::Right, fine: false }),
+            ("Super+Ctrl+Shift+L", "nudge-floating-right-fine", Action::NudgeFloating { direction: Nudge::Right, fine: true }),
+            ("Super+Ctrl+1", "size-floating-half", Action::PresetFloating(SizePreset::Half)),
+            ("Super+Ctrl+2", "size-floating-three-quarters", Action::PresetFloating(SizePreset::ThreeQuarters)),
+            ("Super+Ctrl+3", "size-floating-large", Action::PresetFloating(SizePreset::Large)),
+            ("Super+Ctrl+W", "size-floating-width", Action::PresetFloating(SizePreset::Width)),
+            ("Super+Ctrl+H", "size-floating-height", Action::PresetFloating(SizePreset::Height)),
+        ] {
+            assert_eq!(action_for(&Config::default(), key), Some(action.clone()));
+            let custom = parse(&format!("default_bindings = false\n[[binding]]\nkeys = \"Alt+F1\"\naction = \"{name}\"")).unwrap();
+            assert_eq!(action_for(&custom, "Alt+F1"), Some(action));
+            assert_eq!(action_for(&custom, key), None);
+        }
+    }
+
+    #[test]
+    fn batch_arrangement_bindings_can_be_reassigned_and_disabled() {
+        for (key, name, action) in [
+            ("Super+Alt+F5", "arrange-grid", Action::ArrangeWindows(BatchLayout::Grid)),
+            ("Super+Alt+F6", "arrange-columns", Action::ArrangeWindows(BatchLayout::Columns)),
+            ("Super+Alt+F7", "arrange-rows", Action::ArrangeWindows(BatchLayout::Rows)),
+            ("Super+Alt+F8", "arrange-main-left", Action::ArrangeWindows(BatchLayout::MainLeft)),
+            ("Super+Alt+F9", "arrange-main-right", Action::ArrangeWindows(BatchLayout::MainRight)),
+            ("Super+Alt+F10", "restore-arranged-windows", Action::RestoreArrangedWindows),
+        ] {
+            assert_eq!(action_for(&Config::default(), key), Some(action.clone()));
+            let custom = parse(&format!("default_bindings = false\n[[binding]]\nkeys = \"Alt+F1\"\naction = \"{name}\"")).unwrap();
+            assert_eq!(action_for(&custom, "Alt+F1"), Some(action));
+            assert_eq!(action_for(&custom, key), None);
+        }
     }
 
     #[test]
