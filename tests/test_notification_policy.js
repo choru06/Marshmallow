@@ -389,3 +389,42 @@ test('temporary quiet choices bound the selected period and reject invalid durat
         assert.equal(policy.temporaryQuietMinutes(now + 60000, now, invalid), 0);
     assert.deepEqual(Array.from(policy.temporaryQuietDurations), [15, 30, 60, 120]);
 });
+
+test('literal comparisons, heart symbols and markup retain visible notification meaning', () => {
+    const cases = [
+        ['온도 < 30°C > 20°C', '온도 < 30°C > 20°C'],
+        ['CPU<90% > 10%', 'CPU<90% > 10%'],
+        ['<3 &amp; >3', '<3 & >3'],
+        ['<b>남은 공간</b>: < 10 GB > 1 GB<br/>확인', '남은 공간: < 10 GB > 1 GB\n확인'],
+        ['&lt; 5 &gt; &amp;lt;', '< 5 > &lt;']
+    ];
+    for (const [input, expected] of cases)
+        assert.equal(policy.cleanText(input), expected, input);
+    const note = {summary:'경고', body:'남은 공간 < 10 GB > 1 GB'};
+    assert.equal(policy.copyText(note), '경고\n남은 공간 < 10 GB > 1 GB');
+    assert.equal(policy.matchesSearch(policy.searchIndex('App',note), policy.searchTerms('< 10 GB')),true);
+});
+
+test('complete quoted attributes do not leak into visible notification text', () => {
+    const cases = [
+        ['<a href="https://example.invalid/?x=>secret">Open</a>', 'Open'],
+        ["<a href='file:///tmp/a>b'>파일</a>", '파일'],
+        ['<img src="file:///tmp/a>b" alt="hidden"/>완료', '완료'],
+        ['<a href="https://example.invalid/?q=<br>">보기</a>', '보기'],
+        ['before <a href="unterminated >', 'before <a href="unterminated >']
+    ];
+    for (const [input, expected] of cases)
+        assert.equal(policy.cleanText(input), expected, input);
+    const note = {summary:'<b>링크</b>', body:cases[0][0]};
+    assert.equal(policy.copyText(note), '링크\nOpen');
+    assert.equal(policy.matchesSearch(policy.searchIndex('App',note), policy.searchTerms('secret')),false);
+});
+
+test('malformed quoted markup stays bounded even with repeated tag-like starts', () => {
+    const tail = '<a href="'.repeat(30000);
+    assert.equal(policy.cleanText('plain < 5 > ' + tail), 'plain < 5 > ' + tail);
+    const incomplete = '<a href="' + 'x<'.repeat(30000) + '>';
+    assert.equal(policy.cleanText(incomplete), incomplete);
+    const comparisons = '< 5 > '.repeat(30000);
+    assert.equal(policy.cleanText(comparisons), comparisons);
+});
