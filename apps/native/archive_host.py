@@ -18,6 +18,7 @@ def local(url):
 
 class ArchiveHost(AppHost):
     archiveChanged = Signal()
+    archiveCatalogChanged = Signal()
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -51,7 +52,7 @@ class ArchiveHost(AppHost):
     def archiveDestination(self):
         return self._destination
 
-    @Property('QVariantMap', notify=archiveChanged)
+    @Property('QVariantMap', notify=archiveCatalogChanged)
     def archiveCatalog(self):
         return self._catalog
 
@@ -96,10 +97,13 @@ class ArchiveHost(AppHost):
         self.archiveChanged.emit()
 
     def _reset_source(self):
+        had_catalog = bool(self._catalog)
         self._source = ''
         self._expected = None
         self._catalog = {}
         self._verified = False
+        if had_catalog:
+            self.archiveCatalogChanged.emit()
 
     @Slot(str)
     def setArchiveMode(self, mode):
@@ -193,6 +197,7 @@ class ArchiveHost(AppHost):
             value = future.result()
             if self._kind == 'inspect':
                 self._expected, self._catalog = value
+                self.archiveCatalogChanged.emit()
                 self._message('목록 검사 완료 · 실제 데이터 무결성은 해제할 때 확인합니다.')
             elif self._kind == 'verify':
                 self._verified = True
