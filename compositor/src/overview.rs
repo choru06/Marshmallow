@@ -502,14 +502,28 @@ impl<T: PartialEq> Overview<T> {
             self.metadata[i].matches(&query) != new.matches(&query)
         });
         self.metadata[i] = new;
-        self.disarm_close();
-        if !results_changed { return MetadataUpdate::Label; }
+        if !results_changed {
+            // A background terminal/browser may update its title continually.
+            // Only the armed window's own identity/label change invalidates
+            // that confirmation when the result mapping is unchanged.
+            if self.armed_close().and_then(|index| self.indices.get(index)).copied() == Some(i) {
+                self.disarm_close();
+            }
+            return MetadataUpdate::Label;
+        }
         let previous_index = self.selected;
         let selected_entry = self.indices.get(previous_index).copied();
         self.rebuild_indices();
         self.selected = selected_entry.and_then(|entry| self.indices.iter().position(|i| *i == entry))
             .unwrap_or_else(|| previous_index.min(self.indices.len().saturating_sub(1)));
         MetadataUpdate::Results
+    }
+
+    fn management_press_targets(&self, press: Press, window: &T) -> bool {
+        match press.origin {
+            Hit::Manage(index, _) => self.entry(index).is_some_and(|entry| &entry.window == window),
+            _ => false,
+        }
     }
 
     pub fn matches<'a>(&'a self, workspace: u8, windows: impl Iterator<Item = (&'a T, u8, bool)>) -> bool
@@ -796,11 +810,10 @@ impl State {
         let Some(view) = &mut self.overview else { return; };
         let update = view.refresh_metadata(window, title, app_id);
         if update == MetadataUpdate::Unchanged { return; }
-        // A changed label can repaint without cancelling an ordinary drag.
-        // Any reflow or pressed management control invalidates the captured
-        // transaction; also discard wheel deltas accumulated for old cards.
-        let controls_pressed = self.overview_pointer_press.is_some_and(|(_, p)| matches!(p.origin, Hit::Manage(_, _)))
-            || self.overview_touch_press.is_some_and(|(_, p)| matches!(p.origin, Hit::Manage(_, _)));
+        // Reflow invalidates every captured index; a label-only update
+        // invalidates only a management press on that exact window.
+        let controls_pressed = self.overview_pointer_press.is_some_and(|(_, p)| view.management_press_targets(p, window))
+            || self.overview_touch_press.is_some_and(|(_, p)| view.management_press_targets(p, window));
         if update == MetadataUpdate::Results {
             self.overview_scroll.reset();
         }
@@ -1305,6 +1318,50 @@ mod tests {
         assert_eq!(view.request_close(0, now), Some(CloseDecision::Arm));
         assert_eq!(view.refresh_metadata(&1, "changed", ""), MetadataUpdate::Label);
         assert_eq!(view.armed_close(), None);
+    }
+
+
+    #[test]
+    fn unrelated_title_churn_does_not_disarm_close_or_invalidate_management_press() {
+        let mut view = Overview::new(entries(1..=8, 1), 1).unwrap();
+        let now = Instant::now();
+        let press = Press::new(Hit::Manage(0, Manage::Close), (12.0, 12.0).into());
+        let minimize = Press::new(Hit::Manage(0, Manage::ToggleMinimized), (12.0, 12.0).into());
+        assert!(view.management_press_targets(press, &1));
+        assert!(view.management_press_targets(minimize, &1));
+        assert!(!view.management_press_targets(press, &2));
+        assert!(!view.management_press_targets(minimize, &8));
+        assert!(!view.management_press_targets(
+            Press::new(Hit::Window(0), (12.0, 12.0).into()), &1));
+        assert!(!view.management_press_targets(
+            Press::new(Hit::Manage(99, Manage::Close), (12.0, 12.0).into()), &1));
+        assert_eq!(view.request_close(0, now), Some(CloseDecision::Arm));
+        for n in 0..100 {
+            assert_eq!(view.refresh_metadata(&8, &format!("Build {n}"), "terminal"), MetadataUpdate::Label);
+            assert_eq!(view.armed_close(), Some(0));
+        }
+        assert_eq!(view.request_close(0, now), Some(CloseDecision::Send));
+        assert_eq!(view.request_close(0, now), Some(CloseDecision::Arm));
+        assert_eq!(view.refresh_metadata(&1, "new document", "editor"), MetadataUpdate::Label);
+        assert_eq!(view.armed_close(), None);
+        assert_eq!(view.request_close(0, now), Some(CloseDecision::Arm));
+    }
+
+    #[test]
+    fn search_result_reflow_invalidates_even_an_unrelated_armed_close() {
+        let mut view = Overview::new(entries([1, 2, 3], 1), 1).unwrap();
+        view.set_metadata(0, "scene A", "");
+        view.set_metadata(1, "scene B", "");
+        view.set_metadata(2, "other", "");
+        view.toggle_search();
+        for ch in "scene".chars() { view.edit_search(SearchEdit::Insert(ch)); }
+        let now = Instant::now();
+        assert_eq!(view.request_close(0, now), Some(CloseDecision::Arm));
+        assert_eq!(view.refresh_metadata(&2, "scene updated", ""), MetadataUpdate::Label);
+        assert_eq!(view.armed_close(), Some(0));
+        assert_eq!(view.refresh_metadata(&3, "scene added", ""), MetadataUpdate::Results);
+        assert_eq!(view.armed_close(), None);
+        assert_eq!(view.result_count(), 3);
     }
 
     #[test]
