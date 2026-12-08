@@ -15,20 +15,26 @@ use crate::{config::{self, Config, ConfigError}, state::State};
 #[derive(Default)]
 pub struct ReloadTask {
     receiver: Option<Receiver<Result<Config, ConfigError>>>,
-    queued: Option<PathBuf>,
+    queued: Option<(PathBuf, Option<PathBuf>)>,
 }
 
 impl ReloadTask {
-    pub fn request(&mut self, path: PathBuf) -> std::io::Result<bool> {
+    pub fn request(&mut self, path: PathBuf, profile: Option<PathBuf>) -> std::io::Result<bool> {
         if self.receiver.is_some() {
             // Keep one newest request, not one worker per shortcut. Reading
             // again after this job also observes an editor's atomic replacement.
-            self.queued = Some(path);
+            self.queued = Some((path, profile));
             return Ok(false);
         }
         let (sender, receiver) = mpsc::sync_channel(1);
         let _worker = std::thread::Builder::new().name("mm-config-read".into()).spawn(move || {
-            let _ = sender.send(config::load_existing(&path));
+            let result = config::load_existing(&path).and_then(|mut loaded| {
+                if let Some(profile) = profile {
+                    config::load_zone_profile(&mut loaded, &profile)?;
+                }
+                Ok(loaded)
+            });
+            let _ = sender.send(result);
         })?;
         self.receiver = Some(receiver);
         Ok(true)
@@ -41,9 +47,9 @@ impl ReloadTask {
             Err(TryRecvError::Disconnected) => Err(ConfigError::Read("reload worker stopped".into())),
         };
         self.receiver = None;
-        if let Some(path) = self.queued.take() {
+        if let Some((path, profile)) = self.queued.take() {
             // Do not publish a result superseded while the worker was running.
-            return match self.request(path) {
+            return match self.request(path, profile) {
                 Ok(_) => None,
                 Err(err) => Some(Err(ConfigError::Read(err.to_string()))),
             };
@@ -61,7 +67,7 @@ impl State {
             warn!("cannot reload config: no config path is available");
             return;
         };
-        match self.config_reload.request(path) {
+        match self.config_reload.request(path, self.zone_profile_path.clone()) {
             Ok(true) => info!("config reload requested"),
             Ok(false) => debug!("config reload already pending"),
             Err(err) => warn!(%err, "cannot start config reload; keeping current config"),
@@ -145,6 +151,31 @@ mod tests {
             server.pump();
             assert!(Instant::now() < deadline, "reload did not complete");
         }
+    }
+
+    #[test]
+    fn reload_preserves_the_editor_profile_and_rejects_an_invalid_update() {
+        let file = ConfigFile::new("drag_snap = false");
+        let profile = file.directory.join("marshmallow-snap-zones.toml");
+        fs::write(&profile, "version = 1\n[snap_zones]\nwork = [0, 0, 6000, 10000]\n").unwrap();
+        let mut server = TestServer::new();
+        config::load_zone_profile(&mut server.state.config, &profile).unwrap();
+        server.state.config_path = Some(file.path.clone());
+        server.state.zone_profile_path = Some(profile.clone());
+        let original_zones = server.state.config.snap_zones.clone();
+
+        server.state.run_action(Action::ReloadConfig);
+        finish_reload(&mut server);
+        assert!(!server.state.config.drag_snap);
+        assert!(server.state.config.drag_snap_zones);
+        assert_eq!(server.state.config.snap_zones, original_zones);
+
+        fs::write(&file.path, "drag_snap = true").unwrap();
+        fs::write(&profile, "version = 1\n[snap_zones]\nwork = [0, 0, 6000, 10000, 10000]\n").unwrap();
+        server.state.run_action(Action::ReloadConfig);
+        finish_reload(&mut server);
+        assert!(!server.state.config.drag_snap);
+        assert_eq!(server.state.config.snap_zones, original_zones);
     }
 
     #[test]
@@ -277,8 +308,8 @@ mod tests {
     fn repeated_requests_share_one_job_and_can_retry_after_completion() {
         let file = ConfigFile::new("drag_snap = false");
         let mut task = ReloadTask::default();
-        assert!(task.request(file.path.clone()).unwrap());
-        for _ in 0..20 { assert!(!task.request(file.path.clone()).unwrap()); }
+        assert!(task.request(file.path.clone(), None).unwrap());
+        for _ in 0..20 { assert!(!task.request(file.path.clone(), None).unwrap()); }
         let deadline = Instant::now() + Duration::from_secs(5);
         let result = loop {
             if let Some(result) = task.poll() { break result; }
@@ -286,7 +317,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(1));
         };
         assert!(!result.unwrap().drag_snap);
-        assert!(task.request(file.path.clone()).unwrap());
+        assert!(task.request(file.path.clone(), None).unwrap());
     }
 
     #[test]
@@ -294,8 +325,8 @@ mod tests {
         let old = ConfigFile::new("drag_snap = false");
         let latest = ConfigFile::new("drag_snap = true\nworkspace_window_control = true");
         let mut task = ReloadTask::default();
-        assert!(task.request(old.path.clone()).unwrap());
-        assert!(!task.request(latest.path.clone()).unwrap());
+        assert!(task.request(old.path.clone(), None).unwrap());
+        assert!(!task.request(latest.path.clone(), None).unwrap());
         let deadline = Instant::now() + Duration::from_secs(5);
         let result = loop {
             if let Some(result) = task.poll() { break result; }

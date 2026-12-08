@@ -114,6 +114,7 @@ pub struct State {
     pub backend: Backend,
     pub config: Config,
     pub config_path: Option<std::path::PathBuf>,
+    pub zone_profile_path: Option<std::path::PathBuf>,
     pub config_reload: crate::reload::ReloadTask,
 
     // Window model
@@ -324,6 +325,7 @@ impl State {
             backend,
             config,
             config_path: None,
+            zone_profile_path: None,
             config_reload: crate::reload::ReloadTask::default(),
             output,
             space,

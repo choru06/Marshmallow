@@ -76,8 +76,20 @@ fn main() -> ExitCode {
 
 fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     let config_path = options.config.clone().or_else(config::default_path);
+    // Explicit --config sessions stay isolated from editor profiles.
+    let zone_profile_path = config_path.as_deref()
+        .filter(|_| options.config.is_none())
+        .and_then(|path| path.parent()?.parent())
+        .map(|base| base.join("marshmallow-snap-zones.toml"));
     let config = match &config_path {
-        Some(path) => config::load(path).unwrap_or_else(|err| {
+        Some(path) => config::load(path).map(|mut loaded| {
+            if let Some(profile) = &zone_profile_path {
+                if let Err(err) = config::load_zone_profile(&mut loaded, profile) {
+                    warn!(path = %profile.display(), %err, "ignoring unavailable editor zone profile");
+                }
+            }
+            loaded
+        }).unwrap_or_else(|err| {
             warn!(path = %path.display(), %err, "using default config");
             config::Config::default()
         }),
@@ -111,6 +123,7 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
         socket: options.socket.clone(),
     })?;
     state.config_path = config_path;
+    state.zone_profile_path = zone_profile_path;
 
     match winit_events {
         Some(events) => backend::winit::register(&mut state, events, &handle)?,

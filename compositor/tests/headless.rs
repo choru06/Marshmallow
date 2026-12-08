@@ -111,10 +111,11 @@ impl Compositor {
         let mut command = Command::new(binary);
         command
             .args(["--backend", "headless", "--socket", "wayland-test", "--size", &size])
-            .args(["--no-autostart", "--config", "/nonexistent/compositor.toml"])
+            .arg("--no-autostart")
             .args(["--exit-after", "60"])
             .args(extra_args)
             .env("XDG_RUNTIME_DIR", &runtime_dir)
+            .env("XDG_CONFIG_HOME", &runtime_dir)
             .env_remove("WAYLAND_DISPLAY")
             .env_remove("WAYLAND_SOCKET")
             .env("RUST_LOG", "warn")
