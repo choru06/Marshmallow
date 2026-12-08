@@ -8,7 +8,7 @@
 use std::{collections::HashSet, ffi::OsString, sync::Arc};
 
 use smithay::{
-    desktop::{layer_map_for_output, PopupManager, Space, Window},
+    desktop::{layer_map_for_output, PopupGrab, PopupManager, Space, Window},
     input::{keyboard::XkbConfig, pointer::CursorImageStatus, Seat, SeatState},
     output::Output,
     reexports::{
@@ -130,6 +130,8 @@ pub struct State {
     /// Includes pending layers; only buffer-mapped entries enter LayerMap.
     pub(crate) layer_surfaces: Vec<crate::handlers::layer::LayerEntry>,
     pub popups: PopupManager,
+    // Retain the manager handle so lock transitions can also dismiss the popup tree.
+    pub popup_grab: Option<PopupGrab<Self>>,
     /// Last decision of the focus policy; focus is only re-applied when it changes.
     pub focus: Option<FocusTarget<WlSurface>>,
     /// `on_demand` layer surface the user interacted with.
@@ -359,6 +361,7 @@ impl State {
             unmapped: Vec::new(),
             layer_surfaces: Vec::new(),
             popups: PopupManager::default(),
+            popup_grab: None,
             focus: None,
             requested_layer: None,
             usable_area,
@@ -430,6 +433,9 @@ impl State {
         self.validate_overview();
         self.validate_snap_assist();
         self.popups.cleanup();
+        if self.popup_grab.as_ref().is_some_and(PopupGrab::has_ended) {
+            self.popup_grab = None;
+        }
         self.refresh_layer_surfaces();
         self.refresh_interactive_grabs();
         self.refresh_activation_tokens();

@@ -1,0 +1,236 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use std::time::{Duration, Instant};
+
+use smithay::{input::keyboard::Keycode, reexports::wayland_server::Resource};
+use wayland_client::protocol::wl_pointer;
+use wayland_protocols::{
+    ext::session_lock::v1::client::{
+        ext_session_lock_surface_v1::ExtSessionLockSurfaceV1, ext_session_lock_v1::ExtSessionLockV1,
+    },
+    xdg::shell::client::xdg_popup::XdgPopup,
+};
+
+use crate::test_support::{TestClient, TestServer, TestWindow};
+
+const BTN_LEFT: u32 = 0x110;
+
+fn lock(server: &mut TestServer, locker: &mut TestClient) -> ExtSessionLockV1 {
+    let lock = locker
+        .data
+        .lock_manager
+        .as_ref()
+        .unwrap()
+        .lock(&locker.queue.handle(), ());
+    server.roundtrip(locker);
+    server.state.render_frame();
+    server.roundtrip(locker);
+    assert!(locker.data.locked);
+    lock
+}
+
+fn map_lock_surface(
+    server: &mut TestServer,
+    locker: &mut TestClient,
+    lock: &ExtSessionLockV1,
+) -> (
+    wayland_client::protocol::wl_surface::WlSurface,
+    ExtSessionLockSurfaceV1,
+) {
+    let qh = locker.queue.handle();
+    let surface = locker
+        .data
+        .compositor
+        .as_ref()
+        .unwrap()
+        .create_surface(&qh, ());
+    let role = lock.get_lock_surface(&surface, locker.data.output.as_ref().unwrap(), &qh, ());
+    server.roundtrip(locker);
+    let (_, serial, width, height) = *locker.data.lock_configures.last().unwrap();
+    role.ack_configure(serial);
+    let buffer = server.buffer(locker, width as i32, height as i32);
+    surface.attach(Some(&buffer), 0, 0);
+    surface.commit();
+    server.roundtrip(locker);
+    assert_eq!(locker.data.keyboard_focus.as_ref(), Some(&surface));
+    (surface, role)
+}
+
+fn request_popup(
+    server: &mut TestServer,
+    app: &mut TestClient,
+    window: &TestWindow,
+    serial: u32,
+) -> XdgPopup {
+    let qh = app.queue.handle();
+    let wm_base = app.data.wm_base.as_ref().unwrap();
+    let positioner = wm_base.create_positioner(&qh, ());
+    positioner.set_size(60, 40);
+    positioner.set_anchor_rect(0, 0, 10, 10);
+    let surface = app
+        .data
+        .compositor
+        .as_ref()
+        .unwrap()
+        .create_surface(&qh, ());
+    let xdg = wm_base.get_xdg_surface(&surface, &qh, ());
+    let popup = xdg.get_popup(Some(&window.xdg), &positioner, &qh, ());
+    popup.grab(app.data.seat.as_ref().unwrap(), serial);
+    positioner.destroy();
+    server.roundtrip(app);
+    popup
+}
+
+#[test]
+fn session_lock_cancels_popup_grab_and_drains_held_button() {
+    let mut server = TestServer::new();
+    let mut app = server.connect();
+    let window = server.window(&mut app, 300, 200);
+    let serial = server.pointer_press(&window.server_surface, BTN_LEFT);
+    let popup = request_popup(&mut server, &mut app, &window, serial.into());
+    let keyboard = server.state.seat.get_keyboard().unwrap();
+    assert!(keyboard.is_grabbed(), "the desktop popup held the keyboard");
+
+    let mut locker = server.connect();
+    let lock = lock(&mut server, &mut locker);
+    assert!(
+        !keyboard.is_grabbed(),
+        "the lock must revoke the popup grab"
+    );
+    let (surface, _role) = map_lock_surface(&mut server, &mut locker, &lock);
+    server.roundtrip(&mut app);
+    assert!(app.data.keyboard_focus.is_none());
+    assert!(app.data.dismissed_popups.contains(&popup));
+
+    app.data.pointer_buttons.clear();
+    locker.data.pointer_buttons.clear();
+    server.pointer_release(BTN_LEFT);
+    server.roundtrip(&mut app);
+    server.roundtrip(&mut locker);
+    assert!(app.data.pointer_buttons.is_empty());
+    assert!(locker.data.pointer_buttons.is_empty());
+    assert_eq!(locker.data.keyboard_focus.as_ref(), Some(&surface));
+
+    let delayed = request_popup(&mut server, &mut app, &window, serial.into());
+    assert!(app.data.dismissed_popups.contains(&delayed));
+    assert!(!keyboard.is_grabbed());
+
+    lock.unlock_and_destroy();
+    server.roundtrip(&mut locker);
+    server.roundtrip(&mut app);
+    assert_eq!(app.data.keyboard_focus.as_ref(), Some(&window.surface));
+    let serial = server.pointer_press(&window.server_surface, BTN_LEFT);
+    let _next = request_popup(&mut server, &mut app, &window, serial.into());
+    assert!(
+        keyboard.is_grabbed(),
+        "the earlier popup cannot block a new grab"
+    );
+}
+
+#[test]
+fn session_unlock_drains_the_lockers_held_button() {
+    let mut server = TestServer::new();
+    let mut app = server.connect();
+    let window = server.window(&mut app, 300, 200);
+    let mut locker = server.connect();
+    let lock = lock(&mut server, &mut locker);
+    let (surface, _role) = map_lock_surface(&mut server, &mut locker, &lock);
+    server.pointer_press(&server.surface(&locker, &surface), BTN_LEFT);
+    server.roundtrip(&mut locker);
+    assert!(matches!(
+        locker.data.pointer_buttons.last(),
+        Some((
+            _,
+            BTN_LEFT,
+            wayland_client::WEnum::Value(wl_pointer::ButtonState::Pressed)
+        ))
+    ));
+    locker.data.pointer_buttons.clear();
+
+    lock.unlock_and_destroy();
+    server.roundtrip(&mut locker);
+    server.pointer_release(BTN_LEFT);
+    server.roundtrip(&mut locker);
+    server.roundtrip(&mut app);
+    assert!(
+        locker.data.pointer_buttons.is_empty(),
+        "release crossed the unlock boundary"
+    );
+    assert!(app.data.pointer_buttons.is_empty());
+    assert_eq!(app.data.keyboard_focus.as_ref(), Some(&window.surface));
+}
+
+#[test]
+fn session_lock_falls_back_to_black_when_surface_is_destroyed() {
+    let mut server = TestServer::new();
+    let mut app = server.connect();
+    let window = server.window(&mut app, 300, 200);
+    let mut locker = server.connect();
+    let lock = lock(&mut server, &mut locker);
+    let (surface, role) = map_lock_surface(&mut server, &mut locker, &lock);
+    assert_eq!(&server.screenshot_pixels()[..4], &[255, 255, 255, 255]);
+    server.state.render_frame();
+
+    role.destroy();
+    surface.destroy();
+    server.roundtrip(&mut locker);
+    assert!(server.state.lock.is_locked());
+    assert!(server.state.lock_wl_surface().is_none());
+    assert!(server.state.needs_redraw);
+    assert!(server
+        .state
+        .seat
+        .get_keyboard()
+        .unwrap()
+        .current_focus()
+        .is_none());
+
+    server.state.on_key(
+        Keycode::new(38),
+        smithay::backend::input::KeyState::Pressed,
+        4,
+    );
+    server.roundtrip(&mut app);
+    assert!(app.data.keyboard_keys.is_empty());
+    assert!(app.data.keyboard_focus.is_none());
+    assert!(server
+        .screenshot_pixels()
+        .chunks_exact(4)
+        .all(|pixel| pixel == [0, 0, 0, 255]));
+
+    lock.unlock_and_destroy();
+    server.roundtrip(&mut locker);
+    server.roundtrip(&mut app);
+    assert_eq!(app.data.keyboard_focus.as_ref(), Some(&window.surface));
+}
+
+#[test]
+fn session_lock_survives_disconnect_and_confirms_replacement_on_black() {
+    let mut server = TestServer::new();
+    let mut app = server.connect();
+    let _window = server.window(&mut app, 300, 200);
+    let mut locker = server.connect();
+    let old_lock = lock(&mut server, &mut locker);
+    let (surface, role) = map_lock_surface(&mut server, &mut locker, &old_lock);
+    let old_surface = server.surface(&locker, &surface);
+    server.state.render_frame();
+
+    drop((surface, role, old_lock, locker));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while old_surface.is_alive() {
+        assert!(Instant::now() < deadline, "locker did not disconnect");
+        server.roundtrip(&mut app);
+    }
+    assert!(server.state.lock.is_locked());
+    assert!(server.state.lock_wl_surface().is_none());
+    assert!(app.data.keyboard_focus.is_none());
+    assert!(server
+        .screenshot_pixels()
+        .chunks_exact(4)
+        .all(|pixel| pixel == [0, 0, 0, 255]));
+    server.state.render_frame(); // Render the fallback before the replacement arrives.
+
+    let mut replacement = server.connect();
+    let new_lock = lock(&mut server, &mut replacement);
+    map_lock_surface(&mut server, &mut replacement, &new_lock);
+}

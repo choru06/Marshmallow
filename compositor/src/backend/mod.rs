@@ -121,6 +121,7 @@ impl State {
             .map(|pointer| pointer.current_location().to_i32_round())
             .unwrap_or_default();
 
+        let pending_lock = matches!(self.lock, LockState::Pending(_));
         let result = {
             let mut scene = scene!(
                 self,
@@ -130,23 +131,19 @@ impl State {
             scene.dnd_icon = self.dnd_icon.as_ref().map(|icon| (icon, pointer_location));
             match &mut self.backend {
                 Backend::Winit(backend) => backend.render(&scene),
-                Backend::Headless(backend) => backend.render(&scene),
+                Backend::Headless(backend) => backend.render(&scene, pending_lock),
             }
         };
         let time = Duration::from(self.clock.now());
-        let frame_succeeded = result.is_ok();
-        match &result {
-            Ok(_) => {}
-            Err(err) => {
-                warn!(%err, "rendering failed");
-                // A transient EGL/pixman failure must not strand the desktop
-                // until an unrelated input or client commit triggers a redraw.
-                // Headless retries are frame-clock paced; nested retries are
-                // driven by the host's redraw event. Keep lock acknowledgement
-                // gated on a successful frame.
-                self.needs_redraw = true;
-            }
+        let frame_rendered = matches!(&result, Ok(Some(_)));
+        if let Err(err) = &result {
+            warn!(%err, "rendering failed");
+            // A transient EGL/pixman failure must not strand the desktop.
+            self.needs_redraw = true;
         }
+        // A skipped frame also leaves a pending lock unconfirmed. Both
+        // backends pace the redraw and use a full repaint for a pending lock.
+        self.needs_redraw |= pending_lock && !frame_rendered;
 
         // Request another backend-paced frame only until the animation ends.
         self.needs_redraw |= animation_pending;
@@ -167,7 +164,7 @@ impl State {
 
         // ext-session-lock: `locked` may only be sent once nothing but the
         // lock screen is on screen, which is the case after this frame.
-        if frame_succeeded && matches!(self.lock, LockState::Pending(_)) {
+        if pending_lock && frame_rendered {
             if let LockState::Pending(locker) = std::mem::replace(&mut self.lock, LockState::Locked) {
                 locker.lock();
                 info!("session locked");
@@ -226,6 +223,35 @@ impl State {
 mod tests {
     use super::*;
     use crate::test_support::TestServer;
+
+    #[test]
+    fn session_lock_waits_for_a_rendered_frame() {
+        let mut server = TestServer::new();
+        let mut locker = server.connect();
+        let _lock = locker.data.lock_manager.as_ref().unwrap().lock(&locker.queue.handle(), ());
+        server.roundtrip(&mut locker);
+        assert!(!locker.data.locked);
+
+        let output = server.state.output.clone();
+        let mode = output.current_mode().unwrap();
+        output.delete_mode(mode);
+        server.state.render_frame();
+        server.roundtrip(&mut locker);
+        assert!(!locker.data.locked, "a render error leaves the lock pending");
+        assert!(server.state.needs_redraw);
+
+        let empty = smithay::output::Mode { size: (0, 0).into(), ..mode };
+        output.change_current_state(Some(empty), None, None, None);
+        server.state.render_frame();
+        server.roundtrip(&mut locker);
+        assert!(!locker.data.locked, "a skipped frame leaves the lock pending");
+        assert!(server.state.needs_redraw);
+
+        output.change_current_state(Some(mode), None, None, None);
+        server.state.render_frame();
+        server.roundtrip(&mut locker);
+        assert!(locker.data.locked, "a protected frame confirms the lock");
+    }
 
     #[test]
     fn visible_cursor_and_drag_icon_get_frame_callbacks_even_without_new_damage() {
