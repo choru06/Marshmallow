@@ -22,6 +22,7 @@ MallowWindow {
         id: historyLoader
         objectName: "calculatorHistoryLoader"
         active: false
+        property bool searchOnOpen: false
         sourceComponent: Component {
             CalculatorHistory {
                 id: historyDialog
@@ -38,7 +39,9 @@ MallowWindow {
                 onClearRequested: root.host.clearCalculationHistory()
                 onClosed: {
                     const reuse = historyDialog.restoreInputFocus
+                    const returnToExpression = historyDialog.returnToExpression
                     historyDialog.restoreInputFocus = false
+                    historyDialog.returnToExpression = false
                     Qt.callLater(() => {
                         if (historyDialog.visible) return
                         // Destroy closed delegates; the session history remains in the host.
@@ -47,6 +50,8 @@ MallowWindow {
                         if (reuse) {
                             expression.forceActiveFocus()
                             expression.cursorPosition = expression.text.length
+                        } else if (returnToExpression) {
+                            expression.forceActiveFocus()
                         } else {
                             historyButton.forceActiveFocus()
                         }
@@ -54,11 +59,20 @@ MallowWindow {
                 }
             }
         }
-        onLoaded: item.open()
+        onLoaded: {
+            item.searchActive = searchOnOpen
+            item.returnToExpression = searchOnOpen
+            item.open()
+        }
     }
-    function openHistory() {
-        if (historyLoader.item) historyLoader.item.open()
-        else historyLoader.active = true
+    function openHistory(search) {
+        if (expression.inputMethodComposing) return
+        historyLoader.searchOnOpen = search
+        if (historyLoader.item) {
+            historyLoader.item.searchActive = search
+            historyLoader.item.returnToExpression = search
+            historyLoader.item.open()
+        } else historyLoader.active = true
     }
     // Feedback describes the previous result only.
     onAnswerChanged: copyStatus = ""
@@ -140,6 +154,7 @@ MallowWindow {
                 MallowLabel {
                     theme: root.theme
                     objectName: "copyFeedback"
+                    Accessible.role: Accessible.AlertMessage
                     visible: text.length > 0
                     text: root.copyStatus
                 }
@@ -150,7 +165,8 @@ MallowWindow {
                     text: qsTr("기록")
                     Accessible.name: qsTr("계산 기록 열기")
                     enabled: !expression.inputMethodComposing
-                    onClicked: root.openHistory()
+                    Accessible.description: qsTr("계산식 입력 중 Ctrl+H로 기록 검색을 열 수 있습니다.")
+                    onClicked: root.openHistory(false)
                 }
             }
             GridLayout {
@@ -189,6 +205,18 @@ MallowWindow {
                             }
                             Keys.onEscapePressed: clear()
                             Keys.onPressed: event => {
+                                if (!inputMethodComposing && event.modifiers === Qt.ControlModifier
+                                        && event.key === Qt.Key_H) {
+                                    event.accepted = true
+                                    if (!event.isAutoRepeat) root.openHistory(true)
+                                    return
+                                }
+                                if (!inputMethodComposing && event.modifiers === (Qt.ControlModifier | Qt.ShiftModifier)
+                                        && event.key === Qt.Key_C && root.answer.length > 0) {
+                                    event.accepted = true
+                                    if (!event.isAutoRepeat) root.copyAnswer()
+                                    return
+                                }
                                 if (!(event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))
                                         && root.continueFromAnswer(event.text))
                                     event.accepted = true
@@ -224,6 +252,7 @@ MallowWindow {
                                 theme: root.theme
                                 text: qsTr("복사")
                                 objectName: "copy"
+                                Accessible.description: qsTr("계산식 입력 중 Ctrl+Shift+C로 결과만 복사할 수 있습니다.")
                                 enabled: root.answer.length > 0
                                 Layout.fillWidth: true
                                 onClicked: root.copyAnswer()
@@ -260,12 +289,22 @@ MallowWindow {
                             theme: root.theme
                             text: modelData
                             primary: modelData === "="
+                            readonly property bool operatorKey: ["÷", "×", "−", "+", "="].includes(modelData)
+                            font.bold: operatorKey
+                            font.pixelSize: operatorKey ? Math.round(root.theme.body * 1.2) : root.theme.body
                             Layout.fillWidth: true
                             Layout.preferredWidth: 48
                             Layout.columnSpan: modelData === "=" ? 4 : 1
                             Accessible.name: modelData === "⌫" ? qsTr("한 글자 지우기")
                                              : modelData === "AC" ? qsTr("모두 지우기")
                                              : modelData === "%" ? qsTr("백분율, 100으로 나누기")
+                                             : modelData === "÷" ? qsTr("나누기")
+                                             : modelData === "×" ? qsTr("곱하기")
+                                             : modelData === "−" ? qsTr("빼기")
+                                             : modelData === "+" ? qsTr("더하기")
+                                             : modelData === "(" ? qsTr("여는 괄호")
+                                             : modelData === ")" ? qsTr("닫는 괄호")
+                                             : modelData === "." ? qsTr("소수점")
                                              : modelData === "=" ? qsTr("계산") : text
                             onClicked: root.key(modelData)
                         }
