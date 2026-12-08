@@ -1727,7 +1727,8 @@ class FilesHost(AppHost):
         self._thumbnail_job = job
         path, expected = job[1]
         self._thumbnail_future = self._thumbnail_pool.submit(
-            self._thumbnail_cache.load, path, expected, load_thumbnail)
+            self._thumbnail_cache.load, path, expected, load_thumbnail,
+            cancelled=self._thumbnail_window.pending_cancel.is_set)
         owner_ref = ref(self)
 
         def ready(_future):

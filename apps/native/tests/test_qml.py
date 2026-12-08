@@ -1238,7 +1238,10 @@ class QmlTests(unittest.TestCase):
                 self.assertEqual(host.thumbnailSource(paths[0]), source)
                 self.assertEqual(submit.call_count, 2)
 
+                retained_cancel = submit.call_args.kwargs['cancelled']
+                self.assertFalse(retained_cancel())
                 host.pauseThumbnailRequests()
+                self.assertFalse(retained_cancel())
                 worker.submit(futures[1].set_result, {'source': source}).result(timeout=5)
                 self.assertEqual(host.thumbnailSource(paths[1]), '')
                 deliver()
@@ -1247,7 +1250,10 @@ class QmlTests(unittest.TestCase):
 
                 host.setThumbnailRange(0, 3, True)
                 self.assertEqual(submit.call_count, 3)
+                retired_cancel = submit.call_args.kwargs['cancelled']
+                self.assertFalse(retired_cancel())
                 host.setThumbnailRange(3, 4, True)
+                self.assertTrue(retired_cancel())
                 self.assertEqual(submit.call_count, 3)
                 worker.submit(futures[2].set_result, {'source': source}).result(timeout=5)
                 deliver()
@@ -1256,8 +1262,11 @@ class QmlTests(unittest.TestCase):
                 self.assertEqual(host.thumbnailSource(paths[3]), '')
 
                 # A completed but still queued result cannot publish on close.
+                closing_cancel = submit.call_args.kwargs['cancelled']
+                self.assertFalse(closing_cancel())
                 worker.submit(futures[3].set_result, {'source': source}).result(timeout=5)
                 host.closeBrowser()
+                self.assertTrue(closing_cancel())
                 epoch = host.thumbnailEpoch
                 deliver()
                 self.assertEqual(host.thumbnailEpoch, epoch)

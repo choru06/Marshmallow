@@ -89,9 +89,9 @@ def load_preview_channel(source, mode):
     return prefix + base64.b64encode(png).decode('ascii')
 
 
-def load_thumbnail(path, expected):
+def load_thumbnail(path, expected, *, cancelled=None):
     """Use a separate small raster, never a full preview in each grid cell."""
-    result = load_preview(path, expected, max_edge=128)
+    result = load_preview(path, expected, max_edge=128, cancelled=cancelled)
     if result.get('kind') != 'image':
         raise ValueError('not a thumbnail')
     return result
