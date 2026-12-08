@@ -279,7 +279,7 @@ def read_brightness(device):
 
 
 # A captive portal still has no usable internet until the user signs in.
-WIFI_CONNECTIVITY = {"full": "full", "limited": "limited", "portal": "limited", "none": "none", "unknown": "unknown"}
+WIFI_CONNECTIVITY = {"full": "full", "limited": "limited", "portal": "portal", "none": "none", "unknown": "unknown"}
 
 
 def wifi(*, for_write=False):
