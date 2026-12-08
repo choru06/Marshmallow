@@ -3,18 +3,21 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
 import Quickshell
+import "SettingIntent.js" as Intent
 
 Group {
     id: card
     property bool requested: false
+    property bool ready: false
+    readonly property bool presentationActive: requested && visible && enabled
+        && Window.visibility !== Window.Hidden && Window.visibility !== Window.Minimized
     property int generation: 0
     property var snapshot: null
     property string chosen: ""
     property string message: ""
     readonly property bool busy: request.running
     readonly property var visibleZones: {
-        const needle = zoneSearch ? zoneSearch.text.trim().toLowerCase().replace(/\s+/g, "_") : "";
-        return snapshot ? snapshot.zones.filter(zone => zone.toLowerCase().includes(needle)) : [];
+        return snapshot ? Intent.matchingZones(snapshot.zones, zoneSearch ? zoneSearch.text : "") : [];
     }
 
     function validZone(value) {
@@ -29,13 +32,13 @@ Group {
             && value.zones.every(validZone) && new Set(value.zones).size === value.zones.length;
     }
     function start(kind, target) {
-        if (!requested || busy) return false;
+        if (!presentationActive || busy) return false;
         const args = ["python3", "-B", Quickshell.shellPath("bridge.py"), "time-settings"];
         if (kind !== "read") {
             if (!snapshot) return false;
             const current = kind === "zone" ? snapshot.zone : snapshot.ntp ? "on" : "off";
             if (kind === "zone") {
-                if (!visibleZones.includes(target) || target === current) return false;
+                if (zoneSearch.inputMethodComposing || !visibleZones.includes(target) || target === current) return false;
             } else if (kind !== "ntp" || !snapshot.canNtp || !["on","off"].includes(target) || target === current) {
                 return false;
             }
@@ -51,13 +54,15 @@ Group {
         message = qsTr("요청을 시작하지 못했습니다. 새로 고침하세요.");
         return false;
     }
-    onRequestedChanged: {
-        generation++;
+    Component.onCompleted: { ready = true; resetPresentation(); }
+    onPresentationActiveChanged: if (ready) resetPresentation()
+    function resetPresentation() {
+        generation = generation === 2147483647 ? 0 : generation + 1;
         snapshot = null;
         chosen = "";
         if (zoneSearch) zoneSearch.text = "";
         message = "";
-        if (requested && !busy) start("read", "");
+        if (presentationActive && !busy) start("read", "");
     }
     BridgeProcess {
         id: request
@@ -67,7 +72,7 @@ Group {
         property string kind: ""
         property string target: ""
         onFinished: result => {
-            if (!card.requested) return;
+            if (!card.presentationActive) return;
             if (generation !== card.generation) {
                 Qt.callLater(() => card.start("read", ""));
                 return;
@@ -86,6 +91,22 @@ Group {
         }
     }
 
+    // The release belongs to the action shown at the start of contact.
+    component ObservedButton: TouchButton {
+        property string intent: ""
+        property string heldIntent: ""
+        property bool invalidated: false
+        signal accepted()
+        onIntentChanged: if (heldIntent !== "" && heldIntent !== intent) invalidated = true
+        onPressed: { heldIntent = intent; invalidated = intent === ""; }
+        onCanceled: { heldIntent = ""; invalidated = false; }
+        onClicked: {
+            const valid = Intent.accepts(heldIntent,intent,invalidated);
+            heldIntent = "";
+            invalidated = false;
+            if (valid && enabled && visible) accepted();
+        }
+    }
     ColumnLayout {
         Layout.fillWidth: true
         Layout.margins: 12
@@ -102,8 +123,9 @@ Group {
             label: qsTr("시간대 검색")
             placeholderText: qsTr("도시 또는 지역 (예: Seoul)")
             maximumLength: 128
-            enabled: card.requested && !!card.snapshot && !card.busy
+            enabled: card.presentationActive && !!card.snapshot && !card.busy
             onTextChanged: card.chosen = ""
+            onInputMethodComposingChanged: if (inputMethodComposing) card.chosen = ""
         }
         ToolChoice {
             objectName: "systemTimeZoneChoice"
@@ -111,7 +133,7 @@ Group {
             label: qsTr("시간대 선택")
             model: [{id:"", label:qsTr("시간대 선택")}].concat(card.visibleZones.map(zone => ({id:zone, label:zone})))
             currentIndex: Math.max(0, model.findIndex(row => row.id === card.chosen))
-            enabled: card.requested && card.visibleZones.length > 0 && !card.busy
+            enabled: card.presentationActive && card.visibleZones.length > 0 && !card.busy && !zoneSearch.inputMethodComposing
             onActivated: card.chosen = currentValue
         }
         ToolLabel {
@@ -124,18 +146,19 @@ Group {
             theme: card.theme
             Layout.fillWidth: true
             visible: zoneSearch.text !== ""
-            enabled: card.requested && !card.busy
+            enabled: card.presentationActive && !card.busy
             text: qsTr("검색어 지우기")
             onClicked: zoneSearch.clear()
         }
-        TouchButton {
+        ObservedButton {
             objectName: "systemTimeApply"
             theme: card.theme
             Layout.fillWidth: true
             text: qsTr("시간대 적용")
-            enabled: card.requested && !card.busy && !!card.snapshot && card.chosen !== card.snapshot.zone
-                && card.visibleZones.includes(card.chosen)
-            onClicked: card.start("zone", card.chosen)
+            enabled: card.presentationActive && !card.busy && !!card.snapshot && card.chosen !== card.snapshot.zone
+                && card.visibleZones.includes(card.chosen) && !zoneSearch.inputMethodComposing
+            intent: Intent.intent(card.generation,"zone",card.chosen,card.snapshot ? card.snapshot.zone : "",enabled && visible)
+            onAccepted: card.start("zone", card.chosen)
         }
         ToolLabel {
             theme: card.theme
@@ -155,13 +178,15 @@ Group {
             text: !card.snapshot ? qsTr("시계 동기화: 확인되지 않음")
                 : card.snapshot.synchronized ? qsTr("시계 동기화: 완료") : qsTr("시계 동기화: 안 됨")
         }
-        TouchButton {
+        ObservedButton {
             objectName: "systemTimeNtp"
             theme: card.theme
             Layout.fillWidth: true
             text: card.snapshot && card.snapshot.ntp ? qsTr("자동 동기화 끄기") : qsTr("자동 동기화 켜기")
-            enabled: card.requested && !card.busy && !!card.snapshot && card.snapshot.canNtp
-            onClicked: card.start("ntp", card.snapshot.ntp ? "off" : "on")
+            enabled: card.presentationActive && !card.busy && !!card.snapshot && card.snapshot.canNtp
+            intent: Intent.intent(card.generation,"ntp",card.snapshot && card.snapshot.ntp ? "off" : "on",
+                card.snapshot && card.snapshot.ntp ? "on" : "off",enabled && visible)
+            onAccepted: card.start("ntp", card.snapshot.ntp ? "off" : "on")
         }
         ToolLabel {
             theme: card.theme
@@ -172,7 +197,7 @@ Group {
             theme: card.theme
             Layout.fillWidth: true
             text: qsTr("새로 고침")
-            enabled: card.requested && !card.busy
+            enabled: card.presentationActive && !card.busy
             onClicked: card.start("read", "")
         }
         ToolLabel {
