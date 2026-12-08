@@ -109,8 +109,14 @@ pub fn place_new_window(
     ));
 
     let mut candidate = centred;
-    // Bounded so a crowded desktop cannot loop forever.
-    for _ in 0..64 {
+    // Bounded, and stop immediately on a repeated origin: the deterministic
+    // wrap would revisit the same suffix, not discover another position.
+    let mut checked = [centred; 64];
+    for probe in 0..checked.len() {
+        if checked[..probe].contains(&candidate) {
+            break;
+        }
+        checked[probe] = candidate;
         if !occupied.contains(&candidate) {
             return candidate;
         }
@@ -1172,6 +1178,20 @@ mod tests {
                 let next = place_new_window(area, size, &occupied);
                 assert!(occupied.contains(&next));
             }
+        }
+    }
+
+    #[test]
+    fn cascade_still_finds_unused_origins_after_sixty_four_distinct_placements() {
+        let area = rect(-400, 40, 800, 600);
+        let size = Size::from((300, 200));
+        let mut occupied = Vec::new();
+        for _ in 0..160 {
+            let next = place_new_window(area, size, &occupied);
+            assert!(!occupied.contains(&next), "reused origin {next:?}");
+            assert!(next.x >= area.loc.x && next.x + size.w <= area.loc.x + area.size.w);
+            assert!(next.y >= area.loc.y && next.y + size.h <= area.loc.y + area.size.h);
+            occupied.push(next);
         }
     }
 
