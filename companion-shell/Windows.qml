@@ -1107,33 +1107,34 @@ Item {
             Layout.fillWidth: true
             visible: !!page.workspacePreset && page.workspacePreset.supported
             spacing: 4
-            property int editSlot: -1
-            property var editPreset: null
-            readonly property bool editingName: page.visible && visible && !!page.workspacePreset && !!editPreset
+            property var editTarget: null
+            readonly property bool editingName: page.visible && visible && !!page.workspacePreset && !!editTarget
                 && page.workspacePreset.canRename === true
-                && page.workspacePreset.selectedSlot === editSlot
-                && page.workspacePreset.preset === editPreset
-            onEditingNameChanged: if (!editingName) {
-                editSlot = -1;
-                editPreset = null;
+                && page.workspacePreset.selectedSlot === editTarget.slot
+                && page.workspacePreset.preset === editTarget.preset
+            onEditingNameChanged: if (!editingName && editTarget) {
+                const expired = editTarget;
+                expired.invalidated = true;
+                Qt.callLater(() => {
+                    if (editTarget === expired) editTarget = null;
+                });
             }
             function beginNameEdit() {
                 if (!page.workspacePreset || page.workspacePreset.canRename !== true) return;
                 presetNameField.text = page.workspacePreset.presetName;
-                editSlot = page.workspacePreset.selectedSlot;
-                editPreset = page.workspacePreset.preset;
+                editTarget = {slot:page.workspacePreset.selectedSlot, preset:page.workspacePreset.preset};
                 presetNameField.forceActiveFocus(Qt.TabFocusReason);
                 presetNameField.selectAll();
             }
             function cancelNameEdit() {
                 if (presetNameField.inputMethodComposing) Qt.inputMethod.reset();
-                editSlot = -1;
-                editPreset = null;
+                editTarget = null;
                 presetChoice.forceActiveFocus(Qt.OtherFocusReason);
             }
             function commitNameEdit() {
-                if (!editingName || presetNameField.inputMethodComposing) return;
-                if (page.workspacePreset.rename(editSlot, editPreset, presetNameField.text))
+                const target = editTarget;
+                if (!editingName || target.invalidated || presetNameField.inputMethodComposing) return;
+                if (page.workspacePreset.rename(target.slot, target.preset, presetNameField.text))
                     cancelNameEdit();
             }
             ToolChoice {
