@@ -37,6 +37,7 @@ use crate::{
 };
 
 pub(crate) mod snap_assist;
+mod snap_groups;
 
 /// Compositor-side bookkeeping attached to each window's user data.
 #[derive(Debug, Default)]
@@ -256,6 +257,7 @@ impl State {
 
     /// The client removed its buffer; it may map again later.
     pub fn unmap_window(&mut self, window: &Window) {
+        self.snap_groups.detach(window);
         self.clear_snap_assist_for(window);
         crate::grabs::clear_resize_tracking(window);
         self.clear_drag_snap_for(window);
@@ -280,6 +282,7 @@ impl State {
     }
 
     pub fn remove_window(&mut self, window: &Window) {
+        self.snap_groups.detach(window);
         self.clear_snap_assist_for(window);
         crate::grabs::clear_resize_tracking(window);
         self.clear_drag_snap_for(window);
@@ -428,6 +431,7 @@ impl State {
         if !self.stack.move_visible_to_workspace(&window, workspace) {
             return;
         }
+        self.snap_groups.detach(&window);
         // The resolver and move policy both guarantee a different valid
         // workspace. No external event can interleave these stack mutations.
         self.stack.switch_workspace(workspace);
@@ -455,6 +459,7 @@ impl State {
         if !moved {
             return false;
         }
+        self.snap_groups.detach(window);
         self.clear_drag_snap_for(window);
         if was_visible {
             self.hide_workspace_window(window);
@@ -565,25 +570,17 @@ impl State {
             AppWindowAction::SwitchOther => self.activate_window(&targets[0]),
             AppWindowAction::MinimizePeers => {
                 for window in &targets {
-                    self.clear_drag_snap_for(window);
-                    if self.stack.minimize(window) {
-                        self.hide_workspace_window(window);
-                    }
+                    self.minimize_individual_window(window);
                 }
                 self.needs_redraw = true;
                 self.update_focus();
             }
             AppWindowAction::RestoreRecent => self.restore(&targets[0]),
             AppWindowAction::RestoreAll => {
-                let usable = self.usable_area();
                 // Restore least recent first, and keep the original active
                 // window on top. No intermediate keyboard focus changes.
-                for window in targets.into_iter().rev() {
-                    if self.stack.restore(&window) {
-                        let location = with_extra(&window, |extra| extra.minimized_at.take())
-                            .unwrap_or_else(|| place_new_window(usable, window.geometry().size, &[]));
-                        self.space.map_element(window, location, false);
-                    }
+                for window in targets.iter().rev() {
+                    self.restore_stacked_window(window);
                 }
                 self.stack.raise(&anchor);
                 self.refit_windows();
@@ -882,7 +879,9 @@ impl State {
         for (window, side) in plan {
             // apply_snap normally toggles an identical snap off; an explicit
             // batch layout is idempotent and retains original geometry.
-            if with_extra(&window, |extra| extra.placement.side()) != Some(side) {
+            if with_extra(&window, |extra| extra.placement.side()) == Some(side) {
+                self.snap_groups.detach(&window);
+            } else {
                 self.apply_snap(&window, side, None);
             }
             with_extra(&window, |extra| extra.batch_arranged = true);
@@ -979,22 +978,31 @@ impl State {
         }
     }
 
-    fn apply_snap(&mut self, window: &Window, side: SnapSide, original: Option<Rectangle<i32, Logical>>) {
+    /// Return true when the requested snap was installed.
+    fn apply_snap(
+        &mut self,
+        window: &Window,
+        side: SnapSide,
+        original: Option<Rectangle<i32, Logical>>,
+    ) -> bool {
         if self.lock.is_locked() || !self.stack.is_visible(window)
             || has_state(window, xdg_toplevel::State::Fullscreen)
         {
-            return;
+            return false;
         }
         let previous = with_extra(window, |extra| extra.placement.side());
         if previous == Some(side) {
             self.unsnap_window(window);
             self.sync_space();
-            return;
+            return false;
         }
         let Some(rect) = snap_rect(self.usable_area(), side, window_size_limits(window)) else {
-            return;
+            return false;
         };
-        let Some(toplevel) = window.toplevel() else { return; };
+        let Some(toplevel) = window.toplevel() else {
+            return false;
+        };
+        self.snap_groups.detach(window);
         let current = original.or_else(|| self.window_geometry_for_restore(window));
         with_extra(window, |extra| {
             extra.placement.enter(current, Some(side));
@@ -1011,6 +1019,7 @@ impl State {
         self.move_or_remember(window, rect.loc);
         toplevel.send_pending_configure();
         self.sync_space();
+        true
     }
 
     fn reachable_restore_rect(&self, window: &Window, rect: Rectangle<i32, Logical>) -> Rectangle<i32, Logical> {
@@ -1024,6 +1033,7 @@ impl State {
     pub fn unsnap_window(&mut self, window: &Window) -> Option<Rectangle<i32, Logical>> {
         if !self.is_snapped(window) { return None; }
         let toplevel = window.toplevel()?;
+        self.snap_groups.detach(window);
         let restore = with_extra(window, |extra| {
             extra.batch_arranged = false;
             extra.placement.restore()
@@ -1060,6 +1070,7 @@ impl State {
         }
         crate::grabs::clear_resize_tracking(window);
         if maximized {
+            self.snap_groups.detach(window);
             self.clear_drag_snap_for(window);
             let usable = self.usable_area();
             let current = self.window_geometry_for_restore(window);
@@ -1098,6 +1109,7 @@ impl State {
         }
         crate::grabs::clear_resize_tracking(window);
         if fullscreen {
+            self.snap_groups.detach(window);
             self.clear_drag_snap_for(window);
             let output = self.output_geometry();
             let current = self.window_geometry_for_restore(window);
@@ -1210,30 +1222,46 @@ impl State {
         self.refresh_workspace_pointer();
     }
 
-    pub fn minimize(&mut self, window: &Window) {
+    fn minimize_individual_window(&mut self, window: &Window) -> bool {
+        self.snap_groups.forget_hidden(window);
         self.clear_drag_snap_for(window);
         if !self.stack.minimize(window) {
-            return;
+            return false;
         }
         self.hide_workspace_window(window);
-        self.needs_redraw = true;
-        self.update_focus();
+        true
     }
 
-    pub fn restore(&mut self, window: &Window) {
-        if !self.stack.restore(window) {
-            return;
+    pub fn minimize(&mut self, window: &Window) {
+        if self.minimize_individual_window(window) {
+            self.needs_redraw = true;
+            self.update_focus();
         }
+    }
+
+    /// Restore stack state, mapping it immediately only on the active workspace.
+    /// Batch callers finish layout and focus after all windows have been mapped.
+    fn restore_stacked_window(&mut self, window: &Window) -> bool {
+        if !self.stack.restore(window) {
+            return false;
+        }
+        self.snap_groups.forget_hidden(window);
         if !self.stack.is_visible(window) {
-            return;
+            return false;
         }
         let usable = self.usable_area();
         let location = with_extra(window, |extra| extra.minimized_at.take())
             .unwrap_or_else(|| place_new_window(usable, window.geometry().size, &[]));
         self.space.map_element(window.clone(), location, false);
-        self.requested_layer = None;
-        self.refit_windows();
-        self.update_focus();
+        true
+    }
+
+    pub fn restore(&mut self, window: &Window) {
+        if self.restore_stacked_window(window) {
+            self.requested_layer = None;
+            self.refit_windows();
+            self.update_focus();
+        }
     }
 
     pub fn focused_window(&self) -> Option<Window> {
