@@ -65,6 +65,32 @@ class CompatCenterTests(unittest.TestCase):
             self.store.remove(app["id"])
             self.assertFalse((self.store.root / ".experience" / (app["id"] + ".json")).exists())
 
+    def test_profile_approval_binds_arguments_cwd_and_registry(self):
+        target = self.file("app.jar")
+        work = self.root / "work"
+        work.mkdir()
+        profile = {"args": ["--flag", "space value", ""], "cwd": str(work), "venv": None}
+        app = add_app(self.store, "App", "java", str(target), "", profile=profile)
+        plan = prepare_app(self.store, app["id"])
+        payload = catalog_payload(app["id"], plan)
+        with patch("apps.native.compat_center.execute", return_value=0) as run, patch(
+                "os.geteuid", return_value=1000):
+            self.assertEqual(run_catalog_approved(payload, self.store), 0)
+            run.assert_called_once_with(plan)
+            run.reset_mock()
+            for key, value in (("arguments", ["--other"]), ("cwd", str(self.root)), ("python_venv", str(self.root))):
+                tampered = json.loads(payload)
+                tampered["plan"][key] = value
+                with self.assertRaises(ValueError):
+                    run_catalog_approved(json.dumps(tampered), self.store)
+            changed = dict(profile, args=["new"])
+            review = self.store.preview_repair(app["id"], "java", str(target), profile=changed)
+            self.store.apply_repair(app["id"], "java", str(target), profile=changed, digest=review["digest"])
+            with self.assertRaises(ValueError):
+                run_catalog_approved(payload, self.store)
+            run.assert_not_called()
+            self.assertFalse(History(self.store).view(app["id"])["runs"][0]["current_plan"])
+
     def test_tampered_argv_and_removed_record_rejected(self):
         target = self.file("app.jar")
         app = add_app(self.store, "App", "java", str(target), "")

@@ -164,6 +164,26 @@ class FilesCompatTests(unittest.TestCase):
                 run_approved(payload, lookup=lookup)
             run.assert_not_called()
 
+    def test_file_approval_rejects_injected_launch_profile(self):
+        import json
+        engine = self.file("engine")
+        engine.chmod(0o700)
+        target = self.file("tool.py")
+        expected = file_identity(target.lstat())
+        lookup = lambda _: str(engine)
+        plan = prepare_compat(str(target), expected, "python", lookup=lookup)
+        payload = approval_payload(str(target), expected, plan)
+        with patch("apps.native.files_compat.execute", return_value=0) as run:
+            self.assertEqual(run_approved(payload, lookup=lookup), 0)
+            run.assert_called_once_with(plan)
+            run.reset_mock()
+            for key, value in (("arguments", ["--unexpected"]), ("cwd", str(self.root)), ("python_venv", str(self.root))):
+                changed = json.loads(payload)
+                changed["plan"][key] = value
+                with self.assertRaises(ValueError):
+                    run_approved(json.dumps(changed), lookup=lookup)
+            run.assert_not_called()
+
     def test_sysroot_approval_rebuilds_exact_loader_and_root(self):
         import json
         from apps.compat.tests.test_elf_launch import elf

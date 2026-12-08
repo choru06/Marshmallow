@@ -22,7 +22,7 @@ MallowConfirmDialog {
         host.cancelRepair()
     }
     onInfoChanged: {
-        if (info.id && info.id !== loadedId && engineBox && targetField && prefixField && sysrootField) {
+        if (info.id && info.id !== loadedId && engineBox && targetField && prefixField && sysrootField && profileFields) {
             loadedId = info.id
             engineBox.currentIndex = host.engines.findIndex(row => row.id === info.current.engine)
             targetField.text = info.current.target || ""
@@ -131,6 +131,7 @@ MallowConfirmDialog {
             }
             CompatLaunchProfileFields {
                 id: profileFields
+                objectPrefix: "compatRepairProfile"
                 theme: dialog.theme
                 Layout.fillWidth: true
                 supported: !!dialog.selected && dialog.selected.supports_profile

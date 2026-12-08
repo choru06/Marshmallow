@@ -376,6 +376,7 @@ MallowWindow {
                 }
                 CompatLaunchProfileFields {
                     id: profileFields
+                    objectPrefix: "compatAddProfile"
                     theme: root.theme
                     Layout.fillWidth: true
                     supported: !!addDialog.engine && addDialog.engine.supports_profile

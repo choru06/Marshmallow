@@ -8,6 +8,7 @@ ColumnLayout {
     required property var theme
     property bool supported: false
     property bool python: false
+    property string objectPrefix: "compatProfile"
     readonly property var parsedArgs: {
         try {
             const value = JSON.parse(argsField.text)
@@ -44,7 +45,7 @@ ColumnLayout {
     }
     MallowField {
         id: argsField
-        objectName: "compatProfileArguments"
+        objectName: fields.objectPrefix + "Arguments"
         theme: fields.theme
         Layout.fillWidth: true
         maximumLength: 32768
@@ -61,7 +62,7 @@ ColumnLayout {
     }
     MallowField {
         id: cwdField
-        objectName: "compatProfileCwd"
+        objectName: fields.objectPrefix + "Cwd"
         theme: fields.theme
         Layout.fillWidth: true
         maximumLength: 4096
@@ -70,7 +71,7 @@ ColumnLayout {
     }
     MallowField {
         id: venvField
-        objectName: "compatProfileVenv"
+        objectName: fields.objectPrefix + "Venv"
         theme: fields.theme
         Layout.fillWidth: true
         visible: fields.python
