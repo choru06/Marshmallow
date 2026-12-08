@@ -42,7 +42,8 @@ MallowCard {
                 delegate: Rectangle {
                     required property int index
                     readonly property int sampleIndex: graph.samples.length - graph.sampleCount + index
-                    readonly property var value: graph.samples[sampleIndex][graph.metric]
+                    readonly property var value: sampleIndex >= 0 && sampleIndex < graph.samples.length
+                        ? graph.samples[sampleIndex][graph.metric] : null
                     readonly property bool known: typeof value === "number" && isFinite(value)
                     visible: known
                     width: Math.max(1, plot.width / 60 - 1)
