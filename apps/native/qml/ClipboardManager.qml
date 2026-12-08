@@ -45,6 +45,9 @@ MallowWindow {
             root.rows = []
             transformDialog.close()
             search.clear()
+            root.kind = "all"
+            root.pinned = false
+            root.literal = false
             debounce.stop()
         }
     }
