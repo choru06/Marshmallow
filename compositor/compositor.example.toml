@@ -20,6 +20,9 @@ autostart = [
 # A binding below with the same keys
 # replaces the default one.
 default_bindings = true
+# Hold Shift alone during a drag to preview and select a custom zone.
+# drag_snap_zones = true
+
 # Disable edge-drop snapping independently of keyboard shortcuts.
 drag_snap = true
 # Opt in only in a trusted local Wayland session; all connected clients can request moves.
@@ -48,3 +51,26 @@ action = "quit"
 # [[binding]]
 # keys = "Ctrl+Alt+End"
 # action = "place-floating-bottom-right"
+
+# Optional exact xdg_toplevel app ID -> initial numbered workspace rules.
+# Matching apps open on the target workspace without switching to it.
+# Quote dotted IDs to keep them as a single TOML key. Empty table disables rules.
+# [app_workspaces]
+# "blender" = 3
+# "org.example.Editor" = 2
+
+# Optional custom snap zones: [left, top, right, bottom] in 0..10000.
+# Values are relative to the area remaining after dock/panel reservations.
+# [snap_zones]
+# main = [0, 0, 7000, 10000]
+# tools = [7000, 0, 10000, 5000]
+# reference = [7000, 5000, 10000, 10000]
+# [[binding]]
+# keys = "Super+Alt+1"
+# action = "snap-zone-main"
+# [[binding]]
+# keys = "Super+Alt+2"
+# action = "snap-zone-tools"
+# [[binding]]
+# keys = "Super+Alt+3"
+# action = "snap-zone-reference"

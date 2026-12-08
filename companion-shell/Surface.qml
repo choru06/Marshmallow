@@ -130,6 +130,12 @@ FocusScope {
         : Math.round(Math.max(72, Math.min(120, motion.travel * 1.6)))
     readonly property bool pullTracking: stateModel.pullActive === true && stateModel.pullPage === shown
     readonly property real transitionFade: sheetTransition.fadeAmount
+    // Background dimming is a measure of how much the sheet occupies the
+    // screen, not a separate animation. Clamp spring overshoot to avoid a
+    // dark flash at settlement; a reversed pull keeps its current lighting.
+    readonly property real backdropProgress: Math.max(0, Math.min(1, sheetTransition.reveal))
+    readonly property real backdropOpacity: backdropProgress
+        * (chipMorph ? 1 : 1 - 0.45 * Math.min(1, Math.abs(dragY) / 160))
     function anchoredScale(recipe) {
         if (!(recipe < 1)) return recipe;
         return leading ? 0.96 : quick ? 0.97 : recipe;
@@ -512,10 +518,11 @@ FocusScope {
         theme: view.theme
         surfaceRole: "panel"
         preserveContentColor: !view.full
+        objectName: "sheetBackdropPaint"
         anchors.fill: parent
         color: view.full ? view.theme.surfaceColor(false, "panel")
                          : Qt.rgba(view.theme.ink.r, view.theme.ink.g, view.theme.ink.b, 0.24)
-        opacity: view.chipMorph ? view.chipProgress : view.full ? view.sharedContentOpacity : 1 - 0.45 * Math.min(1, Math.abs(view.dragY) / 160)
+        opacity: view.full ? view.sharedContentOpacity : view.backdropOpacity
         transform: Translate { y: view.full ? view.motionOffset + view.dragY : 0 }
         radius: view.theme.roundedEdges ? view.theme.edgeRadius : 0
         antialiasing: radius > 0
@@ -807,6 +814,28 @@ FocusScope {
                     ? view.dismissGesture.visualVelocity*view.verticalResponse.gain
                     : verticalRebound.running ? verticalRebound.velocities[0] || 0 : 0) : 0
             }
+        }
+        // Brief reflected light at the moving edge. Use the existing bounded
+        // reveal; no new animation, raster, input region or layout geometry.
+        Rectangle {
+            objectName: "sheetArrivalRim"
+            anchors.fill: parent
+            anchors.margins: 1
+            radius: Math.max(0, panel.radius - 1)
+            color: "transparent"
+            border.width: 1
+            border.color: view.theme.isDark ? view.theme.ink : view.theme.paper
+            antialiasing: true
+            enabled: false
+            Accessible.ignored: true
+            readonly property real progress: Math.max(0, Math.min(1, view.backdropProgress))
+            readonly property real gloss: typeof view.theme.glossStrength === "number"
+                ? Math.max(0, Math.min(100, view.theme.glossStrength)) / 100 : 0.6
+            opacity: 0.48 * gloss * 4 * progress * (1 - progress) * panel.color.a
+            visible: motion.spatial && !view.full && panel.width >= 4 && panel.height >= 4
+                && view.theme.highContrast !== true
+                && (view.theme.effectiveGraphicsQuality || view.theme.graphicsQuality) !== "simple"
+                && opacity > 0.005
         }
         MouseArea { anchors.fill: parent }
         Item {

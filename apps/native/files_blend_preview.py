@@ -1,0 +1,73 @@
+"""Bounded extraction of a saved Blender thumbnail, not a scene parser."""
+import struct
+import zlib
+
+MAX_PREFIX = 16 * 1024 * 1024
+MAX_EDGE = 1024
+MAX_BLOCKS = 256
+
+
+def _png_chunk(code, data):
+    return (struct.pack('>I', len(data)) + code + data
+            + struct.pack('>I', zlib.crc32(code + data) & 0xffffffff))
+
+
+def parse_header(read):
+    """Read the supported 12/17-byte BLEND header via an exact bounded reader."""
+    header = read(0, 12)
+    if header[:7] != b'BLENDER':
+        raise ValueError('compressed or unsupported blend file')
+    if header[7:12] == b'17-01':
+        tail = read(12, 5)
+        if tail[:1] != b'v' or not tail[1:].isdigit():
+            raise ValueError('unsupported blend header')
+        version = int(tail[1:])
+        offset, block_size, length_offset, length_type, endian = 17, 32, 16, 'q', '<'
+    elif header[7:8] in (b'_', b'-') and header[8:9] in (b'v', b'V') and header[9:].isdigit():
+        version = int(header[9:])
+        endian = '<' if header[8:9] == b'v' else '>'
+        offset, block_size, length_offset, length_type = 12, (20 if header[7:8] == b'_' else 24), 4, 'i'
+    else:
+        raise ValueError('unsupported blend header')
+    return version, offset, block_size, length_offset, length_type, endian
+
+
+def extract_thumbnail(read_at, size):
+    """read_at(offset, count) reads from a pinned regular file."""
+    def read(offset, count):
+        if offset < 0 or count < 0 or offset + count > min(size, MAX_PREFIX):
+            raise ValueError('thumbnail outside preview limit')
+        data = read_at(offset, count)
+        if len(data) != count:
+            raise ValueError('truncated blend file')
+        return data
+
+    version, offset, block_size, length_offset, length_type, endian = parse_header(read)
+    for _ in range(MAX_BLOCKS):
+        block = read(offset, block_size)
+        code = block[:4]
+        length = struct.unpack_from(endian + length_type, block, length_offset)[0]
+        offset += block_size
+        if length < 0 or offset + length > min(size, MAX_PREFIX):
+            raise ValueError('invalid blend block length')
+        if code == b'REND':
+            offset += length
+            continue
+        if code != b'TEST' or length < 8:
+            raise ValueError('no saved thumbnail')
+        width, height = struct.unpack(endian + 'ii', read(offset, 8))
+        if not (1 <= width <= MAX_EDGE and 1 <= height <= MAX_EDGE):
+            raise ValueError('thumbnail dimensions')
+        if length != 8 + width * height * 4:
+            raise ValueError('invalid thumbnail length')
+        rgba = read(offset + 8, width * height * 4)
+        stride = width * 4
+        # Blender stores RGBA rows bottom first; PNG stores top first.
+        rows = b''.join(b'\0' + rgba[y:y + stride] for y in range(len(rgba) - stride, -1, -stride))
+        png = (b'\x89PNG\r\n\x1a\n'
+               + _png_chunk(b'IHDR', struct.pack('>IIBBBBB', width, height, 8, 6, 0, 0, 0))
+               + _png_chunk(b'IDAT', zlib.compress(rows, 3)) + _png_chunk(b'IEND', b''))
+        return {'kind': 'image', 'format': 'png', 'data': png,
+                'blendVersion': f'{version // 100}.{version % 100}',
+                'width': width, 'height': height}
+    raise ValueError('too many blend blocks')

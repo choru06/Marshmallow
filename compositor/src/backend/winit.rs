@@ -8,6 +8,7 @@ use smithay::{
     backend::{
         allocator::dmabuf::Dmabuf,
         egl::EGLDevice,
+        input::{InputEvent, KeyState, KeyboardKeyEvent},
         renderer::{
             damage::OutputDamageTracker, element::RenderElementStates, gles::GlesRenderer, ImportDma,
             ImportMemWl,
@@ -15,7 +16,7 @@ use smithay::{
         winit::{self, WinitEvent, WinitEventLoop, WinitGraphicsBackend},
     },
     delegate_dmabuf,
-    input::pointer::CursorImageStatus,
+    input::{keyboard::Keycode, pointer::CursorImageStatus},
     output::{Mode, Output, PhysicalProperties, Scale, Subpixel},
     reexports::{
         calloop::LoopHandle,
@@ -31,6 +32,18 @@ use crate::{render, state::State};
 
 /// Refresh rate reported for the nested output (the host paces real frames).
 const REFRESH_MILLIHERTZ: i32 = 60_000;
+
+fn track_host_key(pressed: &mut Vec<Keycode>, key: Keycode, state: KeyState) -> bool {
+    let previous = pressed.iter().position(|&value| value == key);
+    match (state, previous) {
+        (KeyState::Pressed, None) => pressed.push(key),
+        (KeyState::Released, Some(index)) => {
+            pressed.remove(index);
+        }
+        _ => return false,
+    }
+    true
+}
 
 fn drawable_size(size: Size<i32, Physical>, scale: f64) -> bool {
     drawable_dimensions(size.w, size.h, scale)
@@ -169,8 +182,9 @@ pub fn register(state: &mut State, event_loop: WinitEventLoop, handle: &LoopHand
     };
     state.dmabuf_global = Some(global);
 
+    let mut host_pressed_keys = Vec::new();
     handle
-        .insert_source(event_loop, |event, _, state| match event {
+        .insert_source(event_loop, move |event, _, state| match event {
             WinitEvent::Resized { size, scale_factor } => {
                 let Backend::Winit(backend) = &mut state.backend else {
                     return;
@@ -195,7 +209,14 @@ pub fn register(state: &mut State, event_loop: WinitEventLoop, handle: &LoopHand
                 state.output.set_preferred(mode);
                 state.output_layout_changed();
             }
-            WinitEvent::Input(event) => state.process_input_event(event),
+            WinitEvent::Input(event) => {
+                if let InputEvent::Keyboard { event: key } = &event {
+                    if !track_host_key(&mut host_pressed_keys, key.key_code(), key.state()) {
+                        return;
+                    }
+                }
+                state.process_input_event(event);
+            }
             WinitEvent::Redraw => {
                 if matches!(&state.backend, Backend::Winit(backend) if backend.drawable) {
                     state.render_frame();
@@ -205,7 +226,15 @@ pub fn register(state: &mut State, event_loop: WinitEventLoop, handle: &LoopHand
                 info!("nested window closed");
                 state.loop_signal.stop();
             }
-            WinitEvent::Focus(_) => {}
+            WinitEvent::Focus(false) => {
+                // Smithay filters winit's synthetic key events on host focus
+                // changes. Release the host keys through our shortcut filter.
+                let time = std::time::Duration::from(state.clock.now()).as_millis() as u32;
+                for key in host_pressed_keys.drain(..) {
+                    state.on_key(key, KeyState::Released, time);
+                }
+            }
+            WinitEvent::Focus(true) => {}
         })
         .map_err(|err| err.to_string())?;
     Ok(())
@@ -232,7 +261,25 @@ delegate_dmabuf!(State);
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{drawable_dimensions, drawable_size, track_host_key, KeyState, Keycode};
+
+    #[test]
+    fn nested_keyboard_recovers_after_losing_focus_with_keys_held() {
+        let shift = Keycode::new(50);
+        let letter = Keycode::new(38);
+        let mut pressed = Vec::new();
+
+        assert!(track_host_key(&mut pressed, shift, KeyState::Pressed));
+        assert!(track_host_key(&mut pressed, letter, KeyState::Pressed));
+        assert!(!track_host_key(&mut pressed, letter, KeyState::Pressed));
+        assert!(pressed.drain(..).eq([shift, letter]));
+
+        assert!(!track_host_key(&mut pressed, shift, KeyState::Released));
+        assert!(!track_host_key(&mut pressed, letter, KeyState::Released));
+        assert!(track_host_key(&mut pressed, letter, KeyState::Pressed));
+        assert!(track_host_key(&mut pressed, letter, KeyState::Released));
+        assert!(pressed.is_empty());
+    }
 
     #[test]
     fn drawable_output_requires_positive_dimensions_and_finite_scale() {

@@ -29,6 +29,26 @@ class RecentFilesTests(unittest.TestCase):
     def write(self, *rows):
         self.db.write_text('<xbel xmlns:b="http://www.freedesktop.org/standards/desktop-bookmarks">' + ''.join(rows) + '</xbel>')
 
+    def test_exact_name_skips_stem_and_noninitial_search_skips_recovery(self):
+        from unittest.mock import patch
+        class Exact:
+            name = 'Ｃａｆｅ\u0301.blend'
+
+            @property
+            def stem(self):
+                raise AssertionError('exact name does not need a stem')
+
+        terms = recent.search_terms('CAFÉ.blend')
+        self.assertEqual(recent.search_rank(Exact(), terms, ' '.join(terms)), 0)
+        a = self.file('블렌더.blend')
+        b = self.file('other.txt')
+        self.write(self.bookmark(a.as_uri()), self.bookmark(b.as_uri()))
+        with patch.object(recent, 'initial_rank', wraps=recent.initial_rank) as fallback:
+            self.assertEqual(recent.search_recent(self.db, 'missing'), [])
+            self.assertEqual(fallback.call_count, 0)
+            self.assertEqual([row['name'] for row in recent.search_recent(self.db, 'ㅂㄹㄷ')], [a.name])
+            self.assertGreater(fallback.call_count, 0)
+
     def test_order_dedup_and_original_unicode(self):
         a = self.file('한글 #.blend')
         b = self.file('b.txt')

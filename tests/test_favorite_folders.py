@@ -17,6 +17,21 @@ class FavoriteFolderTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
 
+    def test_unmatched_scan_skips_sort_keys_and_unrequested_extension(self):
+        from unittest.mock import patch
+        import recent_files
+        for name in ('a.blend', 'b.txt', '한글.ＰＮＧ'):
+            (self.root / name).write_text('data')
+        with patch.object(recent_files, 'search_rank', return_value=None) as rank, \
+                patch.object(favorites.unicodedata, 'normalize', wraps=favorites.unicodedata.normalize) as normalize:
+            rows, limited, skipped = favorites.scan_folder(str(self.root), ['missing'], None, 10)
+        self.assertEqual((rows, limited, skipped), ([], False, 0))
+        self.assertEqual(rank.call_count, 3)
+        self.assertTrue(all(call.kwargs == {'allow_initials': False} for call in rank.call_args_list))
+        normalize.assert_not_called()
+        self.assertEqual(self.search('ext:png')['rows'], [
+            {'path': str(self.root / '한글.ＰＮＧ'), 'kind': 'file'}])
+
     def test_valid_folder_and_uri_preserve_literal_special_characters(self):
         folder = self.root / '작업 #?% 😀 '
         folder.mkdir()
@@ -171,6 +186,32 @@ class FavoriteFolderTests(unittest.TestCase):
         self.assertEqual(len(value['rows']), 40)
         self.assertEqual(value['rows'][0]['path'], str(exact))
         self.assertTrue(value['limited'])
+
+
+    def test_copy_result_checks_current_scope_without_reading(self):
+        import os
+        with tempfile.TemporaryDirectory() as base:
+            root = Path(base) / 'Assets'
+            root.mkdir()
+            target = root / '모델 #%.blend'
+            target.write_bytes(b'original')
+            self.assertEqual(favorites.copy_result(str(root), str(target), 'file'), {'path': str(target), 'kind': 'file'})
+            self.assertEqual(target.read_bytes(), b'original')
+            folder = root / 'Models'
+            folder.mkdir()
+            self.assertEqual(favorites.copy_result(str(root), str(folder), 'folder'), {'path': str(folder), 'kind': 'folder'})
+            outside = Path(base) / 'outside.txt'
+            outside.touch()
+            alias = root / 'alias.txt'
+            alias.symlink_to(outside)
+            hidden = root / '.hidden.txt'
+            hidden.touch()
+            fifo = root / 'fifo.txt'
+            os.mkfifo(fifo)
+            target.unlink()
+            for path, kind in ((outside, 'file'), (alias, 'file'), (hidden, 'file'), (fifo, 'file'), (target, 'file'), (folder, 'file'), (root, 'folder')):
+                with self.subTest(path=path, kind=kind), self.assertRaises(favorites.FolderError):
+                    favorites.copy_result(str(root), str(path), kind)
 
 
 if __name__ == '__main__':

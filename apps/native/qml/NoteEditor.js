@@ -51,7 +51,10 @@ function formatEdit(source, start, end, command) {
     if (!validOffset(start) || !validOffset(end) || start > end) return null;
     function result(a, b, text, selectionStart, selectionEnd) {
         if (text === source.slice(a, b)) return null;
-        if (characterCount(source.slice(0, a) + text + source.slice(b)) > 65536) return null;
+        // UTF-16 length is an upper bound on code points. Most edits fit
+        // without allocating or scanning a second copy of the document.
+        if (source.length - (b - a) + text.length > 65536
+                && characterCount(source.slice(0, a) + text + source.slice(b)) > 65536) return null;
         return {start: a, end: b, text, selectionStart, selectionEnd};
     }
     if (command === "bold" || command === "italic" || command === "code") {
@@ -84,8 +87,22 @@ function formatEdit(source, start, end, command) {
     const lineEnd = newline < 0 ? source.length : newline;
     const lines = source.slice(lineStart, lineEnd).split("\n");
     const task = /^([ \t]*[-+*][ \t]+)\[([ xX])\](?=[ \t]|$)/;
-    const tasks = lines.map(line => task.exec(line)).filter(match => match);
-    const allChecked = tasks.length > 0 && tasks.every(match => match[2] !== " ");
+    // Only task toggling needs to inspect the whole selection in advance.
+    let allChecked = false;
+    if (command === "toggleTask") {
+        let foundTask = false;
+        allChecked = true;
+        for (const line of lines) {
+            const match = task.exec(line);
+            if (!match) continue;
+            foundTask = true;
+            if (match[2] === " ") {
+                allChecked = false;
+                break;
+            }
+        }
+        allChecked = foundTask && allChecked;
+    }
     const replacement = lines.map(line => {
         if (command === "toggleTask")
             return line.replace(task, (_, prefix) => prefix + (allChecked ? "[ ]" : "[x]"));
