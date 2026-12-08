@@ -874,6 +874,33 @@ Item {
             compare(media.player,replacement);
             verify(opener.activeFocus);
         }
+        function test_held_picker_choice_cannot_survive_close_and_reopen() {
+            Mpris.players.values = [first, second, third];
+            verify(media.selectPlayer(first.dbusName));
+            theme.travel = 12;
+            theme.motionEnabled = true;
+            theme.fades = true;
+            const opener = findChild(card,"mediaCardPickerToggle");
+            opener.click();
+            const pose = findChild(card,"mediaPickerTransition");
+            tryCompare(pose,"running",false,3000);
+            const row = findChild(card,"mediaPicker_" + second.dbusName);
+            waitForRendering(card);
+            mousePress(row,row.width/2,row.height/2);
+            verify(row.pressed);
+            const epoch = card.pickerEpoch;
+            card.closePicker(false);
+            verify(!card.pickerOpen);
+            opener.click();
+            verify(card.pickerEpoch !== epoch);
+            mouseRelease(row,row.width/2,row.height/2);
+            compare(media.player,first);
+            verify(card.pickerOpen);
+            tryCompare(pose,"running",false,3000);
+            mouseClick(row,row.width/2,row.height/2);
+            compare(media.player,second);
+            verify(!card.pickerOpen);
+        }
         function test_card_names_the_position_and_next_player() {
             Mpris.players.values = [first, second];
             const status = findChild(card, "mediaCardStatus");
