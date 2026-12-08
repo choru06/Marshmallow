@@ -206,12 +206,19 @@ Group {
             theme: card.theme
             Layout.fillWidth: true
             text: card.extras.recordingStopping ? "기록 종료 중…" : card.extras.recording ? "기록 멈추고 지우기" : "기록 시작"
-            enabled: !card.extras.recordingStopping
-            disabledReason: "이전 클립보드 감시가 끝나면 다시 기록할 수 있습니다."
+            enabled: !card.extras.recordingStopping && card.extras.recordingAllowed !== false
+            disabledReason: card.extras.recordingAllowed === false ? "활성 세션 상태를 확인한 후 다시 기록할 수 있습니다." : "이전 클립보드 감시가 끝나면 다시 기록할 수 있습니다."
             // Paper on the card, so the action reads as a button and not as a label.
             filled: false
             accent: card.extras.recordingReady
             onClicked: card.extras.setRecording(!card.extras.recording)
+        }
+        ToolLabel {
+            theme: card.theme
+            Layout.fillWidth: true
+            visible: card.extras.recordingAllowed === false
+            text: "활성 세션을 확인할 수 없거나 잠금·절전 중에는 기록을 시작할 수 없습니다."
+            wrapMode: Text.Wrap
         }
         RowLayout {
             Layout.fillWidth: true

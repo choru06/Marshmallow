@@ -12,6 +12,8 @@ Item {
     Shell.Config { id: config }
     Shell.TimerState { id: countdown; theme: config }
     Shell.MediaState { id: sharedMedia }
+    Shell.SessionExtras { id: sharedExtras }
+    Shell.RecordingState { id: sharedRecording; allowed: true }
     QtObject { id: clock; property date date: new Date(2026, 11, 5, 18, 30) }
     QtObject {
         id: scene
@@ -26,6 +28,9 @@ Item {
         property var sessionActions: []
         property bool standaloneMode: false
         property var idleInhibit: null
+        property var sessionExtras: null
+        property var recordingTool: null
+        property var audioState: null
         property bool screenIdleReady: false
         property var standaloneDisplays: []
         property var standaloneScreens: []
@@ -65,7 +70,8 @@ Item {
         function focusSetting(target) { pendingSettingTarget = page === "" ? "" : String(target || ""); }
         function runAction(action, value) { actions = actions.concat([action]); }
         function openModule(name) {}
-        function showNotice(message) {}
+        property string notice: ""
+        function showNotice(message) { notice = message; }
     }
     Shell.Surface { id: surface; anchors.fill: parent; stateModel: scene }
 
@@ -78,9 +84,13 @@ Item {
             config.applyOptions(config.normalized({animationsEnabled: false}));
             scene.page = "";
             scene.device = null;
+            scene.standaloneMode = false;
+            scene.sessionExtras = null;
+            scene.recordingTool = null;
             scene.appearanceSection = "appearance";
             scene.openPage("apps");
             scene.actions = [];
+            scene.notice = "";
             wait(50);
         }
         function choose(query) {
@@ -155,13 +165,43 @@ Item {
             compare(scene.pendingSettingTarget, "");
             compare(scene.actions.length, 0);
         }
+        function test_everyday_settings_focus_existing_controls_without_starting_operations_data() {
+            return [
+                {tag:"recording",query:"화면 녹화",control:"screenRecordingToggle"},
+                {tag:"clipboard",query:"클립보드 기록",control:"clipboardRecordingToggle"},
+                {tag:"timer",query:"타이머 설정",control:"timerStartToggle"},
+                {tag:"input-test",query:"키보드 테스트",control:"inputCheckToggle"},
+                {tag:"keep-awake",query:"화면 켜 두기",control:"keepAwake-15"},
+                {tag:"output",query:"소리 출력",control:"audioOutputPicker"},
+                {tag:"app-volume",query:"앱별 음량",control:"audioDevicesToggle"}
+            ];
+        }
+        function test_everyday_settings_focus_existing_controls_without_starting_operations(data) {
+            scene.standaloneMode = true;
+            scene.sessionExtras = sharedExtras;
+            scene.recordingTool = sharedRecording;
+            scene.device = {sound:{value:40,muted:false}};
+            choose("설정: " + data.query);
+            compare(scene.page,"controls");
+            tryVerify(() => focused(data.control));
+            compare(scene.pendingSettingTarget,"");
+            verify(!sharedExtras.recording);
+            verify(!sharedExtras.awakeRequested);
+            verify(!sharedRecording.busy);
+            verify(!countdown.running && !countdown.paused);
+            compare(scene.actions.length,0);
+        }
         function test_a_missing_control_is_given_up_and_closing_drops_the_request() {
             scene.openPage("controls");
             scene.focusSetting("brightnessSlider");
             tryCompare(scene, "pendingSettingTarget", "", 5000);
+            verify(scene.notice.includes("해당 설정"));
+            scene.notice = "";
             scene.focusSetting("brightnessSlider");
             scene.page = "";
             compare(scene.pendingSettingTarget, "");
+            wait(150);
+            compare(scene.notice, "");
         }
     }
 }
