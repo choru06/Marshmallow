@@ -70,7 +70,8 @@ Item {
         function focusSetting(target) { pendingSettingTarget = page === "" ? "" : String(target || ""); }
         function runAction(action, value) { actions = actions.concat([action]); }
         function openModule(name) {}
-        function showNotice(message) {}
+        property string notice: ""
+        function showNotice(message) { notice = message; }
     }
     Shell.Surface { id: surface; anchors.fill: parent; stateModel: scene }
 
@@ -89,6 +90,7 @@ Item {
             scene.appearanceSection = "appearance";
             scene.openPage("apps");
             scene.actions = [];
+            scene.notice = "";
             wait(50);
         }
         function choose(query) {
@@ -193,9 +195,13 @@ Item {
             scene.openPage("controls");
             scene.focusSetting("brightnessSlider");
             tryCompare(scene, "pendingSettingTarget", "", 5000);
+            verify(scene.notice.includes("해당 설정"));
+            scene.notice = "";
             scene.focusSetting("brightnessSlider");
             scene.page = "";
             compare(scene.pendingSettingTarget, "");
+            wait(150);
+            compare(scene.notice, "");
         }
     }
 }
