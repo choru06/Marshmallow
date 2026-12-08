@@ -29,12 +29,14 @@ impl NiriBackend {
         let mut socket = crate::unix_connect::connect(&self.path)?;
         socket.set_read_timeout(Some(TIMEOUT))?;
         socket.set_write_timeout(Some(TIMEOUT))?;
-        serde_json::to_writer(&mut socket, request).map_err(io::Error::other)?;
-        socket.write_all(b"\n")?;
+        // serde's streaming writer issues small writes for JSON tokens.
+        // Requests are local, bounded command objects; send a single frame.
+        let mut frame = serde_json::to_vec(request).map_err(io::Error::other)?;
+        frame.push(b'\n');
+        socket.write_all(&frame)?;
         let mut reader = BufReader::new(DeadlineSocket { socket, start: Some(start) });
         let reply = read_record(&mut reader)?;
-        let envelope = reply.as_object().filter(|obj| obj.len() == 1).ok_or_else(invalid)?;
-        let value = envelope.get("Ok").cloned().ok_or_else(invalid)?;
+        let value = take_reply(reply)?;
         Ok((value, reader))
     }
 
@@ -48,6 +50,16 @@ impl NiriBackend {
         reader.get_mut().socket.set_read_timeout(None)?;
         reader.get_mut().start = None;
         Ok(reader)
+    }
+}
+
+// Take ownership of the validated response payload. A snapshot can be up
+// to LIMIT bytes; cloning the parsed JSON tree doubles its live allocation.
+fn take_reply(reply: Value) -> io::Result<Value> {
+    match reply {
+        Value::Object(mut envelope) if envelope.len() == 1 =>
+            envelope.remove("Ok").ok_or_else(invalid),
+        _ => Err(invalid()),
     }
 }
 
@@ -209,6 +221,22 @@ impl WindowBackend for NiriBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn reply_payload_is_moved_without_copy_and_envelope_stays_strict() {
+        let payload = json!({"Windows": [{"title": "long title ".repeat(256)}]});
+        let reply = json!({"Ok": payload});
+        // Take the pointer from the actual envelope: json! may serialize
+        // the input into a new allocation.
+        let address = reply["Ok"]["Windows"][0]["title"].as_str().unwrap().as_ptr();
+        let value = take_reply(reply).unwrap();
+        assert_eq!(value["Windows"][0]["title"].as_str().unwrap().as_ptr(), address);
+        assert_eq!(take_reply(json!({"Ok": null})).unwrap(), Value::Null);
+        for invalid in [json!(null), json!([]), json!({}), json!({"Err":"error"}),
+                        json!({"Ok":true,"extra":false})] {
+            assert!(take_reply(invalid).is_err());
+        }
+    }
+
     #[test]
     fn buffered_burst_reduces_snapshot_requests_without_losing_a_partial_event() {
         let line = b"{\"WindowFocusChanged\":{\"id\":42}}\n";

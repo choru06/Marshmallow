@@ -56,6 +56,20 @@ class Cam16Tests(unittest.TestCase):
             hct.solve_hct(math.nan, 48, 40)
 
 
+    def test_rgb_xyz_table_preserves_exact_products_and_hct(self):
+        rng = random.Random(20261209)
+        colors = [(0, 0, 0), (255, 255, 255), (1., 2., 3.), (True, False, 1),
+                  (-1, 256, 300)] + [tuple(rng.randrange(256) for _ in range(3)) for _ in range(4096)]
+
+        def original(red, green, blue):
+            return hct.mat(hct.RGB_XYZ, (hct.linear(red), hct.linear(green), hct.linear(blue)))
+
+        expected = [original(*rgb) for rgb in colors]
+        self.assertEqual([hct._rgb_xyz(*rgb) for rgb in colors], expected)
+        with patch.object(hct, '_rgb_xyz', side_effect=original):
+            old = [hct.hct_from_rgb(rgb) for rgb in colors]
+        self.assertEqual([hct.hct_from_rgb(rgb) for rgb in colors], old)
+
     def test_fixed_channel_transforms_preserve_generic_matrix_semantics(self):
         rng = random.Random(717)
         for values in [hct.D65, (1e16, 1., -1e16)] + [
