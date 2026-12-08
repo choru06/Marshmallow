@@ -103,14 +103,34 @@ fn parse_memory(input: &str) -> Option<(u64, u64, u64)> {
     Some((used / 1024, total / 1024, ((used as u128 * 100) / total as u128) as u64))
 }
 
-fn system_metrics(previous: &mut Option<CpuSample>) -> Value {
+// Linux /proc/uptime includes time suspended, unlike CLOCK_MONOTONIC.
+const METRICS_INTERVAL: Duration = Duration::from_secs(5);
+const METRICS_MAX_GAP: f64 = 7.5;
+
+fn parse_uptime(input: &str) -> Option<f64> {
+    let seconds = input.split_whitespace().next()?.parse::<f64>().ok()?;
+    (seconds.is_finite() && seconds >= 0.0).then_some(seconds)
+}
+
+// Advance the baseline even when a discontinuity invalidates this interval.
+// A failed counter or clock read clears it; RAM remains independent.
+fn observe_cpu(previous: &mut Option<(CpuSample, f64)>, current: Option<CpuSample>, now: Option<f64>) -> Option<u64> {
+    let next = current.zip(now);
+    let old = std::mem::replace(previous, next);
+    let ((old_cpu, old_at), (new_cpu, new_at)) = old.zip(next)?;
+    let elapsed = new_at - old_at;
+    if !(elapsed > 0.0 && elapsed <= METRICS_MAX_GAP) { return None; }
+    cpu_percent(old_cpu, new_cpu)
+}
+
+fn system_metrics(previous: &mut Option<(CpuSample, f64)>) -> Value {
     let current = (|| {
         let mut line = String::new();
         BufReader::new(fs::File::open("/proc/stat").ok()?).read_line(&mut line).ok()?;
         parse_cpu(&line)
     })();
-    let cpu = previous.zip(current).and_then(|(old, new)| cpu_percent(old, new));
-    *previous = current;
+    let now = fs::read_to_string("/proc/uptime").ok().and_then(|s| parse_uptime(&s));
+    let cpu = observe_cpu(previous, current, now);
     let memory = fs::read_to_string("/proc/meminfo").ok().and_then(|s| parse_memory(&s));
     json!({"cpuPercent":cpu, "memPercent":memory.map(|m|m.2),
            "memUsedMb":memory.map(|m|m.0), "memTotalMb":memory.map(|m|m.1)})
@@ -878,7 +898,7 @@ async fn run_once(publish: fn(&Value) -> io::Result<()>,requests:&mut mpsc::Rece
     let mut diagnostic_reads = ServiceReads::new(DIAGNOSTIC_SERVICES);
     // Independent from potentially slow D-Bus diagnostics. Skip missed ticks
     // instead of collecting a burst of near-identical /proc samples.
-    let mut metrics_timer = tokio::time::interval(Duration::from_secs(5));
+    let mut metrics_timer = tokio::time::interval(METRICS_INTERVAL);
     metrics_timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut previous_cpu = None;
     let mut latest_metrics = Value::Null;
@@ -1866,6 +1886,33 @@ mod tests {
         assert_eq!(cpu_percent(reset, recovered), Some(20));
         assert_eq!(cpu_percent(first, parse_cpu("cpu 120 20 30 450 5 5 6 9").unwrap()), None);
         assert_eq!(cpu_percent(first, parse_cpu("cpu 120 20 30 450").unwrap()), None);
+    }
+
+    #[test]
+    fn uptime_and_cpu_sampling_gaps_require_a_new_baseline() {
+        assert_eq!(parse_uptime("100.25 899.00"), Some(100.25));
+        for invalid in ["", "NaN 0", "inf 0", "-1 0", "broken 0"] {
+            assert_eq!(parse_uptime(invalid), None);
+        }
+        let first = parse_cpu("cpu 10 0 0 90").unwrap();
+        let next = parse_cpu("cpu 60 0 0 140").unwrap();
+        let third = parse_cpu("cpu 70 0 0 230").unwrap();
+        for at in [99.0, 100.0, 107.51, 3600.0] {
+            let mut previous = Some((first, 100.0));
+            assert_eq!(observe_cpu(&mut previous, Some(next), Some(at)), None);
+            assert_eq!(previous, Some((next, at)));
+            assert_eq!(observe_cpu(&mut previous, Some(third), Some(at + 5.0)), Some(10));
+        }
+        for at in [101.0, 105.0, 107.5] {
+            let mut previous = Some((first, 100.0));
+            assert_eq!(observe_cpu(&mut previous, Some(next), Some(at)), Some(50));
+        }
+        let mut previous = Some((first, 100.0));
+        assert_eq!(observe_cpu(&mut previous, Some(next), None), None);
+        assert_eq!(previous, None);
+        assert_eq!(observe_cpu(&mut previous, Some(next), Some(105.0)), None);
+        assert_eq!(observe_cpu(&mut previous, None, Some(110.0)), None);
+        assert_eq!(previous, None);
     }
 
     #[test]
