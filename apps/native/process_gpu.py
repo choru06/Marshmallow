@@ -10,6 +10,8 @@ from pathlib import Path
 
 MAX_OUTPUT = 8192
 REAP_TIMEOUT = 0.2
+QUERY_TIMEOUT = 1.5
+WAIT_SLICE = 0.25
 _smi_gate = threading.Lock()
 _stalled_child = None
 SMI = Path('/usr/bin/nvidia-smi')
@@ -34,16 +36,17 @@ def _number(text, maximum):
 def parse_nvidia(text):
     if len(text) > MAX_OUTPUT:
         return {}
-    result, duplicates = {}, set()
+    result, seen, duplicates = {}, set(), set()
     for line in text.splitlines():
         fields = [v.strip() for v in line.split(',')]
-        if len(fields) != 4:
-            continue
         key = pci_key(fields[0])
         if key is None:
             continue
-        if key in result:
+        if key in seen:
             duplicates.add(key)
+        seen.add(key)
+        if len(fields) != 4:
+            continue
         busy = _number(fields[1], 100)
         used, total = (_number(v, (2**53-1)//1048576) for v in fields[2:])
         if total is None or total == 0 or used is None or used > total:
@@ -51,6 +54,10 @@ def parse_nvidia(text):
         result[key] = (busy, None if used is None else used*1048576,
                        None if total is None else total*1048576)
     return {k:v for k,v in result.items() if k not in duplicates}
+
+
+def query_clock():
+    return time.clock_gettime(time.CLOCK_BOOTTIME)
 
 
 def _run_smi(args):
@@ -68,26 +75,42 @@ def _run_smi(args):
         info = SMI.stat()
         if info.st_uid != 0 or info.st_mode & 0o022 or not stat.S_ISREG(info.st_mode):
             return None
+        deadline = query_clock() + QUERY_TIMEOUT
         child = subprocess.Popen([str(SMI), *args], stdin=subprocess.DEVNULL,
                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                  cwd='/', env={'PATH':'/usr/bin:/bin', 'LC_ALL':'C'})
-        deadline = time.monotonic() + 1.5
         output = bytearray()
         try:
             with selectors.DefaultSelector() as selector:
                 selector.register(child.stdout, selectors.EVENT_READ)
                 while True:
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0 or not selector.select(remaining):
+                    remaining = deadline - query_clock()
+                    if remaining <= 0:
                         return None
+                    ready = selector.select(min(WAIT_SLICE, remaining))
+                    if query_clock() >= deadline:
+                        return None
+                    if not ready:
+                        continue
                     data = os.read(child.stdout.fileno(), min(4096, MAX_OUTPUT+1-len(output)))
+                    if query_clock() >= deadline:
+                        return None
                     if not data:
                         break
                     output.extend(data)
                     if len(output) > MAX_OUTPUT:
                         return None
-            if child.wait(timeout=max(0, deadline-time.monotonic())) != 0:
-                return None
+            while True:
+                remaining = deadline - query_clock()
+                if remaining <= 0:
+                    return None
+                try:
+                    code = child.wait(timeout=min(WAIT_SLICE, remaining))
+                except subprocess.TimeoutExpired:
+                    continue
+                if code != 0 or query_clock() >= deadline:
+                    return None
+                break
             return output.decode('ascii')
         finally:
             # Popen's context manager calls wait() without a timeout on exit.
