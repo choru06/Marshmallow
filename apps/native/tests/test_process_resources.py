@@ -236,6 +236,15 @@ class SamplerTests(unittest.TestCase):
         history = resources.append_history(history, result['resources'], result['resourceStamp'])
         self.assertIsNone(history[-2]['cpu'])
 
+    def test_suspend_inside_cold_pair_invalidates_cpu_values(self):
+        self.snapshots.extend([observation(1_000_000_000, 100), observation(61_350_000_000, 135)])
+        self.counters.extend([counters(100, 100), counters(135, 135)])
+        self.sleep.side_effect = lambda seconds: self.advance(seconds + 60)
+        result = self.sampler()
+        self.assertIsNone(result['rows'][0]['cpuPercent'])
+        self.assertIsNone(result['resources']['cpuPercent'])
+        self.assertEqual(self.scans.call_count, 2)
+
     def test_pid_reuse_and_unknown_cpu_are_not_fabricated(self):
         self.initial()
         self.advance(2)
