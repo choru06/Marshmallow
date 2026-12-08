@@ -19,3 +19,19 @@ function showOrigin(editing, observed, preview) {
     return editing === true && !!observed && !!preview && observed.railWidth > 0
         && Math.abs(observed.center - preview.center) >= preview.handleSize * 0.65 + 2;
 }
+
+// A bounded stretch between the observed and proposed positions. No extra
+// motion track: the two legal handle centers remain the only position writers.
+function previewRibbon(active, observed, preview, elastic) {
+    if (!observed || !preview
+            || ![observed.center, observed.railWidth, observed.railX,
+                 preview.center, preview.railWidth, preview.railX, preview.handleSize].every(Number.isFinite)
+            || observed.railX !== preview.railX || observed.railWidth !== preview.railWidth
+            || !showOrigin(active, observed, preview))
+        return {visible: false, x: 0, width: 0, height: 8};
+    const x = Math.min(observed.center, preview.center);
+    const width = Math.abs(observed.center - preview.center);
+    if (x < observed.railX || x + width > observed.railX + observed.railWidth + 1e-9)
+        return {visible: false, x: 0, width: 0, height: 8};
+    return {visible: true, x, width, height: elastic === true ? 8 + Math.min(6, width / 24) : 8};
+}

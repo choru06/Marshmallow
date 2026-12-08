@@ -27,6 +27,12 @@ ColumnLayout {
     readonly property var observedPose: Timeline.geometry(seek.availableWidth, 20,
         durationKnown ? playhead / duration : 0, seek.mirrored)
     readonly property bool originVisible: Timeline.showOrigin(previewActive, observedPose, railPose)
+    readonly property bool richFinish: theme.highContrast !== true && theme.reduceTransparency !== true
+        && (theme.effectiveGraphicsQuality || theme.graphicsQuality) !== "simple"
+    readonly property real gloss: Number.isFinite(theme.glossStrength)
+        ? Math.max(0, Math.min(100, theme.glossStrength)) / 100 : 0.6
+    readonly property var ribbonPose: Timeline.previewRibbon(previewActive && visible && enabled,
+        observedPose, railPose, richFinish && seekMotion.spatial)
     readonly property string remainingTime: Format.mediaRemaining(previewPosition, duration)
     readonly property string spokenRemaining: Format.spokenRemaining(previewPosition, duration)
     property bool editing: false
@@ -236,6 +242,26 @@ ColumnLayout {
                 border.width: progress.theme.highContrast ? 3 : 2
                 border.color: progress.foreground
             }
+            // The uncommitted interval is a stretched sugar ribbon behind
+            // the ordinary fill, including when scrubbing backwards.
+            Rectangle {
+                objectName: "mediaSeekPreviewRibbon"
+                visible: progress.ribbonPose.visible
+                x: seek.leftPadding + progress.ribbonPose.x
+                y: (parent.height - height) / 2
+                width: progress.ribbonPose.width
+                height: progress.ribbonPose.height
+                radius: Math.min(height, width) / 2
+                color: progress.richFinish
+                    ? Qt.rgba(progress.foreground.r, progress.foreground.g, progress.foreground.b, 0.12)
+                    : "transparent"
+                border.color: progress.richFinish
+                    ? Qt.rgba(progress.foreground.r, progress.foreground.g, progress.foreground.b, 0.65)
+                    : progress.foreground
+                border.width: progress.theme.highContrast === true ? 2 : 1
+                antialiasing: true
+                Accessible.ignored: true
+            }
             Rectangle {
                 id: rail
                 objectName: "mediaSeekRail"
@@ -280,6 +306,21 @@ ColumnLayout {
             color: progress.foreground
             border.width: seek.visualFocus ? 3 : 0
             border.color: progress.theme.card
+            // A broad diffuse highlight rather than a glass reflection.
+            Rectangle {
+                objectName: "mediaSeekSugarHighlight"
+                visible: progress.richFinish && progress.gloss > 0 && parent.width >= 14
+                    && !seek.visualFocus
+                width: parent.width * 0.44
+                height: parent.height * 0.16
+                radius: height / 2
+                anchors.horizontalCenter: parent.horizontalCenter
+                y: parent.height * 0.18
+                color: progress.theme.card
+                opacity: progress.gloss * 0.72
+                antialiasing: true
+                Accessible.ignored: true
+            }
         }
     }
     RowLayout {

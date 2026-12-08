@@ -20,6 +20,7 @@ Item {
         property color ink: "#493239"
         property bool isDark: false
         property bool highContrast: false
+        property bool reduceTransparency: false
         property string graphicsQuality: "balanced"
         property int glossStrength: 60
         property bool motionEnabled: false
@@ -88,6 +89,7 @@ Item {
             theme.motionEnabled = false;
             theme.reducedMotion = false;
             theme.highContrast = false;
+            theme.reduceTransparency = false;
             theme.graphicsQuality = "balanced";
             theme.glossStrength = 60;
             theme.fades = false;
@@ -419,6 +421,40 @@ Item {
             mouseRelease(slider, sliderX(0.75), slider.height / 2);
             compare(first.positionWrites, 0);
             compare(first.position, 30);
+        }
+        function test_sugar_ribbon_tracks_both_directions_and_cancels() {
+            const slider = progress.slider;
+            const ribbon = findChild(progress, "mediaSeekPreviewRibbon");
+            const mark = findChild(progress, "mediaSeekObservedMark");
+            verify(ribbon && mark);
+            first.position = 120;
+            tryCompare(slider, "value", 120);
+            first.positionWrites = 0;
+            verify(!ribbon.visible);
+            mousePress(slider, sliderX(0.5), slider.height / 2);
+            mouseMove(slider, sliderX(0.8), slider.height / 2);
+            tryVerify(() => ribbon.visible && mark.visible);
+            fuzzyCompare(ribbon.x, sliderX(0.5), 1);
+            fuzzyCompare(ribbon.x + ribbon.width, sliderX(0.8), 1);
+            mouseMove(slider, sliderX(0.2), slider.height / 2);
+            tryVerify(() => ribbon.visible && mark.visible);
+            fuzzyCompare(ribbon.x, sliderX(0.2), 1);
+            fuzzyCompare(ribbon.x + ribbon.width, sliderX(0.5), 1);
+            theme.highContrast = true;
+            compare(ribbon.border.width, 2);
+            compare(ribbon.color.a, 0);
+            theme.highContrast = false;
+            theme.reduceTransparency = true;
+            compare(ribbon.color.a, 0);
+            theme.reduceTransparency = false;
+            theme.graphicsQuality = "simple";
+            compare(ribbon.color.a, 0);
+            compare(ribbon.height, 8);
+            progress.cancelEdit();
+            tryCompare(ribbon, "visible", false);
+            mouseRelease(slider, sliderX(0.2), slider.height / 2);
+            compare(first.positionWrites, 0);
+            compare(first.position, 120);
         }
         function test_mouse_seek_previews_then_commits_once() {
             const slider = progress.slider;
