@@ -1,6 +1,7 @@
 """Intel PMU groups are acquired atomically and unknown engines remain visible."""
 import os
 from pathlib import Path
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -18,7 +19,8 @@ class IntelGroupTests(unittest.TestCase):
         self.enterContext(patch.object(intel, 'pmu_specs', side_effect=lambda *args: self.specs))
         self.enterContext(patch.object(intel, '_open_event', side_effect=self.open_event))
         self.enterContext(patch.object(intel, '_counter', side_effect=self.counter))
-        self.enterContext(patch.object(intel.time, 'monotonic', side_effect=lambda: self.clock))
+        self.pmu = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(intel, '_observation_clock', side_effect=lambda: self.clock))
         self.sleep = self.enterContext(patch.object(intel.time, 'sleep', side_effect=lambda sec: setattr(self, 'clock', self.clock + sec)))
 
     def open_event(self, event_type, config, cpu, group=-1, paired=False):
@@ -36,7 +38,7 @@ class IntelGroupTests(unittest.TestCase):
         return (10 + 20*count, 100 + 100*count, 100 + 100*count, 100 + 40*count) if paired else (10 + 20*count, 100 + 100*count, 100 + 100*count)
 
     def sample(self):
-        return intel._sample_engines(Path('/fixture'), 'xe', [])
+        return intel._sample_engines(self.pmu, 'xe', [])
 
     def assert_closed(self):
         for _, fd in self.opened:
