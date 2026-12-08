@@ -9,6 +9,7 @@ import subprocess
 import sys
 from dataclasses import asdict
 
+from apps.compat.catalog import strict_object
 from apps.compat.core import (CompatError, FILE_RUNTIME_ARGS, SUFFIXES, execute,
                               make_plan, routes, validate_plan_identity)
 from apps.compat.setup import route_preparation, setup_report
@@ -50,6 +51,21 @@ def inspect_compat(path, expected, lookup=shutil.which):
     return route_preparation(result, setup_report(lookup=lookup))
 
 
+def apk_readiness(path, expected, lookup=shutil.which):
+    """An explicit APK-only query, separate from planning and approval."""
+    from apps.compat.package_readiness import readiness
+    def unchanged():
+        info = os.lstat(path)
+        return (compat_candidate(path, info.st_mode) and file_identity(info) == expected
+                and str(Path(path).resolve(strict=True)) == path)
+    if Path(path).suffix.lower() != ".apk" or not unchanged():
+        raise CompatError("선택한 APK 파일을 다시 확인해 주세요.")
+    report = readiness("apk", path, lookup=lookup)
+    if not unchanged():
+        raise CompatError("진단 중 선택한 APK 파일이 바뀌었습니다.")
+    return report
+
+
 MAX_APPROVAL_BYTES = 65536
 
 
@@ -81,7 +97,8 @@ def prepare_compat(path, expected, engine, prefix=None, lookup=shutil.which, *, 
 def approval_payload(path, expected, plan):
     """Serialize the approved snapshot, not a shell command."""
     data = json.dumps({"path": path, "expected": list(expected),
-                       "plan": asdict(plan)}, ensure_ascii=True, separators=(",", ":"))
+                       "plan": asdict(plan)}, ensure_ascii=True, sort_keys=True,
+                      allow_nan=False, separators=(",", ":"))
     if len(data.encode("utf-8")) > MAX_APPROVAL_BYTES:
         raise CompatError("실행 계획이 너무 큽니다.")
     return data
@@ -92,7 +109,10 @@ def run_approved(payload, lookup=shutil.which):
     if not isinstance(payload, str) or len(payload.encode("utf-8")) > MAX_APPROVAL_BYTES:
         raise CompatError("실행 계획이 올바르지 않습니다.")
     try:
-        request = json.loads(payload)
+        request = json.loads(payload, object_pairs_hook=strict_object)
+        # Preserve scalar types in comparisons and reject non-finite numbers before replanning.
+        canonical = json.dumps(request, ensure_ascii=True, sort_keys=True,
+                               allow_nan=False, separators=(",", ":"))
         if not isinstance(request, dict) or set(request) != {"path", "expected", "plan"}:
             raise ValueError("invalid request")
         expected = request["expected"]
@@ -108,7 +128,7 @@ def run_approved(payload, lookup=shutil.which):
         plan = prepare_compat(request["path"], tuple(expected), approved["engine"],
                               environment.get("WINEPREFIX"), lookup,
                               **({"sysroot": environment["QEMU_LD_PREFIX"]} if "QEMU_LD_PREFIX" in environment else {}))
-        if json.loads(approval_payload(request["path"], expected, plan)) != request:
+        if approval_payload(request["path"], expected, plan) != canonical:
             raise CompatError("승인한 실행 계획이 변경되었습니다. 다시 확인해 주세요.")
     except (OSError, TypeError, KeyError, ValueError, RecursionError) as exc:
         if isinstance(exc, CompatError):

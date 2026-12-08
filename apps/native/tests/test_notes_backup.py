@@ -180,9 +180,15 @@ class NotesImportSnapshotTests(unittest.TestCase):
 
         path = self.root / "memo.md"
         path.write_bytes(b"old content")
+        os.utime(path, (1, 1))
+        before = path.stat()
         with self.changing_read(path, b"new content", 2):
             with self.assertRaisesRegex(NotesError, "import-file-changed"):
                 import_document(self.store, path)
+        after = path.stat()
+        self.assertTrue(os.path.samestat(before, after))
+        self.assertEqual(after.st_size, before.st_size)
+        self.assertNotEqual(after.st_mtime_ns, before.st_mtime_ns)
         self.assert_store_unchanged()
         self.assertEqual(import_document(self.store, path)["body"], "new content")
 

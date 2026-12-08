@@ -26,6 +26,7 @@ jobs:
           python3 -B -m apps.compat inspect /bin/ls
           python3 -B -m apps.compat runtime plan wine flatpak-user flatpak-system
           python3 -B -m apps.compat runtime package-version python
+          python3 -B -m apps.compat runtime readiness --help
           python3 -B -m apps.compat setup
           python3 -B -m apps.compat setup --install-plan wine flatpak-user flatpak-system
           python3 -B -m apps.compat budget
@@ -140,3 +141,45 @@ jobs:
           id=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["id"])' "$root/id.json")
           python3 -B -m apps.compat catalog run "$id"
           python3 -c 'import json,sys; root=sys.argv[1]; assert json.load(open(root+"/work/output.json")) == [root+"/venv", ["한글 path","$(literal)",""],root+"/work"]' "$root"
+
+  package-readiness-integration:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Execute read-only fixture commands through the public CLI
+        run: |
+          root=$(mktemp -d)
+          trap 'rm -rf -- "$root"' EXIT
+          cat > "$root/waydroid" <<'PY'
+          #!/usr/bin/python3
+          import sys
+          if sys.argv[1:] == ['status']:
+              print('Session: RUNNING\nContainer: RUNNING')
+          elif sys.argv[1:] == ['app', 'list']:
+              print('Name: Example\npackageName: com.example.app\ncategories:\n\tandroid.intent.category.LAUNCHER')
+          else:
+              raise SystemExit(91)
+          PY
+          cat > "$root/flatpak" <<'PY'
+          #!/usr/bin/python3
+          import sys
+          args = sys.argv[1:]
+          if args == ['list','--app','--user','--columns=ref:full']:
+              print('app/org.example.App/x86_64/stable')
+          elif args == ['list','--app','--system','--columns=ref:full']:
+              pass
+          elif args == ['info','--user','--show-runtime','app/org.example.App/x86_64/stable']:
+              print('org.example.Platform/x86_64/24')
+          elif args == ['list','--runtime','--user','--columns=ref:full']:
+              print('runtime/org.example.Platform/x86_64/24')
+          else:
+              raise SystemExit(91)
+          PY
+          chmod 755 "$root/waydroid" "$root/flatpak"
+          export PATH="$root:$PATH"
+          python3 -B -m apps.compat runtime readiness android com.example.app > "$root/android.json"
+          python3 -B -m apps.compat runtime readiness flatpak org.example.App > "$root/flatpak.json"
+          python3 -c 'import json,sys; root=sys.argv[1]; a=json.load(open(root+"/android.json")); f=json.load(open(root+"/flatpak.json")); assert a["status"]=="reported-app"; assert f["status"]=="single-reported-ref" and f["runtime"]["status"]=="reported-in-selected-scope"' "$root"

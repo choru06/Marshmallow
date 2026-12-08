@@ -22,6 +22,9 @@ class ScanConsistencyTests(unittest.TestCase):
     def test_scan_retries_after_entry_replacement(self):
         candidate = files.open_candidate
         before = file_identity(self.source.stat())
+        # The scan detects a parent directory change, even if the clock has not ticked.
+        os.utime(self.folder, (1, 1))
+        directory_mtime = self.folder.stat().st_mtime_ns
         changes = []
 
         def replace(path, mode):
@@ -30,6 +33,7 @@ class ScanConsistencyTests(unittest.TestCase):
                 replacement.write_bytes(b'new scene')
                 replacement.replace(self.source)
                 (self.folder / 'render2.txt').write_text('render')
+                self.assertNotEqual(self.folder.stat().st_mtime_ns, directory_mtime)
                 changes.append(True)
             return candidate(path, mode)
 
@@ -39,7 +43,7 @@ class ScanConsistencyTests(unittest.TestCase):
         self.assertEqual(scans.call_count, 2)
         self.assertEqual([r['name'] for r in snapshot['rows']], ['render2.txt', 'scene.blend'])
         fresh = snapshot['identities'][str(self.source)]
-        self.assertNotEqual(fresh, before)
+        self.assertNotEqual(fresh[:2], before[:2])
         self.assertEqual(fresh, file_identity(self.source.stat()))
 
     def test_continuous_changes_stop_after_two_bounded_scans(self):
@@ -90,11 +94,14 @@ class ScanConsistencyTests(unittest.TestCase):
 
     def test_change_during_sort_also_retries(self):
         original = files._name_key
+        os.utime(self.folder, (1, 1))
+        directory_mtime = self.folder.stat().st_mtime_ns
         changes = []
 
         def sort_key(name):
             if not changes:
                 (self.folder / 'render10.txt').touch()
+                self.assertNotEqual(self.folder.stat().st_mtime_ns, directory_mtime)
                 changes.append(True)
             return original(name)
 

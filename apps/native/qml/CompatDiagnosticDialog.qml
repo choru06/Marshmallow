@@ -125,6 +125,12 @@ MallowConfirmDialog {
                 visible: !!dialog.inspection.dependencies
                 details: dialog.inspection.dependencies || ({})
             }
+            CompatPackageReadinessPanel {
+                theme: dialog.theme
+                Layout.fillWidth: true
+                report: dialog.report.package_readiness || ({})
+                visible: !!report.engine
+            }
             CompatComponentPanel {
                 id: componentPanel
                 theme: dialog.theme

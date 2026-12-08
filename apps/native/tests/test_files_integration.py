@@ -1,3 +1,4 @@
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -44,6 +45,9 @@ class IntegrationTests(unittest.TestCase):
             root = Path(tmp)
             src = root / 'original.txt'
             src.write_text('initial')
+            # Give the same-size write a distinct mtime even on a coarse filesystem.
+            os.utime(src, (1, 1))
+            before = src.stat()
             dest = root / 'dest'
             dest.mkdir()
             snapshot = scan_directory(tmp)
@@ -54,6 +58,10 @@ class IntegrationTests(unittest.TestCase):
                 copy_file(str(src), snapshot['identities'][str(src)], str(dest), target['directoryIdentity'], cancel)
             self.assertEqual(list(dest.iterdir()), [])
             src.write_text('changed')
+            after = src.stat()
+            self.assertTrue(os.path.samestat(before, after))
+            self.assertEqual(after.st_size, before.st_size)
+            self.assertNotEqual(after.st_mtime_ns, before.st_mtime_ns)
             with self.assertRaises(ValueError):
                 copy_file(str(src), snapshot['identities'][str(src)], str(dest), target['directoryIdentity'], Event())
             with self.assertRaises(ValueError):

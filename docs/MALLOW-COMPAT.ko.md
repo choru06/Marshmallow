@@ -425,6 +425,24 @@ Python에서는 기존 venv의 비공유 root/bin 및 pyvenv.cfg, bin/python 실
 
 기존 V1/V2/V3 등록은 유지하고 비기본 프로필만 V4로 저장한다. 등록 복구 계획은 기존/새 프로필과 해당 디렉터리·인터프리터 식별 정보를 포함한다. 같은 엔진 복구에서 생략한 프로필은 유지, 엔진 변경 시 비기본 기존 프로필은 명시적인 재검토를 요구한다. 빈 프로필 `{"args":[],"cwd":null,"venv":null}`로 초기화한다. 프로필 변경은 기존 실행 승인을 무효화하며 ID·메뉴·이력·Wine 레시피(Wine→Wine)는 유지한다. 작업 폴더 또는 venv 식별 정보가 바뀌면 새 복구 검토가 필요하다. 동일한 기본 설정 실행 이력의 기존 digest는 유지한다.
 
+## Android·Flatpak 실행 준비 진단
+
+앱 센터의 설치 앱 탐색 → Android 환경 준비 점검, 등록 앱의 호환성 진단(Android/Flatpak), 파일 관리자의 유효한 APK 후보 → Android 설치 준비 점검 또는 다음 CLI로 한 번씩 조회한다.
+
+    python3 -B -m apps.compat runtime readiness waydroid
+    python3 -B -m apps.compat runtime readiness android com.example.app
+    python3 -B -m apps.compat runtime readiness apk /absolute/app.apk
+    python3 -B -m apps.compat runtime readiness flatpak org.example.App
+    python3 -B -m apps.compat runtime readiness flatpak-user app/org.example.App/x86_64/stable
+
+Waydroid는 세션/컨테이너 상태와 Wayland 소켓, 일부 알려진 Binder 장치, 기본 시스템/벤더 이미지의 메타데이터만 관측한다. 사용자 정의 이미지·장치, 권한, 게스트 ABI와 번역 계층은 검증하지 않으며 관측되지 않는다고 부재를 확정하지 않는다. 컨테이너 실행/세션 중지 및 소켓 관측 시 일반 사용자용 `waydroid session start` 후보를 표시·복사할 수 있지만 자동 실행하지 않는다. 초기화, 권한 상승, 서비스 시작/중지, 이미지 설치는 공식 안내에서 별도로 검토한다. Android 앱 목록은 전후 실행 상태가 확인된 경우만 사용하며 빈/부분/실패 목록을 미설치로 판단하지 않는다.
+
+APK는 중앙 디렉터리의 manifest 이름/알려진 ABI 디렉터리와 호스트 아키텍처를 비교한다. 게스트 ABI, native bridge, 분할 APK, 서명, 실제 호환성 또는 설치 성공은 보장하지 않는다. 파일 관리자는 기존 스캔/선택 identity를 조회 전후 확인하며 승인 계획의 조건으로 사용하지 않는다.
+
+Flatpak은 사용자 및 기본 시스템 설치의 전체 ref(앱/아키텍처/브랜치)를 각각 관측한다. 일반 ID의 유일한 후보는 두 범위가 모두 정상 조회된 경우에만 제안한다. 중복/부분 조회를 자동 선택하거나 다른 엔진으로 등록하지 않는다. 정확한 참조에서 `flatpak info --show-runtime`으로 직접 런타임을 조회하고 같은 범위의 런타임 목록과 비교한다. 다른 시스템 설치 이름, 타 범위에서 제공되는 런타임, 런타임 확장, 앱 권한, 다운로드 가능 여부는 미검증이며 같은 범위에 없다는 것이 미설치 확정은 아니다.
+
+조회는 명시적 1회만 수행한다. 공통 inventory의 Linux CLOCK_BOOTTIME 기반 제한(#997 변경을 이 브랜치로 통합), 전체 패키지 관측 8초/개별 명령 최대 4초, stdout 256 KiB 제한, 명령 파일 fingerprint 전후 비교를 사용한다. 프로세스 시작/커널 I/O/자식 정리 비용은 별도로 제한의 엄격한 wall-clock 보장을 제공하지 않는다. 목록·계획·승인 실행은 그대로 유지한다. 공식 안내: https://docs.waydro.id/usage/install-on-desktops , https://docs.waydro.id/usage/install-and-run-android-applications , https://docs.flatpak.org/en/latest/flatpak-command-reference.html .
+
 ## Bottles·Distrobox 외부 환경 탐색 및 등록
 
 앱 센터의 **Bottles · Distrobox** 화면에서 원본 엔진을 선택하고 환경 목록을 명시적으로 조회한다. Bottles는 선택한 환경의 보고된 프로그램 이름을 다시 조회해 내 앱에 등록한다. Distrobox는 컨테이너 이름·이미지·상태만 관측하며, 사용자가 알고 있는 내부 명령 이름을 직접 입력하여 등록한다. 내부 프로그램 목록을 읽기 위해 컨테이너에 진입하거나 시작하지 않는다. 실행 시 기존 Distrobox 어댑터가 컨테이너를 시작할 수 있으므로 기존 별도 실행 승인을 유지한다.

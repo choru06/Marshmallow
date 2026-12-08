@@ -58,6 +58,10 @@ def main(argv=None):
         "engines", nargs="+", choices=RUNTIMES)
     runtime_sub.add_parser("package-version", help="query installed package metadata").add_argument(
         "engine", choices=RUNTIMES)
+    from .package_readiness import ENGINES as READINESS_ENGINES
+    readiness_check = runtime_sub.add_parser("readiness", help="explicit read-only Android/APK/Flatpak preparation")
+    readiness_check.add_argument("engine", choices=READINESS_ENGINES)
+    readiness_check.add_argument("target", nargs="?")
     sysroot_check = runtime_sub.add_parser("check-sysroot", help="read-only guest ELF loader preflight")
     sysroot_check.add_argument("target")
     sysroot_check.add_argument("sysroot")
@@ -197,7 +201,10 @@ def main(argv=None):
             if args.runtime_action == "apply":
                 code = apply_install(args.engines, args.digest)
                 return code if code >= 0 else 128 - code
-            if args.runtime_action == "check-sysroot":
+            if args.runtime_action == "readiness":
+                from .package_readiness import readiness
+                result = readiness(args.engine, args.target)
+            elif args.runtime_action == "check-sysroot":
                 from .elf_launch import sysroot_report
                 result = sysroot_report(args.target, args.sysroot)
             else:
