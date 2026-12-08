@@ -12,6 +12,7 @@ from dataclasses import asdict
 from apps.compat.core import (CompatError, FILE_RUNTIME_ARGS, SUFFIXES, execute,
                               make_plan, routes, validate_plan_identity)
 from .files_preview import file_identity
+from .files_open import UNSAFE_PATH
 
 COMPAT_SUFFIXES = frozenset(SUFFIXES) | frozenset(
     suffix for suffixes, _ in FILE_RUNTIME_ARGS.values() for suffix in suffixes
@@ -21,9 +22,7 @@ COMPAT_SUFFIXES = frozenset(SUFFIXES) | frozenset(
 def compat_candidate(path, mode):
     if (not isinstance(path, str) or not os.path.isabs(path)
             or not stat.S_ISREG(mode) or len(path) > 4096
-            or any(ord(c) < 32 or 127 <= ord(c) <= 159
-                   or c in '\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069'
-                   for c in path)):
+            or UNSAFE_PATH.search(path) is not None):
         return False
     suffix = Path(path).suffix.casefold()
     # Metadata only during scanning. Extensionless/executable files may be ELF.
