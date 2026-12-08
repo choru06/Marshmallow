@@ -365,3 +365,15 @@ class PreviewTests(unittest.TestCase):
                 self.assertEqual(actual, expected)
         with self.assertRaisesRegex(ValueError, 'strip limit'):
             BoxSampler(1, 8192, 1, 1, 1, False)
+
+    def test_box_sampler_reuses_recent_strips_with_bounded_cache(self):
+        from unittest.mock import patch
+        from apps.native.files_png_box import BoxSampler, STRIP_CACHE_LIMIT
+        sampler = BoxSampler(2, 20, 1, 10, 1, False)
+        with patch.object(sampler, '_reduce', wraps=sampler._reduce) as reduce:
+            for value in (1, 2, 3, 4, 1, 5, 1, 2, 3, 4):
+                row = bytes((value, value))
+                self.assertIsNone(sampler.push(row))
+                self.assertEqual(sampler.push(row), bytes((value,)))
+                self.assertLessEqual(len(sampler.cache), STRIP_CACHE_LIMIT)
+            self.assertEqual(reduce.call_count, 8)
