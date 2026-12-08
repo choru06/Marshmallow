@@ -19,6 +19,7 @@ mod spawn;
 mod state;
 mod touch;
 mod wm;
+mod zone_profile;
 
 #[cfg(test)]
 mod test_support;
@@ -84,13 +85,10 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
         .filter(|_| options.config.is_none())
         .and_then(|path| path.parent()?.parent())
         .map(|base| base.join("marshmallow-snap-zones.toml"));
+    let mut zone_monitor = None;
     let config = match &config_path {
         Some(path) => config::load(path).map(|mut loaded| {
-            if let Some(profile) = &zone_profile_path {
-                if let Err(err) = config::load_zone_profile(&mut loaded, profile) {
-                    warn!(path = %profile.display(), %err, "ignoring unavailable editor zone profile");
-                }
-            }
+            zone_monitor = zone_profile::Monitor::initialize(zone_profile_path.as_deref(), &mut loaded);
             loaded
         }).unwrap_or_else(|err| {
             warn!(path = %path.display(), %err, "using default config");
@@ -127,6 +125,7 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     })?;
     state.config_path = config_path;
     state.zone_profile_path = zone_profile_path;
+    state.zone_profile_monitor = zone_monitor;
 
     match winit_events {
         Some(events) => backend::winit::register(&mut state, events, &handle)?,

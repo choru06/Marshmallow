@@ -356,34 +356,30 @@ struct ZoneProfile {
     snap_zones: BTreeMap<String, Vec<u16>>,
 }
 
-pub fn load_zone_profile(config: &mut Config, path: &Path) -> Result<(), ConfigError> {
+pub fn read_zone_profile(path: &Path) -> Result<BTreeMap<String, SnapZone>, ConfigError> {
     use smithay::reexports::rustix::{
         fs::{open, Mode, OFlags},
         io::Errno,
     };
 
-    if !config.snap_zones.is_empty() {
-        return Ok(());
-    }
+    // Open without following symlinks or waiting for a FIFO writer, then inspect the descriptor.
     let fd = match open(path, OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC, Mode::empty()) {
         Ok(fd) => fd,
-        Err(Errno::NOENT) => return Ok(()),
+        Err(Errno::NOENT) => return Ok(BTreeMap::new()),
         Err(err) => return Err(ConfigError::Read(err.to_string())),
     };
     let file = File::from(fd);
-    if !file.metadata().map_err(|err| ConfigError::Read(err.to_string()))?.is_file() {
-        return Err(ConfigError::Read("zone profile is not a regular file".into()));
+    let metadata = file.metadata().map_err(|err| ConfigError::Read(err.to_string()))?;
+    if !metadata.is_file() || metadata.len() > MAX_ZONE_PROFILE_BYTES as u64 {
+        return Err(ConfigError::Read("zone profile is not a regular file or exceeds 8192 bytes".into()));
     }
     let mut text = String::new();
     file.take(MAX_ZONE_PROFILE_BYTES as u64 + 1).read_to_string(&mut text)
         .map_err(|err| ConfigError::Read(err.to_string()))?;
-    apply_zone_profile(config, &text)
+    parse_zone_profile(&text)
 }
 
-pub fn apply_zone_profile(config: &mut Config, text: &str) -> Result<(), ConfigError> {
-    if !config.snap_zones.is_empty() {
-        return Ok(());
-    }
+pub fn parse_zone_profile(text: &str) -> Result<BTreeMap<String, SnapZone>, ConfigError> {
     if text.len() > MAX_ZONE_PROFILE_BYTES {
         return Err(ConfigError::Toml("zone profile exceeds 8192 bytes".into()));
     }
@@ -391,10 +387,7 @@ pub fn apply_zone_profile(config: &mut Config, text: &str) -> Result<(), ConfigE
     if profile.version != 1 {
         return Err(ConfigError::Toml("unsupported zone profile version".into()));
     }
-    let zones = parse_snap_zones(profile.snap_zones)?;
-    config.drag_snap_zones = !zones.is_empty();
-    config.snap_zones = zones;
-    Ok(())
+    parse_snap_zones(profile.snap_zones)
 }
 
 impl Config {
@@ -592,29 +585,16 @@ mod tests {
     }
 
     #[test]
-    fn editor_profile_is_atomic_and_preserves_main_config_priority() {
+    fn editor_profile_parser_checks_version_geometry_and_exact_coordinate_count() {
         let text = "version = 1\n[snap_zones]\nmain = [0, 0, 7000, 10000]\n";
-        let mut config = parse("drag_snap = false").unwrap();
-        let original = config.bindings.clone();
-        apply_zone_profile(&mut config, text).unwrap();
-        assert!(config.drag_snap_zones);
-        assert!(!config.drag_snap);
-        assert_eq!(config.bindings, original);
-        assert_eq!(config.snap_zones.get("main").copied(), SnapZone::new([0, 0, 7000, 10000]));
-        let mut manual = parse("[snap_zones]\nmanual = [0, 0, 10000, 10000]").unwrap();
-        let before = manual.clone();
-        apply_zone_profile(&mut manual, text).unwrap();
-        assert_eq!(manual, before);
-        let mut empty = Config::default();
-        let before = empty.clone();
+        assert_eq!(parse_zone_profile(text).unwrap().get("main").copied(), SnapZone::new([0, 0, 7000, 10000]));
         for bad in ["version = 2\n[snap_zones]", "version = 1\n[snap_zones]\nbad = [0,0,0,1]",
+                    "version = 1\n[snap_zones]\nbad = [0,0,7000]",
                     "version = 1\n[snap_zones]\nbad = [0,0,7000,10000,0]",
                     "version = 1\nextra = true\n[snap_zones]"] {
-            assert!(apply_zone_profile(&mut empty, bad).is_err());
-            assert_eq!(empty, before);
+            assert!(parse_zone_profile(bad).is_err(), "accepted {bad:?}");
         }
-        apply_zone_profile(&mut empty, "version = 1\n[snap_zones]\n").unwrap();
-        assert_eq!(empty, before);
+        assert!(parse_zone_profile("version = 1\n[snap_zones]\n").unwrap().is_empty());
     }
 
     #[test]

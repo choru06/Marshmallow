@@ -115,6 +115,7 @@ pub struct State {
     pub config: Config,
     pub config_path: Option<std::path::PathBuf>,
     pub zone_profile_path: Option<std::path::PathBuf>,
+    pub zone_profile_monitor: Option<crate::zone_profile::Monitor>,
     pub config_reload: crate::reload::ReloadTask,
 
     // Window model
@@ -340,6 +341,7 @@ impl State {
             config,
             config_path: None,
             zone_profile_path: None,
+            zone_profile_monitor: None,
             config_reload: crate::reload::ReloadTask::default(),
             output,
             space,
@@ -395,6 +397,20 @@ impl State {
         })
     }
 
+    pub(crate) fn poll_zone_profile(&mut self) {
+        if self.config_reload.is_pending() {
+            return;
+        }
+        // Keep preview and drop rules stable for a grabbed interaction.
+        let safe = self.zone_profile_monitor.is_some()
+            && self.drag_snap.is_none()
+            && self.can_toggle_desktop()
+            && !self.seat.get_touch().is_some_and(|touch| touch.is_grabbed());
+        if let Some(monitor) = &mut self.zone_profile_monitor {
+            monitor.poll(&mut self.config, safe);
+        }
+    }
+
     /// Work done after every event-loop dispatch.
     pub fn refresh(&mut self) {
         self.space.refresh();
@@ -403,7 +419,11 @@ impl State {
         self.refresh_layer_surfaces();
         self.refresh_interactive_grabs();
         self.refresh_activation_tokens();
-        self.poll_config_reload();
+        if self.config_reload.is_pending() {
+            self.poll_config_reload();
+        } else {
+            self.poll_zone_profile();
+        }
         self.foreign_toplevel_state.cleanup_closed_handles();
         self.refresh_workspace_subscribers();
         self.membership_subscribers.retain(|manager| smithay::reexports::wayland_server::Resource::is_alive(manager));

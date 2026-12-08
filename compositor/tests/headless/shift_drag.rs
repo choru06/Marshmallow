@@ -142,8 +142,11 @@ fn begin_edge_drag(host_window: &str) {
 
 #[test]
 #[ignore = "requires a private 1280x800x24 Xvfb, xdotool and ImageMagick import"]
-fn shift_drag_uses_the_saved_editor_profile_for_preview_and_drop() {
-    let (compositor, host_window) = start_nested(|runtime, _| {
+fn shift_drag_uses_the_saved_editor_profile_and_updates_on_the_next_drag() {
+    let (compositor, host_window) = start_nested(|runtime, command| {
+        command
+            .env("RUST_LOG", "info")
+            .stderr(File::create(runtime.join("compositor.log")).expect("capture nested compositor log"));
         let config_dir = runtime.join("marshmallow");
         fs::create_dir(&config_dir).expect("create user config directory");
         fs::write(config_dir.join("compositor.toml"), "[keyboard]\nlayout = \"us\"\n")
@@ -236,9 +239,34 @@ fn shift_drag_uses_the_saved_editor_profile_for_preview_and_drop() {
     assert_ne!(pixel(&host_window, (767, 230)), RED);
     assert_ne!(pixel(&host_window, (768, 229)), RED);
 
+    let replacement = compositor.runtime_dir.join(".new-profile");
+    fs::write(&replacement, "version = 1\n[snap_zones]\ntools = [5500, 2000, 10000, 8500]\n")
+        .expect("write replacement profile");
+    fs::rename(replacement, compositor.runtime_dir.join("marshmallow-snap-zones.toml"))
+        .expect("publish new profile atomically");
+    let compositor_log = compositor.runtime_dir.join("compositor.log");
+    wait_until(&mut queue, &mut client, "live profile apply", |_| {
+        fs::read_to_string(&compositor_log).unwrap().contains("editor zone profile applied")
+    });
+    assert_eq!(pixel(&host_window, (768, 230)), RED);
+    assert_ne!(pixel(&host_window, (705, 220)), RED);
+
+    client.xdg_configure = None;
     xdotool(&["key", "Super_L+Down"]);
     wait_until(&mut queue, &mut client, "floating restore configure", |c| {
         c.toplevel_size == Some((300, 200)) && c.xdg_configure.is_some()
+    });
+    commit_toplevel_buffer(&mut client, &queue.handle(), &window, (300, 200), 0xff_ff_00_00);
+    queue.roundtrip(&mut client).expect("draw restored window");
+    wait_pixel(&host_window, (640, 420), RED, "floating window restored");
+    begin_edge_drag(&host_window);
+    xdotool(&["keydown", "Shift_L"]);
+    wait_pixel(&host_window, (706, 220), WHITE, "updated custom zone preview");
+
+    client.xdg_configure = None;
+    xdotool(&["mouseup", "1", "keyup", "Shift_L"]);
+    wait_until(&mut queue, &mut client, "updated custom-zone drop configure", |c| {
+        c.toplevel_size == Some((576, 494)) && c.xdg_configure.is_some()
     });
 }
 
