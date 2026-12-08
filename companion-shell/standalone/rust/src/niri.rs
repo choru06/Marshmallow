@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! Niri's newline-delimited JSON IPC; explicit window IDs, no CLI or polling.
-use crate::{display_detail, invalid, WindowBackend, LIMIT, TIMEOUT};
+use crate::{display_detail, invalid, publish_changes, WindowBackend, EVENT_BATCH_LIMIT, LIMIT, TIMEOUT};
 use serde_json::{json, Value};
 use std::{collections::{BTreeMap, BTreeSet}, io::{self, BufRead, BufReader, Read, Write},
           os::unix::net::UnixStream, path::PathBuf, time::Instant};
@@ -41,6 +41,14 @@ impl NiriBackend {
     fn request(&self, request: &Value) -> io::Result<Value> {
         self.exchange(request).map(|(reply, _)| reply)
     }
+
+    fn event_reader(&self) -> io::Result<BufReader<DeadlineSocket>> {
+        let (reply, mut reader) = self.exchange(&json!("EventStream"))?;
+        if reply != json!("Handled") { return Err(invalid()); }
+        reader.get_mut().socket.set_read_timeout(None)?;
+        reader.get_mut().start = None;
+        Ok(reader)
+    }
 }
 
 fn read_record(reader: &mut dyn BufRead) -> io::Result<Value> {
@@ -49,6 +57,35 @@ fn read_record(reader: &mut dyn BufRead) -> io::Result<Value> {
     if n == 0 { return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "niri disconnected")); }
     if n > LIMIT || !line.ends_with(b"\n") { return Err(invalid()); }
     serde_json::from_slice(&line).map_err(|_| invalid())
+}
+
+fn relevant(event: &Value) -> io::Result<bool> {
+    let obj = event.as_object().ok_or_else(invalid)?;
+    // Geometry and focus timestamps are not part of our snapshot.
+    Ok(obj.keys().any(|k| !["WindowLayoutsChanged","WindowFocusTimestampChanged","WorkspaceUrgencyChanged","WorkspaceActiveWindowChanged"].contains(&k.as_str()) && (k.starts_with("Window") || k.starts_with("Workspace") || k.starts_with("Output") || k == "ConfigLoaded")))
+}
+
+fn next_change(reader: &mut dyn BufRead) -> io::Result<()> {
+    loop {
+        if relevant(&read_record(reader)?)? { return Ok(()); }
+    }
+}
+
+fn next_buffered_batch<R: Read>(reader: &mut BufReader<R>) -> io::Result<usize> {
+    next_change(reader)?;
+    let mut count = 1;
+    // These events only invalidate a full snapshot; none carries local state.
+    // Drain complete frames already in userspace, never wait for a partial one.
+    while count < EVENT_BATCH_LIMIT {
+        let bytes = reader.buffer();
+        let Some(end) = bytes.iter().position(|b| *b == b'\n') else { break; };
+        if end + 1 > LIMIT { return Err(invalid()); }
+        let event = serde_json::from_slice(&bytes[..=end]).map_err(|_| invalid())?;
+        relevant(&event)?;
+        reader.consume(end + 1);
+        count += 1;
+    }
+    Ok(count)
 }
 
 fn display_rows(outputs: &Value) -> io::Result<Value> {
@@ -152,22 +189,14 @@ impl WindowBackend for NiriBackend {
         normalize(&w["Windows"], &s["Workspaces"], &o["Outputs"])
     }
     fn subscribe(&self) -> io::Result<Box<dyn BufRead>> {
-        let (reply, mut reader) = self.exchange(&json!("EventStream"))?;
-        if reply != json!("Handled") { return Err(invalid()); }
-        reader.get_mut().socket.set_read_timeout(None)?;
-        reader.get_mut().start = None;
-        Ok(Box::new(reader))
+        Ok(Box::new(self.event_reader()?))
     }
     fn next_change(&self, reader: &mut dyn BufRead) -> io::Result<()> {
-        loop {
-            let event = read_record(reader)?;
-            let obj = event.as_object().ok_or_else(invalid)?;
-            // Geometry and focus timestamps are not part of our snapshot.
-            // In particular, layout animation can emit many layout events per second.
-            if obj.keys().any(|k| !["WindowLayoutsChanged","WindowFocusTimestampChanged","WorkspaceUrgencyChanged","WorkspaceActiveWindowChanged"].contains(&k.as_str()) && (k.starts_with("Window") || k.starts_with("Workspace") || k.starts_with("Output") || k == "ConfigLoaded")) {
-                return Ok(());
-            }
-        }
+        next_change(reader)
+    }
+    fn stream_records(&self, publish: &mut dyn FnMut(&Value) -> io::Result<()>) -> io::Result<()> {
+        let mut events = self.event_reader()?;
+        publish_changes(|| self.snapshot(), || next_buffered_batch(&mut events).map(|_| ()), publish)
     }
     fn validate_action(&self, verb: &str, id: &str, workspace: Option<i64>) -> io::Result<()> {
         action(verb, id, workspace).map(|_| ())
@@ -180,6 +209,43 @@ impl WindowBackend for NiriBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn buffered_burst_reduces_snapshot_requests_without_losing_a_partial_event() {
+        let line = b"{\"WindowFocusChanged\":{\"id\":42}}\n";
+        let mut bytes = line.repeat(EVENT_BATCH_LIMIT + 1);
+        bytes.extend_from_slice(line);
+        let mut baseline = BufReader::with_capacity(line.len() * (EVENT_BATCH_LIMIT + 1) + 5, io::Cursor::new(bytes.clone()));
+        let mut baseline_snapshots = 0;
+        let mut baseline_records = Vec::new();
+        let err = publish_changes(|| { baseline_snapshots += 1; Ok(json!({"ok":true})) },
+            || next_change(&mut baseline), &mut |record| { baseline_records.push(record.clone()); Ok(()) }).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
+        assert_eq!(baseline_snapshots, EVENT_BATCH_LIMIT + 3);
+        let mut reader = BufReader::with_capacity(line.len() * (EVENT_BATCH_LIMIT + 1) + 5, io::Cursor::new(bytes));
+        let mut snapshots = 0;
+        let mut records = Vec::new();
+        let err = publish_changes(|| { snapshots += 1; Ok(json!({"ok":true})) },
+            || next_buffered_batch(&mut reader).map(|_| ()), &mut |record| { records.push(record.clone()); Ok(()) }).unwrap_err();
+        assert_eq!(records, baseline_records);
+        assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
+        // Initial snapshot + 64-event batch + 1 buffered event + partial event.
+        assert_eq!(snapshots, 4);
+    }
+
+    #[test]
+    fn buffered_event_validation_and_no_wait_for_partial_line() {
+        let line = b"{\"WindowFocusChanged\":{}}\n";
+        let mut bytes = line.to_vec();
+        bytes.extend_from_slice(b"{\"Window");
+        let mut reader = BufReader::new(io::Cursor::new(bytes));
+        assert_eq!(next_buffered_batch(&mut reader).unwrap(), 1);
+        assert_eq!(reader.buffer(), b"{\"Window");
+        assert_eq!(next_buffered_batch(&mut reader).unwrap_err().kind(), io::ErrorKind::InvalidData);
+        let mut bad = line.to_vec();
+        bad.extend_from_slice(b"[]\n");
+        assert_eq!(next_buffered_batch(&mut BufReader::new(io::Cursor::new(bad))).unwrap_err().kind(), io::ErrorKind::InvalidData);
+    }
+
     #[test]
     fn ids_preserve_u64_and_output_mapping() {
         let w = json!([{"id":18446744073709551615u64,"app_id":"Firefox.desktop","title":"Test","workspace_id":2,"is_focused":true}]);
