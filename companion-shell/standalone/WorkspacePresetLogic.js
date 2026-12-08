@@ -88,6 +88,27 @@ function observed(entry,s) {
         && !!dest && dest.output===entry.output;
 }
 
+// Names belong to the live checkpoint, never a workspace ID or a saved file.
+function normalizedName(value) {
+    if (typeof value!=="string" || /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/.test(value)) return null;
+    const name=value.trim();
+    return name.length<=32 ? name : null;
+}
+function slotName(preset) {
+    return preset && typeof preset.name==="string" ? preset.name : "";
+}
+function renameSlot(slots,index,expected,value) {
+    if (!validSlot(index) || !expected || slots[index]!==expected) return slots;
+    const name=normalizedName(value);
+    if (name===null || slotName(expected)===name) return slots;
+    return replaceSlot(slots,index,{...expected,name:name});
+}
+function slotLabel(preset,index) {
+    const name=slotName(preset);
+    return "배치 " + (index+1) + (name ? " · " + name : "")
+        + " · " + (preset ? "창 " + preset.entries.length + "개" : "비어 있음");
+}
+
 function validSlot(index) {
     return Number.isInteger(index) && index>=0 && index<3;
 }
