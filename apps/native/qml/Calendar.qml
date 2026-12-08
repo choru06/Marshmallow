@@ -13,11 +13,21 @@ MallowWindow {
     property string selectedDay: today
     property bool weekly: false
     property var snapshot: ({days: [], events: [], label: ""})
+    property var gridDays: []
     property string statusText: ""
     readonly property bool wide: width >= 800
+    // Keep the date controls alive when only the selection or counts change.
+    function sameGrid(previous, next) {
+        if (previous.length !== next.length) return false
+        for (let i = 0; i < next.length; ++i) {
+            if (previous[i].iso !== next[i].iso) return false
+        }
+        return true
+    }
     function refresh() {
         const result = host.calendarView(selectedDay, weekly)
         snapshot = result.ok ? result.value : {days: [], events: [], label: selectedDay}
+        if (!sameGrid(gridDays, snapshot.days)) gridDays = snapshot.days
         statusText = result.ok ? "" : result.error
     }
     function select(day) {
@@ -332,10 +342,17 @@ MallowWindow {
                         }
                     }
                     Repeater {
-                        model: root.snapshot.days
+                        model: root.gridDays
                         MallowButton {
                             id: dayButton
                             required property var modelData
+                            required property int index
+                            readonly property bool isToday: modelData.iso === root.today
+                            readonly property var currentDay: {
+                                const day = root.snapshot.days[index]
+                                return day && day.iso === modelData.iso ? day : modelData
+                            }
+                            readonly property int eventCount: currentDay.count
                             theme: root.theme
                             objectName: "calendarDay" + modelData.iso
                             Layout.fillWidth: true
@@ -344,20 +361,21 @@ MallowWindow {
                             enabled: modelData.allowed
                             padding: 4
                             primary: modelData.iso === root.selectedDay
-                            text: modelData.number + (modelData.iso === root.today ? " ·" : "")
-                            Accessible.name: modelData.iso + qsTr(" · 일정 %1개").arg(modelData.count)
+                            text: modelData.number + (isToday ? " ·" : "")
+                            Accessible.name: modelData.iso + (isToday ? qsTr(" · 오늘") : "")
+                                + (primary ? qsTr(" · 선택됨") : "") + qsTr(" · 일정 %1개").arg(eventCount)
                             contentItem: ColumnLayout {
                                 spacing: 0
                                 Text {
                                     Layout.fillWidth: true
                                     text: dayButton.text
                                     horizontalAlignment: Text.AlignHCenter
-                                    color: dayButton.modelData.inMonth || root.weekly ? dayButton.contentInk : dayButton.secondaryContentInk
+                                    color: dayButton.currentDay.inMonth || root.weekly ? dayButton.contentInk : dayButton.secondaryContentInk
                                     font.pixelSize: root.theme.body
                                 }
                                 Text {
                                     Layout.fillWidth: true
-                                    text: dayButton.modelData.count > 0 ? qsTr("%1개").arg(dayButton.modelData.count) : ""
+                                    text: dayButton.eventCount > 0 ? qsTr("%1개").arg(dayButton.eventCount) : ""
                                     horizontalAlignment: Text.AlignHCenter
                                     color: dayButton.secondaryContentInk
                                     font.pixelSize: root.theme.caption

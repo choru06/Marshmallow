@@ -54,6 +54,22 @@ class CalendarTests(unittest.TestCase):
         self.store.remove(event, 2)
         self.assertEqual(other.view('2026-12-08', False)['events'], [])
 
+    def test_terminal_revision_remains_removable_without_allowing_mutation(self):
+        from apps.native.calendar_core import MAX_REVISION
+        event = self.add()
+        self.store.db.execute('UPDATE events SET revision=? WHERE id=?', (MAX_REVISION-1, event))
+        self.store.save(event, MAX_REVISION-1, '2026-12-07', 'new', True, '', '', '')
+        self.assertEqual(self.store.view('2026-12-07', False)['events'][0]['revision'], MAX_REVISION)
+        with self.assertRaisesRegex(ValueError, 'invalid-revision'):
+            self.store.save(event, MAX_REVISION, '2026-12-07', 'other', True, '', '', '')
+        with self.assertRaisesRegex(ValueError, 'conflict'):
+            self.store.remove(event, MAX_REVISION-1)
+        for invalid in (MAX_REVISION+1, True, 0):
+            with self.assertRaisesRegex(ValueError, 'invalid-revision'):
+                self.store.remove(event, invalid)
+        self.store.remove(event, MAX_REVISION)
+        self.assertEqual(self.store.view('2026-12-07', False)['events'], [])
+
     def test_validation_and_limit(self):
         for args in [('2026-12-07', '', True, '', ''), ('2026-12-07', 'x', False, '24:00', '24:01'),
                      ('2026-12-07', 'x', False, '09:00', '09:00'), ('2026-12-07', 'x'*121, True, '', '')]:
@@ -78,3 +94,39 @@ class CalendarTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             CalendarStore(link)
         self.assertEqual(self.store.view('2026-12-07', False)['events'], [])
+
+
+class CalendarStoreOpenTests(unittest.TestCase):
+    def test_migration_rechecks_after_another_connection_migrates(self):
+        from contextlib import contextmanager
+        from apps.native.calendar_core import SCHEMA
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'private/store.sqlite3'
+            path.parent.mkdir(mode=0o700)
+            db = sqlite3.connect(path)
+            try:
+                db.execute(SCHEMA)
+                db.execute('PRAGMA user_version=1')
+                db.execute("INSERT INTO events VALUES ('a',1,'2026-12-09','event',1,'','','')")
+                db.commit()
+            finally:
+                db.close()
+            path.chmod(0o600)
+
+            class InterleavedStore(CalendarStore):
+                @contextmanager
+                def transaction(self, *, write=True):
+                    with super().transaction(write=write):
+                        yield
+                    if not write:
+                        other = CalendarStore(path)
+                        other.close()
+
+            store = InterleavedStore(path)
+            try:
+                self.assertEqual(store.db.execute('PRAGMA user_version').fetchone()[0], 2)
+                self.assertEqual(tuple(store.db.execute(
+                    'SELECT day,endDay,repeat FROM events').fetchone()),
+                    ('2026-12-09','2026-12-09','none'))
+            finally:
+                store.close()

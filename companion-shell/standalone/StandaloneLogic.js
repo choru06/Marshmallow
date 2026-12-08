@@ -399,10 +399,25 @@ function windowsWithOutputs(windows, screens) {
 
 // Dock semantics: only a single currently active, explicitly minimizable window
 // may be minimized. Multi-window apps cycle; unsupported backends just focus.
+// A dock belongs to a named output, not a position: mirrored or overlapping
+// outputs may share their origin. A retired/ambiguous target must not redirect
+// an action to the first screen. Keep the unnamed legacy global path explicit.
+function dockOutput(screens, rect, name) {
+    if (name === undefined && !rect) return "";
+    const topology = windowOutputTopology(screens);
+    if (!topology) return null;
+    if (name !== undefined) {
+        return topology.some(row => row.name === name) ? name : null;
+    }
+    const matches = topology.filter(row => row.left === rect.x && row.top === rect.y);
+    return matches.length === 1 ? matches[0].name : null;
+}
+
 function dockAction(windows, appId, output, capabilities) {
     const {row, count} = windowSelection(windows, appId, output);
     if (!row) return null;
-    if (count === 1 && row.active && row.minimized === false && row.minimizable !== false && capabilities.includes("window-minimize"))
+    if (count === 1 && row.active && (!output || row.output === output)
+            && row.minimized === false && row.minimizable !== false && capabilities.includes("window-minimize"))
         return {verb: "minimize", row: row};
     return capabilities.includes("window-focus") ? {verb: "activate", row: row} : null;
 }

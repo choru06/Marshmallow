@@ -1001,7 +1001,7 @@ test("single-pass selection matches the previous policy across output and focus 
                 const action = context.dockAction(rows,"editor",output,["window-focus","window-minimize"]);
                 const expected = reference(rows,"editor",output);
                 assert.equal(action && action.row,expected);
-                if (expected) assert.equal(action.verb,expected.active && rows.filter(r=>r.appId==="editor").length===1?"minimize":"activate");
+                if (expected) assert.equal(action.verb,expected.active && expected.output===output && rows.filter(r=>r.appId==="editor").length===1?"minimize":"activate");
             }
         }
     }
@@ -1102,4 +1102,52 @@ test("power profile observations and action replies require unique supported pro
         const records = {"power-profiles":record.value};
         assert.equal(context.updateDeviceRecords(records,malformed)["power-profiles"],null);
     }
+});
+
+test("dock dispatch uses the named live output rather than the first coincident screen", () => {
+    const source=fs.readFileSync(path.join(__dirname,"../companion-shell/standalone/StandaloneWindowMonitor.qml"),"utf8");
+    const start=source.indexOf("    function activateApp(");
+    const end=source.indexOf("\n    }",start);
+    assert.ok(start>=0 && end>start);
+    const screen=(name,x=0)=>({name,x,y:0,width:1920,height:1080});
+    const a=screen("DP-1"), b=screen("DP-2"), c=screen("DP-3",1920);
+    const local={id:"local",appId:"editor",output:"DP-2",active:false,minimized:false};
+    const remote={...local,id:"remote",output:"DP-1",active:true};
+    const calls=[];
+    const scope={Quickshell:{screens:[a,b,c]},Logic:context,windows:[remote,local],
+        capabilities:["window-focus","window-minimize"],send:(verb,rows,owner)=>{
+            calls.push([verb,rows[0].id,owner]); return true;
+        }};
+    const invoke=new Function("scope","with(scope){"+source.slice(start,end+6)+";return activateApp;}")(scope);
+    const owner={};
+    assert.equal(invoke("editor",b,owner,"DP-2"),true);
+    assert.deepEqual(calls.pop(),["activate","local",owner]);
+    assert.equal(invoke("editor",b,owner),false);
+    assert.equal(invoke("editor",c,owner,"missing"),false);
+    assert.equal(invoke("editor",b,owner,null),false);
+    scope.Quickshell.screens=[a,b,{...b}];
+    assert.equal(invoke("editor",b,owner,"DP-2"),false);
+    scope.Quickshell.screens=[a,c];
+    assert.equal(invoke("editor",b,owner,"DP-2"),false);
+    assert.equal(calls.length,0);
+    scope.windows=[remote];
+    assert.equal(invoke("editor",c,owner,"DP-3"),true);
+    assert.deepEqual(calls.pop(),["activate","remote",owner]);
+    assert.equal(invoke("editor",a,owner),true);
+    assert.deepEqual(calls.pop(),["minimize","remote",owner]);
+    assert.equal(invoke("editor",null,owner),true);
+    assert.deepEqual(calls.pop(),["minimize","remote",owner]);
+});
+
+test("standalone dock click carries its output name through to the monitor", () => {
+    const source=fs.readFileSync(path.join(__dirname,"../companion-shell/ScreenShell.qml"),"utf8");
+    const start=source.indexOf("    function launchPinned(");
+    const end=source.indexOf("\n    }",start);
+    assert.ok(start>=0 && end>start);
+    const calls=[], owner={}, rect={x:0,y:0,width:1920,height:1080};
+    const scope={scene:owner,outputRect:rect,targetScreen:{name:"DP-2"},standaloneMonitor:true,
+        dismissDock:()=>{},showNotice:()=>{},taskMonitor:{activateApp:(...args)=>{calls.push(args);return true;}}};
+    const launch=new Function("scope","with(scope){"+source.slice(start,end+6)+";return launchPinned;}")(scope);
+    launch({running:"Editor"},null);
+    assert.deepEqual(calls, [["Editor",rect,owner,"DP-2"]]);
 });

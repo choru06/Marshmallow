@@ -7,6 +7,25 @@ Item {
     id: root
     width: 360
     height: 640
+    Shell.Config { id: config }
+    QtObject {
+        id: policyStub
+        property bool available: true
+        property bool busy: false
+        property bool watching: false
+        property bool inhibited: false
+        property bool canProbe: true
+        property string message: ""
+        function refresh() {}
+    }
+    Component {
+        id: lockCard
+        Shell.AutoLockCard { width:320; theme:config; policy:policyStub }
+    }
+    Component {
+        id: powerCard
+        Shell.PowerPolicyCard { width:320; theme:config; policy:policyStub }
+    }
     Component {
         id: fixture
         Item {
@@ -68,6 +87,58 @@ Item {
     TestCase {
         name: "PowerPolicy"
         when: windowShown
+        function test_card_draft_and_held_intent_are_not_retargeted() {
+            config.pendingOptions=null;
+            config.queuedOptions=null;
+            config.settingsWritable=true;
+            config.applyOptions(config.normalized({autoLockMinutes:0,autoPowerMode:false,animationsEnabled:false}));
+            const store=findChild(config,"settingsStore");
+            const lock=createTemporaryObject(lockCard,root);
+            verify(lock!==null);
+            lock.selectedMinutes=5;
+            const apply=findChild(lock,"autoLockApply");
+            tryVerify(()=>apply.enabled);
+            apply.forceActiveFocus(Qt.TabFocusReason);
+            keyPress(Qt.Key_Space);
+            verify(apply.pressed);
+            lock.selectedMinutes=10;
+            lock.selectedMinutes=5;
+            keyRelease(Qt.Key_Space);
+            verify(!config.optionsSaving && config.autoLockMinutes===0);
+            keyClick(Qt.Key_Return);
+            verify(lock.submitted && config.optionsSaving);
+            verify(apply.enabled && !lock.canApply);
+            verify(!lock.apply());
+            store.finishSave();
+            tryVerify(()=>!lock.submitted && config.autoLockMinutes===5);
+            verify(lock.saveMessage.includes("저장했습니다"));
+            lock.selectedMinutes=10;
+            verify(findChild(lock,"autoLockDraft").visible);
+            lock.visible=false;
+            verify(!lock.apply());
+            compare(lock.selectedMinutes,5);
+            compare(lock.saveMessage,"");
+            lock.visible=true;
+            verify(!findChild(lock,"autoLockDraft").visible);
+            const power=createTemporaryObject(powerCard,root);
+            const toggle=findChild(power,"autoPowerModeToggle");
+            toggle.forceActiveFocus(Qt.TabFocusReason);
+            keyPress(Qt.Key_Space);
+            verify(toggle.pressed);
+            verify(config.setOption("autoPowerMode",true));
+            store.finishSave();
+            tryCompare(config,"autoPowerMode",true);
+            keyRelease(Qt.Key_Space);
+            verify(!config.optionsSaving && config.autoPowerMode);
+            verify(power.toggle());
+            verify(power.submitted && config.optionsSaving);
+            store.failSave();
+            tryVerify(()=>!power.submitted);
+            verify(power.saveMessage.includes("저장하지 못했습니다"));
+            verify(config.autoPowerMode);
+            power.visible=false;
+            verify(!power.toggle());
+        }
         function test_transition_and_confirmation() {
             const f = createTemporaryObject(fixture,root);
             verify(f !== null);

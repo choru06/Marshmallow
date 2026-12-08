@@ -49,7 +49,7 @@ QtObject {
     }
     function restore() {
         if (!canRestore) return false;
-        const changes=Logic.plan(preset,backend.snapshot);
+        const changes=Logic.restoreQueue(preset,backend.snapshot);
         if (!changes) return false;
         if (!changes.length) {
             message="이미 기억한 작업 공간에 있어요.";
@@ -90,7 +90,15 @@ QtObject {
             if (lostSelected) { invalidate(); return; }
             if (!busy) message="다른 배치의 창 또는 작업 공간이 바뀌어 기억을 지웠어요.";
         }
+        // Record an acknowledged arrival first. observe only schedules
+        // advance via callLater, so no next move can precede this check.
         observe();
+        // Reject an observed conflict immediately, even while another move
+        // is pending. A later return to the old workspace must not silently
+        // revive the original restore transaction.
+        if (busy && (remaining.some(entry=>Logic.restoreStep(entry,backend.snapshot)==="stale")
+                || (pendingEntry && Logic.restoreStep(pendingEntry,backend.snapshot)==="stale")))
+            finish("창 배치가 바뀌어 복원을 중단했어요. 전달된 이동은 적용될 수 있어요.");
     }
     function advance() {
         if (!busy || pendingEntry) return;
@@ -102,7 +110,12 @@ QtObject {
         }
         const entry=remaining[0];
         remaining=remaining.slice(1);
-        if (Logic.observed(entry,backend.snapshot)) {
+        const step=Logic.restoreStep(entry,backend.snapshot);
+        if (step==="stale") {
+            finish("다른 작업 공간으로 이동한 창이 있어 복원을 중단했어요. 현재 배치를 확인하세요.");
+            return;
+        }
+        if (step==="done") {
             confirmed++;
             message="작업 공간 복원 중 · " + confirmed + "/" + total;
             Qt.callLater(advance);
