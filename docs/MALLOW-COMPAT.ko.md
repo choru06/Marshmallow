@@ -329,3 +329,16 @@ CPU 경로는 ELF machine/class/byte order의 일치를 요구하고 AppImage/PE
 `--version`은 고정된 일부 version-only 명령만 사용자 계정에서 실행한다. 3초, stdout 4096바이트 한도, stderr 폐기, 실행 전후 파일 identity 확인, 언어 시작 옵션을 포함하지 않는 최소 환경, 엄격한 버전 첫 줄 형식 검증을 적용한다. 다중 줄 출력을 사용하는 일부 엔진만 첫 줄을 사용한다. Wine 연결 번들의 정확한 버전은 기존 `prefix version NAME`으로 별도 확인한다. 명령 누락/지원하지 않는 CLI/출력 미인식/시간 초과/변경은 별도 상태이며 준비 완료를 뜻하지 않는다. 자동 설치, 업데이트, 버전 다운로드·전환, 저장소 변경, 권한 상승, 의존성 해결, 모든 런타임의 버전 조회는 미구현이다.
 
 파일 관리자에서도 추천 경로의 준비 조건, 설치 후보 명령 및 공식 문서를 확인할 수 있다. 후보 검사와 승인 payload는 분리하며, 추가 안내가 실행 또는 패키지 설치 승인으로 사용되지 않는다.
+
+## 재검증된 배포판 패키지 설치 및 설치 버전 (후속 통합 후보)
+
+기존 `setup`은 계속 읽기 전용이다. `setup --version`의 실행 파일 보고 버전과 별개로 `runtime package-version ENGINE`은 고정 패키지 매핑을 통해 배포판 로컬 DB를 조회한다(apt/dpkg-query, dnf/rpm, pacman). 명령 존재 여부와 패키지 버전은 별개이며 다중 아키텍처 버전은 개별 표시한다. 4초/16KiB 한도, 실패 및 빈 결과는 미확인으로 표시한다. 사용자 PATH의 패키지 도구를 실행하지 않으며 자동 서비스 시작, 저장소 네트워크 조회, 설치/업데이트는 하지 않는다.
+
+    python3 -B -m apps.compat runtime package-version wine
+    python3 -B -m apps.compat runtime plan wine flatpak-user flatpak-system
+
+`runtime plan`은 기존 고정 패키지 후보를 사용하고 같은 패키지를 중복 제거한다. 명령이 이미 발견된 엔진은 건너뛰고, 선택한 대상 중 수동 준비가 하나라도 있으면 자동 적용 경로를 만들지 않는다. Debian/Ubuntu의 apt-get 및 Fedora의 dnf만 재검증 적용을 허용한다(기존 x86-64 및 mutable 배포판 gate 유지). Arch는 부분 업그레이드 위험 때문에 수동 경로만 유지한다.
+
+명령, 배포판, CPU, 선택 엔진의 상태, 패키지 목록 및 root 소유 비공유 쓰기 불가 /usr/bin 도구의 파일 identity를 포함한 SHA-256 계획을 생성한다. 앱 센터의 **재검증 설치 승인 명령 복사**는 이 계획의 명령만 복사하며 권한을 상승하거나 실행하지 않는다. 신뢰하는 checkout/설치 번들의 일반 사용자 대화형 터미널에서 사용자가 복사된 `runtime apply ENGINE ... --digest DIGEST`를 직접 실행한다. apply는 새 진단 및 계획의 digest와 도구 identity를 다시 비교하며 root/non-TTY/변경·잘못된 선택은 거절한다. sudo와 패키지 관리자는 고정 argv로 직접 호출하고 환경을 제한한다. apt-get은 --no-remove, apt/dnf는 assume-yes를 끈다. 사용자의 sudo 정책과 패키지 관리자 자체의 인증/설치 절차를 따른다.
+
+이는 패키지 해결 결과, 저장소 서명/네트워크/의존성, 정확한 설치 버전, 설치 성공 또는 앱 실행 준비를 보장하지 않는다. OS 패키지 DB·저장소 상태는 승인 시점 이후에도 변할 수 있고 일반 패키지 관리자의 의존성 변경은 발생할 수 있다. 실패 후 자동 재시도·업데이트·삭제·롤백·저장소 추가·Wine prefix/Waydroid 초기화는 하지 않는다. 설치 후 엔진 진단을 다시 실행한다.

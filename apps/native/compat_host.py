@@ -8,6 +8,7 @@ from PySide6.QtGui import QGuiApplication
 from apps.compat.catalog import Catalog
 from apps.compat.core import CompatError
 from apps.compat.setup import setup_report, prefix_commands, install_plan, runtime_version
+from apps.compat.runtime_manager import build_install_plan, package_version
 from apps.compat.prefixes import PrefixManager
 from apps.compat.vm import VMRequest, make_vm_plan, vm_status, create_disk, copy_disk
 from apps.compat.vm_profiles import VMProfiles
@@ -239,12 +240,25 @@ class CompatHost(AppHost):
             return False
         return self._submit("runtime-version", runtime_version, engine)
 
+    @Slot(str, result=bool)
+    def queryPackageVersion(self, engine):
+        row = next((item for item in self._setup.get("engines", []) if item["engine"] == engine), None)
+        if not row or not row.get("package"):
+            return False
+        return self._submit("package-version", package_version, self._setup, engine)
+
     @Slot("QVariantList", result=bool)
     def previewInstallPlan(self, engines):
         if self._closed or self.busy or not self._setup.get("engines"):
             return False
         try:
             plan = install_plan(engines, self._setup)
+            reviewed = build_install_plan(self._setup, engines)
+            # The tool fingerprints and digest are retained in Python. Expose
+            # only displayable values to QML (no lossy JS nanosecond numbers).
+            plan["reviewed"] = {key: reviewed[key] for key in
+                                ("can_apply", "apply_command", "blocked", "skipped", "packages")}
+            plan["reviewed"]["command"] = shlex.join(reviewed["argv"]) if reviewed["argv"] else ""
         except CompatError:
             return False
         self._setup = dict(self._setup, install_plan=plan)
@@ -267,6 +281,18 @@ class CompatHost(AppHost):
             return False
         QGuiApplication.clipboard().setText(plan["command"])
         self._status = "묶음 설치 후보 명령을 복사했습니다. 직접 검토 후 터미널에서 실행하세요."
+        self.changed.emit()
+        return True
+
+    @Slot(result=bool)
+    def copyReviewedInstall(self):
+        if self._closed or self.busy:
+            return False
+        reviewed = self._setup.get("install_plan", {}).get("reviewed", {})
+        if not reviewed.get("can_apply") or not reviewed.get("apply_command"):
+            return False
+        QGuiApplication.clipboard().setText(reviewed["apply_command"])
+        self._status = "승인용 명령을 복사했습니다. 신뢰하는 체크아웃 또는 설치 번들의 대화형 터미널에서 검토 후 실행하세요."
         self.changed.emit()
         return True
 
@@ -467,6 +493,11 @@ class CompatHost(AppHost):
                 versions[result["engine"]] = result
                 self._setup = dict(self._setup, versions=versions)
                 self._status = "엔진 버전 조회를 마쳤습니다. 앱 준비 상태는 미검증입니다."
+            elif self._action == "package-version":
+                versions = dict(self._setup.get("package_versions", {}))
+                versions[result["engine"]] = result
+                self._setup = dict(self._setup, package_versions=versions)
+                self._status = "배포판 패키지 정보를 조회했습니다. 실제 실행 파일의 버전과는 다를 수 있습니다."
             elif self._action == "prefixes":
                 self._prefixes = result
                 self._status = "Wine 관리 환경 구조를 조회했습니다."

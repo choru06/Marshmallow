@@ -13,6 +13,7 @@ from .inventory import android_inventory, flatpak_inventory, waydroid_status
 from .prefixes import PrefixManager
 from .recipes import DEBUG, GRAPHICS, HUD
 from .setup import setup_report, install_plan, runtime_version, target_setup
+from .runtime_manager import build_install_plan, apply_install, package_version
 from .vm import VMRequest, create_disk, copy_disk, make_vm_plan, execute_vm, vm_status
 from .vm_profiles import VMProfiles
 from .firmware import create_vars
@@ -48,6 +49,15 @@ def main(argv=None):
     setup_options.add_argument("--version", dest="runtime_version", choices=RUNTIMES)
     setup_options.add_argument("--install-plan", nargs="+", choices=RUNTIMES)
     setup_options.add_argument("--target", help="read-only preparation for a selected file")
+    runtime = sub.add_parser("runtime", help="reviewed system package transactions")
+    runtime_sub = runtime.add_subparsers(dest="runtime_action", required=True)
+    runtime_sub.add_parser("plan", help="preview and digest a batch install").add_argument(
+        "engines", nargs="+", choices=RUNTIMES)
+    runtime_sub.add_parser("package-version", help="query installed package metadata").add_argument(
+        "engine", choices=RUNTIMES)
+    apply = runtime_sub.add_parser("apply", help="apply a matching plan in an interactive user terminal")
+    apply.add_argument("engines", nargs="+", choices=RUNTIMES)
+    apply.add_argument("--digest", required=True)
     vm = sub.add_parser("vm", help="explicit local x86-64 PC system emulation")
     vm_sub = vm.add_subparsers(dest="vm_action", required=True)
     vm_sub.add_parser("status")
@@ -150,6 +160,15 @@ def main(argv=None):
                 result = target_setup(args.target)
             else:
                 result = setup_report()
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+            return 0
+        if args.action == "runtime":
+            if args.runtime_action == "apply":
+                code = apply_install(args.engines, args.digest)
+                return code if code >= 0 else 128 - code
+            report = setup_report()
+            result = (build_install_plan(report, args.engines) if args.runtime_action == "plan"
+                      else package_version(report, args.engine))
             print(json.dumps(result, ensure_ascii=False, indent=2))
             return 0
         if args.action == "vm":

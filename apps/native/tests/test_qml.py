@@ -1015,10 +1015,17 @@ class QmlTests(unittest.TestCase):
                 self.assertEqual(self.app.clipboard().text(), "sudo apt install wine")
                 self.assertTrue(self.host.previewInstallPlan(["wine", "flatpak-user", "flatpak-system"]))
                 self.assertEqual(self.host.setupInfo["install_plan"]["packages"], ["flatpak", "wine"])
+                reviewed = self.host.setupInfo["install_plan"]["reviewed"]
+                self.assertEqual(reviewed["packages"], ["flatpak", "wine"])
+                if reviewed["can_apply"]:
+                    self.assertTrue(self.host.copyReviewedInstall())
+                    self.assertIn("runtime apply", self.app.clipboard().text())
+                    self.assertIn("--digest", self.app.clipboard().text())
                 self.assertTrue(self.host.copyBatchInstallHint())
                 self.assertEqual(self.app.clipboard().text(), "sudo apt install flatpak wine")
                 self.host.clearInstallPlan()
                 self.assertFalse(self.host.copyBatchInstallHint())
+                self.assertFalse(self.host.copyReviewedInstall())
                 self.assertTrue(self.host.refreshPrefixes())
                 settled()
                 self.assertTrue(self.host.createPrefix("Creative"))

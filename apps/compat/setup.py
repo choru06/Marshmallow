@@ -160,13 +160,14 @@ def setup_report(*, distro=None, machine=None, lookup=shutil.which, immutable=No
         doc, preparation = GUIDES[group]
         status = statuses[engine]["status"]
         install = []
-        if supported and status == "command-missing" and group in PACKAGES:
-            package = PACKAGES[group][{"apt": 0, "dnf": 1, "pacman": 2}[manager]]
-            if package:
-                install = ["sudo", manager, "-S" if manager == "pacman" else "install", package]
+        index = {"apt": 0, "dnf": 1, "pacman": 2}.get(manager)
+        package = PACKAGES[group][index] if index is not None and group in PACKAGES else None
+        if supported and status == "command-missing" and package:
+            install = ["sudo", manager, "-S" if manager == "pacman" else "install", package]
         rows.append({"engine": engine, "command": spec.command, "status": status,
                      "preparation": preparation, "documentation": doc,
                      "group": group, "version_supported": group in VERSION_RULES,
+                     "package": package or "",
                      "install_argv": install, "install_command": shlex.join(install) if install else ""})
     return {"distribution": dict(distro), "architecture": machine,
             "package_manager": manager, "package_guidance": "curated-hints" if supported else "manual-only",

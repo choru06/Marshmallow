@@ -12,6 +12,7 @@ MallowConfirmDialog {
     property var selectedEngines: []
     readonly property var summary: info.summary || ({})
     readonly property var installPlan: info.install_plan || ({})
+    readonly property var reviewed: installPlan.reviewed || ({})
     function clearSelection() {
         selectedEngines = []
         host.clearInstallPlan()
@@ -185,6 +186,30 @@ MallowConfirmDialog {
                         text: qsTr("버전 확인")
                         onClicked: dialog.host.queryRuntimeVersion(runtimeCard.modelData.engine)
                     }
+                    MallowButton {
+                        theme: dialog.theme
+                        Layout.fillWidth: true
+                        visible: !!runtimeCard.modelData.package
+                        enabled: !dialog.host.busy
+                        text: qsTr("배포판 패키지 버전 확인")
+                        onClicked: dialog.host.queryPackageVersion(runtimeCard.modelData.engine)
+                    }
+                    MallowLabel {
+                        theme: dialog.theme
+                        Layout.fillWidth: true
+                        visible: !!(dialog.info.package_versions || {})[runtimeCard.modelData.engine]
+                        text: {
+                            const result = (dialog.info.package_versions || {})[runtimeCard.modelData.engine]
+                            if (!result)
+                                return ""
+                            const versions = result.versions || []
+                            return qsTr("패키지 %1: %2").arg(result.package).arg(versions.length
+                                ? versions.map(row => row.version + (row.architecture ? " (" + row.architecture + ")" : "")).join(", ")
+                                : qsTr("정보 미확인 (%1)").arg(result.status))
+                        }
+                        textFormat: Text.PlainText
+                        wrapMode: Text.WrapAnywhere
+                    }
                     MallowLabel {
                         theme: dialog.theme
                         Layout.fillWidth: true
@@ -245,7 +270,9 @@ MallowConfirmDialog {
                 id: planText
                 theme: dialog.theme
                 width: planPreview.availableWidth
-                text: dialog.installPlan.command || ""
+                text: dialog.reviewed.can_apply
+                    ? qsTr("재검증 설치 경로:\n%1\n\n수동 후보:\n%2").arg(dialog.reviewed.command || "").arg(dialog.installPlan.command || "")
+                    : dialog.installPlan.command || ""
                 textFormat: Text.PlainText
                 wrapMode: Text.WrapAnywhere
             }
@@ -264,6 +291,15 @@ MallowConfirmDialog {
             enabled: !dialog.host.busy
             text: qsTr("묶음 설치 후보 명령 전체 복사")
             onClicked: dialog.host.copyBatchInstallHint()
+        }
+        MallowButton {
+            objectName: "compatCopyReviewedInstall"
+            theme: dialog.theme
+            Layout.fillWidth: true
+            visible: !dialog.winePage && dialog.reviewed.can_apply === true
+            enabled: !dialog.host.busy
+            text: qsTr("재검증 설치 승인 명령 복사")
+            onClicked: dialog.host.copyReviewedInstall()
         }
         ListView {
             id: prefixList
