@@ -1411,6 +1411,54 @@ class QmlTests(unittest.TestCase):
                 QTest.qWait(100)
             self.assertFalse(self.warnings, self.warnings)
 
+    def test_compat_waydroid_readiness_is_explicit_and_cancellable(self):
+        from unittest.mock import patch
+        from threading import Event
+        from apps.compat.catalog import Catalog
+        with tempfile.TemporaryDirectory() as tmp:
+            self.load("compat", compat_store=Catalog(Path(tmp) / "registry"))
+            self.window.resize(640, 820)
+            def settled():
+                for _ in range(150):
+                    if not self.host.busy:
+                        break
+                    QTest.qWait(20)
+                self.assertFalse(self.host.busy)
+                QTest.qWait(40)
+            settled()
+            report = {"engine": "waydroid", "status": "not-running-or-frozen",
+                      "session": "STOPPED", "container": "RUNNING",
+                      "host_hints": {"wayland": "socket-observed"},
+                      "session_start_hint": "waydroid session start"}
+            with patch("apps.compat.package_readiness.readiness", return_value=report) as read, patch(
+                    "apps.native.compat_host.start_catalog_approved") as spawn:
+                self.click("compatDiscover")
+                read.assert_not_called()
+                self.assertFalse(self.host.copyWaydroidSessionHint())
+                self.click("compatCheckWaydroid")
+                settled()
+                self.assertEqual(self.host.waydroidReadiness["status"], "not-running-or-frozen")
+                self.assertTrue(self.host.copyWaydroidSessionHint())
+                self.assertEqual(self.host.apps, [])
+                QTest.keyClick(self.window, Qt.Key.Key_Escape)
+                QTest.qWait(100)
+                self.assertEqual(self.host.waydroidReadiness, {})
+                self.assertFalse(self.host.copyWaydroidSessionHint())
+                release = Event()
+                def delayed(*args):
+                    release.wait(2)
+                    return report
+                read.side_effect = delayed
+                self.assertTrue(self.host.checkWaydroid())
+                try:
+                    self.host.clearWaydroidReadiness()
+                finally:
+                    release.set()
+                settled()
+                self.assertEqual(self.host.waydroidReadiness, {})
+                spawn.assert_not_called()
+            self.assertFalse(self.warnings, self.warnings)
+
     def test_compat_catalog_recovery_keeps_id_and_never_launches(self):
         from PySide6.QtCore import QObject
         from unittest.mock import patch
@@ -2031,6 +2079,43 @@ class QmlTests(unittest.TestCase):
                 run.assert_not_called()
             self.assertFalse(self.warnings, self.warnings)
 
+    def test_files_apk_readiness_is_separate_from_install_approval(self):
+        import zipfile
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            apk = path / "app.apk"
+            with zipfile.ZipFile(apk, "w") as archive:
+                archive.writestr("AndroidManifest.xml", "fixture")
+            self.load("files", files_home=path)
+            self.window.resize(640, 820)
+            def settled():
+                for _ in range(150):
+                    if not self.host.busy:
+                        break
+                    QTest.qWait(20)
+                self.assertFalse(self.host.busy)
+                QTest.qWait(40)
+            settled()
+            with patch("apps.native.files_host.apk_readiness", return_value={
+                    "engine": "apk", "status": "reported-running",
+                    "apk": {"native_abis": [], "abi_hint": "no-native-abi-reported"}}) as read, patch(
+                    "apps.native.files_host.start_approved") as spawn:
+                self.assertFalse(self.host.diagnoseApk())
+                self.assertTrue(self.host.requestCompat(str(apk)))
+                settled()
+                read.assert_not_called()
+                self.assertTrue(self.host.diagnoseApk())
+                settled()
+                self.assertEqual(self.host.compatInfo["package_readiness"]["status"], "reported-running")
+                self.assertFalse(self.host.compatInfo.get("plan"))
+                self.assertFalse(self.host.confirmCompat())
+                self.host.cancelCompat()
+                self.assertEqual(self.host.compatInfo, {})
+                read.assert_called_once()
+                spawn.assert_not_called()
+            self.assertFalse(self.warnings, self.warnings)
+
     def test_files_compat_launch_requires_prepared_single_use_approval(self):
         from unittest.mock import patch
         from apps.native.files_compat import inspect_compat, prepare_compat
@@ -2202,6 +2287,39 @@ class QmlTests(unittest.TestCase):
             self.assertFalse((path / "cancelled").exists())
             token = self.host.mutationToken
             self.host.filterFiles("renamed", False)
+            self.assertFalse(self.host.mutateEntry(token, "", "stale"))
+            self.assertFalse((path / "stale").exists())
+            self.assertFalse(self.warnings, self.warnings)
+
+    def test_files_postcommit_warning_refreshes_and_retires_approval(self):
+        from unittest.mock import patch
+        from apps.native.files_mutations import MutationCheckRequired
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            self.load("files", files_home=path)
+
+            def settled():
+                for _ in range(150):
+                    if not self.host.busy:
+                        break
+                    QTest.qWait(20)
+                self.assertFalse(self.host.busy)
+                QTest.qWait(50)
+
+            def created_but_unconfirmed(directory, expected, name):
+                (Path(directory) / name).mkdir()
+                raise MutationCheckRequired("sync failure")
+
+            settled()
+            token = self.host.mutationToken
+            self.assertTrue(token)
+            with patch("apps.native.files_host.create_folder", side_effect=created_but_unconfirmed):
+                self.assertTrue(self.host.mutateEntry(token, "", "new"))
+                settled()
+            self.assertTrue((path / "new").is_dir())
+            self.assertIn("작업은 실행됐지만", self.host.mutationMessage)
+            self.assertNotEqual(self.host.mutationToken, token)
             self.assertFalse(self.host.mutateEntry(token, "", "stale"))
             self.assertFalse((path / "stale").exists())
             self.assertFalse(self.warnings, self.warnings)

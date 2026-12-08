@@ -113,11 +113,18 @@ class SparseCopyTests(unittest.TestCase):
         self.assertEqual(file_identity(self.source.stat()), expected)
 
     def test_source_modified_during_hole_is_rejected(self):
-        expected = self.sparse(empty=True)
+        self.sparse(empty=True)
+        os.utime(self.source, (1, 1))
+        before = self.source.stat()
+        expected = file_identity(before)
 
         def modify(_):
             with self.source.open('r+b') as file:
                 file.write(b'changed')
+            after = self.source.stat()
+            self.assertTrue(os.path.samestat(before, after))
+            self.assertEqual(after.st_size, before.st_size)
+            self.assertNotEqual(after.st_mtime_ns, before.st_mtime_ns)
 
         with self.assertRaises(ValueError):
             self.copy(expected, modify)
