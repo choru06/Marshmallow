@@ -332,6 +332,11 @@ impl State {
                     return FilterResult::Forward;
                 }
             }
+            if let Action::NavigateWorkspace { target, follow } = &binding.action {
+                if state.workspace_navigation_target(*target, *follow).is_none() {
+                    return FilterResult::Forward;
+                }
+            }
             if matches!(&binding.action, Action::SwitchWorkspace(_) | Action::MoveToWorkspace(_))
                 && (!state.can_toggle_desktop() || (matches!(&binding.action, Action::MoveToWorkspace(_))
                     && state.focused_window().is_none()))
@@ -416,6 +421,7 @@ impl State {
             Action::OverviewSearchEdit(edit) => self.edit_overview_search(edit),
             Action::SwitchWorkspace(workspace) => { self.switch_workspace(workspace); }
             Action::MoveToWorkspace(workspace) => self.move_focused_to_workspace(workspace),
+            Action::NavigateWorkspace { target, follow } => self.navigate_workspace(target, follow),
             Action::Snap(side) => {
                 if self.can_toggle_desktop() {
                     if let Some(window) = self.focused_window() {
