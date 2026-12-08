@@ -139,15 +139,21 @@ MallowWindow {
         property string scope: ""
         property var ids: []
         property bool limited: false
-        readonly property bool scopeUnchanged: !root.queryPending && scope === root.readBatchScope(acrossPages)
-        onScopeUnchangedChanged: if (presentationRequested && !scopeUnchanged) reject()
+        readonly property string currentScope: root.queryPending ? "" : root.readBatchScope(acrossPages)
+        onCurrentScopeChanged: if (presentationRequested && scope && currentScope !== scope) reject()
         title: acrossPages ? qsTr("검색 결과 읽음 처리") : qsTr("표시된 기사 읽음 처리")
         message: acrossPages
             ? qsTr("현재 조건에 맞는 읽지 않은 기사 %1개를 읽음으로 변경합니다. 즐겨찾기는 유지됩니다.").arg(ids.length)
                 + (limited ? "\n" + qsTr("현재 정렬 순서에서 처음 %1개만 선택했습니다.").arg(ids.length) : "")
             : qsTr("현재 페이지의 읽지 않은 기사 %1개를 읽음으로 변경합니다. 다른 페이지의 기사와 즐겨찾기는 유지됩니다.").arg(ids.length)
         confirmationText: qsTr("읽음 처리")
-        onAccepted: if (scopeUnchanged) root.host.markReaderBatch(ids)
+        onAccepted: {
+            if (!scope || currentScope !== scope) return
+            // The write reloads the page synchronously and may change its offset.
+            const approvedIds = ids
+            scope = ""
+            root.host.markReaderBatch(approvedIds)
+        }
         onClosed: {
             ids = []
             scope = ""
