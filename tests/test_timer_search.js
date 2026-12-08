@@ -72,3 +72,14 @@ test("a refused start does not close the launcher", () => {
     const f=fixture(); f.scene.shellTimer.start=()=>false;
     f.search("10m")[0].run(); assert.equal(f.scene.page,"apps");
 });
+
+
+test("quiet-mode words never start or replace a focus timer", () => {
+    for (const query of ["방해 금지", "방해금지", "dnd", "do not disturb", "알림 일시 중지"]) {
+        const f = fixture();
+        assert.equal(f.search(query).length, 0);
+        f.scene.shellTimer.running = true;
+        assert.equal(f.search(query).length, 0);
+        assert.deepEqual(f.writes, []);
+    }
+});
