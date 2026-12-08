@@ -625,19 +625,21 @@ Group {
                             readonly property int direction: modelData
                             property var pressedFolders: null
                             property string pressedPath: ""
-                            objectName: (direction < 0 ? "favoriteFolderUp_" : "favoriteFolderDown_") + entry.index
+                            objectName: entry ? (direction < 0 ? "favoriteFolderUp_" : "favoriteFolderDown_") + entry.index : ""
                             theme: card.theme
                             Layout.fillWidth: true
-                            enabled: card.canEdit && !card.searchActive && (direction < 0 ? entry.index > 0 : entry.index + 1 < card.folders.length)
+                            enabled: !!entry && card.canEdit && !card.searchActive && (direction < 0 ? entry.index > 0 : entry.index + 1 < card.folders.length)
                             text: direction < 0 ? qsTr("위로 이동") : qsTr("아래로 이동")
-                            label: entry.modelData + " " + text
+                            label: entry ? entry.modelData + " " + text : ""
                             disabledReason: card.searchActive ? qsTr("폴더 검색을 닫은 뒤 순서를 바꾸세요.") : ""
                             onPressed: {
+                                if (!entry) return;
                                 pressedFolders = card.folders.slice();
                                 pressedPath = entry.modelData;
                             }
                             onCanceled: { pressedFolders = null; pressedPath = ""; }
                             onClicked: {
+                                if (!entry) return;
                                 const expected = pressedFolders === null ? card.folders.slice() : pressedFolders;
                                 const path = pressedPath || entry.modelData;
                                 pressedFolders = null;
