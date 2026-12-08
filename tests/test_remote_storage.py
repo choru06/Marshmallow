@@ -116,7 +116,8 @@ class TransactionTests(unittest.TestCase):
             self.assertEqual(refused.exception.code, 'profile-limit')
             secret.assert_not_called()
         self.assertEqual(self.path.read_bytes(), original)
-        with patch.object(remote, 'read_stdin_json', return_value={'profile': {**rows[0], 'name': 'updated'}}):
+        with patch.object(remote, 'read_stdin_json', return_value={'profile': {**rows[0], 'name': 'updated'}}), \
+             patch.object(remote, 'cmd_probe', side_effect=lambda: {'profiles': remote.load_profiles()}):
             remote.cmd_save_profile()
         self.assertEqual(len(remote.load_profiles()), remote.MAX_PROFILES)
         self.assertEqual(remote.load_profiles()[0]['name'], 'updated')
