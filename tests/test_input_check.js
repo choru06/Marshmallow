@@ -64,3 +64,22 @@ test("navigation keys and mouse side buttons are fixed, local test targets", () 
     assert.equal(context.keys.length,16);
     assert.equal(context.pointer.length,9);
 });
+
+test("diagonal pointer event publishes one bounded state and repeat keeps identity", () => {
+    const original=context.fresh();
+    const next=context.observePointers(original,["wheel-right","wheel-up","wheel-up","unknown"]);
+    assert.deepEqual(plain(next.pointer),["wheel-up","wheel-right"]);
+    assert.equal(next.seen,original.seen);
+    assert.equal(next.held,original.held);
+    assert.equal(context.observePointers(next,["wheel-right","wheel-up"]),next);
+    assert.deepEqual(plain(context.coverage(next)),{keys:0,pointer:2/9});
+    assert.deepEqual(plain(context.coverage(original)),{keys:0,pointer:0});
+});
+test("contact is bound to the current explicitly armed test generation", () => {
+    for(const started of [-1,0,1,2,2147483647,NaN,Infinity])
+        for(const current of [0,1,2,2147483647])
+            for(const testing of [false,true])
+                for(const same of [false,true])
+                    assert.equal(context.contactValid(started,current,testing,same),
+                        testing&&same&&Number.isSafeInteger(started)&&started>=0&&started===current);
+});

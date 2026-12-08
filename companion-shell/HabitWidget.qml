@@ -11,11 +11,25 @@ ColumnLayout {
     readonly property string title: (theme.editingOptions?.habitTitle ?? theme.habitTitle).trim() || "습관"
     signal resetRequested()
     readonly property int maximumCount: 99
-    readonly property bool achieved: count >= goal
+    property bool presentationActive: true
+    readonly property bool paintActive: visible && presentationActive
+        && Window.visibility !== Window.Hidden && Window.visibility !== Window.Minimized
+    readonly property bool achieved: goal > 0 && count >= goal
+    readonly property bool confirmedAchieved: theme.habitGoal > 0 && theme.habitCount >= theme.habitGoal
     readonly property bool writable: theme.settingsWritable !== false
-    readonly property real progress: Math.min(1, count / goal)
+    readonly property real progress: goal > 0 ? Math.max(0, Math.min(1, count / goal)) : 0
+    // Use the same denominator for the visual comparison. The achievement
+    // stamp below requires the persisted goal and count, not queued intent.
+    readonly property real confirmedProgress: goal > 0 ? Math.max(0, Math.min(1, theme.habitCount / goal)) : 0
+    readonly property bool pendingProgress: count !== theme.habitCount || goal !== theme.habitGoal
+    readonly property bool achievementConfirmed: achieved && confirmedAchieved && !pendingProgress
+    onPaintActiveChanged: if (!paintActive) {
+        if (countLabel) countLabel.settle();
+        if (habitFill) habitFill.snap();
+    }
     readonly property bool countSaving: count !== theme.habitCount
         || (requestedCount >= 0 && theme.optionsSaving === true)
+    onPendingProgressChanged: if (pendingProgress && habitFill) habitFill.snap()
     property int requestedCount: -1
     property string saveError: ""
     spacing: 8
@@ -77,7 +91,8 @@ ColumnLayout {
         Text {
             objectName: "widgetHabitAchieved"
             visible: widget.achieved
-            text: "✓ 목표 달성"
+            text: widget.achievementConfirmed ? "✓ 목표 달성" : "목표 달성 · 저장 중"
+            Accessible.name: widget.achievementConfirmed ? "목표 달성" : "목표에 도달했지만 아직 저장되지 않았습니다."
             color: widget.theme.berry
             font.family: widget.theme.fontFamily
             font.pixelSize: widget.theme.typeScale.caption
@@ -97,6 +112,7 @@ ColumnLayout {
         }
     }
     Rectangle {
+        id: track
         objectName: "widgetHabitProgress"
         Layout.fillWidth: true
         implicitHeight: 6
@@ -104,27 +120,59 @@ ColumnLayout {
         color: widget.theme.tint
         Accessible.role: Accessible.ProgressBar
         Accessible.name: "습관 진행률 " + Math.round(widget.progress * 100) + "%"
+        Accessible.description: widget.pendingProgress
+            ? "저장된 횟수 " + widget.theme.habitCount + ", 저장 중인 횟수 " + widget.count
+            : "저장된 횟수 " + widget.theme.habitCount
+        // Paint only one normalized fraction. Resize is exact geometry, not
+        // another animation. Pending changes use a separate outlined segment.
         Rectangle {
             id: habitFill
-            property bool snapping: false
-            readonly property real targetWidth: parent.width * widget.progress
+            objectName: "widgetHabitConfirmedFill"
+            property bool ready: false
+            property real paintedFraction: 0
+            readonly property real targetFraction: Math.min(widget.progress, widget.confirmedProgress)
+            readonly property bool mirrored: widget.LayoutMirroring.enabled
             function snap() {
-                snapping = true;
-                width = Qt.binding(() => targetWidth);
-                snapping = false;
+                if (!ready) return;
+                fillClock.stop();
+                paintedFraction = targetFraction;
             }
-            width: targetWidth
-            height: parent.height
-            radius: Math.min(width, height) / 2
-            color: widget.theme.berry
-            // The fill follows the count instead of jumping; reduced motion snaps.
-            Behavior on width {
-                enabled: motion.spatial && widget.visible && !habitFill.snapping
-                NumberAnimation {
-                    duration: motion.duration("settle")
-                    easing.type: Easing.OutCubic
+            function retarget() {
+                if (!ready) return;
+                if (!widget.paintActive || !motion.spatial || widget.pendingProgress || !motion.duration("settle")) { snap(); return; }
+                fillClock.stop();
+                if (paintedFraction !== targetFraction) {
+                    fillClock.to = targetFraction;
+                    fillClock.start();
                 }
             }
+            Component.onCompleted: { ready = true; snap(); }
+            onTargetFractionChanged: retarget()
+            width: track.width * Math.max(0, Math.min(1, paintedFraction))
+            x: mirrored ? track.width - width : 0
+            height: track.height
+            radius: Math.min(width, height) / 2
+            visible: width > 0
+            color: widget.theme.berry
+            NumberAnimation {
+                id: fillClock
+                target: habitFill; property: "paintedFraction"
+                duration: motion.duration("settle"); easing.type: Easing.OutCubic
+            }
+        }
+        Rectangle {
+            objectName: "widgetHabitPendingFill"
+            readonly property real start: Math.min(widget.progress, widget.confirmedProgress)
+            readonly property real end: Math.max(widget.progress, widget.confirmedProgress)
+            width: track.width * (end - start)
+            x: habitFill.mirrored ? track.width * (1 - end) : track.width * start
+            height: track.height
+            radius: Math.min(width, height) / 2
+            color: "transparent"
+            border.color: widget.theme.berry
+            border.width: 1
+            visible: widget.pendingProgress && width > 0
+            Accessible.ignored: true
         }
     }
     RowLayout {
@@ -144,7 +192,7 @@ ColumnLayout {
             text: widget.count + " / " + widget.goal
             elide: Text.ElideRight
             // Visual-only pop: scale never changes the layout or input areas.
-            transformOrigin: Item.Left
+            transformOrigin: widget.LayoutMirroring.enabled ? Item.Right : Item.Left
             SequentialAnimation {
                 id: countPop
                 NumberAnimation {
@@ -165,7 +213,7 @@ ColumnLayout {
                 function onCountChanged() {
                     const grew = widget.count > countLabel.previousCount;
                     countLabel.previousCount = widget.count;
-                    if (grew && countLabel.visible && motion.spatial) countPop.restart();
+                    if (grew && countLabel.visible && widget.paintActive && motion.spatial) countPop.restart();
                 }
             }
             color: widget.theme.ink

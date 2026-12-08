@@ -1,14 +1,12 @@
 // SPDX-License-Identifier: MIT
 .pragma library
+.import "CivilDate.js" as CivilDate
 
 // Pure wording for the D-day widget. Dates are civil {year, month, day}
 // objects (as CivilDate.parseIso returns); days is the signed difference.
-var weekdayNames = ["일요일", "월요일", "화요일", "수요일", "목요일", "금요일", "토요일"];
-
 function fullDate(value) {
-    if (!value) return "";
-    var weekday = new Date(Date.UTC(value.year, value.month - 1, value.day)).getUTCDay();
-    return value.year + "년 " + value.month + "월 " + value.day + "일 " + weekdayNames[weekday];
+    // Reuse the civil-date implementation, including years 1–99 and validation.
+    return CivilDate.fullLabel(value);
 }
 
 function weekHint(days) {

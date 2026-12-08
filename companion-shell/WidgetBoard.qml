@@ -441,6 +441,7 @@ FocusScope {
             widgetId: "habit"
             HabitWidget {
                 Layout.fillWidth: true
+                presentationActive: board.presentationActive
                 theme: board.theme
                 onResetRequested: board.openWidgetSettings("widgetHabitReset")
             }

@@ -4,6 +4,7 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import Quickshell
 import "CivilDate.js" as CivilDate
+import "CalendarGrid.js" as CalendarGrid
 import "templates" as Templates
 
 // A local month calendar. Only the selected date joins the Tab order; arrow
@@ -29,9 +30,10 @@ FocusScope {
     readonly property int firstWeekday: theme.calendarWeekStart === "monday" ? 1
         : theme.calendarWeekStart === "sunday" ? 0 : locale.firstDayOfWeek % 7
     readonly property date firstOfMonth: dateAtNoon(year, month, 1)
-    readonly property int leadingDays: (firstOfMonth.getDay() - firstWeekday + 7) % 7
+    readonly property var civilGrid: CalendarGrid.monthGrid(year, month + 1, firstWeekday)
+    readonly property int leadingDays: civilGrid.leading
     readonly property date firstCell: dateAtNoon(year, month, 1 - leadingDays)
-    readonly property int selectedIndex: leadingDays + selectedDate.getDate() - 1
+    readonly property int selectedIndex: CalendarGrid.selectionIndex(civilGrid, selectedCivil)
     readonly property alias gridViewport: dates
     readonly property var selectedCivil: CivilDate.fromLocalDate(selectedDate)
     readonly property string selectedIso: CivilDate.formatIso(selectedCivil)
@@ -105,15 +107,16 @@ FocusScope {
     }
     function dateAtNoon(year, month, day) {
         const result = new Date(0);
-        result.setFullYear(year, month, day);
         result.setHours(12, 0, 0, 0);
+        result.setFullYear(year, month, day);
         return result;
     }
     function sameDate(a, b) {
         return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
     }
     function dateLabel(value) { return textLocale.toString(value, textLocale.dateFormat(Locale.LongFormat)); }
-    function cellDate(index) { return dateAtNoon(firstCell.getFullYear(), firstCell.getMonth(), firstCell.getDate() + index); }
+    function cellCivil(index) { return civilGrid.cells[index] || null; }
+    function cellDate(index) { return CalendarGrid.localDate(cellCivil(index)); }
     function dayHasFocus() {
         if (!dayCells) return false;
         for (let index = 0; index < dayCells.count; index++) {
@@ -123,7 +126,7 @@ FocusScope {
         return false;
     }
     function revealSelected(focusDate) {
-        if (!dayCells || !dates) return;
+        if (!visible || !enabled || !dayCells || !dates || selectedIndex < 0) return;
         const day = dayCells.itemAt(selectedIndex);
         if (!day) return;
         const left = day.x;
@@ -131,7 +134,7 @@ FocusScope {
         if (left < next) next = left;
         else if (left + day.width > next + dates.width) next = left + day.width - dates.width;
         dates.contentX = Math.max(0, Math.min(Math.max(0, dates.contentWidth - dates.width), next));
-        if (focusDate) day.forceActiveFocus(Qt.TabFocusReason);
+        if (focusDate && day.enabled) day.forceActiveFocus(Qt.TabFocusReason);
     }
     function select(value, focusDate, anchorDay) {
         if (!(value instanceof Date) || !Number.isFinite(value.getTime()) || value.getFullYear() < 1 || value.getFullYear() > 9999) return false;
@@ -159,11 +162,10 @@ FocusScope {
         if (!jumpOpen || jumpField.inputMethodComposing) return false;
         const parsed = CivilDate.parseInput(jumpField.text);
         if (parsed) {
-            const target = dateAtNoon(parsed.year, parsed.month - 1, parsed.day);
+            const target = CalendarGrid.localDate(parsed);
             // A civil date skipped by a historical local time-zone change
             // must not silently select the following day.
-            if (CivilDate.formatIso(CivilDate.fromLocalDate(target)) === CivilDate.formatIso(parsed)
-                    && select(target, true)) {
+            if (target && select(target, true)) {
                 closeJump(false);
                 return true;
             }
@@ -178,11 +180,21 @@ FocusScope {
     }
     function moveMonth(amount, focusDate) {
         if (!Number.isInteger(amount)) return false;
-        const first = dateAtNoon(year, month + amount, 1);
-        if (!Number.isFinite(first.getTime()) || first.getFullYear() < 1 || first.getFullYear() > 9999) return false;
-        const lastDay = dateAtNoon(first.getFullYear(), first.getMonth() + 1, 0).getDate();
+        const first = CivilDate.shiftDate({year: year, month: month + 1, day: 1}, amount, "month");
+        if (!first) return false;
+        const lastDay = CivilDate.daysInMonth(first.year, first.month);
         const anchor = monthAnchorDay || selectedDate.getDate();
-        return select(dateAtNoon(first.getFullYear(), first.getMonth(), Math.min(anchor, lastDay)), focusDate, anchor);
+        const desired = Math.min(anchor, lastDay);
+        // Preserve the original anchor. If the local zone skipped the
+        // desired day, find the nearest representable day in this month.
+        for (let distance = 0; distance < lastDay; ++distance) {
+            for (const day of distance ? [desired - distance, desired + distance] : [desired]) {
+                if (day < 1 || day > lastDay) continue;
+                const target = CalendarGrid.localDate({year: first.year, month: first.month, day: day});
+                if (target) return select(target, focusDate, anchor);
+            }
+        }
+        return false;
     }
     function showToday() {
         // The Today button disappears after selecting today. Return its
@@ -191,7 +203,19 @@ FocusScope {
         select(today, focusDate);
         followingToday = true;
     }
-    function moveDay(amount) { select(dateAtNoon(year, month, selectedDate.getDate() + amount), true); }
+    function moveDay(amount) {
+        if (!Number.isInteger(amount)) return false;
+        let candidate = CivilDate.addDays(selectedCivil, amount);
+        // A timezone can skip a whole civil day. Step over it instead of
+        // getting stuck when a backwards arrow normalizes to the same date.
+        for (let attempt = 0; candidate && attempt < 8; ++attempt) {
+            const target = CalendarGrid.localDate(candidate);
+            if (target) return select(target, true);
+            if (amount === 0) return false;
+            candidate = CivilDate.addDays(candidate, amount < 0 ? -1 : 1);
+        }
+        return false;
+    }
     function handleDateKey(event) {
         // Ignore the keypad flag, but never consume unrelated shortcuts
         // from the enclosing sheet (e.g. Alt+Left or Ctrl+Shift+Home).
@@ -202,8 +226,9 @@ FocusScope {
                 event.accepted = true;
                 if (!event.isAutoRepeat) copySelected();
             } else if (event.key === Qt.Key_Home || event.key === Qt.Key_End) {
-                const day = event.key === Qt.Key_Home ? 1 : dateAtNoon(year, month + 1, 0).getDate();
-                select(dateAtNoon(year, month, day), true);
+                const day = event.key === Qt.Key_Home ? 1 : CivilDate.daysInMonth(year, month + 1);
+                const target = CalendarGrid.localDate({year:year, month:month+1, day:day});
+                if (target) select(target, true);
                 event.accepted = true;
             }
             return;
@@ -389,12 +414,13 @@ FocusScope {
                     Button {
                         id: day
                         required property int index
-                        readonly property date value: calendar.cellDate(index)
-                        readonly property bool selected: calendar.sameDate(value, calendar.selectedDate)
-                        readonly property bool currentDay: calendar.sameDate(value, calendar.today)
-                        readonly property bool goalDay: calendar.savedDday !== ""
-                            && CivilDate.formatIso(CivilDate.fromLocalDate(value)) === calendar.savedDday
-                        readonly property bool inMonth: value.getMonth() === calendar.month
+                        readonly property var civil: calendar.cellCivil(index)
+                        readonly property var value: calendar.cellDate(index)
+                        readonly property string iso: CivilDate.formatIso(civil)
+                        readonly property bool selected: iso !== "" && iso === calendar.selectedIso
+                        readonly property bool currentDay: iso !== "" && iso === CivilDate.formatIso(CivilDate.fromLocalDate(calendar.today))
+                        readonly property bool goalDay: iso !== "" && iso === calendar.savedDday
+                        readonly property bool inMonth: civil !== null && civil.month === calendar.month + 1
                         objectName: "calendarDay_" + index
                         width: dates.contentWidth / 7
                         height: 48
@@ -402,10 +428,12 @@ FocusScope {
                         // forwards it here. Changing the selected day never
                         // removes Tab focus from a currently focused button.
                         focusPolicy: Qt.ClickFocus
-                        enabled: value.getFullYear() >= 1 && value.getFullYear() <= 9999
+                        enabled: value !== null
+                        Accessible.ignored: civil === null
                         Accessible.role: Accessible.RadioButton
-                        Accessible.name: calendar.dateLabel(value) + (currentDay ? ", 오늘" : "")
-                            + (goalDay ? ", 디데이 " + calendar.goalTitle : "")
+                        Accessible.name: (value ? calendar.dateLabel(value) : CivilDate.fullLabel(civil))
+                            + (civil && !value ? ", 이 시간대에서 건너뛴 날짜" : "")
+                            + (currentDay ? ", 오늘" : "") + (goalDay ? ", 디데이 " + calendar.goalTitle : "")
                         Accessible.checkable: true
                         Accessible.checked: selected
                         onClicked: calendar.select(value, true)
@@ -416,15 +444,32 @@ FocusScope {
                             anchors.margins: 2
                             radius: Math.min(14, calendar.theme.radius)
                             color: day.selected ? calendar.theme.berry : day.down || day.visualFocus ? calendar.theme.pressed : "transparent"
-                            border.width: day.currentDay || day.visualFocus ? 2 : 0
+                            border.width: day.visualFocus ? (calendar.theme.highContrast ? 3 : 2) : 0
                             border.color: day.selected ? calendar.theme.paper : calendar.theme.berry
                         }
+                        // Today is a separate, fixed underline. It cannot be
+                        // mistaken for either keyboard focus or selection.
+                        Rectangle {
+                            objectName: "calendarTodayMark_" + day.index
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            anchors.bottom: parent.bottom
+                            anchors.bottomMargin: 6
+                            width: Math.min(14, parent.width / 3)
+                            height: 3
+                            radius: 1.5
+                            visible: day.currentDay
+                            color: day.selected ? calendar.theme.paper : calendar.theme.berry
+                            Accessible.ignored: true
+                        }
                         contentItem: Text {
-                            text: day.value.getDate()
+                            text: day.civil ? day.civil.day : ""
                             horizontalAlignment: Text.AlignHCenter
                             verticalAlignment: Text.AlignVCenter
                             color: day.selected ? calendar.theme.paper : day.inMonth ? calendar.theme.ink : calendar.theme.secondary
-                            opacity: day.inMonth || day.selected ? 1 : 0.65
+                            // The contrast-checked secondary token is enough
+                            // to distinguish adjacent months; don't dim it again.
+                            opacity: 1
+                            font.strikeout: day.civil !== null && !day.value
                             font.family: calendar.theme.fontFamily
                             font.pixelSize: calendar.theme.typeScale.control
                             font.weight: day.selected || day.currentDay ? Font.Bold : Font.Normal

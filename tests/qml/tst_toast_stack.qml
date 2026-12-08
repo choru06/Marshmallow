@@ -357,6 +357,30 @@ Item {
             compare(viewport.contentY, 0, "horizontal swiping does not scroll the stack");
         }
         // C4: an arrival or a dismissal must not rebuild the other cards.
+        function test_arrival_preserves_scrolled_reader_but_not_top() {
+            output.width = 360;
+            output.height = 300;
+            make(5, {urgency: 2});
+            const viewport = part("notificationPopupViewport");
+            const reading = card(2);
+            viewport.contentY = reading.y + stack.pad + 12;
+            const before = reading.mapToItem(viewport, 0, 0).y;
+            const arrival = createTemporaryObject(noteComponent, root, {urgency: 2});
+            center.popups = [arrival].concat(center.popups);
+            tryCompare(part("notificationPopupCards"), "count", 6);
+            tryVerify(() => Math.abs(reading.mapToItem(viewport, 0, 0).y - before) < 1);
+            compare(card(3), reading);
+            center.forgetPopup(arrival);
+            tryVerify(() => Math.abs(reading.mapToItem(viewport, 0, 0).y - before) < 1);
+            viewport.contentY = viewport.originY;
+            const newest = createTemporaryObject(noteComponent, root, {urgency: 2});
+            center.popups = [newest].concat(center.popups);
+            wait(100);
+            compare(viewport.contentY, viewport.originY);
+            compare(card(0).note, newest);
+            compare(root.popupCalls, 0);
+            compare(root.dismissCalls, 0);
+        }
         function test_new_popup_keeps_existing_card_and_reading_time() {
             output.height = 700;
             make(1);

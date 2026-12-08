@@ -41,6 +41,8 @@ MaterialSurface {
     readonly property real effectProgress: bodyPose.retained ? bodyPose.paintOpacity : 0
     readonly property real shown: reveal
     readonly property bool presentationActive: bodyPose.retained
+    readonly property bool paintActive: visible && enabled
+        && Window.visibility !== Window.Hidden && Window.visibility !== Window.Minimized
     readonly property real collapsedScale: 0.96
     readonly property real slide: Math.min(Design.travel, motion.travel)
 
@@ -81,6 +83,7 @@ MaterialSurface {
         objectName: "disclosureTransition"
         style: motion
         shown: disclosure.expanded
+        presentationActive: disclosure.paintActive
         collapsedScale: disclosure.collapsedScale
         travelLimit: Design.travel
     }
@@ -166,8 +169,10 @@ MaterialSurface {
                     source: Fluent.urlFor("next")
                     Layout.preferredWidth: 20
                     Layout.preferredHeight: 20
-                    // Points right while closed, down while open.
-                    rotation: 90 * (motion.spatial ? disclosure.reveal : disclosure.expanded ? 1 : 0)
+                    // Closed points toward the body in either reading direction;
+                    // both directions converge on down when expanded.
+                    readonly property real turn: motion.spatial ? disclosure.reveal : disclosure.expanded ? 1 : 0
+                    rotation: disclosure.LayoutMirroring.enabled ? 180 - 90 * turn : 90 * turn
                 }
             }
         }
@@ -183,6 +188,7 @@ MaterialSurface {
         visible: bodyPose.paintVisible
         // A closed or closing body takes neither pointer nor keyboard.
         enabled: disclosure.expanded
+        Accessible.ignored: !disclosure.expanded
         clip: disclosure.shown < 1
         function containsFocus() {
             const window = disclosure.Window.window;

@@ -3,6 +3,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
 import "ToolMath.js" as MathTools
+import "ColorPreview.js" as Preview
 
 ToolPage {
     id: tool
@@ -26,6 +27,18 @@ ToolPage {
         return true;
     }
     readonly property var result: MathTools.contrast(foreground ? foreground.hex : "", backgroundColor ? backgroundColor.hex : "", opacityField.text)
+    readonly property var previewComparison: Preview.comparison(result, backgroundColor ? backgroundColor.hex : "")
+    readonly property bool copySourceReady: visible && enabled && !!foreground && !foregroundComposing
+    readonly property bool copyRgbaReady: copySourceReady && rgba.ok && !opacityField.inputMethodComposing
+    readonly property bool copyCompositeReady: copyRgbaReady && result.ok && !backHex.inputMethodComposing
+    function copyColor(kind) {
+        if (kind === "RGBA" && copyRgbaReady) copyRequested(rgba.text);
+        else if (kind === "composite" && copyCompositeReady) copyRequested(result.compositeHex);
+        else if (copySourceReady && ["HEX", "RGB", "HSL"].includes(kind))
+            copyRequested(kind === "HEX" ? foreground.hex : kind === "RGB" ? foreground.rgbText : foreground.hslText);
+        else return false;
+        return true;
+    }
     readonly property var suggestion: result.ok && !result.aa
         ? MathTools.suggestContrast(foreground.hex, backgroundColor.hex, opacityField.text) : null
     readonly property string colorError: mode === "rgb" ? "RGB는 0~255 사이의 정수로 입력하세요."
@@ -53,7 +66,7 @@ ToolPage {
     }
     function applySuggestion() {
         const candidate = suggestion;
-        if (!candidate || !candidate.ok || !candidate.changed) return;
+        if (!copyCompositeReady || !candidate || !candidate.ok || !candidate.changed) return;
         const corrected = MathTools.color(candidate.hex);
         if (!corrected) return;
         writeForeground(corrected, mode);
@@ -137,26 +150,79 @@ ToolPage {
     Rectangle {
         objectName: "colorPreview"
         Layout.fillWidth: true
-        implicitHeight: preview.implicitHeight + 40
+        implicitHeight: previewStack.implicitHeight + 32
         visible: tool.result.ok
         color: tool.backgroundColor ? tool.backgroundColor.hex : tool.theme.card
-        radius: 20
+        radius: Math.min(20, width / 2, height / 2)
         border.color: tool.theme.stroke
-        Text {
-            id: preview
-            objectName: "colorPreviewText"
-            anchors.fill: parent
-            anchors.margins: 20
-            text: "가나다 Aa 123"
-            wrapMode: Text.Wrap
-            // Qt Text quantizes its alpha channel. Preview the already-composed
-            // 8-bit swatch so it agrees with the displayed/copyable result color.
-            color: tool.result.ok ? tool.result.compositeHex : tool.theme.ink
-            font.family: tool.theme.fontFamily
-            font.variableAxes: tool.theme.fontAxes(Font.Bold)
-            font.weight: Font.Bold
-            font.pixelSize: 23
-            Accessible.ignored: true
+        ColumnLayout {
+            id: previewStack
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            anchors.margins: 16
+            spacing: 8
+            Text {
+                objectName: "colorPreviewText"
+                Layout.fillWidth: true
+                text: "가나다 Aa 123"
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+                color: tool.result.ok ? tool.result.compositeHex : tool.theme.ink
+                font.family: tool.theme.fontFamily
+                font.variableAxes: tool.theme.fontAxes(Font.Bold)
+                font.weight: Font.Bold
+                font.pixelSize: 23
+                Accessible.ignored: true
+            }
+            Text {
+                objectName: "colorPreviewNormalText"
+                Layout.fillWidth: true
+                text: "일반 글자 · 가나다 Aa 123"
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+                color: tool.result.ok ? tool.result.compositeHex : tool.theme.ink
+                font.family: tool.theme.fontFamily
+                font.variableAxes: tool.theme.fontAxes(Font.Normal)
+                font.pixelSize: 14
+                Accessible.ignored: true
+            }
+        }
+    }
+    GridLayout {
+        objectName: "colorSwatchGrid"
+        Layout.fillWidth: true
+        visible: tool.result.ok
+        columns: width >= 270 ? 3 : 1
+        columnSpacing: 8
+        rowSpacing: 6
+        Repeater {
+            model: ["Source", "Composite", "Background"]
+            ColumnLayout {
+                id: swatch
+                required property string modelData
+                readonly property string hex: modelData === "Source" ? (tool.foreground ? tool.foreground.hex : "")
+                    : modelData === "Composite" ? (tool.result.ok ? tool.result.compositeHex : "")
+                    : (tool.backgroundColor ? tool.backgroundColor.hex : "")
+                readonly property string swatchLabel: modelData === "Source" ? "원본" : modelData === "Composite" ? "겹친 색" : "배경"
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                spacing: 4
+                Rectangle {
+                    objectName: "colorSwatch" + swatch.modelData
+                    Layout.fillWidth: true
+                    implicitHeight: 28
+                    radius: Math.min(8, width / 2, height / 2)
+                    color: swatch.hex || "transparent"
+                    border.width: 1
+                    border.color: tool.theme.stroke
+                    Accessible.ignored: true
+                }
+                ToolLabel {
+                    theme: tool.theme
+                    text: swatch.swatchLabel + " " + swatch.hex
+                }
+            }
         }
     }
     ToolLabel {
@@ -170,9 +236,16 @@ ToolPage {
         objectName: "colorContrastLevels"
         theme: tool.theme
         visible: tool.result.ok
-        text: tool.result.ok ? "일반 글자 AA " + (tool.result.aa ? "충족" : "미달")
-            + " · 큰 글자 AA " + (tool.result.large ? "충족" : "미달")
-            + " · AAA " + (tool.result.aaa ? "충족" : "미달") : ""
+        text: tool.result.ok ? Preview.levels(tool.result) : ""
+    }
+    ToolLabel {
+        objectName: "colorPreviewContrast"
+        theme: tool.theme
+        visible: !!tool.previewComparison && tool.rgba.ok && tool.rgba.alpha < 1
+        text: visible ? "8비트 미리보기 대비 " + tool.previewComparison.text
+            + " · " + Preview.levels(tool.previewComparison)
+            + (tool.previewComparison.differs ? "\n반올림된 겹친 색의 판정은 수학적 합성값과 다릅니다." : "") : ""
+        Accessible.role: visible && tool.previewComparison.differs ? Accessible.AlertMessage : Accessible.StaticText
     }
     ToolLabel {
         objectName: "colorContrastSuggestion"
@@ -188,7 +261,7 @@ ToolPage {
         theme: tool.theme
         Layout.fillWidth: true
         visible: !!tool.suggestion && tool.suggestion.ok && tool.suggestion.changed
-        enabled: visible
+        enabled: visible && tool.copyCompositeReady
         text: "추천 글자 색 적용"
         label: visible ? text + ", " + tool.suggestion.hex : text
         onClicked: tool.applySuggestion()
@@ -222,27 +295,27 @@ ToolPage {
                 required property string modelData
                 objectName: "copyColor" + modelData
                 theme: tool.theme
-                enabled: !!tool.foreground
+                enabled: tool.copySourceReady
                 text: modelData
                 label: "원본 불투명 색 " + modelData + " 코드 복사"
-                onClicked: tool.copyRequested(modelData === "HEX" ? tool.foreground.hex : modelData === "RGB" ? tool.foreground.rgbText : tool.foreground.hslText)
+                onClicked: tool.copyColor(modelData)
             }
         }
         TouchButton {
             objectName: "copyColorRGBA"
             theme: tool.theme
-            enabled: tool.rgba.ok
+            enabled: tool.copyRgbaReady
             text: "RGBA"
             label: "글자 불투명도를 포함한 RGBA 코드 복사"
-            onClicked: tool.copyRequested(tool.rgba.text)
+            onClicked: tool.copyColor("RGBA")
         }
         TouchButton {
             objectName: "copyColorComposite"
             theme: tool.theme
-            enabled: tool.result.ok
+            enabled: tool.copyCompositeReady
             text: "겹친 색"
             label: "배경에 합성한 글자 색 HEX 복사"
-            onClicked: tool.copyRequested(tool.result.compositeHex)
+            onClicked: tool.copyColor("composite")
         }
     }
     TouchButton {
