@@ -264,6 +264,58 @@ def watch_power():
         loop.run()
 
 
+def wait_awake(bus, service, owner, clock, deadline):
+    next_check = time.monotonic() + 5
+    with ExitStack() as stack:
+        poller = None
+        try:
+            reader, writer = os.pipe2(os.O_NONBLOCK | os.O_CLOEXEC)
+            stack.callback(os.close, reader)
+            stack.callback(os.close, writer)
+            candidate = select.poll()
+            candidate.register(reader, select.POLLIN)
+            previous_fd = signal.set_wakeup_fd(writer, warn_on_full_buffer=False)
+            stack.callback(signal.set_wakeup_fd, previous_fd)
+            poller = candidate
+        except (AttributeError, OSError, ValueError):
+            stack.close()  # Keep the bounded polling fallback.
+        timer_ready = False
+        if poller is not None and deadline is not None:
+            try:
+                timer = os.timerfd_create(time.CLOCK_BOOTTIME, flags=os.TFD_CLOEXEC)
+                stack.callback(os.close, timer)
+                os.timerfd_settime(timer, flags=os.TFD_TIMER_ABSTIME, initial=deadline)
+                poller.register(timer, select.POLLIN)
+                timer_ready = True
+            except (AttributeError, OSError, ValueError):
+                pass  # Older Python or restricted timerfd; check every 250ms.
+        while not stopping:
+            if deadline is not None and clock() >= deadline:
+                return True
+            remaining = next_check - time.monotonic()
+            if remaining <= 0:
+                # Preserve the five-second unique-owner validation.
+                if not bus.name_has_owner(service) or bus.get_name_owner(service) != owner:
+                    return False
+                next_check = time.monotonic() + 5
+                continue
+            if poller is None:
+                time.sleep(0.25)
+                continue
+            timeout = math.ceil(remaining * 1000)
+            if deadline is not None and not timer_ready:
+                timeout = min(timeout, 250)
+            for fd, events in poller.poll(timeout):
+                if events & (select.POLLERR | select.POLLNVAL | select.POLLHUP):
+                    raise OSError("Idle inhibition wait descriptor failed")
+                if fd == reader:
+                    try:
+                        os.read(reader, 4096)
+                    except BlockingIOError:
+                        pass
+        return False
+
+
 def keep_awake(minutes):
     if minutes not in (0, 15, 30, 60):
         raise ValueError("Invalid lease duration")
@@ -279,20 +331,10 @@ def keep_awake(minutes):
     try:
         if not stopping:
             emit({"ready": True})
-        next_check = time.monotonic() + 5
         # CLOCK_BOOTTIME includes time spent suspended on Linux.
         clock = lambda: time.clock_gettime(time.CLOCK_BOOTTIME)
         deadline = clock() + minutes * 60 if minutes else None
-        while not stopping:
-            if deadline is not None and clock() >= deadline:
-                expired = True
-                break
-            time.sleep(0.25)
-            # Compare the unique bus owner; a restarted service has lost its lease.
-            if time.monotonic() >= next_check:
-                if not bus.name_has_owner(service) or bus.get_name_owner(service) != owner:
-                    break
-                next_check = time.monotonic() + 5
+        expired = wait_awake(bus, service, owner, clock, deadline)
     finally:
         try:
             interface.UnInhibit(cookie, timeout=3)
