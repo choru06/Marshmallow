@@ -781,7 +781,7 @@ class QmlTests(unittest.TestCase):
             with patch('apps.native.files_image_preview.QImageReader',
                        side_effect=AssertionError("full-size Qt decode")):
                 result = load_preview(str(large_png), file_identity(large_png.stat()))
-            self.assertEqual(result["imageInfo"]["sampling"], "nearest")
+            self.assertEqual(result["imageInfo"]["sampling"], "box")
             decoded = QImage.fromData(b64decode(result["source"].split(",", 1)[1]))
             self.assertEqual(decoded.pixelColor(0, 0).red(), 128)
             self.assertEqual(decoded.pixelColor(1023, 1023).red(), 128)
