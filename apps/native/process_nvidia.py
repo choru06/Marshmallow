@@ -28,7 +28,7 @@ def parse_mapping(text):
 def parse_pmon(text,pid,mapping):
     if not text or len(text)>MAX_OUTPUT or not mapping:
         return None
-    header=units=None; rows={}
+    header=units=None; rows={}; observed_devices=set(); empty_devices=set()
     for line in text.splitlines():
         line=line.strip()
         if not line:
@@ -61,7 +61,14 @@ def parse_pmon(text,pid,mapping):
         if index not in mapping:
             return None
         if values['pid']=='-':
+            if index in observed_devices or any(value != '-' for value in fields[1:]):
+                return None
+            observed_devices.add(index)
+            empty_devices.add(index)
             continue
+        if index in empty_devices:
+            return None
+        observed_devices.add(index)
         observed=_number(values['pid'],2**31-1)
         if observed is None:
             return None
@@ -72,7 +79,10 @@ def parse_pmon(text,pid,mapping):
         rows[index]={'pci':mapping[index][0],'type':values['type'],
                      'metrics':{k:_number(values[k],100) for k in METRICS if k in values},
                      'framebuffer':_number(values['fb'],2**32-1),'unit':units['fb']}
-    return [rows[k] for k in sorted(rows)] if header and units else None
+    # A header or partial device sample is not evidence of absence.
+    if not header or not units or observed_devices != mapping.keys():
+        return None
+    return [rows[k] for k in sorted(rows)]
 
 
 def initial_pid_view():
