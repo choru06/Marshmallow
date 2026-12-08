@@ -53,9 +53,23 @@ function filterHistory(history, query, pinnedOnly, literal = false) {
 // An index is a short-lived projection of one immutable history snapshot.
 // Keep the raw value for actions and display; only the normalized text is
 // used for matching. The caller owns its lifetime (no module-global cache).
-function indexHistory(history) {
-    const index = values => values.map(value => ({value: value, text: searchText(value)}));
+function indexHistory(history, previous = null) {
+    // Exact raw values, not folded text, identify the surviving records.
+    // This lookup lives only for the rebuild; removed records are not retained.
+    const retained = previous ? previous.pinned.concat(previous.recent) : [];
+    const index = values => values.map(value => retained.find(entry => entry.value === value)
+        || {value: value, text: searchText(value)});
     return {pinned: index(history.pinned), recent: index(history.recent)};
+}
+
+// Owned by one visible search card. Passing null releases the last projection;
+// no module-global state or older history is kept.
+function createHistoryIndexer() {
+    let previous = null;
+    return history => {
+        previous = history ? indexHistory(history, previous) : null;
+        return previous;
+    };
 }
 
 function filterIndexedHistory(index, query, pinnedOnly, literal = false) {
