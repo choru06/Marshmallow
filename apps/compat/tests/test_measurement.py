@@ -56,7 +56,7 @@ class MeasurementTests(unittest.TestCase):
             calls[0] += 1
             change(calls[0])
         return m.measure([123, 456], duration, interval, root=self.root,
-                         clock=lambda: now[0], sleep=sleep)
+                         clock=lambda: now[0], sleep=sleep, boot_clock=lambda: now[0])
 
     def test_pss_and_optional_swap(self):
         result = self.snap()
@@ -156,11 +156,39 @@ class MeasurementTests(unittest.TestCase):
         self.assertEqual(result["status"], "counter-regressed")
         self.assertIsNone(result["cpu_seconds"])
 
+    def test_suspend_before_next_sample_discards_measurement(self):
+        now = [0]
+        boot = [0]
+        def sleep(delta):
+            now[0] += delta
+            boot[0] += delta + 30
+        with patch("apps.compat.measurement.group_sample", wraps=m.group_sample) as sample:
+            result = m.measure([123], 4, 2, root=self.root, clock=lambda: now[0],
+                               boot_clock=lambda: boot[0], sleep=sleep)
+        self.assertEqual(result["status"], "suspend-or-clock-discontinuity")
+        self.assertEqual(result["complete_samples"], 1)
+        self.assertIsNone(result["cpu_seconds"])
+        self.assertEqual(sample.call_count, 1)
+
+    def test_suspend_during_sample_discards_observation(self):
+        boot = [0]
+        original = m.group_sample
+        def sample(*args):
+            result = original(*args)
+            boot[0] += 30
+            return result
+        with patch("apps.compat.measurement.group_sample", side_effect=sample):
+            result = m.measure([123], 4, 2, root=self.root, clock=lambda: 0,
+                               boot_clock=lambda: boot[0])
+        self.assertEqual(result["status"], "suspend-or-clock-discontinuity")
+        self.assertEqual(result["complete_samples"], 0)
+        self.assertIsNone(result["sampled_peak_pss_bytes"])
+
     def test_late_sample_no_catchup(self):
         now = [0]
         def sleep(delta):
             now[0] += delta + 2
-        result = m.measure([123], 4, 2, root=self.root, clock=lambda: now[0], sleep=sleep)
+        result = m.measure([123], 4, 2, root=self.root, clock=lambda: now[0], sleep=sleep, boot_clock=lambda: now[0])
         self.assertEqual(result["status"], "sampling-deadline-missed")
         self.assertEqual(result["complete_samples"], 1)
 
@@ -180,7 +208,7 @@ class MeasurementTests(unittest.TestCase):
                 now[0] += delta
                 child.stdin.close()
                 child.wait(timeout=5)
-            result = m.measure([child.pid], 2, 1, clock=lambda: now[0], sleep=sleep)
+            result = m.measure([child.pid], 2, 1, clock=lambda: now[0], sleep=sleep, boot_clock=lambda: now[0])
             self.assertEqual(result["status"], "process-set-incomplete")
             self.assertEqual(result["complete_samples"], 1)
             self.assertIsNone(result["sampled_peak_pss_bytes"])
