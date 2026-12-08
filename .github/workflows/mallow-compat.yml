@@ -26,6 +26,7 @@ jobs:
           python3 -B -m apps.compat runtime plan wine flatpak-user flatpak-system
           python3 -B -m apps.compat runtime package-version python
           python3 -B -m apps.compat runtime readiness --help
+          python3 -B -m apps.compat runtime check-libraries --help
           python3 -B -m apps.compat setup
           python3 -B -m apps.compat setup --install-plan wine flatpak-user flatpak-system
           python3 -B -m apps.compat budget
@@ -182,3 +183,28 @@ jobs:
           python3 -B -m apps.compat runtime readiness android com.example.app > "$root/android.json"
           python3 -B -m apps.compat runtime readiness flatpak org.example.App > "$root/flatpak.json"
           python3 -c 'import json,sys; root=sys.argv[1]; a=json.load(open(root+"/android.json")); f=json.load(open(root+"/flatpak.json")); assert a["status"]=="reported-app"; assert f["status"]=="single-reported-ref" and f["runtime"]["status"]=="reported-in-selected-scope"' "$root"
+
+  real-elf-library-graph:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Build real ELF chain and inspect before and after removing a dependency
+        run: |
+          root=$(mktemp -d)
+          trap 'rm -rf -- "$root"' EXIT
+          mkdir -p "$root/lib/private"
+          printf 'int b(void){return 7;}\n' > "$root/b.c"
+          printf 'extern int b(void); int a(void){return b();}\n' > "$root/a.c"
+          printf 'extern int a(void); int main(void){return a()!=7;}\n' > "$root/main.c"
+          gcc -shared -fPIC "$root/b.c" -Wl,-soname,libMallowB.so -o "$root/lib/private/libMallowB.so"
+          gcc -shared -fPIC "$root/a.c" -L"$root/lib/private" -lMallowB -Wl,-soname,libMallowA.so '-Wl,-rpath,$ORIGIN/private' -o "$root/lib/libMallowA.so"
+          gcc "$root/main.c" -L"$root/lib" -lMallowA '-Wl,-rpath,$ORIGIN/lib' -Wl,-rpath-link,"$root/lib/private" -o "$root/app"
+          python3 -B -m apps.compat runtime check-libraries "$root/app" > "$root/before.json"
+          python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); rows={x["name"]:x for x in r["dependencies"]}; assert rows["libMallowA.so"]["status"]==rows["libMallowB.so"]["status"]=="candidate-observed"; assert r["loader"]["status"]=="metadata-matched"' "$root/before.json"
+          "$root/app"
+          rm "$root/lib/private/libMallowB.so"
+          python3 -B -m apps.compat runtime check-libraries "$root/app" > "$root/after.json"
+          python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); assert any(x["name"]=="libMallowB.so" and x["status"]=="not-observed" for x in r["dependencies"])' "$root/after.json"

@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from apps.native.files import scan_directory
 from apps.native.files_compat import (compat_candidate, inspect_compat, prepare_compat,
-                                      approval_payload, run_approved, apk_readiness)
+                                      approval_payload, run_approved, apk_readiness, elf_library_readiness)
 from apps.native.files_preview import file_identity
 
 
@@ -54,6 +54,23 @@ class FilesCompatTests(unittest.TestCase):
         self.assertTrue(candidates["wine"]["requires_prefix"])
         self.assertEqual(candidates["wine"]["status"], "command-found")
         self.assertEqual(candidates["mono"]["status"], "command-missing")
+
+    def test_elf_library_readiness_is_explicit_and_rechecks_scanned_file(self):
+        from apps.compat.tests.test_elf_libraries import fixture
+        path = self.file("fixture.elf", fixture(kind=2))
+        before = file_identity(path.lstat())
+        with patch("apps.compat.elf_libraries.library_report") as read:
+            inspect_compat(str(path), before, lookup=lambda _: None)
+            read.assert_not_called()
+            read.return_value = {"status": "observed"}
+            self.assertEqual(elf_library_readiness(str(path), before)["status"], "observed")
+            read.assert_called_once_with(str(path), sysroot=None)
+            def changed(*args, **kwargs):
+                path.write_bytes(b"changed")
+                return {"status": "observed"}
+            read.side_effect = changed
+            with self.assertRaises(ValueError):
+                elf_library_readiness(str(path), before)
 
     def test_apk_readiness_is_explicit_and_rechecks_scanned_file(self):
         import zipfile

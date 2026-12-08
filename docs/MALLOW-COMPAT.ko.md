@@ -442,3 +442,17 @@ APK는 중앙 디렉터리의 manifest 이름/알려진 ABI 디렉터리와 호�
 Flatpak은 사용자 및 기본 시스템 설치의 전체 ref(앱/아키텍처/브랜치)를 각각 관측한다. 일반 ID의 유일한 후보는 두 범위가 모두 정상 조회된 경우에만 제안한다. 중복/부분 조회를 자동 선택하거나 다른 엔진으로 등록하지 않는다. 정확한 참조에서 `flatpak info --show-runtime`으로 직접 런타임을 조회하고 같은 범위의 런타임 목록과 비교한다. 다른 시스템 설치 이름, 타 범위에서 제공되는 런타임, 런타임 확장, 앱 권한, 다운로드 가능 여부는 미검증이며 같은 범위에 없다는 것이 미설치 확정은 아니다.
 
 조회는 명시적 1회만 수행한다. 공통 inventory의 Linux CLOCK_BOOTTIME 기반 제한(#997 변경을 이 브랜치로 통합), 전체 패키지 관측 8초/개별 명령 최대 4초, stdout 256 KiB 제한, 명령 파일 fingerprint 전후 비교를 사용한다. 프로세스 시작/커널 I/O/자식 정리 비용은 별도로 제한의 엄격한 wall-clock 보장을 제공하지 않는다. 목록·계획·승인 실행은 그대로 유지한다. 공식 안내: https://docs.waydro.id/usage/install-on-desktops , https://docs.waydro.id/usage/install-and-run-android-applications , https://docs.flatpak.org/en/latest/flatpak-command-reference.html .
+
+## Linux 공유 라이브러리 후보 및 연쇄 의존성 진단
+
+파일 관리자의 ELF 호환 실행 화면에서 **공유 라이브러리 후보 진단**을 별도로 요청하거나, 등록된 native-elf 및 명시적 sysroot를 사용하는 앱의 진단 화면에서 확인할 수 있다. CLI는 추가 디렉터리를 최대 8개 지정할 수 있다.
+
+    python3 -B -m apps.compat runtime check-libraries /absolute/program
+    python3 -B -m apps.compat runtime check-libraries /absolute/arm-app --sysroot /usr/aarch64-linux-gnu
+    python3 -B -m apps.compat runtime check-libraries /absolute/program --directory /opt/app/lib
+
+DT_NEEDED 및 선택적인 DT_RPATH/DT_RUNPATH를 bounded parser로 읽는다. RUNPATH가 있으면 해당 태그의 제한된 $ORIGIN 확장만 관측하고, 그 외에는 RPATH를 참고한다. 호스트와 정확히 일치하는 ELF class/endianness/machine 또는 명시적 게스트 root를 선택하며, 일반적인 /lib, /usr/lib, lib32/lib64, 알려진 multiarch triplet 경로를 확인한다. --directory는 호스트 절대 경로 또는 sysroot 안에서 해석하는 게스트 절대 경로이며 실행 환경 변수에는 추가하지 않는다. 게스트 경로는 canonical root 내부로 해석되는 경우만 읽고 호스트 fallback을 하지 않는다. 게스트 root 밖에 있는 대상의 $ORIGIN은 미확인으로 남긴다.
+
+라이브러리는 동적 ET_DYN ELF 메타데이터 및 ABI 일치 여부를 확인한다. 같은 inode의 별칭은 한 후보로 합치고, 서로 다른 일치 후보가 있으면 실제 선택을 추측하지 않는다. 유일 관측 후보의 DT_NEEDED를 순환 없이 따라가며 대상·로더·관측 파일/별칭의 identity를 재검증한다. 단일 조회의 최대 객체 48개, 관계 128개, 후보 탐색 1024회, 객체별 디렉터리 24개 및 CLOCK_BOOTTIME 기반 4초 성공 허용 예산을 적용한다. OS I/O stall과 최종 identity 확인의 엄격한 wall-clock 상한은 보장하지 않는다. 일부 관측만 끝난 경우 limited로 표시한다.
+
+미관측은 실제 미설치 확정이 아니다. ld.so.cache, LD_LIBRARY_PATH, $LIB/$PLATFORM, CWD/상대 경로, 절대 메타데이터 경로, 상속 RPATH, glibc-hwcaps, 심볼 버전, 세부 ABI, dlopen 및 실제 동적 로더 선택은 재현하지 않는다. 읽기 전용 메타데이터 관측이고 파일·실행 환경을 바꾸지 않으며 ldd, 인터프리터, 대상 파일 또는 라이브러리를 실행하지 않는다. 자동 설치나 실행 승인 조건으로 사용하지 않는다. 동일 UID 경로 경쟁을 완전히 방지하거나 샌드박스/실제 호환성을 보장하지 않는다. 참고: https://man7.org/linux/man-pages/man8/ld.so.8.html .

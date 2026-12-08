@@ -43,6 +43,8 @@ class NativePackageTests(unittest.TestCase):
         self.assertIn('apps/compat/runtime_manager.py', files)
         self.assertIn('apps/compat/binary_details.py', files)
         self.assertIn('apps/compat/elf_launch.py', files)
+        self.assertIn('apps/compat/elf_libraries.py', files)
+        self.assertIn('apps/native/qml/CompatElfLibrariesPanel.qml', files)
         self.assertIn('apps/compat/launch_profile.py', files)
         self.assertIn('apps/compat/package_readiness.py', files)
         self.assertIn('apps/native/qml/CompatPackageReadinessPanel.qml', files)
