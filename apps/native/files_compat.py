@@ -56,7 +56,8 @@ def prepare_compat(path, expected, engine, prefix=None, lookup=shutil.which):
     info = inspect_compat(path, expected, lookup)
     candidate = next((item for item in info["candidates"]
                       if item["engine"] == engine), None)
-    if candidate is None or candidate["status"] not in ("command-found", "file-required"):
+    if candidate is None or (candidate["status"] not in ("command-found", "file-required")
+                             and not (engine == "wine" and prefix)):
         raise CompatError("선택한 호환 엔진을 사용할 수 없습니다.")
     plan = make_plan(engine, path, prefix, lookup=lookup)
     if plan.operation != candidate["operation"]:
@@ -96,7 +97,7 @@ def run_approved(payload, lookup=shutil.which):
         if (not isinstance(request["path"], str) or not isinstance(expected, list)
                 or len(expected) != 5 or any(type(value) is not int for value in expected)
                 or not isinstance(approved, dict)
-                or set(approved) != {"engine", "operation", "argv", "environment", "identities"}
+                or set(approved) != {"engine", "operation", "argv", "environment", "identities", "wine_engine_dir"}
                 or not isinstance(approved["engine"], str)):
             raise ValueError("invalid snapshot")
         environment = dict(approved["environment"])

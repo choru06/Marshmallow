@@ -634,7 +634,8 @@ class FilesHost(AppHost):
                 or self._compat_expected is None or self._compat_plan is not None):
             return False
         candidates = self._compat.get('candidates', [])
-        if not any(c['engine'] == engine and c['status'] in ('command-found', 'file-required')
+        if not any(c['engine'] == engine and (c['status'] in ('command-found', 'file-required')
+                                               or (engine == 'wine' and prefix))
                    for c in candidates):
             return False
         self._compat = dict(self._compat, planning=True, planError='')

@@ -102,6 +102,7 @@ MallowConfirmDialog {
                             Layout.fillWidth: true
                             text: (candidateCard.modelData.status === "command-found" ? qsTr("명령 발견")
                                   : candidateCard.modelData.status === "file-required" ? qsTr("파일 권한 확인 필요")
+                                  : candidateCard.modelData.engine === "wine" ? qsTr("PATH에 Wine 없음 · 연결된 환경 확인 가능")
                                   : qsTr("엔진 명령 없음"))
                                   + " · " + (candidateCard.modelData.operation === "install" ? qsTr("설치") : qsTr("실행"))
                                   + (candidateCard.modelData.requires_prefix ? qsTr(" · Wine 환경 필요") : "")
@@ -112,7 +113,7 @@ MallowConfirmDialog {
                             theme: dialog.theme
                             Layout.fillWidth: true
                             enabled: !dialog.host.busy && !dialog.host.compatRunning
-                                && candidateCard.modelData.status !== "command-missing"
+                                && (candidateCard.modelData.status !== "command-missing" || candidateCard.modelData.engine === "wine")
                                 && (!candidateCard.modelData.requires_prefix || prefixField.text.trim().length > 0)
                             text: qsTr("계획 확인")
                             Accessible.name: qsTr("%1 계획 확인").arg(candidateCard.modelData.engine)
@@ -157,7 +158,8 @@ MallowConfirmDialog {
                 theme: dialog.theme
                 Layout.fillWidth: true
                 visible: !!dialog.plan && !!dialog.plan.environment.WINEPREFIX
-                text: dialog.plan ? qsTr("Wine 환경: %1").arg(dialog.plan.environment.WINEPREFIX || "") : ""
+                text: dialog.plan ? qsTr("Wine 환경: %1").arg(dialog.plan.environment.WINEPREFIX || "")
+                    + (dialog.plan.wine_engine_dir ? "\n" + qsTr("연결 엔진: %1").arg(dialog.plan.wine_engine_dir) : "") : ""
                 wrapMode: Text.WrapAnywhere
             }
             MallowLabel {

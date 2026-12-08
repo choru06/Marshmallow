@@ -131,6 +131,42 @@ class FilesCompatTests(unittest.TestCase):
                 run_approved(payload, lookup=lookup)
             run.assert_not_called()
 
+    def test_bound_wine_without_path_and_approval_schema(self):
+        import json
+        from apps.compat.prefixes import PrefixManager
+        root = self.root / "prefixes"
+        binary_dir = self.root / "Wine" / "bin"
+        binary_dir.mkdir(parents=True)
+        for name in ("wine", "wineboot", "wineserver"):
+            binary = binary_dir / name
+            binary.write_bytes(b"test")
+            binary.chmod(0o700)
+        app = self.file("app.exe")
+        expected = file_identity(app.lstat())
+        manager = PrefixManager(root, lookup=lambda _: None)
+        with patch("apps.compat.prefixes.root_path", return_value=root), patch(
+                "apps.compat.prefixes.os.geteuid", return_value=1000):
+            manager.create("work")
+            manager.bind("work", str(binary_dir))
+            prefix = root / "work"
+            lookup = lambda _: None
+            plan = prepare_compat(str(app), expected, "wine", str(prefix), lookup=lookup)
+            self.assertEqual(plan.wine_engine_dir, str(binary_dir))
+            self.assertEqual(plan.argv[0], str(binary_dir / "wine"))
+            payload = approval_payload(str(app), expected, plan)
+            with patch("apps.native.files_compat.execute", return_value=0) as execute:
+                self.assertEqual(run_approved(payload, lookup=lookup), 0)
+                execute.assert_called_once_with(plan)
+                execute.reset_mock()
+                tampered = json.loads(payload)
+                tampered["plan"]["wine_engine_dir"] = None
+                with self.assertRaises(ValueError):
+                    run_approved(json.dumps(tampered), lookup=lookup)
+                (binary_dir / "wineboot").write_bytes(b"changed")
+                with self.assertRaises(ValueError):
+                    run_approved(payload, lookup=lookup)
+                execute.assert_not_called()
+
     def test_wine_prefix_is_explicit_and_captured(self):
         engine = self.file("engine")
         engine.chmod(0o700)
