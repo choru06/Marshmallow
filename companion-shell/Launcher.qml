@@ -2180,7 +2180,14 @@ ColumnLayout {
                     Accessible.name: cell.modelData ? cell.modelData.name : ""
                     onActiveFocusChanged: if (activeFocus) {
                         library.cancelGridFocus();
-                        grid.currentIndex = cell.index;
+                        if (grid.currentIndex !== cell.index) Qt.callLater(() => {
+                            // Changing currentIndex during focus delivery can move
+                            // focus to the GridView before the button receives keys.
+                            if (!tile.activeFocus || grid.itemAtIndex(cell.index) !== cell
+                                    || grid.currentIndex === cell.index) return;
+                            grid.currentIndex = cell.index;
+                            if (!tile.activeFocus) tile.forceActiveFocus(Qt.OtherFocusReason);
+                        });
                     }
                     Keys.onLeftPressed: library.focusEntry(cell.index + (grid.effectiveLayoutDirection === Qt.RightToLeft ? 1 : -1))
                     Keys.onRightPressed: library.focusEntry(cell.index + (grid.effectiveLayoutDirection === Qt.RightToLeft ? -1 : 1))
