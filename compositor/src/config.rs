@@ -38,7 +38,21 @@ pub enum Action {
     ToggleFullscreen,
     CycleWindows { reverse: bool },
     ToggleDesktop,
+    ToggleOverview,
+    // Internal modal commands; only ToggleOverview is a configurable action.
+    OverviewStep { reverse: bool, page: bool },
+    OverviewConfirm,
+    OverviewWorkspace(u8),
+    OverviewMove(u8),
+    OverviewDirection(crate::overview::Direction),
+    OverviewCancel,
+    OverviewSearch,
+    OverviewManage(crate::overview::Manage),
+    OverviewSearchEdit(crate::overview::SearchEdit),
     Snap(SnapSide),
+    SnapAssistNext,
+    SnapAssistAccept,
+    SnapAssistCancel,
     RestoreFloating,
     PlaceFloating(FloatingAnchor),
     SwitchWorkspace(u8),
@@ -132,6 +146,10 @@ pub struct Config {
     pub bindings: Vec<Binding>,
     /// Snap windows when a move grab ends at an output edge.
     pub drag_snap: bool,
+    /// Animate Overview thumbnail reveal; false provides reduced motion.
+    pub overview_animations: bool,
+    /// Automatically offer a recommendation after a successful snap.
+    pub auto_snap_assist: bool,
     /// Hold Shift alone during a move to select a configured snap zone.
     pub drag_snap_zones: bool,
     pub snap_zones: BTreeMap<String, SnapZone>,
@@ -149,6 +167,8 @@ impl Default for Config {
             keyboard: KeyboardConfig::default(),
             bindings: default_bindings(),
             drag_snap: true,
+            overview_animations: true,
+            auto_snap_assist: false,
             drag_snap_zones: false,
             snap_zones: BTreeMap::new(),
             workspace_window_control: false,
@@ -188,6 +208,10 @@ struct RawConfig {
     default_bindings: bool,
     #[serde(default = "default_true")]
     drag_snap: bool,
+    #[serde(default = "default_true")]
+    overview_animations: bool,
+    #[serde(default)]
+    auto_snap_assist: bool,
     #[serde(default)]
     drag_snap_zones: bool,
     #[serde(default)]
@@ -302,6 +326,8 @@ pub fn parse(text: &str) -> Result<Config, ConfigError> {
         keyboard: raw.keyboard,
         bindings,
         drag_snap: raw.drag_snap,
+        overview_animations: raw.overview_animations,
+        auto_snap_assist: raw.auto_snap_assist,
         drag_snap_zones: raw.drag_snap_zones,
         snap_zones: zones,
         workspace_window_control: raw.workspace_window_control,
@@ -339,34 +365,30 @@ struct ZoneProfile {
     snap_zones: BTreeMap<String, Vec<u16>>,
 }
 
-pub fn load_zone_profile(config: &mut Config, path: &Path) -> Result<(), ConfigError> {
+pub fn read_zone_profile(path: &Path) -> Result<BTreeMap<String, SnapZone>, ConfigError> {
     use smithay::reexports::rustix::{
         fs::{open, Mode, OFlags},
         io::Errno,
     };
 
-    if !config.snap_zones.is_empty() {
-        return Ok(());
-    }
+    // Open without following symlinks or waiting for a FIFO writer, then inspect the descriptor.
     let fd = match open(path, OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC, Mode::empty()) {
         Ok(fd) => fd,
-        Err(Errno::NOENT) => return Ok(()),
+        Err(Errno::NOENT) => return Ok(BTreeMap::new()),
         Err(err) => return Err(ConfigError::Read(err.to_string())),
     };
     let file = File::from(fd);
-    if !file.metadata().map_err(|err| ConfigError::Read(err.to_string()))?.is_file() {
-        return Err(ConfigError::Read("zone profile is not a regular file".into()));
+    let metadata = file.metadata().map_err(|err| ConfigError::Read(err.to_string()))?;
+    if !metadata.is_file() || metadata.len() > MAX_ZONE_PROFILE_BYTES as u64 {
+        return Err(ConfigError::Read("zone profile is not a regular file or exceeds 8192 bytes".into()));
     }
     let mut text = String::new();
     file.take(MAX_ZONE_PROFILE_BYTES as u64 + 1).read_to_string(&mut text)
         .map_err(|err| ConfigError::Read(err.to_string()))?;
-    apply_zone_profile(config, &text)
+    parse_zone_profile(&text)
 }
 
-pub fn apply_zone_profile(config: &mut Config, text: &str) -> Result<(), ConfigError> {
-    if !config.snap_zones.is_empty() {
-        return Ok(());
-    }
+pub fn parse_zone_profile(text: &str) -> Result<BTreeMap<String, SnapZone>, ConfigError> {
     if text.len() > MAX_ZONE_PROFILE_BYTES {
         return Err(ConfigError::Toml("zone profile exceeds 8192 bytes".into()));
     }
@@ -374,10 +396,7 @@ pub fn apply_zone_profile(config: &mut Config, text: &str) -> Result<(), ConfigE
     if profile.version != 1 {
         return Err(ConfigError::Toml("unsupported zone profile version".into()));
     }
-    let zones = parse_snap_zones(profile.snap_zones)?;
-    config.drag_snap_zones = !zones.is_empty();
-    config.snap_zones = zones;
-    Ok(())
+    parse_snap_zones(profile.snap_zones)
 }
 
 impl Config {
@@ -415,6 +434,7 @@ fn parse_binding(raw: &RawBinding, zones: &BTreeMap<String, SnapZone>) -> Result
         "cycle-windows" => Action::CycleWindows { reverse: false },
         "cycle-windows-reverse" => Action::CycleWindows { reverse: true },
         "toggle-desktop" => Action::ToggleDesktop,
+        "toggle-overview" => Action::ToggleOverview,
         "snap-left" => Action::Snap(SnapSide::Left),
         "snap-right" => Action::Snap(SnapSide::Right),
         "snap-top" => Action::Snap(SnapSide::Top),
@@ -424,6 +444,9 @@ fn parse_binding(raw: &RawBinding, zones: &BTreeMap<String, SnapZone>) -> Result
         "snap-bottom-left" => Action::Snap(SnapSide::BottomLeft),
         "snap-bottom-right" => Action::Snap(SnapSide::BottomRight),
         "restore-floating" => Action::RestoreFloating,
+        "snap-assist-next" => Action::SnapAssistNext,
+        "snap-assist-accept" => Action::SnapAssistAccept,
+        "snap-assist-cancel" => Action::SnapAssistCancel,
         "place-floating-top-left" => Action::PlaceFloating(FloatingAnchor::TopLeft),
         "place-floating-top" => Action::PlaceFloating(FloatingAnchor::Top),
         "place-floating-top-right" => Action::PlaceFloating(FloatingAnchor::TopRight),
@@ -527,6 +550,7 @@ fn default_bindings() -> Vec<Binding> {
         ("Alt+Tab", Action::CycleWindows { reverse: false }),
         ("Alt+Shift+Tab", Action::CycleWindows { reverse: true }),
         ("Super+D", Action::ToggleDesktop),
+        ("Super+Tab", Action::ToggleOverview),
         ("Super+Left", Action::Snap(SnapSide::Left)),
         ("Super+Right", Action::Snap(SnapSide::Right)),
         ("Super+Alt+Up", Action::Snap(SnapSide::Top)),
@@ -536,6 +560,9 @@ fn default_bindings() -> Vec<Binding> {
         ("Super+Ctrl+Left", Action::Snap(SnapSide::BottomLeft)),
         ("Super+Ctrl+Right", Action::Snap(SnapSide::BottomRight)),
         ("Super+Down", Action::RestoreFloating),
+        ("Super+Alt+A", Action::SnapAssistNext),
+        ("Super+Alt+Return", Action::SnapAssistAccept),
+        ("Super+Alt+Escape", Action::SnapAssistCancel),
         ("Super+Ctrl+C", Action::PlaceFloating(FloatingAnchor::Center)),
     ];
     let mut bindings: Vec<_> = table
@@ -573,29 +600,30 @@ mod tests {
     }
 
     #[test]
-    fn editor_profile_is_atomic_and_preserves_main_config_priority() {
+    fn editor_profile_parser_checks_version_geometry_and_exact_coordinate_count() {
         let text = "version = 1\n[snap_zones]\nmain = [0, 0, 7000, 10000]\n";
-        let mut config = parse("drag_snap = false").unwrap();
-        let original = config.bindings.clone();
-        apply_zone_profile(&mut config, text).unwrap();
-        assert!(config.drag_snap_zones);
-        assert!(!config.drag_snap);
-        assert_eq!(config.bindings, original);
-        assert_eq!(config.snap_zones.get("main").copied(), SnapZone::new([0, 0, 7000, 10000]));
-        let mut manual = parse("[snap_zones]\nmanual = [0, 0, 10000, 10000]").unwrap();
-        let before = manual.clone();
-        apply_zone_profile(&mut manual, text).unwrap();
-        assert_eq!(manual, before);
-        let mut empty = Config::default();
-        let before = empty.clone();
+        assert_eq!(parse_zone_profile(text).unwrap().get("main").copied(), SnapZone::new([0, 0, 7000, 10000]));
         for bad in ["version = 2\n[snap_zones]", "version = 1\n[snap_zones]\nbad = [0,0,0,1]",
+                    "version = 1\n[snap_zones]\nbad = [0,0,7000]",
                     "version = 1\n[snap_zones]\nbad = [0,0,7000,10000,0]",
                     "version = 1\nextra = true\n[snap_zones]"] {
-            assert!(apply_zone_profile(&mut empty, bad).is_err());
-            assert_eq!(empty, before);
+            assert!(parse_zone_profile(bad).is_err(), "accepted {bad:?}");
         }
-        apply_zone_profile(&mut empty, "version = 1\n[snap_zones]\n").unwrap();
-        assert_eq!(empty, before);
+        assert!(parse_zone_profile("version = 1\n[snap_zones]\n").unwrap().is_empty());
+    }
+
+    #[test]
+    fn snap_assist_shortcuts_and_optional_automatic_offer() {
+        let defaults = Config::default();
+        assert!(!defaults.auto_snap_assist);
+        assert_eq!(action_for(&defaults, "Super+Alt+A"), Some(Action::SnapAssistNext));
+        assert_eq!(action_for(&defaults, "Super+Alt+Return"), Some(Action::SnapAssistAccept));
+        assert_eq!(action_for(&defaults, "Super+Alt+Escape"), Some(Action::SnapAssistCancel));
+        let custom = parse("auto_snap_assist = true\ndefault_bindings = false\n[[binding]]\nkeys = \"Alt+F1\"\naction = \"snap-assist-next\"").unwrap();
+        assert!(custom.auto_snap_assist);
+        assert_eq!(action_for(&custom, "Alt+F1"), Some(Action::SnapAssistNext));
+        assert_eq!(action_for(&custom, "Super+Alt+A"), None);
+        assert!(parse("auto_snap_assist = \"true\"").is_err());
     }
 
     #[test]
@@ -960,6 +988,22 @@ mod tests {
             config.ok().and_then(|c| action_for(&c, "Super+Return")),
             Some(Action::Spawn(vec!["foot".into()]))
         );
+    }
+
+    #[test]
+    fn overview_animation_can_be_disabled() {
+        assert!(Config::default().overview_animations);
+        assert!(parse("").unwrap().overview_animations);
+        assert!(!parse("overview_animations = false").unwrap().overview_animations);
+        assert!(parse("overview_animations = 123").is_err());
+    }
+
+    #[test]
+    fn overview_binding_is_configurable() {
+        assert_eq!(action_for(&Config::default(), "Super+Tab"), Some(Action::ToggleOverview));
+        let custom = parse("default_bindings = false\n[[binding]]\nkeys = \"Alt+F1\"\naction = \"toggle-overview\"").unwrap();
+        assert_eq!(action_for(&custom, "Alt+F1"), Some(Action::ToggleOverview));
+        assert_eq!(action_for(&custom, "Super+Tab"), None);
     }
 
     #[test]

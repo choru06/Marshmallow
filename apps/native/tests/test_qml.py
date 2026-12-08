@@ -460,6 +460,75 @@ class QmlTests(unittest.TestCase):
             self.assertFalse(self.host.mutationToken)
             self.assertFalse(self.warnings, self.warnings)
 
+    def test_files_thumbnail_completion_uses_queued_events_not_timer(self):
+        from concurrent.futures import Future, ThreadPoolExecutor
+        from threading import get_ident
+        from unittest.mock import patch
+        from PySide6.QtCore import QCoreApplication, QEvent
+        from apps.native.files import scan_directory
+
+        source = 'data:image/png;base64,AAAA'
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            paths = [str(root / f'{name}.png') for name in 'abcd']
+            for path in paths:
+                Path(path).touch()
+            host = make_host('files', files_home=root,
+                             favorites_path=root / '.private/favorites.json')
+            self.addCleanup(host.wait_for_scan)
+            host._tab.commit(scan_directory(tmp), 'open')
+            host._activate_tab()
+            host.setGridMode(True)
+            self.assertEqual([row['path'] for row in host.rows], paths)
+            futures = [Future() for _ in paths]
+            futures[0].set_result({'source': source})
+            gui_thread = get_ident()
+            notification_threads = []
+            host.thumbnailsChanged.connect(lambda: notification_threads.append(get_ident()))
+
+            def deliver():
+                # Only queued calls, not timer events or a wall-clock threshold.
+                QCoreApplication.sendPostedEvents(host, QEvent.Type.MetaCall.value)
+
+            with patch.object(host._thumbnail_pool, 'submit', side_effect=futures) as submit, \
+                    ThreadPoolExecutor(max_workers=1) as worker:
+                host.setThumbnailRange(0, 3, True)
+                self.assertEqual(submit.call_count, 1)
+                self.assertEqual(host.thumbnailSource(paths[0]), '')
+                # Future.add_done_callback also runs inline for a ready future.
+                # Its delivery must still be queued, avoiding recursive pumps.
+                deliver()
+                self.assertEqual(host.thumbnailSource(paths[0]), source)
+                self.assertEqual(submit.call_count, 2)
+
+                host.pauseThumbnailRequests()
+                worker.submit(futures[1].set_result, {'source': source}).result(timeout=5)
+                self.assertEqual(host.thumbnailSource(paths[1]), '')
+                deliver()
+                self.assertEqual(host.thumbnailSource(paths[1]), source)
+                self.assertEqual(submit.call_count, 2)
+
+                host.setThumbnailRange(0, 3, True)
+                self.assertEqual(submit.call_count, 3)
+                host.setThumbnailRange(3, 4, True)
+                self.assertEqual(submit.call_count, 3)
+                worker.submit(futures[2].set_result, {'source': source}).result(timeout=5)
+                deliver()
+                self.assertEqual(host.thumbnailSource(paths[2]), '')
+                self.assertEqual(submit.call_count, 4)
+                self.assertEqual(host.thumbnailSource(paths[3]), '')
+
+                # A completed but still queued result cannot publish on close.
+                worker.submit(futures[3].set_result, {'source': source}).result(timeout=5)
+                host.closeBrowser()
+                epoch = host.thumbnailEpoch
+                deliver()
+                self.assertEqual(host.thumbnailEpoch, epoch)
+                self.assertEqual(host.thumbnailSource(paths[3]), '')
+                self.assertEqual(submit.call_count, 4)
+                self.assertTrue(notification_threads)
+                self.assertEqual(set(notification_threads), {gui_thread})
+
     def test_files_auto_refresh_retains_unchanged_thumbnails(self):
         import gzip
         from test_files_blend_preview import fixture
@@ -546,6 +615,7 @@ class QmlTests(unittest.TestCase):
 
     def test_files_grid_thumbnails_only_visible_and_reset(self):
         import gzip
+        from PySide6.QtCore import QMetaObject
         from test_files_blend_compressed import zstd
         from test_files_blend_preview import fixture
         with tempfile.TemporaryDirectory() as tmp:
@@ -572,8 +642,16 @@ class QmlTests(unittest.TestCase):
             until(lambda: bool(self.item("fileThumbnail0").property("visible")))
             self.assertEqual(self.host.thumbnailSource(last), "")
             listing = self.item("filesListing")
-            listing.setProperty("contentY", listing.property("contentHeight") - listing.height())
+            # GridView may have a nonzero origin or estimated contentHeight.
+            # Use Qt's layout-aware navigation instead of setting contentY.
+            self.assertTrue(QMetaObject.invokeMethod(listing, "forceLayout", Qt.ConnectionType.DirectConnection))
+            self.assertTrue(QMetaObject.invokeMethod(listing, "positionViewAtEnd", Qt.ConnectionType.DirectConnection))
+            until(lambda: listing.property("atYEnd"))
             until(lambda: bool(self.host.thumbnailSource(last)))
+            last_item = self.item("fileEntry119")
+            pos = last_item.mapToItem(listing, last_item.boundingRect().center())
+            self.assertGreater(pos.y() + last_item.height() / 2, 0)
+            self.assertLess(pos.y() - last_item.height() / 2, listing.height())
             self.assertEqual(self.host.thumbnailSource(first), "")
             self.click("filesViewMode")
             self.assertEqual(self.host.thumbnailSource(last), "")

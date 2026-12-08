@@ -24,6 +24,10 @@ pub(crate) struct TouchInputState {
 }
 
 impl TouchInputState {
+    pub(crate) fn has_contacts(&self) -> bool {
+        !self.contacts.is_empty()
+    }
+
     pub(crate) fn begin(&mut self, sample: MotionEvent) -> bool {
         if self.contacts.iter().any(|contact| contact.slot == sample.slot) {
             return false;
@@ -66,6 +70,13 @@ impl State {
     }
 
     pub(crate) fn on_touch_motion(&mut self, slot: TouchSlot, location: Point<f64, Logical>, time: u32) {
+        if self.assist_touch.active() {
+            self.assist_touch.motion(location);
+            if self.assist_card_at(location).is_none() {
+                self.assist_touch.cancel();
+            }
+            return;
+        }
         let sample = MotionEvent { slot, location, time };
         if !self.touch_input.motion(&sample) {
             return;
@@ -77,6 +88,15 @@ impl State {
     }
 
     pub(crate) fn on_touch_up(&mut self, slot: TouchSlot, time: u32) {
+        if self.assist_touch.active() {
+            let point = self.assist_touch.last_point();
+            if let Some(card) = self.assist_touch.release(slot) {
+                if point.and_then(|point| self.assist_card_at(point)).as_ref() == Some(&card) {
+                    self.accept_assist_card(card);
+                }
+            }
+            return;
+        }
         if !self.touch_input.end(slot) {
             return;
         }
@@ -94,6 +114,7 @@ impl State {
     }
 
     pub(crate) fn on_touch_cancel(&mut self) {
+        self.assist_touch.reset();
         self.cancel_touch_stream();
         // A device cancellation terminates all physical contacts. Unlike a
         // compositor policy cancellation, no matching Up events are required.

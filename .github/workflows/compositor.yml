@@ -5,13 +5,18 @@ on:
       - 'protocols/marshmallow-window-workspace-v1.xml'
       - 'companion-shell/snap_zone_profile.py'
       - 'compositor/**'
+      - 'data/kwin/tabbox/org.marshmallow.switcher/contents/fonts/**'
       - '.github/workflows/compositor.yml'
   pull_request:
     paths:
       - 'protocols/marshmallow-window-workspace-v1.xml'
       - 'companion-shell/snap_zone_profile.py'
       - 'compositor/**'
+      - 'data/kwin/tabbox/org.marshmallow.switcher/contents/fonts/**'
       - '.github/workflows/compositor.yml'
+concurrency:
+  group: compositor-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 permissions:
   contents: read
 env:
@@ -34,12 +39,33 @@ jobs:
       - run: cargo test --locked --manifest-path compositor/Cargo.toml
       - name: Verify keyboard recovery on nested focus loss
         run: bash compositor/tests/winit-focus.sh compositor/target/debug/marshmallow-compositor
+      - name: Verify Snap Assist cards and nested pointer input
+        timeout-minutes: 2
+        run: bash compositor/tests/winit-snap-cards.sh compositor/target/debug/marshmallow-compositor
       - name: Verify nested window placement
         timeout-minutes: 2
         run: >-
           xvfb-run --auto-servernum --server-args="-screen 0 1280x800x24 -nolisten tcp"
           cargo test --locked --manifest-path compositor/Cargo.toml --test headless
           shift_drag:: -- --ignored --test-threads=1
+
+  nested-overview:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - name: Install nested test libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libwayland-dev libxkbcommon-dev libpixman-1-dev libegl-dev xkb-data \
+            libgl1-mesa-dri libegl-mesa0 libxkbcommon-x11-0 xvfb xauth xdotool x11-utils
+      - name: Drive real nested Overview via XTEST
+        run: |
+          env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET LIBGL_ALWAYS_SOFTWARE=1 WINIT_X11_SCALE_FACTOR=1 MM_NESTED_TEST=1 \
+            xvfb-run -a -s "-screen 0 1600x1000x24" \
+            cargo test --locked --manifest-path compositor/Cargo.toml --test headless \
+              nested_overview_ -- --ignored --test-threads=1 --nocapture
   msrv:
     runs-on: ubuntu-24.04
     timeout-minutes: 30

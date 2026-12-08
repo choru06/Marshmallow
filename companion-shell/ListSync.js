@@ -14,8 +14,14 @@ function keyedPatch(current, next) {
     for (let index = rows.length - 1; index >= 0; --index) {
         if (!wantedKeys.has(rows[index])) {
             steps.push({op: "remove", index: index});
-            rows.splice(index, 1);
         }
+    }
+    // Compact surviving rows once, rather than shifting the array per removal.
+    if (steps.length) {
+        let write = 0;
+        for (const key of rows)
+            if (wantedKeys.has(key)) rows[write++] = key;
+        rows.length = write;
     }
     if (rows.length === wanted.length && rows.every((key, index) => key === wanted[index]))
         return steps;
@@ -72,8 +78,19 @@ function keyedPatch(current, next) {
 function syncKeyed(model, role, keys, values) {
     const current = [];
     for (let index = 0; index < model.count; ++index) current.push(model.get(index)[role]);
-    for (const step of keyedPatch(current, keys)) {
-        if (step.op === "remove") model.remove(step.index, 1);
+    const steps = keyedPatch(current, keys);
+    for (let at = 0; at < steps.length; ++at) {
+        const step = steps[at];
+        if (step.op === "remove") {
+            // Removals are planned in descending order. Adjacent original
+            // rows can be removed together with one ListModel notification.
+            let first = step.index;
+            while (at + 1 < steps.length && steps[at + 1].op === "remove"
+                    && steps[at + 1].index === first - 1) {
+                first = steps[++at].index;
+            }
+            model.remove(first, step.index - first + 1);
+        }
         else if (step.op === "move") model.move(step.from, step.to, 1);
         else {
             const row = Object.assign({}, values ? values[step.key] : {});

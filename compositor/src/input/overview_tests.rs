@@ -1,0 +1,192 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use super::*;
+use crate::test_support::TestServer;
+use smithay::output::{Mode, Scale};
+use wayland_client::{protocol::wl_pointer, WEnum};
+
+#[test]
+fn overview_cancels_snap_assist_pointer_pick_and_drains_its_release() {
+    let mut server = TestServer::new();
+    let mut client = server.connect();
+    let candidate = server.window(&mut client, 240, 160);
+    let anchor = server.window(&mut client, 240, 160);
+    server.state.snap_window(&anchor.window, crate::wm::geometry::SnapSide::Left);
+    server.state.next_snap_assist();
+    server.state.on_pointer_motion((600.0, 300.0).into(), 1);
+    server.state.on_pointer_button(BTN_LEFT, ButtonState::Pressed, 2);
+    assert!(server.state.assist_pointer.active());
+
+    server.state.run_action(Action::ToggleOverview);
+    assert!(server.state.overview.is_some());
+    assert!(server.state.snap_assist.is_none());
+    assert!(!server.state.assist_pointer.active());
+    assert!(server.state.assist_pointer.is_orphaned(BTN_LEFT));
+
+    server.state.on_pointer_button(BTN_LEFT, ButtonState::Released, 3);
+    assert!(server.state.overview.is_some());
+    assert!(!server.state.assist_pointer.is_orphaned(BTN_LEFT));
+    assert!(!server.state.is_snapped(&candidate.window));
+    server.state.close_overview();
+
+    let location = server.state.space.element_location(&anchor.window).unwrap().to_f64();
+    server.state.on_pointer_motion(location + Point::<f64, Logical>::from((50.0, 50.0)), 4);
+    server.state.on_pointer_button(BTN_LEFT, ButtonState::Pressed, 5);
+    server.state.on_pointer_button(BTN_LEFT, ButtonState::Released, 6);
+    server.roundtrip(&mut client);
+    assert_eq!(client.data.pointer_buttons.len(), 2, "the first desktop click must arrive as a pair");
+}
+
+#[test]
+fn overview_lock_hides_entry_and_exit_previews_before_acknowledgment() {
+    for exiting in [false, true] {
+        let mut server = TestServer::new();
+        let mut app = server.connect();
+        let desktop = server.window(&mut app, 450, 320);
+        let mut locker = server.connect();
+
+        server.state.toggle_overview();
+        assert!(server.state.overview.is_some());
+        if exiting {
+            server.state.cancel_overview_or_search();
+            assert!(server.state.overview_exit.is_some());
+        }
+        let desktop_pixels = server.screenshot_pixels();
+        assert!(
+            desktop_pixels
+                .chunks_exact(4)
+                .filter(|p| *p == [255, 255, 255, 255])
+                .count()
+                > 2_000
+        );
+
+        let qh = locker.queue.handle();
+        let lock = locker
+            .data
+            .lock_manager
+            .as_ref()
+            .expect("lock manager")
+            .lock(&qh, ());
+        server.roundtrip(&mut locker);
+        server.roundtrip(&mut app);
+        assert!(
+            !locker.data.locked,
+            "locked requires an actual secure frame"
+        );
+        assert!(server.state.overview.is_none() && server.state.overview_exit.is_none());
+        assert!(app.data.keyboard_focus.is_none());
+        let pixels = server.screenshot_pixels();
+        assert!(!pixels.is_empty());
+        assert!(pixels.chunks_exact(4).all(|p| p == [0, 0, 0, 255]));
+
+        let surface = locker
+            .data
+            .compositor
+            .as_ref()
+            .expect("locker compositor")
+            .create_surface(&qh, ());
+        let role = lock.get_lock_surface(
+            &surface,
+            locker.data.output.as_ref().expect("output"),
+            &qh,
+            (),
+        );
+        server.roundtrip(&mut locker);
+        let (_, serial, width, height) =
+            locker.data.lock_configures.last().expect("lock configure");
+        role.ack_configure(*serial);
+        let buffer = server.buffer(&locker, *width as i32, *height as i32);
+        surface.attach(Some(&buffer), 0, 0);
+        surface.commit();
+        server.roundtrip(&mut locker);
+        server.state.render_frame();
+        server.roundtrip(&mut locker);
+        assert!(locker.data.locked);
+        assert_eq!(locker.data.keyboard_focus.as_ref(), Some(&surface));
+        let pixels = server.screenshot_pixels();
+        assert!(!pixels.is_empty());
+        assert!(pixels.chunks_exact(4).all(|p| p == [255, 255, 255, 255]));
+
+        lock.unlock_and_destroy();
+        server.roundtrip(&mut locker);
+        server.roundtrip(&mut app);
+        assert_eq!(app.data.keyboard_focus.as_ref(), Some(&desktop.surface));
+    }
+}
+
+#[test]
+fn overview_output_relayout_discards_an_in_flight_card_press() {
+    let mut server = TestServer::new();
+    let mut client = server.connect();
+    let window = server.window(&mut client, 450, 320);
+    server.state.toggle_overview();
+    let area = server.state.output_geometry();
+    let layout = server
+        .state
+        .overview
+        .as_ref()
+        .expect("overview")
+        .layout(area)
+        .expect("layout");
+    let card = layout.cards[0].1;
+    let offset = Point::<i32, Logical>::from((card.size.w / 2, card.size.h / 2));
+    let center = (card.loc + offset).to_f64();
+    server.state.on_pointer_motion(center, 1);
+    server
+        .state
+        .on_pointer_button(BTN_LEFT, ButtonState::Pressed, 2);
+    assert!(server.state.overview_pointer_press.is_some());
+
+    server.state.output.change_current_state(
+        Some(Mode {
+            size: (900, 675).into(),
+            refresh: 60_000,
+        }),
+        None,
+        Some(Scale::Fractional(1.25)),
+        None,
+    );
+    server.state.output_layout_changed();
+    server.roundtrip(&mut client);
+    assert!(server.state.overview.is_none() && server.state.overview_exit.is_none());
+    assert_eq!(client.data.keyboard_focus.as_ref(), Some(&window.surface));
+
+    let location = server
+        .state
+        .space
+        .element_location(&window.window)
+        .expect("window location");
+    server.state.on_pointer_motion(
+        (location + Point::<i32, Logical>::from((50, 50))).to_f64(),
+        3,
+    );
+    server
+        .state
+        .on_pointer_button(BTN_LEFT, ButtonState::Released, 4);
+    server.roundtrip(&mut client);
+    assert!(
+        client.data.pointer_buttons.is_empty(),
+        "the desktop received an unmatched release"
+    );
+
+    server
+        .state
+        .on_pointer_button(BTN_LEFT, ButtonState::Pressed, 5);
+    server
+        .state
+        .on_pointer_button(BTN_LEFT, ButtonState::Released, 6);
+    server.roundtrip(&mut client);
+    let states: Vec<_> = client
+        .data
+        .pointer_buttons
+        .iter()
+        .map(|(_, button, state)| (*button, *state))
+        .collect();
+    assert_eq!(
+        states,
+        [
+            (BTN_LEFT, WEnum::Value(wl_pointer::ButtonState::Pressed)),
+            (BTN_LEFT, WEnum::Value(wl_pointer::ButtonState::Released))
+        ]
+    );
+}
