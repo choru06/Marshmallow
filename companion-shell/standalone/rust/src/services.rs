@@ -645,11 +645,22 @@ async fn saved_wifi_path(conn:&Connection,owner:&str,name:&str)->Result<OwnedObj
     let proxy=Proxy::new(conn,owner,SETTINGS_PATH,SETTINGS).await.map_err(|_|"unavailable")?;
     let paths:Vec<OwnedObjectPath>=proxy.call("ListConnections",&()).await.map_err(|_|"unavailable")?;
     if paths.len()>512{return Err("unavailable");}
+    // Keep the existing 512-profile cap and error/duplicate precedence.
+    // At most eight independent read-only calls are in flight; buffered
+    // yields in path order and drops outstanding reads when lookup ends.
+    let reads = futures_util::stream::iter(paths).map(|path| async move {
+        let data: Settings = {
+            let profile = Proxy::new(conn, owner, path.as_str(),
+                "org.freedesktop.NetworkManager.Settings.Connection").await.map_err(|_| "unavailable")?;
+            // GetSettings excludes secrets; never use GetSecrets or export settings.
+            profile.call("GetSettings", &()).await.map_err(|_| "unavailable")?
+        };
+        Ok::<_, &'static str>((path, data))
+    }).buffered(8);
+    futures_util::pin_mut!(reads);
     let mut found=None;
-    for path in paths{
-        let profile=Proxy::new(conn,owner,path.as_str(),"org.freedesktop.NetworkManager.Settings.Connection").await.map_err(|_|"unavailable")?;
-        // GetSettings excludes secrets; never use GetSecrets or export settings.
-        let data:Settings=profile.call("GetSettings",&()).await.map_err(|_|"unavailable")?;
+    while let Some(result) = reads.next().await {
+        let (path, data) = result?;
         if let Some(props)=data.get("connection"){
             if string(props,"type")==Some("802-11-wireless")&&string(props,"id")==Some(name){
                 if found.is_some(){return Err("ambiguous-target");}
@@ -1746,6 +1757,60 @@ mod tests {
         assert_eq!(value.unwrap()["wifi"]["name"],"Saved WiFi");
         assert_eq!(radio_action(&client,&request("wifi-connect","Saved WiFi")).await.1,"");
         assert_eq!(writes.load(Ordering::SeqCst),1);
+    }
+
+    // Separate D-Bus objects share a barrier: a serial GetSettings loop
+    // cannot complete even its first call until the second read starts.
+    struct ConcurrentProfile {
+        gate: Arc<tokio::sync::Barrier>,
+        name: &'static str,
+    }
+    #[zbus::interface(name="org.freedesktop.NetworkManager.Settings.Connection")]
+    impl ConcurrentProfile {
+        async fn get_settings(&self) -> Settings {
+            self.gate.wait().await;
+            HashMap::from([("connection".into(), HashMap::from([
+                ("id".into(), text(self.name)),
+                ("type".into(), text("802-11-wireless")),
+            ]))])
+        }
+    }
+
+    #[tokio::test(flavor="current_thread")]
+    #[ignore = "requires private dbus-daemon"]
+    async fn private_bus_saved_wifi_profile_reads_overlap() {
+        let bus = PrivateBus::start();
+        let gate = Arc::new(tokio::sync::Barrier::new(2));
+        let _server = zbus::connection::Builder::address(bus.address.as_str()).unwrap()
+            .name(NM).unwrap()
+            .serve_at(SETTINGS_PATH, FakeSettings(Arc::new(AtomicBool::new(true)))).unwrap()
+            .serve_at(FAKE_PROFILE, ConcurrentProfile { gate: gate.clone(), name: "Saved WiFi" }).unwrap()
+            .serve_at(FAKE_DUPLICATE, ConcurrentProfile { gate, name: "Other WiFi" }).unwrap()
+            .build().await.unwrap();
+        let client = bus.client().await;
+        let owner = unique_owner(&client, NM).await.unwrap().unwrap();
+        let result = tokio::time::timeout(Duration::from_secs(3),
+            saved_wifi_path(&client, &owner, "Saved WiFi")).await
+            .expect("independent profile reads must overlap");
+        assert_eq!(result.unwrap().as_str(), FAKE_PROFILE);
+    }
+
+    #[tokio::test(flavor="current_thread")]
+    #[ignore = "requires private dbus-daemon"]
+    async fn private_bus_saved_wifi_profile_missing_read_fails_closed() {
+        let bus = PrivateBus::start();
+        // The list advertises two paths, but the second object is missing.
+        // A valid first match alone is not enough to authorize activation.
+        let _server = zbus::connection::Builder::address(bus.address.as_str()).unwrap()
+            .name(NM).unwrap()
+            .serve_at(SETTINGS_PATH, FakeSettings(Arc::new(AtomicBool::new(true)))).unwrap()
+            .serve_at(FAKE_PROFILE, FakeProfile).unwrap()
+            .build().await.unwrap();
+        let client = bus.client().await;
+        let owner = unique_owner(&client, NM).await.unwrap().unwrap();
+        let result = tokio::time::timeout(Duration::from_secs(3),
+            saved_wifi_path(&client, &owner, "Saved WiFi")).await.unwrap();
+        assert_eq!(result.unwrap_err(), "unavailable");
     }
 
     const FAKE_BT:&str="/org/bluez/hci0/dev_00_11_22_33_44_55";
