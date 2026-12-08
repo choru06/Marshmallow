@@ -165,6 +165,8 @@ pub struct Config {
     pub drag_snap: bool,
     /// Prefer empty desktop space and parent-centred transient dialogs on launch.
     pub smart_placement: bool,
+    /// Magnetic alignment distance in logical pixels; zero disables it.
+    pub window_magnet_distance: u8,
     /// Animate Overview thumbnail reveal; false provides reduced motion.
     pub overview_animations: bool,
     /// Automatically offer a recommendation after a successful snap.
@@ -187,6 +189,7 @@ impl Default for Config {
             bindings: default_bindings(),
             drag_snap: true,
             smart_placement: true,
+            window_magnet_distance: 0,
             overview_animations: true,
             auto_snap_assist: false,
             drag_snap_zones: false,
@@ -228,6 +231,8 @@ struct RawConfig {
     default_bindings: bool,
     #[serde(default = "default_true")]
     drag_snap: bool,
+    #[serde(default)]
+    window_magnet_distance: u8,
     #[serde(default = "default_true")]
     smart_placement: bool,
     #[serde(default = "default_true")]
@@ -313,6 +318,9 @@ fn read_config(path: &Path) -> std::io::Result<String> {
 pub fn parse(text: &str) -> Result<Config, ConfigError> {
     let raw: RawConfig = toml::from_str(text).map_err(|err| ConfigError::Toml(err.to_string()))?;
     raw.keyboard.validate()?;
+    if raw.window_magnet_distance > 32 {
+        return Err(ConfigError::Toml("window_magnet_distance must be in 0..=32 logical pixels".into()));
+    }
     if raw.app_workspaces.len() > 128 {
         return Err(ConfigError::Toml("app_workspaces accepts at most 128 entries".into()));
     }
@@ -349,6 +357,7 @@ pub fn parse(text: &str) -> Result<Config, ConfigError> {
         bindings,
         drag_snap: raw.drag_snap,
         smart_placement: raw.smart_placement,
+        window_magnet_distance: raw.window_magnet_distance,
         overview_animations: raw.overview_animations,
         auto_snap_assist: raw.auto_snap_assist,
         drag_snap_zones: raw.drag_snap_zones,
@@ -880,6 +889,16 @@ mod tests {
             action_for(&config, "Super+Shift+Tab"),
             Some(Action::CycleWindows { reverse: true })
         );
+    }
+
+    #[test]
+    fn magnetic_distance_is_bounded_and_opt_in() {
+        assert_eq!(Config::default().window_magnet_distance, 0);
+        assert_eq!(parse("window_magnet_distance = 12").unwrap().window_magnet_distance, 12);
+        assert_eq!(parse("window_magnet_distance = 32").unwrap().window_magnet_distance, 32);
+        for invalid in ["-1", "33", "256", "true", "1.5"] {
+            assert!(parse(&format!("window_magnet_distance = {invalid}")).is_err());
+        }
     }
 
     #[test]
