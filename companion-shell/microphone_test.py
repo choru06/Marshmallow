@@ -34,7 +34,14 @@ def peak_percent(block):
     """Linear full-scale peak of native-endian signed 16-bit PCM, not gain."""
     if not block or len(block) % 2:
         raise ValueError("incomplete PCM block")
-    peak = max(abs(value) for (value,) in struct.iter_unpack("=h", block))
+    if type(block) in (bytes, bytearray):
+        # Native signed shorts match the s16 capture format. No PCM copy or
+        # per-sample unpack tuple; release the view before buffer.clear().
+        with memoryview(block) as raw, raw.cast("h") as samples:
+            peak = max(-min(samples), max(samples))
+    else:
+        # Retain the original general buffer-protocol behavior.
+        peak = max(abs(value) for (value,) in struct.iter_unpack("=h", block))
     return min(100, (peak * 100 + 16384) // 32768)
 
 
