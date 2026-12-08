@@ -159,9 +159,9 @@ class FolderScan:
     def _scan(self, value, terms, extension, deadline):
         # Reuse recent-file relevance and Korean initial matching. A relative
         # path deliberately excludes the selected root and its ancestors.
-        from recent_files import initial_query, search_rank
-        phrase = ' '.join(terms)
-        allow_initials = any(initial_query(term) for term in terms)
+        from recent_files import initial_query, prepare_search_rank
+        rank_target = prepare_search_rank(terms, ' '.join(terms),
+                                          allow_initials=any(initial_query(term) for term in terms)) if terms else None
         if time.monotonic() >= deadline:
             self.limited = True
             return
@@ -174,6 +174,9 @@ class FolderScan:
                     self.limited = True
                     return
                 parent, chain = pending.popleft()
+                # Only real path components from the descriptor-validated chain.
+                # Do not allocate a new relative Path for every directory entry.
+                relative_parent = '/'.join(part[0] for part in chain) + '/' if chain else ''
                 try:
                     with search_directory_fd(root_fd, chain) as fd, os.scandir(fd) as entries:
                         for entry in entries:
@@ -185,7 +188,8 @@ class FolderScan:
                                 continue
                             target = parent / entry.name
                             try:
-                                _checked_path_text(str(target))
+                                target_text = str(target)
+                                _checked_path_text(target_text)
                                 info = entry.stat(follow_symlinks=False)
                                 is_dir = stat.S_ISDIR(info.st_mode)
                                 if info.st_dev != device:
@@ -195,12 +199,11 @@ class FolderScan:
                                     continue
                                 if extension is None or (not is_dir and
                                         unicodedata.normalize('NFKC', target.suffix).casefold() == extension):
-                                    rank = search_rank(target.relative_to(root), terms, phrase,
-                                                       allow_initials=allow_initials) if terms else 0
+                                    rank = rank_target(target, relative_parent=relative_parent) if rank_target else 0
                                     if rank is not None:
                                         # Only actual candidates need the display ordering key.
                                         name = unicodedata.normalize('NFKC', entry.name).casefold()
-                                        self.matches.append((rank, name, str(target), 'folder' if is_dir else 'file'))
+                                        self.matches.append((rank, name, target_text, 'folder' if is_dir else 'file'))
                                 if is_dir:
                                     if len(chain) >= SEARCH_DEPTH:
                                         self.limited = True
