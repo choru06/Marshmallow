@@ -98,12 +98,12 @@ def flatpak_runtime(binary, row, query):
 
 
 def flatpak_readiness(engine, target, binary, query):
-    data = flatpak_inventory(lambda _: binary, query)
-    scopes = data['sources']
     exact = engine != 'flatpak'
+    required = (engine.removeprefix('flatpak-'),) if exact else ('user', 'system')
+    data = flatpak_inventory(lambda _: binary, query, scopes=required)
+    scopes = data['sources']
     matches = [{'engine': row['engine'], 'target': row['target']} for row in data['apps']
                if (row['engine'] == engine and row['target'] == target if exact else row['app_id'] == target)]
-    required = (engine.removeprefix('flatpak-'),) if exact else ('user', 'system')
     complete = all(scopes.get(scope, {}).get('status') == 'ok' for scope in required)
     selected = None
     if exact and matches:
