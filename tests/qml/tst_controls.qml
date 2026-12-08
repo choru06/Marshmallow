@@ -2851,6 +2851,37 @@ Item {
             worker.exited(0,0);
             tryVerify(() => !request.running);
         }
+        function test_auto_lock_probe_retries_only_while_enabled_and_recovers_fresh_grace() {
+            const policy = createTemporaryObject(autoLockFixture, root);
+            verify(policy !== null);
+            policy.minutes = 5;
+            policy.lifecycle = {active:true,preparingForSleep:false,lockedHint:false};
+            policy.protocolAvailable = true;
+            const probe = findChild(policy,"autoLockProbe");
+            const retry = findChild(policy,"autoLockProbeRetry");
+            const lock = findChild(policy,"autoLockRequest");
+            const grace = findChild(policy,"autoLockGrace");
+            tryVerify(() => probe.running);
+            finishRequest(probe,{available:false});
+            verify(!policy.watching && retry.running && !lock.running);
+            compare(retry.interval,2000);
+            retry.triggered();
+            tryVerify(() => probe.running);
+            finishRequest(probe,{available:false});
+            compare(retry.interval,5000);
+            retry.triggered();
+            tryVerify(() => probe.running);
+            finishRequest(probe,{available:true});
+            verify(policy.watching && grace.running && !policy.gracePassed);
+            verify(!retry.running && !lock.running);
+            verify(policy.refresh());
+            finishRequest(probe,{available:false});
+            verify(retry.running);
+            policy.minutes = 0;
+            verify(!retry.running);
+            retry.triggered();
+            verify(!probe.running && !lock.running);
+        }
         function test_auto_lock_only_attempts_once_per_fresh_idle_period() {
             const policy = createTemporaryObject(autoLockFixture, root);
             verify(policy !== null);
