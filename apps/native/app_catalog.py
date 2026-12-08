@@ -17,6 +17,7 @@ class App:
     optional: tuple[tuple[str, str], ...] = ()
     menu: bool = True
     companion_files: tuple[str, ...] = ()
+    local_file_types: tuple[str, ...] = ()
 
     @property
     def desktop_id(self):
@@ -62,7 +63,8 @@ _SHIPPED = (
     App("reader", "Reader.qml", "Reader", "리더", "Feed Reader", "application-rss+xml",
         "Network;News;", "RSS;Atom;Reader;뉴스;리더;"),
     App("photos", "Photos.qml", "Photos", "사진", "Photo Viewer", "image-x-generic",
-        "Graphics;Photography;", "Photo;Image;사진;이미지;"),
+        "Graphics;Photography;", "Photo;Image;사진;이미지;",
+        local_file_types=("image/png", "image/jpeg", "image/webp", "image/bmp")),
     App("pdf", "Pdf.qml", "PDF", "PDF", "PDF Viewer", "application-pdf",
         "Office;Viewer;", "PDF;Document;문서;", optional=(("pypdfium2", "pypdfium2==5.8.0"), _IMAGE)),
     App("fonts", "Fonts.qml", "Fonts", "글꼴", "Font Browser", "preferences-desktop-font",

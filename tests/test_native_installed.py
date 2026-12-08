@@ -4,6 +4,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -112,6 +113,7 @@ class InstalledNativeTests(unittest.TestCase):
             self.assertIn("runtime check: ok", disk.stdout)
             files_runtime = """
 from pathlib import Path
+import shlex
 import sys
 from PySide6.QtGui import QGuiApplication, QImage
 from PySide6.QtTest import QTest
@@ -195,7 +197,7 @@ finally:
                 self.assertNotIn("Traceback", reference.stderr)
             self.assertFalse((layout.data / "marshmallow/reference").exists())
             from PySide6.QtGui import QImage
-            photo = root / "photo with spaces.png"
+            photo = root / "- 사진 100%.png"
             image = QImage(80, 40, QImage.Format.Format_RGB32)
             image.fill(0xff123456)
             self.assertTrue(image.save(str(photo)))
@@ -206,6 +208,96 @@ finally:
                                            cwd=layout.bundle, env=env, capture_output=True, text=True, timeout=30)
                     self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
                     self.assertIn("runtime check: ok", check.stdout)
+            # Expand the opt-in desktop entry's local-file code as one argument.
+            registration = subprocess.run(
+                [sys.executable, "-E", "-s", "-B", "-m", "apps.native.launcher", "register", "photos"],
+                cwd=layout.bundle, env=env, capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual(registration.returncode, 0, registration.stdout + registration.stderr)
+            entry = layout.data / "applications/org.marshmallow.photos.desktop"
+            exec_line = next(line[5:] for line in entry.read_text().splitlines() if line.startswith("Exec="))
+            tokens = shlex.split(exec_line)
+            self.assertEqual(tokens[4:], ["-m", "apps.native", "photos", "--", "%f"])
+            launch = [str(photo) if token == "%f" else token for token in tokens]
+            probe = """
+from pathlib import Path
+import sys
+from PySide6.QtCore import QPoint, Qt, QTimer
+from PySide6.QtGui import QGuiApplication
+from PySide6.QtTest import QTest
+from apps.native import host as runtime
+from apps.native.__main__ import main
+
+filename = Path(sys.argv[-1]).name
+create = runtime.create_engine
+warnings = []
+
+def observe(app_name, host):
+    engine, url = create(app_name, host)
+    engine.warnings.connect(lambda errors: warnings.extend(e.toString() for e in errors))
+
+    def verify_open_and_edit():
+        if host.busy:
+            QTimer.singleShot(20, verify_open_and_edit)
+            return
+
+        def find(window, matches):
+            pending = [window.contentItem()]
+            while pending:
+                child = pending.pop()
+                if child.isVisible() and matches(child):
+                    return child
+                pending.extend(child.childItems())
+            return None
+
+        def click(item, window):
+            assert item is not None
+            center = item.mapToScene(item.boundingRect().center())
+            QTest.mouseClick(window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+                             QPoint(round(center.x()), round(center.y())))
+            QTest.qWait(30)
+
+        try:
+            assert host.ready and host.filename == filename, (host.filename, host.status)
+            window = engine.rootObjects()[0]
+            preview = find(window, lambda item: item.objectName() == "photoCanvasImage")
+            assert preview is not None
+            if preview.property("paintedWidth") <= 0:
+                QTimer.singleShot(20, verify_open_and_edit)
+                return
+            edit_button = find(window, lambda item: item.property("text") == "편집"
+                               and item.property("checkable") is True)
+            click(edit_button, window)
+            click(find(window, lambda item: item.objectName() == "photoRotate"), window)
+            assert host.dirty and host.canUndo and not warnings, warnings
+            print("desktop file opened in the Photos editor")
+            QGuiApplication.exit(0)
+        except Exception:
+            import traceback
+            traceback.print_exc()
+            QGuiApplication.exit(1)
+
+    QTimer.singleShot(20, verify_open_and_edit)
+    return engine, url
+
+runtime.create_engine = observe
+raise SystemExit(main(sys.argv[1:]))
+"""
+            opened = subprocess.run([*launch[:4], "-c", probe, *launch[6:]], cwd=layout.bundle,
+                                    env=env, capture_output=True, text=True, timeout=30)
+            self.assertEqual(opened.returncode, 0, opened.stdout + opened.stderr)
+            self.assertIn("desktop file opened in the Photos editor", opened.stdout)
+            photos_launcher = [sys.executable, "-E", "-s", "-B", "-m", "apps.native.photos_launcher"]
+            entry_bytes = entry.read_bytes()
+            for action, registered in (("status", True), ("remove", False), ("status", False),
+                                       ("register", True), ("remove", False)):
+                with self.subTest(photos_launcher_action=action):
+                    check = subprocess.run([*photos_launcher, action], cwd=layout.bundle,
+                                           env=env, capture_output=True, text=True, timeout=30)
+                    self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
+                    self.assertEqual(entry.is_file(), registered)
+                    if registered:
+                        self.assertEqual(entry.read_bytes(), entry_bytes)
             missing_photo = subprocess.run([*argv[:-2], "photos", "--check-runtime", "--", str(root / "missing.png")],
                                            cwd=layout.bundle, env=env, capture_output=True, text=True, timeout=30)
             self.assertEqual(missing_photo.returncode, 1, missing_photo.stdout + missing_photo.stderr)
