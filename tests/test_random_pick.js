@@ -7,7 +7,7 @@ const { test } = require('node:test');
 const source = fs.readFileSync(path.join(__dirname, '../companion-shell/RandomPick.js'), 'utf8');
 const pick = vm.runInNewContext(source.replace(/^\.pragma library\s*$/m, '')
     + '\n({MAX_PICK, MAX_ITEMS, MAX_RANGE, randomIndex, shuffle, parseInteger, parseItems,'
-    + ' pickNumbers, pickItems, shuffleItems, rollDice, flipCoins})');
+    + ' pickNumbers, pickItems, shuffleItems, rollDice, flipCoins, groupItems, prepareItems})');
 
 // Arrays made inside the vm context have another Array prototype.
 const plain = value => JSON.parse(JSON.stringify(value));
@@ -196,5 +196,41 @@ test('a unique draw over the whole range is a permutation with a real source', (
         assert.deepEqual(plain(result.values).sort((a, b) => a - b), Array.from({length: 100}, (_, i) => i + 1));
         const sample = pick.pickNumbers('-999999999', '999999999', '100', false, Math.random);
         assert.equal(new Set(sample.values).size, 100);
+    }
+});
+
+test('duplicate policy preserves default ticket behavior but allows exact deduplication', () => {
+    const raw = 'a,a,A, a ,b';
+    assert.deepEqual(plain(pick.prepareItems(raw,false).items), ['a','a','A','a','b']);
+    assert.deepEqual(plain(pick.prepareItems(raw,true).items), ['a','A','b']);
+    assert.equal(pick.prepareItems(raw,true).duplicates,2);
+    assert.deepEqual(plain(pick.pickItems(raw,'3',()=>0,true).values),['a','A','b']);
+    assert.equal(pick.pickItems(raw,'4',()=>0,true).ok,false);
+    assert.deepEqual(plain(pick.shuffleItems(raw,()=>0,true).values).sort(),['A','a','b']);
+});
+test('grouping assigns each unique entry once with sizes differing by at most one', () => {
+    const result = pick.groupItems('a,b,c,d,e','2',()=>0,false);
+    assert.equal(result.ok,true);
+    assert.deepEqual(plain(result.groups),[['b','c','d'],['e','a']]);
+    assert.deepEqual(plain(result.values).sort(),['a','b','c','d','e']);
+    assert.match(result.text,/1팀 \(3명\)/);
+    assert.match(result.text,/2팀 \(2명\)/);
+    const duplicate=pick.groupItems('a,a,b,c','2',()=>0,false);
+    assert.equal(duplicate.ok,false);
+    assert.match(duplicate.error,/중복/);
+    assert.equal(pick.groupItems('a,a,b,c','2',()=>0,true).ok,true);
+});
+test('grouping fails closed for impossible counts, truncated input and broken randomness', () => {
+    for (const count of ['0','1','4','2.5','x']) assert.equal(pick.groupItems('a,b,c',count,()=>0,false).ok,false);
+    const tooMany=Array.from({length:501},(_,i)=>'p'+i).join(',');
+    assert.equal(pick.groupItems(tooMany,'2',()=>0,true).ok,false);
+    assert.equal(pick.groupItems('a,b,c','2',()=>1,false).ok,false);
+    for (let n=2;n<=50;n++) for(let k=2;k<=n;k++) {
+        const r=pick.groupItems(Array.from({length:n},(_,i)=>'p'+i).join(','),String(k),()=>0,false);
+        assert.equal(r.ok,true);
+        assert.equal(r.groups.length,k);
+        assert.equal(new Set(r.groups.flat()).size,n);
+        const sizes=r.groups.map(g=>g.length);
+        assert.ok(Math.max(...sizes)-Math.min(...sizes)<=1);
     }
 });
