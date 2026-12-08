@@ -76,6 +76,8 @@ use membership_protocol::marshmallow_window_workspace_manager_v1 as membership;
 
 #[path = "headless/layer_lifecycle.rs"]
 mod layer_lifecycle;
+#[path = "headless/overview_security.rs"]
+mod overview_security;
 #[path = "headless/shift_drag.rs"]
 mod shift_drag;
 
@@ -139,7 +141,11 @@ impl Compositor {
     }
 
     fn connect(&self) -> (Connection, EventQueue<Client>, Client) {
-        let stream = UnixStream::connect(&self.socket).expect("connect to compositor");
+        self.connect_at(&self.socket)
+    }
+
+    fn connect_at(&self, socket: &Path) -> (Connection, EventQueue<Client>, Client) {
+        let stream = UnixStream::connect(socket).expect("connect to compositor");
         let connection = Connection::from_socket(stream).expect("wayland connection");
         let mut queue = connection.new_event_queue();
         let qh = queue.handle();
@@ -185,6 +191,7 @@ struct Client {
     activation: Option<activation::XdgActivationV1>,
     activation_tokens: Vec<String>,
     keyboard_enter_serial: Option<u32>,
+    security_context_manager: Option<overview_security::WpSecurityContextManagerV1>,
     shortcuts_inhibit_manager: Option<ZwpKeyboardShortcutsInhibitManagerV1>,
     wm_base: Option<XdgWmBase>,
     layer_shell: Option<ZwlrLayerShellV1>,
@@ -284,6 +291,7 @@ impl Dispatch<WlRegistry, ()> for Client {
             "wl_seat" => state.seat = Some(registry.bind(name, version.min(7), qh, ())),
             "xdg_activation_v1" => state.activation = Some(registry.bind(name, 1, qh, ())),
             "xdg_wm_base" => state.wm_base = Some(registry.bind(name, version.min(5), qh, ())),
+            "wp_security_context_manager_v1" => state.security_context_manager = Some(registry.bind(name, 1, qh, ())),
             "zwlr_layer_shell_v1" => state.layer_shell = Some(registry.bind(name, version.min(4), qh, ())),
             "wl_output" => state.output = Some(registry.bind(name, version.min(4), qh, ())),
             "ext_session_lock_manager_v1" => state.lock_manager = Some(registry.bind(name, 1, qh, ())),

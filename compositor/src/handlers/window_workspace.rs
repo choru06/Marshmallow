@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Optional membership extension. No title matching, polling or shell commands.
 use smithay::reexports::wayland_server::{Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource};
-use crate::{state::State, wm::stack::WORKSPACE_COUNT};
+use crate::{state::{is_trusted, State}, wm::stack::WORKSPACE_COUNT};
 
 mod protocol {
     use wayland_server;
@@ -57,6 +57,10 @@ impl State {
 }
 
 impl GlobalDispatch<Manager, ()> for State {
+    fn can_view(client: Client, _: &()) -> bool {
+        is_trusted(&client)
+    }
+
     fn bind(state: &mut Self, _: &DisplayHandle, _: &Client, resource: New<Manager>, _: &(), init: &mut DataInit<'_, Self>) {
         let manager = init.init(resource, ());
         state.membership_subscribers.retain(|manager| manager.is_alive());
