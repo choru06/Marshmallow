@@ -168,3 +168,35 @@ test("time input accepts common Korean phrases, full-width input and dotted meri
     assert.equal(clock.localParts("newyork",converted.utcMs).hour,0);
     assert.equal(clock.localParts("newyork",converted.utcMs).minute,30);
 });
+
+test("world-clock rows reuse bounded UTC transition windows across ticks and year changes", () => {
+    // A separate module instance ensures no earlier test can warm the cache.
+    const fresh = vm.createContext({});
+    vm.runInContext(fs.readFileSync(path.join(__dirname, "../companion-shell/WorldClock.js"), "utf8")
+        .replace(/^\.pragma library\s*$/m, ""), fresh);
+    const original = fresh.nthWeekday;
+    let calls = 0;
+    fresh.nthWeekday = (...args) => { calls++; return original(...args); };
+    const ids = fresh.cities.map(c => c.id);
+    for (let minute=0; minute<100; minute++) {
+        const t = Date.UTC(2026, 5, 1, 0, minute);
+        const rows = fresh.rows(ids, "seoul", t);
+        assert.equal(rows.length, 17);
+        assert.equal(rows.find(r=>r.id==="london").summer, true);
+        assert.equal(rows.find(r=>r.id==="sydney").summer, false);
+    }
+    assert.equal(calls, 14);
+    const before = calls;
+    for (const year of [2027, 2028, 2026]) {
+        const t = Date.UTC(year, 0, 1, 12);
+        const rows = fresh.rows(ids, "seoul", t);
+        assert.equal(rows.find(r=>r.id==="london").summer, false);
+        assert.equal(rows.find(r=>r.id==="sydney").summer, true);
+    }
+    assert.equal(calls-before, 42);
+    const edge = Date.UTC(2026, 2, 29, 1);
+    assert.equal(fresh.offsetAt("london", edge-1), 0);
+    assert.equal(fresh.offsetAt("london", edge), 60);
+    assert.equal(fresh.offsetAt("london", Infinity), null);
+    assert.equal(fresh.dstActive(new String("eu"), 0, Date.UTC(2026, 5, 1)), false);
+});
