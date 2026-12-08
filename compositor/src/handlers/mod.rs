@@ -8,7 +8,8 @@
 // Handler wiring follows Smithay's anvil `state.rs` (MIT); see PROVENANCE.md.
 
 mod compositor;
-mod layer;
+mod activation;
+pub(crate) mod layer;
 mod lock;
 mod xdg;
 
@@ -83,6 +84,9 @@ impl SeatHandler for State {
     }
 
     fn cursor_image(&mut self, _seat: &Seat<Self>, image: CursorImageStatus) {
+        // This callback may run inside Smithay's pointer lock. Do not query
+        // pointer location here; the input/render path updates the gallery.
+        if self.overview.is_some() { return; }
         self.backend.update_cursor(&image);
         self.cursor_status = image;
         self.needs_redraw = true;
@@ -195,7 +199,17 @@ impl KeyboardShortcutsInhibitHandler for State {
     fn new_inhibitor(&mut self, inhibitor: KeyboardShortcutsInhibitor) {
         // Remote desktop and VM viewers ask for this; quitting the compositor
         // stays possible because `Quit` ignores inhibitors.
+        // The overview temporarily clears actual wl_keyboard focus, so
+        // seat.keyboard_shortcuts_inhibited() alone cannot observe a newly
+        // activated inhibitor on the previously focused client.
+        self.close_overview();
         inhibitor.activate();
+        self.needs_redraw |= self.config.drag_snap_zones && self.drag_snap.is_some();
+    }
+
+    fn inhibitor_destroyed(&mut self, _inhibitor: KeyboardShortcutsInhibitor) {
+        // Custom zone selection can resume without another pointer or key event.
+        self.needs_redraw |= self.config.drag_snap_zones && self.drag_snap.is_some();
     }
 }
 delegate_keyboard_shortcuts_inhibit!(State);

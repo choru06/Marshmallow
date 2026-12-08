@@ -106,4 +106,54 @@ test("ASCII text avoids Unicode grapheme classification", () => {
         assert.ok(calls > 0);
     } finally { tools.isExtend = original; }
 });
+test("ZWJ joins only pictographic sequences, not ordinary text", () => {
+    for (const [text, expected] of [
+        ["a\u200db", 2], ["한\u200d글", 2], ["😀\u200da", 2],
+        ["a\u200d😀", 2], ["\u200d😀", 2], ["😀\u200d\u200d😀", 2],
+        ["😀\u200d\u0301😀", 2], ["😀\u0301\u200d😀", 1],
+        ["👩🏻‍💻", 1], ["🏳️‍🌈", 1], ["❤️‍🔥", 1], ["©\u200d™", 1],
+        ["🇰\u200d🇷", 2], ["1️⃣\u200d😀", 2], ["😀\u200d한", 2]
+    ]) {
+        assert.deepEqual(stats(text), [expected, expected, 1, 1, Buffer.byteLength(text)], JSON.stringify(text));
+    }
+});
+test("intervening marks stop adjacent Hangul and regional indicator rules", () => {
+    for (const [text, expected] of [
+        ["ᄒ\u0301ᅡ", 2], ["하\u0301ᆫ", 2], ["가\u0301ᆨ", 2],
+        ["🇰\u0301🇷", 2], ["🇰🇷\u0301🇯🇵", 2], ["🇰🇷🇯🇵🇺", 3],
+        ["한", 1], ["각", 1], ["각ᅡ", 2]
+    ]) {
+        assert.deepEqual(stats(text), [expected, expected, 1, 1, Buffer.byteLength(text)], JSON.stringify(text));
+    }
+});
+
+test("Unicode 16 multilingual combining, spacing, prepend and Indic linker boundaries", () => {
+    for (const [value, expected] of [
+        ["שָׁ", 1], ["مُ", 1], ["か\u3099", 1], ["ก\u0e34", 1],
+        ["का", 1], ["क्ष", 1], ["क्\u200dष", 1], ["क्\u200cष", 2],
+        ["क्\u093eष", 2], ["\u0600a", 1], ["a\u200b\u0301", 3],
+        ["a\u00ad\u0301", 3], ["😀\u093e\u200d😀", 2],
+        ["😀\u05b0\u200d😀", 1], ["\u{16D63}\u{16D67}", 1],
+        ["\uA97Dᅡ", 2], ["a\u1ABF", 1]
+    ]) {
+        const r = tools.count(value);
+        assert.equal(r.characters, expected, JSON.stringify(value));
+        assert.equal(r.bytes, Buffer.byteLength(value, "utf8"));
+    }
+});
+test("mixed multilingual clusters agree with Intl on deterministic combinations", () => {
+    if (typeof Intl.Segmenter !== "function") return;
+    const seg = new Intl.Segmenter("ko", {granularity:"grapheme"});
+    const parts = ["a","한","ᄀ","ᅡ","ᆨ","😀","🇰","🇷","\u200d","\u200c","\u0301",
+        "\u05b0","\u064f","\u093e","क","ष","्","\u0600","\u200b","\r","\n"," "];
+    let seed = 0x12345678;
+    for (let i = 0; i < 3000; ++i) {
+        let value = "";
+        for (let j = 0; j < 8; ++j) {
+            seed = (Math.imul(seed,1664525) + 1013904223) >>> 0;
+            value += parts[seed % parts.length];
+        }
+        assert.equal(tools.graphemes(value), [...seg.segment(value)].length, JSON.stringify(value));
+    }
+});
 console.log(`${count} text tool tests passed`);

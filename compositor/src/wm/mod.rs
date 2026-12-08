@@ -6,8 +6,10 @@
 
 pub mod focus;
 pub mod geometry;
+pub mod keyboard_geometry;
+pub mod batch_layout;
+pub mod magnet;
 pub mod stack;
 
 pub mod snap_assist;
-
 pub mod snap_groups;

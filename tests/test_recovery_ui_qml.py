@@ -100,6 +100,46 @@ class RecoveryQmlTests(unittest.TestCase):
         self.assertEqual(spy.count(), 1)
         self.assertEqual(self.warnings, [])
 
+    def test_copy_report_requires_completed_diagnosis_and_explicit_action(self):
+        clipboard = QGuiApplication.clipboard()
+        previous = clipboard.text()
+        self.addCleanup(clipboard.setText, previous)
+        clipboard.setText('unchanged')
+        copy = self.item('copyRecoveryReport')
+        self.assertFalse(copy.property('enabled'))
+        self.assertFalse(self.host.copyReport(self.host.report))
+        self.host.diagnose()
+        self.assertFalse(copy.property('enabled'))
+        for _ in range(100):
+            if not self.host.busy:
+                break
+            QTest.qWait(20)
+        self.assertTrue(self.host.reportReady)
+        self.assertTrue(copy.property('enabled'))
+        self.assertGreaterEqual(copy.height(), 48)
+        self.assertEqual(clipboard.text(), 'unchanged')
+        self.assertFalse(self.host.copyReport('stale report'))
+        self.assertEqual(clipboard.text(), 'unchanged')
+        copy.forceActiveFocus()
+        QTest.keyClick(self.window, Qt.Key.Key_Space)
+        QTest.qWait(20)
+        self.assertEqual(clipboard.text(), self.host.report)
+        self.assertTrue(self.host.reportCopied)
+        self.assertIn('복사됨', copy.property('text'))
+        self.host.doctor.write_text("print('invalid report')")
+        self.host.diagnose()
+        self.assertFalse(self.host.reportReady)
+        self.assertFalse(self.host.reportCopied)
+        for _ in range(100):
+            if not self.host.busy:
+                break
+            QTest.qWait(20)
+        self.assertFalse(self.host.reportReady)
+        self.assertFalse(copy.property('enabled'))
+        self.assertFalse(self.host.copyReport(self.host.report))
+        self.assertIn('필수 확인 1', clipboard.text())
+        self.assertEqual(self.warnings, [])
+
     def wait_snapshot(self):
         # Pump Qt completion timers while explicitly yielding the GIL to the
         # Python snapshot worker. Use a wall-clock deadline on loaded runners.
@@ -147,6 +187,33 @@ class RecoveryQmlTests(unittest.TestCase):
         self.wait_snapshot()
         self.assertIn('복원했습니다', self.host.snapshotMessage)
         self.assertEqual(json.loads(self.settings.read_text()), {'schemaVersion': 5, 'flavour': 'Mint', 'memo': 'private'})
+        self.assertEqual(self.warnings, [])
+
+    def test_snapshot_chooser_label_tracks_selection_and_refresh(self):
+        chooser = self.item('snapshotChooser')
+        placeholder = '복원할 시점 선택'
+        self.assertEqual(chooser.property('displayText'), placeholder)
+        self.host.createSnapshot()
+        self.wait_snapshot()
+        self.host.refreshSnapshots()
+        self.wait_snapshot()
+        self.app.processEvents()
+        self.assertEqual(chooser.property('count'), 1)
+        self.assertEqual(chooser.property('displayText'), placeholder)
+        self.host.selectSnapshot(0)
+        self.app.processEvents()
+        self.assertEqual(chooser.property('displayText'), self.host.snapshotRows[0]['label'])
+        self.host.selectSnapshot(99)
+        self.app.processEvents()
+        self.assertEqual(chooser.property('displayText'), placeholder)
+        self.host.selectSnapshot(0)
+        self.host.refreshSnapshots()
+        self.app.processEvents()
+        self.assertEqual(chooser.property('displayText'), placeholder)
+        self.wait_snapshot()
+        self.app.processEvents()
+        self.assertEqual(self.host.snapshotIndex, -1)
+        self.assertEqual(chooser.property('displayText'), placeholder)
         self.assertEqual(self.warnings, [])
 
     def test_active_session_revokes_preview(self):

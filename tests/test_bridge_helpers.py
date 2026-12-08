@@ -304,7 +304,8 @@ class BridgeHelperTests(unittest.TestCase):
         spec = importlib.util.spec_from_file_location("bridge_external_open", BRIDGE)
         bridge = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(bridge)
-        listing = {"rows":[{"device":"sdb1","label":"USB","mounted":True,"url":"file:///run/media/test/USB%20%231"},
+        token = "a" * 64
+        listing = {"rows":[{"device":"sdb1","label":"USB","mounted":True,"url":"file:///run/media/test/USB%20%231","openToken":token},
                            {"device":"sdb2","label":"Other","mounted":True,"url":""}],"truncated":False}
         tools = {"gio":"/usr/bin/gio","kioclient6":None,"kioclient":None}
         with patch.object(bridge,"external_storage",return_value=listing), \
@@ -312,23 +313,27 @@ class BridgeHelperTests(unittest.TestCase):
              patch.dict(os.environ,{"XDG_CURRENT_DESKTOP":"niri"}), \
              patch.object(bridge.os.path,"ismount",return_value=True) as ismount, \
              patch.object(bridge,"handoff_file_manager") as run:
-            self.assertEqual(bridge.main(["open-external-storage","sdb1"]),{"requested":True})
+            self.assertEqual(bridge.main(["open-external-storage","sdb1",token]),{"requested":True})
             ismount.assert_called_once_with(Path("/run/media/test/USB #1"))
             run.assert_called_once_with(["/usr/bin/gio","open","file:///run/media/test/USB%20%231"])
             run.reset_mock()
             for device in ("sdb2","sdb9"):
                 with self.assertRaises(bridge.BridgeError) as caught:
-                    bridge.main(["open-external-storage",device])
+                    bridge.main(["open-external-storage",device,token])
+                self.assertEqual(caught.exception.code,"storage-changed")
+            for stale in ("b" * 64, "c" * 64):
+                with self.assertRaises(bridge.BridgeError) as caught:
+                    bridge.main(["open-external-storage","sdb1",stale])
                 self.assertEqual(caught.exception.code,"storage-changed")
             ismount.return_value = False
             with self.assertRaises(bridge.BridgeError) as caught:
-                bridge.main(["open-external-storage","sdb1"])
+                bridge.main(["open-external-storage","sdb1",token])
             self.assertEqual(caught.exception.code,"storage-changed")
             with self.assertRaises(bridge.BridgeError) as caught:
-                bridge.main(["open-external-storage","../sdb1"])
+                bridge.main(["open-external-storage","../sdb1",token])
             self.assertEqual(caught.exception.code,"storage-device")
             run.assert_not_called()
-        reply, calls = self.bridge({"busctl":"exit 1","gio":"exit 0"},"open-external-storage","sdb1")
+        reply, calls = self.bridge({"busctl":"exit 1","gio":"exit 0"},"open-external-storage","sdb1",token)
         self.assertEqual(reply["error"],"storage-unavailable")
         self.assertEqual(calls,["busctl --system --auto-start=no --json=short call org.freedesktop.UDisks2 "
                                 "/org/freedesktop/UDisks2 org.freedesktop.DBus.ObjectManager GetManagedObjects"])
@@ -423,6 +428,12 @@ class BridgeHelperTests(unittest.TestCase):
         unmounted = listing([])
         self.assertEqual(unmounted["rows"][0]["storageIdentity"],row["storageIdentity"])
         self.assertNotIn("unmountToken",unmounted["rows"][0])
+        self.assertNotIn("openToken",unmounted["rows"][0])
+        self.assertRegex(row["openToken"],r"^[a-f0-9]{64}$")
+        self.assertNotEqual(row["openToken"],token)
+        for changed in (listing([mount("/run/media/test/Other")]),
+                        listing([mount("/run/media/test/USB")],IdUUID=field("s","replacement"))):
+            self.assertNotEqual(changed["rows"][0].get("openToken"),row["openToken"])
         for changed in (listing([mount("/run/media/test/USB")],IdUUID=field("s","other")),
                         listing([mount("/run/media/test/USB2")]), listing([mount("/run/media/other/USB")]),
                         listing([mount("/run/media/test/USB"),mount("/mnt/second")]),
@@ -695,17 +706,151 @@ esac
             "wifi": {"enabled": True, "name": args[1], "state": "connected"},
             "wifiList": [{"name": args[1], "active": True}]
         }})
-        self.assertEqual(calls[:4], ["nmcli connection up id " + args[1], "nmcli -t -f WIFI-HW,WIFI radio",
-                                     "nmcli -t -f TYPE,STATE,CONNECTION device",
-                                     "nmcli -t -f CONNECTIVITY general status"])
-        self.assertCountEqual(calls[4:], ["nmcli -t -f NAME,TYPE,ACTIVE,UUID,ACTIVE-PATH connection show",
-                                          "nmcli -t -f SSID,SIGNAL device wifi list --rescan no"])
+        self.assertEqual(calls[0], "nmcli connection up id " + args[1])
+        radio_calls = ["nmcli -t -f WIFI-HW,WIFI radio",
+                       "nmcli -t -f TYPE,STATE,CONNECTION device",
+                       "nmcli -t -f CONNECTIVITY general status"]
+        self.assertEqual([call for call in calls[1:] if call in radio_calls], radio_calls)
+        self.assertCountEqual(calls[1:], radio_calls + [
+            "nmcli -t -f NAME,TYPE,ACTIVE,UUID,ACTIVE-PATH connection show",
+            "nmcli -t -f SSID,SIGNAL device wifi list --rescan no"])
         for env in ({"PROFILE": "Other"}, {"FAIL": "1"}):
             with self.subTest(env=env):
                 reply, _ = self.bridge(tools, *args, env=env)
                 self.assertFalse(reply["ok"])
                 self.assertEqual(reply["error"], "wifi-connect-failed")
                 self.assertIn("Wi-Fi", reply["message"])
+
+    def test_connect_refresh_reads_overlap_only_after_write(self):
+        import threading
+        spec = importlib.util.spec_from_file_location("bridge_wifi_refresh", BRIDGE)
+        bridge = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(bridge)
+        barrier = threading.Barrier(2)
+        written = threading.Event()
+        radio = {"enabled": True, "name": "Other", "state": "connected"}
+        profiles = [{"name": "Home", "active": True}]
+
+        def write(args, *, timeout):
+            self.assertEqual(args, ["nmcli", "connection", "up", "id", "Home"])
+            self.assertEqual(timeout, 20)
+            written.set()
+
+        def read(value):
+            self.assertTrue(written.is_set())
+            try:
+                barrier.wait(timeout=2)
+            except threading.BrokenBarrierError:
+                self.fail("current and saved Wi-Fi reads did not overlap")
+            return value
+
+        with patch.object(bridge, "output", side_effect=write) as command, \
+                patch.object(bridge, "wifi", side_effect=lambda: read(radio)) as current, \
+                patch.object(bridge, "wifi_list", side_effect=lambda: read(profiles)) as saved:
+            self.assertEqual(bridge.connect_wifi("Home"), {"wifi": radio, "wifiList": profiles})
+            command.assert_called_once()
+            current.assert_called_once_with()
+            saved.assert_called_once_with()
+
+    def test_failed_wifi_write_never_starts_refresh(self):
+        spec = importlib.util.spec_from_file_location("bridge_wifi_write_failure", BRIDGE)
+        bridge = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(bridge)
+        with patch.object(bridge, "output", side_effect=subprocess.TimeoutExpired("nmcli", 20)) as command, \
+                patch.object(bridge, "wifi") as current, patch.object(bridge, "wifi_list") as saved:
+            with self.assertRaises(bridge.BridgeError) as caught:
+                bridge.connect_wifi("Home")
+            self.assertEqual(caught.exception.code, "wifi-connect-failed")
+            command.assert_called_once()
+            current.assert_not_called()
+            saved.assert_not_called()
+
+    def test_unconfirmed_wifi_connection_remains_failure(self):
+        spec = importlib.util.spec_from_file_location("bridge_wifi_unconfirmed", BRIDGE)
+        bridge = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(bridge)
+        radio = {"enabled": True, "name": "Other", "state": "connected"}
+        profiles = [{"name": "Home", "active": False}]
+        with patch.object(bridge, "output"), patch.object(bridge, "wifi", return_value=radio), \
+                patch.object(bridge, "wifi_list", return_value=profiles):
+            with self.assertRaises(bridge.BridgeError) as caught:
+                bridge.connect_wifi("Home")
+            self.assertEqual(caught.exception.code, "wifi-connect-failed")
+            self.assertEqual(caught.exception.value, {"wifi": radio, "wifiList": profiles})
+
+    def test_bluetooth_list_reads_paired_and_connected_concurrently(self):
+        import threading
+        spec = importlib.util.spec_from_file_location("bridge_bt_parallel", BRIDGE)
+        bridge = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(bridge)
+        barrier = threading.Barrier(2)
+
+        def response(args, **kwargs):
+            self.assertEqual(args[:2], ["bluetoothctl", "devices"])
+            try:
+                barrier.wait(timeout=2)
+            except threading.BrokenBarrierError as error:
+                raise subprocess.TimeoutExpired(args, 2) from error
+            if args[-1] == "Paired":
+                return "Device 00:11:22:aa:bb:cc 헤드폰\nDevice 00:11:22:33:44:55 Audio\n"
+            self.assertEqual(args[-1], "Connected")
+            return "Device 00:11:22:AA:BB:CC 헤드폰\nDevice 00:11:22:33:44:77 Unpaired\n"
+
+        with patch.object(bridge.shutil, "which", return_value="/bin/bluetoothctl"), \
+                patch.object(bridge, "output", side_effect=response) as run:
+            self.assertEqual(bridge.bt_devices(), [
+                {"address": "00:11:22:AA:BB:CC", "name": "헤드폰", "connected": True},
+                {"address": "00:11:22:33:44:55", "name": "Audio", "connected": False}])
+        self.assertCountEqual([call.args[0][-1] for call in run.call_args_list], ["Paired", "Connected"])
+
+    def test_bluetooth_list_failure_does_not_publish_partial_rows(self):
+        spec = importlib.util.spec_from_file_location("bridge_bt_failure", BRIDGE)
+        bridge = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(bridge)
+        for failed in ("Paired", "Connected"):
+            with self.subTest(failed=failed):
+                def response(args, **kwargs):
+                    if args[-1] == failed:
+                        raise subprocess.TimeoutExpired(args, 4)
+                    return "Device 00:11:22:33:44:55 Audio\n"
+
+                with patch.object(bridge.shutil, "which", return_value="/bin/bluetoothctl"), \
+                        patch.object(bridge, "output", side_effect=response) as run:
+                    with self.assertRaises(bridge.BridgeError) as error:
+                        bridge.bt_devices()
+                self.assertEqual(error.exception.code, "bt-list-failed")
+                self.assertCountEqual([call.args[0][-1] for call in run.call_args_list], ["Paired", "Connected"])
+
+    def test_bluetooth_mutation_verifies_before_refresh(self):
+        spec = importlib.util.spec_from_file_location("bridge_bt_verify", BRIDGE)
+        bridge = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(bridge)
+        address = "00:11:22:33:44:55"
+        verified = False
+        calls = []
+
+        def response(args, **kwargs):
+            nonlocal verified
+            calls.append(args[1:])
+            if args[1] == "connect":
+                self.assertEqual(kwargs["timeout"], 20)
+                return ""
+            if args[1] == "info":
+                verified = True
+                return "  Connected: yes\n"
+            self.assertTrue(verified)
+            if args[1] == "show":
+                return "  Powered: yes\n"
+            self.assertEqual(args[1], "devices")
+            return "Device " + address + " Audio\n"
+
+        with patch.object(bridge.shutil, "which", return_value="/bin/bluetoothctl"), \
+                patch.object(bridge, "output", side_effect=response):
+            self.assertEqual(bridge.change_bt_connection("connect", address), {
+                "bluetooth": {"enabled": True},
+                "btDevices": [{"address": address, "name": "Audio", "connected": True}]})
+        self.assertEqual(calls[:2], [["connect", address], ["info", address]])
+        self.assertCountEqual(calls[2:], [["show"], ["devices", "Paired"], ["devices", "Connected"]])
 
     def test_bluetooth_lists_paired_devices_and_verifies_connect_and_disconnect(self):
         address = "00:11:22:AA:BB:CC"
@@ -732,7 +877,7 @@ esac
         for args in (("bt-list",), ("bt-list", "")):
             reply, calls = self.bridge(tools, *args)
             self.assertEqual(reply, {"ok": True, "value": {"btDevices": [headphones, *others]}})
-            self.assertEqual(calls, ["bluetoothctl devices Paired", "bluetoothctl devices Connected"])
+            self.assertCountEqual(calls, ["bluetoothctl devices Paired", "bluetoothctl devices Connected"])
         for verb, connected in (("connect", True), ("disconnect", False)):
             with self.subTest(verb=verb):
                 reply, calls = self.bridge(tools, f"bt-{verb}", address)
@@ -900,6 +1045,8 @@ esac"""
             (nmcli("enabled:enabled", "'wifi:connected:Home'"),
              {"enabled": True, "name": "Home", "state": "connected", "connectivity": "full"}),
             (nmcli("enabled:enabled", "'wifi:connected:Cafe'", "portal"),
+             {"enabled": True, "name": "Cafe", "state": "connected", "connectivity": "portal"}),
+            (nmcli("enabled:enabled", "'wifi:connected:Cafe'", "limited"),
              {"enabled": True, "name": "Cafe", "state": "connected", "connectivity": "limited"}),
             (nmcli("enabled:enabled", "'wifi:connected:Cafe'", "none"),
              {"enabled": True, "name": "Cafe", "state": "connected", "connectivity": "none"}),
@@ -1027,6 +1174,51 @@ esac"""
         self.assertEqual(result["session"], ["logout", "reboot", "poweroff"])
         self.assertTrue(result["nativeSuspend"])
 
+    def test_capabilities_overlaps_independent_startup_reads(self):
+        import threading
+        spec = importlib.util.spec_from_file_location("bridge_capabilities_startup", BRIDGE)
+        bridge = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(bridge)
+        context = (":1.42", "/org/freedesktop/login1/session/_32")
+        barrier = threading.Barrier(4)
+        permissions_ready = threading.Event()
+        caller = threading.get_ident()
+
+        def together(value, fallback):
+            try:
+                barrier.wait(timeout=2)
+            except threading.BrokenBarrierError:
+                return fallback
+            return value
+
+        def capture():
+            # The portal's synchronous Gio connection stays on the caller.
+            self.assertEqual(threading.get_ident(), caller)
+            return together(True, False) and permissions_ready.wait(timeout=2)
+
+        def permissions(observed, *, include_suspend):
+            if observed == context and include_suspend:
+                permissions_ready.set()
+                return ["suspend", "poweroff"]
+            return []
+
+        env = {"MARSHMALLOW_STANDALONE": "1", "MARSHMALLOW_COMPOSITOR": "kwin"}
+        with patch.dict(os.environ, env, clear=True), \
+                patch.object(bridge, "managed_session_request", side_effect=lambda command: together(command == "probe", False)) as managed, \
+                patch.object(bridge, "local_session", side_effect=lambda: together(context, None)) as session, \
+                patch.object(bridge, "pairing_available", side_effect=lambda: together(None, False)) as pairing, \
+                patch.object(bridge, "standalone_locker", side_effect=lambda *, session_probe: ("kwin", ":1.77") if session_probe() == context else None), \
+                patch.object(bridge, "capability_power_actions", side_effect=permissions), \
+                patch.object(bridge, "capture_available", side_effect=capture):
+            result = bridge.capabilities()
+        self.assertEqual(result["session"], ["lock", "logout", "suspend", "poweroff"])
+        self.assertTrue(result["capture"])
+        self.assertEqual(result["pending"], ["pairing"])
+        self.assertFalse(result["nativeSuspend"])
+        managed.assert_called_once_with("probe")
+        session.assert_called_once_with()
+        pairing.assert_called_once_with()
+
     def test_standalone_power_checks_session_and_noninteractive_authorization(self):
         def bus(remote, allowed):
             return f"""case "$*" in
@@ -1153,6 +1345,267 @@ esac"""
         reply, calls = self.bridge({"busctl": gone}, "close", window)
         self.assertEqual(reply["error"], "window-closed")
         self.assertEqual(len(calls), 1)
+
+
+class StorageFairnessTests(unittest.TestCase):
+    def ordered(self, fd):
+        from contextlib import contextmanager
+
+        @contextmanager
+        def ordered_entries():
+            with self.scan(fd) as stream:
+                yield iter(sorted(stream, key=lambda entry: entry.name))
+        return ordered_entries()
+
+    def setUp(self):
+        spec = importlib.util.spec_from_file_location("bridge_storage_fairness", BRIDGE)
+        self.bridge = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.bridge)
+        self.scan = os.scandir
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+
+    def make(self, name, size=4096):
+        p = self.home / name
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(b'x' * size)
+        return p
+
+    def test_storage_breakdown_shares_budget_across_home_groups(self):
+        for index in range(20):
+            self.make(f'00-cache/{index:02}.png')
+        work = self.make('10-work/hero.blend', 32768)
+        archive = self.make('20-archive/texture.png', 8192)
+        with patch.object(self.bridge.os, 'scandir', self.ordered):
+            value = self.bridge.home_storage_breakdown(self.home, max_entries=10)
+        rows = {row['name']: row['bytes'] for row in value['rows']}
+        self.assertEqual(value['scanned'], 10)
+        self.assertTrue(value['partial'])
+        self.assertEqual(rows.get('10-work'), work.stat().st_blocks * 512)
+        self.assertEqual(rows.get('20-archive'), archive.stat().st_blocks * 512)
+
+    def test_storage_breakdown_reserves_budget_for_later_batches(self):
+        for index in range(64):
+            self.make(f'00-cache/{index:02}.png')
+        for index in range(1, 33):
+            self.make(f'{index:02}-small/data')
+        final = self.make('33-work/hero.blend', 65536)
+        with patch.object(self.bridge.os, 'scandir', self.ordered):
+            value = self.bridge.home_storage_breakdown(self.home, max_entries=68)
+        self.assertTrue(value['partial'])
+        self.assertLessEqual(value['scanned'], 68)
+        self.assertIn(('33-work', final.stat().st_blocks * 512),
+                      [(row['name'], row['bytes']) for row in value['rows']])
+
+    def test_storage_breakdown_exact_limit_and_cleanup(self):
+        for index in range(32):
+            self.make(f'{index:02}-work/data')
+        before = len(os.listdir('/proc/self/fd'))
+        for _ in range(3):
+            value = self.bridge.home_storage_breakdown(self.home, max_entries=64)
+            self.assertFalse(value['partial'])
+            self.assertEqual(value['scanned'], 64)
+            self.assertEqual(len(os.listdir('/proc/self/fd')), before)
+            value = self.bridge.home_storage_breakdown(self.home, max_entries=35)
+            self.assertTrue(value['partial'])
+            self.assertEqual(value['scanned'], 35)
+            self.assertEqual(len(os.listdir('/proc/self/fd')), before)
+
+    def test_storage_breakdown_adapts_to_process_fd_limit(self):
+        import resource
+
+        for index in range(32):
+            self.make(f'{index:02}-work/data')
+        soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+        if soft != resource.RLIM_INFINITY and soft < 48:
+            self.skipTest('requires at least 48 available descriptor slots')
+        before = len(os.listdir('/proc/self/fd'))
+        try:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (48, hard))
+            value = self.bridge.home_storage_breakdown(self.home, max_entries=64)
+        finally:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
+        self.assertFalse(value['partial'])
+        self.assertEqual(value['scanned'], 64)
+        self.assertEqual(len(value['rows']), 8)
+        self.assertEqual(len(os.listdir('/proc/self/fd')), before)
+
+    def test_storage_breakdown_revalidates_queued_ancestors(self):
+        from contextlib import contextmanager
+        self.make('work/assets/deep/model.blend')
+        outside_tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(outside_tmp.cleanup)
+        outside = Path(outside_tmp.name)
+        (outside / 'secret.blend').write_bytes(b'x' * 65536)
+        assets = self.home / 'work/assets'
+        ino = assets.stat().st_ino
+        replaced = []
+
+        @contextmanager
+        def replace(fd):
+            with self.scan(fd) as stream:
+                yield stream
+            if os.fstat(fd).st_ino == ino and not replaced:
+                assets.rename(assets.with_name('old-assets'))
+                assets.symlink_to(outside, target_is_directory=True)
+                replaced.append(True)
+
+        with patch.object(self.bridge.os, 'scandir', replace):
+            value = self.bridge.home_storage_breakdown(self.home)
+        self.assertEqual(replaced, [True])
+        self.assertTrue(value['partial'])
+        self.assertEqual(value['rows'], [])
+
+    def test_storage_breakdown_reuses_verified_ancestor_descriptors(self):
+        for group in range(2):
+            for branch in range(4):
+                self.make(f'work-{group}/{branch}/' + 'deep/' * 12 + 'model.blend')
+        expected = self.bridge.home_storage_breakdown(self.home)
+        with patch.object(self.bridge.os, 'open', wraps=os.open) as opened:
+            value = self.bridge.home_storage_breakdown(self.home)
+        self.assertEqual(value, expected)
+        self.assertFalse(value['partial'])
+        # A full root-to-leaf reopen on each of the 106 directories needs
+        # hundreds of opens. A bounded pinned prefix avoids that work.
+        self.assertLess(opened.call_count, 200)
+
+    def test_storage_breakdown_cached_prefix_rejects_replaced_directory(self):
+        from contextlib import contextmanager
+        self.make('work/assets/deep/model.blend')
+        assets = self.home / 'work/assets'
+        ino = assets.stat().st_ino
+        replaced = []
+
+        @contextmanager
+        def replace(fd):
+            with self.scan(fd) as stream:
+                yield stream
+            if os.fstat(fd).st_ino == ino and not replaced:
+                assets.rename(assets.with_name('old-assets'))
+                self.make('work/assets/deep/unrelated.blend', 65536)
+                replaced.append(True)
+
+        before = len(os.listdir('/proc/self/fd'))
+        with patch.object(self.bridge.os, 'scandir', replace):
+            value = self.bridge.home_storage_breakdown(self.home)
+        self.assertEqual(replaced, [True])
+        self.assertTrue(value['partial'])
+        self.assertEqual(value['rows'], [])
+        self.assertEqual(len(os.listdir('/proc/self/fd')), before)
+
+    def test_storage_breakdown_prefix_cache_respects_low_fd_limit(self):
+        import resource
+
+        for group in range(2):
+            for branch in range(3):
+                self.make(f'work-{group}/{branch}/' + 'deep/' * 22 + 'model.blend')
+        expected = self.bridge.home_storage_breakdown(self.home)
+        soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+        if soft != resource.RLIM_INFINITY and soft < 48:
+            self.skipTest('requires a descriptor limit of at least 48')
+        before = len(os.listdir('/proc/self/fd'))
+        try:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (48, hard))
+            for _ in range(3):
+                self.assertEqual(self.bridge.home_storage_breakdown(self.home), expected)
+                self.assertEqual(len(os.listdir('/proc/self/fd')), before)
+        finally:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
+
+    def test_storage_breakdown_preserves_hardlink_symlink_and_direct_contract(self):
+        first = self.make('work/asset', 8192)
+        os.link(first, first.parent/'duplicate')
+        (first.parent/'loop').symlink_to(first.parent, target_is_directory=True)
+        os.mkfifo(first.parent/'pipe')
+        direct = self.make('document')
+        result = self.bridge.home_storage_breakdown(self.home)
+        self.assertFalse(result['partial'])
+        self.assertEqual({(row['kind'], row['name']): row['bytes'] for row in result['rows']},
+                         {('folder','work'): first.stat().st_blocks*512, ('files',''): direct.stat().st_blocks*512})
+        self.assertEqual(self.bridge.home_storage_breakdown(self.home, seconds=0)['scanned'], 0)
+
+    def test_storage_breakdown_keeps_observed_children_after_iteration_error(self):
+        from contextlib import contextmanager
+        model = self.make('work/assets/model.blend', 65536)
+        cache = self.make('cache/texture.png', 8192)
+        ino = (self.home / 'work').stat().st_ino
+        before = len(os.listdir('/proc/self/fd'))
+        failed = []
+
+        @contextmanager
+        def interrupted(fd):
+            with self.scan(fd) as stream:
+                if os.fstat(fd).st_ino != ino:
+                    yield stream
+                    return
+                def entries():
+                    yield next(stream)
+                    failed.append(True)
+                    raise OSError('injected directory iteration error')
+                yield entries()
+
+        with patch.object(self.bridge.os, 'scandir', interrupted):
+            value = self.bridge.home_storage_breakdown(self.home)
+        self.assertEqual(failed, [True])
+        self.assertTrue(value['partial'])
+        self.assertEqual(value['scanned'], 5)
+        self.assertEqual({row['name']: row['bytes'] for row in value['rows']},
+                         {'work': model.stat().st_blocks * 512,
+                          'cache': cache.stat().st_blocks * 512})
+        self.assertEqual(len(os.listdir('/proc/self/fd')), before)
+
+    def test_storage_breakdown_exact_budget_with_trailing_empty_groups(self):
+        self.make('00-work/data')
+        for index in range(1, 33):
+            (self.home / f'{index:02}-empty').mkdir()
+        with patch.object(self.bridge.os, 'scandir', self.ordered):
+            expected = self.bridge.home_storage_breakdown(self.home)
+            value = self.bridge.home_storage_breakdown(self.home, max_entries=34)
+        self.assertEqual(value, expected)
+        self.assertEqual(value['scanned'], 34)
+        self.assertFalse(value['partial'])
+        self.make('32-empty/model.blend')
+        with patch.object(self.bridge.os, 'scandir', self.ordered):
+            limited = self.bridge.home_storage_breakdown(self.home, max_entries=34)
+        self.assertTrue(limited['partial'])
+        self.assertEqual(limited['scanned'], 34)
+        self.assertEqual(limited['rows'], expected['rows'])
+
+    def test_storage_breakdown_exact_budget_with_only_empty_group(self):
+        (self.home / 'empty').mkdir()
+        value = self.bridge.home_storage_breakdown(self.home, max_entries=1)
+        self.assertEqual(value, {'rows': [], 'partial': False, 'scanned': 1})
+
+    def test_storage_breakdown_failed_stats_consume_budget(self):
+        for index in range(4):
+            self.make(f'work-{index}/data')
+        inspected = []
+
+        class Entry:
+            def __init__(self, entry):
+                self.name = entry.name
+                self.entry = entry
+
+            def stat(self, *, follow_symlinks):
+                inspected.append(self.name)
+                if self.name == 'data':
+                    raise OSError('injected stat error')
+                return self.entry.stat(follow_symlinks=follow_symlinks)
+
+        from contextlib import contextmanager
+
+        @contextmanager
+        def tracked(fd):
+            with self.scan(fd) as entries:
+                yield (Entry(entry) for entry in entries)
+
+        with patch.object(self.bridge.os, 'scandir', tracked):
+            value = self.bridge.home_storage_breakdown(self.home, max_entries=6)
+        self.assertEqual(len(inspected), 6)
+        self.assertEqual(value['scanned'], 6)
+        self.assertTrue(value['partial'])
+        self.assertEqual(value['rows'], [])
 
 
 if __name__ == "__main__":

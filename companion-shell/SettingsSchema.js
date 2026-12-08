@@ -120,10 +120,15 @@ function normalizePatch(values) {
     }
     return result;
 }
-function unique(values, allowed) {
-    return values.filter(function (value, index) {
-        return typeof value === "string" && allowed.indexOf(value) >= 0 && values.indexOf(value) === index;
-    });
+function unique(values, allowed, limit = allowed.length) {
+    var seen = Object.create(null), result = [];
+    for (var index = 0; index < values.length && result.length < limit; index++) {
+        var value = values[index];
+        if (typeof value !== "string" || seen[value] || allowed.indexOf(value) < 0) continue;
+        seen[value] = true;
+        result.push(value);
+    }
+    return result;
 }
 function isLegacyWidgetOrder(order) {
     return Array.isArray(order) && [legacyWidgetIds, plannerWidgetIds, weatherWidgetIds].some(function (ids) {
@@ -202,10 +207,17 @@ function surfaceOverrides(value) {
     return result;
 }
 function favoriteIds(values) {
-    return Array.isArray(values) ? values.filter(function (id, index) {
-        return typeof id === "string" && id.length <= 80 && id.trim() === id
-            && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(id) && values.indexOf(id) === index;
-    }).slice(0, 32) : [];
+    if (!Array.isArray(values)) return [];
+    var seen = Object.create(null), result = [];
+    // As with appIds(), only the retained IDs need duplicate tracking.
+    for (var index = 0; index < values.length && result.length < 32; index++) {
+        var id = values[index];
+        if (typeof id !== "string" || seen[id] || id.length > 80 || id.trim() !== id
+                || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(id)) continue;
+        seen[id] = true;
+        result.push(id);
+    }
+    return result;
 }
 function isNightHour(hour, start, end) {
     if (start === end) return false;
@@ -294,7 +306,7 @@ function normalize(data, design) {
         highContrast: flag(data.highContrast, false),
         reduceTransparency: flag(data.reduceTransparency, false),
         customTint: colour(data.customTint, "#F5CEDB"),
-        effectLayers: Array.isArray(data.effectLayers) ? unique(data.effectLayers, effectIds).slice(0, 2) : [],
+        effectLayers: Array.isArray(data.effectLayers) ? unique(data.effectLayers, effectIds, 2) : [],
         effectStrength: Math.round(bounded(data.effectStrength, 55, 0, 100)),
         graphicsQuality: choice(data.graphicsQuality, ["simple", "balanced", "detail"], "balanced"),
         graphicsOnBattery: flag(data.graphicsOnBattery, false),
@@ -350,6 +362,8 @@ function normalize(data, design) {
         lockProvider: choice(data.lockProvider, lockProviders, "swaylock"),
         focusMinutes: Math.round(bounded(data.focusMinutes, 25, 5, 120)),
         breakMinutes: Math.round(bounded(data.breakMinutes, 5, 1, 30)),
+        // Local auditory preference, never imported or exported by look profiles.
+        timerCompletionSound: flag(data.timerCompletionSound, false),
         autoPowerMode: flag(data.autoPowerMode, false),
         // A security policy is private, not part of exported appearance presets.
         autoLockMinutes: choice(data.autoLockMinutes, [0, 5, 10, 15, 30], 0),
@@ -501,6 +515,7 @@ var rescueHelper = [
     "Every command prints one JSON object: {\"ok\": bool, ...}. Nothing is ever",
     "deleted except the oldest broken copies beyond the newest KEEP_BROKEN.",
     "\"\"\"",
+    "import errno",
     "import json",
     "import os",
     "import re",
@@ -518,6 +533,11 @@ var rescueHelper = [
     "    return 0 if ok else 1",
     "",
     "",
+    "def reject_constant(value):",
+    "    # Python accepts NaN and Infinity by default; QML JSON.parse does not.",
+    "    raise ValueError(\"invalid JSON constant: \" + value)",
+    "",
+    "",
     "def read_usable(path, newest):",
     "    \"\"\"The bytes of PATH if it is a JSON object this shell version can read, else None.\"\"\"",
     "    try:",
@@ -527,12 +547,16 @@ var rescueHelper = [
     "            if not stat.S_ISREG(info.st_mode) or info.st_size > LIMIT:",
     "                return None",
     "            raw = source.read(LIMIT + 1)",
-    "    except OSError:",
+    "    except FileNotFoundError:",
     "        return None",
+    "    except OSError as error:",
+    "        if error.errno == errno.ELOOP:",
+    "            return None  # A symlink is not a usable settings file.",
+    "        raise  # Do not let seed overwrite an unreadable backup.",
     "    if not raw.strip() or len(raw) > LIMIT:",
     "        return None",
     "    try:",
-    "        data = json.loads(raw.decode(\"utf-8\"))",
+    "        data = json.loads(raw.decode(\"utf-8\"), parse_constant=reject_constant)",
     "    except (UnicodeDecodeError, ValueError, RecursionError):",
     "        return None",
     "    if not isinstance(data, dict):",
@@ -548,8 +572,8 @@ var rescueHelper = [
     "    folder = os.path.dirname(target) or \".\"",
     "    handle, temporary = tempfile.mkstemp(prefix=\".marshmallow-rescue-\", dir=folder)",
     "    try:",
-    "        os.fchmod(handle, 0o600)",
     "        with os.fdopen(handle, \"wb\") as output:",
+    "            os.fchmod(output.fileno(), 0o600)",
     "            output.write(raw)",
     "            output.flush()",
     "            os.fsync(output.fileno())",
@@ -609,16 +633,16 @@ var rescueHelper = [
     "    while True:",
     "        stamp = time.strftime(\"%Y%m%d-%H%M%S\", time.localtime(now // 1000000)) + \"-%06d\" % (now % 1000000)",
     "        target = f\"{path}.broken-{stamp}\"",
-    "        if not os.path.lexists(target) and not os.path.lexists(target + \".last-good\"):",
+    "        if not exists(target) and not exists(target + \".last-good\"):",
     "            return stamp, target",
     "        now += 1",
     "",
     "",
     "def prune(path, keep):",
     "    groups = broken_groups(path)",
-    "    for stamp in sorted(groups)[:-KEEP_BROKEN or None]:",
-    "        if stamp == keep:",
-    "            continue",
+    "    # Keep this operation even if the wall clock moved backwards.",
+    "    excess = max(0, len(groups) - KEEP_BROKEN)",
+    "    for stamp in sorted(key for key in groups if key != keep)[:excess]:",
     "        for old in groups[stamp]:",
     "            discard(old)",
     "",
@@ -631,24 +655,47 @@ var rescueHelper = [
     "        pass",
     "",
     "",
-    "def quarantine(path, keep_last_good):",
-    "    \"\"\"Move PATH aside unchanged. Returns the new path, or \"\" if PATH is absent.\"\"\"",
-    "    if not os.path.lexists(path):",
-    "        return \"\"",
-    "    stamp, target = new_target(path)",
-    "    os.rename(path, target)",
-    "    private(target)",
+    "def exists(path):",
+    "    # Unlike lexists(), do not mistake a permission or I/O error for absence.",
+    "    try:",
+    "        os.lstat(path)",
+    "        return True",
+    "    except FileNotFoundError:",
+    "        return False",
+    "",
+    "",
+    "def quarantine(path):",
+    "    \"\"\"Archive both files before allowing a fresh start; return their paths.\"\"\"",
     "    backup = path + \".last-good\"",
-    "    if keep_last_good and os.path.lexists(backup):",
-    "        # A fresh start must not let the next saves replace the only good copy.",
-    "        try:",
-    "            os.rename(backup, target + \".last-good\")",
-    "            private(target + \".last-good\")",
-    "        except OSError:",
-    "            pass",
-    "    sync_parent(path)",
+    "    has_live, has_backup = exists(path), exists(backup)",
+    "    if not has_live and not has_backup:",
+    "        return \"\", \"\"",
+    "    stamp, target = new_target(path)",
+    "    moved, kept = \"\", \"\"",
+    "    if has_backup:",
+    "        # Publish a durable archive without removing the discoverable backup.",
+    "        # An interruption before the last step leaves the normal restore path.",
+    "        kept = target + \".last-good\"",
+    "        backup_info = os.lstat(backup)",
+    "        os.link(backup, kept, follow_symlinks=False)",
+    "        if not os.path.samestat(backup_info, os.lstat(kept)):",
+    "            raise OSError(\"Backup changed during archival\")",
+    "        private(kept)",
+    "        sync_parent(path)",
+    "    if has_live:",
+    "        os.rename(path, target)",
+    "        moved = target",
+    "        private(moved)",
+    "        sync_parent(path)",
+    "    if kept:",
+    "        # A concurrent atomic replacement must never be removed as if it were",
+    "        # the archived inode. The caller will keep settings writes blocked.",
+    "        if not os.path.samestat(backup_info, os.lstat(backup)):",
+    "            raise OSError(\"Backup changed during archival\")",
+    "        os.unlink(backup)",
+    "        sync_parent(path)",
     "    prune(path, stamp)",
-    "    return target",
+    "    return moved, kept",
     "",
     "",
     "def restore(path, newest):",
@@ -662,7 +709,7 @@ var rescueHelper = [
     "    moved = \"\"",
     "    stamp = \"\"",
     "    try:",
-    "        if os.path.lexists(path):",
+    "        if exists(path):",
     "            if not stat.S_ISREG(os.lstat(path).st_mode):",
     "                raise OSError(\"Settings path is not a regular file; quarantine it first\")",
     "            stamp, target = new_target(path)",
@@ -702,8 +749,7 @@ var rescueHelper = [
     "            write_private(backup, raw)",
     "            return reply(True, path=backup)",
     "        if command == \"quarantine\":",
-    "            moved = quarantine(path, True)",
-    "            kept = moved + \".last-good\" if moved and os.path.exists(moved + \".last-good\") else \"\"",
+    "            moved, kept = quarantine(path)",
     "            return reply(True, path=moved, lastGood=kept)",
     "        return restore(path, newest)",
     "    except OSError as error:",

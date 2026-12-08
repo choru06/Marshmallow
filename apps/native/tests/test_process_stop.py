@@ -1,8 +1,11 @@
 """Stop requests: no signals to a PID, only a validated pinned handle."""
 import os
+from pathlib import Path
+import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import unittest
 from unittest.mock import patch, Mock
 from apps.native.process_stop import StopRequest, eligible, supported, read_identity
@@ -20,6 +23,51 @@ class StopTests(unittest.TestCase):
             self.assertFalse(eligible(row, 1000, {10, 100}))
         self.assertFalse(eligible(identity(), 0, set()))
         self.assertFalse(eligible(dict(identity(), state='Z'), 1000, set()))
+
+    def test_marshmallow_compositor_is_protected(self):
+        for name in ('marshmallow-com', 'marshmallow-compositor', 'MARSHMALLOW-COM'):
+            with self.subTest(name=name):
+                row = identity(name=name)
+                self.assertFalse(eligible(row, 1000, set()))
+                with self.prepare(row):
+                    import apps.native.process_stop as mod
+                    with self.assertRaises(ValueError):
+                        StopRequest.prepare(row)
+                    mod._open_pidfd.assert_not_called()
+        self.assertTrue(eligible(identity(name='marshmallow-cox'), 1000, set()))
+
+    @unittest.skipUnless(os.getuid() != 0 and supported(), 'requires non-root Linux pidfd')
+    def test_actual_truncated_compositor_name_is_protected(self):
+        sleep = shutil.which('sleep')
+        if not sleep:
+            self.skipTest('sleep unavailable')
+        with tempfile.TemporaryDirectory() as folder:
+            executable = Path(folder) / 'marshmallow-compositor'
+            shutil.copyfile(sleep, executable)
+            executable.chmod(0o700)
+            child = subprocess.Popen([str(executable), '30'])
+            try:
+                row = read_identity(child.pid)
+                self.assertEqual(row['name'], 'marshmallow-com')
+                self.assertFalse(eligible(row, os.getuid(), set()))
+                with patch('apps.native.process_stop._open_pidfd') as open_pidfd:
+                    with self.assertRaises(ValueError):
+                        StopRequest.prepare(row)
+                    open_pidfd.assert_not_called()
+                self.assertIsNone(child.poll())
+            finally:
+                child.terminate()
+                child.wait(timeout=5)
+
+    def test_lease_expires_during_confirmation_revalidation(self):
+        before = identity()
+        with self.prepare(before), patch('apps.native.process_stop._lease_clock', side_effect=[100, 129.9, 130]):
+            import apps.native.process_stop as mod
+            req = StopRequest.prepare(before)
+            self.assertEqual(req.confirm(), 'expired')
+            mod._send_term.assert_not_called()
+            mod._close.assert_called_once_with(88)
+            self.assertEqual(req.confirm(), 'expired')
 
     def prepare(self, before, after=None):
         return patch.multiple('apps.native.process_stop', supported=Mock(return_value=True),
@@ -79,12 +127,50 @@ class StopTests(unittest.TestCase):
 
     def test_expired_lease_never_sends(self):
         before = identity()
-        with self.prepare(before), patch('apps.native.process_stop.time.monotonic', side_effect=[100, 131]):
+        with self.prepare(before), patch('apps.native.process_stop._lease_clock', side_effect=[100, 131]):
             import apps.native.process_stop as mod
             req = StopRequest.prepare(before)
             self.assertEqual(req.confirm(), 'expired')
             mod._send_term.assert_not_called()
             mod._close.assert_called_once_with(88)
+
+    def test_suspend_expires_lease_before_target_revalidation(self):
+        before = identity()
+        with self.prepare(before), patch('apps.native.process_stop.time.monotonic', return_value=100), \
+                patch('apps.native.process_stop.time.clock_gettime', side_effect=[100, 130]) as clock:
+            import apps.native.process_stop as mod
+            req = StopRequest.prepare(before)
+            self.assertEqual(req.confirm(), 'expired')
+            self.assertEqual(mod.read_identity.call_count, 1)
+            mod._send_term.assert_not_called()
+            mod._close.assert_called_once_with(88)
+            self.assertTrue(all(call.args == (mod.time.CLOCK_BOOTTIME,) for call in clock.call_args_list))
+
+    def test_suspend_during_revalidation_expires_before_signal(self):
+        before = identity()
+        with self.prepare(before), patch('apps.native.process_stop.time.monotonic', return_value=100), \
+                patch('apps.native.process_stop.time.clock_gettime', side_effect=[100, 101, 131]):
+            import apps.native.process_stop as mod
+            req = StopRequest.prepare(before)
+            self.assertEqual(req.confirm(), 'expired')
+            self.assertEqual(mod.read_identity.call_count, 2)
+            mod._send_term.assert_not_called()
+            mod._close.assert_called_once_with(88)
+
+    def test_clock_failure_never_leaks_handle_or_sends(self):
+        before = identity()
+        with self.prepare(before), patch('apps.native.process_stop.time.clock_gettime', side_effect=OSError('clock unavailable')):
+            import apps.native.process_stop as mod
+            with self.assertRaises(OSError):
+                StopRequest.prepare(before)
+            mod._close.assert_called_once_with(88)
+            mod._send_term.assert_not_called()
+        with self.prepare(before), patch('apps.native.process_stop.time.clock_gettime', side_effect=[100, OSError('clock unavailable')]):
+            import apps.native.process_stop as mod
+            req = StopRequest.prepare(before)
+            self.assertEqual(req.confirm(), 'failed')
+            mod._close.assert_called_once_with(88)
+            mod._send_term.assert_not_called()
 
     @unittest.skipUnless(os.getuid() != 0 and supported(), 'requires non-root Linux pidfd')
     def test_only_disposable_child(self):

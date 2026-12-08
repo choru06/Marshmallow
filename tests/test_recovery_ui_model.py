@@ -75,6 +75,44 @@ class RecoveryModelTests(unittest.TestCase):
         value['counts'] = {'fail': 1000}
         self.assertIn('필수 확인 0', model.parse_report(json.dumps(value).encode(), 0))
 
+    def test_copy_uses_only_the_exact_validated_report(self):
+        text = model.parse_report(report(), 1)
+        self.assertEqual(model.report_copy_text(text, text, True), text)
+        for current, expected, ready in [(text, text, False), (text, text, 1),
+                                         (text, text + ' ', True), (text, None, True),
+                                         ('', '', True), (None, None, True)]:
+            with self.subTest(expected=expected, ready=ready):
+                self.assertIsNone(model.report_copy_text(current, expected, ready))
+
+    def test_duplicate_report_fields_rejected_at_any_depth(self):
+        raw = report('pass', True)
+        for payload in (raw.replace(b'"ok": true', b'"ok": false, "ok": true'),
+                        raw.replace(b'"status": "pass"', b'"status": "fail", "status": "pass"'),
+                        raw.replace(b'"counts": {}', b'"counts": {"fail": 1, "fail": 0}')):
+            with self.subTest(payload=payload), self.assertRaises(ValueError):
+                model.parse_report(payload, 0)
+
+    def test_invalid_report_display_characters_rejected(self):
+        for field in ('title', 'message', 'hint'):
+            for character in ('\u007f', '\u0085', '\u2028', '\u2029', '\u202e', '\u2067', '\ud800'):
+                value = json.loads(report())
+                value['checks'][0][field] = '앞' + character + '뒤'
+                with self.subTest(field=field, character=repr(character)), self.assertRaises(ValueError):
+                    model.parse_report(json.dumps(value).encode(), 1)
+
+    def test_valid_multilingual_report_preserves_display_text(self):
+        value = json.loads(report())
+        value['checks'][0]['title'] = '한글 · العربية · 👩\u200d💻'
+        self.assertIn(value['checks'][0]['title'], model.parse_report(json.dumps(value).encode(), 1))
+
+    def test_nonstandard_json_and_noninteger_exit_code_rejected(self):
+        for constant in (b'NaN', b'Infinity', b'-Infinity'):
+            with self.subTest(constant=constant), self.assertRaises(ValueError):
+                model.parse_report(report().replace(b'"counts": {}', b'"counts": ' + constant), 1)
+        for code in (True, 1.0):
+            with self.subTest(code=code), self.assertRaises(ValueError):
+                model.parse_report(report(), code)
+
     def test_retry_command_fixed(self):
         self.assertEqual(model.retry_command(self.root), ['/bin/sh', str(self.root / 'start.sh'), '--retry'])
 

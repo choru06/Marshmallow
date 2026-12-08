@@ -4,9 +4,11 @@ import os
 from pathlib import Path
 import sqlite3
 
-from .notes_store import NotesError, NotesStore, private_path
+from .notes_store import MAX_BODY, MAX_TITLE, NotesError, NotesStore, private_path
 
 SCHEMA = "CREATE TABLE draft (slot INTEGER PRIMARY KEY CHECK(slot=1), title TEXT NOT NULL, body TEXT NOT NULL)"
+# Four UTF-8 bytes per code point, plus SQLite record/header overhead.
+MAX_DRAFT_ROW_BYTES = 4 * (MAX_TITLE + MAX_BODY) + 1024
 
 
 class DraftStore:
@@ -21,12 +23,20 @@ class DraftStore:
             except BlockingIOError as exc:
                 raise NotesError("draft-in-use") from exc
             self.db = sqlite3.connect(private_path(self.path), timeout=0.2, isolation_level=None)
+            self.db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, MAX_DRAFT_ROW_BYTES)
             self.db.execute("PRAGMA trusted_schema=OFF")
             self.db.execute("PRAGMA synchronous=FULL")
             self._initialize()
             self.db.execute("PRAGMA secure_delete=ON")
-            row = self.db.execute("SELECT title,body FROM draft WHERE slot=1").fetchone()
-            self._snapshot = None if row is None else dict(zip(("title", "body"), row))
+            # Check the complete single-slot invariant, not just the expected key.
+            # A database created with ignored CHECK constraints can contain other rows.
+            try:
+                rows = self.db.execute("SELECT slot,title,body FROM draft LIMIT 2").fetchall()
+            except sqlite3.DataError as exc:
+                raise NotesError("invalid-content") from exc
+            if len(rows) > 1 or (rows and rows[0][0] != 1):
+                raise NotesError("invalid-content")
+            self._snapshot = None if not rows else dict(zip(("title", "body"), rows[0][1:]))
             if self._snapshot is not None:
                 NotesStore._content(**self._snapshot)
             self.pending = self._snapshot is not None
@@ -38,7 +48,7 @@ class DraftStore:
         self.db.execute("BEGIN IMMEDIATE")
         try:
             version = self.db.execute("PRAGMA user_version").fetchone()[0]
-            objects = self.db.execute("SELECT type,name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'").fetchall()
+            objects = self.db.execute("SELECT type,name,sql FROM sqlite_master WHERE name NOT GLOB 'sqlite_*' LIMIT 2").fetchall()
             if version == 0 and not objects:
                 self.db.execute(SCHEMA)
                 self.db.execute("PRAGMA user_version=1")

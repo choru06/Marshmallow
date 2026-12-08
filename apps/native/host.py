@@ -2,7 +2,7 @@
 from pathlib import Path
 import json
 import math
-from PySide6.QtCore import QObject, Property, Signal, Slot, QUrl, QTimer, QFileSystemWatcher, Qt
+from PySide6.QtCore import QObject, Property, Signal, Slot, QUrl, QTimer, QFileSystemWatcher, Qt, QCoreApplication, QEvent, QThread
 from PySide6.QtGui import QGuiApplication, QFontDatabase
 from PySide6.QtQml import QQmlApplicationEngine, QJSEngine
 from .core import (ROOT, theme_snapshot, shell_preferences, shell_settings_path, contrast,
@@ -428,3 +428,24 @@ def create_engine(app_name, host):
     engine.addImportPath(str(directory))
     engine.setInitialProperties({"host": host})
     return engine, QUrl.fromLocalFile(str(directory / filename))
+
+
+def dispose_native_host(host, engine=None):
+    """Join workers, then destroy Qt objects on their owning thread.
+
+    Explicit deferred deletion prevents Python cyclic GC on a worker from
+    destroying a retired host's timers, watchers or JS engines.
+    """
+    if QThread.currentThread() != host.thread():
+        raise RuntimeError("native host teardown must run on its owning thread")
+    if hasattr(host, "wait_for_monitor"):
+        host.wait_for_monitor()
+    if hasattr(host, "wait_for_scan"):
+        host.wait_for_scan()
+    if hasattr(host, "close_store"):
+        host.close_store()
+    # QML still references the host until the engine has been destroyed.
+    for obj in (engine, host):
+        if obj is not None:
+            obj.deleteLater()
+            QCoreApplication.sendPostedEvents(obj, QEvent.Type.DeferredDelete.value)

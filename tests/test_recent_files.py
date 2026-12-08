@@ -1,8 +1,11 @@
+import base64
 import importlib.util
+import io
 import os
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 from xml.sax.saxutils import quoteattr
 
 spec = importlib.util.spec_from_file_location('recent_files', Path(__file__).resolve().parents[1] / 'companion-shell/recent_files.py')
@@ -28,6 +31,26 @@ class RecentFilesTests(unittest.TestCase):
 
     def write(self, *rows):
         self.db.write_text('<xbel xmlns:b="http://www.freedesktop.org/standards/desktop-bookmarks">' + ''.join(rows) + '</xbel>')
+
+    def test_exact_name_skips_stem_and_noninitial_search_skips_recovery(self):
+        from unittest.mock import patch
+        class Exact:
+            name = 'Ｃａｆｅ\u0301.blend'
+
+            @property
+            def stem(self):
+                raise AssertionError('exact name does not need a stem')
+
+        terms = recent.search_terms('CAFÉ.blend')
+        self.assertEqual(recent.search_rank(Exact(), terms, ' '.join(terms)), 0)
+        a = self.file('블렌더.blend')
+        b = self.file('other.txt')
+        self.write(self.bookmark(a.as_uri()), self.bookmark(b.as_uri()))
+        with patch.object(recent, 'initial_rank', wraps=recent.initial_rank) as fallback:
+            self.assertEqual(recent.search_recent(self.db, 'missing'), [])
+            self.assertEqual(fallback.call_count, 0)
+            self.assertEqual([row['name'] for row in recent.search_recent(self.db, 'ㅂㄹㄷ')], [a.name])
+            self.assertGreater(fallback.call_count, 0)
 
     def test_order_dedup_and_original_unicode(self):
         a = self.file('한글 #.blend')
@@ -806,6 +829,119 @@ class RecentFilesTests(unittest.TestCase):
                 with self.assertRaisesRegex(recent.RecentError, '폴더 열기'):
                     recent.reveal(self.db, key)
                 call.assert_called_once()
+
+class RecentImageBufferTests(unittest.TestCase):
+    def test_unoriented_png_and_webp_skip_full_size_transpose(self):
+        try:
+            from PIL import Image, ImageOps, PngImagePlugin, features
+        except ImportError:
+            self.skipTest('Pillow unavailable')
+        for fmt, suffix in (('PNG', '.png'), ('WEBP', '.webp')):
+            if fmt == 'WEBP' and not features.check('webp'):
+                continue
+            for orientation in (None, 1, 9):
+                with self.subTest(format=fmt, orientation=orientation):
+                    image = Image.new('RGBA', (641, 321), (7, 19, 231, 73))
+                    image.paste((255, 0, 0, 127), (0, 0, 70, 90))
+                    exif = Image.Exif()
+                    if orientation is not None:
+                        exif[274] = orientation
+                    exif[0x010e] = 'private'
+                    raw = io.BytesIO()
+                    options = {'exif': exif, 'icc_profile': b'private profile'}
+                    if fmt == 'PNG':
+                        metadata = PngImagePlugin.PngInfo()
+                        metadata.add_text('Comment', 'private')
+                        options['pnginfo'] = metadata
+                    else:
+                        options['lossless'] = True
+                    image.save(raw, format=fmt, **options)
+                    original = raw.getvalue()
+                    with Image.open(io.BytesIO(original)) as expected:
+                        expected.thumbnail((320, 320))
+                        pixels = expected.convert('RGBA').tobytes()
+                    with patch.object(ImageOps, 'exif_transpose', wraps=ImageOps.exif_transpose) as transpose:
+                        value = recent.image_preview(io.BytesIO(original), suffix)
+                    transpose.assert_not_called()
+                    self.assertEqual((value['width'], value['height']), (641, 321))
+                    with Image.open(io.BytesIO(base64.b64decode(value['png']))) as result:
+                        self.assertEqual(result.size, (320, 160))
+                        self.assertEqual(result.tobytes(), pixels)
+                        self.assertFalse(result.info)
+
+    def test_orientation_still_applies_before_nonjpeg_downsampling(self):
+        try:
+            from PIL import Image, ImageOps, features
+        except ImportError:
+            self.skipTest('Pillow unavailable')
+        for fmt, suffix in (('PNG', '.png'), ('WEBP', '.webp')):
+            if fmt == 'WEBP' and not features.check('webp'):
+                continue
+            for orientation in range(2, 9):
+                with self.subTest(format=fmt, orientation=orientation):
+                    image = Image.new('RGBA', (641, 321), (7, 19, 231, 73))
+                    image.paste((255, 0, 0, 127), (0, 0, 70, 90))
+                    exif = Image.Exif()
+                    exif[274] = orientation
+                    raw = io.BytesIO()
+                    image.save(raw, format=fmt, exif=exif)
+                    with Image.open(io.BytesIO(raw.getvalue())) as source:
+                        expected = ImageOps.exif_transpose(source)
+                        dimensions = expected.size
+                        expected.thumbnail((320, 320))
+                        pixels = expected.convert('RGBA').tobytes()
+                    value = recent.image_preview(io.BytesIO(raw.getvalue()), suffix)
+                    self.assertEqual((value['width'], value['height']), dimensions)
+                    with Image.open(io.BytesIO(base64.b64decode(value['png']))) as result:
+                        self.assertEqual(result.size, expected.size)
+                        self.assertEqual(result.tobytes(), pixels)
+                        self.assertFalse(result.info)
+
+
+class BookmarkReadAllocationTests(unittest.TestCase):
+    def test_size_hint_and_underreported_data_keep_existing_bounds(self):
+        from contextlib import contextmanager
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'recently-used.xbel'
+            raw = b'<xbel><bookmark href="file:///tmp/a.txt"/></xbel>'
+            path.write_bytes(raw)
+            fdopen = os.fdopen
+            requests = []
+
+            @contextmanager
+            def observe(fd, mode):
+                with fdopen(fd, mode) as stream:
+                    with patch.object(stream, 'read', wraps=stream.read) as read:
+                        yield stream
+                        requests.extend(call.args[0] for call in read.call_args_list)
+
+            with patch.object(recent.os, 'fdopen', side_effect=observe):
+                self.assertEqual(recent.read_bookmarks(path)[0].get('href'), 'file:///tmp/a.txt')
+            self.assertEqual(requests, [len(raw) + 1])
+            fstat = os.fstat
+
+            def underreported(fd):
+                info = fstat(fd)
+                return SimpleNamespace(st_mode=info.st_mode, st_uid=info.st_uid, st_size=0)
+
+            with patch.object(recent.os, 'fstat', side_effect=underreported):
+                with patch.object(recent, 'MAX_BYTES', len(raw)):
+                    self.assertEqual(len(recent.read_bookmarks(path)), 1)
+                with patch.object(recent, 'MAX_BYTES', len(raw) - 1):
+                    with self.assertRaises(recent.RecentError):
+                        recent.read_bookmarks(path)
+            with patch.object(recent, 'MAX_BYTES', len(raw) - 1):
+                with self.assertRaises(recent.RecentError):
+                    recent.read_bookmarks(path)
+            path.write_bytes(b'<!DOCTYPE xbel><xbel/>')
+            with self.assertRaises(recent.RecentError):
+                recent.read_bookmarks(path)
+            path.write_bytes(b'<xbel/>\0')
+            with self.assertRaises(recent.RecentError):
+                recent.read_bookmarks(path)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -1,13 +1,15 @@
 # SPDX-License-Identifier: MIT
 """Validate explicitly chosen local directories before saving or opening them."""
 from collections import deque
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import json
 import os
 from pathlib import Path
 import re
+import resource
 import stat
 import sys
+import time
 import unicodedata
 
 
@@ -15,7 +17,7 @@ class FolderError(ValueError):
     pass
 
 
-def checked_path(value):
+def _checked_path_text(value):
     if (not isinstance(value, str) or not value.startswith('/') or value.startswith('//')
             or len(value) > 4096 or re.search(r'[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]', value)):
         raise FolderError('로컬 폴더의 절대 경로를 확인하세요.')
@@ -27,14 +29,18 @@ def checked_path(value):
             raise FolderError('폴더 경로가 너무 깁니다.')
     except UnicodeError as error:
         raise FolderError('폴더 경로를 확인하세요.') from error
-    return Path(value)
+    return value
+
+
+def checked_path(value):
+    return Path(_checked_path_text(value))
 
 
 def directory(value):
     path = checked_path(value)
     try:
         target = path.resolve(strict=True)
-        checked_path(str(target))
+        _checked_path_text(str(target))
         if not target.is_dir() or not os.access(target, os.R_OK | os.X_OK):
             raise FolderError('읽을 수 있는 폴더를 선택하세요.')
         return target
@@ -54,6 +60,8 @@ def resolve(value):
 
 
 SEARCH_SCAN = 4096
+# Leave headroom for the shell helper's five-second request timeout.
+SEARCH_SECONDS = 3.0
 SEARCH_RESULTS = 40
 SEARCH_DEPTH = 16
 SEARCH_ROOTS = 20
@@ -124,57 +132,93 @@ def search_directory_fd(root_fd, chain):
         os.close(fd)
 
 
-def scan_folder(value, terms, extension, budget):
-    # Reuse recent-file relevance and Korean initial matching. A relative
-    # path deliberately excludes the selected root and its ancestors.
-    from recent_files import search_rank
-    phrase = ' '.join(terms)
-    matches = []
-    scanned, skipped, limited = 0, 0, False
-    with scope_fd(value) as (root, root_fd, device):
-        # Spend the bounded scan budget on nearby names before descending
-        # into deep trees. Queue only directories already counted by the scan.
-        pending = deque([(root, ())])
-        while pending:
-            if scanned >= budget:
-                limited = True
-                break
-            parent, chain = pending.popleft()
-            try:
-                with search_directory_fd(root_fd, chain) as fd, os.scandir(fd) as entries:
-                    for entry in entries:
-                        if scanned >= budget:
-                            limited = True
-                            break
-                        scanned += 1
-                        if entry.name.startswith('.'):
-                            continue
-                        target = parent / entry.name
-                        try:
-                            checked_path(str(target))
-                            info = entry.stat(follow_symlinks=False)
-                            is_dir = stat.S_ISDIR(info.st_mode)
-                            if info.st_dev != device:
-                                limited = True
+class FolderScan:
+    """One resumable, breadth-first scan with at most one open directory."""
+
+    def __init__(self, value, terms, extension, deadline=None):
+        self.matches = []
+        self.limited = False
+        self.skipped = 0
+        self.pending = False
+        if deadline is None:
+            deadline = time.monotonic() + SEARCH_SECONDS
+        self._entries = self._scan(value, terms, extension, deadline)
+
+    def __enter__(self):
+        self.advance()
+        return self
+
+    def __exit__(self, *exc):
+        self._entries.close()
+
+    def advance(self):
+        # Look ahead to the next entry without inspecting its metadata. Each
+        # subsequent advance spends exactly one entry of the caller's budget.
+        self.pending = next(self._entries, False)
+
+    def _scan(self, value, terms, extension, deadline):
+        # Reuse recent-file relevance and Korean initial matching. A relative
+        # path deliberately excludes the selected root and its ancestors.
+        from recent_files import initial_query, search_rank
+        phrase = ' '.join(terms)
+        allow_initials = any(initial_query(term) for term in terms)
+        if time.monotonic() >= deadline:
+            self.limited = True
+            return
+        with scope_fd(value) as (root, root_fd, device):
+            # Visit nearby names first, retaining the original identity checks
+            # when a queued directory is reopened.
+            pending = deque([(root, ())])
+            while pending:
+                if time.monotonic() >= deadline:
+                    self.limited = True
+                    return
+                parent, chain = pending.popleft()
+                try:
+                    with search_directory_fd(root_fd, chain) as fd, os.scandir(fd) as entries:
+                        for entry in entries:
+                            yield True
+                            if time.monotonic() >= deadline:
+                                self.limited = True
+                                return
+                            if entry.name.startswith('.'):
                                 continue
-                            if not is_dir and not stat.S_ISREG(info.st_mode):
-                                continue
-                            name = unicodedata.normalize('NFKC', entry.name).casefold()
-                            suffix = unicodedata.normalize('NFKC', target.suffix).casefold()
-                            if extension is None or (not is_dir and suffix == extension):
-                                rank = search_rank(target.relative_to(root), terms, phrase) if terms else 0
-                                if rank is not None:
-                                    matches.append((rank, name, str(target), 'folder' if is_dir else 'file'))
-                            if is_dir:
-                                if len(chain) >= SEARCH_DEPTH:
-                                    limited = True
+                            target = parent / entry.name
+                            try:
+                                _checked_path_text(str(target))
+                                info = entry.stat(follow_symlinks=False)
+                                is_dir = stat.S_ISDIR(info.st_mode)
+                                if info.st_dev != device:
+                                    self.limited = True
                                     continue
-                                pending.append((target, chain + ((entry.name, info.st_dev, info.st_ino),)))
-                        except (FolderError, OSError):
-                            skipped += 1
-            except (FolderError, OSError):
-                skipped += 1
-    return matches, limited, skipped
+                                if not is_dir and not stat.S_ISREG(info.st_mode):
+                                    continue
+                                if extension is None or (not is_dir and
+                                        unicodedata.normalize('NFKC', target.suffix).casefold() == extension):
+                                    rank = search_rank(target.relative_to(root), terms, phrase,
+                                                       allow_initials=allow_initials) if terms else 0
+                                    if rank is not None:
+                                        # Only actual candidates need the display ordering key.
+                                        name = unicodedata.normalize('NFKC', entry.name).casefold()
+                                        self.matches.append((rank, name, str(target), 'folder' if is_dir else 'file'))
+                                if is_dir:
+                                    if len(chain) >= SEARCH_DEPTH:
+                                        self.limited = True
+                                        continue
+                                    pending.append((target, chain + ((entry.name, info.st_dev, info.st_ino),)))
+                            except (FolderError, OSError):
+                                self.skipped += 1
+                except (FolderError, OSError):
+                    self.skipped += 1
+
+
+def scan_folder(value, terms, extension, budget):
+    with FolderScan(value, terms, extension) as scan:
+        for _ in range(budget):
+            if not scan.pending:
+                break
+            scan.advance()
+        return scan.matches, scan.limited or scan.pending, scan.skipped
 
 
 def search_folder(value, query):
@@ -194,30 +238,84 @@ def search_all(values, query):
         if str(checked_path(value)) != value or value in roots:
             raise FolderError('등록된 검색 폴더를 확인하세요.')
         roots.append(value)
-    # Share one global scan budget. Each root gets its own slice so a large
-    # first folder cannot exhaust the allowance of later projects.
-    base, remainder = divmod(SEARCH_SCAN, len(roots))
-    best = {}
-    limited, skipped, failed = False, 0, 0
-    for index, root in enumerate(roots):
-        budget = base + (index < remainder)
-        if not budget:
-            limited = True
-            continue
+    deadline = time.monotonic() + SEARCH_SECONDS
+    # Each suspended scan holds a pinned root, a directory FD and a
+    # scandir FD. Reserve room for transient ancestor opens and other FDs.
+    soft, _ = resource.getrlimit(resource.RLIMIT_NOFILE)
+    batch_size = SEARCH_ROOTS
+    if soft != resource.RLIM_INFINITY:
         try:
-            matches, partial, missed = scan_folder(root, terms, extension, budget)
-        except FolderError:
-            failed += 1
+            used = len(os.listdir('/proc/self/fd'))
+            batch_size = max(1, min(batch_size, (soft - used - 2) // 3))
+        except OSError:
+            batch_size = 1
+
+    # One shared budget, round-robin among active roots. On a constrained
+    # process only, reserve a proportional share for later batches instead
+    # of exhausting descriptors while opening all roots at once.
+    best = {}
+    limited, skipped, failed = len(roots) > SEARCH_SCAN, 0, 0
+    eligible = roots[:SEARCH_SCAN]
+    spent = 0
+    for offset in range(0, len(eligible), batch_size):
+        if time.monotonic() >= deadline:
             limited = True
-            continue
-        limited |= partial
-        skipped += missed
-        for rank, name, path, kind in matches:
-            # Keep the best actual match and its originating registered root.
-            # On equal relevance prefer the narrower explicitly saved scope.
-            candidate = (rank, name, path, kind, -len(root), root)
-            if path not in best or candidate < best[path]:
-                best[path] = candidate
+            break
+        batch = eligible[offset:offset + batch_size]
+        remaining = len(eligible) - offset
+        budget = ((SEARCH_SCAN - spent) * len(batch) + remaining - 1) // remaining
+        with ExitStack() as stack:
+            scans = {}
+            active = deque()
+            for root in batch:
+                if time.monotonic() >= deadline:
+                    limited = True
+                    break
+                try:
+                    scan = stack.enter_context(FolderScan(root, terms, extension, deadline))
+                except FolderError:
+                    failed += 1
+                    limited = True
+                    continue
+                scans[root] = scan
+                # Spend the first round as roots are admitted. A slow later
+                # root must not discard useful work from an earlier one.
+                if scan.pending and budget and time.monotonic() < deadline:
+                    spent += 1
+                    budget -= 1
+                    try:
+                        scan.advance()
+                    except FolderError:
+                        failed += 1
+                        limited = True
+                        del scans[root]
+                        continue
+                if scan.pending:
+                    active.append(root)
+            for _ in range(budget):
+                if not active or time.monotonic() >= deadline:
+                    break
+                root = active.popleft()
+                scan = scans[root]
+                spent += 1
+                try:
+                    scan.advance()
+                except FolderError:
+                    failed += 1
+                    limited = True
+                    del scans[root]
+                    continue
+                if scan.pending:
+                    active.append(root)
+            for root, scan in scans.items():
+                limited |= scan.limited or scan.pending
+                skipped += scan.skipped
+                for rank, name, path, kind in scan.matches:
+                    # Keep the best actual match and its originating registered root.
+                    # On equal relevance prefer the narrower explicitly saved scope.
+                    candidate = (rank, name, path, kind, -len(root), root)
+                    if path not in best or candidate < best[path]:
+                        best[path] = candidate
     matches = sorted(best.values())
     return {'rows': [{'path': path, 'kind': kind, 'root': root}
                      for _, _, path, kind, _, root in matches[:SEARCH_RESULTS]],
@@ -255,6 +353,12 @@ def resolve_result(value, path, kind):
             return {'uri': folder.as_uri()}
         finally:
             os.close(fd)
+
+
+def copy_result(value, path, kind):
+    # Revalidate the selected object without opening or reading its contents.
+    resolve_result(value, path, kind)
+    return {'path': path, 'kind': kind}
 
 
 def preview_result(value, path):
@@ -325,6 +429,8 @@ def preview_result(value, path):
 
 
 def main(args):
+    if len(args) == 4 and args[0] == 'copy-result':
+        return copy_result(args[1], args[2], args[3])
     if len(args) == 3 and args[0] == 'preview-result':
         return preview_result(args[1], args[2])
     if len(args) >= 3 and args[0] == 'search-all':

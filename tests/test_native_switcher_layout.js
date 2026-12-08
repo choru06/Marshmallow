@@ -116,3 +116,24 @@ test('context band fits with title, icon and active badge, yielding on compact o
     assert.equal(tiny.contextGap,0);
     assert.equal(logic.metrics(1024,720,16,16,4).contextHeight,0);
 });
+
+test('selection marker is bounded, mirrors and follows exact frozen list index', () => {
+    for (const width of [0, 1, 4, 48, 240, 800, 1920]) {
+        for (const count of [0, 1, 2, 5, 10, 100, 1000]) {
+            for (let index = -1; index <= count; ++index) {
+                const left = logic.selectionMarker(width, count, index, false);
+                const right = logic.selectionMarker(width, count, index, true);
+                assert.ok(left.x >= 0 && left.width >= 0 && left.x + left.width <= width + 1e-9);
+                assert.equal(left.width, right.width);
+                if (width === 0 || count < 2 || index < 0 || index >= count) {
+                    assert.equal(left.width, 0);
+                } else {
+                    assert.ok(left.width > 0);
+                    assert.ok(Math.abs(left.x + right.x + left.width - width) < 1e-9);
+                    if (index === 0) assert.equal(left.x, 0);
+                    if (index === count - 1) assert.ok(Math.abs(left.x + left.width - width) < 1e-9);
+                }
+            }
+        }
+    }
+});

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Editor-owned profile; never rewrite compositor.toml."""
+"""Editor-owned, bounded TOML profile; never rewrite compositor.toml."""
 import fcntl
 import hashlib
 import json
@@ -9,7 +9,7 @@ from pathlib import Path
 import re
 import stat
 import sys
-import tempfile
+import uuid
 
 MAX_BYTES = 8192
 NAME = re.compile(r"[a-z0-9_-]{1,32}")
@@ -57,44 +57,124 @@ def decode(data):
     return rows
 
 
+def _stamp(info):
+    return (info.st_dev, info.st_ino, info.st_mode, info.st_size,
+            info.st_mtime_ns, info.st_ctime_ns)
+
+
+def _stamp_at(directory, name):
+    try:
+        return _stamp(os.stat(name, dir_fd=directory, follow_symlinks=False))
+    except FileNotFoundError:
+        return None
+
+
+def _check_directory(path, directory):
+    # Keep operations pinned even if the configured directory is renamed.
+    try:
+        current = path.parent.stat()
+    except FileNotFoundError as error:
+        raise ValueError("conflict") from error
+    original = os.fstat(directory)
+    if (current.st_dev, current.st_ino) != (original.st_dev, original.st_ino):
+        raise ValueError("conflict")
+
+
+def _read_at(directory, name):
+    try:
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
+                     dir_fd=directory)
+    except FileNotFoundError:
+        return [], "missing", None
+    with os.fdopen(fd, "rb") as handle:
+        info = os.fstat(handle.fileno())
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError("not a regular profile")
+        stamp = _stamp(info)
+        data = handle.read(MAX_BYTES + 1)
+        if _stamp(os.fstat(handle.fileno())) != stamp or _stamp_at(directory, name) != stamp:
+            raise ValueError("conflict")
+    return decode(data), hashlib.sha256(data).hexdigest(), stamp
+
+
 def read(path):
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
     except FileNotFoundError:
         return [], "missing"
-    with os.fdopen(fd, "rb") as handle:
-        if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
-            raise ValueError("not a regular profile")
-        data = handle.read(MAX_BYTES + 1)
-    return decode(data), hashlib.sha256(data).hexdigest()
+    try:
+        rows, revision, _ = _read_at(directory, path.name)
+        _check_directory(path, directory)
+        return rows, revision
+    finally:
+        os.close(directory)
+
+
+def _check_lock(fd, directory, name):
+    info = os.fstat(fd)
+    if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+            or info.st_nlink != 1 or info.st_mode & 0o077):
+        raise ValueError("invalid profile lock")
+    try:
+        entry = os.stat(name, dir_fd=directory, follow_symlinks=False)
+    except FileNotFoundError as error:
+        raise ValueError("invalid profile lock") from error
+    if not os.path.samestat(info, entry):
+        raise ValueError("invalid profile lock")
 
 
 def save(path, rows, expected):
     data = encode(rows)
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    lock = os.open(path.with_suffix(".lock"), os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
     try:
-        if not stat.S_ISREG(os.fstat(lock).st_mode):
-            raise ValueError("not a regular lock")
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        _, revision = read(path)
-        if revision != expected:
-            raise ValueError("conflict")
-        temporary = None
+        lock_name = path.with_suffix(".lock").name
+        lock = os.open(lock_name,
+                       os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
+                       0o600, dir_fd=directory)
         try:
-            with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".snap-zones-", delete=False) as handle:
-                temporary = Path(handle.name)
-                handle.write(data)
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.replace(temporary, path)
-            temporary = None
+            _check_lock(lock, directory, lock_name)
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            _, revision, stamp = _read_at(directory, path.name)
+            if revision != expected:
+                raise ValueError("conflict")
+            temporary = ".snap-zones-" + uuid.uuid4().hex
+            fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+                         0o600, dir_fd=directory)
+            try:
+                with os.fdopen(fd, "wb") as handle:
+                    handle.write(data)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                _check_directory(path, directory)
+                # A replaced lock no longer coordinates editors opening this name.
+                _check_lock(lock, directory, lock_name)
+                if _stamp_at(directory, path.name) != stamp:
+                    raise ValueError("conflict")
+                if stamp is None:
+                    # First publication must never clobber a competing file.
+                    try:
+                        os.link(temporary, path.name, src_dir_fd=directory, dst_dir_fd=directory,
+                                follow_symlinks=False)
+                    except FileExistsError as error:
+                        raise ValueError("conflict") from error
+                else:
+                    # The lock coordinates editor instances; this is not a
+                    # compare-and-swap against non-cooperating external writers.
+                    os.replace(temporary, path.name, src_dir_fd=directory, dst_dir_fd=directory)
+            finally:
+                try:
+                    os.unlink(temporary, dir_fd=directory)
+                except FileNotFoundError:
+                    pass
+            # The file is already synced. Persist its directory entry and
+            # the removal of the temporary name before reporting success.
+            os.fsync(directory)
+            return rows, hashlib.sha256(data).hexdigest()
         finally:
-            if temporary is not None:
-                temporary.unlink(missing_ok=True)
-        return rows, hashlib.sha256(data).hexdigest()
+            os.close(lock)
     finally:
-        os.close(lock)
+        os.close(directory)
 
 
 # Fixed slots keep the namespace bounded and never accept a caller-supplied
@@ -145,13 +225,9 @@ def main():
             rows, revision = save(path, request["rows"], request["revision"])
         else:
             raise ValueError("unknown operation")
-        slots = slot_statuses(base)
-        if len(args) == 2:
-            # Keep the revision paired with the actual snapshot read/written.
-            # A concurrent writer after that operation must not grant the
-            # editor permission to overwrite an unseen newer revision.
-            slots[SLOTS.index(args[1])] = {"id": args[1], "revision": revision, "count": len(rows)}
-        result = {"ok": True, "rows": rows, "revision": revision, "slots": slots}
+        result = {"ok": True, "rows": rows, "revision": revision}
+        if args == ["read"]:
+            result["slots"] = slot_statuses(base)
     except (OSError, ValueError, TypeError) as exc:
         result = {"ok": False, "error": "conflict" if str(exc) == "conflict" else "profile-error"}
     print(json.dumps(result, ensure_ascii=True))

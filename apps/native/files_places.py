@@ -35,6 +35,12 @@ def _unique_object(pairs):
     return result
 
 
+def _stamp(info):
+    # Reading can change atime; compare only identity and write metadata.
+    return (info.st_dev, info.st_ino, info.st_mode, info.st_uid,
+            info.st_nlink, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
 class PlacesStore:
     def __init__(self, path):
         self.path = Path(path)
@@ -52,18 +58,39 @@ class PlacesStore:
         finally:
             os.close(fd)
 
+    def _check_directory(self, directory):
+        # A locked descriptor can survive a rename. Never report a result
+        # for a different directory than the current configuration path.
+        current = self.path.parent.lstat()
+        pinned = os.fstat(directory)
+        if (not stat.S_ISDIR(current.st_mode) or not os.path.samestat(current, pinned)
+                or current.st_uid != os.getuid() or current.st_mode & 0o077):
+            raise ValueError('favorites directory changed')
+
+    def _current_stamp(self, directory):
+        try:
+            return _stamp(os.stat(self.path.name, dir_fd=directory, follow_symlinks=False))
+        except FileNotFoundError:
+            return None
+
     def _read(self, directory):
         try:
             fd = os.open(self.path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
                          dir_fd=directory)
         except FileNotFoundError:
-            return []
+            return [], None
         with os.fdopen(fd, 'rb') as file:
             info = os.fstat(file.fileno())
             if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
                     or info.st_mode & 0o077 or info.st_nlink != 1 or info.st_size > MAX_BYTES):
                 raise ValueError('unsafe favorites file')
-            data = file.read(MAX_BYTES + 1)
+            # Use the verified size as an allocation hint, not a new limit.
+            data = file.read(info.st_size + 1)
+            if len(data) > info.st_size and len(data) <= MAX_BYTES:
+                data += file.read(MAX_BYTES + 1 - len(data))
+            stamp = _stamp(info)
+            if _stamp(os.fstat(file.fileno())) != stamp or self._current_stamp(directory) != stamp:
+                raise ValueError('favorites changed during read')
         if len(data) > MAX_BYTES:
             raise ValueError('favorites limit')
         value = json.loads(data.decode('utf-8'), object_pairs_hook=_unique_object)
@@ -74,18 +101,21 @@ class PlacesStore:
         paths = [validate_path(path) for path in value['paths']]
         if len(set(paths)) != len(paths):
             raise ValueError('duplicate favorites')
-        return paths
+        return paths, stamp
 
     def list(self):
         with self._directory() as directory:
-            return self._read(directory)
+            paths, _ = self._read(directory)
+            self._check_directory(directory)
+            return paths
 
     def set(self, path, present):
         validate_path(path)
         if type(present) is not bool:
             raise ValueError('invalid favorite state')
         with self._directory(write=True) as directory:
-            paths = self._read(directory)
+            paths, stamp = self._read(directory)
+            self._check_directory(directory)
             if (path in paths) == present:
                 return paths
             if present:
@@ -103,12 +133,24 @@ class PlacesStore:
                     file.write(data)
                     file.flush()
                     os.fsync(file.fileno())
-                os.replace(temporary, self.path.name, src_dir_fd=directory, dst_dir_fd=directory)
-                # Persist the replacement directory entry, not just its data.
-                os.fsync(directory)
+                self._check_directory(directory)
+                if stamp is None:
+                    # First publication must not replace a newly created file.
+                    os.link(temporary, self.path.name, src_dir_fd=directory, dst_dir_fd=directory,
+                            follow_symlinks=False)
+                else:
+                    # Other Marshmallow windows honor the lock. Refuse an
+                    # observed external edit rather than overwrite its content.
+                    # This is not an atomic compare-and-swap against outsiders.
+                    if self._current_stamp(directory) != stamp:
+                        raise ValueError('favorites changed before save')
+                    os.replace(temporary, self.path.name, src_dir_fd=directory, dst_dir_fd=directory)
             finally:
                 try:
                     os.unlink(temporary, dir_fd=directory)
                 except FileNotFoundError:
                     pass
+            # Persist publication and removal of the temporary name together.
+            os.fsync(directory)
+            self._check_directory(directory)
             return paths

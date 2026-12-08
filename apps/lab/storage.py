@@ -52,6 +52,15 @@ def json_bytes(data):
     return (json.dumps(data, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
 
 
+def _unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("Duplicate app-lab state key.")
+        result[key] = value
+    return result
+
+
 def checked_path(path):
     # XDG anchors are resolved once by Store. Below that anchor our own folder
     # names must never redirect reads, mkdir, chmod, or writes through a link.
@@ -61,17 +70,35 @@ def checked_path(path):
     return path
 
 
-def private_dir(path):
+def _sync_directory(path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def private_dir(path, *, durable=False):
     checked_path(path)
+    # Remember newly created directory links before mkdir. Sync their
+    # parents from the leaf towards the existing ancestor.
+    missing = []
+    if durable:
+        current = path
+        while not current.exists():
+            missing.append(current)
+            current = current.parent
     path.mkdir(parents=True, exist_ok=True, mode=0o700)
     if not path.is_dir():
         raise LabError("storage-path", "실험실 저장 폴더를 사용할 수 없습니다.")
     path.chmod(0o700)
+    for created in missing:
+        _sync_directory(created.parent)
     return path
 
 
-def atomic_write(path, data):
-    private_dir(path.parent)
+def atomic_write(path, data, *, durable=True):
+    private_dir(path.parent, durable=durable)
     if path.is_symlink():
         raise LabError("storage-path", "실험실 저장 파일을 사용할 수 없습니다.")
     fd, name = tempfile.mkstemp(prefix=".pending-", dir=path.parent)
@@ -79,8 +106,14 @@ def atomic_write(path, data):
         with os.fdopen(fd, "wb") as stream:
             stream.write(data)
             stream.flush()
-            os.fsync(stream.fileno())
+            if durable:
+                os.fsync(stream.fileno())
         os.replace(name, path)
+        if durable:
+            # The file fsync alone does not persist its published name.
+            # Return only after the directory entry is durable, before callers
+            # may collect icons referenced by the previous state.
+            _sync_directory(path.parent)
     finally:
         if os.path.lexists(name):
             os.unlink(name)
@@ -96,13 +129,18 @@ class Store:
 
     @contextmanager
     def locked(self):
-        private_dir(self.root)
+        private_dir(self.root, durable=True)
         lock = self.root / "state.lock"
         fd = os.open(lock, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
         try:
             if not stat.S_ISREG(os.fstat(fd).st_mode):
                 raise LabError("storage-path", "실험실 잠금 파일을 사용할 수 없습니다. 기존 파일은 유지했습니다.")
-            fcntl.flock(fd, fcntl.LOCK_EX)
+            # Another helper may be saving. Do not wait until the shell's
+            # transport timeout and turn a known refusal into an unknown outcome.
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as error:
+                raise LabError("storage-busy", "다른 실험실 작업이 설정을 저장 중입니다. 잠시 뒤 다시 시도해 주세요.") from error
             yield
         finally:
             os.close(fd)
@@ -110,7 +148,8 @@ class Store:
     def read(self):
         checked_path(self.path)
         try:
-            state = json.loads(read_regular(self.path, 2 * 1024 * 1024).decode("utf-8"))
+            state = json.loads(read_regular(self.path, 2 * 1024 * 1024).decode("utf-8"),
+                               object_pairs_hook=_unique_object)
         except FileNotFoundError:
             return {"version": 1, "icons": {}, "profiles": {}}
         except (OSError, UnicodeError, ValueError, RecursionError) as exc:

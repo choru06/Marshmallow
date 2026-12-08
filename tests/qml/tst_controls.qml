@@ -111,6 +111,18 @@ Item {
         property bool sourceReady: false
         property bool sinkReady: false
         property var outputs: []
+        property bool outputSelectionAvailable: false
+        property var outputNodes: []
+        property bool sinkSelectionBusy: false
+        property string sinkSelectionMessage: ""
+        property var requestedSink: null
+        function selectOutputNode(node) {
+            if (!outputNodes.includes(node) || sinkSelectionBusy) return false;
+            requestedSink = node;
+            sinkSelectionBusy = true;
+            sinkSelectionMessage = "출력 전환 중…";
+            return true;
+        }
         property var defaultSink: null
         property var sink: null
         property var source: null
@@ -141,6 +153,232 @@ Item {
     TestCase {
         name: "ControlCenterActions"
         when: windowShown
+        function test_network_addresses_without_wifi_and_stale_reply() {
+            scene.standaloneMode = true;
+            scene.device = null;
+            const fresh = createTemporaryObject(freshControlsFactory, root, {width: 300});
+            verify(fresh !== null);
+            const toggle = findChild(fresh, "networkInfoToggle");
+            const card = findChild(fresh, "networkInfoCard");
+            const request = findChild(card, "networkInfoRequest");
+            const worker = findChild(request, "bridgeWorker");
+            verify(toggle.visible);
+            verify(!request.running);
+            fresh.networkInfoExpanded = true;
+            tryVerify(() => request.running);
+            compare(worker.command.slice(-1), ["network-addresses"]);
+            const snapshot = {interfaces: [
+                {name: "enp2s0", linkState: "down", addresses: [{family: 4, address: "192.0.2.8", prefix: 24},
+                    {family: 6, address: "2001:db8:1234:5678:abcd:ef12:3456:7890", prefix: 64}]},
+                {name: "wg0", linkState: "unknown", addresses: []}
+            ]};
+            function reply(value) {
+                worker.stdout.text = JSON.stringify(value);
+                worker.stdout.streamFinished();
+                worker.running = false;
+                worker.exited(value.ok ? 0 : 1, 0);
+            }
+            reply({ok: true, value: snapshot});
+            tryVerify(() => !request.running && card.rows !== null);
+            compare(card.rows.length, 2);
+            tryVerify(() => findChild(card, "networkLinkState_enp2s0") !== null);
+            compare(findChild(card, "networkLinkState_enp2s0").text, "링크 연결 안 됨");
+            compare(findChild(card, "networkLinkState_wg0").text, "링크 상태 알 수 없음");
+            verify(card.validatedRows({interfaces: [{name: "bad", linkState: "invalid", addresses: []}]}) === null);
+            tryVerify(() => findChild(card, "networkAddressCopy_enp2s0_0") !== null);
+            const copy = findChild(card, "networkAddressCopy_enp2s0_0");
+            tryVerify(() => copy.visible && copy.enabled);
+            verify(copy.width >= 48 && copy.height >= 48);
+            Quickshell.clipboardText = "기존";
+            verify(fresh.focusControl(copy.objectName));
+            keyClick(Qt.Key_Return);
+            compare(Quickshell.clipboardText, "192.0.2.8");
+            verify(card.refresh());
+            fresh.networkInfoExpanded = false;
+            verify(card.rows === null);
+            verify(!card.copyAddress("enp2s0", "192.0.2.8", 4, 24));
+            fresh.networkInfoExpanded = true;
+            reply({ok: true, value: snapshot});
+            // Reopening during a pending read automatically requests a fresh
+            // snapshot, without ever showing the previous visit's addresses.
+            tryVerify(() => request.running && card.acceptReply);
+            verify(card.rows === null);
+            reply({ok: false, error: "network-unavailable"});
+            tryVerify(() => !request.running);
+            verify(card.rows === null);
+            verify(card.message.includes("도구"));
+            verify(card.refresh());
+            reply({ok: true, value: {interfaces: []}});
+            tryVerify(() => card.rows !== null);
+            compare(card.rows.length, 0);
+            fresh.visible = false;
+            verify(card.rows === null);
+        }
+        function test_network_routing_is_independent_and_copies_current_values() {
+            scene.standaloneMode = true;
+            scene.device = null;
+            const fresh = createTemporaryObject(freshControlsFactory, root, {width: 300});
+            verify(fresh !== null);
+            const card = findChild(fresh, "networkInfoCard");
+            const routing = findChild(card, "networkRoutingCard");
+            const addressRequest = findChild(card, "networkInfoRequest");
+            const routeRequest = findChild(routing, "networkRoutingRequest");
+            verify(!routeRequest.running);
+            fresh.networkInfoExpanded = true;
+            tryVerify(() => routeRequest.running && addressRequest.running);
+            const routeWorker = findChild(routeRequest, "bridgeWorker");
+            compare(routeWorker.command.slice(-1), ["network-routing"]);
+            function reply(worker, value) {
+                worker.stdout.text = JSON.stringify(value);
+                worker.stdout.streamFinished();
+                worker.running = false;
+                worker.exited(value.ok ? 0 : 1, 0);
+            }
+            reply(findChild(addressRequest, "bridgeWorker"), {ok: false, error: "network-unconfirmed"});
+            const snapshot = {ipv4: [{device: "eth0", gateway: "192.0.2.1", metric: 100},
+                {device: "wg0", gateway: null, metric: null}], ipv6: null, dns: ["127.0.0.53"]};
+            reply(routeWorker, {ok: true, value: snapshot});
+            tryVerify(() => routing.snapshot !== null && !routeRequest.running && !addressRequest.running);
+            verify(card.rows === null);
+            compare(routing.snapshot.ipv4.length, 2);
+            verify(routing.snapshot.ipv6 === null);
+            tryVerify(() => findChild(routing, "networkDnsCopy_0") !== null);
+            const copy = findChild(routing, "networkDnsCopy_0");
+            tryVerify(() => copy.visible && copy.enabled);
+            verify(copy.width >= 48 && copy.height >= 48);
+            Quickshell.clipboardText = "기존";
+            verify(fresh.focusControl(copy.objectName));
+            keyClick(Qt.Key_Return);
+            compare(Quickshell.clipboardText, "127.0.0.53");
+            verify(!routing.copyValue("dns", "8.8.8.8", ""));
+            verify(routing.copyValue("ipv4", "192.0.2.1", "eth0"));
+            compare(Quickshell.clipboardText, "192.0.2.1");
+            verify(routing.refresh());
+            fresh.networkInfoExpanded = false;
+            verify(routing.snapshot === null);
+            fresh.networkInfoExpanded = true;
+            reply(routeWorker, {ok: true, value: snapshot});
+            tryVerify(() => routeRequest.running && routing.acceptReply);
+            verify(routing.snapshot === null);
+            reply(routeWorker, {ok: true, value: {ipv4: [], ipv6: [], dns: []}});
+            tryVerify(() => routing.snapshot !== null);
+            compare(routing.snapshot.dns.length, 0);
+            verify(!routing.copyValue("dns", "127.0.0.53", ""));
+            fresh.visible = false;
+            verify(routing.snapshot === null);
+        }
+        function test_network_connectivity_requires_explicit_action_and_discards_stale_reply() {
+            scene.standaloneMode = true;
+            scene.device = null;
+            const fresh = createTemporaryObject(freshControlsFactory, root, {width: 300});
+            verify(fresh !== null);
+            const card = findChild(fresh, "networkInfoCard");
+            const check = findChild(card, "networkConnectivityCard");
+            const request = findChild(check, "networkConnectivityRequest");
+            const worker = findChild(request, "bridgeWorker");
+            const button = findChild(check, "networkConnectivityStart");
+            fresh.networkInfoExpanded = true;
+            verify(!request.running);
+            verify(check.snapshot === null);
+            tryVerify(() => button.visible && button.enabled);
+            verify(button.width >= 48 && button.height >= 48);
+            verify(fresh.focusControl(button.objectName));
+            keyClick(Qt.Key_Return);
+            tryVerify(() => request.running);
+            compare(worker.command.slice(-1), ["network-connectivity-check"]);
+            verify(!button.enabled);
+            function reply(value) {
+                worker.stdout.text = JSON.stringify({ok: true, value: value});
+                worker.stdout.streamFinished();
+                worker.running = false;
+                worker.exited(0, 0);
+            }
+            fresh.networkInfoExpanded = false;
+            fresh.networkInfoExpanded = true;
+            reply({connectivity: "full", resolution: "resolved"});
+            tryVerify(() => !request.running);
+            verify(check.snapshot === null);
+            verify(check.startCheck());
+            reply({connectivity: "portal", resolution: "unresolved"});
+            tryVerify(() => check.snapshot !== null);
+            compare(findChild(check, "networkConnectivityStatus").text, "인터넷 검사 · 로그인 필요");
+            compare(findChild(check, "networkResolutionStatus").text, "이름 해석 · 확인 실패");
+            verify(findChild(check, "networkConnectivityAdvice").text.includes("로그인"));
+            verify(findChild(check, "networkResolutionAdvice").text.includes("DNS"));
+            verify(check.connectivityAdvice("full") === "");
+            verify(check.resolutionAdvice("resolved") === "");
+            verify(check.validatedSnapshot({connectivity: "invented", resolution: "resolved"}) === null);
+            check.reset();
+            verify(check.snapshot === null);
+            verify(!request.running);
+            fresh.visible = false;
+            verify(!check.startCheck());
+        }
+        function test_network_summary_copy_excludes_addresses_and_waits_for_current_results() {
+            scene.standaloneMode = true;
+            scene.device = null;
+            const fresh = createTemporaryObject(freshControlsFactory, root, {width: 300});
+            verify(fresh !== null);
+            const card = findChild(fresh, "networkInfoCard");
+            const routing = findChild(card, "networkRoutingCard");
+            const check = findChild(card, "networkConnectivityCard");
+            const addressRequest = findChild(card, "networkInfoRequest");
+            const routeRequest = findChild(routing, "networkRoutingRequest");
+            const checkRequest = findChild(check, "networkConnectivityRequest");
+            const button = findChild(card, "networkSummaryCopy");
+            function reply(request, value) {
+                const worker = findChild(request, "bridgeWorker");
+                worker.stdout.text = JSON.stringify(value);
+                worker.stdout.streamFinished();
+                worker.running = false;
+                worker.exited(value.ok ? 0 : 1, 0);
+            }
+            Quickshell.clipboardText = "기존";
+            verify(!card.copySummary());
+            fresh.networkInfoExpanded = true;
+            tryVerify(() => addressRequest.running && routeRequest.running);
+            verify(!card.copySummary());
+            reply(addressRequest, {ok: true, value: {interfaces: [
+                {name: "private-device", linkState: "up", addresses: [
+                    {family: 4, address: "192.0.2.8", prefix: 24},
+                    {family: 6, address: "2001:db8::8", prefix: 64}]},
+                {name: "other-device", linkState: "down", addresses: []}]}});
+            tryVerify(() => card.rows !== null);
+            verify(!card.copySummary());
+            reply(routeRequest, {ok: true, value: {ipv4: [
+                {device: "private-device", gateway: "192.0.2.1", metric: 100},
+                {device: "other-device", gateway: null, metric: null}],
+                ipv6: null, dns: ["127.0.0.53"]}});
+            tryVerify(() => button.visible && button.enabled);
+            verify(button.width >= 48 && button.height >= 48);
+            compare(Quickshell.clipboardText, "기존");
+            verify(fresh.focusControl(button.objectName));
+            keyClick(Qt.Key_Return);
+            let report = Quickshell.clipboardText;
+            verify(report.includes("IPv4 1개"));
+            verify(report.includes("IPv6 1개"));
+            verify(report.includes("링크 연결 안 됨"));
+            verify(report.includes("게이트웨이 1개"));
+            verify(report.includes("직접 연결 1개"));
+            verify(report.includes("IPv6 기본 경로: 확인 불가"));
+            verify(report.includes("시스템 DNS: 1개"));
+            verify(report.includes("연결 검사: 미실행"));
+            for (const secret of ["private-device", "other-device", "192.0.2.8",
+                    "2001:db8::8", "192.0.2.1", "127.0.0.53"])
+                verify(!report.includes(secret), secret);
+            verify(check.startCheck());
+            verify(!card.copySummary());
+            compare(Quickshell.clipboardText, report);
+            reply(checkRequest, {ok: true, value: {connectivity: "portal", resolution: "unresolved"}});
+            tryVerify(() => button.enabled);
+            verify(card.copySummary());
+            report = Quickshell.clipboardText;
+            verify(report.includes("로그인 필요"));
+            verify(report.includes("이름 해석 · 확인 실패"));
+            fresh.networkInfoExpanded = false;
+            verify(!card.copySummary());
+            compare(Quickshell.clipboardText, report);
+        }
         function test_recent_folder_favorite_uses_existing_writer_and_keeps_list_open() {
             tryCompare(config,"settingsLoaded",true);
             const store = findChild(config,"settingsStore");
@@ -306,6 +544,11 @@ Item {
             pipewire.sink = null;
             pipewire.source = null;
             pipewire.sourceNodes = [];
+            pipewire.outputSelectionAvailable = false;
+            pipewire.outputNodes = [];
+            pipewire.sinkSelectionBusy = false;
+            pipewire.sinkSelectionMessage = "";
+            pipewire.requestedSink = null;
             pipewire.sourceSelectionBusy = false;
             pipewire.sourceSelectionMessage = "";
             pipewire.requestedSource = null;
@@ -708,7 +951,8 @@ Item {
                 [{enabled: true, name: "", state: "connecting"}, "연결 중…", true],
                 [{enabled: true, name: "우리 집", state: "connected", connectivity: "full"}, "연결됨 · 우리 집", true],
                 [{enabled: true, name: "우리 집", state: "connected"}, "연결됨 · 우리 집", true],
-                [{enabled: true, name: "카페", state: "connected", connectivity: "limited"}, "인터넷 없음", true],
+                [{enabled: true, name: "카페", state: "connected", connectivity: "portal"}, "로그인 필요", true],
+                [{enabled: true, name: "카페", state: "connected", connectivity: "limited"}, "인터넷 연결 제한", true],
                 [{enabled: true, name: "카페", state: "connected", connectivity: "none"}, "인터넷 없음", true],
                 [{enabled: true, name: "", state: "disconnected"}, "켜짐 · 연결 안 됨", true],
                 [{enabled: false, name: "", state: "blocked"}, "비행기 모드·하드웨어 스위치로 꺼짐", false],
@@ -724,6 +968,26 @@ Item {
                 compare(tile.on, on, JSON.stringify(wifi));
                 compare(tile.Accessible.checked, on);
             }
+        }
+        function test_wifi_connectivity_help_keeps_radio_on_and_clears_after_recovery() {
+            for (const connectivity of ["portal", "limited", "none"]) {
+                scene.device = {wifi: {enabled:true, name:"Cafe", state:"connected", connectivity:connectivity},
+                    wifiList:[{name:"Cafe",active:true}]};
+                const tile = button("wifiToggle");
+                const drawer = findChild(controls,"radioDrawer");
+                tile.forceActiveFocus(Qt.TabFocusReason);
+                keyClick(Qt.Key_Return);
+                tryVerify(() => drawer.expanded);
+                compare(scene.actions[scene.actions.length-1],{action:"wifi-list",value:""});
+                const guidance = findChild(controls,"wifiConnectivityGuidance");
+                verify(guidance.visible && guidance.text !== "");
+                verify(findChild(controls,"wifiDrawerTurnOff").visible);
+                scene.device = {wifi:{enabled:true,name:"Cafe",state:"connected",connectivity:"full"},
+                    wifiList:[{name:"Cafe",active:true}]};
+                tryVerify(() => !guidance.visible);
+                verify(!findChild(controls,"wifiDrawerTurnOff").visible);
+            }
+            verify(scene.actions.every(action => action.action === "wifi-list"));
         }
         function test_disconnected_wifi_tile_opens_the_network_list() {
             scene.device = {wifi: {enabled: true, name: "", state: "disconnected"},
@@ -1431,6 +1695,18 @@ Item {
             mouseClick(pad,pad.width/2,pad.height/2,Qt.MiddleButton);
             mouseWheel(pad,pad.width/2,pad.height/2,0,120);
             compare(card.observation.pointer,["left-click","right-click","middle-click","wheel-up"]);
+            for (const key of [Qt.Key_Delete,Qt.Key_Home,Qt.Key_End,Qt.Key_PageUp,Qt.Key_PageDown]) keyClick(key);
+            compare(card.observation.seen,["a","left","delete","home","end","page-up","page-down"]);
+            for (const key of [Qt.Key_Tab,Qt.Key_Escape]) {
+                const navigation={key,modifiers:Qt.NoModifier,isAutoRepeat:false,accepted:true};
+                card.handleKey(navigation,true);
+                verify(!navigation.accepted);
+            }
+            mouseClick(pad,pad.width/2,pad.height/2,Qt.BackButton);
+            mouseClick(pad,pad.width/2,pad.height/2,Qt.ForwardButton);
+            compare(card.observation.pointer,["left-click","right-click","middle-click","wheel-up","back-click","forward-click"]);
+            verify(findChild(card,"inputCheckKey-delete").seen);
+            verify(findChild(card,"inputCheckPointer-back-click").text.includes("확인"));
             activate("inputCheckReset");
             tryVerify(()=>pad.activeFocus);
             compare(card.observation.seen,[]);
@@ -1763,7 +2039,7 @@ Item {
             compare(worker.command.slice(-3),["mount-external-storage","sdb1",token]);
             verify(request.running && !mount.enabled);
             const mounted = {rows:[{device:"sdb1",label:"USB",mounted:true,
-                url:"file:///run/media/test/USB",unmountToken:"c".repeat(64)}],truncated:false};
+                url:"file:///run/media/test/USB",openToken:"d".repeat(64),unmountToken:"c".repeat(64)}],truncated:false};
             finishRequest(request,mounted);
             verify(controls.externalStorageMessage.includes("연결을 확인"));
             verify(findChild(controls,"externalStorageOpen-0").visible);
@@ -1890,7 +2166,7 @@ Item {
             compare(findChild(request,"bridgeWorker").command.slice(-1),["external-storage"]);
             verify(!refresh.enabled);
             const value = {rows:[
-                {device:"sdb1",label:"USB <b>fixture</b>",mounted:true,url:"file:///run/media/test/USB"},
+                {device:"sdb1",label:"USB <b>fixture</b>",mounted:true,url:"file:///run/media/test/USB",openToken:"a".repeat(64)},
                 {device:"sdb2",label:"Other",mounted:false,url:""}],truncated:false};
             finishRequest(request,value);
             compare(controls.externalStorage.rows.length,2);
@@ -1901,8 +2177,10 @@ Item {
             verify(refresh.width >= 48 && refresh.height >= 48);
             // Opening goes through the bridge, which re-checks the mount and
             // hands it to the file manager; the shell never opens the URL itself.
+            controls.openExternalStorage(Object.assign({},value.rows[0],{openToken:"b".repeat(64)}));
+            verify(!request.running);
             activate("externalStorageOpen-0");
-            compare(findChild(request,"bridgeWorker").command.slice(-2),["open-external-storage","sdb1"]);
+            compare(findChild(request,"bridgeWorker").command.slice(-3),["open-external-storage","sdb1","a".repeat(64)]);
             verify(!findChild(controls,"externalStorageManager").enabled);
             finishRequest(request,{requested:true});
             compare(controls.externalStorage.rows.length,2);
@@ -2337,6 +2615,45 @@ Item {
                 }
             }
         }
+        function test_display_confirmation_keyboard_defaults_to_revert_and_restores_focus() {
+            scene.standaloneMode = true;
+            controls.infoExpanded = true;
+            const preview = findChild(controls, "displayPreview");
+            const ready = {canApply:true, expectedState:"a".repeat(64), outputs:[{name:"DP-1", rotation:"normal", scale:1}]};
+            finishRequest(preview, ready);
+            const worker = findChild(controls, "displayApply");
+            for (const key of [Qt.Key_Return, Qt.Key_Escape, Qt.Key_Space]) {
+                verify(controls.stageDisplay("--rotation", "90"));
+                activate("displayDraftApply");
+                verify(worker.running);
+                const before = worker.writes.length;
+                worker.stdout.read(JSON.stringify({event:"pending", seconds:15, output:"DP-1", transform:"90", scale:1}));
+                const revert = findChild(controls, "displayRevert");
+                const keep = findChild(controls, "displayKeep");
+                verify(revert !== null && keep !== null);
+                tryVerify(() => revert.activeFocus && revert.visible && revert.enabled);
+                verify(revert.width >= 48 && revert.height >= 48);
+                verify(keep.width >= 48 && keep.height >= 48);
+                verify(!keep.activeFocus);
+                keyClick(Qt.Key_Tab);
+                verify(keep.activeFocus);
+                keyClick(Qt.Key_Tab);
+                verify(revert.activeFocus);
+                if (key === Qt.Key_Escape) keep.forceActiveFocus(Qt.TabFocusReason);
+                keyClick(key);
+                compare(worker.writes.slice(before), ["REVERT\n"]);
+                compare(controls.remainingSeconds, 0);
+                verify(controls.infoExpanded);
+                verify(!controls.answerDisplay(true));
+                worker.stdout.read(JSON.stringify({event:"reverted"}));
+                worker.running = false;
+                worker.exited(0, 0);
+                tryVerify(() => preview.running);
+                finishRequest(preview, ready);
+                const scale = findChild(controls, "displayDraftScale");
+                tryVerify(() => scale.activeFocus);
+            }
+        }
         function test_display_closed_request_cannot_reopen_confirmation() {
             scene.standaloneMode = true;
             controls.infoExpanded = true;
@@ -2588,10 +2905,12 @@ Item {
             }
             const more = button("moreShortcutsToggle");
             verify(more.activeFocus, "더 보기 follows the primary tiles");
-            compare(more.Accessible.expanded, false);
+            const hasExpandedState = typeof more.Accessible.expanded === "boolean";
+            verify(hasExpandedState ? more.Accessible.expandable : more.Accessible.checkable);
+            compare(hasExpandedState ? more.Accessible.expanded : more.Accessible.checked, false);
             keyClick(Qt.Key_Return);
             verify(controls.moreExpanded);
-            compare(more.Accessible.expanded, true);
+            compare(hasExpandedState ? more.Accessible.expanded : more.Accessible.checked, true);
             keyClick(Qt.Key_Tab);
             const secondary = [
                 ["openTools", "빠른 도구", "tools"], ["openWeather", "날씨와 배경", "weather"],
@@ -3132,6 +3451,53 @@ Item {
             compare(controls.sourceChoiceNode(controls.sourceChoiceRows[1]), replacement);
             pipewire.sourceNodes = [];
             tryCompare(picker, "visible", false);
+        }
+        function test_native_output_picker_waits_for_observed_default() {
+            scene.liveVolume = pipewire;
+            scene.audioState = pipewire;
+            const internal = {id:61, description:"내장 스피커"};
+            const usb = {id:62, description:"USB 헤드폰"};
+            pipewire.outputSelectionAvailable = true;
+            pipewire.outputNodes = [internal, usb];
+            pipewire.sink = internal;
+            pipewire.sinkReady = true;
+            pipewire.defaultSink = 61;
+            const picker = activate("audioOutputPicker");
+            wait(20);
+            const row = button("audioOutput_62");
+            verify(!row.current);
+            activate("audioOutput_62");
+            compare(pipewire.requestedSink, usb);
+            verify(picker.expanded);
+            verify(picker.activeFocus);
+            compare(picker.note, "내장 스피커");
+            verify(!row.enabled);
+            verify(!findChild(controls, "volumeSlider").enabled);
+            verify(!button("muteToggle").enabled);
+            const status = findChild(controls, "audioOutputSelectionStatus");
+            verify(status.visible);
+            compare(status.text, "출력 전환 중…");
+            pipewire.sink = null;
+            pipewire.defaultSink = null;
+            scene.liveVolume = null;
+            verify(status.visible);
+            verify(!row.enabled);
+            compare(picker.note, "기본 출력 미확인");
+            pipewire.sink = usb;
+            pipewire.defaultSink = 62;
+            scene.liveVolume = pipewire;
+            pipewire.sinkSelectionBusy = false;
+            pipewire.sinkSelectionMessage = "";
+            tryCompare(row, "current", true);
+            compare(picker.note, "USB 헤드폰");
+            verify(row.enabled);
+            compare(scene.actions.length, 0);
+            const stale = controls.outputChoiceRows[1];
+            pipewire.outputNodes = [internal, {id:62, description:"새 USB 헤드폰"}];
+            compare(controls.outputChoiceNode(stale), null);
+            pipewire.sinkSelectionMessage = "출력 전환을 확인하지 못했어요.";
+            verify(status.visible);
+            compare(status.text, pipewire.sinkSelectionMessage);
         }
         function test_audio_picker_can_load_outputs_from_a_basic_status() {
             scene.device = {sound: {value: 42, muted: false}};

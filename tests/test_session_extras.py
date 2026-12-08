@@ -1,5 +1,6 @@
 """Pure helper regressions; no real power, clipboard or D-Bus operations."""
 import importlib.util
+import json
 import os
 import subprocess
 import sys
@@ -8,6 +9,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'companion-shell'))
+import cam16_hct as hct
 from cam16_hct import hct_from_rgb, solve_hct
 
 SPEC = importlib.util.spec_from_file_location("session_extras", Path(__file__).resolve().parents[1] / "companion-shell/session_extras.py")
@@ -129,6 +131,25 @@ class SessionExtrasTests(unittest.TestCase):
             with self.subTest(url=url), self.assertRaises(ValueError):
                 extras.local_path(url)
 
+    def test_solver_prepares_hue_and_tone_once(self):
+        with patch.object(hct.math, 'radians', wraps=hct.math.radians) as radians, \
+                patch.object(hct, 'y_from_tone', wraps=hct.y_from_tone) as tone:
+            result = hct.solve_hct(282, 150, 92)
+        self.assertTrue(all(0 <= channel <= 255 for channel in result))
+        radians.assert_called_once_with(282)
+        tone.assert_called_once_with(92)
+
+    def test_integer_channels_reuse_exact_linear_table(self):
+        self.assertTrue(hasattr(hct, "_LINEAR_8BIT"))
+        table = hct._LINEAR_8BIT
+        self.assertEqual(len(table), 256)
+        for channel in range(256):
+            self.assertEqual(hct.linear(channel), table[channel])
+        with patch.object(hct, '_linear', wraps=hct._linear) as calculate:
+            hct.hct_from_rgb((255, 127, 0))
+            calculate.assert_not_called()
+            self.assertEqual(hct.linear(127.5), calculate(127.5))
+
     def test_cam16_reference_primaries(self):
         # Reference values from Material Color Utilities hct_test.ts.
         for rgb, expected in (((255, 0, 0), (27.408, 113.358, 53.233)),
@@ -212,6 +233,23 @@ class SessionExtrasTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             extras.palette_from_pixels([(0, 0, 0, 0)])
 
+    def test_palette_reuses_rgb_conversion_across_alpha_levels(self):
+        colors = [(245, 30, 45), (20, 170, 60), (30, 70, 240), (127, 127, 127)]
+        pixels = [(*rgb, alpha) for alpha in range(160, 256) for rgb in colors]
+        pixels += [(255, 255, 0, 159), (0, 0, 0, 0)]
+        with patch.object(extras, "hct_from_rgb", wraps=hct_from_rgb) as convert:
+            first = extras.palette_from_pixels(pixels)
+            self.assertEqual([call.args[0] for call in convert.call_args_list], colors)
+            convert.reset_mock()
+            self.assertEqual(extras.palette_from_pixels(pixels), first)
+            # No cross-image cache; the same RGB values are evaluated anew.
+            self.assertEqual([call.args[0] for call in convert.call_args_list], colors)
+        self.assertEqual(len(first["alternatives"]), 3)
+        for pair in first["alternatives"]:
+            def lum(color):
+                return extras.relative_luminance(tuple(int(color[i:i + 2], 16) / 255 for i in (1, 3, 5)))
+            self.assertGreaterEqual((lum(pair["tint"]) + .05) / (lum(pair["accent"]) + .05), 4.5)
+
     def test_palette_has_distinct_options_and_contrast(self):
         pixels = [(245, 30, 45, 255)] * 100 + [(20, 170, 60, 255)] * 80 + [(30, 70, 240, 255)] * 70
         value = extras.palette_from_pixels(pixels)
@@ -247,6 +285,31 @@ class SessionExtrasTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     extras.keep_awake(minutes)
             guard.assert_not_called()
+
+    def test_lightweight_clipboard_cli_preserves_event_contract(self):
+        helper = Path(extras.__file__).with_name("clipboard_event.py")
+        legacy = [str(Path(extras.__file__)), "clipboard-event"]
+        text = "한글 clipboard\n"
+        cases = [
+            ("data", text.encode(), {"text": text}),
+            ("data", b"x" * 32768, {"text": "x" * 32768}),
+            ("data", b"x" * 32769, None),
+            ("data", b"\xff", None),
+            ("data", b"\x00", None),
+            ("data", b" \n", None),
+            ("sensitive", b"private", None),
+            ("nil", b"ignored", None),
+            ("clear", b"ignored", None),
+            ("unknown", b"ignored", None),
+        ]
+        for state, payload, expected in cases:
+            with self.subTest(state=state, size=len(payload)):
+                env = dict(os.environ, CLIPBOARD_STATE=state)
+                for args in ([str(helper)], legacy):
+                    result = subprocess.run([sys.executable, "-B", *args], input=payload,
+                                            capture_output=True, env=env, timeout=5, check=True)
+                    self.assertEqual(json.loads(result.stdout) if result.stdout else None, expected)
+                    self.assertEqual(result.stderr, b"")
 
     def test_sensitive_clipboard_not_read(self):
         with patch.dict(extras.os.environ, {"CLIPBOARD_STATE": "sensitive"}), patch.object(extras.sys, "stdin") as stdin:

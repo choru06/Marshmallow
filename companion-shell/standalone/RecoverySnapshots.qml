@@ -70,9 +70,9 @@ ColumnLayout {
             model: panel.host.snapshotRows
             textRole: "label"
             currentIndex: panel.host.snapshotIndex
-            displayText: panel.host.snapshotIndex >= 0
-                && panel.host.snapshotIndex < panel.host.snapshotRows.length
-                ? panel.host.snapshotRows[panel.host.snapshotIndex].label : qsTr("복원할 시점 선택")
+            // The controller owns selection. Avoid indexing a QVariantList
+            // across the Python/QML boundary while the model is replaced.
+            displayText: panel.host.snapshotSelectionLabel || qsTr("복원할 시점 선택")
             enabled: !panel.host.busy && count > 0
             Accessible.name: qsTr("복원할 스냅샷")
             onActivated: function(index) { panel.host.selectSnapshot(index) }

@@ -57,6 +57,56 @@ class ResourceTests(unittest.TestCase):
             self.assertIsNone(row['vramUsedBytes'])
             self.assertIsNone(row['vramTotalBytes'])
 
+    def test_explicit_intel_samples_overlap_and_keep_card_order_and_cap(self):
+        import threading
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for i in range(5):
+                device = root/f'card{i}'/'device'
+                device.mkdir(parents=True)
+                (device/'vendor').write_text('0x8086')
+                (device/'device').write_text('0x1234')
+                (device/'driver').symlink_to('/sys/bus/pci/drivers/xe')
+            barrier = threading.Barrier(4)
+
+            def sample(path, card, driver):
+                self.assertEqual(path, root)
+                self.assertEqual(driver, 'xe')
+                barrier.wait(timeout=5)
+                return {'engines': [{'name': 'rcs0', 'percent': int(card[4:])}],
+                        'vramUsedBytes': None, 'vramTotalBytes': None}
+
+            with patch.object(resources, 'query_intel', side_effect=sample) as query:
+                self.assertEqual(len(read_gpus(root)['devices']), 5)
+                query.assert_not_called()
+                rows = read_gpus(root, intel=True)['devices']
+                self.assertEqual(query.call_count, 4)
+                self.assertEqual([row['card'] for row in rows], [f'card{i}' for i in range(5)])
+                self.assertEqual([row['engines'][0]['percent'] for row in rows[:4]], list(range(4)))
+                self.assertTrue(all(row['intelSampled'] for row in rows[:4]))
+                self.assertNotIn('intelSampled', rows[4])
+
+    def test_single_intel_sample_stays_on_calling_thread(self):
+        import threading
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            device = root/'card0'/'device'
+            device.mkdir(parents=True)
+            (device/'vendor').write_text('0x8086')
+            (device/'driver').symlink_to('/sys/bus/pci/drivers/i915')
+            caller = threading.get_ident()
+
+            def sample(path, card, driver):
+                self.assertEqual(threading.get_ident(), caller)
+                return {'engines': [], 'vramUsedBytes': None, 'vramTotalBytes': None}
+
+            with patch.object(resources, 'query_intel', side_effect=sample) as query:
+                row = read_gpus(root, intel=True)['devices'][0]
+                query.assert_called_once_with(root, 'card0', 'i915')
+                self.assertTrue(row['intelSampled'])
+
     def test_gpu_unavailable_and_limit(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -83,6 +133,14 @@ class ResourceTests(unittest.TestCase):
             self.assertEqual(result['gpu']['status'], 'unavailable')
             (root/'meminfo').unlink()
             self.assertIsNone(read_resources(before, root, root/'missing')['memory'])
+
+    def test_io_history_is_bounded_and_gap_has_no_rates(self):
+        io = {'disk': {'status': 'ok', 'devices': [{'id': '8:0:sda', 'name': 'sda', 'first': 512, 'second': 0}]}}
+        history = append_history([], {'io': io}, 1)
+        history = append_history(history, {}, 8)
+        self.assertEqual(history[0]['io'], io)
+        self.assertNotIn('io', history[1])
+        self.assertEqual(history[2]['io'], {})
 
     def test_history_bound_gaps_and_unknown(self):
         history = []
@@ -115,7 +173,7 @@ class SamplerTests(unittest.TestCase):
         self.snapshots = []
         self.counters = []
         self.scans = self.enterContext(patch.object(resources, '_read_snapshot', side_effect=lambda **kw: self.snapshots.pop(0)))
-        self.cpu = self.enterContext(patch.object(resources, 'read_cpu', side_effect=lambda: self.counters.pop(0)))
+        self.cpu = self.enterContext(patch.object(resources, 'read_cpu_rows', side_effect=lambda: {'cpu': self.counters.pop(0)}))
         self.sleep = self.enterContext(patch.object(resources.time, 'sleep', side_effect=self.advance))
         self.enterContext(patch.object(resources.time, 'monotonic', side_effect=lambda: self.clock))
         self.enterContext(patch.object(resources.os, 'sysconf', return_value=100))
@@ -228,7 +286,7 @@ class ColdGpuSamplerTests(unittest.TestCase):
         self.gpu = {'status': 'ok', 'devices': [{'card': 'card0', 'busyPercent': 12}]}
         self.sampler = resources.ProcessResourceSampler()
         self.scans = self.enterContext(patch.object(resources, '_read_snapshot', side_effect=self.scan))
-        self.enterContext(patch.object(resources, 'read_cpu', side_effect=lambda: counters(int(self.clock*100), int(self.clock*100))))
+        self.enterContext(patch.object(resources, 'read_cpu_rows', side_effect=lambda: {'cpu': counters(int(self.clock*100), int(self.clock*100))}))
         self.enterContext(patch.object(resources.time, 'monotonic', side_effect=lambda: self.clock))
         self.sleep = self.enterContext(patch.object(resources.time, 'sleep', side_effect=self.advance))
         self.enterContext(patch.object(resources.os, 'sysconf', return_value=100))
@@ -271,7 +329,7 @@ class ColdGpuSamplerTests(unittest.TestCase):
         self.assertEqual(result['identities'][42]['startTicks'], 10)
 
     def test_stale_baseline_overlaps_nvidia_and_failure_discards_it(self):
-        self.sampler._previous = observation(1_000_000_000, 100), counters(100, 100), 1.0
+        self.sampler._previous = observation(1_000_000_000, 100), {'cpu': counters(100, 100)}, 1.0
         def fail(*args, **kwargs):
             self.read_gpu(*args, **kwargs)
             raise OSError('GPU fixture failure')
@@ -305,3 +363,16 @@ class ColdGpuSamplerTests(unittest.TestCase):
         self.assertEqual(self.gpu_threads, [self.owner, self.owner])
         self.assertEqual(self.scans.call_count, 3)
         self.sleep.assert_called_once_with(.35)
+
+
+class ResourceDetailTests(unittest.TestCase):
+    def test_per_core_and_swap(self):
+        from apps.native.process_resources import cpu_core_usage, parse_swap, parse_load
+        before = {'cpu0':(10,0,0,90,0,0,0,0), 'cpu1':(10,0,0,90,0,0,0,0)}
+        after = {'cpu0':(20,0,0,100,0,0,0,0), 'cpu1':(9,0,0,100,0,0,0,0), 'cpu2':(1,0,0,1,0,0,0,0)}
+        self.assertEqual([r['percent'] for r in cpu_core_usage(before, after)], [50.0, None, None])
+        self.assertEqual(parse_swap('SwapTotal: 100 kB\nSwapFree: 25 kB')['percent'], 75.0)
+        self.assertIsNone(parse_swap('SwapTotal: 0 kB\nSwapFree: 0 kB')['percent'])
+        self.assertIsNone(parse_swap('SwapTotal: 10 kB\nSwapFree: 20 kB'))
+        self.assertEqual(parse_load('1.23 0.50 0.01 1/50 123'), [1.23,0.5,0.01])
+        self.assertIsNone(parse_load('nan 0.00 0.00'))

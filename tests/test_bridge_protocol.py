@@ -472,6 +472,50 @@ class BridgeProtocolTests(unittest.TestCase):
         self.assertEqual(len(catalog), 102)
         self.assertEqual(len(opened), 103)
 
+    def test_startup_catalog_stops_after_all_selected_apps_are_validated(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+
+        bad = Mock()
+        bad.get_id.return_value = "a.desktop"
+        bad.should_show.return_value = False
+        good = Mock()
+        good.get_id.return_value = "a.desktop"
+        good.should_show.return_value = True
+        good.get_executable.return_value = "fixture"
+
+        def rows():
+            yield bad
+            yield good
+            self.fail("catalog traversed beyond the last validated selection")
+
+        api = SimpleNamespace(AppInfo=SimpleNamespace(get_all=Mock(side_effect=rows)),
+                              DesktopAppInfo=SimpleNamespace(new=Mock(return_value=good)))
+        self.assertEqual(bridge.startup_catalog(api, selected=[]), {})
+        api.AppInfo.get_all.assert_not_called()
+        self.assertEqual(bridge.startup_catalog(api, selected=["a.desktop"]), {"a.desktop": good})
+        api.DesktopAppInfo.new.assert_called_once_with("a.desktop")
+
+    def test_startup_snapshot_reads_each_label_once_and_keeps_order_and_limit(self):
+        from unittest.mock import Mock
+
+        apps = {}
+        for i in range(305):
+            app = Mock()
+            app.get_display_name.return_value = f"앱 {i:03d}"
+            apps[f"app-{i:03d}.desktop"] = app
+        ids = ["app-001.desktop", "missing.desktop"]
+        result = bridge.startup_snapshot(ids, apps)
+        self.assertEqual(result["selected"], [
+            {"id": ids[0], "label": "앱 001", "available": True},
+            {"id": ids[1], "label": ids[1], "available": False}])
+        self.assertEqual(len(result["apps"]), 300)
+        self.assertEqual(result["apps"][0]["id"], "app-000.desktop")
+        self.assertEqual(result["apps"][-1]["id"], "app-300.desktop")
+        self.assertTrue(result["truncated"])
+        for app in apps.values():
+            app.get_display_name.assert_called_once()
+
     def test_startup_apps_reject_corrupt_and_linked_storage(self):
         with tempfile.TemporaryDirectory() as temp:
             config = Path(temp)
@@ -585,6 +629,49 @@ class BridgeProtocolTests(unittest.TestCase):
             result = bridge.windows()
         self.assertEqual([row["id"] for row in result], [SECOND, FIRST])
         self.assertEqual([row["title"] for row in result], ["가 파일", "나 문서"])
+
+    def test_missing_window_icons_are_looked_up_concurrently_by_uuid(self):
+        ids = [f"0_{{{i:08x}-1111-1111-1111-111111111111}}" for i in range(1, 7)]
+        rows = [[ident, str(9 - i), ""] for i, ident in enumerate(ids[:5])]
+        rows.append([ids[5], "0", "existing"])
+        barrier = threading.Barrier(4)
+        lock = threading.Lock()
+        active = peak = 0
+
+        def lookup(ident):
+            nonlocal active, peak
+            with lock:
+                active += 1
+                peak = max(peak, active)
+            try:
+                if ident in ids[:4]:
+                    barrier.wait(timeout=5)
+                return "" if ident == ids[2] else "app-" + str(ids.index(ident))
+            finally:
+                with lock:
+                    active -= 1
+
+        with patch.object(bridge, "dbus", return_value=rows), \
+                patch.object(bridge, "window_app_id", side_effect=lookup) as query:
+            result = bridge.windows()
+        self.assertEqual(peak, 4)
+        self.assertEqual(query.call_count, 5)
+        self.assertEqual({call.args[0] for call in query.call_args_list}, set(ids[:5]))
+        self.assertEqual([row["id"] for row in result], list(reversed(ids)))
+        self.assertNotIn("appId", result[0])
+        self.assertEqual({row["id"]: row["appId"] for row in result[1:]},
+                         {ident: "" if i == 2 else "app-" + str(i)
+                          for i, ident in enumerate(ids[:5])})
+
+    def test_one_missing_window_icon_needs_no_worker_pool(self):
+        with patch.object(bridge, "dbus", return_value=[[FIRST, "one", ""], [SECOND, "two", "icon"]]), \
+                patch.object(bridge, "window_app_id", return_value="app") as lookup, \
+                patch.object(bridge, "ThreadPoolExecutor") as pool:
+            rows = bridge.windows()
+        pool.assert_not_called()
+        lookup.assert_called_once_with(FIRST)
+        self.assertEqual(rows[0]["appId"], "app")
+        self.assertNotIn("appId", rows[1])
 
     def test_invalid_window_collection_is_reported(self):
         for value in (None, {}, "windows"):
@@ -1124,6 +1211,157 @@ class MagnifierTests(unittest.TestCase):
             bridge.magnifier_request("2", "1")
         self.assertEqual(sentinel.read_text(), "untouched")
         self.assertEqual(self.writes, [])
+
+
+class NetworkAddressTests(unittest.TestCase):
+    def test_network_addresses_are_read_only_and_include_non_wifi_interfaces(self):
+        data = [
+            {"ifname": "lo", "flags": ["UP", "LOOPBACK"], "addr_info": []},
+            {"ifname": "enp2s0", "flags": ["UP"], "addr_info": [
+                {"family": "inet", "local": "192.0.2.5", "prefixlen": 24, "scope": "global"},
+                {"family": "inet6", "local": "2001:0db8::5", "prefixlen": 64, "scope": "global"},
+                {"family": "inet6", "local": "fe80::1", "prefixlen": 64, "scope": "link"},
+                {"family": "inet6", "local": "2001:db8::6", "prefixlen": 64, "scope": "global", "tentative": True}]},
+            {"ifname": "wg0", "flags": ["UP"], "addr_info": []},
+        ]
+        with patch.object(bridge.shutil, "which", return_value="/usr/bin/ip"), \
+                patch.object(bridge, "output", return_value=json.dumps(data)) as output:
+            self.assertEqual(bridge.main(["network-addresses"]), {"interfaces": [
+                {"name": "enp2s0", "linkState": "unknown", "addresses": [
+                    {"family": 4, "address": "192.0.2.5", "prefix": 24},
+                    {"family": 6, "address": "2001:db8::5", "prefix": 64},
+                    {"family": 6, "address": "fe80::1", "prefix": 64}]},
+                {"name": "wg0", "linkState": "unknown", "addresses": []}]})
+            output.assert_called_once_with(["ip", "-j", "address", "show", "up"], timeout=3)
+
+    def test_network_addresses_distinguish_empty_unsupported_and_failed(self):
+        with patch.object(bridge.shutil, "which", return_value=None), patch.object(bridge, "output") as output:
+            with self.assertRaises(bridge.BridgeError) as failure:
+                bridge.main(["network-addresses"])
+            self.assertEqual(failure.exception.code, "network-unavailable")
+            output.assert_not_called()
+        with patch.object(bridge.shutil, "which", return_value="/usr/bin/ip"):
+            with patch.object(bridge, "output", return_value="[]"):
+                self.assertEqual(bridge.main(["network-addresses"]), {"interfaces": []})
+            for raw in ("{}", "not json", json.dumps([{"ifname": "eth0", "flags": ["UP"], "addr_info": [
+                    {"family": "inet", "local": "::1", "prefixlen": 24, "scope": "global"}]}]),
+                    json.dumps([{"ifname": "eth0\n", "flags": ["UP"], "addr_info": []}]),
+                    " " * 524289):
+                with self.subTest(raw=raw[:80]), patch.object(bridge, "output", return_value=raw):
+                    with self.assertRaises(bridge.BridgeError) as failure:
+                        bridge.main(["network-addresses"])
+                    self.assertEqual(failure.exception.code, "network-unconfirmed")
+            with patch.object(bridge, "output", side_effect=subprocess.TimeoutExpired("ip", 3)):
+                with self.assertRaises(bridge.BridgeError) as failure:
+                    bridge.main(["network-addresses"])
+                self.assertEqual(failure.exception.code, "network-unconfirmed")
+
+
+    def test_network_link_state_is_independent_of_assigned_addresses(self):
+        data = [
+            {"ifname": "eth0", "flags": ["UP", "NO-CARRIER"], "operstate": "DOWN", "addr_info": [
+                {"family": "inet", "local": "192.0.2.5", "prefixlen": 24, "scope": "global"}]},
+            {"ifname": "wlan0", "flags": ["UP", "LOWER_UP"], "operstate": "UP", "addr_info": []},
+            {"ifname": "wg0", "flags": ["UP", "LOWER_UP"], "operstate": "UNKNOWN", "addr_info": []},
+            {"ifname": "vlan0", "flags": ["UP"], "operstate": "LOWERLAYERDOWN", "addr_info": []},
+            {"ifname": "wlan1", "flags": ["UP"], "operstate": "DORMANT", "addr_info": []},
+            {"ifname": "future0", "flags": ["UP"], "operstate": "FUTURE", "addr_info": []},
+        ]
+        with patch.object(bridge.shutil, "which", return_value="/usr/bin/ip"), \
+                patch.object(bridge, "output", return_value=json.dumps(data)):
+            rows = bridge.main(["network-addresses"])["interfaces"]
+        self.assertEqual({row["name"]: row.get("linkState") for row in rows}, {
+            "eth0": "down", "wlan0": "up", "wg0": "unknown", "vlan0": "down",
+            "wlan1": "pending", "future0": "unknown"})
+        self.assertEqual(rows[0]["addresses"][0]["address"], "192.0.2.5")
+
+
+class NetworkRoutingTests(unittest.TestCase):
+    def test_default_routes_include_direct_and_multiple_gateways(self):
+        v4 = [{"dst": "default", "gateway": "192.0.2.1", "dev": "eth0", "metric": 100},
+              {"dst": "default", "dev": "wg0"}]
+        v6 = [{"dst": "default", "metric": 50, "nexthops": [
+            {"gateway": "fe80::1", "dev": "eth0"}, {"gateway": "2001:db8::1", "dev": "eth1"}]}]
+        with patch.object(bridge.shutil, "which", return_value="/usr/bin/ip"), \
+                patch.object(bridge, "output", side_effect=[json.dumps(v4), json.dumps(v6)]) as output, \
+                patch.object(bridge, "network_dns_servers", return_value=["127.0.0.53"]):
+            result = bridge.main(["network-routing"])
+        self.assertEqual(result, {"ipv4": [
+            {"device": "eth0", "gateway": "192.0.2.1", "metric": 100},
+            {"device": "wg0", "gateway": None, "metric": None}], "ipv6": [
+            {"device": "eth0", "gateway": "fe80::1", "metric": 50},
+            {"device": "eth1", "gateway": "2001:db8::1", "metric": 50}], "dns": ["127.0.0.53"]})
+        self.assertEqual([call.args[0] for call in output.call_args_list], [
+            ["ip", "-j", "-4", "route", "show", "table", "main", "default"],
+            ["ip", "-j", "-6", "route", "show", "table", "main", "default"]])
+
+    def test_routing_sources_fail_independently(self):
+        with patch.object(bridge.shutil, "which", return_value="/usr/bin/ip"), \
+                patch.object(bridge, "output", side_effect=[subprocess.TimeoutExpired("ip", 1), "[]"]), \
+                patch.object(bridge, "network_dns_servers", return_value=None):
+            self.assertEqual(bridge.main(["network-routing"]), {"ipv4": None, "ipv6": [], "dns": None})
+        with patch.object(bridge.shutil, "which", return_value=None), \
+                patch.object(bridge, "network_dns_servers", return_value=["192.0.2.53"]):
+            self.assertEqual(bridge.main(["network-routing"]), {"ipv4": None, "ipv6": None, "dns": ["192.0.2.53"]})
+
+    def test_unsupported_route_is_not_reported_as_direct(self):
+        for row in ({"dst": "default", "nhid": 7, "dev": "eth0"},
+                    {"dst": "default", "type": "blackhole"},
+                    {"dst": "default", "gateway": "::1", "dev": "eth0"}):
+            with self.subTest(row=row), patch.object(bridge, "output", return_value=json.dumps([row])):
+                self.assertIsNone(bridge.network_default_routes(4))
+
+    def test_dns_reads_only_nameservers_and_distinguishes_empty_invalid_missing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "resolv.conf"
+            self.assertIsNone(bridge.network_dns_servers(path))
+            path.write_text("search private.example\noptions edns0\n# comment\n")
+            self.assertEqual(bridge.network_dns_servers(path), [])
+            path.write_text("nameserver 127.0.0.53 # stub\nnameserver 2001:0db8::53\nnameserver fe80::53%eth0\n")
+            self.assertEqual(bridge.network_dns_servers(path), ["127.0.0.53", "2001:db8::53", "fe80::53%eth0"])
+            path.write_text("nameserver not-an-address\n")
+            self.assertIsNone(bridge.network_dns_servers(path))
+            path.write_text("#" * 65537)
+            self.assertIsNone(bridge.network_dns_servers(path))
+
+
+class NetworkConnectivityTests(unittest.TestCase):
+    def test_explicit_check_reports_independent_results(self):
+        def observe(args, *, timeout):
+            if args[0] == "nmcli":
+                self.assertEqual(args, ["nmcli", "--wait", "8", "networking", "connectivity", "check"])
+                self.assertEqual(timeout, 9)
+                return "portal\n"
+            self.assertEqual(args, ["getent", "ahosts", "example.com."])
+            self.assertEqual(timeout, 5)
+            return "192.0.2.5 STREAM example.com\n"
+        with patch.object(bridge.shutil, "which", return_value="/usr/bin/tool"), \
+                patch.object(bridge, "output", side_effect=observe):
+            self.assertEqual(bridge.main(["network-connectivity-check"]),
+                             {"connectivity": "portal", "resolution": "resolved"})
+
+    def test_resolution_failure_does_not_hide_connectivity(self):
+        def observe(args, *, timeout):
+            if args[0] == "nmcli":
+                return "full\n"
+            raise subprocess.CalledProcessError(2, args)
+        with patch.object(bridge.shutil, "which", return_value="/usr/bin/tool"), \
+                patch.object(bridge, "output", side_effect=observe):
+            self.assertEqual(bridge.main(["network-connectivity-check"]),
+                             {"connectivity": "full", "resolution": "unresolved"})
+
+    def test_missing_timeout_and_invalid_results_are_unknown(self):
+        with patch.object(bridge.shutil, "which", return_value=None), \
+                patch.object(bridge, "output") as output:
+            self.assertEqual(bridge.main(["network-connectivity-check"]),
+                             {"connectivity": "unavailable", "resolution": "unavailable"})
+            output.assert_not_called()
+        for bad in ("unexpected\n", "", subprocess.TimeoutExpired("tool", 5)):
+            with self.subTest(bad=bad), patch.object(bridge.shutil, "which", return_value="/usr/bin/tool"), \
+                    patch.object(bridge, "output", side_effect=lambda *a, **k: (_ for _ in ()).throw(bad)
+                                 if isinstance(bad, Exception) else bad):
+                self.assertEqual(bridge.main(["network-connectivity-check"]),
+                                 {"connectivity": "unknown", "resolution": "unknown"})
 
 
 if __name__ == "__main__":

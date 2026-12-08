@@ -1,4 +1,5 @@
 """Read-only Markdown preview with a resource-free HTML boundary."""
+from functools import lru_cache, partial
 from html import escape
 from html.parser import HTMLParser
 import re
@@ -9,6 +10,9 @@ from .notes_store import MAX_BODY, NotesError
 # values may cross into the QML rich text renderer. No URLs or arbitrary CSS.
 TAGS = frozenset("p div span h1 h2 h3 h4 h5 h6 ul ol li blockquote pre code b strong i em u s strike del table thead tbody tr th td br hr".split())
 VOID = frozenset(("br", "hr"))
+OPEN_TAGS = {tag: f"<{tag}>" for tag in TAGS}
+CLOSE_TAGS = {tag: f"</{tag}>" for tag in TAGS - VOID}
+TASK_MARKERS = {"checked": "☑ ", "unchecked": "☐ "}
 SKIP = frozenset("script style iframe object svg math template audio video".split())
 MAX_HTML = 512 * 1024
 # Qt's Markdown reader slows quadratically with the number of list items, and
@@ -48,10 +52,24 @@ def _safe_style(style, fixed_font):
 class _PreviewHTML(HTMLParser):
     def __init__(self, fixed_font):
         super().__init__(convert_charrefs=True)
-        self.fixed_font = fixed_font
+        # Qt repeats inline styles across paragraphs and spans. Cache only
+        # within this render; the font policy and private input never cross
+        # preview boundaries. Bound distinct entries even for unusual HTML.
+        self._style = lru_cache(maxsize=128)(partial(_safe_style, fixed_font=fixed_font))
         self.in_body = False
         self.skip = []
         self.parts = []
+        self._output_length = 0
+
+    def _emit(self, fragment):
+        # Escaping, normalizing tags and inserting literal markers can expand
+        # the sanitized output. Bound it before retaining each fragment;
+        # never pass a silently truncated HTML document to the renderer.
+        length = self._output_length + len(fragment)
+        if length > MAX_HTML:
+            raise NotesError("preview-limit")
+        self.parts.append(fragment)
+        self._output_length = length
 
     def handle_starttag(self, tag, attrs):
         if tag == "body":
@@ -63,17 +81,23 @@ class _PreviewHTML(HTMLParser):
         elif self.skip:
             return
         elif tag == "img":
-            alt = dict(attrs).get("alt") or ""
-            self.parts.append(escape(f"[이미지: {alt}]" if alt else "[이미지]", quote=False))
-        elif tag in TAGS:
-            style = _safe_style(dict(attrs).get("style") or "", self.fixed_font)
-            self.parts.append(f'<{tag} style="{style}">' if style else f"<{tag}>")
+            alt = dict(attrs).get("alt") if attrs else None
+            self._emit(escape(f"[이미지: {alt}]", quote=False) if alt else "[이미지]")
+        elif tag in OPEN_TAGS:
+            if not attrs:
+                self._emit(OPEN_TAGS[tag])
+                return
+            # Keep last-attribute-wins behavior for malformed duplicates.
+            attributes = dict(attrs)
+            raw_style = attributes.get("style")
+            style = self._style(raw_style) if raw_style else ""
+            self._emit(f'<{tag} style="{style}">' if style else OPEN_TAGS[tag])
             # Qt serializes task-list markers as li class=checked/unchecked.
             # Emit only a literal marker, never pass the class or CSS through.
             if tag == "li":
-                marker = dict(attrs).get("class")
-                if marker in ("checked", "unchecked"):
-                    self.parts.append("☑ " if marker == "checked" else "☐ ")
+                marker = TASK_MARKERS.get(attributes.get("class"))
+                if marker:
+                    self._emit(marker)
 
     def handle_endtag(self, tag):
         if tag == "body":
@@ -83,8 +107,8 @@ class _PreviewHTML(HTMLParser):
         elif self.skip:
             if tag == self.skip[-1]:
                 self.skip.pop()
-        elif tag in TAGS and tag not in VOID:
-            self.parts.append(f"</{tag}>")
+        elif tag in CLOSE_TAGS:
+            self._emit(CLOSE_TAGS[tag])
 
     def handle_startendtag(self, tag, attrs):
         self.handle_starttag(tag, attrs)
@@ -92,7 +116,7 @@ class _PreviewHTML(HTMLParser):
 
     def handle_data(self, data):
         if self.in_body and not self.skip:
-            self.parts.append(escape(data, quote=False))
+            self._emit(escape(data, quote=False))
 
 
 def safe_preview_html(source, fixed_font="monospace"):

@@ -24,6 +24,28 @@ class CpuTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             parse_stat(stat(42, -1), 42, 4096, include_cpu=True)
 
+    def test_printable_ascii_name_skips_category_lookup(self):
+        with patch('apps.native.processes.unicodedata.category', wraps=__import__('unicodedata').category) as category:
+            for name in ('worker', 'Blender ) Render', 'A' * 200):
+                self.assertEqual(parse_stat(stat(42, name=name), 42, 4096)['name'], name[:128])
+            category.assert_not_called()
+
+    def test_name_sanitization_stays_bounded_and_preserves_unicode(self):
+        import unicodedata
+        for name in ('한글 Café 😀', 'a\n\t\x7f\u202e\ue000b', '한' * 127 + '\u200d' + 'x' * 200):
+            expected = ''.join(' ' if unicodedata.category(c).startswith('C') else c for c in name[:128])
+            with patch('apps.native.processes.unicodedata.category', wraps=unicodedata.category) as category:
+                self.assertEqual(parse_stat(stat(42, name=name), 42, 4096, include_cpu=True)['name'], expected)
+                self.assertLessEqual(category.call_count, 128)
+
+    def test_stat_ignores_only_fields_after_rss(self):
+        base = stat(42, 12, 123)
+        for suffix in ('', '  0  99\t17\n', ' ignored tail\n'):
+            self.assertEqual(parse_stat(base.rstrip() + suffix, 42, 4096, include_cpu=True),
+                             parse_stat(base, 42, 4096, include_cpu=True))
+        with self.assertRaises(ValueError):
+            parse_stat(base.rsplit(None, 1)[0], 42, 4096, include_cpu=True)
+
     def test_one_core_scale_and_zero(self):
         a = row(7, 100, 1_000_000_000)
         self.assertEqual(cpu_percent(a, row(7, 200, 2_000_000_000), 100), 100.0)
@@ -73,6 +95,39 @@ class CpuTests(unittest.TestCase):
             self.assertNotIn('inode', public)
             self.assertEqual(result['identities'][42]['startTicks'], 123)
             self.assertEqual(result['identities'][42]['inode'], path.stat().st_ino)
+
+    def test_stat_reader_handles_short_reads_and_bounds(self):
+        from apps.native.processes import _read_stat, MAX_STAT
+        for chunks, expected in (([b'abc', b'def', b''], b'abcdef'),
+                                 ([b'x' * MAX_STAT, b'y'], b'x' * MAX_STAT + b'y'),
+                                 ([b'x' * MAX_STAT, b''], b'x' * MAX_STAT)):
+            with self.subTest(length=len(expected)), patch('apps.native.processes.os.read', side_effect=chunks) as read:
+                self.assertEqual(_read_stat(7), expected)
+                sizes = [call.args[1] for call in read.call_args_list]
+                self.assertEqual(sizes, [MAX_STAT + 1 - sum(map(len, chunks[:i]))
+                                         for i in range(len(chunks))])
+
+    def test_snapshot_keeps_exact_size_limit_and_skips_oversize(self):
+        from apps.native.processes import _read_snapshot, MAX_STAT
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for pid, size in ((42, MAX_STAT), (43, MAX_STAT + 1)):
+                p = root / str(pid); p.mkdir()
+                raw = stat(pid).encode('ascii')
+                (p / 'stat').write_bytes(raw + b' ' * (size - len(raw)))
+            result = _read_snapshot(root, include_cpu=True)
+            self.assertEqual([r['pid'] for r in result['rows']], [42])
+            self.assertEqual(result['skipped'], 1)
+
+    def test_each_identity_field_mismatch_invalidates_cpu(self):
+        a = dict(row(7, 100, 1_000_000_000), uid=1000, device=2, inode=3)
+        b = dict(a, cpuTicks=200, sampledNs=2_000_000_000)
+        self.assertEqual(cpu_percent(a, b, 100), 100.0)
+        for field in ('uid', 'device', 'inode'):
+            with self.subTest(field=field):
+                self.assertIsNone(cpu_percent(a, dict(b, **{field: b[field] + 1}), 100))
+                missing = dict(b); del missing[field]
+                self.assertIsNone(cpu_percent(a, missing, 100))
 
     def test_real_fixture_snapshot_counters(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -36,6 +36,20 @@ function removeFolder(values, value) {
 }
 
 
+// Reorder only a fully validated, unchanged committed list. Normalization is
+// not a reorder operation: malformed or duplicate entries must not disappear.
+function moveFolder(values, expected, path, direction) {
+    if (!Array.isArray(values) || !Array.isArray(expected) || values.length !== expected.length
+            || (direction !== -1 && direction !== 1)
+            || !values.every((value,index) => value === expected[index])) return null;
+    const next = normalizeFolders(values);
+    if (next.length !== values.length || !next.every((value,index) => value === values[index])) return null;
+    const from = next.indexOf(path), to = from + direction;
+    if (from < 0 || to < 0 || to >= next.length) return null;
+    [next[from],next[to]] = [next[to],next[from]];
+    return next;
+}
+
 // Only a currently visible, explicitly selected record may supply a folder.
 // Keep literal path identity; the existing directory helper validates it
 // and resolves symlinks before the settings write.

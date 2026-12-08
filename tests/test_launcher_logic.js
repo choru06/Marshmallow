@@ -219,7 +219,7 @@ test('searches without a prefix suggest at most two settings', () => {
 test('settings only name allowlisted focus targets', () => {
     const targets = Object.fromEntries(logic.settingPages.filter(entry => entry.focusTarget && !entry.module)
         .map(entry => [entry.id, logic.settingFocusTarget(entry)]));
-    assert.deepEqual(targets, {'startup-apps':'startupAppsToggle', brightness: 'brightnessSlider', sound: 'volumeSlider', network: 'wifiToggle',
+    assert.deepEqual(targets, {'startup-apps':'startupAppsToggle', brightness: 'brightnessSlider', sound: 'volumeSlider', network: 'wifiToggle', 'network-addresses': 'networkInfoToggle',
         bluetooth: 'bluetoothToggle', font: 'fontSelector', contrast:'highContrastToggle',
         transparency:'reduceTransparencyToggle', 'text-size':'textScaleSelector',
         'reduce-motion':'reducedMotionToggle', profiles: 'backupSection', 'magnifier':'magnifierToggle', 'auto-power':'autoPowerModeToggle', 'auto-lock':'autoLockToggle', 'default-apps':'defaultAppsToggle', 'system-time':'systemTimeToggle',
@@ -672,4 +672,131 @@ test('Korean typo recovery ranks a whole name before a word and remains bounded'
     assert.deepEqual(ids(logic.matches(two,'가나타','')),['whole','word']);
     const metadataOnly = logic.buildIndex([{id:'other',name:'Other',keywords:['블렌더']}]);
     assert.deepEqual(ids(logic.matches(metadataOnly,'블랜더','')),[]);
+});
+
+test('window search skips unused title conversions and caches needed conversions per row', () => {
+    const row = {id:'1', title:'Blender 캐릭터 리깅 장면', appId:'blender', icon:'blender'};
+    const originalInitials = logic.initials, originalKeyboard = logic.keyboardText;
+    let initialCalls = 0, keyboardCalls = [];
+    logic.initials = function(value) {
+        if (value === row.title.toLowerCase()) initialCalls++;
+        return originalInitials(value);
+    };
+    logic.keyboardText = function(value) { keyboardCalls.push(value); return originalKeyboard(value); };
+    try {
+        assert.equal(logic.matchesWindow(row,'blender'),true);
+        assert.equal(initialCalls,0);
+        assert.deepEqual(keyboardCalls,[]);
+        assert.equal(logic.matchesWindow(row,'ㅋㄹㅌ ㄹㄱ'),true);
+        assert.equal(initialCalls,1);
+        assert.equal(keyboardCalls.filter(word => ['blender','캐릭터','리깅','장면'].includes(word)).length,0);
+        keyboardCalls = [];
+        assert.equal(logic.matchesWindow(row,'zoflrxj flrld'),true);
+        for (const word of ['blender','캐릭터','리깅','장면'])
+            assert.equal(keyboardCalls.filter(value => value === word).length,1,word);
+        assert.equal(logic.matchesWindow(row,'캐릭터리깅'),true);
+    } finally { logic.initials = originalInitials; logic.keyboardText = originalKeyboard; }
+});
+
+
+// Check work, not timing: only five candidates from the highest tier can
+// appear in a recovery result. Lower tiers must never stop the scan early.
+test('keyboard recovery stops after five exact matches and skips obsolete typo work', () => {
+    const query = logic.keyboardText('파이어폭스');
+    const index = logic.buildIndex(Array.from({length: 100}, (_, i) =>
+        ({id: 'app' + i, name: '파이어폭스', categories: ['A']})));
+    let reads = 0, typoReads = 0;
+    const observed = index.map(record => ({...record,
+        get keyboardName() { reads++; return record.keyboardName; },
+        get latinWords() { typoReads++; return record.latinWords; }}));
+    const result = logic.recoverApps(observed, query, 'A');
+    assert.deepEqual(Array.from(result, r => r.entry.id), Array.from(index.slice(0, 5), r => r.entry.id));
+    assert.ok(result.every(r => r.tier === 10));
+    assert.equal(reads, 5);
+    assert.equal(typoReads, 0);
+});
+
+test('compact and Korean typo recovery stop only at five highest-tier results', () => {
+    for (const [method, query, lower, higher, property, tier] of [
+        ['recoverNameForms', 'firefox', 'Fire Fox Tools', 'Fire Fox', 'compactName', 15],
+        ['recoverKoreanApps', '블랜더', '블렌더 편집기', '블렌더', 'koreanName', 18]
+    ]) {
+        const index = logic.buildIndex([
+            ...Array.from({length: 8}, (_, i) => ({id: 'low' + i, name: lower})),
+            ...Array.from({length: 9}, (_, i) => ({id: 'high' + i, name: higher}))
+        ]);
+        // Arrange lower tier before higher tier independently of locale.
+        const ordered = index.filter(r => r.entry.id.startsWith('low'))
+            .concat(index.filter(r => r.entry.id.startsWith('high')));
+        let reads = 0;
+        const observed = ordered.map(record => ({...record,
+            get [property]() { reads++; return record[property]; }}));
+        const result = logic[method](observed, query, '');
+        assert.deepEqual(Array.from(result, r => r.entry.id),
+            Array.from(ordered.slice(8, 13), r => r.entry.id));
+        assert.ok(result.every(r => r.tier === tier));
+        // Properties can be inspected more than once for a candidate; the
+        // last four records must never be visited.
+        let late = 0;
+        const marked = ordered.map((record, i) => ({...record,
+            get [property]() { if (i >= 13) late++; return record[property]; }}));
+        logic[method](marked, query, '');
+        assert.equal(late, 0);
+    }
+});
+
+test('keyboard prefixes do not crowd out a later exact layout result', () => {
+    const query = logic.keyboardText('파이어폭스');
+    const index = logic.buildIndex([
+        ...Array.from({length: 12}, (_, i) => ({id: 'prefix' + i, name: '파이어폭스 도구'})),
+        {id: 'exact', name: '파이어폭스'}
+    ]);
+    const ordered = index.filter(r => r.entry.id !== 'exact').concat(index.filter(r => r.entry.id === 'exact'));
+    const result = logic.recoverApps(ordered, query, '');
+    assert.deepEqual(Array.from(result, r => r.entry.id), ['exact', ...ordered.slice(0, 4).map(r => r.entry.id)]);
+    assert.deepEqual(Array.from(result, r => r.tier), [10, 11, 11, 11, 11]);
+});
+
+test('calculator rejects non-finite intermediate results even if later operations hide them', () => {
+    for (const expression of ['1/(1/0)', '(0/0)^0', '1/(10^400)', '2^(-1/0)', '(1/0)%2', '1/(10^308*10)', '1/(10^308+10^308)'])
+        assert.equal(logic.calculate(expression), '', expression);
+});
+
+test('window search ranks exact title and app identity before incidental matches, preserving ties', () => {
+    const rows = [
+        {id:'notes', title:'Notes about Blender', appId:'kate'},
+        {id:'prefix', title:'Blender tutorial', appId:'firefox'},
+        {id:'scene', title:'Scene.blend', appId:'org.blender.Blender.desktop'},
+        {id:'other', title:'Other.blend', appId:'blender'},
+        {id:'exact', title:'Blender', appId:'other'},
+        {id:'icon', title:'Untitled', appId:'other', icon:'blender'},
+        {id:'scene', title:'duplicate', appId:'blender'},
+        {id:'invalid', title:'Unrelated', appId:'other'}, null
+    ];
+    assert.deepEqual(ids(logic.windowMatches(rows,'  BLENDER  ')),
+        ['exact','scene','other','prefix','notes','icon']);
+    assert.deepEqual(ids(logic.windowMatches(rows,'  ')),
+        ['notes','prefix','scene','other','exact','icon','invalid']);
+    assert.equal(logic.windowMatches(rows,'blender')[1], rows[2]);
+    assert.deepEqual(ids(rows.filter(Boolean)), ['notes','prefix','scene','other','exact','icon','scene','invalid']);
+});
+
+test('window search ranks literal Hangul title matches before keyboard-layout recovery', () => {
+    const rows = [
+        {id:'keyboard',title:'Firefox',appId:'firefox'},
+        {id:'exact',title:'략ㄷ랱',appId:'notes'},
+        {id:'prefix',title:'략ㄷ랱 문서',appId:'editor'},
+        {id:'settings',title:'시스템 설정',appId:'settings'}
+    ];
+    assert.deepEqual(ids(logic.windowMatches(rows,'략ㄷ랱')), ['exact','prefix','keyboard']);
+    assert.deepEqual(ids(logic.windowMatches(rows,'ㅅㅅㅌ ㅅㅈ')), ['settings']);
+});
+
+test('network address information is discoverable without a Wi-Fi capability', () => {
+    for (const query of ['IP 주소', 'ip address', 'IPv6', '유선 연결', '네트워크 정보', '기본 게이트웨이', 'DNS', 'default gateway', 'DNS 서버', '연결 진단', '인터넷 연결 검사', 'connectivity check']) {
+        const found = logic.settingMatches(query, {}).find(entry => entry.id === 'network-addresses');
+        assert.ok(found, query);
+        assert.equal(logic.settingFocusTarget(found), 'networkInfoToggle');
+        assert.equal(found.page, 'controls');
+    }
 });

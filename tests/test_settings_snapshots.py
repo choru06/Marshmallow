@@ -152,10 +152,12 @@ class SnapshotTests(unittest.TestCase):
         self.assert_noop_preserves(name, raw)
         changed = raw.replace(b'"Mint"', b'"Cream"', 1)
         self.path.write_bytes(changed)
-        with self.assertRaisesRegex(ValueError, 'size outside limit'):
-            self.store.preview(name, ['appearance'])
+        preview = self.store.preview(name, ['appearance'])
+        self.assertEqual(preview['changed'], ['flavour'])
         self.assertEqual(self.path.read_bytes(), changed)
-        self.assertEqual(len(self.store.list()), 1)
+        result = self.store.restore(name, ['appearance'], preview['token'])
+        self.assertEqual(self.path.read_bytes(), raw)
+        self.assertEqual((self.config / snapshots.FOLDER / result['before']).read_bytes(), changed)
 
     def test_noop_still_rejects_stale_token_and_invalid_selected_values(self):
         name = self.store.create()
@@ -171,13 +173,107 @@ class SnapshotTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'invalid selected field'):
             self.store.preview(invalid, ['accessibility'])
 
-    def test_untouched_precision_loss_refused(self):
+    def test_restore_preserves_untouched_precision_and_format(self):
         name = self.store.create()
-        raw = b'{"schemaVersion":5,"flavour":"Cream","unknown":0.1234567890123456789}'
+        raw = (b' \n{ "schemaVersion":5, "fl\\u0061vour" : "Cream",\n'
+               b' "unknown": [0.1234567890123456789, -0.0, 1e-999, '
+               b'{"flavour":"Cream","memo":"} , \\""}], "memo":"\\ud800" }\r\n')
         self.path.write_bytes(raw)
-        with self.assertRaisesRegex(ValueError, 'precision'):
+        preview = self.store.preview(name, ['appearance'])
+        self.assertEqual(preview['changed'], ['flavour'])
+        self.assertEqual(self.path.read_bytes(), raw)
+        result = self.store.restore(name, ['appearance'], preview['token'])
+        self.assertEqual(self.path.read_bytes(), raw.replace(b'"Cream"', b'"Mint"', 1))
+        self.assertEqual((self.config / snapshots.FOLDER / result['before']).read_bytes(), raw)
+
+    def test_restore_inserts_missing_fields_without_rewriting_existing_values(self):
+        name = self.store.create()
+        raw = b'{"schemaVersion":5, "memo": {"flavour":"Cream"} \n}\n'
+        self.path.write_bytes(raw)
+        preview = self.store.preview(name, ['appearance', 'accessibility'])
+        self.assertEqual(preview['changed'], ['flavour', 'textScale'])
+        result = self.store.restore(name, ['appearance', 'accessibility'], preview['token'])
+        self.assertEqual(self.path.read_bytes(),
+                         b'{"schemaVersion":5, "memo": {"flavour":"Cream"}, "flavour": "Mint", "textScale": 1.1 \n}\n')
+        self.assertEqual((self.config / snapshots.FOLDER / result['before']).read_bytes(), raw)
+
+    def test_restore_multiple_existing_and_missing_fields_in_one_pass(self):
+        name = self.store.create()
+        raw = b'{"schemaVersion":5, "flavour":"Cream", "memo":"kept", "reducedMotion":false}'
+        self.path.write_bytes(raw)
+        groups = ['appearance', 'accessibility', 'graphics']
+        preview = self.store.preview(name, groups)
+        self.assertEqual(preview['changed'], ['flavour', 'reducedMotion', 'textScale'])
+        result = self.store.restore(name, groups, preview['token'])
+        self.assertEqual(self.path.read_bytes(),
+                         b'{"schemaVersion":5, "flavour":"Mint", "memo":"kept", "reducedMotion":true, "textScale": 1.1}')
+        self.assertEqual((self.config / snapshots.FOLDER / result['before']).read_bytes(), raw)
+
+    def test_restore_rejects_actual_size_growth_beyond_limit(self):
+        self.write(dict(self.original, flavour='Strawberry'))
+        name = self.store.create()
+        prefix = b'{"schemaVersion":5,"flavour":"Mint","memo":"'
+        raw = prefix + b'a' * (snapshots.LIMIT - len(prefix) - 2) + b'"}'
+        self.assertEqual(len(raw), snapshots.LIMIT)
+        self.path.write_bytes(raw)
+        with self.assertRaisesRegex(ValueError, 'size outside limit'):
             self.store.preview(name, ['appearance'])
         self.assertEqual(self.path.read_bytes(), raw)
+        self.assertEqual(len(self.store.list()), 1)
+
+    def test_missing_field_and_escaped_key_preserve_nested_values(self):
+        name = self.store.create()
+        raw = br' { "schemaVersion":5, "fl\u0061vour" : "Cream", "unknown":{"flavour":"Cream","list":[1e-400, "}", ","]} } ' + b'\n'
+        self.path.write_bytes(raw)
+        preview = self.store.preview(name, ['appearance', 'accessibility', 'graphics'])
+        self.assertEqual(preview['changed'], ['flavour', 'reducedMotion', 'textScale'])
+        self.store.restore(name, ['appearance', 'accessibility', 'graphics'], preview['token'])
+        expected = raw.replace(b'"Cream"', b'"Mint"', 1).replace(
+            b'} } ', b'}, "reducedMotion": true, "textScale": 1.1 } ')
+        self.assertEqual(self.path.read_bytes(), expected)
+
+    def test_multiple_existing_fields_preserve_interleaved_bytes(self):
+        name = self.store.create()
+        raw = ('{\n  "schemaVersion":5, "textScale":1.2,\n'
+               '  "memo":"한글, }", "flavour":"Cream",\n'
+               '  "unknown":0.1234567890123456789, "reducedMotion":false\n}\n').encode('utf-8')
+        self.path.write_bytes(raw)
+        groups = ['appearance', 'accessibility', 'graphics']
+        preview = self.store.preview(name, groups)
+        self.assertEqual(preview['changed'], ['flavour', 'reducedMotion', 'textScale'])
+        result = self.store.restore(name, groups, preview['token'])
+        expected = raw.replace(b'1.2,', b'1.1,', 1).replace(b'"Cream"', b'"Mint"', 1).replace(b'false', b'true', 1)
+        self.assertEqual(self.path.read_bytes(), expected)
+        self.assertEqual((self.config / snapshots.FOLDER / result['before']).read_bytes(), raw)
+
+    def test_restore_output_at_size_limit(self):
+        self.write(dict(self.original, flavour='Cream'))
+        name = self.store.create()
+        raw = b'{"schemaVersion":5,"flavour":"Mint","memo":""}'
+        raw = raw[:-2] + b'a' * (snapshots.LIMIT - 1 - len(raw)) + raw[-2:]
+        self.path.write_bytes(raw)
+        preview = self.store.preview(name, ['appearance'])
+        self.assertEqual(preview['changed'], ['flavour'])
+        result = self.store.restore(name, ['appearance'], preview['token'])
+        expected = raw.replace(b'"Mint"', b'"Cream"', 1)
+        self.assertEqual(len(expected), snapshots.LIMIT)
+        self.assertEqual(self.path.read_bytes(), expected)
+        self.assertEqual((self.config / snapshots.FOLDER / result['before']).read_bytes(), raw)
+
+    def test_restore_output_over_size_limit_preserves_original(self):
+        self.write(dict(self.original, flavour='Lavender'))
+        name = self.store.create()
+        raw = b'{"schemaVersion":5,"flavour":"Mint","memo":""}'
+        raw = raw[:-2] + b'a' * (snapshots.LIMIT - len(raw)) + raw[-2:]
+        self.path.write_bytes(raw)
+        stamp = snapshots._stamp(self.path.stat())
+        with self.assertRaisesRegex(ValueError, 'size outside limit'):
+            self.store.preview(name, ['appearance'])
+        with self.assertRaisesRegex(ValueError, 'size outside limit'):
+            self.store.restore(name, ['appearance'], '0' * 64)
+        self.assertEqual(self.path.read_bytes(), raw)
+        self.assertEqual(snapshots._stamp(self.path.stat()), stamp)
+        self.assertEqual([row['id'] for row in self.store.list()], [name])
 
     def test_cli_requires_apply_and_token(self):
         script = Path(snapshots.__file__)
@@ -206,6 +302,68 @@ class SnapshotTests(unittest.TestCase):
             with self.assertRaises(OSError):
                 self.store.restore(name, ['appearance'], preview['token'])
         self.assertEqual(self.path.read_bytes(), before)
+
+
+
+class SnapshotReadAllocationTests(unittest.TestCase):
+    def test_size_hint_preserves_underreported_reads_and_change_detection(self):
+        from contextlib import contextmanager
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            path = folder / 'settings.json'
+            data = b'{"schemaVersion":5}'
+            path.write_bytes(data)
+            path.chmod(0o600)
+            fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                fdopen = os.fdopen
+                requests = []
+
+                @contextmanager
+                def observe(number, mode):
+                    with fdopen(number, mode) as stream:
+                        with patch.object(stream, 'read', wraps=stream.read) as read:
+                            yield stream
+                            requests.extend(call.args[0] for call in read.call_args_list)
+
+                with patch.object(snapshots.os, 'fdopen', side_effect=observe):
+                    self.assertEqual(snapshots._read(fd, path.name, private=True)[0], data)
+                self.assertEqual(requests, [len(data) + 1])
+                fstat = os.fstat
+
+                def underreported(number):
+                    info = fstat(number)
+                    return SimpleNamespace(st_mode=info.st_mode, st_uid=info.st_uid, st_size=0,
+                                           st_dev=info.st_dev, st_ino=info.st_ino,
+                                           st_mtime_ns=info.st_mtime_ns, st_ctime_ns=info.st_ctime_ns)
+
+                with patch.object(snapshots.os, 'fstat', side_effect=underreported):
+                    with patch.object(snapshots, 'LIMIT', len(data)):
+                        self.assertEqual(snapshots._read(fd, path.name)[0], data)
+                    with patch.object(snapshots, 'LIMIT', len(data) - 1):
+                        with self.assertRaisesRegex(ValueError, 'settings changed during read'):
+                            snapshots._read(fd, path.name)
+                with patch.object(snapshots, 'LIMIT', len(data) - 1):
+                    with self.assertRaisesRegex(ValueError, 'unsafe settings file'):
+                        snapshots._read(fd, path.name)
+
+                @contextmanager
+                def mutate(number, mode):
+                    with fdopen(number, mode) as stream:
+                        read = stream.read
+                        def change(size):
+                            result = read(size)
+                            path.write_bytes(data + b' ')
+                            return result
+                        with patch.object(stream, 'read', side_effect=change):
+                            yield stream
+
+                with patch.object(snapshots.os, 'fdopen', side_effect=mutate):
+                    with self.assertRaisesRegex(ValueError, 'settings changed during read'):
+                        snapshots._read(fd, path.name)
+            finally:
+                os.close(fd)
 
 
 if __name__ == '__main__':

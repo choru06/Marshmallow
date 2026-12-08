@@ -17,6 +17,9 @@ MAX_BYTES = 2 * 1024 * 1024
 LIMIT = 20
 UNSAFE_SUFFIXES = {'.desktop', '.appimage', '.sh', '.bash', '.zsh', '.fish', '.run', '.exe', '.bat', '.cmd', '.com', '.msi', '.lnk', '.url', '.service', '.py', '.pl', '.jar'}
 PRIVATE = '{http://www.freedesktop.org/standards/desktop-bookmarks}private'
+URI_CONTROLS = re.compile(r'[\x00-\x1f]')
+PATH_CONTROLS = re.compile(r'[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]')
+BAD_PERCENT = re.compile(r'%(?![0-9a-fA-F]{2})')
 
 
 class RecentError(ValueError):
@@ -31,15 +34,15 @@ def database(env):
 
 def local_path(uri):
     try:
-        if not isinstance(uri, str) or len(uri) > 8192 or any(ord(c) < 32 for c in uri):
+        if not isinstance(uri, str) or len(uri) > 8192 or URI_CONTROLS.search(uri):
             return None
         parts = urlsplit(uri)
         if parts.scheme != 'file' or parts.netloc not in ('', 'localhost') or parts.query or parts.fragment:
             return None
-        if re.search(r'%(?![0-9a-fA-F]{2})', parts.path):
+        if BAD_PERCENT.search(parts.path):
             return None
         decoded = unquote(parts.path, errors='strict')
-        if any(ord(c) < 32 or 127 <= ord(c) <= 159 or c in '\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069' for c in decoded):
+        if PATH_CONTROLS.search(decoded):
             return None
         path = Path(decoded)
         if not path.is_absolute() or '..' in path.parts or decoded.startswith('//'):
@@ -61,7 +64,10 @@ def read_bookmarks(path):
             info = os.fstat(stream.fileno())
             if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
                 raise RecentError('최근 파일 기록을 확인할 수 없습니다.')
-            raw = stream.read(MAX_BYTES + 1)
+            # The observed size is a hint, not a replacement for the byte limit.
+            raw = stream.read(min(info.st_size, MAX_BYTES) + 1)
+            if len(raw) > info.st_size and len(raw) <= MAX_BYTES:
+                raw += stream.read(MAX_BYTES + 1 - len(raw))
         if len(raw) > MAX_BYTES or b'\0' in raw:
             raise RecentError('최근 파일 기록의 크기나 형식을 확인하세요.')
         text = raw.decode('utf-8-sig')
@@ -134,12 +140,12 @@ def initial_rank(name, text, terms):
     return 6 if initials.startswith(shorthand[0]) else 7
 
 
-def search_rank(target, terms, phrase):
+def search_rank(target, terms, phrase, *, allow_initials=True):
     """Prefer file names over containing folders, without changing file identity."""
     name = ' '.join(unicodedata.normalize('NFKC', target.name).casefold().split())
-    stem = ' '.join(unicodedata.normalize('NFKC', target.stem).casefold().split())
     if name == phrase:
         return 0
+    stem = ' '.join(unicodedata.normalize('NFKC', target.stem).casefold().split())
     if stem == phrase:
         return 1
     if name.startswith(phrase):
@@ -150,7 +156,7 @@ def search_rank(target, terms, phrase):
     if all(term in text for term in terms):
         return 4
     # Direct name/path matches always outrank shorthand recovery.
-    return initial_rank(name, text, terms)
+    return initial_rank(name, text, terms) if allow_initials else None
 
 
 def entries(path, query=None, *, properties_key=None, include_properties=False):
@@ -168,11 +174,12 @@ def entries(path, query=None, *, properties_key=None, include_properties=False):
     # Rank only explicit searches, before applying the result limit. The
     # normal recent list (including metadata) retains its existing ordering.
     phrase = ' '.join(terms)
+    allow_initials = any(initial_query(term) for term in terms)
     candidates = []
     for target, visited in records.items():
         if target in private:
             continue
-        rank = search_rank(target, terms, phrase) if terms else 0
+        rank = search_rank(target, terms, phrase, allow_initials=allow_initials) if terms else 0
         if rank is not None:
             candidates.append((rank, -visited, str(target), target))
     rows = []
@@ -265,7 +272,13 @@ def image_preview(stream, suffix):
                 source.thumbnail((320, 320))
                 oriented = ImageOps.exif_transpose(source)
             else:
-                oriented = ImageOps.exif_transpose(source)
+                # EXIF transpose copies even when no orientation is applied.
+                # Load first (PNG metadata may arrive after IDAT), then reuse
+                # the private decoded image when no transform is needed.
+                source.load()
+                oriented = (ImageOps.exif_transpose(source)
+                            if source.getexif().get(274, 1) in {2, 3, 4, 5, 6, 7, 8}
+                            else source)
                 width, height = oriented.size
                 oriented.thumbnail((320, 320))
             # New pixels only: never forward source EXIF, ICC, comments or URLs.

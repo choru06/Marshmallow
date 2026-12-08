@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Read KDE session data. All state-changing commands originate from a UI gesture."""
-from collections import Counter
+from collections import Counter, deque
+from contextlib import ExitStack
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 import fcntl
@@ -8,6 +9,7 @@ import gettext
 import configparser
 import importlib.util
 import hashlib
+import ipaddress
 import json
 import os
 import pwd
@@ -118,9 +120,15 @@ def windows():
             seen.add(ident)
             result.append({"id": ident, "title": title, "icon": icon})
         if result:
-            for row in result:
-                if not row["icon"]:
-                    row["appId"] = window_app_id(row["id"])
+            missing = [row for row in result if not row["icon"]]
+            if len(missing) == 1:
+                missing[0]["appId"] = window_app_id(missing[0]["id"])
+            elif missing:
+                # Independent read-only lookups. Bound simultaneous busctl
+                # children and associate each reply with its original UUID.
+                with ThreadPoolExecutor(max_workers=min(4, len(missing))) as pool:
+                    for row, app_id in zip(missing, pool.map(window_app_id, (row["id"] for row in missing))):
+                        row["appId"] = app_id
             return sorted(result, key=lambda item: item["title"].casefold())
     return []
 
@@ -273,7 +281,195 @@ def read_brightness(device):
 
 
 # A captive portal still has no usable internet until the user signs in.
-WIFI_CONNECTIVITY = {"full": "full", "limited": "limited", "portal": "limited", "none": "none", "unknown": "unknown"}
+WIFI_CONNECTIVITY = {"full": "full", "limited": "limited", "portal": "portal", "none": "none", "unknown": "unknown"}
+
+
+def network_default_routes(family):
+    """Observe main-table defaults, not the policy route selected for a destination."""
+    try:
+        raw = output(["ip", "-j", f"-{family}", "route", "show", "table", "main", "default"], timeout=2)
+        if len(raw) > 262144:
+            raise ValueError("route snapshot limit")
+        routes = json.loads(raw)
+        if not isinstance(routes, list) or len(routes) > 32:
+            raise ValueError("invalid routes")
+        rows = []
+        for route in routes:
+            if (not isinstance(route, dict) or route.get("dst") not in ("default", "0.0.0.0/0", "::/0")
+                    or route.get("type", "unicast") != "unicast"):
+                raise ValueError("unsupported default route")
+            metric = route.get("metric")
+            if metric is not None and (type(metric) is not int or not 0 <= metric <= 4294967295):
+                raise ValueError("invalid metric")
+            hops = route.get("nexthops", [route])
+            if not isinstance(hops, list) or not hops or len(rows) + len(hops) > 32:
+                raise ValueError("route limit")
+            for hop in hops:
+                if not isinstance(hop, dict) or "via" in hop or "encap" in hop:
+                    raise ValueError("unsupported next hop")
+                device = hop.get("dev")
+                if (not isinstance(device, str) or not 1 <= len(device) <= 128
+                        or any(unicodedata.category(c) in ("Cc", "Cf", "Cs") for c in device)):
+                    raise ValueError("invalid route device")
+                gateway = hop.get("gateway")
+                if gateway is None:
+                    if "nhid" in hop or "nhid" in route:
+                        raise ValueError("unresolved next hop")
+                else:
+                    if not isinstance(gateway, str) or "%" in gateway or len(gateway) > 45:
+                        raise ValueError("invalid gateway")
+                    address = ipaddress.ip_address(gateway)
+                    if (address.version != family or address.is_unspecified or address.is_multicast
+                            or address.is_loopback):
+                        raise ValueError("invalid gateway family")
+                    gateway = str(address)
+                row = {"device": device, "gateway": gateway, "metric": metric}
+                if row not in rows:
+                    rows.append(row)
+        return rows
+    except (OSError, ValueError, TypeError, subprocess.SubprocessError):
+        return None
+
+
+def network_dns_servers(path=Path("/etc/resolv.conf")):
+    """Read configured nameservers only, including a possible local resolver stub."""
+    try:
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK), "rb") as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                return None
+            raw = stream.read(65537)
+        if len(raw) > 65536:
+            return None
+        servers = []
+        for line in raw.decode("utf-8").splitlines():
+            fields = re.split(r"[#;]", line, maxsplit=1)[0].split()
+            if not fields or fields[0] != "nameserver":
+                continue
+            if len(fields) != 2 or len(fields[1]) > 64:
+                return None
+            host, separator, zone = fields[1].partition("%")
+            address = ipaddress.ip_address(host)
+            if separator and (address.version != 6 or not re.fullmatch(r"[A-Za-z0-9_.-]{1,15}", zone)):
+                return None
+            if address.is_unspecified or address.is_multicast:
+                return None
+            server = str(address) + (separator + zone if separator else "")
+            if server not in servers:
+                servers.append(server)
+            if len(servers) > 16:
+                return None
+        return servers
+    except (OSError, ValueError):
+        return None
+
+
+def network_routing():
+    """Each source can fail without hiding the others or assigned addresses."""
+    available = bool(shutil.which("ip"))
+    return {"ipv4": network_default_routes(4) if available else None,
+            "ipv6": network_default_routes(6) if available else None,
+            "dns": network_dns_servers()}
+
+
+def network_connectivity_state():
+    if not shutil.which("nmcli"):
+        return "unavailable"
+    try:
+        state = output(["nmcli", "--wait", "8", "networking", "connectivity", "check"], timeout=9).strip()
+        return state if state in ("full", "limited", "portal", "none", "unknown") else "unknown"
+    except (OSError, subprocess.SubprocessError):
+        return "unknown"
+
+
+def network_name_resolution():
+    if not shutil.which("getent"):
+        return "unavailable"
+    try:
+        raw = output(["getent", "ahosts", "example.com."], timeout=5)
+        if len(raw) > 65536:
+            return "unknown"
+        for line in raw.splitlines():
+            fields = line.split()
+            if len(fields) < 2 or fields[1] not in ("STREAM", "DGRAM", "RAW"):
+                continue
+            try:
+                address = ipaddress.ip_address(fields[0])
+            except ValueError:
+                continue
+            if not address.is_unspecified and not address.is_multicast:
+                return "resolved"
+        return "unknown"
+    except subprocess.CalledProcessError as error:
+        return "unresolved" if error.returncode == 2 else "unknown"
+    except (OSError, subprocess.SubprocessError):
+        return "unknown"
+
+
+def network_connectivity_check():
+    """Explicit user action only; no fixed third-party HTTP probe or result logging."""
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        connectivity = pool.submit(network_connectivity_state)
+        resolution = pool.submit(network_name_resolution)
+        return {"connectivity": connectivity.result(), "resolution": resolution.result()}
+
+
+def network_addresses():
+    """Read assigned addresses, not Internet reachability or connection secrets."""
+    if not shutil.which("ip"):
+        raise BridgeError("network-unavailable", "네트워크 정보를 확인할 도구가 없습니다.")
+    try:
+        raw = output(["ip", "-j", "address", "show", "up"], timeout=3)
+        if len(raw) > 524288:
+            raise ValueError("network snapshot limit")
+        devices = json.loads(raw)
+        if not isinstance(devices, list) or len(devices) > 64:
+            raise ValueError("invalid interface list")
+        rows, names, count = [], set(), 0
+        for device in devices:
+            flags = device["flags"]
+            if not isinstance(flags, list) or any(not isinstance(flag, str) for flag in flags):
+                raise ValueError("invalid interface flags")
+            if "LOOPBACK" in flags or "UP" not in flags:
+                continue
+            name = device["ifname"]
+            if (not isinstance(name, str) or not 1 <= len(name) <= 128 or name in names
+                    or any(unicodedata.category(c) in ("Cc", "Cf", "Cs") for c in name)):
+                raise ValueError("invalid interface name")
+            names.add(name)
+            entries = device["addr_info"]
+            if not isinstance(entries, list) or len(entries) > 32:
+                raise ValueError("invalid address list")
+            addresses = set()
+            for entry in entries:
+                family = {"inet": 4, "inet6": 6}.get(entry["family"])
+                if family is None or entry["scope"] not in ("global", "link"):
+                    continue
+                if entry.get("tentative") or entry.get("dadfailed"):
+                    continue
+                local, prefix = entry["local"], entry["prefixlen"]
+                if not isinstance(local, str) or "%" in local or len(local) > 45:
+                    raise ValueError("invalid IP address")
+                address = ipaddress.ip_address(local)
+                if address.version != family or type(prefix) is not int or not 0 <= prefix <= address.max_prefixlen:
+                    raise ValueError("invalid IP prefix")
+                if address.is_loopback or address.is_unspecified or address.is_multicast:
+                    continue
+                addresses.add((family, str(address), prefix))
+            count += len(addresses)
+            if count > 128:
+                raise ValueError("network address limit")
+            # Administrative UP and an assigned address do not imply a usable link.
+            # Virtual interfaces often report UNKNOWN even when they work.
+            operstate = device.get("operstate")
+            link_state = {"UP": "up", "DOWN": "down", "LOWERLAYERDOWN": "down",
+                          "NOTPRESENT": "down", "DORMANT": "pending", "TESTING": "pending"}.get(
+                              operstate, "unknown") if isinstance(operstate, str) else "unknown"
+            rows.append({"name": name, "linkState": link_state, "addresses": [
+                {"family": family, "address": address, "prefix": prefix}
+                for family, address, prefix in sorted(addresses)]})
+        return {"interfaces": sorted(rows, key=lambda row: row["name"])}
+    except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as error:
+        raise BridgeError("network-unconfirmed", "네트워크 정보를 확인하지 못했습니다. 다시 확인하세요.") from error
 
 
 def wifi(*, for_write=False):
@@ -390,6 +586,14 @@ def wifi_list():
     return rows
 
 
+def wifi_snapshot():
+    """Refresh independent read-only Wi-Fi views after a completed action."""
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        current = pool.submit(wifi)
+        profiles = pool.submit(wifi_list)
+        return current.result(), profiles.result()
+
+
 def connect_wifi(name):
     if not valid_wifi_name(name):
         raise BridgeError("wifi-invalid-name", "저장된 Wi-Fi 이름을 확인하세요.")
@@ -399,8 +603,7 @@ def connect_wifi(name):
         output(["nmcli", "connection", "up", "id", name], timeout=20)
     except (OSError, subprocess.SubprocessError) as error:
         raise BridgeError("wifi-connect-failed", "Wi-Fi에 연결하지 못했습니다. 인터넷 설정에서 네트워크를 확인하세요.") from error
-    current = wifi()
-    profiles = wifi_list()
+    current, profiles = wifi_snapshot()
     # With multiple adapters the first connected profile in wifi() can be
     # different from the newly activated one.
     if not current or not current["enabled"] or (current["name"] != name
@@ -453,7 +656,8 @@ def disconnect_wifi(identifier):
         raise BridgeError("wifi-disconnect-unconfirmed", "Wi-Fi 연결 해제를 확인하지 못했습니다. 연결 상태를 확인하세요.") from error
     if any(token.startswith(uuid + "@") for token in active_wifi_ids()):
         raise BridgeError("wifi-disconnect-unconfirmed", "Wi-Fi 연결 해제를 확인하지 못했습니다. 연결 상태를 확인하세요.")
-    return {"wifi": wifi(), "wifiList": wifi_list()}
+    current, profiles = wifi_snapshot()
+    return {"wifi": current, "wifiList": profiles}
 
 
 def bluetooth():
@@ -477,8 +681,13 @@ def bt_devices():
     if not shutil.which("bluetoothctl"):
         return []
     try:
-        paired = bluetooth_addresses("Paired")
-        connected = bluetooth_addresses("Connected")
+        # Both are independent, read-only BlueZ observations, as in wifi_list.
+        # Keep the existing per-command timeout and reject incomplete results.
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            paired_read = pool.submit(bluetooth_addresses, "Paired")
+            connected_read = pool.submit(bluetooth_addresses, "Connected")
+            paired = paired_read.result()
+            connected = connected_read.result()
     except (OSError, subprocess.SubprocessError) as error:
         raise BridgeError("bt-list-failed", "페어링된 블루투스 기기를 읽지 못했습니다.") from error
     return [{"address": address, "name": paired[address], "connected": address in connected}
@@ -774,6 +983,8 @@ def external_storage_rows(objects, username):
         identity = storage_identity(path, block, drive_path, drive)
         if identity is not None:
             row["storageIdentity"] = identity
+            if url:
+                row["openToken"] = storage_digest([identity, "open", url])
             # Never unmount a multi-mount filesystem or another user's path.
             if len(points) == 1 and url:
                 row["unmountToken"] = storage_digest([identity, url])
@@ -834,13 +1045,13 @@ def open_trash():
 FILE_MANAGER_UNAVAILABLE = ("file-manager-unavailable", "파일 관리자를 열 수 없습니다. 기본 파일 관리자를 확인하세요.")
 
 
-def open_external_storage(device):
-    """Re-read UDisks and open one still-mounted automount folder in the file manager."""
-    if not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", device):
-        raise BridgeError("storage-device", "지원하지 않는 장치 이름입니다.")
+def open_external_storage(device, token):
+    """Open only the filesystem and automount folder observed by the caller."""
+    if not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", device) or not re.fullmatch(r"[a-f0-9]{64}", token):
+        raise BridgeError("storage-device", "지원하지 않는 장치 정보입니다.")
     row = next((row for row in external_storage()["rows"] if row["device"] == device), None)
     folder = None
-    if row and row["url"].startswith("file:///"):
+    if row and row.get("openToken") == token and row["url"].startswith("file:///"):
         folder = Path(os.fsdecode(urllib.parse.unquote_to_bytes(row["url"][len("file://"):])))
     # The mount may have gone between the listing and this request.
     if folder is None or not os.path.ismount(folder):
@@ -1097,40 +1308,81 @@ def home_storage_breakdown(home=None, *, max_entries=20000, seconds=3):
             return 0
         return size
 
-    def directory(fd, name, expected, depth, seen_files):
-        nonlocal partial
-        if depth > 24:
-            partial = True
-            return 0
-        child = None
+    def directory(name, expected, group, cache_depth):
+        # Reuse only a bounded, pinned prefix. Every queued chain still has
+        # its ancestor identities checked from the pinned home before use.
+        nonlocal scanned, partial
+        pending = [((name, expected.st_dev, expected.st_ino),)]
+        cached = []
         try:
-            child = os.open(name, flags, dir_fd=fd)
-            actual = os.fstat(child)
-            identity = (actual.st_dev, actual.st_ino)
-            if identity != (expected.st_dev, expected.st_ino) or identity in seen_dirs:
-                partial = True
-                return 0
-            seen_dirs.add(identity)
-            size = 0
-            for nested, info in entries(child):
-                if info.st_dev != device:
-                    continue
-                if stat.S_ISREG(info.st_mode):
-                    size += allocated(info, seen_files)
-                elif stat.S_ISDIR(info.st_mode):
-                    size += directory(child, nested, info, depth + 1, seen_files)
-                if stopped:
-                    break
-            if size > 2**53 - 1:
-                partial = True
-                return 0
-            return size
-        except OSError:
-            partial = True
-            return 0
+            while pending:
+                if time.monotonic() >= deadline:
+                    partial = True
+                    return
+                chain = pending.pop()
+                common = 0
+                while (common < min(len(cached), len(chain))
+                       and cached[common][0] == chain[common]):
+                    common += 1
+                while len(cached) > common:
+                    os.close(cached.pop()[1])
+                owned = None
+                children = []
+                try:
+                    fd = root
+                    for index, component in enumerate(chain):
+                        part, dev, ino = component
+                        if index < common:
+                            actual = os.stat(part, dir_fd=fd, follow_symlinks=False)
+                            fd = cached[index][1]
+                        else:
+                            child = os.open(part, flags, dir_fd=fd)
+                            if owned is not None:
+                                os.close(owned)
+                            owned = child
+                            actual = os.fstat(child)
+                            fd = child
+                        if (not stat.S_ISDIR(actual.st_mode)
+                                or (actual.st_dev, actual.st_ino) != (dev, ino)):
+                            raise ValueError("Changed directory")
+                        if index >= common and index < cache_depth:
+                            cached.append((component, fd))
+                            owned = None
+                    identity = (actual.st_dev, actual.st_ino)
+                    if identity in seen_dirs:
+                        partial = True
+                        continue
+                    seen_dirs.add(identity)
+                    with os.scandir(fd) as stream:
+                        for entry in stream:
+                            # Lookahead does not inspect metadata or spend budget.
+                            yield True
+                            scanned += 1
+                            try:
+                                info = entry.stat(follow_symlinks=False)
+                            except OSError:
+                                partial = True
+                                continue
+                            if info.st_dev != device:
+                                continue
+                            if stat.S_ISREG(info.st_mode):
+                                group["bytes"] += allocated(info, group["seen"])
+                            elif stat.S_ISDIR(info.st_mode):
+                                if len(chain) >= 24:
+                                    partial = True
+                                    continue
+                                children.append(chain + ((entry.name, info.st_dev, info.st_ino),))
+                except (OSError, ValueError):
+                    partial = True
+                finally:
+                    if owned is not None:
+                        os.close(owned)
+                # Retain children observed before an iteration error.
+                # Depth-first within each group preserves prefix locality.
+                pending.extend(reversed(children))
         finally:
-            if child is not None:
-                os.close(child)
+            while cached:
+                os.close(cached.pop()[1])
 
     try:
         resolved = home.resolve(strict=True)
@@ -1156,14 +1408,57 @@ def home_storage_breakdown(home=None, *, max_entries=20000, seconds=3):
                         partial = True
                         continue
                     groups.append((name, info))
-            for name, info in groups:
-                if stopped or scanned >= max_entries or time.monotonic() >= deadline:
+            # At most 64 persistent scan descriptors across the batch.
+            # Reserve two per cursor for the current directory and iterator;
+            # spare slots can hold verified ancestor prefixes.
+            import resource
+            soft, _ = resource.getrlimit(resource.RLIMIT_NOFILE)
+            fd_budget = 64
+            if soft != resource.RLIM_INFINITY:
+                try:
+                    used = len(os.listdir('/proc/self/fd'))
+                    fd_budget = max(2, min(fd_budget, soft - used - 2))
+                except OSError:
+                    fd_budget = 2
+            batch_size = min(32, fd_budget // 2)
+            # Reserve a proportional share for each remaining batch.
+            for offset in range(0, len(groups), batch_size):
+                # With no entry budget left, lookahead may still prove the
+                # remaining groups empty. Once incompleteness is known, stop.
+                if (stopped or time.monotonic() >= deadline
+                        or (scanned >= max_entries and partial)):
                     partial = True
                     break
-                size = directory(root, name, info, 1, set())
-                if size > 0:
-                    rows.append({"kind": "folder", "name": name, "bytes": size,
-                                 "openToken": storage_group_token(resolved, root_info, "folder", name, info)})
+                batch = groups[offset:offset + batch_size]
+                cache_depth = min(24, fd_budget // len(batch) - 2)
+                remaining = len(groups) - offset
+                budget_end = scanned + ((max_entries - scanned) * len(batch) + remaining - 1) // remaining
+                states = []
+                with ExitStack() as stack:
+                    active = deque()
+                    for name, info in batch:
+                        if time.monotonic() >= deadline:
+                            partial = True
+                            break
+                        group = {"bytes": 0, "seen": set()}
+                        states.append((name, info, group))
+                        cursor = directory(name, info, group, cache_depth)
+                        stack.callback(cursor.close)
+                        if next(cursor, False):
+                            active.append(cursor)
+                    while active and scanned < budget_end and time.monotonic() < deadline:
+                        cursor = active.popleft()
+                        if next(cursor, False):
+                            active.append(cursor)
+                    if active:
+                        partial = True
+                for name, info, group in states:
+                    size = group["bytes"]
+                    if 0 < size <= 2**53 - 1:
+                        rows.append({"kind": "folder", "name": name, "bytes": size,
+                                     "openToken": storage_group_token(resolved, root_info, "folder", name, info)})
+                    elif size > 2**53 - 1:
+                        partial = True
             if 0 < direct <= 2**53 - 1:
                 rows.append({"kind": "files", "name": "", "bytes": direct,
                              "openToken": storage_group_token(resolved, root_info, "files", "", root_info)})
@@ -1909,6 +2204,8 @@ def startup_catalog(api, *, selected=None):
     # the same visibility/executable rules as the settings catalog.
     wanted = None if selected is None else set(selected)
     apps = {}
+    if wanted == set():
+        return apps
     for app in api.AppInfo.get_all():
         key = app.get_id()
         if not startup_valid_id(key) or (wanted is not None and key not in wanted):
@@ -1917,6 +2214,10 @@ def startup_catalog(api, *, selected=None):
             desktop = api.DesktopAppInfo.new(key)
             if desktop is not None and desktop.should_show() and desktop.get_executable():
                 apps[key] = desktop
+                # Keep searching for missing/ineligible IDs, but once every
+                # selected app has passed validation no other row can matter.
+                if wanted is not None and len(apps) == len(wanted):
+                    break
     return apps
 
 
@@ -1928,10 +2229,14 @@ def startup_label(app, key):
 
 
 def startup_snapshot(ids, apps):
-    candidates = sorted(apps, key=lambda key: (startup_label(apps[key], key).casefold(), key))
-    return {"selected": [{"id": key, "label": startup_label(apps.get(key), key), "available": key in apps} for key in ids],
-            "apps": [{"id": key, "label": startup_label(apps[key], key)} for key in candidates if key not in ids][:300],
-            "truncated": len(candidates) - sum(key in apps for key in ids) > 300}
+    # A snapshot uses one sanitized label per app for both sorting and display.
+    labels = {key: startup_label(app, key) for key, app in apps.items()}
+    selected = set(ids)
+    candidates = sorted((key for key in apps if key not in selected),
+                        key=lambda key: (labels[key].casefold(), key))
+    return {"selected": [{"id": key, "label": labels.get(key, key), "available": key in apps} for key in ids],
+            "apps": [{"id": key, "label": labels[key]} for key in candidates[:300]],
+            "truncated": len(candidates) > 300}
 
 
 def startup_save(config, ids):
@@ -2090,13 +2395,25 @@ def settings_modules():
 def capabilities():
     if os.environ.get("MARSHMALLOW_STANDALONE") == "1":
         kwin = os.environ.get("MARSHMALLOW_COMPOSITOR") == "kwin"
-        pairing = pairing_available() if kwin else False
-        managed = managed_session_request("probe")
-        # Share only this read-only observation. Execution paths resolve and
-        # validate the current session again when the user confirms an action.
-        context = local_session()
-        locker = standalone_locker(session_probe=lambda: context)
-        allowed = capability_power_actions(context, include_suspend=managed)
+        # Independent read-only probes can overlap. Keep the portal's Gio
+        # connection on the caller thread, and retain the session dependency
+        # chain (one context, managed permission before suspend checks).
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            managed_read = pool.submit(managed_session_request, "probe")
+
+            def read_session():
+                context = local_session()
+                managed = managed_read.result()
+                locker = standalone_locker(session_probe=lambda: context)
+                allowed = capability_power_actions(context, include_suspend=managed)
+                return managed, locker, allowed
+
+            session_read = pool.submit(read_session)
+            pairing_read = pool.submit(pairing_available) if kwin else None
+            capture = capture_available()
+            managed, locker, allowed = session_read.result()
+            pairing = pairing_read.result() if pairing_read is not None else False
+        # Actual actions still resolve and validate the session at confirmation.
         session = (["lock"] if locker else []) + (["logout"] if managed else [])
         # The Marshmallow lock (LockRouter.qml) needs the same managed-session
         # suspend permission, without swaylock.
@@ -2106,7 +2423,7 @@ def capabilities():
             session.append("suspend")
         session.extend(action for action in allowed if action != "suspend")
         return {"shortcuts": [], "homeAction": "", "session": session, "nativeSuspend": native_suspend,
-                "capture": capture_available(),
+                "capture": capture,
                 "modules": [], "pairing": pairing is True, "notifications": False,
                 "windowState": False, "pending": ["pairing"] if pairing is None else []}
     # At login this can run before kglobalaccel or KWin's scripting answer on the bus.
@@ -2213,6 +2530,12 @@ def main(args):
         return startup_request(args[1], args[2], args[3])
     if args == ["startup-apps-run"]:
         return startup_run()
+    if args == ["network-addresses"]:
+        return network_addresses()
+    if args == ["network-routing"]:
+        return network_routing()
+    if args == ["network-connectivity-check"]:
+        return network_connectivity_check()
     if args == ["storage"]:
         return home_storage()
     if args == ["storage-breakdown"]:
@@ -2227,8 +2550,8 @@ def main(args):
         return external_storage()
     if args == ["open-trash"]:
         return open_trash()
-    if len(args) == 2 and args[0] == "open-external-storage":
-        return open_external_storage(args[1])
+    if len(args) == 3 and args[0] == "open-external-storage":
+        return open_external_storage(args[1], args[2])
     if len(args) == 3 and args[0] == "mount-external-storage":
         return mount_external_storage(args[1], args[2])
     if len(args) == 3 and args[0] == "unmount-external-storage":
@@ -2262,11 +2585,11 @@ def main(args):
             value = None
             if error.code == "wifi-open-autoconnect":
                 # The join may have changed the network: report it with the warning.
-                current = wifi()
-                value = {"wifiList": wifi_list(), **({"wifi": current} if current is not None else {})}
+                current, profiles = wifi_snapshot()
+                value = {"wifiList": profiles, **({"wifi": current} if current is not None else {})}
             raise BridgeError(error.code, error.message, value=value) from error
-        current = wifi()
-        result = {"wifiList": wifi_list()}
+        current, profiles = wifi_snapshot()
+        result = {"wifiList": profiles}
         if current is not None:
             result["wifi"] = current
         return result

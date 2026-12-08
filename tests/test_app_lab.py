@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: MIT
 """Exercise real catalog, icon state and launch plans in an isolated XDG tree."""
 from pathlib import Path
-from unittest.mock import patch
+from contextlib import contextmanager
+from unittest.mock import patch, Mock
 import hashlib
 import json
 import os
@@ -21,6 +22,63 @@ from apps.lab.manager import Manager, normalize_profile
 from apps.lab.storage import LabError, Store, atomic_write, json_bytes, too_deep
 
 SVG = b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><circle cx="32" cy="32" r="24" fill="#b42b39"/></svg>'
+
+
+class RegularReadTests(unittest.TestCase):
+    def test_small_file_read_requests_actual_size(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'sample'
+            path.write_bytes(b'hello')
+            sizes = []
+            fdopen = os.fdopen
+            @contextmanager
+            def observe(fd, mode):
+                with fdopen(fd, mode) as source:
+                    wrapper = Mock(wraps=source)
+                    def read(size):
+                        sizes.append(size)
+                        return source.read(size)
+                    wrapper.read.side_effect = read
+                    yield wrapper
+            with patch('apps.lab.file_io.os.fdopen', side_effect=observe):
+                self.assertEqual(read_regular(path, 4 * 1024 * 1024), b'hello')
+            self.assertEqual(sizes, [6])
+
+    def test_underreported_size_keeps_original_limit_and_reads_all(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'sample'
+            for length in (0, 1, 63, 64, 65):
+                with self.subTest(length=length):
+                    data = b'x' * length
+                    path.write_bytes(data)
+                    real = path.stat()
+                    reported = os.stat_result((*real[:6], 0, *real[7:]))
+                    with patch('apps.lab.file_io.os.fstat', return_value=reported):
+                        if length > 64:
+                            with self.assertRaises(ValueError):
+                                read_regular(path, 64)
+                        else:
+                            self.assertEqual(read_regular(path, 64), data)
+
+    def test_regular_symlink_fifo_and_mutation_contract(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'sample'
+            path.write_bytes(b'abc')
+            link = path.with_name('link')
+            link.symlink_to(path)
+            with self.assertRaises(OSError):
+                read_regular(link, 8)
+            self.assertEqual(read_regular(link, 8, follow_symlinks=True), b'abc')
+            fifo = path.with_name('fifo')
+            os.mkfifo(fifo)
+            with self.assertRaises(ValueError):
+                read_regular(fifo, 8)
+            before = path.stat()
+            path.write_bytes(b'abcde')
+            after = path.stat()
+            with patch('apps.lab.file_io.os.fstat', side_effect=[before, after]):
+                with self.assertRaisesRegex(ValueError, 'changed while reading'):
+                    read_regular(path, 8)
 
 
 class AppLabTests(unittest.TestCase):
@@ -66,6 +124,28 @@ class AppLabTests(unittest.TestCase):
         self.assertEqual(result.stderr, "")
         self.assertEqual(len(result.stdout.splitlines()), 1)
         return result.returncode, json.loads(result.stdout)
+
+    def test_disposable_preview_skips_sync_but_apply_keeps_durable_writes(self):
+        kinds = []
+        original_sync = os.fsync
+        def record(fd):
+            kinds.append('dir' if stat.S_ISDIR(os.fstat(fd).st_mode) else 'file')
+            original_sync(fd)
+        with patch("apps.lab.storage.os.fsync", side_effect=record) as sync:
+            preview = self.preview()
+            available = [item for item in preview["previews"] if item["available"]]
+            self.assertEqual(len(available), 3)
+            sync.assert_not_called()
+            token = available[0]["token"]
+            folder = self.manager.store.cache / "previews"
+            self.assertTrue((folder / (token + ".svg")).is_file())
+            self.assertTrue((folder / (token + ".json")).is_file())
+            result = self.request("apply-icon", token=token)
+            self.assertTrue(result["ok"])
+            self.assertEqual(kinds.count('file'), 2)
+            self.assertGreaterEqual(kinds.count('dir'), 2)
+        self.assertTrue(self.manager.store.icon_path(token).is_file())
+        self.assertEqual(self.manager.store.read()["icons"]["paint"]["token"], token)
 
     def test_catalog_priority_localization_visibility_and_tombstones(self):
         self.write_entry("hidden", "Name=Hidden\nExec=lab-fixture", system=True)
@@ -458,6 +538,73 @@ class AppLabTests(unittest.TestCase):
         code, result = self.cli({"op": "overrides"})
         self.assertEqual((code, result["code"]), (1, "state-invalid"))
         self.assertEqual(self.manager.store.path.read_bytes(), raw)
+
+
+class DurableStorageTests(unittest.TestCase):
+    def test_replace_is_synced_before_success(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'state.json'
+            events = []
+            sync, replace = os.fsync, os.replace
+            def record_sync(fd):
+                events.append('dir' if stat.S_ISDIR(os.fstat(fd).st_mode) else 'file')
+                sync(fd)
+            def record_replace(*args):
+                events.append('replace')
+                replace(*args)
+            with patch('apps.lab.storage.os.fsync', side_effect=record_sync), \
+                    patch('apps.lab.storage.os.replace', side_effect=record_replace):
+                atomic_write(path, b'new')
+                self.assertEqual(events, ['file', 'replace', 'dir'])
+                events.clear()
+                atomic_write(path, b'preview', durable=False)
+                self.assertEqual(events, ['replace'])
+            self.assertEqual(path.read_bytes(), b'preview')
+
+    def test_new_directory_entries_are_synced(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            store = Store({'HOME': folder, 'XDG_DATA_HOME': str(root / 'data')})
+            seen = []
+            sync = os.fsync
+            def record(fd):
+                if stat.S_ISDIR(os.fstat(fd).st_mode):
+                    seen.append(Path(os.readlink(f'/proc/self/fd/{fd}')))
+                sync(fd)
+            with patch('apps.lab.storage.os.fsync', side_effect=record):
+                with store.locked():
+                    atomic_write(store.root / 'icons' / 'sample.svg', b'icon')
+                    store.write({'version': 1, 'icons': {}, 'profiles': {}})
+            for path in (root, root / 'data', store.root.parent, store.root, store.root / 'icons'):
+                self.assertIn(path, seen)
+            self.assertEqual(seen[-1], store.root)
+
+    def test_directory_sync_failure_is_not_reported_as_success(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'state.json'
+            atomic_write(path, b'old')
+            sync = os.fsync
+            def fail(fd):
+                if stat.S_ISDIR(os.fstat(fd).st_mode):
+                    raise OSError('directory sync failed')
+                sync(fd)
+            with patch('apps.lab.storage.os.fsync', side_effect=fail):
+                with self.assertRaisesRegex(OSError, 'directory sync failed'):
+                    atomic_write(path, b'new')
+            # Publication may already have happened; never roll back blindly.
+            self.assertEqual(path.read_bytes(), b'new')
+            self.assertEqual(list(path.parent.glob('.pending-*')), [])
+
+    def test_ambiguous_state_is_rejected_without_modification(self):
+        with tempfile.TemporaryDirectory() as folder:
+            store = Store({'HOME': folder, 'XDG_DATA_HOME': folder})
+            for raw in (b'{"version":2,"version":1,"icons":{},"profiles":{}}',
+                        b'{"version":1,"icons":{"a":{"token":"old","token":"new"}},"profiles":{}}',
+                        b'{"version":1,"icons":{},"profiles":{"a":{},"a":{}}}'):
+                atomic_write(store.path, raw)
+                with self.assertRaisesRegex(LabError, '저장된 실험실 설정'):
+                    store.read()
+                self.assertEqual(store.path.read_bytes(), raw)
 
 
 if __name__ == "__main__":

@@ -4,6 +4,8 @@ import QtQuick.Layouts
 import QtQuick.Window
 import Marshmallow.Kit 1.0
 import "Marshmallow/Kit/MallowKeys.js" as Activation
+import "MemoryFormat.js" as MemoryFormat
+import "ProcessUsage.js" as Usage
 
 MallowWindow {
     id: root
@@ -16,6 +18,7 @@ MallowWindow {
     readonly property string selectedName: selectedProcess.name || ""
     readonly property bool selectedStopAllowed: selectedProcess.stopAllowed === true
     readonly property bool selectedGpuAllowed: selectedProcess.gpuDetailAllowed === true
+    readonly property var totalMemoryBytes: (host.resources.memory || {}).totalBytes
     property bool liveRefresh: false
     readonly property bool liveRunning: liveTimer.running
     Component.onCompleted: host.refreshProcesses()
@@ -51,7 +54,9 @@ MallowWindow {
         parent: Overlay.overlay
         theme: root.theme
         host: root.host
-        width: Math.min(560, parent.width - 24)
+        liveRefresh: root.liveRefresh
+        onLiveRequested: enabled => root.liveRefresh = enabled
+        width: Math.min(960, parent.width - 24)
         height: Math.min(620, parent.height - 24)
     }
 
@@ -71,6 +76,25 @@ MallowWindow {
         }
         onRejected: root.host.cancelStop()
         onClosed: root.host.cancelStop()
+    }
+
+    // Window shortcuts must not bypass modal focus, pending termination or IME.
+    readonly property bool navigationShortcutsAllowed: !resourceDialog.visible && !stopDialog.visible
+        && !root.host.stopPending && !search.inputMethodComposing
+    Shortcut {
+        sequence: "Ctrl+F"
+        autoRepeat: false
+        enabled: root.navigationShortcutsAllowed
+        onActivated: {
+            search.forceActiveFocus(Qt.ShortcutFocusReason)
+            search.selectAll()
+        }
+    }
+    Shortcut {
+        sequence: "F5"
+        autoRepeat: false
+        enabled: root.navigationShortcutsAllowed && !root.host.busy
+        onActivated: root.host.refreshProcesses()
     }
 
     function cpuText(value) {
@@ -116,7 +140,7 @@ MallowWindow {
             objectName: "openResources"
             theme: root.theme
             Layout.fillWidth: true
-            text: qsTr("시스템 성능 · CPU / RAM / GPU")
+            text: qsTr("시스템 성능 · CPU / RAM / I/O / GPU")
             enabled: !root.host.stopPending
             onClicked: resourceDialog.open()
         }
@@ -126,12 +150,19 @@ MallowWindow {
             theme: root.theme
             Layout.fillWidth: true
             maximumLength: 128
-            placeholderText: qsTr("이름 또는 PID (pid:42)")
+            placeholderText: qsTr("이름, PID, 상태 (상태:정지)")
             Accessible.name: qsTr("프로세스 검색")
-            Accessible.description: qsTr("여러 단어를 입력하거나 pid:42처럼 정확한 PID를 검색하세요.")
+            Accessible.description: qsTr("이름, pid:42 또는 상태:정지처럼 검색하세요. 상태는 실행중, 대기, 입출력대기, 종료대기, 정지, 유휴, 기타를 지원합니다. 여러 조건은 공백으로 구분하세요.")
             onTextChanged: if (!inputMethodComposing) root.host.searchProcesses(text)
             onInputMethodComposingChanged: if (!inputMethodComposing) root.host.searchProcesses(text)
-            Keys.onEscapePressed: clear()
+            Keys.onEscapePressed: event => {
+                if (inputMethodComposing || !text.length) {
+                    event.accepted = false
+                    return
+                }
+                clear()
+                event.accepted = true
+            }
             Keys.onDownPressed: event => {
                 // Do not take the Korean IME candidate navigation away from the field.
                 if (inputMethodComposing || processes.count === 0
@@ -187,25 +218,34 @@ MallowWindow {
                 onClicked: root.host.expandAllBranches()
             }
         }
-        MallowButton {
-            objectName: "liveRefresh"
-            theme: root.theme
+        GridLayout {
+            objectName: "processRefreshGrid"
             Layout.fillWidth: true
-            text: root.liveRefresh ? qsTr("자동 갱신 끄기") : qsTr("자동 갱신 켜기")
-            Accessible.description: qsTr("창이 활성 상태일 때만 2초마다 조회합니다.")
-            onClicked: {
-                root.liveRefresh = !root.liveRefresh
-                if (root.liveRefresh && root.host.failed)
-                    root.host.refreshProcesses()
+            columnSpacing: 8
+            rowSpacing: 8
+            columns: width >= liveButton.implicitWidth + refreshButton.implicitWidth + columnSpacing ? 2 : 1
+            MallowButton {
+                id: liveButton
+                objectName: "liveRefresh"
+                theme: root.theme
+                Layout.fillWidth: true
+                text: root.liveRefresh ? qsTr("자동 갱신 끄기") : qsTr("자동 갱신 켜기")
+                Accessible.description: qsTr("창이 활성 상태일 때만 2초마다 조회합니다.")
+                onClicked: {
+                    root.liveRefresh = !root.liveRefresh
+                    if (root.liveRefresh && root.host.failed)
+                        root.host.refreshProcesses()
+                }
             }
-        }
-        MallowButton {
-            objectName: "refreshProcesses"
-            theme: root.theme
-            Layout.fillWidth: true
-            text: root.host.busy ? qsTr("조회 중…") : qsTr("새로 고침")
-            enabled: !root.host.busy && !root.host.stopPending
-            onClicked: root.host.refreshProcesses()
+            MallowButton {
+                id: refreshButton
+                objectName: "refreshProcesses"
+                theme: root.theme
+                Layout.fillWidth: true
+                text: root.host.busy ? qsTr("조회 중…") : qsTr("새로 고침")
+                enabled: !root.host.busy && !root.host.stopPending
+                onClicked: root.host.refreshProcesses()
+            }
         }
         MallowLabel {
             objectName: "processStatus"
@@ -241,6 +281,15 @@ MallowWindow {
                     root.host.selectProcess(currentItem.modelData.pid, currentItem.modelData.selectionToken)
             }
             Keys.onPressed: event => selectCurrent(event)
+            Keys.onEscapePressed: event => {
+                if (!root.navigationShortcutsAllowed
+                        || (event.modifiers & ~Qt.KeypadModifier) !== Qt.NoModifier) {
+                    event.accepted = false
+                    return
+                }
+                search.forceActiveFocus(Qt.TabFocusReason)
+                event.accepted = true
+            }
             ScrollBar.vertical: ScrollBar {}
             delegate: ItemDelegate {
                 id: item
@@ -248,6 +297,9 @@ MallowWindow {
                 required property int index
                 objectName: "processRow" + modelData.pid
                 width: ListView.view.width
+                readonly property string memoryText: MemoryFormat.memoryBytes(modelData.rssBytes) || qsTr("미확인")
+                readonly property real cpuFraction: Usage.cpuFraction(modelData.cpuPercent)
+                readonly property real memoryFraction: Usage.memoryFraction(modelData.rssBytes, root.totalMemoryBytes)
                 readonly property bool contextOnly: root.host.treeMode && modelData.contextOnly === true
                 readonly property int depth: root.host.treeMode ? (modelData.treeDepth || 0) : 0
                 implicitHeight: Math.max(64, details.implicitHeight + 16)
@@ -256,7 +308,7 @@ MallowWindow {
                 highlighted: root.selectedPid === modelData.pid && root.selectedToken === modelData.selectionToken
                 Keys.onPressed: event => processes.selectCurrent(event)
                 Accessible.name: modelData.name + ", PID " + modelData.pid + ", " + root.stateName(modelData.state)
-                    + ", " + (modelData.rssBytes / 1048576).toFixed(1) + " MiB, CPU " + root.cpuText(modelData.cpuPercent)
+                    + ", " + item.memoryText + ", CPU " + root.cpuText(modelData.cpuPercent)
                     + (root.host.treeMode ? ", " + qsTr("깊이 %1, 자식 %2").arg(depth).arg(modelData.treeChildren || 0) : "")
                     + (contextOnly ? ", " + qsTr("검색 맥락만 표시, 종료 불가") : "")
                 background: MallowCard {
@@ -294,8 +346,37 @@ MallowWindow {
                         theme: root.theme
                         Layout.fillWidth: true
                         text: "PID " + item.modelData.pid + " · " + root.stateName(item.modelData.state)
-                            + " · " + (item.modelData.rssBytes / 1048576).toFixed(1) + " MiB"
+                            + " · " + item.memoryText
                             + " · CPU " + root.cpuText(item.modelData.cpuPercent)
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 8
+                        // The text above is authoritative. These paint-only tracks
+                        // use a fixed scale, no animations or extra sampling.
+                        Repeater {
+                            model: [item.memoryFraction, item.cpuFraction]
+                            delegate: Rectangle {
+                                required property real modelData
+                                required property int index
+                                objectName: (index === 0 ? "processMemoryTrack" : "processCpuTrack") + item.modelData.pid
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: 5
+                                radius: height / 2
+                                color: modelData >= 0 ? root.theme.view : "transparent"
+                                border.width: modelData >= 0 ? 1 : 0
+                                border.color: root.theme.muted
+                                Accessible.ignored: true
+                                Rectangle {
+                                    x: 1; y: 1
+                                    width: Math.max(0, parent.width - 2) * Math.max(0, parent.modelData)
+                                    height: parent.height - 2
+                                    radius: height / 2
+                                    color: root.theme.accent
+                                    visible: width > 0
+                                }
+                            }
+                        }
                     }
                     MallowLabel {
                         theme: root.theme
@@ -318,31 +399,40 @@ MallowWindow {
                 }
             }
         }
-        MallowButton {
-            objectName: "selectedGpuDetail"
-            theme: root.theme
+        GridLayout {
+            objectName: "processGpuActionsGrid"
             Layout.fillWidth: true
-            text: qsTr("선택한 프로세스 GPU 상세…")
-            enabled: root.selectedGpuAllowed && !root.host.busy && !root.host.stopPending
-            onClicked: {
-                if (root.host.refreshProcessGpu(root.selectedPid, root.selectedToken)) {
-                    root.liveRefresh = false
-                    resourceDialog.open()
+            columnSpacing: 8
+            rowSpacing: 8
+            columns: nvidiaButton.visible && width >= gpuButton.implicitWidth + nvidiaButton.implicitWidth + columnSpacing ? 2 : 1
+            MallowButton {
+                id: gpuButton
+                objectName: "selectedGpuDetail"
+                theme: root.theme
+                Layout.fillWidth: true
+                text: qsTr("선택한 프로세스 GPU 상세…")
+                enabled: root.selectedGpuAllowed && !root.host.busy && !root.host.stopPending
+                onClicked: {
+                    if (root.host.refreshProcessGpu(root.selectedPid, root.selectedToken)) {
+                        root.liveRefresh = false
+                        resourceDialog.open()
+                    }
                 }
             }
-        }
-        MallowButton {
-            objectName: "selectedNvidiaDetail"
-            theme: root.theme
-            Layout.fillWidth: true
-            visible: ((root.host.resources.gpu || {}).devices || []).some(row => row.vendor === "0x10de")
-            text: qsTr("선택한 프로세스 NVIDIA 상세…")
-            Accessible.description: qsTr("절전 중인 GPU가 깨어날 수 있습니다.")
-            enabled: root.selectedGpuAllowed && !root.host.busy && !root.host.stopPending
-            onClicked: {
-                if (root.host.refreshProcessNvidia(root.selectedPid, root.selectedToken)) {
-                    root.liveRefresh = false
-                    resourceDialog.open()
+            MallowButton {
+                id: nvidiaButton
+                objectName: "selectedNvidiaDetail"
+                theme: root.theme
+                Layout.fillWidth: true
+                visible: ((root.host.resources.gpu || {}).devices || []).some(row => row.vendor === "0x10de")
+                text: qsTr("선택한 프로세스 NVIDIA 상세…")
+                Accessible.description: qsTr("절전 중인 GPU가 깨어날 수 있습니다.")
+                enabled: root.selectedGpuAllowed && !root.host.busy && !root.host.stopPending
+                onClicked: {
+                    if (root.host.refreshProcessNvidia(root.selectedPid, root.selectedToken)) {
+                        root.liveRefresh = false
+                        resourceDialog.open()
+                    }
                 }
             }
         }
@@ -364,7 +454,7 @@ MallowWindow {
         MallowLabel {
             theme: root.theme
             Layout.fillWidth: true
-            text: qsTr("CPU: 논리 코어 1개 = 100%. 공유 메모리는 중복 계산될 수 있습니다.")
+            text: qsTr("막대: RAM 대비 RSS(왼쪽) · CPU 1코어=100%(오른쪽, 초과 시 가득 표시). 미확인은 막대 없음. 공유 메모리는 중복 계산될 수 있습니다.")
         }
     }
 }
