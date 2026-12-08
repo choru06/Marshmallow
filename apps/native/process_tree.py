@@ -1,5 +1,5 @@
 """Build a bounded, read-only tree from the observed same-user snapshot."""
-from collections import Counter, defaultdict
+from collections import defaultdict
 
 from .processes import MAX_ROWS, filter_processes, select_processes
 
@@ -7,20 +7,32 @@ from .processes import MAX_ROWS, filter_processes, select_processes
 def tree_rows(rows, identities, query, order, limit=MAX_ROWS, *, collapsed=()):
     if not 1 <= limit <= MAX_ROWS:
         raise ValueError('invalid tree limit')
-    counts = Counter(r['pid'] for r in rows)
-    unique = [r for r in rows if counts[r['pid']] == 1]
+    # Index the snapshot once; an ambiguous PID must never become a parent
+    # or a selectable row, even when it appears three or more times.
+    by_pid = {}
+    duplicates = set()
+    for row in rows:
+        pid = row['pid']
+        if pid in by_pid:
+            del by_pid[pid]
+            duplicates.add(pid)
+        elif pid not in duplicates:
+            by_pid[pid] = row
+    unique = by_pid.values()
     searching = bool(query.strip())
-    if searching:
-        matches = {r['pid'] for r in filter_processes(unique, query)}
-        if not matches:
-            return []
-    by_pid = {r['pid']: r for r in unique}
-    # Rank matching rows first so a deep ancestor chain cannot crowd the
-    # actual search hit out of the bounded display. Spare space shows context.
-    ranked = select_processes(unique, '', order, len(unique))
-    matching = [r for r in ranked if r['pid'] in matches] if searching else ranked
-    if not searching:
-        matches = by_pid
+    matched = filter_processes(unique, query) if searching else unique
+    if searching and not matched:
+        return []
+    matches = {r['pid'] for r in matched} if searching else by_pid
+    # Rank hits before spending the display budget on ancestors. For sparse
+    # searches, even two sorts touch at most half the original rows: the hits
+    # and the bounded visible set. Broad searches retain the single full sort.
+    sparse = searching and len(matched) + limit <= len(unique) // 2
+    if sparse:
+        matching = select_processes(matched, '', order, limit)
+    else:
+        ranked = select_processes(unique, '', order, len(unique))
+        matching = [r for r in ranked if r['pid'] in matches] if searching else ranked
 
     # Only the selected hits and their ancestors can appear in a search.
     # Walk the complete ancestor chains (even beyond the display budget) so
@@ -38,9 +50,10 @@ def tree_rows(rows, identities, query, order, limit=MAX_ROWS, *, collapsed=()):
             index[current] = len(path)
             path.append(current)
             parent = by_pid[current].get('parentPid')
+            if parent not in by_pid or parent == current:
+                break
             child_id, parent_id = identities.get(current), identities.get(parent)
-            if not (parent in by_pid and parent != current and child_id and parent_id
-                    and child_id['uid'] == parent_id['uid']
+            if not (child_id and parent_id and child_id['uid'] == parent_id['uid']
                     and parent_id['startTicks'] <= child_id['startTicks']):
                 break
             parents[current] = parent
@@ -57,10 +70,12 @@ def tree_rows(rows, identities, query, order, limit=MAX_ROWS, *, collapsed=()):
                 shown.add(current)
                 current = parents.get(current)
     else:
-        shown = set(by_pid)
+        shown = by_pid
 
+    if sparse:
+        ranked = select_processes((by_pid[pid] for pid in shown), '', order, len(shown))
     children = defaultdict(list)
-    # Global ranking determines sibling order, never overrides ancestry.
+    # Ranking determines sibling order, never overrides ancestry.
     for row in ranked:
         pid = row['pid']
         if pid in shown:
@@ -72,11 +87,13 @@ def tree_rows(rows, identities, query, order, limit=MAX_ROWS, *, collapsed=()):
     stack = [(pid, 0) for pid in reversed(children[None])]
     while stack and len(output) < limit:
         pid, depth = stack.pop()
+        branch = children.get(pid, ())
+        is_collapsed = pid in collapsed
         output.append(dict(by_pid[pid], treeDepth=depth,
-                           treeChildren=len(children[pid]), contextOnly=pid not in matches,
-                           treeCollapsed=pid in collapsed and bool(children[pid])))
-        if pid not in collapsed:
-            stack.extend((child, depth+1) for child in reversed(children[pid]))
+                           treeChildren=len(branch), contextOnly=pid not in matches,
+                           treeCollapsed=is_collapsed and bool(branch)))
+        if branch and not is_collapsed:
+            stack.extend((child, depth+1) for child in reversed(branch))
     return output
 
 
@@ -90,4 +107,8 @@ def identity_key(identity):
 
 
 def current_collapses(saved, identities):
-    return {key for row in identities.values() if (key := identity_key(row)) in saved}
+    # No collapsed branches is the default, including in flat-list mode.
+    # Otherwise only the previously collapsed PIDs can survive this refresh.
+    if not saved:
+        return set()
+    return {key for key in saved if identity_key(identities.get(key[0])) == key}
