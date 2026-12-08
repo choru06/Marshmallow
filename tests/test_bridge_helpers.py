@@ -1034,6 +1034,8 @@ esac"""
             (nmcli("enabled:enabled", "'wifi:connected:Home'"),
              {"enabled": True, "name": "Home", "state": "connected", "connectivity": "full"}),
             (nmcli("enabled:enabled", "'wifi:connected:Cafe'", "portal"),
+             {"enabled": True, "name": "Cafe", "state": "connected", "connectivity": "portal"}),
+            (nmcli("enabled:enabled", "'wifi:connected:Cafe'", "limited"),
              {"enabled": True, "name": "Cafe", "state": "connected", "connectivity": "limited"}),
             (nmcli("enabled:enabled", "'wifi:connected:Cafe'", "none"),
              {"enabled": True, "name": "Cafe", "state": "connected", "connectivity": "none"}),

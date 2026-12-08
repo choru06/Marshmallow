@@ -208,7 +208,7 @@ fn wifi_state(hardware: bool, states: &[u32]) -> &'static str {
 }
 
 fn connectivity(value: Option<u32>) -> &'static str {
-    match value { Some(4) => "full", Some(2 | 3) => "limited", Some(1) => "none", _ => "unknown" }
+    match value { Some(4) => "full", Some(2) => "portal", Some(3) => "limited", Some(1) => "none", _ => "unknown" }
 }
 
 async fn network(conn: &Connection, owner: &str) -> zbus::Result<Value> {
@@ -1783,7 +1783,7 @@ mod tests {
     #[test]
     fn connectivity_and_capability_values_are_normalized_conservatively() {
         for (input, expected) in [(None,"unknown"),(Some(0),"unknown"),(Some(1),"none"),
-            (Some(2),"limited"),(Some(3),"limited"),(Some(4),"full"),(Some(5),"unknown"),(Some(u32::MAX),"unknown")] {
+            (Some(2),"portal"),(Some(3),"limited"),(Some(4),"full"),(Some(5),"unknown"),(Some(u32::MAX),"unknown")] {
             assert_eq!(connectivity(input), expected);
         }
         assert!(capability(Some("yes")));
