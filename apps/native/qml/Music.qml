@@ -29,7 +29,11 @@ MallowWindow {
     readonly property var albums: [...new Set(tracks.filter(t => !artist || t.artist === artist).map(t => t.album).filter(t => t))]
     readonly property var filtered: tracks.filter(t => (!artist || t.artist === artist) && (!album || t.album === album)
         && (t.title + " " + t.artist + " " + t.album).normalize("NFC").toLowerCase().includes(query.normalize("NFC").toLowerCase()))
-    readonly property var trackIndex: Object.fromEntries(tracks.map(t => [t.id, t]))
+    readonly property var trackIndex: {
+        const byId = ({})
+        for (const track of tracks) byId[track.id] = track
+        return byId
+    }
     readonly property var current: trackIndex[currentId] || ({})
     readonly property var visibleTracks: showQueue ? queue.map(id => trackIndex[id]).filter(t => t) : filtered
     readonly property int queueIndex: queue.indexOf(currentId)
@@ -113,8 +117,8 @@ MallowWindow {
         function onMusicChanged() {
             if (root.artist && !root.artists.includes(root.artist)) root.artist = ""
             if (root.album && !root.albums.includes(root.album)) root.album = ""
-            root.queue = root.queue.filter(id => root.tracks.some(t => t.id === id))
-            if (root.currentId && !root.tracks.some(t => t.id === root.currentId)) root.unload()
+            root.queue = root.queue.filter(id => !!root.trackIndex[id])
+            if (root.currentId && !root.trackIndex[root.currentId]) root.unload()
         }
     }
     MediaPlayer {
