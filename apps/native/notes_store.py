@@ -4,6 +4,7 @@ from pathlib import Path
 import re
 import sqlite3
 import stat
+import sys
 import time
 import unicodedata
 import uuid
@@ -11,6 +12,8 @@ import uuid
 MAX_NOTES = 2000
 MAX_TITLE = 120
 MAX_BODY = 65536
+SEARCH_CACHE_BYTES = 16 * 1024 * 1024
+SEARCH_BODY_BATCH = 16
 NOTE_ID = re.compile(r"[0-9a-f]{32}\Z")
 MAX_REVISION = 2**53 - 1
 SCHEMA = """CREATE TABLE notes (
@@ -91,6 +94,10 @@ def normalize_tags(value):
 
 class NotesStore:
     def __init__(self, path):
+        self._search_cache = {}
+        self._search_cache_bytes = 0
+        self._search_cache_version = None
+        self._last_search = None
         self.path = private_path(path)
         self.db = sqlite3.connect(self.path, timeout=0.2, isolation_level=None)
         self.db.row_factory = sqlite3.Row
@@ -102,6 +109,23 @@ class NotesStore:
             raise
 
     def _initialize(self):
+        # Opening an up-to-date database only needs a consistent read snapshot.
+        # Do not contend with a saving window or invalidate its search cache.
+        self.db.execute("BEGIN")
+        try:
+            version = self.db.execute("PRAGMA user_version").fetchone()[0]
+            if version == 3:
+                self._verify_current_schema()
+            elif version not in (0, 1, 2):
+                raise NotesError("unsupported-schema")
+            self.db.execute("COMMIT")
+        except BaseException:
+            self.db.execute("ROLLBACK")
+            raise
+        if version == 3:
+            return
+        # Never upgrade a held read lock. Another window may migrate between
+        # the two transactions, so re-read the version under the writer lock.
         self.db.execute("BEGIN IMMEDIATE")
         try:
             version = self.db.execute("PRAGMA user_version").fetchone()[0]
@@ -118,13 +142,17 @@ class NotesStore:
                 self.db.execute("ALTER TABLE notes ADD COLUMN " + TAG_COLUMN)
             elif version != 3:
                 raise NotesError("unsupported-schema")
-            self._verify_schema(SCHEMA_V3)
-            self.db.execute("PRAGMA user_version=3")
-            self.db.execute("SELECT id,title,body,revision,updated,trashed,pinned,tags FROM notes LIMIT 0")
+            self._verify_current_schema()
+            if version != 3:
+                self.db.execute("PRAGMA user_version=3")
             self.db.execute("COMMIT")
         except BaseException:
             self.db.execute("ROLLBACK")
             raise
+
+    def _verify_current_schema(self):
+        self._verify_schema(SCHEMA_V3)
+        self.db.execute("SELECT id,title,body,revision,updated,trashed,pinned,tags FROM notes LIMIT 0")
 
     def _verify_schema(self, expected):
         # Reject unexpected tables, views, triggers or altered columns.
@@ -134,7 +162,46 @@ class NotesStore:
                 or " ".join((objects[0]["sql"] or "").split()) != " ".join(expected.split())):
             raise NotesError("unsupported-schema")
 
+    def _clear_search_cache(self):
+        self._search_cache.clear()
+        self._search_cache_bytes = 0
+        self._search_cache_version = None
+        self._last_search = None
+
+    def _prepare_search_cache(self):
+        # Read data_version only after the metadata SELECT has established
+        # the read snapshot. WAL writers can commit during this search.
+        version = (self.db.execute("PRAGMA data_version").fetchone()[0], self.db.total_changes)
+        if version != self._search_cache_version:
+            self._clear_search_cache()
+            self._search_cache_version = version
+
+    def _body_search_key(self, note, body, cacheable):
+        key = (note["id"], note["revision"])
+        normalized = search_key(body)
+        if cacheable:
+            size = (sys.getsizeof(normalized) + sys.getsizeof(key)
+                    + sum(sys.getsizeof(part) for part in key) + 128)
+            # Keep admitted entries until invalidation to avoid scan thrashing.
+            if self._search_cache_bytes + size <= SEARCH_CACHE_BYTES:
+                self._search_cache[key] = normalized
+                self._search_cache_bytes += size
+        return normalized
+
+    def _match_body_batch(self, pending, cacheable):
+        if not pending:
+            return
+        ids = [note["id"] for note, _ in pending]
+        placeholders = ",".join("?" for _ in ids)
+        bodies = dict(self.db.execute(
+            "SELECT id,body FROM notes WHERE id IN (" + placeholders + ")", ids))
+        for note, missing in pending:
+            body_key = self._body_search_key(note, bodies[note["id"]], cacheable)
+            if all(term in body_key for term in missing):
+                yield note["id"]
+
     def close(self):
+        self._clear_search_cache()
         self.db.close()
 
     @staticmethod
@@ -172,6 +239,11 @@ class NotesStore:
         # Sort only metadata, even for text searches. Read a body only if
         # the tag matches and at least one term is absent from the title.
         # Keep both stages in the same read snapshot, including the last row.
+        # Never retain observations from a caller-owned transaction, which
+        # may later roll back. Clear private search data when search is cleared.
+        cacheable = bool(terms) and not self.db.in_transaction
+        if not cacheable:
+            self._clear_search_cache()
         self.db.execute("SAVEPOINT notes_list")
         try:
             rows = self.db.execute(
@@ -180,8 +252,24 @@ class NotesStore:
                 (int(trashed), MAX_NOTES + 1)).fetchall()
             if len(rows) > MAX_NOTES:
                 raise NotesError("limit")
+            if cacheable:
+                self._prepare_search_cache()
+            # A refined AND query can only match a subset of the previous
+            # results if each old normalized term occurs in a new term.
+            # Compare normalized terms, not raw input: IME composition and
+            # Unicode normalization can change an earlier character.
+            candidates = None
+            if cacheable and self._last_search is not None:
+                old_terms, old_trashed, old_tag, old_ids = self._last_search
+                if (old_trashed == trashed and old_tag == tag_key
+                        and all(any(old in new for new in terms) for old in old_terms)):
+                    candidates = old_ids
             found = []
+            pending = []
+            matched = set()
             for row in rows:
+                if candidates is not None and row["id"] not in candidates:
+                    continue
                 note = dict(row)
                 if tag_key and tag_key not in (search_key(label) for label in note["tags"].split(", ")):
                     continue
@@ -189,11 +277,19 @@ class NotesStore:
                     title = search_key(note["title"])
                     missing = [term for term in terms if term not in title]
                     if missing:
-                        body = self.db.execute("SELECT body FROM notes WHERE id=?", (note["id"],)).fetchone()[0]
-                        body_key = search_key(body)
-                        if not all(term in body_key for term in missing):
-                            continue
-                found.append(note)
+                        key = (note["id"], note["revision"])
+                        if cacheable and key in self._search_cache:
+                            if all(term in self._search_cache[key] for term in missing):
+                                matched.add(note["id"])
+                        else:
+                            pending.append((note, missing))
+                            if len(pending) == SEARCH_BODY_BATCH:
+                                matched.update(self._match_body_batch(pending, cacheable))
+                                pending.clear()
+                        continue
+                matched.add(note["id"])
+            matched.update(self._match_body_batch(pending, cacheable))
+            found = [dict(row) for row in rows if row["id"] in matched]
         finally:
             # Read-only savepoint: release on failures without disturbing an
             # outer transaction, if any.
@@ -208,6 +304,11 @@ class NotesStore:
         if not trashed:
             # Stable partition: keep the selected order within each group.
             found.sort(key=lambda note: -note["pinned"])
+        if cacheable:
+            # Retain at most MAX_NOTES IDs and one query, never additional
+            # body text. Publish only after the successful read snapshot.
+            self._last_search = (terms, trashed, tag_key,
+                                 frozenset(note["id"] for note in found))
         return found
 
     def get(self, note_id):

@@ -20,14 +20,16 @@ use wayland_client::{
     delegate_noop,
     protocol::{
         wl_buffer::WlBuffer,
+        wl_callback::{self, WlCallback},
         wl_compositor::WlCompositor,
         wl_keyboard::{self, WlKeyboard},
-        wl_output::{self, WlOutput},
+        wl_output::WlOutput,
+        wl_pointer::{self, WlPointer},
         wl_registry::{self, WlRegistry},
         wl_seat::{self, WlSeat},
         wl_shm::{self, WlShm},
         wl_shm_pool::WlShmPool,
-        wl_surface::WlSurface,
+        wl_surface::{self, WlSurface},
     },
     Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum,
 };
@@ -47,6 +49,10 @@ use wayland_protocols::{
             ext_session_lock_surface_v1::{self, ExtSessionLockSurfaceV1},
             ext_session_lock_v1::{self, ExtSessionLockV1},
         },
+    },
+    wp::keyboard_shortcuts_inhibit::zv1::client::{
+        zwp_keyboard_shortcuts_inhibit_manager_v1::ZwpKeyboardShortcutsInhibitManagerV1,
+        zwp_keyboard_shortcuts_inhibitor_v1::ZwpKeyboardShortcutsInhibitorV1,
     },
     xdg::shell::client::{
         xdg_surface::{self, XdgSurface},
@@ -69,10 +75,22 @@ mod membership_protocol {
 }
 use membership_protocol::marshmallow_window_workspace_manager_v1 as membership;
 
+#[path = "headless/layer_lifecycle.rs"]
+mod layer_lifecycle;
+#[path = "headless/overview_output.rs"]
+mod overview_output;
+#[path = "headless/overview_security.rs"]
+mod overview_security;
+#[path = "headless/shift_drag.rs"]
+mod shift_drag;
+
 const OUTPUT_SIZE: (i32, i32) = (1280, 800);
 const TIMEOUT: Duration = Duration::from_secs(10);
 
 static NEXT_ID: AtomicU32 = AtomicU32::new(0);
+
+#[path = "headless/activation.rs"]
+mod activation;
 
 /// A compositor process on a private XDG_RUNTIME_DIR; killed on drop.
 struct Compositor {
@@ -83,6 +101,10 @@ struct Compositor {
 
 impl Compositor {
     fn start(extra_args: &[&str]) -> Self {
+        Self::start_with(extra_args, |_, _| {})
+    }
+
+    fn start_with(extra_args: &[&str], setup: impl FnOnce(&Path, &mut Command)) -> Self {
         let id = NEXT_ID.fetch_add(1, Ordering::SeqCst);
         let runtime_dir =
             std::env::temp_dir().join(format!("mm-compositor-test-{}-{id}", std::process::id()));
@@ -90,32 +112,43 @@ impl Compositor {
         fs::create_dir_all(&runtime_dir).expect("create runtime dir");
         fs::set_permissions(&runtime_dir, fs::Permissions::from_mode(0o700)).expect("chmod runtime dir");
         let size = format!("{}x{}", OUTPUT_SIZE.0, OUTPUT_SIZE.1);
-        let child = Command::new(env!("CARGO_BIN_EXE_marshmallow-compositor"))
+        let binary = std::env::var_os("MARSHMALLOW_TEST_COMPOSITOR")
+            .unwrap_or_else(|| env!("CARGO_BIN_EXE_marshmallow-compositor").into());
+        let mut command = Command::new(binary);
+        command
             .args(["--backend", "headless", "--socket", "wayland-test", "--size", &size])
-            .args(["--no-autostart", "--config", "/nonexistent/compositor.toml"])
+            .arg("--no-autostart")
             .args(["--exit-after", "60"])
             .args(extra_args)
             .env("XDG_RUNTIME_DIR", &runtime_dir)
+            .env("XDG_CONFIG_HOME", &runtime_dir)
             .env_remove("WAYLAND_DISPLAY")
+            .env_remove("WAYLAND_SOCKET")
             .env("RUST_LOG", "warn")
-            .stdin(Stdio::null())
-            .spawn()
-            .expect("start compositor");
-        let socket = runtime_dir.join("wayland-test");
+            .stdin(Stdio::null());
+        setup(&runtime_dir, &mut command);
+        let mut compositor = Self {
+            child: command.spawn().expect("start compositor"),
+            socket: runtime_dir.join("wayland-test"),
+            runtime_dir,
+        };
         let deadline = Instant::now() + TIMEOUT;
-        while !socket.exists() {
+        while !compositor.socket.exists() {
+            if let Some(status) = compositor.child.try_wait().expect("check compositor startup") {
+                panic!("compositor exited before opening Wayland socket: {status}");
+            }
             assert!(Instant::now() < deadline, "compositor socket did not appear");
             thread::sleep(Duration::from_millis(20));
         }
-        Self {
-            child,
-            runtime_dir,
-            socket,
-        }
+        compositor
     }
 
     fn connect(&self) -> (Connection, EventQueue<Client>, Client) {
-        let stream = UnixStream::connect(&self.socket).expect("connect to compositor");
+        self.connect_at(&self.socket)
+    }
+
+    fn connect_at(&self, socket: &Path) -> (Connection, EventQueue<Client>, Client) {
+        let stream = UnixStream::connect(socket).expect("connect to compositor");
         let connection = Connection::from_socket(stream).expect("wayland connection");
         let mut queue = connection.new_event_queue();
         let qh = queue.handle();
@@ -133,7 +166,8 @@ impl Compositor {
     fn wait(mut self) {
         let deadline = Instant::now() + TIMEOUT;
         loop {
-            if let Ok(Some(_)) = self.child.try_wait() {
+            if let Some(status) = self.child.try_wait().expect("poll compositor") {
+                assert!(status.success(), "compositor exited with {status}");
                 return;
             }
             assert!(Instant::now() < deadline, "compositor did not exit");
@@ -157,10 +191,16 @@ struct Client {
     shm: Option<WlShm>,
     seat: Option<WlSeat>,
     keyboard: Option<WlKeyboard>,
+    activation: Option<activation::XdgActivationV1>,
+    activation_tokens: Vec<String>,
+    keyboard_enter_serial: Option<u32>,
+    security_context_manager: Option<overview_security::WpSecurityContextManagerV1>,
+    shortcuts_inhibit_manager: Option<ZwpKeyboardShortcutsInhibitManagerV1>,
     wm_base: Option<XdgWmBase>,
     layer_shell: Option<ZwlrLayerShellV1>,
     lock_manager: Option<ExtSessionLockManagerV1>,
     output: Option<WlOutput>,
+    output_mode: Option<(i32, i32)>,
     output_refresh: Option<i32>,
     toplevel_list: Option<ExtForeignToplevelListV1>,
     workspace_manager: Option<workspace_manager::ExtWorkspaceManagerV1>,
@@ -175,6 +215,12 @@ struct Client {
     membership_can_move: bool,
 
     keyboard_focus: Option<WlSurface>,
+    pointer_focus: Option<WlSurface>,
+    keyboard_enters: Vec<WlSurface>,
+    keyboard_keys: Vec<u32>,
+    close_requests: Vec<XdgToplevel>,
+    frame_callbacks: Vec<(u32, u32)>,
+    output_enters: Vec<WlSurface>,
     /// Last xdg_surface configure serial not yet acknowledged.
     xdg_configure: Option<(XdgSurface, u32)>,
     toplevel_size: Option<(i32, i32)>,
@@ -185,6 +231,9 @@ struct Client {
     foreign_titles: Vec<String>,
     pending_title: Option<String>,
 }
+
+delegate_noop!(Client: ignore ZwpKeyboardShortcutsInhibitManagerV1);
+delegate_noop!(Client: ignore ZwpKeyboardShortcutsInhibitorV1);
 
 impl Client {
     fn global<T: Clone>(value: &Option<T>, name: &str) -> T {
@@ -226,6 +275,14 @@ fn wait_until(queue: &mut EventQueue<Client>, client: &mut Client, what: &str, d
     }
 }
 
+impl Dispatch<WlCallback, u32> for Client {
+    fn event(state: &mut Self, _: &WlCallback, event: wl_callback::Event, tag: &u32, _: &Connection, _: &QueueHandle<Self>) {
+        if let wl_callback::Event::Done { callback_data } = event {
+            state.frame_callbacks.push((*tag, callback_data));
+        }
+    }
+}
+
 impl Dispatch<WlRegistry, ()> for Client {
     fn event(state: &mut Self, registry: &WlRegistry, event: wl_registry::Event, _: &(), _: &Connection, qh: &QueueHandle<Self>) {
         let wl_registry::Event::Global { name, interface, version } = event else {
@@ -233,9 +290,14 @@ impl Dispatch<WlRegistry, ()> for Client {
         };
         match interface.as_str() {
             "wl_compositor" => state.compositor = Some(registry.bind(name, version.min(6), qh, ())),
+            "zwp_keyboard_shortcuts_inhibit_manager_v1" => {
+                state.shortcuts_inhibit_manager = Some(registry.bind(name, 1, qh, ()));
+            }
             "wl_shm" => state.shm = Some(registry.bind(name, 1, qh, ())),
             "wl_seat" => state.seat = Some(registry.bind(name, version.min(7), qh, ())),
+            "xdg_activation_v1" => state.activation = Some(registry.bind(name, 1, qh, ())),
             "xdg_wm_base" => state.wm_base = Some(registry.bind(name, version.min(5), qh, ())),
+            "wp_security_context_manager_v1" => state.security_context_manager = Some(registry.bind(name, 1, qh, ())),
             "zwlr_layer_shell_v1" => state.layer_shell = Some(registry.bind(name, version.min(4), qh, ())),
             "wl_output" => state.output = Some(registry.bind(name, version.min(4), qh, ())),
             "ext_session_lock_manager_v1" => state.lock_manager = Some(registry.bind(name, 1, qh, ())),
@@ -260,8 +322,23 @@ impl Dispatch<WlSeat, ()> for Client {
 impl Dispatch<WlKeyboard, ()> for Client {
     fn event(state: &mut Self, _: &WlKeyboard, event: wl_keyboard::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
         match event {
-            wl_keyboard::Event::Enter { surface, .. } => state.keyboard_focus = Some(surface),
+            wl_keyboard::Event::Enter { surface, serial, .. } => {
+                state.keyboard_enters.push(surface.clone());
+                state.keyboard_focus = Some(surface);
+                state.keyboard_enter_serial = Some(serial);
+            }
             wl_keyboard::Event::Leave { .. } => state.keyboard_focus = None,
+            wl_keyboard::Event::Key { key, .. } => state.keyboard_keys.push(key),
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<WlPointer, ()> for Client {
+    fn event(state: &mut Self, _: &WlPointer, event: wl_pointer::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        match event {
+            wl_pointer::Event::Enter { surface, .. } => state.pointer_focus = Some(surface),
+            wl_pointer::Event::Leave { .. } => state.pointer_focus = None,
             _ => {}
         }
     }
@@ -284,7 +361,10 @@ impl Dispatch<XdgSurface, ()> for Client {
 }
 
 impl Dispatch<XdgToplevel, ()> for Client {
-    fn event(state: &mut Self, _: &XdgToplevel, event: xdg_toplevel::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+    fn event(state: &mut Self, toplevel: &XdgToplevel, event: xdg_toplevel::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        if matches!(&event, xdg_toplevel::Event::Close) {
+            state.close_requests.push(toplevel.clone());
+        }
         if let xdg_toplevel::Event::Configure { width, height, states } = event {
             state.toplevel_size = Some((width, height));
             state.toplevel_states = states
@@ -402,19 +482,17 @@ impl Dispatch<workspace_group::ExtWorkspaceGroupHandleV1, ()> for Client {
 }
 
 delegate_noop!(Client: ignore WlCompositor);
-delegate_noop!(Client: ignore WlSurface);
-delegate_noop!(Client: ignore WlShm);
-delegate_noop!(Client: ignore WlShmPool);
-delegate_noop!(Client: ignore WlBuffer);
-impl Dispatch<WlOutput, ()> for Client {
-    fn event(state: &mut Self, _: &WlOutput, event: wl_output::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
-        if let wl_output::Event::Mode { flags: WEnum::Value(flags), refresh, .. } = event {
-            if flags.contains(wl_output::Mode::Current) {
-                state.output_refresh = Some(refresh);
-            }
+impl Dispatch<WlSurface, ()> for Client {
+    fn event(state: &mut Self, surface: &WlSurface, event: wl_surface::Event,
+             _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        if matches!(event, wl_surface::Event::Enter { .. }) {
+            state.output_enters.push(surface.clone());
         }
     }
 }
+delegate_noop!(Client: ignore WlShm);
+delegate_noop!(Client: ignore WlShmPool);
+delegate_noop!(Client: ignore WlBuffer);
 delegate_noop!(Client: ignore ZwlrLayerShellV1);
 delegate_noop!(Client: ignore ExtSessionLockManagerV1);
 
@@ -471,15 +549,17 @@ fn create_toplevel(client: &Client, qh: &QueueHandle<Client>, title: &str) -> To
 
 /// Initial commit, ack of the first configure, then a buffer: the window maps.
 fn map_toplevel(queue: &mut EventQueue<Client>, client: &mut Client, window: &Toplevel, size: (i32, i32), argb: u32) {
-    let qh = queue.handle();
     client.xdg_configure = None;
     window.surface.commit();
     wait_until(queue, client, "initial xdg configure", |c| c.xdg_configure.is_some());
-    if let Some((xdg_surface, serial)) = client.xdg_configure.take() {
-        assert_eq!(xdg_surface, window.xdg_surface);
-        xdg_surface.ack_configure(serial);
-    }
-    let buffer = client.buffer(&qh, size.0, size.1, argb);
+    commit_toplevel_buffer(client, &queue.handle(), window, size, argb);
+}
+
+fn commit_toplevel_buffer(client: &mut Client, qh: &QueueHandle<Client>, window: &Toplevel, size: (i32, i32), argb: u32) {
+    let (xdg_surface, serial) = client.xdg_configure.take().expect("xdg configure");
+    assert_eq!(xdg_surface, window.xdg_surface);
+    xdg_surface.ack_configure(serial);
+    let buffer = client.buffer(qh, size.0, size.1, argb);
     window.surface.attach(Some(&buffer), 0, 0);
     window.surface.damage_buffer(0, 0, size.0, size.1);
     window.surface.commit();
@@ -535,6 +615,72 @@ fn membership_opt_in_move_rejects_stale_source_and_preserves_window_identity() {
     manager.move_window(id.clone(),2,1);
     wait_until(&mut queue,&mut client,"return",|c| c.membership_rows.get(&id)==Some(&1));
     assert_eq!(client.membership_rows[&second_id],1);
+}
+
+#[test]
+fn app_workspace_rules_route_new_windows_without_stealing_focus() {
+    let config = std::env::temp_dir().join(format!("mm-app-workspace-{}-{}", std::process::id(), NEXT_ID.fetch_add(1, Ordering::SeqCst)));
+    fs::write(&config, r#"
+        [app_workspaces]
+        blender = 3
+        editor = 2
+        [snap_zones]
+        main = [0, 0, 7000, 10000]
+        [[binding]]
+        keys = "Super+Alt+1"
+        action = "snap-zone-main"
+    "#).expect("write shared workspace and snap rules");
+    let compositor = Compositor::start(&["--config", config.to_str().unwrap()]);
+    let (_connection, mut queue, mut client) = compositor.connect();
+    let _ = fs::remove_file(config);
+    let qh = queue.handle();
+
+    let current = create_toplevel(&client, &qh, "current");
+    current.toplevel.set_app_id("Blender".into()); // Case differs from the rule.
+    map_toplevel(&mut queue, &mut client, &current, (300,200), 0xff_ff_00_00);
+    wait_until(&mut queue, &mut client, "initial focus and output enter", |c| {
+        c.keyboard_focus.as_ref() == Some(&current.surface)
+            && c.membership_rows.len() == 1
+            && c.output_enters.contains(&current.surface)
+    });
+    let current_id = client.membership_rows.keys().next().unwrap().clone();
+
+    let routed = create_toplevel(&client, &qh, "Blender");
+    routed.toplevel.set_app_id("blender".into());
+    map_toplevel(&mut queue, &mut client, &routed, (300,200), 0xff_00_ff_00);
+    wait_until(&mut queue, &mut client, "routed workspace", |c| c.membership_rows.len()==2);
+    let routed_id = client.membership_rows.keys().find(|id| *id != &current_id).unwrap().clone();
+    assert_eq!(client.membership_rows[&routed_id],3);
+    assert_eq!(client.workspace_committed, ["marshmallow:1"]);
+    assert_eq!(client.keyboard_focus.as_ref(),Some(&current.surface));
+    assert!(!client.membership_can_move);
+
+    let dialog = create_toplevel(&client, &qh, "dialog");
+    dialog.toplevel.set_parent(Some(&routed.toplevel));
+    dialog.toplevel.set_app_id("editor".into());
+    map_toplevel(&mut queue, &mut client, &dialog, (200,100), 0xff_00_00_ff);
+    wait_until(&mut queue, &mut client, "dialog membership", |c| c.membership_rows.len()==3);
+    let dialog_id = client.membership_rows.keys().find(|id| *id != &current_id && *id != &routed_id).unwrap().clone();
+    assert_eq!(client.membership_rows[&dialog_id],3);
+    assert_eq!(client.keyboard_focus.as_ref(),Some(&current.surface));
+
+    // The app ID is a placement hint, not a live relocation rule.
+    routed.toplevel.set_app_id("editor".into());
+    queue.roundtrip(&mut client).expect("app ID change");
+    assert_eq!(client.membership_rows[&routed_id], 3);
+    assert!(!client.output_enters.contains(&routed.surface), "routed window entered before activation");
+    assert!(!client.output_enters.contains(&dialog.surface), "dialog entered before activation");
+
+    let manager = Client::global(&client.workspace_manager,"ext_workspace_manager_v1");
+    let key = *client.workspace_ids.iter().find(|(_, id)| id.as_str()=="marshmallow:3").unwrap().0;
+    client.workspace_handles.get(&key).unwrap().activate();
+    manager.commit();
+    wait_until(&mut queue, &mut client, "routed windows enter the active output", |c| {
+        c.workspace_committed == ["marshmallow:3"]
+            && c.keyboard_focus.as_ref() == Some(&dialog.surface)
+            && c.output_enters.contains(&routed.surface)
+            && c.output_enters.contains(&dialog.surface)
+    });
 }
 
 #[test]
@@ -658,7 +804,9 @@ fn minimized_window_stays_hidden_after_fullscreen_request() {
     let path = dir.join("shot.png");
     let _ = fs::remove_file(&path);
     let path_arg = path.to_string_lossy().into_owned();
-    let compositor = Compositor::start(&["--screenshot", &path_arg, "--screenshot-after", "4"]);
+    let compositor = Compositor::start(&[
+        "--screenshot", &path_arg, "--screenshot-after", "4", "--exit-after", "4.1",
+    ]);
     let (_connection, mut queue, mut client) = compositor.connect();
     let qh = queue.handle();
 
@@ -693,18 +841,498 @@ fn minimized_window_stays_hidden_after_fullscreen_request() {
     assert_eq!(client.keyboard_focus.as_ref(), Some(&window.surface));
     assert!(!path.exists(), "screenshot must be captured after hidden commit");
 
-    let deadline = Instant::now() + TIMEOUT;
-    while !path.exists() {
-        assert!(Instant::now() < deadline, "screenshot was not written");
-        queue.roundtrip(&mut client).expect("roundtrip");
-        thread::sleep(Duration::from_millis(50));
-    }
-    thread::sleep(Duration::from_millis(200));
-    drop(compositor);
+    // The encoder writes directly to the final path in the event loop.
+    // A clean exit after the capture timer also waits for encoding to finish.
+    compositor.wait();
     let image = read_png(&path);
     assert_eq!(image.pixel(image.width / 2, image.height / 2), [0, 255, 0, 255]);
     assert_ne!(image.pixel(50, 100), [255, 0, 0, 255], "hidden window must not be mapped");
     let _ = fs::remove_dir_all(&dir);
+}
+
+/// Drive the real winit input path on a private Xvfb display, not the
+/// virtual-keyboard protocol (which intentionally bypasses local bindings).
+/// Run explicitly with xvfb-run and xdotool; never inject input into a user's
+/// live desktop during the ordinary cargo test suite.
+#[test]
+#[ignore = "requires private Xvfb, Mesa software GLES and xdotool"]
+fn nested_overview_search_and_workspace_move() {
+    assert_eq!(std::env::var("MM_NESTED_TEST").as_deref(), Ok("1"));
+    let display = std::env::var("DISPLAY").expect("private Xvfb display");
+    assert!(display.starts_with(':'), "nested test requires a local private X11 display");
+    assert!(std::env::var_os("WAYLAND_DISPLAY").is_none());
+    assert!(std::env::var_os("WAYLAND_SOCKET").is_none());
+    let compositor = Compositor::start(&["--backend", "winit"]);
+    let (_connection, mut queue, mut client) = compositor.connect();
+    let qh = queue.handle();
+    let first = create_toplevel(&client, &qh, "Blender Character");
+    map_toplevel(&mut queue, &mut client, &first, (400, 300), 0xff_ff_00_00);
+    wait_until(&mut queue, &mut client, "first focus", |c| c.keyboard_focus.as_ref() == Some(&first.surface));
+    let second = create_toplevel(&client, &qh, "Krita Painting");
+    map_toplevel(&mut queue, &mut client, &second, (400, 300), 0xff_00_ff_00);
+    wait_until(&mut queue, &mut client, "second focus", |c| c.keyboard_focus.as_ref() == Some(&second.surface));
+
+    let output = Command::new("xdotool").args(["search", "--onlyvisible", "--name", r"^Marshmallow compositor \(nested\)$"])
+        .output().expect("xdotool search");
+    assert!(output.status.success(), "nested window not found");
+    let ids = String::from_utf8(output.stdout).expect("window id");
+    let mut ids = ids.lines();
+    let id = ids.next().expect("nested X11 window");
+    assert!(ids.next().is_none(), "test must use a private display");
+    let xdo = |args: &[&str]| {
+        let status = Command::new("xdotool").args(args).status().expect("xdotool");
+        assert!(status.success(), "xdotool failed: {args:?}");
+    };
+    xdo(&["windowfocus", "--sync", id]);
+    xdo(&["key", "--clearmodifiers", "Super_L+Tab"]);
+    wait_until(&mut queue, &mut client, "overview removes keyboard focus", |c| c.keyboard_focus.is_none());
+    client.keyboard_keys.clear();
+
+    // Hide Krita by filtering the gallery, then wait for its two
+    // successive frame callbacks without further input or buffer damage.
+    // The second callback must not stall on the now-idle nested output.
+    xdo(&["key", "ctrl+f"]);
+    xdo(&["type", "--delay", "25", "blender"]);
+    thread::sleep(Duration::from_millis(250));
+    second.surface.frame(&qh, 1u32);
+    second.surface.commit();
+    wait_until(&mut queue, &mut client, "occluded first frame callback", |c| c.frame_callbacks.iter().any(|&(tag, _)| tag == 1));
+    second.surface.frame(&qh, 2u32);
+    second.surface.commit();
+    wait_until(&mut queue, &mut client, "occluded idle frame callback", |c| c.frame_callbacks.iter().any(|&(tag, _)| tag == 2));
+    let first_frame = client.frame_callbacks.iter().find(|&&(tag, _)| tag == 1).unwrap().1;
+    let second_frame = client.frame_callbacks.iter().find(|&&(tag, _)| tag == 2).unwrap().1;
+    assert!(second_frame.wrapping_sub(first_frame) >= 1000, "hidden client bypassed throttle");
+    assert!(client.keyboard_focus.is_none());
+
+    // Unrelated modified keys cannot activate or move the result.
+    // Ctrl+Shift+2 is the only valid number move chord during search.
+    xdo(&["key", "alt+shift+3", "ctrl+alt+shift+3", "alt+Return", "ctrl+Return"]);
+    queue.roundtrip(&mut client).expect("ignored modified overview chords");
+    assert!(client.keyboard_focus.is_none());
+    assert!(client.membership_rows.values().all(|&workspace| workspace == 1));
+    assert_eq!(client.workspace_committed, ["marshmallow:1"]);
+
+    // Move the search result while browsing across workspaces. Verify the
+    // compositor's actual protocol membership, not just its pure model.
+    xdo(&["key", "ctrl+shift+2"]);
+    wait_until(&mut queue, &mut client, "overview move exits and restores focus", |c|
+        c.keyboard_focus.as_ref() == Some(&second.surface));
+    wait_until(&mut queue, &mut client, "membership changed", |c|
+        c.membership_rows.values().any(|&workspace| workspace == 2));
+    assert_eq!(client.membership_rows.values().filter(|&&workspace| workspace == 2).count(), 1);
+
+    xdo(&["key", "Super_L+Tab"]);
+    wait_until(&mut queue, &mut client, "second overview", |c| c.keyboard_focus.is_none());
+    // One XTEST wheel press over the workspace strip browses 1 -> 2.
+    // Winit 0.30 also reports a line delta on the XInput2 button release.
+    // Send that synthetic release only after committing the modal choice.
+    // Use the narrow gap between the first two tabs to verify scroll is
+    // continuous even where click/drop targets are deliberately separate.
+    // It must not activate workspace 2 before the explicit Return.
+    xdo(&["mousemove", "--window", id, "166", "107"]);
+    xdo(&["mousedown", "5"]);
+    thread::sleep(Duration::from_millis(100));
+    queue.roundtrip(&mut client).expect("wheel browses workspaces");
+    assert_eq!(client.workspace_committed, ["marshmallow:1"]);
+    assert!(client.keyboard_focus.is_none());
+    client.keyboard_enters.clear();
+    xdo(&["key", "Return"]);
+    wait_until(&mut queue, &mut client, "select moved window", |c| c.keyboard_focus.as_ref() == Some(&first.surface));
+    xdo(&["mouseup", "5"]);
+    assert_eq!(client.keyboard_enters, vec![first.surface.clone()], "intermediate workspace focus leaked");
+
+    xdo(&["key", "Super_L+Tab"]);
+    wait_until(&mut queue, &mut client, "third overview", |c| c.keyboard_focus.is_none());
+    xdo(&["key", "ctrl+f"]);
+    xdo(&["type", "--delay", "25", "no-such-window"]);
+    xdo(&["key", "Return"]);
+    // Roundtrips after a short input-settle period prove the empty query
+    // did not activate a window or switch to an empty workspace.
+    thread::sleep(Duration::from_millis(150));
+    queue.roundtrip(&mut client).expect("empty search roundtrip");
+    assert!(client.keyboard_focus.is_none());
+    xdo(&["key", "Escape", "Escape"]);
+    wait_until(&mut queue, &mut client, "cancel search and overview", |c| c.keyboard_focus.as_ref() == Some(&first.surface));
+
+    // Clear a nonmatching query with the actual on-screen clear button,
+    // then find the existing window. A stale search string would prevent
+    // Enter from restoring native focus.
+    xdo(&["key", "Super_L+Tab"]);
+    wait_until(&mut queue, &mut client, "clear search overview", |c| c.keyboard_focus.is_none());
+    xdo(&["key", "ctrl+f"]);
+    xdo(&["type", "--delay", "25", "nonmatching"]);
+    xdo(&["mousemove", "--window", id, "1212", "174"]);
+    xdo(&["click", "1"]);
+    xdo(&["type", "--delay", "25", "blender"]);
+    xdo(&["key", "Return"]);
+    wait_until(&mut queue, &mut client, "clear query and select window", |c| c.keyboard_focus.as_ref() == Some(&first.surface));
+    assert_eq!(client.workspace_committed, ["marshmallow:2"]);
+
+    // Ordinary input resumes after closing; no text typed in the modal
+    // reached the client. Modifier events alone may have been forwarded.
+    const KEY_A: u32 = 30;
+    const KEY_B: u32 = 48;
+    assert!(!client.keyboard_keys.contains(&KEY_B), "search text leaked to a client");
+    xdo(&["key", "a"]);
+    wait_until(&mut queue, &mut client, "normal client key", |c| c.keyboard_keys.contains(&KEY_A));
+
+    // Lose host X11 focus while holding Super, then release it outside
+    // the nested window. Refocusing must not reopen Overview or leave a
+    // stuck modifier that turns ordinary keys into compositor shortcuts.
+    let root_info = Command::new("xwininfo").arg("-root").output().expect("xwininfo");
+    assert!(root_info.status.success());
+    let root_info = String::from_utf8(root_info.stdout).expect("root window info");
+    let root = root_info.lines().find_map(|line| line.trim().strip_prefix("xwininfo: Window id: ")
+        .and_then(|rest| rest.split_whitespace().next())).expect("X11 root id");
+    xdo(&["keydown", "Super_L"]);
+    xdo(&["key", "Tab"]);
+    wait_until(&mut queue, &mut client, "overview with held modifier", |c| c.keyboard_focus.is_none());
+    xdo(&["windowfocus", "--sync", root]);
+    wait_until(&mut queue, &mut client, "host focus loss cancels overview", |c| c.keyboard_focus.as_ref() == Some(&first.surface));
+    xdo(&["keyup", "Super_L"]);
+    xdo(&["windowfocus", "--sync", id]);
+    client.keyboard_keys.clear();
+    xdo(&["key", "a"]);
+    wait_until(&mut queue, &mut client, "ordinary key after host refocus", |c| c.keyboard_keys.contains(&KEY_A));
+    assert_eq!(client.keyboard_focus.as_ref(), Some(&first.surface));
+    // A fresh press of the very same modifier must clear its reset marker,
+    // even when the old release was delivered to the host, not the nested app.
+    xdo(&["key", "Super_L+Tab"]);
+    wait_until(&mut queue, &mut client, "fresh Super shortcut after reset", |c| c.keyboard_focus.is_none());
+    xdo(&["key", "Escape"]);
+    wait_until(&mut queue, &mut client, "fresh Super release after reset", |c| c.keyboard_focus.as_ref() == Some(&first.surface));
+
+    // Actual mouse drag on the nested output. With the private 1280x800
+    // scale-1 window, the sole card is centered and workspace 1 occupies
+    // the first tab/minimap. A move must not switch the active workspace (2).
+    assert_eq!(client.workspace_committed, ["marshmallow:2"]);
+    xdo(&["key", "Super_L+Tab"]);
+    wait_until(&mut queue, &mut client, "overview before drag", |c| c.keyboard_focus.is_none());
+    xdo(&["mousemove", "--window", id, "640", "450"]);
+    xdo(&["mousedown", "1"]);
+    // Drop inside the miniature desktop itself, not merely its number.
+    xdo(&["mousemove", "--window", id, "96", "107"]);
+    // Let the real winit pointer motion be dispatched before release.
+    thread::sleep(Duration::from_millis(100));
+    xdo(&["mouseup", "1"]);
+    wait_until(&mut queue, &mut client, "drag changes membership", |c|
+        c.membership_rows.len() == 2 && c.membership_rows.values().all(|&workspace| workspace == 1));
+    assert!(client.keyboard_focus.is_none(), "move must not follow the window to workspace 1");
+    assert_eq!(client.workspace_committed, ["marshmallow:2"]);
+    xdo(&["key", "Super_L+Tab"]);
+    xdo(&["mousemove", "--window", id, "96", "107"]);
+    xdo(&["click", "1"]);
+    thread::sleep(Duration::from_millis(100));
+    queue.roundtrip(&mut client).expect("browse workspace minimap");
+    assert_eq!(client.workspace_committed, ["marshmallow:2"], "browsing is not switching");
+    assert!(client.keyboard_focus.is_none());
+    xdo(&["key", "Return"]);
+    wait_until(&mut queue, &mut client, "return to workspace 1", |c|
+        c.workspace_committed == ["marshmallow:1"] && c.keyboard_focus.as_ref() == Some(&first.surface));
+
+    // Scroll a single-page card grid to change selection, not activate.
+    xdo(&["key", "Super_L+Tab"]);
+    wait_until(&mut queue, &mut client, "wheel selection overview", |c| c.keyboard_focus.is_none());
+    xdo(&["mousemove", "--window", id, "340", "450"]);
+    xdo(&["mousedown", "5"]);
+    thread::sleep(Duration::from_millis(100));
+    queue.roundtrip(&mut client).expect("wheel changes selection");
+    assert!(client.keyboard_focus.is_none());
+    xdo(&["key", "Return"]);
+    wait_until(&mut queue, &mut client, "wheel selected second window", |c| c.keyboard_focus.as_ref() == Some(&second.surface));
+    xdo(&["mouseup", "5"]);
+
+    // Selecting a different window on the same workspace must emit just
+    // one enter, not briefly re-enter the previously focused client.
+    for (query, expected) in [("blender", &first.surface), ("krita", &second.surface), ("blender", &first.surface)] {
+        xdo(&["key", "Super_L+Tab"]);
+        wait_until(&mut queue, &mut client, "transactional activation overview", |c| c.keyboard_focus.is_none());
+        client.keyboard_enters.clear();
+        xdo(&["key", "ctrl+f"]);
+        xdo(&["type", "--delay", "25", query]);
+        xdo(&["key", "Return"]);
+        wait_until(&mut queue, &mut client, "transactional selected focus", |c| c.keyboard_focus.as_ref() == Some(expected));
+        assert_eq!(client.keyboard_enters.as_slice(), std::slice::from_ref(expected));
+    }
+
+    // Minimize without leaving the modal, then Escape: the other visible
+    // window receives focus, and the active workspace has not changed.
+    xdo(&["key", "Super_L+Tab"]);
+    wait_until(&mut queue, &mut client, "management overview", |c| c.keyboard_focus.is_none());
+    // Click the first card's minus button (1280x800, scale 1).
+    // The same rect is used by rendering and input, not the card body.
+    xdo(&["mousemove", "--window", id, "564", "236"]);
+    xdo(&["click", "1"]);
+    thread::sleep(Duration::from_millis(100));
+    queue.roundtrip(&mut client).expect("minimize in overview");
+    assert!(client.keyboard_focus.is_none());
+    xdo(&["key", "Escape"]);
+    wait_until(&mut queue, &mut client, "minimize focuses other window", |c| c.keyboard_focus.as_ref() == Some(&second.surface));
+    assert_eq!(client.workspace_committed, ["marshmallow:1"]);
+
+    xdo(&["key", "Super_L+Tab"]);
+    wait_until(&mut queue, &mut client, "restore overview", |c| c.keyboard_focus.is_none());
+    xdo(&["key", "ctrl+f"]);
+    xdo(&["type", "--delay", "25", "blender"]);
+    xdo(&["key", "ctrl+m"]);
+    thread::sleep(Duration::from_millis(100));
+    queue.roundtrip(&mut client).expect("restore in overview");
+    assert!(client.keyboard_focus.is_none());
+    xdo(&["key", "Escape", "Escape"]);
+    wait_until(&mut queue, &mut client, "restored focus", |c| c.keyboard_focus.as_ref() == Some(&first.surface));
+
+    // Rapid re-entry during the 180ms visual exit must not leave a
+    // stale transition or delay real focus restoration. Exercise the same
+    // key sequence without waiting for the renderer's animation clock.
+    xdo(&["key", "Super_L+Tab"]);
+    wait_until(&mut queue, &mut client, "rapid transition entry", |c| c.keyboard_focus.is_none());
+    xdo(&["key", "--delay", "5", "Escape", "Super_L+Tab"]);
+    thread::sleep(Duration::from_millis(100));
+    queue.roundtrip(&mut client).expect("rapid transition re-entry");
+    assert!(client.keyboard_focus.is_none());
+    assert_eq!(client.workspace_committed, ["marshmallow:1"]);
+    xdo(&["key", "Escape"]);
+    wait_until(&mut queue, &mut client, "rapid transition exit", |c| c.keyboard_focus.as_ref() == Some(&first.surface));
+
+    // A single close command, even after a delay, must not send xdg close.
+    xdo(&["key", "Super_L+Tab"]);
+    wait_until(&mut queue, &mut client, "close overview", |c| c.keyboard_focus.is_none());
+    xdo(&["mousemove", "--window", id, "604", "236"]);
+    xdo(&["click", "1"]);
+    thread::sleep(Duration::from_millis(150));
+    queue.roundtrip(&mut client).expect("armed close");
+    assert!(client.close_requests.is_empty());
+    xdo(&["key", "Escape"]);
+    queue.roundtrip(&mut client).expect("cancel armed close");
+    assert!(client.close_requests.is_empty());
+    xdo(&["key", "ctrl+q"]);
+    thread::sleep(Duration::from_millis(4300));
+    // A stale arm must not close the window on the next command, even
+    // after an idle interval with no client commits or pointer activity.
+    xdo(&["key", "ctrl+q"]);
+    thread::sleep(Duration::from_millis(100));
+    queue.roundtrip(&mut client).expect("expired close must rearm");
+    assert!(client.close_requests.is_empty());
+    assert!(client.keyboard_focus.is_none());
+    xdo(&["key", "ctrl+q"]);
+    wait_until(&mut queue, &mut client, "confirmed graceful close", |c| !c.close_requests.is_empty());
+    assert_eq!(client.close_requests, vec![first.toplevel.clone()]);
+    assert_eq!(client.workspace_committed, ["marshmallow:1"]);
+
+    // An actual session-lock request during Overview must cancel the modal.
+    // This test client deliberately does not destroy the earlier xdg
+    // toplevel on close, so it remains available after unlocking.
+    xdo(&["key", "Super_L+Tab"]);
+    wait_until(&mut queue, &mut client, "overview before lock", |c| c.keyboard_focus.is_none());
+    let lock = Client::global(&client.lock_manager, "ext_session_lock_manager_v1").lock(&qh, ());
+    wait_until(&mut queue, &mut client, "locked while overview active", |c| c.locked);
+    assert!(client.keyboard_focus.is_none());
+    let lock_surface = Client::global(&client.compositor, "wl_compositor").create_surface(&qh, ());
+    let output = Client::global(&client.output, "wl_output");
+    let lock_role = lock.get_lock_surface(&lock_surface, &output, &qh, ());
+    wait_until(&mut queue, &mut client, "nested lock configure", |c| c.lock_configure.is_some());
+    let (serial, width, height) = client.lock_configure.take().unwrap();
+    lock_role.ack_configure(serial);
+    let buffer = client.buffer(&qh, width as i32, height as i32, 0xff_00_00_00);
+    lock_surface.attach(Some(&buffer), 0, 0);
+    lock_surface.damage_buffer(0, 0, width as i32, height as i32);
+    lock_surface.commit();
+    wait_until(&mut queue, &mut client, "nested lock focus", |c| c.keyboard_focus.as_ref() == Some(&lock_surface));
+    xdo(&["key", "Super_L+Tab", "Escape"]);
+    thread::sleep(Duration::from_millis(100));
+    queue.roundtrip(&mut client).expect("locked overview shortcut");
+    assert_eq!(client.keyboard_focus.as_ref(), Some(&lock_surface));
+    assert_eq!(client.close_requests.len(), 1);
+    lock.unlock_and_destroy();
+    wait_until(&mut queue, &mut client, "native focus after locked overview", |c| c.keyboard_focus.as_ref() == Some(&first.surface));
+    assert_eq!(client.workspace_committed, ["marshmallow:1"]);
+}
+
+/// A separate real-client scenario for pagination. Each test gets a
+/// fresh compositor and runs serially on the private Xvfb display.
+#[test]
+#[ignore = "requires private Xvfb, Mesa software GLES and xdotool"]
+fn nested_overview_multiple_pages() {
+    assert_eq!(std::env::var("MM_NESTED_TEST").as_deref(), Ok("1"));
+    assert!(std::env::var("DISPLAY").expect("private Xvfb display").starts_with(':'));
+    assert!(std::env::var_os("WAYLAND_DISPLAY").is_none());
+    assert!(std::env::var_os("WAYLAND_SOCKET").is_none());
+    let compositor = Compositor::start(&["--backend", "winit"]);
+    let (_connection, mut queue, mut client) = compositor.connect();
+    let qh = queue.handle();
+    let mut windows = Vec::new();
+    for n in 0..8u32 {
+        let window = create_toplevel(&client, &qh, &format!("Page fixture {n}"));
+        map_toplevel(&mut queue, &mut client, &window, (320, 240), 0xff_20_40_80 + n * 0x000a_0804);
+        wait_until(&mut queue, &mut client, "fixture focus", |c| c.keyboard_focus.as_ref() == Some(&window.surface));
+        windows.push(window);
+    }
+    wait_until(&mut queue, &mut client, "all eight window memberships", |c| c.membership_rows.len() == 8);
+    let output = Command::new("xdotool").args(["search", "--onlyvisible", "--name", r"^Marshmallow compositor \(nested\)$"])
+        .output().expect("xdotool search");
+    assert!(output.status.success());
+    let ids = String::from_utf8(output.stdout).expect("window id");
+    let mut ids = ids.lines();
+    let id = ids.next().expect("nested window");
+    assert!(ids.next().is_none());
+    let xdo = |args: &[&str]| {
+        assert!(Command::new("xdotool").args(args).status().expect("xdotool").success(), "xdotool failed: {args:?}");
+    };
+    xdo(&["windowfocus", "--sync", id]);
+    // Stacking order initially newest first: [7,6,5,4,3,2,1,0].
+    // Click the second page segment; a click on this area used to dismiss.
+    xdo(&["key", "Super_L+Tab"]);
+    wait_until(&mut queue, &mut client, "eight-window overview", |c| c.keyboard_focus.is_none());
+    client.keyboard_enters.clear();
+    xdo(&["key", "alt+shift+3", "ctrl+shift+3", "ctrl+Return"]);
+    queue.roundtrip(&mut client).expect("ignored modified gallery chords");
+    assert!(client.keyboard_focus.is_none());
+    assert!(client.membership_rows.values().all(|&workspace| workspace == 1));
+    xdo(&["mousemove", "--window", id, "1000", "726"]);
+    xdo(&["click", "1"]);
+    thread::sleep(Duration::from_millis(100));
+    queue.roundtrip(&mut client).expect("direct second page");
+    assert!(client.keyboard_focus.is_none());
+    assert_eq!(client.workspace_committed, ["marshmallow:1"]);
+    xdo(&["key", "Return"]);
+    wait_until(&mut queue, &mut client, "page two first window", |c| c.keyboard_focus.as_ref() == Some(&windows[1].surface));
+    assert_eq!(client.keyboard_enters.as_slice(), std::slice::from_ref(&windows[1].surface));
+    // Activation raises window 1: [1,7,6,5,4,3,2,0]. Wheel down moves
+    // to page two, and an extra wheel step at the edge must not wrap.
+    xdo(&["key", "Super_L+Tab"]);
+    wait_until(&mut queue, &mut client, "wheel paging overview", |c| c.keyboard_focus.is_none());
+    client.keyboard_enters.clear();
+    xdo(&["mousemove", "--window", id, "340", "450"]);
+    xdo(&["click", "--repeat", "2", "--delay", "100", "5"]);
+    thread::sleep(Duration::from_millis(100));
+    queue.roundtrip(&mut client).expect("wheel page boundary");
+    assert!(client.keyboard_focus.is_none());
+    xdo(&["key", "Return"]);
+    wait_until(&mut queue, &mut client, "wheel page two focus", |c| c.keyboard_focus.as_ref() == Some(&windows[2].surface));
+    assert_eq!(client.keyboard_enters.as_slice(), std::slice::from_ref(&windows[2].surface));
+    // New order: [2,1,7,6,5,4,3,0]. Right from the outer edge
+    // crosses to the first card on the next page.
+    xdo(&["key", "Super_L+Tab"]);
+    wait_until(&mut queue, &mut client, "direction paging overview", |c| c.keyboard_focus.is_none());
+    client.keyboard_enters.clear();
+    xdo(&["key", "Right", "Right", "Right", "Return"]);
+    wait_until(&mut queue, &mut client, "direction across page", |c| c.keyboard_focus.as_ref() == Some(&windows[3].surface));
+    assert_eq!(client.keyboard_enters.as_slice(), std::slice::from_ref(&windows[3].surface));
+    assert_eq!(client.workspace_committed, ["marshmallow:1"]);
+    assert!(client.membership_rows.values().all(|&workspace| workspace == 1));
+    assert!(client.close_requests.is_empty());
+}
+
+/// Lifecycle changes must update the active gallery without activating a
+/// new app or reinterpreting a held button on an old card index.
+#[test]
+#[ignore = "requires private Xvfb, Mesa software GLES and xdotool"]
+fn nested_overview_window_lifecycle() {
+    assert_eq!(std::env::var("MM_NESTED_TEST").as_deref(), Ok("1"));
+    assert!(std::env::var("DISPLAY").expect("private Xvfb display").starts_with(':'));
+    assert!(std::env::var_os("WAYLAND_DISPLAY").is_none());
+    assert!(std::env::var_os("WAYLAND_SOCKET").is_none());
+    let compositor = Compositor::start(&["--backend", "winit"]);
+    let (_connection, mut queue, mut client) = compositor.connect();
+    let qh = queue.handle();
+    let fallback = create_toplevel(&client, &qh, "Fallback");
+    map_toplevel(&mut queue, &mut client, &fallback, (320, 240), 0xff_20_40_80);
+    wait_until(&mut queue, &mut client, "fallback focus", |c| c.keyboard_focus.as_ref() == Some(&fallback.surface));
+    let first = create_toplevel(&client, &qh, "Target original");
+    map_toplevel(&mut queue, &mut client, &first, (320, 240), 0xff_80_40_20);
+    wait_until(&mut queue, &mut client, "target focus", |c| c.keyboard_focus.as_ref() == Some(&first.surface));
+    let output = Command::new("xdotool").args(["search", "--onlyvisible", "--name", r"^Marshmallow compositor \(nested\)$"])
+        .output().expect("xdotool search");
+    assert!(output.status.success());
+    let ids = String::from_utf8(output.stdout).expect("window id");
+    let mut ids = ids.lines();
+    let id = ids.next().expect("nested window");
+    assert!(ids.next().is_none());
+    let xdo = |args: &[&str]| {
+        assert!(Command::new("xdotool").args(args).status().expect("xdotool").success(), "xdotool failed: {args:?}");
+    };
+    xdo(&["windowfocus", "--sync", id]);
+    xdo(&["key", "Super_L+Tab"]);
+    wait_until(&mut queue, &mut client, "lifecycle overview", |c| c.keyboard_focus.is_none());
+    client.keyboard_enters.clear();
+    xdo(&["key", "ctrl+f"]);
+    xdo(&["type", "--delay", "25", "target"]);
+    // New matching result is inserted above the original. The original
+    // must remain selected by identity, and no real enter may be sent.
+    let second = create_toplevel(&client, &qh, "Target new");
+    map_toplevel(&mut queue, &mut client, &second, (320, 240), 0xff_30_90_50);
+    wait_until(&mut queue, &mut client, "new gallery membership", |c| c.membership_rows.len() == 3);
+    assert!(client.keyboard_focus.is_none());
+    assert!(client.keyboard_enters.is_empty());
+    xdo(&["key", "Return"]);
+    wait_until(&mut queue, &mut client, "surviving selection", |c| c.keyboard_focus.as_ref() == Some(&first.surface));
+    assert_eq!(client.keyboard_enters.as_slice(), std::slice::from_ref(&first.surface));
+
+    // Reenter and filter to the two target cards. Hold a press on the
+    // first card while its client is destroyed. The release must not
+    // activate the new card that occupies that index.
+    xdo(&["key", "Super_L+Tab"]);
+    wait_until(&mut queue, &mut client, "removal overview", |c| c.keyboard_focus.is_none());
+    client.keyboard_enters.clear();
+    xdo(&["key", "ctrl+f"]);
+    xdo(&["type", "--delay", "25", "target"]);
+    xdo(&["mousemove", "--window", id, "340", "450"]);
+    xdo(&["mousedown", "1"]);
+    // XTEST and Wayland requests arrive on different sockets. Give the
+    // nested event loop an opportunity to consume the press before destroy.
+    // This is an integration-test scheduling aid, not a protocol barrier.
+    thread::sleep(Duration::from_millis(100));
+    first.toplevel.destroy();
+    first.xdg_surface.destroy();
+    first.surface.destroy();
+    wait_until(&mut queue, &mut client, "removed gallery membership", |c| c.membership_rows.len() == 2);
+    xdo(&["mouseup", "1"]);
+    thread::sleep(Duration::from_millis(100));
+    queue.roundtrip(&mut client).expect("stale card release");
+    assert!(client.keyboard_focus.is_none());
+    assert!(client.keyboard_enters.is_empty());
+    xdo(&["key", "Return"]);
+    wait_until(&mut queue, &mut client, "remaining matching result", |c| c.keyboard_focus.as_ref() == Some(&second.surface));
+    assert_eq!(client.keyboard_enters.as_slice(), std::slice::from_ref(&second.surface));
+    assert_eq!(client.workspace_committed, ["marshmallow:1"]);
+    assert!(client.close_requests.is_empty());
+
+    // A title update can remove a selected result without destroying
+    // its surface. Enter on an empty result set must remain inert.
+    xdo(&["key", "Super_L+Tab"]);
+    wait_until(&mut queue, &mut client, "metadata overview", |c| c.keyboard_focus.is_none());
+    client.keyboard_enters.clear();
+    xdo(&["key", "ctrl+f"]);
+    xdo(&["type", "--delay", "25", "target"]);
+    second.toplevel.set_title("Renamed document".into());
+    queue.roundtrip(&mut client).expect("title no longer matches search");
+    xdo(&["key", "Return"]);
+    queue.roundtrip(&mut client).expect("empty search confirmation");
+    assert!(client.keyboard_focus.is_none());
+    assert!(client.keyboard_enters.is_empty());
+
+    // A different app becomes a match through its app ID (not title).
+    fallback.toplevel.set_app_id("org.marshmallow.target".into());
+    queue.roundtrip(&mut client).expect("new app id matches search");
+    xdo(&["key", "Return"]);
+    wait_until(&mut queue, &mut client, "new metadata match", |c| c.keyboard_focus.as_ref() == Some(&fallback.surface));
+    assert_eq!(client.keyboard_enters.as_slice(), std::slice::from_ref(&fallback.surface));
+    assert_eq!(client.workspace_committed, ["marshmallow:1"]);
+
+    // Last mapped window disappearing must close the modal rather than
+    // trap the user in a permanently empty snapshot.
+    xdo(&["key", "Super_L+Tab"]);
+    wait_until(&mut queue, &mut client, "last windows overview", |c| c.keyboard_focus.is_none());
+    for window in [&second, &fallback] {
+        window.toplevel.destroy();
+        window.xdg_surface.destroy();
+        window.surface.destroy();
+    }
+    wait_until(&mut queue, &mut client, "all gallery windows removed", |c| c.membership_rows.is_empty());
+    let fresh = create_toplevel(&client, &qh, "Fresh after empty");
+    map_toplevel(&mut queue, &mut client, &fresh, (320, 240), 0xff_40_60_a0);
+    wait_until(&mut queue, &mut client, "ordinary focus after empty", |c| c.keyboard_focus.as_ref() == Some(&fresh.surface));
 }
 
 #[test]
@@ -714,7 +1342,9 @@ fn screenshot_shows_window_contents() {
     let path = dir.join("shot.png");
     let _ = fs::remove_file(&path);
     let path_arg = path.to_string_lossy().into_owned();
-    let compositor = Compositor::start(&["--screenshot", &path_arg, "--screenshot-after", "1.5"]);
+    let compositor = Compositor::start(&[
+        "--screenshot", &path_arg, "--screenshot-after", "1.5", "--exit-after", "1.6",
+    ]);
     let (_connection, mut queue, mut client) = compositor.connect();
     let qh = queue.handle();
 
@@ -723,14 +1353,9 @@ fn screenshot_shows_window_contents() {
     map_toplevel(&mut queue, &mut client, &window, (400, 300), 0xff_ff_00_00);
     queue.roundtrip(&mut client).expect("roundtrip");
 
-    let deadline = Instant::now() + TIMEOUT;
-    while !path.exists() {
-        assert!(Instant::now() < deadline, "screenshot was not written");
-        queue.roundtrip(&mut client).expect("roundtrip");
-        thread::sleep(Duration::from_millis(50));
-    }
-    thread::sleep(Duration::from_millis(200));
-    drop(compositor);
+    // The encoder writes directly to the final path in the event loop.
+    // A clean exit after the capture timer also waits for encoding to finish.
+    compositor.wait();
 
     let image = read_png(&path);
     assert_eq!((image.width, image.height), (OUTPUT_SIZE.0 as u32, OUTPUT_SIZE.1 as u32));

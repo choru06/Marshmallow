@@ -57,6 +57,56 @@ class ResourceTests(unittest.TestCase):
             self.assertIsNone(row['vramUsedBytes'])
             self.assertIsNone(row['vramTotalBytes'])
 
+    def test_explicit_intel_samples_overlap_and_keep_card_order_and_cap(self):
+        import threading
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for i in range(5):
+                device = root/f'card{i}'/'device'
+                device.mkdir(parents=True)
+                (device/'vendor').write_text('0x8086')
+                (device/'device').write_text('0x1234')
+                (device/'driver').symlink_to('/sys/bus/pci/drivers/xe')
+            barrier = threading.Barrier(4)
+
+            def sample(path, card, driver):
+                self.assertEqual(path, root)
+                self.assertEqual(driver, 'xe')
+                barrier.wait(timeout=5)
+                return {'engines': [{'name': 'rcs0', 'percent': int(card[4:])}],
+                        'vramUsedBytes': None, 'vramTotalBytes': None}
+
+            with patch.object(resources, 'query_intel', side_effect=sample) as query:
+                self.assertEqual(len(read_gpus(root)['devices']), 5)
+                query.assert_not_called()
+                rows = read_gpus(root, intel=True)['devices']
+                self.assertEqual(query.call_count, 4)
+                self.assertEqual([row['card'] for row in rows], [f'card{i}' for i in range(5)])
+                self.assertEqual([row['engines'][0]['percent'] for row in rows[:4]], list(range(4)))
+                self.assertTrue(all(row['intelSampled'] for row in rows[:4]))
+                self.assertNotIn('intelSampled', rows[4])
+
+    def test_single_intel_sample_stays_on_calling_thread(self):
+        import threading
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            device = root/'card0'/'device'
+            device.mkdir(parents=True)
+            (device/'vendor').write_text('0x8086')
+            (device/'driver').symlink_to('/sys/bus/pci/drivers/i915')
+            caller = threading.get_ident()
+
+            def sample(path, card, driver):
+                self.assertEqual(threading.get_ident(), caller)
+                return {'engines': [], 'vramUsedBytes': None, 'vramTotalBytes': None}
+
+            with patch.object(resources, 'query_intel', side_effect=sample) as query:
+                row = read_gpus(root, intel=True)['devices'][0]
+                query.assert_called_once_with(root, 'card0', 'i915')
+                self.assertTrue(row['intelSampled'])
+
     def test_gpu_unavailable_and_limit(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -214,3 +264,94 @@ class SamplerTests(unittest.TestCase):
         self.counters.append(counters(235, 435))
         self.sampler(nvidia=True, intel=True)
         self.assertEqual(resources._resource_values.call_args.kwargs, {'nvidia': True, 'intel': True})
+
+
+class ColdGpuSamplerTests(unittest.TestCase):
+    def setUp(self):
+        import threading
+        self.owner = threading.get_ident()
+        self.clock = 10.0
+        self.gpu_started = threading.Event()
+        self.cpu_finished = threading.Event()
+        self.gpu_finished = threading.Event()
+        self.gpu_threads = []
+        self.gpu = {'status': 'ok', 'devices': [{'card': 'card0', 'busyPercent': 12}]}
+        self.sampler = resources.ProcessResourceSampler()
+        self.scans = self.enterContext(patch.object(resources, '_read_snapshot', side_effect=self.scan))
+        self.enterContext(patch.object(resources, 'read_cpu', side_effect=lambda: counters(int(self.clock*100), int(self.clock*100))))
+        self.enterContext(patch.object(resources.time, 'monotonic', side_effect=lambda: self.clock))
+        self.sleep = self.enterContext(patch.object(resources.time, 'sleep', side_effect=self.advance))
+        self.enterContext(patch.object(resources.os, 'sysconf', return_value=100))
+        self.enterContext(patch.object(resources, '_read', return_value='MemTotal: 1024 kB\nMemAvailable: 512 kB\n'))
+        self.reader = self.enterContext(patch.object(resources, 'read_gpus', side_effect=self.read_gpu))
+
+    def scan(self, **kwargs):
+        import threading
+        self.assertEqual(threading.get_ident(), self.owner)
+        if self.scans.call_count == 2:
+            self.cpu_finished.set()
+        return observation(round(self.clock*1e9), round(self.clock*100))
+
+    def advance(self, seconds):
+        self.assertTrue(self.gpu_started.wait(2), 'GPU sampling did not start before the CPU interval')
+        self.clock += seconds
+
+    def read_gpu(self, *args, **kwargs):
+        import threading
+        self.gpu_threads.append(threading.get_ident())
+        self.gpu_started.set()
+        try:
+            self.assertTrue(self.cpu_finished.wait(2), 'CPU observation did not finish during GPU sampling')
+            return self.gpu
+        finally:
+            self.gpu_finished.set()
+
+    def test_cold_optional_gpu_overlaps_cpu_interval(self):
+        result = self.sampler(intel=True)
+        self.assertEqual(self.scans.call_count, 2)
+        self.sleep.assert_called_once_with(.35)
+        self.assertTrue(self.gpu_finished.is_set())
+        self.assertNotEqual(self.gpu_threads, [self.owner])
+        self.assertEqual(len(self.gpu_threads), 1)
+        self.assertEqual(result['rows'][0]['cpuPercent'], 100.)
+        self.assertEqual(result['resources']['cpuPercent'], 50.)
+        self.assertEqual(result['resources']['memory']['percent'], 50.)
+        self.assertEqual(result['resources']['gpu'], self.gpu)
+        self.assertEqual(self.reader.call_args.kwargs, {'nvidia': False, 'intel': True})
+        self.assertEqual(result['identities'][42]['startTicks'], 10)
+
+    def test_stale_baseline_overlaps_nvidia_and_failure_discards_it(self):
+        self.sampler._previous = observation(1_000_000_000, 100), counters(100, 100), 1.0
+        def fail(*args, **kwargs):
+            self.read_gpu(*args, **kwargs)
+            raise OSError('GPU fixture failure')
+        self.reader.side_effect = fail
+        with self.assertRaisesRegex(OSError, 'GPU fixture failure'):
+            self.sampler(nvidia=True)
+        self.assertEqual(self.scans.call_count, 2)
+        self.assertTrue(self.gpu_finished.is_set())
+        self.assertIsNone(self.sampler._previous)
+        self.assertEqual(self.reader.call_args.kwargs, {'nvidia': True, 'intel': False})
+
+    def test_cpu_failure_joins_gpu_and_discards_baseline(self):
+        def fail(**kwargs):
+            if self.scans.call_count == 2:
+                self.cpu_finished.set()
+                raise OSError('CPU fixture failure')
+            return self.scan(**kwargs)
+        self.scans.side_effect = fail
+        with self.assertRaisesRegex(OSError, 'CPU fixture failure'):
+            self.sampler(intel=True)
+        self.assertTrue(self.gpu_finished.is_set())
+        self.assertIsNone(self.sampler._previous)
+
+    def test_warm_and_default_paths_keep_gpu_on_sampler_thread(self):
+        import threading
+        self.sleep.side_effect = lambda seconds: setattr(self, 'clock', self.clock + seconds)
+        self.reader.side_effect = lambda *a, **kw: (self.gpu_threads.append(threading.get_ident()) or self.gpu)
+        self.sampler()
+        self.clock += 1
+        self.sampler(nvidia=True)
+        self.assertEqual(self.gpu_threads, [self.owner, self.owner])
+        self.assertEqual(self.scans.call_count, 3)
+        self.sleep.assert_called_once_with(.35)

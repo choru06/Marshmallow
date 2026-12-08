@@ -3,7 +3,6 @@
 """Offline, explicit settings snapshots and selective restoration."""
 import argparse
 from contextlib import contextmanager
-from decimal import Decimal
 import hashlib
 import hmac
 import json
@@ -71,6 +70,39 @@ def _valid(key, value):
     if key == 'textScale':
         return type(value) in (int, float) and 0.9 <= value <= 1.3
     return type(value) is bool
+
+
+def _replace_fields(raw, updates):
+    """Replace only selected top-level values in already validated settings JSON."""
+    text = raw.decode('utf-8')
+    decoder = json.JSONDecoder()
+    skip = re.compile(r'[ \t\r\n]*').match
+    remaining = dict(updates)
+    pieces = []
+    start = 0
+    # parse() has verified a nonempty object with unique keys. Use the JSON
+    # decoder for complete value boundaries, including nested objects/escapes.
+    cursor = skip(text, skip(text, 0).end() + 1).end()
+    while True:
+        key, key_end = decoder.raw_decode(text, cursor)
+        value_start = skip(text, skip(text, key_end).end() + 1).end()
+        _, value_end = decoder.raw_decode(text, value_start)
+        if key in remaining:
+            pieces.extend((text[start:value_start], json.dumps(remaining.pop(key), allow_nan=False)))
+            start = value_end
+        if not remaining:
+            break
+        cursor = skip(text, value_end).end()
+        if text[cursor] == '}':
+            # Missing selected fields are appended before the final whitespace.
+            pieces.append(text[start:value_end])
+            pieces.extend(', ' + json.dumps(key) + ': ' + json.dumps(value, allow_nan=False)
+                          for key, value in sorted(remaining.items()))
+            start = value_end
+            break
+        cursor = skip(text, cursor + 1).end()
+    pieces.append(text[start:])
+    return ''.join(pieces).encode('utf-8')
 
 
 def _stamp(info):
@@ -209,7 +241,7 @@ class Store:
             source, _ = _read(folder, name, private=True)
         raw, stamp = _read(self.fd, SETTINGS)
         current, saved = parse(raw), parse(source)
-        changed = []
+        changed = {}
         for group in sorted(groups):
             for key in GROUPS[group]:
                 if key not in saved:
@@ -217,18 +249,19 @@ class Store:
                 if not _valid(key, saved[key]):
                     raise ValueError('invalid selected field: ' + key)
                 if key not in current or type(current[key]) != type(saved[key]) or current[key] != saved[key]:
-                    changed.append(key)
-                    current[key] = saved[key]
+                    changed[key] = saved[key]
         token = hashlib.sha256(json.dumps([name, sorted(groups), hashlib.sha256(raw).hexdigest(),
                                            hashlib.sha256(source).hexdigest()]).encode('ascii')).hexdigest()
-        payload = json.dumps(current, ensure_ascii=True, allow_nan=False, indent=2).encode('ascii') + b'\n'
+        plan = {'changed': sorted(changed), 'token': token}
+        if not changed:
+            # A no-op publishes nothing and preserves the original inode.
+            return plan, raw, stamp, raw
+        # Keep untouched data byte-for-byte, including Korean UTF-8 text,
+        # numeric lexemes, unknown fields and original formatting.
+        del current, saved
+        payload = _replace_fields(raw, changed)
         parse(payload)
-        # Do not silently round untouched JSON numbers through Python floats.
-        exact_before = json.loads(raw, parse_float=Decimal)
-        exact_after = json.loads(payload, parse_float=Decimal)
-        if any(key not in changed and value != exact_after[key] for key, value in exact_before.items()):
-            raise ValueError('untouched setting would lose numeric precision')
-        return {'changed': sorted(changed), 'token': token}, raw, stamp, payload
+        return plan, raw, stamp, payload
 
     def preview(self, name, groups):
         return self._plan(name, groups)[0]

@@ -19,3 +19,11 @@ doctor, plan, catalog list는 외부 상태 명령을 자동 호출하지 않는
 실제 Flatpak/Waydroid 설치 및 상태 명령 호환은 아직 미실측. 단위 테스트의 가짜 stdout/명령 인수 및 실제 Python query child timeout/출력 한도/종료 코드를 검증한다. 추가 named system installation, 정확한 installed commit/version, 실제 Waydroid package inventory/boot readiness 및 upstream session 통합은 후속.
 
 공개 명세: https://docs.flatpak.org/en/latest/flatpak-command-reference.html 및 https://docs.waydro.id/usage/waydroid-command-line-options
+
+## Android 앱 목록 (Phase 0.5)
+
+`inventory android-apps`는 사용자 명시 요청 시에만 실행. 먼저 waydroid status로 session/container 모두 RUNNING임을 보고받아야 app list를 호출한다. 중지/동결/unknown이면 앱 조회를 건너뛰며, 조회 후 상태를 다시 확인하여 바뀌거나 불명확하면 결과 폐기. upstream app list 자체는 동결 상태에 대해 Unfreeze/Freeze를 할 수 있어 상태 확인과 실행 사이의 경합까지 방지한다고 주장하지 않는다. 자동 세션 시작이나 명시적 freeze/unfreeze 명령은 보내지 않는다. 각 호출 4초/256 KiB 한도(최대 세 번), 상주 없음.
+
+Name/packageName/categories record의 형식·길이·제어문자·package ID를 확인하고 exact ID 기준 중복 제거; 이름 충돌 레코드는 제외. 이름은 표시용이고 실행 인수로 사용하지 않는다. 앱 이름과 ID만 반환하며 IP/계정/원시 로그를 노출하지 않는다. upstream가 오류에도 0으로 끝날 수 있어 빈 출력은 empty-or-unavailable로 표시한다. 전체 설치 패키지 목록, boot readiness, 앱 실행 가능성을 보장하지 않는다. 기존 inventory waydroid 상태 조회는 그대로 유지.
+
+Upstream 계약: https://github.com/waydroid/waydroid/blob/main/tools/actions/app_manager.py 및 https://docs.waydro.id/usage/install-and-run-android-applications

@@ -64,6 +64,63 @@ class TreeTests(unittest.TestCase):
         self.assertEqual([r['pid'] for r in got], [3,2])
         self.assertFalse(any(r['contextOnly'] for r in got))
 
+    def test_tree_ranks_once_and_preserves_search_and_sibling_order(self):
+        from unittest.mock import patch
+        from apps.native.processes import select_processes
+        rows = [row(1, name='root'), row(2, 1, 'Ｃａｆｅ\u0301 worker', rss=9, cpu=None),
+                row(3, 1, 'Café worker', rss=3, cpu=8), row(4, 1, 'other', rss=20, cpu=2)]
+        ids = identities(rows)
+        for order, expected in (('memory', [2, 3]), ('cpu', [3, 2]),
+                                ('name', [2, 3]), ('pid', [2, 3])):
+            for query in ('', '  ', 'CAFÉ', 'pid:3'):
+                with self.subTest(order=order, query=query), \
+                        patch('apps.native.process_tree.select_processes', wraps=select_processes) as rank:
+                    result = tree_rows(rows, ids, query, order, limit=3)
+                    rank.assert_called_once()
+                    if query == 'CAFÉ':
+                        self.assertEqual([r['pid'] for r in result], [1] + expected)
+                        self.assertEqual([r['contextOnly'] for r in result], [True, False, False])
+                    elif query == 'pid:3':
+                        self.assertEqual([r['pid'] for r in result], [1, 3])
+                        self.assertTrue(result[0]['contextOnly'])
+                    else:
+                        self.assertEqual(result[0]['pid'], 1)
+                        self.assertFalse(any(r['contextOnly'] for r in result))
+
+    def test_search_skips_unrelated_parent_checks(self):
+        from unittest.mock import patch
+        rows = [row(1), row(2, 1), row(3, 2, 'target')]
+        rows.extend(row(i, 1) for i in range(4, 4097))
+        class Measured(dict):
+            def __init__(self, values):
+                super().__init__(values)
+                self.reads = []
+
+            def get(self, key, default=None):
+                self.reads.append(key)
+                return super().get(key, default)
+
+        ids = Measured(identities(rows))
+        with patch('apps.native.process_tree.select_processes') as rank:
+            self.assertEqual(tree_rows(rows, ids, 'absent', 'memory'), [])
+            rank.assert_not_called()
+        self.assertEqual(ids.reads, [])
+        result = tree_rows(rows, ids, 'target', 'memory')
+        self.assertEqual([r['pid'] for r in result], [1, 2, 3])
+        self.assertTrue(set(ids.reads) <= {0, 1, 2, 3})
+        self.assertLessEqual(len(ids.reads), 6)
+
+    def test_search_resolves_cycles_beyond_the_display_budget(self):
+        rows = [row(1, 3), row(2, 1), row(3, 2, 'target'), row(4, 3, 'target')]
+        ids = {r['pid']: {'startTicks': 1, 'uid': 1000} for r in rows}
+        for ordered in (rows, list(reversed(rows))):
+            result = tree_rows(ordered, ids, 'target', 'pid', limit=4)
+            self.assertEqual([r['pid'] for r in result], [1, 2, 3, 4])
+            result = tree_rows(ordered, ids, 'target', 'pid', limit=2)
+            self.assertEqual([(r['pid'], r['treeDepth']) for r in result], [(3, 0), (4, 1)])
+            result = tree_rows(ordered, ids, 'pid:1', 'pid', limit=2)
+            self.assertEqual([(r['pid'], r['treeDepth']) for r in result], [(1, 0)])
+
     def test_duplicate_pid_is_not_used_for_parent_links(self):
         rows = [row(1), row(1, name='duplicate'), row(2, 1)]
         got = tree_rows(rows, identities(rows), '', 'memory')

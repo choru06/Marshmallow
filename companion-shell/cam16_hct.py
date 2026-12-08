@@ -30,7 +30,11 @@ KAPPA = 24389 / 27
 
 
 def mat(matrix, values):
-    return tuple(sum(a * b for a, b in zip(row, values)) for row in matrix)
+    # All CAM16 matrices are 3x3. Keep sum() and the original term order
+    # (including Python's version-specific float summation), without a
+    # zip and generator for each row.
+    x, y, z = values
+    return tuple(sum((a * x, b * y, c * z)) for a, b, c in matrix)
 
 
 def linear(channel):
@@ -139,7 +143,10 @@ def rgb_at_tone(hue, chroma, tone):
             if not 0 < next_j <= 100.1:
                 return None
             j = next_j
-        xyz = xyz_from_jch(j, chroma, hue)
+        else:
+            # Only an exhausted loop advanced j since the last observation.
+            # On convergence, the already computed XYZ is exactly the same.
+            xyz = xyz_from_jch(j, chroma, hue)
         rgb = mat(XYZ_RGB, xyz)
         if abs(xyz[1] - target) > .005 or any(not -.001 <= value <= 100.001 for value in rgb):
             return None

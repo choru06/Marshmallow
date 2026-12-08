@@ -9,6 +9,7 @@ import Quickshell.Wayland
 import "design.js" as Design
 import "ActionQueue.js" as ActionQueue
 import "ListSync.js" as ListSync
+import "DockEntries.js" as DockEntries
 import "FavoriteFolderLogic.js" as Folders
 import "icons/Fluent.js" as Fluent
 import "app-icons" as Artwork
@@ -21,6 +22,7 @@ Scope {
     required property var targetScreen
     required property var theme
     required property var clock
+    required property var capabilityMonitor
     property var startupReveal: null
     function finishStartup() { if (startupReveal) startupReveal.finish(); }
     MotionStyle { id: panelMotion; theme: scene.theme; channel: "sheet" }
@@ -67,6 +69,7 @@ Scope {
     property string pendingSettingTarget: ""
     property string displayedPage: ""
     onPageChanged: {
+        if (page !== "controls") cancelDisplayIdentification();
         pendingSettingTarget = "";
         cancelFilePlace();
         if (page !== "wallpaper" && !wallpaperPicking) wallpaperPickerMessage = "";
@@ -79,24 +82,25 @@ Scope {
         if (deviceState) deviceState.watch(scene, page === "controls" || page === "appearance");
         if (page !== "" && (!capabilitiesComplete || (standaloneMode && page === "controls"))) probeCapabilities();
     }
-    property var shortcuts: []
-    property string homeAction: ""
-    property var modules: []
+    readonly property var shortcuts: capabilityMonitor.state.shortcuts
+    readonly property string homeAction: capabilityMonitor.state.homeAction
+    readonly property var modules: capabilityMonitor.state.modules
     // The bridge's verified session actions, plus "lock" (and "suspend" with
     // the bridge's permission) when the Marshmallow lock is the provider.
-    property var bridgeSessionActions: []
-    property bool nativeSuspendReady: false
+    readonly property var bridgeSessionActions: capabilityMonitor.state.session
+    readonly property bool nativeSuspendReady: capabilityMonitor.state.nativeSuspend
     // standalone/LockRouter.qml, shared by every output (standalone only).
     property var lockRouter: null
     readonly property bool nativeLockEffective: standaloneMode && !!lockRouter && lockRouter.nativeEffective === true
     property var sessionActions: StandaloneLogic.lockSessionActions(bridgeSessionActions, nativeLockEffective, nativeSuspendReady)
-    property bool captureReady: false
+    readonly property bool captureReady: capabilityMonitor.state.capture
     property bool calendarOpen: false
     property var captureTool: null
+    property var recordingTool: null
     property var remoteTool: null
     property string toolTab: "units"
     function openTools(tab) {
-        if (["units", "ratio", "color", "date", "text", "split", "random"].includes(tab)) toolTab = tab;
+        if (["units", "ratio", "color", "date", "text", "split", "zones", "random"].includes(tab)) toolTab = tab;
         openPage("tools");
     }
     // Capture is shared by every output (CaptureState in shell.qml). Each
@@ -174,10 +178,13 @@ Scope {
         function onWindowsChanged() { scene.refreshWindows(); }
         function onConnectionMessageChanged() { scene.refreshWindows(); }
         function onActionBusyChanged() { if (!scene.taskMonitor.actionBusy) Qt.callLater(scene.nextAction); }
+        function onRadioSlotsChanged() { Qt.callLater(scene.nextAction); }
+        function onParallelRadioActionsChanged() { Qt.callLater(scene.nextAction); }
+        function onRadioGenerationChanged() { Qt.callLater(scene.nextAction); }
+        function onRadioServiceEpochsChanged() { Qt.callLater(scene.nextAction); }
         function onDeviceActionFinished(owner, verb, result) {
-            if (owner !== scene || action.verb !== verb || !action.mutationToken) return;
-            if (verb === "wifi-join-secure") scene.finishSecureWifiJoin(result);
-            else scene.finishNativeRadio(result);
+            if (owner !== scene || !scene.nativeRadioTokens[verb]) return;
+            scene.finishRadioSlot(verb,result);
         }
         function onBtPairingReplied(owner, verb, ok, message) {
             if (owner === scene) scene.btPairingReplied(verb, ok, message);
@@ -190,10 +197,11 @@ Scope {
             else if (verb === "focus-workspace") scene.showNotice("작업공간 전환 요청을 전달했습니다.");
         }
     }
-    property bool pairingVerified: false
+    readonly property bool pairingVerified: capabilityMonitor.state.pairing
+        && (!standaloneMode || Quickshell.env("MARSHMALLOW_COMPOSITOR") === "kwin")
     property bool pairingRequested: false
     property string initialQuery: ""
-    property bool windowStateModule: false
+    readonly property bool windowStateModule: capabilityMonitor.state.windowState
     required property var shellFocus
     required property var shellTimer
     required property var deviceState
@@ -368,6 +376,7 @@ Scope {
     // One player choice for every output (shell.qml), so "다른 플레이어" on one
     // output changes the island and widgets on the others too. This output's
     // own MediaState is only a fallback when none is shared.
+    property var sharedSpectrum: null
     property var sharedMedia: null
     Loader { id: mediaState; active: scene.sharedMedia === null; source: Qt.resolvedUrl("MediaState.qml") }
     readonly property var shellMedia: sharedMedia || mediaState.item
@@ -500,7 +509,7 @@ Scope {
     }
     // A fullscreen app keeps its whole surface. Only the floating clock chip stays above it.
     readonly property bool flatClock: expandedWindow && !fullscreenWindow
-    property bool notificationModule: false
+    readonly property bool notificationModule: capabilityMonitor.state.notifications
     property string notificationPhase: "idle"
     readonly property bool notificationBusy: notificationPhase !== "idle"
     // Volume, brightness and radios, read while the control center is open.
@@ -509,7 +518,7 @@ Scope {
     readonly property var sound: device ? device.sound : null
     // The live PipeWire reading wins; the bridge's snapshot only stands in for it.
     readonly property bool soundMuted: liveVolume ? liveVolume.muted === true : !!sound && sound.muted === true
-    readonly property bool quiet: notify ? theme.doNotDisturb === true
+    readonly property bool quiet: notify ? (theme.doNotDisturb === true || notify.effectiveQuiet === true)
                                          : !!device && !!device.dnd && device.dnd.enabled === true
     // Device, network and audio verbs: each keeps the control center open and
     // hands its (possibly partial) answer to DeviceState for every output.
@@ -517,19 +526,7 @@ Scope {
     readonly property var runningIds: standaloneMonitor ? taskMonitor.appIds : windowState.item && windowState.item.appIds ? windowState.item.appIds : []
     // Pinned apps first, then other apps that have a window open. The dock
     // shows ten icons and counts the rest on its "+N" button.
-    readonly property var pinnedEntries: {
-        const rows = [];
-        const add = (id, pinned) => {
-            const entry = Artwork.AppIcons.entries[String(id).toLowerCase()];
-            if (!entry || rows.some(row => row.entry === entry)) return;
-            const own = String(entry.id).toLowerCase();
-            const live = runningIds.find(open => open === own || Artwork.AppIcons.entries[open] === entry);
-            if (pinned || live) rows.push({entry: entry, pinned: pinned, running: live || ""});
-        };
-        for (const id of theme.pinnedApps || []) add(id, true);
-        for (const id of runningIds) add(id, false);
-        return rows;
-    }
+    readonly property var pinnedEntries: DockEntries.pinnedRows(theme.pinnedApps, runningIds, Artwork.AppIcons.entries)
     // One feedback endpoint for this output and its library. The root owns
     // the execution queue, so neither closing a sheet nor removing an output
     // interrupts an already accepted request. Isolated scenes use a local queue.
@@ -856,6 +853,18 @@ Scope {
     readonly property var standaloneDisplays: standaloneMonitor ? taskMonitor.displays : []
     readonly property var standaloneScreens: standaloneMode ? Quickshell.screens.map(screen=>({
         name:screen.name,x:screen.x,y:screen.y,width:screen.width,height:screen.height})) : []
+    property var displayIdentification: null
+    readonly property bool displayIdentificationAvailable: standaloneMode && !!displayIdentification
+        && displayIdentification.allowed && displayIdentification.rows.length > 1
+    readonly property bool displayIdentificationActive: !!displayIdentification && displayIdentification.active
+        && displayIdentification.owner === targetScreen.name
+    function identifyDisplays() {
+        return page === "controls" && displayIdentificationAvailable
+            && displayIdentification.begin(targetScreen.name);
+    }
+    function cancelDisplayIdentification() {
+        if (displayIdentification && targetScreen) displayIdentification.cancel(targetScreen.name);
+    }
     readonly property bool canCloseApps: !!taskMonitor && typeof taskMonitor.closeApp === "function" && (!standaloneMonitor || taskMonitor.canClose)
     readonly property rect outputRect: Qt.rect(Number(targetScreen.x) || 0, Number(targetScreen.y) || 0,
                                                Number(targetScreen.width) || 0, Number(targetScreen.height) || 0)
@@ -1086,6 +1095,10 @@ Scope {
         function closePage(): void { scene.closeSheet(); }
         // For checks: the open page, and whether its sheet has actually been built.
         function pageState(): string { return scene.page + ":" + (content.item ? "ready" : "empty"); }
+        function pageLoadState(): string {
+            if (scene.page === "") return content.item ? ":closing" : ":empty";
+            return scene.page + (content.item && content.item.pageReady ? ":ready" : ":loading");
+        }
         // For checks: the window state this screen follows, and where it came from.
         function windowReport(): string {
             const live = windowState.item;
@@ -1282,6 +1295,8 @@ Scope {
         if (!readWindows.running) readWindows.running = true;
     }
     property var actionQueue: []
+    property var nativeRadioTokens: ({})
+    readonly property bool nativeRadioBusy: Object.keys(nativeRadioTokens).length > 0
     readonly property var volumeTarget: liveVolume && liveVolume.sinkReady === true && liveVolume.sink
         ? liveVolume.sink : liveVolume && liveVolume.defaultSink !== null && liveVolume.defaultSink !== undefined
             ? liveVolume.defaultSink : (device?.defaultSink ?? null)
@@ -1316,18 +1331,33 @@ Scope {
         return liveVolume && liveVolume.sinkReady === true && ["sound","volume"].includes(verb);
     }
     function startNativeAudio(verb,arg) {
+        audioConfirm.token = deviceState.beginScopedMutation(scene, "audio");
+        if (!audioConfirm.token) return false;
+        actionMessage = "";
         let expected = null;
         try { expected = audioState.requestSound(verb,arg); } catch (_) {}
-        if (!expected) { finishNativeRadio({ok:false,message:"소리 설정을 시작하지 못했습니다."}); return; }
+        if (!expected) { finishNativeAudio({ok:false,message:"소리 설정을 시작하지 못했습니다."}); return false; }
         audioConfirm.expected = expected;
         audioConfirm.attempts = 0;
         audioConfirm.restart();
+        return true;
+    }
+    function finishNativeAudio(result) {
+        const token = audioConfirm.token;
+        audioConfirm.token = 0;
+        deviceState.finishMutation(token, result);
+        if (!result.ok) {
+            actionQueue = actionQueue.filter(item => deviceVerbs.includes(item[0]));
+            actionMessage = result.message || "소리 설정을 완료하지 못했습니다.";
+        }
+        Qt.callLater(nextAction);
     }
     Timer {
         id: audioConfirm
         interval: 150
         repeat: true
         property var expected: null
+        property int token: 0
         property int attempts: 0
         onTriggered: {
             attempts++;
@@ -1335,7 +1365,7 @@ Scope {
             if ((observed && observed.matches) || attempts >= 12 || !observed) {
                 stop();
                 expected = null;
-                scene.finishNativeRadio({ok:!!observed && observed.matches,value:observed ? observed.value : null,
+                scene.finishNativeAudio({ok:!!observed && observed.matches,value:observed ? observed.value : null,
                     message:"소리 설정 결과를 확인하지 못했습니다. 다시 시도하세요."});
             }
         }
@@ -1343,8 +1373,21 @@ Scope {
     function nativeRadio(verb) {
         return standaloneMonitor && taskMonitor.canRadio(verb);
     }
+    function nativeMutationScope(verb) {
+        if (nativeAudio(verb)) return "audio";
+        if (!nativeRadio(verb)) return "";
+        if (verb === "brightness") return "backlight";
+        if (["wifi","wifi-connect","wifi-join-secure"].includes(verb)) return "network";
+        if (["bluetooth","bt-connect","bt-disconnect"].includes(verb)) return "bluetooth";
+        return verb === "power-profile" ? "power-profiles" : "";
+    }
     function deviceActionBlocked(verb) {
-        return deviceVerbs.includes(verb) && (deviceState.mutationBusy || (standaloneMonitor && (taskMonitor.radioBusy || (nativeRadio(verb) && taskMonitor.actionBusy))));
+        if (!deviceVerbs.includes(verb)) return false;
+        const scope = nativeMutationScope(verb);
+        if (scope === "audio") return !deviceState.canBeginScopedMutation(scope);
+        if (scope) return !deviceState.canBeginScopedMutation(scope) || taskMonitor.radioBusyFor(verb);
+        if (standaloneMonitor && taskMonitor.windowRecoveryPending) return true;
+        return deviceState.mutationBusy || (standaloneMonitor && taskMonitor.radioBusy);
     }
     function finishNativeRadio(result) {
         const token = action.mutationToken;
@@ -1362,29 +1405,59 @@ Scope {
         }
         Qt.callLater(nextAction);
     }
-    // Not a runAction verb: an action can wait in actionQueue, and a password
-    // must not. A busy shell refuses the join instead of holding it.
-    function joinSecureWifi(network, password) {
-        if (!wifiSecureJoinReady || action.running || action.mutationToken || actionQueue.length > 0
-                || deviceState.mutationBusy || taskMonitor.actionBusy) return false;
+    function acquireRadioSlot(verb, scope) {
+        if (!scope || taskMonitor.radioBusyFor(verb)) return false;
+        const token = deviceState.beginScopedMutation(scene,scope);
+        if (!token) return false;
+        const next = Object.assign({},nativeRadioTokens);
+        next[verb] = token;
+        nativeRadioTokens = next;
+        return true;
+    }
+    function finishRadioSlot(verb,result) {
+        const token = nativeRadioTokens[verb];
+        if (!token) return;
+        const next = Object.assign({},nativeRadioTokens);
+        delete next[verb];
+        nativeRadioTokens = next;
+        deviceState.finishMutation(token,result);
+        if (verb === "wifi-join-secure")
+            wifiSecureJoinFinished(result.ok === true,result.error || "",result.message || "");
+        else if (verb === "power-profile")
+            deviceState.powerProfileMessage = result.ok ? "전원 모드를 변경했습니다."
+                : (result.message && result.message.includes("전원") ? result.message : "전원 모드를 변경하지 못했습니다. 다시 시도하세요.");
+        if (!result.ok && verb !== "wifi-join-secure") {
+            actionQueue = actionQueue.filter(item => deviceVerbs.includes(item[0]));
+            actionMessage = result.message || "무선 제어를 완료하지 못했습니다.";
+        }
+        Qt.callLater(nextAction);
+    }
+    function startRadioSlot(verb,arg) {
+        if (!acquireRadioSlot(verb,nativeMutationScope(verb))) return false;
         actionMessage = "";
-        action.verb = "wifi-join-secure";
-        action.mutationToken = deviceState.beginMutation(scene);
-        if (!action.mutationToken || !taskMonitor.sendWifiJoin(network, password, scene)) {
-            const token = action.mutationToken;
-            action.mutationToken = 0;
-            deviceState.finishMutation(token, {ok:false,message:""});
-            Qt.callLater(nextAction);
+        if (!taskMonitor.sendRadio(verb,arg,scene)) {
+            finishRadioSlot(verb,{ok:false,message:"무선 제어를 시작할 수 없습니다."});
             return false;
         }
         return true;
     }
-    function finishSecureWifiJoin(result) {
-        const token = action.mutationToken;
-        action.mutationToken = 0;
-        deviceState.finishMutation(token, result);
-        wifiSecureJoinFinished(result.ok === true, result.error || "", result.message || "");
-        Qt.callLater(nextAction);
+    // Not a runAction verb: a password must never wait in the action queue.
+    function joinSecureWifi(network, password) {
+        if (!wifiSecureJoinReady || action.running || action.mutationToken || actionQueue.length > 0
+                || !acquireRadioSlot("wifi-join-secure","network")) return false;
+        actionMessage = "";
+        if (!taskMonitor.sendWifiJoin(network,password,scene)) {
+            // The request was refused before transmission; release the lease
+            // without sending the form a spurious asynchronous reply.
+            const token = nativeRadioTokens["wifi-join-secure"];
+            const next = Object.assign({},nativeRadioTokens);
+            delete next["wifi-join-secure"];
+            nativeRadioTokens = next;
+            deviceState.finishMutation(token,{ok:false,message:""});
+            Qt.callLater(nextAction);
+            return false;
+        }
+        return true;
     }
     function runAction(verb, arg) {
         if (verb === "mic-volume" && microphoneSelectionBusy) return false;
@@ -1482,7 +1555,8 @@ Scope {
         // A session action is a time-sensitive user decision, in Plasma too.
         // Never deliver it after a preceding volume/brightness/window action.
         if (verb === "session") {
-            if (action.running || action.mutationToken || actionQueue.length > 0 || deviceState.mutationBusy) {
+            if (action.running || action.mutationToken || actionQueue.length > 0 || deviceState.mutationBusy
+                    || (standaloneMonitor && (taskMonitor.radioBusy || taskMonitor.windowRecoveryPending || taskMonitor.terminating))) {
                 actionMessage = "앞선 작업을 마친 뒤 다시 시도하세요.";
                 return false;
             }
@@ -1496,9 +1570,24 @@ Scope {
             startAction(verb,arg);
             return true;
         }
-        if (action.running || action.mutationToken || actionQueue.length > 0 || deviceActionBlocked(verb)) {
+        // Do not accumulate new D-Bus gestures during an uncertain transport
+        // recovery. Native audio still has its independent PipeWire path.
+        if (standaloneMonitor && taskMonitor.radioService(verb)
+                && (taskMonitor.windowRecoveryPending || taskMonitor.terminating)) {
+            actionMessage = "기기 제어 연결을 다시 확인한 뒤 시도하세요.";
+            return false;
+        }
+        // PipeWire writes are independently confirmed; do not wait for a
+        // native D-Bus radio request on this or another output.
+        if (nativeAudio(verb) && !action.running && actionQueue.length === 0 && !deviceActionBlocked(verb))
+            return startNativeAudio(verb,arg);
+        if (nativeRadio(verb) && !action.running && !action.mutationToken && actionQueue.length === 0 && !deviceActionBlocked(verb))
+            return startRadioSlot(verb,arg);
+        if (action.running || action.mutationToken || actionQueue.length > 0 || deviceActionBlocked(verb)
+                || ((audioConfirm.token || nativeRadioBusy) && !nativeRadio(verb) && !nativeAudio(verb))) {
             // Keep taps made while the helper is busy, such as repeated volume steps.
-            const queued = ActionQueue.append(actionQueue, verb, arg, 8);
+            const epoch = nativeRadio(verb) ? taskMonitor.radioQueueEpoch(verb) : "";
+            const queued = ActionQueue.append(actionQueue, verb, arg, 8, epoch);
             if (queued) actionQueue = queued;
             else actionMessage = "앞선 작업을 마친 뒤 다시 시도하세요.";
             Qt.callLater(nextAction);
@@ -1508,20 +1597,17 @@ Scope {
     }
     function startAction(verb, arg) {
         actionMessage = "";
+        if (nativeAudio(verb)) { startNativeAudio(verb,arg); return; }
+        if (nativeRadio(verb)) { startRadioSlot(verb,arg); return; }
         action.verb = verb;
         action.mutationToken = deviceVerbs.includes(verb) ? deviceState.beginMutation(scene) : 0;
-        if (nativeAudio(verb)) { startNativeAudio(verb,arg); return; }
+        if (deviceVerbs.includes(verb) && !action.mutationToken) return;
         if (standaloneMonitor && verb === "bt-list" && Array.isArray(taskMonitor.deviceFields.btDevices)) {
             finishNativeRadio({ok:true,value:{btDevices:taskMonitor.deviceFields.btDevices}});
             return;
         }
         if (verb === "power-profile" && !nativeRadio(verb)) {
             finishNativeRadio({ok:false,message:"전원 프로필 서비스를 사용할 수 없습니다."});
-            return;
-        }
-        if (nativeRadio(verb)) {
-            if (!action.mutationToken || !taskMonitor.sendRadio(verb, arg, scene))
-                finishNativeRadio({ok:false,message:"무선 제어를 시작할 수 없습니다."});
             return;
         }
         // One-word verbs ("sinks", "wifi-list") are sent without an empty argument.
@@ -1532,17 +1618,36 @@ Scope {
         action.start(command);
     }
     function nextAction() {
-        if (action.running || action.mutationToken || actionQueue.length === 0) return;
-        const next = actionQueue[0];
-        if (deviceActionBlocked(next[0])) return;
-        actionQueue = actionQueue.slice(1);
+        if (action.running || actionQueue.length === 0) return;
+        const retired = entry => typeof entry[2] === "string" && ActionQueue.retiredNative(entry,
+            standaloneMonitor ? taskMonitor.radioQueueEpoch(entry[0]) : "", nativeRadio(entry[0]));
+        const ready = entry => {
+            if (retired(entry)) return true;
+            const verb = entry[0];
+            if (action.mutationToken && !nativeAudio(verb)) return false;
+            if ((audioConfirm.token || nativeRadioBusy) && !nativeRadio(verb) && !nativeAudio(verb)) return false;
+            return !deviceActionBlocked(verb);
+        };
+        const parallel = standaloneMonitor && taskMonitor.parallelRadioActions === true;
+        const index = ActionQueue.nextIndex(actionQueue, parallel, verb => taskMonitor.radioService(verb), ready);
+        if (index < 0) return;
+        const next = actionQueue[index];
+        actionQueue = actionQueue.slice(0,index).concat(actionQueue.slice(index+1));
+        if (retired(next)) {
+            actionMessage = "기기 제어 연결이 변경되었습니다. 다시 선택하세요.";
+            Qt.callLater(nextAction);
+            return;
+        }
         startAction(next[0], next[1]);
+        if (parallel && typeof next[2] === "string" && actionQueue.length)
+            Qt.callLater(nextAction);
     }
     Connections {
         target: scene.deviceState
         function onMutationBusyChanged() {
             if (!scene.deviceState.mutationBusy) Qt.callLater(scene.nextAction);
         }
+        function onScopedMutationsChanged() { Qt.callLater(scene.nextAction); }
     }
     function parse(text) {
         return ActionQueue.response(text);
@@ -1630,70 +1735,14 @@ Scope {
         }
     }
 
-    // KDE services can still be starting when the shell starts at login.
-    // Until the shortcuts are known, ask again a little later each time, and
-    // when a sheet opens. A later answer never turns a found feature off.
-    property bool capabilitiesComplete: false
-    property int capabilityAttempts: 0
-    // Waits before each retry while a probe is pending, growing to a minute.
-    readonly property var capabilityBackoff: [2000, 4000, 8000, 15000, 30000, 60000]
+    // Capabilities are session-wide. Each output reads the same snapshot,
+    // while explicit refresh and standalone control-center opens still probe.
+    readonly property bool capabilitiesComplete: capabilityMonitor.state.complete
     function probeCapabilities() {
-        if (capabilityProbe.running || (capabilitiesComplete && !(standaloneMode && page === "controls"))) return;
-        if (capabilitiesComplete) capabilityAttempts = 0;
-        capabilityAttempts += 1;
-        capabilityProbe.running = true;
+        capabilityMonitor.probe(standaloneMode && page === "controls");
     }
-    // An explicit "check again" probes even after a complete answer. A probe
-    // already running may predate the change, so another one follows it.
-    property bool capabilityRefreshQueued: false
     function refreshCapabilities() {
-        capabilityRetry.stop();
-        capabilityAttempts = 0;
-        if (capabilityProbe.running) {
-            capabilityRefreshQueued = true;
-            return;
-        }
-        capabilityAttempts = 1;
-        capabilityProbe.running = true;
-    }
-    property var capabilityState: ({})
-    function applyCapabilities(text) {
-        const known = ActionQueue.capabilities(capabilityState, parse(text), standaloneMode);
-        capabilityState = known;
-        shortcuts = known.shortcuts;
-        homeAction = known.homeAction;
-        modules = known.modules;
-        bridgeSessionActions = known.session;
-        nativeSuspendReady = known.nativeSuspend === true;
-        captureReady = known.capture;
-        if (captureTool) captureTool.available = captureReady;
-        pairingVerified = known.pairing && (!standaloneMode || Quickshell.env("MARSHMALLOW_COMPOSITOR") === "kwin");
-        windowStateModule = known.windowState;
-        notificationModule = known.notifications;
-        capabilitiesComplete = known.complete;
-    }
-    function capabilityProbeEnded() {
-        if (capabilityRefreshQueued && !capabilityProbe.running) {
-            capabilityRefreshQueued = false;
-            refreshCapabilities();
-            return;
-        }
-        if (capabilitiesComplete || capabilityProbe.running) return;
-        if (capabilityAttempts <= capabilityBackoff.length) {
-            capabilityRetry.interval = capabilityBackoff[capabilityAttempts - 1];
-            capabilityRetry.restart();
-        }
-    }
-    Timer { id: capabilityRetry; onTriggered: scene.probeCapabilities() }
-    Process {
-        id: capabilityProbe
-        command: ["python3", scene.helper, "capabilities"]
-        Component.onCompleted: scene.probeCapabilities()
-        // The answer and the exit can arrive in either order.
-        onRunningChanged: if (!running) Qt.callLater(scene.capabilityProbeEnded)
-        stdout: StdioCollector {
-            onStreamFinished: scene.applyCapabilities(text)
-        }
+        capabilityMonitor.refresh();
     }
     Process {
         id: readWindows
@@ -2174,6 +2223,7 @@ Scope {
             gesturesEnabled: scene.gesturesEnabled
             timer: scene.shellTimer
             media: scene.shellMedia
+            sharedSpectrum: scene.sharedSpectrum
             level: scene.shownLevel
             levelMuted: audioState ? audioState.muted === true : false
             notice: scene.islandNotice
@@ -2285,12 +2335,22 @@ Scope {
                 transform: Translate { x: statusPull.offset.x; y: statusPull.offset.y }
                 Text {
                     // On a narrow screen the date gives way so the island keeps the centre.
-                    visible: scene.targetScreen.width >= 720
+                    visible: scene.targetScreen.width >= 720 && !(scene.recordingTool && scene.recordingTool.busy)
                     text: Qt.locale("ko_KR").toString(scene.clock.date, "M월 d일 ddd")
                     font.family: scene.theme.fontFamily
                     font.pixelSize: 14
                     font.variableAxes: scene.theme.fontAxes(Font.Normal)
                     color: scene.theme.secondary
+                }
+                Text {
+                    visible: !!scene.recordingTool && scene.recordingTool.busy
+                    text: visible ? scene.recordingTool.statusLabel : ""
+                    font.family: scene.theme.fontFamily
+                    font.pixelSize: 13
+                    font.weight: Font.Bold
+                    font.variableAxes: scene.theme.fontAxes(Font.Bold)
+                    color: scene.theme.berry
+                    Accessible.ignored: true
                 }
                 ShellGlyph {
                     visible: !!scene.device && !!scene.device.wifi && scene.device.wifi.enabled === true && scene.device.wifi.name !== ""
@@ -2398,6 +2458,7 @@ Scope {
             text: Qt.formatTime(scene.clock.date, "HH:mm")
             Accessible.name: "제어 센터 열기, " + text
                 + (bellSegment.visible ? (scene.unreadNoteCount > 0 ? ", 새 알림 " + scene.unreadNoteCount + "개" : ", 새 알림 없음") : "")
+                + (scene.recordingTool && scene.recordingTool.busy ? ", " + scene.recordingTool.statusLabel : "")
                 + (scene.audioInputActive ? ", 오디오 입력 연결 중" : "")
                 + (scene.soundMuted ? ", 음소거" : "")
                 + (batterySegment.visible ? ", " + batterySegment.statusName : "")
@@ -2663,7 +2724,7 @@ Scope {
         // settings save, updates only the rows it changes, so the other icons
         // keep their press, keyboard focus and long-press menu.
         ListModel { id: pinnedRows }
-        readonly property var entryByKey: ({})
+        readonly property var entryByKey: Object.create(null)
         property int entryVersion: 0
         property bool pinnedReady: false
         readonly property bool canPresentIconOrder: scene.dockShown && dockMotion.spatial
@@ -2703,11 +2764,19 @@ Scope {
         }
         function syncPinned() {
             const keys = [];
-            const values = {};
+            const accepted = new Set();
+            const values = Object.create(null);
+            const oldKeys = [];
+            const versions = new Map();
+            for (let i = 0; i < pinnedRows.count; ++i) {
+                const row = pinnedRows.get(i);
+                oldKeys.push(row.appKey);
+                versions.set(row.appKey, row.entryVersion);
+            }
             let overflow = 0;
             for (const row of scene.pinnedEntries) {
                 const key = String(row.entry.id).toLowerCase();
-                if (keys.includes(key)) continue;
+                if (accepted.has(key)) continue;
                 if (row.pinned !== true && keys.length >= iconCap) {
                     overflow += 1;
                     continue;
@@ -2720,11 +2789,10 @@ Scope {
                     values[key] = {entryVersion: entryVersion};
                 }
                 keys.push(key);
-                values[key] = Object.assign({entryVersion: pinnedVersion(key)}, values[key] || {},
+                accepted.add(key);
+                values[key] = Object.assign({entryVersion: versions.get(key) || 0}, values[key] || {},
                                             {running: row.running || "", isPinned: row.pinned === true});
             }
-            const oldKeys = [];
-            for (let i = 0; i < pinnedRows.count; ++i) oldKeys.push(pinnedRows.get(i).appKey);
             const changed = oldKeys.length !== keys.length || oldKeys.some((key, i) => key !== keys[i]);
             const poses = changed ? snapshotIconOrder() : null;
             ListSync.syncKeyed(pinnedRows, "appKey", keys, values);
@@ -2736,19 +2804,12 @@ Scope {
             } else if (changed) settleIconOrder();
             pinnedReady = true;
             overflowCount = overflow;
-            for (const key of Object.keys(entryByKey)) if (!keys.includes(key)) delete entryByKey[key];
+            for (const key of Object.keys(entryByKey)) if (!accepted.has(key)) delete entryByKey[key];
             if (bubbleRow && bubbleRow.entry) {
                 const key = String(bubbleRow.entry.id).toLowerCase();
                 if (values[key]) bubbleRow = rowFor(key, values[key].running, values[key].isPinned);
                 else hideBubble();
             }
-        }
-        function pinnedVersion(key) {
-            for (let index = 0; index < pinnedRows.count; ++index) {
-                const row = pinnedRows.get(index);
-                if (row.appKey === key) return row.entryVersion;
-            }
-            return 0;
         }
         Connections {
             target: scene
@@ -2874,6 +2935,28 @@ Scope {
             transformOrigin: Item.Bottom
             scale: (dockMotion.spatial ? Math.min(1.04, dockTransition.poseScale) : 1)
                 * (scene.startupReveal ? scene.startupReveal.dockScale : 1)
+            // Brief reflected light at the moving edge. Use the existing bounded
+            // reveal; no new animation, raster, input region or layout geometry.
+            Rectangle {
+                objectName: "dockArrivalRim"
+                anchors.fill: parent
+                anchors.margins: 1
+                radius: Math.max(0, dockBody.radius - 1)
+                color: "transparent"
+                border.width: 1
+                border.color: scene.theme.isDark ? scene.theme.ink : scene.theme.paper
+                antialiasing: true
+                enabled: false
+                Accessible.ignored: true
+                readonly property real progress: Math.max(0, Math.min(1, dock.reveal))
+                readonly property real gloss: typeof scene.theme.glossStrength === "number"
+                    ? Math.max(0, Math.min(100, scene.theme.glossStrength)) / 100 : 0.6
+                opacity: 0.48 * gloss * 4 * progress * (1 - progress) * dockBody.color.a
+                visible: dockMotion.spatial && dockBody.width >= 4 && dockBody.height >= 4
+                    && scene.theme.highContrast !== true
+                    && (scene.theme.effectiveGraphicsQuality || scene.theme.graphicsQuality) !== "simple"
+                    && opacity > 0.005
+            }
             HoverHandler {
                 id: dockHover
                 acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
@@ -3825,6 +3908,73 @@ Scope {
                     overlay.surfaceAnimating = animating;
                     if (!animating) scene.settlePull();
                 }
+            }
+        }
+    }
+    // A passive, short-lived output-local label. An empty region and no
+    // keyboard focus keep every click/key with the existing window.
+    PanelWindow {
+        id: displayIdentityWindow
+        objectName: "displayIdentityWindow"
+        screen: scene.targetScreen
+        readonly property var identity: scene.displayIdentification && scene.standaloneMode
+            ? scene.displayIdentification.rowFor(scene.targetScreen.name) : null
+        visible: identity !== null
+        anchors { left: true; bottom: true }
+        margins.left: Math.min(16, Math.max(0, Math.floor(scene.targetScreen.width / 4)))
+        margins.bottom: Math.min(24, Math.max(0, Math.floor(scene.targetScreen.height / 4)))
+        implicitWidth: Math.max(1, Math.min(300, scene.targetScreen.width - 2 * margins.left))
+        implicitHeight: Math.max(1, Math.min(140, scene.targetScreen.height - 2 * margins.bottom))
+        color: "transparent"
+        exclusionMode: ExclusionMode.Ignore
+        mask: Region {}
+        WlrLayershell.namespace: "dock"
+        WlrLayershell.layer: WlrLayer.Overlay
+        WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
+        Rectangle {
+            anchors.fill: parent
+            radius: Math.min(scene.theme.radius, width / 2, height / 2)
+            color: scene.theme.paper
+            border.color: scene.theme.ink
+            border.width: 2
+            clip: true
+            Accessible.role: Accessible.StaticText
+            Accessible.name: displayIdentityWindow.identity
+                ? qsTr("화면 %1 · %2").arg(displayIdentityWindow.identity.number).arg(displayIdentityWindow.identity.name) : ""
+            Text {
+                id: identityNumber
+                anchors.top: parent.top
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.margins: Math.min(12, parent.width / 8, parent.height / 8)
+                height: Math.max(1, parent.height * 0.53)
+                text: displayIdentityWindow.identity ? String(displayIdentityWindow.identity.number) : ""
+                color: scene.theme.ink
+                font.family: scene.theme.fontFamily
+                font.pixelSize: Math.max(12, Math.min(68, height))
+                fontSizeMode: Text.Fit
+                minimumPixelSize: 10
+                horizontalAlignment: Text.AlignHCenter
+                verticalAlignment: Text.AlignVCenter
+                Accessible.ignored: true
+            }
+            Text {
+                anchors.top: identityNumber.bottom
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                anchors.margins: Math.min(8, parent.width / 10, parent.height / 10)
+                text: displayIdentityWindow.identity ? displayIdentityWindow.identity.name : ""
+                textFormat: Text.PlainText
+                color: scene.theme.ink
+                font.family: scene.theme.fontFamily
+                font.pixelSize: scene.theme.typeScale.control
+                minimumPixelSize: 10
+                fontSizeMode: Text.HorizontalFit
+                elide: Text.ElideRight
+                horizontalAlignment: Text.AlignHCenter
+                verticalAlignment: Text.AlignVCenter
+                Accessible.ignored: true
             }
         }
     }

@@ -136,23 +136,42 @@ function visibleGroups(context) {
 function searchNormalized(value) {
     return String(value || "").normalize("NFKC").toLowerCase().trim();
 }
+// Accept familiar keyboard names without changing the displayed binding.
+function canonicalKey(value) {
+    const key = searchNormalized(value);
+    switch (key) {
+    case "win": case "windows": case "meta": case "윈도우": return "super";
+    case "control": case "컨트롤": return "ctrl";
+    case "escape": return "esc";
+    case "return": return "enter";
+    case "print screen": case "printscreen": return "prtsc";
+    case "page up": case "pageup": return "pgup";
+    case "page down": case "pagedown": return "pgdn";
+    case "left": return "←";
+    case "right": return "→";
+    case "up": return "↑";
+    case "down": return "↓";
+    default: return key;
+    }
+}
 function filterGroups(visible, text) {
     const query = searchNormalized(text);
     if (!query) return visible;
     const exactChord = query.includes("+");
     const words = query.split(exactChord ? /\s*\+\s*/ : /\s+/);
     if (words.some(word => !word)) return [];
+    const chordQuery = exactChord ? words.map(canonicalKey).sort() : [];
     const result = [];
     for (const group of visible) {
         const entries = group.entries.filter(entry => {
             const names = searchNormalized(group.title + " " + entry.label);
             return entry.keys.some(chord => {
-                const keys = chord.map(searchNormalized);
-                if (exactChord) return words.length === keys.length
-                    && words.every((word, index) => word === keys[index]);
+                const keys = chord.map(canonicalKey);
+                if (exactChord) return chordQuery.length === keys.length
+                    && keys.sort().every((key, index) => key === chordQuery[index]);
                 const spoken = searchNormalized(spokenChord(chord));
                 return words.every(word => /^[a-z0-9]$/.test(word) ? keys.includes(word)
-                    : names.includes(word) || keys.includes(word) || spoken.includes(word));
+                    : names.includes(word) || keys.includes(canonicalKey(word)) || spoken.includes(word));
             });
         });
         if (entries.length) result.push({id:group.id,title:group.title,entries});

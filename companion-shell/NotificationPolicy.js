@@ -14,7 +14,8 @@ function expiredHistory(notes, popups, limit, criticalUrgency, order) {
     // Resident and critical notifications, and anything still visible, keep their lifetime.
     const ordinary = notes.filter(note => !note.transient && !note.resident
         && note.urgency !== criticalUrgency && !popups.includes(note));
-    return oldestFirst(ordinary, order).slice(0, Math.max(0, ordinary.length - limit));
+    const excess = Math.max(0, ordinary.length - limit);
+    return excess > 0 ? oldestFirst(ordinary, order).slice(0, excess) : [];
 }
 
 // Capture identity, content and delivery revision, not just the number of
@@ -53,6 +54,16 @@ function changeMutedApps(apps, app, muted) {
     if (muted) return apps.includes(key) || apps.length >= mutedAppLimit ? apps : apps.concat([key]);
     return apps.includes(key) ? apps.filter(value=>value !== key) : apps;
 }
+// A temporary quiet period is session-only, with a small set of explicit
+// choices. A clock change beyond the originally selected duration ends it.
+var temporaryQuietDurations = [15, 30, 60, 120];
+function temporaryQuietMinutes(until, now, duration = 60) {
+    if (!temporaryQuietDurations.includes(duration) || !Number.isSafeInteger(until)
+            || !Number.isSafeInteger(now) || until <= 0) return 0;
+    const remaining = until - now;
+    return remaining > 0 && remaining <= duration * 60000 ? Math.ceil(remaining / 60000) : 0;
+}
+
 function popupAllowed(note, criticalUrgency, quiet, mutedApps) {
     if (note.urgency === criticalUrgency) return true;
     const key = muteKey(note.appName);
@@ -86,15 +97,21 @@ function retainedTimes(notes, times) {
     for (const note of notes) {
         if (Object.prototype.hasOwnProperty.call(times, note.id)) result[note.id] = times[note.id];
     }
-    return result;
+    // The result is a subset of the own keys of these plain revision maps.
+    // Preserve identity when pruning has nothing to remove.
+    return Object.keys(result).length === Object.keys(times).length ? times : result;
 }
 
 // Notification markup reduced to plain text. GLib's g_markup_escape_text and
 // many apps send numeric references such as &#39; next to the named ones.
 function cleanText(text) {
     const named = {lt: "<", gt: ">", quot: "\"", apos: "'", amp: "&", nbsp: " "};
-    return String(text || "").replace(/<br\s*\/?>/gi, "\n").replace(/<[^>]*>/g, "")
-        .replace(/&(?:#(\d{1,7})|#[xX]([0-9a-fA-F]{1,6})|([a-zA-Z]+));/g, (whole, decimal, hex, name) => {
+    const withBreaks = String(text || "").replace(/<br\s*\/?>/gi, "\n");
+    // A tag cannot end after the last '>'. Keep that literal suffix out of
+    // the regex: repeated unmatched '<' otherwise retry the same scan.
+    const end = withBreaks.lastIndexOf(">") + 1;
+    const plain = end ? withBreaks.slice(0, end).replace(/<[^>]*>/g, "") + withBreaks.slice(end) : withBreaks;
+    return plain.replace(/&(?:#(\d{1,7})|#[xX]([0-9a-fA-F]{1,6})|([a-zA-Z]+));/g, (whole, decimal, hex, name) => {
             if (name !== undefined)
                 return Object.prototype.hasOwnProperty.call(named, name) ? named[name] : whole;
             const code = decimal !== undefined ? parseInt(decimal, 10) : parseInt(hex, 16);
@@ -186,9 +203,15 @@ function unreadCount(notes, order, readOrder) {
     return notes.filter(note => isUnread(note, order, readOrder)).length;
 }
 function markRead(notes, order, readOrder, targets) {
+    if (!targets.length) return readOrder;
+    const byKey = new Map();
+    for (const note of notes) {
+        const key = noteKey(note);
+        if (!byKey.has(key)) byKey.set(key, note);
+    }
     let next = readOrder;
     for (const target of targets) {
-        const note = notes.find(item => noteKey(item) === target.key);
+        const note = byKey.get(target.key);
         if (!isUnread(note, order, next)) continue;
         const current = {key: noteKey(note), app: target.app, note: note,
             revision: order[note.id], summary: note.summary, body: note.body, urgency: note.urgency};

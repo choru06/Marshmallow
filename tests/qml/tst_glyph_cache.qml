@@ -59,9 +59,21 @@ Item {
             const original = GlyphCache.url(file, "#000000");
             for (let i = 1; i <= GlyphCache.toneLimit * 4; ++i)
                 GlyphCache.url(file, "#" + i.toString(16).padStart(6, "0"));
-            verify(GlyphCache.toneOrder.length <= GlyphCache.toneLimit);
-            verify(Object.keys(GlyphCache.tinted).length <= GlyphCache.toneLimit);
+            verify(GlyphCache.tinted.size <= GlyphCache.toneLimit);
             compare(GlyphCache.url(file, "#000000"), original, "eviction preserves the rendered result");
+        }
+        function test_recently_used_tone_survives_eviction() {
+            const file = "fixture-lru.svg";
+            GlyphCache.store(file, '<svg fill="#212121" stroke="currentColor"/>');
+            const hot = GlyphCache.url(file, "#ff0000");
+            for (let i = 0; i < GlyphCache.toneLimit; ++i) {
+                GlyphCache.url(file, "#ff0000");
+                GlyphCache.url(file, "#" + i.toString(16).padStart(6, "0"));
+            }
+            verify(GlyphCache.tinted.has(file + "|#ff0000"));
+            verify(!GlyphCache.tinted.has(file + "|#000000"));
+            compare(GlyphCache.url(file, "#ff0000"), hot);
+            compare(GlyphCache.tinted.size, GlyphCache.toneLimit);
         }
         function test_each_file_is_read_once_for_every_glyph() {
             for (const name of ["bell", "moon", "wifi"])

@@ -1,3 +1,4 @@
+from contextlib import contextmanager
 import os
 from pathlib import Path
 import tempfile
@@ -6,6 +7,8 @@ from unittest.mock import patch
 
 from apps.native.notes_store import MAX_BODY, NotesError, NotesStore
 from apps.native.notes_documents import export_document, import_document
+from apps.native.notes_backup import export_notes, import_notes
+from apps.native.notes_files import read_regular_file
 
 
 class NotesDocumentTests(unittest.TestCase):
@@ -98,3 +101,144 @@ class NotesDocumentTests(unittest.TestCase):
         target = self.root / "empty.md"
         export_document(self.store, target, empty["id"], 1)
         self.assertEqual(target.read_bytes(), b"")
+
+
+@contextmanager
+def change_during_read(change):
+    # Read a real prefix, mutate the real file through another descriptor,
+    # then read the rest. No timing races or fabricated stat results.
+    fdopen = os.fdopen
+
+    @contextmanager
+    def wrapped(fd, mode):
+        with fdopen(fd, mode) as source:
+            original = source.read
+
+            def read(limit):
+                prefix = original(1)
+                change()
+                return prefix + original(limit - len(prefix))
+
+            with patch.object(source, "read", side_effect=read):
+                yield source
+
+    with patch("apps.native.notes_files.os.fdopen", side_effect=wrapped):
+        yield
+
+
+class NotesFileReadTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.store = NotesStore(self.root / "notes.sqlite3")
+        self.addCleanup(self.store.close)
+
+    def test_changed_document_leaves_database_untouched(self):
+        existing = self.store.save("", 0, "existing", "keep")
+        path = self.root / "memo.md"
+        for replacement in (b"other", b"shorter or longer", b""):
+            with self.subTest(replacement=replacement):
+                path.write_bytes(b"first")
+                before = path.stat()
+
+                def change():
+                    path.write_bytes(replacement)
+                    # Even an editor preserving mtime must not hide a write.
+                    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+
+                with change_during_read(change), self.assertRaisesRegex(NotesError, "import-file-changed"):
+                    import_document(self.store, path)
+                self.assertEqual([row["id"] for row in self.store.list()], [existing["id"]])
+                self.assertEqual(self.store.get(existing["id"]), existing)
+                self.assertEqual(path.read_bytes(), replacement)
+        path.write_text("complete", encoding="utf-8")
+        self.assertEqual(import_document(self.store, path)["body"], "complete")
+
+    def test_changed_backup_is_not_restored_and_stable_retry_works(self):
+        note = self.store.save("", 0, "source", "original")
+        path = self.root / "backup.json"
+        export_notes(self.store, path)
+        original = path.read_bytes()
+        other = NotesStore(self.root / "other.sqlite3")
+        self.addCleanup(other.close)
+        existing = other.save("", 0, "existing", "keep")
+        replacement = original.replace(b"original", b"modified")
+        self.assertNotEqual(original, replacement)
+        self.assertEqual(len(original), len(replacement))
+        with change_during_read(lambda: path.write_bytes(replacement)), \
+                self.assertRaisesRegex(NotesError, "import-file-changed"):
+            import_notes(other, path)
+        self.assertEqual([row["id"] for row in other.list()], [existing["id"]])
+        self.assertEqual(other.get(existing["id"]), existing)
+        self.assertEqual(path.read_bytes(), replacement)
+        self.assertEqual(import_notes(other, path), {"added": 1, "skipped": 0})
+        self.assertEqual(other.get(note["id"])["body"], "modified")
+
+
+class NotesReadBoundaryTests(unittest.TestCase):
+    def test_reject_before_content_open(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            fifo = root / 'fifo'
+            os.mkfifo(fifo)
+            directory = root / 'directory'
+            directory.mkdir()
+            oversized = root / 'oversized'
+            oversized.write_bytes(b'12345')
+            link = root / 'link'
+            link.symlink_to(oversized)
+            for path, error, code in ((fifo, NotesError, 'invalid-document'),
+                                      (directory, NotesError, 'invalid-document'),
+                                      (oversized, NotesError, 'document-limit'),
+                                      (link, OSError, None)):
+                with self.subTest(path=path.name), patch('apps.native.notes_files.os.open', wraps=os.open) as opened:
+                    with self.assertRaises(error) as caught:
+                        read_regular_file(path, 4, 'invalid-document', 'document-limit')
+                    if code is not None:
+                        self.assertEqual(caught.exception.code, code)
+                    opened.assert_called_once_with(path, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC)
+
+    def test_valid_read_reopens_only_pinned_descriptor_and_closes_both(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'memo.txt'
+            path.write_bytes(b'text')
+            real_open = os.open
+            opened = []
+
+            def record(name, flags, *args, **kwargs):
+                fd = real_open(name, flags, *args, **kwargs)
+                opened.append((name, flags, fd))
+                return fd
+
+            with patch('apps.native.notes_files.os.open', side_effect=record):
+                self.assertEqual(read_regular_file(path, 4, 'invalid-document', 'document-limit'), b'text')
+            self.assertEqual(len(opened), 2)
+            self.assertEqual(opened[0][:2], (path, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC))
+            self.assertEqual(opened[1][:2], (f'/proc/self/fd/{opened[0][2]}',
+                                            os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC))
+            for _, _, fd in opened:
+                with self.assertRaises(OSError):
+                    os.fstat(fd)
+
+    def test_change_before_content_open_is_rejected(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'memo.txt'
+            path.write_bytes(b'old')
+            real_open = os.open
+            opened = []
+
+            def change_on_reopen(name, flags, *args, **kwargs):
+                if opened:
+                    path.write_bytes(b'new!')
+                fd = real_open(name, flags, *args, **kwargs)
+                opened.append(fd)
+                return fd
+
+            with patch('apps.native.notes_files.os.open', side_effect=change_on_reopen), \
+                    self.assertRaisesRegex(NotesError, 'import-file-changed'):
+                read_regular_file(path, 8, 'invalid-document', 'document-limit')
+            self.assertEqual(len(opened), 2)
+            for fd in opened:
+                with self.assertRaises(OSError):
+                    os.fstat(fd)

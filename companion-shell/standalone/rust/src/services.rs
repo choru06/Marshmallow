@@ -20,6 +20,12 @@ const BUS: &str = "org.freedesktop.DBus";
 const PPD: &str = "org.freedesktop.UPower.PowerProfiles";
 const PPD_PATH: &str = "/org/freedesktop/UPower/PowerProfiles";
 const SERVICES: [&str; 4] = [NM, BLUEZ, POWER, PPD];
+#[path = "service_reads.rs"]
+mod service_reads;
+use service_reads::ServiceReads;
+#[path = "service_actions.rs"]
+mod service_actions;
+use service_actions::ServiceActions;
 const LOGIN: &str = "org.freedesktop.login1";
 const LOGIN_PATH: &str = "/org/freedesktop/login1";
 const LOGIN_MANAGER: &str = "org.freedesktop.login1.Manager";
@@ -36,6 +42,7 @@ const DEADLINE: Duration = Duration::from_secs(4);
 mod wifi_join;
 
 const BACKLIGHT: &str = "backlight";
+const ACTION_SERVICES: [&str; 4] = [NM, BLUEZ, PPD, BACKLIGHT];
 const BACKLIGHT_ROOT: &str = "/sys/class/backlight";
 
 // Linux reports guest time inside user/nice; only the first eight counters
@@ -135,19 +142,33 @@ fn read_backlight(root: &Path) -> Option<Backlight> {
     candidates.sort_unstable();
     candidates.into_iter().next().map(|(_, name, max, current)| Backlight { name, max, current })
 }
-fn backlight_value(control: bool) -> Value {
-    let device = read_backlight(Path::new(BACKLIGHT_ROOT));
+fn backlight_value_at(root: &Path, control: bool) -> Value {
+    let device = read_backlight(root);
     json!({"brightness":device.as_ref().and_then(|d|brightness_percent(d.current,d.max)),
            "brightnessControl":control && device.is_some()})
 }
-async fn backlight_action(conn: &Connection, req: &RadioRequest) -> (Option<Value>, &'static str) {
+fn backlight_value(control: bool) -> Value {
+    backlight_value_at(Path::new(BACKLIGHT_ROOT), control)
+}
+async fn probe_backlight(root: &Path, control: impl std::future::Future<Output = bool>) -> Value {
+    // On desktops without a usable backlight, do not touch the system bus.
+    if read_backlight(root).is_none() {
+        return json!({"brightness":null,"brightnessControl":false});
+    }
+    let control = control.await;
+    // A device or its brightness may have changed while awaiting logind.
+    backlight_value_at(root, control)
+}
+async fn backlight_action(conn: &Connection, req: &RadioRequest, invalidated: &std::cell::Cell<bool>) -> (Option<Value>, &'static str) {
     let result = tokio::time::timeout_at(tokio::time::Instant::from_std(req.expires), async {
         let owner = unique_owner(conn, LOGIN).await.map_err(|_| "unavailable")?.ok_or("unavailable")?;
+        if invalidated.get() { return Err("unavailable"); }
         let device = read_backlight(Path::new(BACKLIGHT_ROOT)).ok_or("target-unavailable")?;
         let raw = brightness_raw(req.level.ok_or("invalid-action")?, device.max);
         if device.current != raw {
             let proxy = Proxy::new(conn, owner.as_str(), "/org/freedesktop/login1/session/self", "org.freedesktop.login1.Session").await.map_err(|_| "unavailable")?;
             if req.expires <= Instant::now() { return Err("expired"); }
+            if invalidated.get() { return Err("unavailable"); }
             let result: zbus::Result<()> = proxy.call("SetBrightness", &("backlight", device.name.as_str(), raw)).await;
             if result.is_err() { return Err("rejected"); }
         }
@@ -166,9 +187,14 @@ fn label(service: &str) -> &str {
 
 pub(crate) async fn unique_owner(conn: &Connection, service: &str) -> zbus::Result<Option<String>> {
     let proxy = Proxy::new(conn, BUS, "/org/freedesktop/DBus", BUS).await?;
-    let present: bool = proxy.call("NameHasOwner", &(service,)).await?;
-    if !present {return Ok(None);}
-    let owner: String = proxy.call("GetNameOwner", &(service,)).await?;
+    // GetNameOwner itself reports absence. A preceding NameHasOwner adds
+    // a round trip for every live service and creates an ownership race.
+    let owner: String = match proxy.call("GetNameOwner", &(service,)).await {
+        Ok(owner) => owner,
+        Err(zbus::Error::MethodError(name, _, _))
+            if name.as_str() == "org.freedesktop.DBus.Error.NameHasNoOwner" => return Ok(None),
+        Err(error) => return Err(error),
+    };
     // Never address a well-known activatable name after an ownership race.
     if !owner.starts_with(':') {return Err(zbus::Error::Failure("expected unique bus owner".into()));}
     Ok(Some(owner))
@@ -255,10 +281,11 @@ async fn bluetooth(conn: &Connection, owner: &str) -> zbus::Result<Value> {
                     let name = string(properties,"Alias").filter(|s| !s.is_empty()).unwrap_or(&address);
                     let connected = boolean(properties,"Connected").unwrap_or(false);
                     let mut row = json!({"address":address,"name":name,"connected":connected});
-                    // Only the Battery1 interface of this exact Device1 object
-                    // is authoritative. An address shared by two adapters is
-                    // ambiguous, so do not attach a battery to that row.
+                    // Optional metadata belongs to this exact Device1 object.
+                    // An address shared by two adapters is ambiguous: omit it.
                     if !paired.contains_key(&address) {
+                        let kind = crate::bt_pairing::device_kind(string(properties, "Icon"));
+                        if kind != "other" { row["kind"] = json!(kind); }
                         let battery = interfaces.iter().find(|(i,_)| i.as_str() == "org.bluez.Battery1").map(|(_,p)| p);
                         if let Some(percent) = bluetooth_battery(battery, connected) {
                             row["batteryPercent"] = json!(percent);
@@ -414,16 +441,30 @@ fn relevant_logind(message: &Message) -> bool {
     fields.iter().any(|field| changed.contains_key(*field) || invalidated.iter().any(|s| s == *field))
 }
 
+async fn session_service_status(conn: &Connection) -> zbus::Result<serde_json::Map<String, Value>> {
+    let proxy = Proxy::new(conn, BUS, "/org/freedesktop/DBus", BUS).await?;
+    // One coherent snapshot instead of four sequential ownership requests.
+    // Never publish other bus names, and do not activate any service.
+    let names: zbus::Result<Vec<String>> = proxy.call("ListNames", &()).await;
+    if let Ok(names) = names {
+        return Ok(SESSION_SERVICES.into_iter().map(|(key, name)| {
+            let state = if names.iter().any(|owned| owned == name) { "owned" } else { "unowned" };
+            (key.into(), json!(state))
+        }).collect());
+    }
+    // A restricted bus may refuse ListNames while allowing specific queries.
+    let mut services = serde_json::Map::new();
+    for (key, name) in SESSION_SERVICES {
+        let owned: zbus::Result<bool> = proxy.call("NameHasOwner", &(name,)).await;
+        services.insert(key.into(), json!(match owned { Ok(true) => "owned", Ok(false) => "unowned", Err(_) => "unavailable" }));
+    }
+    Ok(services)
+}
+
 async fn session_services() -> Value {
     let result = tokio::time::timeout(DEADLINE, async {
         let conn = Connection::session().await?;
-        let proxy = Proxy::new(&conn, BUS, "/org/freedesktop/DBus", BUS).await?;
-        let mut services = serde_json::Map::new();
-        for (key, name) in SESSION_SERVICES {
-            let owned: zbus::Result<bool> = proxy.call("NameHasOwner", &(name,)).await;
-            services.insert(key.into(), json!(match owned { Ok(true) => "owned", Ok(false) => "unowned", Err(_) => "unavailable" }));
-        }
-        Ok::<_, zbus::Error>(services)
+        session_service_status(&conn).await
     }).await;
     let (available, services) = match result {
         Ok(Ok(services)) => (true, services),
@@ -482,7 +523,7 @@ impl Recovery {
 }
 
 fn record(service: &str, value: Option<Value>) -> Value {
-    json!({"version":1,"kind":"device","service":label(service),"ok":value.is_some(),"value":value})
+    json!({"version":1,"kind":"device","service":label(service),"ok":value.is_some(),"value":value,"parallelActions":true})
 }
 
 // Typed device requests; paths and methods are resolved from current service state.
@@ -496,6 +537,12 @@ pub struct RadioRequest {
     expires: Instant,
     level: Option<u32>,
     join: Option<wifi_join::JoinTarget>,
+}
+
+// The shell may submit one request per independent service before the
+// worker is scheduled. Keep the ingress bounded without dropping that burst.
+pub fn radio_channel() -> (mpsc::Sender<RadioRequest>, mpsc::Receiver<RadioRequest>) {
+    mpsc::channel(ACTION_SERVICES.len())
 }
 
 impl RadioRequest {
@@ -662,10 +709,15 @@ async fn set_radio(conn:&Connection,req:&RadioRequest,owner:&str)->Result<(),&'s
     Ok(())
 }
 
+#[cfg(test)]
 async fn radio_action(conn:&Connection,req:&RadioRequest)->(Option<Value>,&'static str){
+    radio_action_guarded(conn,req,&std::cell::Cell::new(false)).await
+}
+async fn radio_action_guarded(conn:&Connection,req:&RadioRequest,invalidated:&std::cell::Cell<bool>)->(Option<Value>,&'static str){
     if req.expires<=Instant::now(){return (None,"expired");}
     let result=tokio::time::timeout_at(tokio::time::Instant::from_std(req.expires),async{
         let owner=unique_owner(conn,req.service).await.map_err(|_|"unavailable")?.ok_or("unavailable")?;
+        if invalidated.get(){return Err("unavailable");}
         let write=set_radio(conn,req,&owner).await;
         // Refresh even when Set is rejected: a partial change is possible.
         let mut value=None;
@@ -693,13 +745,18 @@ async fn radio_action(conn:&Connection,req:&RadioRequest)->(Option<Value>,&'stat
 // Join a scanned network, then report the refreshed state. Unlike
 // radio_action, the join keeps its own deadline so that a failed profile is
 // always deleted before the request expires.
+#[cfg(test)]
 async fn join_action(conn:&Connection,req:&RadioRequest)->(Option<Value>,&'static str){
+    join_action_guarded(conn,req,&std::cell::Cell::new(false)).await
+}
+async fn join_action_guarded(conn:&Connection,req:&RadioRequest,invalidated:&std::cell::Cell<bool>)->(Option<Value>,&'static str){
     let Some(target)=req.join.as_ref() else {return (None,"invalid-action");};
     if req.expires<=Instant::now(){return (None,"expired");}
     let owner=match tokio::time::timeout(DEADLINE,unique_owner(conn,NM)).await{
         Ok(Ok(Some(owner)))=>owner,
         _=>return (None,"unavailable"),
     };
+    if invalidated.get(){return (None,"unavailable");}
     let deadline=req.expires.checked_sub(wifi_join::CLEANUP_RESERVE).unwrap_or_else(Instant::now);
     let joined=wifi_join::join(conn,&owner,target,deadline).await;
     let refreshed=tokio::time::timeout(DEADLINE,async{
@@ -712,7 +769,11 @@ async fn join_action(conn:&Connection,req:&RadioRequest)->(Option<Value>,&'stati
         }
         Ok(value)
     }).await;
-    let value=match refreshed{Ok(Ok(value))=>value,Ok(Err(e))=>return (None,e),Err(_)=>None};
+    let value=match refreshed{
+        Ok(Ok(value))=>value,
+        Ok(Err(e))=>return (None,if joined == Err("cleanup-failed") {"cleanup-failed"} else {e}),
+        Err(_)=>None
+    };
     let error=match joined{
         Err(e)=>e,
         Ok(()) if value.as_ref().is_some_and(|v|matches_request(req,v))=>"",
@@ -734,7 +795,7 @@ fn relevant(service: &str, message: &Message) -> bool {
         (NM,"org.freedesktop.NetworkManager.Device") => &["State","ActiveConnection"],
         (NM,"org.freedesktop.NetworkManager.Connection.Active") => &["Id","State"],
         (BLUEZ,"org.bluez.Adapter1") => &["Powered"],
-        (BLUEZ,"org.bluez.Device1") => &["Alias","Address","Connected","Paired"],
+        (BLUEZ,"org.bluez.Device1") => &["Alias","Address","Connected","Paired","Icon"],
         (BLUEZ,"org.bluez.Battery1") => &["Percentage"],
         (POWER,"org.freedesktop.UPower") => &["OnBattery"],
         (POWER,"org.freedesktop.UPower.Device") => &["IsPresent","Percentage","Type","State","TimeToEmpty","TimeToFull"],
@@ -749,6 +810,16 @@ async fn subscribe(conn: &Connection, service: &str) -> zbus::Result<MessageStre
     MessageStream::for_match_rule(rule,conn,Some(128)).await
 }
 
+async fn execute_action(conn: &Connection, req: RadioRequest, invalidated: std::rc::Rc<std::cell::Cell<bool>>) -> (RadioRequest, Option<Value>, &'static str) {
+    // Queued commands retain their original deadline, even for backlight.
+    let (value,error) = if invalidated.get() { (None,"unavailable") }
+        else if req.expires <= Instant::now() { (None,"expired") }
+        else if req.service == BACKLIGHT { backlight_action(conn,&req,&invalidated).await }
+        else if req.join.is_some() { join_action_guarded(conn,&req,&invalidated).await }
+        else { radio_action_guarded(conn,&req,&invalidated).await };
+    (req,value,error)
+}
+
 async fn run_once(publish: fn(&Value) -> io::Result<()>,requests:&mut mpsc::Receiver<RadioRequest>) -> Option<()> {
     let conn = tokio::time::timeout(DEADLINE,Connection::system()).await.ok()?.ok()?;
     let mut nm = subscribe(&conn,NM).await.ok()?;
@@ -758,16 +829,20 @@ async fn run_once(publish: fn(&Value) -> io::Result<()>,requests:&mut mpsc::Rece
     let mut login = subscribe(&conn,LOGIN).await.ok()?;
     let rule = MatchRule::builder().msg_type(Type::Signal).sender(BUS).ok()?.interface(BUS).ok()?.member("NameOwnerChanged").ok()?.build();
     let mut owners = MessageStream::for_match_rule(rule,&conn,Some(128)).await.ok()?;
+    let mut actions = ServiceActions::new();
+    let conn = &conn;
+    let outcome: Option<()> = async {
     let mut last = BTreeMap::new();
-    let mut recovery: BTreeMap<&str,Recovery> = SERVICES.into_iter().map(|s|(s,Recovery::default())).collect();
-    // Subscribe before initial reads, so changes during startup are not lost.
-    let (network, bluetooth, battery, profiles) = tokio::join!(read_service(&conn,NM),read_service(&conn,BLUEZ),read_service(&conn,POWER),read_service(&conn,PPD));
-    for (service,reading) in [(NM,network),(BLUEZ,bluetooth),(POWER,battery),(PPD,profiles)] {
-        let v = record(service,recovery.get_mut(service)?.observe(reading,tokio::time::Instant::now()));
-        publish(&v).ok()?;
-        last.insert(service,v);
+    let mut recovery: BTreeMap<&'static str,Recovery> = SERVICES.into_iter().map(|s|(s,Recovery::default())).collect();
+    let mut reads = ServiceReads::new();
+    // Subscribe before starting reads. Publish each service as it completes
+    // rather than waiting for the slowest service at startup.
+    for service in SERVICES {
+        reads.request(service, || read_service(&conn,service));
     }
     let mut backlight_timer = tokio::time::interval(Duration::from_secs(2));
+    backlight_timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut backlight_read = None;
     let mut diagnostic_timer = tokio::time::interval(Duration::from_secs(30));
     let mut diagnostic_read = None;
     // Independent from potentially slow D-Bus diagnostics. Skip missed ticks
@@ -777,12 +852,27 @@ async fn run_once(publish: fn(&Value) -> io::Result<()>,requests:&mut mpsc::Rece
     let mut previous_cpu = None;
     let mut latest_metrics = Value::Null;
     loop {
-        let next = recovery.values().filter_map(|r|r.next).min();
+        let next = recovery.iter().filter(|(s,_)| !reads.pending(s) && !actions.active(s)).filter_map(|(_,r)|r.next).min();
         let deadline = next.unwrap_or_else(||tokio::time::Instant::now()+Duration::from_secs(3600));
         let (service,owner_changed) = tokio::select! {
-            _ = backlight_timer.tick() => {
-                let control = matches!(tokio::time::timeout(DEADLINE, unique_owner(&conn, LOGIN)).await, Ok(Ok(Some(_))));
-                let v = record(BACKLIGHT, Some(backlight_value(control)));
+            (service, reading, dirty) = reads.next() => {
+                let value = recovery.get_mut(service)?.observe(reading,tokio::time::Instant::now());
+                let v = record(service,value);
+                if last.get(service) != Some(&v) { publish(&v).ok()?; last.insert(service,v); }
+                if dirty { reads.request(service, || read_service(&conn,service)); }
+                continue;
+            }
+            _ = backlight_timer.tick(), if backlight_read.is_none() && !actions.active(BACKLIGHT) => {
+                // Like diagnostics, keep the read in flight without blocking
+                // other device signals, metrics or incoming control requests.
+                backlight_read = Some(Box::pin(probe_backlight(Path::new(BACKLIGHT_ROOT), async {
+                    matches!(tokio::time::timeout(DEADLINE, unique_owner(conn, LOGIN)).await, Ok(Ok(Some(_))))
+                })));
+                continue;
+            }
+            value = async { backlight_read.as_mut().unwrap().await }, if backlight_read.is_some() => {
+                backlight_read = None;
+                let v = record(BACKLIGHT, Some(value));
                 if last.get(BACKLIGHT) != Some(&v) { publish(&v).ok()?; last.insert(BACKLIGHT,v); }
                 continue;
             }
@@ -813,14 +903,46 @@ async fn run_once(publish: fn(&Value) -> io::Result<()>,requests:&mut mpsc::Rece
             }
             req = requests.recv() => {
                 let req=req?;
-                let (value,error)=if req.service == BACKLIGHT { backlight_action(&conn,&req).await }
-                    else if req.join.is_some() { join_action(&conn,&req).await }
-                    else { radio_action(&conn,&req).await };
-                let v=record(req.service,value.clone());
-                if last.get(req.service)!=Some(&v){publish(&v).ok()?;last.insert(req.service,v);}
-                let reading=match value.clone(){Some(v)=>Reading::Ready(v),None=>Reading::Failed};
-                if let Some(state) = recovery.get_mut(req.service) { state.observe(reading,tokio::time::Instant::now()); }
+                let service = req.service;
+                if req.expires <= Instant::now() {
+                    publish(&req.reply(false,"expired",None)).ok()?;
+                    continue;
+                }
+                match actions.submit(service, req, |req,invalidated| execute_action(conn,req,invalidated)) {
+                    Ok(()) => {
+                        reads.cancel(service);
+                        // Never publish a read started before a brightness write.
+                        if service == BACKLIGHT { backlight_read = None; }
+                    }
+                    Err(req) => publish(&req.reply(false,"unavailable",None)).ok()?,
+                }
+                continue;
+            }
+            result = actions.next(), if !actions.is_empty() => {
+                let (req,mut value,mut error) = result?;
+                let service = req.service;
+                let completed = actions.complete(service)?;
+                if completed.invalidated {
+                    value = None;
+                    if error.is_empty() { error = "unconfirmed"; }
+                }
+                let v=record(service,value.clone());
+                if last.get(service)!=Some(&v){publish(&v).ok()?;last.insert(service,v);}
+                if let Some(state) = recovery.get_mut(service) {
+                    let reading=match value.clone(){Some(v)=>Reading::Ready(v),None=>Reading::Failed};
+                    state.observe(reading,tokio::time::Instant::now());
+                }
                 publish(&req.reply(error.is_empty(),error,value.as_ref())).ok()?;
+                if let Some(queued) = completed.queued {
+                    if let Err(req) = actions.submit(service,queued,|req,invalidated| execute_action(conn,req,invalidated)) {
+                        publish(&req.reply(false,"unavailable",None)).ok()?;
+                    }
+                    if completed.dirty || error == "expired" { actions.mark_dirty(service); }
+                } else if service == BACKLIGHT {
+                    backlight_timer.reset_immediately();
+                } else if completed.dirty || error == "expired" {
+                    reads.request(service, || read_service(&conn,service));
+                }
                 continue;
             }
             m = nm.next() => { let m = m?.ok()?; if !relevant(NM,&m) {continue;} (NM,false) },
@@ -841,6 +963,16 @@ async fn run_once(publish: fn(&Value) -> io::Result<()>,requests:&mut mpsc::Rece
                 let m = m?.ok()?;
                 let Ok((name,_,_)) = m.body().deserialize::<(String,String,String)>() else {continue};
                 if name == LOGIN {
+                    // Cancel the previous owner's read and observe the replacement.
+                    backlight_read = None;
+                    backlight_timer.reset_immediately();
+                    if actions.active(BACKLIGHT) {
+                        if let Some(req) = actions.invalidate(BACKLIGHT) {
+                            publish(&req.reply(false,"unavailable",None)).ok()?;
+                        }
+                        let v = record(BACKLIGHT,None);
+                        if last.get(BACKLIGHT)!=Some(&v){publish(&v).ok()?;last.insert(BACKLIGHT,v);}
+                    }
                     diagnostic_read = None;
                     let v = diagnostic_record("power-capabilities", normalized_capabilities(false, None, None, None));
                     if last.get("power-capabilities") != Some(&v) { publish(&v).ok()?; last.insert("power-capabilities", v); }
@@ -851,24 +983,43 @@ async fn run_once(publish: fn(&Value) -> io::Result<()>,requests:&mut mpsc::Rece
                 (*service,true)
             }
             _ = tokio::time::sleep_until(deadline), if next.is_some() => {
-                let Some((service,_))=recovery.iter().filter(|(_,r)|r.next.is_some_and(|t|t<=tokio::time::Instant::now())).min_by_key(|(_,r)|r.next) else {continue;};
+                let Some((service,_))=recovery.iter().filter(|(s,r)|!reads.pending(s) && !actions.active(s) && r.next.is_some_and(|t|t<=tokio::time::Instant::now())).min_by_key(|(_,r)|r.next) else {continue;};
                 (*service,false)
             }
         };
         if owner_changed {
+            if let Some(req) = actions.invalidate(service) {
+                publish(&req.reply(false,"unavailable",None)).ok()?;
+            }
+            reads.cancel(service);
             // Invalidate the old owner before a potentially slow new read.
             let v=record(service,None);
             if last.get(service)!=Some(&v){publish(&v).ok()?;last.insert(service,v);}
             *recovery.get_mut(service)?=Recovery::default();
         }
-        let reading=read_service(&conn,service).await;
-        let value=recovery.get_mut(service)?.observe(reading,tokio::time::Instant::now());
-        let v = record(service,value);
-        if last.get(service) != Some(&v) {
-            publish(&v).ok()?;
-            last.insert(service,v);
+        if !actions.mark_dirty(service) {
+            reads.request(service, || read_service(&conn,service));
         }
     }
+    }.await;
+    // Lost observation session: reject queued mutations, but allow started
+    // operations to finish bounded verification/cleanup before reconnect.
+    if !actions.is_empty() {
+        for service in SERVICES.into_iter().chain([BACKLIGHT]) {
+            let _ = publish(&record(service,None));
+        }
+    }
+    for service in ACTION_SERVICES {
+        if let Some(req) = actions.invalidate(service) {
+            let _ = publish(&req.reply(false,"unavailable",None));
+        }
+    }
+    while !actions.is_empty() {
+        let Some((req,_,error)) = actions.next().await else { break; };
+        let _ = actions.complete(req.service);
+        let _ = publish(&req.reply(false,if error.is_empty() {"unconfirmed"} else {error},None));
+    }
+    outcome
 }
 
 pub fn run(publish: fn(&Value) -> io::Result<()>,mut requests:mpsc::Receiver<RadioRequest>) {
@@ -905,6 +1056,53 @@ mod wifi_join_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ingress_accepts_one_request_per_service_without_worker_poll_and_is_bounded() {
+        use tokio::sync::mpsc::error::TrySendError;
+        let (tx, mut rx) = radio_channel();
+        let request = |id, verb, setting: Value| RadioRequest::parse(&json!({
+            "version":1, "kind":"device-action", "requestId":id,
+            "verb":verb, "setting":setting
+        })).unwrap();
+        // Deliberately do not poll the receiver until all four requests have
+        // arrived, as can happen when the stdin thread runs first.
+        for (id, verb, setting) in [
+            (1, "wifi", json!("on")),
+            (2, "bluetooth", json!("off")),
+            (3, "power-profile", json!("balanced")),
+            (4, "brightness", json!(70)),
+        ] {
+            assert!(tx.try_send(request(id, verb, setting)).is_ok());
+        }
+        assert!(matches!(tx.try_send(request(5, "brightness", json!(80))),
+                         Err(TrySendError::Full(_))));
+        for (index, service) in ACTION_SERVICES.into_iter().enumerate() {
+            let req = rx.try_recv().unwrap();
+            assert_eq!(req.id, index as u64 + 1);
+            assert_eq!(req.service, service);
+        }
+        assert!(matches!(rx.try_recv(), Err(mpsc::error::TryRecvError::Empty)));
+        assert!(tx.try_send(request(6, "brightness", json!(80))).is_ok());
+        assert_eq!(rx.try_recv().unwrap().id, 6);
+    }
+
+    #[tokio::test(flavor="current_thread")]
+    async fn queued_expiry_and_invalidation_fail_before_bus_mutation() {
+        let bus = PrivateBus::start();
+        let client = bus.client().await;
+        let request = || RadioRequest::parse(&json!({"version":1,"kind":"device-action","requestId":1,"verb":"brightness","setting":50})).unwrap();
+        let mut expired = request();
+        expired.expires = Instant::now() - Duration::from_secs(1);
+        let (req,value,error) = execute_action(&client,expired,std::rc::Rc::new(std::cell::Cell::new(false))).await;
+        assert_eq!(req.id,1);
+        assert!(value.is_none());
+        assert_eq!(error,"expired");
+        let (_,value,error) = execute_action(&client,request(),std::rc::Rc::new(std::cell::Cell::new(true))).await;
+        assert!(value.is_none());
+        assert_eq!(error,"unavailable");
+    }
+
     #[test]
     fn battery_estimates_require_matching_state_and_positive_bounded_seconds() {
         assert_eq!(battery_details(true, 1, Some(3601)), Some(("charging", Some(3601))));
@@ -952,6 +1150,23 @@ mod tests {
     }
 
     #[test]
+    fn bluetooth_device_icon_changes_and_invalidations_refresh_kind() {
+        for (property, expected) in [("Icon", true), ("Unrelated", false)] {
+            for invalidated in [true, false] {
+                let changed: Properties = if invalidated { HashMap::new() } else {
+                    HashMap::from([(property.into(), text("input-keyboard"))])
+                };
+                let invalid = if invalidated { vec![property.to_string()] } else { vec![] };
+                let message = Message::signal("/org/bluez/hci0/dev_00_11_22_33_44_55",
+                    "org.freedesktop.DBus.Properties", "PropertiesChanged").unwrap()
+                    .build(&("org.bluez.Device1", changed, invalid)).unwrap();
+                assert_eq!(relevant(BLUEZ, &message), expected);
+                assert!(!relevant(NM, &message));
+            }
+        }
+    }
+
+    #[test]
     fn bluetooth_battery_signals_include_changes_and_invalidations() {
         for (property, expected) in [("Percentage", true), ("Source", false)] {
             for invalidated in [true, false] {
@@ -966,6 +1181,47 @@ mod tests {
                 assert!(!relevant(NM, &message));
             }
         }
+    }
+
+    #[tokio::test(flavor="current_thread")]
+    async fn backlight_probe_skips_logind_when_device_is_missing() {
+        let root = std::env::temp_dir().join(format!("marshmallow-backlight-absent-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let status = probe_backlight(&root, async {
+            panic!("no logind lookup without a usable backlight");
+        }).await;
+        assert_eq!(status, json!({"brightness":null,"brightnessControl":false}));
+        fs::create_dir_all(root.join("device")).unwrap();
+        fs::write(root.join("device/max_brightness"), "0").unwrap();
+        fs::write(root.join("device/brightness"), "0").unwrap();
+        let status = probe_backlight(&root, async {
+            panic!("no logind lookup for an invalid backlight");
+        }).await;
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!(status, json!({"brightness":null,"brightnessControl":false}));
+    }
+
+    #[tokio::test(flavor="current_thread")]
+    async fn backlight_probe_rechecks_device_after_logind_lookup() {
+        let root = std::env::temp_dir().join(format!("marshmallow-backlight-refresh-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let device = root.join("device");
+        fs::create_dir_all(&device).unwrap();
+        fs::write(device.join("max_brightness"), "200").unwrap();
+        fs::write(device.join("brightness"), "50").unwrap();
+        let status = probe_backlight(&root, async {
+            fs::write(device.join("brightness"), "100").unwrap();
+            true
+        }).await;
+        assert_eq!(status, json!({"brightness":50,"brightnessControl":true}));
+        let status = probe_backlight(&root, async { false }).await;
+        assert_eq!(status, json!({"brightness":50,"brightnessControl":false}));
+        let status = probe_backlight(&root, async {
+            fs::remove_dir_all(&device).unwrap();
+            true
+        }).await;
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!(status, json!({"brightness":null,"brightnessControl":false}));
     }
 
     #[test]
@@ -1020,6 +1276,30 @@ mod tests {
         pub(super) async fn client(&self)->Connection{
             zbus::connection::Builder::address(self.address.as_str()).unwrap().build().await.unwrap()
         }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    #[ignore = "requires a private dbus-daemon executable; explicitly run in CI"]
+    async fn private_bus_owner_and_session_snapshot_follow_live_names() {
+        let bus = PrivateBus::start();
+        let client = bus.client().await;
+        let name = SESSION_SERVICES[0].1;
+        assert_eq!(unique_owner(&client, name).await.unwrap(), None);
+        let empty = session_service_status(&client).await.unwrap();
+        assert_eq!(empty.len(), SESSION_SERVICES.len());
+        assert!(empty.values().all(|value| value == "unowned"));
+        let server = zbus::connection::Builder::address(bus.address.as_str()).unwrap()
+            .name(name).unwrap().build().await.unwrap();
+        let owner = unique_owner(&client, name).await.unwrap().unwrap();
+        assert_eq!(owner.as_str(), server.unique_name().unwrap().as_str());
+        let owned = session_service_status(&client).await.unwrap();
+        assert_eq!(owned[SESSION_SERVICES[0].0], "owned");
+        for (key, _) in SESSION_SERVICES.into_iter().skip(1) {
+            assert_eq!(owned[key], "unowned");
+        }
+        server.release_name(name).await.unwrap();
+        assert_eq!(unique_owner(&client, name).await.unwrap(), None);
+        assert_eq!(session_service_status(&client).await.unwrap(), empty);
     }
 
     use std::sync::{Arc,atomic::{AtomicBool,AtomicUsize,Ordering}};
@@ -1359,6 +1639,7 @@ mod tests {
             result.insert(path("/org/bluez/hci0"),HashMap::from([("org.bluez.Adapter1".try_into().unwrap(),HashMap::from([("Powered".into(),OwnedValue::from(true))]))]));
             result.insert(path(FAKE_BT),HashMap::from([("org.bluez.Device1".try_into().unwrap(),HashMap::from([
                 ("Address".into(),text("00:11:22:33:44:55")),("Alias".into(),text("Fixture headset")),
+                ("Icon".into(),text("audio-headset")),
                 ("Paired".into(),OwnedValue::from(self.0.paired.load(Ordering::SeqCst))),
                 ("Connected".into(),OwnedValue::from(self.0.connected.load(Ordering::SeqCst)))
             ])), ("org.bluez.Battery1".try_into().unwrap(),HashMap::from([
@@ -1385,11 +1666,14 @@ mod tests {
         let value = value.unwrap();
         assert_eq!(value["btDevices"][0]["connected"],true);
         assert_eq!(value["btDevices"][0]["batteryPercent"],64);
+        assert_eq!(value["btDevices"][0]["kind"],"audio");
         assert_eq!(value["pairingControl"],false,"no AgentManager1, no pairing UI");
         assert_eq!(radio_action(&client,&request("bt-connect",address)).await.1,"");
         let (value,error) = radio_action(&client,&request("bt-disconnect",address)).await;
         assert_eq!(error,"");
-        assert!(value.unwrap()["btDevices"][0].get("batteryPercent").is_none());
+        let value = value.unwrap();
+        assert!(value["btDevices"][0].get("batteryPercent").is_none());
+        assert_eq!(value["btDevices"][0]["kind"],"audio");
         assert_eq!(state.writes.load(Ordering::SeqCst),2);
     }
 
@@ -1532,7 +1816,7 @@ mod tests {
         assert!(valid_mac("00:11:22:AA:bb:cc"));
         assert!(!valid_mac("00:11:22:33:44"));
         assert!(!valid_mac("--help"));
-        assert_eq!(record(NM,None),json!({"version":1,"kind":"device","service":"network","ok":false,"value":null}));
+        assert_eq!(record(NM,None),json!({"version":1,"kind":"device","service":"network","ok":false,"value":null,"parallelActions":true}));
         assert_eq!(record(BLUEZ,Some(json!({"bluetooth":null,"btDevices":[]})))["ok"],true);
     }
 }

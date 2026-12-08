@@ -38,7 +38,18 @@ Scope {
             delete merged.powerCapabilities;
         return merged;
     }
-    readonly property var liveRadios: ["wifi", "bluetooth", "sound"].filter(key => Object.keys(eventFields).includes(key))
+    // Device metrics and volume change more often than provider availability.
+    // Only rebuild the skip-list when ownership of a relevant field changes.
+    readonly property bool liveWifi: Object.prototype.hasOwnProperty.call(eventFields, "wifi")
+    readonly property bool liveBluetooth: Object.prototype.hasOwnProperty.call(eventFields, "bluetooth")
+    readonly property bool liveSound: Object.prototype.hasOwnProperty.call(eventFields, "sound")
+    readonly property var liveRadios: {
+        const result = [];
+        if (liveWifi) result.push("wifi");
+        if (liveBluetooth) result.push("bluetooth");
+        if (liveSound) result.push("sound");
+        return result;
+    }
     property var previousLiveRadios: []
     onLiveRadiosChanged: {
         const lost = previousLiveRadios.some(key => !liveRadios.includes(key));
@@ -57,7 +68,10 @@ Scope {
     property string powerProfileMessage: ""
     property var viewers: []
     readonly property bool detailed: viewers.length > 0
-    readonly property bool mutationBusy: mutationToken !== 0
+    // Full CLI snapshots retain an exclusive lease. Native results contain
+    // only one service's fields and may overlap other native services.
+    property var scopedMutations: ({})
+    readonly property bool mutationBusy: mutationToken !== 0 || Object.keys(scopedMutations).length > 0
     property int mutationToken: 0
     property var mutationOwner: null
     property int revision: 0
@@ -69,8 +83,11 @@ Scope {
     function watch(owner, visible) {
         const at = viewers.indexOf(owner);
         if (visible && at < 0) {
+            const alreadyDetailed = detailed;
             viewers = viewers.concat([owner]);
-            refresh(true);
+            // A second output shares the already active detailed feed.
+            // Reopening after the last viewer leaves still requests fresh data.
+            if (!alreadyDetailed || stale || value === null) refresh(true);
         } else if (!visible && at >= 0) {
             viewers = viewers.filter(viewer => viewer !== owner);
         }
@@ -80,6 +97,10 @@ Scope {
         // Removing an output also destroys its Process. Release its write lease
         // so the other outputs can continue to refresh and change devices.
         if (mutationOwner === owner) finishMutation(mutationToken, null);
+        for (const key of Object.keys(scopedMutations)) {
+            const lease = scopedMutations[key];
+            if (lease.owner === owner) finishMutation(lease.token, null);
+        }
     }
     function object(value) {
         return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -185,7 +206,7 @@ Scope {
     function refresh(full) {
         const needFull = full === true || value === null || stale;
         // Native notification and Wi-Fi events already own idle glance fields.
-        if (standaloneMode && !needFull && liveRadios.includes("wifi") && !pending && !activeRead && !mutationBusy) return;
+        if (standaloneMode && !needFull && liveWifi && !pending && !activeRead && !mutationBusy) return;
         // A current full read also satisfies another screen opening its controls.
         // A glance cannot satisfy that request, so remember the full follow-up.
         if (activeRead && reader.generation === revision && !mutationBusy
@@ -220,6 +241,52 @@ Scope {
         activeRead = 0;
         Qt.callLater(pump);
     }
+    readonly property var scopedFields: ({
+        audio: ["sound", "mic"],
+        network: ["wifi"],
+        bluetooth: ["bluetooth", "btDevices"],
+        backlight: ["brightness", "brightnessControl"],
+        "power-profiles": ["powerProfile", "powerProfiles"]
+    })
+    function canBeginScopedMutation(scope) {
+        return Object.prototype.hasOwnProperty.call(scopedFields, scope)
+            && mutationToken === 0 && !Object.prototype.hasOwnProperty.call(scopedMutations, scope);
+    }
+    function beginScopedMutation(owner, scope) {
+        if (!canBeginScopedMutation(scope)) return 0;
+        if (activeRead) {
+            pending = true;
+            pendingFull = pendingFull || reader.full;
+        }
+        ++revision;
+        const token = ++serial;
+        const next = Object.assign({}, scopedMutations);
+        next[scope] = {owner: owner, token: token};
+        scopedMutations = next;
+        return token;
+    }
+    function finishScopedMutation(token, result) {
+        const scope = Object.keys(scopedMutations).find(key => scopedMutations[key].token === token);
+        if (!scope) return;
+        const answered = object(result) && typeof result.ok === "boolean";
+        const snapshot = answered ? plainSnapshot(result.value) : null;
+        // A native completion cannot replace another service or consume a
+        // queued full refresh. Reject the entire result on unexpected fields.
+        if (validPartial(snapshot) && Object.keys(snapshot).every(key => scopedFields[scope].includes(key))) {
+            if (value === null) { pending = true; pendingFull = true; }
+            accept(snapshot, false);
+            if (!result.ok && typeof result.message === "string") message = result.message;
+            else if (!stale) message = "";
+        } else {
+            failed();
+            pending = true;
+            pendingFull = true;
+        }
+        const next = Object.assign({}, scopedMutations);
+        delete next[scope];
+        scopedMutations = next;
+        Qt.callLater(pump);
+    }
     function beginMutation(owner) {
         if (mutationBusy) return 0;
         if (activeRead) {
@@ -232,7 +299,8 @@ Scope {
         return mutationToken;
     }
     function finishMutation(token, result) {
-        if (!token || token !== mutationToken) return;
+        if (!token) return;
+        if (token !== mutationToken) { finishScopedMutation(token, result); return; }
         const answered = object(result) && typeof result.ok === "boolean";
         if (answered && result.ok && validSnapshot(result.value, true)) {
             accept(result.value, true);
@@ -272,7 +340,9 @@ Scope {
         interval: state.detailed ? 8000 : 60000
         running: true
         repeat: true
-        triggeredOnStart: true
         onTriggered: state.refresh(state.detailed)
     }
+    // Initial device data must not depend on an animation-timer frame.
+    // The first detailed viewer still requests a full read via watch().
+    Component.onCompleted: refresh(false)
 }

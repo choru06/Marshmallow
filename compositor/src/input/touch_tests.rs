@@ -1,0 +1,431 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Regression tests enter through the production backend dispatcher and observe
+//! real wl_touch events; no compositor input state is changed by the fixture.
+
+use std::path::PathBuf;
+
+use smithay::backend::input::{
+    AbsolutePositionEvent, Device, DeviceCapability, Event, InputBackend, InputEvent,
+    TouchCancelEvent, TouchDownEvent, TouchEvent, TouchFrameEvent, TouchMotionEvent,
+    TouchSlot, TouchUpEvent, UnusedEvent,
+};
+use wayland_client::protocol::{wl_buffer::WlBuffer, wl_surface::WlSurface, wl_touch};
+use wayland_protocols_wlr::layer_shell::v1::client::{
+    zwlr_layer_shell_v1::Layer,
+    zwlr_layer_surface_v1::{Anchor, ZwlrLayerSurfaceV1},
+};
+
+use crate::{test_support::{TestClient, TestServer}, wm::geometry::SnapSide};
+
+struct TestLayer {
+    surface: WlSurface,
+    _role: ZwlrLayerSurfaceV1,
+    _buffer: WlBuffer,
+}
+
+fn layer(server: &mut TestServer, client: &mut TestClient, kind: Layer) -> TestLayer {
+    let qh = client.queue.handle();
+    let surface = client.data.compositor.as_ref().unwrap().create_surface(&qh, ());
+    let role = client.data.layer_shell.as_ref().unwrap()
+        .get_layer_surface(&surface, None, kind, "touch-lifecycle-test".into(), &qh, ());
+    role.set_size(0, 80);
+    role.set_anchor(Anchor::Top | Anchor::Left | Anchor::Right);
+    surface.commit();
+    server.roundtrip(client);
+    let (_, serial, width, height) = client.data.layer_configures.iter().rev()
+        .find(|(candidate, _, _, _)| candidate == &role).unwrap();
+    let (serial, width, height) = (*serial, *width as i32, *height as i32);
+    role.ack_configure(serial);
+    let buffer = server.buffer(client, width, height);
+    surface.attach(Some(&buffer), 0, 0);
+    surface.damage_buffer(0, 0, width, height);
+    surface.commit();
+    server.roundtrip(client);
+    TestLayer { surface, _role: role, _buffer: buffer }
+}
+
+fn send(server: &mut TestServer, event: InputEvent<TouchBackend>) {
+    server.state.process_input_event(event);
+}
+
+fn sample(slot: u32, x: f64, y: f64, time: u32) -> TouchSample {
+    TouchSample { slot: Some(slot).into(), x, y, time }
+}
+
+fn frame(server: &mut TestServer) {
+    send(server, InputEvent::TouchFrame { event: sample(0, 0.0, 0.0, 20) });
+}
+
+#[test]
+fn overlay_owns_touch_over_card_and_chooser_accepts_only_after_the_stream_ends() {
+    let mut server = TestServer::new();
+    let mut app = server.connect();
+    let candidate = server.window(&mut app, 240, 160);
+    let anchor = server.window(&mut app, 240, 160);
+    let mut shell = server.connect();
+    let overlay = layer(&mut server, &mut shell, Layer::Overlay);
+    server.state.snap_window(&anchor.window, SnapSide::Left);
+    server.state.next_snap_assist();
+    assert!(server.state.snap_assist_preview().is_some());
+
+    // The top strip of the card is behind the overlay.
+    send(&mut server, InputEvent::TouchDown { event: sample(0, 600.0, 40.0, 1) });
+    frame(&mut server);
+    server.roundtrip(&mut shell);
+    assert!(shell.data.touch_events.iter().any(|event| matches!(event,
+        wl_touch::Event::Down { surface, .. } if surface == &overlay.surface)));
+    assert!(!server.state.assist_touch.active());
+
+    overlay.surface.attach(None, 0, 0);
+    overlay.surface.commit();
+    server.roundtrip(&mut shell);
+    assert!(shell.data.touch_events.iter().any(|event| matches!(event, wl_touch::Event::Cancel)));
+    server.state.next_snap_assist();
+    assert!(server.state.snap_assist_preview().is_none());
+    send(&mut server, InputEvent::TouchUp { event: sample(0, 0.0, 0.0, 2) });
+
+    server.state.next_snap_assist();
+    send(&mut server, InputEvent::TouchDown { event: sample(0, 600.0, 300.0, 3) });
+    frame(&mut server);
+    assert!(server.state.assist_touch.active());
+    send(&mut server, InputEvent::TouchUp { event: sample(0, 0.0, 0.0, 4) });
+    frame(&mut server);
+    server.roundtrip(&mut app);
+    assert!(server.state.is_snapped(&candidate.window));
+    assert!(app.data.touch_events.is_empty());
+}
+
+#[test]
+fn lock_cancels_a_card_touch_and_its_release_cannot_select_after_unlock() {
+    let mut server = TestServer::new();
+    let mut app = server.connect();
+    let candidate = server.window(&mut app, 240, 160);
+    let anchor = server.window(&mut app, 240, 160);
+    server.state.snap_window(&anchor.window, SnapSide::Left);
+    server.state.next_snap_assist();
+    send(&mut server, InputEvent::TouchDown { event: sample(0, 600.0, 300.0, 1) });
+    assert!(server.state.assist_touch.active());
+
+    let mut locker = server.connect();
+    let lock = locker.data.lock_manager.as_ref().unwrap().lock(&locker.queue.handle(), ());
+    server.roundtrip(&mut locker);
+    server.state.render_frame();
+    server.roundtrip(&mut locker);
+    assert!(locker.data.locked);
+    lock.unlock_and_destroy();
+    server.roundtrip(&mut locker);
+
+    send(&mut server, InputEvent::TouchUp { event: sample(0, 0.0, 0.0, 2) });
+    frame(&mut server);
+    server.roundtrip(&mut app);
+    assert!(!server.state.is_snapped(&candidate.window));
+    assert!(!server.state.assist_touch.active());
+    assert!(app.data.touch_events.is_empty());
+}
+
+#[test]
+fn overview_cancels_snap_assist_touch_pick_and_reuses_the_slot() {
+    let mut server = TestServer::new();
+    let mut app = server.connect();
+    let candidate = server.window(&mut app, 240, 160);
+    let anchor = server.window(&mut app, 240, 160);
+    server.state.snap_window(&anchor.window, SnapSide::Left);
+    server.state.next_snap_assist();
+    send(&mut server, InputEvent::TouchDown { event: sample(0, 600.0, 300.0, 1) });
+    assert!(server.state.assist_touch.active());
+
+    server.state.toggle_overview();
+    assert!(server.state.overview.is_some());
+    assert!(server.state.snap_assist.is_none());
+    assert!(!server.state.assist_touch.active());
+    send(&mut server, InputEvent::TouchUp { event: sample(0, 0.0, 0.0, 2) });
+    assert!(server.state.overview.is_some());
+    assert!(!server.state.is_snapped(&candidate.window));
+    server.state.close_overview();
+    frame(&mut server);
+    server.roundtrip(&mut app);
+    assert!(app.data.touch_events.is_empty());
+
+    send(&mut server, InputEvent::TouchDown { event: sample(0, 50.0, 50.0, 3) });
+    frame(&mut server);
+    server.roundtrip(&mut app);
+    assert!(app.data.touch_events.iter().any(|event| matches!(event,
+        wl_touch::Event::Down { surface, .. } if surface == &anchor.surface)));
+}
+
+fn completed_contacts(server: &mut TestServer, client: &mut TestClient, target: &WlSurface) {
+    assert!(client.data.touch.is_some(), "fixture must bind a real wl_touch resource");
+    send(server, InputEvent::TouchDown { event: sample(0, 100.0, 12.0, 10) });
+    send(server, InputEvent::TouchDown { event: sample(1, 200.0, 22.0, 11) });
+    send(server, InputEvent::TouchMotion { event: sample(0, 140.0, 32.0, 12) });
+    frame(server);
+    server.roundtrip(client);
+    let downs: Vec<_> = client.data.touch_events.iter().filter_map(|event| match event {
+        wl_touch::Event::Down { surface, .. } => Some(surface),
+        _ => None,
+    }).collect();
+    assert_eq!(downs, vec![target, target]);
+    assert!(matches!(client.data.touch_events.last(), Some(wl_touch::Event::Frame)));
+    client.data.touch_events.clear();
+}
+
+fn assert_last_samples_then_cancel(client: &TestClient) {
+    let motions: Vec<_> = client.data.touch_events.iter().filter_map(|event| match event {
+        wl_touch::Event::Motion { id, time, x, y } => Some((*id, *time, *x, *y)),
+        _ => None,
+    }).collect();
+    assert_eq!(motions, vec![(0, 12, 140.0, 32.0), (1, 11, 200.0, 22.0)],
+        "cancellation must use each contact's last real location and timestamp");
+    assert_eq!(client.data.touch_events.iter().filter(|event|
+        matches!(event, wl_touch::Event::Cancel)).count(), 1);
+    assert!(matches!(client.data.touch_events.last(), Some(wl_touch::Event::Cancel)));
+}
+
+#[test]
+fn layer_unmap_cancels_completed_touch_frame_and_drains_every_contact() {
+    let mut server = TestServer::new();
+    let mut client = server.connect();
+    let fallback = layer(&mut server, &mut client, Layer::Top);
+    let target = layer(&mut server, &mut client, Layer::Overlay);
+    completed_contacts(&mut server, &mut client, &target.surface);
+
+    target.surface.attach(None, 0, 0);
+    target.surface.commit();
+    server.roundtrip(&mut client);
+    assert_last_samples_then_cancel(&client);
+    assert!(!server.state.seat.get_touch().unwrap().is_grabbed());
+    client.data.touch_events.clear();
+
+    // No contact from this cancelled gesture may reach the newly exposed layer.
+    send(&mut server, InputEvent::TouchMotion { event: sample(0, 160.0, 35.0, 30) });
+    send(&mut server, InputEvent::TouchDown { event: sample(2, 300.0, 45.0, 31) });
+    send(&mut server, InputEvent::TouchUp { event: sample(0, 0.0, 0.0, 32) });
+    send(&mut server, InputEvent::TouchUp { event: sample(1, 0.0, 0.0, 33) });
+    send(&mut server, InputEvent::TouchMotion { event: sample(2, 320.0, 46.0, 34) });
+    frame(&mut server);
+    server.roundtrip(&mut client);
+    assert!(client.data.touch_events.is_empty());
+    send(&mut server, InputEvent::TouchUp { event: sample(2, 0.0, 0.0, 35) });
+    frame(&mut server);
+    server.roundtrip(&mut client);
+    assert!(client.data.touch_events.is_empty());
+
+    send(&mut server, InputEvent::TouchDown { event: sample(0, 100.0, 10.0, 40) });
+    frame(&mut server);
+    server.roundtrip(&mut client);
+    assert!(client.data.touch_events.iter().any(|event| matches!(event,
+        wl_touch::Event::Down { surface, id: 0, .. } if surface == &fallback.surface)));
+}
+
+#[test]
+fn layer_surface_destruction_cancels_completed_touch_frame() {
+    let mut server = TestServer::new();
+    let mut client = server.connect();
+    let mut other = server.connect();
+    let target = layer(&mut server, &mut client, Layer::Overlay);
+    completed_contacts(&mut server, &mut client, &target.surface);
+    target.surface.destroy();
+    server.roundtrip(&mut client);
+    server.roundtrip(&mut other);
+    assert!(matches!(client.data.touch_events.as_slice(), [wl_touch::Event::Cancel]));
+    assert!(other.data.touch_events.is_empty());
+    assert!(!server.state.seat.get_touch().unwrap().is_grabbed());
+}
+
+#[test]
+fn device_cancel_cancels_completed_frame_and_allows_immediate_new_sequence() {
+    let mut server = TestServer::new();
+    let mut client = server.connect();
+    let target = layer(&mut server, &mut client, Layer::Overlay);
+    completed_contacts(&mut server, &mut client, &target.surface);
+    send(&mut server, InputEvent::TouchCancel { event: sample(0, 0.0, 0.0, 25) });
+    server.roundtrip(&mut client);
+    assert_last_samples_then_cancel(&client);
+    client.data.touch_events.clear();
+    // Device cancellation ends all physical contacts: there need not be Up
+    // events before the device reuses the same slot for its next gesture.
+    send(&mut server, InputEvent::TouchDown { event: sample(0, 150.0, 15.0, 30) });
+    frame(&mut server);
+    server.roundtrip(&mut client);
+    assert!(client.data.touch_events.iter().any(|event| matches!(event,
+        wl_touch::Event::Down { surface, id: 0, .. } if surface == &target.surface)));
+}
+
+#[test]
+fn pending_up_is_framed_before_cancel_and_never_leaks_afterwards() {
+    let mut server = TestServer::new();
+    let mut client = server.connect();
+    let target = layer(&mut server, &mut client, Layer::Overlay);
+    completed_contacts(&mut server, &mut client, &target.surface);
+    send(&mut server, InputEvent::TouchUp { event: sample(1, 0.0, 0.0, 21) });
+    target.surface.attach(None, 0, 0);
+    target.surface.commit();
+    server.roundtrip(&mut client);
+    let events = &client.data.touch_events;
+    assert!(matches!(events.first(), Some(wl_touch::Event::Up { id: 1, .. })));
+    assert!(matches!(events.get(1), Some(wl_touch::Event::Frame)));
+    assert!(matches!(events.last(), Some(wl_touch::Event::Cancel)));
+    client.data.touch_events.clear();
+    send(&mut server, InputEvent::TouchUp { event: sample(0, 0.0, 0.0, 30) });
+    frame(&mut server);
+    server.roundtrip(&mut client);
+    assert!(client.data.touch_events.is_empty());
+}
+
+#[test]
+fn window_destruction_cancels_touch_and_drains_until_device_cancel() {
+    let mut server = TestServer::new();
+    let mut client = server.connect();
+    let mut other = server.connect();
+    let fallback = layer(&mut server, &mut other, Layer::Bottom);
+    let window = server.window(&mut client, 800, 600);
+    assert_eq!(server.state.space.element_location(&window.window), Some((0, 0).into()));
+    completed_contacts(&mut server, &mut client, &window.surface);
+    window.toplevel.destroy();
+    window.xdg.destroy();
+    window.surface.destroy();
+    server.roundtrip(&mut client);
+    assert!(matches!(client.data.touch_events.as_slice(), [wl_touch::Event::Cancel]));
+    assert!(!server.state.seat.get_touch().unwrap().is_grabbed());
+
+    send(&mut server, InputEvent::TouchDown { event: sample(2, 300.0, 45.0, 29) });
+    frame(&mut server);
+    server.roundtrip(&mut other);
+    assert!(other.data.touch_events.is_empty());
+    send(&mut server, InputEvent::TouchCancel { event: sample(0, 0.0, 0.0, 30) });
+    server.roundtrip(&mut client);
+    assert!(matches!(client.data.touch_events.as_slice(), [wl_touch::Event::Cancel]));
+
+    send(&mut server, InputEvent::TouchDown { event: sample(0, 100.0, 10.0, 40) });
+    frame(&mut server);
+    server.roundtrip(&mut other);
+    assert!(other.data.touch_events.iter().any(|event| matches!(event,
+        wl_touch::Event::Down { surface, id: 0, .. } if surface == &fallback.surface)));
+}
+
+#[test]
+fn session_lock_and_unlock_cancel_touch_without_crossing_client_boundaries() {
+    let mut server = TestServer::new();
+    let mut app = server.connect();
+    let target = layer(&mut server, &mut app, Layer::Overlay);
+    completed_contacts(&mut server, &mut app, &target.surface);
+    let mut locker = server.connect();
+    let qh = locker.queue.handle();
+    let lock = locker.data.lock_manager.as_ref().unwrap().lock(&qh, ());
+    server.roundtrip(&mut locker);
+    server.roundtrip(&mut app);
+    assert_last_samples_then_cancel(&app);
+    app.data.touch_events.clear();
+
+    // Use the actual rendered lock acknowledgement, not a fabricated lock state.
+    server.state.render_frame();
+    server.roundtrip(&mut locker);
+    assert!(locker.data.locked);
+    let surface = locker.data.compositor.as_ref().unwrap().create_surface(&qh, ());
+    let role = lock.get_lock_surface(&surface, locker.data.output.as_ref().unwrap(), &qh, ());
+    server.roundtrip(&mut locker);
+    let (_, serial, width, height) = locker.data.lock_configures.last().unwrap();
+    let (serial, width, height) = (*serial, *width as i32, *height as i32);
+    role.ack_configure(serial);
+    let buffer = server.buffer(&locker, width, height);
+    surface.attach(Some(&buffer), 0, 0);
+    surface.commit();
+    server.roundtrip(&mut locker);
+
+    send(&mut server, InputEvent::TouchMotion { event: sample(0, 160.0, 35.0, 30) });
+    send(&mut server, InputEvent::TouchDown { event: sample(2, 300.0, 45.0, 31) });
+    frame(&mut server);
+    server.roundtrip(&mut locker);
+    server.roundtrip(&mut app);
+    assert!(app.data.touch_events.is_empty());
+    assert!(locker.data.touch_events.is_empty(), "held contacts cannot begin a lock-screen gesture");
+    for slot in 0..3 {
+        send(&mut server, InputEvent::TouchUp { event: sample(slot, 0.0, 0.0, 35) });
+    }
+    frame(&mut server);
+    server.roundtrip(&mut locker);
+    completed_contacts(&mut server, &mut locker, &surface);
+
+    lock.unlock_and_destroy();
+    server.roundtrip(&mut locker);
+    server.roundtrip(&mut app);
+    assert_last_samples_then_cancel(&locker);
+    locker.data.touch_events.clear();
+    send(&mut server, InputEvent::TouchMotion { event: sample(0, 170.0, 40.0, 40) });
+    frame(&mut server);
+    server.roundtrip(&mut locker);
+    server.roundtrip(&mut app);
+    assert!(locker.data.touch_events.is_empty());
+    assert!(app.data.touch_events.is_empty(), "unlock must not leak held contacts to applications");
+    for slot in 0..2 {
+        send(&mut server, InputEvent::TouchUp { event: sample(slot, 0.0, 0.0, 45) });
+    }
+    send(&mut server, InputEvent::TouchDown { event: sample(0, 100.0, 10.0, 50) });
+    frame(&mut server);
+    server.roundtrip(&mut app);
+    assert!(app.data.touch_events.iter().any(|event| matches!(event,
+        wl_touch::Event::Down { surface, id: 0, .. } if surface == &target.surface)));
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct TouchDevice;
+
+impl Device for TouchDevice {
+    fn id(&self) -> String { "test-touch".into() }
+    fn name(&self) -> String { "test touch device".into() }
+    fn has_capability(&self, capability: DeviceCapability) -> bool { capability == DeviceCapability::Touch }
+    fn usb_id(&self) -> Option<(u32, u32)> { None }
+    fn syspath(&self) -> Option<PathBuf> { None }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct TouchSample { slot: TouchSlot, x: f64, y: f64, time: u32 }
+
+impl Event<TouchBackend> for TouchSample {
+    fn time(&self) -> u64 { u64::from(self.time) * 1000 }
+    fn device(&self) -> TouchDevice { TouchDevice }
+}
+impl TouchEvent<TouchBackend> for TouchSample {
+    fn slot(&self) -> TouchSlot { self.slot }
+}
+impl AbsolutePositionEvent<TouchBackend> for TouchSample {
+    fn x(&self) -> f64 { self.x }
+    fn y(&self) -> f64 { self.y }
+    fn x_transformed(&self, width: i32) -> f64 { self.x * f64::from(width) / 800.0 }
+    fn y_transformed(&self, height: i32) -> f64 { self.y * f64::from(height) / 600.0 }
+}
+impl TouchDownEvent<TouchBackend> for TouchSample {}
+impl TouchMotionEvent<TouchBackend> for TouchSample {}
+impl TouchUpEvent<TouchBackend> for TouchSample {}
+impl TouchCancelEvent<TouchBackend> for TouchSample {}
+impl TouchFrameEvent<TouchBackend> for TouchSample {}
+
+struct TouchBackend;
+
+impl InputBackend for TouchBackend {
+    type Device = TouchDevice;
+    type KeyboardKeyEvent = UnusedEvent;
+    type PointerAxisEvent = UnusedEvent;
+    type PointerButtonEvent = UnusedEvent;
+    type PointerMotionEvent = UnusedEvent;
+    type PointerMotionAbsoluteEvent = UnusedEvent;
+    type GestureSwipeBeginEvent = UnusedEvent;
+    type GestureSwipeUpdateEvent = UnusedEvent;
+    type GestureSwipeEndEvent = UnusedEvent;
+    type GesturePinchBeginEvent = UnusedEvent;
+    type GesturePinchUpdateEvent = UnusedEvent;
+    type GesturePinchEndEvent = UnusedEvent;
+    type GestureHoldBeginEvent = UnusedEvent;
+    type GestureHoldEndEvent = UnusedEvent;
+    type TouchDownEvent = TouchSample;
+    type TouchUpEvent = TouchSample;
+    type TouchMotionEvent = TouchSample;
+    type TouchCancelEvent = TouchSample;
+    type TouchFrameEvent = TouchSample;
+    type TabletToolAxisEvent = UnusedEvent;
+    type TabletToolProximityEvent = UnusedEvent;
+    type TabletToolTipEvent = UnusedEvent;
+    type TabletToolButtonEvent = UnusedEvent;
+    type SwitchToggleEvent = UnusedEvent;
+    type SpecialEvent = UnusedEvent;
+}

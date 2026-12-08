@@ -1,4 +1,5 @@
 """Read-only host resource counters and optional AMDGPU sysfs metrics."""
+from concurrent.futures import ThreadPoolExecutor
 import os
 import re
 import time
@@ -93,7 +94,7 @@ def read_gpus(root=Path('/sys/class/drm'), *, nvidia=False, intel=False):
         return {'status': 'unavailable', 'devices': []}
     devices = []
     nvidia_rows = None
-    intel_count = 0
+    intel_targets = []
     for card in sorted(cards, key=lambda x: int(x[4:]))[:MAX_GPUS]:
         device = root/card/'device'
         vendor, product = _hex(device/'vendor'), _hex(device/'device')
@@ -124,20 +125,32 @@ def read_gpus(root=Path('/sys/class/drm'), *, nvidia=False, intel=False):
             clock = _number(device/'tile0'/'gt0'/'freq0'/'act_freq', 10000)
         row = {'card': card, 'vendor': vendor, 'device': product,
                'clockMHz': clock, 'busyPercent': busy, 'vramUsedBytes': used, 'vramTotalBytes': total}
-        if intel and vendor == '0x8086' and driver in ('i915', 'xe') and intel_count < 4:
-            intel_count += 1
-            details = query_intel(root, card, driver)
-            row.update(details)
-            row['intelSampled'] = True
+        if intel and vendor == '0x8086' and driver in ('i915', 'xe') and len(intel_targets) < 4:
+            intel_targets.append((row, card, driver))
         devices.append(row)
+    # Each selected card has its own DRM/PMU observation. Overlap their
+    # sample intervals, keeping the existing four-card cap and result order.
+    if len(intel_targets) == 1:
+        row, card, driver = intel_targets[0]
+        row.update(query_intel(root, card, driver))
+        row['intelSampled'] = True
+    elif intel_targets:
+        with ThreadPoolExecutor(max_workers=len(intel_targets), thread_name_prefix='mallow-intel-gpu') as pool:
+            pending = [(row, pool.submit(query_intel, root, card, driver))
+                       for row, card, driver in intel_targets]
+            for row, future in pending:
+                row.update(future.result())
+                row['intelSampled'] = True
     return {'status': 'limited' if len(cards) > MAX_GPUS else 'ok' if devices else 'empty',
             'devices': devices}
 
 
-def _resource_values(cpu, proc_root=Path('/proc'), drm_root=Path('/sys/class/drm'), *, nvidia=False, intel=False):
+def _resource_values(cpu, proc_root=Path('/proc'), drm_root=Path('/sys/class/drm'), *,
+                     nvidia=False, intel=False, gpu_future=None):
     return {'cpuPercent': cpu,
             'memory': parse_memory(_read(proc_root/'meminfo', 65536)),
-            'gpu': read_gpus(drm_root, nvidia=nvidia, intel=intel)}
+            'gpu': (read_gpus(drm_root, nvidia=nvidia, intel=intel)
+                    if gpu_future is None else gpu_future.result())}
 
 
 def read_resources(before, proc_root=Path('/proc'), drm_root=Path('/sys/class/drm'), *, nvidia=False, intel=False):
@@ -157,19 +170,30 @@ class ProcessResourceSampler:
         # Leave margin for a slow scan before the existing five-second
         # per-process validity limit. Too early or stale: take a fresh pair.
         if previous is not None and 0.1 <= started - previous[2] <= 4.0:
-            before, before_cpu, before_stamp = previous
-        else:
-            before_stamp = time.monotonic()
-            before_cpu = read_cpu()
-            before = _read_snapshot(include_cpu=True)
-            time.sleep(0.35)
+            return self._finish_sample(*previous, nvidia=nvidia, intel=intel)
+        before_stamp = time.monotonic()
+        before_cpu = read_cpu()
+        before = _read_snapshot(include_cpu=True)
+        if nvidia or intel:
+            # Explicit GPU telemetry can block for its own sample interval.
+            # Overlap it with the fresh CPU pair, keeping the process baseline
+            # on this worker. Join the GPU reader even if the CPU read fails.
+            with ThreadPoolExecutor(max_workers=1, thread_name_prefix='mallow-gpu-sample') as pool:
+                gpu = pool.submit(read_gpus, nvidia=nvidia, intel=intel)
+                time.sleep(0.35)
+                return self._finish_sample(before, before_cpu, before_stamp,
+                                           nvidia=nvidia, intel=intel, gpu_future=gpu)
+        time.sleep(0.35)
+        return self._finish_sample(before, before_cpu, before_stamp, nvidia=nvidia, intel=intel)
+
+    def _finish_sample(self, before, before_cpu, before_stamp, **resource_options):
         after_stamp = time.monotonic()
         after_cpu = read_cpu()
         after = _read_snapshot(include_cpu=True)
         result = combine_process_samples(before, after, os.sysconf('SC_CLK_TCK'), include_details=True)
         elapsed = after_stamp - before_stamp
         cpu = cpu_usage(before_cpu, after_cpu) if 0.1 <= elapsed <= 5.0 else None
-        result['resources'] = _resource_values(cpu, nvidia=nvidia, intel=intel)
+        result['resources'] = _resource_values(cpu, **resource_options)
         result['resourceStamp'] = time.monotonic()
         # Commit only a completed observation; exceptions invalidate the old
         # baseline. Memory/GPU and process identities always come from now.

@@ -1,5 +1,6 @@
 """Pure helper regressions; no real power, clipboard or D-Bus operations."""
 import importlib.util
+import json
 import os
 import subprocess
 import sys
@@ -62,6 +63,54 @@ class SessionExtrasTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 extras.set_power("performance")
             command.assert_not_called()
+
+    def test_power_status_uses_one_marked_listing(self):
+        listing = "Available power profiles (* = active):\n  performance:\n* balanced:\n  power-saver:\n"
+        with patch.object(extras.shutil, "which", return_value="/bin/powerprofilesctl"), \
+                patch.object(extras, "command", side_effect=[listing, "balanced\n"]) as run:
+            self.assertEqual(extras.power_status(), {"profiles": list(extras.PROFILES), "active": "balanced"})
+            run.assert_called_once_with(["powerprofilesctl", "list"])
+
+    def test_power_status_falls_back_only_for_unmarked_listing(self):
+        with patch.object(extras.shutil, "which", return_value="/bin/powerprofilesctl"), \
+                patch.object(extras, "command", side_effect=["balanced:\n power-saver:\n", "power-saver\n"]) as run:
+            self.assertEqual(extras.power_status(), {"profiles": ["power-saver", "balanced"], "active": "power-saver"})
+            self.assertEqual([call.args[0][-1] for call in run.call_args_list], ["list", "get"])
+        for listing in ("* balanced:\n* performance:\n", "* unknown:\n balanced:\n", "* balanced:\n* unknown:\n", ""):
+            with self.subTest(listing=listing), \
+                    patch.object(extras.shutil, "which", return_value="/bin/powerprofilesctl"), \
+                    patch.object(extras, "command", return_value=listing) as run:
+                with self.assertRaises(ValueError):
+                    extras.power_status()
+                run.assert_called_once_with(["powerprofilesctl", "list"])
+        with patch.object(extras.shutil, "which", return_value=None), patch.object(extras, "command") as run:
+            self.assertEqual(extras.power_status(), {"profiles": [], "active": ""})
+            run.assert_not_called()
+
+    def test_power_set_rechecks_active_profile_with_three_commands(self):
+        before = "* balanced:\n power-saver:\n"
+        for after, success in (("balanced:\n* power-saver:\n", True), (before, False)):
+            def response(args):
+                if args[1] == "list":
+                    return after if written else before
+                if args[1] == "get":
+                    return "power-saver" if written and success else "balanced"
+                self.assertEqual(args, ["powerprofilesctl", "set", "power-saver"])
+                written.append(True)
+                return ""
+
+            written = []
+            with self.subTest(success=success), \
+                    patch.object(extras.shutil, "which", return_value="/bin/powerprofilesctl"), \
+                    patch.object(extras, "command", side_effect=response) as run:
+                if success:
+                    self.assertEqual(extras.set_power("power-saver")["active"], "power-saver")
+                else:
+                    with self.assertRaises(ValueError):
+                        extras.set_power("power-saver")
+                self.assertEqual([call.args[0] for call in run.call_args_list],
+                                 [["powerprofilesctl", "list"], ["powerprofilesctl", "set", "power-saver"],
+                                  ["powerprofilesctl", "list"]])
 
     def test_paste_refuses_wrong_focus_and_invalid_wayland_id(self):
         with patch.dict(extras.os.environ, {"XDG_SESSION_TYPE": "x11"}, clear=True), \
@@ -164,6 +213,23 @@ class SessionExtrasTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             extras.palette_from_pixels([(0, 0, 0, 0)])
 
+    def test_palette_reuses_rgb_conversion_across_alpha_levels(self):
+        colors = [(245, 30, 45), (20, 170, 60), (30, 70, 240), (127, 127, 127)]
+        pixels = [(*rgb, alpha) for alpha in range(160, 256) for rgb in colors]
+        pixels += [(255, 255, 0, 159), (0, 0, 0, 0)]
+        with patch.object(extras, "hct_from_rgb", wraps=hct_from_rgb) as convert:
+            first = extras.palette_from_pixels(pixels)
+            self.assertEqual([call.args[0] for call in convert.call_args_list], colors)
+            convert.reset_mock()
+            self.assertEqual(extras.palette_from_pixels(pixels), first)
+            # No cross-image cache; the same RGB values are evaluated anew.
+            self.assertEqual([call.args[0] for call in convert.call_args_list], colors)
+        self.assertEqual(len(first["alternatives"]), 3)
+        for pair in first["alternatives"]:
+            def lum(color):
+                return extras.relative_luminance(tuple(int(color[i:i + 2], 16) / 255 for i in (1, 3, 5)))
+            self.assertGreaterEqual((lum(pair["tint"]) + .05) / (lum(pair["accent"]) + .05), 4.5)
+
     def test_palette_has_distinct_options_and_contrast(self):
         pixels = [(245, 30, 45, 255)] * 100 + [(20, 170, 60, 255)] * 80 + [(30, 70, 240, 255)] * 70
         value = extras.palette_from_pixels(pixels)
@@ -199,6 +265,31 @@ class SessionExtrasTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     extras.keep_awake(minutes)
             guard.assert_not_called()
+
+    def test_lightweight_clipboard_cli_preserves_event_contract(self):
+        helper = Path(extras.__file__).with_name("clipboard_event.py")
+        legacy = [str(Path(extras.__file__)), "clipboard-event"]
+        text = "한글 clipboard\n"
+        cases = [
+            ("data", text.encode(), {"text": text}),
+            ("data", b"x" * 32768, {"text": "x" * 32768}),
+            ("data", b"x" * 32769, None),
+            ("data", b"\xff", None),
+            ("data", b"\x00", None),
+            ("data", b" \n", None),
+            ("sensitive", b"private", None),
+            ("nil", b"ignored", None),
+            ("clear", b"ignored", None),
+            ("unknown", b"ignored", None),
+        ]
+        for state, payload, expected in cases:
+            with self.subTest(state=state, size=len(payload)):
+                env = dict(os.environ, CLIPBOARD_STATE=state)
+                for args in ([str(helper)], legacy):
+                    result = subprocess.run([sys.executable, "-B", *args], input=payload,
+                                            capture_output=True, env=env, timeout=5, check=True)
+                    self.assertEqual(json.loads(result.stdout) if result.stdout else None, expected)
+                    self.assertEqual(result.stderr, b"")
 
     def test_sensitive_clipboard_not_read(self):
         with patch.dict(extras.os.environ, {"CLIPBOARD_STATE": "sensitive"}), patch.object(extras.sys, "stdin") as stdin:

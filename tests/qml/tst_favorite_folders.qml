@@ -93,6 +93,42 @@ Item {
             store.finish(true);
             compare(card.folders.length, 0);
         }
+        function test_reorder_commits_only_after_save_and_rejects_stale_order() {
+            const a="/home/Work", b="/home/work", c="/home/작업 #";
+            store.favoriteFolders=[a,b,c];
+            const up=findChild(card,"favoriteFolderUp_1");
+            tryVerify(()=>up && up.enabled && up.width>=48 && up.height>=48);
+            verify(!findChild(card,"favoriteFolderUp_0").enabled);
+            verify(!findChild(card,"favoriteFolderDown_2").enabled);
+            const input=findChild(card,"favoriteFolderPath");
+            input.text="/home/다음 작업";
+            up.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(store.pending,[b,a,c]);
+            compare(card.folders,[a,b,c]);
+            verify(!card.move(c,-1,[a,b,c]));
+            store.finish(false);
+            compare(card.folders,[a,b,c]);
+            compare(input.text,"/home/다음 작업");
+            verify(card.message.includes("이전"));
+            tryVerify(()=>findChild(card,"favoriteFolderOpen_1").activeFocus);
+            verify(!card.move(b,-1,[b,a,c]));
+            const again=findChild(card,"favoriteFolderUp_1");
+            again.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            store.finish(true);
+            compare(card.folders,[b,a,c]);
+            tryVerify(()=>findChild(card,"favoriteFolderOpen_0").activeFocus);
+            compare(card.message,"즐겨찾기 순서를 저장했습니다.");
+            verify(!request.running);
+            compare(input.text,"/home/다음 작업");
+            card.chooseSearch(b);
+            verify(!card.move(a,-1,[b,a,c]));
+            card.closeSearch();
+            verify(card.move(b,1,[b,a,c]));
+            store.finish(true);
+            compare(card.folders,[a,b,c]);
+        }
         function test_external_folder_add_preserves_manual_draft_and_reports_failure() {
             const input = findChild(card,"favoriteFolderPath");
             input.text = "/home/user/다음 프로젝트";
@@ -191,6 +227,78 @@ Item {
             keyClick(Qt.Key_Return);
             tryCompare(other,"activeFocus",true);
             compare(card.searchFolder,"");
+        }
+        function test_scoped_preview_keyboard_and_stale_responses() {
+            store.favoriteFolders = ["/home/user/Work"];
+            card.chooseSearch(store.favoriteFolders[0]);
+            const field = findChild(card,"favoriteSearchField");
+            field.text = "notes";
+            verify(card.submitSearch());
+            const first = {path:"/home/user/Work/notes.md",kind:"file"};
+            const second = {path:"/home/user/Work/notes.png",kind:"file"};
+            reply({ok:true,value:{rows:[first,second],limited:false,skipped:0}});
+            const button = findChild(card,"favoriteSearchPreview_0");
+            tryVerify(() => button.visible && button.enabled && button.width >= 48 && button.height >= 48);
+            button.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(worker.command.slice(-3),["preview-result",store.favoriteFolders[0],first.path]);
+            reply({ok:true,value:{path:first.path,kind:"text",text:"<b>literal</b>",truncated:false}});
+            compare(card.previewValue.text,"<b>literal</b>");
+            compare(findChild(card,"favoriteSearchPreviewText_0").text,"<b>literal</b>");
+            compare(opened,"");
+            verify(card.togglePreview(second.path));
+            reply({ok:true,value:{path:first.path,kind:"text",text:"wrong",truncated:false}});
+            compare(card.previewValue,null);
+            verify(card.previewError.length>0);
+            verify(card.togglePreview(first.path));
+            verify(card.togglePreview(first.path));
+            reply({ok:true,value:{path:first.path,kind:"text",text:"late",truncated:false}});
+            compare(card.previewValue,null);
+            compare(card.previewPath,"");
+            verify(card.togglePreview(first.path));
+            field.text="other";
+            reply({ok:true,value:{path:first.path,kind:"text",text:"late",truncated:false}});
+            compare(card.previewValue,null);
+            compare(card.previewPath,"");
+        }
+
+        function test_all_search_routes_each_result_and_invalidates_on_folder_change() {
+            const a="/home/user/A", b="/home/user/B";
+            store.favoriteFolders=[a,b];
+            const choose=findChild(card,"favoriteSearchAll");
+            tryVerify(()=>choose.enabled && choose.width>=48 && choose.height>=48);
+            choose.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            const field=findChild(card,"favoriteSearchField");
+            tryCompare(field,"activeFocus",true);
+            field.text="model";
+            keyClick(Qt.Key_Return);
+            compare(worker.command.slice(-4),["search-all","model",a,b]);
+            const hit={path:b+"/Assets/model.blend",kind:"file",root:b};
+            reply({ok:true,value:{rows:[hit],limited:true,skipped:0,failedRoots:1}});
+            compare(card.searchRows.length,1);
+            verify(card.searchMessage.includes("접근하지 못한"));
+            verify(card.openSearchResult(hit.path,hit.kind));
+            compare(worker.command.slice(-4),["resolve-result",b,hit.path,"file"]);
+            reply({ok:true,value:{uri:"file:///home/user/B/Assets"}});
+            compare(opened,"file:///home/user/B/Assets");
+            opened="";
+            verify(card.openSearchResult(hit.path,hit.kind));
+            store.favoriteFolders=[a];
+            reply({ok:true,value:{uri:"file:///home/user/B/Assets"}});
+            compare(opened,"");
+            compare(card.searchRows.length,0);
+            verify(!card.searchAll);
+            verify(!card.openSearchResult(hit.path,hit.kind));
+            card.chooseAllSearch();
+            field.text="model";
+            verify(card.submitSearch());
+            reply({ok:true,value:{rows:[hit],limited:false,skipped:0,failedRoots:0}});
+            compare(card.searchRows.length,0);
+            verify(card.submitSearch());
+            card.closeSearch(true);
+            reply({ok:true,value:{rows:[{path:a+"/model.blend",kind:"file",root:a}],limited:false,skipped:0,failedRoots:0}});
+            compare(card.searchRows.length,0);
         }
         function test_invalid_path_and_closed_add_do_not_write() {
             const input = findChild(card, "favoriteFolderPath");

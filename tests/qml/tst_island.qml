@@ -106,6 +106,13 @@ Item {
     Player { id: first; dbusName: "org.mpris.MediaPlayer2.first" }
     Player { id: second; dbusName: "org.mpris.MediaPlayer2.second"; identity: "다른 재생기" }
     Shell.MediaState { id: media }
+    Component { id: sharedSpectrumFactory; Shell.SpectrumState {} }
+    Component {
+        id: idleIslandFactory
+        // Explicit initial properties prevent the component's own theme/media
+        // properties from shadowing fixture ids during dynamic construction.
+        Shell.Island {}
+    }
     Shell.Island { id: island; theme: theme; timer: countdown; media: media; x: 16; y: 16 }
     SignalSpy { id: noticeActions; target: island; signalName: "noticeActionTriggered" }
     // The owner's native window is sized from the island's own width and height.
@@ -195,6 +202,43 @@ Item {
             tryCompare(island, "expanded", true);
             wait(20);
         }
+        function test_activity_controls_are_lazy_and_keep_measured_layout() {
+            const fresh = createTemporaryObject(idleIslandFactory, root,
+                {theme: theme, timer: countdown, media: media});
+            verify(fresh !== null);
+            const timerLoader = findChild(fresh, "islandTimerSection");
+            const mediaLoader = findChild(fresh, "islandMediaSection");
+            verify(timerLoader !== null && mediaLoader !== null);
+            compare(timerLoader.item, null);
+            compare(mediaLoader.item, null);
+            verify(!fresh.mediaEditing);
+            countdown.running = true;
+            tryVerify(() => timerLoader.item !== null);
+            compare(mediaLoader.item, null);
+            const timerItem = timerLoader.item;
+            tryVerify(() => fresh.openHeight > fresh.foldedHeight);
+            verify(!fresh.expanded, "the target height is prepared before a pull");
+            fresh.expand();
+            tryVerify(() => findChild(fresh, "islandTimerCancel").visible);
+            fresh.collapse();
+            Mpris.players.values = [first];
+            tryVerify(() => mediaLoader.item !== null);
+            const mediaItem = mediaLoader.item;
+            const seek = findChild(fresh, "islandMediaSeek");
+            verify(seek !== null);
+            tryVerify(() => fresh.openHeight > fresh.foldedHeight);
+            Mpris.players.values = [];
+            tryCompare(fresh, "hasMedia", false);
+            compare(mediaLoader.item, mediaItem);
+            verify(!mediaLoader.visible);
+            countdown.cancel();
+            tryCompare(fresh, "hasTimer", false);
+            compare(timerLoader.item, timerItem);
+            Mpris.players.values = [first];
+            tryCompare(fresh, "hasMedia", true);
+            compare(mediaLoader.item, mediaItem);
+            compare(findChild(fresh, "islandMediaSeek"), seek);
+        }
         function test_size_presets_and_label_font() {
             openTimer();
             const normal = Qt.size(island.openWidth, island.openHeight);
@@ -207,6 +251,8 @@ Item {
             verify(island.foldedWidth > folded);
             island.availableWidth = 280;
             compare(island.openWidth, 280);
+            Mpris.players.values = [first];
+            tryVerify(() => findChild(island, "islandMediaTitle") !== null);
             for (const name of ["islandCompactLabel", "islandTimerClock", "islandMediaTitle", "islandMediaAlbum"])
                 compare(findChild(island, name).font.family, theme.fontFamily);
         }
@@ -308,8 +354,8 @@ Item {
             compare(finish.rasterSize.height, cachedHeight, "expanding pill reuses its finish texture");
             tryCompare(island, "morphing", false, 3000);
             tryCompare(finish, "holdRaster", false);
-            fuzzyCompare(finish.width, island.body.width, 0.001);
-            fuzzyCompare(finish.height, island.body.height, 0.001);
+            tryVerify(() => Math.abs(finish.width - island.body.width) < 0.001
+                         && Math.abs(finish.height - island.body.height) < 0.001);
             island.collapse();
             tryVerify(() => island.morphing && finish.holdRaster);
             // Numbers, not the size itself: a size read from a property stays live.
@@ -320,8 +366,8 @@ Item {
             theme.reducedMotion = true;
             tryCompare(island, "morphing", false);
             tryCompare(finish, "holdRaster", false);
-            fuzzyCompare(finish.width, island.body.width, 0.001);
-            fuzzyCompare(finish.height, island.body.height, 0.001);
+            tryVerify(() => Math.abs(finish.width - island.body.width) < 0.001
+                         && Math.abs(finish.height - island.body.height) < 0.001);
         }
 
         function test_reduced_motion_opens_without_scale_or_travel() {
@@ -595,6 +641,35 @@ Item {
             countdown.finished = true;
             countdown.running = false;
             verify(!repeat.visible && cancel.solid);
+        }
+        function test_shared_spectrum_switch_and_output_removal() {
+            const shared = createTemporaryObject(sharedSpectrumFactory, root);
+            verify(shared !== null);
+            try {
+                theme.motionEnabled = true;
+                theme.travel = 12;
+                Mpris.players.values = [first];
+                island.sharedSpectrum = shared;
+                tryCompare(shared, "wanted", true);
+                compare(shared.viewers.length, 1);
+                tryVerify(() => findChild(island, "islandSpectrum") === null);
+                const process = findChild(shared, "islandSpectrum");
+                process.stdout.read('{"bars":[1,0.8,0.6,0.4,0.2,0]}');
+                tryCompare(findChild(island, "islandMediaBar-0"), "height", 16);
+                island.presentationActive = false;
+                compare(shared.viewers.length, 0);
+                compare(process.running, false);
+                compare(island.spectrumLevels, []);
+                island.presentationActive = true;
+                tryCompare(shared, "wanted", true);
+                island.sharedSpectrum = null;
+                compare(shared.viewers.length, 0);
+                compare(process.running, false);
+                tryVerify(() => findChild(island, "islandSpectrum") !== null);
+            } finally {
+                island.sharedSpectrum = null;
+                island.presentationActive = true;
+            }
         }
         function test_folded_media_artwork_and_spectrum() {
             theme.motionEnabled = true;

@@ -7,8 +7,11 @@ Button {
     id: control
     required property var theme
     property bool primary: false
-    readonly property color restingInk: primary && enabled ? theme.onAccent : theme.ink
+    readonly property color restingInk: !enabled ? theme.muted : primary ? theme.onAccent : checked ? theme.accent : theme.ink
     readonly property color pressedInk: primary ? (theme.onPressedStrong || theme.onAccent) : (theme.onPressed || theme.ink)
+    // Custom contentItem delegates must use the same semantic state colors.
+    readonly property color contentInk: down && enabled ? pressedInk : restingInk
+    readonly property color secondaryContentInk: enabled && (primary || down) ? contentInk : theme.muted
     MallowPressMotion {
         id: pressMotion
         theme: control.theme
@@ -20,11 +23,12 @@ Button {
     readonly property real paintedRotation: pressMotion.rotation
     readonly property real paintedScale: paintedScaleY
     readonly property real paintedY: pressMotion.y
-    implicitWidth: Math.max(theme.target, contentItem.implicitWidth + 24)
-    implicitHeight: Math.max(theme.target, contentItem.implicitHeight + 16)
+    // Honor actual padding, including application-specific asymmetric values.
+    implicitWidth: Math.max(theme.target, contentItem.implicitWidth + leftPadding + rightPadding)
+    implicitHeight: Math.max(theme.target, contentItem.implicitHeight + topPadding + bottomPadding)
     padding: 12
     Layout.minimumWidth: theme.target
-    Layout.minimumHeight: theme.target
+    Layout.minimumHeight: implicitHeight
     focusPolicy: Qt.StrongFocus
     Keys.onPressed: event => Activation.activate(control, event)
     Keys.onReleased: event => Activation.release(event)
@@ -34,11 +38,11 @@ Button {
         textFormat: Text.PlainText
         text: control.text
         font: control.font
-        color: control.down && control.enabled ? control.pressedInk : control.restingInk
+        color: control.contentInk
         horizontalAlignment: Text.AlignHCenter
         verticalAlignment: Text.AlignVCenter
         elide: Text.ElideRight
-        opacity: control.enabled ? 1 : 0.75
+        // Use the contrast-checked muted token, not composited opacity.
         transform: Translate { y: control.paintedY }
     }
     background: MallowMaterialSurface {
@@ -50,12 +54,17 @@ Button {
         preserveContentColor: control.primary || !control.enabled || control.down || control.hovered || control.checked || control.visualFocus
         decorative: false
         radius: Math.min(control.theme.radius, width / 2, height / 2)
-        color: control.down && control.enabled
+        color: !control.enabled ? (control.theme.controlSurface || control.theme.card)
+              : control.down
               ? (control.primary ? (control.theme.pressedStrong || control.theme.accent) : (control.theme.pressed || control.theme.tint))
               : control.primary && control.enabled ? control.theme.accent
               : control.hovered || control.checked ? control.theme.tint : (control.theme.controlSurface || control.theme.card)
-        border.width: control.visualFocus ? 2 : 0
-        border.color: control.down && control.enabled ? control.pressedInk
+        // A checked button stays distinguishable from a transient hover.
+        // Strong actions use an inset outline for hover without changing fill.
+        border.width: control.visualFocus ? 2
+            : control.checked || (control.enabled && control.primary && control.hovered && !control.down) ? 1 : 0
+        border.color: !control.enabled ? control.theme.muted
+            : control.down ? control.pressedInk
             : control.primary ? control.theme.onAccent : control.theme.accent
         // Only paint moves; the real input area never changes.
         transform: [

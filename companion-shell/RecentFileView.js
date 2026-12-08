@@ -5,9 +5,26 @@ function normalized(value) {
     return String(value).normalize("NFKC").toLowerCase();
 }
 
+function lexical(a, b) {
+    return a < b ? -1 : a > b ? 1 : 0;
+}
+
+// Match the file browser's numeric segment ordering without Number coercion.
+// Compare all numeric values before using leading zero lengths as tie-breaks.
 function compareText(a, b) {
-    const left = normalized(a), right = normalized(b);
-    return left < right ? -1 : left > right ? 1 : 0;
+    const left = normalized(a).split(/([0-9]+)/), right = normalized(b).split(/([0-9]+)/);
+    let padding = 0;
+    for (let i = 0; i < Math.min(left.length, right.length); i++) {
+        let order;
+        if (i % 2) {
+            const l = left[i].replace(/^0+/, "") || "0";
+            const r = right[i].replace(/^0+/, "") || "0";
+            order = l.length - r.length || lexical(l, r);
+            if (!padding) padding = left[i].length - right[i].length;
+        } else order = lexical(left[i], right[i]);
+        if (order) return order;
+    }
+    return left.length - right.length || padding;
 }
 
 function comparePath(a, b) {
@@ -122,17 +139,24 @@ function previewKind(row) {
     const extension = extensionOf(row.name);
     if ([".txt", ".md", ".csv", ".log"].includes(extension)) return "text";
     if ([".png", ".jpg", ".jpeg", ".webp"].includes(extension)) return "image";
+    if (extension === ".pdf") return "pdf";
     return "";
 }
 
 function validPreview(value, row) {
-    if (!value || !row || !/^[0-9a-f]{64}$/.test(row.id) || value.id !== row.id
-            || !previewKind(row) || value.kind !== previewKind(row)) return false;
+    return !!value && !!row && /^[0-9a-f]{64}$/.test(row.id) && value.id === row.id
+        && validPreviewContent(value, previewKind(row));
+}
+
+// The selected target is checked by the caller (recent id or scoped path).
+function validPreviewContent(value, kind) {
+    if (!value || !["text", "image", "pdf"].includes(kind) || value.kind !== kind) return false;
     if (value.kind === "text") return typeof value.text === "string" && value.text.length <= 4096
         && value.text.split("\n").length <= 24 && typeof value.truncated === "boolean"
         && !/[\x00-\x08\x0b-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/.test(value.text);
     return Number.isSafeInteger(value.width) && Number.isSafeInteger(value.height)
         && value.width > 0 && value.height > 0 && value.width * value.height <= 12000000
+        && (value.kind !== "pdf" || (value.width <= 320 && value.height <= 320))
         && typeof value.png === "string" && value.png.length <= 699052 && value.png.length % 4 === 0
         && value.png.startsWith("iVBORw0KGgo") && /^[A-Za-z0-9+/]+={0,2}$/.test(value.png)
         && !/\s/.test(value.png);

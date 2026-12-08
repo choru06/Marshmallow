@@ -52,6 +52,7 @@ MallowWindow {
         || exportDocumentDialog.visible || importDocumentDialog.visible
         || recoveryDialog.visible || discardRecoveryDialog.visible
         || tagDialog.visible || tagFilterDialog.visible || formatDialog.visible || replaceDialog.visible
+        || managementDialog.visible
     readonly property bool composing: titleField.inputMethodComposing || editor.inputMethodComposing
     readonly property bool dirty: selected && !noteTrashed &&
         (recoveredDraft || composing || titleField.text !== originalTitle || editor.text !== originalBody)
@@ -280,11 +281,16 @@ MallowWindow {
         const start = bodyMatches[next]
         editor.select(start, start + bodySearchField.text.length)
     }
-    function openReplace() {
-        if (!selected || noteTrashed || composing || previewOpen || !bodySearchOpen) return
+    function openReplace(preferQuery) {
+        if (!selected || noteTrashed || composing || previewOpen || !bodySearchOpen
+                || bodySearchField.inputMethodComposing || replaceField.inputMethodComposing) return
         replaceOpen = true
-        replaceField.forceActiveFocus()
-        replaceField.selectAll()
+        // A keyboard user opening Find and Replace for the first time
+        // needs to enter the search term, not the replacement.
+        const target = preferQuery === true && bodySearchField.text.length === 0
+            ? bodySearchField : replaceField
+        target.forceActiveFocus()
+        target.selectAll()
     }
     function closeReplace() {
         replaceOpen = false
@@ -298,13 +304,14 @@ MallowWindow {
     }
     function askReplaceAll() {
         if (!replaceReady || dialogOpen) return
-        const edit = NoteEditor.replacementEdit(editor.text, bodySearchField.text, replaceField.text, -1, true)
-        if (!edit) {
+        // Validate and count now; construct replacement text only after confirmation.
+        const plan = NoteEditor.replacementPlan(editor.text, bodySearchField.text, replaceField.text, -1, true)
+        if (!plan) {
             statusText = qsTr("바꿀 내용과 본문 길이 한도를 확인하세요.")
             return
         }
         replaceSnapshot = {id:noteId, revision:revision, source:editor.text,
-            query:bodySearchField.text, replacement:replaceField.text, count:edit.count}
+            query:bodySearchField.text, replacement:replaceField.text, count:plan.count}
         replaceDialog.open()
     }
     function confirmReplaceAll() {
@@ -702,6 +709,96 @@ MallowWindow {
         }
     }
     MallowConfirmDialog {
+        id: managementDialog
+        objectName: "noteManagementDialog"
+        parent: Overlay.overlay
+        theme: root.theme
+        title: qsTr("메모 관리")
+        cancelText: qsTr("닫기")
+        confirmationVisible: false
+        width: Math.min(420, parent.width - 32)
+        height: Math.min(440, parent.height - 32)
+        property string targetId: ""
+        property double targetRevision: 0
+        property string pendingAction: ""
+        function request(action) {
+            if (pendingAction.length || !presentationRequested) return
+            pendingAction = action
+            close()
+        }
+        onClosed: {
+            const action = pendingAction
+            const id = targetId
+            const expectedRevision = targetRevision
+            pendingAction = ""
+            // Never stack the next modal on top of the outgoing action sheet.
+            Qt.callLater(() => {
+                if (!root.visible || root.dialogOpen) return
+                if (manageNote.visible && manageNote.enabled)
+                    manageNote.forceActiveFocus()
+                if (!action.length || !root.selected || root.noteId !== id
+                        || root.revision !== expectedRevision || root.dirty || root.composing) return
+                if (action === "tags") root.beginTagEdit()
+                else if (action === "pin") root.setPin(!root.notePinned)
+                else if (action === "export") root.beginDocumentExport()
+                else if (action === "trash" && !root.noteTrashed) trashDialog.open()
+            })
+        }
+        contentItem: ScrollView {
+            id: managementScroll
+            contentWidth: availableWidth
+            clip: true
+            ColumnLayout {
+                width: managementScroll.availableWidth
+                height: implicitHeight
+                spacing: 8
+                MallowLabel {
+                    theme: root.theme
+                    Layout.fillWidth: true
+                    visible: root.dirty
+                    text: qsTr("메모를 저장하거나 변경을 취소한 뒤 관리할 수 있습니다.")
+                }
+                MallowButton {
+                    theme: root.theme
+                    objectName: "editNoteTags"
+                    visible: !root.noteTrashed
+                    enabled: root.host.notesAvailable && !root.dirty && !root.composing
+                    text: root.noteTags.length ? qsTr("태그: %1").arg(root.noteTags) : qsTr("태그 추가")
+                    Accessible.name: qsTr("메모 태그 편집: %1").arg(root.noteTags || qsTr("없음"))
+                    Layout.fillWidth: true
+                    onClicked: managementDialog.request("tags")
+                }
+                MallowButton {
+                    theme: root.theme
+                    objectName: "pinNote"
+                    visible: !root.noteTrashed
+                    enabled: root.host.notesAvailable && !root.dirty && !root.composing
+                    text: root.notePinned ? qsTr("고정 해제") : qsTr("메모 고정")
+                    Layout.fillWidth: true
+                    onClicked: managementDialog.request("pin")
+                }
+                MallowButton {
+                    theme: root.theme
+                    objectName: "exportNoteDocument"
+                    text: qsTr("내보내기")
+                    Accessible.name: qsTr("저장된 메모를 TXT 또는 Markdown으로 내보내기")
+                    enabled: root.host.notesAvailable && !root.dirty && !root.composing
+                    Layout.fillWidth: true
+                    onClicked: managementDialog.request("export")
+                }
+                MallowButton {
+                    theme: root.theme
+                    objectName: "moveTrash"
+                    visible: !root.noteTrashed
+                    enabled: root.host.notesAvailable && !root.dirty && !root.composing
+                    text: qsTr("휴지통으로 이동")
+                    Layout.fillWidth: true
+                    onClicked: managementDialog.request("trash")
+                }
+            }
+        }
+    }
+    MallowConfirmDialog {
         id: tagDialog
         objectName: "noteTagsDialog"
         property string targetId: ""
@@ -858,6 +955,28 @@ MallowWindow {
         sequence: "Ctrl+Shift+F"
         enabled: !root.dialogOpen && root.selected && !root.composing
         onActivated: root.openBodySearch()
+    }
+
+    Shortcut {
+        sequences: [StandardKey.FindNext]
+        enabled: !root.dialogOpen && root.selected && !root.previewOpen && root.bodySearchReady
+            && !replaceField.inputMethodComposing && pane.detailSelected && root.bodyMatches.length > 0
+        onActivated: root.stepBodyMatch(1)
+    }
+    Shortcut {
+        sequences: [StandardKey.FindPrevious]
+        enabled: !root.dialogOpen && root.selected && !root.previewOpen && root.bodySearchReady
+            && !replaceField.inputMethodComposing && pane.detailSelected && root.bodyMatches.length > 0
+        onActivated: root.stepBodyMatch(-1)
+    }
+    Shortcut {
+        sequences: [StandardKey.Replace]
+        enabled: !root.dialogOpen && root.selected && !root.noteTrashed && !root.composing
+            && !bodySearchField.inputMethodComposing && !replaceField.inputMethodComposing
+        onActivated: {
+            root.openBodySearch()
+            root.openReplace(true)
+        }
     }
 
     ColumnLayout {
@@ -1064,11 +1183,13 @@ MallowWindow {
                                 onClicked: root.selectNote(modelData.id)
                                 contentItem: ColumnLayout {
                                     spacing: 2
+                                    transform: Translate { y: entry.paintedY }
                                     Text {
+                                        objectName: "noteTitle_" + entry.modelData.id
                                         textFormat: Text.PlainText
                                         text: (entry.pinned ? qsTr("[고정] ") : "") + entry.text
                                         font: entry.font
-                                        color: entry.primary ? root.theme.onAccent : root.theme.ink
+                                        color: entry.contentInk
                                         elide: Text.ElideRight
                                         Layout.fillWidth: true
                                     }
@@ -1078,7 +1199,7 @@ MallowWindow {
                                         text: entry.updatedText + (entry.modelData.tags ? " · " + entry.modelData.tags : "")
                                         font.family: entry.font.family
                                         font.pixelSize: root.theme.caption
-                                        color: entry.primary ? root.theme.onAccent : root.theme.muted
+                                        color: entry.secondaryContentInk
                                         elide: Text.ElideRight
                                         Layout.fillWidth: true
                                     }
@@ -1165,22 +1286,6 @@ MallowWindow {
                                 onClicked: root.previewOpen ? root.closePreview(true) : root.openPreview()
                             }
                         }
-                        MallowButton {
-                            theme: root.theme
-                            objectName: "editNoteTags"
-                            visible: root.selected && root.noteId.length > 0 && !root.noteTrashed
-                            enabled: root.host.notesAvailable && !root.dirty && !root.composing
-                            text: root.noteTags.length ? qsTr("태그: %1").arg(root.noteTags) : qsTr("태그 추가")
-                            Accessible.name: qsTr("메모 태그 편집: %1").arg(root.noteTags || qsTr("없음"))
-                            Layout.fillWidth: true
-                            onClicked: root.beginTagEdit()
-                        }
-                        MallowLabel {
-                            theme: root.theme
-                            visible: root.selected && root.noteTrashed && root.noteTags.length > 0
-                            text: qsTr("태그: %1").arg(root.noteTags)
-                            Layout.fillWidth: true
-                        }
                         RowLayout {
                             id: editTools
                             visible: root.selected && !root.bodySearchOpen && !root.previewOpen
@@ -1260,7 +1365,7 @@ MallowWindow {
                                 theme: root.theme
                                 objectName: "previousBodyMatch"
                                 text: "↑"
-                                Accessible.name: qsTr("이전 검색 결과")
+                                Accessible.name: qsTr("이전 검색 결과 (Shift+F3)")
                                 enabled: root.bodySearchReady && root.bodyMatches.length > 0
                                 Layout.preferredWidth: 48
                                 onClicked: root.stepBodyMatch(-1)
@@ -1269,7 +1374,7 @@ MallowWindow {
                                 theme: root.theme
                                 objectName: "nextBodyMatch"
                                 text: "↓"
-                                Accessible.name: qsTr("다음 검색 결과")
+                                Accessible.name: qsTr("다음 검색 결과 (F3)")
                                 enabled: root.bodySearchReady && root.bodyMatches.length > 0
                                 Layout.preferredWidth: 48
                                 onClicked: root.stepBodyMatch(1)
@@ -1290,6 +1395,7 @@ MallowWindow {
                             visible: root.selected && !root.noteTrashed && root.bodySearchOpen && !root.previewOpen
                             Layout.fillWidth: true
                             text: root.replaceOpen ? qsTr("바꾸기 닫기") : qsTr("바꾸기")
+                            Accessible.name: root.replaceOpen ? qsTr("바꾸기 닫기") : qsTr("바꾸기 (Ctrl+H)")
                             enabled: !root.composing && !bodySearchField.inputMethodComposing && !replaceField.inputMethodComposing
                             onClicked: {
                                 if (root.replaceOpen) {
@@ -1377,6 +1483,7 @@ MallowWindow {
                             }
                         }
                         ScrollView {
+                            objectName: "noteEditorViewport"
                             visible: root.selected && !root.previewOpen
                             Layout.fillWidth: true
                             Layout.fillHeight: true
@@ -1460,33 +1567,35 @@ MallowWindow {
                             visible: root.selected && root.noteId.length > 0
                             Layout.fillWidth: true
                             spacing: 8
-                            MallowButton {
+                            MallowLabel {
+                                id: noteMetadata
                                 theme: root.theme
-                                objectName: "pinNote"
-                                visible: !root.noteTrashed
-                                enabled: root.host.notesAvailable && !root.dirty && !root.composing
-                                text: root.notePinned ? qsTr("고정 해제") : qsTr("메모 고정")
+                                visible: text.length > 0
                                 Layout.fillWidth: true
-                                onClicked: root.setPin(!root.notePinned)
+                                text: (!root.noteTrashed && root.notePinned ? qsTr("고정됨") : "")
+                                    + (!root.noteTrashed && root.notePinned && root.noteTags.length ? " · " : "")
+                                    + (root.noteTags.length ? qsTr("태그: %1").arg(root.noteTags) : "")
+                                color: root.theme.muted
+                                font.pixelSize: root.theme.caption
+                                wrapMode: Text.NoWrap
+                                elide: Text.ElideRight
+                                Accessible.name: text
                             }
                             MallowButton {
+                                id: manageNote
+                                objectName: "manageNote"
                                 theme: root.theme
-                                objectName: "exportNoteDocument"
-                                text: qsTr("내보내기")
-                                Accessible.name: qsTr("저장된 메모를 TXT 또는 Markdown으로 내보내기")
-                                enabled: root.host.notesAvailable && !root.dirty && !root.composing
-                                Layout.fillWidth: true
-                                onClicked: root.beginDocumentExport()
+                                text: qsTr("메모 관리")
+                                Accessible.name: qsTr("태그, 고정, 내보내기 및 휴지통 관리")
+                                enabled: !root.composing
+                                Layout.fillWidth: !noteMetadata.visible
+                                onClicked: {
+                                    managementDialog.targetId = root.noteId
+                                    managementDialog.targetRevision = root.revision
+                                    managementDialog.pendingAction = ""
+                                    managementDialog.open()
+                                }
                             }
-                        }
-                        MallowButton {
-                            theme: root.theme
-                            objectName: "moveTrash"
-                            visible: root.selected && root.noteId.length > 0 && !root.noteTrashed
-                            enabled: !root.dirty
-                            text: qsTr("휴지통으로 이동")
-                            Layout.fillWidth: true
-                            onClicked: trashDialog.open()
                         }
                         MallowButton {
                             theme: root.theme

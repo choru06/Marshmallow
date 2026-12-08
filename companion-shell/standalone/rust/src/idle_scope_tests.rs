@@ -33,6 +33,7 @@ impl PrivateBus {
 struct State {
     active: Arc<AtomicBool>,
     remote: Arc<AtomicBool>,
+    locked: Arc<AtomicBool>,
     sleeping: Arc<AtomicBool>,
     shutdown: Arc<AtomicBool>,
     switch_during_inhibit: Arc<AtomicBool>,
@@ -71,6 +72,8 @@ impl Session {
     fn active(&self) -> bool { self.0.active.load(Ordering::SeqCst) }
     #[zbus(property)]
     fn remote(&self) -> bool { self.0.remote.load(Ordering::SeqCst) }
+    #[zbus(property)]
+    fn locked_hint(&self) -> bool { self.0.locked.load(Ordering::SeqCst) }
 }
 
 async fn fixture(bus: &PrivateBus, state: &State) -> (Connection, Connection) {
@@ -95,6 +98,8 @@ fn scope_signal_filter_matches_only_our_session_or_power_transition() {
     for (path, interface, property, expected) in [
         (TEST_SESSION, SESSION, "Active", true),
         (TEST_SESSION, SESSION, "Remote", true),
+        (TEST_SESSION, SESSION, "LockedHint", true),
+        (OTHER_SESSION, SESSION, "LockedHint", false),
         (OTHER_SESSION, SESSION, "Active", false),
         (TEST_SESSION, SESSION, "IdleHint", false),
         (PATH, INTERFACE, "PreparingForSleep", true),
@@ -109,6 +114,10 @@ fn scope_signal_filter_matches_only_our_session_or_power_transition() {
                 .build(&(interface, changed, invalid)).unwrap();
             assert_eq!(scope_changed(&msg, TEST_SESSION), expected);
         }
+    }
+    for path in [TEST_SESSION, OTHER_SESSION] {
+        let msg = Message::signal(path, SESSION, "Lock").unwrap().build(&()).unwrap();
+        assert_eq!(scope_changed(&msg, TEST_SESSION), path == TEST_SESSION);
     }
     for member in ["PrepareForSleep", "PrepareForShutdown"] {
         let msg = Message::signal(PATH, INTERFACE, member).unwrap().build(&(true,)).unwrap();
@@ -137,6 +146,10 @@ async fn private_bus_idle_scope_denies_invalid_sessions_and_releases_raced_acqui
         assert_eq!(state.calls.load(Ordering::SeqCst), 0);
     }
     state.shutdown.store(false, Ordering::SeqCst);
+    state.locked.store(true, Ordering::SeqCst);
+    assert!(scoped_acquire(&client).await.is_err());
+    assert_eq!(state.calls.load(Ordering::SeqCst), 0);
+    state.locked.store(false, Ordering::SeqCst);
     state.switch_during_inhibit.store(true, Ordering::SeqCst);
     assert!(scoped_acquire(&client).await.is_err());
     assert_eq!(state.calls.load(Ordering::SeqCst), 1);
@@ -167,4 +180,20 @@ async fn private_bus_idle_scope_releases_on_session_loss_and_periodic_recheck() 
         assert_released(&state).await;
     }
     assert_eq!(state.calls.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "requires a private dbus-daemon; explicitly run in CI"]
+async fn private_bus_idle_scope_releases_on_lock_without_waiting_for_hint() {
+    let bus=PrivateBus::start();
+    let state=State::default();
+    state.active.store(true,Ordering::SeqCst);
+    let (server,client)=fixture(&bus,&state).await;
+    let lease=scoped_acquire(&client).await.unwrap();
+    let (_send,cancel)=tokio::sync::oneshot::channel();
+    server.emit_signal(None::<&str>,TEST_SESSION,SESSION,"Lock",&()).await.unwrap();
+    let reason=tokio::time::timeout(Duration::from_secs(3),hold_scoped(&client,lease,Duration::from_secs(60),cancel,Duration::from_secs(60))).await.unwrap();
+    assert_eq!(reason,"unavailable");
+    assert_released(&state).await;
+    assert_eq!(state.calls.load(Ordering::SeqCst),1);
 }

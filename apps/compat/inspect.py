@@ -25,8 +25,21 @@ def apk_details(stream, size):
     tail_size = min(size, 65557)
     stream.seek(size - tail_size)
     tail = stream.read(tail_size)
-    index = tail.rfind(b"PK\x05\x06")
-    if index < 0 or len(tail) - index < 22:
+    if len(tail) != tail_size:
+        return None
+    # The ZIP comment is arbitrary bytes and can contain an EOCD signature.
+    # Only a record whose declared comment reaches EOF is a candidate.
+    # Refuse ambiguity rather than choosing between multiple such records.
+    index = None
+    candidate = tail.rfind(b"PK\x05\x06")
+    while candidate >= 0:
+        if (len(tail) - candidate >= 22
+                and candidate + 22 + struct.unpack_from("<H", tail, candidate + 20)[0] == len(tail)):
+            if index is not None:
+                return None
+            index = candidate
+        candidate = tail.rfind(b"PK\x05\x06", 0, candidate)
+    if index is None:
         return None
     disk, central_disk, entries_disk, entries, central_size, offset, comment = struct.unpack_from("<4H2IH", tail, index + 4)
     if (index + 22 + comment != len(tail) or disk or central_disk

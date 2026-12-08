@@ -60,6 +60,22 @@ test('arrival timestamps are pruned when a notification closes', () => {
     assert.deepEqual(times, {1: 100, 2: 200, 3: 300});
 });
 
+test('no-op pruning preserves map identity and skips unnecessary history sorting', () => {
+    const notes = [{id: 1, urgency: 1}, {id: 2, urgency: 1}];
+    const times = {1: 100, 2: 200};
+    assert.equal(policy.retainedTimes(notes, times), times);
+    assert.equal(policy.retainedTimes(notes.concat({id: 3}), times), times);
+    const empty = {};
+    assert.equal(policy.retainedTimes(notes, empty), empty);
+    const next = policy.retainedTimes(notes.slice(1), times);
+    assert.notEqual(next, times);
+    assert.equal(next[2], 200);
+    assert.equal(next[1], undefined);
+    assert.equal(times[1], 100);
+    const order = new Proxy({}, {get() { throw Error('sorted below retention limit'); }});
+    assert.equal(policy.expiredHistory(notes, [], 2, 2, order).length, 0);
+});
+
 test('popup timeouts use milliseconds and preserve the no-expiry hint', () => {
     assert.equal(policy.popupDuration(5000), 5000);
     assert.equal(policy.popupDuration(0), 0);
@@ -103,6 +119,43 @@ test('notification text decodes named and numeric references once', () => {
     assert.equal(policy.cleanText(null), '');
 });
 
+
+test('literal incomplete markup retains existing display and entity semantics', () => {
+    const cases = [
+        ['a<br/>b <unterminated &amp;lt;', 'a\nb <unterminated &lt;'],
+        ['before <broken <b>after</b> tail <left', 'before after tail <left'],
+        ['a < b &lt;x&gt; <', 'a < b <x> <'],
+        ['<BR />한글 &#x1F600; <', '\n한글 😀 <'],
+        ['plain > text <<', 'plain > text <<'],
+        ['<x<br>y>after', 'after']
+    ];
+    for (const [input, expected] of cases)
+        assert.equal(policy.cleanText(input), expected, input);
+    const note = {summary: '<b>로그</b>', body: 'value <unfinished &amp;'};
+    assert.equal(policy.copyText(note), '로그\nvalue <unfinished &');
+    assert.equal(policy.matchesSearch(policy.searchIndex('App', note), policy.searchTerms('<unfinished')), true);
+});
+
+test('long unmatched markup does not stall notification text processing', () => {
+    const {spawnSync} = require('node:child_process');
+    // Isolate a regression in the regex engine: a broken implementation can
+    // spend seconds on the same suffix, without blocking the entire test run.
+    const script = `
+        const assert = require('node:assert/strict');
+        const fs = require('node:fs');
+        const vm = require('node:vm');
+        const policy = vm.createContext({});
+        vm.runInContext(fs.readFileSync(0, 'utf8'), policy);
+        const tail = '<'.repeat(200000);
+        assert.equal(policy.cleanText('<b>로그</b>' + tail), '로그' + tail);
+        assert.equal(policy.copyText({summary: '<b>로그</b>', body: '<br>' + tail}), '로그\\n\\n' + tail);
+    `;
+    const result = spawnSync(process.execPath, ['-e', script], {
+        input: code.replace(/^\.pragma library\s*/, ''), encoding: 'utf8', timeout: 5000
+    });
+    assert.equal(result.error, undefined, String(result.error));
+    assert.equal(result.status, 0, result.stderr);
+});
 
 test("quiet mode retracts ordinary popups and expires only transient ordinary notes",()=>{
     const normal={id:1,urgency:1},transient={id:2,urgency:1,transient:true},urgent={id:3,urgency:2,transient:true};
@@ -299,4 +352,40 @@ test('read action scopes to matching unread deliveries and never broadens an emp
     assert.equal(next[3],undefined);
     assert.equal(next[4],4);
     assert.equal(notes.length,5);
+});
+
+test('temporary quiet uses a bounded absolute deadline and rounds remaining minutes up', () => {
+    for (const [until, now, expected] of [
+        [3600000, 0, 60], [3600000, 1, 60], [3600000, 60000, 59],
+        [3600000, 3599999, 1], [3600000, 3600000, 0], [3600000, 3600001, 0],
+        [3600000, -1, 0], [0, 0, 0], [NaN, 0, 0], [3600000, NaN, 0],
+    ]) assert.equal(policy.temporaryQuietMinutes(until, now), expected);
+});
+
+test('bulk read indexes deliveries once and preserves stale-target protection', () => {
+    let reads = 0;
+    const notes = Array.from({length: 200}, (_, id) => ({get id() { reads++; return id; }, summary: 'note'}));
+    const order = Object.fromEntries(notes.map((note, i) => [note.id, i + 1]));
+    const targets = notes.map((note, i) => ({key: String(i), app: 'App', note, revision: i + 1, summary: note.summary}));
+    targets[0].revision = 0;
+    reads = 0;
+    const result = policy.markRead(notes, order, {}, targets);
+    assert.equal(Object.keys(result).length, 199);
+    assert.equal(result[0], undefined);
+    assert.ok(reads <= notes.length * 12, `ID reads: ${reads}`);
+});
+
+test('temporary quiet choices bound the selected period and reject invalid durations', () => {
+    const now = 123456789;
+    for (const minutes of [15, 30, 60, 120]) {
+        const until = now + minutes * 60000;
+        assert.equal(policy.temporaryQuietMinutes(until, now, minutes), minutes);
+        assert.equal(policy.temporaryQuietMinutes(until, now + 60001, minutes), minutes - 1);
+        assert.equal(policy.temporaryQuietMinutes(until, until - 1, minutes), 1);
+        assert.equal(policy.temporaryQuietMinutes(until, until, minutes), 0);
+        assert.equal(policy.temporaryQuietMinutes(until, now - 1, minutes), 0);
+    }
+    for (const invalid of [0, 1, 45, 121, -15, 15.5, '15', null, NaN, Infinity])
+        assert.equal(policy.temporaryQuietMinutes(now + 60000, now, invalid), 0);
+    assert.deepEqual(Array.from(policy.temporaryQuietDurations), [15, 30, 60, 120]);
 });

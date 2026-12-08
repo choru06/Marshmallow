@@ -1,4 +1,5 @@
 import QtQuick
+import "CrystalFinish.js" as Crystal
 
 // Static, cached paint: no shaders, random noise or input handlers. Its only
 // timer throttles repaints of costly finishes while the surface is resized.
@@ -116,6 +117,7 @@ Canvas {
     onTintChanged: invalidatePaint()
     onInkChanged: invalidatePaint()
     onDarkChanged: invalidatePaint()
+    onDetailedChanged: invalidatePaint()
     onVisibleChanged: {
         if (visible) {
             heldStale = false;
@@ -137,6 +139,9 @@ Canvas {
 
     onPaint: {
         if (!visible) { paintDirty = true; return; }
+        // Canvas can paint automatically after a size change. That paint
+        // already contains the latest settings; skip a redundant queued paint.
+        paintDirty = false;
         paintStarted = Date.now();
         const p = getContext("2d");
         p.reset();
@@ -186,6 +191,34 @@ Canvas {
             p.quadraticCurveTo(x - size * 0.2, y + size * 0.2, x - size, y);
             p.quadraticCurveTo(x - size * 0.2, y - size * 0.2, x, y - size);
             p.fill();
+        }
+        // Sparse, stable micro-facets catch a broad light without a repeating
+        // grid, noisy centre, texture file, or per-frame material work.
+        function crystalEdge(strength, frost) {
+            if (!(strength > 0)) return;
+            const crystals = Crystal.crystals(w, h, r, finish.detailed, frost);
+            const body = mix(accent, white, dark ? 0.52 : 0.30);
+            for (const crystal of crystals) {
+                if (!crystal.facet) {
+                    const d = crystal.size * 1.25;
+                    ellipse(crystal.x - d/2, crystal.y - d/2, d, d,
+                        alpha(white, strength * crystal.light * 0.40));
+                    continue;
+                }
+                const v = Crystal.vertices(crystal);
+                const opacity = strength * crystal.light;
+                p.fillStyle = alpha(body, (dark ? 0.46 : 0.32) * opacity);
+                p.beginPath(); p.moveTo(v[0][0],v[0][1]);
+                for (let i=1;i<4;i++) p.lineTo(v[i][0],v[i][1]);
+                p.closePath(); p.fill();
+                // Upper-facing half is brighter. The split remains subtle,
+                // even at 100% texture/effect strength.
+                const upper = v[1][1] < v[3][1] ? v[1] : v[3];
+                p.fillStyle = alpha(white, (frost ? 0.66 : 0.78) * opacity);
+                p.beginPath(); p.moveTo(v[0][0],v[0][1]);
+                p.lineTo(upper[0],upper[1]); p.lineTo(v[2][0],v[2][1]);
+                p.closePath(); p.fill();
+            }
         }
         function hexagon(x, y, size, tone) {
             p.strokeStyle = tone; p.lineWidth = 0.9;
@@ -249,16 +282,46 @@ Canvas {
             ellipse(Math.max(8, r * 0.42), 14, 4, Math.min(28, h * 0.22), alpha(white, 0.46 * shine));
             ellipse(w - Math.min(43, w * 0.25), h - 10, Math.min(26, w * 0.16), 3, alpha(white, 0.5 * shine));
         } else if (material === "marshmallow") {
-            wash(alpha(white, 0.38 * shine), alpha(white, 0), alpha(accent, 0.055 * grain));
-            // A soft padded lip is built from translucent nested outlines.
-            for (let i = 0; i < 7; ++i) outline(1.5 + i * 1.15, 2.2, alpha(white, (0.19 - i * 0.023) * shine));
-            p.strokeStyle = alpha(accent, 0.07 * grain); p.lineWidth = 3;
-            p.beginPath(); p.moveTo(r, h - 3); p.quadraticCurveTo(w * 0.5, h + 3, w - r, h - 3); p.stroke();
-            // The flecks are confined to the lower lip, like a little icing sugar.
-            for (let i = 0; i < Math.min(36, Math.floor(w / 12)); ++i) {
-                const x = 10 + (i * 29 % Math.max(1, w - 20));
-                const y = h - 4 - (i % 3) * 2;
-                ellipse(x, y, 1.2, 1.2, alpha(white, 0.7 * grain));
+            // Diffuse directional lighting, not a glossy plastic rim. The grain
+            // channel owns the padded volume even on low-gloss cloud/cocoa recipes.
+            const band = Math.min(10, w * 0.19, h * 0.19);
+            const shade = mix(accent, Qt.rgba(0, 0, 0, 1), dark ? 0.72 : 0.38);
+            const light = Math.min(0.46, (dark ? 0.18 : 0.28) * grain + 0.24 * shine);
+            const occlusion = (dark ? 0.48 : 0.34) * grain;
+            if (band > 0 && (light > 0 || occlusion > 0)) {
+                // Five overlapping, progressively softer bands make the surface
+                // appear rounded without allocating another image or using a blur.
+                for (let i = 0; i < 5; ++i) {
+                    const falloff = 1 - i / 5;
+                    const rim = p.createLinearGradient(0, 0, 0, h);
+                    rim.addColorStop(0, alpha(white, light * falloff));
+                    rim.addColorStop(0.36, alpha(white, light * 0.23 * falloff));
+                    rim.addColorStop(0.64, alpha(shade, occlusion * 0.24 * falloff));
+                    rim.addColorStop(1, alpha(shade, occlusion * falloff));
+                    outline(band * (i + 0.5) / 5, band / 3, rim);
+                }
+            }
+            // Tiny paired marks resemble aerated dough dusted with starch rather
+            // than glitter. Keep them on the straight edge gutters, off the text.
+            // A fixed sequence and per-side cap keep repaint cost bounded.
+            if (!small && grain > 0 && band >= 4) {
+                for (let side = 0; side < 4; ++side) {
+                    const horizontal = side < 2;
+                    const length = (horizontal ? w : h) - 2 * (r + 3);
+                    const count = Math.min(18, Math.max(0, Math.floor(length / 9)));
+                    for (let i = 0; i < count; ++i) {
+                        const jitter = ((i * 13 + side * 5) % 7 - 3) / 14;
+                        const along = r + 3 + length * (i + 0.5 + jitter) / count;
+                        const depth = band * (0.25 + ((i * 5 + side * 3) % 7) * 0.075);
+                        const x = horizontal ? along : side === 2 ? depth : w - depth;
+                        const y = horizontal ? side === 0 ? depth : h - depth : along;
+                        const size = 0.65 + ((i * 11 + side * 3) % 5) * 0.20;
+                        ellipse(x - size / 2, y - size / 2, size, size,
+                            alpha(shade, (dark ? 0.28 : 0.18) * grain));
+                        ellipse(x - size / 2 - 0.35, y - size / 2 - 0.45, size * 0.7, size * 0.7,
+                            alpha(white, (dark ? 0.24 : 0.38) * grain));
+                    }
+                }
             }
         } else if (material === "porcelain") {
             wash(alpha(white, 0.30 * shine), alpha(white, 0), alpha(accent, 0.06 * grain));
@@ -310,17 +373,8 @@ Canvas {
             wash(alpha(white, 0.22 * shine), alpha(white, 0), alpha(accent, 0.08 * grain));
             outline(3.3, 6, alpha(mix(accent, white, 0.65), 0.40 * grain));
             outline(1.1, 1.2, alpha(white, 0.68 * shine));
-            // Fixed tiny crystals give a frosted scoop its irregular edge.
-            for (let i = 0; i < Math.min(180, Math.ceil((w + h) / 3)); ++i) {
-                const side = i % 4, along = i * 23 + 9;
-                const edge = 2 + (i % 7);
-                const x = side < 2 ? along % w : side === 2 ? edge : w - edge;
-                const y = side < 2 ? side === 0 ? edge : h - edge : along % h;
-                const tone = i % 3 ? white : mix(accent, white, 0.35);
-                const size = 0.7 + (i % 3) * 0.38;
-                if (i % 5 === 0) star(x, y, size + 0.7, alpha(tone, 0.77 * grain));
-                else ellipse(x, y, size, size, alpha(tone, 0.76 * grain));
-            }
+            // Fine ice facets scatter light along the lip, not the text area.
+            crystalEdge(grain, true);
             topGlint(w * 0.20, 1.1, 0.50);
         } else if (material === "knit") {
             wash(alpha(white, 0.09 * shine), alpha(white, 0), alpha(accent, 0.06 * grain));
@@ -409,15 +463,7 @@ Canvas {
                 p.strokeStyle = alpha(Qt.rgba(0.57, 0.89, 0.82, 1), 0.68 * strength); p.lineWidth = 1.8;
                 p.beginPath(); p.moveTo(r, h - 5); p.bezierCurveTo(w * 0.43, h - 1, w * 0.71, h - 9, w - r, h - 5); p.stroke();
             } else if (effect === "sugar") {
-                for (let i = 0; i < Math.min(100, Math.ceil((w + h) / 7)); ++i) {
-                    const side = i % 4, along = i * 31 + 13;
-                    const edge = 3 + (i % 3) * 2.4;
-                    const x = side < 2 ? along % w : side === 2 ? edge : w - edge;
-                    const y = side < 2 ? side === 0 ? edge : h - edge : along % h;
-                    const tone = i % 4 === 0 ? mix(accent, white, 0.3) : white;
-                    if (i % 5 === 0) star(x, y, 2.1, alpha(tone, 0.91 * strength));
-                    else ellipse(x, y, 1.3 + i % 2 * 0.5, 1.3 + i % 2 * 0.5, alpha(tone, 0.88 * strength));
-                }
+                crystalEdge(strength, false);
             } else if (effect === "bubbles") {
                 const count = Math.min(12, Math.max(4, Math.floor((w + h) / 44)));
                 for (let i = 0; i < count; ++i) {

@@ -1,7 +1,7 @@
 """Build a bounded, read-only tree from the observed same-user snapshot."""
 from collections import Counter, defaultdict
 
-from .processes import MAX_ROWS, select_processes
+from .processes import MAX_ROWS, filter_processes, select_processes
 
 
 def tree_rows(rows, identities, query, order, limit=MAX_ROWS, *, collapsed=()):
@@ -9,36 +9,45 @@ def tree_rows(rows, identities, query, order, limit=MAX_ROWS, *, collapsed=()):
         raise ValueError('invalid tree limit')
     counts = Counter(r['pid'] for r in rows)
     unique = [r for r in rows if counts[r['pid']] == 1]
+    searching = bool(query.strip())
+    if searching:
+        matches = {r['pid'] for r in filter_processes(unique, query)}
+        if not matches:
+            return []
     by_pid = {r['pid']: r for r in unique}
-    parents = {}
-    for pid, row in by_pid.items():
-        parent = row.get('parentPid')
-        child_id, parent_id = identities.get(pid), identities.get(parent)
-        if (parent in by_pid and parent != pid and child_id and parent_id
-                and child_id['uid'] == parent_id['uid']
-                and parent_id['startTicks'] <= child_id['startTicks']):
-            parents[pid] = parent
+    # Rank matching rows first so a deep ancestor chain cannot crowd the
+    # actual search hit out of the bounded display. Spare space shows context.
+    ranked = select_processes(unique, '', order, len(unique))
+    matching = [r for r in ranked if r['pid'] in matches] if searching else ranked
+    if not searching:
+        matches = by_pid
 
-    # Procfs is not atomic. Break inconsistent cycles before traversing, with
-    # no recursion or repeated walks of already visited paths.
+    # Only the selected hits and their ancestors can appear in a search.
+    # Walk the complete ancestor chains (even beyond the display budget) so
+    # inconsistent cycles are broken at the same smallest PID as the full tree.
+    parents = {}
     done = set()
-    for pid in by_pid:
+    starts = (r['pid'] for r in matching[:limit]) if searching else by_pid
+    for pid in starts:
         path, index = [], {}
         current = pid
-        while current in parents and current not in done:
+        while current not in done:
             if current in index:
                 parents.pop(min(path[index[current]:]))
                 break
             index[current] = len(path)
             path.append(current)
-            current = parents[current]
+            parent = by_pid[current].get('parentPid')
+            child_id, parent_id = identities.get(current), identities.get(parent)
+            if not (parent in by_pid and parent != current and child_id and parent_id
+                    and child_id['uid'] == parent_id['uid']
+                    and parent_id['startTicks'] <= child_id['startTicks']):
+                break
+            parents[current] = parent
+            current = parent
         done.update(path)
 
-    # Rank matching rows first so a deep ancestor chain cannot crowd the
-    # actual search hit out of the bounded display. Spare space shows context.
-    matching = select_processes(unique, query, order, len(unique))
-    matches = {r['pid'] for r in matching}
-    if query.strip():
+    if searching:
         shown = {r['pid'] for r in matching[:limit]}
         for row in matching[:limit]:
             current = parents.get(row['pid'])
@@ -52,13 +61,13 @@ def tree_rows(rows, identities, query, order, limit=MAX_ROWS, *, collapsed=()):
 
     children = defaultdict(list)
     # Global ranking determines sibling order, never overrides ancestry.
-    for row in select_processes(unique, '', order, len(unique)):
+    for row in ranked:
         pid = row['pid']
         if pid in shown:
             parent = parents.get(pid)
             children[parent if parent in shown else None].append(pid)
 
-    collapsed = set(collapsed) if not query.strip() else set()
+    collapsed = set(collapsed) if not searching else set()
     output = []
     stack = [(pid, 0) for pid in reversed(children[None])]
     while stack and len(output) < limit:

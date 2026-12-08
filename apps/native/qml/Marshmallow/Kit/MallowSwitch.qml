@@ -7,12 +7,17 @@ import "../../../../../companion-shell" as Shell
 Switch {
     id: control
     required property var theme
-    implicitHeight: Math.max(theme.target, contentItem.implicitHeight + topPadding + bottomPadding)
-    implicitWidth: Math.max(theme.target, contentItem.implicitWidth + leftPadding + rightPadding)
+    // The track must fit even without a label. Reserve a readable column
+    // for wrapped text rather than letting it collapse under the indicator.
+    readonly property real minimumControlWidth: Math.max(theme.target,
+        indicator.width + leftPadding + rightPadding + (text.length ? spacing + theme.target : 0))
+    implicitHeight: Math.max(theme.target, indicator.height + topPadding + bottomPadding,
+                             contentItem.implicitHeight + topPadding + bottomPadding)
+    implicitWidth: Math.max(minimumControlWidth, contentItem.implicitWidth + leftPadding + rightPadding)
     padding: 8
     spacing: 8
-    Layout.minimumWidth: theme.target
-    Layout.minimumHeight: theme.target
+    Layout.minimumWidth: minimumControlWidth
+    Layout.minimumHeight: implicitHeight
     focusPolicy: Qt.StrongFocus
     Keys.onPressed: event => Activation.activate(control, event)
     Keys.onReleased: event => Activation.release(event)
@@ -84,7 +89,7 @@ Switch {
         radius: height / 2
         color: control.checked ? control.theme.accent : control.theme.tint
         border.width: 1
-        border.color: control.theme.accent
+        border.color: control.enabled ? control.theme.accent : control.theme.muted
         Rectangle {
             id: thumb
             width: 20
@@ -93,18 +98,18 @@ Switch {
             y: 4
             objectName: "switchThumb"
             x: 4 + (parent.width - width - 8) * control.paintedPosition
-            color: control.checked ? control.theme.onAccent : control.theme.ink
+            color: control.checked ? control.theme.onAccent : control.enabled ? control.theme.ink : control.theme.muted
         }
     }
     contentItem: Text {
         textFormat: Text.PlainText
         text: control.text
         font: control.font
-        color: control.theme.ink
+        color: control.enabled ? control.theme.ink : control.theme.muted
         verticalAlignment: Text.AlignVCenter
-        leftPadding: control.mirrored ? control.indicator.width + control.spacing : 0
-        rightPadding: control.mirrored ? 0 : control.indicator.width + control.spacing
-        elide: Text.ElideRight
+        leftPadding: control.mirrored ? control.indicator.width + (control.text.length ? control.spacing : 0) : 0
+        rightPadding: control.mirrored ? 0 : control.indicator.width + (control.text.length ? control.spacing : 0)
+        wrapMode: Text.Wrap
     }
     background: Rectangle {
         color: control.theme.card

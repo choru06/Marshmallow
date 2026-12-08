@@ -151,6 +151,41 @@ QtObject {
         self.assertEqual(prop(self.monitor,"displays"),[])
         self.assertEqual(len(display_changes),3)
 
+    def test_app_summary_signals_only_change_with_their_own_content(self):
+        changes = dict(ids=0, counts=0, attention=0)
+        def changed(key):
+            changes[key] += 1
+        self.monitor.appIdsChanged.connect(lambda: changed("ids"))
+        self.monitor.appCountsChanged.connect(lambda: changed("counts"))
+        self.monitor.attentionIdsChanged.connect(lambda: changed("attention"))
+        self.accept({**SNAPSHOT, "sessionEpoch":1})
+        self.assertEqual(changes, dict(ids=1, counts=1, attention=0))
+        # Title, focus and unrelated capabilities are still observed by
+        # snapshot consumers, but must not republish running app badges.
+        self.accept({**SNAPSHOT, "sessionEpoch":1, "windows":[{**ROW,"title":"new title","active":False}]})
+        self.assertEqual(changes, dict(ids=1, counts=1, attention=0))
+        self.assertEqual(prop(self.monitor,"windows")[0]["title"],"new title")
+        self.assertEqual(prop(self.monitor,"activeAppId"),"")
+        second = {**ROW,"id":"0xdef","active":False}
+        self.accept({**SNAPSHOT, "sessionEpoch":1, "windows":[ROW, second]})
+        self.assertEqual(changes, dict(ids=1, counts=2, attention=0))
+        self.assertEqual(prop(self.monitor,"appCounts"),{"firefox":2})
+        self.accept({**SNAPSHOT, "sessionEpoch":1, "windows":[ROW,{**second,"urgent":True}]})
+        self.assertEqual(changes, dict(ids=1, counts=2, attention=1))
+        self.assertEqual(prop(self.monitor,"attentionIds"),["firefox"])
+        self.accept({**SNAPSHOT, "sessionEpoch":1, "windows":[ROW,{**second,"appId":"chat","urgent":True}]})
+        self.assertEqual(changes, dict(ids=2, counts=3, attention=2))
+        self.accept({"version":1,"backend":"hyprland","ok":False,"error":"disconnected","sessionEpoch":1})
+        self.assertEqual(changes, dict(ids=3, counts=4, attention=3))
+        self.assertEqual(prop(self.monitor,"appIds"),[])
+        self.assertEqual(prop(self.monitor,"appCounts"),{})
+        self.assertEqual(prop(self.monitor,"attentionIds"),[])
+        # An older connection cannot republish its retired app summary.
+        self.accept({**SNAPSHOT, "sessionEpoch":1})
+        self.assertEqual(changes, dict(ids=3, counts=4, attention=3))
+        self.accept({**SNAPSHOT, "sessionEpoch":2})
+        self.assertEqual(changes, dict(ids=4, counts=5, attention=3))
+
     def test_idle_protocol_availability_is_independent_and_revocable(self):
         self.accept({"version":1,"kind":"display","ok":False,"displays":[],"idleInhibitAvailable":True})
         self.assertTrue(prop(self.monitor,"idleInhibitAvailable"))
@@ -291,7 +326,9 @@ QtObject {
         self.assertEqual(len(writes), 1)
         req = json.loads(writes[0])
         self.assertEqual((req["verb"], req["setting"]), ("wifi-join-secure", {"name": "Home", "bssid": "AA:BB:CC:DD:EE:0F", "password": secret}))
-        self.assertNotIn(secret, json.dumps(prop(self.monitor, "pendingSetting")))
+        slots = prop(self.monitor, "radioSlots")
+        self.assertEqual(slots["network"]["setting"], {"name":"Home","bssid":"AA:BB:CC:DD:EE:0F"})
+        self.assertNotIn(secret, json.dumps(slots))
         failed = {"version":1,"kind":"device-action","service":"network","requestId":req["requestId"],"ok":False,
                   "error":"wrong-password","value":{"wifi":{"enabled":True,"name":""},"radioControl":True,"joinControl":True}}
         self.accept(failed)
@@ -300,7 +337,7 @@ QtObject {
         self.assertEqual(replies[-1][1]["error"], "wrong-password")
         self.assertIn("암호가 맞지 않습니다", replies[-1][1]["message"])
         self.assertNotIn(secret, json.dumps(replies))
-        self.assertEqual(prop(self.monitor, "pendingSetting"), "")
+        self.assertEqual(prop(self.monitor, "radioSlots"), {})
         # Success is only what the daemon observed for this very name.
         self.assertTrue(call(self.monitor, "sendWifiJoin", network, secret, None))
         req = json.loads(prop(self.worker, "writes")[-1])
@@ -313,6 +350,24 @@ QtObject {
         self.assertFalse(replies[-1][1]["ok"])
         QTest.qWait(40)
         self.assertEqual(len(prop(self.worker, "writes")), 3)
+
+    def test_invalid_brightness_reply_cannot_publish_success(self):
+        self.accept(SNAPSHOT)
+        self.accept({"version":1,"kind":"device","service":"backlight","ok":True,
+                     "value":{"brightness":42,"brightnessControl":True}})
+        replies = []
+        self.monitor.deviceActionFinished.connect(lambda owner,verb,result:
+            replies.append((verb,result.toVariant() if hasattr(result,"toVariant") else result)))
+        self.assertTrue(call(self.monitor,"sendRadio","brightness","70",None))
+        request = json.loads(prop(self.worker,"writes")[-1])
+        self.accept({"version":1,"kind":"device-action","service":"backlight",
+                     "requestId":request["requestId"],"ok":True,"error":"",
+                     "value":{"brightness":None,"brightnessControl":False}})
+        self.assertEqual(len(replies),1)
+        self.assertFalse(replies[0][1]["ok"])
+        self.assertFalse(prop(self.monitor,"radioBusy"))
+        self.assertEqual(prop(self.worker,"kills"),1)
+        self.assertEqual(len(prop(self.worker,"writes")),1)
 
     def test_bluetooth_pairing_is_capability_gated_and_independent_of_radio_actions(self):
         bt={"version":1,"kind":"device","service":"bluetooth","ok":True,

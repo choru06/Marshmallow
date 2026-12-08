@@ -25,16 +25,22 @@ MAX_JSON_DEPTH = 64
 
 
 def too_deep(value, limit=MAX_JSON_DEPTH):
-    """Newer Python parses very deep JSON without RecursionError; bound it here."""
-    stack = [(value, 1)]
+    """Bound JSON depth without allocating a stack proportional to its width."""
+    # Keep one iterator per level, not a tuple for every pending child.
+    # An empty container at the depth limit is still valid.
+    stack = [iter((value,))]
     while stack:
-        item, depth = stack.pop()
-        if depth > limit:
-            return True
-        if isinstance(item, dict):
-            stack.extend((child, depth + 1) for child in item.values())
-        elif isinstance(item, list):
-            stack.extend((child, depth + 1) for child in item)
+        for item in stack[-1]:
+            if len(stack) > limit:
+                return True
+            if isinstance(item, dict):
+                stack.append(iter(item.values()))
+                break
+            if isinstance(item, list):
+                stack.append(iter(item))
+                break
+        else:
+            stack.pop()
     return False
 
 
@@ -64,7 +70,7 @@ def private_dir(path):
     return path
 
 
-def atomic_write(path, data):
+def atomic_write(path, data, *, durable=True):
     private_dir(path.parent)
     if path.is_symlink():
         raise LabError("storage-path", "실험실 저장 파일을 사용할 수 없습니다.")
@@ -73,7 +79,8 @@ def atomic_write(path, data):
         with os.fdopen(fd, "wb") as stream:
             stream.write(data)
             stream.flush()
-            os.fsync(stream.fileno())
+            if durable:
+                os.fsync(stream.fileno())
         os.replace(name, path)
     finally:
         if os.path.lexists(name):
@@ -96,7 +103,12 @@ class Store:
         try:
             if not stat.S_ISREG(os.fstat(fd).st_mode):
                 raise LabError("storage-path", "실험실 잠금 파일을 사용할 수 없습니다. 기존 파일은 유지했습니다.")
-            fcntl.flock(fd, fcntl.LOCK_EX)
+            # Another helper may be saving. Do not wait until the shell's
+            # transport timeout and turn a known refusal into an unknown outcome.
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as error:
+                raise LabError("storage-busy", "다른 실험실 작업이 설정을 저장 중입니다. 잠시 뒤 다시 시도해 주세요.") from error
             yield
         finally:
             os.close(fd)

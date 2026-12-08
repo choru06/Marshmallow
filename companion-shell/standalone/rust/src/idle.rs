@@ -72,13 +72,14 @@ async fn active_session(conn: &Connection, name: &str) -> zbus::Result<Option<Ow
         !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
         return Ok(None);
     }
-    let (active, remote, sleeping, shutdown) = tokio::join!(
+    let (active, remote, locked, sleeping, shutdown) = tokio::join!(
         property_bool(conn, name, path.as_str(), SESSION, "Active"),
         property_bool(conn, name, path.as_str(), SESSION, "Remote"),
+        property_bool(conn, name, path.as_str(), SESSION, "LockedHint"),
         property_bool(conn, name, PATH, INTERFACE, "PreparingForSleep"),
         property_bool(conn, name, PATH, INTERFACE, "PreparingForShutdown")
     );
-    Ok(if active? && !remote? && !sleeping? && !shutdown? { Some(path) } else { None })
+    Ok(if active? && !remote? && !locked? && !sleeping? && !shutdown? { Some(path) } else { None })
 }
 
 async fn scope_valid(conn: &Connection, name: &str, session: &OwnedObjectPath) -> zbus::Result<bool> {
@@ -99,12 +100,13 @@ fn scope_changed(message: &Message, session: &str) -> bool {
             _ => false,
         };
     }
+    if path == session && interface == SESSION && member == "Lock" { return true; }
     if interface != PROPERTIES || member != "PropertiesChanged" || (path != session && path != PATH) {
         return false;
     }
     let Ok((changed_interface, changed, invalidated)) =
         message.body().deserialize::<(String, HashMap<String, OwnedValue>, Vec<String>)>() else { return true; };
-    let keys: &[&str] = if path == session && changed_interface == SESSION { &["Active", "Remote"] }
+    let keys: &[&str] = if path == session && changed_interface == SESSION { &["Active", "Remote", "LockedHint"] }
         else if path == PATH && changed_interface == INTERFACE { &["PreparingForSleep", "PreparingForShutdown"] }
         else { &[] };
     keys.iter().any(|key| changed.contains_key(*key) || invalidated.iter().any(|k| k == *key))

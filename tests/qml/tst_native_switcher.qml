@@ -85,6 +85,45 @@ Item {
             verify(card !== null);
             verify(card.width >= 48 && card.height >= 48);
         }
+        function test_lazy_panel_preserves_mru_and_reuses_the_view() {
+            const loader = part("nativeSwitcherPanelLoader");
+            compare(loader.item, null);
+            verify(findChild(switcher, "nativeSwitcherPanel") === null);
+            // A window activation before the first Alt+Tab must still be
+            // reflected in the most-recently-used ordering.
+            testMonitor.windows = testMonitor.windows.map((row, index) =>
+                Object.assign({}, row, {active: index === 5}));
+            compare(switcher.recent[0], "window-5");
+            compare(loader.item, null);
+            show();
+            compare(switcher.rows[0].id, "window-5");
+            compare(switcher.rows[1].id, "window-0");
+            compare(switcher.currentIndex, 1);
+            const panel = loader.item;
+            const strip = part("nativeSwitcherStrip");
+            verify(panel !== null);
+            tryVerify(() => panel.activeFocus);
+            compare(switcher.cancel(), "cancelled");
+            compare(loader.item, panel);
+            show();
+            compare(loader.item, panel);
+            compare(part("nativeSwitcherStrip"), strip);
+            tryVerify(() => inView(switcher.currentIndex));
+        }
+
+        function test_same_turn_cancel_retains_the_first_panel() {
+            const loader = part("nativeSwitcherPanelLoader");
+            compare(loader.item, null);
+            compare(switcher.open(false, true), "opened");
+            const panel = loader.item;
+            verify(panel !== null);
+            compare(switcher.cancel(), "cancelled");
+            compare(loader.item, panel);
+            compare(switcher.open(false, true), "opened");
+            compare(loader.item, panel);
+            tryVerify(() => inView(switcher.currentIndex));
+        }
+
         function test_geometry_rotation_and_keyboard_commit() {
             show();
             compare(switcher.currentIndex, 1);
@@ -183,6 +222,70 @@ Item {
             keyClick(Qt.Key_Return);
             tryCompare(switcher,"shown",false);
             compare(root.activated,["b"]);
+        }
+        function test_selection_ring_and_position_follow_exact_target() {
+            output.width = 800;
+            output.height = 480;
+            show();
+            const strip = part("nativeSwitcherStrip");
+            const rail = part("nativeSwitcherPositionRail");
+            const marker = part("nativeSwitcherPositionMarker");
+            verify(rail.visible);
+            switcher.select(0);
+            tryVerify(() => inView(0));
+            const first = strip.itemAtIndex(0);
+            const second = strip.itemAtIndex(1);
+            verify(first && second);
+            const firstRing = findChild(first, "nativeSwitcherSelectionRing");
+            const secondRing = findChild(second, "nativeSwitcherSelectionRing");
+            verify(firstRing.visible);
+            verify(!secondRing.visible);
+            compare(marker.x, 0);
+            switcher.select(1);
+            compare(firstRing.visible, false);
+            compare(secondRing.visible, true);
+            verify(marker.x > 0);
+            compare(secondRing.x, 2);
+            compare(secondRing.width, second.width - 4);
+            compare(secondRing.enabled, false);
+            compare(first.Accessible.selected, false);
+            compare(second.Accessible.selected, true);
+            switcher.select(9);
+            tryVerify(() => inView(9));
+            fuzzyCompare(marker.x + marker.width, rail.width, 0.01);
+            testMonitor.windows = testMonitor.windows.filter(row => row.id !== "window-9");
+            tryCompare(switcher, "currentIndex", -1);
+            compare(rail.visible, false);
+            compare(switcher.commit(), "empty");
+            compare(root.activated.length, 0);
+        }
+        function test_elastic_selection_stays_inside_slot_and_reduced_motion_snaps() {
+            output.width = 800;
+            output.height = 480;
+            testTheme.applyOptions(testTheme.normalized({animationsEnabled: true, textScale: 1}));
+            show();
+            const strip = part("nativeSwitcherStrip");
+            switcher.select(0);
+            tryVerify(() => inView(0));
+            const a = strip.itemAtIndex(0);
+            const b = strip.itemAtIndex(1);
+            verify(a && b);
+            const bounds = Qt.size(a.width, a.height);
+            switcher.select(1);
+            for (let frame = 0; frame < 8; ++frame) {
+                verify(a.paintScale >= 0.96 && a.paintScale <= 1);
+                verify(b.paintScale >= 0.96 && b.paintScale <= 1);
+                compare(Qt.size(a.width, a.height), bounds);
+                compare(findChild(a, "nativeSwitcherSelectionRing").visible, false);
+                compare(findChild(b, "nativeSwitcherSelectionRing").visible, true);
+                wait(16);
+            }
+            testTheme.applyOptions(testTheme.normalized({animationsEnabled: true, reducedMotion: true}));
+            compare(a.paintScale, 1);
+            compare(b.paintScale, 1);
+            compare(switcher.currentIndex, 1);
+            compare(switcher.commit(), "activated");
+            compare(root.activated, ["window-1"]);
         }
         function test_removed_selection_never_activates_another_window() {
             show();

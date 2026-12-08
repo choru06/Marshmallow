@@ -8,6 +8,8 @@ QtObject {
     id: state
     required property var theme
     property bool nativeEnabled: true
+    property bool preloadApps: true
+    property bool listRequested: false
     property var transport: nativeTransport.item
     property var apps: []
     property string selectedId: ""
@@ -49,7 +51,7 @@ QtObject {
         id: nativeTransport
         active: state.nativeEnabled
         source: Qt.resolvedUrl("AppLabTransport.qml")
-        onLoaded: Qt.callLater(state.refresh)
+        onLoaded: if (state.preloadApps) Qt.callLater(state.ensureInitialList)
     }
     property QtObject responseConnection: Connections {
         target: state.transport
@@ -125,7 +127,17 @@ QtObject {
         }
         return true;
     }
-    function refresh() { return request("list"); }
+    function refresh() {
+        const accepted = request("list");
+        if (accepted) listRequested = true;
+        return accepted;
+    }
+    function ensureInitialList() {
+        // An empty successful catalogue is still a loaded catalogue. Multiple
+        // views share this state and must not repeat the initial request.
+        if (listRequested || busy) return false;
+        return refresh();
+    }
     function rememberDraft() {
         if (selectedId && detail) drafts = Object.assign({}, drafts, {[selectedId]: Object.assign({}, profileDraft)});
     }

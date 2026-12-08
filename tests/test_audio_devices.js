@@ -7,7 +7,7 @@ const { test } = require('node:test');
 const source = fs.readFileSync(path.join(__dirname, '../companion-shell/AudioDeviceLogic.js'), 'utf8');
 const logic = vm.runInNewContext(source.replace(/^\.pragma library\s*$/m, '')
     + '\n({deviceCandidates, hardwareDevices, playbackStreams, isVirtual, deviceLabel, deviceKind, kindText,'
-    + ' kindSymbol, streamLabel, streamDisplayLabel, streamIconKeys, percent, liveNode, adjustableNode})');
+    + ' kindSymbol, streamLabel, streamDisplayLabel, streamIconKeys, percent, liveNode, adjustableNode, microphoneTestSerial, microphoneTestLevel})');
 
 // Arrays made inside the vm context have another Array prototype.
 const plain = value => JSON.parse(JSON.stringify(value));
@@ -134,4 +134,37 @@ test('ambiguous or unsafe media labels fall back to a distinct live stream ID', 
         assert.equal(logic.streamDisplayLabel(value,list),'스트림 '+value.id+' · Firefox');
     const clean = stream(66,'  Live   Radio  ');
     assert.equal(logic.streamDisplayLabel(clean,list.concat(clean)),'Live Radio · Firefox');
+});
+
+
+test("microphone test only accepts a live unmuted hardware source with exact serial", () => {
+    const node={id:42,ready:true,isSink:false,isStream:false,name:"alsa_input.usb",
+        audio:{muted:false,volume:0.5},properties:{"device.api":"alsa","media.class":"Audio/Source","object.serial":"18446744073709551615"}};
+    const serial=(source, nodes=[source], pending=null, ready=true)=>logic.microphoneTestSerial(ready,nodes,source,pending);
+    assert.equal(serial(node),"18446744073709551615");
+    assert.equal(serial({...node,properties:{...node.properties,"object.serial":42}}),"42");
+    for (const raw of ["0","auto","01","18446744073709551616",1.5,Number.MAX_SAFE_INTEGER+1,undefined])
+        assert.equal(serial({...node,properties:{...node.properties,"object.serial":raw}}),"");
+    assert.equal(serial({...node,audio:{muted:true}}),"");
+    assert.equal(serial({...node,isSink:true}),"");
+    assert.equal(serial({...node,name:"alsa_output.test.monitor"}),"");
+    assert.equal(serial({...node,ready:false}),"");
+    assert.equal(serial(node,[{...node}]),"");
+    assert.equal(serial(node,[node],{}),"");
+    assert.equal(serial(node,[node],null,false),"");
+    for (const peak of [0,25,100]) assert.equal(logic.microphoneTestLevel({event:"level",peak}),peak);
+    for (const peak of [-1,101,1.5,"50",null]) assert.equal(logic.microphoneTestLevel({event:"level",peak}),null);
+    assert.equal(logic.microphoneTestLevel({event:"end",peak:50}),null);
+});
+
+test('unknown and malformed volume never presents as silence', () => {
+    for (const value of [null, undefined, false, true, '', '0', '0.5', [], {}, NaN, Infinity, -Infinity, -0.1, Number.MAX_VALUE, 21474836.48])
+        assert.equal(logic.percent(node(1, {audio: {volume: value}})), -1, String(value));
+});
+
+test('real zero and amplified audio retain their values', () => {
+    for (const [volume, expected] of [[0,0],[0.456,46],[1,100],[1.5,150],[21474836.47,2147483647]])
+        assert.equal(logic.percent(node(1, {audio: {volume}})), expected);
+    assert.equal(logic.percent(node(1, {ready:false, audio:{volume:0.5}})), -1);
+    assert.equal(logic.percent(node(1, {audio:null})), -1);
 });

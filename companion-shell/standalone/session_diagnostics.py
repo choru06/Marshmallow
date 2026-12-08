@@ -14,7 +14,8 @@ import shutil
 import subprocess
 import sys
 import time
-from contextvars import ContextVar
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import ContextVar, copy_context
 
 PORTAL = "org.freedesktop.portal.Desktop"
 PORTAL_PATH = "/org/freedesktop/portal/desktop"
@@ -100,20 +101,27 @@ def ownership(name, owner):
         return "unknown"
 
 
-def portal_versions(owner):
-    versions = dict.fromkeys(INTERFACES)
-    if not isinstance(owner, str):
-        return versions
+def portal_version(owner, name):
     # Use the unique bus name: if the service exits, do not activate a new one.
-    for name in INTERFACES:
-        try:
-            value = scalar(query(["get-property", owner, PORTAL_PATH,
-                                  "org.freedesktop.portal." + name, "version"]), "u")
-            if type(value) is int and 0 < value <= 2**32 - 1:
-                versions[name] = value
-        except (OSError, ValueError, subprocess.SubprocessError):
-            pass
-    return versions
+    try:
+        value = scalar(query(["get-property", owner, PORTAL_PATH,
+                              "org.freedesktop.portal." + name, "version"]), "u")
+        if type(value) is int and 0 < value <= 2**32 - 1:
+            return value
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    return None
+
+
+def portal_versions(owner):
+    if not isinstance(owner, str):
+        return dict.fromkeys(INTERFACES)
+    # These four independent reads share the original diagnostic deadline,
+    # including when called from the portal service's own worker.
+    with ThreadPoolExecutor(max_workers=len(INTERFACES)) as pool:
+        pending = {name: pool.submit(copy_context().run, portal_version, owner, name)
+                   for name in INTERFACES}
+        return {name: future.result() for name, future in pending.items()}
 
 
 FCITX = "org.fcitx.Fcitx5"
@@ -189,6 +197,17 @@ def diagnose():
         QUERY_DEADLINE.reset(token)
 
 
+OWNERSHIP_NAMES = ("notifications", "tray", "impanel", "fcitx5")
+
+
+def observe_service(name, bus_name):
+    owner = get_owner(bus_name)
+    identity = ownership(name, owner) if name in OWNERSHIP_NAMES else None
+    detail = (portal_versions(owner) if name == "portal" else
+              input_method_details(owner) if name == "fcitx5" else None)
+    return owner, identity, detail
+
+
 def collect():
     backend = os.environ.get("MARSHMALLOW_COMPOSITOR", "")
     if backend not in ("kwin", "wayfire", "labwc", "hyprland", "niri", "ext-toplevel"):
@@ -196,7 +215,16 @@ def collect():
     runtime = Path(os.environ.get("XDG_RUNTIME_DIR") or "")
     display = os.environ.get("WAYLAND_DISPLAY") or ""
     wayland = bool(display and socket_present(runtime / display))
-    owners = {name: get_owner(bus_name) for name, bus_name in NAMES.items()}
+    # Each service keeps its own owner and dependent reads. Copy the same
+    # absolute deadline into every worker, not a new budget per service.
+    with ThreadPoolExecutor(max_workers=len(NAMES)) as pool:
+        pending = {name: pool.submit(copy_context().run, observe_service, name, bus_name)
+                   for name, bus_name in NAMES.items()}
+        # The supervisor socket is independent of the session bus. Keep its
+        # lazy bridge import on the caller thread while the probes run.
+        managed = managed_state()
+        observations = {name: future.result() for name, future in pending.items()}
+    owners = {name: row[0] for name, row in observations.items()}
     # Keep unique bus names and all local paths out of exported results.
     states = {name: "running" if isinstance(owner, str) else "not-running" if owner is False else "unknown"
               for name, owner in owners.items()}
@@ -213,10 +241,10 @@ def collect():
         ime["XMODIFIERS"] = xmod[4:]
     return {"schema": 1, "backend": backend, "waylandSocket": wayland,
             "pipewireSocket": socket_present(runtime / "pipewire-0"),
-            "ownership": {name: ownership(name, owners[name]) for name in ("notifications", "tray", "impanel", "fcitx5")},
-            "services": states, "managedSession": managed_state(), "portalVersions": portal_versions(owners["portal"]),
+            "ownership": {name: observations[name][1] for name in OWNERSHIP_NAMES},
+            "services": states, "managedSession": managed, "portalVersions": observations["portal"][2],
             "tools": tools, "imeEnvironment": ime,
-            "inputMethods": input_method_details(owners["fcitx5"]),
+            "inputMethods": observations["fcitx5"][2],
             "note": "Read-only observations; running interfaces do not prove capture, lock or IME functionality."}
 
 

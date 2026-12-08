@@ -427,6 +427,95 @@ class BridgeProtocolTests(unittest.TestCase):
                 with self.assertRaises(bridge.BridgeError):
                     bridge.main(["startup-apps"])
 
+    def test_startup_run_resolves_only_selected_visible_apps(self):
+        opened, launched = [], []
+        class App:
+            def __init__(self, key, visible=True, executable="fixture"):
+                self.key, self.visible, self.executable = key, visible, executable
+            def get_id(self): return self.key
+            def should_show(self): return self.visible
+            def get_executable(self): return self.executable
+            def launch(self, files, context):
+                launched.append(self.key)
+                return True
+        apps = {key: App(key) for key in ["a.desktop", "b.desktop"] +
+                [f"unused-{index}.desktop" for index in range(100)]}
+        apps["hidden.desktop"] = App("hidden.desktop", visible=False)
+        apps["broken.desktop"] = App("broken.desktop", executable="")
+        class Provider:
+            class AppInfo:
+                @staticmethod
+                def get_all(): return list(apps.values()) + [App(None), App([])]
+            class DesktopAppInfo:
+                @staticmethod
+                def new(key):
+                    opened.append(key)
+                    return apps.get(key)
+        ids = ["b.desktop", "missing.desktop", "hidden.desktop", "broken.desktop", "a.desktop"]
+        with tempfile.TemporaryDirectory() as temp:
+            session = Path(temp)
+            with patch.dict(os.environ, {"MARSHMALLOW_SESSION_CONTROL": str(session / "control")}), \
+                    patch.object(bridge, "startup_context", return_value=session), \
+                    patch.object(bridge, "startup_read", return_value=ids), \
+                    patch.object(bridge, "startup_api", return_value=Provider), \
+                    patch.object(bridge, "managed_session_request", return_value=True):
+                self.assertEqual(bridge.startup_run(), {"alreadyStarted": False,
+                    "failed": ["missing.desktop", "hidden.desktop", "broken.desktop"]})
+                self.assertEqual(launched, ["b.desktop", "a.desktop"])
+                self.assertEqual(opened, ["a.desktop", "b.desktop", "broken.desktop"])
+                self.assertTrue((session / "startup-apps.ready").is_file())
+                self.assertTrue(bridge.startup_run()["alreadyStarted"])
+                self.assertEqual(launched, ["b.desktop", "a.desktop"])
+        # The settings list must still include every eligible unselected app.
+        opened.clear()
+        catalog = bridge.startup_catalog(Provider)
+        self.assertEqual(len(catalog), 102)
+        self.assertEqual(len(opened), 103)
+
+    def test_startup_catalog_stops_after_all_selected_apps_are_validated(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+
+        bad = Mock()
+        bad.get_id.return_value = "a.desktop"
+        bad.should_show.return_value = False
+        good = Mock()
+        good.get_id.return_value = "a.desktop"
+        good.should_show.return_value = True
+        good.get_executable.return_value = "fixture"
+
+        def rows():
+            yield bad
+            yield good
+            self.fail("catalog traversed beyond the last validated selection")
+
+        api = SimpleNamespace(AppInfo=SimpleNamespace(get_all=Mock(side_effect=rows)),
+                              DesktopAppInfo=SimpleNamespace(new=Mock(return_value=good)))
+        self.assertEqual(bridge.startup_catalog(api, selected=[]), {})
+        api.AppInfo.get_all.assert_not_called()
+        self.assertEqual(bridge.startup_catalog(api, selected=["a.desktop"]), {"a.desktop": good})
+        api.DesktopAppInfo.new.assert_called_once_with("a.desktop")
+
+    def test_startup_snapshot_reads_each_label_once_and_keeps_order_and_limit(self):
+        from unittest.mock import Mock
+
+        apps = {}
+        for i in range(305):
+            app = Mock()
+            app.get_display_name.return_value = f"앱 {i:03d}"
+            apps[f"app-{i:03d}.desktop"] = app
+        ids = ["app-001.desktop", "missing.desktop"]
+        result = bridge.startup_snapshot(ids, apps)
+        self.assertEqual(result["selected"], [
+            {"id": ids[0], "label": "앱 001", "available": True},
+            {"id": ids[1], "label": ids[1], "available": False}])
+        self.assertEqual(len(result["apps"]), 300)
+        self.assertEqual(result["apps"][0]["id"], "app-000.desktop")
+        self.assertEqual(result["apps"][-1]["id"], "app-300.desktop")
+        self.assertTrue(result["truncated"])
+        for app in apps.values():
+            app.get_display_name.assert_called_once()
+
     def test_startup_apps_reject_corrupt_and_linked_storage(self):
         with tempfile.TemporaryDirectory() as temp:
             config = Path(temp)
@@ -540,6 +629,49 @@ class BridgeProtocolTests(unittest.TestCase):
             result = bridge.windows()
         self.assertEqual([row["id"] for row in result], [SECOND, FIRST])
         self.assertEqual([row["title"] for row in result], ["가 파일", "나 문서"])
+
+    def test_missing_window_icons_are_looked_up_concurrently_by_uuid(self):
+        ids = [f"0_{{{i:08x}-1111-1111-1111-111111111111}}" for i in range(1, 7)]
+        rows = [[ident, str(9 - i), ""] for i, ident in enumerate(ids[:5])]
+        rows.append([ids[5], "0", "existing"])
+        barrier = threading.Barrier(4)
+        lock = threading.Lock()
+        active = peak = 0
+
+        def lookup(ident):
+            nonlocal active, peak
+            with lock:
+                active += 1
+                peak = max(peak, active)
+            try:
+                if ident in ids[:4]:
+                    barrier.wait(timeout=5)
+                return "" if ident == ids[2] else "app-" + str(ids.index(ident))
+            finally:
+                with lock:
+                    active -= 1
+
+        with patch.object(bridge, "dbus", return_value=rows), \
+                patch.object(bridge, "window_app_id", side_effect=lookup) as query:
+            result = bridge.windows()
+        self.assertEqual(peak, 4)
+        self.assertEqual(query.call_count, 5)
+        self.assertEqual({call.args[0] for call in query.call_args_list}, set(ids[:5]))
+        self.assertEqual([row["id"] for row in result], list(reversed(ids)))
+        self.assertNotIn("appId", result[0])
+        self.assertEqual({row["id"]: row["appId"] for row in result[1:]},
+                         {ident: "" if i == 2 else "app-" + str(i)
+                          for i, ident in enumerate(ids[:5])})
+
+    def test_one_missing_window_icon_needs_no_worker_pool(self):
+        with patch.object(bridge, "dbus", return_value=[[FIRST, "one", ""], [SECOND, "two", "icon"]]), \
+                patch.object(bridge, "window_app_id", return_value="app") as lookup, \
+                patch.object(bridge, "ThreadPoolExecutor") as pool:
+            rows = bridge.windows()
+        pool.assert_not_called()
+        lookup.assert_called_once_with(FIRST)
+        self.assertEqual(rows[0]["appId"], "app")
+        self.assertNotIn("appId", rows[1])
 
     def test_invalid_window_collection_is_reported(self):
         for value in (None, {}, "windows"):
@@ -916,6 +1048,60 @@ class TimeSettingsTests(unittest.TestCase):
         with self.assertRaises(bridge.BridgeError):
             bridge.time_settings("zone", "Asia/Seoul", "UTC")
         self.assertEqual(self.writes, [])
+
+    def test_snapshot_reads_state_and_catalog_concurrently(self):
+        barrier = threading.Barrier(2)
+
+        def reply(args, **kwargs):
+            try:
+                barrier.wait(timeout=2)
+            except threading.BrokenBarrierError as error:
+                raise subprocess.TimeoutExpired(args, 2) from error
+            return self.reply(args, **kwargs)
+
+        with patch.object(bridge, "output", side_effect=reply):
+            result = bridge.time_settings()
+        self.assertEqual(result["zone"], "UTC")
+        self.assertEqual(result["zones"], ["America/New_York", "Asia/Seoul", "UTC"])
+        self.assertEqual(self.writes, [])
+
+    def test_parallel_reads_finish_before_write_and_refresh_after_write(self):
+        completed = []
+        lock = threading.Lock()
+
+        def reply(args, **kwargs):
+            if args[-1] in ("show", "list-timezones"):
+                value = self.reply(args, **kwargs)
+                with lock:
+                    completed.append(args[-1])
+                return value
+            with lock:
+                self.assertCountEqual(completed, ["show", "list-timezones"])
+                completed.clear()
+            value = self.reply(args, **kwargs)
+            # The post-write read must use a fresh catalog too.
+            self.zones += "Europe/Paris\n"
+            return value
+
+        with patch.object(bridge, "output", side_effect=reply):
+            result = bridge.time_settings("zone", "Asia/Seoul", "UTC")
+        self.assertCountEqual(completed, ["show", "list-timezones"])
+        self.assertEqual(result["zone"], "Asia/Seoul")
+        self.assertIn("Europe/Paris", result["zones"])
+        self.assertEqual(self.writes, [["set-timezone", "Asia/Seoul"]])
+
+    def test_failed_read_prevents_write_even_if_other_read_succeeds(self):
+        for failed in ("show", "list-timezones"):
+            with self.subTest(failed=failed):
+                def reply(args, **kwargs):
+                    if args[-1] == failed:
+                        raise subprocess.TimeoutExpired(args, 4)
+                    return self.reply(args, **kwargs)
+                with patch.object(bridge, "output", side_effect=reply):
+                    with self.assertRaises(bridge.BridgeError) as error:
+                        bridge.time_settings("zone", "Asia/Seoul", "UTC")
+                self.assertEqual(error.exception.code, "time-unavailable")
+                self.assertEqual(self.writes, [])
 
 
 class MagnifierTests(unittest.TestCase):

@@ -1,0 +1,134 @@
+"""Bounded, read-only directory snapshots for the native file browser."""
+import os
+import re
+import stat
+import unicodedata
+from pathlib import Path
+
+from .files_preview import file_identity, preview_kind
+from .files_open import open_candidate
+from .files_mutations import directory_identity, entry_identity, open_directory
+
+MAX_ENTRIES = 5000
+SORT_ORDERS = ('name', 'size', 'modified')
+
+
+def _key(value):
+    return unicodedata.normalize('NFC', value).casefold()
+
+
+def _name_key(value):
+    # Alternating text and ASCII digit runs keep comparisons type-safe.
+    # Compare significant digits by length and text, avoiding integer limits.
+    parts = re.split(r'([0-9]+)', _key(value))
+    padding = []
+    for index in range(1, len(parts), 2):
+        digits = parts[index]
+        significant = digits.lstrip('0') or '0'
+        parts[index] = (len(significant), significant)
+        padding.append(len(digits))
+    # Padding is only a tie-break after comparing every numeric segment.
+    return tuple(parts), tuple(padding), value
+
+
+def _utf8(value):
+    try:
+        value.encode('utf-8')
+        return True
+    except UnicodeError:
+        return False
+
+
+def scan_directory(path, *, limit=MAX_ENTRIES):
+    if not isinstance(path, str) or not os.path.isabs(path) or '\0' in path or not _utf8(path):
+        raise ValueError('invalid absolute path')
+    if type(limit) is not int or not 1 <= limit <= MAX_ENTRIES:
+        raise ValueError('invalid entry limit')
+    directory = str(Path(path).resolve(strict=True))
+    if not _utf8(directory):
+        raise ValueError('invalid resolved path')
+    directory_id = directory_identity(os.lstat(directory))
+    # Retry only observed changes to the same directory, never a replacement.
+    # Keep the ordinary scan bounded even for continuously changing folders.
+    for _ in range(2):
+        snapshot = _scan_once(directory, directory_id, limit)
+        if snapshot is not None:
+            return snapshot
+    raise ValueError('directory changed during scan')
+
+
+def _scan_once(directory, directory_id, limit):
+    rows, skipped, limited = [], 0, False
+    identities = {}
+    mutation_identities = {}
+    selection_identities = {}
+    with open_directory(directory, directory_id) as fd, os.scandir(fd) as entries:
+        before = entry_identity(os.fstat(fd))
+        for index, entry in enumerate(entries):
+            if index >= limit:
+                limited = True
+                break
+            if not _utf8(entry.name):
+                skipped += 1
+                continue
+            try:
+                info = entry.stat(follow_symlinks=False)
+            except OSError:
+                skipped += 1
+                continue
+            mode = info.st_mode
+            kind = ('directory' if stat.S_ISDIR(mode) else 'file' if stat.S_ISREG(mode)
+                    else 'link' if stat.S_ISLNK(mode) else 'other')
+            entry_path = os.path.join(directory, entry.name)
+            selection_identities[entry_path] = (info.st_dev, info.st_ino, stat.S_IFMT(mode), info.st_ctime_ns)
+            preview = preview_kind(entry_path) if kind == 'file' else ''
+            can_open = open_candidate(entry_path, mode)
+            if kind == 'file':
+                identities[entry_path] = file_identity(info)
+            if kind in ('file', 'directory'):
+                mutation_identities[entry_path] = entry_identity(info)
+            rows.append({'name': entry.name, 'path': entry_path, 'kind': kind,
+                         'previewKind': preview, 'canOpen': can_open,
+                         'hidden': entry.name.startswith('.'),
+                         'size': info.st_size if kind == 'file' else 0,
+                         'modifiedMs': info.st_mtime_ns // 1_000_000 if kind == 'file' else None})
+        rows.sort(key=lambda row: (row['kind'] != 'directory', *_name_key(row['name'])))
+        after = os.lstat(directory)
+        if directory_identity(after) != directory_id:
+            raise ValueError('directory changed during scan')
+        if entry_identity(after) != before:
+            return None
+    return {'path': directory, 'parent': os.path.dirname(directory), 'rows': rows,
+            'skipped': skipped, 'limited': limited, 'identities': identities,
+            'directoryIdentity': directory_id, 'mutationIdentities': mutation_identities,
+            'selectionIdentities': selection_identities}
+
+
+def index_names(rows):
+    """Cache the search key by exact filename without changing the rows."""
+    return {row['name']: _key(row['name']) for row in rows}
+
+
+def filter_rows(rows, query, show_hidden, order='name', *, name_keys=None):
+    if order not in SORT_ORDERS:
+        raise ValueError('invalid sort order')
+    needle = _key(query)
+    name_key = _key if name_keys is None else name_keys.__getitem__
+    visible = [row for row in rows if (show_hidden or not row['hidden'])
+               and (not needle or needle in name_key(row['name']))]
+    if order == 'name':
+        # The scan already returns folder-first name order.
+        return visible
+
+    def sort_key(row):
+        # Never treat a directory's inode size as the size of its contents,
+        # or special files/links as ordinary files with zero bytes.
+        name = _name_key(row['name'])
+        if row['kind'] == 'directory':
+            return (0, 0, *name)
+        if row['kind'] != 'file':
+            return (2, 0, *name)
+        value = row['size'] if order == 'size' else row['modifiedMs']
+        return (1, -value, *name)
+
+    return sorted(visible, key=sort_key)

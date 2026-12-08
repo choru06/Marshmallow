@@ -18,7 +18,7 @@ sys.path.insert(0, str(ROOT))
 from apps.lab import catalog
 from apps.lab.file_io import read_regular
 from apps.lab.manager import Manager, normalize_profile
-from apps.lab.storage import LabError, Store, atomic_write, json_bytes
+from apps.lab.storage import LabError, Store, atomic_write, json_bytes, too_deep
 
 SVG = b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><circle cx="32" cy="32" r="24" fill="#b42b39"/></svg>'
 
@@ -66,6 +66,22 @@ class AppLabTests(unittest.TestCase):
         self.assertEqual(result.stderr, "")
         self.assertEqual(len(result.stdout.splitlines()), 1)
         return result.returncode, json.loads(result.stdout)
+
+    def test_disposable_preview_skips_sync_but_apply_keeps_durable_writes(self):
+        with patch("apps.lab.storage.os.fsync", wraps=os.fsync) as sync:
+            preview = self.preview()
+            available = [item for item in preview["previews"] if item["available"]]
+            self.assertEqual(len(available), 3)
+            sync.assert_not_called()
+            token = available[0]["token"]
+            folder = self.manager.store.cache / "previews"
+            self.assertTrue((folder / (token + ".svg")).is_file())
+            self.assertTrue((folder / (token + ".json")).is_file())
+            result = self.request("apply-icon", token=token)
+            self.assertTrue(result["ok"])
+            self.assertEqual(sync.call_count, 2)
+        self.assertTrue(self.manager.store.icon_path(token).is_file())
+        self.assertEqual(self.manager.store.read()["icons"]["paint"]["token"], token)
 
     def test_catalog_priority_localization_visibility_and_tombstones(self):
         self.write_entry("hidden", "Name=Hidden\nExec=lab-fixture", system=True)
@@ -417,6 +433,37 @@ class AppLabTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertFalse(json.loads(result.stdout)["ok"])
         self.assertEqual(result.stderr, "")
+
+    def test_json_depth_boundaries(self):
+        for limit in (0, 1, 2, 64):
+            for leaf in (None, [], {}, "text", 1):
+                value = leaf
+                for depth in range(1, 67):
+                    self.assertEqual(too_deep(value, limit), depth > limit)
+                    value = [value] if depth % 2 else {"child": value}
+
+    def test_wide_json_depth_check_has_bounded_working_memory(self):
+        import tracemalloc
+        values = [0] * 200000
+        obj = {str(i): 0 for i in range(200000)}
+        for value in (values, obj):
+            with self.subTest(kind=type(value).__name__):
+                # Measure only traversal allocations, not the input object.
+                tracemalloc.start()
+                try:
+                    self.assertFalse(too_deep(value))
+                    _, peak = tracemalloc.get_traced_memory()
+                finally:
+                    tracemalloc.stop()
+                self.assertLess(peak, 128 * 1024)
+
+    def test_wide_state_remains_readable_without_mutation(self):
+        state = {"version": 1, "icons": {}, "profiles": {}, "extra": [0] * 200000}
+        raw = json_bytes(state)
+        atomic_write(self.manager.store.path, raw)
+        self.assertEqual(self.manager.store.read(), state)
+        self.assertEqual(self.request("overrides", app=None), {"ok": True, "icons": {}, "profiles": {}})
+        self.assertEqual(self.manager.store.path.read_bytes(), raw)
 
     def test_deep_json_returns_one_error_and_preserves_saved_state(self):
         nested = "[" * 30000 + "0" + "]" * 30000

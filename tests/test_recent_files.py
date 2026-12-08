@@ -29,6 +29,26 @@ class RecentFilesTests(unittest.TestCase):
     def write(self, *rows):
         self.db.write_text('<xbel xmlns:b="http://www.freedesktop.org/standards/desktop-bookmarks">' + ''.join(rows) + '</xbel>')
 
+    def test_exact_name_skips_stem_and_noninitial_search_skips_recovery(self):
+        from unittest.mock import patch
+        class Exact:
+            name = 'Ｃａｆｅ\u0301.blend'
+
+            @property
+            def stem(self):
+                raise AssertionError('exact name does not need a stem')
+
+        terms = recent.search_terms('CAFÉ.blend')
+        self.assertEqual(recent.search_rank(Exact(), terms, ' '.join(terms)), 0)
+        a = self.file('블렌더.blend')
+        b = self.file('other.txt')
+        self.write(self.bookmark(a.as_uri()), self.bookmark(b.as_uri()))
+        with patch.object(recent, 'initial_rank', wraps=recent.initial_rank) as fallback:
+            self.assertEqual(recent.search_recent(self.db, 'missing'), [])
+            self.assertEqual(fallback.call_count, 0)
+            self.assertEqual([row['name'] for row in recent.search_recent(self.db, 'ㅂㄹㄷ')], [a.name])
+            self.assertGreater(fallback.call_count, 0)
+
     def test_order_dedup_and_original_unicode(self):
         a = self.file('한글 #.blend')
         b = self.file('b.txt')
@@ -348,6 +368,99 @@ class RecentFilesTests(unittest.TestCase):
             with self.assertRaises(recent.RecentError):
                 recent.preview(self.db, key)
 
+    @staticmethod
+    def sample_pdf():
+        # Two different page sizes make accidentally rendering page 2 detectable.
+        objects = [b'<< /Type /Catalog /Pages 2 0 R >>',
+                   b'<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>',
+                   b'<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 5 0 R >>',
+                   b'<< /Type /Page /Parent 2 0 R /MediaBox [0 0 800 400] /Contents 5 0 R >>',
+                   b'<< /Length 0 >>\nstream\nendstream']
+        data = b'%PDF-1.4\n'
+        offsets = []
+        for index, obj in enumerate(objects, 1):
+            offsets.append(len(data))
+            data += f'{index} 0 obj\n'.encode() + obj + b'\nendobj\n'
+        xref = len(data)
+        data += b'xref\n0 6\n0000000000 65535 f \n'
+        data += b''.join(f'{offset:010d} 00000 n \n'.encode() for offset in offsets)
+        return data + f'trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n'.encode()
+
+    def test_pdf_preview_renders_only_first_page_and_preserves_file(self):
+        import base64
+        import shutil
+        import struct
+        if not shutil.which('pdftoppm'):
+            self.skipTest('optional Poppler renderer is not installed')
+        target = self.file('계약서 #.PDF')
+        original = self.sample_pdf()
+        target.write_bytes(original)
+        self.write(self.bookmark(target.as_uri()))
+        key = recent.list_recent(self.db)[0]['id']
+        result = recent.preview(self.db, key)
+        self.assertEqual(result['id'], key)
+        self.assertEqual((result['kind'], result['width'], result['height']), ('pdf', 240, 320))
+        data = base64.b64decode(result['png'], validate=True)
+        self.assertLessEqual(len(data), 512 * 1024)
+        self.assertEqual(struct.unpack('>II', data[16:24]), (240, 320))
+        self.assertEqual(target.read_bytes(), original)
+
+    def test_pdf_preview_rejects_invalid_oversized_private_and_executable_files(self):
+        from unittest.mock import patch
+        target = self.file('document.pdf')
+        self.write(self.bookmark(target.as_uri()))
+        key = recent.list_recent(self.db)[0]['id']
+        with patch('subprocess.run') as render:
+            with self.assertRaises(recent.RecentError):
+                recent.preview(self.db, key)
+            target.write_bytes(self.sample_pdf())
+            with target.open('r+b') as stream:
+                stream.truncate(16 * 1024 * 1024 + 1)
+            with self.assertRaises(recent.RecentError):
+                recent.preview(self.db, key)
+            target.write_bytes(self.sample_pdf())
+            target.chmod(0o700)
+            with self.assertRaises(recent.RecentError):
+                recent.preview(self.db, key)
+            target.chmod(0o600)
+            self.write(self.bookmark(target.as_uri()), self.bookmark(target.as_uri(), extra='<private/>'))
+            with self.assertRaises(recent.RecentError):
+                recent.preview(self.db, key)
+            render.assert_not_called()
+
+    def test_pdf_preview_reports_renderer_errors_without_retry_or_open(self):
+        from unittest.mock import patch
+        target = self.file('document.pdf')
+        target.write_bytes(self.sample_pdf())
+        self.write(self.bookmark(target.as_uri()))
+        key = recent.list_recent(self.db)[0]['id']
+        for error in (FileNotFoundError(), recent.subprocess.TimeoutExpired('pdftoppm', 3),
+                      recent.subprocess.CalledProcessError(1, 'pdftoppm')):
+            with patch('subprocess.run', side_effect=error) as render:
+                with self.assertRaises(recent.RecentError):
+                    recent.preview(self.db, key)
+                render.assert_called_once()
+
+    def test_pdf_preview_rejects_bad_renderer_output_and_file_changes(self):
+        from unittest.mock import patch
+        target = self.file('document.pdf')
+        target.write_bytes(self.sample_pdf())
+        self.write(self.bookmark(target.as_uri()))
+        key = recent.list_recent(self.db)[0]['id']
+        for output in (b'', b'x' * (512 * 1024 + 1)):
+            def render(*args, **kwargs):
+                kwargs['stdout'].write(output)
+            with patch('subprocess.run', side_effect=render):
+                with self.assertRaises(recent.RecentError):
+                    recent.preview(self.db, key)
+        def change_file(stream):
+            with target.open('ab') as changed:
+                changed.write(b'\n')
+            return {'kind': 'pdf', 'width': 1, 'height': 1, 'png': 'fixture'}
+        with patch.object(recent, 'pdf_preview', side_effect=change_file):
+            with self.assertRaisesRegex(recent.RecentError, '파일 상태가 바뀌었습니다'):
+                recent.preview(self.db, key)
+
     def test_preview_image_is_bounded_png_without_original_metadata(self):
         try:
             from PIL import Image, PngImagePlugin
@@ -375,6 +488,199 @@ class RecentFilesTests(unittest.TestCase):
         Image.new('RGB', (4000, 4000)).save(target)
         with self.assertRaises(recent.RecentError):
             recent.preview(self.db, key)
+
+    def test_jpeg_preview_downsamples_before_orientation_and_preserves_dimensions(self):
+        try:
+            from PIL import Image, ImageOps, ImageDraw
+        except ImportError:
+            self.skipTest('optional Pillow is not installed')
+        import base64
+        import io
+        # Distinct quadrants make all eight EXIF transforms observable.
+        original = Image.new('RGB', (1201, 801))
+        draw = ImageDraw.Draw(original)
+        for box, color in (((0, 0, 600, 400), 'red'), ((601, 0, 1200, 400), 'green'),
+                           ((0, 401, 600, 800), 'blue'), ((601, 401, 1200, 800), 'yellow')):
+            draw.rectangle(box, fill=color)
+        for orientation in range(1, 9):
+            with self.subTest(orientation=orientation):
+                source = io.BytesIO()
+                exif = original.getexif()
+                exif[274] = orientation
+                original.save(source, format='JPEG', exif=exif)
+                source.seek(0)
+                with Image.open(source) as decoded:
+                    expected = ImageOps.exif_transpose(decoded)
+                    dimensions = expected.size
+                    expected.thumbnail((320, 320))
+                source.seek(0)
+                result = recent.image_preview(source, '.jpg')
+                self.assertEqual((result['width'], result['height']), dimensions)
+                with Image.open(io.BytesIO(base64.b64decode(result['png'], validate=True))) as thumb:
+                    self.assertEqual(thumb.size, expected.size)
+                    self.assertNotIn('exif', thumb.info)
+                    for x, y in ((.25, .25), (.75, .25), (.25, .75), (.75, .75)):
+                        point = (int(x * thumb.width), int(y * thumb.height))
+                        self.assertTrue(all(abs(a - b) <= 8
+                                            for a, b in zip(thumb.getpixel(point), expected.getpixel(point))))
+
+    def test_jpeg_orientation_receives_only_small_pixels(self):
+        try:
+            from PIL import Image, ImageOps
+        except ImportError:
+            self.skipTest('optional Pillow is not installed')
+        import io
+        from unittest.mock import patch
+        source = io.BytesIO()
+        Image.new('RGB', (3000, 4000), 'red').save(source, format='JPEG')
+        source.seek(0)
+        transpose = ImageOps.exif_transpose
+        seen = []
+        def observe(image):
+            seen.append(image.size)
+            return transpose(image)
+        with patch.object(ImageOps, 'exif_transpose', side_effect=observe):
+            result = recent.image_preview(source, '.jpeg')
+        self.assertEqual(seen, [(240, 320)])
+        self.assertEqual((result['width'], result['height']), (3000, 4000))
+
+    def test_preview_png_alpha_and_original_size_are_preserved(self):
+        try:
+            from PIL import Image
+        except ImportError:
+            self.skipTest('optional Pillow is not installed')
+        import base64
+        import io
+        source = io.BytesIO()
+        Image.new('RGBA', (800, 400), (10, 20, 30, 80)).save(source, format='PNG')
+        source.seek(0)
+        result = recent.image_preview(source, '.png')
+        self.assertEqual((result['width'], result['height']), (800, 400))
+        with Image.open(io.BytesIO(base64.b64decode(result['png'], validate=True))) as thumb:
+            self.assertEqual(thumb.size, (320, 160))
+            self.assertEqual(thumb.getpixel((100, 100))[3], 80)
+
+    def test_preview_rejects_original_jpeg_size_above_limit_before_scaling(self):
+        try:
+            from PIL import Image
+        except ImportError:
+            self.skipTest('optional Pillow is not installed')
+        import io
+        source = io.BytesIO()
+        Image.new('RGB', (4001, 3000)).save(source, format='JPEG')
+        source.seek(0)
+        with self.assertRaises(recent.RecentError):
+            recent.image_preview(source, '.jpg')
+
+    def test_preview_rejects_swapped_fifo_before_content_open(self):
+        from unittest.mock import patch
+        target = self.file('swap.txt')
+        self.write(self.bookmark(target.as_uri()))
+        key = recent.list_recent(self.db)[0]['id']
+        original_open = os.open
+        content_opens = []
+        pinned = []
+
+        def swap(path, flags, *args, **kwargs):
+            if Path(path) == target:
+                target.unlink()
+                os.mkfifo(target)
+                fd = original_open(path, flags, *args, **kwargs)
+                if flags & os.O_PATH:
+                    pinned.append(fd)
+                else:
+                    content_opens.append(path)
+                return fd
+            if str(path).startswith('/proc/self/fd/'):
+                content_opens.append(path)
+            return original_open(path, flags, *args, **kwargs)
+
+        with patch.object(os, 'open', side_effect=swap), \
+                patch.object(recent, 'text_preview') as decode:
+            with self.assertRaises(recent.RecentError):
+                recent.preview(self.db, key)
+            decode.assert_not_called()
+        self.assertEqual(content_opens, [])
+        self.assertEqual(len(pinned), 1)
+        with self.assertRaises(OSError):
+            os.fstat(pinned[0])
+
+    def test_preview_reopens_pinned_inode_and_closes_descriptors(self):
+        from unittest.mock import patch
+        target = self.file('stable.txt')
+        self.write(self.bookmark(target.as_uri()))
+        key = recent.list_recent(self.db)[0]['id']
+        original_open = os.open
+        pinned, reads = [], []
+
+        def observe(path, flags, *args, **kwargs):
+            fd = original_open(path, flags, *args, **kwargs)
+            if Path(path) == target and flags & os.O_PATH:
+                pinned.append(fd)
+            elif Path(path) == target or str(path).startswith('/proc/self/fd/'):
+                reads.append((str(path), fd))
+            return fd
+
+        for data in (b'data', b'\xff'):
+            target.write_bytes(data)
+            pinned.clear()
+            reads.clear()
+            with patch.object(os, 'open', side_effect=observe):
+                if data == b'data':
+                    self.assertEqual(recent.preview(self.db, key)['text'], 'data')
+                else:
+                    with self.assertRaises(recent.RecentError):
+                        recent.preview(self.db, key)
+            self.assertEqual(len(pinned), 1)
+            self.assertEqual([path for path, _ in reads], [f'/proc/self/fd/{pinned[0]}'])
+            for fd in pinned + [fd for _, fd in reads]:
+                with self.assertRaises(OSError):
+                    os.fstat(fd)
+
+    def test_preview_size_limit_rejects_before_content_open(self):
+        from unittest.mock import patch
+        for name in ('large.png', 'large.pdf'):
+            with self.subTest(name=name):
+                target = self.file(name)
+                with target.open('wb') as stream:
+                    stream.truncate(16 * 1024 * 1024 + 1)
+                self.write(self.bookmark(target.as_uri()))
+                key = recent.list_recent(self.db)[0]['id']
+                original_open = os.open
+                content_opens = []
+
+                def observe(path, flags, *args, **kwargs):
+                    if (Path(path) == target and not flags & os.O_PATH
+                            or str(path).startswith('/proc/self/fd/')):
+                        content_opens.append(path)
+                    return original_open(path, flags, *args, **kwargs)
+
+                with patch.object(os, 'open', side_effect=observe):
+                    with self.assertRaises(recent.RecentError):
+                        recent.preview(self.db, key)
+                self.assertEqual(content_opens, [])
+
+    def test_preview_rejects_replacement_after_pin(self):
+        from unittest.mock import patch
+        target = self.file('selected.txt')
+        replacement = self.file('new.txt')
+        replacement.write_text('replacement')
+        self.write(self.bookmark(target.as_uri()))
+        key = recent.list_recent(self.db)[0]['id']
+        original_open = os.open
+        changed = []
+
+        def replace(path, flags, *args, **kwargs):
+            if str(path).startswith('/proc/self/fd/'):
+                replacement.replace(target)
+                changed.append(True)
+            return original_open(path, flags, *args, **kwargs)
+
+        with patch.object(os, 'open', side_effect=replace):
+            with self.assertRaises(recent.RecentError):
+                recent.preview(self.db, key)
+        self.assertEqual(changed, [True])
+        self.assertEqual(target.read_text(), 'replacement')
 
     def test_preview_rechecks_identity_on_open(self):
         from unittest.mock import patch

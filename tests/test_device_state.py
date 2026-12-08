@@ -16,7 +16,7 @@ os.environ.setdefault("QT_QUICK_BACKEND", "software")
 from PySide6.QtCore import QObject, QMetaObject, Q_ARG, Q_RETURN_ARG, QUrl, QEvent, QCoreApplication, qInstallMessageHandler
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtQml import QQmlComponent, QQmlEngine
-from PySide6.QtTest import QTest
+from PySide6.QtTest import QTest, QSignalSpy
 
 ROOT = Path(__file__).resolve().parents[1]
 APP = QGuiApplication.instance() or QGuiApplication([])
@@ -61,6 +61,7 @@ class DeviceStateTests(unittest.TestCase):
         (io / "Process.qml").write_text('''import QtQml
 QtObject {
     property var command: []
+    property var environment: ({})
     property bool running: false
     property QtObject stdout
     property int starts: 0
@@ -108,9 +109,11 @@ Shell.DeviceState {
         self.reader = self.transport.findChild(QObject, "bridgeWorker")
         self.assertIsNotNone(self.reader)
         self.owners = [QObject(), QObject(), QObject()]
+        self.assertEqual(self.reader.property("starts"), 1, "\n".join(self.warnings))
         QTest.qWait(10)
-        self.assertEqual(self.reader.property("starts"), 1)
+        self.assertEqual(self.reader.property("starts"), 1, "initial read must not be duplicated by a timer")
         self.assertEqual(value(self.reader, "command"), ["python3", "/fixture/bridge.py", "status"])
+        self.assertEqual(value(self.reader, "environment"), {})
 
     def tearDown(self):
         self.state.deleteLater()
@@ -137,6 +140,42 @@ Shell.DeviceState {
         self.complete(FULL)
         self.assertEqual(value(self.state, "value"), FULL)
         self.assertEqual(self.state.property("activeRead"), 0)
+
+    def test_native_scopes_merge_only_owned_fields_and_preserve_exclusive_lease(self):
+        self.initialize()
+        audio = call(self.state,"beginScopedMutation",self.owners[0],"audio")
+        network = call(self.state,"beginScopedMutation",self.owners[1],"network")
+        self.assertGreater(audio,0)
+        self.assertGreater(network,audio)
+        self.assertEqual(call(self.state,"beginScopedMutation",self.owners[1],"audio"),0)
+        self.assertEqual(call(self.state,"beginMutation",self.owners[0]),0)
+        call(self.state,"finishMutation",network,{"ok":True,"value":{"wifi":{"enabled":False,"name":""}}})
+        self.assertTrue(self.state.property("mutationBusy"))
+        call(self.state,"finishMutation",audio,{"ok":True,"value":{"sound":{"value":73,"muted":False}}})
+        self.assertFalse(self.state.property("mutationBusy"))
+        self.assertFalse(value(self.state,"value")["wifi"]["enabled"])
+        self.assertEqual(value(self.state,"value")["sound"]["value"],73)
+        exclusive = call(self.state,"beginMutation",self.owners[0])
+        self.assertGreater(exclusive,network)
+        self.assertEqual(call(self.state,"beginScopedMutation",self.owners[1],"audio"),0)
+
+    def test_scoped_reply_rejects_foreign_fields_and_late_tokens(self):
+        self.initialize()
+        audio = call(self.state,"beginScopedMutation",self.owners[0],"audio")
+        network = call(self.state,"beginScopedMutation",self.owners[1],"network")
+        previous = copy.deepcopy(value(self.state,"value"))
+        call(self.state,"finishMutation",audio,{"ok":True,"value":{"sound":{"value":90,"muted":False},"brightness":99}})
+        self.assertEqual(value(self.state,"value"),previous)
+        self.assertTrue(self.state.property("mutationBusy"))
+        self.assertTrue(self.state.property("stale"))
+        next_audio = call(self.state,"beginScopedMutation",self.owners[0],"audio")
+        self.assertGreater(next_audio,audio)
+        call(self.state,"finishMutation",audio,{"ok":True,"value":{"sound":{"value":90,"muted":False}}})
+        self.assertEqual(value(self.state,"value"),previous)
+        call(self.state,"forget",self.owners[0])
+        self.assertTrue(self.state.property("mutationBusy"))
+        call(self.state,"finishMutation",network,{"ok":True,"value":{"wifi":{"enabled":False,"name":""}}})
+        self.assertFalse(self.state.property("mutationBusy"))
 
     def test_wifi_disconnect_identity_requires_active_row_and_exact_format(self):
         uuid = "11111111-1111-1111-1111-111111111111"
@@ -200,6 +239,45 @@ Shell.DeviceState {
         for owner in self.owners:
             call(self.state, "forget", owner)
         self.assertFalse(self.state.property("detailed"))
+
+    def test_second_detailed_viewer_reuses_completed_snapshot(self):
+        self.initialize()
+        call(self.state, "watch", self.owners[0], True)
+        self.complete(FULL)
+        starts = self.reader.property("starts")
+        for owner in self.owners[1:]:
+            call(self.state, "watch", owner, True)
+        self.assertEqual(self.reader.property("starts"), starts)
+        for owner in self.owners:
+            call(self.state, "forget", owner)
+        call(self.state, "watch", self.owners[0], True)
+        self.assertEqual(self.reader.property("starts"), starts + 1)
+        self.complete(FULL)
+
+    def test_live_skip_list_changes_only_when_provider_presence_changes(self):
+        self.initialize()
+        spy = QSignalSpy(self.state.liveRadiosChanged)
+        def events(fields):
+            result = self.engine.evaluate("deviceStateUnderTest.eventFields = JSON.parse("
+                                          + json.dumps(json.dumps(fields)) + ")")
+            self.assertFalse(result.isError(), result.toString())
+        events({"wifi": {"enabled": True, "name": "one"},
+                "sound": {"value": 20, "muted": False}})
+        QTest.qWait(10)
+        count = spy.count()
+        self.assertGreater(count, 0)
+        for level in range(21, 31):
+            events({"wifi": {"enabled": True, "name": "two"},
+                    "sound": {"value": level, "muted": False}})
+        QTest.qWait(10)
+        self.assertEqual(spy.count(), count)
+        self.assertEqual(value(self.state, "liveRadios"), ["wifi", "sound"])
+        events({"wifi": None})
+        QTest.qWait(10)
+        self.assertGreater(spy.count(), count)
+        self.assertEqual(value(self.state, "liveRadios"), ["wifi"])
+        self.assertEqual(value(self.reader, "command")[-2:], ["status-live", "wifi"])
+        self.complete({**FULL, "wifi": None})
 
     def test_full_request_queued_during_glance_is_preserved(self):
         self.initialize()

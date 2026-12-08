@@ -11,6 +11,7 @@ TestCase {
     Shell.Config { id: config }
     Shell.TimerState { id: countdown; theme: config }
     readonly property var store: findChild(config, "settingsStore")
+    SignalSpy { id: earcons; target: countdown; signalName: "audibleCompleted" }
 
     function init() {
         countdown.cancel();
@@ -21,6 +22,7 @@ TestCase {
         countdown.clearRetryState();
         store.writeCount = 0;
         store.persistedText = "";
+        earcons.clear();
     }
     function cleanup() {
         countdown.cancel();
@@ -37,6 +39,56 @@ TestCase {
         tryVerify(() => store.writeCount > previousWrites || !config.optionsSaving);
         if (config.pendingOptions) store.finishSave();
         tryVerify(() => !config.optionsSaving);
+    }
+    function test_completion_sound_is_opt_in_and_emitted_once() {
+        verify(countdown.startSeconds(1));
+        countdown.tick(countdown.endsAt);
+        compare(earcons.count, 0);
+        finishBothWrites();
+        countdown.cancel();
+        finishBothWrites();
+        config.applyOptions(config.normalized({shellNotifications:true,timerCompletionSound:true}));
+        verify(countdown.startSeconds(1));
+        const deadline = countdown.endsAt;
+        countdown.tick(deadline);
+        countdown.tick(deadline + 1);
+        compare(earcons.count, 1);
+        compare(earcons.signalArguments[0][0], "timer");
+        finishBothWrites();
+        countdown.cancel();
+        finishBothWrites();
+        verify(countdown.startBreak(1));
+        countdown.tick(countdown.endsAt);
+        compare(earcons.count, 2);
+        compare(earcons.signalArguments[1][0], "break");
+        finishBothWrites();
+    }
+    function test_completion_sound_respects_quiet_late_and_restored_expiry() {
+        config.applyOptions(config.normalized({shellNotifications:true,timerCompletionSound:true,doNotDisturb:true}));
+        verify(countdown.startSeconds(1));
+        countdown.tick(countdown.endsAt);
+        compare(earcons.count, 0);
+        finishBothWrites();
+        countdown.cancel();
+        finishBothWrites();
+        config.applyOptions(config.normalized({shellNotifications:true,timerCompletionSound:true}));
+        verify(countdown.startFocus(5));
+        countdown.tick(countdown.endsAt);
+        compare(earcons.count, 1);
+        compare(earcons.signalArguments[0][0], "focus");
+        finishBothWrites();
+        countdown.cancel();
+        finishBothWrites();
+        verify(countdown.startSeconds(1));
+        countdown.tick(countdown.endsAt + 5001);
+        compare(earcons.count, 1);
+        finishBothWrites();
+        countdown.cancel();
+        finishBothWrites();
+        verify(countdown.startSeconds(1));
+        countdown.tick(countdown.endsAt, true);
+        compare(earcons.count, 1);
+        finishBothWrites();
     }
     function test_custom_seconds_persist_pause_restore_and_complete() {
         for (const bad of [0, -1, 10801, 1.5, "30", null])
@@ -409,6 +461,42 @@ TestCase {
         store.finishSave();
         compare(JSON.parse(store.persistedText).timerSession.total, 1200);
         verify(countdown.running);
+    }
+    function test_new_session_restores_failed_focus_clear_data() {
+        return [{tag: "timer", kind: "timer"}, {tag: "break", kind: "break"},
+                {tag: "focus", kind: "focus"}, {tag: "manual", kind: "timer", manual: true}];
+    }
+    function test_new_session_restores_failed_focus_clear(data) {
+        verify(countdown.startFocus(5));
+        store.finishSave();
+        verify(config.doNotDisturb);
+        countdown.cancel();
+        failClearAndRecover();
+        verify(config.timerSession.focus && config.timerSession.quietOwned);
+        verify(config.doNotDisturb);
+        if (data.manual === true) {
+            // An explicit choice revokes the old focus claim.
+            verify(config.setOption("doNotDisturb", true));
+            store.finishSave();
+            verify(!config.timerSession.quietOwned);
+        }
+        if (data.kind === "focus") verify(countdown.startFocus(10));
+        else if (data.kind === "break") verify(countdown.startBreak(10));
+        else verify(countdown.startSeconds(600));
+        const keepQuiet = data.kind === "focus" || data.manual === true;
+        compare(config.currentOptions().doNotDisturb, keepQuiet);
+        compare(config.currentOptions().timerSession.quietOwned, data.kind === "focus");
+        compare(countdown.clearPending, false);
+        compare(countdown.quietRetry.running, false);
+        store.finishSave();
+        compare(config.doNotDisturb, keepQuiet);
+        compare(config.timerSession.total, 600);
+        compare(config.timerSession.focus, data.kind === "focus");
+        compare(config.timerSession.rest, data.kind === "break");
+        countdown.cancel();
+        store.finishSave();
+        compare(config.timerSession, null);
+        compare(config.doNotDisturb, data.manual === true);
     }
     function test_plain_timer_clear_preserves_manually_enabled_quiet() {
         config.setOption("doNotDisturb", true);

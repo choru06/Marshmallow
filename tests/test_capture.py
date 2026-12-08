@@ -275,6 +275,79 @@ class CaptureTests(unittest.TestCase):
                     capture.main(["open-path", kind, wrong])
         spawn.assert_not_called()
 
+    def test_mark_preview_and_opaque_redaction_preserve_original(self):
+        try:
+            from PIL import Image
+        except ImportError:
+            self.skipTest("optional Pillow is not installed")
+        self.folder.mkdir(parents=True)
+        target = self.folder / "marshmallow-20261206-123456-source.png"
+        Image.new("RGBA", (17, 11), (7, 19, 231, 73)).save(target)
+        original = target.read_bytes()
+        p = capture.main(["edit-copy", str(target), "mark-preview"])
+        self.assertEqual((p["width"], p["height"]), (17, 11))
+        import io
+        with Image.open(io.BytesIO(base64.b64decode(p["png"]))) as preview:
+            self.assertEqual(preview.size, (17, 11))
+        result = capture.main(["edit-copy", str(target), "redact", "2,3,9,8", p["token"]])
+        with Image.open(result["path"]) as image:
+            for y in range(11):
+                for x in range(17):
+                    self.assertEqual(image.getpixel((x, y)), (0, 0, 0, 255)
+                                     if 2 <= x < 9 and 3 <= y < 8 else (7, 19, 231, 73))
+        self.assertEqual(target.read_bytes(), original)
+        self.assertEqual(Path(result["path"]).stat().st_mode & 0o777, 0o600)
+
+    def test_mark_outline_leaves_interior_and_exterior_pixels(self):
+        try:
+            from PIL import Image
+        except ImportError:
+            self.skipTest("optional Pillow is not installed")
+        self.folder.mkdir(parents=True)
+        target = self.folder / "marshmallow-20261206-123456-source.png"
+        Image.new("RGBA", (17, 11), (7, 19, 231, 73)).save(target)
+        p = capture.edit_copy(str(target), "mark-preview")
+        result = capture.edit_copy(str(target), "outline", "1,1,16,10", p["token"])
+        with Image.open(result["path"]) as image:
+            self.assertEqual(image.getpixel((1, 1)), (255, 213, 0, 255))
+            self.assertEqual(image.getpixel((8, 5)), (7, 19, 231, 73))
+            self.assertEqual(image.getpixel((0, 0)), (7, 19, 231, 73))
+
+    def test_mark_invalid_rectangle_and_stale_preview_never_save(self):
+        try:
+            from PIL import Image
+        except ImportError:
+            self.skipTest("optional Pillow is not installed")
+        self.folder.mkdir(parents=True)
+        target = self.folder / "marshmallow-20261206-123456-source.png"
+        Image.new("RGBA", (17, 11), "blue").save(target)
+        p = capture.edit_copy(str(target), "mark-preview")
+        for rect in ("0,0,0,1", "1,1,18,4", "-1,0,2,3", "0,0,2,12", "00,0,1,1", "0,0,1,1;", "0,0,1"):
+            with self.assertRaises(capture.CaptureError):
+                capture.edit_copy(str(target), "redact", rect, p["token"])
+        with self.assertRaises(capture.CaptureError):
+            capture.edit_copy(str(target), "redact", "0,0,1,1", "0" * 64)
+        Image.new("RGBA", (17, 11), "red").save(target)
+        with self.assertRaises(capture.CaptureError):
+            capture.edit_copy(str(target), "redact", "0,0,1,1", p["token"])
+        self.assertEqual(list(self.folder.iterdir()), [target])
+
+    def test_mark_preview_bounded_and_full_edge_redaction(self):
+        try:
+            from PIL import Image
+        except ImportError:
+            self.skipTest("optional Pillow is not installed")
+        self.folder.mkdir(parents=True)
+        target = self.folder / "marshmallow-20261206-123456-source.png"
+        Image.new("RGB", (800, 400), "red").save(target)
+        p = capture.edit_copy(str(target), "mark-preview")
+        import io
+        with Image.open(io.BytesIO(base64.b64decode(p["png"]))) as preview:
+            self.assertEqual(preview.size, (320, 160))
+        result = capture.edit_copy(str(target), "redact", "0,0,800,400", p["token"])
+        with Image.open(result["path"]) as image:
+            self.assertEqual(image.getextrema(), ((0, 0), (0, 0), (0, 0), (255, 255)))
+
     def test_edit_copy_rotation_and_square_preserve_original(self):
         try:
             from PIL import Image, PngImagePlugin
@@ -305,6 +378,49 @@ class CaptureTests(unittest.TestCase):
                 self.assertNotIn("Comment", edited.info)
             self.assertEqual(target.read_bytes(), original)
         self.assertEqual(len(list(self.folder.iterdir())), 4)
+
+    def test_preview_and_edit_strip_metadata_without_changing_transparency(self):
+        import io
+        try:
+            from PIL import Image, PngImagePlugin
+        except ImportError:
+            self.skipTest("optional Pillow is not installed")
+        self.folder.mkdir(parents=True)
+        target = self.folder / "marshmallow-20261206-123456-source.png"
+        for mode in ("P", "RGB", "RGBA"):
+            with self.subTest(mode=mode):
+                source = Image.new(mode, (5, 3))
+                options = {}
+                if mode == "P":
+                    source.putpalette([255, 0, 0, 0, 255, 0] + [0] * 762)
+                    source.putpixel((0, 0), 1)
+                    options["transparency"] = 0
+                elif mode == "RGB":
+                    source.putpixel((0, 0), (255, 0, 0))
+                    options["transparency"] = (0, 0, 0)
+                else:
+                    source.putpixel((0, 0), (255, 0, 0, 73))
+                metadata = PngImagePlugin.PngInfo()
+                metadata.add_text("Comment", "private")
+                exif = Image.Exif()
+                exif[0x010e] = "private description"
+                source.save(target, pnginfo=metadata, icc_profile=b"private profile",
+                            exif=exif, dpi=(96, 96), **options)
+                original = target.read_bytes()
+                with Image.open(target) as image:
+                    expected = image.convert("RGBA")
+                preview = capture.edit_copy(str(target), "mark-preview")
+                result = capture.edit_copy(str(target), "rotate-right")
+                for output, pixels in (
+                        (io.BytesIO(base64.b64decode(preview["png"])), expected),
+                        (result["path"], expected.transpose(Image.Transpose.ROTATE_270))):
+                    with Image.open(output) as image:
+                        self.assertEqual(image.mode, "RGBA")
+                        self.assertEqual(image.size, pixels.size)
+                        self.assertEqual(image.tobytes(), pixels.tobytes())
+                        for key in ("Comment", "icc_profile", "exif", "dpi", "transparency"):
+                            self.assertNotIn(key, image.info)
+                self.assertEqual(target.read_bytes(), original)
 
     def test_edit_copy_rejects_invalid_and_oversize_sources(self):
         try:

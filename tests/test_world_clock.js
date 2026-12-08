@@ -61,7 +61,7 @@ test("rows show local time, difference from Seoul and the day relation", () => {
     assert.equal(rows[2].offset, "UTC+5:30");
     const late = clock.rows(["seoul", "auckland"], "seoul", Date.UTC(2026, 11, 6, 14));
     assert.equal(late[1].day, "다음 날");
-    assert.equal(clock.summary(late), "서울 12월 6일 (일) 23:00 (기준)\n오클랜드 12월 7일 (월) 03:00 · 4시간 빠름 · 다음 날");
+    assert.equal(clock.summary(late), "서울 2026년 12월 6일 (일) 23:00 (기준) · UTC+9\n오클랜드 2026년 12월 7일 (월) 03:00 · 4시간 빠름 · 다음 날 · UTC+13");
 });
 
 test("difference labels", () => {
@@ -136,4 +136,35 @@ test("future meeting uses the selected date rather than today's offset and inclu
     assert.equal(rows[1].date,"2026년 12월 31일 (목)");
     assert.equal(rows[1].day,"전날");
     assert.ok(clock.summary(rows).includes("2026년 12월 31일"));
+});
+
+test("copied times carry full dates and offsets even when only the destination repeats", () => {
+    const first = clock.rows(["seoul","newyork","newdelhi"], "seoul", Date.UTC(2026,10,1,5,30));
+    const second = clock.rows(["seoul","newyork","newdelhi"], "seoul", Date.UTC(2026,10,1,6,30));
+    assert.equal(first[1].time, second[1].time);
+    assert.equal(first[1].time, "01:30");
+    assert.ok(clock.summary(first).includes("뉴욕 2026년 11월 1일 (일) 01:30 · 13시간 느림 · UTC-4"));
+    assert.ok(clock.summary(second).includes("뉴욕 2026년 11월 1일 (일) 01:30 · 14시간 느림 · UTC-5"));
+    assert.ok(clock.summary(first).includes("UTC+5:30"));
+    const year = clock.rows(["seoul","newyork"], "seoul", Date.UTC(2026,11,31,15,30));
+    assert.equal(year[0].date, "1월 1일 (금)", "screen keeps compact date");
+    assert.ok(clock.summary(year).includes("서울 2027년 1월 1일 (금) 00:30"));
+    assert.ok(clock.summary(year).includes("뉴욕 2026년 12월 31일 (목) 10:30"));
+    const explicit = clock.rows(["seoul"], "seoul", Date.UTC(2026,11,31,15,30), true);
+    assert.equal(clock.summary(explicit), "서울 2027년 1월 1일 (금) 00:30 (기준) · UTC+9");
+});
+
+test("time input accepts common Korean phrases, full-width input and dotted meridiem", () => {
+    for (const [text, minutes] of Object.entries({
+        "오후 2시 반":870, "오전 2시반":150, "14시 반":870,
+        "정오":720, "자정":0, "noon":720, " MIDNIGHT ":0,
+        "１４：３０":870, "오후 ２시 반":870, "２：３０ ＰＭ":870,
+        "2:30 p.m.":870, "a.m. 12:30":30, "P.M. 12":720
+    })) assert.equal(clock.parseTime(text), minutes, text);
+    for (const text of ["오후 13시 반","24시 반","오전 0시 반","오전 정오",
+                        "정오 pm","오전 오후 2시 반","2:30 p.m. am","2반","2시 반분","14시 반 30분"])
+        assert.equal(clock.parseTime(text),null,text);
+    const converted = clock.toUtc("seoul",2026,12,6,clock.parseTime("오후 2시 반"));
+    assert.equal(clock.localParts("newyork",converted.utcMs).hour,0);
+    assert.equal(clock.localParts("newyork",converted.utcMs).minute,30);
 });

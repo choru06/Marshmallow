@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! xdg-shell, xdg-decoration and xdg-activation.
+//! xdg-shell and xdg-decoration.
 //
 // Adapted from Smithay's smallvil `handlers/xdg_shell.rs` and anvil
 // `shell/xdg.rs` / `state.rs` (MIT); see PROVENANCE.md.
 
 use smithay::{
     backend::renderer::utils::with_renderer_surface_state,
-    delegate_xdg_activation, delegate_xdg_decoration, delegate_xdg_shell,
+    delegate_xdg_decoration, delegate_xdg_shell,
     desktop::{
         find_popup_root_surface, get_popup_toplevel_coords, PopupKeyboardGrab, PopupKind,
         PopupPointerGrab, PopupUngrabStrategy, Window,
@@ -26,21 +26,15 @@ use smithay::{
             decoration::XdgDecorationHandler, PopupSurface, PositionerState, ToplevelSurface,
             XdgShellHandler, XdgShellState,
         },
-        xdg_activation::{
-            XdgActivationHandler, XdgActivationState, XdgActivationToken, XdgActivationTokenData,
-        },
     },
 };
-use tracing::{debug, warn};
+use tracing::warn;
 
 use crate::{
     grabs::{self, ResizeStart},
     state::State,
     wm::geometry::Edges,
 };
-
-/// Activation tokens older than this are ignored (focus-stealing prevention).
-const ACTIVATION_TOKEN_MAX_AGE_SECS: u64 = 10;
 
 impl XdgShellHandler for State {
     fn xdg_shell_state(&mut self) -> &mut XdgShellState {
@@ -118,6 +112,12 @@ impl XdgShellHandler for State {
         let Some(window) = self.window_for_surface(surface.wl_surface()) else {
             return;
         };
+        if seat != self.seat || self.lock.is_locked()
+            || !self.stack.is_visible(&window)
+            || self.focused_window().as_ref() != Some(&window)
+        {
+            return;
+        }
         if let Some(start) = grabs::client_grab_start(&seat, surface.wl_surface(), serial) {
             self.start_move(&seat, window, start, serial);
         }
@@ -136,6 +136,12 @@ impl XdgShellHandler for State {
         let Some(window) = self.window_for_surface(surface.wl_surface()) else {
             return;
         };
+        if seat != self.seat || self.lock.is_locked()
+            || !self.stack.is_visible(&window)
+            || self.focused_window().as_ref() != Some(&window)
+        {
+            return;
+        }
         let Some(edges) = edges_from_xdg(edges) else {
             return;
         };
@@ -330,34 +336,3 @@ impl XdgDecorationHandler for State {
     }
 }
 delegate_xdg_decoration!(State);
-
-impl XdgActivationHandler for State {
-    fn activation_state(&mut self) -> &mut XdgActivationState {
-        &mut self.xdg_activation_state
-    }
-
-    fn token_created(&mut self, _token: XdgActivationToken, data: XdgActivationTokenData) -> bool {
-        // Only tokens tied to a recent input event of the focused client are valid.
-        let Some((serial, seat)) = data.serial else {
-            return false;
-        };
-        let Some(keyboard) = self.seat.get_keyboard() else {
-            return false;
-        };
-        Seat::from_resource(&seat).as_ref() == Some(&self.seat)
-            && keyboard
-                .last_enter()
-                .is_some_and(|last_enter| serial.is_no_older_than(&last_enter))
-    }
-
-    fn request_activation(&mut self, _token: XdgActivationToken, data: XdgActivationTokenData, surface: WlSurface) {
-        if data.timestamp.elapsed().as_secs() >= ACTIVATION_TOKEN_MAX_AGE_SECS {
-            debug!("ignoring stale activation token");
-            return;
-        }
-        if let Some(window) = self.window_for_surface(&surface) {
-            self.activate_window(&window);
-        }
-    }
-}
-delegate_xdg_activation!(State);

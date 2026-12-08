@@ -62,12 +62,32 @@ Scope {
     }
 
     function refreshOverrides() {
+        // An explicit lab mutation should be reflected immediately. It also
+        // covers any catalogue change already waiting for the debounce.
+        overrideReload.stop();
         if (labScan.running) { overrideRefreshPending = true; return; }
         overrideRefreshPending = false;
         labScan.running = true;
     }
+    function queueCatalogRefresh() {
+        refreshPending = true;
+        reload.restart();
+        overrideReload.restart();
+    }
+    function flushOriginals() {
+        if (!refreshPending || scan.running) return;
+        refreshPending = false;
+        scan.running = true;
+    }
+    function resumeOriginals() {
+        if (refreshPending && !scan.running && !reload.running) reload.start();
+    }
+    function resumeOverrides() {
+        if (overrideRefreshPending && !labScan.running) refreshOverrides();
+    }
     Process {
         id: labScan
+        objectName: "appIconOverrideScan"
         command: ["python3", Quickshell.shellPath("../apps/lab/cli.py"), "--request", '{"op":"overrides"}']
         running: true
         stdout: StdioCollector {
@@ -81,11 +101,12 @@ Scope {
                 } catch (_) {}
             }
         }
-        onExited: if (icons.overrideRefreshPending) Qt.callLater(icons.refreshOverrides)
+        onExited: if (icons.overrideRefreshPending) Qt.callLater(icons.resumeOverrides)
     }
 
     Process {
         id: scan
+        objectName: "appIconOriginalScan"
         command: ["python3", Quickshell.shellPath("app-icons/originals.py")]
         running: true
         stdout: StdioCollector {
@@ -94,23 +115,22 @@ Scope {
                 catch (_) { icons.originals = ({}); }
             }
         }
-        onExited: if (icons.refreshPending) Qt.callLater(() => reload.restart())
+        onExited: if (icons.refreshPending) Qt.callLater(icons.resumeOriginals)
     }
     Connections {
         target: DesktopEntries
-        function onApplicationsChanged() {
-            icons.refreshPending = true;
-            reload.restart();
-            icons.refreshOverrides();
-        }
+        function onApplicationsChanged() { icons.queueCatalogRefresh(); }
     }
     Timer {
         id: reload
+        objectName: "appIconOriginalReload"
         interval: 180
-        onTriggered: {
-            if (scan.running) return;
-            icons.refreshPending = false;
-            scan.running = true;
-        }
+        onTriggered: icons.flushOriginals()
+    }
+    Timer {
+        id: overrideReload
+        objectName: "appIconOverrideReload"
+        interval: 180
+        onTriggered: icons.refreshOverrides()
     }
 }

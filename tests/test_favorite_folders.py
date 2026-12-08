@@ -1,7 +1,10 @@
 import importlib.util
 from pathlib import Path
 import tempfile
+import sys
 import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "companion-shell"))
 
 spec = importlib.util.spec_from_file_location('favorite_folders', Path(__file__).resolve().parents[1] / 'companion-shell/favorite_folders.py')
 favorites = importlib.util.module_from_spec(spec)
@@ -13,6 +16,21 @@ class FavoriteFolderTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
+
+    def test_unmatched_scan_skips_sort_keys_and_unrequested_extension(self):
+        from unittest.mock import patch
+        import recent_files
+        for name in ('a.blend', 'b.txt', '한글.ＰＮＧ'):
+            (self.root / name).write_text('data')
+        with patch.object(recent_files, 'search_rank', return_value=None) as rank, \
+                patch.object(favorites.unicodedata, 'normalize', wraps=favorites.unicodedata.normalize) as normalize:
+            rows, limited, skipped = favorites.scan_folder(str(self.root), ['missing'], None, 10)
+        self.assertEqual((rows, limited, skipped), ([], False, 0))
+        self.assertEqual(rank.call_count, 3)
+        self.assertTrue(all(call.kwargs == {'allow_initials': False} for call in rank.call_args_list))
+        normalize.assert_not_called()
+        self.assertEqual(self.search('ext:png')['rows'], [
+            {'path': str(self.root / '한글.ＰＮＧ'), 'kind': 'file'}])
 
     def test_valid_folder_and_uri_preserve_literal_special_characters(self):
         folder = self.root / '작업 #?% 😀 '
@@ -50,6 +68,150 @@ class FavoriteFolderTests(unittest.TestCase):
         with self.assertRaises(favorites.FolderError):
             favorites.resolve(str(folder))
         self.assertFalse(folder.exists())
+
+
+    def search(self, query):
+        return favorites.search_folder(str(self.root), query)
+
+    def make_file(self, relative):
+        path = self.root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('content is not a search term')
+        return path
+
+    def test_name_ranking_precedes_relative_path_and_initials(self):
+        exact = self.make_file('model')
+        stem = self.make_file('model.blend')
+        prefix = self.make_file('model-v2.blend')
+        contains = self.make_file('old-model.blend')
+        nested = self.make_file('model-assets/mesh.blend')
+        results = [row['path'] for row in self.search('model')['rows'] if row['kind'] == 'file']
+        self.assertEqual(results, list(map(str, (exact, stem, prefix, contains, nested))))
+
+    def test_hangul_initials_and_mixed_parent_terms(self):
+        model = self.make_file('Assets/캐릭터 모델.blend')
+        other = self.make_file('Archive/캐릭터 모델.blend')
+        literal = self.make_file('Assets/ㅋㄹㅌㅁㄷ.blend')
+        self.assertEqual([row['path'] for row in self.search('ㅋㄹㅌㅁㄷ assets ext:blend')['rows']],
+                         [str(literal), str(model)])
+        self.assertEqual([row['path'] for row in self.search('ㅋㄹㅌ ㅁㄷ ext:blend')['rows']],
+                         [str(literal), str(other), str(model)])
+        self.assertEqual([row['path'] for row in self.search('ㅁ ext:blend')['rows']], [str(literal)])
+
+    def test_extension_filter_is_exact_and_file_only(self):
+        upper = self.make_file('nested/Render.BLEND')
+        lower = self.make_file('scene.blend')
+        self.make_file('scene.blend1')
+        self.make_file('scene.blend.backup')
+        (self.root / 'folder.blend').mkdir()
+        self.assertEqual([row['path'] for row in self.search('ＥＸＴ：．ＢＬＥＮＤ')['rows']],
+                         [str(upper), str(lower)])
+        self.assertEqual([row['path'] for row in self.search('nested ext:blend')['rows']], [str(upper)])
+        for query in ('ext:', 'ext:..blend', 'ext:blend/png', 'ext:blend ext:png', 'ext:*', 'ext:한글'):
+            with self.subTest(query=query), self.assertRaises(favorites.FolderError):
+                self.search(query)
+
+    def test_relative_parent_matching_does_not_search_root_or_contents(self):
+        hit = self.make_file('Textures/Ｃａｆｅ\u0301.png')
+        self.make_file('Other/Café.png')
+        self.assertEqual([row['path'] for row in self.search('textures CAFÉ ext:png')['rows']], [str(hit)])
+        self.assertEqual(self.search(self.root.name)['rows'], [])
+        self.assertEqual(self.search('content is not a search term')['rows'], [])
+
+    def test_result_limits_and_hidden_link_exclusions_remain(self):
+        from unittest.mock import patch
+        for i in range(45):
+            self.make_file(f'model-{i:02}.blend')
+        exact = self.make_file('model.blend')
+        hidden = self.make_file('.private/model.blend')
+        (self.root / 'alias.blend').symlink_to(exact)
+        (self.root / 'link').symlink_to(hidden.parent, target_is_directory=True)
+        result = self.search('model ext:blend')
+        self.assertEqual(len(result['rows']), 40)
+        self.assertEqual(result['rows'][0]['path'], str(exact))
+        self.assertTrue(result['limited'])
+        self.assertTrue(all('.private' not in row['path'] and '/alias.blend' not in row['path'] for row in result['rows']))
+        with patch.object(favorites, 'SEARCH_SCAN', 2):
+            result = self.search('ext:blend')
+            self.assertTrue(result['limited'])
+            self.assertLessEqual(len(result['rows']), 2)
+
+
+    def test_all_search_combines_ranking_and_deduplicates_nested_roots(self):
+        a = self.root / 'A'
+        b = self.root / 'B'
+        first = self.make_file('A/model-assets/mesh.blend')
+        exact = self.make_file('B/model.blend')
+        nested = self.make_file('A/model-assets/model-v2.blend')
+        roots = [str(a), str(b), str(first.parent)]
+        value = favorites.main(['search-all', 'model ext:blend', *roots])
+        self.assertEqual([row['path'] for row in value['rows']], list(map(str, (exact, nested, first))))
+        self.assertEqual(value['rows'][0]['root'], str(b))
+        self.assertEqual(value['rows'][1]['root'], str(first.parent))
+        self.assertEqual(value['rows'][2]['root'], str(a))
+        self.assertFalse(value['limited'])
+
+    def test_all_search_budget_is_shared_and_each_root_gets_a_slice(self):
+        from unittest.mock import patch
+        for i in range(12):
+            self.make_file(f'A/item-{i}.png')
+        hit = self.make_file('B/item.png')
+        with patch.object(favorites, 'SEARCH_SCAN', 6):
+            value = favorites.search_all([str(self.root / 'A'), str(hit.parent)], 'ext:png')
+        self.assertEqual(len(value['rows']), 4)
+        self.assertIn(str(hit), [row['path'] for row in value['rows']])
+        self.assertTrue(value['limited'])
+
+    def test_all_search_unavailable_root_is_reported_without_losing_results(self):
+        hit = self.make_file('Work/캐릭터 모델.blend')
+        alias = self.root / 'alias'
+        alias.symlink_to(hit.parent, target_is_directory=True)
+        value = favorites.search_all([str(self.root / 'missing'), str(alias), str(hit.parent)], 'ㅋㄹㅌㅁㄷ ext:blend')
+        self.assertEqual(value['rows'], [{'path': str(hit), 'kind': 'file', 'root': str(hit.parent)}])
+        self.assertEqual(value['failedRoots'], 2)
+        self.assertTrue(value['limited'])
+
+    def test_all_search_rejects_invalid_root_lists_before_scanning(self):
+        for roots in ([], [str(self.root)] * 2, [str(self.root / str(i)) for i in range(21)], ['relative'], [str(self.root) + '/']):
+            with self.subTest(roots=roots), self.assertRaises(favorites.FolderError):
+                favorites.search_all(roots, 'model')
+        with self.assertRaises(favorites.FolderError):
+            favorites.search_all([str(self.root)], 'ext:')
+
+    def test_all_search_applies_global_result_limit_after_ranking(self):
+        for i in range(45):
+            self.make_file(f'A/model-{i:02}.blend')
+        exact = self.make_file('B/model.blend')
+        value = favorites.search_all([str(self.root / 'A'), str(exact.parent)], 'model ext:blend')
+        self.assertEqual(len(value['rows']), 40)
+        self.assertEqual(value['rows'][0]['path'], str(exact))
+        self.assertTrue(value['limited'])
+
+
+    def test_copy_result_checks_current_scope_without_reading(self):
+        import os
+        with tempfile.TemporaryDirectory() as base:
+            root = Path(base) / 'Assets'
+            root.mkdir()
+            target = root / '모델 #%.blend'
+            target.write_bytes(b'original')
+            self.assertEqual(favorites.copy_result(str(root), str(target), 'file'), {'path': str(target), 'kind': 'file'})
+            self.assertEqual(target.read_bytes(), b'original')
+            folder = root / 'Models'
+            folder.mkdir()
+            self.assertEqual(favorites.copy_result(str(root), str(folder), 'folder'), {'path': str(folder), 'kind': 'folder'})
+            outside = Path(base) / 'outside.txt'
+            outside.touch()
+            alias = root / 'alias.txt'
+            alias.symlink_to(outside)
+            hidden = root / '.hidden.txt'
+            hidden.touch()
+            fifo = root / 'fifo.txt'
+            os.mkfifo(fifo)
+            target.unlink()
+            for path, kind in ((outside, 'file'), (alias, 'file'), (hidden, 'file'), (fifo, 'file'), (target, 'file'), (folder, 'file'), (root, 'folder')):
+                with self.subTest(path=path, kind=kind), self.assertRaises(favorites.FolderError):
+                    favorites.copy_result(str(root), str(path), kind)
 
 
 if __name__ == '__main__':

@@ -1,0 +1,159 @@
+import unittest
+from unittest.mock import patch
+
+from apps.native.files import filter_rows
+
+from apps.native.files_tabs import BrowserTabs, MAX_HISTORY, MAX_TABS
+
+
+def snapshot(path):
+    return {'path': path, 'parent': '/', 'rows': [], 'skipped': 0, 'limited': False}
+
+
+class BrowserTabsTests(unittest.TestCase):
+    def setUp(self):
+        self.tabs = BrowserTabs()
+        self.tabs.active.commit(snapshot('/home'), 'open')
+
+    def test_new_tab_shares_snapshot_not_mutable_state(self):
+        first = self.tabs.active
+        first.commit(snapshot('/작업'), 'open')
+        first.query, first.hidden, first.grid, first.error = '텍스처', True, True, 'error'
+        self.assertTrue(self.tabs.new())
+        second = self.tabs.active
+        self.assertIs(second.snapshot, first.snapshot)
+        self.assertEqual((second.query, second.hidden, second.grid, second.error), ('', False, False, ''))
+        self.assertEqual(second.back, [])
+        second.commit(snapshot('/render'), 'open')
+        self.assertEqual(first.path, '/작업')
+        self.assertEqual(first.back, ['/home'])
+        self.assertTrue(self.tabs.select(0))
+        self.assertEqual((self.tabs.active.query, self.tabs.active.hidden, self.tabs.active.grid), ('텍스처', True, True))
+
+    def test_independent_back_forward_and_refresh(self):
+        first = self.tabs.active
+        first.commit(snapshot('/a'), 'open')
+        first.commit(snapshot('/b'), 'open')
+        first.commit(snapshot('/a'), 'back')
+        self.tabs.new()
+        second = self.tabs.active
+        second.commit(snapshot('/c'), 'open')
+        second.commit(snapshot('/a'), 'back')
+        second.commit(snapshot('/c'), 'forward')
+        self.assertEqual((first.back, first.forward), (['/home'], ['/b']))
+        first.commit(snapshot('/a'), 'refresh')
+        self.assertEqual(first.forward, ['/b'])
+        first.commit(snapshot('/d'), 'open')
+        self.assertEqual(first.forward, [])
+        self.assertEqual(second.path, '/c')
+
+    def test_close_and_limits(self):
+        self.assertFalse(self.tabs.close_current())
+        for _ in range(MAX_TABS - 1):
+            self.assertTrue(self.tabs.new())
+        self.assertFalse(self.tabs.new())
+        self.assertTrue(self.tabs.select(2))
+        next_tab = self.tabs.tabs[3]
+        self.assertTrue(self.tabs.close_current())
+        self.assertIs(self.tabs.active, next_tab)
+        self.tabs.select(len(self.tabs.tabs) - 1)
+        self.assertTrue(self.tabs.close_current())
+        self.assertEqual(self.tabs.index, len(self.tabs.tabs) - 1)
+        self.assertFalse(self.tabs.select(-1))
+        self.assertFalse(self.tabs.select(99))
+        self.assertFalse(self.tabs.select(True))
+
+    def test_history_is_bounded_and_labels_are_exact(self):
+        tab = self.tabs.active
+        for i in range(MAX_HISTORY + 10):
+            tab.commit(snapshot('/' + str(i)), 'open')
+        self.assertEqual(len(tab.back), MAX_HISTORY)
+        self.assertEqual(tab.back[0], '/9')
+        tab.commit(snapshot('/작업/ a '), 'open')
+        self.assertEqual(self.tabs.labels(), [{'path': '/작업/ a ', 'name': ' a '}])
+
+    def test_no_tab_from_unloaded_folder(self):
+        tabs = BrowserTabs()
+        self.assertFalse(tabs.new())
+        self.assertEqual(len(tabs.tabs), 1)
+
+def make_snapshot(path, rows):
+    return {'path': path, 'parent': '/', 'rows': rows, 'skipped': 0, 'limited': False}
+
+
+def row(name, kind='file', size=0, modified=None):
+    return {'name': name, 'kind': kind, 'size': size, 'modifiedMs': modified,
+            'hidden': name.startswith('.')}
+
+
+class ViewCacheTests(unittest.TestCase):
+    def test_sorted_view_reuses_order_until_snapshot_replaced(self):
+        rows = [row('폴더', 'directory'), row('.hidden.txt', size=99, modified=400),
+                row('a.txt', size=1, modified=100), row('b.txt', size=8, modified=200),
+                row('Cafe\u0301.txt', size=8, modified=300), row('link', 'link')]
+        tabs = BrowserTabs()
+        tab = tabs.active
+        tab.commit(make_snapshot('/work', rows), 'open')
+        with patch('apps.native.files_tabs.filter_rows', wraps=filter_rows) as filtered:
+            for order in ('size', 'modified', 'name', 'size', 'modified'):
+                for query, hidden in (('', False), ('txt', True), ('CAFÉ', False), ('', True)):
+                    tab.query, tab.hidden = query, hidden
+                    self.assertEqual(tab.visible_rows(order), filter_rows(rows, query, hidden, order))
+            expensive = [call for call in filtered.call_args_list if call.args[3] != 'name']
+            self.assertEqual([call.args[3] for call in expensive], ['size', 'modified'])
+            replacement = [row('new.txt', size=100, modified=500)]
+            tab.commit(make_snapshot('/work', replacement), 'refresh')
+            self.assertEqual(tab.visible_rows('size'), replacement)
+            self.assertEqual(tab.visible_rows('modified'), replacement)
+        self.assertEqual(len(rows), 6)
+
+    def test_new_tab_filters_independently_and_refresh_does_not_leak(self):
+        rows = [row('a.txt', size=1, modified=100), row('b.txt', size=8, modified=200)]
+        tabs = BrowserTabs()
+        first = tabs.active
+        first.commit(make_snapshot('/work', rows), 'open')
+        first.query = 'a'
+        self.assertEqual(first.visible_rows('size'), rows[:1])
+        self.assertTrue(tabs.new())
+        second = tabs.active
+        self.assertEqual(second.visible_rows('size'), rows[::-1])
+        second.commit(make_snapshot('/work', [row('c.txt', size=99, modified=300)]), 'refresh')
+        self.assertEqual([r['name'] for r in second.visible_rows('size')], ['c.txt'])
+        self.assertEqual(first.visible_rows('size'), rows[:1])
+        with self.assertRaises(ValueError):
+            first.visible_rows('invalid')
+
+
+class SearchIndexTests(unittest.TestCase):
+    def test_search_reuses_normalized_names_across_queries(self):
+        from apps.native.files import _key
+        rows = [row(f'Cafe\u0301_한글_{i:04d}.blend') for i in range(200)]
+        tab = BrowserTabs().active
+        tab.commit(make_snapshot('/work', rows), 'open')
+        queries = ('c', 'ca', 'CAFÉ', '한글', '0001', '', 'blend')
+        expected = [filter_rows(rows, query, False) for query in queries]
+        with patch('apps.native.files._key', wraps=_key) as normalize:
+            for query, wanted in zip(queries, expected):
+                tab.query = query
+                self.assertEqual(tab.visible_rows('name'), wanted)
+            self.assertEqual(normalize.call_count, len(rows) + len(queries))
+
+    def test_search_index_refresh_and_tab_isolation(self):
+        rows = [row('Cafe\u0301.txt', size=1, modified=10),
+                row('.CAFÉ.txt', size=2, modified=20),
+                row('Straße.txt', size=3, modified=30)]
+        tabs = BrowserTabs()
+        first = tabs.active
+        first.commit(make_snapshot('/work', rows), 'open')
+        first.query = 'CAFÉ'
+        self.assertEqual(first.visible_rows('name'), rows[:1])
+        self.assertTrue(tabs.new())
+        second = tabs.active
+        second.query = 'STRASSE'
+        self.assertEqual(second.visible_rows('modified'), rows[2:])
+        first.hidden = True
+        self.assertEqual(first.visible_rows('size'), [rows[1], rows[0]])
+        updated = [row('CAFÉ-new.txt', size=3, modified=30)]
+        first.commit(make_snapshot('/work', updated), 'refresh')
+        self.assertEqual(first.visible_rows('name'), updated)
+        self.assertEqual(second.visible_rows('modified'), rows[2:])

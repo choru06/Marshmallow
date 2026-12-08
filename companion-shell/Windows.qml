@@ -6,6 +6,7 @@ import Quickshell
 import "app-icons" as Artwork
 import "icons/Fluent.js" as Fluent
 import "LauncherLogic.js" as Logic
+import "ListSync.js" as ListSync
 import "standalone/StandaloneLogic.js" as Standalone
 
 Item {
@@ -368,29 +369,41 @@ Item {
             Standalone.workspaceFilterRows(stateModel.windows || [],workspaceFilter), outputFilter, outputNames);
         const rows = Standalone.windowAppStateFilterRows(scoped, windowAppFilter, windowStateFilter)
             .filter(row => matchesFilter(row));
-        let lostFocusAt = -1;
-        for (let i = windowModel.count - 1; i >= 0; --i) {
-            const id = windowModel.get(i).windowId;
-            if (!rows.some(row => String(row.id) === id)) {
-                const card = cardAt(i);
-                if (card && card.hasKeyboard) lostFocusAt = i;
-                windowModel.remove(i);
-            }
+        const selectedId = list.currentIndex >= 0 && list.currentIndex < windowModel.count
+            ? windowModel.get(list.currentIndex).windowId : "";
+        const selectedCard = cardAt(list.currentIndex);
+        const keyboardControl = selectedCard ? selectedCard.keyboardControl : null;
+        const keys = [];
+        const values = Object.create(null);
+        for (const item of rows) {
+            const id = String(item.id);
+            if (Object.prototype.hasOwnProperty.call(values, id)) continue;
+            keys.push(id);
+            values[id] = {caption: String(item.title || ""),
+                iconName: String(item.icon || ""), appId: String(item.appId || ""),
+                minimized: item.minimized === true, workspaceName: Standalone.workspaceLabel(item,workspaceRows),
+                outputName: Standalone.windowOutputName(item,outputNames)};
         }
-        for (let i = 0; i < rows.length; ++i) {
-            const row = {windowId: String(rows[i].id), caption: String(rows[i].title || ""),
-                         iconName: String(rows[i].icon || ""), appId: String(rows[i].appId || ""),
-                         minimized: rows[i].minimized === true, workspaceName: Standalone.workspaceLabel(rows[i],workspaceRows),
-                         outputName: Standalone.windowOutputName(rows[i],outputNames)};
-            let at = -1;
-            for (let j = i; j < windowModel.count && at < 0; ++j)
-                if (windowModel.get(j).windowId === row.windowId) at = j;
-            if (at < 0) {
-                windowModel.insert(i, row);
-            } else {
-                if (at !== i) windowModel.move(at, i, 1);
-                windowModel.set(i, row);
-            }
+        let lostFocusAt = -1;
+        const wanted = new Set(keys);
+        for (let i = windowModel.count - 1; i >= 0; --i) {
+            if (wanted.has(windowModel.get(i).windowId)) continue;
+            const card = cardAt(i);
+            if (card && card.hasKeyboard) lostFocusAt = i;
+        }
+        // The shared keyed patch minimizes moves and writes only changed roles.
+        // A surviving selection belongs to its window, not its old grid index.
+        ListSync.syncKeyed(windowModel, "windowId", keys, values);
+        const selectedIndex = selectedId ? keys.indexOf(selectedId) : -1;
+        if (selectedIndex >= 0) {
+            if (list.currentIndex !== selectedIndex) list.currentIndex = selectedIndex;
+            // GridView can temporarily move focus to its own item during an
+            // index change. Restore the exact control from the surviving card.
+            if (keyboardControl) Qt.callLater(() => {
+                if (page.visible && list.activeFocus && list.currentIndex >= 0
+                        && cardAt(list.currentIndex) === selectedCard && !keyboardControl.activeFocus)
+                    keyboardControl.forceActiveFocus(Qt.TabFocusReason);
+            });
         }
         // The focused window closed: the keyboard moves to the one that took its place.
         if (lostFocusAt >= 0 && windowModel.count > 0) {
@@ -761,6 +774,7 @@ Item {
                 // While the filter field has the keyboard, Enter opens this card.
                 readonly property bool enterTarget: filterField.activeFocus && list.currentIndex === index
                 readonly property bool hasKeyboard: row.activeFocus || closeButton.activeFocus
+                readonly property Item keyboardControl: row.activeFocus ? row : closeButton.activeFocus ? closeButton : null
                 function focusRow(reason) { row.forceActiveFocus(reason); }
                 width: list.cellWidth
                 height: list.cellHeight
@@ -1201,16 +1215,158 @@ Item {
                     onClicked: page.focusCard(list.currentIndex + 1, Qt.OtherFocusReason)
                 }
             }
-            Text {
+            RowLayout {
                 Layout.fillWidth: true
-                text: page.selectedWindow ? qsTr("선택한 창: %1").arg(page.selectedWindow.title || page.selectedWindow.appId)
-                    + (page.canMoveWorkspace && Standalone.validWorkspace(page.selectedWindow.workspace)
-                        ? qsTr(" · 작업 공간 %1").arg(page.selectedWindow.workspace) : "") : ""
-                textFormat: Text.PlainText
-                font.family: page.theme.fontFamily
-                font.pixelSize: 13
-                color: page.theme.secondary
-                elide: Text.ElideRight
+                spacing: 10
+                // A schematic, not a window screenshot. Only observed flags
+                // can change it; sending a request never pretends it succeeded.
+                Item {
+                    id: statePreview
+                    objectName: "windowStatePreview"
+                    Layout.preferredWidth: 72
+                    Layout.preferredHeight: 48
+                    readonly property var windowRow: page.selectedWindow
+                    readonly property string kind: stateKind(windowRow)
+                    readonly property bool active: page.visible && !page.choosingPair && visible
+                    visible: kind !== ""
+                    Accessible.ignored: true
+                    function stateKind(row) {
+                        if (!row) return "";
+                        if (row.minimized === true) return "minimized";
+                        if (row.fullscreen === true) return "fullscreen";
+                        if (row.maximized === true) return "maximized";
+                        if (row.minimized === false) return "visible";
+                        return "";
+                    }
+                    // Normalized illustrative poses inside the 64×36 display.
+                    // Unknown geometry is not described as a floating/snap state.
+                    function statePose(kind) {
+                        if (kind === "minimized") return [0.33, 0.78, 0.34, 0.16];
+                        if (kind === "fullscreen") return [0, 0, 1, 1];
+                        if (kind === "maximized") return [0.04, 0.06, 0.92, 0.88];
+                        return [0.16, 0.14, 0.68, 0.66];
+                    }
+                    property bool initialized: false
+                    property string lastIdentity: ""
+                    property string lastKind: ""
+                    property real paintX: 0.16
+                    property real paintY: 0.14
+                    property real paintWidth: 0.68
+                    property real paintHeight: 0.66
+                    function syncPose(snap) {
+                        if (!initialized) return;
+                        const nextIdentity = windowRow ? JSON.stringify([windowRow.id, windowRow.appId]) : "";
+                        const nextKind = stateKind(windowRow);
+                        const sameWindow = nextIdentity === lastIdentity && nextIdentity !== "";
+                        const sameKind = nextKind === lastKind;
+                        if (!snap && sameWindow && sameKind) return;
+                        poseMotion.stop();
+                        const target = statePose(nextKind);
+                        const animate = !snap && sameWindow && lastKind !== "" && nextKind !== ""
+                            && active && motion.spatial && page.theme.highContrast !== true
+                            && motion.duration("settle") > 0;
+                        lastIdentity = nextIdentity;
+                        lastKind = nextKind;
+                        if (animate) {
+                            moveX.to = target[0]; moveY.to = target[1];
+                            resizeW.to = target[2]; resizeH.to = target[3];
+                            poseMotion.start();
+                        } else {
+                            paintX = target[0]; paintY = target[1];
+                            paintWidth = target[2]; paintHeight = target[3];
+                        }
+                    }
+                    // One row notification updates identity and state together.
+                    onWindowRowChanged: syncPose(false)
+                    onActiveChanged: syncPose(true)
+                    Component.onCompleted: { initialized = true; syncPose(true); }
+                    Connections {
+                        target: page
+                        function onSettleCards() { statePreview.syncPose(true); }
+                    }
+                    Connections {
+                        target: page.theme
+                        ignoreUnknownSignals: true
+                        function onHighContrastChanged() { statePreview.syncPose(true); }
+                    }
+                    ParallelAnimation {
+                        id: poseMotion
+                        objectName: "windowStatePreviewMotion"
+                        // A shared monotone interpolation preserves containment
+                        // throughout even interrupted shrink/expand transitions.
+                        NumberAnimation { id: moveX; target: statePreview; property: "paintX"; duration: motion.duration("settle"); easing.type: Easing.OutCubic }
+                        NumberAnimation { id: moveY; target: statePreview; property: "paintY"; duration: motion.duration("settle"); easing.type: Easing.OutCubic }
+                        NumberAnimation { id: resizeW; target: statePreview; property: "paintWidth"; duration: motion.duration("settle"); easing.type: Easing.OutCubic }
+                        NumberAnimation { id: resizeH; target: statePreview; property: "paintHeight"; duration: motion.duration("settle"); easing.type: Easing.OutCubic }
+                    }
+                    Rectangle {
+                        anchors.fill: parent
+                        radius: 9
+                        color: page.theme.card
+                        border.width: page.theme.highContrast ? 2 : 1
+                        border.color: page.theme.secondary
+                        Rectangle {
+                            id: displayArea
+                            anchors.fill: parent
+                            anchors.margins: 4
+                            radius: 5
+                            color: page.theme.tint
+                            clip: true
+                            Rectangle {
+                                objectName: "windowStatePreviewShape"
+                                x: statePreview.paintX * parent.width
+                                y: statePreview.paintY * parent.height
+                                width: statePreview.paintWidth * parent.width
+                                height: statePreview.paintHeight * parent.height
+                                radius: Math.min(4, width / 2, height / 2)
+                                color: page.theme.berry
+                                Rectangle {
+                                    anchors.top: parent.top
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    anchors.margins: 2
+                                    height: 2
+                                    radius: 1
+                                    color: page.theme.paper
+                                    visible: parent.height >= 10
+                                }
+                            }
+                        }
+                    }
+                }
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    spacing: 2
+                    Text {
+                        Layout.fillWidth: true
+                        text: page.selectedWindow ? qsTr("선택한 창: %1").arg(page.selectedWindow.title || page.selectedWindow.appId)
+                            + (page.canMoveWorkspace && Standalone.validWorkspace(page.selectedWindow.workspace)
+                                ? qsTr(" · 작업 공간 %1").arg(page.selectedWindow.workspace) : "") : ""
+                        textFormat: Text.PlainText
+                        font.family: page.theme.fontFamily
+                        font.pixelSize: 13
+                        color: page.theme.secondary
+                        elide: Text.ElideRight
+                    }
+                    Text {
+                        objectName: "windowStatePreviewLabel"
+                        Layout.fillWidth: true
+                        visible: statePreview.visible
+                        text: statePreview.kind === "minimized" ? qsTr("최소화됨")
+                            : statePreview.kind === "fullscreen" ? qsTr("전체화면")
+                            : statePreview.kind === "maximized" ? qsTr("최대화됨")
+                            : statePreview.kind === "visible" ? qsTr("창이 열려 있습니다") : ""
+                        textFormat: Text.PlainText
+                        font.family: page.theme.fontFamily
+                        font.pixelSize: page.theme.typeScale.caption
+                        font.weight: Font.DemiBold
+                        color: page.theme.ink
+                        elide: Text.ElideRight
+                        Accessible.role: Accessible.StaticText
+                        Accessible.name: text
+                    }
+                }
             }
             GridLayout {
                 Layout.fillWidth: true

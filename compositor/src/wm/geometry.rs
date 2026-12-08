@@ -44,6 +44,50 @@ pub fn fit_size(size: Size<i32, Logical>, usable: Rectangle<i32, Logical>) -> Si
     ))
 }
 
+/// Fixed placement of an existing floating window without changing its size.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FloatingAnchor {
+    TopLeft,
+    Top,
+    TopRight,
+    Left,
+    Center,
+    Right,
+    BottomLeft,
+    Bottom,
+    BottomRight,
+}
+
+/// Position a window inside the usable area. On an oversized axis, anchor
+/// to the leading edge so its title bar and left edge remain accessible.
+/// No valid position exists for an empty work area or an empty window.
+pub fn floating_anchor_origin(
+    usable: Rectangle<i32, Logical>,
+    size: Size<i32, Logical>,
+    anchor: FloatingAnchor,
+) -> Option<Point<i32, Logical>> {
+    use FloatingAnchor::*;
+    if usable.size.w <= 0 || usable.size.h <= 0 || size.w <= 0 || size.h <= 0 {
+        return None;
+    }
+    let spare_x = (usable.size.w - size.w).max(0);
+    let spare_y = (usable.size.h - size.h).max(0);
+    let x = match anchor {
+        TopLeft | Left | BottomLeft => 0,
+        Top | Center | Bottom => spare_x / 2,
+        TopRight | Right | BottomRight => spare_x,
+    };
+    let y = match anchor {
+        TopLeft | Top | TopRight => 0,
+        Left | Center | Right => spare_y / 2,
+        BottomLeft | Bottom | BottomRight => spare_y,
+    };
+    Some(Point::from((
+        usable.loc.x.saturating_add(x),
+        usable.loc.y.saturating_add(y),
+    )))
+}
+
 /// Position for a newly mapped window: centred in the usable area, cascaded
 /// when another window already occupies that origin.
 pub fn place_new_window(
@@ -51,14 +95,17 @@ pub fn place_new_window(
     size: Size<i32, Logical>,
     occupied: &[Point<i32, Logical>],
 ) -> Point<i32, Logical> {
+    if usable.size.w <= 0 || usable.size.h <= 0 {
+        return usable.loc;
+    }
     let size = fit_size(size, usable);
     let centred = Point::from((
-        usable.loc.x + (usable.size.w - size.w) / 2,
-        usable.loc.y + (usable.size.h - size.h) / 2,
+        usable.loc.x.saturating_add((usable.size.w - size.w) / 2),
+        usable.loc.y.saturating_add((usable.size.h - size.h) / 2),
     ));
     let max: Point<i32, Logical> = Point::from((
-        usable.loc.x + usable.size.w - size.w,
-        usable.loc.y + usable.size.h - size.h,
+        usable.loc.x.saturating_add(usable.size.w - size.w),
+        usable.loc.y.saturating_add(usable.size.h - size.h),
     ));
 
     let mut candidate = centred;
@@ -67,13 +114,189 @@ pub fn place_new_window(
         if !occupied.contains(&candidate) {
             return candidate;
         }
-        candidate = Point::from((candidate.x + CASCADE_STEP, candidate.y + CASCADE_STEP));
+        candidate = Point::from((
+            candidate.x.saturating_add(CASCADE_STEP),
+            candidate.y.saturating_add(CASCADE_STEP),
+        ));
         if candidate.x > max.x || candidate.y > max.y {
             // Wrap to the top-left corner of the usable area and keep cascading.
-            candidate = usable.loc + Point::from((CASCADE_STEP / 2, CASCADE_STEP / 2));
+            candidate = Point::from((
+                usable.loc.x.saturating_add(CASCADE_STEP / 2).min(max.x),
+                usable.loc.y.saturating_add(CASCADE_STEP / 2).min(max.y),
+            ));
         }
     }
     centred
+}
+
+
+/// Only the topmost eligible windows participate in launch placement. This
+/// bounds the candidate grid independently of the number of client surfaces.
+pub const SMART_PLACEMENT_LIMIT: usize = 32;
+
+/// Half-open logical rectangle with widened edges. Avoid overflow when a
+/// window is partly offscreen or a client reports a very large geometry.
+#[derive(Clone, Copy)]
+struct PlacementBounds {
+    left: i64,
+    top: i64,
+    right: i64,
+    bottom: i64,
+}
+
+impl PlacementBounds {
+    fn from_rect(rect: Rectangle<i32, Logical>) -> Option<Self> {
+        if rect.size.w <= 0 || rect.size.h <= 0 {
+            return None;
+        }
+        let left = i64::from(rect.loc.x);
+        let top = i64::from(rect.loc.y);
+        Some(Self {
+            left,
+            top,
+            right: left + i64::from(rect.size.w),
+            bottom: top + i64::from(rect.size.h),
+        })
+    }
+
+    fn intersection(self, other: Self) -> Option<Self> {
+        let result = Self {
+            left: self.left.max(other.left),
+            top: self.top.max(other.top),
+            right: self.right.min(other.right),
+            bottom: self.bottom.min(other.bottom),
+        };
+        (result.right > result.left && result.bottom > result.top).then_some(result)
+    }
+
+    fn overlap(self, other: Self) -> i128 {
+        self.intersection(other).map_or(0, |r| {
+            i128::from(r.right - r.left) * i128::from(r.bottom - r.top)
+        })
+    }
+
+    fn top_strip(self) -> Self {
+        Self { bottom: self.bottom.min(self.top + i64::from(REACHABLE_MARGIN)), ..self }
+    }
+}
+
+/// Work-area and fitted footprint for a new window. Fitting is used only for
+/// placement: we never ask an app to resize just to find a position.
+fn placement_domain(
+    usable: Rectangle<i32, Logical>,
+    size: Size<i32, Logical>,
+) -> Option<(PlacementBounds, i64, i64)> {
+    let area = PlacementBounds::from_rect(usable)?;
+    if size.w <= 0 || size.h <= 0 {
+        return None;
+    }
+    let width = i64::from(size.w.min(usable.size.w));
+    let height = i64::from(size.h.min(usable.size.h));
+    Some((area, width, height))
+}
+
+fn clamp_origin(area: PlacementBounds, width: i64, height: i64, x: i64, y: i64) -> (i64, i64) {
+    (
+        x.clamp(area.left, (area.right - width).min(i64::from(i32::MAX))),
+        y.clamp(area.top, (area.bottom - height).min(i64::from(i32::MAX))),
+    )
+}
+
+/// Centre a transient dialog over its parent's visible portion. A parent
+/// entirely outside the work area is not a useful anchor.
+pub fn smart_dialog_origin(
+    usable: Rectangle<i32, Logical>,
+    size: Size<i32, Logical>,
+    parent: Rectangle<i32, Logical>,
+) -> Option<Point<i32, Logical>> {
+    let (area, width, height) = placement_domain(usable, size)?;
+    let parent = PlacementBounds::from_rect(parent)?.intersection(area)?;
+    let (x, y) = clamp_origin(
+        area, width, height,
+        parent.left + (parent.right - parent.left - width).div_euclid(2),
+        parent.top + (parent.bottom - parent.top - height).div_euclid(2),
+    );
+    Some(Point::from((x as i32, y as i32)))
+}
+
+/// Launch without needlessly obscuring existing windows. Candidate origins
+/// are the work-area bounds, centre, and every edge-aligned position where
+/// the overlap cost changes slope. Between these edges the total overlap is
+/// bilinear, so a minimum exists at a candidate grid vertex. We minimize the
+/// sum of per-window covered area (not the union), then avoid covering top
+/// strips and stacking at identical origins. Ties prefer the work-area
+/// centre, then top/left, for stable results without random placement.
+///
+/// Occupied rectangles are ordered topmost first by the caller.
+pub fn smart_place_new_window(
+    usable: Rectangle<i32, Logical>,
+    size: Size<i32, Logical>,
+    occupied: &[Rectangle<i32, Logical>],
+) -> Point<i32, Logical> {
+    let Some((area, width, height)) = placement_domain(usable, size) else {
+        return usable.loc;
+    };
+    let (center_x, center_y) = clamp_origin(
+        area, width, height,
+        area.left + (area.right - area.left - width) / 2,
+        area.top + (area.bottom - area.top - height) / 2,
+    );
+    let obstacles: Vec<_> = occupied.iter().take(SMART_PLACEMENT_LIMIT)
+        .filter_map(|rect| {
+            let bounds = PlacementBounds::from_rect(*rect)?;
+            Some((bounds.intersection(area)?, bounds.top_strip().intersection(area), bounds.left, bounds.top))
+        })
+        .collect();
+    let footprint = |x: i64, y: i64| PlacementBounds {
+        left: x, top: y, right: x + width, bottom: y + height,
+    };
+    let center = footprint(center_x, center_y);
+    if obstacles.iter().all(|(bounds, _, _, _)| center.overlap(*bounds) == 0) {
+        return Point::from((center_x as i32, center_y as i32));
+    }
+
+    let max_x = (area.right - width).min(i64::from(i32::MAX));
+    let max_y = (area.bottom - height).min(i64::from(i32::MAX));
+    let mut xs = vec![area.left, center_x, max_x];
+    let mut ys = vec![area.top, center_y, max_y];
+    for (bounds, strip, _, _) in &obstacles {
+        for edge in [bounds.left, bounds.right] {
+            xs.extend([edge.clamp(area.left, max_x), (edge - width).clamp(area.left, max_x)]);
+        }
+        for edge in [bounds.top, bounds.bottom] {
+            ys.extend([edge.clamp(area.top, max_y), (edge - height).clamp(area.top, max_y)]);
+        }
+        // A top strip's lower edge is a secondary-cost breakpoint.
+        if let Some(strip) = strip {
+            ys.extend([strip.bottom.clamp(area.top, max_y), (strip.bottom - height).clamp(area.top, max_y)]);
+        }
+    }
+    xs.sort_unstable();
+    xs.dedup();
+    ys.sort_unstable();
+    ys.dedup();
+
+    let mut best = None;
+    for y in ys {
+        for &x in &xs {
+            let candidate = footprint(x, y);
+            let mut overlap = 0i128;
+            let mut top_overlap = 0i128;
+            let mut same_origin = 0usize;
+            for (bounds, strip, old_x, old_y) in &obstacles {
+                overlap += candidate.overlap(*bounds);
+                top_overlap += strip.map_or(0, |strip| candidate.overlap(strip));
+                same_origin += usize::from(x == *old_x && y == *old_y);
+            }
+            let distance = i128::from(x - center_x).pow(2) + i128::from(y - center_y).pow(2);
+            let score = (overlap, top_overlap, same_origin, distance, y, x);
+            if best.map_or(true, |previous| score < previous) {
+                best = Some(score);
+            }
+        }
+    }
+    let (_, _, _, _, y, x) = best.unwrap_or((0, 0, 0, 0, center_y, center_x));
+    Point::from((x as i32, y as i32))
 }
 
 /// Clamps a window origin so at least [`REACHABLE_MARGIN`] of the window stays
@@ -117,7 +340,51 @@ impl SizeLimits {
     }
 }
 
-/// Half- or quarter-screen placements within the current usable area.
+/// An arbitrary rectangle expressed in ten-thousandths of the usable area.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SnapZone {
+    // Endpoints instead of widths make adjacent zones share the exact same
+    // rounded pixel boundary, even for odd output sizes.
+    x1: u16,
+    y1: u16,
+    x2: u16,
+    y2: u16,
+}
+
+impl SnapZone {
+    /// Coordinates are [left, top, right, bottom] in 0..=10_000.
+    pub fn new(bounds: [u16; 4]) -> Option<Self> {
+        let [x1, y1, x2, y2] = bounds;
+        (x1 < x2 && y1 < y2 && x2 <= 10_000 && y2 <= 10_000)
+            .then_some(Self { x1, y1, x2, y2 })
+    }
+
+    fn rect(self, usable: Rectangle<i32, Logical>, limits: SizeLimits) -> Option<Rectangle<i32, Logical>> {
+        // i64 avoids intermediate overflow for large logical dimensions.
+        let scale = |length: i32, edge: u16| (i64::from(length) * i64::from(edge) / 10_000) as i32;
+        let left = scale(usable.size.w, self.x1);
+        let right = scale(usable.size.w, self.x2);
+        let top = scale(usable.size.h, self.y1);
+        let bottom = scale(usable.size.h, self.y2);
+        let width = right - left;
+        let height = bottom - top;
+        if width < 1 || height < 1 {
+            return None;
+        }
+        let size = limits.clamp(width, height);
+        if size.w != width || size.h != height {
+            return None;
+        }
+        let x = usable.loc.x.checked_add(left)?;
+        let y = usable.loc.y.checked_add(top)?;
+        // Reject rectangles whose far edge cannot be represented either.
+        x.checked_add(width)?;
+        y.checked_add(height)?;
+        Some(Rectangle::new((x, y).into(), size))
+    }
+}
+
+/// Half-, quarter-screen or user-defined placements within the usable area.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SnapSide {
     Left,
@@ -128,12 +395,13 @@ pub enum SnapSide {
     TopRight,
     BottomLeft,
     BottomRight,
+    Zone(SnapZone),
 }
 
 impl SnapSide {
     fn horizontal_half(self) -> Option<bool> {
         match self {
-            Self::Top | Self::Bottom => None,
+            Self::Top | Self::Bottom | Self::Zone(_) => None,
             Self::Left | Self::TopLeft | Self::BottomLeft => Some(true),
             Self::Right | Self::TopRight | Self::BottomRight => Some(false),
         }
@@ -141,7 +409,7 @@ impl SnapSide {
 
     fn vertical_half(self) -> Option<bool> {
         match self {
-            Self::Left | Self::Right => None,
+            Self::Left | Self::Right | Self::Zone(_) => None,
             Self::Top | Self::TopLeft | Self::TopRight => Some(true),
             Self::Bottom | Self::BottomLeft | Self::BottomRight => Some(false),
         }
@@ -186,6 +454,9 @@ pub fn snap_rect(
 ) -> Option<Rectangle<i32, Logical>> {
     if usable.size.w < 1 || usable.size.h < 1 {
         return None;
+    }
+    if let SnapSide::Zone(zone) = side {
+        return zone.rect(usable, limits);
     }
     let left = usable.size.w / 2;
     let (x, width) = match side.horizontal_half() {
@@ -257,6 +528,44 @@ pub fn drag_snap_side(
     } else {
         None
     }
+}
+
+/// A custom zone under the pointer. Boundaries are half-open (right and
+/// bottom excluded), so touching zones never both own the shared edge.
+/// Smaller rendered rectangles win overlaps; equal sizes retain iteration
+/// order (the caller's BTreeMap provides lexical name order).
+/// If the chosen zone cannot fit the client, reject it rather than silently
+/// dropping into a different zone or the ordinary edge snap.
+pub fn drag_zone_target(
+    usable: Rectangle<i32, Logical>,
+    start: Point<f64, Logical>,
+    end: Point<f64, Logical>,
+    zones: impl IntoIterator<Item = SnapZone>,
+    limits: SizeLimits,
+) -> Option<(SnapSide, Rectangle<i32, Logical>)> {
+    let dx = end.x - start.x;
+    let dy = end.y - start.y;
+    if !dx.is_finite() || !dy.is_finite() || dx * dx + dy * dy < 24.0 * 24.0 {
+        return None;
+    }
+    let mut chosen = None;
+    let mut smallest = i64::MAX;
+    for zone in zones {
+        let side = SnapSide::Zone(zone);
+        let Some(rect) = snap_rect(usable, side, SizeLimits::default()) else { continue; };
+        let x = end.x - f64::from(rect.loc.x);
+        let y = end.y - f64::from(rect.loc.y);
+        if x < 0.0 || y < 0.0 || x >= f64::from(rect.size.w) || y >= f64::from(rect.size.h) {
+            continue;
+        }
+        let area = i64::from(rect.size.w) * i64::from(rect.size.h);
+        if area < smallest {
+            smallest = area;
+            chosen = Some(side);
+        }
+    }
+    let side = chosen?;
+    Some((side, snap_rect(usable, side, limits)?))
 }
 
 /// The single candidate contract used both for preview and final drop.
@@ -341,6 +650,151 @@ pub fn nearest_corner(rect: Rectangle<i32, Logical>, point: Point<f64, Logical>)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn floating_anchors_respect_odd_work_area_and_panel_offsets() {
+        use FloatingAnchor::*;
+        let area = rect(-20, 36, 1001, 701);
+        let size = Size::from((400, 300));
+        for (anchor, expected) in [
+            (TopLeft, (-20, 36)),
+            (Top, (280, 36)),
+            (TopRight, (581, 36)),
+            (Left, (-20, 236)),
+            (Center, (280, 236)),
+            (Right, (581, 236)),
+            (BottomLeft, (-20, 437)),
+            (Bottom, (280, 437)),
+            (BottomRight, (581, 437)),
+        ] {
+            assert_eq!(floating_anchor_origin(area, size, anchor), Some(expected.into()));
+        }
+    }
+
+    #[test]
+    fn floating_anchor_keeps_oversized_window_reachable_without_resizing() {
+        use FloatingAnchor::*;
+        let area = rect(20, 40, 300, 500);
+        assert_eq!(
+            floating_anchor_origin(area, (500, 100).into(), BottomRight),
+            Some((20, 440).into())
+        );
+        assert_eq!(
+            floating_anchor_origin(area, (100, 600).into(), Center),
+            Some((120, 40).into())
+        );
+        assert_eq!(
+            floating_anchor_origin(area, (500, 600).into(), BottomRight),
+            Some(area.loc)
+        );
+        assert_eq!(
+            floating_anchor_origin(area, area.size, Center),
+            Some(area.loc)
+        );
+    }
+
+    #[test]
+    fn floating_anchor_rejects_empty_geometry() {
+        assert_eq!(
+            floating_anchor_origin(rect(0, 0, 0, 500), (100, 100).into(), FloatingAnchor::Center),
+            None
+        );
+        assert_eq!(
+            floating_anchor_origin(rect(0, 0, 500, 500), (0, 100).into(), FloatingAnchor::Center),
+            None
+        );
+    }
+
+    #[test]
+    fn drag_zones_use_half_open_pixel_boundaries_and_exclude_panel() {
+        let usable = rect(-30, 40, 1001, 701);
+        let left = SnapZone::new([0, 0, 7000, 10000]).unwrap();
+        let right = SnapZone::new([7000, 0, 10000, 10000]).unwrap();
+        let start = (100.0, 100.0).into();
+        let limits = SizeLimits::default();
+        assert_eq!(drag_zone_target(usable, start, (669.99, 100.0).into(), [left, right], limits),
+            Some((SnapSide::Zone(left), rect(-30, 40, 700, 701))));
+        assert_eq!(drag_zone_target(usable, start, (670.0, 100.0).into(), [left, right], limits),
+            Some((SnapSide::Zone(right), rect(670, 40, 301, 701))));
+        for end in [(100.0, 39.0), (971.0, 100.0), (100.0, 741.0), (-31.0, 100.0)] {
+            assert_eq!(drag_zone_target(usable, start, end.into(), [left, right], limits), None);
+        }
+    }
+
+    #[test]
+    fn drag_zone_overlap_prefers_smallest_then_input_order_without_fallback() {
+        let usable = rect(0, 0, 1000, 800);
+        let whole = SnapZone::new([0, 0, 10000, 10000]).unwrap();
+        let left = SnapZone::new([0, 0, 6000, 10000]).unwrap();
+        let right = SnapZone::new([4000, 0, 10000, 10000]).unwrap();
+        let start = (100.0, 100.0).into();
+        let end = (500.0, 400.0).into();
+        let limits = SizeLimits::default();
+        assert_eq!(drag_zone_target(usable, start, end, [whole, left, right], limits),
+            Some((SnapSide::Zone(left), rect(0, 0, 600, 800))));
+        assert_eq!(drag_zone_target(usable, start, end, [right, left, whole], limits),
+            Some((SnapSide::Zone(right), rect(400, 0, 600, 800))));
+        let min = SizeLimits { min: (700, 0).into(), max: (0, 0).into() };
+        assert_eq!(drag_zone_target(usable, start, end, [whole, left], min), None);
+    }
+
+    #[test]
+    fn drag_zone_rejects_short_nonfinite_empty_or_uncovered_drops() {
+        let usable = rect(0, 0, 1000, 800);
+        let zone = SnapZone::new([0, 0, 5000, 5000]).unwrap();
+        let start = (100.0, 100.0).into();
+        let limits = SizeLimits::default();
+        for end in [(123.0, 100.0), (f64::NAN, 100.0), (100.0, f64::INFINITY), (700.0, 700.0)] {
+            assert_eq!(drag_zone_target(usable, start, end.into(), [zone], limits), None);
+        }
+        assert_eq!(drag_zone_target(usable, start, (200.0, 200.0).into(), [], limits), None);
+        assert_eq!(drag_zone_target(usable, start, (124.0, 100.0).into(), [zone], limits),
+            Some((SnapSide::Zone(zone), rect(0, 0, 500, 400))));
+    }
+
+    #[test]
+    fn custom_zones_share_rounded_boundaries_and_respect_usable_offset() {
+        let area = rect(-30, 40, 1001, 701);
+        let main = SnapSide::Zone(SnapZone::new([0, 0, 7000, 10000]).unwrap());
+        let tools = SnapSide::Zone(SnapZone::new([7000, 0, 10000, 5000]).unwrap());
+        let reference = SnapSide::Zone(SnapZone::new([7000, 5000, 10000, 10000]).unwrap());
+        assert_eq!(snap_rect(area, main, SizeLimits::default()), Some(rect(-30, 40, 700, 701)));
+        assert_eq!(snap_rect(area, tools, SizeLimits::default()), Some(rect(670, 40, 301, 350)));
+        assert_eq!(snap_rect(area, reference, SizeLimits::default()), Some(rect(670, 390, 301, 351)));
+        let resized = rect(10, 20, 2000, 900);
+        assert_eq!(snap_rect(resized, tools, SizeLimits::default()), Some(rect(1410, 20, 600, 450)));
+    }
+
+    #[test]
+    fn custom_zone_rejects_invalid_bounds_empty_pixels_and_size_hints() {
+        for bounds in [[0, 0, 0, 10000], [9000, 0, 8000, 10000],
+                       [0, 0, 10001, 10000], [0, 9000, 10000, 9000],
+                       [0, 0, 10000, 10001]] {
+            assert!(SnapZone::new(bounds).is_none());
+        }
+        let tiny = SnapSide::Zone(SnapZone::new([0, 0, 1, 10000]).unwrap());
+        assert_eq!(snap_rect(rect(0, 0, 100, 500), tiny, SizeLimits::default()), None);
+        let zone = SnapSide::Zone(SnapZone::new([5000, 0, 10000, 10000]).unwrap());
+        let min = SizeLimits { min: (501, 1).into(), max: (0, 0).into() };
+        let max = SizeLimits { min: (0, 0).into(), max: (499, 0).into() };
+        assert_eq!(snap_rect(rect(0, 0, 1000, 500), zone, min), None);
+        assert_eq!(snap_rect(rect(0, 0, 1000, 500), zone, max), None);
+        assert_eq!(snap_rect(rect(0, 0, 0, 500), zone, SizeLimits::default()), None);
+        assert_eq!(snap_rect(rect(i32::MAX - 5, 0, 20, 20), zone, SizeLimits::default()), None);
+    }
+
+    #[test]
+    fn custom_zones_preserve_original_floating_geometry_across_fixed_placements() {
+        let original = rect(20, 80, 400, 300);
+        let mut memory = PlacementMemory::default();
+        let zone = SnapSide::Zone(SnapZone::new([1000, 2000, 9000, 8000]).unwrap());
+        memory.enter(Some(original), Some(zone));
+        assert_eq!(memory.side(), Some(zone));
+        memory.enter(snap_rect(rect(0, 0, 1000, 600), zone, SizeLimits::default()), Some(SnapSide::Right));
+        memory.enter(Some(rect(500, 0, 500, 600)), Some(zone));
+        assert_eq!(memory.restore(), Some(original));
+        assert_eq!(memory.side(), None);
+    }
 
     fn rect(x: i32, y: i32, w: i32, h: i32) -> Rectangle<i32, Logical> {
         Rectangle::new((x, y).into(), (w, h).into())
@@ -602,6 +1056,122 @@ mod tests {
             place_new_window(usable, (2000, 2000).into(), &[]),
             Point::from((10, 40))
         );
+    }
+
+
+    #[test]
+    fn smart_placement_finds_empty_space_even_with_different_origins() {
+        let area = rect(0, 40, 1200, 800);
+        let occupied = [rect(100, 100, 700, 700)];
+        let location = smart_place_new_window(area, (350, 400).into(), &occupied);
+        assert!(location.x >= 800);
+        assert!(location.x + 350 <= 1200);
+        assert!(location.y >= 40 && location.y + 400 <= 840);
+    }
+
+    #[test]
+    fn smart_placement_keeps_center_when_it_is_free() {
+        let area = rect(-200, 40, 1000, 600);
+        assert_eq!(smart_place_new_window(area, (400, 200).into(), &[rect(-200, 40, 100, 100)]),
+            Point::from((100, 240)));
+    }
+
+    #[test]
+    fn smart_placement_protects_top_strip_when_overlap_is_unavoidable() {
+        let area = rect(0, 0, 800, 600);
+        assert_eq!(smart_place_new_window(area, (800, 580).into(), &[area]),
+            Point::from((0, 20)));
+    }
+
+    #[test]
+    fn smart_placement_is_stable_on_ties_and_ignores_offscreen_windows() {
+        let area = rect(0, 0, 800, 600);
+        let existing = rect(250, 200, 300, 200);
+        let offscreen = rect(-900, -900, 100, 100);
+        let expected = Point::from((250, 0));
+        assert_eq!(smart_place_new_window(area, (300, 200).into(), &[existing]), expected);
+        assert_eq!(smart_place_new_window(area, (300, 200).into(), &[offscreen, existing]), expected);
+    }
+
+    #[test]
+    fn smart_placement_handles_oversized_axes_tiny_and_empty_work_areas() {
+        assert_eq!(smart_place_new_window(rect(-30, 40, 80, 60), (100, 100).into(), &[]),
+            Point::from((-30, 40)));
+        let tiny = rect(10, 20, 1, 1);
+        assert_eq!(smart_place_new_window(tiny, (100, 100).into(), &[tiny]), tiny.loc);
+        let empty = rect(10, 20, 0, 0);
+        assert_eq!(smart_place_new_window(empty, (100, 100).into(), &[]), empty.loc);
+        assert_eq!(smart_place_new_window(rect(-30, 40, 80, 60), (100, 20).into(), &[]),
+            Point::from((-30, 60)));
+    }
+
+    #[test]
+    fn smart_placement_caps_the_number_of_considered_windows() {
+        let area = rect(0, 0, 800, 600);
+        let mut occupied = vec![rect(0, 0, 100, 100); SMART_PLACEMENT_LIMIT];
+        let expected = smart_place_new_window(area, (300, 200).into(), &occupied);
+        occupied.extend([area; 100]);
+        assert_eq!(smart_place_new_window(area, (300, 200).into(), &occupied), expected);
+    }
+
+    #[test]
+    fn smart_placement_matches_exhaustive_minimum_overlap_on_small_areas() {
+        let area = rect(-4, 7, 8, 7);
+        for seed in 0..30 {
+            let occupied = [
+                rect(-5 + seed % 5, 6 + seed % 4, 4, 4),
+                rect(-3 + seed % 4, 9, 3, 3),
+                rect(0, 7 + seed % 5, 4, 2),
+            ];
+            let w = 1 + seed % 7;
+            let h = 1 + seed % 6;
+            // Independent pixel counting: a pixel covered by two old windows
+            // counts twice, matching the per-window occlusion objective.
+            let cost = |x: i32, y: i32| -> usize {
+                let mut total = 0;
+                for px in x..x+w {
+                    for py in y..y+h {
+                        total += occupied.iter().filter(|r| {
+                            px >= r.loc.x && px < r.loc.x + r.size.w
+                                && py >= r.loc.y && py < r.loc.y + r.size.h
+                        }).count();
+                    }
+                }
+                total
+            };
+            let mut minimum = usize::MAX;
+            for x in area.loc.x..=area.loc.x + area.size.w - w {
+                for y in area.loc.y..=area.loc.y + area.size.h - h {
+                    minimum = minimum.min(cost(x, y));
+                }
+            }
+            let result = smart_place_new_window(area, (w, h).into(), &occupied);
+            assert_eq!(cost(result.x, result.y), minimum, "seed {seed}");
+            assert!(result.x >= area.loc.x && result.x + w <= area.loc.x + area.size.w);
+            assert!(result.y >= area.loc.y && result.y + h <= area.loc.y + area.size.h);
+        }
+    }
+
+    #[test]
+    fn dialog_placement_centers_over_visible_parent_and_clamps_to_work_area() {
+        let area = rect(-200, 40, 1000, 600);
+        assert_eq!(smart_dialog_origin(area, (200, 100).into(), rect(100, 100, 400, 300)),
+            Some(Point::from((200, 200))));
+        assert_eq!(smart_dialog_origin(area, (400, 300).into(), rect(-300, 30, 150, 70)),
+            Some(Point::from((-200, 40))));
+        assert_eq!(smart_dialog_origin(area, (200, 100).into(), rect(-900, 30, 150, 70)), None);
+        assert_eq!(smart_dialog_origin(area, (2000, 2000).into(), rect(100, 100, 400, 300)),
+            Some(area.loc));
+    }
+
+    #[test]
+    fn legacy_cascade_cannot_wrap_outside_a_narrow_work_area() {
+        let area = rect(10, 40, 400, 300);
+        let size = (400, 290).into();
+        let first = place_new_window(area, size, &[]);
+        let second = place_new_window(area, size, &[first]);
+        assert_eq!(second.x, 10);
+        assert!((40..=50).contains(&second.y));
     }
 
     #[test]

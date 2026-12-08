@@ -90,3 +90,7 @@ Wayland 화면 유휴 억제는 logind와 별도 모드입니다. 표준 registr
 Fcitx5 진단은 실행 중인 Controller1의 고유 버스 소유자에 CurrentInputMethod, CurrentInputMethodGroup, InputMethodGroupInfo를 조회해 현재 그룹에 구성된 엔진 ID 및 관측된 선택을 표시합니다. 그룹·현재 엔진·소유자 변경을 재확인하고 잘못된 응답은 해당 항목만 생략합니다. 사용자 정의 그룹 이름/레이아웃, 입력 문자열 및 입력 컨텍스트를 읽거나 표시하지 않습니다. 포커스에 따라 현재 입력기가 달라질 수 있으므로 전역 설정 변경이나 SetCurrentIM 실행은 하지 않습니다. 참고: https://fcitx-im.org/wiki/DBus_Interface 
 
 logind 유휴 억제는 5초 폴링 대신 NameOwnerChanged 이벤트를 구독해 소유자 변경 즉시 FD를 반환합니다. 획득 전에 구독하며 만료/취소/연결 종료 모두 자동 재요청 없이 처리합니다. 세션 진단의 전체 버스 조회는 12초 공유 시간 예산을 사용해 지연되는 서비스가 많더라도 부분적으로 관측한 결과를 보존합니다.
+
+### 앱 상태 보관함 추가 동작
+
+기존 Quickshell SystemTrayItem의 secondaryActivate 및 scroll 인터페이스를 사용해 터치·키보드에서도 보조 동작과 세로/가로 한 단계 스크롤을 직접 요청할 수 있습니다. 일반 목록 스크롤은 앱 명령으로 전달하지 않습니다. 앱별 추가 동작은 명시적으로 열어야 하며, 현재 표시 중인 세션 로컬 객체 키를 다시 확인합니다. 제거·검색 제외 후에는 이전 버튼의 키로 동작을 실행할 수 없습니다. 앱에서 해당 요청을 구현했는지는 별도로 확인해야 합니다. 참고: https://quickshell.org/docs/v0.3.0/types/Quickshell.Services.SystemTray/SystemTrayItem/

@@ -38,6 +38,11 @@ QtObject {
         && Format.validTimerSeconds(total)
     readonly property real progress: total > 0 ? Math.max(0, Math.min(1, (total - remaining) / total)) : 0
     signal completed(bool wasFocus)
+    signal audibleCompleted(string kind)
+    function soundAllowed(enabled, requested, quiet, owned, late, restoredExpiry) {
+        return enabled === true && requested === true && (!quiet || owned)
+            && !restoredExpiry && Number.isFinite(late) && late >= 0 && late <= 5000;
+    }
 
     function validMinutes(value) {
         return typeof value === "number" && Number.isFinite(value) && value >= 1 && value <= 180;
@@ -100,11 +105,7 @@ QtObject {
     function scheduleClearRetry() {
         if (clearPending && quietRetries < 3) quietRetry.restart();
     }
-    function retryClear() {
-        quietRetry.stop();
-        if (!clearPending || active || quietRetries >= 3) return;
-        quietRetries += 1;
-        const values = {};
+    function restorePendingQuiet(values) {
         // Only the still-persisted focus that owns quiet mode needs a restore.
         // If its session is already gone, a newer user quiet setting is theirs.
         const saved = desiredOption("timerSession");
@@ -112,6 +113,13 @@ QtObject {
         // ownership still exists. If manual choice succeeded, leave it alone.
         if (saved && saved.focus === true && saved.quietOwned === true
                 && desiredOption("doNotDisturb") === true) values.doNotDisturb = false;
+    }
+    function retryClear() {
+        quietRetry.stop();
+        if (!clearPending || active || quietRetries >= 3) return;
+        quietRetries += 1;
+        const values = {};
+        restorePendingQuiet(values);
         persist(values, true);
     }
     property Connections quietWrites: Connections {
@@ -163,6 +171,10 @@ QtObject {
         if (!Format.validTimerSeconds(seconds)) return false;
         const continuingFocus = focus && asFocus === true;
         const values = continuingFocus ? {} : endFocus();
+        // Starting a new session supersedes the pending terminal write. Carry
+        // its still-owned quiet restore into the same atomic settings update,
+        // before persist() clears the retry. A new focus can acquire it again.
+        if (clearPending) restorePendingQuiet(values);
         total = seconds;
         remaining = total;
         focus = asFocus === true;
@@ -264,7 +276,7 @@ QtObject {
         lastWasRest = false;
         persist(endFocus());
     }
-    function tick(now) {
+    function tick(now, restoredExpiry) {
         if (!running) return;
         const at = typeof now === "number" && Number.isFinite(now) ? now : Date.now();
         // A backwards clock correction must not lengthen the countdown. A
@@ -280,6 +292,11 @@ QtObject {
             if (corrected) persist();
             return;
         }
+        // Take ownership into account before endFocus restores quiet mode.
+        // Never replay a completion that was already overdue at restoration.
+        const audible = soundAllowed(theme.timerCompletionSound, desiredOption("timerCompletionSound"),
+            desiredOption("doNotDisturb") === true, focus && quietOwned && !quietBefore,
+            at - endsAt, restoredExpiry === true);
         lastWasFocus = focus;
         lastWasRest = rest;
         rest = false;
@@ -288,6 +305,7 @@ QtObject {
         persist(endFocus());
         // Completion stays visible until acknowledged or another timer starts.
         completed(lastWasFocus);
+        if (audible) audibleCompleted(lastWasFocus ? "focus" : lastWasRest ? "break" : "timer");
     }
     property Timer ticker: Timer {
         interval: 250
@@ -333,7 +351,7 @@ QtObject {
         endsAt = Math.min(saved.endsAt, at + total * 1000);
         const corrected = endsAt !== saved.endsAt;
         remaining = total;
-        tick(at);
+        tick(at, true);
         // Save the one-time clamp, otherwise every restart can restore a
         // full countdown until the old wall-clock deadline comes back in range.
         if (corrected && running) persist();

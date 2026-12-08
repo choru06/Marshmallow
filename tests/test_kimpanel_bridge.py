@@ -15,6 +15,29 @@ class KimpanelProtocolTests(unittest.TestCase):
         self.assertEqual(rows[1], {"index": 1, "label": "1", "text": "한글"})
         self.assertEqual(len(rows[-1]["text"]), 256)
 
+    def test_candidate_iteration_stops_at_display_cap(self):
+        class BoundedInput:
+            def __init__(self):
+                self.read = 0
+
+            def __len__(self):
+                return 100000
+
+            def __iter__(self):
+                for index in range(len(self)):
+                    self.read += 1
+                    if self.read > panel.MAX_CANDIDATES:
+                        raise AssertionError("candidate outside the display cap was read")
+                    yield str(index)
+
+        labels, texts = BoundedInput(), BoundedInput()
+        rows = panel.candidate_rows(labels, texts)
+        self.assertEqual(len(rows), panel.MAX_CANDIDATES)
+        self.assertEqual(labels.read, panel.MAX_CANDIDATES)
+        self.assertEqual(texts.read, panel.MAX_CANDIDATES)
+        self.assertEqual(rows[-1], {"index": 31, "label": "31", "text": "31"})
+        self.assertEqual(panel.candidate_rows(BoundedInput(), []), [])
+
     def test_bounded_text_keeps_emoji_and_jamo_clusters_whole(self):
         family = "\U0001F468‍\U0001F469‍\U0001F467"
         self.assertEqual(panel.bounded("a" * 253 + family), "a" * 253)
@@ -83,6 +106,182 @@ class KimpanelProtocolTests(unittest.TestCase):
 
     def test_method_label_fits_qml_limit(self):
         self.assertEqual(panel.method_label('/Fcitx/im:Emoji:icon:description:menu,label=' + '😀' * 13), '😀' * 12)
+
+
+class OwnerBridgeTests(unittest.TestCase):
+    """Exercise run() with bus/GLib doubles; no session service is started."""
+    def exercise(self, scenario, *, input_owner=":1.20"):
+        from copy import deepcopy
+        from types import ModuleType, SimpleNamespace
+        from unittest.mock import Mock, patch
+
+        names = {panel.FCITX: ":1.10", panel.INPUT: input_owner}
+        calls, receivers, emitted, sent, idle = [], [], [], [], []
+        bus = Mock()
+        bus.name_has_owner.side_effect = lambda name: (calls.append(name), bool(names.get(name)))[1]
+
+        class DBusException(Exception):
+            pass
+
+        def get_owner(name):
+            calls.append(name)
+            if not names.get(name):
+                raise DBusException(name)
+            return names[name]
+
+        bus.get_name_owner.side_effect = get_owner
+        bus.request_name.return_value = 1
+        bus.add_signal_receiver.side_effect = lambda callback, **kw: receivers.append((callback, kw))
+        loop = Mock()
+        glib = SimpleNamespace(MainLoop=lambda: loop, timeout_add=Mock(), io_add_watch=Mock(),
+                               idle_add=idle.append, IO_IN=1, IO_HUP=2, IO_ERR=4)
+        modules = {name: ModuleType(name) for name in ('dbus', 'dbus.bus', 'dbus.service',
+                   'dbus.mainloop', 'dbus.mainloop.glib', 'gi', 'gi.repository')}
+        dbus = modules['dbus']
+        dbus.bus = modules['dbus.bus']
+        dbus.service = modules['dbus.service']
+        dbus.SessionBus = Mock(return_value=bus)
+        dbus.DBusException = DBusException
+        dbus.bus.NAME_FLAG_DO_NOT_QUEUE = 4
+        dbus.bus.REQUEST_NAME_REPLY_PRIMARY_OWNER = 1
+
+        class Object:
+            def __init__(self, *_):
+                bus.panel = self
+
+        def signal(*_args, **_kwargs):
+            def decorate(fn):
+                def invoke(_self, *args):
+                    sent.append((fn.__name__, args))
+                return invoke
+            return decorate
+
+        dbus.service.Object = Object
+        dbus.service.method = lambda *_a, **_kw: lambda fn: fn
+        dbus.service.signal = signal
+        modules['dbus.mainloop.glib'].DBusGMainLoop = Mock()
+        modules['gi.repository'].GLib = glib
+
+        def tick():
+            return glib.timeout_add.call_args.args[1]()
+
+        def event(signal_name, *args, sender=None):
+            for callback, kw in receivers:
+                if kw['signal_name'] != signal_name or ('arg0' in kw and kw['arg0'] != args[0]):
+                    continue
+                callback(*args, **({kw['sender_keyword']: sender} if 'sender_keyword' in kw else {}))
+
+        def flush():
+            while idle:
+                idle.pop(0)()
+
+        def command(payload):
+            import json
+            with patch.object(panel.os, 'read', return_value=(json.dumps(payload) + '\n').encode()):
+                return glib.io_add_watch.call_args.args[2](None, glib.IO_IN)
+
+        def run_loop():
+            # The old bridge does its first owner check on the timer; the
+            # event-based bridge checks once before entering the loop.
+            tick()
+            scenario(SimpleNamespace(names=names, calls=calls, bus=bus, loop=loop, tick=tick,
+                                     event=event, sent=sent, emitted=emitted, flush=flush,
+                                     command=command, receivers=receivers))
+
+        loop.run.side_effect = run_loop
+        with patch.dict(sys.modules, modules), patch.object(panel.lifecycle, 'parent_guard'), \
+                patch.object(panel.lifecycle, 'stopping', False), \
+                patch.object(panel.lifecycle, 'emit', side_effect=lambda value: emitted.append(deepcopy(value))), \
+                patch.object(panel.os, 'set_blocking'), patch.object(sys, 'stdin', Mock(fileno=Mock(return_value=9))):
+            result = panel.run()
+        bus.release_name.assert_called_once_with(panel.PANEL)
+        bus.close.assert_called_once()
+        return result
+
+    def test_ready_idle_ticks_do_not_query_bus(self):
+        def scenario(f):
+            before = len(f.calls)
+            for _ in range(300):
+                self.assertTrue(f.tick())
+            self.assertEqual(len(f.calls) - before, 0)
+            self.assertEqual(f.sent.count(('PanelCreated2', ())), 1)
+        self.assertEqual(self.exercise(scenario), 0)
+
+    def test_late_input_owner_announces_once_and_stops_polling(self):
+        def scenario(f):
+            self.assertNotIn(('PanelCreated2', ()), f.sent)
+            f.names[panel.INPUT] = ':1.20'
+            f.event('NameOwnerChanged', panel.INPUT, '', ':1.20')
+            self.assertIn(('PanelCreated2', ()), f.sent)
+            before = len(f.calls)
+            for _ in range(10):
+                self.assertTrue(f.tick())
+            self.assertEqual(len(f.calls), before)
+            self.assertEqual(f.sent.count(('PanelCreated2', ())), 1)
+        self.assertEqual(self.exercise(scenario, input_owner=None), 0)
+
+    def test_both_owner_losses_quit_immediately_even_after_reacquire(self):
+        for name, owner in ((panel.FCITX, ':1.10'), (panel.INPUT, ':1.20')):
+            with self.subTest(name=name):
+                def scenario(f):
+                    # A release/reacquire can finish before the signal is
+                    # dispatched. The queued loss event still ends this bridge.
+                    f.event('NameOwnerChanged', name, owner, '')
+                    f.loop.quit.assert_called_once()
+                    self.assertFalse(f.tick())
+                    self.assertEqual(f.sent.count(('PanelCreated2', ())), 1)
+                self.assertEqual(self.exercise(scenario), 0)
+
+    def test_disconnect_quits_and_suppresses_queued_state(self):
+        def scenario(f):
+            f.flush()
+            f.event('UpdateAux', 'queued', '', sender=':1.20')
+            before = len(f.emitted)
+            f.bus.call_on_disconnection.assert_called_once()
+            f.bus.call_on_disconnection.call_args.args[0](f.bus)
+            f.loop.quit.assert_called_once()
+            f.flush()
+            self.assertEqual(len(f.emitted), before)
+        self.assertEqual(self.exercise(scenario), 0)
+
+    def test_new_owner_cannot_publish_before_loss_event_and_old_action_is_rejected(self):
+        def scenario(f):
+            f.bus.panel.SetLookupTable(['1'], ['old'], [], False, False, 0, 0, sender=':1.20')
+            f.event('ShowLookupTable', True, sender=':1.20')
+            f.flush()
+            revision = f.emitted[-1]['state']['revision']
+            f.names[panel.INPUT] = ':1.21'
+            f.bus.panel.SetLookupTable(['1'], ['new'], [], False, False, 0, 0, sender=':1.21')
+            f.event('UpdateAux', 'new', '', sender=':1.21')
+            f.flush()
+            self.assertEqual(f.emitted[-1]['state']['rows'][0]['text'], 'old')
+            self.assertEqual(f.emitted[-1]['state']['aux'], '')
+            self.assertFalse(f.command({'action': 'select', 'revision': revision, 'index': 0}))
+            self.assertNotIn(('SelectCandidate', (0,)), f.sent)
+        self.assertEqual(self.exercise(scenario), 0)
+
+    def test_current_owner_can_select_once(self):
+        def scenario(f):
+            f.bus.panel.SetLookupTable(['1'], ['한글'], [], False, False, 0, 0, sender=':1.20')
+            f.event('ShowLookupTable', True, sender=':1.20')
+            f.flush()
+            command = {'action': 'select', 'revision': f.emitted[-1]['state']['revision'], 'index': 0}
+            self.assertTrue(f.command(command))
+            self.assertTrue(f.command(command))
+            self.assertEqual(f.sent.count(('SelectCandidate', (0,))), 1)
+        self.assertEqual(self.exercise(scenario), 0)
+
+    def test_startup_timeout_and_parent_stop_still_work(self):
+        from unittest.mock import Mock
+        clock = Mock(side_effect=[0, 6])
+        ready, stop = Mock(), Mock()
+        owners = panel.InputOwners(lambda name: ':1.10' if name == panel.FCITX else None, ready, stop, clock)
+        self.assertFalse(owners.tick())
+        ready.assert_not_called()
+        stop.assert_called_once()
+        owners = panel.InputOwners(lambda _: self.fail('stop must not query bus'), ready, stop)
+        self.assertFalse(owners.tick(True))
+        self.assertEqual(stop.call_count, 2)
 
 
 if __name__ == "__main__":

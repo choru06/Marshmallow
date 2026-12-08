@@ -8,6 +8,10 @@ Item {
     required property var theme
     required property var values
     property bool compact: false
+    // Gallery cards stay static. Only the live, explicitly opened press
+    // specimen opts into the actual motion resolver.
+    property bool motionSpecimen: false
+    property string specimenDessert: ""
     readonly property bool dark: values.appearanceMode === "dark" ? true
                                 : values.appearanceMode === "light" ? false : theme.isDark
     readonly property var basePalette: {
@@ -61,12 +65,24 @@ Item {
         readonly property int decorationStrength: preview.values.decorationStrength === undefined ? 40 : preview.values.decorationStrength
         readonly property int shadowStrength: preview.values.shadowStrength === undefined ? 55 : preview.values.shadowStrength
         readonly property int opacityPercent: preview.values.opacityPercent || 90
-        readonly property bool motionEnabled: false
-        readonly property bool reducedMotion: true
-        readonly property real motionStrength: 0
-        readonly property int travel: 0
+        readonly property bool animationsEnabled: preview.motionSpecimen
+            && preview.theme.animationsEnabled !== false && preview.values.animationsEnabled !== false
+        readonly property bool motionEnabled: animationsEnabled
+        readonly property bool reducedMotion: !preview.motionSpecimen
+            || preview.theme.reducedMotion === true || preview.values.reducedMotion === true
+        readonly property bool fades: preview.theme.fades !== false && preview.values.fades !== false
+        readonly property real speed: preview.values.speed || 1
+        readonly property real motionStrength: preview.motionSpecimen ? (preview.values.motionStrength ?? 1) : 0
+        readonly property real motionDistance: preview.motionSpecimen ? (preview.values.motionDistance ?? 12) : 0
+        readonly property real travel: motionEnabled && !reducedMotion ? motionDistance : 0
+        readonly property string motionBase: preview.values.motionBase || "house"
+        readonly property string motionDessert: preview.specimenDessert || preview.values.motionDessert || "marshmallow"
+        readonly property var motionOverrides: Object.assign({}, preview.values.motionOverrides || {}, {ambientEnabled: false})
+        readonly property bool highContrast: preview.theme.highContrast === true || preview.values.highContrast === true
+        readonly property bool reduceTransparency: preview.theme.reduceTransparency === true || preview.values.reduceTransparency === true
+        readonly property var typeScale: preview.theme.typeScale
         readonly property string fontFamily: preview.theme.fontFamily
-        function duration(ms) { return 0; }
+        function duration(ms) { return motionEnabled ? Math.round(Math.max(0, ms) / Math.max(0.5, speed)) : 0; }
         function fontAxes(weight) { return preview.theme.fontAxes(weight); }
         function materialForRole(role) { return preview.materialForRole(role); }
         // Preview samples use the same opaque fallback as a surface without blur.

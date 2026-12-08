@@ -9,6 +9,8 @@ from pathlib import Path
 import stat
 import subprocess
 import tempfile
+import threading
+import time
 import unittest
 from unittest.mock import patch
 
@@ -33,12 +35,150 @@ class SessionDiagnosticsTests(unittest.TestCase):
             diagnostics.QUERY_DEADLINE.reset(token)
         self.assertIsNone(diagnostics.QUERY_DEADLINE.get())
 
+    def test_service_reads_overlap_and_share_deadline(self):
+        barrier = threading.Barrier(len(diagnostics.NAMES))
+        deadlines = []
+
+        def owner(name):
+            deadlines.append(diagnostics.QUERY_DEADLINE.get())
+            try:
+                barrier.wait(timeout=2)
+            except threading.BrokenBarrierError:
+                return None
+            return False
+
+        with patch.object(diagnostics, "get_owner", side_effect=owner), \
+             patch.object(diagnostics, "managed_state", return_value="unmanaged"):
+            report = diagnostics.diagnose()
+        self.assertEqual(set(report["services"].values()), {"not-running"})
+        self.assertEqual(len(deadlines), len(diagnostics.NAMES))
+        self.assertIsNotNone(deadlines[0])
+        self.assertTrue(all(deadline == deadlines[0] for deadline in deadlines))
+        self.assertIsNone(diagnostics.QUERY_DEADLINE.get())
+
+    def test_portal_details_do_not_block_input_method_details(self):
+        completed = threading.Event()
+
+        def owner(name):
+            return ":1.7" if name == diagnostics.PORTAL else ":1.8" if name == diagnostics.FCITX else False
+
+        def portal(owner):
+            versions = dict.fromkeys(diagnostics.INTERFACES)
+            if completed.wait(timeout=2):
+                versions["Screenshot"] = 2
+            return versions
+
+        def ime(owner):
+            completed.set()
+            return {"current": "hangul", "configured": ["hangul"]}
+
+        with patch.object(diagnostics, "get_owner", side_effect=owner), \
+             patch.object(diagnostics, "ownership", return_value="ready"), \
+             patch.object(diagnostics, "portal_versions", side_effect=portal), \
+             patch.object(diagnostics, "input_method_details", side_effect=ime), \
+             patch.object(diagnostics, "managed_state", return_value="unmanaged"):
+            report = diagnostics.diagnose()
+        self.assertEqual(report["portalVersions"]["Screenshot"], 2)
+        self.assertEqual(report["inputMethods"]["current"], "hangul")
+
+    def test_service_dependencies_and_public_report_are_preserved(self):
+        def owner(name):
+            return ":1.7" if name == diagnostics.PORTAL else ":1.8" if name == diagnostics.FCITX else False
+
+        with patch.object(diagnostics, "get_owner", side_effect=owner), \
+             patch.object(diagnostics, "ownership", return_value="ready") as own, \
+             patch.object(diagnostics, "portal_versions", return_value={"Screenshot": 2}) as portal, \
+             patch.object(diagnostics, "input_method_details", return_value={"current": "hangul", "configured": ["hangul"]}) as ime, \
+             patch.object(diagnostics, "managed_state", return_value="unmanaged"):
+            report = diagnostics.diagnose()
+        portal.assert_called_once_with(":1.7")
+        ime.assert_called_once_with(":1.8")
+        own.assert_any_call("fcitx5", ":1.8")
+        self.assertEqual(report["portalVersions"], {"Screenshot": 2})
+        self.assertEqual(report["inputMethods"]["current"], "hangul")
+        self.assertNotIn(":1.", str(report))
+
+    def test_worker_queries_respect_inherited_deadline(self):
+        response = subprocess.CompletedProcess([], 0, '{"type":"b","data":false}', "")
+        with patch.object(diagnostics, "get_owner", side_effect=lambda name: diagnostics.query(["test"])["data"]), \
+             patch.object(diagnostics.subprocess, "run", return_value=response) as run, \
+             patch.object(diagnostics, "managed_state", return_value="unmanaged"):
+            token = diagnostics.QUERY_DEADLINE.set(time.monotonic() + 1)
+            try:
+                diagnostics.collect()
+            finally:
+                diagnostics.QUERY_DEADLINE.reset(token)
+        self.assertEqual(run.call_count, len(diagnostics.NAMES))
+        self.assertTrue(all(0 < call.kwargs["timeout"] <= 1 for call in run.call_args_list))
+        self.assertTrue(all("--auto-start=no" in call.args[0] for call in run.call_args_list))
+
+    def test_portal_interfaces_overlap_and_inherit_diagnostic_deadline(self):
+        barrier = threading.Barrier(len(diagnostics.INTERFACES))
+        deadlines = []
+        owner = ':1.9'
+        values = {'ScreenCast': 5, 'Screenshot': 2, 'FileChooser': 3,
+                  'GlobalShortcuts': None}
+
+        def run(args, **kwargs):
+            deadlines.append(diagnostics.QUERY_DEADLINE.get())
+            self.assertEqual(args[:4], ['busctl', '--user', '--auto-start=no', '--json=short'])
+            self.assertEqual(args[4:7], ['get-property', owner, diagnostics.PORTAL_PATH])
+            self.assertEqual(args[-1], 'version')
+            try:
+                barrier.wait(timeout=1)
+            except threading.BrokenBarrierError as error:
+                raise subprocess.TimeoutExpired(args, 1) from error
+            name = args[-2].rsplit('.', 1)[-1]
+            if values[name] is None:
+                raise subprocess.TimeoutExpired(args, 1)
+            return subprocess.CompletedProcess(args, 0, json.dumps({'type': 'u', 'data': values[name]}), '')
+
+        deadline = time.monotonic() + 2
+        token = diagnostics.QUERY_DEADLINE.set(deadline)
+        try:
+            with patch.object(diagnostics, 'get_owner', side_effect=lambda name: owner if name == diagnostics.PORTAL else False), \
+                    patch.object(diagnostics.subprocess, 'run', side_effect=run) as process, \
+                    patch.object(diagnostics, 'managed_state', return_value='unmanaged'):
+                report = diagnostics.collect()
+            self.assertEqual(report['portalVersions'], values)
+            self.assertEqual(list(report['portalVersions']), list(diagnostics.INTERFACES))
+            self.assertEqual(deadlines, [deadline] * 4)
+            self.assertEqual(process.call_count, 4)
+            self.assertTrue(all(0 < call.kwargs['timeout'] <= 2 for call in process.call_args_list))
+            self.assertNotIn(owner, str(report))
+            self.assertEqual(diagnostics.QUERY_DEADLINE.get(), deadline)
+        finally:
+            diagnostics.QUERY_DEADLINE.reset(token)
+
+    def test_portal_versions_reject_invalid_values_and_expired_budget(self):
+        responses = {'ScreenCast': {'type': 'u', 'data': True},
+                     'Screenshot': {'type': 'u', 'data': 2**32},
+                     'FileChooser': {'type': 's', 'data': '1'},
+                     'GlobalShortcuts': {'type': 'u', 'data': [1]}}
+        with patch.object(diagnostics, 'query', side_effect=lambda args: responses[args[-2].rsplit('.', 1)[-1]]):
+            self.assertEqual(diagnostics.portal_versions(':1.9'), {
+                'ScreenCast': None, 'Screenshot': None, 'FileChooser': None, 'GlobalShortcuts': 1})
+        token = diagnostics.QUERY_DEADLINE.set(time.monotonic() - 1)
+        try:
+            with patch.object(diagnostics.subprocess, 'run') as run:
+                self.assertEqual(diagnostics.portal_versions(':1.9'), dict.fromkeys(diagnostics.INTERFACES))
+                run.assert_not_called()
+        finally:
+            diagnostics.QUERY_DEADLINE.reset(token)
+
     def test_reads_unique_owner_without_activating_any_service(self):
-        with patch.object(diagnostics, "query", side_effect=[
-            {"type":"b","data":[True]}, {"type":"s","data":[":1.9"]},
-            {"type":"u","data":5}, {"type":"u","data":[2]},
-            {"type":"u","data":[3]}, subprocess.CalledProcessError(1, "busctl")
-        ]) as query:
+        def response(args):
+            if args[0] == "call" and args[4] == "NameHasOwner":
+                return {"type": "b", "data": [True]}
+            if args[0] == "call" and args[4] == "GetNameOwner":
+                return {"type": "s", "data": [":1.9"]}
+            values = {"ScreenCast": 5, "Screenshot": [2], "FileChooser": [3]}
+            name = args[3].rsplit(".", 1)[-1]
+            if name not in values:
+                raise subprocess.CalledProcessError(1, "busctl")
+            return {"type": "u", "data": values[name]}
+
+        with patch.object(diagnostics, "query", side_effect=response) as query:
             owner = diagnostics.get_owner(diagnostics.PORTAL)
             self.assertEqual(owner, ":1.9")
             versions = diagnostics.portal_versions(owner)
@@ -106,6 +246,56 @@ class SessionDiagnosticsTests(unittest.TestCase):
                 self.assertEqual(value["imeEnvironment"], {"GTK_IM_MODULE":"other", "QT_IM_MODULE":"fcitx", "XMODIFIERS":"fcitx"})
                 self.assertNotIn(folder, str(value))
                 self.assertNotIn("private-setting", str(value))
+
+
+class ManagedOverlapTests(unittest.TestCase):
+    def test_managed_probe_overlaps_service_reads_on_caller_thread(self):
+        started = threading.Event()
+        supervisor_started = threading.Event()
+        caller = threading.get_ident()
+        deadlines = []
+
+        def owner(name):
+            deadlines.append(diagnostics.QUERY_DEADLINE.get())
+            started.set()
+            return False if supervisor_started.wait(timeout=1) else None
+
+        def managed():
+            self.assertEqual(threading.get_ident(), caller)
+            self.assertTrue(started.wait(timeout=1))
+            self.assertIsNotNone(diagnostics.QUERY_DEADLINE.get())
+            supervisor_started.set()
+            return 'stalled'
+
+        with patch.object(diagnostics, 'get_owner', side_effect=owner), \
+             patch.object(diagnostics, 'managed_state', side_effect=managed) as probe:
+            report = diagnostics.diagnose()
+        probe.assert_called_once_with()
+        self.assertEqual(set(report['services'].values()), {'not-running'})
+        self.assertEqual(report['managedSession'], 'stalled')
+        self.assertEqual(len(deadlines), len(diagnostics.NAMES))
+        self.assertTrue(all(deadline is not None and deadline == deadlines[0] for deadline in deadlines))
+        self.assertIsNone(diagnostics.QUERY_DEADLINE.get())
+
+    def test_managed_failure_joins_workers_and_resets_deadline(self):
+        completed = []
+        release = threading.Event()
+
+        def owner(name):
+            if release.wait(timeout=1):
+                completed.append(name)
+            return False
+
+        def managed():
+            release.set()
+            raise OSError('supervisor unavailable')
+
+        with patch.object(diagnostics, 'get_owner', side_effect=owner), \
+             patch.object(diagnostics, 'managed_state', side_effect=managed):
+            with self.assertRaisesRegex(OSError, 'supervisor unavailable'):
+                diagnostics.diagnose()
+        self.assertCountEqual(completed, diagnostics.NAMES.values())
+        self.assertIsNone(diagnostics.QUERY_DEADLINE.get())
 
 
 if __name__ == "__main__":

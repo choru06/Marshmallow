@@ -78,6 +78,30 @@ Item {
             compare(TestFileStore.reentrantOperations, 0, "native FileView callbacks are never reentered");
         }
 
+        function test_shared_profiles_follow_live_settings_and_channel() {
+            const theme = config({motionOverrides: {curve: "physics"}});
+            const first = style(theme, "controls");
+            const second = style(theme, "controls");
+            const ambient = style(theme, "island");
+            verify(first.resolved === second.resolved, "same channel shares its recipe");
+            verify(ambient.resolved === theme.resolveMotionProfile("mascot"), "aliases share ambient");
+            compare(JSON.stringify(first.resolved), JSON.stringify(Motion.resolve(theme, "controls")));
+            const before = first.resolved;
+            const signature = first.signature;
+            verify(theme.setMotionOption("gestureSpring", 1.6));
+            settle(theme);
+            verify(first.resolved !== before);
+            verify(first.resolved === second.resolved);
+            verify(first.signature !== signature);
+            compare(first.resolved.gestureSpring, 1.6);
+            first.channel = "sheet";
+            verify(first.resolved === theme.resolveMotionProfile("sheet"));
+            compare(JSON.stringify(first.resolved), JSON.stringify(Motion.resolve(theme, "sheet")));
+            verify(first.resolved !== second.resolved);
+            const legacy = style(legacyTheme, "controls");
+            compare(JSON.stringify(legacy.resolved), JSON.stringify(Motion.resolve(legacyTheme, "controls")));
+        }
+
         function test_collision_plan_reflects_and_stays_inside_wall() {
             const options = {motionOverrides: {gestureCollision: 0.7, gestureSpringModel: "mechanical",
                 gestureDampingRatio: 0.2, springFrequency: 1.5}};

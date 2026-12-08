@@ -273,6 +273,51 @@ Item {
             calendar.moveMonth(1, false);
             compareDate(calendar.selectedDate, 2024, 2, 28);
         }
+        function test_calendar_keyboard_month_boundaries_and_modifier_isolation() {
+            config.calendarWeekStart = "monday";
+            calendar.select(new Date(2024, 1, 14, 12), true);
+            tryVerify(() => selectedDay().activeFocus);
+            keyClick(Qt.Key_End, Qt.ControlModifier);
+            compareDate(calendar.selectedDate, 2024, 1, 29);
+            compare(calendar.monthAnchorDay, 29);
+            tryVerify(() => selectedDay().activeFocus);
+            keyClick(Qt.Key_Home, Qt.ControlModifier);
+            compareDate(calendar.selectedDate, 2024, 1, 1);
+            compare(calendar.monthAnchorDay, 1);
+            tryVerify(() => selectedDay().activeFocus);
+            keyClick(Qt.Key_PageDown);
+            compareDate(calendar.selectedDate, 2024, 2, 1);
+            tryVerify(() => selectedDay().activeFocus);
+            keyClick(Qt.Key_End, Qt.ControlModifier);
+            compareDate(calendar.selectedDate, 2024, 2, 31);
+            tryVerify(() => selectedDay().activeFocus);
+            keyClick(Qt.Key_PageDown, Qt.ShiftModifier);
+            compareDate(calendar.selectedDate, 2025, 2, 31);
+            tryVerify(() => selectedDay().activeFocus);
+            for (const combination of [
+                [Qt.Key_Left, Qt.AltModifier], [Qt.Key_Right, Qt.ControlModifier],
+                [Qt.Key_Home, Qt.ControlModifier | Qt.ShiftModifier],
+                [Qt.Key_PageUp, Qt.MetaModifier]
+            ]) {
+                const event = {key: combination[0], modifiers: combination[1], accepted: true};
+                calendar.handleDateKey(event);
+                verify(!event.accepted);
+                compareDate(calendar.selectedDate, 2025, 2, 31);
+                compare(calendar.monthAnchorDay, 31);
+            }
+            calendar.select(calendar.dateAtNoon(9999, 11, 15), true);
+            tryVerify(() => selectedDay().activeFocus);
+            keyClick(Qt.Key_End, Qt.ControlModifier);
+            compareDate(calendar.selectedDate, 9999, 11, 31);
+            tryVerify(() => selectedDay().activeFocus);
+            calendar.select(calendar.dateAtNoon(1, 0, 15), true);
+            tryVerify(() => selectedDay().activeFocus);
+            keyClick(Qt.Key_Home, Qt.ControlModifier);
+            compareDate(calendar.selectedDate, 1, 0, 1);
+            tryVerify(() => selectedDay().activeFocus);
+            keyClick(Qt.Key_C, Qt.ControlModifier);
+            compare(Quickshell.clipboardText, "0001-01-01");
+        }
         function test_calendar_invalid_navigation_keeps_selection_and_anchor() {
             calendar.select(calendar.dateAtNoon(9999, 10, 30), false);
             verify(calendar.moveMonth(1, false));
@@ -291,6 +336,22 @@ Item {
             verify(calendar.moveMonth(-1, false));
             compareDate(calendar.selectedDate, 1, 0, 31);
         }
+        function test_calendar_iso_week_readout_across_year_and_week_start() {
+            calendar.select(new Date(2027, 0, 3, 12), true);
+            const label = findChild(calendar, "calendarIsoWeek");
+            verify(label.visible);
+            compare(label.text, "ISO 주차 · 2026-W53");
+            config.calendarWeekStart = "sunday";
+            compare(label.text, "ISO 주차 · 2026-W53");
+            tryVerify(() => selectedDay().activeFocus);
+            keyClick(Qt.Key_Right);
+            tryCompare(label, "text", "ISO 주차 · 2027-W01");
+            calendar.select(new Date(2018, 11, 31, 12), false);
+            compare(label.text, "ISO 주차 · 2019-W01");
+            calendar.showToday();
+            verify(!label.visible);
+        }
+
         function test_calendar_locale_and_week_start_override() {
             compare(calendar.firstWeekday, 1, "British locale starts Monday");
             compare(findChild(calendar, "calendarSelectedDate").text, Qt.locale("ko_KR").toString(new Date(2024, 1, 28, 12), Qt.locale("ko_KR").dateFormat(Locale.LongFormat)),
@@ -1285,6 +1346,63 @@ Item {
             config.saveProfile("내 달력");
             finishWrites();
             compare(Object.prototype.hasOwnProperty.call(config.customProfiles[0].settings, "tasks"), false);
+        }
+        function test_task_completion_feedback_waits_for_saved_state() {
+            config.applyOptions(config.normalized({animationsEnabled: false, tasksShowCompleted: true,
+                tasks: [{id: "a", text: "첫째", done: true}, {id: "b", text: "둘째", done: false}]}));
+            root.panel = "tasks";
+            wait(20);
+            const bar = findChild(tasks, "tasksProgress");
+            const fill = findChild(tasks, "tasksProgressFill");
+            const label = findChild(tasks, "tasksCount");
+            const mark = findChild(tasks, "tasksCompletionMark");
+            compare(fill.displayedRatio, 0.5);
+            compare(mark.visible, false);
+            mouseClick(findChild(tasks, "taskToggle_b"));
+            verify(config.optionsSaving);
+            compare(tasks.progressPending, true);
+            compare(label.text, "저장 중 · 2/2");
+            compare(fill.displayedRatio, 0.5);
+            compare(mark.visible, false);
+            verify(bar.Accessible.name.includes("1/2 완료"));
+            store.failSave();
+            tryCompare(tasks, "progressPending", false);
+            compare(mark.visible, false);
+            compare(fill.displayedRatio, 0.5);
+            verify(label.text.includes("1/2 완료"));
+            mouseClick(findChild(tasks, "taskToggle_b"));
+            finishWrites();
+            compare(mark.visible, true);
+            compare(fill.displayedRatio, 1);
+            compare(label.text, "2/2 완료");
+            verify(label.Accessible.name.includes("모든 할 일 완료"));
+            verify(firstScreen.toggle("b"), "a change from another screen is still provisional");
+            compare(tasks.progressPending, true);
+            compare(mark.visible, false);
+            finishWrites();
+            compare(fill.displayedRatio, 0.5);
+            compare(mark.visible, false);
+        }
+        function test_task_progress_remains_visible_while_last_delete_is_pending() {
+            config.applyOptions(config.normalized({animationsEnabled: false, tasksShowCompleted: true,
+                tasks: [{id: "a", text: "첫째", done: true}]}));
+            root.panel = "tasks";
+            wait(20);
+            const row = findChild(tasks, "tasksProgressRow");
+            const mark = findChild(tasks, "tasksCompletionMark");
+            const label = findChild(tasks, "tasksCount");
+            verify(mark.visible);
+            verify(firstScreen.remove("a"));
+            compare(row.visible, true);
+            compare(mark.visible, false);
+            compare(label.text, "저장 중 · 0/0");
+            store.failSave();
+            tryCompare(tasks, "progressPending", false);
+            compare(mark.visible, true);
+            verify(firstScreen.remove("a"));
+            finishWrites();
+            compare(row.visible, false);
+            compare(mark.visible, false);
         }
         function test_task_progress_and_empty_guidance() {
             config.applyOptions(config.normalized({animationsEnabled: false, tasksShowCompleted: true,

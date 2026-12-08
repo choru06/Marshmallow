@@ -16,6 +16,7 @@ import re
 import shutil
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
@@ -39,6 +40,7 @@ PROFILE_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{1,64}\Z")
 HOST_PART_RE = re.compile(r"^(?:\[[0-9a-fA-F:]+\]|[A-Za-z0-9](?:[A-Za-z0-9._-]{0,251}[A-Za-z0-9])?)\Z")
 VALID_CODECS = ("rfx", "avc444", "bpp32")
 MAX_PROFILES = 12
+MAX_PROFILE_BYTES = 1024 * 1024
 MIN_BRIGHTNESS = 20
 MAX_BRIGHTNESS = 100
 
@@ -168,29 +170,37 @@ def sanitize_profile(raw):
 
 def load_profiles():
     path = config_path()
-    if not path.is_file():
-        return []
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except FileNotFoundError:
         return []
-    items = data.get("profiles", []) if isinstance(data, dict) else []
-    if not isinstance(items, list):
-        return []
-    result = []
-    seen = set()
-    for entry in items:
-        try:
+    except OSError as error:
+        raise RemoteError("profile-read-failed", "프로필 파일을 읽지 못했습니다. 기존 파일을 확인하세요.") from error
+    try:
+        with os.fdopen(fd, "rb") as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                raise ValueError("not a regular profile file")
+            raw = stream.read(MAX_PROFILE_BYTES + 1)
+        if len(raw) > MAX_PROFILE_BYTES:
+            raise ValueError("profile file too large")
+        data = json.loads(raw.decode("utf-8"))
+        if (not isinstance(data, dict) or type(data.get("version", 1)) is not int
+                or data.get("version", 1) != 1 or not isinstance(data.get("profiles"), list)
+                or len(data["profiles"]) > MAX_PROFILES):
+            raise ValueError("invalid profile catalog")
+        result = []
+        seen = set()
+        for entry in data["profiles"]:
             clean = sanitize_profile(entry)
-        except RemoteError:
-            continue
-        if clean["id"] in seen:
-            continue
-        seen.add(clean["id"])
-        result.append(clean)
-        if len(result) >= MAX_PROFILES:
-            break
-    return result
+            if clean["id"] in seen:
+                raise ValueError("duplicate profile ID")
+            seen.add(clean["id"])
+            result.append(clean)
+        return result
+    except (OSError, ValueError, RecursionError, RemoteError) as error:
+        # Do not let a failed read become an empty or partial catalog that a
+        # subsequent save/delete could publish over the original file.
+        raise RemoteError("profile-read-failed", "프로필 파일을 읽지 못했습니다. 기존 파일을 확인하세요.") from error
 
 
 def write_profiles(profiles):
@@ -582,10 +592,7 @@ def stop_child(process):
         process.wait(timeout=2)
 
 
-def cmd_probe():
-    monitors = detect_monitors()
-    profiles = load_profiles()
-    has_keyring = bool(shutil.which("secret-tool"))
+def probe_profiles(profiles, has_keyring):
     enriched = []
     # Keyring records are keyed by server, not profile ID. Share only the
     # observed account name within this reply; never cache a password or
@@ -602,6 +609,22 @@ def cmd_probe():
         entry["hasStoredSecret"] = bool(stored_user)
         entry["hasSecret"] = bool(stored_user and stored_user == item["username"])
         enriched.append(entry)
+    return enriched
+
+
+def cmd_probe():
+    profiles = load_profiles()
+    has_keyring = bool(shutil.which("secret-tool"))
+    if has_keyring and profiles:
+        # Monitor discovery and account lookup are independent. Keep all
+        # keyring calls serial on the caller thread, including legacy lookup.
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            monitor_probe = pool.submit(detect_monitors)
+            enriched = probe_profiles(profiles, has_keyring)
+            monitors = monitor_probe.result()
+    else:
+        monitors = detect_monitors()
+        enriched = probe_profiles(profiles, has_keyring)
     return {
         "available": bool(shutil.which("sdl-freerdp3")),
         "keyringAvailable": has_keyring,

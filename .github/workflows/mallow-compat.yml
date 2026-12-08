@@ -5,6 +5,10 @@ name: Mallow Compat foundation
 permissions:
   contents: read
 
+concurrency:
+  group: mallow-compat-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   compatibility-contract:
     runs-on: ubuntu-24.04
@@ -22,4 +26,5 @@ jobs:
           profile=$(mktemp -d)
           trap 'rm -rf -- "$profile"' EXIT
           XDG_DATA_HOME="$profile/data" python3 -B -m apps.compat catalog list
+          XDG_DATA_HOME="$profile/data" python3 -B -m apps.compat prefix list
           test ! -e "$profile/data"

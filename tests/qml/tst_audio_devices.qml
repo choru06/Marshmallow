@@ -42,15 +42,16 @@ Item {
         return nodeFixture.createObject(root, fields);
     }
     readonly property var speaker: node({id: 40, name: "alsa_output.pci-0000_00_1f.3.analog-stereo", description: "내장 오디오 아날로그 스테레오",
-        properties: {"media.class": "Audio/Sink", "device.api": "alsa", "device.bus": "pci"}})
+        properties: {"media.class": "Audio/Sink", "device.api": "alsa", "device.bus": "pci", "object.serial":"140",
+            "audio.position":"[ FL, FR ]", "audio.channels":"2"}})
     readonly property var hdmi: node({id: 41, name: "alsa_output.pci-0000_01_00.1.hdmi-stereo", description: "HDMI / DisplayPort 1 출력",
-        properties: {"media.class": "Audio/Sink", "device.api": "alsa"}, audio: hdmiAudio})
+        properties: {"media.class": "Audio/Sink", "device.api": "alsa", "object.serial":"141"}, audio: hdmiAudio})
     readonly property var buds: node({id: 42, name: "bluez_output.AA_BB_CC_DD_EE_FF.1", description: "무선 이어폰", audio: budsAudio})
     readonly property var nullSink: node({id: 43, name: "easyeffects_sink", description: "Easy Effects Sink",
         properties: {"media.class": "Audio/Sink", "factory.name": "support.null-audio-sink"}})
     readonly property var monitor: node({id: 44, name: "alsa_output.pci-0000_00_1f.3.analog-stereo.monitor", isSink: false})
     readonly property var mic: node({id: 50, name: "alsa_input.usb-Mic-00.mono-fallback", description: "USB 마이크", isSink: false,
-        properties: {"media.class": "Audio/Source", "device.api": "alsa", "device.bus": "usb"}, audio: micAudio})
+        properties: {"media.class": "Audio/Source", "device.api": "alsa", "device.bus": "usb", "object.serial":"150"}, audio: micAudio})
     readonly property var headset: node({id: 51, name: "alsa_input.pci.headset-mono", description: "헤드셋 마이크", isSink: false,
         properties: {"media.class": "Audio/Source", "device.api": "alsa", "device.form-factor": "headset"}, audio: headsetAudio})
     readonly property var virtualSource: node({id: 52, name: "rnnoise_source", description: "Noise Canceling source", isSink: false,
@@ -85,6 +86,8 @@ Item {
             state.clear(false);
             state.outputMessage = "";
             state.inputMessage = "";
+            speakerAudio.muted = false;
+            speakerAudio.volume = 0.5;
             playerAudio.volume = 0.8;
             playerAudio.muted = false;
             micAudio.volume = 0.4;
@@ -136,6 +139,55 @@ Item {
             compare(state.inputRequest, null);
         }
 
+        function test_microphone_test_is_explicit_bounded_and_never_switches_target() {
+            live();
+            const panel = createTemporaryObject(panelComponent,root);
+            const card = findChild(panel,"microphoneTestCard");
+            const toggle = findChild(card,"microphoneTestToggle");
+            const worker = findChild(card,"microphoneTestWorker");
+            verify(!worker.running);
+            verify(!toggle.enabled,"muted microphone must not be enabled automatically");
+            micAudio.muted=false;
+            tryVerify(()=>toggle.enabled && toggle.height>=48);
+            verify(card.start());
+            compare(worker.command.slice(-2),["150",String(card.runId)]);
+            const firstRun=String(card.runId);
+            function report(record, run) {
+                worker.stdout.read(JSON.stringify(Object.assign({},record,{run:run || String(card.runId)})));
+            }
+            verify(!card.hasSample);
+            report({event:"level",peak:0});
+            verify(card.hasSample);
+            report({event:"level",peak:62});
+            compare(card.maximum,62);
+            report({event:"level",peak:200});
+            compare(card.peak,62);
+            report({event:"end",reason:"finished"});
+            worker.running=false;
+            worker.exited(0,0);
+            verify(card.message.includes("62%"));
+            verify(card.start());
+            report({event:"level",peak:99},firstRun);
+            verify(!card.hasSample,"late prior-run samples are ignored");
+            Pipewire.defaultAudioSource=root.headset;
+            tryCompare(card,"accepting",false);
+            verify(worker.sentSignals.includes(15));
+            report({event:"level",peak:90});
+            verify(!card.hasSample);
+            worker.running=false;
+            worker.exited(0,0);
+            Pipewire.defaultAudioSource=root.mic;
+            verify(card.start());
+            panel.microphoneTestRequested=false;
+            tryCompare(card,"accepting",false);
+            compare(card.maximum,0);
+            compare(card.message,"");
+            worker.running=false;
+            worker.exited(0,0);
+            compare(Pipewire.preferredDefaultAudioSource,null);
+            compare(micAudio.volume,0.4);
+            verify(!micAudio.muted);
+        }
         function test_unanswered_choice_fails_honestly() {
             live();
             state.verifyTimeout = 60;
@@ -149,6 +201,60 @@ Item {
             tryVerify(() => state.inputRequest === null, 1000);
             verify(state.inputMessage.indexOf("마이크가 바뀌지") >= 0, state.inputMessage);
             verify(state.outputMessage.includes("무선 이어폰"), "input failure does not erase output failure");
+        }
+
+        function test_speaker_test_requires_observed_target_and_stops_on_change() {
+            live();
+            const panel=createTemporaryObject(panelComponent,root);
+            panel.width=260;
+            const card=findChild(panel,"speakerTestCard");
+            const left=findChild(card,"speakerTestLeft");
+            const worker=findChild(card,"speakerTestWorker");
+            verify(!worker.running);
+            tryVerify(()=>left.visible && left.enabled && left.height>=48);
+            const both=findChild(card,"speakerTestBoth");
+            both.forceActiveFocus(Qt.TabFocusReason);
+            keyPress(Qt.Key_Space);
+            verify(both.held);
+            Pipewire.defaultAudioSink=root.hdmi;
+            keyRelease(Qt.Key_Space);
+            verify(!worker.running,"a held button cannot follow a new output");
+            Pipewire.defaultAudioSink=root.speaker;
+            verify(card.start("left"));
+            compare(worker.command.slice(-2),["140","left"]);
+            verify(!card.start("right"));
+            speakerAudio.muted=true;
+            tryCompare(card,"cancelled",true);
+            verify(worker.sentSignals.includes(15));
+            worker.running=false;
+            worker.exited(0,0);
+            verify(!card.message.includes("재생 요청이 끝났습니다"));
+            speakerAudio.muted=false;
+            verify(card.start("right"));
+            Pipewire.defaultAudioSink=root.hdmi;
+            tryCompare(card,"cancelled",true);
+            worker.running=false;
+            worker.exited(0,0);
+            verify(!left.visible);
+            verify(!card.start("left"));
+            both.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Space);
+            verify(card.busy);
+            tryVerify(()=>findChild(card,"speakerTestStop").activeFocus);
+            compare(worker.command.slice(-2),["141","both"]);
+            worker.running=false;
+            worker.exited(0,0);
+            verify(card.message.includes("실제로 소리가 들렸는지"));
+            tryVerify(()=>both.activeFocus);
+            verify(card.start("both"));
+            panel.enabled=false;
+            tryCompare(card,"cancelled",true);
+            worker.running=false;
+            worker.exited(0,0);
+            compare(card.message,"");
+            compare(Pipewire.preferredDefaultAudioSink,null);
+            compare(speakerAudio.volume,0.5);
+            verify(!speakerAudio.muted);
         }
 
         function test_unplug_or_pipewire_loss_while_waiting() {

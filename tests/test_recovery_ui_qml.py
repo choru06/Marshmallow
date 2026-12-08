@@ -1,11 +1,13 @@
 """Offscreen production recovery window, real Qt inputs, no compositor actions."""
 import os
 import json
+import time
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 os.environ.setdefault('QT_QUICK_BACKEND', 'software')
 from pathlib import Path
 import sys
 import tempfile
+import time
 import unittest
 
 from PySide6.QtCore import QPoint, Qt
@@ -98,12 +100,54 @@ class RecoveryQmlTests(unittest.TestCase):
         self.assertEqual(spy.count(), 1)
         self.assertEqual(self.warnings, [])
 
-    def wait_snapshot(self):
-        for _ in range(150):
-            if not self.host.snapshotBusy:
+    def test_copy_report_requires_completed_diagnosis_and_explicit_action(self):
+        clipboard = QGuiApplication.clipboard()
+        previous = clipboard.text()
+        self.addCleanup(clipboard.setText, previous)
+        clipboard.setText('unchanged')
+        copy = self.item('copyRecoveryReport')
+        self.assertFalse(copy.property('enabled'))
+        self.assertFalse(self.host.copyReport(self.host.report))
+        self.host.diagnose()
+        self.assertFalse(copy.property('enabled'))
+        for _ in range(100):
+            if not self.host.busy:
                 break
             QTest.qWait(20)
-        self.assertFalse(self.host.snapshotBusy)
+        self.assertTrue(self.host.reportReady)
+        self.assertTrue(copy.property('enabled'))
+        self.assertGreaterEqual(copy.height(), 48)
+        self.assertEqual(clipboard.text(), 'unchanged')
+        self.assertFalse(self.host.copyReport('stale report'))
+        self.assertEqual(clipboard.text(), 'unchanged')
+        copy.forceActiveFocus()
+        QTest.keyClick(self.window, Qt.Key.Key_Space)
+        QTest.qWait(20)
+        self.assertEqual(clipboard.text(), self.host.report)
+        self.assertTrue(self.host.reportCopied)
+        self.assertIn('복사됨', copy.property('text'))
+        self.host.doctor.write_text("print('invalid report')")
+        self.host.diagnose()
+        self.assertFalse(self.host.reportReady)
+        self.assertFalse(self.host.reportCopied)
+        for _ in range(100):
+            if not self.host.busy:
+                break
+            QTest.qWait(20)
+        self.assertFalse(self.host.reportReady)
+        self.assertFalse(copy.property('enabled'))
+        self.assertFalse(self.host.copyReport(self.host.report))
+        self.assertIn('필수 확인 1', clipboard.text())
+        self.assertEqual(self.warnings, [])
+
+    def wait_snapshot(self):
+        # Pump Qt completion timers while explicitly yielding the GIL to the
+        # Python snapshot worker. Use a wall-clock deadline on loaded runners.
+        deadline = time.monotonic() + 10
+        while self.host.snapshotBusy and time.monotonic() < deadline:
+            self.app.processEvents()
+            time.sleep(0.01)
+        self.assertFalse(self.host.snapshotBusy, 'snapshot worker did not complete before deadline')
 
     def test_snapshot_preview_and_restore(self):
         self.item('openSnapshots').forceActiveFocus()

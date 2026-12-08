@@ -11,6 +11,7 @@ Item {
     EverydayTheme { id: sampleTheme }
     EverydayState { id: sampleState; theme: sampleTheme }
     Component { id: toolsComponent; Shell.ToolsPanel { stateModel: sampleState; width: 400; height: 620 } }
+    Component { id: zonesComponent; Shell.SnapZoneEditor { theme: sampleTheme; width: 400; height: 620; ready: true } }
     Component { id: surfaceComponent; Shell.Surface { stateModel: sampleState; width: 800; height: 800 } }
     TestCase {
         id: suite
@@ -85,6 +86,52 @@ Item {
                 keyClick(mode.currentIndex < index ? Qt.Key_Down : Qt.Key_Up);
             compare(mode.currentIndex, index);
         }
+        function test_snap_zone_preset_replaces_draft_not_active_revision() {
+            create(zonesComponent);
+            widget.slots=["creative","development","everyday"].map(id=>({id:id,revision:"missing",count:0}));
+            widget.revision="active-revision";
+            widget.savedRows="[]";
+            widget.usePreset();
+            compare(widget.rows.length,3);
+            compare(widget.rows[0].bounds[2],7000);
+            compare(widget.revision,"active-revision");
+            compare(widget.savedRows,"[]");
+            verify(widget.dirty);
+            widget.profileSlot=1;
+            widget.usePreset();
+            compare(widget.rows[0].name,"editor");
+            compare(widget.rows[0].bounds[2],6000);
+            widget.profileSlot=2;
+            widget.usePreset();
+            compare(widget.rows.length,2);
+        }
+        function test_snap_zone_editor_preview_and_numeric_edit() {
+            create(zonesComponent);
+            click(child("zoneAdd"));
+            compare(widget.rows.length,1);
+            compare(widget.rows[0].name,"zone1");
+            verify(widget.dirty);
+            child("zoneName").text="main";
+            child("zoneCoordinate2").text="70.25";
+            click(child("zoneApply"));
+            compare(widget.rows[0].name,"main");
+            compare(widget.rows[0].bounds[2],7025);
+            child("zoneCoordinate2").text="0";
+            verify(!widget.applyFields());
+            compare(widget.rows[0].bounds[2],7025);
+            widget.beginDraw();
+            verify(!widget.drawing);
+            compare(widget.selected,0);
+            child("zoneCoordinate2").text="72.5";
+            widget.beginDraw();
+            verify(widget.drawing);
+            compare(widget.rows[0].bounds[2],7250);
+            widget.addBounds([7250,0,10000,10000]);
+            compare(widget.rows.length,2);
+            compare(widget.rows[1].bounds[0],7250);
+            widget.select(0);
+            compare(child("zoneCoordinate2").text,"72.5");
+        }
         function test_shared_tool_geometry_tracks_theme_radius_and_touch_minimum() {
             create(toolsComponent);
             const field = child("unitAmount");
@@ -155,7 +202,9 @@ Item {
             compare(findChild(widget, "unitComparison_mm"), null);
             toggle.forceActiveFocus(Qt.TabFocusReason);
             keyClick(Qt.Key_Return);
-            verify(toggle.Accessible.expanded);
+            const hasExpandedState = typeof toggle.Accessible.expanded === "boolean";
+            verify(hasExpandedState ? toggle.Accessible.expandable : toggle.Accessible.checkable);
+            verify(hasExpandedState ? toggle.Accessible.expanded : toggle.Accessible.checked);
             compare(child("unitComparisonValue_in").text, "1 in");
             compare(child("unitComparisonValue_cm").text, "2.54 cm");
             compare(child("unitResult").value, "2.54 cm");
@@ -192,7 +241,7 @@ Item {
             compare(Quickshell.clipboardText, "0.5");
             toggle.forceActiveFocus(Qt.TabFocusReason);
             keyClick(Qt.Key_Return);
-            verify(!toggle.Accessible.expanded);
+            verify(!(hasExpandedState ? toggle.Accessible.expanded : toggle.Accessible.checked));
             tryVerify(() => findChild(widget, "unitComparisonCopy_turn") === null);
             verify(toggle.activeFocus);
         }
@@ -246,6 +295,23 @@ Item {
             click(child("swapUnits"));
             compare(child("unitAmount").text, "1.5");
             compare(result.value, "0.025 시간");
+        }
+        function test_data_rate_conversion_and_reverse_are_keyboard_accessible() {
+            create(toolsComponent);
+            const category = child("unitCategory");
+            category.forceActiveFocus(Qt.TabFocusReason);
+            for (let i = 0; i < 9; ++i) keyClick(Qt.Key_Down);
+            tryCompare(category, "currentValue", "data-rate");
+            tryCompare(child("unitFrom"), "currentValue", "Mbps");
+            tryCompare(child("unitTo"), "currentValue", "MB/s");
+            typeInto("unitAmount", "100");
+            const result = child("unitResult");
+            compare(result.value, "12.5 MB/s");
+            click(findChild(result, "copyResult"));
+            compare(Quickshell.clipboardText, "12.5");
+            click(child("unitReverseResult"));
+            compare(child("unitAmount").text, "12.5");
+            compare(result.value, "100 Mbps");
         }
         function test_copy_feedback_empty_input_and_discount_labels() {
             create(toolsComponent);
@@ -481,14 +547,17 @@ Item {
             keyClick(Qt.Key_Down); keyClick(Qt.Key_Down); keyClick(Qt.Key_Down);
             tryCompare(mode, "currentValue", "scale");
             compare(result.value, "960 × 540 px");
+            verify(result.detail.includes("전체 픽셀: 518,400 px · 원본 25%"));
             typeInto("ratioScale", "125");
             compare(result.value, "2400 × 1350 px");
+            verify(result.detail.includes("3,240,000 px · 원본 156.25%"));
             click(findChild(result, "copyResult"));
             compare(Quickshell.clipboardText, "2400 × 1350");
             typeInto("ratioWidth", "3"); typeInto("ratioHeight", "5");
             typeInto("ratioScale", "50");
             compare(result.value, "2 × 3 px");
             verify(result.detail.includes("1.5 × 2.5"));
+            verify(result.detail.includes("6 px · 원본 40%"));
             verify(result.detail.includes("반올림"));
             typeInto("ratioScale", "0");
             verify(!result.valid);
@@ -1007,6 +1076,35 @@ Item {
             keyClick(Qt.Key_Tab);
             compare(child("splitTotal").text, "1,234,567");
         }
+        function test_split_exact_allocation_and_copy() {
+            create(toolsComponent, {width:300,height:600});
+            click(child("toolTab_split"));
+            typeInto("splitTotal","10000");
+            typeInto("splitPeople","3");
+            const unit = child("splitUnit");
+            compare(resultText("splitResult").text,"1인당 3,334원");
+            unit.forceActiveFocus(Qt.TabFocusReason);
+            // Use the same closed ComboBox navigation as the world clock tests.
+            for (let i = 0; i < 3; i++) keyClick(Qt.Key_Down);
+            tryCompare(unit,"currentIndex",3);
+            compare(resultText("splitResult").text,"3,334원 / 3,333원");
+            const result=child("splitResult");
+            compare(result.detail,"1명 × 3,334원 + 2명 × 3,333원 = 10,000원 · 남는 돈 없음");
+            click(findChild(result,"copyResult"));
+            compare(Quickshell.clipboardText,result.detail);
+            typeInto("splitTotal","1");
+            compare(result.value,"1원 / 0원");
+            compare(result.detail,"1명 × 1원 + 2명 × 0원 = 1원 · 남는 돈 없음");
+            typeInto("splitTotal","12");
+            compare(result.value,"1인당 4원");
+            typeInto("splitPeople","0");
+            verify(!result.valid);
+            verify(!findChild(result,"copyResult").visible);
+            typeInto("splitPeople","3");
+            unit.currentIndex=0;
+            compare(result.value,"1인당 4원");
+            compare(result.copyValue,"4원");
+        }
         function test_split_input_errors_are_alerts() {
             create(toolsComponent);
             click(child("toolTab_split"));
@@ -1101,8 +1199,9 @@ Item {
                 compare(child("worldTime_sydney").text, "16:30");
                 verify(child("worldRow_sydney").Accessible.name.indexOf("2시간 빠름") >= 0);
                 click(child("worldCopy"));
-                verify(Quickshell.clipboardText.indexOf("서울 12월 6일 (일) 14:30 (기준)") === 0);
-                verify(Quickshell.clipboardText.indexOf("뉴욕 12월 6일 (일) 00:30 · 14시간 느림") > 0);
+                verify(Quickshell.clipboardText.indexOf("서울 2026년 12월 6일 (일) 14:30 (기준) · UTC+9") === 0);
+                verify(Quickshell.clipboardText.indexOf("뉴욕 2026년 12월 6일 (일) 00:30 · 14시간 느림 · UTC-5") > 0);
+                verify(child("worldRow_newyork").Accessible.name.includes("UTC-5"));
 
                 typeInto("worldTime", "25:00");
                 verify(child("worldTimeError").visible);
@@ -1115,6 +1214,25 @@ Item {
                 verify(!child("worldTimeError").visible);
                 compare(child("worldTime_seoul").text, "09:31");
                 verify(child("worldRuleNotice").visible);
+            });
+        }
+        function test_world_clock_common_time_phrases() {
+            withClock(Date.UTC(2026,11,6,0,30), () => {
+                create(toolsComponent, {width:600,height:820});
+                click(child("toolTab_world"));
+                const field = child("worldTime");
+                field.text = "오후 ２시 반";
+                compare(child("worldHeading").text, "서울 오늘 14:30 기준");
+                compare(child("worldTime_newyork").text, "00:30");
+                click(child("worldCopy"));
+                verify(Quickshell.clipboardText.includes("뉴욕 2026년 12월 6일 (일) 00:30"));
+                field.text = "자정";
+                compare(child("worldTime_seoul").text, "00:00");
+                field.text = "정오";
+                compare(child("worldTime_seoul").text, "12:00");
+                field.text = "오후 13시 반";
+                verify(child("worldTimeError").visible);
+                verify(!child("worldCopy").enabled);
             });
         }
         function test_world_clock_repeated_hour_choice_and_copy() {
@@ -1147,6 +1265,22 @@ Item {
                 tryVerify(() => choice.visible);
                 compare(choice.currentIndex, 0, "new input defaults to first occurrence");
                 compare(child("worldTime_seoul").text, "14:30");
+            });
+        }
+        function test_world_clock_destination_repeat_copy_is_unambiguous() {
+            withClock(Date.UTC(2026,10,1,5,30), () => {
+                create(toolsComponent, {width:600,height:820});
+                click(child("toolTab_world"));
+                compare(child("worldTime_newyork").text, "01:30");
+                verify(!child("worldOccurrence").visible);
+                verify(child("worldRow_newyork").Accessible.name.includes("UTC-4"));
+                click(child("worldCopy"));
+                verify(Quickshell.clipboardText.includes("뉴욕 2026년 11월 1일 (일) 01:30 · 13시간 느림 · UTC-4"));
+                sampleState.clock.date = new Date(Date.UTC(2026,10,1,6,30));
+                compare(child("worldTime_newyork").text, "01:30");
+                verify(child("worldRow_newyork").Accessible.name.includes("UTC-5"));
+                click(child("worldCopy"));
+                verify(Quickshell.clipboardText.includes("뉴욕 2026년 11월 1일 (일) 01:30 · 14시간 느림 · UTC-5"));
             });
         }
         function test_world_clock_explicit_date_and_year_crossing() {

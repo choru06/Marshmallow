@@ -1,0 +1,1088 @@
+"""Qt host for tabbed navigation, previews and serialized file operations."""
+import errno
+from threading import Event
+from uuid import uuid4
+from weakref import ref
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+from PySide6.QtCore import Property, Signal, Slot, QTimer, QUrl, QFileSystemWatcher, Qt
+from PySide6.QtGui import QGuiApplication, QDesktopServices
+
+from .host import AppHost
+from .files import scan_directory, SORT_ORDERS
+from .files_open import validate_open, verify_open_dispatch
+from .files_image_preview import load_preview, load_thumbnail
+from .files_preview import preview_for_display
+from .files_preview_cache import PreviewCache
+from .files_thumbnail_window import ThumbnailWindow, MAX_VISIBLE
+from .files_places import PlacesStore, places_path
+from .files_tabs import BrowserTabs, MAX_TABS, RefreshQueue, retains_selection, watch_needs_reset
+from .files_mutations import create_folder, rename_entry, validate_name
+from .files_copy import copy_file, CopyCancelled
+from .files_move import move_file
+from .files_progress import CopyProgress
+from .files_batch_copy import BatchItem, copy_batch
+from .files_folder_copy import copy_folder
+from .files_copy_selection import CopySelection, make_plan
+from .files_operation_tabs import invalidate_operation_snapshots
+
+
+class FilesHost(AppHost):
+    snapshotChanged = Signal()
+    pathChanged = Signal()
+    busyChanged = Signal()
+    previewChanged = Signal()
+    placesChanged = Signal()
+    tabsChanged = Signal()
+    activeTabChanged = Signal()
+    viewChanged = Signal()
+    openMessageChanged = Signal()
+    thumbnailsChanged = Signal()
+    _thumbnail_ready = Signal()
+    mutationChanged = Signal()
+    copyChanged = Signal()
+    copySelectionChanged = Signal()
+    autoRefreshApplying = Signal()
+    autoRefreshApplied = Signal()
+    manualRefreshApplied = Signal(str)
+
+    def __init__(self, *args, files_home=None, favorites_path=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._home = str(Path.home() if files_home is None else files_home)
+        self._tabs = BrowserTabs()
+        self._rows = []
+        self._order = 'name'
+        self._closed = False
+        self._future = None
+        self._action = ''
+        self._mutation_serial = 0
+        self._mutation_message = ''
+        self._copy_source = None
+        self._copy_selection = None
+        self.snapshotChanged.connect(self._reset_copy_selection)
+        self._cut_mode = False
+        self._move_approval = None
+        self._copy_progress = None
+        self._last_progress = 0
+        self.snapshotChanged.connect(self._clear_move_approval)
+        self._copy_cancel = Event()
+        self._copy_message = ''
+        self._open_target = None
+        self._open_message = ''
+        self._open_url = QDesktopServices.openUrl
+        self._preview = {}
+        self._preview_future = None
+        self._preview_request = None
+        self._preview_cache = PreviewCache()
+        self._thumbnail_cache = PreviewCache(max_entries=96, max_bytes=8 * 1024 * 1024)
+        self._thumbnail_window = ThumbnailWindow()
+        self._thumbnail_future = None
+        self._thumbnail_job = None
+        self._thumbnail_epoch = 0
+        self._thumbnail_paused = True
+        self._preserve_refresh_thumbnails = False
+        self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='mallow-files')
+        # A cancelled preview may still be reading or decoding. Never queue
+        # folder navigation behind it; each lane admits only one in-flight job.
+        self._preview_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='mallow-preview')
+        self._thumbnail_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='mallow-thumbnail')
+        self._poll = QTimer(self)
+        self._poll.setInterval(30)
+        self._poll.timeout.connect(self._finish)
+        self._preview_poll = QTimer(self)
+        self._preview_poll.setInterval(30)
+        self._preview_poll.timeout.connect(self._finish_preview)
+        # Always queue delivery, including an already completed Future.
+        # Only the host thread may change viewport state or start another job.
+        self._thumbnail_ready.connect(self._finish_thumbnail, Qt.ConnectionType.QueuedConnection)
+        self.snapshotChanged.connect(self._thumbnail_snapshot_changed)
+        self.viewChanged.connect(self.suspendThumbnails)
+        self.busyChanged.connect(self._thumbnail_busy_changed)
+        # Watch only the active folder. No recursive watches or periodic scans.
+        self._refresh = RefreshQueue()
+        self._auto_future = None
+        self._auto_token = None
+        self._refresh_candidate = None
+        self._manual_refresh_path = ''
+        self._watcher = QFileSystemWatcher(self)
+        self._watcher.directoryChanged.connect(self._directory_changed)
+        self._refresh_delay = QTimer(self)
+        self._refresh_delay.setSingleShot(True)
+        self._refresh_delay.setInterval(350)
+        self._refresh_delay.timeout.connect(self._start_auto_refresh)
+        self._auto_poll = QTimer(self)
+        self._auto_poll.setInterval(30)
+        self._auto_poll.timeout.connect(self._finish_auto_refresh)
+        self.busyChanged.connect(self._schedule_refresh)
+        self.previewChanged.connect(self._schedule_refresh)
+        self._places = PlacesStore(places_path() if favorites_path is None else favorites_path)
+        self._favorites = []
+        self._places_error = ''
+        self.reloadPlaces()
+
+    @property
+    def _tab(self):
+        return self._tabs.active
+
+    @Property('QVariantList', notify=tabsChanged)
+    def tabs(self):
+        return self._tabs.labels()
+
+    @Property(int, notify=tabsChanged)
+    def activeTab(self):
+        return self._tabs.index
+
+    @Property(int, constant=True)
+    def tabLimit(self):
+        return MAX_TABS
+
+    @Property(str, notify=snapshotChanged)
+    def searchQuery(self):
+        return self._tab.query
+
+    @Property(bool, notify=snapshotChanged)
+    def showHidden(self):
+        return self._tab.hidden
+
+    @Property(bool, notify=viewChanged)
+    def gridMode(self):
+        return self._tab.grid
+
+    @Slot(bool)
+    def setGridMode(self, grid):
+        if not self._closed and grid != self._tab.grid:
+            self._tab.grid = grid
+            self.viewChanged.emit()
+
+    def _can_change_tabs(self):
+        return not (self._closed or self.busy or self.previewBusy or self._preview_request)
+
+    def _activate_tab(self):
+        self._mutation_serial += 1
+        self._set_mutation_message('')
+        # Re-filter the cached snapshot; there is no new directory scan.
+        self._rows = self._tab.visible_rows(self._order)
+        self.snapshotChanged.emit()
+        self.pathChanged.emit()
+        self.placesChanged.emit()
+        self.viewChanged.emit()
+        self.tabsChanged.emit()
+        self.activeTabChanged.emit()
+        self._watch_current()
+
+    @Slot(result=bool)
+    def newTab(self):
+        if not self._can_change_tabs() or not self._tabs.new():
+            return False
+        self._activate_tab()
+        return True
+
+    @Slot(int, result=bool)
+    def selectTab(self, index):
+        if not self._can_change_tabs() or not self._tabs.select(index):
+            return False
+        self._activate_tab()
+        return True
+
+    @Slot(result=bool)
+    def closeTab(self):
+        if not self._can_change_tabs() or not self._tabs.close_current():
+            return False
+        self._activate_tab()
+        return True
+
+    @Property('QVariantList', notify=placesChanged)
+    def favorites(self):
+        return [{'path': path, 'name': Path(path).name or '/'} for path in self._favorites]
+
+    @Property(str, notify=placesChanged)
+    def placesError(self):
+        return self._places_error
+
+    @Property(bool, notify=placesChanged)
+    def currentFavorite(self):
+        return self.currentPath in self._favorites
+
+    @Slot()
+    def reloadPlaces(self):
+        try:
+            self._favorites = self._places.list()
+        except (OSError, ValueError, RuntimeError):
+            self._places_error = '즐겨찾기를 읽지 못했습니다. 기존 설정은 변경하지 않습니다.'
+        else:
+            self._places_error = ''
+        self.placesChanged.emit()
+
+    def _set_favorite(self, path, present):
+        if self._closed or self.busy:
+            return
+        try:
+            self._favorites = self._places.set(path, present)
+        except (OSError, ValueError, RuntimeError):
+            self._places_error = '즐겨찾기를 저장하지 못했습니다. 최대 32개와 저장소 권한을 확인하세요.'
+        else:
+            self._places_error = ''
+        self.placesChanged.emit()
+
+    @Slot()
+    def toggleCurrentFavorite(self):
+        if self.currentPath:
+            self._set_favorite(self.currentPath, not self.currentFavorite)
+
+    @Slot(str)
+    def removeFavorite(self, path):
+        if path in self._favorites:
+            self._set_favorite(path, False)
+
+    @Slot(str)
+    def openFavorite(self, path):
+        if path in self._favorites:
+            self._start(path)
+
+    @Property(str, constant=True)
+    def homePath(self):
+        return self._home
+
+    @Property(str, notify=pathChanged)
+    def currentPath(self):
+        return self._tab.snapshot['path']
+
+    @Property('QVariantList', notify=snapshotChanged)
+    def rows(self):
+        return self._rows
+
+    @Slot(str, result=int)
+    def visibleRowIndex(self, path):
+        """Find an exact path in the current filtered and sorted view."""
+        if path:
+            for index, row in enumerate(self._rows):
+                if row['path'] == path:
+                    return index
+        return -1
+
+    @Property(str, notify=snapshotChanged)
+    def order(self):
+        return self._order
+
+    @Property(str, notify=snapshotChanged)
+    def error(self):
+        return self._tab.error
+
+    @Property(bool, notify=snapshotChanged)
+    def limited(self):
+        return self._tab.snapshot['limited']
+
+    @Property(int, notify=snapshotChanged)
+    def skipped(self):
+        return self._tab.snapshot['skipped']
+
+    @Property(bool, notify=snapshotChanged)
+    def canBack(self):
+        return bool(self._tab.back)
+
+    @Property(bool, notify=snapshotChanged)
+    def canForward(self):
+        return bool(self._tab.forward)
+
+    @Property(bool, notify=snapshotChanged)
+    def canUp(self):
+        return bool(self.currentPath and self.currentPath != self._tab.snapshot['parent'])
+
+    @Property(bool, notify=busyChanged)
+    def busy(self):
+        return self._future is not None
+
+    def _watch_current(self):
+        self._refresh_delay.stop()
+        watched = self._watcher.directories()
+        if watched:
+            self._watcher.removePaths(watched)
+        path = self.currentPath
+        watched_ok = bool(path and not self._closed and self._watcher.addPath(path))
+        self._refresh.reset(path if watched_ok else '', catch_up=watched_ok)
+        self._schedule_refresh()
+
+    def _directory_changed(self, path):
+        if not self._closed and self._refresh.request(path):
+            self._schedule_refresh()
+
+    def _invalidate_auto_refresh(self):
+        self._refresh_delay.stop()
+        self._refresh.invalidate(requeue=self._auto_future is not None)
+
+    @Slot(bool)
+    def setAutoRefreshBlocked(self, blocked):
+        self._refresh.set_blocked(blocked, in_flight=self._auto_future is not None)
+        if blocked:
+            self._refresh_delay.stop()
+        else:
+            self._schedule_refresh()
+
+    def _can_auto_refresh(self):
+        return not (self._closed or self.busy or self.previewBusy or self._preview_request
+                    or self._refresh.blocked)
+
+    def _schedule_refresh(self):
+        if (self._can_auto_refresh() and self._refresh.pending and self._auto_future is None
+                and not self._refresh_delay.isActive()):
+            self._refresh_delay.start()
+
+    def _start_auto_refresh(self):
+        if not self._can_auto_refresh() or self._auto_future is not None:
+            return
+        token = self._refresh.take()
+        if token is None:
+            return
+        self._auto_token = token
+        # Reuse the serialized file worker; at most one background scan.
+        self._auto_future = self._pool.submit(scan_directory, token[1])
+        self._auto_poll.start()
+
+    @Slot(str, result=bool)
+    def retainsRefreshSelection(self, path):
+        return self._refresh_candidate is not None and retains_selection(
+            self._tab.snapshot, self._refresh_candidate, path)
+
+    def _publish_auto_refresh(self, result, error=''):
+        # Capture selection before changing the model. Never retain the old
+        # approval mapping even when the displayed row list can be reused.
+        self._refresh_candidate = result
+        try:
+            self.autoRefreshApplying.emit()
+        finally:
+            self._refresh_candidate = None
+        changed = result is not self._tab.snapshot
+        if changed:
+            self._tab.commit(result, 'refresh')
+            self._mutation_serial += 1
+            self._rows = self._tab.visible_rows(self._order)
+        if error:
+            # Keep the read-only listing for recovery, but do not offer writes
+            # against a directory whose current identity could not be read.
+            invalidate_operation_snapshots((self._tab,))
+            self._mutation_serial += 1
+        self._tab.error = error
+        self._preserve_refresh_thumbnails = changed and not error
+        try:
+            self.snapshotChanged.emit()
+        finally:
+            self._preserve_refresh_thumbnails = False
+        self.autoRefreshApplied.emit()
+
+    def _finish_auto_refresh(self):
+        if self._auto_future is None or not self._auto_future.done():
+            return
+        future, self._auto_future = self._auto_future, None
+        token, self._auto_token = self._auto_token, None
+        self._auto_poll.stop()
+        if not self._closed and self._refresh.current(token):
+            if not self._can_auto_refresh():
+                self._refresh.request(token[1])
+            else:
+                message = '폴더 변경을 확인하지 못했습니다. 새로고침하거나 다른 폴더를 여세요.'
+                try:
+                    result = future.result()
+                    if result['path'] != token[1] or self.currentPath != token[1]:
+                        raise ValueError('watched path changed')
+                except (OSError, ValueError, RuntimeError):
+                    if self._tab.error != message:
+                        self._publish_auto_refresh(self._tab.snapshot, message)
+                else:
+                    rebind = watch_needs_reset(self._tab.snapshot, result, self._watcher.directories())
+                    if result != self._tab.snapshot:
+                        self._publish_auto_refresh(result)
+                    elif self._tab.error == message:
+                        self._publish_auto_refresh(self._tab.snapshot)
+                    if rebind:
+                        self._watch_current()
+        self._schedule_refresh()
+
+    def _start(self, path, action='open'):
+        if self._closed or self.busy:
+            return
+        self.cancelPreview()
+        self._invalidate_auto_refresh()
+        self._set_open_message('')
+        if action != 'mutation-refresh':
+            self._set_mutation_message('')
+        self._mutation_serial += 1
+        self._action = action
+        self._future = self._pool.submit(scan_directory, path)
+        self._tab.error = ''
+        self.snapshotChanged.emit()
+        self.busyChanged.emit()
+        self._poll.start()
+
+    def _finish(self):
+        if self._future is None:
+            return
+        if not self._future.done():
+            if self._action in ('copy-file', 'copy-batch', 'copy-folder') and self._copy_progress is not None:
+                percent = self._copy_progress.percent
+                if percent != self._last_progress:
+                    self._last_progress = percent
+                    self.copyChanged.emit()
+            return
+        future, self._future = self._future, None
+        self._poll.stop()
+        if self._action == 'copy-batch':
+            self._finish_batch_copy(future)
+            return
+        if self._action in ('copy-file', 'move-file', 'copy-folder'):
+            self._finish_copy(future)
+            return
+        if self._action in ('mkdir', 'rename'):
+            self._finish_mutation(future)
+            return
+        if self._action == 'open-file':
+            self._finish_open(future)
+            self.busyChanged.emit()
+            return
+        selected_path, self._manual_refresh_path = self._manual_refresh_path, ''
+        retained_path = ''
+        try:
+            result = future.result()
+        except (OSError, ValueError, RuntimeError):
+            if self._action in ('refresh', 'mutation-refresh'):
+                invalidate_operation_snapshots((self._tab,))
+                self._mutation_serial += 1
+            self._tab.error = '폴더를 열 수 없습니다. 경로와 접근 권한을 확인하세요.'
+        else:
+            if selected_path and retains_selection(self._tab.snapshot, result, selected_path):
+                retained_path = selected_path
+            rebind = watch_needs_reset(self._tab.snapshot, result, self._watcher.directories())
+            changed = self._tab.commit(result, 'refresh' if self._action == 'mutation-refresh' else self._action)
+            self._mutation_serial += 1
+            self._rows = self._tab.visible_rows(self._order)
+            if changed:
+                self.pathChanged.emit()
+                self.placesChanged.emit()
+                self.tabsChanged.emit()
+            if rebind:
+                self._watch_current()
+        self.snapshotChanged.emit()
+        if retained_path:
+            self.manualRefreshApplied.emit(retained_path)
+        self.busyChanged.emit()
+
+    @Slot(str)
+    def openDirectory(self, path):
+        self._start(path)
+
+    @Slot()
+    def goHome(self):
+        self._start(self._home)
+
+    @Slot()
+    def goUp(self):
+        if self.canUp:
+            self._start(self._tab.snapshot['parent'])
+
+    @Slot()
+    def goBack(self):
+        if self.canBack:
+            self._start(self._tab.back[-1], 'back')
+
+    @Slot()
+    def goForward(self):
+        if self.canForward:
+            self._start(self._tab.forward[-1], 'forward')
+
+    @Slot()
+    @Slot(str)
+    def refreshFiles(self, selected_path=''):
+        if self._closed or self.busy:
+            return
+        self._manual_refresh_path = selected_path if self.visibleRowIndex(selected_path) >= 0 else ''
+        self._start(self.currentPath or self._home, 'refresh')
+
+    @Slot(str, bool)
+    def filterFiles(self, query, hidden):
+        query = query[:256]
+        if (query, hidden) != (self._tab.query, self._tab.hidden):
+            self._tab.query, self._tab.hidden = query, hidden
+            self._mutation_serial += 1
+            self._open_target = None
+            self._set_open_message('')
+            self._rows = self._tab.visible_rows(self._order)
+            if self._manual_refresh_path and self.visibleRowIndex(self._manual_refresh_path) < 0:
+                self._manual_refresh_path = ''
+            self.snapshotChanged.emit()
+
+    @Property(str, notify=openMessageChanged)
+    def openMessage(self):
+        return self._open_message
+
+    def _set_open_message(self, message):
+        if self._open_message != message:
+            self._open_message = message
+            self.openMessageChanged.emit()
+
+    @Slot(str, result=bool)
+    def openEntry(self, path):
+        if self.copySelectionMode or self._closed or self.busy or self.previewBusy or self._preview:
+            return False
+        if not any(row['path'] == path and row.get('canOpen') is True for row in self._rows):
+            return False
+        expected = self._tab.snapshot.get('identities', {}).get(path)
+        if expected is None:
+            return False
+        self._invalidate_auto_refresh()
+        self._open_target = (path, expected)
+        self._action = 'open-file'
+        self._future = self._pool.submit(validate_open, path, expected)
+        self._set_open_message('파일을 확인하는 중…')
+        self.busyChanged.emit()
+        self._poll.start()
+        return True
+
+    def _finish_open(self, future):
+        request, self._open_target = self._open_target, None
+        if self._closed or request is None:
+            return
+        target, expected = request
+        if not any(row['path'] == target and row.get('canOpen') is True for row in self._rows):
+            return
+        try:
+            # The worker may have completed before this Qt poll. Do not
+            # dispatch a different inode at the approved pathname.
+            verify_open_dispatch(target, expected, future.result())
+        except (OSError, ValueError, RuntimeError):
+            self._set_open_message('파일 상태나 형식이 맞지 않습니다. 새로고침 후 다시 확인하세요.')
+            return
+        # Only a local URL, never an executable command or a shell argument.
+        # openUrl confirms dispatch, not the external application's success.
+        try:
+            accepted = self._open_url(QUrl.fromLocalFile(target))
+        except RuntimeError:
+            accepted = False
+        self._set_open_message('기본 앱에 열기 요청을 전달했습니다.' if accepted else
+                               '기본 앱으로 열지 못했습니다. 파일 연결을 확인하세요.')
+
+    @Slot(str, result=bool)
+    def sortFiles(self, order):
+        if self._closed or self.busy or order not in SORT_ORDERS or order == self._order:
+            return False
+        self._order = order
+        self._mutation_serial += 1
+        self._rows = self._tab.visible_rows(order)
+        self.snapshotChanged.emit()
+        return True
+
+    @Property(str, notify=snapshotChanged)
+    def mutationToken(self):
+        return str(self._mutation_serial) if self._tab.snapshot.get('directoryIdentity') else ''
+
+    @Property(str, notify=mutationChanged)
+    def mutationMessage(self):
+        return self._mutation_message
+
+    def _set_mutation_message(self, message):
+        if self._mutation_message != message:
+            self._mutation_message = message
+            self.mutationChanged.emit()
+
+    @Slot(str, str, str, result=bool)
+    def mutateEntry(self, token, target, name):
+        if (self.copySelectionMode or self._closed or self.busy or self.previewBusy or self._preview
+                or not token or token != self.mutationToken):
+            self._set_mutation_message('목록이 바뀌었습니다. 다시 선택하세요.')
+            return False
+        try:
+            validate_name(name)
+            if target:
+                row = next((row for row in self._rows
+                            if row['path'] == target and row['kind'] in ('file', 'directory')), None)
+                expected = self._tab.snapshot.get('mutationIdentities', {}).get(target)
+                if row is None or expected is None or validate_name(row['name']) == name:
+                    raise ValueError('invalid source')
+        except ValueError:
+            self._set_mutation_message('이름을 확인하세요. 기존 이름, 경로 구분 문자 및 잘못된 이름은 사용할 수 없습니다.')
+            return False
+        self._invalidate_auto_refresh()
+        # Consume approval before the worker runs, even on a failed operation.
+        self._mutation_serial += 1
+        directory = self.currentPath
+        directory_id = self._tab.snapshot['directoryIdentity']
+        if target:
+            self._action = 'rename'
+            self._future = self._pool.submit(rename_entry, directory, directory_id, row['name'], expected, name)
+        else:
+            self._action = 'mkdir'
+            self._future = self._pool.submit(create_folder, directory, directory_id, name)
+        self._set_mutation_message('파일 작업 중…')
+        self.snapshotChanged.emit()
+        self.busyChanged.emit()
+        self._poll.start()
+        return True
+
+    def _finish_mutation(self, future):
+        try:
+            future.result()
+        except FileExistsError:
+            self._set_mutation_message('같은 이름의 항목이 이미 있습니다. 덮어쓰지 않았습니다.')
+        except (OSError, ValueError, RuntimeError) as error:
+            if isinstance(error, OSError) and error.errno in (errno.ENOSYS, errno.EOPNOTSUPP, errno.EINVAL):
+                self._set_mutation_message('이 저장소에서는 안전한 작업을 지원하지 않습니다.')
+            else:
+                self._set_mutation_message('작업하지 못했습니다. 권한과 파일 상태를 확인하고 새로고침하세요.')
+        else:
+            self._set_mutation_message('폴더를 만들었습니다.' if self._action == 'mkdir' else '이름을 변경했습니다.')
+        self._refresh_after_operation('mutation-refresh')
+
+    def _refresh_after_operation(self, action='refresh'):
+        # Failed operations can expose a collision or leave staging entries.
+        # Always retire write approvals and reconcile once, even without a watch.
+        invalidate_operation_snapshots(self._tabs.tabs)
+        self._mutation_serial += 1
+        self._start(self.currentPath, action)
+
+    @Property(str, notify=copyChanged)
+    def copiedName(self):
+        if self._copy_source is None:
+            return ''
+        if self._copy_source.kind == 'batch':
+            return '%s개 파일' % len(self._copy_source.items)
+        return Path(self._copy_source.items[0].path).name
+
+    @Property(str, notify=copyChanged)
+    def copySourcePath(self):
+        return self._copy_source.items[0].path if self._copy_source else ''
+
+    @Property(bool, notify=copyChanged)
+    def cutMode(self):
+        return self._cut_mode
+
+    @Property(int, notify=copyChanged)
+    def copyPercent(self):
+        return self._last_progress
+
+    @Property(bool, notify=busyChanged)
+    def moving(self):
+        return self.busy and self._action == 'move-file'
+
+    @Property(str, notify=copyChanged)
+    def copyMessage(self):
+        return self._copy_message
+
+    @Property(bool, notify=busyChanged)
+    def copying(self):
+        return self.busy and self._action in ('copy-file', 'move-file', 'copy-batch', 'copy-folder')
+
+    @Property(bool, notify=copyChanged)
+    def copyCancelPending(self):
+        return self._copy_cancel.is_set()
+
+    @Property(bool, notify=snapshotChanged)
+    def copyDestinationReady(self):
+        return bool(self._tab.snapshot.get('directoryIdentity'))
+
+    def _set_copy_message(self, message):
+        self._copy_message = message
+        self.copyChanged.emit()
+
+    def _clear_move_approval(self):
+        self._move_approval = None
+
+    @Property(bool, notify=copySelectionChanged)
+    def copySelectionMode(self):
+        return self._copy_selection is not None
+
+    @Property('QStringList', notify=copySelectionChanged)
+    def copySelectionPaths(self):
+        return list(self._copy_selection.paths) if self._copy_selection else []
+
+    def _reset_copy_selection(self):
+        if self._copy_selection is not None:
+            self._copy_selection = None
+            self.copySelectionChanged.emit()
+
+    def _selection_idle(self):
+        return (not self._closed and not self.busy and not self.previewBusy and not self._preview
+                and self.copyDestinationReady)
+
+    @Slot(bool, result=bool)
+    def setCopySelectionMode(self, enabled):
+        if not enabled:
+            self._reset_copy_selection()
+            return True
+        if not self._selection_idle():
+            return False
+        if self._copy_selection is None:
+            self._clear_move_approval()
+            self._copy_selection = CopySelection(self._tab.snapshot, self._rows)
+            self.copySelectionChanged.emit()
+        return True
+
+    @Slot(str, result=bool)
+    def copySelectionEligible(self, path):
+        return self._copy_selection is not None and path in self._copy_selection.allowed
+
+    @Slot(str, result=bool)
+    def toggleCopySelection(self, path):
+        if not self._selection_idle() or self._copy_selection is None:
+            return False
+        if not self._copy_selection.toggle(path):
+            self._set_copy_message('일반 파일 최대 100개 또는 폴더 하나를 선택하세요.')
+            return False
+        self.copySelectionChanged.emit()
+        return True
+
+    @Slot(result=bool)
+    def selectAllCopyFiles(self):
+        if not self.setCopySelectionMode(True):
+            return False
+        if not self._copy_selection.select_all_files():
+            self._set_copy_message('표시된 일반 파일이 없거나 100개를 넘습니다. 검색하거나 일부를 선택하세요.')
+            return False
+        self.copySelectionChanged.emit()
+        return True
+
+    def _capture_plan(self, paths, cut):
+        if not self._selection_idle():
+            return False
+        try:
+            plan = make_plan(self._tab.snapshot, self._rows, paths)
+        except ValueError:
+            return False
+        if cut and plan.kind != 'file':
+            return False
+        self._clear_move_approval()
+        self._copy_source = plan
+        self._cut_mode = cut
+        self._reset_copy_selection()
+        self._set_copy_message('이동할 파일을 선택했습니다. 대상 폴더에서 붙여넣으세요.' if cut else
+                               '복사 대상을 선택했습니다. 대상 폴더에서 붙여넣으세요.')
+        return True
+
+    @Slot(result=bool)
+    def copySelected(self):
+        return self._copy_selection is not None and self._capture_plan(self._copy_selection.paths, False)
+
+    def _select_transfer(self, path, cut):
+        if self.copySelectionMode:
+            return False
+        return self._capture_plan((path,), cut)
+
+    @Slot(str, result=bool)
+    def copyEntry(self, path):
+        return self._select_transfer(path, False)
+
+    @Slot(str, result=bool)
+    def cutEntry(self, path):
+        return self._select_transfer(path, True)
+
+    def _transfer_ready(self):
+        return (not self._closed and not self.busy and not self.previewBusy and not self._preview
+                and self._copy_source is not None and self.copyDestinationReady and not self.copySelectionMode)
+
+    @Slot(result=str)
+    def prepareMove(self):
+        self._clear_move_approval()
+        if not self._transfer_ready() or not self._cut_mode:
+            return ''
+        token = uuid4().hex
+        self._move_approval = (token, self._copy_source, self._tab, self._tab.snapshot)
+        return token
+
+    @Slot()
+    def cancelMoveApproval(self):
+        self._clear_move_approval()
+
+    @Slot(str, result=bool)
+    def confirmMove(self, token):
+        pending, self._move_approval = self._move_approval, None
+        if (not self._transfer_ready() or not self._cut_mode or pending is None
+                or token != pending[0] or self._copy_source != pending[1]
+                or self._tab is not pending[2] or self._tab.snapshot is not pending[3]):
+            self._set_copy_message('대상 폴더가 바뀌었습니다. 다시 확인하세요.')
+            return False
+        return self._begin_transfer(True)
+
+    @Slot(result=bool)
+    def pasteEntry(self):
+        if not self._transfer_ready() or self._cut_mode:
+            return False
+        return self._begin_transfer(False)
+
+    def _begin_transfer(self, move):
+        self._invalidate_auto_refresh()
+        plan = self._copy_source
+        item = plan.items[0]
+        self._copy_cancel = Event()
+        self._copy_progress = None if move else CopyProgress(plan.total)
+        self._last_progress = -1 if plan.kind == 'folder' else 0
+        self._action = 'move-file' if move else 'copy-' + plan.kind
+        destination_id = self._tab.snapshot['directoryIdentity']
+        if move:
+            self._future = self._pool.submit(move_file, item.path, item.entry, plan.parent_id,
+                                             self.currentPath, destination_id, self._copy_cancel)
+        elif plan.kind == 'folder':
+            self._future = self._pool.submit(copy_folder, item.path, item.entry, self.currentPath,
+                                             destination_id, self._copy_cancel, self._copy_progress.report)
+        elif plan.kind == 'batch':
+            batch = tuple(BatchItem(entry.path, entry.expected) for entry in plan.items)
+            self._future = self._pool.submit(copy_batch, batch, self.currentPath, destination_id,
+                                             self._copy_cancel, self._copy_progress.report)
+        else:
+            self._future = self._pool.submit(copy_file, item.path, item.expected, self.currentPath,
+                                             destination_id, self._copy_cancel, self._copy_progress.update)
+        self._set_copy_message('파일을 이동하는 중…' if move else
+                               '폴더를 복사하는 중…' if plan.kind == 'folder' else
+                               '%s개 파일을 복사하는 중…' % len(plan.items) if plan.kind == 'batch' else
+                               '파일을 복사하는 중…')
+        self.busyChanged.emit()
+        self._poll.start()
+        return True
+
+    @Slot()
+    def cancelCopy(self):
+        if self.copying and not self.copyCancelPending:
+            self._copy_cancel.set()
+            self._set_copy_message('이동 취소를 요청했습니다…' if self.moving else '복사 취소를 요청했습니다…')
+
+    def _finish_copy(self, future):
+        move = self._action == 'move-file'
+        folder = self._action == 'copy-folder'
+        self._copy_cancel.clear()
+        self._copy_progress = None
+        try:
+            clean = future.result()
+        except CopyCancelled:
+            self._set_copy_message('이동을 취소했습니다.' if move else '복사를 취소했습니다. 원본은 그대로입니다.')
+        except FileExistsError:
+            self._set_copy_message('같은 이름이 이미 있습니다. 덮어쓰지 않았습니다.')
+        except (OSError, ValueError, RuntimeError) as error:
+            if move and isinstance(error, OSError) and error.errno == errno.EXDEV:
+                self._set_copy_message('다른 파일시스템으로 이동할 수 없습니다. 원본을 삭제하지 않았습니다.')
+            elif isinstance(error, OSError) and error.errno == errno.ENOSPC:
+                self._set_copy_message('저장 공간이 부족합니다. 파일 상태를 확인하세요.')
+            else:
+                self._set_copy_message('작업 상태를 확인하지 못했습니다. 파일 상태, 권한 및 저장소를 확인하세요.')
+        else:
+            if move:
+                self._copy_source = None
+                self._cut_mode = False
+                self._set_copy_message('파일을 이동했습니다.' if clean else
+                                       '파일을 이동했지만 저장 동기화 확인이 필요합니다.')
+            else:
+                self._last_progress = 100
+                self._set_copy_message(('폴더를 복사했습니다.' if clean else
+                                        '폴더를 복사했지만 저장 동기화 또는 임시 데이터 정리를 확인하세요.') if folder else
+                                       ('파일을 복사했습니다.' if clean else
+                                        '파일을 복사했지만 저장 동기화 또는 임시 데이터 정리 확인이 필요합니다.'))
+        self._refresh_after_operation()
+
+    def _finish_batch_copy(self, future):
+        self._copy_cancel.clear()
+        self._copy_progress = None
+        # Never repeat a partly completed plan implicitly.
+        self._copy_source = None
+        self._cut_mode = False
+        try:
+            result = future.result()
+            labels = {'complete': '복사 완료', 'cancelled': '복사 취소',
+                      'collision': '이름 충돌로 중단 (덮어쓰지 않음)',
+                      'check-required': '파일 상태 확인 필요',
+                      'cleanup-warning': '저장 동기화 또는 임시 데이터 정리 확인 필요'}
+            message = '%s · 완료 %s개 · 미시도 %s개' % (
+                labels[result.status], len(result.completed), len(result.unattempted))
+            if result.stopped is not None:
+                message += ' · 중단 항목 1개'
+            if result.status == 'complete':
+                self._last_progress = 100
+        except (OSError, ValueError, RuntimeError):
+            message = '일괄 복사 상태를 확인하지 못했습니다. 대상 폴더를 다시 확인하세요.'
+        self._set_copy_message(message)
+        self._refresh_after_operation()
+
+    @Slot(str)
+    def activateEntry(self, path):
+        # Only a currently visible directory can trigger entry navigation.
+        if not self.busy and any(row['path'] == path and row['kind'] == 'directory'
+                                 for row in self._rows):
+            self._start(path)
+
+    @Slot(str, result=bool)
+    def copyEntryPath(self, path):
+        if self.busy or not path:
+            return False
+        if path != self.currentPath and not any(row['path'] == path for row in self._rows):
+            return False
+        QGuiApplication.clipboard().setText(path)
+        return True
+
+    @Property(int, notify=thumbnailsChanged)
+    def thumbnailEpoch(self):
+        return self._thumbnail_epoch
+
+    def _thumbnail_changed(self):
+        self._thumbnail_epoch = (self._thumbnail_epoch + 1) % 2147483647
+        self.thumbnailsChanged.emit()
+
+    @Slot(str, result=str)
+    def thumbnailSource(self, path):
+        return self._thumbnail_window.source(path)
+
+    @Slot()
+    def suspendThumbnails(self):
+        self._thumbnail_paused = True
+        had_visible = bool(self._thumbnail_window.visible)
+        self._thumbnail_window.reset()
+        if had_visible:
+            self._thumbnail_changed()
+
+    def _thumbnail_snapshot_changed(self):
+        if not self._preserve_refresh_thumbnails:
+            self.suspendThumbnails()
+            return
+        # The viewport may move when rows are inserted. Retain only already
+        # visible, still-current identities; wait for the next viewport range
+        # before starting another job.
+        self._thumbnail_paused = True
+        if self._thumbnail_window.retain_current(self._tab.snapshot.get('identities', {})):
+            self._thumbnail_changed()
+
+    def _thumbnail_busy_changed(self):
+        if self.busy:
+            self.suspendThumbnails()
+
+    @Slot()
+    def pauseThumbnailRequests(self):
+        # Keep displayed cells during a flick, but stop starting new jobs.
+        self._thumbnail_paused = True
+
+    @Slot(int, int, bool)
+    def setThumbnailRange(self, first, last, allow_work):
+        # QML supplies viewport indices, not arbitrary file paths. Bound the
+        # requested slice even if called outside the normal viewport logic.
+        if (self._closed or self.busy or not self.gridMode or self.previewBusy
+                or self._preview_request or first < 0 or last <= first):
+            self.suspendThumbnails()
+            return
+        self._thumbnail_paused = not allow_work
+        identities = self._tab.snapshot.get('identities', {})
+        keys = [(row['path'], identities[row['path']])
+                for row in self._rows[first:min(last, first + MAX_VISIBLE)]
+                if row['kind'] == 'file' and row['previewKind'] in ('image', 'blend')
+                and row['path'] in identities]
+        if self._thumbnail_window.set_visible(keys):
+            self._thumbnail_changed()
+        self._pump_thumbnail()
+
+    def _pump_thumbnail(self):
+        if (self._closed or self.busy or self.previewBusy or self._preview_request
+                or not self.gridMode or self._thumbnail_paused or self._thumbnail_future is not None):
+            return
+        job = self._thumbnail_window.next_job()
+        if job is None:
+            return
+        self._thumbnail_job = job
+        path, expected = job[1]
+        self._thumbnail_future = self._thumbnail_pool.submit(
+            self._thumbnail_cache.load, path, expected, load_thumbnail)
+        owner_ref = ref(self)
+
+        def ready(_future):
+            # Do not retain the window in a worker callback or touch its
+            # models. A close/destruction may race with the completion.
+            owner = owner_ref()
+            if owner is not None and not owner._closed:
+                try:
+                    owner._thumbnail_ready.emit()
+                except RuntimeError:
+                    # The underlying QObject was deleted during shutdown.
+                    pass
+
+        self._thumbnail_future.add_done_callback(ready)
+
+    @Slot()
+    def _finish_thumbnail(self):
+        if self._closed or self._thumbnail_future is None or not self._thumbnail_future.done():
+            return
+        future, self._thumbnail_future = self._thumbnail_future, None
+        job, self._thumbnail_job = self._thumbnail_job, None
+        try:
+            source = future.result().get('source', '')
+        except (OSError, ValueError, RuntimeError):
+            source = ''
+        if self._thumbnail_window.finish(job, source):
+            self._thumbnail_changed()
+        self._pump_thumbnail()
+
+    @Property('QVariantMap', notify=previewChanged)
+    def preview(self):
+        return self._preview
+
+    @Property(bool, notify=previewChanged)
+    def previewBusy(self):
+        return self._preview_future is not None
+
+    @Slot(str, result=bool)
+    def requestPreview(self, path):
+        if self.copySelectionMode or self._closed or self.busy or self.previewBusy:
+            return False
+        row = next((row for row in self._rows
+                    if row['path'] == path and row['kind'] == 'file' and row['previewKind']), None)
+        expected = self._tab.snapshot.get('identities', {}).get(path)
+        if row is None or expected is None:
+            return False
+        self._invalidate_auto_refresh()
+        self.suspendThumbnails()
+        self._preview_request = (path, expected)
+        self._preview = {'kind': 'loading', 'name': row['name']}
+        self._preview_future = self._preview_pool.submit(self._preview_cache.load, path, expected, load_preview)
+        self._preview_poll.start()
+        self.previewChanged.emit()
+        return True
+
+    def _finish_preview(self):
+        if self._preview_future is None or not self._preview_future.done():
+            return
+        future, self._preview_future = self._preview_future, None
+        self._preview_poll.stop()
+        if self._preview_request is not None and not self._closed:
+            path, expected = self._preview_request
+            name = self._preview['name']
+            try:
+                self._preview = preview_for_display(path, expected, future.result())
+            except (OSError, ValueError, RuntimeError):
+                self._preview = {'kind': 'error', 'name': name,
+                                 'message': ('BLEND 썸네일이 없거나 파일이 변경되었거나 압축/크기 제한 또는 읽기 오류로 미리 볼 수 없습니다.'
+                                             if Path(name).suffix.casefold() == '.blend' else
+                                             '파일이 변경됐거나 형식·크기 제한 또는 읽기 오류로 미리 볼 수 없습니다.')}
+        self.previewChanged.emit()
+
+    @Slot()
+    def cancelPreview(self):
+        self._preview_request = None
+        if self._preview:
+            self._preview = {}
+            self.previewChanged.emit()
+        # Keep the in-flight future until it finishes; no unbounded queue.
+
+    @Slot()
+    def closeBrowser(self):
+        if not self._closed:
+            self._closed = True
+            self._poll.stop()
+            self._preview_poll.stop()
+            self._auto_poll.stop()
+            self._refresh_delay.stop()
+            self._refresh.reset('')
+            watched = self._watcher.directories()
+            if watched:
+                self._watcher.removePaths(watched)
+            self.suspendThumbnails()
+            self.cancelPreview()
+            self._copy_cancel.set()
+            self._pool.shutdown(wait=False, cancel_futures=True)
+            self._preview_pool.shutdown(wait=False, cancel_futures=True)
+            self._thumbnail_pool.shutdown(wait=False, cancel_futures=True)
+
+    def wait_for_scan(self):
+        self.closeBrowser()
+        self._pool.shutdown(wait=True)
+        self._preview_pool.shutdown(wait=True)
+        self._thumbnail_pool.shutdown(wait=True)
