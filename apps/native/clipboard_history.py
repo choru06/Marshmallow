@@ -57,7 +57,8 @@ class Entry:
 
     def summary(self):
         if self.kind == 'text':
-            text = self.data.decode('utf-8')
+            # Valid UTF-8 was checked on capture; 480 bytes cover 120 code points.
+            text = self.data[:480].decode('utf-8', errors='ignore')
             return ''.join(c if c.isprintable() else ' ' for c in text[:120])
         return 'PNG 이미지'
 
@@ -128,17 +129,22 @@ class History:
             raise ValueError('missing-entry')
         self.items.remove(entry)
 
-    def view(self, query='', kind='all', pinned=False, literal=False):
+    def view(self, query='', kind='all', pinned=False, literal=False, *, concealed=False):
         self.expire()
         if type(query) is not str or len(query) > 128 or kind not in ('all', 'text', 'image'):
             raise ValueError('invalid-filter')
-        terms = [query] if literal else fold(query).split()
+        terms = [] if concealed or not query else [query] if literal else fold(query).split()
         rows = []
         for e in sorted(self.items, key=lambda item: not item.pinned):
             if (kind != 'all' and kind != e.kind) or (pinned and not e.pinned):
                 continue
-            text = e.data.decode('utf-8') if e.kind == 'text' else e.summary()
-            target = text if literal else fold(text)
-            if all(term in target for term in terms):
-                rows.append(dict(id=e.id, kind=e.kind, pinned=e.pinned, summary=e.summary(), size=len(e.data)))
+            if concealed:
+                rows.append(dict(id=e.id, kind=e.kind, pinned=e.pinned))
+                continue
+            if terms:
+                text = e.data.decode('utf-8') if e.kind == 'text' else e.summary()
+                target = text if literal else fold(text)
+                if not all(term in target for term in terms):
+                    continue
+            rows.append(dict(id=e.id, kind=e.kind, pinned=e.pinned, summary=e.summary(), size=len(e.data)))
         return rows

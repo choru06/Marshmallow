@@ -1,5 +1,8 @@
 import os
 from pathlib import Path
+from contextlib import redirect_stderr
+from io import StringIO
+from unittest.mock import patch
 import subprocess
 import sys
 import tempfile
@@ -105,3 +108,30 @@ class CatalogTests(unittest.TestCase):
                 self.assertEqual(entry.read_bytes(), raw)
             self.assertEqual(manage_apps(data, root/'other', interpreter, ['processes'], 'status'),
                              {'processes': 'conflict'})
+
+    def test_photo_cli_option_order_and_guard(self):
+        from apps.native.__main__ import _main_locked
+
+        with patch('apps.native.__main__._run', return_value=0) as run:
+            for argv in (['photos', '--dark', '/tmp/한글.png'],
+                         ['--dark', 'photos', '/tmp/한글.png'],
+                         ['photos', '/tmp/한글.png', '--dark']):
+                with self.subTest(argv=argv):
+                    self.assertEqual(_main_locked(argv), 0)
+                    options = run.call_args.args[0]
+                    self.assertEqual((options.app, options.photo_path, options.dark),
+                                     ('photos', '/tmp/한글.png', True))
+            self.assertEqual(_main_locked(['photos', '--', '-file.png']), 0)
+            self.assertEqual(run.call_args.args[0].photo_path, '-file.png')
+            run.reset_mock()
+            for argv, message in (
+                (['photos', '--check-runtime', '/tmp/a.png'], '사용자 파일'),
+                (['photos', '/tmp/a.png', '--check-runtime'], '사용자 파일'),
+                (['notes', '--dark', '/tmp/a.png'], '사진 앱 전용'),
+            ):
+                with self.subTest(argv=argv), redirect_stderr(StringIO()) as err:
+                    with self.assertRaises(SystemExit) as caught:
+                        _main_locked(argv)
+                    self.assertEqual(caught.exception.code, 2)
+                    self.assertIn(message, err.getvalue())
+            run.assert_not_called()

@@ -44,7 +44,7 @@ MallowWindow {
     }
     Connections {
         target: root.host
-        function onDiskChanged() { root.selectedRank = -1; copyError.visible = false; list.positionViewAtBeginning() }
+        function onDiskChanged() { root.selectedRank = -1; list.positionViewAtBeginning() }
     }
     NativeDialogs.FolderDialog {
         id: folderDialog
@@ -120,15 +120,18 @@ MallowWindow {
             }
             MallowButton {
                 theme: root.theme
+                objectName: "diskCopySummary"
                 text: qsTr("요약 복사")
                 enabled: root.hasResult && !root.host.diskBusy
-                onClicked: { copyError.visible = !root.host.copyDiskSummary(root.logicalMode) }
+                onClicked: root.host.copyDiskSummary(root.logicalMode)
             }
         }
         MallowLabel {
             theme: root.theme
             Layout.fillWidth: true
             objectName: "diskStatus"
+            textFormat: Text.PlainText
+            Accessible.role: Accessible.AlertMessage
             visible: text.length > 0
             text: root.host.diskStatus + (root.host.diskBusy ? " · " + qsTr("%1개 조사").arg(root.host.diskEntries) : "")
             maximumLineCount: 2
@@ -317,7 +320,7 @@ MallowWindow {
                     if (modelData.directory && !root.largest) root.host.drillDiskRank(sourceIndex, root.logicalMode)
                     else {
                         root.selectedRank = modelData.rankIndex
-                        copyError.visible = !root.host.copyDiskPath(sourceIndex, root.logicalMode, root.largest)
+                        root.host.copyDiskPath(sourceIndex, root.logicalMode, root.largest)
                     }
                 }
             }

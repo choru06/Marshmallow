@@ -20,8 +20,9 @@ MallowWindow {
 
     function refresh() {
         debounce.stop()
-        if (search.inputMethodComposing) return
-        rows = host.clipboardRows(search.text, kind, pinned, literal)
+        if (!concealed && search.inputMethodComposing) return
+        rows = concealed ? host.clipboardHiddenRows(kind, pinned)
+                         : host.clipboardRows(search.text, kind, pinned, literal)
         if (!rows.some(r => r.id === selectedId)) selectedId = rows.length ? rows[0].id : ""
         detail = selectedId && !concealed ? host.clipboardDetail(selectedId) : ({})
     }
@@ -177,7 +178,14 @@ MallowWindow {
             Layout.fillWidth: true
             onClicked: {
                 root.concealed = !root.concealed
-                if (root.concealed) { root.detail = ({}); search.clear(); transformDialog.close() }
+                if (root.concealed) {
+                    // Replace the content-bearing list before clearing the
+                    // search (which may still be composing an IME string).
+                    root.rows = []
+                    root.detail = ({})
+                    transformDialog.close()
+                    search.clear()
+                }
                 root.refresh()
             }
         }
@@ -309,6 +317,9 @@ MallowWindow {
                     }
                     Image {
                         objectName: "clipImagePreview"
+                        // Expose semantic readiness, not Qt's private enum
+                        // type (which is not convertible by some PySide builds).
+                        readonly property bool imageReady: status === Image.Ready
                         Layout.fillWidth: true
                         Layout.fillHeight: true
                         Layout.minimumWidth: 0

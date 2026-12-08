@@ -81,14 +81,18 @@ class DiskHost(AppHost):
 
     @Slot(int, bool, bool, result=bool)
     def copyDiskPath(self, index, logical, largest):
+        if self.diskBusy:
+            return False
         rows = self._result.get(('logicalFiles' if logical else 'files') if largest
                                 else ('logicalChildren' if logical else 'children'), [])
         if not 0 <= index < len(rows):
+            self._message('복사할 파일이 없습니다. 분석 목록을 다시 확인하세요.')
             return False
         path = rows[index]['path']
         try:
             path.encode('utf-8', 'strict')
         except UnicodeError:
+            self._message('이 경로는 UTF-8로 복사할 수 없습니다.')
             return False
         QGuiApplication.clipboard().setText(path)
         self._message('파일 경로를 복사했습니다.')
@@ -96,7 +100,10 @@ class DiskHost(AppHost):
 
     @Slot(bool, result=bool)
     def copyDiskSummary(self, logical):
+        if self.diskBusy:
+            return False
         if not self._result:
+            self._message('복사할 분석 결과가 없습니다.')
             return False
         result = self._result
         key = 'logical' if logical else 'allocated'
@@ -109,6 +116,7 @@ class DiskHost(AppHost):
             lines.append(str(row[key]) + '  ' + display(row['name']))
         text = '\n'.join(lines)
         if len(text) > 32768:
+            self._message('분석 요약이 복사할 수 있는 크기를 초과했습니다.')
             return False
         QGuiApplication.clipboard().setText(text)
         self._message('분석 요약을 복사했습니다.')

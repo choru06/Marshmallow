@@ -34,7 +34,8 @@ def _main_locked(argv):
     parser.add_argument("--check-runtime", action="store_true",
                         help="load supported app QML, check warnings and exit")
     parser.add_argument("photo_path", nargs="?", help="local photo path (photos only)")
-    options = parser.parse_args(argv)
+    # Optional photo path can follow either the app name or any options.
+    options = parser.parse_intermixed_args(argv)
     if options.list_apps:
         if options.app is not None:
             parser.error("--list-apps는 앱 이름 없이 사용하세요.")

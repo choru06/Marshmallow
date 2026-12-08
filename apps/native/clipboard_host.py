@@ -59,6 +59,14 @@ class ClipboardHost(AppHost):
         except ValueError:
             return []
 
+    @Slot(str, bool, result='QVariantList')
+    def clipboardHiddenRows(self, kind, pinned):
+        self._expire()
+        try:
+            return self._history.view(kind=kind, pinned=pinned, concealed=True)
+        except ValueError:
+            return []
+
     @Slot(str, result='QVariantMap')
     def clipboardDetail(self, entry_id):
         self._expire()
