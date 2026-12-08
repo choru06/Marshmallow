@@ -1,0 +1,337 @@
+"""Qt host for an in-memory PDF page arrangement. Original documents are read-only."""
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+from pathlib import Path
+from threading import Lock
+
+from PySide6.QtCore import Property, Signal, Slot, QTimer, QUrl, Qt
+from PySide6.QtGui import QImage
+from PySide6.QtQuick import QQuickImageProvider
+from pypdfium2 import PdfiumError
+
+from .host import AppHost
+from .notes_files import read_regular_file, publish_new_file
+from .notes_store import NotesError
+from .pdf_core import MAX_BYTES, load_document, append_document, render_page, search_pages, export_pdf, page_indices
+from .photo_history import EditHistory
+
+
+class PageImages(QQuickImageProvider):
+    def __init__(self):
+        super().__init__(QQuickImageProvider.ImageType.Image)
+        self.lock = Lock()
+        self.documents = ()
+        self.pages = ()
+        self.revision = 0
+
+    def requestImage(self, image_id, size, requested_size):
+        image = QImage()
+        try:
+            kind, revision, index = image_id.split('/')
+            if kind not in ('page', 'thumb'):
+                raise ValueError('image-kind')
+            with self.lock:
+                if int(revision) != self.revision:
+                    raise ValueError('stale-image')
+                docs = self.documents
+                page = self.pages[int(index)]
+            image = QImage.fromData(render_page(docs, page, 160 if kind == 'thumb' else 1600), 'PNG')
+        except (IndexError, ValueError, OSError, PdfiumError, OverflowError):
+            pass
+        if image.isNull():
+            # Broken or stale pages display a neutral placeholder.
+            image = QImage(1, 1, QImage.Format.Format_ARGB32)
+            image.fill(Qt.GlobalColor.transparent)
+        if size is not None:
+            size.setWidth(image.width())
+            size.setHeight(image.height())
+        return image
+
+
+class PdfHost(AppHost):
+    changed = Signal()
+    pagesChanged = Signal()
+    selectedChanged = Signal()
+    searchChanged = Signal()
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.images = PageImages()
+        self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='mallow-pdf')
+        self._timer = QTimer(self)
+        self._timer.setInterval(35)
+        self._timer.timeout.connect(self._finish)
+        self._future = None
+        self._done = None
+        self._documents = ()
+        self._pages = ()
+        self._index = -1
+        self._revision = 0
+        self._dirty = False
+        self._saved_layout = ((), ())
+        self._history = EditHistory(((), (), -1), limit=32)
+        self._matches = []
+        self._match_cursor = -1
+        self._status = 'PDF를 열어 문서를 읽어 보세요.'
+
+    @Property(bool, notify=changed)
+    def busy(self):
+        return self._future is not None
+
+    @Property(bool, notify=changed)
+    def dirty(self):
+        return self._dirty
+
+    @Property(bool, notify=changed)
+    def canUndo(self):
+        return not self.busy and self._history.can_undo
+
+    @Property(bool, notify=changed)
+    def canRedo(self):
+        return not self.busy and self._history.can_redo
+
+    @Property(str, notify=changed)
+    def status(self):
+        return self._status
+
+    @Property(str, notify=pagesChanged)
+    def title(self):
+        if not self._documents:
+            return 'PDF'
+        return self._documents[0].name if len(self._documents) == 1 else '합친 PDF'
+
+    @Property(int, notify=selectedChanged)
+    def index(self):
+        return self._index
+
+    @Property(int, notify=pagesChanged)
+    def count(self):
+        return len(self._pages)
+
+    @Property('QVariantList', notify=pagesChanged)
+    def pages(self):
+        return [{'name': self._documents[p.source].name, 'sourcePage': p.number + 1,
+                 'thumb': f'image://pdf/thumb/{self._revision}/{i}'}
+                for i, p in enumerate(self._pages)]
+
+    @Property(str, notify=selectedChanged)
+    def pageUrl(self):
+        return f'image://pdf/page/{self._revision}/{self._index}' if self._index >= 0 else ''
+
+    @Property(int, notify=searchChanged)
+    def matchCount(self):
+        return len(self._matches)
+
+    @Property(int, notify=searchChanged)
+    def matchPosition(self):
+        return self._match_cursor + 1
+
+    def _clear_search(self):
+        self._matches = []
+        self._match_cursor = -1
+        self.searchChanged.emit()
+
+    def _publish(self, documents, pages, index, *, record=True, reset=False):
+        snapshot = (documents, pages, index)
+        if reset:
+            self._saved_layout = (documents, pages)
+            self._history.reset(snapshot)
+        elif record:
+            # Update selection in the current history snapshot before recording.
+            self._history.current = (self._documents, self._pages, self._index)
+            self._history.push(snapshot)
+        self._documents, self._pages, self._index = snapshot
+        self._dirty = (documents, pages) != self._saved_layout
+        self._revision += 1
+        with self.images.lock:
+            self.images.documents = documents
+            self.images.pages = pages
+            self.images.revision = self._revision
+        self._clear_search()
+        self.pagesChanged.emit()
+        self.selectedChanged.emit()
+        self.changed.emit()
+
+    @Slot()
+    def undo(self):
+        if self.canUndo:
+            self._history.current = (self._documents, self._pages, self._index)
+            self._status = '페이지 편집을 실행 취소했습니다.'
+            self._publish(*self._history.undo(), record=False)
+
+    @Slot()
+    def redo(self):
+        if self.canRedo:
+            self._history.current = (self._documents, self._pages, self._index)
+            self._status = '페이지 편집을 다시 실행했습니다.'
+            self._publish(*self._history.redo(), record=False)
+
+    def _start(self, work, done, status):
+        if self.busy:
+            return
+        self._future = self._pool.submit(work)
+        self._done = done
+        self._status = status
+        self._timer.start()
+        self.changed.emit()
+
+    def _finish(self):
+        if self._future is None or not self._future.done():
+            return
+        future, done = self._future, self._done
+        self._future = self._done = None
+        self._timer.stop()
+        try:
+            done(future.result())
+        except FileExistsError:
+            self._status = '같은 이름의 파일이 있습니다. 다른 이름으로 저장하세요.'
+        except NotesError as error:
+            self._status = ('파일은 생성됐지만 저장 완료를 확인하지 못했습니다. 저장 위치를 확인하세요.'
+                            if error.code == 'export-sync-failed' else
+                            '파일을 읽지 못했습니다. 형식, 크기와 권한을 확인하세요.')
+        except (ValueError, OSError, PdfiumError, OverflowError):
+            self._status = 'PDF 작업을 완료하지 못했습니다. 파일 형식, 크기와 권한을 확인하세요.'
+        self.changed.emit()
+
+    @Slot(QUrl, bool)
+    def openPdf(self, url, append):
+        if self.busy or not url.isLocalFile():
+            return
+        path = Path(url.toLocalFile())
+        if path.suffix.lower() != '.pdf':
+            self._status = 'PDF 파일을 선택하세요.'
+            self.changed.emit()
+            return
+        docs = self._documents if append else ()
+        pages = self._pages if append else ()
+
+        def work():
+            data = read_regular_file(path, MAX_BYTES, 'invalid-pdf', 'pdf-limit')
+            return append_document(docs, pages, load_document(path.name, data))
+
+        def done(result):
+            new_docs, new_pages = result
+            self._status = '문서를 추가했습니다.' if append and pages else 'PDF를 열었습니다.'
+            self._publish(new_docs, new_pages, len(pages), reset=not (append and pages))
+
+        self._start(work, done, 'PDF를 여는 중입니다.')
+
+    @Slot(int)
+    def select(self, index):
+        if not self.busy and 0 <= index < len(self._pages):
+            self._index = index
+            self.selectedChanged.emit()
+
+    @Slot(int)
+    def move(self, offset):
+        target = self._index + offset
+        if self.busy or offset not in (-1, 1) or not 0 <= target < len(self._pages) or self._index < 0:
+            return
+        self.moveTo(target)
+
+    @Slot(int)
+    def moveTo(self, target):
+        if self.busy or self._index < 0 or not 0 <= target < len(self._pages) or target == self._index:
+            return
+        pages = list(self._pages)
+        pages.insert(target, pages.pop(self._index))
+        self._status = '페이지 순서를 변경했습니다.'
+        self._publish(self._documents, tuple(pages), target)
+
+    @Slot()
+    def rotate(self):
+        if self.busy or self._index < 0:
+            return
+        pages = list(self._pages)
+        page = pages[self._index]
+        pages[self._index] = replace(page, turns=(page.turns + 1) % 4)
+        self._status = '페이지를 회전했습니다.'
+        self._publish(self._documents, tuple(pages), self._index)
+
+    @Slot()
+    def removePage(self):
+        if self.busy or self._index < 0 or len(self._pages) <= 1:
+            return
+        pages = self._pages[:self._index] + self._pages[self._index + 1:]
+        self._status = '페이지를 구성에서 제외했습니다. 원본은 유지합니다.'
+        self._publish(self._documents, pages, min(self._index, len(pages) - 1))
+
+    @Slot(str)
+    def search(self, query):
+        if self.busy or not self._pages:
+            return
+        self._clear_search()
+        if not query.strip():
+            self._status = '검색을 지웠습니다.'
+            self.changed.emit()
+            return
+        docs, pages = self._documents, self._pages
+
+        def done(result):
+            self._matches = result
+            self._match_cursor = 0 if result else -1
+            self._status = f'검색 결과 {len(result)}페이지' if result else '검색 결과가 없습니다.'
+            if result:
+                self.select(result[0])
+            self.searchChanged.emit()
+
+        self._start(lambda: search_pages(docs, pages, query), done, '문서를 검색하는 중입니다.')
+
+    @Slot(int)
+    def nextMatch(self, offset):
+        if not self.busy and self._matches and offset in (-1, 1):
+            self._match_cursor = (self._match_cursor + offset) % len(self._matches)
+            self.select(self._matches[self._match_cursor])
+            self.searchChanged.emit()
+
+    @Slot(str, result=bool)
+    def validateRange(self, spec):
+        if self.busy:
+            return False
+        try:
+            page_indices(spec, len(self._pages))
+        except ValueError:
+            self._status = '페이지 범위를 확인하세요 (예: 1-3, 5). 중복 페이지는 허용하지 않습니다.'
+            self.changed.emit()
+            return False
+        return True
+
+    @Slot(QUrl, str)
+    def saveRange(self, url, spec):
+        if not self.validateRange(spec):
+            return
+        pages = tuple(self._pages[i] for i in page_indices(spec, len(self._pages)))
+        self._save(url, pages, True)
+
+    @Slot(QUrl, bool)
+    def saveCopy(self, url, extract):
+        if self._index < 0:
+            return
+        pages = (self._pages[self._index],) if extract else self._pages
+        self._save(url, pages, extract)
+
+    def _save(self, url, pages, extract):
+        if self.busy or not pages or not url.isLocalFile():
+            return
+        path = Path(url.toLocalFile())
+        if path.suffix.lower() != '.pdf':
+            self._status = 'PDF 확장자로 저장하세요.'
+            self.changed.emit()
+            return
+        docs = self._documents
+
+        def work():
+            with publish_new_file(path) as target:
+                export_pdf(docs, pages, target)
+
+        def done(_):
+            if not extract:
+                self._saved_layout = (docs, pages)
+                self._dirty = False
+            self._status = '새 PDF를 저장했습니다: ' + path.name
+
+        self._start(work, done, 'PDF를 저장하는 중입니다.')
+
+    def wait_for_pdf(self):
+        self._timer.stop()
+        self._pool.shutdown(wait=True)
