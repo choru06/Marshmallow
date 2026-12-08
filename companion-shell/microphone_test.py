@@ -38,6 +38,11 @@ def peak_percent(block):
     return min(100, (peak * 100 + 16384) // 32768)
 
 
+def audio_clock():
+    # Count suspended time without trusting the adjustable wall clock.
+    return time.clock_gettime(time.CLOCK_BOOTTIME)
+
+
 def measure(argv, control_fd, emit, *, duration=DURATION):
     # A killed shell/helper cannot leave pw-record running. The preexec
     # function runs in this single-threaded worker before exec on Linux.
@@ -47,9 +52,11 @@ def measure(argv, control_fd, emit, *, duration=DURATION):
         if libc.prctl(1, signal.SIGKILL, 0, 0, 0) != 0 or os.getppid() != parent:
             os._exit(125)
 
-    deadline = time.monotonic() + duration
+    deadline = audio_clock() + duration
     if select.select([control_fd], [], [], 0)[0]:
         return "stopped"
+    if audio_clock() >= deadline:
+        return "no-samples"
     process = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                stderr=subprocess.DEVNULL, preexec_fn=parent_death,
                                env={**os.environ, "LC_ALL": "C"})
@@ -58,20 +65,22 @@ def measure(argv, control_fd, emit, *, duration=DURATION):
     try:
         fd = process.stdout.fileno()
         while True:
-            remaining = deadline - time.monotonic()
+            remaining = deadline - audio_clock()
             if remaining <= 0:
                 return "finished" if received else "no-samples"
-            readable, _, _ = select.select([control_fd, fd], [], [], remaining)
+            # Relative select timeouts may pause during suspend. Recheck
+            # elapsed time after short waits even if no PCM arrives.
+            readable, _, _ = select.select([control_fd, fd], [], [], min(.25, remaining))
             if control_fd in readable:
                 # Any command or pipe EOF means stop, before consuming audio.
                 return "stopped"
             if fd not in readable:
                 continue
             # Readiness may be observed after the scheduler has delayed us.
-            if time.monotonic() >= deadline:
+            if audio_clock() >= deadline:
                 return "finished" if received else "no-samples"
             chunk = os.read(fd, BLOCK - len(buffer))
-            if time.monotonic() >= deadline:
+            if audio_clock() >= deadline:
                 return "finished" if received else "no-samples"
             if not chunk:
                 return "disconnected"
@@ -79,6 +88,8 @@ def measure(argv, control_fd, emit, *, duration=DURATION):
             if len(buffer) == BLOCK:
                 peak = peak_percent(buffer)
                 buffer.clear()
+                if audio_clock() >= deadline:
+                    return "finished" if received else "no-samples"
                 received += 1
                 emit({"event": "level", "peak": peak})
                 # Also cap the number of blocks if a provider sends data faster
