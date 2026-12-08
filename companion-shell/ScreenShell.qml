@@ -589,7 +589,6 @@ Scope {
     property var sharedBattery: undefined
     Loader { id: battery; active: scene.sharedBattery === undefined; source: Qt.resolvedUrl("BatteryStatus.qml") }
     readonly property var batteryState: sharedBattery === undefined ? battery.item : sharedBattery
-    readonly property bool charging: scene.batteryState !== null && scene.batteryState.present === true && scene.batteryState.plugged === true
     property string windowMessage: ""
     property string actionMessage: ""
     property string wifiDisconnecting: ""
@@ -2421,31 +2420,26 @@ Scope {
                 }
                 RowLayout {
                     id: batterySegment
-                    visible: scene.batteryState !== null && scene.batteryState.present === true
+                    visible: batteryGlyph.indicatorState !== null
                     spacing: 4
                     Accessible.ignored: true
-                    // Reuse the shared summary in the parent button's accessible name.
-                    readonly property string statusName: !visible ? "" : scene.batteryState.spokenSummary
-                        || "배터리 " + scene.batteryState.percent + "%, "
-                            + (scene.charging ? "전원 연결됨" : scene.batteryState.critical ? "배터리 매우 부족"
-                                : scene.batteryState.low ? "배터리 부족" : "배터리 사용 중")
-                    ShellGlyph {
+                    BatteryIndicator {
+                        id: batteryGlyph
+                        objectName: "statusBatteryIndicator"
                         theme: scene.theme
-                        tone: scene.charging ? scene.theme.berry : scene.theme.ink
-                        source: Fluent.urlFor("battery")
-                        Accessible.ignored: true
-                        Layout.preferredWidth: 18
-                        Layout.preferredHeight: 18
+                        reading: scene.batteryState?.reading ?? null
+                        Layout.preferredWidth: implicitWidth
+                        Layout.preferredHeight: implicitHeight
                     }
                     Text {
-                        text: scene.batteryState ? scene.batteryState.percent + "%" : ""
+                        text: batteryGlyph.indicatorState ? batteryGlyph.reading.percent + "%" : ""
                         Accessible.ignored: true
                         font.features: ({"tnum": 1})
                         font.family: scene.theme.fontFamily
                         font.pixelSize: 14
-                        font.weight: scene.batteryState && scene.batteryState.low ? Font.Bold : Font.Normal
-                        font.variableAxes: scene.theme.fontAxes(scene.batteryState && scene.batteryState.low ? Font.Bold : Font.Normal)
-                        color: scene.batteryState && scene.batteryState.low ? scene.theme.berry : scene.theme.ink
+                        font.weight: batteryGlyph.warning ? Font.Bold : Font.Normal
+                        font.variableAxes: scene.theme.fontAxes(font.weight)
+                        color: batteryGlyph.tone
                     }
                 }
                 Text {
@@ -2472,34 +2466,50 @@ Scope {
                 + (scene.recordingTool && scene.recordingTool.busy ? ", " + scene.recordingTool.statusLabel : "")
                 + (scene.audioInputActive ? ", 오디오 입력 연결 중" : "")
                 + (scene.soundMuted ? ", 음소거" : "")
-                + (batterySegment.visible ? ", " + batterySegment.statusName : "")
+                + (batterySegment.visible ? ", " + scene.batteryState.detailSummary : "")
             focusPolicy: Qt.StrongFocus
             hoverEnabled: true
             contentItem: null
             background: null
-            // A pointer press on the bell and its count opens the notifications
-            // directly; anywhere else on the chip, and Space or Enter, opens Controls.
-            // A key press reports the chip's centre as its press point, so the
-            // pointer's own position is read by a passive handler instead.
-            property bool bellPressed: false
+            // Pointer presses can select a shortcut within the existing chip.
+            // Keyboard activation opens the Control Center at its default position.
+            property string pointerDestination: ""
+            function overBattery(x) {
+                if (!batterySegment.visible) return false;
+                const left = batterySegment.mapToItem(status, 0, 0).x;
+                return x >= left && x <= left + batterySegment.width;
+            }
             function overBell(x) {
                 if (!bellSegment.visible || !scene.notify) return false;
                 const left = bellSegment.mapToItem(status, 0, 0).x;
                 return x >= left - 8 && x <= left + bellSegment.width + 8;
             }
+            function activateFromKey(event) {
+                event.accepted = true;
+                if (!event.isAutoRepeat) scene.openPage("controls", "status");
+            }
+            Keys.onReturnPressed: event => activateFromKey(event)
+            Keys.onEnterPressed: event => activateFromKey(event)
             TapHandler {
                 id: statusPointer
                 gesturePolicy: TapHandler.DragThreshold
                 onPressedChanged: {
-                    if (pressed) status.bellPressed = status.overBell(point.position.x);
-                    // After the button's own click, which reads it.
-                    else Qt.callLater(() => { if (!statusPointer.pressed) status.bellPressed = false; });
+                    if (pressed) {
+                        const x = point.position.x;
+                        status.pointerDestination = status.overBell(x) ? "notifications"
+                            : status.overBattery(x) ? "battery" : "";
+                    } else {
+                        // The button consumes the captured intent before the next event.
+                        Qt.callLater(() => { if (!statusPointer.pressed) status.pointerDestination = ""; });
+                    }
                 }
             }
             onClicked: {
-                const toBell = bellPressed;
-                bellPressed = false;
-                scene.openPage(toBell ? "notifications" : "controls", "status");
+                const destination = pointerDestination;
+                pointerDestination = "";
+                const page = destination === "notifications" ? "notifications" : "controls";
+                if (scene.openPage(page, "status") && destination === "battery" && batterySegment.visible)
+                    scene.focusSetting("batteryInfoStatus");
             }
             // The wheel over the chip changes the volume, one step per notch.
             // Trackpads send many small deltas; they add up to whole steps.

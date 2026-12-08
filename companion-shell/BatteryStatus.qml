@@ -23,6 +23,10 @@ QtObject {
     readonly property bool critical: warningLevel === 2
     // "배터리 42%, 충전 중" for screen readers; empty while unknown.
     readonly property string spokenSummary: Logic.spokenSummary(reading)
+    readonly property string detailSummary: {
+        const estimate = Logic.estimateLabel(reading);
+        return estimate ? spokenSummary + ", " + estimate : spokenSummary;
+    }
     property bool armed: false
     property var history: Logic.initial()
     signal notice(string kind, string message)

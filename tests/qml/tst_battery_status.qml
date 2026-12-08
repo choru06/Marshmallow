@@ -69,6 +69,23 @@ Item {
             tryCompare(notices, "count", 3);
             compare(notices.signalArguments[2][0], "plugged");
         }
+
+        function test_detail_summary_has_only_the_observed_estimate() {
+            compare(battery.detailSummary, "");
+            battery.daemonReading = Object.assign(row(80), {state:"discharging",remainingSeconds:600});
+            compare(battery.detailSummary, "배터리 80%, 배터리 부족, 약 10분 사용 가능");
+            battery.daemonReading = Object.assign(row(80), {state:"discharging",remainingSeconds:180});
+            compare(battery.detailSummary, "배터리 80%, 배터리 매우 부족, 약 3분 사용 가능");
+            battery.daemonReading = Object.assign(row(80, true), {state:"charging",remainingSeconds:3600});
+            compare(battery.detailSummary, "배터리 80%, 충전 중, 완충까지 약 1시간");
+            battery.daemonReading = Object.assign(row(80, true), {state:"pending-charge",remainingSeconds:180});
+            compare(battery.detailSummary, "배터리 80%, 충전 대기");
+            battery.daemonReading = Object.assign(row(100, true), {state:"full",remainingSeconds:180});
+            compare(battery.detailSummary, "배터리 100%, 충전 완료");
+            battery.daemonReading = null;
+            compare(battery.detailSummary, "");
+        }
+
         function test_spoken_summary_follows_the_reading() {
             compare(battery.spokenSummary, "");
             battery.daemonReading = Object.assign(row(42, true), {state: "charging"});

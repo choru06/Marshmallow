@@ -160,3 +160,37 @@ test("short runtime is consistently reflected in the status and quick power summ
     assert.equal(policy.presentation({...low,remainingSeconds:601}).low,false);
     assert.equal(policy.presentation({...low,plugged:true,state:"charging"}).low,false);
 });
+
+test("battery indicator validates geometry, external power and the shared warning", () => {
+    for (const percent of [0,1,5,20,21,50,99,100]) {
+        for (const plugged of [false, true]) {
+            const input = row(percent, plugged);
+            assert.deepEqual(plain(policy.indicator(input)),
+                {fraction:percent/100, plugged, warningLevel:policy.warningLevel(input)});
+        }
+    }
+    for (const value of [null,undefined,row(-1),row(101),row(NaN),row(1.5),row("50"),
+                         {...row(50),present:false},{...row(50),plugged:1}])
+        assert.equal(policy.indicator(value),null);
+    assert.equal(policy.indicator(policy.reading(row(50),null)),null);
+    for (const [seconds, warningLevel] of [[180,2],[181,1],[600,1],[601,0]]) {
+        const value = {...row(80),state:"discharging",remainingSeconds:seconds};
+        assert.equal(policy.indicator(value).warningLevel,warningLevel);
+    }
+    for (const state of ["charging","full","pending-charge",undefined]) {
+        const value = {...row(3,true),state,remainingSeconds:60};
+        assert.deepEqual(plain(policy.indicator(value)),{fraction:0.03,plugged:true,warningLevel:0});
+    }
+});
+
+test("estimate parts describe the current, validated charge or discharge", () => {
+    assert.deepEqual(plain(policy.estimateParts({...row(42),state:"discharging",remainingSeconds:3661})),
+        {hours:1,minutes:2,charging:false});
+    assert.deepEqual(plain(policy.estimateParts({...row(42,true),state:"charging",remainingSeconds:1})),
+        {hours:0,minutes:1,charging:true});
+    for (const invalid of [null,row(0),{...row(50,true),state:"discharging",remainingSeconds:1},
+                           {...row(50,true),state:"full",remainingSeconds:60},
+                           {...row(50,true),state:"pending-charge",remainingSeconds:60},
+                           {...row(50),state:"discharging",remainingSeconds:604801}])
+        assert.equal(policy.estimateParts(invalid),null);
+});
