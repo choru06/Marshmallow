@@ -180,7 +180,7 @@ test("Alt+Tab keeps MRU order and chooses the first available window if none is 
     assert.equal(f.scope.panelLoader.active, false);
     f.open(false, true);
     assert.equal(f.scope.panelLoader.active, true);
-    assert.deepEqual(f.scope.rows.map(r => r.id), ["a", "c", "b"]);
+    assert.deepEqual(Array.from(f.scope.rows, r => r.id), ["a", "c", "b"]);
     assert.equal(f.scope.currentRow.id, "c");
     f.scope.monitor.windows = [{...firstWindow, active: false}, secondWindow, thirdWindow];
     f.open(false, true);
@@ -270,7 +270,7 @@ test("same-title windows expose their captured location and minimized state with
     const f = switcherFixture([a,b]);
     f.scope.monitor.snapshot = {workspaces:[{id:"hyprland:1",name:"모델링",index:1},{id:"hyprland:2",index:2}]};
     f.open(false,true);
-    assert.deepEqual(f.scope.rows.map(r=>r.id),["a","b"]);
+    assert.deepEqual(Array.from(f.scope.rows, r=>r.id),["a","b"]);
     assert.equal(f.scope.rows[0].context,"작업 공간 모델링 · DP-1");
     assert.equal(f.scope.currentRow.context,"최소화 · 작업 공간 2 · HDMI-A-1");
     f.scope.monitor.windows = [a,{...b,output:"DP-1",minimized:false}];
@@ -294,7 +294,7 @@ test("MRU fixture drops a replaced window identity and rejects ambiguous activat
     assert.equal(f.selectRow(target), false);
     assert.equal(f.commit(), "cancelled");
     f.open(false, true);
-    assert.deepEqual(f.scope.rows.map(row => row.id), ["a", "c", "b"]);
+    assert.deepEqual(Array.from(f.scope.rows, row => row.id), ["a", "c", "b"]);
     f.scope.monitor.windows.push({...thirdWindow});
     assert.equal(f.commit(), "cancelled");
     assert.deepEqual(f.scope.calls, []);
