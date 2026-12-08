@@ -134,3 +134,71 @@ class MusicTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'conflict'):
             self.library.update_playlist(row['id'], row['name'], row['trackIds'], '다른 이름')
         self.assertTrue(a.exists() and b.exists())
+
+    def test_current_library_opens_during_reserved_writer_lock(self):
+        self.library.add([inspect_track(self.audio())])
+        with self.library.transaction():
+            self.library.db.execute('DELETE FROM tracks')
+            other = MusicLibrary(self.path)
+            try:
+                self.assertFalse(other.db.in_transaction)
+                self.assertEqual(len(other.rows()), 1)
+            finally:
+                other.close()
+        self.assertEqual(self.library.rows(), [])
+
+    def test_foreign_schema_is_never_hidden_by_like_wildcard(self):
+        from apps.native.music_core import PLAYLIST_SCHEMA
+
+        for version in (0, 1, 2):
+            with self.subTest(version=version):
+                path = self.path.parent / f'foreign-{version}.sqlite3'
+                db = sqlite3.connect(path)
+                try:
+                    if version:
+                        db.execute(SCHEMA)
+                    if version == 2:
+                        db.execute(PLAYLIST_SCHEMA)
+                    db.execute(f'PRAGMA user_version={version}')
+                    db.execute('CREATE TABLE sqliteXforeign(value TEXT)')
+                    db.execute("INSERT INTO sqliteXforeign VALUES ('keep')")
+                    db.commit()
+                finally:
+                    db.close()
+                path.chmod(0o600)
+                with self.assertRaisesRegex(ValueError, 'unsupported-schema'):
+                    MusicLibrary(path)
+                db = sqlite3.connect(path)
+                try:
+                    self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], version)
+                    self.assertEqual(db.execute('SELECT value FROM sqliteXforeign').fetchone()[0], 'keep')
+                finally:
+                    db.close()
+
+    def test_concurrent_creation_and_migration_preserve_tracks(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        for version in (0, 1):
+            with self.subTest(version=version):
+                path = self.path.parent / f'new-{version}.sqlite3'
+                if version:
+                    db = sqlite3.connect(path)
+                    try:
+                        db.execute(SCHEMA)
+                        db.execute('PRAGMA user_version=1')
+                        db.execute("INSERT INTO tracks VALUES ('id','path','fingerprint','title','artist','album',1,X'')")
+                        db.commit()
+                    finally:
+                        db.close()
+                    path.chmod(0o600)
+
+                def open_library():
+                    store = MusicLibrary(path)
+                    try:
+                        return len(store.rows()), store.playlists()
+                    finally:
+                        store.close()
+
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    futures = [pool.submit(open_library) for _ in range(2)]
+                    self.assertEqual([f.result() for f in futures], [(version, []), (version, [])])

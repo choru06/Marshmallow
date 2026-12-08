@@ -171,30 +171,34 @@ class MusicLibrary:
         self.db.row_factory = sqlite3.Row
         try:
             self.db.execute('PRAGMA trusted_schema=OFF')
-            with self.transaction():
-                version = self.db.execute('PRAGMA user_version').fetchone()[0]
-                objects = self.db.execute("SELECT type,name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'").fetchall()
-                def matches(expected):
-                    return len(objects) == len(expected) and all(
-                        obj['type'] == 'table' and obj['name'] in expected
-                        and ' '.join((obj['sql'] or '').split()) == ' '.join(expected[obj['name']].split())
-                        for obj in objects)
-                if version == 0 and not objects:
-                    self.db.execute(SCHEMA)
-                    self.db.execute(PLAYLIST_SCHEMA)
-                    self.db.execute('PRAGMA user_version=2')
-                elif version == 1 and matches({'tracks': SCHEMA}):
-                    self.db.execute(PLAYLIST_SCHEMA)
-                    self.db.execute('PRAGMA user_version=2')
-                elif version != 2 or not matches({'tracks': SCHEMA, 'playlists': PLAYLIST_SCHEMA}):
-                    raise ValueError('unsupported-schema')
+            # Existing libraries need no writer lock. For creation/migration,
+            # release the read snapshot and revalidate under the writer lock.
+            for write in (False, True):
+                with self.transaction(write=write):
+                    version = self.db.execute('PRAGMA user_version').fetchone()[0]
+                    objects = self.db.execute("SELECT type,name,sql FROM sqlite_master WHERE name NOT GLOB 'sqlite_*' LIMIT 3").fetchall()
+                    def matches(expected):
+                        return len(objects) == len(expected) and all(
+                            obj['type'] == 'table' and obj['name'] in expected
+                            and ' '.join((obj['sql'] or '').split()) == ' '.join(expected[obj['name']].split())
+                            for obj in objects)
+                    if version == 2 and matches({'tracks': SCHEMA, 'playlists': PLAYLIST_SCHEMA}):
+                        break
+                    if version == 0 and not objects:
+                        if write:
+                            self.db.execute(SCHEMA)
+                    elif version != 1 or not matches({'tracks': SCHEMA}):
+                        raise ValueError('unsupported-schema')
+                    if write:
+                        self.db.execute(PLAYLIST_SCHEMA)
+                        self.db.execute('PRAGMA user_version=2')
         except BaseException:
             self.db.close()
             raise
 
     @contextmanager
-    def transaction(self):
-        self.db.execute('BEGIN IMMEDIATE')
+    def transaction(self, *, write=True):
+        self.db.execute('BEGIN IMMEDIATE' if write else 'BEGIN')
         try:
             yield
             self.db.execute('COMMIT')
