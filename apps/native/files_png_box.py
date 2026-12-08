@@ -76,8 +76,26 @@ class BoxSampler:
             return first * self.out_width
         if len(rows) == 1 and self.width == self.out_width:
             return rows[0]
-        result = bytearray(self.out_width * bpp)
-        for i, (start, end) in enumerate(zip(self.x_edges, self.x_edges[1:])):
+        # For equal-width bins, a repeated horizontal tile produces identical
+        # output bins. Verify exact equality across every row before reuse.
+        period = self.out_width
+        if period >= 8 and self.width % period == 0:
+            bin_bytes = self.x_edges[1]
+            first_row = rows[0]
+            for candidate in (1, 2, 4, 8, 16, 32, 64):
+                if candidate * 2 > period or period % candidate:
+                    continue
+                size = candidate * bin_bytes
+                copies = period // candidate
+                # Reject most nonperiodic rows without allocating a full row.
+                if first_row[:size] != first_row[size:2 * size]:
+                    continue
+                if all(row == row[:size] * copies for row in rows):
+                    period = candidate
+                    break
+        result = bytearray(period * bpp)
+        for i in range(period):
+            start, end = self.x_edges[i], self.x_edges[i + 1]
             pixels = rows[0][start:end] if len(rows) == 1 else b''.join(row[start:end] for row in rows)
             count = len(pixels) // bpp
             base = i * bpp
@@ -97,4 +115,4 @@ class BoxSampler:
                     result[base + c] = (_weighted_sum(samples, alphas) + alpha_sum // 2) // alpha_sum
                 else:
                     result[base + c] = (sum(samples) + count // 2) // count
-        return bytes(result)
+        return bytes(result) * (self.out_width // period)
