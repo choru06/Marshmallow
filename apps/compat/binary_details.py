@@ -100,7 +100,7 @@ def pe_details(stream, size, offset):
         return result
 
 
-def elf_details(stream, size):
+def elf_details(stream, size, *, search_paths=False):
     result = {'kind': 'elf', 'status': 'unavailable', 'libraries': [], 'interpreter': None}
     try:
         ident = read_at(stream, size, 0, 16)
@@ -141,6 +141,7 @@ def elf_details(stream, size):
                     return result
                 interpreter = value[:-1].decode('ascii')
         names = set()
+        paths = {}
         if dynamic is not None:
             fmt = order + ('qQ' if wide else 'iI')
             step = struct.calcsize(fmt)
@@ -149,6 +150,7 @@ def elf_details(stream, size):
                 return result
             raw = read_at(stream, size, offset, length)
             needed, string_table, string_size = [], None, None
+            path_offsets = {}
             for tag, value in struct.iter_unpack(fmt, raw):
                 if tag == 0:
                     break
@@ -156,6 +158,10 @@ def elf_details(stream, size):
                     needed.append(value)
                     if len(needed) > MAX_IMPORTS:
                         return result
+                elif search_paths and tag in (15, 29):
+                    if tag in path_offsets:
+                        return result
+                    path_offsets[tag] = value
                 elif tag == 5:
                     if string_table is not None:
                         return result
@@ -166,7 +172,7 @@ def elf_details(stream, size):
                     string_size = value
             else:
                 return result
-            if needed:
+            if needed or path_offsets:
                 if string_table is None or not string_size:
                     return result
                 location, _ = mapped_range(mappings, string_table, string_size)
@@ -174,6 +180,19 @@ def elf_details(stream, size):
                     if index >= string_size:
                         return result
                     names.add(library_name(stream, size, location + index, string_size - index))
+                for tag, index in path_offsets.items():
+                    if index >= string_size:
+                        return result
+                    raw = read_at(stream, size, location + index, min(4097, string_size - index))
+                    value, sep, _ = raw.partition(b'\0')
+                    if not sep or len(value) > 4096:
+                        return result
+                    decoded = value.decode('utf-8')
+                    if decoded and not decoded.isprintable():
+                        return result
+                    paths['rpath' if tag == 15 else 'runpath'] = decoded
+        if search_paths:
+            result.update(search_paths=paths, dynamic=dynamic is not None, load_segments=bool(mappings))
         return dict(result, status='parsed', libraries=sorted(names), interpreter=interpreter)
     except (ValueError, struct.error, OSError):
         return result

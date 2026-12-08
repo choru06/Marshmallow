@@ -203,6 +203,24 @@ class CatalogTests(Fixture):
             self.store.plan(app_id)
             read.assert_not_called()
 
+    def test_diagnose_native_library_metadata_only_on_explicit_query(self):
+        from apps.compat.tests.test_elf_launch import elf
+        import platform
+        from apps.compat.elf_launch import NATIVE
+        if NATIVE.get(platform.machine().lower()) != (62, 64, "little"):
+            self.skipTest("x86-64 fixture")
+        target = self.root / "native.elf"
+        target.write_bytes(elf())
+        target.chmod(0o700)
+        app_id = self.store.add("Native", "native-elf", str(target))["id"]
+        with patch("apps.compat.elf_libraries.library_report", return_value={"status": "observed"}) as read:
+            self.store.list()
+            self.store.plan(app_id)
+            read.assert_not_called()
+            result = self.store.diagnose(app_id, lookup=lambda _: None)
+            self.assertEqual(result["elf_libraries"]["status"], "observed")
+            read.assert_called_once_with(str(target), sysroot=None)
+
     def test_diagnose_id_registration_without_file(self):
         app_id = self.store.add("Steam", "steam", "123")["id"]
         result = self.store.diagnose(app_id, lookup=lambda _: None)

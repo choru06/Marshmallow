@@ -66,6 +66,21 @@ def apk_readiness(path, expected, lookup=shutil.which):
     return report
 
 
+def elf_library_readiness(path, expected, sysroot=None):
+    """Explicit bounded metadata query, independent of executable approval."""
+    from apps.compat.elf_libraries import library_report
+    def unchanged():
+        info = os.lstat(path)
+        return (compat_candidate(path, info.st_mode) and file_identity(info) == expected
+                and str(Path(path).resolve(strict=True)) == path)
+    if not unchanged():
+        raise CompatError("선택한 ELF 파일을 다시 확인해 주세요.")
+    report = library_report(path, sysroot=sysroot)
+    if not unchanged():
+        raise CompatError("진단 중 선택한 ELF 파일이 바뀌었습니다.")
+    return report
+
+
 MAX_APPROVAL_BYTES = 65536
 
 

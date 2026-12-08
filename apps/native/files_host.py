@@ -12,7 +12,8 @@ from PySide6.QtGui import QGuiApplication, QDesktopServices
 from .host import AppHost
 from .files import FILTER_CATEGORIES, SORT_ORDERS, scan_directory
 from .files_open import validate_open, verify_open_dispatch
-from .files_compat import inspect_compat, prepare_compat, start_approved, apk_readiness
+from .files_compat import (inspect_compat, prepare_compat, start_approved, apk_readiness,
+                           elf_library_readiness)
 from .files_image_preview import load_preview, load_thumbnail
 from .files_preview import preview_for_display
 from .files_preview_cache import PreviewCache
@@ -485,11 +486,13 @@ class FilesHost(AppHost):
             return
         future, self._future = self._future, None
         self._poll.stop()
-        if self._action in ('compat-file', 'compat-plan', 'compat-apk-readiness'):
+        if self._action in ('compat-file', 'compat-plan', 'compat-apk-readiness', 'compat-elf-libraries'):
             if self._action == 'compat-file':
                 self._finish_compat(future)
             elif self._action == 'compat-apk-readiness':
                 self._finish_apk_readiness(future)
+            elif self._action == 'compat-elf-libraries':
+                self._finish_elf_libraries(future)
             else:
                 self._finish_compat_plan(future)
             self.busyChanged.emit()
@@ -721,6 +724,36 @@ class FilesHost(AppHost):
                                 readinessError='APK 또는 환경이 변경되었습니다. 다시 확인해 주세요.')
         else:
             self._compat = dict(self._compat, readinessLoading=False, package_readiness=report)
+        self.compatChanged.emit()
+
+    @Slot(str, result=bool)
+    def diagnoseElfLibraries(self, sysroot):
+        if (self._closed or self.busy or self.compatRunning or not self._compat_visible()
+                or self._compat_expected is None or self._compat_plan is not None
+                or self._compat.get('inspection', {}).get('format') != 'elf'):
+            return False
+        self._compat = {key: value for key, value in self._compat.items() if key != 'elf_libraries'}
+        self._compat = dict(self._compat, elfLoading=True, elfError='', elfInput=sysroot)
+        self._action = 'compat-elf-libraries'
+        self._future = self._pool.submit(elf_library_readiness, self._compat_target,
+                                         self._compat_expected, sysroot or None)
+        self.compatChanged.emit()
+        self.busyChanged.emit()
+        self._poll.start()
+        return True
+
+    def _finish_elf_libraries(self, future):
+        if self._closed or not self._compat_visible():
+            self.cancelCompat()
+            return
+        try:
+            report = future.result()
+        except (OSError, ValueError, RuntimeError) as exc:
+            from apps.compat.core import CompatError
+            message = str(exc) if isinstance(exc, CompatError) else 'ELF 또는 실행 환경을 다시 확인해 주세요.'
+            self._compat = dict(self._compat, elfLoading=False, elfError=message)
+        else:
+            self._compat = dict(self._compat, elfLoading=False, elf_libraries=report)
         self.compatChanged.emit()
 
     @Slot(str, str, result=bool)

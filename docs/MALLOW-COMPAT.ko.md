@@ -455,3 +455,17 @@ Flatpak은 사용자 및 기본 시스템 설치의 전체 ref(앱/아키텍처/
 Bottles는 문서화된 `--json list bottles` 및 `--json programs -b NAME`, Distrobox는 `list --no-color`를 사용한다. 기존 native/Flatpak 어댑터를 구분하며 Flatpak 내부 설치 범위는 기존 어댑터의 기본 선택을 따른다. 기존 환경/프로그램 이름 검증을 그대로 사용하여 지원하지 않는 이름, 중복 이름, 잘못된 레코드, 불완전 출력 및 제거된 프로그램을 처리한다. 제거된 항목은 조회 측에서 제외하며 CLI가 보고하지 않은 숨은 중복은 알 수 없다. 등록 전 선택한 프로그램과 환경 및 실행 도구를 다시 조회하고 관측된 변경 시 거절한다. 등록은 기존 앱 ID 중복 방지 및 실행 승인 경로를 재사용한다. 단, 관측된 ID/설정 digest는 등록 전 검토용이며 향후 환경 이름 재사용, 프로그램 이름 변경이나 외부 도구의 숨은 선택 규칙을 영구적으로 고정하지 않는다. 등록 앱 진단에서 다시 조회할 수 있다.
 
 총 관측 8초, 개별 명령 최대 4초, 출력 256 KiB, 최대 4096개 레코드 및 CLOCK_BOOTTIME 제한을 사용한다. 명령 파일 변경, 중복 JSON 키, 만료 결과 및 변경된 환경을 거절한다. 프로그램 경로/인수/전체 설정은 직접 표시하거나 등록하지 않는다. 진단은 관측된 선택자 수준이며 실제 설치·실행·권한·보안 격리 보장이 아니다. 외부 도구가 CLI 초기화 과정에서 자체 파일이나 서비스를 준비할 수 있으며, Mallow는 별도 실행·설치·권한 상승 명령을 보내지 않는다. 새 Bottles/Distrobox CLI 형식은 자동 추측하지 않는다. 공식 참고: https://docs.usebottles.com/advanced/cli , https://distrobox.it/usage/distrobox-list/ , https://distrobox.it/usage/distrobox-enter/ .
+
+## Linux 공유 라이브러리 후보 및 연쇄 의존성 진단
+
+파일 관리자의 ELF 호환 실행 화면에서 **공유 라이브러리 후보 진단**을 별도로 요청하거나, 등록된 native-elf 및 명시적 sysroot를 사용하는 앱의 진단 화면에서 확인할 수 있다. CLI는 추가 디렉터리를 최대 8개 지정할 수 있다.
+
+    python3 -B -m apps.compat runtime check-libraries /absolute/program
+    python3 -B -m apps.compat runtime check-libraries /absolute/arm-app --sysroot /usr/aarch64-linux-gnu
+    python3 -B -m apps.compat runtime check-libraries /absolute/program --directory /opt/app/lib
+
+DT_NEEDED 및 선택적인 DT_RPATH/DT_RUNPATH를 bounded parser로 읽는다. RUNPATH가 있으면 해당 태그의 제한된 $ORIGIN 확장만 관측하고, 그 외에는 RPATH를 참고한다. 검색 경로 문자열은 출력 가능한 UTF-8을 지원한다. 호스트와 정확히 일치하는 ELF class/endianness/machine 또는 명시적 게스트 root를 선택하며, 일반적인 /lib, /usr/lib, lib32/lib64, 알려진 multiarch triplet 경로를 확인한다. --directory는 호스트 절대 경로 또는 sysroot 안에서 해석하는 게스트 절대 경로이며 실행 환경 변수에는 추가하지 않는다. 게스트 경로는 canonical root 내부로 해석되는 경우만 읽고 호스트 fallback을 하지 않는다. 게스트 root 밖에 있는 대상의 $ORIGIN은 미확인으로 남긴다.
+
+라이브러리는 동적 ET_DYN ELF 메타데이터 및 ABI 일치 여부를 확인한다. 같은 inode의 별칭은 한 후보로 합치고, 서로 다른 일치 후보가 있으면 실제 선택을 추측하지 않는다. 유일 관측 후보의 DT_NEEDED를 순환 없이 따라가며 대상·로더·관측 파일/별칭의 identity를 재검증한다. 단일 조회의 최대 객체 48개, 관계 128개, 후보 탐색 1024회, 객체별 디렉터리 24개 및 CLOCK_BOOTTIME 기반 4초 성공 허용 예산을 적용한다. OS I/O stall과 최종 identity 확인의 엄격한 wall-clock 상한은 보장하지 않는다. 일부 관측만 끝난 경우 limited로 표시한다.
+
+미관측은 실제 미설치 확정이 아니다. ld.so.cache, LD_LIBRARY_PATH, $LIB/$PLATFORM, CWD/상대 경로, 절대 메타데이터 경로, 상속 RPATH, glibc-hwcaps, 심볼 버전, 세부 ABI, dlopen 및 실제 동적 로더 선택은 재현하지 않는다. 읽기 전용 메타데이터 관측이고 파일·실행 환경을 바꾸지 않으며 ldd, 인터프리터, 대상 파일 또는 라이브러리를 실행하지 않는다. 자동 설치나 실행 승인 조건으로 사용하지 않는다. 동일 UID 경로 경쟁을 완전히 방지하거나 샌드박스/실제 호환성을 보장하지 않는다. 참고: https://man7.org/linux/man-pages/man8/ld.so.8.html .
