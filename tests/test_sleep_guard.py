@@ -155,9 +155,10 @@ class GuardTests(unittest.TestCase):
             spawn.assert_not_called()
 
     def test_late_secure_reply_is_not_confirmation_within_budget(self):
-        with patch.object(guard, 'shell_ipc', return_value='secure'), \
-             patch.object(guard, 'deadline_clock', return_value=2.0):
+        with patch.object(guard, 'shell_ipc', return_value='secure') as ipc, \
+             patch.object(guard, 'deadline_clock', side_effect=[0.0, 2.0]):
             self.assertFalse(guard.native_lock_before_deadline(1.0))
+            ipc.assert_called_once_with('lockForSleep', 1.0)
 
     def test_swaylock_provider_or_missing_shell_keeps_swaylock_path(self):
         for answer in ('unavailable', '', 'garbage', OSError('qs unavailable')):
