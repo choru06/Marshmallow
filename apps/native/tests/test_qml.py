@@ -832,8 +832,13 @@ class QmlTests(unittest.TestCase):
             self.window.resize(640, 900)
             wait_until(lambda: not self.host.busy)
             QTest.qWait(50)
-            self.click("fileEntry0")
-            for outcome in ("success", "failure", "cancel"):
+            for outcome in ("success", "failure", "cancel", "replaced"):
+                # Each case must exercise a fresh identity, not the success cache.
+                source.write_text(outcome, encoding="utf-8")
+                self.host.refreshFiles()
+                wait_until(lambda: not self.host.busy)
+                QTest.qWait(50)
+                self.click("fileEntry0")
                 release, stopped = Event(), Event()
 
                 def staged(path, expected, *, publish, cancelled):
@@ -870,8 +875,16 @@ class QmlTests(unittest.TestCase):
                         if outcome == "cancel":
                             QTest.keyClick(self.window, Qt.Key.Key_Escape)
                             wait_until(lambda: not self.host.preview)
+                        if outcome == "replaced":
+                            source.write_bytes(b"changed during refinement")
                         release.set()
                         wait_until(lambda: not self.host.previewBusy)
+                        if outcome == "replaced":
+                            self.assertEqual(self.host.preview["kind"], "error")
+                            self.assertNotIn("source", self.host.preview)
+                            QTest.keyClick(self.window, Qt.Key.Key_Escape)
+                            wait_until(lambda: not self.host.preview)
+                            continue
                         if outcome == "cancel":
                             self.assertTrue(stopped.is_set())
                             self.assertEqual(self.host.preview, {})
