@@ -41,6 +41,8 @@ class AbstractTasksModel(QObject):
         ScreenGeometry = 262
         Caption = 263
         IsDemandingAttention = 264
+        WinIdList = 265
+        IsExcludedFromCapture = 266
 
     QEnum(Roles)
 
@@ -107,7 +109,8 @@ class TasksModel(QAbstractListModel):
         self.beginResetModel()
         self.rows = [{ROLE.AppId: app_id, ROLE.IsActive: i == active,
                       ROLE.IsFullScreen: False, ROLE.IsMaximized: False,
-                      ROLE.IsMinimized: False, ROLE.ScreenGeometry: QRectF(0, 0, 1280, 800)}
+                      ROLE.IsMinimized: False, ROLE.ScreenGeometry: QRectF(0, 0, 1280, 800),
+                      ROLE.WinIdList: [str(i + 1)], ROLE.IsExcludedFromCapture: True}
                      for i, app_id in enumerate(rows)]
         self.active_row = active
         self.endResetModel()
@@ -136,7 +139,11 @@ class WindowStateTests(unittest.TestCase):
         work = Path(cls.folder.name)
         module = work / "state"
         module.mkdir()
-        shutil.copy2(ROOT / "companion-shell/window-state/ActiveWindowMonitor.qml", module)
+        # Load the real singleton and its local script dependencies together.
+        # Copying just the QML silently broke the fixture when logic was split out.
+        source = ROOT / "companion-shell/window-state"
+        for name in ("ActiveWindowMonitor.qml", "WindowStateLogic.js"):
+            shutil.copy2(source / name, module)
         (module / "qmldir").write_text("singleton ActiveWindowMonitor 1.0 ActiveWindowMonitor.qml\n", encoding="utf-8")
         cls.engine = QQmlEngine()
         cls.warnings = []
@@ -197,6 +204,16 @@ class WindowStateTests(unittest.TestCase):
         self.tasks.change(0, {ROLE.AppId: "org.kde.kate.desktop"})
         self.assertEqual(self.monitor.property("activeAppId"), "org.kde.kate")
         self.assertEqual(self.ids(), ["org.kde.kate"])
+
+    def test_active_window_key_follows_model_identity_changes(self):
+        self.tasks.reset_rows(["org.kde.kate"], active=0)
+        self.assertEqual(self.monitor.property("activeKey"), "1")
+        revision = self.monitor.property("windowRevision")
+        self.tasks.change(0, {ROLE.WinIdList: ["42"]})
+        self.assertEqual(self.monitor.property("activeKey"), "42")
+        self.assertGreater(self.monitor.property("windowRevision"), revision)
+        self.tasks.change(0, {ROLE.WinIdList: ["42", "43"]})
+        self.assertEqual(self.monitor.property("activeKey"), "")
 
     def test_identity_updates_while_no_window_is_active(self):
         self.tasks.reset_rows([""])
