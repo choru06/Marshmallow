@@ -22,16 +22,10 @@ TextField {
     font.variableAxes: theme.fontAxes(Font.Normal)
     font.pixelSize: theme.typeScale.body
     Accessible.name: label
-    background: Rectangle {
-        radius: Math.max(0, Math.min(field.theme.radius ?? Design.radius, width / 2, height / 2))
-        color: field.theme.card
-        border.color: field.activeFocus ? field.theme.berry : field.theme.stroke
-        border.width: field.activeFocus ? 2 : 1
-        MotionStyle { id: motion; theme: field.theme; channel: "controls" }
-        // Focus arrives as a colour ease, not a snap; an effect, so no overshoot.
-        Behavior on border.color {
-            enabled: motion.enabled
-            ColorAnimation { duration: motion.duration("fade") }
-        }
+    background: ToolWell {
+        theme: field.theme
+        focused: field.activeFocus
+        available: field.enabled && !field.readOnly
+        recessed: true
     }
 }
