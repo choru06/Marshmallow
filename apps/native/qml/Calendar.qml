@@ -72,14 +72,142 @@ MallowWindow {
             else root.statusText = qsTr("올바른 날짜를 입력하세요 (1900~2100년).")
         }
     }
+    Dialog {
+        id: quickDialog
+        parent: Overlay.overlay
+        title: qsTr("빠른 일정 추가")
+        modal: true
+        focus: true
+        anchors.centerIn: parent
+        width: Math.min(480, parent.width - 20)
+        padding: 12
+        closePolicy: quickInput.inputMethodComposing ? Popup.NoAutoClose : Popup.CloseOnEscape
+        property var draft: null
+        property string previewError: ""
+        function parse() {
+            draft = null
+            if (quickInput.inputMethodComposing) return
+            const response = root.host.previewQuickEvent(quickInput.text)
+            draft = response.ok ? response.value : null
+            previewError = response.ok ? "" : response.error
+        }
+        onOpened: { quickInput.clear(); draft = null; previewError = ""; quickInput.forceActiveFocus() }
+        background: Rectangle { color: root.theme.card; radius: root.theme.radius; border.color: root.theme.tint }
+        contentItem: ColumnLayout {
+            MallowField {
+                id: quickInput
+                objectName: "calendarQuickInput"
+                theme: root.theme
+                Layout.fillWidth: true
+                maximumLength: 256
+                placeholderText: qsTr("내일 오후 3시 치과")
+                Accessible.name: qsTr("자연어 일정")
+                onTextEdited: { quickDialog.draft = null; quickDialog.previewError = "" }
+                onInputMethodComposingChanged: { quickDialog.draft = null; quickDialog.previewError = "" }
+                onAccepted: quickDialog.parse()
+            }
+            MallowLabel {
+                theme: root.theme
+                Layout.fillWidth: true
+                textFormat: Text.PlainText
+                text: quickDialog.draft ? quickDialog.draft.day + " · " + (quickDialog.draft.allDay ? qsTr("종일") : quickDialog.draft.start + "–" + quickDialog.draft.end) + "\n" + quickDialog.draft.title
+                    : quickDialog.previewError || qsTr("오늘/내일/모레 · 15:30 · 오후 3시. 시간 일정 기본 1시간.")
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                MallowButton { theme: root.theme; text: qsTr("취소"); Layout.fillWidth: true; onClicked: quickDialog.close() }
+                MallowButton { theme: root.theme; objectName: "calendarQuickPreview"; text: qsTr("미리보기"); Layout.fillWidth: true; enabled: !!quickInput.text.trim() && !quickInput.inputMethodComposing; onClicked: quickDialog.parse() }
+                MallowButton {
+                    theme: root.theme
+                    objectName: "calendarQuickContinue"
+                    text: qsTr("편집")
+                    primary: true
+                    Layout.fillWidth: true
+                    enabled: quickDialog.draft !== null && !quickInput.inputMethodComposing
+                    onClicked: {
+                        const draft = quickDialog.draft
+                        quickDialog.close()
+                        editor.createFromDraft(draft)
+                    }
+                }
+            }
+        }
+    }
+    Dialog {
+        id: searchDialog
+        parent: Overlay.overlay
+        title: qsTr("일정 검색")
+        modal: true
+        focus: true
+        anchors.centerIn: parent
+        width: Math.min(620, parent.width - 16)
+        height: Math.min(580, parent.height - 16)
+        closePolicy: eventQuery.inputMethodComposing ? Popup.NoAutoClose : Popup.CloseOnEscape
+        property var matches: []
+        property string searchStatus: ""
+        function run() {
+            if (eventQuery.inputMethodComposing) return
+            const response = root.host.searchCalendar(eventQuery.text)
+            matches = response.ok ? response.value : []
+            searchStatus = response.ok ? qsTr("%1개 원본 일정").arg(matches.length) : response.error
+        }
+        onOpened: { eventQuery.clear(); matches = []; searchStatus = ""; eventQuery.forceActiveFocus() }
+        background: Rectangle { color: root.theme.card; radius: root.theme.radius; border.color: root.theme.tint }
+        contentItem: ColumnLayout {
+            MallowField {
+                id: eventQuery
+                objectName: "calendarSearchInput"
+                theme: root.theme
+                Layout.fillWidth: true
+                maximumLength: 120
+                placeholderText: qsTr("제목, 설명, 시작 날짜")
+                Accessible.name: placeholderText
+                onTextEdited: { searchDialog.matches = []; searchDialog.searchStatus = "" }
+                onInputMethodComposingChanged: { searchDialog.matches = []; searchDialog.searchStatus = "" }
+                onAccepted: searchDialog.run()
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                MallowLabel { theme: root.theme; Layout.fillWidth: true; text: searchDialog.searchStatus || qsTr("반복 일정은 원본 한 건으로 표시합니다.") }
+                MallowButton { theme: root.theme; text: qsTr("찾기"); enabled: !eventQuery.inputMethodComposing; onClicked: searchDialog.run() }
+            }
+            ListView {
+                id: searchResults
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                clip: true
+                model: searchDialog.matches
+                spacing: 4
+                ScrollBar.vertical: ScrollBar {}
+                delegate: MallowButton {
+                    required property var modelData
+                    theme: root.theme
+                    width: searchResults.width
+                    text: modelData.day + " · " + modelData.title
+                    onClicked: {
+                        const event = modelData
+                        searchDialog.close()
+                        root.select(event.day)
+                        editor.edit(event, event.day)
+                    }
+                }
+            }
+            MallowButton { theme: root.theme; Layout.fillWidth: true; text: qsTr("닫기"); onClicked: searchDialog.close() }
+        }
+    }
+    Shortcut {
+        sequence: StandardKey.Find
+        enabled: !editor.visible && !quickDialog.visible && !searchDialog.visible && !jumpDialog.visible
+        onActivated: searchDialog.open()
+    }
     Shortcut {
         sequence: StandardKey.New
-        enabled: !editor.visible && root.host.calendarAvailable
+        enabled: !editor.visible && !quickDialog.visible && !searchDialog.visible && !jumpDialog.visible && root.host.calendarAvailable
         onActivated: editor.edit(null, root.selectedDay)
     }
     Shortcut {
         sequence: "F5"
-        enabled: !editor.visible
+        enabled: !editor.visible && !quickDialog.visible && !searchDialog.visible && !jumpDialog.visible
         onActivated: root.refresh()
     }
     ColumnLayout {
@@ -163,6 +291,11 @@ MallowWindow {
                 Accessible.name: qsTr("일정 새로고침")
                 onClicked: root.refresh()
             }
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            MallowButton { theme: root.theme; objectName: "calendarQuick"; text: qsTr("빠른 일정"); Layout.fillWidth: true; enabled: root.host.calendarAvailable; onClicked: quickDialog.open() }
+            MallowButton { theme: root.theme; objectName: "calendarSearch"; text: qsTr("검색"); Layout.fillWidth: true; enabled: root.host.calendarAvailable; onClicked: searchDialog.open() }
         }
         GridLayout {
             columns: root.wide ? 2 : 1

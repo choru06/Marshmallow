@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import sqlite3
 import uuid
+import unicodedata
 
 from .notes_store import private_path
 
@@ -116,6 +117,41 @@ def occurs_on(first, last, repeat, target):
     return repeat == 'monthly' and target.day == first.day
 
 
+def parse_quick_event(value, today):
+    """Explicit Korean date prefix and optional clock; never writes to storage."""
+    base = civil(today)
+    value = _text(value, 256, True).strip()
+    match = re.fullmatch(r'(오늘|내일|모레|[0-9]{4}-[0-9]{2}-[0-9]{2})\s+(.+)', value)
+    if not match:
+        raise ValueError('quick-format')
+    day, rest = match.groups()
+    offset = {'오늘': 0, '내일': 1, '모레': 2}
+    day = (base + timedelta(days=offset[day])).isoformat() if day in offset else civil(day).isoformat()
+    civil(day)
+    clock = re.fullmatch(r'(?:(오전|오후)\s+([0-9]{1,2})시(?:\s*([0-9]{1,2})분)?|([0-9]{1,2}):([0-9]{2}))\s+(.+)', rest)
+    if clock:
+        period, hour, minute, h24, m24, title = clock.groups()
+        if period:
+            h, m = int(hour), int(minute or '0')
+            if not 1 <= h <= 12:
+                raise ValueError('invalid-time')
+            h = h % 12 + (12 if period == '오후' else 0)
+        else:
+            h, m = int(h24), int(m24)
+        if not 0 <= h < 24 or not 0 <= m < 60 or h * 60 + m + 60 >= 1440:
+            raise ValueError('invalid-time')
+        end = h * 60 + m + 60
+        start, finish = f'{h:02}:{m:02}', f'{end//60:02}:{end%60:02}'
+        all_day = False
+    else:
+        if re.match(r'(오전|오후|\d{1,2}[:시])', rest):
+            raise ValueError('quick-format')
+        title, start, finish, all_day = rest, '', '', True
+    day, title, all_day_int, start, finish, details = _content(day, title, all_day, start, finish, '')
+    return dict(day=day, title=title, allDay=bool(all_day_int), start=start, end=finish,
+                details=details, endDay=day, repeat='none', repeatUntil='')
+
+
 class CalendarStore:
     def __init__(self, path):
         self.path = private_path(path)
@@ -182,6 +218,24 @@ class CalendarStore:
         with self.transaction():
             if self.db.execute('DELETE FROM events WHERE id=? AND revision=?', (event_id, revision)).rowcount != 1:
                 raise ValueError('conflict')
+
+    def search(self, query):
+        query = _text(query, 120, True)
+        normalize = lambda value: unicodedata.normalize('NFC', value).casefold()
+        terms = normalize(query).split()
+        if not terms:
+            return []
+        rows = [dict(row) for row in self.db.execute(
+            'SELECT * FROM events ORDER BY day,start,title,id LIMIT ?', (MAX_EVENTS + 1,))]
+        if len(rows) > MAX_EVENTS:
+            raise ValueError('event-limit')
+        result = []
+        for row in rows:
+            haystack = normalize(row['title'] + ' ' + row['details'] + ' ' + row['day'])
+            if all(term in haystack for term in terms):
+                row['allDay'] = bool(row['allDay'])
+                result.append(row)
+        return result
 
     def view(self, value, weekly):
         days = view_days(value, weekly)

@@ -47,6 +47,11 @@ Dialog {
         deleteArmed = false
         open()
     }
+    function createFromDraft(draft) {
+        const row = Object.assign({id:"", revision:0}, draft)
+        edit(row, draft.day)
+        editingSeries = false
+    }
     function save() {
         if (composing || deleteArmed) return
         const result = host.saveEventSeries(eventId, revision, dayField.text.trim(), titleField.text,
@@ -271,6 +276,14 @@ Dialog {
                         panel.deleteArmed = true
                     }
                 }
+            }
+            MallowButton {
+                theme: panel.theme
+                text: qsTr("복제")
+                visible: !!panel.eventId && !panel.deleteArmed
+                enabled: !panel.composing
+                Layout.fillWidth: true
+                onClicked: { panel.eventId = ""; panel.revision = 0; panel.editingSeries = false; panel.statusText = qsTr("새 일정으로 저장합니다. 날짜를 확인하세요.") }
             }
             MallowButton {
                 theme: panel.theme

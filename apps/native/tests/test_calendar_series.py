@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
-from apps.native.calendar_core import CalendarStore, SCHEMA
+from apps.native.calendar_core import CalendarStore, SCHEMA, parse_quick_event
 
 
 class SeriesTests(unittest.TestCase):
@@ -82,3 +82,18 @@ class SeriesTests(unittest.TestCase):
         self.assertTrue(result['limited'])
         self.assertEqual(len(result['events']), 2)
         self.assertEqual(sum(d['count'] for d in result['days']), 7)
+
+    def test_quick_event_preview_and_search(self):
+        preview = parse_quick_event('내일 오후 3시 치과', '2026-12-08')
+        self.assertEqual((preview['day'], preview['start'], preview['end'], preview['title']), ('2026-12-09', '15:00', '16:00', '치과'))
+        self.assertEqual(parse_quick_event('오늘 오전 12시 작업', '2026-12-08')['start'], '00:00')
+        self.assertTrue(parse_quick_event('모레 작업', '2026-12-08')['allDay'])
+        self.assertEqual(parse_quick_event('2027-01-01 09:30 회의', '2026-12-08')['end'], '10:30')
+        for invalid in ('내일 오후 13시 치과', '내일 23:30 작업', '오늘 10:99 작업', '다음 주 작업', '오늘 오후 3시'):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                parse_quick_event(invalid, '2026-12-08')
+        store = self.store()
+        event = store.save('', 0, preview['day'], preview['title'], False, preview['start'], preview['end'], '정기 검진')
+        self.assertEqual(store.search('치과 검진')[0]['id'], event)
+        self.assertEqual(store.search('없음'), [])
+        self.assertEqual(store.search(''), [])
