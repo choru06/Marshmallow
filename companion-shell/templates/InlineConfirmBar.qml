@@ -39,6 +39,26 @@ Item {
     signal canceled()
 
     property var opener: null
+    property bool ready: false
+    property int confirmationEpoch: 0
+    readonly property bool available: visible && enabled
+        && Window.visibility !== Window.Hidden && Window.visibility !== Window.Minimized
+    onAvailableChanged: if (ready && !available && confirming) cancelConfirmation(false)
+    Component.onCompleted: {
+        ready = true;
+        if (confirming) syncConfirmation();
+    }
+    function syncConfirmation() {
+        if (!ready) return;
+        if (!confirming) { deadline.stop(); opener = null; return; }
+        if (!available) { cancelConfirmation(false); return; }
+        confirmationEpoch = confirmationEpoch === 2147483647 ? 0 : confirmationEpoch + 1;
+        if (!cancel.activeFocus && !confirm.activeFocus) {
+            const keyboard = !!opener && opener.visualFocus === true;
+            cancel.forceActiveFocus(keyboard ? Qt.TabFocusReason : Qt.OtherFocusReason);
+        }
+        if (timeoutMs > 0) deadline.restart();
+    }
     readonly property alias transition: exchange
     readonly property real reveal: exchange.progress
     readonly property real effectProgress: exchange.effect
@@ -48,12 +68,12 @@ Item {
 
     // `from` is the control that asked; it gets the focus back afterwards.
     function ask(from) {
+        // A second activation is not a new confirmation or a longer deadline.
+        if (!ready || !available || confirming) return false;
         const window = bar.Window.window;
         opener = from || (window ? window.activeFocusItem : null);
-        const keyboard = !!opener && opener.visualFocus === true;
         confirming = true;
-        if (timeoutMs > 0) deadline.restart();
-        cancel.forceActiveFocus(keyboard ? Qt.TabFocusReason : Qt.OtherFocusReason);
+        return true;
     }
     function close(restoreFocus) {
         const hadFocus = cancel.activeFocus || confirm.activeFocus;
@@ -61,26 +81,22 @@ Item {
         confirming = false;
         opener = null;
         deadline.stop();
-        if ((restoreFocus || hadFocus) && origin && origin.visible && origin.enabled)
+        if (available && (restoreFocus || hadFocus) && origin && origin.visible && origin.enabled)
             origin.forceActiveFocus(Qt.TabFocusReason);
     }
-    function cancelConfirmation() {
-        if (!confirming) return;
-        close(true);
+    function cancelConfirmation(restoreFocus) {
+        if (!confirming) return false;
+        close(restoreFocus !== false);
         canceled();
+        return true;
     }
     function accept() {
-        if (!confirming) return;
+        if (!confirming || !available) return false;
         close(true);
         confirmed();
+        return true;
     }
-    onConfirmingChanged: {
-        // Opened by binding instead of ask(): still land on the safe button.
-        if (confirming && !cancel.activeFocus && !confirm.activeFocus)
-            cancel.forceActiveFocus(Qt.OtherFocusReason);
-        if (!confirming) deadline.stop();
-        else if (timeoutMs > 0) deadline.restart();
-    }
+    onConfirmingChanged: syncConfirmation()
     Timer { id: deadline; interval: Math.max(1, bar.timeoutMs); onTriggered: bar.cancelConfirmation() }
 
     Keys.onEscapePressed: event => {
@@ -99,7 +115,7 @@ Item {
         objectName: "inlineConfirmationTransition"
         style: motion
         shown: bar.confirming
-        presentationActive: bar.visible
+        presentationActive: bar.available
     }
 
     RowLayout {
@@ -170,34 +186,50 @@ Item {
                 font.pixelSize: bar.theme.typeScale.control
                 Accessible.ignored: true
             }
-            RowLayout {
+            GridLayout {
+                id: actionGrid
+                objectName: "confirmationActionGrid"
                 Layout.fillWidth: true
-                spacing: Design.spacing[1]
+                columnSpacing: Design.spacing[1]
+                rowSpacing: Design.spacing[1]
+                columns: width >= cancel.implicitWidth + confirm.implicitWidth + columnSpacing ? 2 : 1
                 enabled: bar.confirming
                 TouchButton {
                     id: cancel
                     objectName: "confirmCancel"
                     theme: bar.theme
                     Layout.fillWidth: true
-                    Layout.preferredWidth: 1
+                    Layout.preferredWidth: implicitWidth
                     baseHeight: Design.touchTarget
                     curve: Design.touchTarget / 2
                     plain: true
                     text: bar.cancelText
-                    onClicked: bar.cancelConfirmation()
+                    property int pressedEpoch: -1
+                    onPressed: pressedEpoch = bar.confirmationEpoch
+                    onClicked: {
+                        const valid = pressedEpoch < 0 || pressedEpoch === bar.confirmationEpoch;
+                        pressedEpoch = -1;
+                        if (valid) bar.cancelConfirmation();
+                    }
                 }
                 TouchButton {
                     id: confirm
                     objectName: "confirmAccept"
                     theme: bar.theme
                     Layout.fillWidth: true
-                    Layout.preferredWidth: 1
+                    Layout.preferredWidth: implicitWidth
                     baseHeight: Design.touchTarget
                     curve: Design.touchTarget / 2
                     strong: true
                     symbol: bar.confirmSymbol
                     text: bar.confirmText
-                    onClicked: bar.accept()
+                    property int pressedEpoch: -1
+                    onPressed: pressedEpoch = bar.confirmationEpoch
+                    onClicked: {
+                        const valid = pressedEpoch < 0 || pressedEpoch === bar.confirmationEpoch;
+                        pressedEpoch = -1;
+                        if (valid) bar.accept();
+                    }
                 }
             }
         }

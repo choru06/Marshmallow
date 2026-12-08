@@ -105,6 +105,67 @@ Item {
             tryCompare(bar, "effectProgress", 0, 1000);
             verify(!face.visible && actions.enabled);
         }
+        function test_hidden_confirmation_cannot_reappear_or_commit() {
+            const bar = createTemporaryObject(confirmFixture, root);
+            let accepts = 0, cancels = 0;
+            bar.confirmed.connect(() => accepts++);
+            bar.canceled.connect(() => cancels++);
+            verify(bar.ask(null));
+            const epoch = bar.confirmationEpoch;
+            verify(!bar.ask(null));
+            compare(bar.confirmationEpoch, epoch);
+            tryVerify(() => bar.transition.running);
+            bar.visible = false;
+            verify(!bar.confirming);
+            compare(cancels, 1);
+            verify(!bar.accept() && !bar.ask(null));
+            tryCompare(bar.transition, "running", false);
+            bar.visible = true;
+            verify(!bar.confirming);
+            verify(bar.ask(null));
+            verify(bar.confirmationEpoch !== epoch);
+            bar.enabled = false;
+            compare(cancels, 2);
+            verify(!bar.accept());
+            bar.enabled = true;
+            verify(bar.ask(null));
+            verify(bar.accept());
+            compare(accepts, 1);
+            compare(cancels, 2);
+        }
+        function test_narrow_confirmation_preserves_both_action_targets() {
+            config.applyOptions(config.normalized({animationsEnabled:false, textScale:1.3}));
+            const bar = createTemporaryObject(confirmFixture, root, {width:260,
+                cancelText:"변경하지 않고 닫기", confirmText:"저장한 내용 모두 지우기"});
+            verify(bar.ask(null));
+            const grid = findChild(bar, "confirmationActionGrid");
+            tryCompare(grid, "columns", 1);
+            verify(bar.confirmButton.y > bar.cancelButton.y);
+            verify(bar.confirmButton.height >= 48 && bar.cancelButton.height >= 48);
+            verify(bar.cancelButton.activeFocus);
+            bar.width = 600;
+            tryCompare(grid, "columns", 2);
+            compare(bar.confirmButton.y, bar.cancelButton.y);
+            verify(bar.cancelButton.activeFocus);
+        }
+        function test_hidden_disclosure_settles_without_rebuilding_open_content() {
+            const drawer = createTemporaryObject(drawerFixture, root);
+            const pose = findChild(drawer, "disclosureTransition");
+            drawer.open();
+            tryVerify(() => pose.running);
+            drawer.visible = false;
+            tryCompare(pose, "running", false);
+            compare(drawer.reveal, 1);
+            const loader = findChild(drawer, "trayDrawerContentLoader");
+            tryVerify(() => loader.item !== null);
+            const content = loader.item;
+            drawer.visible = true;
+            compare(loader.item, content);
+            drawer.close(false);
+            drawer.visible = false;
+            tryCompare(pose, "running", false);
+            tryVerify(() => loader.item === null);
+        }
         function test_tray_loader_survives_close_and_reversal() {
             const drawer = createTemporaryObject(drawerFixture, root);
             verify(drawer !== null);
