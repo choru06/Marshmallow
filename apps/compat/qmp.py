@@ -136,11 +136,14 @@ class QMPClient:
                                         separators=(",", ":")).encode("ascii") + b"\r\n")
         for _ in range(MAX_EVENTS + 1):
             response = self.message(deadline)
-            if "event" in response and "id" not in response:
+            if "event" in response:
+                if (any(key in response for key in ("id", "return", "error", "QMP"))
+                        or not isinstance(response["event"], str) or not response["event"]):
+                    raise QMPError("QMP 이벤트 형식이 올바르지 않습니다.")
                 continue
             if type(response.get("id")) is not int or response["id"] != identity:
                 raise QMPError("QMP 응답 ID가 일치하지 않습니다.")
-            if "error" in response or "return" not in response:
+            if "error" in response or "return" not in response or "QMP" in response:
                 raise QMPError("QEMU가 제어 요청을 거절했습니다.")
             return response["return"]
         raise QMPError("QMP 이벤트가 응답 한도를 초과했습니다.")
@@ -154,7 +157,8 @@ class QMPClient:
         try:
             if not self.ready:
                 greeting = self.message(deadline)
-                if not isinstance(greeting.get("QMP"), dict):
+                if (not isinstance(greeting.get("QMP"), dict)
+                        or any(key in greeting for key in ("id", "event", "return", "error"))):
                     raise QMPError("QMP 초기 응답을 확인할 수 없습니다.")
                 self.request("qmp_capabilities", deadline)
                 self.ready = True
