@@ -24,7 +24,7 @@ Scope {
     function stopForSessionBoundary() {
         if (!recording) return;
         setRecording(false);
-        clipboardMessage = "세션 상태가 바뀌어 기록을 중지하고 지웠습니다. 잠금 해제 후 다시 시작하세요.";
+        clipboardMessage = "세션 상태가 바뀌어 기록을 중지하고 지웠습니다. 활성 세션에서 다시 시작하세요.";
     }
     property bool recording: false
     property bool recordingReady: false
