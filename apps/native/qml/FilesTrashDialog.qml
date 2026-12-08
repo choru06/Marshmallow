@@ -12,16 +12,49 @@ MallowConfirmDialog {
     readonly property var selected: host.trashRows.find(row => row.id === selectedId)
     width: Math.min(620, parent.width - 24)
     height: Math.min(560, parent.height - 24)
-    title: qsTr("마시멜로 휴지통")
+    title: qsTr("휴지통")
     cancelText: qsTr("닫기")
     confirmationVisible: false
     onAboutToShow: selectedId = ""
 
+    function chooseStore(store) {
+        if (host.trashStore === store || !host.selectTrashStore(store)) return
+        selectedId = ""
+        host.listTrash()
+    }
+
     contentItem: ColumnLayout {
+        RowLayout {
+            Layout.fillWidth: true
+            MallowButton {
+                objectName: "filesPrivateTrashStore"
+                theme: dialog.theme
+                Layout.fillWidth: true
+                text: qsTr("마시멜로 전용")
+                primary: dialog.host.trashStore === "private"
+                Accessible.description: primary ? qsTr("현재 보관 위치") : ""
+                enabled: !dialog.host.busy
+                onClicked: dialog.chooseStore("private")
+            }
+            MallowButton {
+                objectName: "filesStandardTrashStore"
+                theme: dialog.theme
+                Layout.fillWidth: true
+                text: qsTr("표준 홈 휴지통")
+                primary: dialog.host.trashStore === "standard"
+                Accessible.description: !dialog.host.standardTrashAvailable
+                    ? qsTr("홈 폴더 안의 데이터 경로가 필요합니다.")
+                    : (primary ? qsTr("현재 보관 위치") : "")
+                enabled: !dialog.host.busy && dialog.host.standardTrashAvailable
+                onClicked: dialog.chooseStore("standard")
+            }
+        }
         MallowLabel {
             theme: dialog.theme
             Layout.fillWidth: true
-            text: dialog.host.trashMessage || qsTr("복원할 파일을 선택하세요.")
+            text: dialog.host.trashMessage || (dialog.selected
+                ? qsTr("같은 이름의 파일이 있으면 휴지통에 유지합니다.")
+                : qsTr("복원할 파일을 선택하세요."))
             wrapMode: Text.Wrap
             Accessible.role: Accessible.AlertMessage
         }
@@ -77,7 +110,11 @@ MallowConfirmDialog {
             text: qsTr("원래 위치에 복원")
             Accessible.description: dialog.selected ? dialog.selected.path : ""
             enabled: !!dialog.selected && !dialog.host.busy
-            onClicked: dialog.host.restoreTrash(dialog.selectedId)
+            onClicked: {
+                const key = dialog.selectedId
+                const token = dialog.host.prepareTrashRestore(key)
+                if (token) dialog.host.confirmTrashRestore(token, key)
+            }
         }
     }
 }

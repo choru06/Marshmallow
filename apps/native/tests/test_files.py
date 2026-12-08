@@ -27,6 +27,7 @@ class FilesTests(unittest.TestCase):
             os.mkfifo(folder / "fifo")
 
             snapshot = scan_directory(str(folder))
+            self.assertTrue(all(os.path.isabs(row["path"]) for row in snapshot["rows"]))
             rows = {row["name"]: row["canTrash"] for row in snapshot["rows"]}
             self.assertEqual(rows, {file.name: True, "shared": False, "alias": False,
                                     "link": False, "directory": False, "fifo": False})

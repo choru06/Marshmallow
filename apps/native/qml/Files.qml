@@ -121,7 +121,10 @@ MallowWindow {
         && !host.busy && !host.previewBusy && !root.automaticRefreshBlocked && !showingCompactPlaces
     readonly property bool canMutate: !host.copySelectionMode && !host.busy && !host.previewBusy
         && host.mutationToken.length > 0 && !root.automaticRefreshBlocked && !showingCompactPlaces
-    readonly property bool trashEligible: selectedFile && listing.currentItem.modelData.canTrash === true
+    readonly property string trashStoreLabel: host.trashStore === "standard"
+        ? qsTr("표준 홈 휴지통") : qsTr("마시멜로 전용 휴지통")
+    readonly property bool trashEligible: selectedFile && listing.currentItem?.modelData?.canTrash === true
+        && host.trashPathSupported(host.trashStore, selectedPath)
     readonly property bool canTrash: canMutate && trashEligible
         && !pathField.inputMethodComposing && !searchField.inputMethodComposing && !splitPane.composing
     readonly property bool canRename: canMutate && !!listing.currentItem
@@ -166,8 +169,11 @@ MallowWindow {
     function closeTools() { toolPanel = "" }
     function confirmTrash() {
         if (!canTrash) return
+        const token = host.prepareTrashEntry(selectedPath)
+        if (!token) return
         trashConfirm.targetPath = selectedPath
-        trashConfirm.token = host.mutationToken
+        trashConfirm.storeLabel = root.trashStoreLabel
+        trashConfirm.token = token
         closeTools()
         trashConfirm.open()
     }
@@ -277,20 +283,24 @@ MallowWindow {
         id: trashConfirm
         objectName: "filesTrashConfirm"
         property string targetPath: ""
+        property string storeLabel: ""
         property string token: ""
         parent: Overlay.overlay
         theme: root.theme
         width: Math.min(460, parent.width - 32)
         title: qsTr("휴지통으로 이동")
-        message: qsTr("파일을 마시멜로 전용 휴지통으로 이동합니다. 원래 위치에 복원할 수 있습니다.\n\n%1").arg(targetPath)
         confirmationText: qsTr("이동")
+        message: qsTr("보관 위치: %1\n원래 경로: %2\n\n원래 위치에 복원할 수 있습니다.").arg(storeLabel).arg(targetPath)
+        onRejected: root.host.cancelTrashApproval()
         onAccepted: {
-            if (!root.host.trashEntry(token, targetPath))
+            if (!root.host.confirmTrashEntry(token, targetPath))
                 root.operationMessage = qsTr("목록이 바뀌었습니다. 파일을 다시 선택하세요.")
         }
         onClosed: {
+            root.host.cancelTrashApproval()
             token = ""
             targetPath = ""
+            storeLabel = ""
             if (root.visible) listing.forceActiveFocus()
         }
     }

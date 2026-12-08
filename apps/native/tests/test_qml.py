@@ -3179,8 +3179,9 @@ class QmlTests(unittest.TestCase):
                 try:
                     self.assertTrue(self.host.openEntry(str(document)))
                     self.host.filterFiles("b.desktop", False)
-                    self.assertIsNone(self.host._open_target)
                     self.assertNotIn(str(document), [row["path"] for row in self.host.rows])
+                    self.host.filterFiles("", False)
+                    self.assertIn(str(document), [row["path"] for row in self.host.rows])
                 finally:
                     gate.set()
                 settled()
@@ -3193,6 +3194,35 @@ class QmlTests(unittest.TestCase):
             self.assertEqual(opened, [str(document)] * 2)
             self.assertIn("새로고침", self.host.openMessage)
             self.assertFalse(self.warnings, self.warnings)
+
+    def test_files_open_rejects_replaced_snapshot_before_dispatch(self):
+        from threading import Event
+        from unittest.mock import patch
+        from apps.native.files_open import validate_open
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "document.txt"
+            path.write_text("visible", encoding="utf-8")
+            self.load("files", files_home=tmp)
+            self.files_until(lambda: not self.host.busy and self.host.currentPath == tmp)
+            opened = []
+            self.host._open_url = lambda url: opened.append(url.toLocalFile()) or True
+            gate = Event()
+
+            def wait_for_snapshot(*args):
+                if not gate.wait(3):
+                    raise RuntimeError("snapshot handoff timed out")
+                return validate_open(*args)
+
+            with patch("apps.native.files_host.validate_open", side_effect=wait_for_snapshot):
+                try:
+                    self.assertTrue(self.host.openEntry(str(path)))
+                    self.host._tab.snapshot = dict(self.host._tab.snapshot)
+                    self.assertIn(str(path), [row["path"] for row in self.host.rows])
+                finally:
+                    gate.set()
+                self.files_until(lambda: not self.host.busy)
+            self.assertEqual(opened, [])
 
     def test_files_open_rejects_replacement_after_worker_validation(self):
         from unittest.mock import patch
@@ -3569,6 +3599,175 @@ class QmlTests(unittest.TestCase):
             self.assertFalse(source.exists())
             self.assertIsNone(self.host._tabs.tabs[0].snapshot["directoryIdentity"])
             self.assertFalse(self.warnings, self.warnings)
+
+    def test_files_standard_trash_store_switch_and_no_overwrite(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home = root / "home"
+            home.mkdir()
+            data = home / ".data"
+            private = root / "private"
+            source = home / "한글 <%>.txt"
+            source.write_bytes(b"standard")
+            original_inode = source.stat().st_ino
+            self.load("files", files_home=home, trash_root=private, standard_trash_data_home=data)
+            self.window.resize(360, 760)
+            self.files_until(lambda: not self.host.busy)
+            self.assertEqual(self.host.trashStore, "private")
+            self.click("filesPlaces")
+            self.click("filesShowTrash")
+            self.files_until(lambda: not self.host.busy)
+            self.click("filesStandardTrashStore")
+            self.files_until(lambda: not self.host.busy)
+            self.assertEqual(self.host.trashStore, "standard")
+            self.assertFalse((data / "Trash").exists())
+            QTest.keyClick(self.window, Qt.Key.Key_Escape)
+            self.click("filesPlaces")
+
+            self.click("fileEntry0")
+            QTest.keyClick(self.window, Qt.Key.Key_Delete)
+            message = self.item("mallowDialogMessage").property("text")
+            self.assertIn("표준 홈 휴지통", message)
+            self.assertIn(str(source), message)
+            self.assertEqual(source.read_bytes(), b"standard")
+            self.assertFalse((data / "Trash").exists())
+            self.click("confirmButton")
+            self.files_until(lambda: not self.host.busy and not source.exists())
+            info, = (data / "Trash" / "info").glob("*.trashinfo")
+            self.assertTrue(info.read_text().startswith("[Trash Info]\nPath="))
+            self.assertFalse(private.exists())
+
+            self.click("filesPlaces")
+            self.click("filesShowTrash")
+            self.files_until(lambda: not self.host.busy and len(self.host.trashRows) == 1)
+            self.click("filesTrashRow0")
+            source.write_bytes(b"collision")
+            self.click("filesRestoreTrash")
+            self.files_until(lambda: not self.host.busy)
+            self.assertEqual(source.read_bytes(), b"collision")
+            self.assertIn("같은 이름", self.host.trashMessage)
+            self.assertTrue(info.exists())
+            source.unlink()
+            self.click("filesRestoreTrash")
+            self.files_until(lambda: not self.host.busy and not self.host.trashRows)
+            self.assertEqual(source.read_bytes(), b"standard")
+            self.assertEqual(source.stat().st_ino, original_inode)
+            self.assertFalse(info.exists())
+
+            self.click("filesPrivateTrashStore")
+            self.files_until(lambda: not self.host.busy)
+            QTest.keyClick(self.window, Qt.Key.Key_Escape)
+            self.click("filesPlaces")
+            self.click("fileEntry0")
+            QTest.keyClick(self.window, Qt.Key.Key_Delete)
+            self.assertIn("전용", self.item("mallowDialogMessage").property("text"))
+            self.click("confirmButton")
+            self.files_until(lambda: not self.host.busy and not source.exists())
+            self.assertTrue(private.is_dir())
+
+            self.click("filesPlaces")
+            self.click("filesShowTrash")
+            self.files_until(lambda: not self.host.busy and len(self.host.trashRows) == 1)
+            self.click("filesTrashRow0")
+            self.click("filesStandardTrashStore")
+            self.files_until(lambda: not self.host.busy)
+            self.assertFalse(self.host.trashRows)
+            self.assertFalse(self.item("filesRestoreTrash").isEnabled())
+            self.click("filesPrivateTrashStore")
+            self.files_until(lambda: not self.host.busy and len(self.host.trashRows) == 1)
+            self.click("filesTrashRow0")
+            self.click("filesRestoreTrash")
+            self.files_until(lambda: not self.host.busy and source.exists())
+            self.assertEqual(source.read_bytes(), b"standard")
+            self.assertFalse(self.warnings, self.warnings)
+
+    def test_files_trash_approvals_are_single_use_and_bound_to_store_tab_and_rows(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home = root / "home"
+            home.mkdir()
+            source = home / "source.txt"
+            other = home / "other.txt"
+            source.write_text("source")
+            other.write_text("other")
+            self.load("files", files_home=home, trash_root=root / "private",
+                      standard_trash_data_home=home / ".data")
+            self.files_until(lambda: not self.host.busy)
+            path = str(source)
+            self.assertTrue(self.host.selectTrashStore("standard"))
+            token = self.host.prepareTrashEntry(path)
+            self.assertTrue(token)
+            self.assertFalse(self.host.confirmTrashEntry(token, str(other)))
+            self.assertFalse(self.host.confirmTrashEntry(token, path))
+
+            token = self.host.prepareTrashEntry(path)
+            self.assertTrue(self.host.selectTrashStore("private"))
+            self.assertTrue(self.host.selectTrashStore("standard"))
+            self.assertFalse(self.host.confirmTrashEntry(token, path))
+            self.assertTrue(self.host.newTab())
+            token = self.host.prepareTrashEntry(path)
+            self.assertTrue(token)
+            self.assertTrue(self.host.selectTab(0))
+            self.files_until(lambda: not self.host.busy)
+            self.assertFalse(self.host.confirmTrashEntry(token, path))
+            token = self.host.prepareTrashEntry(path)
+            self.assertTrue(token)
+            self.assertTrue(self.host.filterFiles("other", False))
+            self.assertFalse(self.host.confirmTrashEntry(token, path))
+            self.assertFalse(self.host.prepareTrashEntry(path))
+            self.assertEqual(source.read_text(), "source")
+
+            self.assertTrue(self.host.filterFiles("", False))
+            token = self.host.prepareTrashEntry(path)
+            self.assertTrue(self.host.confirmTrashEntry(token, path))
+            self.assertFalse(self.host.confirmTrashEntry(token, path))
+            self.files_until(lambda: not self.host.busy and not source.exists())
+            self.assertTrue(self.host.listTrash())
+            self.files_until(lambda: not self.host.busy and len(self.host.trashRows) == 1)
+            key = self.host.trashRows[0]["id"]
+            token = self.host.prepareTrashRestore(key)
+            self.assertTrue(token)
+            self.assertTrue(self.host.listTrash())
+            self.files_until(lambda: not self.host.busy and len(self.host.trashRows) == 1)
+            self.assertFalse(self.host.confirmTrashRestore(token, key))
+            token = self.host.prepareTrashRestore(key)
+            self.assertTrue(token)
+            self.assertTrue(self.host.selectTrashStore("private"))
+            self.assertTrue(self.host.selectTrashStore("standard"))
+            self.assertFalse(self.host.confirmTrashRestore(token, key))
+            self.assertTrue(self.host.listTrash())
+            self.files_until(lambda: not self.host.busy and len(self.host.trashRows) == 1)
+            token = self.host.prepareTrashRestore(key)
+            self.assertTrue(token)
+            self.assertTrue(self.host.selectTab(1))
+            self.files_until(lambda: not self.host.busy)
+            self.assertFalse(self.host.confirmTrashRestore(token, key))
+            token = self.host.prepareTrashRestore(key)
+            self.assertTrue(token)
+            self.assertTrue(self.host.filterFiles("other", False))
+            self.assertFalse(self.host.confirmTrashRestore(token, key))
+            self.assertFalse(source.exists())
+            self.assertEqual(other.read_text(), "other")
+
+    def test_files_trash_private_available_with_outside_home_xdg(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home = root / "home"
+            home.mkdir()
+            source = home / "source.txt"
+            source.write_text("private")
+            trash = root / "private"
+            self.load("files", files_home=home, trash_root=trash,
+                      standard_trash_data_home=root / "outside")
+            self.files_until(lambda: not self.host.busy)
+            self.assertFalse(self.host.standardTrashAvailable)
+            self.assertFalse(self.host.selectTrashStore("standard"))
+            self.assertEqual(self.host.trashStore, "private")
+            token = self.host.prepareTrashEntry(str(source))
+            self.assertTrue(self.host.confirmTrashEntry(token, str(source)))
+            self.files_until(lambda: not self.host.busy and trash.is_dir())
+            self.assertFalse((root / "outside").exists())
+
     def test_files_create_rename_collision_and_cancel(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)

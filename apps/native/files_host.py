@@ -12,6 +12,7 @@ from PySide6.QtGui import QGuiApplication, QDesktopServices
 from .host import AppHost
 from .files import FILTER_CATEGORIES, SORT_ORDERS, scan_directory
 from .files_open import validate_open, verify_open_dispatch
+from .files_open_request import OpenDispatch
 from .files_compat import (inspect_compat, prepare_compat, start_approved, apk_readiness,
                            elf_library_readiness)
 from .files_image_preview import load_preview, load_preview_channel, load_thumbnail
@@ -29,7 +30,9 @@ from .files_folder_copy import copy_folder
 from .files_copy_selection import CopySelection, make_plan
 from .files_operation_tabs import invalidate_operation_snapshots
 from .files_write_watch import DirectoryWriteWatch
+from .files_standard_trash import StandardTrashStore
 from .files_trash import TrashStore, trash_path
+from .files_trash_selection import TrashApproval
 
 
 _AUTO_REFRESH_ERROR = '폴더 변경을 확인하지 못했습니다. 새로고침하거나 다른 폴더를 여세요.'
@@ -59,11 +62,20 @@ class FilesHost(AppHost):
     autoRefreshApplied = Signal()
     manualRefreshApplied = Signal(str)
 
-    def __init__(self, *args, files_home=None, favorites_path=None, trash_root=None, **kwargs):
+    def __init__(self, *args, files_home=None, favorites_path=None, trash_root=None,
+                 standard_trash_data_home=None, **kwargs):
         super().__init__(*args, **kwargs)
         self._home = str(Path.home() if files_home is None else files_home)
         self._tabs = BrowserTabs()
-        self._trash = TrashStore(trash_path() if trash_root is None else trash_root)
+        self._private_trash = TrashStore(trash_path() if trash_root is None else trash_root)
+        try:
+            self._standard_trash = StandardTrashStore(self._home, standard_trash_data_home)
+        except ValueError:
+            self._standard_trash = None
+        self._trash_store = 'private'
+        self._trash = self._private_trash
+        self._trash_approval = TrashApproval()
+        self.snapshotChanged.connect(self.cancelTrashApproval)
         self._trash_records = []
         self._trash_message = ''
         self._trash_restore_id = ''
@@ -88,7 +100,7 @@ class FilesHost(AppHost):
         self.snapshotChanged.connect(self._clear_transfer_approval)
         self._copy_cancel = Event()
         self._copy_message = ''
-        self._open_target = None
+        self._open_dispatch = OpenDispatch()
         self._open_message = ''
         self._compat = {}
         self._compat_target = ''
@@ -749,7 +761,7 @@ class FilesHost(AppHost):
             return False
         self._tab.query, self._tab.hidden, self._tab.category = query, hidden, category
         self._mutation_serial += 1
-        self._open_target = None
+        self._open_dispatch.cancel()
         self._rows = self._tab.visible_rows(self._order)
         self.cancelCompat()
         self._set_open_message('')
@@ -777,7 +789,7 @@ class FilesHost(AppHost):
         if expected is None:
             return False
         self._invalidate_auto_refresh()
-        self._open_target = (path, expected)
+        self._open_dispatch.begin(self._tab, path, expected)
         self._action = 'open-file'
         self._future = self._pool.submit(validate_open, path, expected)
         self._set_open_message('파일을 확인하는 중…')
@@ -786,12 +798,10 @@ class FilesHost(AppHost):
         return True
 
     def _finish_open(self, future):
-        request, self._open_target = self._open_target, None
+        request = self._open_dispatch.consume(self._tab, self._rows)
         if self._closed or request is None:
             return
-        target, expected = request
-        if not any(row['path'] == target and row.get('canOpen') is True for row in self._rows):
-            return
+        target, expected = request.path, request.identity
         try:
             # The worker may have completed before this Qt poll. Do not
             # dispatch a different inode at the approved pathname.
@@ -1106,16 +1116,89 @@ class FilesHost(AppHost):
         self.busyChanged.emit()
         self._poll.start()
 
+    @Property(str, notify=trashChanged)
+    def trashStore(self):
+        return self._trash_store
+
+    @Property(bool, constant=True)
+    def standardTrashAvailable(self):
+        return self._standard_trash is not None
+
+    @Slot(str, result=bool)
+    def selectTrashStore(self, name):
+        store = {'private': self._private_trash, 'standard': self._standard_trash}.get(name)
+        if store is None or not self._trash_ready():
+            return False
+        if store is not self._trash:
+            self.cancelTrashApproval()
+            self._trash_store = name
+            self._trash = store
+            self._trash_records = []
+            self._trash_message = ''
+            self.trashChanged.emit()
+        return True
+
     @Slot(str, str, result=bool)
+    def trashPathSupported(self, store, path):
+        if store != self._trash_store:
+            return False
+        if self._standard_trash is not None and Path(path).is_relative_to(self._standard_trash.path):
+            return False
+        if Path(path).is_relative_to(self._private_trash.path):
+            return False
+        if store == 'standard':
+            try:
+                self._trash.source_path(path)
+            except ValueError:
+                return False
+        return True
+
+    def _trash_entry_identity(self, path):
+        if not self.mutationToken or not self.trashPathSupported(self._trash_store, path):
+            return None
+        if not any(row['path'] == path and row.get('canTrash') is True for row in self._rows):
+            return None
+        return self._tab.snapshot.get('mutationIdentities', {}).get(path)
+
+    @Slot()
+    def cancelTrashApproval(self):
+        self._trash_approval.clear()
+
+    def _prepare_trash_approval(self, action, source, payload):
+        return self._trash_approval.prepare(self._trash, self._tab, action, source, payload)
+
+    def _consume_trash_approval(self, token, action, source):
+        if not self._trash_ready():
+            self.cancelTrashApproval()
+            return None
+        return self._trash_approval.consume(self._trash, self._tab, token, action, source)
+
+    @Slot(str, result=str)
+    def prepareTrashEntry(self, path):
+        self.cancelTrashApproval()
+        if self._trash_ready():
+            expected = self._trash_entry_identity(path)
+            if expected is not None:
+                return self._prepare_trash_approval('put', path, expected)
+        return ''
+
+    @Slot(str, str, result=bool)
+    def confirmTrashEntry(self, token, path):
+        expected = self._consume_trash_approval(token, 'put', path)
+        if expected is None or expected != self._trash_entry_identity(path):
+            return False
+        return self._put_trash(path, expected)
+
     def trashEntry(self, token, path):
-        if not self._trash_ready() or not token or token != self.mutationToken:
+        # Python callers of the original private-store API use the scan token.
+        if self._trash is not self._private_trash or not self._trash_ready() or token != self.mutationToken:
             return False
-        snapshot = self._tab.snapshot
-        expected = snapshot.get('mutationIdentities', {}).get(path)
-        if expected is None or not any(row['path'] == path and row.get('canTrash') is True for row in self._rows):
-            return False
+        expected = self._trash_entry_identity(path)
+        return expected is not None and self._put_trash(path, expected)
+
+    def _put_trash(self, path, expected):
         self._mutation_serial += 1
-        self._start_trash('trash-put', self._trash.put, path, expected, snapshot['directoryIdentity'])
+        self._start_trash('trash-put', self._trash.put, path, expected, self._tab.snapshot['directoryIdentity'])
         self.snapshotChanged.emit()
         return True
 
@@ -1123,16 +1206,24 @@ class FilesHost(AppHost):
     def listTrash(self):
         if not self._trash_ready():
             return False
+        self.cancelTrashApproval()
         self._trash_records = []
         self._start_trash('trash-list', self._trash.list)
         return True
 
-    @Slot(str, result=bool)
-    def restoreTrash(self, key):
-        if not self._trash_ready():
-            return False
-        record = next((row for row in self._trash_records if row['id'] == key), None)
-        if record is None:
+    @Slot(str, result=str)
+    def prepareTrashRestore(self, key):
+        self.cancelTrashApproval()
+        if self._trash_ready():
+            record = next((row for row in self._trash_records if row['id'] == key), None)
+            if record is not None:
+                return self._prepare_trash_approval('restore', key, record)
+        return ''
+
+    @Slot(str, str, result=bool)
+    def confirmTrashRestore(self, token, key):
+        record = self._consume_trash_approval(token, 'restore', key)
+        if record is None or not any(row is record for row in self._trash_records):
             return False
         self._trash_restore_id = key
         self._start_trash('trash-restore', self._trash.restore, record)
