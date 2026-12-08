@@ -1,7 +1,7 @@
 """Qt font catalog adapter; never installs, removes or opens font files."""
 import sqlite3
 from PySide6.QtCore import Property, Signal, Slot
-from PySide6.QtGui import QFontDatabase
+from PySide6.QtGui import QFontDatabase, QRawFont
 from .host import AppHost
 from .font_catalog import Favorites, catalog, data_path, filtered, valid_name
 
@@ -13,6 +13,7 @@ class FontsHost(AppHost):
     def __init__(self, *args, fonts_path=None, **kwargs):
         super().__init__(*args, **kwargs)
         self._families = []
+        self._writing = {}
         self._limited = False
         self._store = None
         self._favorites = set()
@@ -47,6 +48,7 @@ class FontsHost(AppHost):
     def refreshFonts(self):
         self._families, self._limited = catalog(
             name for name in QFontDatabase.families() if not QFontDatabase.isPrivateFamily(name))
+        self._writing.clear()
         self.fontsChanged.emit()
         self.refreshFontFavorites()
 
@@ -67,6 +69,40 @@ class FontsHost(AppHost):
             return filtered(self._families, self._favorites, query, only_favorites)
         except ValueError:
             return []
+
+    @Slot(str, bool, str, result='QVariantList')
+    def filterFontsByScript(self, query, only_favorites, script):
+        rows = self.filterFonts(query, only_favorites)
+        systems = {'korean': QFontDatabase.WritingSystem.Korean,
+                   'latin': QFontDatabase.WritingSystem.Latin,
+                   'japanese': QFontDatabase.WritingSystem.Japanese,
+                   'simplified': QFontDatabase.WritingSystem.SimplifiedChinese,
+                   'traditional': QFontDatabase.WritingSystem.TraditionalChinese}
+        if script == 'all':
+            return rows
+        target = systems.get(script)
+        if target is None:
+            return []
+        result = []
+        for row in rows:
+            family = row['family']
+            if family not in self._writing:
+                self._writing[family] = set(QFontDatabase.writingSystems(family))
+            if target in self._writing[family]:
+                result.append(row)
+        return result
+
+    @Slot(str, str, str, result='QVariantMap')
+    def fontCoverage(self, family, style, sample):
+        if family not in self._families or style not in self.fontStyles(family) or len(sample) > 512:
+            return {'available': False}
+        raw = QRawFont.fromFont(QFontDatabase.font(family, style, 24))
+        if not raw.isValid():
+            return {'available': False}
+        characters = tuple(dict.fromkeys(c for c in sample if c.isprintable() and not c.isspace()))
+        missing = [c for c in characters if not raw.supportsCharacter(ord(c))]
+        return {'available': True, 'total': len(characters), 'missing': len(missing),
+                'examples': ''.join(missing[:24]), 'resolved': raw.familyName()}
 
     @Slot(str, result='QVariantList')
     def fontStyles(self, family):

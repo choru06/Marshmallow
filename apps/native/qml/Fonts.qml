@@ -15,13 +15,15 @@ MallowWindow {
     property string target: "A"
     property bool compare: false
     property bool onlyFavorites: false
+    property string script: "all"
+    property bool pairing: false
     property var rows: []
     property int previewSize: 36
     readonly property string defaultSample: qsTr("다람쥐 헌 쳇바퀴에 타고파\nThe quick brown fox jumps over the lazy dog.\n0123456789")
     property string sample: defaultSample
     function refresh() {
         delay.stop()
-        rows = host.filterFonts(search.text, onlyFavorites)
+        rows = host.filterFontsByScript(search.text, onlyFavorites, script)
     }
     function reconcile() {
         const names = host.fontFamilies
@@ -75,7 +77,7 @@ MallowWindow {
                 text: qsTr("비교")
                 onClicked: {
                     root.compare = !root.compare
-                    if (!root.compare) root.target = "A"
+                    if (!root.compare) { root.target = "A"; root.pairing = false }
                 }
             }
             MallowButton {
@@ -129,6 +131,37 @@ MallowWindow {
                 }
             }
         }
+        RowLayout {
+            Layout.fillWidth: true
+            ComboBox {
+                id: samplePreset
+                objectName: "fontPreset"
+                Layout.fillWidth: true
+                Layout.minimumHeight: root.theme.target
+                enabled: !sampleField.inputMethodComposing
+                textRole: "label"
+                model: [
+                    {label:qsTr("견본 선택"), value:""},
+                    {label:qsTr("한글"), value:"가나다라마바사 아자차카타파하\n다람쥐 헌 쳇바퀴에 타고파"},
+                    {label:qsTr("영문"), value:"ABCDEFGHIJKLMNOPQRSTUVWXYZ\nabcdefghijklmnopqrstuvwxyz\nThe quick brown fox jumps over the lazy dog."},
+                    {label:qsTr("숫자·기호"), value:"0123456789\n1,234,567.89 ₩ $ € ¥\n!? @ # % & * ( ) + − × ÷"},
+                    {label:qsTr("제목·본문"), value:"마시멜로 디자인 스튜디오\n부드러운 형태와 선명한 정보. 작은 글자에서도 읽기 편한 글꼴을 비교합니다."}
+                ]
+                Accessible.name: qsTr("미리보기 견본")
+                onActivated: index => {
+                    if (index > 0) sampleField.text = model[index].value
+                    currentIndex = 0
+                }
+            }
+            MallowButton {
+                theme: root.theme
+                text: qsTr("조합")
+                objectName: "fontPair"
+                checkable: true
+                checked: root.pairing
+                onClicked: { root.pairing = checked; if (checked) root.compare = true }
+            }
+        }
         GridLayout {
             Layout.fillWidth: true
             Layout.fillHeight: true
@@ -162,6 +195,18 @@ MallowWindow {
                         Accessible.name: qsTr("즐겨찾기만 표시 전환")
                         onClicked: { root.onlyFavorites = !root.onlyFavorites; root.refresh() }
                     }
+                }
+                ComboBox {
+                    objectName: "fontScript"
+                    Layout.fillWidth: true
+                    Layout.minimumHeight: root.theme.target
+                    textRole: "label"
+                    valueRole: "value"
+                    model: [{label:qsTr("모든 문자 체계"), value:"all"}, {label:qsTr("한글"),value:"korean"},
+                        {label:qsTr("라틴"),value:"latin"}, {label:qsTr("일본어"),value:"japanese"},
+                        {label:qsTr("중국어 간체"),value:"simplified"}, {label:qsTr("중국어 번체"),value:"traditional"}]
+                    Accessible.name: qsTr("문자 체계 필터")
+                    onActivated: { root.script = currentValue; root.refresh() }
                 }
                 MallowLabel {
                     theme: root.theme
@@ -218,10 +263,11 @@ MallowWindow {
                 GridLayout {
                     id: previews
                     width: previewScroll.availableWidth
-                    columns: width >= 600 && root.compare ? 2 : 1
+                    columns: width >= 600 && root.compare && !root.pairing ? 2 : 1
                     columnSpacing: 8
                     rowSpacing: 6
                     FontPreview {
+                        id: specimenA
                         theme: root.theme
                         host: root.host
                         family: root.familyA
@@ -234,6 +280,7 @@ MallowWindow {
                         onChoose: root.target = "A"
                     }
                     FontPreview {
+                        id: specimenB
                         theme: root.theme
                         host: root.host
                         family: root.familyB
@@ -245,6 +292,40 @@ MallowWindow {
                         Layout.fillWidth: true
                         Layout.minimumWidth: 0
                         onChoose: root.target = "B"
+                    }
+                    MallowCard {
+                        visible: root.pairing
+                        theme: root.theme
+                        Layout.fillWidth: true
+                        Layout.columnSpan: previews.columns
+                        implicitHeight: pairingContent.implicitHeight + 24
+                        ColumnLayout {
+                            id: pairingContent
+                            anchors.fill: parent
+                            anchors.margins: 12
+                            spacing: 8
+                            MallowLabel { theme: root.theme; heading: true; text: qsTr("제목 A · 본문 B 조합"); Layout.fillWidth: true }
+                            Text {
+                                Layout.fillWidth: true
+                                text: root.sample.split("\n")[0]
+                                textFormat: Text.PlainText
+                                font.family: root.familyA
+                                font.styleName: specimenA.selectedStyle
+                                font.pixelSize: root.previewSize
+                                color: root.theme.ink
+                                wrapMode: Text.WrapAnywhere
+                            }
+                            Text {
+                                Layout.fillWidth: true
+                                text: root.sample.includes("\n") ? root.sample.split("\n").slice(1).join("\n") : qsTr("글꼴 조합을 실제 문장으로 비교합니다. 제목과 본문이 서로 잘 어울리는지 살펴보세요.")
+                                textFormat: Text.PlainText
+                                font.family: root.familyB
+                                font.styleName: specimenB.selectedStyle
+                                font.pixelSize: Math.max(12, Math.round(root.previewSize * .48))
+                                color: root.theme.ink
+                                wrapMode: Text.WrapAnywhere
+                            }
+                        }
                     }
                 }
             }

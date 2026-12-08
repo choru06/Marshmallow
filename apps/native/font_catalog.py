@@ -27,8 +27,16 @@ def filtered(names, favorites, query, only_favorites):
     if type(query) is not str or len(query) > 120 or type(only_favorites) is not bool:
         raise ValueError('invalid-filter')
     terms = key(query).split()
-    return [dict(family=name, favorite=name in favorites) for name in names
-            if (not only_favorites or name in favorites) and all(term in key(name) for term in terms)]
+    rows = []
+    for name in names:
+        if only_favorites and name not in favorites:
+            continue
+        if terms:
+            normalized = key(name)
+            if not all(term in normalized for term in terms):
+                continue
+        rows.append(dict(family=name, favorite=name in favorites))
+    return rows
 
 
 def data_path():

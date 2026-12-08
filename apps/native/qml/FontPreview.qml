@@ -15,6 +15,10 @@ MallowCard {
     property string styleFamily: ""
     signal choose()
     property bool choosing: false
+    property var coverage: ({available:false})
+    function clearCoverage() { coverage = ({available:false}) }
+    onSampleChanged: clearCoverage()
+    onSelectedStyleChanged: clearCoverage()
     implicitHeight: content.implicitHeight + 24
 
     function refreshStyles() {
@@ -25,7 +29,7 @@ MallowCard {
         }
         styleFamily = family
     }
-    onFamilyChanged: refreshStyles()
+    onFamilyChanged: { clearCoverage(); refreshStyles() }
     Component.onCompleted: refreshStyles()
     Connections {
         target: panel.host
@@ -91,10 +95,18 @@ MallowCard {
                 }
             }
         }
+        MallowButton {
+            theme: panel.theme
+            Layout.fillWidth: true
+            text: qsTr("견본 글리프 확인")
+            enabled: !!panel.family && !!panel.selectedStyle
+            onClicked: panel.coverage = panel.host.fontCoverage(panel.family, panel.selectedStyle, panel.sample)
+        }
         MallowLabel {
             theme: panel.theme
             Layout.fillWidth: true
-            text: qsTr("일부 문자는 시스템 대체 글꼴로 표시될 수 있습니다.")
+            textFormat: Text.PlainText
+            text: panel.coverage.available ? qsTr("실제 선택된 글꼴: %1 · 고유 문자 %2개 중 미지원 %3개").arg(panel.coverage.resolved).arg(panel.coverage.total).arg(panel.coverage.missing) + (panel.coverage.missing ? " · " + panel.coverage.examples : "") : qsTr("일부 문자는 시스템 대체 글꼴로 표시될 수 있습니다.")
         }
     }
 }
