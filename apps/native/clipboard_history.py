@@ -68,24 +68,31 @@ class History:
         self.clock = clock
         self.deadline = None
         self.items = []
+        self.generation = 0
+        self.expirations = 0
 
     def begin(self):
         self.expire()
         if self.deadline is None:
             self.deadline = self.clock() + SESSION_SECONDS
 
-    def expire(self):
-        if self.deadline is not None and self.clock() >= self.deadline:
+    def expire(self, now=None):
+        if self.deadline is not None and (self.clock() if now is None else now) >= self.deadline:
             self.clear()
+            self.expirations += 1
             return True
         return False
 
     def clear(self):
+        self.generation += 1
         self.items.clear()
         self.deadline = None
 
-    def add(self, kind, data):
+    def add(self, kind, data, *, generation=None):
         self.expire()
+        if generation is not None and generation != self.generation:
+            raise ValueError('session-expired')
+        generation = self.generation
         if type(data) is not bytes or not data or kind not in ('text', 'image'):
             raise ValueError('invalid-data')
         if kind == 'text':
@@ -96,6 +103,8 @@ class History:
         digest = hashlib.sha256(data).digest()
         old = next((e for e in self.items if e.kind == kind and e.digest == digest and e.data == data), None)
         if old is not None:
+            if self.expire() or generation != self.generation:
+                raise ValueError('session-expired')
             self.items.remove(old)
             self.items.insert(0, old)
             return old.id
@@ -106,8 +115,13 @@ class History:
             if index is None:
                 raise ValueError('history-full')
             size -= len(keep.pop(index).data)
-        self.begin()
         entry = Entry(uuid.uuid4().hex, kind, data, digest)
+        # Commit only to the session that supplied the original list.
+        now = self.clock()
+        if self.expire(now) or generation != self.generation:
+            raise ValueError('session-expired')
+        if self.deadline is None:
+            self.deadline = now + SESSION_SECONDS
         self.items = [entry] + keep
         return entry.id
 
@@ -133,6 +147,7 @@ class History:
         self.expire()
         if type(query) is not str or len(query) > 128 or kind not in ('all', 'text', 'image'):
             raise ValueError('invalid-filter')
+        generation = self.generation
         terms = [] if concealed or not query else [query] if literal else fold(query).split()
         rows = []
         for e in sorted(self.items, key=lambda item: not item.pinned):
@@ -147,4 +162,4 @@ class History:
                 if not all(term in target for term in terms):
                     continue
             rows.append(dict(id=e.id, kind=e.kind, pinned=e.pinned, summary=e.summary(), size=len(e.data)))
-        return rows
+        return [] if self.expire() or generation != self.generation else rows
