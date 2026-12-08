@@ -40,6 +40,18 @@ Item {
         }
     }
     Component {
+        id: statusFixture
+        Item {
+            width: 280
+            height: 48
+            Templates.StatusChip {
+                objectName: "testStatusChip"
+                theme: config
+                restMs: 100
+            }
+        }
+    }
+    Component {
         id: emptyFixture
         Templates.EmptyStateCard {
             width: 420
@@ -144,6 +156,42 @@ Item {
             page.empty = false;
             compare(page.emptyReveal, 0);
             tryCompare(page, "effectProgress", 0, 500);
+        }
+        function test_status_chip_semantic_failure_and_hidden_clock() {
+            const host = createTemporaryObject(statusFixture,root);
+            const chip = findChild(host,"testStatusChip");
+            const dots = findChild(chip,"statusChipDots");
+            const pill = findChild(chip,"statusChipPill");
+            chip.status = "saving";
+            tryVerify(() => chip.active && chip.visible);
+            compare(chip.Accessible.name,"저장 중…");
+            host.visible = false;
+            compare(chip.presentationActive,false);
+            compare(dots.animating,false);
+            compare(dots.phase,0);
+            compare(chip.reveal,1);
+            chip.status = "applied";
+            tryCompare(chip,"rested",true,500);
+            compare(chip.reveal,0);
+            host.visible = true;
+            verify(!chip.visible);
+            chip.status = "saving";
+            chip.status = "failed";
+            compare(chip.Accessible.role,Accessible.AlertMessage);
+            compare(chip.Accessible.name,"저장 실패");
+            compare(chip.reveal,1);
+            compare(pill.opacity,1);
+            compare(pill.color,config.berry);
+            compare(dots.animating,false);
+            wait(160);
+            verify(chip.active && chip.visible);
+            chip.status = "saving";
+            compare(chip.Accessible.role,Accessible.StaticText);
+            compare(pill.color,config.tint);
+            config.applyOptions(config.normalized({animationsEnabled:true,reducedMotion:true,fades:true}));
+            compare(dots.animating,false);
+            compare(dots.phase,0);
+            verify(chip.active);
         }
         function test_empty_card_effect_is_independent_of_spatial_track() {
             config.applyOptions(config.normalized({animationsEnabled: true,
