@@ -95,8 +95,8 @@ Item {
         for (let item = page.Window.activeFocusItem; item && item !== list; item = item.parent) {
             if (typeof item.noteKey !== "string") continue;
             if (keys.includes(item.noteKey)) return false;
-            const target = searchOpen && searchField.visible && searchField.enabled ? searchField
-                : unreadOnly && unreadToggle.visible && unreadToggle.enabled ? unreadToggle : searchButton;
+            const target = unreadOnly && unreadToggle.visible && unreadToggle.enabled ? unreadToggle
+                : searchOpen && searchField.visible && searchField.enabled ? searchField : searchButton;
             target.forceActiveFocus(Qt.TabFocusReason);
             return true;
         }
