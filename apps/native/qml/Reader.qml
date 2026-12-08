@@ -20,8 +20,8 @@ MallowWindow {
     readonly property bool readerDialogVisible: addDialog.visible || removeDialog.visible
         || originalDialog.visible || refreshAllDialog.visible || opmlDialog.visible
         || importDialog.visible || exportDialog.visible || markDialog.visible
+    readonly property bool queryPending: search.inputMethodComposing || debounce.running
     property int readingSize: 18
-    property var batchIds: []
     readonly property int unreadTotal: feeds.reduce((sum, f) => sum + f.unread, 0)
     property string selectedId: ""
     property var rows: []
@@ -39,8 +39,6 @@ MallowWindow {
         else refreshAllDialog.open()
     }
     function refresh() {
-        debounce.stop()
-        if (search.inputMethodComposing) return
         if (feed && !feeds.some(f => f.id === feed)) {
             feed = ""
             pageOffset = 0
@@ -51,31 +49,24 @@ MallowWindow {
         pageOffset = page.offset
         pageTotal = page.total
         pageSize = page.pageSize
-        article = selectedId ? host.readerDetail(selectedId) : ({})
-        if (!article.id || (feed && article.feed !== feed)) {
-            selectedId = ""
-            article = ({})
-        }
+        select(rows.some(row => row.id === selectedId) ? selectedId : "")
     }
-    function resetSelection() {
+    function resetPage() {
         if (search.inputMethodComposing) return
+        debounce.stop()
         pageOffset = 0
-        selectedId = ""
-        article = ({})
         refresh()
         list.positionViewAtBeginning()
     }
     function select(id) {
-        selectedId = id
-        article = host.readerDetail(id)
+        article = id ? host.readerDetail(id) : ({})
+        selectedId = article.id || ""
     }
     function movePage(delta, selectEdge) {
-        if (search.inputMethodComposing || pageError) return
+        if (queryPending || pageError) return
         const target = pageOffset + delta * pageSize
         if (target < 0 || target >= pageTotal) return
         pageOffset = target
-        selectedId = ""
-        article = ({})
         refresh()
         list.positionViewAtBeginning()
         if (selectEdge && rows.length) {
@@ -85,7 +76,7 @@ MallowWindow {
         }
     }
     function stepArticle(delta) {
-        if (search.inputMethodComposing || pageError || !rows.length) return
+        if (queryPending || pageError || !rows.length) return
         const current = rows.findIndex(r => r.id === selectedId)
         const index = current < 0 ? (delta < 0 ? rows.length - 1 : 0) : current + delta
         if (index < 0 || index >= rows.length) {
@@ -95,19 +86,34 @@ MallowWindow {
         select(rows[index].id)
         list.positionViewAtIndex(index, ListView.Contain)
     }
+    function readBatchScope(acrossPages) {
+        return JSON.stringify([feed, mode, search.text, bodySearch, oldest, acrossPages ? null : pageOffset])
+    }
+    function requestMarkUnread(acrossPages) {
+        if (queryPending || pageError || readerDialogVisible) return
+        const selection = acrossPages ? host.readerMatchingUnread(feed, mode, search.text, bodySearch, oldest)
+            : {ok: true, ids: rows.filter(row => row.unread).map(row => row.id), limited: false}
+        if (!selection.ok || !selection.ids.length) return
+        markDialog.acrossPages = acrossPages
+        markDialog.scope = readBatchScope(acrossPages)
+        markDialog.ids = selection.ids
+        markDialog.limited = selection.limited
+        markDialog.open()
+    }
     Component.onCompleted: refresh()
     onActiveChanged: if (active) host.reloadReader()
     Connections {
         target: root.host
-        function onReaderChanged() { root.refresh() }
+        // The search timer will load the first page for the pending query.
+        function onReaderChanged() { if (!root.queryPending) root.refresh() }
         function onReaderFetched(id) {
             root.feed = id
             root.mode = "all"
             search.clear()
-            root.resetSelection()
+            root.resetPage()
         }
     }
-    Timer { id: debounce; interval: 120; onTriggered: root.resetSelection() }
+    Timer { id: debounce; interval: 120; onTriggered: root.resetPage() }
     Shortcut {
         sequences: [StandardKey.Find]
         enabled: !root.readerDialogVisible
@@ -129,11 +135,23 @@ MallowWindow {
         parent: Overlay.overlay
         theme: root.theme
         width: Math.min(460, parent.width-24)
-        title: qsTr("표시된 기사 읽음 처리")
-        message: qsTr("현재 페이지의 읽지 않은 기사 %1개를 읽음으로 변경합니다. 다른 페이지의 기사와 즐겨찾기는 유지됩니다.").arg(root.batchIds.length)
+        property bool acrossPages: false
+        property string scope: ""
+        property var ids: []
+        property bool limited: false
+        readonly property bool scopeUnchanged: !root.queryPending && scope === root.readBatchScope(acrossPages)
+        onScopeUnchangedChanged: if (presentationRequested && !scopeUnchanged) reject()
+        title: acrossPages ? qsTr("검색 결과 읽음 처리") : qsTr("표시된 기사 읽음 처리")
+        message: acrossPages
+            ? qsTr("현재 조건에 맞는 읽지 않은 기사 %1개를 읽음으로 변경합니다. 즐겨찾기는 유지됩니다.").arg(ids.length)
+                + (limited ? "\n" + qsTr("현재 정렬 순서에서 처음 %1개만 선택했습니다.").arg(ids.length) : "")
+            : qsTr("현재 페이지의 읽지 않은 기사 %1개를 읽음으로 변경합니다. 다른 페이지의 기사와 즐겨찾기는 유지됩니다.").arg(ids.length)
         confirmationText: qsTr("읽음 처리")
-        onAccepted: root.host.markReaderBatch(root.batchIds)
-        onClosed: root.batchIds = []
+        onAccepted: if (scopeUnchanged) root.host.markReaderBatch(ids)
+        onClosed: {
+            ids = []
+            scope = ""
+        }
     }
     NativeDialogs.FileDialog {
         id: importDialog
@@ -330,7 +348,7 @@ MallowWindow {
                 enabled: !root.host.readerBusy
                 onActivated: index => {
                     root.feed = index > 0 ? root.feeds[index-1].id : ""
-                    root.resetSelection()
+                    root.resetPage()
                 }
             }
             MallowButton {
@@ -373,20 +391,26 @@ MallowWindow {
                     Layout.preferredWidth: 48
                     primary: root.mode === modelData.id
                     text: modelData.label
-                    onClicked: { root.mode = modelData.id; root.resetSelection() }
+                    onClicked: { root.mode = modelData.id; root.resetPage() }
                 }
             }
         }
         GridLayout {
             Layout.fillWidth: true
-            columns: root.wide ? 4 : 2
-            MallowButton { theme: root.theme; text: qsTr("본문 검색"); primary: root.bodySearch; Layout.fillWidth: true; visible: !root.focusReading; onClicked: { root.bodySearch = !root.bodySearch; root.resetSelection() } }
-            MallowButton { theme: root.theme; text: root.oldest ? qsTr("오래 수집된 순") : qsTr("최근 수집 순"); Layout.fillWidth: true; visible: !root.focusReading; onClicked: { root.oldest = !root.oldest; root.resetSelection() } }
+            columns: root.wide ? 5 : 2
+            MallowButton { theme: root.theme; text: qsTr("본문 검색"); primary: root.bodySearch; Layout.fillWidth: true; visible: !root.focusReading; onClicked: { root.bodySearch = !root.bodySearch; root.resetPage() } }
+            MallowButton { theme: root.theme; text: root.oldest ? qsTr("오래 수집된 순") : qsTr("최근 수집 순"); Layout.fillWidth: true; visible: !root.focusReading; onClicked: { root.oldest = !root.oldest; root.resetPage() } }
             MallowButton {
                 objectName: "readerMarkPage"
                 theme: root.theme; text: qsTr("페이지 읽음"); Layout.fillWidth: true; visible: !root.focusReading
-                enabled: root.rows.some(r => r.unread)
-                onClicked: { root.batchIds = root.rows.filter(r => r.unread).map(r => r.id); markDialog.open() }
+                enabled: !root.queryPending && !root.pageError && root.rows.some(r => r.unread)
+                onClicked: root.requestMarkUnread(false)
+            }
+            MallowButton {
+                objectName: "readerMarkMatching"
+                theme: root.theme; text: qsTr("검색 결과 읽음"); Layout.fillWidth: true; visible: !root.focusReading
+                enabled: !root.queryPending && !root.pageError && root.pageTotal > 0 && root.unreadTotal > 0
+                onClicked: root.requestMarkUnread(true)
             }
             MallowButton { theme: root.theme; text: root.focusReading ? qsTr("목록 표시") : qsTr("집중 읽기"); Layout.fillWidth: true; onClicked: root.focusReading = !root.focusReading }
         }
@@ -407,7 +431,7 @@ MallowWindow {
                 objectName: "readerPreviousPage"
                 text: "‹"
                 Accessible.name: qsTr("이전 기사 페이지")
-                enabled: root.pageOffset > 0 && !root.pageError && !search.inputMethodComposing
+                enabled: root.pageOffset > 0 && !root.pageError && !root.queryPending
                 onClicked: root.movePage(-1, false)
             }
             MallowLabel {
@@ -422,7 +446,7 @@ MallowWindow {
                 objectName: "readerNextPage"
                 text: "›"
                 Accessible.name: qsTr("다음 기사 페이지")
-                enabled: root.pageOffset + root.pageSize < root.pageTotal && !root.pageError && !search.inputMethodComposing
+                enabled: root.pageOffset + root.pageSize < root.pageTotal && !root.pageError && !root.queryPending
                 onClicked: root.movePage(1, false)
             }
         }

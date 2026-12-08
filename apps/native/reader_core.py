@@ -229,6 +229,13 @@ class ReaderStore:
         return {row['feed']: row['count'] for row in self.db.execute(
             'SELECT feed,count(*) AS count FROM articles WHERE unread=1 GROUP BY feed')}
 
+    def matching_unread_ids(self, feed='', mode='all', query='', body_search=False, oldest=False):
+        where, args, order = self._article_filter(feed, mode, query, body_search, oldest)
+        sql = (f'SELECT id FROM articles WHERE {where} AND unread=1 '
+               f'ORDER BY seen {order},id LIMIT ?')
+        ids = [row['id'] for row in self.db.execute(sql, (*args, MAX_LIST + 1))]
+        return ids[:MAX_LIST], len(ids) > MAX_LIST
+
     def mark_read_batch(self, ids):
         if not isinstance(ids, (list, tuple)) or not 0 < len(ids) <= MAX_LIST:
             raise ValueError('invalid-batch')
