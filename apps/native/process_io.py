@@ -26,8 +26,19 @@ def _name(value):
 def _parse(text, disk):
     if text is None or len(text) > MAX_READ:
         return None
+    lines = text.splitlines()
+    if not disk:
+        # A truncated stream can start with data rows instead of headers.
+        headers = [tuple(' '.join(part.split()) for part in line.split('|'))
+                   for line in lines[:2]]
+        if headers != [
+                ('Inter-', 'Receive', 'Transmit'),
+                ('face', 'bytes packets errs drop fifo frame compressed multicast',
+                 'bytes packets errs drop fifo colls carrier compressed')]:
+            return None
+        lines = lines[2:]
     rows = {}
-    for line in text.splitlines() if disk else text.splitlines()[2:]:
+    for line in lines:
         if not line.strip():
             continue
         try:
@@ -80,15 +91,28 @@ def rates(before, after, elapsed):
     return {'status': 'limited' if len(after) > MAX_ROWS else 'ok', 'devices': devices}
 
 
+def _observation_clock():
+    # Expire rate baselines across long suspend gaps, independent of wall time.
+    try:
+        return time.clock_gettime(time.CLOCK_BOOTTIME)
+    except (AttributeError, OSError):
+        return float('nan')
+
+
 class IoSampler:
     def __init__(self):
         self.previous = None
 
-    def __call__(self, root=Path('/proc'), clock=time.monotonic):
-        disk = _parse(_read(root / 'diskstats'), True)
-        net = _parse(_read(root / 'net/dev'), False)
-        stamp = clock()
-        old_disk, old_net, old_stamp = self.previous or (None, None, stamp)
-        self.previous = disk, net, stamp
-        return {'disk': rates(old_disk, disk, stamp - old_stamp),
-                'network': rates(old_net, net, stamp - old_stamp)}
+    def __call__(self, root=Path('/proc'), clock=None):
+        clock = _observation_clock if clock is None else clock
+        disk_text = _read(root / 'diskstats')
+        disk_stamp = clock()
+        net_text = _read(root / 'net/dev')
+        net_stamp = clock()
+        disk = _parse(disk_text, True)
+        net = _parse(net_text, False)
+        old_disk, old_net, old_disk_stamp, old_net_stamp = self.previous or (
+            None, None, disk_stamp, net_stamp)
+        self.previous = disk, net, disk_stamp, net_stamp
+        return {'disk': rates(old_disk, disk, disk_stamp - old_disk_stamp),
+                'network': rates(old_net, net, net_stamp - old_net_stamp)}
