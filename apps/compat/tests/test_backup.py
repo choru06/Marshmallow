@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 import contextlib
 import fcntl
+import hashlib
 import io
 import json
 import os
@@ -50,6 +51,38 @@ class BackupTests(unittest.TestCase):
             self.store.restore("saved", "work")
         with self.assertRaises(CompatError):
             self.create()
+
+    def test_sparse_backup_and_restore_preserve_hash_and_length(self):
+        source = self.source / "drive_c" / "sparse.bin"
+        size = backup.CHUNK * 4 + 17
+        with source.open("wb") as stream:
+            stream.seek(backup.CHUNK)
+            stream.write(b"guest")
+            stream.truncate(size)
+        self.create()
+        self.store.verify("saved")
+        manifest = json.loads((self.saved / "manifest.json").read_text())
+        index, record = next((i, item) for i, item in enumerate(manifest["entries"])
+                             if item["path"] == ["drive_c", "sparse.bin"])
+        raw = source.read_bytes()
+        self.assertEqual(record["sha256"], hashlib.sha256(raw).hexdigest())
+        obj = self.saved / "objects" / backup.object_name(index)
+        self.assertEqual(obj.read_bytes(), raw)
+        self.store.restore("saved", "clone")
+        clone = self.manager.root / "clone" / "drive_c" / "sparse.bin"
+        self.assertEqual(clone.read_bytes(), raw)
+
+    def test_transfer_skips_zero_chunks_but_hashes_all_bytes(self):
+        source = self.base / "source"
+        dest = self.base / "dest"
+        raw = bytes(backup.CHUNK) + b"x" * backup.CHUNK + bytes(17)
+        source.write_bytes(raw)
+        with source.open("rb") as src, dest.open("wb") as dst, patch(
+                "apps.compat.backup.write_all", wraps=backup.write_all) as write:
+            digest = backup.transfer(src.fileno(), len(raw), dst.fileno())
+            write.assert_called_once_with(dst.fileno(), b"x" * backup.CHUNK)
+        self.assertEqual(digest, hashlib.sha256(raw).hexdigest())
+        self.assertEqual(dest.read_bytes(), raw)
 
     def test_confirmation_no_write(self):
         with self.assertRaises(CompatError):

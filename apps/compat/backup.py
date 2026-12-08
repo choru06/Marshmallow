@@ -145,16 +145,24 @@ def transfer(src, expected, dst=None):
         raise CompatError("파일 크기 한도를 초과했습니다.")
     digest = hashlib.sha256()
     remaining = expected
+    zeroes = bytes(CHUNK) if dst is not None else None
+    trailing_hole = False
     while remaining:
         data = os.read(src, min(CHUNK, remaining))
         if not data:
             raise CompatError("파일 크기가 변경되었습니다.")
         digest.update(data)
         if dst is not None:
-            write_all(dst, data)
+            trailing_hole = data == zeroes[:len(data)]
+            if trailing_hole:
+                os.lseek(dst, len(data), os.SEEK_CUR)
+            else:
+                write_all(dst, data)
         remaining -= len(data)
     if os.read(src, 1):
         raise CompatError("파일 크기가 변경되었습니다.")
+    if trailing_hole:
+        os.ftruncate(dst, expected)
     return digest.hexdigest()
 
 
