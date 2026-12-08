@@ -1,0 +1,129 @@
+"""User desktop registration contracts, confined to temporary XDG data."""
+from contextlib import redirect_stderr
+import io
+import os
+import shutil
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+from apps.native.native_package import bundle_lock, managed_entry, native_sources
+from apps.native.task_launcher import desktop_entry as task_entry
+
+ROOT = Path(__file__).resolve().parents[3]
+
+
+class RegistrationTests(unittest.TestCase):
+    def setUp(self):
+        temp = TemporaryDirectory(prefix="mallow registration ")
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.data = self.root / "data"
+        self.bundle = self.data / "marshmallow-standalone/1.0"
+        self.applications = self.data / "applications"
+        self.env = {**os.environ, "HOME": str(self.root), "XDG_DATA_HOME": str(self.data),
+                    "XDG_CONFIG_HOME": str(self.root / "config"), "XDG_CACHE_HOME": str(self.root / "cache")}
+
+    def cli(self, *args, cwd=ROOT):
+        return subprocess.run(
+            [sys.executable, "-S", "-B", "-m", "apps.native.launcher", *args],
+            cwd=cwd, env=self.env, capture_output=True, text=True, timeout=10,
+        )
+
+    def test_batch_round_trip_preserves_conflicting_bytes_and_legacy_compat(self):
+        listed = self.cli("list")
+        self.assertEqual(listed.returncode, 0, listed.stderr)
+        self.assertIn("PySide6-Addons", listed.stdout)
+        ids = {line.split()[0] for line in listed.stdout.splitlines()}
+        self.assertIn("files", ids)
+        self.assertFalse({"gallery", "compat", "fonts"} & ids)
+        self.assertTrue({"photos", "pdf"} <= ids)
+        self.assertEqual(self.cli("status").returncode, 0)
+        self.assertFalse(self.data.exists())
+        self.applications.mkdir(parents=True)
+        notes = self.applications / "org.marshmallow.notes.desktop"
+        notes.write_bytes(b"edited by user")
+        from apps.native.compat_launcher import desktop_entry as compat_entry, manage_launcher
+        self.assertEqual(manage_launcher(self.data, compat_entry(ROOT, sys.executable), "register"), "registered")
+        result = self.cli("register", "all")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual(notes.read_bytes(), b"edited by user")
+        self.assertEqual({p.name for p in self.applications.iterdir()},
+                         {f"org.marshmallow.{name}.desktop" for name in ids | {"compat"}})
+        processes = self.applications / "org.marshmallow.processes.desktop"
+        self.assertEqual(processes.read_bytes(), task_entry(ROOT, sys.executable))
+        files = self.applications / "org.marshmallow.files.desktop"
+        self.assertIn(b" -E -s -B -m apps.native files\n", files.read_bytes())
+        result = self.cli("remove", "all")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual({p.name for p in self.applications.iterdir()},
+                         {"org.marshmallow.notes.desktop", "org.marshmallow.compat.desktop"})
+
+    def test_same_bundle_installer_entry_remains_managed(self):
+        from apps.native.launcher import manage_apps
+        qml = self.bundle / "apps/native/qml"
+        qml.mkdir(parents=True)
+        (qml / "Processes.qml").touch()
+        self.applications.mkdir()
+        entry = self.applications / "org.marshmallow.processes.desktop"
+        raw = managed_entry(self.bundle)
+        entry.write_bytes(raw)
+        identity = entry.stat().st_ino
+        for action in ("status", "register", "remove"):
+            with self.subTest(action=action):
+                self.assertEqual(manage_apps(self.data, self.bundle, sys.executable, ["processes"], action),
+                                 {"processes": "managed"})
+                self.assertEqual((entry.stat().st_ino, entry.read_bytes()), (identity, raw))
+        wrong_bundle = self.bundle.with_name("other-install")
+        self.assertEqual(manage_apps(self.data, wrong_bundle, sys.executable, ["processes"], "remove"),
+                         {"processes": "conflict"})
+
+    def test_missing_app_blocks_publication_even_with_valid_interpreter(self):
+        from apps.native.launcher import manage_apps
+        self.assertTrue(manage_apps(self.data, self.root, sys.executable, ["notes"], "register")["notes"]
+                        .startswith("error: "))
+        self.assertFalse(self.data.exists())
+
+    def test_launcher_enforces_desktop_user_authorization(self):
+        from apps.native import launcher
+        with patch.object(launcher.os, "getuid", return_value=0), redirect_stderr(io.StringIO()):
+            self.assertEqual(launcher.main(["register", "files"]), 1)
+        with patch.object(launcher.os, "geteuid", return_value=os.getuid() + 1), redirect_stderr(io.StringIO()):
+            self.assertEqual(launcher.main(["register", "files"]), 1)
+        self.assertFalse(self.data.exists())
+        self.assertFalse(self.applications.exists())
+
+    def test_installed_launcher_uses_real_payload_and_preserves_managed_status(self):
+        for relative, source in native_sources(ROOT).items():
+            target = self.bundle / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source, target)
+        self.applications.mkdir()
+        entry = self.applications / "org.marshmallow.processes.desktop"
+        raw = managed_entry(self.bundle)
+        entry.write_bytes(raw)
+        with bundle_lock(self.bundle.parent, exclusive=True):
+            blocked = self.cli("register", "files", cwd=self.bundle)
+        self.assertEqual(blocked.returncode, 1, blocked.stdout + blocked.stderr)
+        self.assertIn("설치를 확인할 수 없습니다", blocked.stderr)
+        self.assertFalse((self.applications / "org.marshmallow.files.desktop").exists())
+
+        for action, code in (("status", 0), ("register", 0), ("remove", 1)):
+            result = self.cli(action, "processes", cwd=self.bundle)
+            self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+            self.assertIn("설치 관리자가 등록했습니다", result.stdout)
+            self.assertEqual(entry.read_bytes(), raw)
+
+        published = self.cli("register", "files", cwd=self.bundle)
+        self.assertEqual(published.returncode, 0, published.stdout + published.stderr)
+        files = self.applications / "org.marshmallow.files.desktop"
+        self.assertIn(b"Path=" + str(self.bundle).replace(" ", r"\s").encode(), files.read_bytes())
+
+    def test_doctor_with_missing_qt_is_read_only(self):
+        result = self.cli("doctor", "files")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("기본 Qt 런타임", result.stderr)
+        self.assertFalse(self.data.exists())

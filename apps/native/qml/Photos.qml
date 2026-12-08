@@ -1,0 +1,387 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import QtQuick.Dialogs
+import Marshmallow.Kit 1.0
+
+MallowWindow {
+    id: root
+    title: qsTr("마시멜로 사진")
+    width: 1080
+    height: 760
+    property bool showTools: false
+    property bool compare: false
+    property bool cropMode: false
+    property real zoom: 1.0
+    property var pendingAction: null
+    minimumHeight: 600
+
+    function navigate(action) {
+        if (host.busy) return
+        host.endBrightness()
+        cropMode = false
+        if (!host.dirty) { action(); return }
+        pendingAction = action
+        discardDialog.open()
+    }
+    Connections {
+        target: root.host
+        function onSelectionChanged() { root.compare = false; root.cropMode = false; root.zoom = 1.0 }
+    }
+    readonly property bool wide: width >= 780
+    onShowToolsChanged: if (!showTools) cropMode = false
+
+    FolderDialog {
+        id: folderDialog
+        title: qsTr("사진 폴더 열기")
+        onAccepted: root.host.openFolder(selectedFolder)
+    }
+    FileDialog {
+        id: openDialog
+        title: qsTr("사진 열기")
+        fileMode: FileDialog.OpenFile
+        nameFilters: [qsTr("사진 (*.png *.jpg *.jpeg *.webp *.bmp)")]
+        onAccepted: root.host.openFile(selectedFile)
+    }
+    FileDialog {
+        id: saveDialog
+        title: qsTr("복사본 저장")
+        fileMode: FileDialog.SaveFile
+        nameFilters: [qsTr("PNG 이미지 (*.png)")]
+        defaultSuffix: "png"
+        onAccepted: { root.compare = false; root.host.saveCopy(selectedFile) }
+    }
+    MallowConfirmDialog {
+        id: discardDialog
+        theme: root.theme
+        width: Math.min(root.width - 24, 440)
+        title: qsTr("미저장 편집")
+        message: qsTr("저장하지 않은 편집을 취소하고 이동할까요?")
+        confirmationText: qsTr("편집 취소")
+        cancelText: qsTr("계속 편집")
+        onAccepted: {
+            const action = root.pendingAction
+            root.pendingAction = null
+            root.host.discardEdits()
+            if (action) action()
+        }
+        onRejected: root.pendingAction = null
+    }
+    onClosing: event => {
+        if (host.busy || host.dirty) {
+            event.accepted = false
+            if (!host.busy && !discardDialog.visible)
+                root.navigate(function() { root.close() })
+        }
+    }
+
+    Shortcut {
+        sequences: [StandardKey.Open]
+        enabled: !root.host.busy
+        onActivated: root.navigate(function() { openDialog.open() })
+    }
+    Shortcut {
+        sequence: "Ctrl+Shift+O"
+        enabled: !root.host.busy
+        onActivated: root.navigate(function() { folderDialog.open() })
+    }
+    Shortcut {
+        sequences: [StandardKey.Undo]
+        enabled: root.host.canUndo
+        onActivated: { root.compare = false; root.cropMode = false; root.host.undo() }
+    }
+    Shortcut {
+        sequences: [StandardKey.Redo]
+        enabled: root.host.canRedo
+        onActivated: { root.compare = false; root.cropMode = false; root.host.redo() }
+    }
+    Shortcut {
+        sequences: [StandardKey.SaveAs]
+        enabled: root.host.ready && !root.host.busy
+        onActivated: saveDialog.open()
+    }
+    Shortcut {
+        sequence: "Left"
+        enabled: root.host.index > 0 && !root.host.busy && !root.showTools
+        onActivated: root.navigate(function() { root.host.select(root.host.index - 1) })
+    }
+    Shortcut {
+        sequence: "Right"
+        enabled: root.host.index + 1 < root.host.photos.length && !root.host.busy && !root.showTools
+        onActivated: root.navigate(function() { root.host.select(root.host.index + 1) })
+    }
+
+    Shortcut {
+        sequence: "Escape"
+        enabled: (root.cropMode || root.compare) && !discardDialog.visible
+        onActivated: {
+            root.cropMode = false
+            root.compare = false
+        }
+    }
+
+    ColumnLayout {
+        anchors.fill: parent
+        anchors.margins: 12
+        spacing: 8
+
+        RowLayout {
+            Layout.fillWidth: true
+            MallowButton {
+                objectName: "photoOpenFile"
+                theme: root.theme
+                text: qsTr("사진 열기")
+                enabled: !root.host.busy
+                onClicked: root.navigate(function() { openDialog.open() })
+                Layout.fillWidth: true
+            }
+            MallowButton {
+                theme: root.theme
+                text: qsTr("폴더 열기")
+                enabled: !root.host.busy
+                onClicked: root.navigate(function() { folderDialog.open() })
+            }
+            MallowButton {
+                theme: root.theme
+                text: qsTr("편집")
+                checkable: true
+                checked: root.showTools
+                enabled: root.host.ready
+                onClicked: { root.showTools = checked; if (!checked) root.compare = false }
+            }
+        }
+
+        GridLayout {
+            columns: root.wide ? 2 : 1
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            rowSpacing: 8
+            columnSpacing: 12
+
+            ColumnLayout {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                spacing: 8
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    Layout.minimumHeight: 100
+                    color: root.theme.view
+                    radius: root.theme.radius
+                    clip: true
+
+                    Flickable {
+                        id: photoCanvas
+                        anchors.fill: parent
+                        anchors.margins: 8
+                        clip: true
+                        visible: root.host.ready
+                        contentWidth: width * root.zoom
+                        contentHeight: height * root.zoom
+                        interactive: root.zoom > 1 && !root.cropMode
+                        boundsBehavior: Flickable.StopAtBounds
+                        onContentWidthChanged: contentX = Math.max(0, (contentWidth - width) / 2)
+                        onContentHeightChanged: contentY = Math.max(0, (contentHeight - height) / 2)
+
+                        Image {
+                            id: displayedPhoto
+                            objectName: "photoCanvasImage"
+                            width: photoCanvas.contentWidth
+                            height: photoCanvas.contentHeight
+                            source: root.compare ? root.host.originalUrl : root.host.previewUrl
+                            fillMode: Image.PreserveAspectFit
+                            cache: false
+                            Accessible.name: root.host.filename
+                            Accessible.role: Accessible.Graphic
+                            MouseArea {
+                                id: cropInput
+                                objectName: "photoCropInput"
+                                anchors.centerIn: parent
+                                width: displayedPhoto.paintedWidth
+                                height: displayedPhoto.paintedHeight
+                                enabled: root.cropMode && root.host.ready && !root.host.busy
+                                visible: enabled
+                                preventStealing: true
+                                cursorShape: Qt.CrossCursor
+                                property real startX: 0
+                                property real startY: 0
+                                property real endX: 0
+                                property real endY: 0
+                                onPressed: mouse => {
+                                    startX = endX = mouse.x
+                                    startY = endY = mouse.y
+                                }
+                                onPositionChanged: mouse => {
+                                    endX = Math.max(0, Math.min(width, mouse.x))
+                                    endY = Math.max(0, Math.min(height, mouse.y))
+                                }
+                                onReleased: {
+                                    if (selection.width >= 8 && selection.height >= 8) {
+                                        root.host.crop(selection.x / width, selection.y / height,
+                                                       selection.width / width, selection.height / height)
+                                        root.cropMode = false
+                                    }
+                                }
+                                Rectangle {
+                                    id: selection
+                                    visible: cropInput.pressed
+                                    x: Math.min(cropInput.startX, cropInput.endX)
+                                    y: Math.min(cropInput.startY, cropInput.endY)
+                                    width: Math.abs(cropInput.endX - cropInput.startX)
+                                    height: Math.abs(cropInput.endY - cropInput.startY)
+                                    color: "#33FFFFFF"
+                                    border.color: "white"
+                                    border.width: 2
+                                }
+                            }
+                        }
+                    }
+                    MallowLabel {
+                        theme: root.theme
+                        anchors.centerIn: parent
+                        width: Math.max(0, parent.width - 24)
+                        horizontalAlignment: Text.AlignHCenter
+                        text: root.host.busy ? qsTr("사진을 여는 중입니다…") : root.host.status
+                        visible: !root.host.ready
+                    }
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    MallowButton {
+                        theme: root.theme
+                        text: qsTr("이전")
+                        objectName: "photoPrevious"
+                        enabled: !root.host.busy && root.host.index > 0
+                        onClicked: root.navigate(function() { root.host.select(root.host.index - 1) })
+                    }
+                    MallowLabel {
+                        theme: root.theme
+                        Layout.fillWidth: true
+                        text: root.host.index < 0 ? "—" : (root.host.index + 1) + " / " + root.host.photos.length
+                        horizontalAlignment: Text.AlignHCenter
+                    }
+                    MallowButton {
+                        theme: root.theme
+                        text: qsTr("다음")
+                        objectName: "photoNext"
+                        enabled: !root.host.busy && root.host.index + 1 < root.host.photos.length
+                        onClicked: root.navigate(function() { root.host.select(root.host.index + 1) })
+                    }
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    MallowButton {
+                        theme: root.theme
+                        text: "−"
+                        Accessible.name: qsTr("축소")
+                        enabled: root.host.ready && root.zoom > 1 && !root.cropMode
+                        onClicked: root.zoom = Math.max(1, root.zoom - 0.5)
+                    }
+                    MallowButton {
+                        theme: root.theme
+                        text: root.zoom === 1 ? qsTr("화면 맞춤") : Math.round(root.zoom * 100) + "%"
+                        Layout.fillWidth: true
+                        enabled: root.host.ready
+                        onClicked: root.zoom = 1
+                    }
+                    MallowButton {
+                        theme: root.theme
+                        text: "+"
+                        Accessible.name: qsTr("확대")
+                        enabled: root.host.ready && root.zoom < 3 && !root.cropMode
+                        onClicked: root.zoom = Math.min(3, root.zoom + 0.5)
+                    }
+                }
+
+                ListView {
+                    id: strip
+                    objectName: "photoStrip"
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 92
+                    orientation: ListView.Horizontal
+                    spacing: 8
+                    clip: true
+                    model: root.host.photos
+                    currentIndex: root.host.index
+                    onCurrentIndexChanged: if (currentIndex >= 0 && currentIndex < count) positionViewAtIndex(currentIndex, ListView.Contain)
+                    onCountChanged: if (root.host.index >= 0 && root.host.index < count) positionViewAtIndex(root.host.index, ListView.Contain)
+                    delegate: MallowButton {
+                        id: thumbnail
+                        required property int index
+                        required property var modelData
+                        theme: root.theme
+                        width: 112
+                        height: 88
+                        padding: 4
+                        text: modelData.name
+                        Accessible.name: modelData.name
+                        checked: index === root.host.index
+                        enabled: !root.host.busy
+                        contentItem: ColumnLayout {
+                            spacing: 2
+                            Image {
+                                Layout.fillWidth: true
+                                Layout.fillHeight: true
+                                source: modelData.thumb
+                                asynchronous: true
+                                fillMode: Image.PreserveAspectFit
+                            }
+                            Text {
+                                Layout.fillWidth: true
+                                text: modelData.name
+                                textFormat: Text.PlainText
+                                font.pixelSize: root.theme.caption
+                                color: thumbnail.contentInk
+                                elide: Text.ElideRight
+                                horizontalAlignment: Text.AlignHCenter
+                            }
+                        }
+                        onClicked: {
+                            if (index !== root.host.index) {
+                                const target = index
+                                root.navigate(function() { root.host.select(target) })
+                            }
+                        }
+                    }
+                }
+            }
+
+            PhotosTools {
+                theme: root.theme
+                host: root.host
+                compare: root.compare
+                cropMode: root.cropMode
+                onCropRequested: {
+                    root.compare = false
+                    root.zoom = 1
+                    root.cropMode = !root.cropMode
+                }
+                onCompareRequested: { root.cropMode = false; root.compare = !root.compare }
+                onEditingRequested: { root.cropMode = false; root.compare = false }
+                onSaveRequested: { root.compare = false; saveDialog.open() }
+                visible: root.showTools && root.host.ready
+                Layout.fillWidth: !root.wide
+                Layout.preferredWidth: root.wide ? 268 : -1
+                Layout.fillHeight: root.wide
+                Layout.preferredHeight: root.wide ? -1 : 164
+            }
+        }
+
+        MallowLabel {
+            theme: root.theme
+            Layout.fillWidth: true
+            maximumLineCount: 1
+            elide: Text.ElideMiddle
+            text: root.host.filename ? root.host.filename + " · " + root.host.dimensions : root.host.folder
+        }
+        MallowLabel {
+            theme: root.theme
+            Layout.fillWidth: true
+            maximumLineCount: 2
+            elide: Text.ElideRight
+            text: root.host.dirty && !root.host.busy ? qsTr("미저장 편집.") + " " + root.host.status : root.host.status
+        }
+    }
+}

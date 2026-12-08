@@ -1,0 +1,452 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import QtQuick.Dialogs
+import Marshmallow.Kit 1.0
+
+MallowWindow {
+    id: root
+    title: qsTr("마시멜로 PDF")
+    width: 1100
+    height: 760
+    minimumHeight: 540
+    readonly property bool wide: width >= 720
+    property bool organize: false
+    property bool closeApproved: false
+    property real zoom: 1
+    property string pendingAction: ""
+    property bool appendDocument: false
+    property bool extractPage: false
+    property string extractRange: ""
+
+    function openDocument(append) {
+        appendDocument = append
+        if (!append && host.dirty) {
+            pendingAction = "open"
+            discard.open()
+        } else openDialog.open()
+    }
+    function saveDocument(extract) {
+        extractPage = extract
+        extractRange = ""
+        exportWarning.open()
+    }
+    FileDialog {
+        id: openDialog
+        title: root.appendDocument ? qsTr("PDF 추가") : qsTr("PDF 열기")
+        nameFilters: [qsTr("PDF 문서 (*.pdf)")]
+        onAccepted: root.host.openPdf(selectedFile, root.appendDocument)
+    }
+    FileDialog {
+        id: saveDialog
+        title: root.extractPage ? qsTr("페이지 추출") : qsTr("복사본 저장")
+        fileMode: FileDialog.SaveFile
+        defaultSuffix: "pdf"
+        nameFilters: [qsTr("PDF 문서 (*.pdf)")]
+        onAccepted: {
+            if (root.extractRange.length) root.host.saveRange(selectedFile, root.extractRange)
+            else root.host.saveCopy(selectedFile, root.extractPage)
+        }
+    }
+    MallowConfirmDialog {
+        id: discard
+        theme: root.theme
+        width: Math.min(root.width - 24, 440)
+        title: qsTr("저장하지 않은 변경")
+        message: qsTr("페이지 구성을 저장하지 않고 계속할까요?")
+        confirmationText: qsTr("계속")
+        onAccepted: {
+            if (root.pendingAction === "close") {
+                root.closeApproved = true
+                root.close()
+            } else openDialog.open()
+        }
+    }
+    MallowConfirmDialog {
+        id: exportWarning
+        theme: root.theme
+        width: Math.min(root.width - 24, 460)
+        title: qsTr("새 PDF 저장")
+        message: qsTr("원본은 유지합니다. 복사본에는 북마크, 전자서명, 양식 등이 유지되지 않을 수 있습니다.")
+        confirmationText: qsTr("저장 위치 선택")
+        onAccepted: saveDialog.open()
+    }
+    MallowConfirmDialog {
+        id: removeDialog
+        theme: root.theme
+        width: Math.min(root.width - 24, 440)
+        title: qsTr("페이지 제외")
+        message: qsTr("선택한 페이지를 새 문서에서 제외할까요? 원본은 유지합니다.")
+        confirmationText: qsTr("제외")
+        onAccepted: root.host.removePage()
+    }
+    MallowConfirmDialog {
+        id: rangeDialog
+        theme: root.theme
+        width: Math.min(root.width - 24, 460)
+        title: qsTr("페이지 범위 추출")
+        message: qsTr("현재 문서의 페이지 번호를 쉼표로 구분해 입력하세요.")
+        confirmationText: qsTr("계속")
+        contentItem: ColumnLayout {
+            MallowLabel {
+                theme: root.theme
+                Layout.fillWidth: true
+                text: rangeDialog.message + "\n" + qsTr("예: 1-3, 5 · 입력 순서대로 저장")
+            }
+            MallowField {
+                id: rangeField
+                objectName: "pdfRange"
+                theme: root.theme
+                Layout.fillWidth: true
+                maximumLength: 1024
+                placeholderText: "1-3, 5"
+                Accessible.name: qsTr("추출할 페이지 범위")
+            }
+        }
+        onAccepted: {
+            if (root.host.validateRange(rangeField.text)) {
+                root.extractPage = true
+                root.extractRange = rangeField.text
+                exportWarning.open()
+            }
+        }
+    }
+    MallowConfirmDialog {
+        id: moveDialog
+        theme: root.theme
+        width: Math.min(root.width - 24, 420)
+        title: qsTr("페이지 이동")
+        message: qsTr("선택한 페이지의 새 위치를 입력하세요.")
+        confirmationText: qsTr("이동")
+        contentItem: ColumnLayout {
+            MallowLabel {
+                theme: root.theme
+                Layout.fillWidth: true
+                text: moveDialog.message
+            }
+            SpinBox {
+                id: movePosition
+                objectName: "pdfMovePosition"
+                Layout.fillWidth: true
+                Layout.minimumHeight: 48
+                from: 1
+                to: Math.max(1, root.host.count)
+                editable: true
+                Accessible.name: qsTr("새 페이지 위치")
+            }
+        }
+        onAccepted: root.host.moveTo(movePosition.value - 1)
+    }
+    onClosing: event => {
+        if (host.busy || (host.dirty && !closeApproved)) {
+            event.accepted = false
+            if (!host.busy) {
+                pendingAction = "close"
+                discard.open()
+            }
+        }
+    }
+    Shortcut {
+        sequences: [StandardKey.Open]
+        enabled: !root.host.busy
+        onActivated: root.openDocument(false)
+    }
+    Shortcut {
+        sequences: [StandardKey.SaveAs]
+        enabled: root.host.count > 0 && !root.host.busy
+        onActivated: root.saveDocument(false)
+    }
+    Shortcut {
+        sequences: [StandardKey.Find]
+        enabled: root.host.count > 0
+        onActivated: searchField.forceActiveFocus()
+    }
+    Shortcut {
+        sequence: "PageDown"
+        enabled: !root.host.busy && root.host.index + 1 < root.host.count
+        onActivated: root.host.select(root.host.index + 1)
+    }
+    Shortcut {
+        sequence: "PageUp"
+        enabled: !root.host.busy && root.host.index > 0
+        onActivated: root.host.select(root.host.index - 1)
+    }
+
+    Shortcut {
+        sequences: [StandardKey.Undo]
+        enabled: root.host.canUndo && !searchField.activeFocus && !pageJump.activeFocus && !rangeDialog.visible && !moveDialog.visible
+        onActivated: root.host.undo()
+    }
+    Shortcut {
+        sequences: [StandardKey.Redo]
+        enabled: root.host.canRedo && !searchField.activeFocus && !pageJump.activeFocus && !rangeDialog.visible && !moveDialog.visible
+        onActivated: root.host.redo()
+    }
+
+    ColumnLayout {
+        anchors.fill: parent
+        anchors.margins: 12
+        spacing: 8
+        RowLayout {
+            Layout.fillWidth: true
+            MallowButton {
+                theme: root.theme
+                objectName: "pdfOpen"
+                text: qsTr("PDF 열기")
+                enabled: !root.host.busy
+                onClicked: root.openDocument(false)
+            }
+            MallowLabel {
+                theme: root.theme
+                heading: true
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                maximumLineCount: 1
+                elide: Text.ElideMiddle
+                text: root.host.title + (root.host.dirty ? " *" : "")
+            }
+            MallowButton {
+                theme: root.theme
+                objectName: "pdfOrganize"
+                text: qsTr("페이지 편집")
+                checkable: true
+                checked: root.organize
+                enabled: root.host.count > 0
+                onClicked: root.organize = checked
+            }
+        }
+
+        RowLayout {
+            Layout.fillWidth: true
+            MallowField {
+                id: searchField
+                theme: root.theme
+                Layout.fillWidth: true
+                Layout.minimumWidth: 48
+                placeholderText: qsTr("문서 검색")
+                Accessible.name: qsTr("문서 검색")
+                maximumLength: 128
+                enabled: root.host.count > 0 && !root.host.busy
+                onAccepted: root.host.search(text)
+            }
+            MallowButton {
+                theme: root.theme
+                text: qsTr("찾기")
+                enabled: root.host.count > 0 && !root.host.busy
+                onClicked: root.host.search(searchField.text)
+            }
+            MallowButton {
+                theme: root.theme
+                text: "‹"
+                Accessible.name: qsTr("이전 검색 결과")
+                enabled: root.host.matchCount > 0 && !root.host.busy
+                onClicked: root.host.nextMatch(-1)
+            }
+            MallowButton {
+                theme: root.theme
+                text: "›"
+                Accessible.name: qsTr("다음 검색 결과")
+                enabled: root.host.matchCount > 0 && !root.host.busy
+                onClicked: root.host.nextMatch(1)
+            }
+        }
+
+        GridLayout {
+            columns: root.wide ? 2 : 1
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            rowSpacing: 8
+            columnSpacing: 8
+
+            ListView {
+                id: thumbnailList
+                objectName: "pdfPages"
+                Layout.preferredWidth: root.wide ? 156 : -1
+                Layout.preferredHeight: root.wide ? -1 : 104
+                Layout.fillHeight: root.wide
+                Layout.fillWidth: !root.wide
+                orientation: root.wide ? ListView.Vertical : ListView.Horizontal
+                visible: root.host.count > 0
+                model: root.host.pages
+                currentIndex: root.host.index
+                clip: true
+                spacing: 6
+                onCurrentIndexChanged: if (currentIndex >= 0) positionViewAtIndex(currentIndex, ListView.Contain)
+                onCountChanged: if (root.host.index >= 0) positionViewAtIndex(root.host.index, ListView.Contain)
+                delegate: MallowButton {
+                    id: thumb
+                    required property int index
+                    required property var modelData
+                    theme: root.theme
+                    width: root.wide ? thumbnailList.width : 100
+                    height: root.wide ? 142 : 100
+                    padding: 6
+                    text: (index + 1).toString()
+                    checked: index === root.host.index
+                    Accessible.name: qsTr("페이지 ") + (index + 1) + " · " + modelData.name + " · " + modelData.sourcePage
+                    enabled: !root.host.busy
+                    contentItem: ColumnLayout {
+                        spacing: 3
+                        Image {
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+                            source: modelData.thumb
+                            fillMode: Image.PreserveAspectFit
+                            asynchronous: true
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            text: thumb.text
+                            color: thumb.contentInk
+                            horizontalAlignment: Text.AlignHCenter
+                            font.pixelSize: root.theme.caption
+                        }
+                    }
+                    onClicked: root.host.select(index)
+                }
+            }
+
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                Layout.minimumHeight: 120
+                color: root.theme.view
+                radius: root.theme.radius
+                clip: true
+                Flickable {
+                    id: canvas
+                    anchors.fill: parent
+                    anchors.margins: 12
+                    clip: true
+                    contentWidth: width * root.zoom
+                    contentHeight: height * root.zoom
+                    onContentWidthChanged: contentX = Math.max(0, (contentWidth - width) / 2)
+                    onContentHeightChanged: contentY = Math.max(0, (contentHeight - height) / 2)
+                    interactive: root.zoom > 1
+                    boundsBehavior: Flickable.StopAtBounds
+                    Image {
+                        width: canvas.contentWidth
+                        height: canvas.contentHeight
+                        source: root.host.pageUrl
+                        fillMode: Image.PreserveAspectFit
+                        asynchronous: true
+                        cache: false
+                        Accessible.role: Accessible.Graphic
+                        Accessible.name: qsTr("문서 페이지 ") + (root.host.index + 1)
+                    }
+                }
+                MallowLabel {
+                    theme: root.theme
+                    anchors.centerIn: parent
+                    width: parent.width - 24
+                    horizontalAlignment: Text.AlignHCenter
+                    text: root.host.status
+                    visible: root.host.count === 0
+                }
+            }
+        }
+
+        GridLayout {
+            columns: root.width >= 600 ? 6 : 3
+            rowSpacing: 6
+            columnSpacing: 6
+            Layout.fillWidth: true
+            MallowButton {
+                theme: root.theme
+                Layout.fillWidth: true
+                text: "‹"
+                Accessible.name: qsTr("이전 페이지")
+                enabled: root.host.index > 0 && !root.host.busy
+                onClicked: root.host.select(root.host.index - 1)
+            }
+            MallowField {
+                id: pageJump
+                objectName: "pdfPageJump"
+                theme: root.theme
+                Layout.fillWidth: true
+                Layout.minimumWidth: 48
+                text: root.host.count ? String(root.host.index + 1) : ""
+                placeholderText: "—"
+                maximumLength: 3
+                horizontalAlignment: TextInput.AlignHCenter
+                validator: IntValidator { bottom: 1; top: Math.max(1, root.host.count) }
+                Accessible.name: qsTr("이동할 페이지 번호, 전체 ") + root.host.count
+                enabled: root.host.count > 0 && !root.host.busy
+                onAccepted: if (acceptableInput) root.host.select(Number(text) - 1)
+                Connections {
+                    target: root.host
+                    function onSelectedChanged() { pageJump.text = root.host.count ? String(root.host.index + 1) : "" }
+                }
+            }
+            MallowButton {
+                theme: root.theme
+                Layout.fillWidth: true
+                text: "›"
+                Accessible.name: qsTr("다음 페이지")
+                enabled: root.host.index + 1 < root.host.count && !root.host.busy
+                onClicked: root.host.select(root.host.index + 1)
+            }
+            MallowButton {
+                theme: root.theme
+                Layout.fillWidth: true
+                text: "−"
+                Accessible.name: qsTr("축소")
+                enabled: root.zoom > 1
+                onClicked: root.zoom = Math.max(1, root.zoom - 0.5)
+            }
+            MallowButton {
+                theme: root.theme
+                Layout.fillWidth: true
+                text: Math.round(root.zoom * 100) + "%"
+                Accessible.name: qsTr("화면 맞춤")
+                onClicked: root.zoom = 1
+            }
+            MallowButton {
+                theme: root.theme
+                Layout.fillWidth: true
+                text: "+"
+                Accessible.name: qsTr("확대")
+                enabled: root.zoom < 3
+                onClicked: root.zoom = Math.min(3, root.zoom + 0.5)
+            }
+        }
+
+        ScrollView {
+            id: organizeScroll
+            Layout.fillWidth: true
+            Layout.preferredHeight: Math.min(organizeTools.implicitHeight, root.wide ? 120 : 110)
+            contentWidth: availableWidth
+            clip: true
+            visible: root.organize && root.host.count > 0
+            PdfTools {
+                id: organizeTools
+                width: organizeScroll.availableWidth
+                theme: root.theme
+                host: root.host
+                onAddRequested: root.openDocument(true)
+                onRemoveRequested: removeDialog.open()
+                onExtractRequested: root.saveDocument(true)
+                onRangeRequested: { rangeField.text = String(root.host.index + 1); rangeDialog.open() }
+                onMoveRequested: { movePosition.value = root.host.index + 1; moveDialog.open() }
+            }
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            MallowLabel {
+                theme: root.theme
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                maximumLineCount: 2
+                elide: Text.ElideRight
+                text: root.host.matchCount ? root.host.matchPosition + " / " + root.host.matchCount + " · " + root.host.status : root.host.status
+            }
+            MallowButton {
+                theme: root.theme
+                primary: true
+                text: qsTr("복사본 저장")
+                enabled: root.host.count > 0 && !root.host.busy
+                onClicked: root.saveDocument(false)
+            }
+        }
+    }
+}

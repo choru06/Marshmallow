@@ -8,6 +8,8 @@ import stat
 import sys
 import uuid
 
+from .app_catalog import DESKTOP_IDS
+
 DESKTOP_ID = 'org.marshmallow.processes.desktop'
 SAFE_PATH = re.compile(r'/[A-Za-z0-9_./-]+')
 ENTRY_PATH = re.compile(r'/[A-Za-z0-9_./ -]+')
@@ -142,8 +144,8 @@ def _register(folder, directory, expected, desktop_id):
         return _inspect(directory, expected, desktop_id)[0]
 
 
-def manage_entry(data, expected, action, *, desktop_id=DESKTOP_ID):
-    if (desktop_id not in (DESKTOP_ID, 'org.marshmallow.compat.desktop')
+def manage_entry(data, expected, action, *, desktop_id=DESKTOP_ID, managed=None):
+    if (desktop_id not in DESKTOP_IDS and desktop_id != 'org.marshmallow.compat.desktop'
             and not re.fullmatch(r'org\.marshmallow\.compat\.[0-9a-f]{32}\.desktop', desktop_id)):
         raise ValueError('unsupported desktop entry ID')
     if action not in ('status', 'register', 'remove'):
@@ -160,6 +162,9 @@ def manage_entry(data, expected, action, *, desktop_id=DESKTOP_ID):
         fcntl.flock(directory, (fcntl.LOCK_SH if action == 'status' else fcntl.LOCK_EX) | fcntl.LOCK_NB)
         _check_directory(folder, directory)
         state, signature = _inspect(directory, expected, desktop_id)
+        if state == 'conflict' and managed is not None:
+            if _inspect(directory, managed, desktop_id)[0] == 'registered':
+                state = 'managed'
         _check_directory(folder, directory)
         if action == 'register' and state == 'absent':
             return _register(folder, directory, expected, desktop_id)

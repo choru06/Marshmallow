@@ -451,6 +451,12 @@ def make_host(app_name, *args, ai_demo=False, notes_path=None, process_reader=No
     if app_name == "disk":
         from .disk_host import DiskHost
         return DiskHost(*args, **kwargs)
+    if app_name == "photos":
+        from .photos_host import PhotosHost
+        return PhotosHost(*args, **kwargs)
+    if app_name == "pdf":
+        from .pdf_host import PdfHost
+        return PdfHost(*args, **kwargs)
     if app_name == "gallery":
         return AppHost(*args, **kwargs)
     raise ValueError("Unknown application")
@@ -459,13 +465,13 @@ def make_host(app_name, *args, ai_demo=False, notes_path=None, process_reader=No
 def create_engine(app_name, host):
     """No global context property or shell dependency. Load after attaching diagnostics."""
     directory = Path(__file__).resolve().parent / "qml"
-    filename = {"clipboard": "ClipboardManager.qml",
-                "calculator": "Calculator.qml", "gallery": "Gallery.qml", "notes": "Notes.qml", "processes": "Processes.qml", "files": "Files.qml", "compat": "CompatCenter.qml",
-                "calendar": "Calendar.qml", "tasks": "Tasks.qml", "video": "VideoPlayer.qml",
-                "music": "Music.qml", "reader": "Reader.qml", "archive": "ArchiveManager.qml",
-                "reference": "ReferenceBoard.qml", "disk": "DiskAnalyzer.qml"}[app_name]
+    from .app_catalog import CATALOG
+
+    filename = CATALOG[app_name].qml
     engine = QQmlApplicationEngine()
     engine.addImportPath(str(directory))
+    if app_name in ("photos", "pdf"):
+        engine.addImageProvider(app_name, host.images)
     engine.setInitialProperties({"host": host})
     return engine, QUrl.fromLocalFile(str(directory / filename))
 
@@ -496,6 +502,10 @@ def dispose_native_host(host, engine=None):
         host.close_board()
     if hasattr(host, "close_disk"):
         host.close_disk()
+    if hasattr(host, "wait_for_photos"):
+        host.wait_for_photos()
+    if hasattr(host, "wait_for_pdf"):
+        host.wait_for_pdf()
     # QML still references the host until the engine has been destroyed.
     for obj in (engine, host):
         if obj is not None:
