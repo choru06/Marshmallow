@@ -129,7 +129,7 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
 
     match winit_events {
         Some(events) => backend::winit::register(&mut state, events, &handle)?,
-        None => backend::headless::register(&mut state, &handle)?,
+        None => backend::headless::register(&mut state)?,
     }
 
     // A lightweight callback heartbeat, not a redraw timer. Smithay's
@@ -170,7 +170,7 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     event_loop.run(Some(Duration::from_millis(16)), &mut state, |state| {
         state.refresh();
         if state.needs_redraw {
-            state.backend.schedule_redraw();
+            state.backend.schedule_redraw(&state.loop_handle);
         }
     })?;
     info!("compositor stopped");
