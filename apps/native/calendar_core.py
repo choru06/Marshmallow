@@ -73,9 +73,9 @@ def _text(value, limit, single=False):
     return value
 
 
-def _id_revision(event_id, revision):
+def _id_revision(event_id, revision, *, advance=True):
     if (type(event_id) is not str or not re.fullmatch(r'[0-9a-f]{32}', event_id)
-            or type(revision) is not int or not 1 <= revision < MAX_REVISION):
+            or type(revision) is not int or not 1 <= revision <= MAX_REVISION - int(advance)):
         raise ValueError('invalid-revision')
 
 
@@ -159,48 +159,35 @@ class CalendarStore:
         self.db.row_factory = sqlite3.Row
         try:
             self.db.execute('PRAGMA trusted_schema=OFF')
-            self._initialize()
+            # Verify current schemas under a read lock. Only creation or
+            # migration needs a writer, and its decision must be rechecked
+            # after the read transaction has been released.
+            for write in (False, True):
+                with self.transaction(write=write):
+                    version = self.db.execute('PRAGMA user_version').fetchone()[0]
+                    objects = self.db.execute("SELECT type,name,sql FROM sqlite_master WHERE name NOT GLOB 'sqlite_*' LIMIT 2").fetchall()
+                    def matches(schema):
+                        return (len(objects) == 1 and objects[0]['type'] == 'table'
+                                and objects[0]['name'] == 'events'
+                                and ' '.join((objects[0]['sql'] or '').split()) == ' '.join(schema.split()))
+                    if version == 2 and matches(SCHEMA_V2):
+                        break
+                    if version == 0 and not objects:
+                        if write:
+                            self.db.execute(SCHEMA_V2)
+                            self.db.execute('PRAGMA user_version=2')
+                    elif version == 1 and matches(SCHEMA):
+                        if write:
+                            self.db.execute('ALTER TABLE events RENAME TO events_v1')
+                            self.db.execute(SCHEMA_V2)
+                            self.db.execute("INSERT INTO events SELECT *,day,'none','' FROM events_v1")
+                            self.db.execute('DROP TABLE events_v1')
+                            self.db.execute('PRAGMA user_version=2')
+                    else:
+                        raise ValueError('unsupported-schema')
         except BaseException:
             self.db.close()
             raise
-
-    def _schema_state(self):
-        version = self.db.execute('PRAGMA user_version').fetchone()[0]
-        objects = self.db.execute(
-            "SELECT type,name,sql FROM sqlite_master WHERE name NOT GLOB 'sqlite_*' LIMIT 2").fetchall()
-        return version, objects
-
-    def _initialize(self):
-        def matches(objects, schema):
-            return (len(objects) == 1 and objects[0]['type'] == 'table'
-                    and objects[0]['name'] == 'events'
-                    and ' '.join((objects[0]['sql'] or '').split()) == ' '.join(schema.split()))
-
-        # Current schemas only need a consistent read snapshot. Do not acquire
-        # a writer reservation just to open a view or an export.
-        with self.transaction(write=False):
-            version, objects = self._schema_state()
-            if version == 2:
-                if not matches(objects, SCHEMA_V2):
-                    raise ValueError('unsupported-schema')
-                return
-            if version not in (0, 1):
-                raise ValueError('unsupported-schema')
-        # Another process may create or migrate after the read transaction.
-        # Release the read lock, then recheck under the existing write lock.
-        with self.transaction():
-            version, objects = self._schema_state()
-            if version == 0 and not objects:
-                self.db.execute(SCHEMA_V2)
-                self.db.execute('PRAGMA user_version=2')
-            elif version == 1 and matches(objects, SCHEMA):
-                self.db.execute('ALTER TABLE events RENAME TO events_v1')
-                self.db.execute(SCHEMA_V2)
-                self.db.execute("INSERT INTO events SELECT *,day,'none','' FROM events_v1")
-                self.db.execute('DROP TABLE events_v1')
-                self.db.execute('PRAGMA user_version=2')
-            elif version != 2 or not matches(objects, SCHEMA_V2):
-                raise ValueError('unsupported-schema')
 
     @contextmanager
     def transaction(self, *, write=True):
@@ -235,7 +222,7 @@ class CalendarStore:
         return event_id
 
     def remove(self, event_id, revision):
-        _id_revision(event_id, revision)
+        _id_revision(event_id, revision, advance=False)
         with self.transaction():
             if self.db.execute('DELETE FROM events WHERE id=? AND revision=?', (event_id, revision)).rowcount != 1:
                 raise ValueError('conflict')
@@ -274,6 +261,36 @@ class CalendarStore:
             repeat = row['repeat']
             schedules.append((row, civil(row['day']),
                               civil(row['endDay'] if repeat == 'none' else row['repeatUntil']), repeat))
+        if not weekly:
+            # Month counts need not test every event against every day. Use
+            # range increments for continuous events and step weekly events.
+            grid_start = date.fromisoformat(first)
+            selected = civil(value)
+            deltas = [0] * (len(days) + 1)
+            for row, start, end, repeat in schedules:
+                offset = (start - grid_start).days
+                lo = max(0, offset)
+                hi = min(len(days) - 1, (end - grid_start).days)
+                if lo > hi:
+                    continue
+                if repeat in ('none', 'daily'):
+                    deltas[lo] += 1
+                    deltas[hi + 1] -= 1
+                elif repeat in ('weekly', 'monthly'):
+                    indices = (range(lo + (offset - lo) % 7, hi + 1, 7)
+                               if repeat == 'weekly' else
+                               (i for i in range(lo, hi + 1) if days[i]['number'] == start.day))
+                    for i in indices:
+                        deltas[i] += 1
+                        deltas[i + 1] -= 1
+                if occurs_on(start, end, repeat, selected):
+                    agenda.append(dict(row, occurrenceDay=value))
+            count = 0
+            for i, day in enumerate(days):
+                count += deltas[i]
+                day['count'] = count if day['allowed'] else 0
+            # At most one occurrence per original event on the selected day.
+            return {'days': days, 'events': agenda, 'limited': False, 'label': value[:7]}
         for day in days:
             target = date.fromisoformat(day['iso'])
             day['count'] = 0

@@ -231,11 +231,21 @@ def export_backup(kind, store, path, *, cancel=None):
 
 
 def restore_backup(kind, store, path, *, cancel=None, expected=None):
-    """Insert missing IDs only. Any error or cancellation rolls back all rows."""
+    """Validate before taking the writer lock, then atomically insert missing IDs."""
     limit = _limit(kind)
     table = TABLES[kind]
-    added = 0
-    skipped = 0
+    path = _path(path)
+    before = _stamp(os.lstat(path))
+    # inspect_backup enforces the record, line and byte limits before each
+    # callback. Retain only canonical tuples, never the raw JSON or a second
+    # copy of each record. No destination write lock during source I/O.
+    rows = []
+    inspected = inspect_backup(kind, path, on_row=rows.append, cancel=cancel)
+    if expected is not None and inspected != expected:
+        raise ValueError('preview-changed')
+    _cancel(cancel)
+    if _stamp(os.lstat(path)) != before:
+        raise ValueError('source-changed')
     with store.transaction():
         existing = {row[0] for row in store.db.execute(
             'SELECT id FROM ' + table + ' LIMIT ?', (limit + 1,))}
@@ -243,21 +253,20 @@ def restore_backup(kind, store, path, *, cancel=None, expected=None):
             raise ValueError('store-limit')
         placeholders = ','.join('?' for _ in FIELDS[kind])
         sql = 'INSERT INTO ' + table + ' (' + ','.join(FIELDS[kind]) + ') VALUES (' + placeholders + ')'
-
-        def insert(row):
-            nonlocal added, skipped
+        added = 0
+        skipped = 0
+        for row in rows:
+            _cancel(cancel)
             if row[0] in existing:
                 skipped += 1
-                return
+                continue
             if len(existing) >= limit:
                 raise ValueError('store-limit')
             store.db.execute(sql, row)
             existing.add(row[0])
             added += 1
-
-        inspected = inspect_backup(kind, path, on_row=insert, cancel=cancel)
-        if expected is not None and inspected != expected:
-            raise ValueError('preview-changed')
+        if _stamp(os.lstat(path)) != before:
+            raise ValueError('source-changed')
         _cancel(cancel)
     return dict(added=added, skipped=skipped)
 

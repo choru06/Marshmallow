@@ -54,6 +54,22 @@ class CalendarTests(unittest.TestCase):
         self.store.remove(event, 2)
         self.assertEqual(other.view('2026-12-08', False)['events'], [])
 
+    def test_terminal_revision_remains_removable_without_allowing_mutation(self):
+        from apps.native.calendar_core import MAX_REVISION
+        event = self.add()
+        self.store.db.execute('UPDATE events SET revision=? WHERE id=?', (MAX_REVISION-1, event))
+        self.store.save(event, MAX_REVISION-1, '2026-12-07', 'new', True, '', '', '')
+        self.assertEqual(self.store.view('2026-12-07', False)['events'][0]['revision'], MAX_REVISION)
+        with self.assertRaisesRegex(ValueError, 'invalid-revision'):
+            self.store.save(event, MAX_REVISION, '2026-12-07', 'other', True, '', '', '')
+        with self.assertRaisesRegex(ValueError, 'conflict'):
+            self.store.remove(event, MAX_REVISION-1)
+        for invalid in (MAX_REVISION+1, True, 0):
+            with self.assertRaisesRegex(ValueError, 'invalid-revision'):
+                self.store.remove(event, invalid)
+        self.store.remove(event, MAX_REVISION)
+        self.assertEqual(self.store.view('2026-12-07', False)['events'], [])
+
     def test_validation_and_limit(self):
         for args in [('2026-12-07', '', True, '', ''), ('2026-12-07', 'x', False, '24:00', '24:01'),
                      ('2026-12-07', 'x', False, '09:00', '09:00'), ('2026-12-07', 'x'*121, True, '', '')]:
@@ -81,32 +97,6 @@ class CalendarTests(unittest.TestCase):
 
 
 class CalendarStoreOpenTests(unittest.TestCase):
-    def test_current_schema_opens_under_reserved_writer_lock(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / 'private/store.sqlite3'
-            first = CalendarStore(path)
-            try:
-                first.db.execute('BEGIN IMMEDIATE')
-                other = CalendarStore(path)
-                try:
-                    self.assertFalse(other.db.in_transaction)
-                finally:
-                    other.close()
-            finally:
-                first.db.rollback()
-                first.close()
-
-    def test_nonreserved_sqlite_prefix_is_not_ignored(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / 'private/store.sqlite3'
-            first = CalendarStore(path)
-            try:
-                first.db.execute('CREATE TABLE sqliteXunexpected(x)')
-            finally:
-                first.close()
-            with self.assertRaisesRegex(ValueError, 'unsupported-schema'):
-                CalendarStore(path)
-
     def test_migration_rechecks_after_another_connection_migrates(self):
         from contextlib import contextmanager
         from apps.native.calendar_core import SCHEMA

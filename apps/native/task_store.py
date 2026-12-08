@@ -53,8 +53,8 @@ def checklist_items(value):
     return items
 
 
-def identity(task_id, revision):
-    if type(task_id) is not str or not re.fullmatch(r'[0-9a-f]{32}', task_id) or type(revision) is not int or not 1 <= revision < MAX_REVISION:
+def identity(task_id, revision, *, advance=True):
+    if type(task_id) is not str or not re.fullmatch(r'[0-9a-f]{32}', task_id) or type(revision) is not int or not 1 <= revision <= MAX_REVISION - int(advance):
         raise ValueError('invalid-revision')
 
 
@@ -64,42 +64,25 @@ class TaskStore:
         self.db.row_factory = sqlite3.Row
         try:
             self.db.execute('PRAGMA trusted_schema=OFF')
-            self._initialize()
+            # A current database needs only a consistent read snapshot. Do
+            # not compete with another window's writer just to open it.
+            # If creation is needed, release the read transaction and recheck
+            # under the writer lock; another connection may have created it.
+            for write in (False, True):
+                with self.transaction(write=write):
+                    version = self.db.execute('PRAGMA user_version').fetchone()[0]
+                    objects = self.db.execute("SELECT type,name,sql FROM sqlite_master WHERE name NOT GLOB 'sqlite_*' LIMIT 2").fetchall()
+                    if (version == 1 and len(objects) == 1 and objects[0]['type'] == 'table' and objects[0]['name'] == 'tasks'
+                            and ' '.join((objects[0]['sql'] or '').split()) == ' '.join(SCHEMA.split())):
+                        break
+                    if version != 0 or objects:
+                        raise ValueError('unsupported-schema')
+                    if write:
+                        self.db.execute(SCHEMA)
+                        self.db.execute('PRAGMA user_version=1')
         except BaseException:
             self.db.close()
             raise
-
-    def _schema_state(self):
-        version = self.db.execute('PRAGMA user_version').fetchone()[0]
-        objects = self.db.execute(
-            "SELECT type,name,sql FROM sqlite_master WHERE name NOT GLOB 'sqlite_*' LIMIT 2").fetchall()
-        return version, objects
-
-    def _initialize(self):
-        def matches(objects, schema):
-            return (len(objects) == 1 and objects[0]['type'] == 'table'
-                    and objects[0]['name'] == 'tasks'
-                    and ' '.join((objects[0]['sql'] or '').split()) == ' '.join(schema.split()))
-
-        # Current schemas only need a consistent read snapshot. Do not acquire
-        # a writer reservation just to open a view or an export.
-        with self.transaction(write=False):
-            version, objects = self._schema_state()
-            if version == 1:
-                if not matches(objects, SCHEMA):
-                    raise ValueError('unsupported-schema')
-                return
-            if version not in (0,):
-                raise ValueError('unsupported-schema')
-        # Another process may create or migrate after the read transaction.
-        # Release the read lock, then recheck under the existing write lock.
-        with self.transaction():
-            version, objects = self._schema_state()
-            if version == 0 and not objects:
-                self.db.execute(SCHEMA)
-                self.db.execute('PRAGMA user_version=1')
-            elif version != 1 or not matches(objects, SCHEMA):
-                raise ValueError('unsupported-schema')
 
     @contextmanager
     def transaction(self, *, write=True):
@@ -145,7 +128,7 @@ class TaskStore:
                 raise ValueError('conflict')
 
     def remove(self, task_id, revision):
-        identity(task_id, revision)
+        identity(task_id, revision, advance=False)
         with self.transaction():
             if self.db.execute('DELETE FROM tasks WHERE id=? AND revision=?', (task_id, revision)).rowcount != 1:
                 raise ValueError('conflict')
@@ -155,20 +138,29 @@ class TaskStore:
         if not 0 < len(expected) <= MAX_TASKS:
             raise ValueError('invalid-content')
         seen = set()
-        with self.transaction():
+        params = []
+        validation_error = None
+        try:
             for task_id, revision in expected:
                 identity(task_id, revision)
                 if task_id in seen:
                     raise ValueError('invalid-content')
                 seen.add(task_id)
-                row = self.db.execute('SELECT planned,done FROM tasks WHERE id=? AND revision=?',
-                                      (task_id, revision)).fetchone()
-                if row is None or row['done']:
-                    raise ValueError('conflict')
-                if row['planned'] != planned:
-                    self.db.execute('UPDATE tasks SET planned=?,revision=revision+1 WHERE id=? AND revision=?',
-                                    (planned, task_id, revision))
-        return len(seen)
+                params.append((planned, planned, task_id, revision))
+        except (TypeError, ValueError) as error:
+            # A conflict in the valid prefix takes precedence over this error.
+            validation_error = error
+        with self.transaction():
+            # A no-op still matches its approved revision but does not advance it.
+            # The aggregate rowcount detects every missing, stale or done task.
+            changed = self.db.executemany(
+                'UPDATE tasks SET revision=revision+(planned<>?),planned=? '
+                'WHERE id=? AND revision=? AND done=0', params).rowcount
+            if changed != len(params):
+                raise ValueError('conflict')
+            if validation_error is not None:
+                raise validation_error
+        return len(params)
 
     def quick_add(self, title, project='', planned=''):
         return self.save('', 0, title, project, planned, '', '')
