@@ -12,6 +12,13 @@ from .core import CompatError, PACKAGE, command, valid_flatpak_ref, valid_id
 
 MAX_OUTPUT = 256 * 1024
 MAX_SECONDS = 4.0
+ANDROID_SECONDS = 2 * MAX_SECONDS
+WAIT_SLICE = .25
+
+
+def _query_clock():
+    # Linux BOOTTIME includes suspend; wall-clock corrections do not affect it.
+    return time.clock_gettime(time.CLOCK_BOOTTIME)
 
 
 def bounded_query(argv, timeout=MAX_SECONDS, limit=MAX_OUTPUT, *, env=None):
@@ -22,20 +29,26 @@ def bounded_query(argv, timeout=MAX_SECONDS, limit=MAX_OUTPUT, *, env=None):
     """
     if os.geteuid() == 0:
         return "root-refused", ""
+    deadline = _query_clock() + timeout
     environment = dict(os.environ if env is None else env, LC_ALL="C", LANG="C", NO_COLOR="1")
     try:
         process = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                    stderr=subprocess.DEVNULL, env=environment, shell=False)
     except OSError:
         return "start-failed", ""
-    deadline = time.monotonic() + timeout
     buffer = bytearray()
     try:
         with selectors.DefaultSelector() as selector:
             selector.register(process.stdout, selectors.EVENT_READ)
             while True:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0 or not selector.select(remaining):
+                remaining = deadline - _query_clock()
+                if remaining <= 0:
+                    return "timeout", ""
+                # A normal selector timeout excludes suspend. Recheck the
+                # absolute deadline at least every slice while the query runs.
+                if not selector.select(min(remaining, WAIT_SLICE)):
+                    continue
+                if _query_clock() >= deadline:
                     return "timeout", ""
                 chunk = os.read(process.stdout.fileno(), min(8192, limit + 1 - len(buffer)))
                 if not chunk:
@@ -43,13 +56,22 @@ def bounded_query(argv, timeout=MAX_SECONDS, limit=MAX_OUTPUT, *, env=None):
                 buffer.extend(chunk)
                 if len(buffer) > limit:
                     return "output-limit", ""
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            return "timeout", ""
-        if process.wait(timeout=remaining) != 0:
-            return "query-failed", ""
+        while True:
+            remaining = deadline - _query_clock()
+            if remaining <= 0:
+                return "timeout", ""
+            try:
+                code = process.wait(timeout=min(remaining, WAIT_SLICE))
+            except subprocess.TimeoutExpired:
+                continue
+            if _query_clock() >= deadline:
+                return "timeout", ""
+            if code != 0:
+                return "query-failed", ""
+            break
         try:
-            return "ok", buffer.decode("utf-8", errors="strict")
+            text = buffer.decode("utf-8", errors="strict")
+            return ("ok", text) if _query_clock() < deadline else ("timeout", "")
         except UnicodeError:
             return "invalid-output", ""
     except subprocess.TimeoutExpired:
@@ -203,7 +225,7 @@ def parse_android_apps(text):
     return sorted(apps.values(), key=lambda item: (item["name"].casefold(), item["app_id"])), invalid
 
 
-def android_inventory(lookup=shutil.which, runner=bounded_query):
+def android_inventory(lookup=shutil.which, runner=None):
     """Explicit app listing, gated on reported running session/container.
 
     Upstream app list can unfreeze/refreeze on its own if state changes. The
@@ -213,20 +235,35 @@ def android_inventory(lookup=shutil.which, runner=bounded_query):
         binary = command("waydroid", lookup)
     except CompatError:
         return {"status": "command-missing", "apps": []}
-    before_status, before_raw = runner((binary, "status"))
+    deadline = _query_clock() + ANDROID_SECONDS
+
+    def query(argv):
+        remaining = deadline - _query_clock()
+        if remaining <= 0:
+            return "timeout", ""
+        # The production runner gets the smaller of the remaining budget
+        # and its usual per-command limit. Keep the injected runner contract.
+        result = (bounded_query(argv, timeout=min(remaining, MAX_SECONDS))
+                  if runner is None else runner(argv))
+        return result if _query_clock() < deadline else ("timeout", "")
+
+    before_status, before_raw = query((binary, "status"))
     before = parse_waydroid_status(before_raw) if before_status == "ok" else {"status": before_status}
     if before["status"] != "reported-running":
         return {"status": "session-not-confirmed-running", "session_status": before["status"],
                 "apps": [], "verification": "not-queried"}
-    status, raw = runner((binary, "app", "list"))
+    status, raw = query((binary, "app", "list"))
     if status != "ok":
         return {"status": status, "apps": [], "verification": "query-failed"}
-    after_status, after_raw = runner((binary, "status"))
+    after_status, after_raw = query((binary, "status"))
     after = parse_waydroid_status(after_raw) if after_status == "ok" else {"status": after_status}
     if after["status"] != "reported-running":
         return {"status": "session-changed-or-unknown", "session_status": after["status"],
                 "apps": [], "verification": "discarded"}
     apps, invalid = parse_android_apps(raw)
+    if _query_clock() >= deadline:
+        return {"status": "session-changed-or-unknown", "session_status": "timeout",
+                "apps": [], "verification": "discarded"}
     # Upstream can return 0 with no stdout even when the service failed.
     result = "reported-apps" if apps and not invalid else "partial" if apps else "empty-or-unavailable"
     return {"status": result, "apps": apps, "invalid_count": invalid,
