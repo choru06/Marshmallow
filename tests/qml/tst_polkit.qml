@@ -242,6 +242,47 @@ Item {
             compare(find("polkitResponse").text, "", "completion clears the field");
         }
 
+        function test_retired_request_cannot_receive_actions() {
+            open(false);
+            const field = find("polkitResponse");
+            typeText("fixture");
+            // Model cancellation before completion or removal of the flow.
+            flow.isCancelled = true;
+            verify(flow.isResponseRequired);
+            compare(field.text, "");
+            verify(!field.enabled);
+            verify(!find("polkitConfirm").enabled);
+            verify(!find("polkitSwitchIdentity").enabled);
+            verify(!find("polkitCancel").enabled);
+            field.text = "fixture";
+            verify(!prompt.submit());
+            verify(!prompt.chooseNextIdentity());
+            prompt.cancel();
+            compare(flow.submitted, []);
+            compare(flow.selectedIdentity, userA);
+            compare(flow.cancelCount, 0);
+        }
+
+        function test_hidden_request_cannot_receive_actions() {
+            open(false);
+            typeText("fixture");
+            try {
+                prompt.shown = false;
+                const field = find("polkitResponse");
+                compare(field.text, "");
+                verify(!field.enabled);
+                field.text = "fixture";
+                verify(!prompt.submit());
+                verify(!prompt.chooseNextIdentity());
+                prompt.cancel();
+                compare(flow.submitted, []);
+                compare(flow.selectedIdentity, userA);
+                compare(flow.cancelCount, 0);
+            } finally {
+                prompt.shown = Qt.binding(() => prompt.flow !== null);
+            }
+        }
+
         function test_other_identity_can_be_chosen() {
             open(false);
             typeText("partial");
