@@ -136,13 +136,13 @@ cargo test --locked --manifest-path compositor/Cargo.toml
 cargo +1.80.1 build --locked --manifest-path compositor/Cargo.toml
 ```
 
-초안 작성 환경에는 `cargo`가 없었습니다. 로컬 통합 후보는 위 명령에 `RUSTFLAGS="-D warnings"`를
-적용해 빌드와 단위 테스트 177개, headless 프로토콜 테스트 20개, Rust 1.80.1 빌드를 확인했습니다.
-공개 초안의 CI는 GitHub에 게시한 커밋을 대상으로 합니다.
+로컬 통합 후보는 위 명령에 `RUSTFLAGS="-D warnings"`를 적용해 빌드와 단위 테스트 187개,
+headless 프로토콜 테스트 20개, Rust 1.80.1 빌드를 확인했습니다.
 
 - Xvfb에서 `compositor/tests/winit-focus.sh`로 호스트 창 포커스 복귀 후 Shift 해제와 소문자 입력을 확인했습니다.
   Shift를 누른 채 재적용을 요청한 별도 검사에서는 호스트 창 밖에서 Shift를 놓은 뒤에만
-  클라이언트가 새 반복 설정(37 Hz, 450 ms)을 받았습니다.
+  클라이언트가 새 반복 설정(37 Hz, 450 ms)을 받았습니다. 창 정렬과 Shift 드래그를 검사하는
+  중첩 테스트 3개도 통과했습니다.
 - headless와 실제 KDE Wayland의 winit 중첩에서 Quickshell 소프트웨어 렌더링과 설치된 데몬으로
   각각 kitty 창 한 개를 열거했습니다. 제어 센터·앱 보관함·할 일을 각각 다섯 번 열고 닫는 동안
   레이어 프로토콜 오류와 재연결이 없었습니다. 네이티브 잠금을 선택한 뒤 셸의 `lockState`가

@@ -291,3 +291,28 @@ fn shift_drag_repaints_when_the_focused_client_toggles_shortcut_inhibition() {
         |c| c.toplevel_size == Some((640, 760)),
     );
 }
+
+#[test]
+#[ignore = "requires a private 1280x800x24 Xvfb, xdotool and ImageMagick import"]
+fn floating_anchor_centers_the_window_without_resizing_it() {
+    let (compositor, host_window) = start_nested_with_manual_config();
+    let (_connection, mut queue, mut client) = compositor.connect();
+    prepare_drag(&mut queue, &mut client, &host_window);
+    xdotool(&[
+        "mousemove", "--window", &host_window, "640", "420", "keydown", "Super_L",
+        "mousedown", "1", "keyup", "Super_L", "mousemove", "--window", &host_window,
+        "400", "500", "mouseup", "1",
+    ]);
+    wait_pixel(&host_window, (251, 401), RED, "window moved away from center");
+    assert_ne!(pixel(&host_window, (789, 519)), RED);
+    queue.roundtrip(&mut client).expect("drain move events");
+    client.xdg_configure = None;
+
+    xdotool(&["key", "Super_L+Control_L+c"]);
+    wait_pixel(&host_window, (490, 320), RED, "window re-centered under the panel");
+    assert_eq!(pixel(&host_window, (789, 519)), RED);
+    assert_ne!(pixel(&host_window, (489, 320)), RED);
+    assert_ne!(pixel(&host_window, (790, 519)), RED);
+    queue.roundtrip(&mut client).expect("check centering events");
+    assert!(client.xdg_configure.is_none(), "centering must not configure a new size");
+}
