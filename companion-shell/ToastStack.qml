@@ -90,7 +90,7 @@ PanelWindow {
     mask: Region {
         x: toasts.pad
         y: Math.floor(toasts.inputTop)
-        width: Math.max(0, Math.min(toastColumn.width, Math.floor(toasts.width - x)))
+        width: Math.max(0, Math.floor(toasts.width - 2 * toasts.pad))
         height: Math.max(0, Math.min(Math.floor(toasts.height), Math.ceil(toasts.inputBottom)) - y)
     }
     exclusionMode: ExclusionMode.Ignore

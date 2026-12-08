@@ -206,6 +206,7 @@ Item {
             output.width = 360;
             output.height = 480;
             tryCompare(stack, "pad", 22);
+            tryVerify(() => stack.inputRegion.width === stack.width - 2 * stack.pad);
             assertInputBounds();
             compare(root.popupCalls, 0);
         }
