@@ -57,23 +57,6 @@ def linear(channel):
     return _linear(channel)
 
 
-# Fixed sRGB byte domain. Precompute individual matrix products, not a
-# combined matrix: preserve every multiplication and Python sum's term order.
-_RGB_XYZ_TERMS = tuple(tuple(tuple(row[column] * value for row in RGB_XYZ)
-                            for value in _LINEAR_8BIT) for column in range(3))
-
-
-def _rgb_xyz(red, green, blue):
-    if (type(red) is int and type(green) is int and type(blue) is int
-            and 0 <= red <= 255 and 0 <= green <= 255 and 0 <= blue <= 255):
-        r, g, b = _RGB_XYZ_TERMS
-        rx, ry, rz = r[red]
-        gx, gy, gz = g[green]
-        bx, by, bz = b[blue]
-        return sum((rx, gx, bx)), sum((ry, gy, by)), sum((rz, gz, bz))
-    return mat(RGB_XYZ, (linear(red), linear(green), linear(blue)))
-
-
 def delinear(channel):
     c = min(1., max(0., channel / 100))
     return round(255 * (12.92 * c if c <= .0031308 else 1.055 * c ** (1 / 2.4) - .055))
@@ -125,7 +108,7 @@ _AW = (2 * _WHITE_A[0] + _WHITE_A[1] + .05 * _WHITE_A[2]) * _NBB
 def hct_from_rgb(rgb):
     """Return hue degrees, CAM16 chroma, and L* tone."""
     red, green, blue = rgb
-    xyz = _rgb_xyz(red, green, blue)
+    xyz = mat(RGB_XYZ, (linear(red), linear(green), linear(blue)))
     r, g, b = adapted_xyz(xyz)
     opponent_a = (11 * r - 12 * g + b) / 11
     opponent_b = (r + g - 2 * b) / 9
