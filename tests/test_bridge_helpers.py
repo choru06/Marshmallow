@@ -431,8 +431,8 @@ class BridgeHelperTests(unittest.TestCase):
         self.assertNotIn("openToken",unmounted["rows"][0])
         self.assertRegex(row["openToken"],r"^[a-f0-9]{64}$")
         self.assertNotEqual(row["openToken"],token)
-        for changed in (listing(["/run/media/test/Other"]),
-                        listing(["/run/media/test/USB"],IdUUID=field("s","replacement"))):
+        for changed in (listing([mount("/run/media/test/Other")]),
+                        listing([mount("/run/media/test/USB")],IdUUID=field("s","replacement"))):
             self.assertNotEqual(changed["rows"][0].get("openToken"),row["openToken"])
         for changed in (listing([mount("/run/media/test/USB")],IdUUID=field("s","other")),
                         listing([mount("/run/media/test/USB2")]), listing([mount("/run/media/other/USB")]),
