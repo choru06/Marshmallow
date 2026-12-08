@@ -187,8 +187,11 @@ class DiskHost(AppHost):
                               hasParent=Path(result['path']).parent != Path(result['path']))
             self.diskChanged.emit()
             self._message('')
-        except (OSError, ValueError, OverflowError):
-            self._message('폴더를 분석하지 못했습니다. 경로, 접근 권한 및 심볼릭 링크를 확인하세요. 이전 결과는 유지됩니다.')
+        except (OSError, ValueError, OverflowError) as error:
+            if str(error) == 'root-directory-changed':
+                self._message('분석 중 선택한 폴더가 교체되었습니다. 이전 결과만 유지합니다. 다시 분석하세요.')
+            else:
+                self._message('폴더를 분석하지 못했습니다. 경로, 접근 권한 및 심볼릭 링크를 확인하세요. 이전 결과는 유지됩니다.')
 
     def close_disk(self):
         self._poll.stop()

@@ -62,6 +62,7 @@ jobs:
           python3 -B -m unittest discover -s apps/native/tests -p test_planning_backup.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_font_catalog.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_disk_rank.py -v
+          python3 -B -m unittest discover -s apps/native/tests -p test_disk_consistency.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_disk_scan.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_clipboard_history.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_clipboard_privacy.py -v

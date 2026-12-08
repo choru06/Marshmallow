@@ -39,8 +39,8 @@ MallowWindow {
     function detail() {
         if (!hasResult) return ""
         const c = result.counters
-        return qsTr("%1개 조사 · 오류 %2 · 깊이 제한 %3\n링크 %4 · 다른 장치 %5 · 중복 %6 · 특수 파일 %7 제외")
-            .arg(c.entries).arg(c.errors).arg(c.depth).arg(c.links).arg(c.mounts).arg(c.duplicates).arg(c.special)
+        return qsTr("%1개 조사 · 오류 %2 · 깊이 제한 %3 · 변경 %4\n링크 %5 · 다른 장치 %6 · 중복 %7 · 특수 파일 %8 제외")
+            .arg(c.entries).arg(c.errors).arg(c.depth).arg(c.changed).arg(c.links).arg(c.mounts).arg(c.duplicates).arg(c.special)
     }
     Connections {
         target: root.host
@@ -142,7 +142,7 @@ MallowWindow {
             objectName: "diskPartial"
             Layout.fillWidth: true
             visible: root.hasResult && !root.result.complete
-            text: visible ? qsTr("부분 결과 · %1").arg(root.reasons[root.result.reason] || qsTr("접근 오류 또는 깊이 제한")) : ""
+            text: visible ? qsTr("부분 결과 · %1").arg(root.reasons[root.result.reason] || (root.result.counters.changed ? qsTr("분석 중 폴더 변경 감지") : qsTr("접근 오류 또는 깊이 제한"))) : ""
             maximumLineCount: 2
             elide: Text.ElideRight
         }

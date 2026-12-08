@@ -39,17 +39,29 @@ def open_directory(path):
         raise
 
 
-def scan(path, cancelled=lambda: False, clock=time.monotonic, progress=None):
+def boot_clock():
+    return time.clock_gettime(time.CLOCK_BOOTTIME)
+
+
+def directory_stamp(info):
+    return info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns
+
+
+def scan(path, cancelled=lambda: False, clock=boot_clock, progress=None):
     path = Path(path)
-    fd = open_directory(path)
     start = clock()
+    fd = open_directory(path)
+    try:
+        root = os.fstat(fd)
+    except BaseException:
+        os.close(fd)
+        raise
     visited, dirs = set(), set()
     files, children = [], []
     logical_files, logical_children = [], []
     by_type = {}
-    counters = dict(entries=0, errors=0, links=0, mounts=0, duplicates=0, special=0, depth=0)
+    counters = dict(entries=0, errors=0, links=0, mounts=0, duplicates=0, special=0, depth=0, changed=0)
     reason = ''
-    root = os.fstat(fd)
     dirs.add((root.st_dev, root.st_ino))
     sequence = 0
 
@@ -74,7 +86,7 @@ def scan(path, cancelled=lambda: False, clock=time.monotonic, progress=None):
         elif value[:2] > heap[0][:2]:
             heapq.heapreplace(heap, value)
 
-    def walk(folder, absolute, depth):
+    def walk(folder, absolute, depth, before):
         allocated = logical = 0
         if depth > MAX_DEPTH:
             counters['depth'] += 1
@@ -112,7 +124,7 @@ def scan(path, cancelled=lambda: False, clock=time.monotonic, progress=None):
                                 if (actual.st_dev, actual.st_ino) != ident:
                                     raise OSError('directory changed')
                                 dirs.add(ident)
-                                a, l = walk(child, target, depth+1)
+                                a, l = walk(child, target, depth+1, actual)
                                 a += actual.st_blocks * 512
                             finally:
                                 os.close(child)
@@ -144,10 +156,31 @@ def scan(path, cancelled=lambda: False, clock=time.monotonic, progress=None):
                         counters['errors'] += 1
         except OSError:
             counters['errors'] += 1
+        try:
+            if directory_stamp(os.fstat(folder)) != directory_stamp(before):
+                counters['changed'] += 1
+        except OSError:
+            counters['errors'] += 1
         return allocated, logical
 
     try:
-        allocated, logical = (0, 0) if stop() else walk(fd, path, 0)
+        allocated, logical = (0, 0) if stop() else walk(fd, path, 0, root)
+        # A cancellation/deadline can arrive during the final entry. Do not
+        # label that observation complete merely because iteration ended.
+        if not reason:
+            if cancelled():
+                reason = 'cancelled'
+            elif clock() - start >= MAX_SECONDS:
+                reason = 'time-limit'
+        # The pinned descriptor can outlive the selected pathname. Reopen
+        # without following links and reject a replaced root before reporting.
+        reopened = open_directory(path)
+        try:
+            current = os.fstat(reopened)
+            if (current.st_dev, current.st_ino) != (root.st_dev, root.st_ino):
+                raise ValueError('root-directory-changed')
+        finally:
+            os.close(reopened)
     finally:
         os.close(fd)
     rows = [r for _, _, r in sorted(children, reverse=True)]
@@ -159,4 +192,4 @@ def scan(path, cancelled=lambda: False, clock=time.monotonic, progress=None):
                 logicalFiles=[r for _, _, r in sorted(logical_files, reverse=True)],
                 logicalOther=max(0, logical-sum(r['logical'] for r in logical_rows)), counters=counters,
                 categories=sorted(by_type.values(), key=lambda r: r['name']),
-                reason=reason, complete=not reason and not counters['errors'] and not counters['depth'])
+                reason=reason, complete=not reason and not counters['errors'] and not counters['depth'] and not counters['changed'])
