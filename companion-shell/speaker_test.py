@@ -35,19 +35,24 @@ def earcon(kind):
     phrase = PHRASES[kind]
     frames = math.ceil(max(start + length for start, _, length in phrase) * RATE)
     data = bytearray(frames * 4)
+    oscillators = tuple((start, 2 * math.pi * frequency, length)
+                        for start, frequency, length in phrase)
+    full_envelope = math.sin(math.pi / 2) ** 2
+    pack = struct.Struct("=hh").pack_into
     for frame in range(frames):
         t = frame / RATE
         value = 0.0
-        for start, frequency, length in phrase:
+        for start, angular, length in oscillators:
             age = t - start
             if not 0 <= age < length:
                 continue
             a = min(1.0, age / 0.025, (length - age) / 0.055)
-            envelope = math.sin(a * math.pi / 2) ** 2 * math.exp(-3.5 * age)
-            angle = 2 * math.pi * frequency * age
+            shape = full_envelope if a == 1.0 else math.sin(a * math.pi / 2) ** 2
+            envelope = shape * math.exp(-3.5 * age)
+            angle = angular * age
             value += envelope * (0.88 * math.sin(angle) + 0.12 * math.sin(2 * angle))
         sample = round(1500 * value)
-        struct.pack_into("=hh", data, frame * 4, sample, sample)
+        pack(data, frame * 4, sample, sample)
     return data
 
 
@@ -67,12 +72,18 @@ def tone(mode):
     if mode not in MODES:
         raise ValueError("invalid channel")
     data = bytearray(FRAMES * 4)
+    pack = struct.Struct("=hh").pack_into
+    angular = 2 * math.pi * 440
+    left, right = mode != "right", mode != "left"
     for i in range(FRAMES):
-        envelope = min(1.0, i / FADE, (FRAMES - 1 - i) / FADE)
-        sample = round(AMPLITUDE * envelope * math.sin(2 * math.pi * 440 * i / RATE))
-        struct.pack_into("=hh", data, i * 4,
-                         0 if mode == "right" else sample,
-                         0 if mode == "left" else sample)
+        if i < FADE:
+            envelope = i / FADE
+        elif i >= FRAMES - FADE:
+            envelope = (FRAMES - 1 - i) / FADE
+        else:
+            envelope = 1.0
+        sample = round(AMPLITUDE * envelope * math.sin(angular * i / RATE))
+        pack(data, i * 4, sample if left else 0, sample if right else 0)
     return data
 
 
