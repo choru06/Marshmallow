@@ -72,6 +72,12 @@ Scope {
         readOrder = next;
         return true;
     }
+    function markUnread(targets) {
+        const next = Policy.markUnread(list, arrivalOrder, readOrder, targets);
+        if (next === readOrder) return false;
+        readOrder = next;
+        return true;
+    }
     readonly property int historyLimit: 100
     property var popups: []
     // When each notification arrived, by its ID.
