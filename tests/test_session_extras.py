@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 import unittest
 from unittest.mock import patch
@@ -332,6 +333,84 @@ class InstalledTreeTests(unittest.TestCase):
                     offenders.append(f"{path.relative_to(shell)}:{number}")
         self.assertEqual(offenders, [])
         self.assertIn("export PYTHONDONTWRITEBYTECODE=1", (shell / "start.sh").read_text(encoding="utf-8"))
+
+class PaletteIdentityTests(unittest.TestCase):
+    def setUp(self):
+        try:
+            from PIL import Image
+        except ImportError:
+            self.skipTest("optional Pillow image decoder unavailable")
+        self.Image = Image
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.path = self.root / 'sample.png'
+        self.other = self.root / 'other.png'
+        for path, color in ((self.path, 'red'), (self.other, 'blue')):
+            with Image.new('RGB', (8, 8), color) as image:
+                image.save(path)
+
+    def test_special_files_and_size_rejected_before_read_open(self):
+        fifo = self.root / 'fifo'
+        os.mkfifo(fifo)
+        large = self.root / 'large.png'
+        with large.open('wb') as stream:
+            stream.truncate(64 * 1024 * 1024 + 1)
+        for path in (fifo, self.root, large):
+            with self.subTest(path=path), patch.object(extras.os, 'open', wraps=os.open) as opened, \
+                    patch.object(self.Image, 'open') as decode:
+                with self.assertRaises(ValueError):
+                    extras.image_palette(path)
+                opened.assert_called_once_with(path, os.O_PATH | os.O_CLOEXEC)
+                decode.assert_not_called()
+
+    def test_change_between_pin_and_read_rejected_before_decode(self):
+        real_open = os.open
+        def opened(path, flags, *args, **kwargs):
+            if str(path).startswith('/proc/self/fd/'):
+                self.path.write_bytes(self.other.read_bytes())
+            return real_open(path, flags, *args, **kwargs)
+        before = len(os.listdir('/proc/self/fd'))
+        with patch.object(extras.os, 'open', side_effect=opened), patch.object(self.Image, 'open', wraps=self.Image.open) as decode:
+            with self.assertRaises(ValueError):
+                extras.image_palette(self.path)
+            decode.assert_not_called()
+        self.assertEqual(len(os.listdir('/proc/self/fd')), before)
+
+    def test_same_size_change_restoring_mtime_during_scoring(self):
+        def change(pixels):
+            before = self.path.stat()
+            with self.path.open('r+b') as stream:
+                stream.seek(-1, os.SEEK_END)
+                stream.write(b'x')
+            os.utime(self.path, ns=(before.st_atime_ns, before.st_mtime_ns))
+            return {'accent': '#123456'}
+        with patch.object(extras, 'palette_from_pixels', side_effect=change):
+            with self.assertRaises(ValueError):
+                extras.image_palette(self.path)
+
+    def test_path_replacement_or_alias_retarget_during_scoring(self):
+        for alias in (False, True):
+            with self.subTest(alias=alias):
+                path = self.root / ('alias.png' if alias else 'copy.png')
+                if alias:
+                    path.symlink_to(self.path)
+                else:
+                    path.write_bytes(self.path.read_bytes())
+                def change(pixels):
+                    path.unlink()
+                    path.symlink_to(self.other)
+                    return {'accent': '#123456'}
+                with patch.object(extras, 'palette_from_pixels', side_effect=change):
+                    with self.assertRaises(ValueError):
+                        extras.image_palette(path)
+                self.assertEqual(path.resolve(), self.other)
+
+    def test_stable_alias_and_regular_file_remain_equivalent(self):
+        alias = self.root / 'alias.png'
+        alias.symlink_to(self.path)
+        self.assertEqual(extras.image_palette(alias), extras.image_palette(self.path))
+
 
 if __name__ == "__main__":
     unittest.main()
