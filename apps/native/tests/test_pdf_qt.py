@@ -148,3 +148,45 @@ class PdfQtTests(unittest.TestCase):
             finally:
                 window.close()
                 dispose_native_host(host, engine)
+
+    def test_search_navigation_uses_manually_selected_page(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'search.pdf'
+            path.write_bytes(fixture(*[(100, 200)]*7))
+            host = make_host('pdf', reduced_motion=True)
+            engine, url = create_engine('pdf', host)
+            warnings = []
+            engine.warnings.connect(lambda errors: warnings.extend(e.toString() for e in errors))
+            engine.load(url)
+            self.assertTrue(engine.rootObjects(), warnings)
+            window = engine.rootObjects()[0]
+            try:
+                def settle():
+                    for _ in range(250):
+                        if not host.busy:
+                            break
+                        QTest.qWait(20)
+                    self.assertFalse(host.busy)
+                    QTest.qWait(80)
+
+                host.openPdf(QUrl.fromLocalFile(str(path)), False)
+                settle()
+                with patch('apps.native.pdf_host.search_pages', return_value=[1, 3, 5]):
+                    host.search('fixture')
+                    settle()
+                self.assertEqual((host.index, host.matchPosition, host.matchCount), (1, 1, 3))
+                for index, position, direction, expected, ordinal in (
+                        (4, 0, 1, 5, 3), (4, 0, -1, 3, 2),
+                        (3, 2, 1, 5, 3), (3, 2, -1, 1, 1),
+                        (6, 0, 1, 1, 1), (0, 0, -1, 5, 3)):
+                    host.select(index)
+                    self.assertEqual(host.matchPosition, position)
+                    host.nextMatch(direction)
+                    self.assertEqual((host.index, host.matchPosition), (expected, ordinal))
+                host.rotate()
+                self.assertEqual((host.matchCount, host.matchPosition), (0, 0))
+                self.assertFalse(warnings, warnings)
+            finally:
+                window.close()
+                dispose_native_host(host, engine)

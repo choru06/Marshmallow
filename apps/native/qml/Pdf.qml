@@ -450,7 +450,9 @@ MallowWindow {
                 Layout.minimumWidth: 0
                 maximumLineCount: 2
                 elide: Text.ElideRight
-                text: root.host.matchCount ? root.host.matchPosition + " / " + root.host.matchCount + " · " + root.host.status : root.host.status
+                text: root.host.matchCount && root.host.matchPosition
+                    ? root.host.matchPosition + " / " + root.host.matchCount + " · " + root.host.status
+                    : root.host.matchCount ? qsTr("현재 페이지 일치 없음") + " · " + root.host.status : root.host.status
             }
             MallowButton {
                 theme: root.theme

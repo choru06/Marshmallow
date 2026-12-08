@@ -1,4 +1,5 @@
 """Qt host for an in-memory PDF page arrangement. Original documents are read-only."""
+from bisect import bisect_left, bisect_right
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
@@ -220,7 +221,13 @@ class PdfHost(AppHost):
     def select(self, index):
         if not self.busy and 0 <= index < len(self._pages):
             self._index = index
+            cursor = bisect_left(self._matches, index)
+            cursor = cursor if cursor < len(self._matches) and self._matches[cursor] == index else -1
+            changed = cursor != self._match_cursor
+            self._match_cursor = cursor
             self.selectedChanged.emit()
+            if changed:
+                self.searchChanged.emit()
 
     @Slot(int)
     def move(self, offset):
@@ -280,9 +287,11 @@ class PdfHost(AppHost):
     @Slot(int)
     def nextMatch(self, offset):
         if not self.busy and self._matches and offset in (-1, 1):
-            self._match_cursor = (self._match_cursor + offset) % len(self._matches)
-            self.select(self._matches[self._match_cursor])
-            self.searchChanged.emit()
+            # Navigation is relative to the page being read, not the last
+            # search hit. Manual page jumps can leave the hit list entirely.
+            cursor = (bisect_right(self._matches, self._index) if offset == 1
+                      else bisect_left(self._matches, self._index) - 1)
+            self.select(self._matches[cursor % len(self._matches)])
 
     @Slot(str, result=bool)
     def validateRange(self, spec):
