@@ -154,7 +154,11 @@ class PackageReadinessTests(unittest.TestCase):
 
     def test_binary_change_root_and_invalid_selectors(self):
         def changed():
+            before = self.binary.stat()
             self.binary.write_text('changed')
+            # The replacement has the same size. Ensure the change is observable
+            # even when the filesystem records both writes in one clock tick.
+            os.utime(self.binary, ns=(before.st_atime_ns, before.st_mtime_ns - 1_000_000_000))
             return 'ok', RUNNING
         self.assertEqual(self.query('waydroid', responses={('status',): changed})['status'], 'command-changed')
         with patch('os.geteuid', return_value=0):
