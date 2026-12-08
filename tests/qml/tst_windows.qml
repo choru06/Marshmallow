@@ -278,7 +278,7 @@ Item {
             rename.forceActiveFocus(Qt.TabFocusReason);
             keyClick(Qt.Key_Return);
             tryCompare(field,"activeFocus",true);
-            windowState.standaloneWorkspacePreset={...model,selectedSlot:1,preset:{entries:[{id:"b"}]}};
+            windowState.standaloneWorkspacePreset=Object.assign({},model,{selectedSlot:1,preset:{entries:[{id:"b"}]}});
             tryCompare(field,"visible",false);
             compare(windowState.calls.length,1);
         }
