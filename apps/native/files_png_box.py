@@ -5,6 +5,17 @@ from operator import mul
 STRIP_CACHE_LIMIT = 4
 
 
+def _weighted_sum_fallback(samples, alphas):
+    return sum(map(mul, samples, alphas))
+
+
+try:
+    # Python 3.12+ provides an exact integer dot product in C.
+    from math import sumprod as _weighted_sum
+except ImportError:  # Keep older Python runtimes supported.
+    _weighted_sum = _weighted_sum_fallback
+
+
 class BoxSampler:
     """Collect one output row's input rows, never the whole raster.
 
@@ -83,7 +94,7 @@ class BoxSampler:
             for c in range(bpp - int(self.alpha)):
                 samples = pixels[c::bpp]
                 if weighted:
-                    result[base + c] = (sum(map(mul, samples, alphas)) + alpha_sum // 2) // alpha_sum
+                    result[base + c] = (_weighted_sum(samples, alphas) + alpha_sum // 2) // alpha_sum
                 else:
                     result[base + c] = (sum(samples) + count // 2) // count
         return bytes(result)
