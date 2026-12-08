@@ -133,6 +133,41 @@ Item {
             compare(accepts, 1);
             compare(cancels, 2);
         }
+        function test_confirmation_contact_does_not_survive_cancel_and_reask() {
+            config.applyOptions(config.normalized({animationsEnabled:false}));
+            const bar = createTemporaryObject(confirmFixture, root);
+            let accepted = 0;
+            bar.confirmed.connect(() => accepted++);
+            verify(bar.ask(null));
+            waitForRendering(bar);
+            const button = bar.confirmButton;
+            mousePress(button, button.width / 2, button.height / 2);
+            verify(button.pressed);
+            const oldEpoch = bar.confirmationEpoch;
+            bar.cancelConfirmation(false);
+            verify(bar.ask(null));
+            verify(bar.confirmationEpoch !== oldEpoch);
+            mouseRelease(button, button.width / 2, button.height / 2);
+            compare(accepted, 0);
+            verify(bar.confirming);
+            mouseClick(button, button.width / 2, button.height / 2);
+            compare(accepted, 1);
+            verify(!bar.confirming);
+        }
+        function test_disclosure_chevron_matches_reading_direction() {
+            config.applyOptions(config.normalized({animationsEnabled:false}));
+            const drawer = createTemporaryObject(drawerFixture, root);
+            const chevron = findChild(drawer, "disclosureChevron");
+            compare(chevron.rotation, 0);
+            drawer.LayoutMirroring.enabled = true;
+            compare(chevron.rotation, 180);
+            drawer.open();
+            compare(chevron.rotation, 90);
+            drawer.close(false);
+            compare(chevron.rotation, 180);
+            drawer.LayoutMirroring.enabled = false;
+            compare(chevron.rotation, 0);
+        }
         function test_narrow_confirmation_preserves_both_action_targets() {
             config.applyOptions(config.normalized({animationsEnabled:false, textScale:1.3}));
             const bar = createTemporaryObject(confirmFixture, root, {width:260,
