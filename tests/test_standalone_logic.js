@@ -902,3 +902,11 @@ test("app summary comparison preserves opaque IDs and exact counts", () => {
     assert.equal(context.sameAppCounts(count, {}), false);
     assert.equal(context.sameAppCounts({mail:1}, Object.create({mail:1})), false);
 });
+
+test("external storage open capability is limited to a validated mounted folder", () => {
+    const token = "b".repeat(64), base = {device:"sdb1",label:"USB",mounted:true,url:"file:///run/media/user/USB"};
+    const decode = row => context.externalStorageRows({rows:[row],truncated:false}).rows[0];
+    assert.equal(decode({...base,openToken:token}).openToken,token);
+    for (const patch of [{},{openToken:"bad"},{openToken:null},{openToken:token,url:""},{openToken:token,url:"",mounted:false}])
+        assert.equal("openToken" in decode({...base,...patch}),false);
+});
