@@ -104,3 +104,23 @@ class ReaderTests(unittest.TestCase):
                     fetch_feed(URL)
                 conn.request.assert_called_once()
                 conn.close.assert_called_once()
+
+
+    def test_body_search_counts_and_batch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = ReaderStore(Path(tmp)/'private/feeds.sqlite3')
+            try:
+                title, rows, _ = parse_feed(RSS, URL)
+                feed = store.merge(URL, title, rows + [dict(rows[0], key='second', title='Second', body='한글')])
+                aid = store.articles(feed, query='한글', body_search=True)[0]['id']
+                self.assertEqual(store.articles(feed, query='한글'), [])
+                self.assertEqual(store.unread_counts()[feed], 2)
+                store.flag(aid, 'starred', True)
+                self.assertEqual(store.mark_read_batch([aid]), 1)
+                self.assertEqual(store.unread_counts()[feed], 1)
+                self.assertEqual(store.detail(aid)['starred'], 1)
+                self.assertEqual(store.mark_read_batch([aid]), 0)
+                with self.assertRaises(ValueError):
+                    store.mark_read_batch([aid, 'invalid'])
+            finally:
+                store.close()

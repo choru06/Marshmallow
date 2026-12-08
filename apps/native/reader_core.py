@@ -179,7 +179,7 @@ class ReaderStore:
                 self.db.execute('DELETE FROM articles WHERE id IN (SELECT id FROM articles WHERE feed=? AND starred=0 ORDER BY seen,id LIMIT ?)', (feed,excess))
         return feed
 
-    def articles(self, feed='', mode='all', query=''):
+    def articles(self, feed='', mode='all', query='', body_search=False, oldest=False):
         if mode not in ('all','unread','starred') or len(query)>120:
             raise ValueError('invalid-filter')
         where, args = ['1'], []
@@ -188,9 +188,25 @@ class ReaderStore:
         if mode != 'all':
             where.append('unread=1' if mode == 'unread' else 'starred=1')
         for term in search_key(query).split():
-            where.append('instr(search_key(title),?)>0'); args.append(term)
-        sql = 'SELECT id,feed,title,published,unread,starred FROM articles WHERE ' + ' AND '.join(where) + ' ORDER BY seen DESC,id LIMIT ?'
+            where.append('(instr(search_key(title),?)>0 OR instr(search_key(body),?)>0)' if body_search else 'instr(search_key(title),?)>0')
+            args.extend([term, term] if body_search else [term])
+        sql = 'SELECT id,feed,title,published,unread,starred FROM articles WHERE ' + ' AND '.join(where) + ' ORDER BY seen ' + ('ASC' if oldest else 'DESC') + ',id LIMIT ?'
         return [dict(row) for row in self.db.execute(sql, (*args,MAX_LIST))]
+
+    def unread_counts(self):
+        return {row['feed']: row['count'] for row in self.db.execute(
+            'SELECT feed,count(*) AS count FROM articles WHERE unread=1 GROUP BY feed')}
+
+    def mark_read_batch(self, ids):
+        if not isinstance(ids, (list, tuple)) or not 0 < len(ids) <= MAX_LIST:
+            raise ValueError('invalid-batch')
+        if any(type(aid) is not str or len(aid) != 64 or any(c not in '0123456789abcdef' for c in aid) for aid in ids):
+            raise ValueError('invalid-batch')
+        with self.transaction():
+            changed = 0
+            for aid in dict.fromkeys(ids):
+                changed += self.db.execute('UPDATE articles SET unread=0 WHERE id=? AND unread=1', (aid,)).rowcount
+        return changed
 
     def detail(self, aid):
         row = self.db.execute('SELECT * FROM articles WHERE id=?', (aid,)).fetchone()

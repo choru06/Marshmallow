@@ -9,6 +9,10 @@ MallowCard {
     signal markRead(bool unread)
     signal star(bool starred)
     signal original()
+    required property int readingSize
+    signal sizeRequested(int value)
+    signal previous()
+    signal next()
     implicitHeight: 220
     clip: true
 
@@ -36,6 +40,14 @@ MallowCard {
             maximumLineCount: 1
             elide: Text.ElideRight
         }
+        RowLayout {
+            Layout.fillWidth: true
+            MallowButton { theme: panel.theme; text: "‹"; Accessible.name: qsTr("이전 기사"); onClicked: panel.previous() }
+            MallowButton { theme: panel.theme; text: "›"; Accessible.name: qsTr("다음 기사"); onClicked: panel.next() }
+            MallowButton { theme: panel.theme; text: "A−"; Accessible.name: qsTr("글자 축소"); enabled: panel.readingSize > 12; onClicked: panel.sizeRequested(panel.readingSize - 2) }
+            MallowLabel { theme: panel.theme; text: panel.readingSize + "px"; Layout.fillWidth: true; horizontalAlignment: Text.AlignHCenter }
+            MallowButton { theme: panel.theme; text: "A+"; Accessible.name: qsTr("글자 확대"); enabled: panel.readingSize < 36; onClicked: panel.sizeRequested(panel.readingSize + 2) }
+        }
         ScrollView {
             id: articleScroll
             objectName: "readerArticleScroll"
@@ -52,7 +64,7 @@ MallowCard {
                 text: panel.article.id ? (panel.article.body || qsTr("피드에 본문이 없습니다.")) : ""
                 textFormat: Text.PlainText
                 color: panel.theme.ink
-                font.pixelSize: panel.theme.body
+                font.pixelSize: panel.readingSize
                 wrapMode: Text.WrapAnywhere
                 lineHeight: 1.35
             }

@@ -14,6 +14,12 @@ MallowWindow {
     readonly property var feeds: host.readerFeeds
     property string feed: ""
     property string mode: "all"
+    property bool bodySearch: false
+    property bool oldest: false
+    property bool focusReading: false
+    property int readingSize: 18
+    property var batchIds: []
+    readonly property int unreadTotal: feeds.reduce((sum, f) => sum + f.unread, 0)
     property string selectedId: ""
     property var rows: []
     property var article: ({})
@@ -29,7 +35,7 @@ MallowWindow {
         debounce.stop()
         if (search.inputMethodComposing) return
         if (feed && !feeds.some(f => f.id === feed)) feed = ""
-        rows = host.readerRows(feed, mode, search.text)
+        rows = host.readerRowsAdvanced(feed, mode, search.text, bodySearch, oldest)
         article = selectedId ? host.readerDetail(selectedId) : ({})
         if (!article.id || (feed && article.feed !== feed)) {
             selectedId = ""
@@ -46,6 +52,13 @@ MallowWindow {
         selectedId = id
         article = host.readerDetail(id)
     }
+    function stepArticle(delta) {
+        const current = rows.findIndex(r => r.id === selectedId)
+        const index = current < 0 ? 0 : current + delta
+        if (index < 0 || index >= rows.length) return
+        select(rows[index].id)
+        list.positionViewAtIndex(index, ListView.Contain)
+    }
     Component.onCompleted: refresh()
     onActiveChanged: if (active) host.reloadReader()
     Connections {
@@ -60,14 +73,25 @@ MallowWindow {
     }
     Timer { id: debounce; interval: 120; onTriggered: root.refresh() }
     Shortcut {
-        sequence: StandardKey.Find
+        sequences: [StandardKey.Find]
         enabled: !addDialog.visible && !removeDialog.visible && !originalDialog.visible && !refreshAllDialog.visible && !opmlDialog.visible && !importDialog.visible && !exportDialog.visible
-        onActivated: search.forceActiveFocus()
+        onActivated: { root.focusReading = false; search.forceActiveFocus() }
     }
     Shortcut {
         sequence: "F5"
         enabled: root.feeds.length > 0 && !root.host.readerBusy && !addDialog.visible && !removeDialog.visible && !originalDialog.visible && !refreshAllDialog.visible && !opmlDialog.visible && !importDialog.visible && !exportDialog.visible
         onActivated: root.requestRefresh()
+    }
+    MallowConfirmDialog {
+        id: markDialog
+        parent: Overlay.overlay
+        theme: root.theme
+        width: Math.min(460, parent.width-24)
+        title: qsTr("표시된 기사 읽음 처리")
+        message: qsTr("현재 목록의 읽지 않은 기사 %1개를 읽음으로 변경합니다. 다른 기사와 즐겨찾기는 유지됩니다.").arg(root.batchIds.length)
+        confirmationText: qsTr("읽음 처리")
+        onAccepted: root.host.markReaderBatch(root.batchIds)
+        onClosed: root.batchIds = []
     }
     NativeDialogs.FileDialog {
         id: importDialog
@@ -217,7 +241,7 @@ MallowWindow {
                 Layout.fillWidth: true
                 Layout.minimumWidth: 48
                 Layout.minimumHeight: root.theme.target
-                model: [{id:"",title:qsTr("모든 구독")}].concat(root.feeds)
+                model: [{id:"",title:qsTr("모든 구독") + " · " + root.unreadTotal}].concat(root.feeds.map(f => ({id:f.id,title:f.title + " · " + f.unread})))
                 textRole: "title"
                 valueRole: "id"
                 currentIndex: Math.max(0, root.feeds.findIndex(f => f.id === root.feed) + 1)
@@ -246,11 +270,12 @@ MallowWindow {
         }
         MallowField {
             id: search
+            visible: !root.focusReading
             theme: root.theme
             objectName: "readerSearch"
             Layout.fillWidth: true
             maximumLength: 120
-            placeholderText: qsTr("기사 제목 검색")
+            placeholderText: root.bodySearch ? qsTr("제목 및 본문 검색") : qsTr("기사 제목 검색")
             Accessible.name: placeholderText
             onTextChanged: if (!inputMethodComposing) debounce.restart()
             onInputMethodComposingChanged: if (!inputMethodComposing) debounce.restart()
@@ -271,6 +296,18 @@ MallowWindow {
                 }
             }
         }
+        GridLayout {
+            Layout.fillWidth: true
+            columns: root.wide ? 4 : 2
+            MallowButton { theme: root.theme; text: qsTr("본문 검색"); primary: root.bodySearch; Layout.fillWidth: true; visible: !root.focusReading; onClicked: { root.bodySearch = !root.bodySearch; root.refresh() } }
+            MallowButton { theme: root.theme; text: root.oldest ? qsTr("오래 수집된 순") : qsTr("최근 수집 순"); Layout.fillWidth: true; visible: !root.focusReading; onClicked: { root.oldest = !root.oldest; root.refresh() } }
+            MallowButton {
+                theme: root.theme; text: qsTr("목록 읽음"); Layout.fillWidth: true; visible: !root.focusReading
+                enabled: root.rows.some(r => r.unread)
+                onClicked: { root.batchIds = root.rows.filter(r => r.unread).map(r => r.id); markDialog.open() }
+            }
+            MallowButton { theme: root.theme; text: root.focusReading ? qsTr("목록 표시") : qsTr("집중 읽기"); Layout.fillWidth: true; onClicked: root.focusReading = !root.focusReading }
+        }
         MallowLabel {
             theme: root.theme
             Layout.fillWidth: true
@@ -282,11 +319,12 @@ MallowWindow {
         GridLayout {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            columns: root.wide ? 2 : 1
+            columns: root.wide && !root.focusReading ? 2 : 1
             columnSpacing: 8
             rowSpacing: 6
             ListView {
                 id: list
+                visible: !root.focusReading
                 objectName: "readerRows"
                 Layout.fillWidth: true
                 Layout.fillHeight: true
@@ -314,6 +352,10 @@ MallowWindow {
             ReaderArticle {
                 theme: root.theme
                 article: root.article
+                readingSize: root.readingSize
+                onSizeRequested: value => root.readingSize = value
+                onPrevious: root.stepArticle(-1)
+                onNext: root.stepArticle(1)
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 Layout.preferredWidth: root.wide ? 630 : -1

@@ -68,7 +68,8 @@ class ReaderHost(AppHost):
         self.readerStateChanged.emit()
 
     def _reload(self):
-        self._feeds = [dict(id=r['id'], title=r['title']) for r in self._store.feeds()]
+        counts = self._store.unread_counts()
+        self._feeds = [dict(id=r['id'], title=r['title'], unread=counts.get(r['id'], 0)) for r in self._store.feeds()]
         self.readerChanged.emit()
 
     @Slot()
@@ -87,6 +88,29 @@ class ReaderHost(AppHost):
             return self._store.articles(feed, mode, query)
         except (ValueError, sqlite3.Error):
             return []
+
+    @Slot(str, str, str, bool, bool, result='QVariantList')
+    def readerRowsAdvanced(self, feed, mode, query, body_search, oldest):
+        if self._store is None:
+            return []
+        try:
+            return self._store.articles(feed, mode, query, body_search, oldest)
+        except (ValueError, sqlite3.Error):
+            return []
+
+    @Slot('QVariantList', result=bool)
+    def markReaderBatch(self, ids):
+        if self._store is None:
+            return False
+        try:
+            count = self._store.mark_read_batch(list(ids))
+            self._reload()
+            if not self.readerBusy:
+                self._message(f'{count}개 기사를 읽음으로 표시했습니다.')
+            return True
+        except (ValueError, sqlite3.Error):
+            self._message('기사 상태를 저장하지 못했습니다.')
+            return False
 
     @Slot(str, result='QVariantMap')
     def readerDetail(self, aid):
@@ -231,7 +255,7 @@ class ReaderHost(AppHost):
             return False
         try:
             self._store.flag(aid, field, value)
-            self.readerChanged.emit()
+            self._reload()
             if not self.readerBusy:
                 self._message('')
             return True
