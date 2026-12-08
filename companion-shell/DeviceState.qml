@@ -108,7 +108,7 @@ Scope {
     // Rich Wi-Fi fields from bridge.py. Both are optional: older helpers and
     // native radio events only report enabled/name, so wifiState derives one.
     readonly property var wifiStates: ["connected", "connecting", "disconnected", "blocked"]
-    readonly property var wifiConnectivity: ["full", "limited", "none", "unknown", "portal"]
+    readonly property var wifiConnectivity: ["full", "limited", "none", "unknown"]
     function wifiStateOf(item) {
         if (!object(item)) return "";
         if (item.blocked === true || item.state === "blocked") return "blocked";

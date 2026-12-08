@@ -19,14 +19,6 @@ ColumnLayout {
     property var target: null
     property string targetSerial: ""
     property bool targetStereo: false
-    property string targetChannel: ""
-    property string pendingChannel: ""
-    property var results: Logic.freshResults()
-    property int feedbackEpoch: 0
-    property bool resultsCopied: false
-    onResultsChanged: resultsCopied = false
-    readonly property bool resultsReady: eligible && !busy && Object.values(results).some(value => value !== "untested")
-    readonly property bool feedbackReady: eligible && !busy && pendingChannel !== ""
     property bool awaitingExit: false
     property bool cancelled: false
     property string message: ""
@@ -39,65 +31,17 @@ ColumnLayout {
 
     onValidTargetChanged: if (!validTarget && awaitingExit && !cancelled)
         stop(qsTr("출력 장치 상태가 바뀌어 테스트를 중지했습니다."))
-    onSinkChanged: { resetFeedback(); if (!awaitingExit) message = ""; }
-    onSerialChanged: { resetFeedback(); if (!awaitingExit) message = ""; }
-    onStereoChanged: resetFeedback()
-    onRequestedChanged: if (!requested) { resetFeedback(); stop(""); }
-    onVisibleChanged: if (!visible) { resetFeedback(); stop(""); }
-    onEnabledChanged: if (!enabled) { resetFeedback(); stop(""); }
-
-    function resetFeedback() {
-        feedbackEpoch++;
-        pendingChannel = "";
-        results = Logic.freshResults();
-    }
-    function confirmHearing(outcome) {
-        if (!feedbackReady) return false;
-        const next = Logic.recordResult(results,pendingChannel,outcome,stereo);
-        if (next === results) return false;
-        results = next;
-        feedbackEpoch++;
-        pendingChannel = "";
-        message = "";
-        return true;
-    }
-    function channelLabel(channel) {
-        switch (channel) {
-        case "left": return qsTr("왼쪽");
-        case "right": return qsTr("오른쪽");
-        default: return stereo ? qsTr("양쪽") : qsTr("일반 출력");
-        }
-    }
-    function outcomeLabel(outcome) {
-        switch (outcome) {
-        case "heard": return qsTr("들림");
-        case "not-heard": return qsTr("들리지 않음");
-        default: return qsTr("미확인");
-        }
-    }
-
-    function resultsText() {
-        const lines = [];
-        for (const channel of (stereo ? ["left","right","both"] : ["both"]))
-            lines.push(qsTr("%1: %2").arg(channelLabel(channel)).arg(outcomeLabel(results[channel])));
-        return lines.join("\n");
-    }
-    function copyResults() {
-        if (!resultsReady) return false;
-        Quickshell.clipboardText = qsTr("Marshmallow 스피커 청취 점검 (직접 확인)") + "\n" + resultsText();
-        resultsCopied = true;
-        return true;
-    }
+    onSinkChanged: if (!awaitingExit) message = ""
+    onSerialChanged: if (!awaitingExit) message = ""
+    onRequestedChanged: if (!requested) stop("")
+    onVisibleChanged: if (!visible) stop("")
+    onEnabledChanged: if (!enabled) stop("")
 
     function start(channel) {
         if (!eligible || busy || !Logic.allowedMode(channel,stereo)) return false;
         target = sink;
         targetSerial = serial;
         targetStereo = stereo;
-        targetChannel = channel;
-        feedbackEpoch++;
-        pendingChannel = "";
-        results = Logic.clearResult(results,channel,stereo);
         cancelled = false;
         awaitingExit = true;
         message = qsTr("테스트 음 재생 요청 중…");
@@ -125,18 +69,12 @@ ColumnLayout {
         stopCheck.stop();
         const completed = !cancelled && validTarget && code === 0 && status === 0;
         const aborted = cancelled;
-        const completedChannel = targetChannel;
         const restore = stopButton.activeFocus;
         const previous = returnFocus;
         returnFocus = null;
         awaitingExit = false;
         target = null;
         targetSerial = "";
-        targetChannel = "";
-        if (completed) {
-            feedbackEpoch++;
-            pendingChannel = completedChannel;
-        }
         if (!aborted) message = completed
             ? qsTr("재생 요청이 끝났습니다. 실제로 소리가 들렸는지 확인하세요.")
             : qsTr("테스트 음을 재생하지 못했습니다. 장치 연결과 PipeWire 지원을 확인하세요.");
@@ -197,26 +135,6 @@ ColumnLayout {
             }
         }
     }
-    // A delayed release must not confirm a different playback result.
-    component FeedbackButton: TouchButton {
-        required property string outcome
-        property int pressedEpoch: -1
-        theme: card.theme
-        Layout.fillWidth: true
-        enabled: card.feedbackReady
-        onPressed: pressedEpoch = card.feedbackEpoch
-        onCanceled: pressedEpoch = -1
-        onClicked: {
-            const valid = pressedEpoch === card.feedbackEpoch;
-            pressedEpoch = -1;
-            const channel = card.pendingChannel;
-            if (valid && card.confirmHearing(outcome)) {
-                const next = channel === "left" ? leftButton : channel === "right" ? rightButton : bothButton;
-                if (next.visible && next.enabled) next.forceActiveFocus(Qt.TabFocusReason);
-            }
-        }
-    }
-
     Process {
         id: worker
         objectName: "speakerTestWorker"
@@ -263,13 +181,11 @@ ColumnLayout {
         rowSpacing: 6
         visible: card.stereo
         TestButton {
-            id: leftButton
             objectName: "speakerTestLeft"
             channel: "left"
             text: qsTr("왼쪽 테스트")
         }
         TestButton {
-            id: rightButton
             objectName: "speakerTestRight"
             channel: "right"
             text: qsTr("오른쪽 테스트")
@@ -290,55 +206,6 @@ ColumnLayout {
         enabled: !card.cancelled
         text: card.cancelled ? qsTr("중지하는 중…") : qsTr("테스트 중지")
         onClicked: card.stop(qsTr("테스트를 중지했습니다."))
-    }
-    ToolLabel {
-        objectName: "speakerTestFeedbackPrompt"
-        theme: card.theme
-        visible: card.feedbackReady
-        text: qsTr("%1 테스트 음이 실제로 들렸나요?").arg(card.channelLabel(card.pendingChannel))
-    }
-    GridLayout {
-        Layout.fillWidth: true
-        columns: width >= 380 && card.theme.typeScale.control <= 18 ? 2 : 1
-        visible: card.feedbackReady
-        FeedbackButton {
-            objectName: "speakerTestHeard"
-            outcome: "heard"
-            text: qsTr("들렸어요")
-        }
-        FeedbackButton {
-            objectName: "speakerTestNotHeard"
-            outcome: "not-heard"
-            text: qsTr("들리지 않았어요")
-        }
-    }
-    ToolLabel {
-        objectName: "speakerTestResults"
-        theme: card.theme
-        visible: card.eligible
-        text: card.resultsText()
-    }
-    ToolLabel {
-        theme: card.theme
-        visible: card.eligible && Object.values(card.results).includes("not-heard")
-        text: qsTr("들리지 않은 경우 출력 장치 선택, 음량, 케이블 또는 헤드폰 연결을 확인하고 다시 테스트하세요.")
-    }
-    TouchButton {
-        objectName: "speakerTestCopyResults"
-        theme: card.theme
-        Layout.fillWidth: true
-        plain: true
-        visible: card.eligible
-        enabled: card.resultsReady
-        text: qsTr("청취 결과 복사")
-        label: qsTr("장치 이름 없이 청취 결과 복사")
-        onClicked: card.copyResults()
-    }
-    ToolLabel {
-        theme: card.theme
-        visible: card.resultsReady && card.resultsCopied
-        text: qsTr("청취 결과를 복사했습니다.")
-        Accessible.role: Accessible.AlertMessage
     }
     ToolLabel {
         theme: card.theme

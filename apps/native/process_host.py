@@ -9,6 +9,7 @@ from .host import AppHost
 from .processes import select_processes, MAX_ROWS
 from .process_stop import StopRequest, supported, eligible, LEASE_SECONDS
 from .process_resources import ProcessResourceSampler, append_history
+from .process_io import IoSampler
 from .process_tree import tree_rows, identity_key, current_collapses
 from .process_drm import sample_client_gpu
 from .process_nvidia import sample_nvidia_process
@@ -27,6 +28,7 @@ class ProcessHost(AppHost):
         super().__init__(*args, **kwargs)
         self._uses_default_reader = process_reader is None
         self._reader = ProcessResourceSampler() if self._uses_default_reader else process_reader
+        self._io_sampler = IoSampler() if self._uses_default_reader else None
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="mallow-process")
         self._future = None
         self._closed = False
@@ -318,7 +320,17 @@ class ProcessHost(AppHost):
                             if self._uses_default_reader else self._reader)
 
     def _start_refresh(self, reader):
-        self._future = self._pool.submit(reader)
+        def work():
+            try:
+                result = reader()
+            except (OSError, ValueError, RuntimeError):
+                if self._io_sampler is not None:
+                    self._io_sampler.previous = None
+                raise
+            if self._io_sampler is not None:
+                result['resources'] = dict(result.get('resources', {}), io=self._io_sampler())
+            return result
+        self._future = self._pool.submit(work)
         self.busyChanged.emit()
         self._poll.start()
 

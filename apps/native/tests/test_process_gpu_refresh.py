@@ -53,10 +53,28 @@ class GpuRefreshTests(unittest.TestCase):
                 self.assertEqual(result['resources']['cpuPercent'], 15.0)
         self.assertIn('nvidia', DETAIL)
 
-    def test_detail_error_does_not_publish_partial_snapshot(self):
+    def test_detail_error_preserves_current_base_snapshot(self):
+        for error in (OSError('GPU read failed'), ValueError('invalid GPU data'), RuntimeError('GPU worker failed')):
+            for identity in (TARGET, None, dict(TARGET, startTicks=13)):
+                with self.subTest(error=type(error).__name__, identity=identity):
+                    def fail(_):
+                        raise error
+                    base = snapshot(identity)
+                    base['rows'] = [{'pid': 42, 'name': 'worker'}] if identity else []
+                    base['resources'].update(memory={'percent': 36}, gpu={'status': 'ok', 'devices': []}, processGpu=DETAIL)
+                    result = refresh_with_gpu_detail(lambda: base, TARGET, fail)
+                    self.assertEqual(result['rows'], base['rows'])
+                    self.assertEqual(result['identities'], base['identities'])
+                    self.assertEqual(result['resources'], {'cpuPercent': 15.0, 'memory': {'percent': 36},
+                        'gpu': {'status': 'ok', 'devices': []},
+                        'processGpu': dict(pid=42, name='worker', status='unavailable', clients=[])})
+        self.assertIn('nvidia', DETAIL)
+        self.assertEqual(refresh_with_gpu_detail(snapshot, TARGET, lambda _: DETAIL)['resources']['processGpu'], DETAIL)
+
+    def test_unexpected_programming_error_is_not_silenced(self):
         def fail(_):
-            raise OSError('GPU read failed')
-        with self.assertRaisesRegex(OSError, 'GPU read failed'):
+            raise TypeError('programming error')
+        with self.assertRaisesRegex(TypeError, 'programming error'):
             refresh_with_gpu_detail(snapshot, TARGET, fail)
 
     def test_reader_error_still_joins_detail_worker(self):
@@ -72,6 +90,14 @@ class GpuRefreshTests(unittest.TestCase):
         with self.assertRaisesRegex(OSError, 'resource read failed'):
             refresh_with_gpu_detail(fail, TARGET, detail)
         self.assertTrue(completed.is_set())
+
+    def test_both_reads_fail_base_failure_remains_authoritative(self):
+        def fail_base():
+            raise OSError('base failed')
+        def fail_gpu(_):
+            raise OSError('GPU failed')
+        with self.assertRaisesRegex(OSError, 'base failed'):
+            refresh_with_gpu_detail(fail_base, TARGET, fail_gpu)
 
 
 if __name__ == '__main__':

@@ -7,6 +7,7 @@ name: Native apps / MallowKit
       - 'touch_session.py'
       - 'tests/test_note_editor.js'
       - 'tests/test_file_viewport.js'
+      - 'tests/test_calculator_format.js'
       - 'tests/qml_js_loader.js'
       - 'source/design.json'
       - 'companion-shell/motion.js'
@@ -26,6 +27,7 @@ name: Native apps / MallowKit
       - 'touch_session.py'
       - 'tests/test_note_editor.js'
       - 'tests/test_file_viewport.js'
+      - 'tests/test_calculator_format.js'
       - 'tests/qml_js_loader.js'
       - 'source/design.json'
       - 'companion-shell/motion.js'
@@ -65,10 +67,12 @@ jobs:
           python3 -B -m unittest discover -s apps/native/tests -p test_notes_drafts.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_notes_tags.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_notes_preview.py -v
+          python3 -B -m unittest discover -s apps/native/tests -p test_notes_preview_output.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_processes.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_process_cpu.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_process_stop.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_process_resources.py -v
+          python3 -B -m unittest discover -s apps/native/tests -p test_process_io.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_process_tree.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_process_gpu.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_process_gpu_refresh.py -v
@@ -78,7 +82,7 @@ jobs:
           python3 -B -m unittest discover -s apps/native/tests -p test_process_intel.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_task_launcher.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_native_package.py -v
-          node --test tests/test_note_editor.js tests/test_file_viewport.js
+          node --test tests/test_note_editor.js tests/test_file_viewport.js tests/test_calculator_format.js
       - name: Prepare required Qt runtime
         run: |
           sudo apt-get update -qq

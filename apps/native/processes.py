@@ -20,8 +20,7 @@ def parse_stat(text, pid, page_size, *, include_cpu=False):
     if len(fields) < 22 or fields[0] not in ("R", "S", "D", "Z", "T", "t", "X", "x", "K", "W", "P", "I"):
         raise ValueError("invalid process stat")
     rss = int(fields[21])
-    start = int(fields[19])
-    if rss < 0 or rss > (2**53 - 1) // page_size or start < 0:
+    if rss < 0 or rss > (2**53 - 1) // page_size or int(fields[19]) < 0:
         raise ValueError("invalid process counters")
     # Sanitization replaces one code point with one code point, so the
     # display limit can be applied first. Printable ASCII needs no repair.
@@ -30,7 +29,7 @@ def parse_stat(text, pid, page_size, *, include_cpu=False):
         name = "".join(" " if unicodedata.category(c).startswith("C") else c for c in name)
     row = {"pid": pid, "name": name, "state": fields[0], "rssBytes": rss * page_size}
     if include_cpu:
-        user, system = int(fields[11]), int(fields[12])
+        user, system, start = (int(fields[i]) for i in (11, 12, 19))
         if min(user, system, start) < 0 or max(user, system, start) > 2**64 - 1:
             raise ValueError("invalid CPU counters")
         parent, threads = int(fields[1]), int(fields[17])
@@ -38,17 +37,6 @@ def parse_stat(text, pid, page_size, *, include_cpu=False):
             raise ValueError("invalid process details")
         row.update(cpuTicks=user + system, startTicks=start, parentPid=parent, threads=threads)
     return row
-
-
-def _read_stat(fd):
-    """Read through EOF or the existing size cap without a buffered file wrapper."""
-    raw = os.read(fd, MAX_STAT + 1)
-    while len(raw) <= MAX_STAT:
-        chunk = os.read(fd, MAX_STAT + 1 - len(raw))
-        if not chunk:
-            break
-        raw += chunk
-    return raw
 
 
 def _read_snapshot(root=Path("/proc"), *, uid=None, page_size=None,
@@ -82,7 +70,8 @@ def _read_snapshot(root=Path("/proc"), *, uid=None, page_size=None,
                         stat_fd = os.open("stat", os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK,
                                           dir_fd=fd)
                         try:
-                            raw = _read_stat(stat_fd)
+                            with os.fdopen(stat_fd, "rb", closefd=False) as source:
+                                raw = source.read(MAX_STAT + 1)
                             if len(raw) > MAX_STAT or os.fstat(fd).st_uid != uid:
                                 raise ValueError("invalid stat snapshot")
                             row = parse_stat(raw.decode("utf-8", errors="replace"), pid, page_size,
@@ -117,8 +106,7 @@ def cpu_percent(before, after, clock_ticks):
     """One logical CPU = 100%; unknown is None, never a fabricated zero."""
     if before is None or clock_ticks <= 0 or before["pid"] != after["pid"] or before["startTicks"] != after["startTicks"]:
         return None
-    if (before.get("uid") != after.get("uid") or before.get("device") != after.get("device")
-            or before.get("inode") != after.get("inode")):
+    if any(before.get(key) != after.get(key) for key in ("uid", "device", "inode")):
         return None
     elapsed = after["sampledNs"] - before["sampledNs"]
     ticks = after["cpuTicks"] - before["cpuTicks"]
@@ -141,16 +129,12 @@ def combine_process_samples(before, after, clock_ticks, *, include_details=False
     previous = {row["pid"]: row for row in before["rows"]}
     rows, identities = [], {}
     for row in after["rows"]:
-        pid = row["pid"]
-        public = {"pid": pid, "name": row["name"], "state": row["state"],
-                  "rssBytes": row["rssBytes"],
-                  "cpuPercent": cpu_percent(previous.get(pid), row, clock_ticks)}
+        public = {key: row[key] for key in ("pid", "name", "state", "rssBytes")}
+        public["cpuPercent"] = cpu_percent(previous.get(row["pid"]), row, clock_ticks)
         if include_details:
             public.update(parentPid=row["parentPid"], threads=row["threads"])
-            identities[pid] = {"pid": pid, "uid": row["uid"], "name": row["name"],
-                               "state": row["state"], "startTicks": row["startTicks"],
-                               "device": row["device"], "inode": row["inode"],
-                               "parentPid": row["parentPid"], "threads": row["threads"]}
+            identities[row["pid"]] = {key: row[key] for key in ("pid", "uid", "name", "state", "startTicks",
+                                                                "device", "inode", "parentPid", "threads")}
         rows.append(public)
     result = {"rows": rows, "skipped": after["skipped"],
               "limited": before["limited"] or after["limited"]}
@@ -180,57 +164,21 @@ def filter_processes(rows, query):
     if not terms:
         return list(rows)
 
-    # Compile structured constraints once, not once per process. Evaluate
-    # them before normalizing names, even when the user types them last.
-    exact_pid = None
-    states = None
-    text_terms = []
-    for term in terms:
-        if term.startswith("pid:"):
-            value = term[4:]
-            if exact_pid is not None and exact_pid != value:
-                return []
-            exact_pid = value
-        elif term.startswith(("state:", "상태:")):
-            allowed = set(_STATE_GROUPS.get(term.split(":", 1)[1], ""))
-            states = allowed if states is None else states & allowed
-            if not states:
-                return []
-        else:
-            text_terms.append(term)
-
-    if exact_pid is not None:
-        text_terms = [term for term in text_terms if term not in exact_pid]
-
-    # The common structured-only searches do not need a name or text loop.
-    if not text_terms:
-        if states is None:
-            return [row for row in rows if str(row["pid"]) == exact_pid]
-        if exact_pid is None:
-            return [row for row in rows if isinstance(state := row.get("state"), str) and state in states]
-        return [row for row in rows if str(row["pid"]) == exact_pid
-                and isinstance(state := row.get("state"), str) and state in states]
-
-    # Only ASCII decimal text can match a PID from the Linux snapshot.
-    try_pid_only = all(term.isascii() and term.isdecimal() for term in text_terms)
-
     def matches(row):
         pid = str(row["pid"])
-        if exact_pid is not None and pid != exact_pid:
-            return False
-        if states is not None:
-            state = row.get("state")
-            if not isinstance(state, str) or state not in states:
-                return False
-        if try_pid_only:
-            for term in text_terms:
-                if term not in pid:
-                    break
-            else:
-                return True
         name = search_text(row["name"])
-        for term in text_terms:
-            if term not in name and term not in pid:
+        # The explicit PID prefix is exact, never a substring or a name match.
+        # Unprefixed terms keep ordinary name/PID substring search.
+        state = row.get("state")
+        for term in terms:
+            if term.startswith("pid:"):
+                if term[4:] != pid:
+                    return False
+            elif term.startswith(("state:", "상태:")):
+                allowed = _STATE_GROUPS.get(term.split(":", 1)[1], "")
+                if not isinstance(state, str) or len(state) != 1 or state not in allowed:
+                    return False
+            elif term not in name and term not in pid:
                 return False
         return True
 

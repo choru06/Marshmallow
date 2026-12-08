@@ -27,16 +27,3 @@ function stereo(sink) {
 function allowedMode(mode, isStereo) {
     return mode === "both" || (isStereo === true && (mode === "left" || mode === "right"));
 }
-
-// Listening feedback is user-observed, not evidence from the playback helper.
-function freshResults() {
-    return {left:"untested",right:"untested",both:"untested"};
-}
-function recordResult(results,mode,outcome,isStereo) {
-    if (!allowedMode(mode,isStereo) || !["heard","not-heard"].includes(outcome)) return results;
-    return Object.assign({},results,{[mode]:outcome});
-}
-function clearResult(results,mode,isStereo) {
-    if (!allowedMode(mode,isStereo)) return results;
-    return Object.assign({},results,{[mode]:"untested"});
-}
