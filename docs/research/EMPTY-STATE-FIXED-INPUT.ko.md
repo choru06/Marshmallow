@@ -1,0 +1,3 @@
+# Empty Landing — 움직이는 안내와 고정 액션
+
+활성 body/empty tree를 통째로 scale/translate하지 않는다. 실제 입력 평면은 고정하고 마스코트·설명 텍스트만 기존 entry/effects clock의 pose를 소비한다. 독립 empty 카드도 같은 계산을 사용하고 행동 버튼은 등장 프레임부터 표시한다. 작은 viewport에서는 전체 메시지와 액션이 스크롤 가능, 큰 viewport에서는 중앙 정렬. 두 tree는 보존하되 숨겨진 쪽은 접근성/입력에서 제외. 숨김·최소화·비활성에서는 기존 clock을 정착한다. 사용자 정의 empty 콘텐츠에는 별도의 이동 효과를 강제하지 않는다. JS 신규 테스트 36174개 단언 통과, Qt 입력·스크롤·숨김 회귀 추가. Qt/Wayland 실측 미완료.

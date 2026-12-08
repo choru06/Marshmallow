@@ -88,13 +88,13 @@ function dstActive(rule, base, utcMs) {
 // Minutes east of UTC for a city at an instant.
 function offsetAt(cityId, utcMs) {
     const c = city(cityId);
-    if (!c || !isFinite(utcMs)) return null;
+    if (!c || !Number.isFinite(utcMs) || !Number.isFinite(new Date(utcMs + c.base * MINUTE).getTime())) return null;
     return c.base + (dstActive(c.dst, c.base, utcMs) ? 60 : 0);
 }
 
 function isSummerTime(cityId, utcMs) {
     const c = city(cityId);
-    return !!c && dstActive(c.dst, c.base, utcMs);
+    return !!c && offsetAt(cityId, utcMs) !== null && dstActive(c.dst, c.base, utcMs);
 }
 
 // Wall-clock fields of a city at an instant.
@@ -102,6 +102,7 @@ function localParts(cityId, utcMs) {
     const offset = offsetAt(cityId, utcMs);
     if (offset === null) return null;
     const d = new Date(utcMs + offset * MINUTE);
+    if (!Number.isFinite(d.getTime())) return null;
     return {year: d.getUTCFullYear(), month: d.getUTCMonth() + 1, day: d.getUTCDate(),
             hour: d.getUTCHours(), minute: d.getUTCMinutes(), weekday: d.getUTCDay(), offset: offset};
 }
@@ -214,6 +215,7 @@ function rows(cityIds, baseId, utcMs, includeYear = false) {
         const c = city(cityIds[i]);
         if (!c) continue;
         const parts = localParts(c.id, utcMs);
+        if (!parts) continue;
         result.push({
             id: c.id, name: c.name, time: formatTime(parts),
             date: (includeYear ? parts.year + "년 " : "") + formatDate(parts),

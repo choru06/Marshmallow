@@ -2,12 +2,42 @@ import QtQuick
 import QtQuick.Controls
 import "icons/Fluent.js" as Fluent
 import "gesture.js" as Gesture
+import "LevelGeometry.js" as Geometry
 
 // A wide draggable level, used for volume and brightness.
 Slider {
     id: bar
     required property var theme
     property bool snappingMotion: false
+    property bool paintReady: false
+    property real paintFraction: 0
+    readonly property bool paintActive: visible && enabled
+        && Window.visibility !== Window.Hidden && Window.visibility !== Window.Minimized
+    readonly property bool contactActive: held || (grab && grab.pressed)
+    // Only the logical fraction animates. Resizing and mirroring are exact
+    // geometry operations; a direct drag cancels the old writer immediately.
+    function syncFill(immediate) {
+        if (!paintReady) return;
+        const target = position;
+        if (immediate || contactActive || !paintActive || !motion.spatial || !fillSizeMotion.duration) {
+            fillSizeMotion.stop();
+            paintFraction = target;
+        } else if (!fillSizeMotion.running || fillSizeMotion.to !== target) {
+            fillSizeMotion.stop();
+            if (Math.abs(paintFraction - target) < 0.000001) paintFraction = target;
+            else { fillSizeMotion.to = target; fillSizeMotion.start(); }
+        }
+    }
+    onPositionChanged: syncFill(false)
+    onContactActiveChanged: if (contactActive) { wheelRemainder = 0; syncFill(true); }
+    onPaintActiveChanged: if (!paintActive) { cancelGesture(); syncFill(true); }
+    onMirroredChanged: { cancelGesture(); syncFill(true); }
+    NumberAnimation {
+        id: fillSizeMotion
+        target: bar; property: "paintFraction"
+        duration: motion.duration("settle")
+        easing.bezierCurve: motion.bezierCurve("fade")
+    }
     MotionStyle {
         id: motion
         theme: bar.theme
@@ -15,7 +45,7 @@ Slider {
         onSignatureChanged: {
             if (!gripBar) return;
             bar.snappingMotion = true;
-            fill.width = Qt.binding(() => fill.targetWidth);
+            bar.syncFill(true);
             fill.color = Qt.binding(() => fill.targetColor);
             gripBar.height = Qt.binding(() => gripBar.targetHeight);
             bar.snappingMotion = false;
@@ -96,7 +126,7 @@ Slider {
             if (!bar.held) bar.showReported();
         }
     }
-    Component.onCompleted: showReported()
+    Component.onCompleted: { showReported(); paintReady = true; syncFill(true); }
 
     implicitHeight: 48 + headerHeight
     from: 0
@@ -110,7 +140,7 @@ Slider {
     Accessible.description: levelText
     // A screen reader's adjust gesture moves one step and applies it, like an arrow key.
     function stepBy(steps) {
-        if (held) return;
+        if (contactActive || !enabled || !visible) return;
         const next = clamped(Math.round(value / stepSize) * stepSize + steps * stepSize);
         if (next === value) return;
         value = next;
@@ -130,12 +160,17 @@ Slider {
         }
     }
     // Keyboard steps apply at once.
-    onMoved: if (!held) commit()
+    onMoved: if (!contactActive) commit()
     function clamped(amount) { return Math.max(from, Math.min(to, amount)); }
     // Home and End reach the ends and Page Up/Down take a tenth of the range,
     // like other sliders on the desktop.
     Keys.onPressed: event => {
         if (event.modifiers !== Qt.NoModifier) return;
+        if (contactActive && [Qt.Key_Left, Qt.Key_Right, Qt.Key_Up, Qt.Key_Down,
+                Qt.Key_Home, Qt.Key_End, Qt.Key_PageUp, Qt.Key_PageDown].includes(event.key)) {
+            event.accepted = true;
+            return;
+        }
         if (event.key === Qt.Key_PageUp || event.key === Qt.Key_PageDown) {
             stepBy((event.key === Qt.Key_PageUp ? 1 : -1) * Math.max(1, Math.round((to - from) / 10 / stepSize)));
             event.accepted = true;
@@ -159,11 +194,11 @@ Slider {
             const angle = event.angleDelta;
             // The same direction as Qt's own sliders, natural scrolling included.
             const delta = Math.abs(angle.y) >= Math.abs(angle.x) ? (event.inverted ? -angle.y : angle.y) : angle.x;
-            bar.wheelRemainder += delta / 120;
-            const steps = bar.wheelRemainder > 0 ? Math.floor(bar.wheelRemainder) : Math.ceil(bar.wheelRemainder);
+            const plan = Geometry.wheelStep(bar.wheelRemainder, delta, bar.contactActive);
+            bar.wheelRemainder = plan.remainder;
             event.accepted = true;
-            if (steps === 0 || bar.held) return;
-            bar.wheelRemainder -= steps;
+            if (plan.steps === 0) return;
+            const steps = plan.steps;
             const next = bar.clamped(Math.round(bar.value / bar.stepSize) * bar.stepSize + steps * bar.stepSize);
             if (next === bar.value) { bar.wheelRemainder = 0; return; }
             bar.value = next;
@@ -194,16 +229,16 @@ Slider {
         // A mostly vertical movement never changes the level.
         property bool scrolling: false
         preventStealing: pressed
-        readonly property real labelEnd: bar.stackedLabel ? 0 : caption.x + caption.width + 22
+        readonly property real labelEnd: bar.stackedLabel ? 0 : 14 + 22 + 10 + caption.width + 22
         function levelAt(x) {
-            return bar.clamped(bar.from + Math.max(0, Math.min(1, x / Math.max(1, width))) * (bar.to - bar.from));
+            return bar.clamped(bar.from + Geometry.fraction(x, width, bar.mirrored) * (bar.to - bar.from));
         }
         onPressed: mouse => {
             startX = mouse.x;
             startY = mouse.y;
             dragging = false;
             scrolling = bar.stackedLabel && mouse.y < bar.headerHeight;
-            jumped = !scrolling && mouse.source === Qt.MouseEventNotSynthesized && mouse.x >= labelEnd;
+            jumped = !scrolling && mouse.source === Qt.MouseEventNotSynthesized && Geometry.logicalX(mouse.x, width, bar.mirrored) >= labelEnd;
             if (jumped) {
                 bar.held = true;
                 bar.value = levelAt(mouse.x);
@@ -222,7 +257,7 @@ Slider {
             }
             dragging = true;
             bar.held = true;
-            bar.value = Math.max(bar.from, Math.min(bar.to, startValue + moved / Math.max(1, width) * (bar.to - bar.from)));
+            bar.value = Math.max(bar.from, Math.min(bar.to, startValue + Geometry.deltaFraction(moved, width, bar.mirrored) * (bar.to - bar.from)));
             whileDragging.start();
         }
         function finish() {
@@ -257,8 +292,9 @@ Slider {
             height: parent.height - bar.headerHeight
             // The whole track still has a 48px touch target. Its painted fill
             // must represent the exact level, including a truly empty zero.
-            readonly property real targetWidth: Math.max(0, Math.min(parent.width, bar.visualPosition * parent.width))
-            width: targetWidth
+            readonly property real targetWidth: Math.max(0, Math.min(parent.width, bar.position * parent.width))
+            width: Math.max(0, Math.min(parent.width, bar.paintFraction * parent.width))
+            x: Geometry.fillStart(parent.width, width, bar.mirrored)
             visible: width > 0 && height > 0
             radius: Math.max(0, Math.min(width, height) / 2)
             readonly property color targetColor: bar.visualFocus || bar.held ? bar.theme.pressed : bar.theme.tint
@@ -275,7 +311,7 @@ Slider {
             readonly property real syrupTexture: finishAmount(bar.theme.textureStrength, 0.45)
             readonly property real syrupEdgeFraction: Math.min(0.16, 5 / Math.max(1, height))
             readonly property bool syrupFinish: visible && width >= 12 && color.a === 1 && bar.enabled
-                && bar.theme.highContrast !== true && !bar.visualFocus
+                && bar.theme.highContrast !== true && bar.theme.reduceTransparency !== true && !bar.visualFocus
                 && (bar.theme.effectiveGraphicsQuality || bar.theme.graphicsQuality) !== "simple"
                 && (syrupGloss > 0 || syrupTexture > 0)
             readonly property color syrupLight: bar.theme.isDark ? bar.theme.ink : bar.theme.paper
@@ -287,15 +323,6 @@ Slider {
                 GradientStop { position: fill.syrupEdgeFraction; color: fill.color }
                 GradientStop { position: 1 - fill.syrupEdgeFraction; color: fill.color }
                 GradientStop { position: 1; color: Qt.tint(fill.color, Qt.rgba(fill.syrupShade.r, fill.syrupShade.g, fill.syrupShade.b, 0.20 * fill.syrupTexture)) }
-            }
-            Behavior on width {
-                enabled: motion.spatial && !bar.held && !bar.snappingMotion
-                NumberAnimation {
-                    id: fillSizeMotion
-                    duration: motion.duration("settle")
-                    easing.type: motion.easing("fade")
-                    easing.bezierCurve: motion.bezierCurve("fade")
-                }
             }
             Behavior on color {
                 enabled: motion.enabled && !bar.snappingMotion
@@ -310,17 +337,20 @@ Slider {
             // On the inline layout the grip must not cross the percentage
             // label either. The actual fill remains visible at every level.
             visible: bar.stackedLabel ? fill.width >= 48
-                : fill.width >= caption.x + caption.width + 22
+                : fill.width >= grab.labelEnd
                   && (x + width + 6 <= valueLabel.x || x >= valueLabel.x + valueLabel.width + 6)
-            x: fill.width - width - 9
+            x: Geometry.gripStart(parent.width, fill.width, width, 9, bar.mirrored)
             anchors.verticalCenter: fill.verticalCenter
             width: 4
-            readonly property real targetHeight: bar.held ? 26 : 20
+            // Reduced motion preserves the immediate held-state marker
+            // required by the accessibility test, without animated stretch.
+            readonly property real targetHeight: !bar.held || !bar.paintActive ? 20
+                : !motion.spatial ? 26 : 20 + 6 * Math.min(1, motion.stretch / 0.035)
             height: targetHeight
             radius: 2
             color: bar.theme.berry
             Behavior on height {
-                enabled: motion.spatial && !bar.snappingMotion
+                enabled: motion.spatial && bar.paintActive && !bar.snappingMotion
                 NumberAnimation { id: gripSizeMotion; duration: motion.duration("press"); easing.type: motion.easing("press"); easing.bezierCurve: motion.bezierCurve("press") }
             }
         }
@@ -328,7 +358,7 @@ Slider {
             id: glyph
             theme: bar.theme
             tone: bar.theme.berry
-            x: 14
+            x: bar.mirrored ? parent.width - width - 14 : 14
             y: ((bar.stackedLabel ? bar.headerHeight : parent.height) - height) / 2
             width: 22
             height: 22
@@ -337,10 +367,10 @@ Slider {
         Text {
             id: caption
             objectName: "levelCaption"
-            x: glyph.x + glyph.width + 10
-            // Preserve the numeric reading and the existing natural hit area
-            // for short labels; only long text is constrained.
-            width: Math.min(implicitWidth, Math.max(0, valueLabel.x - x - 8))
+            x: bar.mirrored ? parent.width - 46 - width : 46
+            // The leading label and trailing value reserve the same space
+            // in either direction. Position does not depend on elided width.
+            width: Math.min(implicitWidth, Math.max(0, parent.width - 46 - 18 - valueLabel.width - 8))
             elide: Text.ElideRight
             y: ((bar.stackedLabel ? bar.headerHeight : parent.height) - height) / 2
             text: bar.label
@@ -354,8 +384,7 @@ Slider {
         Text {
             id: valueLabel
             objectName: "levelValueLabel"
-            anchors.right: parent.right
-            anchors.rightMargin: 18
+            x: bar.mirrored ? 18 : parent.width - width - 18
             y: ((bar.stackedLabel ? bar.headerHeight : parent.height) - height) / 2
             text: bar.levelText
             textFormat: Text.PlainText

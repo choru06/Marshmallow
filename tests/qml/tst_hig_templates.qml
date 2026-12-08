@@ -40,6 +40,18 @@ Item {
         }
     }
     Component {
+        id: statusFixture
+        Item {
+            width: 280
+            height: 48
+            Templates.StatusChip {
+                objectName: "testStatusChip"
+                theme: config
+                restMs: 100
+            }
+        }
+    }
+    Component {
         id: emptyFixture
         Templates.EmptyStateCard {
             width: 420
@@ -240,6 +252,76 @@ Item {
             page.empty = false;
             compare(page.emptyReveal, 0);
             tryCompare(page, "effectProgress", 0, 500);
+        }
+        function test_status_chip_semantic_failure_and_hidden_clock() {
+            const host = createTemporaryObject(statusFixture,root);
+            const chip = findChild(host,"testStatusChip");
+            const dots = findChild(chip,"statusChipDots");
+            const pill = findChild(chip,"statusChipPill");
+            chip.status = "saving";
+            tryVerify(() => chip.active && chip.visible);
+            compare(chip.Accessible.name,"저장 중…");
+            host.visible = false;
+            compare(chip.presentationActive,false);
+            compare(dots.animating,false);
+            compare(dots.phase,0);
+            compare(chip.reveal,1);
+            chip.status = "applied";
+            tryCompare(chip,"rested",true,500);
+            compare(chip.reveal,0);
+            host.visible = true;
+            verify(!chip.visible);
+            chip.status = "saving";
+            chip.status = "failed";
+            compare(chip.Accessible.role,Accessible.AlertMessage);
+            compare(chip.Accessible.name,"저장 실패");
+            compare(chip.reveal,1);
+            compare(pill.opacity,1);
+            compare(pill.color,config.berry);
+            compare(dots.animating,false);
+            wait(160);
+            verify(chip.active && chip.visible);
+            chip.status = "saving";
+            compare(chip.Accessible.role,Accessible.StaticText);
+            compare(pill.color,config.tint);
+            config.applyOptions(config.normalized({animationsEnabled:true,reducedMotion:true,fades:true}));
+            compare(dots.animating,false);
+            compare(dots.phase,0);
+            verify(chip.active);
+        }
+        function test_empty_action_has_fixed_input_and_scrolls_when_short() {
+            const page = createTemporaryObject(pageFixture, root, {height:180, width:300,
+                emptyActionText:"새로 만들기", emptyMessage:"긴 안내 문장입니다. ".repeat(20)});
+            let actions = 0;
+            page.emptyAction.connect(() => actions++);
+            page.empty = true;
+            const viewport = findChild(page,"pageEmpty");
+            const empty = findChild(page,"pageEmptyCard");
+            const action = empty.actionButton;
+            const message = findChild(empty,"emptyMessage");
+            verify(viewport.visible && action.visible && action.enabled);
+            compare(action.opacity,1);
+            compare(action.scale,1);
+            tryVerify(() => message.lineCount > 2);
+            tryVerify(() => viewport.contentHeight > viewport.availableHeight);
+            action.forceActiveFocus(Qt.TabFocusReason);
+            tryVerify(() => viewport.flickable.contentY > viewport.flickable.originY);
+            const position = action.mapToItem(empty,0,0);
+            tryCompare(page,"effectProgress",1,3000);
+            compare(action.mapToItem(empty,0,0),position);
+            keyClick(Qt.Key_Return);
+            compare(actions,1);
+            page.visible = false;
+            page.empty = false;
+            compare(page.emptyReveal,0);
+            compare(page.effectProgress,0);
+            page.empty = true;
+            compare(page.emptyReveal,1);
+            compare(page.effectProgress,1);
+            page.visible = true;
+            verify(action.enabled && action.visible);
+            page.empty = false;
+            verify(!viewport.visible && !viewport.enabled);
         }
         function test_empty_card_effect_is_independent_of_spatial_track() {
             config.applyOptions(config.normalized({animationsEnabled: true,

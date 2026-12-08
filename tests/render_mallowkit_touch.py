@@ -1,0 +1,210 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Record the actual Gallery controls, independently of the timing pass.
+
+Run the SAME script against two checkouts with --repo. No desktop capture,
+host settings, synthetic drawing, or visual assertions based on timing.
+"""
+import argparse
+import json
+import math
+import os
+from pathlib import Path
+import platform
+import shutil
+import subprocess
+import sys
+from time import perf_counter_ns
+
+
+def summary(values):
+    ordered = sorted(values)
+    def percentile(p):
+        return ordered[max(0, math.ceil(len(ordered) * p) - 1)] if ordered else None
+    return {"count": len(ordered), "p50Ms": percentile(.5), "p95Ms": percentile(.95),
+            "samplesMs": values}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--repo", type=Path, default=Path(__file__).resolve().parents[1])
+    parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--dark", action="store_true")
+    args = parser.parse_args()
+    repo = args.repo.resolve()
+    output = args.output.resolve()
+    output.mkdir(parents=True, exist_ok=True)
+    # Only explicit checkouts, never the user's running desktop.
+    os.environ["QT_QPA_PLATFORM"] = "offscreen"
+    os.environ["QT_QUICK_BACKEND"] = "software"
+    sys.path.insert(0, str(repo))
+    from PySide6.QtCore import QPoint, Qt, qVersion
+    from PySide6.QtGui import QGuiApplication
+    from PySide6.QtQuickControls2 import QQuickStyle
+    from PySide6.QtTest import QTest
+    from apps.native.host import make_host, create_engine
+
+    QQuickStyle.setStyle("Basic")
+    app = QGuiApplication([])
+    host = make_host("gallery", dark=args.dark, reduced_motion=False,
+                     motion_settings={"motionDessert": "marshmallow", "speed": 1},
+                     appearance_settings={"graphicsQuality": "detail", "graphicsOnBattery": False,
+                                          "glossStrength": 60, "textureStrength": 45})
+    engine, url = create_engine("gallery", host)
+    warnings = []
+    engine.warnings.connect(lambda items: warnings.extend(x.toString() for x in items))
+    engine.load(url)
+    if not engine.rootObjects():
+        raise RuntimeError(warnings)
+    window = engine.rootObjects()[0]
+    window.resize(560, 760)
+    window.show()
+    QTest.qWait(300)
+
+    def item(name):
+        pending = [window.contentItem()]
+        while pending:
+            obj = pending.pop()
+            if obj.objectName() == name:
+                return obj
+            pending.extend(obj.childItems())
+        raise RuntimeError("missing control: " + name)
+
+    button, switch = item("sampleNormalButton"), item("sampleSwitch")
+    press_ms = int(host.theme["pressMs"])
+    release_ms = int(host.theme["releaseMs"])
+    if not host.theme["motionSpatial"] or not press_ms or not release_ms:
+        raise RuntimeError("motion fixture is not active")
+    left, modifier = Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier
+    away = QPoint(1, 1)
+
+    def point(control):
+        p = control.mapToScene(control.boundingRect().center())
+        return QPoint(round(p.x()), round(p.y()))
+
+    def press(control):
+        QTest.mousePress(window, left, modifier, point(control))
+        if not control.property("pressed"):
+            QTest.mouseRelease(window, left, modifier, point(control))
+            raise RuntimeError("input did not reach " + control.objectName())
+
+    def release(control):
+        QTest.mouseRelease(window, left, modifier, point(control))
+        if control.property("pressed"):
+            raise RuntimeError("input did not release " + control.objectName())
+
+    # Measure real Qt callback cadence and synchronous QTest dispatch/readback
+    # without any grabs or PNG encoding. These are NOT display latency or GPU
+    # frame times. Empty/partial callback streams remain explicitly incomplete.
+    swaps = []
+    gaps = []
+    dispatch = []
+    phase_counts = []
+
+    def swapped():
+        swaps.append(perf_counter_ns())
+
+    window.frameSwapped.connect(swapped, Qt.ConnectionType.DirectConnection)
+    try:
+        for control in (button, switch):
+            for _ in range(12):
+                QTest.mouseMove(window, point(control))
+                QTest.qWait(press_ms + 50)
+                start = len(swaps)
+                t = perf_counter_ns()
+                press(control)
+                dispatch.append((perf_counter_ns() - t) / 1e6)
+                try:
+                    QTest.qWait(press_ms + 35)
+                    mid = len(swaps)
+                finally:
+                    release(control)
+                QTest.qWait(release_ms + 50)
+                end = len(swaps)
+                for samples in (swaps[start:mid], swaps[mid:end]):
+                    phase_counts.append(len(samples))
+                    gaps.extend((b-a) / 1e6 for a, b in zip(samples, samples[1:]))
+                QTest.mouseMove(window, away)
+                QTest.qWait(release_ms + 50)
+    finally:
+        window.frameSwapped.disconnect(swapped)
+
+    # Separate evidence pass: encode AFTER capture, and record the true
+    # elapsed capture times alongside the nominal 25fps preview.
+    frames = output / "frames"
+    frames.mkdir(exist_ok=False)
+    capture_times = []
+    start = perf_counter_ns()
+
+    def grab(path):
+        image = window.grabWindow()
+        if image.isNull() or not image.save(str(path)):
+            raise RuntimeError("Qt could not capture " + str(path))
+
+    def frame():
+        capture_times.append((perf_counter_ns()-start)/1e6)
+        grab(frames / ("%04d.png" % (len(capture_times)-1)))
+
+    def hold(ms):
+        for _ in range(max(1, math.ceil(ms/40))):
+            frame()
+            QTest.qWait(40)
+
+    QTest.mouseMove(window, away)
+    QTest.qWait(release_ms + 100)
+    grab(output / "01-rest.png")
+    hold(160)
+    QTest.mouseMove(window, point(button))
+    hold(press_ms + 80)
+    grab(output / "02-hover.png")
+    press(button)
+    try:
+        hold(press_ms + 80)
+        grab(output / "03-pressed.png")
+    finally:
+        release(button)
+    hold(release_ms + 100)
+    QTest.mouseMove(window, away)
+    hold(release_ms + 50)
+    QTest.mouseMove(window, point(switch))
+    before = switch.property("checked")
+    press(switch)
+    try:
+        hold(press_ms + 80)
+        grab(output / "04-switch-pressed.png")
+    finally:
+        release(switch)
+    hold(release_ms + 100)
+    if switch.property("checked") == before:
+        raise RuntimeError("switch did not toggle")
+    grab(output / "05-switch-settled.png")
+    QTest.mouseMove(window, away)
+    hold(160)
+    video = shutil.which("ffmpeg")
+    if video:
+        subprocess.run([video, "-loglevel", "error", "-y", "-framerate", "25",
+                        "-i", str(frames / "%04d.png"), "-c:v", "libx264",
+                        "-pix_fmt", "yuv420p", str(output / "motion.mp4")], check=True)
+        shutil.rmtree(frames)
+    revision = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"],
+                              check=True, text=True, capture_output=True).stdout.strip()
+    report = {"revision": revision, "qt": qVersion(), "platform": platform.platform(),
+              "backend": "Qt Quick offscreen software", "size": [window.width(), window.height()],
+              "dark": args.dark, "pressMs": press_ms, "releaseMs": release_ms,
+              "dispatchAndReadback": summary(dispatch),
+              "frameSwappedGaps": summary(gaps),
+              "phaseCallbackCounts": phase_counts,
+              "frameCadenceComplete": all(n >= 2 for n in phase_counts),
+              "captureTimesMs": capture_times, "videoNominalFps": 25 if video else None,
+              "warnings": warnings,
+              "limits": "QTest dispatch/readback and frameSwapped notification cadence only; not real display/input-to-photon latency or GPU render time. Video sampling/PNG overhead excluded from timing pass."}
+    (output / "report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+    print(json.dumps(report, indent=2))
+    window.close()
+    app.processEvents()
+    if warnings:
+        raise RuntimeError(warnings)
+
+
+if __name__ == "__main__":
+    main()

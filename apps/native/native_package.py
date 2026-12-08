@@ -10,7 +10,7 @@ from .task_launcher import desktop_entry
 
 COMPAT_RUNTIME = frozenset('apps/compat/' + name for name in (
     '__init__.py', '__main__.py', 'core.py', 'inspect.py', 'identity.py',
-    'catalog.py', 'inventory.py', 'prefixes.py', 'recipes.py', 'resources.py', 'setup.py', 'runtime_manager.py', 'binary_details.py', 'elf_launch.py', 'experience.py', 'launch_profile.py', 'package_readiness.py', 'components.py', 'vm.py', 'vm_profiles.py', 'firmware.py', 'tpm.py', 'qmp.py', 'qcow.py', 'vm_backup.py',
+    'catalog.py', 'inventory.py', 'prefixes.py', 'recipes.py', 'resources.py', 'setup.py', 'runtime_manager.py', 'binary_details.py', 'elf_launch.py', 'experience.py', 'launch_profile.py', 'scoped_inventory.py', 'package_readiness.py', 'components.py', 'vm.py', 'vm_profiles.py', 'firmware.py', 'tpm.py', 'qmp.py', 'qcow.py', 'vm_backup.py',
     'backup.py', 'energy.py', 'engines.py', 'graphics.py', 'measurement.py', 'pressure.py', 'scopes.py',
 ))
 
@@ -19,7 +19,7 @@ REQUIRED = COMPAT_RUNTIME | frozenset({
     'apps/native/compat_center.py', 'apps/native/compat_host.py', 'apps/native/qml/CompatCenter.qml',
     'apps/native/compat_discovery.py', 'apps/native/compat_launcher.py', 'apps/native/compat_wine.py',
     'apps/native/qml/CompatDiscoveryDialog.qml', 'apps/native/qml/CompatSetupDialog.qml', 'apps/native/qml/CompatDiagnosticDialog.qml', 'apps/native/qml/CompatDependencySummary.qml',
-    'apps/native/qml/CompatWineRecipeEditor.qml', 'apps/native/qml/CompatExperiencePanel.qml', 'apps/native/qml/CompatComponentPanel.qml', 'apps/native/qml/CompatRepairDialog.qml', 'apps/native/qml/CompatLaunchProfileFields.qml', 'apps/native/qml/CompatPackageReadinessPanel.qml',
+    'apps/native/qml/CompatWineRecipeEditor.qml', 'apps/native/qml/CompatExperiencePanel.qml', 'apps/native/qml/CompatComponentPanel.qml', 'apps/native/qml/CompatRepairDialog.qml', 'apps/native/qml/CompatLaunchProfileFields.qml', 'apps/native/qml/CompatScopedDialog.qml', 'apps/native/qml/CompatPackageReadinessPanel.qml',
     'apps/native/compat_vm.py', 'apps/native/qml/CompatVMDialog.qml',
     'apps/native/qml/CompatVMControlDialog.qml',
     'apps/native/__init__.py', 'apps/native/__main__.py', 'apps/native/core.py',
@@ -40,8 +40,8 @@ REQUIRED = COMPAT_RUNTIME | frozenset({
     'apps/native/qml/Marshmallow/Kit/qmldir', 'source/design.json',
     *('apps/native/qml/Marshmallow/Kit/' + name for name in (
         'MallowWindow.qml', 'MallowLabel.qml', 'MallowButton.qml', 'MallowCard.qml',
-        'MallowConfirmDialog.qml', 'MallowField.qml', 'MallowMaterialSurface.qml',
-        'MallowLocalBlur.qml', 'MallowPageMotion.qml', 'MallowPressMotion.qml', 'MallowKeys.js',
+        'MallowConfirmDialog.qml', 'MallowField.qml', 'MallowInputWell.qml', 'MallowMaterialSurface.qml',
+        'MallowLocalBlur.qml', 'MallowPageMotion.qml', 'MallowPressMotion.qml', 'MallowTactileRim.qml', 'MallowKeys.js',
     )),
 })
 

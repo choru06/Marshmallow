@@ -3,6 +3,7 @@ import QtQuick
 import QtQuick.Layouts
 import ".."
 import "../design.js" as Design
+import "../StatusChipLogic.js" as Logic
 
 // A small pill that says what a save is doing, so no change is ever silent:
 // "저장 중…" -> "적용됨" (leaves by itself) or "저장 실패" (stays, and is
@@ -20,7 +21,13 @@ Item {
     property string text: ""
     // How long "적용됨" rests before it leaves; 0 keeps it.
     property int restMs: 2400
-    readonly property string kind: ["saving", "applied", "failed"].includes(status) ? status : ""
+    readonly property string kind: Logic.kind(status)
+    // The chip's own visibility follows reveal. Observe the host instead.
+    readonly property bool presentationActive: !!parent && parent.visible && enabled
+        && Window.visibility !== Window.Hidden && Window.visibility !== Window.Minimized
+    property bool ready: false
+    readonly property bool savingMotion: Logic.animateSaving(kind, active, presentationActive,
+        motion.ambient && motion.spatial && motion.duration("ambient") > 0, theme.highContrast)
     readonly property bool active: kind !== "" && !rested
     readonly property string label: text !== "" ? text
         : kind === "saving" ? "저장 중…" : kind === "applied" ? "적용됨" : kind === "failed" ? "저장 실패" : ""
@@ -39,7 +46,17 @@ Item {
     readonly property real hiddenScale: 0.9
     readonly property real drop: Math.min(Design.spacing[1], motion.travel)
 
+    function settlePresentation() {
+        if (!ready) return;
+        nudgeMotion.stop();
+        nudge = 1;
+        snappingMotion = true;
+        reveal = Qt.binding(() => chip.active ? 1 : 0);
+        snappingMotion = false;
+    }
+    onPresentationActiveChanged: if (!presentationActive) settlePresentation()
     function refresh() {
+        if (!ready) return;
         const changed = kind !== "" && paintedKind !== "" && kind !== paintedKind;
         if (kind !== "") {
             paintedKind = kind;
@@ -48,6 +65,9 @@ Item {
         rested = false;
         if (kind === "applied" && restMs > 0) rest.restart();
         else rest.stop();
+        // A failure is an immediate semantic alert, not a decorative arrival.
+        if (kind === "failed" || !presentationActive) { settlePresentation(); return; }
+        if (kind === "") { nudgeMotion.stop(); nudge = 1; return; }
         if (changed && shown > 0 && motion.spatial) {
             nudgeMotion.stop();
             nudge = 0;
@@ -56,31 +76,29 @@ Item {
     }
     onKindChanged: refresh()
     onLabelChanged: if (kind !== "") paintedLabel = label
-    Component.onCompleted: refresh()
-    Timer { id: rest; interval: Math.max(1, chip.restMs); onTriggered: chip.rested = true }
+    Component.onCompleted: { ready = true; refresh(); }
+    Timer {
+        id: rest
+        interval: Math.max(1, chip.restMs)
+        onTriggered: if (chip.kind === "applied" && chip.restMs > 0) chip.rested = true
+    }
 
     visible: reveal > 0
     implicitWidth: visible ? pill.implicitWidth : 0
     implicitHeight: pill.implicitHeight
-    Accessible.role: failed ? Accessible.AlertMessage : Accessible.StaticText
-    Accessible.name: paintedLabel
+    Accessible.role: kind === "failed" ? Accessible.AlertMessage : Accessible.StaticText
+    Accessible.name: active ? label : ""
     Accessible.ignored: !active
 
     MotionStyle {
         id: motion
         theme: chip.theme
         channel: "controls"
-        onSignatureChanged: {
-            if (!pill) return;
-            nudgeMotion.stop();
-            chip.nudge = 1;
-            chip.snappingMotion = true;
-            chip.reveal = Qt.binding(() => chip.active ? 1 : 0);
-            chip.snappingMotion = false;
-        }
+        onSignatureChanged: chip.settlePresentation()
     }
     Behavior on reveal {
-        enabled: !chip.snappingMotion && motion.duration("enter") > 0
+        enabled: chip.presentationActive && chip.kind !== "failed"
+            && !chip.snappingMotion && motion.duration("enter") > 0
         NumberAnimation {
             duration: motion.duration(chip.active ? "enter" : "exit")
             easing.type: motion.easing(chip.active ? "enter" : "exit")
@@ -101,7 +119,7 @@ Item {
     Rectangle {
         id: pill
         objectName: "statusChipPill"
-        anchors.right: parent.right
+        x: chip.LayoutMirroring.enabled ? 0 : parent.width - width
         anchors.verticalCenter: parent.verticalCenter
         implicitWidth: row.implicitWidth + 2 * Design.spacing[2]
         implicitHeight: Math.max(28, row.implicitHeight + Design.spacing[1])
@@ -109,14 +127,12 @@ Item {
         height: implicitHeight
         radius: height / 2
         color: chip.failed ? chip.theme.berry : chip.theme.tint
-        opacity: motion.fade ? chip.shown : 1
-        Behavior on color {
-            enabled: motion.enabled
-            ColorAnimation { duration: motion.duration("fade") }
-        }
+        opacity: chip.kind === "failed" ? 1 : motion.fade ? chip.shown : 1
+        border.width: chip.theme.highContrast === true ? 2 : 0
+        border.color: chip.foreground
         transform: [
             Scale {
-                origin.x: pill.width
+                origin.x: chip.LayoutMirroring.enabled ? 0 : pill.width
                 origin.y: pill.height / 2
                 xScale: motion.spatial ? (chip.hiddenScale + (1 - chip.hiddenScale) * chip.reveal) * (0.96 + 0.04 * chip.nudge) : 1
                 yScale: xScale
@@ -134,27 +150,33 @@ Item {
                 id: dots
                 objectName: "statusChipDots"
                 visible: chip.paintedKind === "saving"
+                Accessible.ignored: true
                 spacing: 3
                 Layout.alignment: Qt.AlignVCenter
                 property real phase: 0
+                readonly property bool animating: chip.savingMotion && dots.visible && chip.visible
                 NumberAnimation on phase {
-                    running: dots.visible && chip.visible && motion.spatial
+                    running: dots.animating
                     loops: Animation.Infinite
                     from: 0
                     to: 3
-                    duration: 900
+                    duration: Math.max(1, motion.duration("ambient"))
                     onRunningChanged: if (!running) dots.phase = 0
                 }
                 Repeater {
                     model: 3
                     Rectangle {
                         required property int index
-                        readonly property real lift: Math.max(0, 1 - Math.abs(((dots.phase - index + 3) % 3) - 0.5) * 2)
+                        readonly property var pose: Logic.beadPose(dots.phase,index,
+                            motion.ambientAmplitude*4,motion.travel*0.25,dots.animating)
                         width: 4
                         height: 4
                         radius: 2
                         color: chip.foreground
-                        transform: Translate { y: -3 * lift }
+                        transform: [
+                            Scale { origin.x: 2; origin.y: 2; xScale: pose.xScale; yScale: pose.yScale },
+                            Translate { y: -pose.lift }
+                        ]
                     }
                 }
             }

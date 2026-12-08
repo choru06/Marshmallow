@@ -5,6 +5,7 @@ import QtQuick.Layouts
 import Quickshell
 import Quickshell.Io
 import "AudioDeviceLogic.js" as Logic
+import "AudioMeterLogic.js" as MeterLogic
 
 ColumnLayout {
     id: meter
@@ -30,7 +31,12 @@ ColumnLayout {
     property string message: ""
     property string endReason: ""
     readonly property bool busy: awaitingExit || worker.running || accepting
-    readonly property bool eligible: requested && visible && enabled && serial !== ""
+    readonly property bool presentationActive: requested && visible && enabled
+        && Window.visibility !== Window.Hidden && Window.visibility !== Window.Minimized
+    readonly property bool eligible: presentationActive && serial !== ""
+    function toggleSnapshot() {
+        return {run:runId, source:source, serial:serial, accepting:accepting,busy:busy,eligible:eligible};
+    }
     readonly property bool validTarget: eligible && target !== null && source === target && serial === targetSerial
     Layout.fillWidth: true
     spacing: 6
@@ -38,9 +44,7 @@ ColumnLayout {
     onValidTargetChanged: if (!validTarget && accepting) stop(qsTr("마이크 상태가 바뀌어 테스트를 중지했습니다."))
     onSerialChanged: if (!accepting && hasSample) { clearReading(); message = ""; }
     onSourceChanged: if (!accepting && hasSample) { clearReading(); message = ""; }
-    onRequestedChanged: if (!requested) stop("")
-    onVisibleChanged: if (!visible) stop("")
-    onEnabledChanged: if (!enabled) stop("")
+    onPresentationActiveChanged: if (!presentationActive) stop("")
 
     function clearReading() {
         hasSample = false;
@@ -186,12 +190,27 @@ ColumnLayout {
     }
     TouchButton {
         objectName: "microphoneTestToggle"
+        id: toggle
+        property var pressedSnapshot: null
+        property bool invalidatedPress: false
+        readonly property var currentSnapshot: meter.toggleSnapshot()
+        onCurrentSnapshotChanged: if (pressedSnapshot && !MeterLogic.sameToggle(pressedSnapshot,currentSnapshot))
+            invalidatedPress = true
+        onPressed: { pressedSnapshot = currentSnapshot; invalidatedPress = false; }
+        onCanceled: { pressedSnapshot = null; invalidatedPress = false; }
         theme: meter.theme
         Layout.fillWidth: true
         accent: !meter.busy
         enabled: meter.accepting || (meter.eligible && !meter.busy)
         text: meter.accepting ? qsTr("마이크 테스트 중지") : meter.busy ? qsTr("중지하는 중…") : qsTr("마이크 테스트 시작")
-        onClicked: meter.accepting ? meter.stop(qsTr("테스트를 중지했습니다.")) : meter.start()
+        onClicked: {
+            const valid = !invalidatedPress && (!pressedSnapshot || MeterLogic.sameToggle(pressedSnapshot,currentSnapshot));
+            pressedSnapshot = null;
+            invalidatedPress = false;
+            if (!valid || !meter.presentationActive || !enabled) return;
+            if (meter.accepting) meter.stop(qsTr("테스트를 중지했습니다."));
+            else meter.start();
+        }
     }
     ToolLabel {
         theme: meter.theme
@@ -199,28 +218,64 @@ ColumnLayout {
         text: qsTr("음소거되지 않은 실제 기본 마이크를 확인할 수 있을 때 테스트할 수 있습니다.")
     }
     Rectangle {
+        id: track
         objectName: "microphoneSignalTrack"
         Layout.fillWidth: true
-        Layout.preferredHeight: 12
+        Layout.preferredHeight: 16
         visible: meter.accepting && meter.hasSample
         color: meter.theme.tint
-        border.color: meter.theme.stroke
+        border.color: meter.theme.highContrast === true ? meter.theme.ink : meter.theme.stroke
+        border.width: meter.theme.highContrast === true ? 2 : 1
         radius: height / 2
-        Accessible.ignored: true
-        Rectangle {
-            width: Math.max(0,parent.width-2) * meter.peak / 100
-            height: Math.max(0,parent.height-2)
-            x: 1
-            y: 1
-            color: meter.theme.berry
-            radius: Math.min(width/2,height/2)
+        Accessible.role: Accessible.ProgressBar
+        Accessible.name: qsTr("현재 마이크 신호 %1%, 이번 최대 %2%").arg(meter.peak).arg(meter.maximum)
+        Item {
+            id: signalWell
+            anchors.fill: parent
+            anchors.margins: track.border.width
+            readonly property var pose: MeterLogic.signalGeometry(width,meter.peak,meter.maximum,meter.LayoutMirroring.enabled)
+            Rectangle {
+                objectName: "microphoneSignalFill"
+                width: signalWell.pose.fillWidth
+                x: signalWell.pose.fillX
+                height: signalWell.height
+                color: meter.theme.berry
+                radius: Math.min(width/2,height/2)
+                Accessible.ignored: true
+            }
+            // An outlined static tick marks 95%, not a fabricated warning.
+            Rectangle {
+                objectName: "microphoneSignalThreshold"
+                x: signalWell.pose.thresholdX
+                width: signalWell.pose.markerWidth
+                height: Math.max(0,signalWell.height-4)
+                y: 2
+                radius: width/2
+                visible: signalWell.width >= 12
+                color: meter.theme.paper
+                border.color: meter.theme.ink
+                border.width: 1
+                Accessible.ignored: true
+            }
+            Rectangle {
+                objectName: "microphoneSignalMaximum"
+                x: signalWell.pose.markerX
+                width: signalWell.pose.markerWidth
+                height: signalWell.height
+                radius: width/2
+                visible: signalWell.pose.markerVisible
+                color: meter.theme.ink
+                border.color: meter.theme.paper
+                border.width: 1
+                Accessible.ignored: true
+            }
         }
     }
     ToolLabel {
         objectName: "microphoneSignalText"
         theme: meter.theme
         visible: meter.accepting && meter.hasSample
-        text: qsTr("신호 %1% · 최대 %2%").arg(meter.peak).arg(meter.maximum)
+        text: qsTr("신호 %1% · 최대 %2% · 95% 기준선").arg(meter.peak).arg(meter.maximum)
     }
     ToolLabel {
         objectName: "microphoneTestProgress"

@@ -229,6 +229,64 @@ Item {
             touch.release(0,pad,x-10,y).release(1,pad,x+10,y).commit();
             compare(state.page,"appearance");
         }
+
+        function test_local_pad_cancel_retires_contact_ownership() {
+            const pad=findChild(surface,"sheetPairPad");
+            const area=findChild(surface,"sheetContactTouchArea");
+            verify(area !== null);
+            theme.reducedMotion=true;
+            theme.motionOverrides={sheetPinchInAction:"close"};
+            tryCompare(pad,"ready",true);
+            const x=pad.width/2,y=pad.height/2;
+            // Exercise the canceled signal and the following empty update.
+            const start=[{pointId:0,x:x-30,y:y},{pointId:1,x:x+30,y:y}];
+            const moved=[{pointId:0,x:x-10,y:y},{pointId:1,x:x+10,y:y}];
+            pad.update(start);
+            pad.update(moved);
+            compare(pad.candidate,-1);
+            area.canceled([]);
+            compare(pad.session.stage,"idle");
+            pad.update([]);
+            compare(state.page,"controls");
+            let touch=touchEvent(pad);
+            touch.press(0,pad,x-30,y).press(1,pad,x+30,y).commit();
+            touch.move(0,pad,x-10,y).move(1,pad,x+10,y).commit();
+            tryCompare(pad,"candidate",-1);
+            touch.release(0,pad,x-10,y).release(1,pad,x+10,y).commit();
+            tryCompare(state,"page","");
+        }
+
+        function test_local_pad_disabled_terminal_update_cannot_commit_or_stick() {
+            const pad=findChild(surface,"sheetPairPad");
+            theme.reducedMotion=true;
+            theme.motionOverrides={sheetPinchInAction:"close"};
+            tryCompare(pad,"ready",true);
+            const x=pad.width/2,y=pad.height/2;
+            const start=[{pointId:0,x:x-30,y:y},{pointId:1,x:x+30,y:y}];
+            const moved=[{pointId:0,x:x-10,y:y},{pointId:1,x:x+10,y:y}];
+            pad.update(start);
+            pad.update(moved);
+            compare(pad.candidate,-1);
+            theme.motionOverrides={};
+            tryCompare(pad,"ready",false);
+            pad.update(moved);
+            compare(pad.session.stage,"blocked");
+            pad.update([]);
+            compare(pad.session.stage,"idle");
+            compare(state.page,"controls");
+            theme.motionOverrides={sheetPinchInAction:"close"};
+            tryCompare(pad,"ready",true);
+            pad.update(start);
+            pad.update(moved);
+            compare(pad.candidate,-1);
+            pad.abort();
+            pad.update(moved);
+            compare(pad.session.stage,"blocked");
+            pad.update([]);
+            compare(pad.session.stage,"idle");
+            compare(state.page,"controls");
+        }
+
         function test_local_pair_sensitivity_is_live_and_cancels_old_session() {
             const pad=findChild(surface,"sheetPairPad");
             theme.reducedMotion=true;
@@ -444,6 +502,42 @@ Item {
             verify(handle.gesture.active, "the gesture still works");
             compare(bar.width, 44, "motion strength 0 keeps the grip still");
             release(touch);
+            theme.motionStrength = 1;
+        }
+        function test_grip_area_direction_and_interruption() {
+            const handle = createTemporaryObject(standaloneHandle, root, {theme: theme, direction: 1, y: 200});
+            waitForRendering(handle);
+            const bar = findChild(handle, "sheetGrip");
+            const hint = findChild(handle, "sheetGestureHint");
+            verify(bar !== null && hint !== null);
+            const origin = point(handle);
+            theme.durationLimit = 1000;
+            let touch = begin(handle, 0, 60);
+            verify(handle.gesture.active);
+            verify(bar.width > 44);
+            fuzzyCompare(bar.width*bar.height - (1-Math.PI/4)*bar.height*bar.height,
+                         44*5 - (1-Math.PI/4)*25, 0.001);
+            verify(bar.y + bar.height <= hint.y, "downward grip and hint cannot overlap");
+            compare(point(handle), origin);
+            theme.reducedMotion = true;
+            compare(bar.width, 44);
+            fuzzyCompare(bar.height, 5, 0.001);
+            verify(bar.y + bar.height <= hint.y);
+            release(touch);
+            tryCompare(hint, "visible", false);
+            compare(bar.width, 44);
+            theme.reducedMotion = false;
+            handle.direction = -1;
+            touch = begin(handle, 0, -60);
+            verify(handle.gesture.active);
+            verify(hint.y + hint.height <= bar.y, "upward grip and hint cannot overlap");
+            wait(180);
+            release(touch);
+            theme.motionStrength = 0;
+            compare(bar.width, 44);
+            fuzzyCompare(bar.height, 5, 0.001);
+            wait(150);
+            compare(bar.width, 44, "old settle cannot resume after a recipe change");
             theme.motionStrength = 1;
         }
         function test_short_pull_follows_finger_and_returns() {

@@ -19,8 +19,9 @@ function randomIndex(n, rng) {
     if (!(n >= 1 && n <= WORDS && Math.floor(n) === n) || typeof rng !== "function") return -1;
     var bucket = Math.floor(WORDS / n);
     for (var attempt = 0; attempt < ATTEMPTS; attempt++) {
-        var value = rng();
-        if (!(value >= 0 && value < 1)) return -1;
+        var value;
+        try { value = rng(); } catch (error) { return -1; }
+        if (!Number.isFinite(value) || value < 0 || value >= 1) return -1;
         var index = Math.floor(Math.floor(value * WORDS) / bucket);
         if (index < n) return index;
     }
@@ -57,7 +58,7 @@ function sampleIndexes(size, count, rng) {
 }
 
 function parseInteger(text) {
-    var value = String(text === undefined || text === null ? "" : text).trim().replace(/^−/, "-");
+    var value = String(text === undefined || text === null ? "" : text).replace(/[\uFF10-\uFF19\uFF0B\uFF0D\uFF0C]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0)).trim().replace(/^−/, "-");
     if (!/^[+-]?(\d{1,3}(,\d{3})+|\d{1,12})$/.test(value)) return null;
     var number = Number(value.replace(/,/g, ""));
     return Number.isSafeInteger(number) ? number : null;
