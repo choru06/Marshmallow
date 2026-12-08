@@ -381,3 +381,17 @@ Winetricks의 고정 13개 verb를 지원한다: Visual C++ 2005/2008/2010/2012/
 초기화 구조가 있는 비공유 관리 환경 중 시스템 Wine만 지원한다. 명시적 Wine 번들, 외부 prefix, Proton/Bottles 환경은 미지원이다. 동일 prefix를 공유하는 모든 앱에 영향을 줄 수 있으므로 별도 환경을 권장한다. `winetricks.log`의 기록은 설치 증명이 아니고 DLL 실제 바이트 및 렌더러 검증은 기존 `graphics` 기능에서 별도 확인한다. 백업은 실패 후에도 보존하며 자동 재시도/롤백/삭제하지 않는다. 기존 `backup restore`로 새 이름에 복원하는 경로를 사용한다. 설치 결과의 반환 코드도 호환성 증명이 아니다.
 
 공식 verb 및 옵션 참조: https://github.com/Winetricks/winetricks/blob/master/files/verbs/all.txt , https://github.com/Winetricks/winetricks/blob/master/src/winetricks.1
+
+## Linux 네이티브 ELF 및 게스트 sysroot (후속 통합 후보)
+
+`native-elf` 엔진은 호스트 CPU/ELF class/byte order가 정확히 일치하는 일반 ELF를 직접 실행한다. ET_EXEC/ET_DYN, entry point 및 bounded program header(최대 256개), PT_INTERP 경로, 실행 권한, setuid/setgid 및 파일 capability를 확인한다. AppImage, 공유 객체의 일반적인 entry=0, 불완전한 헤더, 다른 CPU, 로더 불일치는 거절한다. native-elf는 확장자 auto 경로를 변경하지 않는다. routes 및 파일 관리자에서 구조가 맞는 ELF에만 후보를 표시한다. 64비트 호스트의 32비트 실행 지원 여부는 별도이며 자동 추정하지 않는다. 기존 엔진 경로는 유지한다.
+
+    python3 -B -m apps.compat plan native-elf /absolute/path/program
+    python3 -B -m apps.compat catalog add "Linux app" native-elf /absolute/path/program
+
+동적 게스트 실행에는 기존 QEMU user-mode 13개 엔진에 선택적인 `--sysroot`를 사용할 수 있다. 게스트 ELF의 PT_INTERP를 선택한 root 아래에서 찾고 CPU/class/byte order를 비교한다. root 자체 및 로더 identity를 실행 계획에 포함하고, 로더가 root 밖으로 해석되는 심볼릭 링크를 거절한다. root는 /가 아닌 현재 사용자 또는 root 소유이며 그룹/기타 쓰기가 불가능한 디렉터리여야 한다. -L 및 QEMU_LD_PREFIX를 동일한 경로로 지정한다. 등록 앱에서는 V3 레코드로 해당 root의 디렉터리 identity를 보존하고, 등록/계획/승인/진단 모두 같은 검증을 사용한다. 기존 V1/V2 및 sysroot 미지정 QEMU 동작은 유지한다.
+
+    python3 -B -m apps.compat plan qemu-aarch64 /absolute/path/program --sysroot /usr/aarch64-linux-gnu
+    python3 -B -m apps.compat catalog add "ARM app" qemu-aarch64 /absolute/path/program --sysroot /usr/aarch64-linux-gnu
+
+파일 관리자와 앱 센터에서 경로를 직접 지정할 수 있다. 설치/다운로드/변경은 하지 않는다. 검증은 ELF 구조·로더와 파일 identity 수준이며 전이 라이브러리/ABI 세부 변형/호스트 CPU 확장 명령어/그래픽/실제 앱 호환성을 입증하지 않는다. sysroot는 chroot, 컨테이너 또는 보안 샌드박스가 아니며 QEMU는 일부 경로를 호스트로 전달할 수 있다. 반드시 신뢰하는 파일과 게스트 라이브러리를 선택한다. 문서: https://www.qemu.org/docs/master/user/main.html , https://man7.org/linux/man-pages/man5/elf.5.html .

@@ -238,20 +238,23 @@ MallowWindow {
         confirmationVisible: nameField.text.trim().length > 0 && targetField.text.length > 0
             && engineBox.currentIndex >= 0 && (!needsPrefix || prefixField.text.length > 0)
             && !nameField.inputMethodComposing && !targetField.inputMethodComposing
-            && !prefixField.inputMethodComposing && !root.host.busy
+            && !prefixField.inputMethodComposing && !sysrootField.inputMethodComposing && !root.host.busy
         readonly property var engine: engineBox.currentIndex >= 0
             ? root.host.engines[engineBox.currentIndex] : null
         readonly property bool needsPrefix: !!engine && engine.prefix
+        readonly property bool supportsSysroot: !!engine && engine.supports_sysroot
         onOpened: {
             nameField.text = ""
             targetField.text = ""
             prefixField.text = ""
+            sysrootField.text = ""
             engineBox.currentIndex = -1
         }
         onAccepted: {
             if (engine)
                 root.host.registerApp(nameField.text, engine.id, targetField.text,
-                                      needsPrefix ? prefixField.text : "")
+                                      needsPrefix ? prefixField.text : "",
+                                      supportsSysroot ? sysrootField.text : "")
         }
         contentItem: ScrollView {
             id: addScroll
@@ -303,6 +306,16 @@ MallowWindow {
                     Layout.fillWidth: true
                     visible: addDialog.needsPrefix
                     placeholderText: qsTr("기존 Wine 환경 절대 경로")
+                    Accessible.name: placeholderText
+                    maximumLength: 4096
+                }
+                MallowField {
+                    id: sysrootField
+                    objectName: "compatGuestSysroot"
+                    theme: root.theme
+                    Layout.fillWidth: true
+                    visible: addDialog.supportsSysroot
+                    placeholderText: qsTr("QEMU 게스트 sysroot 절대 경로 (선택)")
                     Accessible.name: placeholderText
                     maximumLength: 4096
                 }

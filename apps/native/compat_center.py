@@ -9,7 +9,7 @@ import sys
 
 from apps.compat.catalog import Catalog, ENGINES
 from apps.compat.experience import recorded_execute
-from apps.compat.core import CompatError, FILE_ENGINES, SCOPED_ENGINES, execute, validate_plan_identity
+from apps.compat.core import CompatError, FILE_ENGINES, SCOPED_ENGINES, QEMU_ELF, execute, validate_plan_identity
 
 MAX_PAYLOAD = 65536
 
@@ -17,10 +17,11 @@ MAX_PAYLOAD = 65536
 def engine_options():
     return [{"id": engine, "target": "file" if engine in FILE_ENGINES else
              "scope" if engine in SCOPED_ENGINES else "id",
-             "prefix": engine == "wine"} for engine in sorted(ENGINES)]
+             "prefix": engine == "wine", "supports_sysroot": engine in QEMU_ELF}
+            for engine in sorted(ENGINES)]
 
 
-def add_app(store, name, engine, target, prefix):
+def add_app(store, name, engine, target, prefix, sysroot=None):
     if engine not in ENGINES:
         raise CompatError("등록 가능한 실행 엔진을 선택해 주세요.")
     if engine in FILE_ENGINES and not os.path.isabs(target):
@@ -29,7 +30,8 @@ def add_app(store, name, engine, target, prefix):
         raise CompatError("Wine 환경의 절대 경로를 입력해 주세요.")
     if engine == "wine" and not prefix:
         raise CompatError("기존 Wine 환경 경로를 지정해 주세요.")
-    return store.add(name, engine, target, prefix or None)
+    return store.add(name, engine, target, prefix or None,
+                     **({"sysroot": sysroot} if sysroot else {}))
 
 
 def prepare_app(store, app_id):

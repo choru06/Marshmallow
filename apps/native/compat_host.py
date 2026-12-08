@@ -505,13 +505,14 @@ class CompatHost(AppHost):
         return self._submit("discovered", self._register_discovered,
                             self._discovery["source"], engine, target)
 
-    def _register(self, name, engine, target, prefix):
-        add_app(self._store, name, engine, target, prefix)
+    def _register(self, name, engine, target, prefix, sysroot=""):
+        add_app(self._store, name, engine, target, prefix, sysroot)
         return self._store.list()
 
     @Slot(str, str, str, str, result=bool)
-    def registerApp(self, name, engine, target, prefix):
-        return self._submit("register", self._register, name, engine, target, prefix)
+    @Slot(str, str, str, str, str, result=bool)
+    def registerApp(self, name, engine, target, prefix, sysroot=""):
+        return self._submit("register", self._register, name, engine, target, prefix, sysroot)
 
     def _unregister(self, app_id):
         self._store.remove(app_id)

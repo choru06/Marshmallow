@@ -55,3 +55,28 @@ jobs:
         run: |
           python3 -B -m unittest apps.compat.tests.test_qcow.QcowTests.test_real_qemu_img_create_and_convert -v
           python3 -B -m unittest apps.compat.tests.test_vm_backup.VMBackupTests.test_real_image_full_backup_roundtrip -v
+
+  real-elf-runtime:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Prepare native and ARM64 fixtures
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-user gcc-aarch64-linux-gnu libc6-dev-arm64-cross
+          temp=$(mktemp -d)
+          echo "ELF_FIXTURE_DIR=$temp" >> "$GITHUB_ENV"
+          printf '#include <stdio.h>\nint main(void) { puts("mallow-elf-ok"); return 0; }\n' > "$temp/app.c"
+          gcc "$temp/app.c" -o "$temp/native-app"
+          aarch64-linux-gnu-gcc "$temp/app.c" -o "$temp/arm-app"
+      - name: Execute real fixtures through reviewed launch paths
+        run: |
+          set -o pipefail
+          python3 -B -m apps.compat run native-elf "$ELF_FIXTURE_DIR/native-app" | grep -Fx mallow-elf-ok
+          python3 -B -m apps.compat run qemu-aarch64 "$ELF_FIXTURE_DIR/arm-app" --sysroot /usr/aarch64-linux-gnu | grep -Fx mallow-elf-ok
+          XDG_DATA_HOME="$ELF_FIXTURE_DIR/data" python3 -B -m apps.compat catalog add ARM qemu-aarch64 "$ELF_FIXTURE_DIR/arm-app" --sysroot /usr/aarch64-linux-gnu > "$ELF_FIXTURE_DIR/registration.json"
+          app_id=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["id"])' "$ELF_FIXTURE_DIR/registration.json")
+          XDG_DATA_HOME="$ELF_FIXTURE_DIR/data" python3 -B -m apps.compat catalog run "$app_id" | grep -Fx mallow-elf-ok

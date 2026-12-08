@@ -629,7 +629,8 @@ class FilesHost(AppHost):
             row['path'] == self._compat_target and row.get('canCompat') is True for row in self._rows))
 
     @Slot(str, str, result=bool)
-    def planCompat(self, engine, prefix):
+    @Slot(str, str, str, result=bool)
+    def planCompat(self, engine, prefix, sysroot=""):
         if (self._closed or self.busy or self.compatRunning or not self._compat_visible()
                 or self._compat_expected is None or self._compat_plan is not None):
             return False
@@ -641,7 +642,8 @@ class FilesHost(AppHost):
         self._compat = dict(self._compat, planning=True, planError='')
         self._action = 'compat-plan'
         self._future = self._pool.submit(prepare_compat, self._compat_target,
-                                         self._compat_expected, engine, prefix or None)
+                                         self._compat_expected, engine, prefix or None,
+                                         **({"sysroot": sysroot} if sysroot else {}))
         self.compatChanged.emit()
         self.busyChanged.emit()
         self._poll.start()

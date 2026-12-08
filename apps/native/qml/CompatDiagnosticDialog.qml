@@ -94,6 +94,15 @@ MallowConfirmDialog {
                 textFormat: Text.PlainText
                 wrapMode: Text.Wrap
             }
+            MallowLabel {
+                theme: dialog.theme
+                Layout.fillWidth: true
+                visible: !!dialog.report.sysroot
+                text: dialog.report.sysroot ? qsTr("게스트 sysroot: %1\n%2").arg(dialog.report.sysroot.path)
+                    .arg(dialog.report.sysroot.status === "loader-reviewed" ? qsTr("로더 메타데이터 확인") : qsTr("로더 확인 불가")) : ""
+                textFormat: Text.PlainText
+                wrapMode: Text.WrapAnywhere
+            }
             CompatDependencySummary {
                 theme: dialog.theme
                 Layout.fillWidth: true

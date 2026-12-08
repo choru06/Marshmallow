@@ -14,7 +14,7 @@ from apps.compat.core import (CompatError, FILE_RUNTIME_ARGS, SUFFIXES, execute,
 from apps.compat.setup import route_preparation, setup_report
 from .files_preview import file_identity
 
-COMPAT_SUFFIXES = frozenset(SUFFIXES) | frozenset(
+COMPAT_SUFFIXES = frozenset(SUFFIXES) | {".elf", ".bin"} | frozenset(
     suffix for suffixes, _ in FILE_RUNTIME_ARGS.values() for suffix in suffixes
 )
 
@@ -54,7 +54,7 @@ def inspect_compat(path, expected, lookup=shutil.which):
 MAX_APPROVAL_BYTES = 65536
 
 
-def prepare_compat(path, expected, engine, prefix=None, lookup=shutil.which):
+def prepare_compat(path, expected, engine, prefix=None, lookup=shutil.which, *, sysroot=None):
     """Build a plan for an explicit candidate without executing it."""
     info = inspect_compat(path, expected, lookup)
     candidate = next((item for item in info["candidates"]
@@ -62,7 +62,8 @@ def prepare_compat(path, expected, engine, prefix=None, lookup=shutil.which):
     if candidate is None or (candidate["status"] not in ("command-found", "file-required")
                              and not (engine == "wine" and prefix)):
         raise CompatError("선택한 호환 엔진을 사용할 수 없습니다.")
-    plan = make_plan(engine, path, prefix, lookup=lookup)
+    plan = make_plan(engine, path, prefix, lookup=lookup,
+                     **({"sysroot": sysroot} if sysroot is not None else {}))
     if plan.operation != candidate["operation"]:
         raise CompatError("실행 작업이 변경되었습니다.")
     validate_plan_identity(plan)
@@ -105,7 +106,8 @@ def run_approved(payload, lookup=shutil.which):
             raise ValueError("invalid snapshot")
         environment = dict(approved["environment"])
         plan = prepare_compat(request["path"], tuple(expected), approved["engine"],
-                              environment.get("WINEPREFIX"), lookup)
+                              environment.get("WINEPREFIX"), lookup,
+                              **({"sysroot": environment["QEMU_LD_PREFIX"]} if "QEMU_LD_PREFIX" in environment else {}))
         if json.loads(approval_payload(request["path"], expected, plan)) != request:
             raise CompatError("승인한 실행 계획이 변경되었습니다. 다시 확인해 주세요.")
     except (OSError, TypeError, KeyError, ValueError, RecursionError) as exc:

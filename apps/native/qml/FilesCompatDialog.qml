@@ -14,6 +14,7 @@ MallowConfirmDialog {
     readonly property var installPlan: info.install_plan || ({})
     readonly property var plan: info.plan || null
     readonly property bool hasWine: candidates.some(item => item.requires_prefix)
+    readonly property bool hasQemu: candidates.some(item => item.supports_sysroot === true)
     objectName: "filesCompatDialog"
     width: Math.min(620, parent.width - 32)
     height: Math.min(560, parent.height - 32)
@@ -22,7 +23,10 @@ MallowConfirmDialog {
     confirmationVisible: !!plan && !host.busy && !host.compatRunning
     confirmationText: plan && plan.operation === "install" ? qsTr("설치 요청") : qsTr("실행 요청")
     onAccepted: host.confirmCompat()
-    onOpened: prefixField.text = ""
+    onOpened: {
+        prefixField.text = ""
+        sysrootField.text = ""
+    }
 
     contentItem: ScrollView {
         id: scroll
@@ -122,6 +126,17 @@ MallowConfirmDialog {
                 placeholderText: qsTr("Wine prefix 경로")
                 Accessible.name: qsTr("Wine 환경 경로")
             }
+            MallowField {
+                id: sysrootField
+                objectName: "filesCompatGuestSysroot"
+                theme: dialog.theme
+                Layout.fillWidth: true
+                visible: dialog.hasQemu && !dialog.plan
+                enabled: !dialog.host.busy
+                placeholderText: qsTr("QEMU 게스트 sysroot 절대 경로 (선택)")
+                Accessible.name: placeholderText
+                maximumLength: 4096
+            }
             Repeater {
                 model: dialog.plan ? [] : dialog.candidates
                 delegate: MallowCard {
@@ -159,10 +174,12 @@ MallowConfirmDialog {
                             enabled: !dialog.host.busy && !dialog.host.compatRunning
                                 && (candidateCard.modelData.status !== "command-missing" || candidateCard.modelData.engine === "wine")
                                 && (!candidateCard.modelData.requires_prefix || prefixField.text.trim().length > 0)
+                                && (!candidateCard.modelData.supports_sysroot || !sysrootField.inputMethodComposing)
                             text: qsTr("계획 확인")
                             Accessible.name: qsTr("%1 계획 확인").arg(candidateCard.modelData.engine)
                             onClicked: dialog.host.planCompat(candidateCard.modelData.engine,
-                                candidateCard.modelData.requires_prefix ? prefixField.text : "")
+                                candidateCard.modelData.requires_prefix ? prefixField.text : "",
+                                candidateCard.modelData.supports_sysroot ? sysrootField.text : "")
                         }
                     }
                 }
