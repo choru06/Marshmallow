@@ -256,4 +256,38 @@ for (const dark of [false, true]) {
         }
     }
 }
+// Compare every possible sRGB channel against the original WCAG formula.
+function referenceLuminance(colour) {
+    const rgb = [1, 3, 5].map(offset => parseInt(colour.slice(offset, offset + 2), 16));
+    const linear = rgb.map(channel => {
+        const c = channel / 255;
+        return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+    });
+    return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2];
+}
+for (let channel = 0; channel < 256; ++channel) {
+    for (const value of [channel * 65536, channel * 256, channel, channel * 65793]) {
+        const colour = "#" + value.toString(16).padStart(6, "0");
+        equal(catalog.luminance(colour), referenceLuminance(colour));
+    }
+}
+for (const colour of ["#934358", "#FFFFFF", "#000000", "#00FFBB", "#777777"]) {
+    for (const dark of [true, false]) {
+        for (const minimum of [4.5, 7]) {
+            const backgrounds = dark ? ["#151515", "#242424", "#303030"] : ["#FFFFFF", "#EFEFEF", "#DADADA"];
+            const target = dark ? "#FFFFFF" : "#000000";
+            let expected = target;
+            for (let step = 0; step <= 100; ++step) {
+                const candidate = catalog.mix(colour, target, step / 100);
+                const light = referenceLuminance(candidate);
+                if (backgrounds.every(bg => {
+                    const ground = referenceLuminance(bg);
+                    return (Math.max(light, ground) + 0.05) / (Math.min(light, ground) + 0.05) >= minimum;
+                })) { expected = candidate; break; }
+            }
+            equal(catalog.readable(colour, backgrounds, dark, minimum), expected);
+        }
+    }
+}
+
 console.log(`PASS theme catalog: ${catalog.recipes.length} recipes; ${assertions} composition, round-trip, privacy and colour assertions`);

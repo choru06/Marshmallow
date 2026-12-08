@@ -233,12 +233,21 @@ function mix(from, to, amount) {
     var t = Math.max(0, Math.min(1, amount));
     return hex(a.map(function (channel, index) { return channel + (b[index] - channel) * t; }));
 }
-function luminance(colour) {
-    var channels = rgb(colour).map(function (channel) {
+// sRGB uses only 256 possible channel values. Cache exact conversions,
+// not arbitrary colours or mutable palette data.
+var linearChannels = [];
+function linearChannel(channel) {
+    var value = linearChannels[channel];
+    if (value === undefined) {
         var c = channel / 255;
-        return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
-    });
-    return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2];
+        value = c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+        linearChannels[channel] = value;
+    }
+    return value;
+}
+function luminance(colour) {
+    var channels = rgb(colour);
+    return 0.2126 * linearChannel(channels[0]) + 0.7152 * linearChannel(channels[1]) + 0.0722 * linearChannel(channels[2]);
 }
 function contrast(a, b) {
     var first = luminance(a), second = luminance(b);
@@ -246,9 +255,14 @@ function contrast(a, b) {
 }
 function readable(colour, backgrounds, dark, minimum) {
     var target = dark ? "#FFFFFF" : "#000000";
+    var grounds = backgrounds.map(luminance);
+    var threshold = minimum || 4.5;
     for (var step = 0; step <= 100; ++step) {
         var candidate = mix(colour, target, step / 100);
-        if (backgrounds.every(function (background) { return contrast(candidate, background) >= (minimum || 4.5); })) return candidate;
+        var light = luminance(candidate);
+        if (grounds.every(function (background) {
+            return (Math.max(light, background) + 0.05) / (Math.min(light, background) + 0.05) >= threshold;
+        })) return candidate;
     }
     return target;
 }
