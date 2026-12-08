@@ -336,6 +336,7 @@ impl State {
         );
         if touch.has_grab(serial) {
             if let Some(surface) = activation_focus {
+                self.remember_touch_origin(&surface);
                 self.record_activation_input(InputKind::Touch, serial, &surface);
             }
         }

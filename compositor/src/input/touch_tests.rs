@@ -124,11 +124,14 @@ fn layer_unmap_cancels_completed_touch_frame_and_drains_every_contact() {
 fn layer_surface_destruction_cancels_completed_touch_frame() {
     let mut server = TestServer::new();
     let mut client = server.connect();
+    let mut other = server.connect();
     let target = layer(&mut server, &mut client, Layer::Overlay);
     completed_contacts(&mut server, &mut client, &target.surface);
     target.surface.destroy();
     server.roundtrip(&mut client);
-    assert_last_samples_then_cancel(&client);
+    server.roundtrip(&mut other);
+    assert!(matches!(client.data.touch_events.as_slice(), [wl_touch::Event::Cancel]));
+    assert!(other.data.touch_events.is_empty());
     assert!(!server.state.seat.get_touch().unwrap().is_grabbed());
 }
 
@@ -173,9 +176,11 @@ fn pending_up_is_framed_before_cancel_and_never_leaks_afterwards() {
 }
 
 #[test]
-fn device_cancel_clears_slots_after_smithay_discards_a_dead_window_grab() {
+fn window_destruction_cancels_touch_and_drains_until_device_cancel() {
     let mut server = TestServer::new();
     let mut client = server.connect();
+    let mut other = server.connect();
+    let fallback = layer(&mut server, &mut other, Layer::Bottom);
     let window = server.window(&mut client, 800, 600);
     assert_eq!(server.state.space.element_location(&window.window), Some((0, 0).into()));
     completed_contacts(&mut server, &mut client, &window.surface);
@@ -183,13 +188,22 @@ fn device_cancel_clears_slots_after_smithay_discards_a_dead_window_grab() {
     window.xdg.destroy();
     window.surface.destroy();
     server.roundtrip(&mut client);
-    // Smithay drops the dead surface's grab on the next event, but its internal
-    // slot focus survives. Device cancellation must clean that state as well.
-    frame(&mut server);
+    assert!(matches!(client.data.touch_events.as_slice(), [wl_touch::Event::Cancel]));
     assert!(!server.state.seat.get_touch().unwrap().is_grabbed());
+
+    send(&mut server, InputEvent::TouchDown { event: sample(2, 300.0, 45.0, 29) });
+    frame(&mut server);
+    server.roundtrip(&mut other);
+    assert!(other.data.touch_events.is_empty());
     send(&mut server, InputEvent::TouchCancel { event: sample(0, 0.0, 0.0, 30) });
     server.roundtrip(&mut client);
-    assert_last_samples_then_cancel(&client);
+    assert!(matches!(client.data.touch_events.as_slice(), [wl_touch::Event::Cancel]));
+
+    send(&mut server, InputEvent::TouchDown { event: sample(0, 100.0, 10.0, 40) });
+    frame(&mut server);
+    server.roundtrip(&mut other);
+    assert!(other.data.touch_events.iter().any(|event| matches!(event,
+        wl_touch::Event::Down { surface, id: 0, .. } if surface == &fallback.surface)));
 }
 
 #[test]

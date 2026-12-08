@@ -176,3 +176,33 @@ fn configure_from_previous_mapping_cannot_authorize_remapping() {
     surface.commit();
     assert!(queue.roundtrip(&mut client).is_err(), "a stale layer configure must not map the layer");
 }
+
+#[test]
+fn releasing_a_buffer_after_layer_role_destruction_keeps_the_connection() {
+    let compositor = Compositor::start(&[]);
+    let (_connection, mut queue, mut client) = compositor.connect();
+    for _ in 0..3 {
+        let (surface, layer) = create_bar(&mut queue, &mut client, BAR_HEIGHT, 0xff_20_40_60);
+        layer.destroy();
+        // Qt can destroy the role before releasing the wl_surface buffer.
+        surface.attach(None, 0, 0);
+        surface.commit();
+        queue.roundtrip(&mut client).expect("release after layer role destruction");
+        surface.destroy();
+    }
+    queue.roundtrip(&mut client).expect("connection is still usable");
+}
+
+#[test]
+fn a_live_layer_still_rejects_zero_width_without_horizontal_anchors() {
+    let compositor = Compositor::start(&[]);
+    let (connection, mut queue, mut client) = compositor.connect();
+    let (surface, layer) = create_bar(&mut queue, &mut client, BAR_HEIGHT, 0xff_20_40_60);
+    layer.set_anchor(zwlr_layer_surface_v1::Anchor::Top);
+    surface.commit();
+    assert!(queue.roundtrip(&mut client).is_err(), "zero width requires both horizontal anchors");
+    let error = connection.protocol_error().expect("layer protocol error");
+    assert_eq!(error.object_interface, "zwlr_layer_surface_v1");
+    assert_eq!(error.object_id, layer.id().protocol_id());
+    assert_eq!(error.code, zwlr_layer_surface_v1::Error::InvalidSize as u32);
+}

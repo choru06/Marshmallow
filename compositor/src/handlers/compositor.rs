@@ -100,6 +100,7 @@ impl CompositorHandler for State {
     }
 
     fn destroyed(&mut self, surface: &WlSurface) {
+        self.cancel_touch_on_surface_destruction(surface);
         // Smithay detaches subsurfaces after this callback. Layer cleanup must
         // still be able to recognize descendants when it cancels their grabs.
         self.remove_layer_surface(surface);

@@ -3,8 +3,13 @@
 
 use smithay::{
     backend::input::TouchSlot,
-    input::touch::{MotionEvent, TouchDownGrab, UpEvent},
+    input::touch::{MotionEvent, TouchDownGrab, TouchHandle, UpEvent},
     utils::{Logical, Point, SERIAL_COUNTER},
+};
+use wayland_server::{
+    backend::ClientId,
+    protocol::{wl_surface::WlSurface, wl_touch::WlTouch},
+    Resource,
 };
 
 use crate::state::State;
@@ -12,6 +17,7 @@ use crate::state::State;
 #[derive(Default)]
 pub(crate) struct TouchInputState {
     contacts: Vec<MotionEvent>,
+    origin: Option<(WlSurface, ClientId)>,
     /// A cancelled gesture ends only once every physical contact has lifted.
     /// New contacts during that interval belong to the same discarded gesture.
     draining: bool,
@@ -42,12 +48,23 @@ impl TouchInputState {
         let forward = !self.draining;
         if self.contacts.is_empty() {
             self.draining = false;
+            self.origin = None;
         }
         forward
     }
 }
 
 impl State {
+    pub(crate) fn remember_touch_origin(&mut self, surface: &WlSurface) {
+        self.touch_input.origin = surface.client().map(|client| (surface.clone(), client.id()));
+    }
+
+    pub(crate) fn cancel_touch_on_surface_destruction(&mut self, surface: &WlSurface) {
+        if self.touch_input.origin.as_ref().is_some_and(|(origin, _)| origin == surface) {
+            self.cancel_touch_stream();
+        }
+    }
+
     pub(crate) fn on_touch_motion(&mut self, slot: TouchSlot, location: Point<f64, Logical>, time: u32) {
         let sample = MotionEvent { slot, location, time };
         if !self.touch_input.motion(&sample) {
@@ -93,6 +110,7 @@ impl State {
         // missing explicit grab is equally safe and can retain slot focus after
         // Smithay discarded a dead surface's implicit grab on an earlier event.
         let standard_grab = touch.with_grab(|_, grab| grab.is::<TouchDownGrab<State>>()).unwrap_or(true);
+        let origin = self.touch_input.origin.take();
         if standard_grab {
             // Smithay 0.7 TouchInternal::cancel skips slots whose latest event
             // was already framed. Finish pending Up frames, then mark each live
@@ -107,6 +125,29 @@ impl State {
         }
         touch.cancel(self);
         touch.unset_grab(self);
+        if let Some((surface, client)) = origin {
+            if standard_grab && !surface.is_alive() {
+                self.cancel_touch_for_destroyed_origin(&touch, client);
+            }
+        }
         self.touch_input.draining = !self.touch_input.contacts.is_empty();
+    }
+
+    fn cancel_touch_for_destroyed_origin(&self, touch: &TouchHandle<Self>, client: ClientId) {
+        // libwayland cannot resolve the owner from a destroyed wl_surface.
+        // Cancel on the original client's surviving touch resources for this seat.
+        let mut resources = Vec::new();
+        let _ = self.display_handle.backend_handle().with_all_objects_for(client, |id| {
+            if id.interface().name == WlTouch::interface().name {
+                resources.push(id);
+            }
+        });
+        for id in resources {
+            if let Ok(resource) = WlTouch::from_id(&self.display_handle, id) {
+                if TouchHandle::from_resource(&resource).as_ref() == Some(touch) {
+                    resource.cancel();
+                }
+            }
+        }
     }
 }

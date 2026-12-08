@@ -49,6 +49,13 @@ API와 상태 수명은 Smithay **v0.7.0**의 고정 커밋
   touch grab 취소와 클라이언트별 cancel 전달. 마지막 실제 입력 샘플 보관 및 취소 후
   남은 물리적 접점 폐기 정책은 이 프로젝트에서 작성했습니다.
 
+Smithay [#2174](https://github.com/Smithay/smithay/pull/2174)의 수정 커밋
+`ed563d93679ffde1c9707d07041de370c6297d0c`는 이미 파괴된 역할의 pre-commit 검증을
+건너뜁니다. Smithay 0.7을 사용하는 동안은 `use_system_lib`를 켜서 libwayland가 파괴된
+역할에 대한 오류를 버리도록 합니다. 파괴된 터치 표면의 클라이언트는 libwayland 객체에서
+다시 조회할 수 없으므로, 최초 press 때 기록한 클라이언트와 좌석의 살아 있는 `wl_touch`에
+취소를 전달합니다. 두 변경에 upstream 코드 복사는 없습니다.
+
 프로토콜 동작의 근거는 upstream
 [xdg-shell XML](https://gitlab.freedesktop.org/wayland/wayland-protocols/-/blob/main/stable/xdg-shell/xdg-shell.xml),
 [xdg-activation XML](https://gitlab.freedesktop.org/wayland/wayland-protocols/-/blob/main/staging/xdg-activation/xdg-activation-v1.xml),
