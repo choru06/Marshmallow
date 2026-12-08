@@ -244,6 +244,31 @@ Item {
             compare(state.override, null);
         }
 
+        function test_disabling_schedule_retires_temporary_override() {
+            const state = make({compositor: "niri"});
+            answerProbe(state, [false, false, true, false]);
+            const minute = new Date().getHours() * 60 + new Date().getMinutes();
+            const options = {nightLightSchedule: "custom", nightLightStartMinute: (minute + 1380) % 1440,
+                nightLightEndMinute: (minute + 60) % 1440};
+            enable(options);
+            verify(state.on);
+            state.toggle();
+            verify(state.override !== null);
+            verify(!state.on);
+            config.applyOptions(config.normalized(Object.assign({}, options, {nightLightEnabled: false})));
+            compare(state.override, null, "disabling retires the temporary choice");
+            verify(!state.on);
+            enable(options);
+            verify(state.on, "reenabling follows the saved schedule, not an old tap");
+            compare(state.plan.reason, "schedule");
+            // Editing temperature while enabled does not retire a current tap.
+            state.toggle();
+            const activeOverride = state.override;
+            enable(Object.assign({}, options, {nightLightTemperature: 3200}));
+            compare(state.override, activeOverride);
+            verify(!state.on);
+        }
+
         function test_settings_page_writes_choices_and_explains() {
             const state = make({compositor: "niri"});
             answerProbe(state, [false, false, true, false]);

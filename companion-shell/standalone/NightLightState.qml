@@ -36,7 +36,12 @@ Scope {
         nightLightTemperature: theme.nightLightTemperature, nightLightStartMinute: theme.nightLightStartMinute,
         nightLightEndMinute: theme.nightLightEndMinute, weatherLocationName: theme.weatherLocationName,
         weatherLatitude: theme.weatherLatitude, weatherLongitude: theme.weatherLongitude} : {})
-    onSettingsChanged: now = Date.now()
+    onSettingsChanged: {
+        // A temporary tile override belongs to one enabled schedule. Turning
+        // the feature off in Settings retires it even if its edge is future.
+        if (!settings.enabled) override = null;
+        now = Date.now();
+    }
     // A tap in the control centre, kept only until the schedule's next edge.
     // Runtime only: a restarted shell follows the saved settings and schedule.
     property var override: null

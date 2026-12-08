@@ -131,6 +131,9 @@ def prepare_or_open(bus, *, prepare_only=False, in_transition=False):
                     raise
             else:
                 if isinstance(names, (list, tuple)) and action in names:
+                    if (owner(bus, PLASMA) != shell_owner or owner(bus, NOTIFICATIONS) != shell_owner
+                            or owner(bus, ACCEL) != accel_owner):
+                        raise ServiceUnavailable("Plasma 알림 서비스가 변경되어 다시 시도해야 합니다.")
                     if not prepare_only:
                         control.get_dbus_method("invokeShortcut", COMPONENT)(action, signature="s", timeout=2)
                     return widget_id

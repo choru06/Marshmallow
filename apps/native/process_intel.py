@@ -174,21 +174,26 @@ def _sample_engines(pmu,driver,engines):
     if not re.fullmatch(r'[0-9]{1,9}',typ) or not re.fullmatch(r'[0-9]{1,6}(?:-[0-9]{1,6})?(?:,[0-9]{1,6}(?:-[0-9]{1,6})?)*',mask):
         return []
     cpu=int(re.split('[-,]',mask)[0]); specs=pmu_specs(pmu,driver,engines)
+    samples = {name: None for name, _, _ in specs}
     with ExitStack() as stack:
         opened=[]
         for name,active,total in specs:
             paired=total is not None
             try:
-                leader=_open_event(int(typ),active,cpu,paired=paired)
-                stack.callback(os.close,leader)
-                if paired:
-                    follower=_open_event(int(typ),total,cpu,group=leader,paired=True)
-                    stack.callback(os.close,follower)
+                # A paired event is usable only when both descriptors open.
+                # Roll back an incomplete group before trying another engine.
+                with ExitStack() as group:
+                    leader=_open_event(int(typ),active,cpu,paired=paired)
+                    group.callback(os.close,leader)
+                    if paired:
+                        follower=_open_event(int(typ),total,cpu,group=leader,paired=True)
+                        group.callback(os.close,follower)
+                    stack.enter_context(group.pop_all())
                 opened.append((name,leader,paired))
             except OSError:
                 continue
         if not opened:
-            return []
+            return [{'name':name,'percent':None} for name in samples]
         def read(fd,paired):
             try:
                 return _counter(fd,paired)
@@ -196,10 +201,11 @@ def _sample_engines(pmu,driver,engines):
                 return None
         before=[read(fd,paired) for _,fd,paired in opened]
         start=time.monotonic(); time.sleep(0.35)
-        if not 0.1<=time.monotonic()-start<=5:
-            return []
-        return [{'name':name,'percent':engine_percent(a,read(fd,paired),paired)}
-                for a,(name,fd,paired) in zip(before,opened)]
+        if 0.1<=time.monotonic()-start<=5:
+            for a,(name,fd,paired) in zip(before,opened):
+                samples[name] = engine_percent(a,read(fd,paired),paired)
+        # A known engine without a valid observation is unknown, not absent.
+        return [{'name':name,'percent':value} for name,value in samples.items()]
 
 
 def query_intel(root,card,driver,*,dev_root=Path('/dev/dri'),pmu_root=Path('/sys/bus/event_source/devices')):

@@ -106,11 +106,13 @@ def verify_video(probe, fd):
 
 
 def encode_video(executable, probe, node, remote_fd, output_fd, stopped, alive, *, progress=lambda phase, **value: None):
+    # The lease includes suspend time and is independent of wall-clock edits.
+    # Obtain it before launching: clock failure cannot orphan an encoder.
+    end = time.clock_gettime(time.CLOCK_BOOTTIME) + MAX_SECONDS
     process = subprocess.Popen(pipeline(executable, node, remote_fd, output_fd),
                                pass_fds=(remote_fd, output_fd), start_new_session=True,
                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                stderr=subprocess.DEVNULL)
-    end = time.monotonic() + MAX_SECONDS
     reported = False
     try:
         while True:
@@ -122,7 +124,7 @@ def encode_video(executable, probe, node, remote_fd, output_fd, stopped, alive, 
                 reported = True
             if stopped():
                 reason = 'manual'
-            elif time.monotonic() >= end:
+            elif time.clock_gettime(time.CLOCK_BOOTTIME) >= end:
                 reason = 'time-limit'
             elif size >= STOP_AT_BYTES:
                 reason = 'size-limit'

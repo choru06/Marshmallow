@@ -3,7 +3,7 @@ from pathlib import Path
 import string
 
 from .notes_files import publish_new_file, read_regular_file
-from .notes_store import MAX_BODY, MAX_TITLE, NotesError
+from .notes_store import MAX_BODY, MAX_TITLE, MAX_REVISION, NotesError
 
 DOCUMENT_SUFFIXES = (".txt", ".md", ".markdown")
 MAX_DOCUMENT_BYTES = 4 * MAX_BODY + 3  # UTF-8 plus optional BOM
@@ -20,7 +20,10 @@ def _document_path(path):
 def export_document(store, path, note_id, revision):
     """Export the selected revision, refusing a stale view or an existing file."""
     path = _document_path(path)
-    store._revision(revision)
+    # Read-only export does not increment the revision. The final valid
+    # revision must remain recoverable even though further edits are refused.
+    if type(revision) is not int or not 1 <= revision <= MAX_REVISION:
+        raise NotesError("invalid-revision")
     note = store.get(note_id)
     if note["revision"] != revision:
         raise NotesError("stale-revision")

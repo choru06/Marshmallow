@@ -266,7 +266,8 @@ class OutputTests(unittest.TestCase):
             for external in (dict(changed,scale=2.0), dict(changed,rotation="180"),
                              dict(changed,scale=1.51), dict(changed,rotation="normal")):
                 with self.subTest(backend=backend,external=external), \
-                     patch.object(out,"single_output",side_effect=[changed,external]), \
+                     patch.object(out,"single_output",side_effect=(
+                         [original,changed,external] if backend in ("wayfire","labwc") else [changed,external])), \
                      patch.object(out,"apply_commands") as apply,patch.object(out,"run"):
                     with self.assertRaisesRegex(ValueError,"automatic rollback skipped"):
                         out.transact(backend,original,1.5,"90","lua",lambda:False)
@@ -325,6 +326,40 @@ class OutputTests(unittest.TestCase):
                 out.transact("labwc",original,2,"90","",lambda:True)
             self.assertEqual(run.call_args.args[0][:2],["wlr-randr","--dryrun"])
             apply.assert_not_called()
+
+
+    def test_wlr_dry_run_rechecks_observed_state_before_any_write(self):
+        original=out.row("DP-1",1.0,"normal")
+        cases=([dict(original,scale=1.25)], [dict(original,rotation="180")],
+               [], [out.row("DP-2",1.0,"normal")], [original,out.row("DP-2",1.0,"normal")])
+        for backend in ("wayfire","labwc"):
+            for current in cases:
+                with self.subTest(backend=backend,current=current), \
+                     patch.object(out,"current_outputs",return_value=current), \
+                     patch.object(out,"run") as run, \
+                     patch.object(out,"apply_commands") as apply, \
+                     patch.object(out,"verify") as verify:
+                    confirm=unittest.mock.Mock(return_value=True)
+                    with self.assertRaisesRegex(ValueError,"output changed after dry run|exactly one active output"):
+                        out.transact(backend,original,1.5,"90","",confirm)
+                    run.assert_called_once()
+                    apply.assert_not_called()
+                    verify.assert_not_called()
+                    confirm.assert_not_called()
+
+    def test_wlr_unchanged_after_dry_run_still_applies_and_can_restore(self):
+        original=out.row("DP-1",1.0,"normal")
+        changed=dict(original,scale=1.5,rotation="90")
+        for backend in ("wayfire","labwc"):
+            for keep in (True,False):
+                states=[original,changed,changed] + ([] if keep else [original])
+                with self.subTest(backend=backend,keep=keep), \
+                     patch.object(out,"current_outputs",side_effect=[[state] for state in states]), \
+                     patch.object(out,"run"),patch.object(out,"apply_commands") as apply:
+                    self.assertEqual(out.transact(backend,original,1.5,"90","",lambda:keep),keep)
+                    self.assertEqual(apply.call_count,1 if keep else 2)
+                    if not keep:
+                        self.assertEqual(apply.call_args.args[0],out.plan(backend,original,1.0,"normal"))
 
 
 if __name__=="__main__":

@@ -69,6 +69,7 @@ jobs:
           python3 -B -m unittest discover -s apps/native/tests -p test_notes_backup.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_notes_backup_bounds.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_notes_documents.py -v
+          python3 -B -m unittest discover -s apps/native/tests -p test_notes_terminal_export.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_notes_publish.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_notes_drafts.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_notes_tags.py -v
@@ -76,6 +77,7 @@ jobs:
           python3 -B -m unittest discover -s apps/native/tests -p test_notes_preview_output.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_processes.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_process_cpu.py -v
+          python3 -B -m unittest discover -s apps/native/tests -p test_process_view.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_process_stop.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_process_resources.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_process_io.py -v
@@ -83,9 +85,11 @@ jobs:
           python3 -B -m unittest discover -s apps/native/tests -p test_process_gpu.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_process_gpu_refresh.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_process_drm.py -v
+          python3 -B -m unittest discover -s apps/native/tests -p test_process_drm_domain.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_process_nvidia.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_process_gpu_query.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_process_intel.py -v
+          python3 -B -m unittest discover -s apps/native/tests -p test_process_intel_groups.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_task_launcher.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_native_package.py -v
           node --test tests/test_note_editor.js tests/test_file_viewport.js tests/test_calculator_format.js

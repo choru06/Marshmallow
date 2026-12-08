@@ -54,6 +54,12 @@ def create_folder(path, expected, name):
     with open_directory(path, expected) as fd:
         # mkdir is already exclusive: existing files, folders and links fail.
         os.mkdir(name, mode=0o777, dir_fd=fd)
+        # The selected path may have moved while mkdir used the pinned fd.
+        # Do not claim success or remove anything after an observed race.
+        created = os.stat(name, dir_fd=fd, follow_symlinks=False)
+        if not stat.S_ISDIR(created.st_mode):
+            raise ValueError('created directory changed')
+        verify_published_entry(fd, path, expected, name, entry_identity(created))
 
 
 def rename_entry(path, expected, old, source_identity, new):
@@ -69,12 +75,24 @@ def rename_entry(path, expected, old, source_identity, new):
     rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
     rename.restype = ctypes.c_int
     with open_directory(path, expected) as fd:
-        info = os.stat(old, dir_fd=fd, follow_symlinks=False)
-        if (not (stat.S_ISREG(info.st_mode) or stat.S_ISDIR(info.st_mode))
-                or entry_identity(info) != source_identity):
-            raise ValueError('entry changed or unsupported')
-        # Linux RENAME_NOREPLACE. The destination check and move are atomic.
-        # The source can still change between stat and renameat2.
-        if rename(fd, os.fsencode(old), fd, os.fsencode(new), 1) != 0:
-            error = ctypes.get_errno()
-            raise OSError(error, os.strerror(error))
+        # Pin the approved inode so a replacement cannot be mistaken for it
+        # after rename. O_PATH does not open a device or FIFO for I/O.
+        pinned = os.open(old, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
+        try:
+            info = os.fstat(pinned)
+            if (not (stat.S_ISREG(info.st_mode) or stat.S_ISDIR(info.st_mode))
+                    or entry_identity(info) != source_identity):
+                raise ValueError('entry changed or unsupported')
+            # Linux RENAME_NOREPLACE protects the destination atomically.
+            # Source stat and rename are separate syscalls; detect observed
+            # races afterward rather than attempting an unsafe rollback.
+            if rename(fd, os.fsencode(old), fd, os.fsencode(new), 1) != 0:
+                error = ctypes.get_errno()
+                raise OSError(error, os.strerror(error))
+            receipt = entry_identity(os.fstat(pinned))
+            # Rename legitimately changes ctime, but not the other fields.
+            if receipt[:-1] != source_identity[:-1]:
+                raise ValueError('renamed entry changed')
+            verify_published_entry(fd, path, expected, new, receipt)
+        finally:
+            os.close(pinned)

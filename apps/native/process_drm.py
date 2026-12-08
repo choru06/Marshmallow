@@ -57,15 +57,14 @@ def parse_fdinfo(text):
         if kind == 'engine':
             match = re.fullmatch(r'([0-9]{1,20})\s+ns',value)
             v = _uint(match[1]) if match else None
-            if v is not None:
-                data['time'][name]=v
+            data['time'][name]=v
         elif kind == 'engine-capacity':
             n = _uint(value, 256)
             data['capacity'][name]=n if n else None
         elif kind in ('cycles','total-cycles'):
             n = _uint(value)
-            if n is not None:
-                data['cycles' if kind == 'cycles' else 'total'][name]=n
+            # Retain invalid explicit fields as unknown, not absent.
+            data['cycles' if kind == 'cycles' else 'total'][name]=n
         elif kind == 'resident':
             n = _bytes(value)
             # Invalid explicit resident values must not be replaced by aliases.
@@ -93,12 +92,15 @@ def _percent(a,b,name):
     cap=b['capacity'].get(name,1)
     if not 100_000_000 <= elapsed <= 5_000_000_000 or cap is None or cap != a['capacity'].get(name,1):
         return None
-    if name in b['cycles']:
-        if not all(name in x[k] for x in (a,b) for k in ('cycles','total')):
+    # Cycle utilization and elapsed-time activity are different metrics.
+    # If either observation advertises a cycle domain, require two valid
+    # pairs; a disappearing or malformed field must not change the metric.
+    if any(name in x[k] for x in (a,b) for k in ('cycles','total')):
+        if not all(x[k].get(name) is not None for x in (a,b) for k in ('cycles','total')):
             return None
         delta=b['cycles'][name]-a['cycles'][name]
         denom=(b['total'][name]-a['total'][name])*cap
-    elif name in a['time'] and name in b['time']:
+    elif a['time'].get(name) is not None and b['time'].get(name) is not None:
         delta=b['time'][name]-a['time'][name]
         denom=elapsed*cap
     else:
@@ -111,7 +113,7 @@ def compare_clients(before,after):
     result=[]
     for row in sorted(after,key=_key)[:MAX_CLIENTS]:
         engines=[{'name':name,'percent':_percent(old.get(_key(row)),row,name)}
-                 for name in sorted(row['time'].keys()|row['cycles'].keys())[:MAX_FIELDS]]
+                 for name in sorted(row['time'].keys()|row['cycles'].keys()|row['total'].keys())[:MAX_FIELDS]]
         memory=[{'region':name,'bytes':size} for name,size in sorted(row['memory'].items())]
         result.append({'driver':row['driver'],'pci':row['pci'],'engines':engines,'memory':memory})
     return result
