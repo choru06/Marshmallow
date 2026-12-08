@@ -2,7 +2,6 @@
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
-from threading import Lock
 
 from PySide6.QtCore import Property, Signal, Slot, QTimer, QUrl, Qt
 from PySide6.QtGui import QImage
@@ -12,17 +11,15 @@ from pypdfium2 import PdfiumError
 from .host import AppHost
 from .notes_files import read_regular_file, publish_new_file
 from .notes_store import NotesError
-from .pdf_core import MAX_BYTES, load_document, append_document, render_page, search_pages, export_pdf, page_indices
+from .pdf_core import MAX_BYTES, load_document, append_document, search_pages, export_pdf, page_indices
+from .pdf_render_cache import PageRenderCache
 from .photo_history import EditHistory
 
 
 class PageImages(QQuickImageProvider):
     def __init__(self):
         super().__init__(QQuickImageProvider.ImageType.Image)
-        self.lock = Lock()
-        self.documents = ()
-        self.pages = ()
-        self.revision = 0
+        self.cache = PageRenderCache()
 
     def requestImage(self, image_id, size, requested_size):
         image = QImage()
@@ -30,12 +27,8 @@ class PageImages(QQuickImageProvider):
             kind, revision, index = image_id.split('/')
             if kind not in ('page', 'thumb'):
                 raise ValueError('image-kind')
-            with self.lock:
-                if int(revision) != self.revision:
-                    raise ValueError('stale-image')
-                docs = self.documents
-                page = self.pages[int(index)]
-            image = QImage.fromData(render_page(docs, page, 160 if kind == 'thumb' else 1600), 'PNG')
+            image = QImage.fromData(self.cache.render(int(revision), int(index),
+                                                      160 if kind == 'thumb' else 1600), 'PNG')
         except (IndexError, ValueError, OSError, PdfiumError, OverflowError):
             pass
         if image.isNull():
@@ -143,10 +136,7 @@ class PdfHost(AppHost):
         self._documents, self._pages, self._index = snapshot
         self._dirty = (documents, pages) != self._saved_layout
         self._revision += 1
-        with self.images.lock:
-            self.images.documents = documents
-            self.images.pages = pages
-            self.images.revision = self._revision
+        self.images.cache.publish(documents, pages, self._revision)
         self._clear_search()
         self.pagesChanged.emit()
         self.selectedChanged.emit()
@@ -335,3 +325,4 @@ class PdfHost(AppHost):
     def wait_for_pdf(self):
         self._timer.stop()
         self._pool.shutdown(wait=True)
+        self.images.cache.publish((), (), self._revision + 1)
