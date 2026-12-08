@@ -1622,6 +1622,8 @@ class QmlTests(unittest.TestCase):
                 self.click("filesCompat")
                 settled()
                 self.assertEqual(self.host.compatInfo["auto_engine"], "wine")
+                self.assertIsNone(self.host.compatInfo["recommendation"]["engine"])
+                self.assertIn("추천 보류", self.item("filesCompatRecommendation").property("text"))
                 self.assertIn("wine", {c["engine"] for c in self.host.compatInfo["candidates"]})
                 self.assertFalse(self.host.setCopySelectionMode(True))
                 self.assertFalse(self.host.newTab())

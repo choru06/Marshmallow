@@ -269,6 +269,98 @@ def validate_plan_identity(plan):
         checked_prefix(dict(plan.environment).get("WINEPREFIX"))
 
 
+def route_guidance(path, evidence, candidates):
+    """Suggest a route to review, not a launch, readiness or performance result."""
+    by_engine = {row["engine"]: row for row in candidates}
+
+    def no_suggestion(reason, message):
+        return {"engine": None, "basis": "none", "reason": reason, "message": message}
+
+    def suggest(engine, basis, reason, message):
+        row = by_engine[engine]
+        if row["status"] == "command-missing":
+            message += " 엔진 명령이 없습니다. 설치 안내를 확인하세요."
+            if engine == "wine":
+                message += " 연결된 Wine 환경은 별도로 확인할 수 있습니다."
+        return {**row, "basis": basis, "reason": reason, "message": message}
+
+    kind = evidence["format"]
+    if evidence["extension_matches"] is False:
+        return no_suggestion("extension-mismatch",
+                             "파일 헤더와 확장자가 일치하지 않습니다. 자동 추천하지 않습니다.")
+
+    # Header evidence outranks extension-only alternatives. For example a
+    # missing Wine command must not make an arbitrary PE look like a DOS app.
+    engine = evidence["engine_candidate"]
+    if engine in by_engine:
+        if engine == "appimage" and not os.access(path, os.X_OK):
+            return suggest(engine, "header-hint", "executable-permission-required",
+                           "AppImage 헤더가 확인되지만 실행 권한이 없습니다.")
+        messages = {
+            "wine": "Windows 형식 힌트입니다. Wine 환경과 CPU·라이브러리 지원을 확인하세요.",
+            "apk": "Android APK 후보입니다. Waydroid 환경을 확인하세요. 설치 작업이며 앱 실행은 별도입니다.",
+            "appimage": "AppImage 형식 힌트입니다. CPU·실행 권한·FUSE 조건을 확인하세요.",
+            "ruffle": "Flash 헤더 힌트입니다. Ruffle의 ActionScript 지원을 확인하세요.",
+            "wasmtime": "WebAssembly 모듈 헤더 힌트입니다. WASI 및 필요한 import를 확인하세요.",
+        }
+        return suggest(engine, "header-hint", "format-match", messages[engine])
+
+    if kind == "elf":
+        # Compare known host CPU/class/byte order families. A same-family
+        # 32-bit guest may be executable natively, depending on host support.
+        host = evidence["host_architecture"]
+        native = {
+            "x86_64": {("x86_64", 64, "little"), ("x86", 32, "little")},
+            "x86": {("x86", 32, "little")},
+            "aarch64": {("aarch64", 64, "little"), ("arm", 32, "little")},
+            "arm": {("arm", 32, "little")},
+            "armv7l": {("arm", 32, "little")},
+            "ppc": {("powerpc", 32, "big")},
+            "ppc64": {("powerpc64", 64, "big"), ("powerpc", 32, "big")},
+            "ppc64le": {("powerpc64", 64, "little")},
+            "s390x": {("s390", 64, "big")},
+            "m68k": {("m68k", 32, "big")},
+            "sparc64": {("sparc64", 64, "big")},
+            "riscv32": {("riscv", 32, "little")},
+            "riscv64": {("riscv", 64, "little")},
+            "loongarch64": {("loongarch", 64, "little")},
+        }
+        if host not in native:
+            return no_suggestion("host-unknown", "호스트 CPU 조건을 판단할 수 없습니다. 엔진을 직접 확인하세요.")
+        guest = (evidence["architecture"], evidence["elf_class"], evidence["elf_byte_order"])
+        if guest in native[host]:
+            return no_suggestion("native-family", "같거나 호환 가능한 CPU 계열입니다. 먼저 Linux 기본 실행 조건을 확인하세요.")
+        qemu = next((row for row in candidates if row["engine"] in QEMU_ELF), None)
+        # QEMU has an exact machine/class/order match. Prefer it as a
+        # conservative review path, not as a speed/compatibility ranking.
+        if qemu and qemu["status"] == "command-found":
+            return suggest(qemu["engine"], "cpu-header-hint", "cpu-match",
+                           "CPU 헤더와 일치하는 QEMU 경로입니다. 게스트 ABI·sysroot를 확인하세요.")
+        # FEX and Box64 are not universally applicable to every host CPU.
+        specialized = [row for row in candidates if host == "aarch64"
+                       and row["engine"] in ("fex", "box64") and row["status"] == "command-found"]
+        if len(specialized) == 1:
+            return suggest(specialized[0]["engine"], "cpu-header-hint", "cpu-match",
+                           "ARM64 호스트의 CPU 변환 후보입니다. 게스트 라이브러리와 실제 엔진 지원을 확인하세요.")
+        if len(specialized) > 1:
+            return no_suggestion("multiple-cpu-routes", "여러 CPU 변환 후보가 있습니다. 준비된 게스트 환경을 직접 선택하세요.")
+        if qemu:
+            return suggest(qemu["engine"], "cpu-header-hint", "cpu-match",
+                           "CPU 헤더와 일치하는 QEMU 경로입니다. 게스트 ABI·sysroot를 확인하세요.")
+        return no_suggestion("no-cpu-route", "현재 CPU 헤더에 대응하는 추천 경로가 없습니다.")
+
+    # Only plain script extensions and generic ZIP packages receive a weak
+    # hint. Invalid or unclassified structured executables are not endorsed.
+    script_engines = {"python", "node", "ruby", "perl", "lua", "php", "tcl", "r"}
+    if kind == "unknown" and len(candidates) == 1 and candidates[0]["engine"] in script_engines:
+        return suggest(candidates[0]["engine"], "extension-hint", "extension-only",
+                       "스크립트 확장자만 일치합니다. 파일 내용과 언어 버전·의존성을 직접 확인하세요.")
+    if kind == "zip" and len(candidates) == 1 and candidates[0]["engine"] in ("java", "love"):
+        return suggest(candidates[0]["engine"], "extension-hint", "archive-extension",
+                       "ZIP 헤더와 패키지 확장자 힌트입니다. 실행 가능한 패키지인지 직접 확인하세요.")
+    return no_suggestion("insufficient-evidence", "신뢰할 만한 단일 추천 경로를 정할 수 없습니다. 후보를 직접 확인하세요.")
+
+
 def routes(target, lookup=shutil.which):
     """Read-only routing hints; never choose a fallback or invoke an engine."""
     from .inspect import inspect_file
@@ -294,6 +386,7 @@ def routes(target, lookup=shutil.which):
             "requires_prefix": engine == "wine",
         })
     return {"auto_engine": automatic, "inspection": evidence, "candidates": candidates,
+            "recommendation": route_guidance(path, evidence, candidates),
             "verification": "hints-only",
             "warning": "확장자·헤더·명령 존재 여부만 참고하세요. 호환성은 미검증이며 다른 엔진으로 자동 재실행하지 않습니다."}
 

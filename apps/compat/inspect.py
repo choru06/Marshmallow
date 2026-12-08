@@ -118,6 +118,11 @@ def inspect_file(value, host=None):
                 kind = "elf"
                 if head[8:11] in (b"AI\x01", b"AI\x02"):
                     kind, candidate = "appimage", "appimage"
+            elif (len(head) >= 8 and head[:3] in (b"FWS", b"CWS", b"ZWS")
+                  and head[3] > 0 and struct.unpack_from("<I", head, 4)[0] >= 8):
+                kind, candidate = "flash-swf", "ruffle"
+            elif head[:8] == b"\x00asm\x01\x00\x00\x00":
+                kind, candidate = "wasm-module", "wasmtime"
             elif head[:4] == b"PK\x03\x04":
                 kind = "zip"
                 if path.suffix.lower() == ".apk":
@@ -138,7 +143,8 @@ def inspect_file(value, host=None):
     if architecture and architecture != "unknown":
         relation = "same-architecture" if architecture == host else "different-architecture"
     expected = {"windows-pe": {".exe"}, "compound-file": {".msi"},
-                "appimage": {".appimage"}, "apk-candidate": {".apk"}}
+                "appimage": {".appimage"}, "apk-candidate": {".apk"},
+                "flash-swf": {".swf"}, "wasm-module": {".wasm"}}
     return {"format": kind, "architecture": architecture, "host_architecture": host,
             "architecture_relation": relation, "android_native_abis": abis,
             "elf_class": elf_class, "elf_byte_order": elf_byte_order,

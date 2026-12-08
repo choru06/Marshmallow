@@ -9,6 +9,7 @@ MallowConfirmDialog {
     readonly property var info: host.compatInfo
     readonly property var inspection: info.inspection || ({})
     readonly property var candidates: info.candidates || []
+    readonly property var recommendation: info.recommendation || ({})
     readonly property var plan: info.plan || null
     readonly property bool hasWine: candidates.some(item => item.requires_prefix)
     objectName: "filesCompatDialog"
@@ -59,6 +60,17 @@ MallowConfirmDialog {
                 Layout.fillWidth: true
                 visible: !!dialog.info.auto_engine && !dialog.plan
                 text: qsTr("기본 CLI 경로: %1").arg(dialog.info.auto_engine || "")
+                wrapMode: Text.Wrap
+            }
+            MallowLabel {
+                objectName: "filesCompatRecommendation"
+                theme: dialog.theme
+                Layout.fillWidth: true
+                visible: !!dialog.recommendation.message && !dialog.plan
+                text: dialog.recommendation.engine
+                    ? qsTr("추천 검토 경로: %1\n%2").arg(dialog.recommendation.engine).arg(dialog.recommendation.message || "")
+                    : qsTr("추천 보류: %1").arg(dialog.recommendation.message || "")
+                textFormat: Text.PlainText
                 wrapMode: Text.Wrap
             }
             MallowLabel {

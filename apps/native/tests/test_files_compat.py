@@ -75,6 +75,16 @@ class FilesCompatTests(unittest.TestCase):
                     self.assertEqual(run_approved(payload, lookup=lookup), 0)
                     run.assert_called_once_with(plan)
 
+    def test_recommendation_is_a_hint_and_does_not_approve(self):
+        path = self.file("tool.wasm", b"\x00asm\x01\x00\x00\x00")
+        expected = file_identity(path.lstat())
+        with patch("apps.compat.core.subprocess.run") as run:
+            result = inspect_compat(str(path), expected, lookup=lambda _: "/usr/bin/wasmtime")
+        self.assertEqual(result["recommendation"]["engine"], "wasmtime")
+        self.assertEqual(result["recommendation"]["basis"], "header-hint")
+        self.assertNotIn("plan", result)
+        run.assert_not_called()
+
     def test_changed_links_and_non_candidates_rejected(self):
         path = self.file("game.exe")
         before = file_identity(path.lstat())

@@ -302,3 +302,14 @@ QMP 제어 요청 직전에는 GUI의 이전 상태와 별도로 query-status를
 CPU 경로는 ELF machine/class/byte order의 일치를 요구하고 AppImage/PE/APK를 거절한다. 호스트와 게스트의 ABI, 동적 링커, sysroot, GPU, 실제 실행 가능성은 검사하지 않는다. QEMU user-mode는 전체 게스트 OS가 아니다. 언어 및 콘텐츠 파일 경로는 확장자 힌트이며 파일의 유효성이나 서명을 증명하지 않는다. 자동 fallback, 패키지 다운로드·설치, 임의 옵션, 호스트 디렉터리 매핑을 추가하지 않는다. 각 런타임 자체의 정상 동작 및 파일/네트워크 접근은 해당 엔진에 의존한다. GUI supervisor는 기존처럼 표준 입출력을 폐기하므로 상호작용형 CLI 앱은 터미널의 명시적 `run`을 사용한다.
 
 참고: [QEMU user-mode](https://www.qemu.org/docs/master/user/main.html), [Linux ELF machine](https://github.com/torvalds/linux/blob/master/include/uapi/linux/elf-em.h), [Ruffle](https://ruffle.rs/), [LÖVE](https://love2d.org/wiki/Getting_Started), [Wasmtime CLI](https://docs.wasmtime.dev/cli.html).
+
+## 실행 경로 추천 (통합 후보 후속)
+
+`routes FILE`의 기존 후보 목록 및 `auto_engine`은 그대로 유지하고, 별도 `recommendation`을 추가한다. 파일 관리자에서도 **추천 검토 경로** 또는 **추천 보류**를 표시한다. 추천은 계획을 만들거나 엔진을 실행하지 않는다. 사용자는 기존 후보에서 엔진을 직접 선택하고 계획을 확인한 뒤 별도로 승인한다.
+
+- PE/MSI 후보, APK 후보, AppImage, Flash SWF 헤더(FWS/CWS/ZWS), WebAssembly v1 모듈 헤더가 확장자와 일치하면 해당 엔진을 검토 경로로 표시한다. SWF/Wasm 헤더는 최소한의 매직/버전 힌트이며 콘텐츠 검증, WASI import 해석이나 실제 실행 검사는 하지 않는다.
+- Windows PE에 Wine이 없더라도 Mono 또는 DOSBox를 설치 여부만 보고 대체 추천하지 않는다. Wine prefix 및 APK 설치 작업을 구분한다. 관리 Wine 환경의 연결 엔진은 별도 확인하며 PATH 누락이 연결 엔진의 부재를 뜻하지 않는다.
+- ELF는 CPU/class/byte order 및 알려진 호스트 CPU 계열을 비교한다. 같은 CPU 계열에서는 먼저 기본 Linux 실행 조건을 확인하도록 하고, 다른 CPU 계열에서는 발견된 정확한 QEMU user-mode 경로를 검토한다. ARM64 호스트에서 QEMU가 없고 발견된 특화 엔진이 하나일 때만 FEX/Box64 후보를 제시한다. 여러 후보 또는 불명 호스트에서는 보류한다. 이 순서는 성능 순위나 실제 ABI 검증이 아니다.
+- 스크립트 확장자 및 ZIP+JAR/LÖVE 확장자는 약한 힌트로만 표시한다. 불명확한 MZ, 헤더와 확장자 불일치, 유효한 형식 힌트가 없는 구조화 실행 파일은 추천을 보류한다. 기존 명시적 후보 목록은 수정하지 않는다.
+- `recommendation`의 `engine`은 보류 시 null이며, `basis`(none/header-hint/cpu-header-hint/extension-hint), `reason`, 표시용 `message`를 제공한다. 추천 엔진이 있으면 기존 후보의 `operation/status/requires_prefix`도 전달한다. AppImage의 실행 권한 누락은 별도 이유로 표시한다.
+- 추천은 서명, 신뢰성, 준비 상태, 성능, 호환성, 파일·네트워크 접근 격리를 보장하지 않는다. 기존 명시 실행·승인·identity 확인·자동 fallback 금지 계약을 유지한다.
