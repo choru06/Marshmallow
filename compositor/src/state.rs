@@ -5,7 +5,7 @@
 // Structure adapted from Smithay's anvil `state.rs` and smallvil `state.rs`
 // (MIT); see PROVENANCE.md.
 
-use std::{collections::HashSet, ffi::OsString, sync::Arc};
+use std::{collections::HashMap, ffi::OsString, sync::Arc};
 
 use smithay::{
     desktop::{layer_map_for_output, PopupGrab, PopupManager, Space, Window},
@@ -154,7 +154,7 @@ pub struct State {
     // consumed contacts until their next release or a fresh press.
     pub discarded_overview_buttons: Vec<u32>,
     pub discarded_overview_touches: Vec<smithay::backend::input::TouchSlot>,
-    pub idle_inhibitors: HashSet<WlSurface>,
+    pub idle_inhibitors: HashMap<WlSurface, usize>,
     pub(crate) touch_input: crate::touch::TouchInputState,
     pub activation_ledger: crate::activation::ActivationLedger<
         ClientId, WlSurface, smithay::wayland::xdg_activation::XdgActivationToken,
@@ -373,7 +373,7 @@ impl State {
             suppressed_keys: Vec::new(),
             discarded_overview_buttons: Vec::new(),
             discarded_overview_touches: Vec::new(),
-            idle_inhibitors: HashSet::new(),
+            idle_inhibitors: HashMap::new(),
             touch_input: crate::touch::TouchInputState::default(),
             activation_ledger: crate::activation::ActivationLedger::default(),
             needs_redraw: true,
@@ -445,6 +445,7 @@ impl State {
             self.poll_zone_profile();
         }
         self.foreign_toplevel_state.cleanup_closed_handles();
+        self.refresh_idle_inhibition();
         self.refresh_workspace_subscribers();
         self.prune_membership_subscribers();
         if let Err(err) = self.display_handle.flush_clients() {
