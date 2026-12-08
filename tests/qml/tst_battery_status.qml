@@ -9,6 +9,10 @@ Item {
         id: batteryComponent
         Shell.BatteryStatus { nativeEnabled: false }
     }
+    Component {
+        id: gaugeComponent
+        Shell.BatteryGauge { theme: ({ink:"#222222",berry:"#aa3366"}) }
+    }
     TestCase {
         id: tests
         name: "BatteryStatus"
