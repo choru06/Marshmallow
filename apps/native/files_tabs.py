@@ -23,6 +23,7 @@ class BrowserTab:
     hidden: bool = False
     grid: bool = False
     error: str = ''
+    category: str = 'all'
     _cache_rows: list | None = field(default=None, init=False, repr=False, compare=False)
     _ordered_rows: dict = field(default_factory=dict, init=False, repr=False, compare=False)
     _name_keys: dict | None = field(default=None, init=False, repr=False, compare=False)
@@ -50,7 +51,8 @@ class BrowserTab:
         if self.query and self._name_keys is None:
             self._name_keys = index_names(self.snapshot['rows'])
         # Name mode filters without reordering the supplied rows.
-        return filter_rows(rows, self.query, self.hidden, 'name', name_keys=self._name_keys)
+        return filter_rows(rows, self.query, self.hidden, 'name', name_keys=self._name_keys,
+                           category=self.category)
 
     def commit(self, snapshot, action):
         previous = self.path
