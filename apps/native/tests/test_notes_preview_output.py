@@ -36,6 +36,20 @@ class PreviewOutputTests(unittest.TestCase):
             with self.assertRaisesRegex(NotesError, 'preview-limit'):
                 preview.safe_preview_html(source)
 
+    def test_attribute_and_image_fragments_share_the_output_budget(self):
+        source = ('<body><span title="plain">text</span>'
+                  '<li class="checked" style="font-weight:700">done</li>'
+                  '<li class="unchecked">todo</li><img/><img alt="&lt;x&gt;"/>'
+                  + '&' * 40 + '</body>')
+        expected = ('<span>text</span><li style="font-weight:bold">☑ done</li>'
+                    '<li>☐ todo</li>[이미지][이미지: &lt;x&gt;]' + '&amp;' * 40)
+        self.assertLess(len(source), len(expected) - 1)
+        with patch.object(preview, 'MAX_HTML', len(expected)):
+            self.assertEqual(preview.safe_preview_html(source), expected)
+        with patch.object(preview, 'MAX_HTML', len(expected) - 1):
+            with self.assertRaisesRegex(NotesError, 'preview-limit'):
+                preview.safe_preview_html(source)
+
     def test_limit_is_per_render_and_skipped_content_stays_ignored(self):
         with patch.object(preview, 'MAX_HTML', 100):
             with self.assertRaisesRegex(NotesError, 'preview-limit'):
