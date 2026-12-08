@@ -228,12 +228,16 @@ def read_gpus(root=Path('/sys/class/drm'), *, nvidia=False, intel=False):
 def _resource_values(cpu, proc_root=Path('/proc'), drm_root=Path('/sys/class/drm'), *,
                      nvidia=False, intel=False, gpu_future=None):
     memory_text = _read(proc_root/'meminfo', 65536)
-    return {'cpuPercent': cpu,
-            'memory': parse_memory(memory_text),
-            'swap': parse_swap(memory_text),
-            'load': parse_load(_read(proc_root/'loadavg', 1024)),
-            'gpu': (read_gpus(drm_root, nvidia=nvidia, intel=intel)
-                    if gpu_future is None else gpu_future.result())}
+    memory = parse_memory(memory_text)
+    swap = parse_swap(memory_text)
+    load = parse_load(_read(proc_root/'loadavg', 1024))
+    try:
+        gpu = (read_gpus(drm_root, nvidia=nvidia, intel=intel)
+               if gpu_future is None else gpu_future.result())
+    except (OSError, ValueError, RuntimeError):
+        # Optional GPU telemetry must not discard fresh CPU and RAM observations.
+        gpu = {'status': 'unavailable', 'devices': []}
+    return {'cpuPercent': cpu, 'memory': memory, 'swap': swap, 'load': load, 'gpu': gpu}
 
 
 def read_resources(before, proc_root=Path('/proc'), drm_root=Path('/sys/class/drm'), *, nvidia=False, intel=False):
