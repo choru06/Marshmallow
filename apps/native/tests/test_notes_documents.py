@@ -111,8 +111,8 @@ def change_during_read(change):
     fdopen = os.fdopen
 
     @contextmanager
-    def wrapped(fd, mode):
-        with fdopen(fd, mode) as source:
+    def wrapped(fd, mode, **kwargs):
+        with fdopen(fd, mode, **kwargs) as source:
             original = source.read
 
             def read(limit):
