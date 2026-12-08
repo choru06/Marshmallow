@@ -652,6 +652,39 @@ class QmlTests(unittest.TestCase):
             self.assertEqual(self.item("readerRows").property("count"), 100)
             self.assertFalse(self.warnings, self.warnings)
 
+    def test_reader_current_page_batch_clamps_unread_page(self):
+        from contextlib import closing
+        from apps.native.reader_core import ReaderStore
+
+        storage = tempfile.TemporaryDirectory()
+        self.addCleanup(storage.cleanup)
+        path = Path(storage.name) / "private" / "feeds.sqlite3"
+        with closing(ReaderStore(path)) as store:
+            store.merge("https://example.org/feed", "Feed", [
+                dict(key=str(i), title=f"Article {i}", link="", body="Body", published="")
+                for i in range(125)])
+        self.load("reader", reader_path=path)
+        self.window.resize(1060, 760)
+        QTest.qWait(80)
+        self.click("readerFilter_unread")
+        self.click("readerNextPage")
+        self.assertEqual(self.item("readerPageRange").property("text"), "101–125 / 125")
+        self.click("readerRow0")
+        selected = self.window.property("selectedId")
+        self.assertTrue(selected)
+        self.click("readerStar")
+        self.click("readerMarkPage")
+        self.assertIn("25", self.item("mallowDialogMessage").property("text"))
+        self.click("confirmButton")
+        self.assertFalse(self.window.property("readerDialogVisible"))
+        self.assertEqual(self.window.property("pageOffset"), 0)
+        self.assertEqual(self.window.property("pageTotal"), 100)
+        self.assertEqual(self.window.property("selectedId"), "")
+        detail = self.host.readerDetail(selected)
+        self.assertTrue(detail["starred"])
+        self.assertFalse(detail["unread"])
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_reader_batch_failure_and_stop(self):
         from threading import Event
         from PySide6.QtCore import QUrl
