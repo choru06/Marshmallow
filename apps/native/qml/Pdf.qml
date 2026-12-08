@@ -147,17 +147,17 @@ MallowWindow {
         }
     }
     Shortcut {
-        sequence: StandardKey.Open
+        sequences: [StandardKey.Open]
         enabled: !root.host.busy
         onActivated: root.openDocument(false)
     }
     Shortcut {
-        sequence: StandardKey.SaveAs
+        sequences: [StandardKey.SaveAs]
         enabled: root.host.count > 0 && !root.host.busy
         onActivated: root.saveDocument(false)
     }
     Shortcut {
-        sequence: StandardKey.Find
+        sequences: [StandardKey.Find]
         enabled: root.host.count > 0
         onActivated: searchField.forceActiveFocus()
     }
@@ -173,12 +173,12 @@ MallowWindow {
     }
 
     Shortcut {
-        sequence: StandardKey.Undo
+        sequences: [StandardKey.Undo]
         enabled: root.host.canUndo && !searchField.activeFocus && !pageJump.activeFocus && !rangeDialog.visible && !moveDialog.visible
         onActivated: root.host.undo()
     }
     Shortcut {
-        sequence: StandardKey.Redo
+        sequences: [StandardKey.Redo]
         enabled: root.host.canRedo && !searchField.activeFocus && !pageJump.activeFocus && !rangeDialog.visible && !moveDialog.visible
         onActivated: root.host.redo()
     }

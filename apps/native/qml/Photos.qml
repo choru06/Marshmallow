@@ -76,7 +76,7 @@ MallowWindow {
     }
 
     Shortcut {
-        sequence: StandardKey.Open
+        sequences: [StandardKey.Open]
         enabled: !root.host.busy
         onActivated: root.navigate(function() { openDialog.open() })
     }
@@ -86,17 +86,17 @@ MallowWindow {
         onActivated: root.navigate(function() { folderDialog.open() })
     }
     Shortcut {
-        sequence: StandardKey.Undo
+        sequences: [StandardKey.Undo]
         enabled: root.host.canUndo
         onActivated: { root.compare = false; root.cropMode = false; root.host.undo() }
     }
     Shortcut {
-        sequence: StandardKey.Redo
+        sequences: [StandardKey.Redo]
         enabled: root.host.canRedo
         onActivated: { root.compare = false; root.cropMode = false; root.host.redo() }
     }
     Shortcut {
-        sequence: StandardKey.SaveAs
+        sequences: [StandardKey.SaveAs]
         enabled: root.host.ready && !root.host.busy
         onActivated: saveDialog.open()
     }
