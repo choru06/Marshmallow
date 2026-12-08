@@ -32,8 +32,8 @@ class RegularReadTests(unittest.TestCase):
             sizes = []
             fdopen = os.fdopen
             @contextmanager
-            def observe(fd, mode):
-                with fdopen(fd, mode) as source:
+            def observe(fd, mode, **kwargs):
+                with fdopen(fd, mode, **kwargs) as source:
                     wrapper = Mock(wraps=source)
                     def read(size):
                         sizes.append(size)
