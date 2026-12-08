@@ -56,7 +56,7 @@ pub struct Scene<'a> {
     /// Client cursor surface and the position of its top-left corner.
     pub cursor: Option<(&'a WlSurface, Point<i32, Logical>)>,
     pub dnd_icon: Option<(&'a WlSurface, Point<i32, Logical>)>,
-    pub snap_preview: Option<(Rectangle<i32, Logical>, &'a PreviewPaint)>,
+    pub previews: [Option<(Rectangle<i32, Logical>, &'a PreviewPaint)>; 2],
 }
 
 impl Scene<'_> {
@@ -81,11 +81,12 @@ type Element<R> = WaylandSurfaceRenderElement<R>;
 // without allocating textures or invalidating the whole output every frame.
 pub struct PreviewPaint {
     ids: [Id; 9],
+    candidate: bool,
 }
 
 impl Default for PreviewPaint {
     fn default() -> Self {
-        Self { ids: std::array::from_fn(|_| Id::new()) }
+        Self { ids: std::array::from_fn(|_| Id::new()), candidate: false }
     }
 }
 
@@ -145,13 +146,24 @@ fn preview_physical_rect(rect: Rectangle<i32, Logical>, scale: Scale<f64>) -> Re
 }
 
 impl PreviewPaint {
+    pub fn candidate() -> Self {
+        Self { candidate: true, ..Self::default() }
+    }
+
     fn elements<R: Renderer + ImportAll>(&self, rect: Rectangle<i32, Logical>, scale: Scale<f64>) -> Vec<SceneElement<R>>
     where R::TextureId: 'static
     {
         preview_pieces(rect).into_iter().zip(&self.ids).filter_map(|((rect, tone), id)| {
             let geometry = preview_physical_rect(rect, scale);
             (geometry.size.w > 0 && geometry.size.h > 0).then(|| {
-                SolidColorRenderElement::new(id.clone(), geometry, CommitCounter::default(), tone.color(), Kind::Unspecified).into()
+                let color = if self.candidate {
+                    match tone {
+                        PreviewTone::Light => Color32F::new(1.0, 0.72, 0.2, 1.0),
+                        PreviewTone::Fill => Color32F::new(0.16, 0.10, 0.02, 0.18),
+                        PreviewTone::Dark => tone.color(),
+                    }
+                } else { tone.color() };
+                SolidColorRenderElement::new(id.clone(), geometry, CommitCounter::default(), color, Kind::Unspecified).into()
             })
         }).collect()
     }
@@ -253,7 +265,7 @@ where
     }
     elements.extend(layer_elements(renderer, output, Layer::Top, scale).into_iter().map(SceneElement::Surface));
     // Above normal windows, below shell overlays, top layers and fullscreen.
-    if let Some((rect, paint)) = scene.snap_preview {
+    for (rect, paint) in scene.previews.into_iter().flatten() {
         elements.extend(paint.elements::<R>(rect, scale));
     }
     for window in scene.windows.iter().rev() {

@@ -46,7 +46,7 @@ use wayland_client::{
 };
 use wayland_protocols::xdg::shell::client::{
     xdg_surface::{self, XdgSurface},
-    xdg_toplevel::XdgToplevel,
+    xdg_toplevel::{self, XdgToplevel},
     xdg_wm_base::{self, XdgWmBase},
 };
 use wayland_protocols::xdg::activation::v1::client::{
@@ -240,6 +240,11 @@ impl TestClient {
         self.data.configures.iter().rev().find(|(candidate, _)| candidate == surface)
             .map(|(_, serial)| *serial).expect("xdg configure")
     }
+
+    pub fn latest_toplevel_size(&self, toplevel: &XdgToplevel) -> Option<(i32, i32)> {
+        self.data.toplevel_sizes.iter().rev().find(|(window, _)| window == toplevel)
+            .map(|(_, size)| *size)
+    }
 }
 
 #[derive(Default)]
@@ -269,6 +274,7 @@ pub(crate) struct TestClientState {
     pub keyboard_focus: Option<WlSurface>,
     pub keyboard_enter_serial: Option<u32>,
     pub configures: Vec<(XdgSurface, u32)>,
+    toplevel_sizes: Vec<(XdgToplevel, (i32, i32))>,
     syncs: usize,
 }
 
@@ -392,7 +398,13 @@ delegate_noop!(TestClientState: ignore WlShm);
 delegate_noop!(TestClientState: ignore WlShmPool);
 delegate_noop!(TestClientState: ignore WlBuffer);
 delegate_noop!(TestClientState: ignore WlSurface);
-delegate_noop!(TestClientState: ignore XdgToplevel);
+impl Dispatch<XdgToplevel, ()> for TestClientState {
+    fn event(state: &mut Self, toplevel: &XdgToplevel, event: xdg_toplevel::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        if let xdg_toplevel::Event::Configure { width, height, .. } = event {
+            state.toplevel_sizes.push((toplevel.clone(), (width, height)));
+        }
+    }
+}
 delegate_noop!(TestClientState: ignore XdgActivationV1);
 delegate_noop!(TestClientState: ignore ZwlrLayerShellV1);
 delegate_noop!(TestClientState: ignore WlOutput);

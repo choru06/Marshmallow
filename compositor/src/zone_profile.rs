@@ -181,11 +181,12 @@ impl Monitor {
         self.pending = Pending::default();
     }
 
-    pub fn poll(&mut self, config: &mut Config, safe: bool) {
+    /// Returns whether this poll published a different active layout.
+    pub fn poll(&mut self, config: &mut Config, safe: bool) -> bool {
         // The renderer never waits on the reader, including on contention.
         let snapshot = match self.latest.try_lock() {
             Ok(mut slot) => slot.take(),
-            Err(_) => return,
+            Err(_) => return false,
         };
         if let Some(observation) = snapshot.filter(|sample| {
             self.accept_after
@@ -202,8 +203,10 @@ impl Monitor {
                 let count = zones.len();
                 self.source.apply(config, zones);
                 info!(count, "editor zone profile applied");
+                return true;
             }
         }
+        false
     }
 }
 

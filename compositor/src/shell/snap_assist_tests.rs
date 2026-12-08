@@ -1,0 +1,237 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Real xdg-shell clients with deterministic seat input.
+
+use std::{fs::File, path::Path};
+
+use smithay::{backend::input::KeyState, desktop::Window};
+
+use crate::{
+    test_support::{TestClient, TestServer},
+    wm::geometry::SnapSide,
+    zone_profile::Monitor,
+};
+
+fn window(server: &mut TestServer, client: &mut TestClient, location: (i32, i32)) -> Window {
+    let window = server.window(client, 160, 120).window;
+    server
+        .state
+        .space
+        .map_element(window.clone(), location, false);
+    window
+}
+
+fn shortcut(server: &mut TestServer, evdev: u32, super_alt: bool) {
+    // The compositor receives XKB keycodes (evdev + 8).
+    let modifiers: &[u32] = if super_alt { &[125, 56] } else { &[125] };
+    for key in modifiers {
+        server.state.on_key((key + 8).into(), KeyState::Pressed, 0);
+    }
+    server
+        .state
+        .on_key((evdev + 8).into(), KeyState::Pressed, 0);
+    server
+        .state
+        .on_key((evdev + 8).into(), KeyState::Released, 0);
+    for key in modifiers.iter().rev() {
+        server.state.on_key((key + 8).into(), KeyState::Released, 0);
+    }
+}
+
+fn capture(server: &mut TestServer) -> Vec<u8> {
+    let path = Path::new(&server.state.socket_name).with_file_name("assist.png");
+    server.state.take_screenshot(&path);
+    let mut reader = png::Decoder::new(File::open(path).unwrap())
+        .read_info()
+        .unwrap();
+    let mut pixels = vec![0; reader.output_buffer_size()];
+    let frame = reader.next_frame(&mut pixels).unwrap();
+    assert_eq!((frame.width, frame.height), (800, 600));
+    pixels
+}
+
+#[test]
+fn keyboard_snap_assist_requires_fresh_consent() {
+    let mut server = TestServer::new();
+    let mut client = server.connect();
+    assert!(server.state.switch_workspace(2));
+    let hidden = window(&mut server, &mut client, (40, 80));
+    assert!(server.state.switch_workspace(1));
+    let competitor = window(&mut server, &mut client, (420, 240));
+    let candidate = window(&mut server, &mut client, (200, 140));
+    let anchor = window(&mut server, &mut client, (40, 60));
+
+    shortcut(&mut server, 105, false); // Super+Left
+    assert!(server.state.is_snapped(&anchor));
+    assert!(
+        server.state.snap_assist_preview().is_none(),
+        "automatic offers default to off"
+    );
+    shortcut(&mut server, 30, true); // Super+Alt+A
+    let (source, target) = server.state.snap_assist_preview().unwrap();
+    assert_eq!(source.loc, (200, 140).into());
+    assert_eq!(target.loc, (400, 0).into());
+    assert!(!server.state.is_snapped(&candidate));
+    let pixel = |frame: &[u8], x: usize, y: usize| -> [u8; 4] {
+        let offset = (y * 800 + x) * 4;
+        frame[offset..offset + 4].try_into().unwrap()
+    };
+    let offer = capture(&mut server);
+    assert_eq!(pixel(&offer, 202, 160), [255, 184, 51, 255]);
+    assert_eq!(pixel(&offer, 402, 80), [255, 255, 255, 255]);
+    shortcut(&mut server, 30, true);
+    assert_eq!(
+        server.state.snap_assist_preview().unwrap().0.loc,
+        (420, 240).into()
+    );
+    shortcut(&mut server, 30, true);
+    assert_eq!(server.state.snap_assist_preview().unwrap().0, source);
+
+    shortcut(&mut server, 1, true); // Super+Alt+Escape
+    assert!(server.state.snap_assist_preview().is_none());
+    let cancelled = capture(&mut server);
+    assert_ne!(pixel(&cancelled, 202, 160), pixel(&offer, 202, 160));
+    assert_ne!(pixel(&cancelled, 402, 80), pixel(&offer, 402, 80));
+    shortcut(&mut server, 28, true); // Super+Alt+Return
+    assert!(!server.state.is_snapped(&candidate));
+
+    shortcut(&mut server, 30, true);
+    server.state.activate_window(&competitor);
+    server.state.activate_window(&anchor);
+    shortcut(&mut server, 28, true);
+    assert!(
+        !server.state.is_snapped(&candidate),
+        "focus loss must discard old consent"
+    );
+
+    shortcut(&mut server, 30, true);
+    let output = server.state.output.clone();
+    let original_mode = output.current_mode().unwrap();
+    let mut resized = original_mode;
+    resized.size.w += 20;
+    output.change_current_state(Some(resized), None, None, None);
+    server.state.output_layout_changed();
+    output.change_current_state(Some(original_mode), None, None, None);
+    server.state.output_layout_changed();
+    // Two geometry notifications can occur before the next event-loop refresh.
+    shortcut(&mut server, 28, true);
+    assert!(
+        !server.state.is_snapped(&candidate),
+        "an output change must discard old consent"
+    );
+    assert!(
+        !server.state.is_snapped(&competitor),
+        "an output change must discard old consent"
+    );
+
+    shortcut(&mut server, 30, true);
+    let lock = client
+        .data
+        .lock_manager
+        .as_ref()
+        .unwrap()
+        .lock(&client.queue.handle(), ());
+    server.roundtrip(&mut client);
+    assert!(server.state.lock.is_locked());
+    server.state.render_frame();
+    server.roundtrip(&mut client);
+    assert!(client.data.locked);
+    lock.unlock_and_destroy();
+    server.roundtrip(&mut client);
+    assert_eq!(server.state.focused_window().as_ref(), Some(&anchor));
+    shortcut(&mut server, 28, true);
+    assert!(
+        !server.state.is_snapped(&candidate),
+        "unlock must not revive the suggestion"
+    );
+    assert!(
+        !server.state.is_snapped(&competitor),
+        "unlock must not revive the suggestion"
+    );
+
+    // Select a candidate and check that the same placement path can restore it.
+    shortcut(&mut server, 30, true);
+    let (source, target) = server.state.snap_assist_preview().unwrap();
+    let selected = if source.loc == (200, 140).into() {
+        &candidate
+    } else {
+        &competitor
+    };
+    shortcut(&mut server, 28, true);
+    assert_eq!(server.state.focused_window().as_ref(), Some(selected));
+    assert_eq!(
+        server.state.space.element_location(selected),
+        Some(target.loc)
+    );
+    assert!(!server.state.is_snapped(&hidden));
+    assert!(server.state.is_snapped(selected));
+    shortcut(&mut server, 108, false); // Super+Down
+    assert!(!server.state.is_snapped(selected));
+    assert_eq!(
+        server.state.space.element_location(selected),
+        Some(source.loc)
+    );
+}
+
+#[test]
+fn live_profile_revokes_an_offer_as_soon_as_the_target_is_removed() {
+    let mut server = TestServer::new();
+    let mut client = server.connect();
+    let mapped = server.window(&mut client, 160, 120);
+    let candidate = mapped.window;
+    let floating_location = server.state.space.element_location(&candidate);
+    let anchor = window(&mut server, &mut client, (40, 60));
+
+    let full_profile = "version = 1\n[snap_zones]\nediting = [0, 0, 6500, 10000]\ntools = [6500, 0, 10000, 5000]\n";
+    server.state.config.auto_snap_assist = true;
+    server.state.zone_profile_monitor = Some(Monitor::with_sample(full_profile));
+    server.pump();
+    let editing = server.state.config.snap_zones["editing"];
+    server.state.snap_window(&anchor, SnapSide::Zone(editing));
+    let (_, target) = server
+        .state
+        .snap_assist_preview()
+        .expect("automatic offer for a custom zone");
+    assert_eq!(target.loc, (520, 0).into());
+    assert_eq!(target.size, (280, 300).into());
+
+    let reduced_profile = "version = 1\n[snap_zones]\nediting = [0, 0, 6500, 10000]\n";
+    server.state.zone_profile_monitor = Some(Monitor::with_sample(reduced_profile));
+    server.pump();
+    assert!(!server.state.config.snap_zones.contains_key("tools"));
+    assert!(
+        server.state.snap_assist.is_none(),
+        "publishing a removed target must discard the offer"
+    );
+    shortcut(&mut server, 28, true);
+    assert!(!server.state.is_snapped(&candidate));
+
+    server.state.zone_profile_monitor = Some(Monitor::with_sample(full_profile));
+    server.pump();
+    shortcut(&mut server, 28, true);
+    assert!(
+        !server.state.is_snapped(&candidate),
+        "restoring a zone must not restore consent"
+    );
+    shortcut(&mut server, 30, true);
+    shortcut(&mut server, 28, true);
+    assert!(server.state.is_snapped(&candidate));
+    assert_eq!(
+        server.state.space.element_location(&candidate),
+        Some(target.loc)
+    );
+    server.roundtrip(&mut client);
+    assert_eq!(
+        client.latest_toplevel_size(&mapped.toplevel),
+        Some((280, 300))
+    );
+    shortcut(&mut server, 108, false); // Super+Down
+    server.roundtrip(&mut client);
+    assert_eq!(
+        client.latest_toplevel_size(&mapped.toplevel),
+        Some((160, 120))
+    );
+    assert_eq!(
+        server.state.space.element_location(&candidate),
+        floating_location
+    );
+}
