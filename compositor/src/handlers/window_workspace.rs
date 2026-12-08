@@ -27,21 +27,33 @@ fn number(n: u32) -> Option<u8> {
 }
 // Both the read-only advertisement and a mutation use the same complete,
 // unique inventory. An unavailable snapshot cannot authorize a move.
-fn inventory<T>(entries: impl IntoIterator<Item = (Option<String>, u8, T)>) -> Option<BTreeMap<String, (u32, T)>> {
+fn inventory<T, R>(
+    entries: impl IntoIterator<Item = (Option<String>, u8, T)>,
+    mut row: impl FnMut(u32, T) -> R,
+) -> Option<BTreeMap<String, R>> {
     let mut rows = BTreeMap::new();
     for (id, workspace, window) in entries {
         let id = id?;
-        if !valid_identifier(&id) || rows.len() >= MAX_ROWS
-            || rows.insert(id, (u32::from(number(u32::from(workspace))?), window)).is_some()
-        {
+        let workspace = number(u32::from(workspace))?;
+        if !valid_identifier(&id) || rows.len() >= MAX_ROWS {
+            return None;
+        }
+        if rows.insert(id, row(u32::from(workspace), window)).is_some() {
             return None;
         }
     }
     Some(rows)
 }
-fn snapshot(state: &State) -> Option<BTreeMap<String, (u32, &Window)>> {
-    inventory(state.stack.all_with_workspace().map(|(window, workspace)|
-        (State::foreign_identifier(window), workspace, window)))
+fn snapshot<'a, R>(
+    state: &'a State,
+    row: impl FnMut(u32, &'a Window) -> R,
+) -> Option<BTreeMap<String, R>> {
+    inventory(
+        state.stack.all_with_workspace().map(|(window, workspace)| {
+            (State::foreign_identifier(window), workspace, window)
+        }),
+        row,
+    )
 }
 fn target<'a, T>(rows: &'a BTreeMap<String, (u32, T)>, identifier: &str, source: u8) -> Option<&'a T> {
     rows.get(identifier).filter(|(workspace, _)| *workspace == u32::from(source)).map(|(_, window)| window)
@@ -55,8 +67,7 @@ pub(crate) struct Publication {
 
 impl Publication {
     fn current(state: &State) -> Self {
-        let rows = snapshot(state).map(|rows| rows.into_iter()
-            .map(|(id, (workspace, _))| (id, workspace)).collect());
+        let rows = snapshot(state, |workspace, _| workspace);
         Self { can_move: rows.is_some() && state.config.workspace_window_control, rows }
     }
 
@@ -85,7 +96,12 @@ impl State {
 
     pub fn refresh_membership_subscribers(&mut self) {
         self.prune_membership_subscribers();
-        if self.membership_subscribers.is_empty() { return; }
+        if !self.membership_subscribers.is_empty() {
+            self.publish_membership_changes();
+        }
+    }
+
+    fn publish_membership_changes(&mut self) {
         let next = Publication::current(self);
         // The capability is part of the snapshot. Invalid/empty inventories
         // are distinct, and a capability-only change is still observable.
@@ -111,10 +127,7 @@ impl GlobalDispatch<Manager, ()> for State {
         }
         // Bring existing observers up to date before sharing their snapshot
         // with a new observer. Never suppress its initial begin/member/done.
-        state.refresh_membership_subscribers();
-        if state.membership_publication.is_none() {
-            state.membership_publication = Some(Publication::current(state));
-        }
+        state.publish_membership_changes();
         if let Some(publication) = &state.membership_publication {
             publication.send(&manager);
         }
@@ -133,7 +146,7 @@ impl Dispatch<Manager, ()> for State {
                 if source == destination { return; }
                 // Do not pick a first match from an ambiguous or truncated
                 // inventory, even for a previously valid identifier.
-                let window = snapshot(state).and_then(|rows|
+                let window = snapshot(state, |workspace, window| (workspace, window)).and_then(|rows|
                     target(&rows, &identifier, source).map(|window| (**window).clone()));
                 if let Some(window) = window { state.move_window_to_workspace(&window, destination); }
             }
@@ -149,10 +162,14 @@ impl Dispatch<Manager, ()> for State {
 mod tests {
     use super::*;
 
+    fn window_row<T>(workspace: u32, window: T) -> (u32, T) {
+        (workspace, window)
+    }
+
     #[test]
     fn only_a_complete_unique_inventory_authorizes_a_target() {
         let valid = || vec![(Some("first".to_owned()), 1, 10), (Some("second".to_owned()), 2, 20)];
-        let rows = inventory(valid()).unwrap();
+        let rows = inventory(valid(), window_row).unwrap();
         assert_eq!(target(&rows, "first", 1), Some(&10));
         assert_eq!(target(&rows, "first", 2), None);
         assert_eq!(target(&rows, "missing", 1), None);
@@ -167,10 +184,9 @@ mod tests {
         ] {
             let mut entries = valid();
             entries.push(invalid);
-            assert!(inventory(entries).is_none());
+            assert!(inventory(entries, window_row).is_none());
         }
     }
-
 
     #[test]
     fn unchanged_publications_are_suppressed_but_each_new_subscriber_gets_initial_state() {
@@ -223,18 +239,26 @@ mod tests {
         server.roundtrip(&mut second);
         assert!(server.state.membership_subscribers.is_empty());
         assert!(server.state.membership_publication.is_none());
+        let before_rebind = first.data.membership_snapshots.len();
         let _new_manager = first.watch_workspace_membership();
         server.roundtrip(&mut first);
+        assert_eq!(first.data.membership_snapshots.len(), before_rebind + 1);
         assert_eq!(first.data.membership_snapshots.last().unwrap()[0].1, 2);
+
+        drop(first);
+        server.roundtrip(&mut second);
+        assert!(server.state.membership_subscribers.is_empty());
+        assert!(server.state.membership_publication.is_none());
     }
 
     #[test]
     fn inventory_limit_never_authorizes_a_partial_snapshot() {
         let entries = || (0..MAX_ROWS).map(|i| (Some(format!("window-{i}")), 1, i));
-        let full = inventory(entries()).unwrap();
+        let full = inventory(entries(), window_row).unwrap();
         assert_eq!(full.len(), MAX_ROWS);
         assert_eq!(target(&full, "window-0", 1), Some(&0));
-        assert!(inventory(entries().chain(std::iter::once((Some("extra".into()), 1, MAX_ROWS)))).is_none());
-        assert!(inventory::<usize>(std::iter::empty()).unwrap().is_empty());
+        let over_limit = entries().chain(std::iter::once((Some("extra".into()), 1, MAX_ROWS)));
+        assert!(inventory(over_limit, window_row).is_none());
+        assert!(inventory(std::iter::empty(), window_row::<usize>).unwrap().is_empty());
     }
 }

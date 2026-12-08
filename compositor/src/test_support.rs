@@ -317,6 +317,7 @@ pub(crate) struct TestClientState {
     pub membership_snapshots: Vec<Vec<(String, u32)>>,
     pub membership_flags: Vec<(u32, u32)>,
     pub configures: Vec<(XdgSurface, u32)>,
+    pub close_requests: Vec<XdgToplevel>,
     toplevel_sizes: Vec<(XdgToplevel, (i32, i32))>,
     syncs: usize,
     pub overlay_frames: Vec<u32>,
@@ -480,8 +481,12 @@ delegate_noop!(TestClientState: ignore WlBuffer);
 delegate_noop!(TestClientState: ignore WlSurface);
 impl Dispatch<XdgToplevel, ()> for TestClientState {
     fn event(state: &mut Self, toplevel: &XdgToplevel, event: xdg_toplevel::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
-        if let xdg_toplevel::Event::Configure { width, height, .. } = event {
-            state.toplevel_sizes.push((toplevel.clone(), (width, height)));
+        match event {
+            xdg_toplevel::Event::Configure { width, height, .. } => {
+                state.toplevel_sizes.push((toplevel.clone(), (width, height)));
+            }
+            xdg_toplevel::Event::Close => state.close_requests.push(toplevel.clone()),
+            _ => {}
         }
     }
 }

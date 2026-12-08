@@ -87,6 +87,69 @@ fn overview_minimize_uses_the_full_touch_target_without_leaking_to_the_client() 
 }
 
 #[test]
+fn overview_close_cancels_only_for_metadata_changes_on_the_pressed_window() {
+    use crate::overview::card_controls;
+    use smithay::backend::input::ButtonState;
+
+    for touch in [false, true] {
+        let mut server = TestServer::new();
+        let mut app = server.connect();
+        let peer = server.window(&mut app, 240, 160);
+        let target = server.window(&mut app, 240, 160);
+        server.state.toggle_overview();
+        let view = server.state.overview.as_ref().unwrap();
+        let layout = view.layout(server.state.output_geometry()).unwrap();
+        let (_, card) = layout.cards.iter().find(|(index, _)| {
+            view.entry(*index).is_some_and(|entry| entry.window == target.window)
+        }).unwrap();
+        let close = card_controls(*card).unwrap().close;
+        let center = (close.loc.x + close.size.w / 2, close.loc.y + close.size.h / 2);
+        let point = (f64::from(center.0), f64::from(center.1));
+        let down = |server: &mut TestServer, time| {
+            if touch {
+                send(server, InputEvent::TouchDown { event: sample(0, point.0, point.1, time) });
+                frame(server);
+            } else {
+                server.state.on_pointer_motion(point.into(), time);
+                server.state.on_pointer_button(super::BTN_LEFT, ButtonState::Pressed, time);
+            }
+        };
+        let up = |server: &mut TestServer, time| {
+            if touch {
+                send(server, InputEvent::TouchUp { event: sample(0, point.0, point.1, time) });
+                frame(server);
+            } else {
+                server.state.on_pointer_button(super::BTN_LEFT, ButtonState::Released, time);
+            }
+        };
+
+        down(&mut server, 1);
+        up(&mut server, 2);
+        server.roundtrip(&mut app);
+        assert!(app.data.close_requests.is_empty(), "first click only arms close");
+        down(&mut server, 3);
+        target.toplevel.set_title("target renamed".into());
+        server.roundtrip(&mut app);
+        up(&mut server, 4);
+        server.roundtrip(&mut app);
+        assert!(app.data.close_requests.is_empty(), "target change must cancel the press");
+
+        down(&mut server, 5);
+        up(&mut server, 6);
+        server.roundtrip(&mut app);
+        assert!(app.data.close_requests.is_empty(), "target must be armed again");
+        down(&mut server, 7);
+        peer.toplevel.set_title("peer renamed".into());
+        server.roundtrip(&mut app);
+        up(&mut server, 8);
+        server.roundtrip(&mut app);
+        assert_eq!(app.data.close_requests, vec![target.toplevel]);
+        assert!(app.data.touch_events.is_empty());
+        assert!(app.data.pointer_buttons.is_empty());
+    }
+}
+
+#[test]
 fn overview_touch_contact_discards_previous_fractional_scroll() {
     use crate::overview::ScrollTarget;
     let mut server = TestServer::new();
