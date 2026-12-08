@@ -18,8 +18,8 @@ Button {
     onPaintActiveChanged: if (!paintActive) settlePaint()
     onMirroredChanged: settlePaint()
     function settlePaint() {
-        if (!switchKnob || !knobMotion) return;
-        knobMotion.stop();
+        if (!switchKnob) return;
+        // A write with the Behavior disabled stops its animation and snaps x.
         snappingMotion = true;
         switchKnob.x = Qt.binding(() => switchKnob.targetX);
         snappingMotion = false;
@@ -226,7 +226,6 @@ Button {
                 Behavior on x {
                     enabled: motion.spatial && row.paintActive && !row.snappingMotion
                     NumberAnimation {
-                        id: knobMotion
                         duration: motion.duration("settle")
                         easing.type: motion.easing("settle")
                         easing.bezierCurve: motion.bezierCurve("settle")

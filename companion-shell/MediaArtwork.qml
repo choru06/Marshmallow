@@ -37,15 +37,65 @@ Rectangle {
         return "";
     }
 
-    ShellGlyph {
+    // A recognizable record in the existing empty-cover slot, not invented
+    // album art. The actual image, URL policy and accessibility remain intact.
+    Item {
+        id: placeholder
         objectName: "mediaArtworkPlaceholder"
         anchors.centerIn: parent
-        width: 24
-        height: 24
-        theme: artwork.theme
-        tone: artwork.foreground
-        source: Fluent.urlFor("speaker")
+        width: Math.min(44, Math.max(0, Math.min(artwork.width, artwork.height) - 12))
+        height: width
         visible: !artwork.showingArtwork
+        Accessible.ignored: true
+        readonly property bool rich: width >= 32 && artwork.theme.highContrast !== true
+            && (artwork.theme.effectiveGraphicsQuality || artwork.theme.graphicsQuality) !== "simple"
+        readonly property real gloss: Number.isFinite(artwork.theme.glossStrength)
+            ? Math.max(0, Math.min(100, artwork.theme.glossStrength)) / 100 : 0.6
+        Rectangle {
+            objectName: "mediaArtworkRecord"
+            anchors.fill: parent
+            radius: width / 2
+            visible: placeholder.rich
+            color: Qt.rgba(artwork.foreground.r, artwork.foreground.g, artwork.foreground.b, 0.13)
+            border.width: 1
+            border.color: Qt.rgba(artwork.foreground.r, artwork.foreground.g, artwork.foreground.b, 0.48)
+            antialiasing: true
+            gradient: placeholder.gloss > 0 ? recordFinish : null
+            Gradient {
+                id: recordFinish
+                GradientStop { position: 0; color: Qt.rgba(artwork.foreground.r, artwork.foreground.g, artwork.foreground.b, 0.07) }
+                GradientStop { position: 0.5; color: Qt.rgba(artwork.foreground.r, artwork.foreground.g, artwork.foreground.b, 0.13) }
+                GradientStop { position: 1; color: Qt.rgba(artwork.foreground.r, artwork.foreground.g, artwork.foreground.b, 0.13 + 0.14 * placeholder.gloss) }
+            }
+            Rectangle {
+                anchors.centerIn: parent
+                width: parent.width * 0.82
+                height: width
+                radius: width / 2
+                color: "transparent"
+                border.width: 1
+                border.color: Qt.rgba(artwork.foreground.r, artwork.foreground.g, artwork.foreground.b, 0.26)
+                antialiasing: true
+            }
+            Rectangle {
+                anchors.centerIn: parent
+                width: parent.width * 0.61
+                height: width
+                radius: width / 2
+                color: "transparent"
+                border.width: 1
+                border.color: Qt.rgba(artwork.foreground.r, artwork.foreground.g, artwork.foreground.b, 0.26)
+                antialiasing: true
+            }
+        }
+        ShellGlyph {
+            anchors.centerIn: parent
+            width: Math.min(placeholder.width, placeholder.rich ? 18 : 24)
+            height: width
+            theme: artwork.theme
+            tone: artwork.foreground
+            source: Fluent.urlFor("speaker")
+        }
     }
     Image {
         id: cover

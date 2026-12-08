@@ -96,6 +96,231 @@ class QmlTests(unittest.TestCase):
         QTest.mouseClick(self.window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, QPoint(round(p.x()), round(p.y())))
         QTest.qWait(30)
 
+    def test_clipboard_manual_capture_filters_and_expiry(self):
+        from PySide6.QtCore import QMimeData
+        from PySide6.QtGui import QImage, QColor
+
+        class FixtureClipboard:
+            def __init__(self):
+                self.mime = QMimeData()
+                self.mime.setText("<b>한글 ABC</b>")
+                self.reads = 0
+                self.written = None
+
+            def mimeData(self):
+                self.reads += 1
+                return self.mime
+
+            def image(self):
+                return self.mime.imageData()
+
+            def setText(self, text):
+                self.written = text
+
+            def setImage(self, image):
+                self.written = image
+
+        clipboard = FixtureClipboard()
+        now = [0]
+        self.load("clipboard", clipboard=clipboard, clipboard_clock=lambda: now[0])
+        self.window.resize(960, 740)
+        QTest.qWait(60)
+        self.assertEqual(clipboard.reads, 0)
+        self.click("clipCapture")
+        self.assertEqual(clipboard.reads, 0)
+        self.click("confirmButton")
+        self.assertEqual(clipboard.reads, 1)
+        self.assertEqual(self.item("clipRows").property("count"), 1)
+        self.assertEqual(self.item("clipTextPreview").property("text"), "<b>한글 ABC</b>")
+        self.click("clipPin")
+        self.click("clipCopy")
+        self.assertEqual(clipboard.written, "<b>한글 ABC</b>")
+        self.click("clipTransform")
+        self.assertEqual(self.item("clipTransformPreview").property("text"), "<b>한글 ABC</b>")
+        self.assertEqual(clipboard.written, "<b>한글 ABC</b>")
+        QTest.keyClick(self.window, Qt.Key.Key_Escape)
+        QTest.qWait(50)
+        self.click("clipTransform")
+        self.click("clipTransformMode")
+        QTest.keyClick(self.window, Qt.Key.Key_End)
+        QTest.keyClick(self.window, Qt.Key.Key_Return)
+        QTest.qWait(50)
+        self.assertEqual(self.item("clipTransformPreview").property("text"), "<b>한글 abc</b>")
+        self.assertEqual(clipboard.written, "<b>한글 ABC</b>")
+        self.click("clipCopyTransform")
+        self.assertEqual(clipboard.written, "<b>한글 abc</b>")
+        self.assertEqual(self.item("clipTextPreview").property("text"), "<b>한글 ABC</b>")
+        self.click("clipConceal")
+        self.assertEqual(self.item("clipTextPreview").property("text"), "")
+        self.assertFalse(self.item("clipSearch").isEnabled())
+        self.assertFalse(self.item("clipCapture").isEnabled())
+        self.assertFalse(self.item("clipCopy").isEnabled())
+        self.assertFalse(self.item("clipTransform").isVisible())
+        self.assertNotIn("ABC", self.item("clipRow0").property("text"))
+        self.click("clipConceal")
+        self.assertEqual(self.item("clipTextPreview").property("text"), "<b>한글 ABC</b>")
+        clipboard.mime = QMimeData()
+        clipboard.mime.setText("secret fixture")
+        clipboard.mime.setData("application/x-kde-passwordManagerHint", b"1")
+        self.click("clipCapture")
+        self.click("confirmButton")
+        self.assertEqual(self.item("clipRows").property("count"), 1)
+        clipboard.mime = QMimeData()
+        image = QImage(16, 12, QImage.Format.Format_ARGB32)
+        image.fill(QColor("red"))
+        clipboard.mime.setImageData(image)
+        self.click("clipCapture")
+        self.click("confirmButton")
+        self.click("clipKind_image")
+        self.assertEqual(self.item("clipRows").property("count"), 1)
+        self.assertTrue(self.item("clipImagePreview").property("source").toString().startswith("data:image/png"))
+        self.assertTrue(self.item("clipImagePreview").property("imageReady"))
+        self.click("clipCopy")
+        self.assertEqual(clipboard.written.size(), image.size())
+        self.assertEqual(clipboard.written.pixelColor(0, 0), QColor("red"))
+        self.click("clipConceal")
+        self.assertFalse(self.item("clipImagePreview").property("imageReady"))
+        self.assertEqual(self.item("clipImagePreview").property("source").toString(), "")
+        self.assertFalse(self.item("clipCopy").property("enabled"))
+        hidden = self.host.clipboardHiddenRows("all", False)
+        self.assertEqual(len(hidden), 2)
+        self.assertTrue(all(set(row) == {"id", "kind", "pinned"} for row in hidden))
+        self.click("clipConceal")
+        self.assertTrue(self.item("clipImagePreview").property("imageReady"))
+        self.window.resize(320, 700)
+        QTest.qWait(80)
+        now[0] = 900
+        QTest.qWait(600)
+        self.assertEqual(self.item("clipRows").property("count"), 0)
+        self.assertEqual(self.window.property("selectedId"), "")
+        self.assertEqual(self.item("clipImagePreview").property("source").toString(), "")
+        self.assertFalse(self.item("clipImagePreview").property("imageReady"))
+        self.assertFalse(self.warnings, self.warnings)
+
+    def wait_for_disk(self):
+        loop = QEventLoop()
+        timer = QTimer()
+        timer.setSingleShot(True)
+        timer.timeout.connect(loop.quit)
+
+        def on_state_changed():
+            if not self.host.diskBusy:
+                loop.quit()
+
+        self.host.diskStateChanged.connect(on_state_changed)
+        try:
+            if self.host.diskBusy:
+                timer.start(4000)
+                loop.exec()
+        finally:
+            self.host.diskStateChanged.disconnect(on_state_changed)
+        self.assertFalse(self.host.diskBusy, self.host.diskStatus)
+        QTest.qWait(30)
+
+    def test_disk_metrics_categories_chart_and_exact_filtered_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            sub = path / "sub"
+            sub.mkdir()
+            (sub / "big.EXR").write_bytes(b"x" * 8192)
+            exact = path / "한글\tmesh.blend"
+            exact.write_bytes(b"y" * 16)
+            self.load("disk")
+            self.window.resize(980, 720)
+            self.assertFalse(self.host.scanDisk(QUrl("https://example.invalid/")))
+            self.assertTrue(self.host.scanDisk(QUrl.fromLocalFile(str(path))))
+            self.wait_for_disk()
+            self.assertEqual(self.host.diskResult["logical"], 8208)
+            self.assertEqual(self.item("diskRows").property("count"), 2)
+            self.click("diskLogicalMode")
+            self.assertTrue(self.window.property("logicalMode"))
+            self.click("diskTypes")
+            self.assertEqual(self.item("diskRows").property("count"), 2)
+            self.assertIn("이미지", self.item("diskRow0").property("text"))
+            self.assertIn("3D", self.item("diskRow1").property("text"))
+
+            # At 90 degrees clockwise from the top, the logical ring selects sub.
+            ring = self.item("diskRing")
+            self.assertTrue(ring.property("available"))
+            point = ring.mapToScene(QPoint(round(ring.width() - 10), round(ring.height() / 2)))
+            QTest.mouseClick(self.window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+                             QPoint(round(point.x()), round(point.y())))
+            self.wait_for_disk()
+            self.assertEqual(self.host.diskResult["path"], str(sub))
+            self.click("diskBack")
+            self.wait_for_disk()
+            self.assertEqual(self.host.diskResult["path"], str(path))
+            self.click("diskChildren")
+            self.click("diskLargest")
+            self.assertEqual(self.host.diskResult["logicalFiles"][0]["name"], "big.EXR")
+            self.item("diskFilter").forceActiveFocus()
+            for key in (Qt.Key.Key_M, Qt.Key.Key_E, Qt.Key.Key_S, Qt.Key.Key_H):
+                QTest.keyClick(self.window, key)
+            QTest.qWait(30)
+            self.assertEqual(self.item("diskRows").property("count"), 1)
+            self.assertFalse(self.host.copyDiskPath(-1, True, True))
+            self.assertIn("복사할 파일", self.item("diskStatus").property("text"))
+            self.click("diskRow0")
+            self.assertEqual(QGuiApplication.clipboard().text(), str(exact))
+            self.assertIn("복사했습니다", self.item("diskStatus").property("text"))
+            self.click("diskCopySummary")
+            self.assertIn("Marshmallow Disk", QGuiApplication.clipboard().text())
+            self.assertIn("8208", QGuiApplication.clipboard().text())
+            self.click("diskAllocatedMode")
+            self.assertFalse(self.window.property("logicalMode"))
+            self.window.resize(320, 700)
+            QTest.qWait(80)
+            self.assertEqual(self.item("diskRows").property("count"), 1)
+            self.assertFalse(self.warnings, self.warnings)
+
+    def test_disk_observation_and_replaced_root_keep_previous_result(self):
+        from unittest.mock import patch
+        from apps.native.disk_scan import scan
+
+        with tempfile.TemporaryDirectory() as tmp:
+            prior = Path(tmp) / "prior"
+            prior.mkdir()
+            child = prior / "child"
+            child.mkdir()
+            replaced = Path(tmp) / "replaced"
+            replaced.mkdir()
+            for folder in (child, replaced):
+                for index in range(256):
+                    (folder / str(index)).write_bytes(b"x")
+
+            os.utime(child, ns=(1_000_000_000, 1_000_000_000))
+
+            def observe_change(path, cancelled, progress):
+                def change(count):
+                    progress(count)
+                    (child / "new").write_bytes(b"new")
+
+                return scan(path, cancelled, progress=change)
+
+            self.load("disk")
+            with patch("apps.native.disk_host.scan", side_effect=observe_change):
+                self.assertTrue(self.host.scanDisk(QUrl.fromLocalFile(str(prior))))
+                self.wait_for_disk()
+            self.assertFalse(self.host.diskResult["complete"])
+            self.assertTrue(self.item("diskPartial").isVisible())
+            self.assertIn("폴더 변경 감지", self.item("diskPartial").property("text"))
+
+            def replace_root(path, cancelled, progress):
+                def replace(count):
+                    progress(count)
+                    replaced.rename(replaced.with_name("moved"))
+                    replaced.mkdir()
+
+                return scan(path, cancelled, progress=replace)
+
+            with patch("apps.native.disk_host.scan", side_effect=replace_root):
+                self.assertTrue(self.host.scanDisk(QUrl.fromLocalFile(str(replaced))))
+                self.wait_for_disk()
+            self.assertEqual(self.host.diskResult["path"], str(prior))
+            self.assertIn("교체되었습니다", self.item("diskStatus").property("text"))
+            self.assertTrue(self.item("diskPartial").isVisible())
+            self.assertFalse(self.warnings, self.warnings)
+
     def test_reader_subscription_flags_and_narrow(self):
         from apps.native.reader_core import parse_feed
         raw = b'<rss version="2.0"><channel><title>Fixture</title><item><guid>id</guid><title>Article</title><description>&lt;b&gt;Body&lt;/b&gt;</description></item></channel></rss>'

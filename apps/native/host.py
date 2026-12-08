@@ -421,6 +421,9 @@ def make_host(app_name, *args, ai_demo=False, notes_path=None, process_reader=No
     if app_name == "files":
         from .files_host import FilesHost
         return FilesHost(*args, files_home=files_home, favorites_path=favorites_path, **kwargs)
+    if app_name == "clipboard":
+        from .clipboard_host import ClipboardHost
+        return ClipboardHost(*args, **kwargs)
     if app_name == "compat":
         from .compat_host import CompatHost
         return CompatHost(*args, compat_store=compat_store, compat_app_id=compat_app_id, **kwargs)
@@ -445,6 +448,9 @@ def make_host(app_name, *args, ai_demo=False, notes_path=None, process_reader=No
     if app_name == "reference":
         from .board_host import BoardHost
         return BoardHost(*args, board_path=board_path, **kwargs)
+    if app_name == "disk":
+        from .disk_host import DiskHost
+        return DiskHost(*args, **kwargs)
     if app_name == "gallery":
         return AppHost(*args, **kwargs)
     raise ValueError("Unknown application")
@@ -453,10 +459,11 @@ def make_host(app_name, *args, ai_demo=False, notes_path=None, process_reader=No
 def create_engine(app_name, host):
     """No global context property or shell dependency. Load after attaching diagnostics."""
     directory = Path(__file__).resolve().parent / "qml"
-    filename = {"calculator": "Calculator.qml", "gallery": "Gallery.qml", "notes": "Notes.qml", "processes": "Processes.qml", "files": "Files.qml", "compat": "CompatCenter.qml",
+    filename = {"clipboard": "ClipboardManager.qml",
+                "calculator": "Calculator.qml", "gallery": "Gallery.qml", "notes": "Notes.qml", "processes": "Processes.qml", "files": "Files.qml", "compat": "CompatCenter.qml",
                 "calendar": "Calendar.qml", "tasks": "Tasks.qml", "video": "VideoPlayer.qml",
                 "music": "Music.qml", "reader": "Reader.qml", "archive": "ArchiveManager.qml",
-                "reference": "ReferenceBoard.qml"}[app_name]
+                "reference": "ReferenceBoard.qml", "disk": "DiskAnalyzer.qml"}[app_name]
     engine = QQmlApplicationEngine()
     engine.addImportPath(str(directory))
     engine.setInitialProperties({"host": host})
@@ -475,6 +482,8 @@ def dispose_native_host(host, engine=None):
         host.wait_for_monitor()
     if hasattr(host, "wait_for_scan"):
         host.wait_for_scan()
+    if hasattr(host, "close_clipboard"):
+        host.close_clipboard()
     if hasattr(host, "close_archive"):
         host.close_archive()
     if hasattr(host, "close_store"):
@@ -485,6 +494,8 @@ def dispose_native_host(host, engine=None):
         host.close_reader()
     if hasattr(host, "close_board"):
         host.close_board()
+    if hasattr(host, "close_disk"):
+        host.close_disk()
     # QML still references the host until the engine has been destroyed.
     for obj in (engine, host):
         if obj is not None:

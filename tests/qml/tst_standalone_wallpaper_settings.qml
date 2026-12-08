@@ -79,6 +79,7 @@ Item {
         when: windowShown
         property var settings: null
         function init() {
+            fixture.isDark = false;
             fixture.editingOptions = ({wallpaperMode: "media", wallpaperMediaPath: ""});
             fixture.settingsWritable = true;
             fixture.deferWrite = false;

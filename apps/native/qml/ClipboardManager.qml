@@ -1,0 +1,387 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import Marshmallow.Kit 1.0
+
+MallowWindow {
+    id: root
+    title: qsTr("마시멜로 클립보드")
+    width: 960
+    height: 740
+    minimumHeight: 540
+    property string kind: "all"
+    property bool pinned: false
+    property bool literal: false
+    property bool concealed: false
+    property string selectedId: ""
+    property var rows: []
+    property var detail: ({})
+    readonly property bool wide: width >= 760
+
+    function refresh() {
+        debounce.stop()
+        if (!concealed && search.inputMethodComposing) return
+        rows = concealed ? host.clipboardHiddenRows(kind, pinned)
+                         : host.clipboardRows(search.text, kind, pinned, literal)
+        if (!rows.some(r => r.id === selectedId)) selectedId = rows.length ? rows[0].id : ""
+        detail = selectedId && !concealed ? host.clipboardDetail(selectedId) : ({})
+    }
+    function capture() {
+        const id = host.captureClipboard()
+        if (!id) return
+        search.clear()
+        kind = "all"
+        pinned = false
+        selectedId = id
+        refresh()
+    }
+    Component.onCompleted: refresh()
+    Connections {
+        target: root.host
+        function onHistoryChanged() { root.refresh() }
+        function onHistoryCleared() {
+            root.selectedId = ""
+            root.detail = ({})
+            root.rows = []
+            transformDialog.close()
+            search.clear()
+            debounce.stop()
+        }
+    }
+    Timer { id: debounce; interval: 120; onTriggered: root.refresh() }
+    Shortcut {
+        sequences: [StandardKey.Find]
+        enabled: !root.concealed && !captureDialog.visible && !clearDialog.visible && !transformDialog.visible
+        onActivated: search.forceActiveFocus()
+    }
+    MallowConfirmDialog {
+        id: captureDialog
+        parent: Overlay.overlay
+        theme: root.theme
+        width: Math.min(460, parent.width-24)
+        title: qsTr("현재 클립보드 가져오기")
+        message: qsTr("비밀번호, 인증 코드 등 민감한 내용을 복사하지 않았는지 확인하세요. 자동 기록하지 않으며, 첫 항목부터 15분 동안 메모리에만 보관합니다. 고정 항목도 만료됩니다.")
+        confirmationText: qsTr("가져오기")
+        onAccepted: root.capture()
+    }
+    MallowConfirmDialog {
+        id: clearDialog
+        parent: Overlay.overlay
+        theme: root.theme
+        width: Math.min(440, parent.width-24)
+        title: qsTr("보관함 비우기")
+        message: qsTr("고정 항목을 포함한 보관 기록을 모두 제거합니다. 시스템 클립보드와 다른 앱의 기록은 변경하지 않습니다.")
+        confirmationText: qsTr("모두 지우기")
+        onAccepted: root.host.clearClipboardHistory()
+    }
+    Dialog {
+        id: transformDialog
+        parent: Overlay.overlay
+        modal: true
+        anchors.centerIn: parent
+        width: Math.min(520, parent.width - 20)
+        height: Math.min(450, parent.height - 20)
+        title: qsTr("텍스트 변환")
+        property string entryId: ""
+        property var previewData: ({ok:false})
+        function refreshPreview() {
+            previewData = root.host.previewClipboardTransform(entryId, transformMode.currentValue)
+        }
+        onOpened: { transformMode.currentIndex = 0; refreshPreview() }
+        onClosed: { entryId = ""; previewData = ({ok:false}) }
+        background: Rectangle { color: root.theme.card; radius: root.theme.radius; border.color: root.theme.tint }
+        contentItem: ColumnLayout {
+            ComboBox {
+                id: transformMode
+                objectName: "clipTransformMode"
+                Layout.fillWidth: true
+                Layout.minimumHeight: root.theme.target
+                textRole: "label"
+                valueRole: "value"
+                model: [{label:qsTr("앞뒤 공백 제거"),value:"trim"}, {label:qsTr("한 줄로"),value:"single-line"},
+                    {label:qsTr("중복 줄 제거"),value:"unique-lines"}, {label:qsTr("대문자"),value:"upper"}, {label:qsTr("소문자"),value:"lower"}]
+                onActivated: transformDialog.refreshPreview()
+            }
+            ScrollView {
+                id: transformScroll
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                contentWidth: availableWidth
+                clip: true
+                Text {
+                    objectName: "clipTransformPreview"
+                    width: transformScroll.availableWidth
+                    text: transformDialog.previewData.ok ? transformDialog.previewData.text : qsTr("변환 결과를 표시할 수 없습니다.")
+                    textFormat: Text.PlainText
+                    wrapMode: Text.WrapAnywhere
+                    color: root.theme.ink
+                }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                MallowButton { theme: root.theme; text: qsTr("취소"); Layout.fillWidth: true; onClicked: transformDialog.close() }
+                MallowButton {
+                    theme: root.theme
+                    objectName: "clipCopyTransform"
+                    text: qsTr("변환 결과 복사")
+                    Layout.fillWidth: true
+                    primary: true
+                    enabled: transformDialog.previewData.ok
+                    onClicked: {
+                        if (root.host.copyClipboardTransform(transformDialog.entryId, transformMode.currentValue))
+                            transformDialog.close()
+                    }
+                }
+            }
+        }
+    }
+    ColumnLayout {
+        anchors.fill: parent
+        anchors.margins: 10
+        spacing: 6
+        RowLayout {
+            Layout.fillWidth: true
+            MallowLabel {
+                theme: root.theme
+                heading: true
+                text: qsTr("클립보드")
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                wrapMode: Text.NoWrap
+                elide: Text.ElideRight
+            }
+            MallowButton {
+                theme: root.theme
+                objectName: "clipCapture"
+                enabled: !root.concealed
+                text: qsTr("가져오기")
+                primary: true
+                onClicked: captureDialog.open()
+            }
+            MallowButton {
+                theme: root.theme
+                objectName: "clipClear"
+                text: qsTr("비우기")
+                enabled: root.host.clipboardSeconds > 0
+                onClicked: clearDialog.open()
+            }
+        }
+        MallowLabel {
+            theme: root.theme
+            Layout.fillWidth: true
+            text: root.host.clipboardSeconds > 0
+                ? qsTr("임시 보관 · %1분 %2초 후 전체 만료").arg(Math.floor(root.host.clipboardSeconds/60)).arg(root.host.clipboardSeconds%60)
+                : qsTr("자동 수집 꺼짐 · 가져오기만 지원")
+            objectName: "clipExpiry"
+        }
+        MallowButton {
+            theme: root.theme
+            objectName: "clipConceal"
+            text: root.concealed ? qsTr("내용 표시") : qsTr("내용 숨기기")
+            Layout.fillWidth: true
+            onClicked: {
+                root.concealed = !root.concealed
+                if (root.concealed) {
+                    // Replace the content-bearing list before clearing the
+                    // search (which may still be composing an IME string).
+                    root.rows = []
+                    root.detail = ({})
+                    transformDialog.close()
+                    search.clear()
+                }
+                root.refresh()
+            }
+        }
+        MallowField {
+            id: search
+            theme: root.theme
+            objectName: "clipSearch"
+            Layout.fillWidth: true
+            maximumLength: 128
+            enabled: !root.concealed
+            placeholderText: qsTr("보관함 검색")
+            Accessible.name: placeholderText
+            onTextChanged: if (!inputMethodComposing) debounce.restart()
+            onInputMethodComposingChanged: if (!inputMethodComposing) debounce.restart()
+        }
+        GridLayout {
+            Layout.fillWidth: true
+            columns: root.wide ? 5 : 3
+            columnSpacing: 4
+            rowSpacing: 4
+            Repeater {
+                model: [{id:"all",name:qsTr("전체")},{id:"text",name:qsTr("텍스트")},{id:"image",name:qsTr("이미지")}]
+                MallowButton {
+                    required property var modelData
+                    theme: root.theme
+                    objectName: "clipKind_" + modelData.id
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: 48
+                    text: modelData.name
+                    primary: root.kind === modelData.id
+                    onClicked: { root.kind = modelData.id; root.refresh() }
+                }
+            }
+            MallowButton {
+                theme: root.theme
+                objectName: "clipPinnedFilter"
+                Layout.fillWidth: true
+                text: qsTr("고정")
+                primary: root.pinned
+                Accessible.name: qsTr("고정 항목만 표시")
+                onClicked: { root.pinned = !root.pinned; root.refresh() }
+            }
+            MallowButton {
+                theme: root.theme
+                Layout.fillWidth: true
+                text: qsTr("원문 일치")
+                primary: root.literal
+                Accessible.name: qsTr("대소문자 포함 원문 검색")
+                onClicked: { root.literal = !root.literal; root.refresh() }
+            }
+        }
+        MallowLabel {
+            theme: root.theme
+            Layout.fillWidth: true
+            text: root.host.clipboardStatus || qsTr("%1개 항목").arg(root.rows.length)
+            maximumLineCount: 2
+            elide: Text.ElideRight
+        }
+        GridLayout {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            columns: root.wide ? 2 : 1
+            columnSpacing: 8
+            rowSpacing: 6
+            ListView {
+                id: list
+                objectName: "clipRows"
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                Layout.preferredWidth: root.wide ? 390 : -1
+                Layout.minimumHeight: 96
+                Layout.preferredHeight: root.wide ? -1 : 150
+                model: root.rows
+                clip: true
+                spacing: 4
+                reuseItems: true
+                ScrollBar.vertical: ScrollBar {}
+                delegate: MallowButton {
+                    required property var modelData
+                    required property int index
+                    objectName: "clipRow" + index
+                    theme: root.theme
+                    width: list.width
+                    height: Math.max(54, implicitHeight)
+                    primary: root.selectedId === modelData.id
+                    text: (modelData.pinned ? "★ " : "") + (root.concealed ? (modelData.kind === "text" ? qsTr("숨긴 텍스트") : qsTr("숨긴 이미지")) : modelData.summary)
+                    Accessible.name: (modelData.kind === "image" ? qsTr("이미지") : qsTr("텍스트")) + " · " + text
+                    onClicked: {
+                        root.selectedId = modelData.id
+                        root.detail = root.concealed ? ({}) : root.host.clipboardDetail(modelData.id)
+                    }
+                }
+            }
+            MallowCard {
+                theme: root.theme
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                Layout.preferredWidth: root.wide ? 490 : -1
+                Layout.minimumHeight: 132
+                clip: true
+                ColumnLayout {
+                    anchors.fill: parent
+                    anchors.margins: 8
+                    spacing: 4
+                    MallowLabel {
+                        theme: root.theme
+                        heading: true
+                        text: root.detail.id ? (root.detail.kind === "image" ? qsTr("이미지 미리보기") : qsTr("텍스트 미리보기")) : qsTr("보관한 항목을 선택하세요.")
+                        Layout.fillWidth: true
+                    }
+                    ScrollView {
+                        id: textScroll
+                        visible: root.detail.kind === "text"
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        contentWidth: availableWidth
+                        contentHeight: preview.implicitHeight
+                        clip: true
+                        Text {
+                            id: preview
+                            objectName: "clipTextPreview"
+                            width: textScroll.availableWidth
+                            text: root.detail.text || ""
+                            textFormat: Text.PlainText
+                            wrapMode: Text.WrapAnywhere
+                            color: root.theme.ink
+                            font.pixelSize: root.theme.body
+                        }
+                    }
+                    Image {
+                        objectName: "clipImagePreview"
+                        // Expose semantic readiness, not Qt's private enum
+                        // type (which is not convertible by some PySide builds).
+                        readonly property bool imageReady: status === Image.Ready
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        Layout.minimumWidth: 0
+                        Layout.minimumHeight: 0
+                        visible: root.detail.kind === "image"
+                        source: root.detail.image || ""
+                        asynchronous: false
+                        sourceSize: Qt.size(480,480)
+                        fillMode: Image.PreserveAspectFit
+                        cache: false
+                        Accessible.name: qsTr("보관한 이미지")
+                    }
+                    Item { visible: !root.detail.id; Layout.fillHeight: true }
+                    MallowButton {
+                        theme: root.theme
+                        objectName: "clipTransform"
+                        text: qsTr("텍스트 변환…")
+                        Layout.fillWidth: true
+                        visible: root.detail.kind === "text" && !root.concealed
+                        onClicked: { transformDialog.entryId = root.selectedId; transformDialog.open() }
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        MallowButton {
+                            theme: root.theme
+                            objectName: "clipCopy"
+                            Layout.fillWidth: true
+                            primary: true
+                            text: qsTr("복사")
+                            enabled: !!root.detail.id
+                            onClicked: root.host.copyClipboard(root.selectedId)
+                        }
+                        MallowButton {
+                            theme: root.theme
+                            objectName: "clipPin"
+                            text: root.detail.pinned ? "★" : "☆"
+                            Accessible.name: root.detail.pinned ? qsTr("고정 해제") : qsTr("고정")
+                            enabled: !!root.detail.id
+                            onClicked: root.host.pinClipboard(root.selectedId, !root.detail.pinned)
+                        }
+                        MallowButton {
+                            theme: root.theme
+                            objectName: "clipRemove"
+                            text: "×"
+                            Accessible.name: qsTr("보관함에서 제거")
+                            enabled: !!root.detail.id
+                            onClicked: root.host.removeClipboard(root.selectedId)
+                        }
+                    }
+                }
+            }
+        }
+        MallowLabel {
+            theme: root.theme
+            Layout.fillWidth: true
+            font.pixelSize: root.theme.caption
+            text: qsTr("메모리 전용 · 자동 붙여넣기 및 다른 앱 기록 관리 없음")
+            maximumLineCount: 2
+            elide: Text.ElideRight
+        }
+    }
+}
