@@ -17,13 +17,15 @@ ToolPage {
     property string chance: "dice"
     property int sides: 6
     property bool allowRepeats: false
+    property bool deduplicateItems: false
     // The last draw. Inputs do not redraw on their own: a result only changes
     // when the person asks for a new one.
     property var result: null
     property int draws: 0
     readonly property bool counting: !(mode === "items" && itemAction === "order")
-    readonly property int itemCount: RandomPick.parseItems(itemsField.text).items.length
-    readonly property string actionText: mode === "items" ? (itemAction === "order" ? "순서 섞기" : "뽑기")
+    readonly property var preparedItems: RandomPick.prepareItems(itemsField.text, deduplicateItems)
+    readonly property int itemCount: preparedItems.items.length
+    readonly property string actionText: mode === "items" ? (itemAction === "order" ? "순서 섞기" : itemAction === "groups" ? qsTr("팀 나누기") : "뽑기")
         : mode === "chance" ? (chance === "coin" ? "던지기" : "굴리기") : "뽑기"
     readonly property string announcement: !result ? ""
         : result.ok ? "뽑기 결과 " + result.text.replace(/\n/g, ", ") + (result.detail ? ", " + result.detail : "")
@@ -31,13 +33,18 @@ ToolPage {
     onModeChanged: result = null
     onItemActionChanged: result = null
     onChanceChanged: result = null
+    onDeduplicateItemsChanged: result = null
+    readonly property bool composing: (mode === "numbers" && (minField.inputMethodComposing || maxField.inputMethodComposing))
+        || (mode === "items" && itemsField.inputMethodComposing) || (counting && countField.inputMethodComposing)
 
     function draw() {
+        if (!visible || !enabled || composing) return;
         const next = mode === "numbers"
             ? RandomPick.pickNumbers(minField.text, maxField.text, countField.text, allowRepeats, rng)
             : mode === "items"
-                ? (itemAction === "order" ? RandomPick.shuffleItems(itemsField.text, rng)
-                    : RandomPick.pickItems(itemsField.text, countField.text, rng))
+                ? (itemAction === "order" ? RandomPick.shuffleItems(itemsField.text, rng, deduplicateItems)
+                    : itemAction === "groups" ? RandomPick.groupItems(itemsField.text, countField.text, rng, deduplicateItems)
+                    : RandomPick.pickItems(itemsField.text, countField.text, rng, deduplicateItems))
                 : chance === "coin" ? RandomPick.flipCoins(countField.text, rng)
                     : RandomPick.rollDice(countField.text, sides, rng);
         result = next;
@@ -133,13 +140,33 @@ ToolPage {
             text: "항목 " + tool.itemCount + "개"
                 + (tool.itemCount >= RandomPick.MAX_ITEMS ? " · 최대 " + RandomPick.MAX_ITEMS + "개까지 사용" : "")
         }
+        TouchButton {
+            objectName: "randomDeduplicate"
+            theme: tool.theme
+            Layout.fillWidth: true
+            text: tool.deduplicateItems ? qsTr("✓ 동일 항목 제외") : qsTr("동일 항목 제외")
+            accent: tool.deduplicateItems
+            plain: !tool.deduplicateItems
+            Accessible.role: Accessible.CheckBox
+            Accessible.checkable: true
+            Accessible.checked: tool.deduplicateItems
+            onClicked: tool.deduplicateItems = !tool.deduplicateItems
+        }
+        ToolLabel {
+            theme: tool.theme
+            visible: tool.preparedItems.duplicates > 0 || tool.itemAction === "groups"
+            text: tool.preparedItems.duplicates > 0
+                ? qsTr("동일 항목 %1개 · %2").arg(tool.preparedItems.duplicates)
+                    .arg(tool.deduplicateItems ? qsTr("제외됨") : tool.itemAction === "groups" ? qsTr("팀 나누기 전에 확인 필요") : qsTr("각각 별도 추첨권"))
+                : qsTr("모든 항목을 무작위로 섞어 팀별 인원 차이를 최대 1명으로 맞춥니다.")
+        }
         ToolChoice {
             objectName: "randomItemAction"
             theme: tool.theme
             label: "항목으로 할 일"
-            model: [{id: "pick", label: "몇 개 뽑기"}, {id: "order", label: "순서 섞기 · 순번 정하기"}]
-            currentIndex: ["pick", "order"].indexOf(tool.itemAction)
-            onActivated: index => tool.itemAction = ["pick", "order"][index]
+            model: [{id: "pick", label: "몇 개 뽑기"}, {id: "order", label: "순서 섞기 · 순번 정하기"}, {id: "groups", label: qsTr("팀 나누기")}]
+            currentIndex: ["pick", "order", "groups"].indexOf(tool.itemAction)
+            onActivated: index => tool.itemAction = ["pick", "order", "groups"][index]
         }
     }
 
@@ -172,13 +199,13 @@ ToolPage {
         spacing: 8
         ToolLabel {
             theme: tool.theme
-            text: tool.mode === "chance" ? (tool.chance === "coin" ? "동전 개수" : "주사위 개수") : "뽑을 개수"
+            text: tool.mode === "items" && tool.itemAction === "groups" ? qsTr("팀 수 (2~100)") : tool.mode === "chance" ? (tool.chance === "coin" ? "동전 개수" : "주사위 개수") : "뽑을 개수"
         }
         ToolField {
             id: countField
             objectName: "randomCount"
             theme: tool.theme
-            label: tool.mode === "chance" ? (tool.chance === "coin" ? "던질 동전 개수" : "굴릴 주사위 개수") : "뽑을 개수"
+            label: tool.mode === "items" && tool.itemAction === "groups" ? qsTr("팀 수") : tool.mode === "chance" ? (tool.chance === "coin" ? "던질 동전 개수" : "굴릴 주사위 개수") : "뽑을 개수"
             text: "1"
             maximumLength: 4
             inputMethodHints: Qt.ImhDigitsOnly
@@ -192,6 +219,7 @@ ToolPage {
         strong: true
         text: tool.actionText
         label: tool.actionText + (tool.result ? ", 다시" : "")
+        enabled: !tool.composing
         onClicked: tool.draw()
     }
 
@@ -210,6 +238,6 @@ ToolPage {
         scale: resultMotion.spatial ? resultEntry.poseScale : 1
         opacity: resultEntry.fadeAmount
         transform: Translate { y: resultMotion.spatial ? resultEntry.poseY : 0 }
-        onCopyRequested: text => tool.copyRequested(text)
+        onCopyRequested: text => { if (tool.visible && tool.enabled && valid) tool.copyRequested(text); }
     }
 }
