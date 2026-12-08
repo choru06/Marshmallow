@@ -159,7 +159,7 @@ class NotesStore:
     def _verify_schema(self, expected):
         # Reject unexpected tables, views, triggers or altered columns.
         objects = self.db.execute(
-            "SELECT type,name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'").fetchall()
+            "SELECT type,name,sql FROM sqlite_master WHERE name NOT GLOB 'sqlite_*' LIMIT 2").fetchall()
         if (len(objects) != 1 or objects[0]["type"] != "table" or objects[0]["name"] != "notes"
                 or " ".join((objects[0]["sql"] or "").split()) != " ".join(expected.split())):
             raise NotesError("unsupported-schema")

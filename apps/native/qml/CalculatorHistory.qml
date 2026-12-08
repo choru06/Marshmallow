@@ -11,6 +11,30 @@ Dialog {
     required property var entries
     required property var copyText
     property string copyStatus: ""
+    property bool searchActive: false
+    property bool returnToExpression: false
+    readonly property string searchQuery: searchActive ? searchField.text : ""
+    readonly property var filteredEntries: CalculatorFormat.filterHistory(entries, searchQuery)
+    onSearchQueryChanged: {
+        copyStatus = ""
+        if (historyList) historyList.contentY = 0
+    }
+
+    function toggleSearch() {
+        if (searchField.inputMethodComposing) return
+        searchActive = !searchActive
+        if (searchActive) {
+            searchField.forceActiveFocus()
+        } else {
+            searchField.clear()
+            searchToggle.forceActiveFocus()
+        }
+    }
+    function focusFirstMatch() {
+        if (searchField.inputMethodComposing || historyRepeater.count === 0) return
+        const entry = historyRepeater.itemAt(0)
+        if (entry) entry.focusFirstAction()
+    }
     function copyResult(entryId) {
         const entry = entries.find(row => row.id === entryId)
         if (!entry || !entry.answer) {
@@ -41,11 +65,24 @@ Dialog {
         border.width: 1
         border.color: history.theme.tint
     }
-    header: MallowLabel {
-        theme: history.theme
-        heading: true
-        text: history.title
-        padding: 12
+    header: RowLayout {
+        spacing: 8
+        MallowLabel {
+            theme: history.theme
+            heading: true
+            text: history.title
+            Layout.fillWidth: true
+            Layout.leftMargin: 12
+        }
+        MallowButton {
+            id: searchToggle
+            objectName: "toggleHistorySearch"
+            theme: history.theme
+            text: history.searchActive ? qsTr("검색 닫기") : qsTr("검색")
+            Accessible.name: history.searchActive ? qsTr("계산 기록 검색 닫기") : qsTr("계산 기록 검색")
+            Layout.rightMargin: 12
+            onClicked: history.toggleSearch()
+        }
     }
 
     function reveal(item) {
@@ -59,10 +96,45 @@ Dialog {
 
     contentItem: ColumnLayout {
         spacing: 8
+        RowLayout {
+            visible: history.searchActive
+            Layout.fillWidth: true
+            MallowField {
+                id: searchField
+                objectName: "historySearchField"
+                theme: history.theme
+                Layout.fillWidth: true
+                maximumLength: 128
+                placeholderText: qsTr("식이나 결과 찾기")
+                Accessible.name: qsTr("계산 기록 검색어")
+                Accessible.description: qsTr("Enter 또는 아래 방향키로 첫 결과의 식 사용 버튼으로 이동합니다.")
+                onAccepted: history.focusFirstMatch()
+                Keys.onDownPressed: event => {
+                    if (!inputMethodComposing && event.modifiers === Qt.NoModifier && historyRepeater.count > 0) {
+                        history.focusFirstMatch()
+                        event.accepted = true
+                    } else event.accepted = false
+                }
+            }
+            MallowButton {
+                objectName: "clearHistorySearch"
+                theme: history.theme
+                text: qsTr("지우기")
+                Accessible.name: qsTr("검색어 지우기")
+                enabled: searchField.text.length > 0 && !searchField.inputMethodComposing
+                onClicked: {
+                    searchField.clear()
+                    searchField.forceActiveFocus()
+                }
+            }
+        }
         MallowLabel {
+            objectName: "historyCount"
             theme: history.theme
             Layout.fillWidth: true
-            text: qsTr("최근 %1/20개 · 앱을 닫으면 지워집니다.").arg(history.entries.length)
+            text: history.searchActive
+                  ? qsTr("%1/%2개 일치 · 앱을 닫으면 지워집니다.").arg(history.filteredEntries.length).arg(history.entries.length)
+                  : qsTr("최근 %1/20개 · 앱을 닫으면 지워집니다.").arg(history.entries.length)
         }
         MallowLabel {
             objectName: "historyCopyFeedback"
@@ -93,12 +165,20 @@ Dialog {
                     visible: history.entries.length === 0
                     text: qsTr("아직 계산 기록이 없습니다.")
                 }
+                MallowLabel {
+                    theme: history.theme
+                    Layout.fillWidth: true
+                    visible: history.entries.length > 0 && history.filteredEntries.length === 0
+                    text: qsTr("일치하는 기록이 없어요. 검색어를 바꿔 보세요.")
+                }
                 Repeater {
-                    model: history.entries
+                    id: historyRepeater
+                    model: history.filteredEntries
                     MallowCard {
                         id: entry
                         required property var modelData
                         required property int index
+                        function focusFirstAction() { useExpression.forceActiveFocus() }
                         theme: history.theme
                         Layout.fillWidth: true
                         implicitHeight: entryContent.implicitHeight + 16
@@ -202,7 +282,7 @@ Dialog {
         parent: history.parent
         theme: history.theme
         title: qsTr("계산 기록을 지울까요?")
-        message: qsTr("기록만 지워집니다. 현재 입력과 결과는 유지됩니다.")
+        message: qsTr("검색 결과와 관계없이 모든 기록을 지웁니다. 현재 입력과 결과는 유지됩니다.")
         confirmationText: qsTr("지우기")
         width: Math.min(360, parent ? parent.width - 24 : 300)
         anchors.centerIn: parent
@@ -217,6 +297,7 @@ Dialog {
     onOpened: {
         copyStatus = ""
         historyList.contentY = 0
-        closeHistory.forceActiveFocus()
+        if (searchActive) searchField.forceActiveFocus()
+        else closeHistory.forceActiveFocus()
     }
 }

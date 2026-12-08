@@ -112,20 +112,52 @@ class Catalog:
             raise CompatError("앱 등록 ID를 확인해 주세요.")
         return app_id + ".json"
 
+    def _check_root(self, fd):
+        try:
+            current = self.root.lstat()
+            if (not os.path.samestat(os.fstat(fd), current)
+                    or not stat.S_ISDIR(current.st_mode) or current.st_uid != os.getuid()
+                    or current.st_mode & 0o077):
+                raise OSError("registry directory changed")
+        except OSError as exc:
+            raise CompatError("앱 등록 폴더가 바뀌었습니다. 다시 확인해 주세요.") from exc
+
+    @staticmethod
+    def _record_stamp(info):
+        # Match identity.fingerprint's fields, plus the private-file link count.
+        return (info.st_dev, info.st_ino, info.st_uid, info.st_mode, info.st_size,
+                info.st_mtime_ns, info.st_ctime_ns, info.st_nlink)
+
     @staticmethod
     def read(fd, app_id):
+        return Catalog._read_record(fd, app_id)[0]
+
+    @staticmethod
+    def _read_record(fd, app_id):
         try:
             name = Catalog.filename(app_id)
-            child = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=fd)
-            with os.fdopen(child, "rb") as stream:
-                info = os.fstat(stream.fileno())
+            # Inspect the inode without opening a device, FIFO or symlink.
+            pinned = os.open(name, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
+            try:
+                info = os.fstat(pinned)
                 if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
                         or info.st_mode & 0o077 or info.st_nlink != 1 or info.st_size > MAX_RECORD):
                     raise CompatError("등록 파일을 안전하게 읽을 수 없습니다.")
-                raw = stream.read(MAX_RECORD + 1)
-            if len(raw) > MAX_RECORD:
-                raise CompatError("등록 파일이 너무 큽니다.")
-            return check_record(json.loads(raw, object_pairs_hook=strict_object), app_id)
+                stamp = Catalog._record_stamp(info)
+                child = os.open(f"/proc/self/fd/{pinned}", os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+                with os.fdopen(child, "rb") as stream:
+                    if Catalog._record_stamp(os.fstat(stream.fileno())) != stamp:
+                        raise CompatError("저장된 앱 정보가 바뀌었습니다.")
+                    # A changed size is a rejected observation, not a reason
+                    # to allocate the whole limit for every small record.
+                    raw = stream.read(info.st_size + 1)
+                    if (len(raw) != info.st_size
+                            or Catalog._record_stamp(os.fstat(stream.fileno())) != stamp
+                            or Catalog._record_stamp(os.stat(name, dir_fd=fd, follow_symlinks=False)) != stamp):
+                        raise CompatError("저장된 앱 정보가 바뀌었습니다.")
+                return check_record(json.loads(raw, object_pairs_hook=strict_object), app_id), stamp
+            finally:
+                os.close(pinned)
         except (OSError, UnicodeError, ValueError, RecursionError) as exc:
             if isinstance(exc, CompatError):
                 raise
@@ -157,6 +189,7 @@ class Catalog:
                     apps.append({key: record[key] for key in ("id", "name", "engine")})
                 except CompatError:
                     invalid += 1
+            self._check_root(fd)
             # UI listing excludes local file paths and prefix details.
             return {"apps": sorted(apps, key=lambda x: (x["name"].casefold(), x["id"])),
                     "invalid_count": invalid}
@@ -237,6 +270,7 @@ class Catalog:
             raise CompatError("등록된 앱이 없습니다.")
         try:
             record = self.read(fd, app_id)
+            self._check_root(fd)
             if record["engine"] != "wine":
                 raise CompatError("Wine 앱만 레시피를 설정할 수 있습니다.")
             return {"id": app_id, "revision": revision_of(record),
@@ -302,10 +336,12 @@ class Catalog:
             raise CompatError("등록된 앱이 없습니다.")
         try:
             path = self.root / self.filename(app_id)
+            record, stamp = self._read_record(fd, app_id)
+            # Bind approval to the exact read inode, not two path observations
+            # that could both describe a replacement catalog directory.
             before = optional_fingerprint(path)
-            record = self.read(fd, app_id)
-            after = optional_fingerprint(path)
-            if before is None or after != before:
+            self._check_root(fd)
+            if before is None or before[1:] != stamp[:-1]:
                 raise CompatError("앱 등록 정보가 바뀌었습니다. 다시 실행 계획을 만들어 주세요.")
         finally:
             os.close(fd)

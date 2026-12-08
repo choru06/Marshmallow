@@ -58,6 +58,15 @@ class PlacesStore:
         finally:
             os.close(fd)
 
+    def _check_directory(self, directory):
+        # A locked descriptor can survive a rename. Never report a result
+        # for a different directory than the current configuration path.
+        current = self.path.parent.lstat()
+        pinned = os.fstat(directory)
+        if (not stat.S_ISDIR(current.st_mode) or not os.path.samestat(current, pinned)
+                or current.st_uid != os.getuid() or current.st_mode & 0o077):
+            raise ValueError('favorites directory changed')
+
     def _current_stamp(self, directory):
         try:
             return _stamp(os.stat(self.path.name, dir_fd=directory, follow_symlinks=False))
@@ -75,7 +84,10 @@ class PlacesStore:
             if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
                     or info.st_mode & 0o077 or info.st_nlink != 1 or info.st_size > MAX_BYTES):
                 raise ValueError('unsafe favorites file')
-            data = file.read(MAX_BYTES + 1)
+            # Use the verified size as an allocation hint, not a new limit.
+            data = file.read(info.st_size + 1)
+            if len(data) > info.st_size and len(data) <= MAX_BYTES:
+                data += file.read(MAX_BYTES + 1 - len(data))
             stamp = _stamp(info)
             if _stamp(os.fstat(file.fileno())) != stamp or self._current_stamp(directory) != stamp:
                 raise ValueError('favorites changed during read')
@@ -93,7 +105,9 @@ class PlacesStore:
 
     def list(self):
         with self._directory() as directory:
-            return self._read(directory)[0]
+            paths, _ = self._read(directory)
+            self._check_directory(directory)
+            return paths
 
     def set(self, path, present):
         validate_path(path)
@@ -101,6 +115,7 @@ class PlacesStore:
             raise ValueError('invalid favorite state')
         with self._directory(write=True) as directory:
             paths, stamp = self._read(directory)
+            self._check_directory(directory)
             if (path in paths) == present:
                 return paths
             if present:
@@ -118,6 +133,7 @@ class PlacesStore:
                     file.write(data)
                     file.flush()
                     os.fsync(file.fileno())
+                self._check_directory(directory)
                 if stamp is None:
                     # First publication must not replace a newly created file.
                     os.link(temporary, self.path.name, src_dir_fd=directory, dst_dir_fd=directory,
@@ -136,4 +152,5 @@ class PlacesStore:
                     pass
             # Persist publication and removal of the temporary name together.
             os.fsync(directory)
+            self._check_directory(directory)
             return paths

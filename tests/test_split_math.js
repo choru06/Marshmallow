@@ -165,3 +165,32 @@ test("exact allocation covers the total without collecting surplus", () => {
     for (const [total,people] of [["","3"],["0","3"],["100","0"],["100","1000"]])
         assert.deepEqual({...split.exactBill(total,people)},{...split.splitBill(total,people,1)});
 });
+
+test("internal spaces and line breaks cannot concatenate monetary tokens", () => {
+    for (const text of ["1 2", "1\t2", "100\n200", "1\u00a0000", "1, 000", "1,00 0", "12 500원"]) {
+        assert.equal(split.parseWon(text).error, "invalid", text);
+        assert.equal(split.splitBill(text, "4", 1).ok, false);
+        assert.equal(split.exactBill(text, "4").ok, false);
+        assert.equal(split.discountFromRate(text, "10").ok, false);
+        assert.equal(split.rateFromPrices("50000", text).ok, false);
+    }
+    for (const text of ["1 2", "1\n2", "1\u30002명"]) {
+        assert.equal(split.parsePeople(text).error, "invalid");
+        assert.equal(split.splitBill("10000", text, 1).ok, false);
+    }
+    for (const text of ["1 5%", "1 .5", "1. 5", "1\n0"]) {
+        assert.equal(split.parseRate(text).error, "invalid");
+        assert.equal(split.discountFromRate("10000", text).ok, false);
+    }
+});
+test("unit spacing and width variants remain explicit and exact", () => {
+    for (const [text, value] of [[" 12,500 원 ", 12500], ["１２，５００　원", 12500], ["００７", 7]])
+        assert.equal(split.parseWon(text).value, value);
+    assert.equal(split.parsePeople(" ４ 명 ").value, 4);
+    assert.equal(split.parseRate("１２．５ ％").value, 1250);
+    assert.equal(split.parseWon("－１").error, "negative");
+    assert.equal(split.parseWon("①").error, "invalid");
+    assert.equal(split.parseWon(["12"]).error, "invalid");
+    assert.equal(split.splitBill("１２，５００ 원", "５ 명", 1).share, 2500);
+    assert.equal(split.discountFromRate("１０，０００ 원", "１２．５％").final, 8750);
+});

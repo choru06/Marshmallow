@@ -5,6 +5,79 @@ from pathlib import Path
 from apps.native.core import calculate, theme_snapshot, FLAVOURS, contrast, shell_preferences, shader_pack_ready, material_opacity, on_battery, effective_graphics_quality, accessible_palette
 
 
+class ShaderPackReadTests(unittest.TestCase):
+    def setUp(self):
+        import hashlib
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.source = self.root / 'surface-glass.frag'
+        self.binary = self.root / 'surface-glass.frag.qsb'
+        self.stamp = self.root / 'surface-glass.frag.qsb.stamp'
+        self.source.write_bytes(b'source')
+        self.binary.write_bytes(b'binary')
+        self.stamp.write_text(hashlib.sha256(b'source').hexdigest() + '  -\n'
+                              + hashlib.sha256(b'binary').hexdigest() + '  -\n')
+
+    def test_each_fifo_is_rejected_without_blocking(self):
+        import os
+        import subprocess
+        import sys
+        code = ('import sys; from apps.native.core import shader_pack_ready; '
+                'assert not shader_pack_ready(sys.argv[1])')
+        for path in (self.stamp, self.source, self.binary):
+            with self.subTest(path=path.name):
+                original = path.read_bytes()
+                path.unlink()
+                os.mkfifo(path)
+                try:
+                    subprocess.run([sys.executable, '-B', '-c', code, str(self.root)],
+                                   cwd=Path(__file__).resolve().parents[3], check=True, timeout=2)
+                finally:
+                    path.unlink()
+                    path.write_bytes(original)
+        self.assertTrue(shader_pack_ready(self.root))
+
+    def test_size_limits_and_symlinks(self):
+        import hashlib
+        self.assertTrue(shader_pack_ready(self.root))
+        original = self.binary.read_bytes()
+        target = self.root / 'linked-binary'
+        self.binary.rename(target)
+        self.binary.symlink_to(target)
+        self.assertTrue(shader_pack_ready(self.root))
+        self.binary.unlink()
+        self.binary.write_bytes(original)
+        for path, limit in ((self.stamp, 256), (self.source, 256 * 1024),
+                            (self.binary, 16 * 1024 * 1024)):
+            with self.subTest(path=path.name):
+                original = path.read_bytes()
+                with path.open('wb') as stream:
+                    stream.truncate(limit + 1)
+                self.assertFalse(shader_pack_ready(self.root))
+                path.write_bytes(original)
+        data = b'x' * (16 * 1024 * 1024)
+        self.binary.write_bytes(data)
+        self.stamp.write_text(hashlib.sha256(b'source').hexdigest() + '  -\n'
+                              + hashlib.sha256(data).hexdigest() + '  -\n')
+        self.assertTrue(shader_pack_ready(self.root))
+
+    def test_mutated_earlier_member_rejects_entire_pack(self):
+        from unittest.mock import patch
+        from apps.native import core
+        original = core._read_shader_file
+
+        def change(path, *args, **kwargs):
+            result = original(path, *args, **kwargs)
+            if path == self.binary:
+                self.source.write_bytes(b'changed')
+            return result
+
+        with patch.object(core, '_read_shader_file', side_effect=change):
+            self.assertFalse(shader_pack_ready(self.root))
+        self.source.write_bytes(b'source')
+        self.assertTrue(shader_pack_ready(self.root))
+
 class NativeBatteryPolicyTests(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
