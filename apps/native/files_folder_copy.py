@@ -149,6 +149,7 @@ def copy_folder(source, expected, destination, destination_id, cancel, progress=
             # entries, children before parents, before the exclusive rename.
             for path, is_directory, identity in reversed(created):
                 if is_directory:
+                    check_cancel(cancel)
                     fd = os.open(path, FLAGS)
                     try:
                         if directory_identity(os.fstat(fd)) != identity:

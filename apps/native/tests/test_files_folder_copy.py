@@ -174,3 +174,21 @@ class FolderCopyTests(unittest.TestCase):
                 self.copy()
         self.assertEqual(list(self.dest.iterdir()), [])
         self.assertTrue((self.source / 'nested/scene.blend').exists())
+
+    def test_cancel_during_directory_sync_stops_before_next_barrier(self):
+        import stat
+        real_sync = os.fsync
+        directories = []
+
+        def sync(fd):
+            if stat.S_ISDIR(os.fstat(fd).st_mode):
+                directories.append(os.readlink(f'/proc/self/fd/{fd}'))
+                self.cancel.set()
+            real_sync(fd)
+
+        with patch('apps.native.files_folder_copy.os.fsync', side_effect=sync):
+            with self.assertRaises(CopyCancelled):
+                self.copy()
+        self.assertEqual(len(directories), 1)
+        self.assertEqual(list(self.dest.iterdir()), [])
+        self.assertTrue((self.source / 'nested/scene.blend').exists())
