@@ -5,7 +5,7 @@
 //! GPU. There is no input device; clients still get a seat with keyboard,
 //! pointer and touch capabilities.
 
-use std::time::Duration;
+use std::time::Instant;
 
 use smithay::{
     backend::{
@@ -26,19 +26,43 @@ use smithay::{
     utils::{Size, Transform},
 };
 
-use super::Backend;
-use crate::{render, state::State};
+use tracing::warn;
 
-const REFRESH_MILLIHERTZ: i32 = 60_000;
-const FRAME_INTERVAL: Duration = Duration::from_micros(16_667);
+use super::{frame_clock::FrameClock, Backend};
+use crate::{render, state::State};
 
 pub struct HeadlessBackend {
     renderer: PixmanRenderer,
     target: Image<'static, 'static>,
     damage_tracker: OutputDamageTracker,
+    frame_pending: bool,
+    frame_clock: FrameClock,
 }
 
 impl HeadlessBackend {
+    /// At most one timer is armed, and only while a redraw is needed.
+    pub fn schedule_redraw(&mut self, handle: &LoopHandle<'static, State>) {
+        if self.frame_pending {
+            return;
+        }
+        let delay = self.frame_clock.delay_at(Instant::now());
+        let timer = Timer::from_duration(delay);
+        match handle.insert_source(timer, |_, _, state| {
+            let Backend::Headless(backend) = &mut state.backend else {
+                return TimeoutAction::Drop;
+            };
+            backend.frame_pending = false;
+            if state.needs_redraw {
+                backend.frame_clock.started_at(Instant::now());
+                state.render_frame();
+            }
+            TimeoutAction::Drop
+        }) {
+            Ok(_) => self.frame_pending = true,
+            Err(err) => warn!(%err, "cannot schedule headless frame"),
+        }
+    }
+
     pub fn renderer(&mut self) -> &mut PixmanRenderer {
         &mut self.renderer
     }
@@ -57,7 +81,8 @@ impl HeadlessBackend {
     }
 }
 
-pub fn init(size: (i32, i32)) -> Result<(HeadlessBackend, Output), String> {
+pub fn init(size: (i32, i32), refresh_millihertz: i32) -> Result<(HeadlessBackend, Output), String> {
+    let frame_clock = FrameClock::new(refresh_millihertz).ok_or("invalid headless refresh rate")?;
     let mut renderer = PixmanRenderer::new().map_err(|err| err.to_string())?;
     let size: Size<i32, smithay::utils::Physical> = size.into();
     let target = renderer
@@ -65,7 +90,7 @@ pub fn init(size: (i32, i32)) -> Result<(HeadlessBackend, Output), String> {
         .map_err(|err| err.to_string())?;
     let mode = Mode {
         size,
-        refresh: REFRESH_MILLIHERTZ,
+        refresh: refresh_millihertz,
     };
     let output = Output::new(
         "HEADLESS-1".to_owned(),
@@ -84,24 +109,18 @@ pub fn init(size: (i32, i32)) -> Result<(HeadlessBackend, Output), String> {
             renderer,
             target,
             damage_tracker,
+            frame_pending: false,
+            frame_clock,
         },
         output,
     ))
 }
 
-/// Starts the frame clock and advertises the renderer's shm formats.
-pub fn register(state: &mut State, handle: &LoopHandle<'static, State>) -> Result<(), String> {
+/// Advertises shm formats. Frame timers are armed on demand by the main loop.
+pub fn register(state: &mut State) -> Result<(), String> {
     let Backend::Headless(backend) = &mut state.backend else {
         return Err("not a headless backend".into());
     };
     state.shm_state.update_formats(backend.renderer.shm_formats());
-    handle
-        .insert_source(Timer::from_duration(FRAME_INTERVAL), |_, _, state| {
-            if state.needs_redraw {
-                state.render_frame();
-            }
-            TimeoutAction::ToDuration(FRAME_INTERVAL)
-        })
-        .map_err(|err| err.to_string())?;
     Ok(())
 }
