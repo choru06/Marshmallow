@@ -310,4 +310,19 @@ for (const colour of ["#934358", "#FFFFFF", "#000000", "#00FFBB", "#777777"]) {
     }
 }
 
+// Fast berry checking must include both accent-dependent highlights as well
+// as every fixed background, with precisely the same contrast decisions.
+for (const dark of [false, true]) {
+    const base = dark ? night : day;
+    const options = {material:"glass", opacityPercent:82, surfaceMaterials:{panel:"glass",dock:"honey"}};
+    for (const colour of ["#000000","#FFFFFF","#808080","#934358","#00FFBB","#FF0000"]) {
+        const palette = {...base, berry:colour};
+        const fixed = catalog.staticTextBackgrounds(palette, options);
+        const grounds = catalog.fixedGrounds(fixed);
+        for (const minimum of [4.5, 7])
+            equal(catalog.readableBerry(palette, grounds, minimum),
+                catalog.textBackgrounds(palette, options).every(bg => catalog.contrast(colour,bg) >= minimum));
+    }
+}
+
 console.log(`PASS theme catalog: ${catalog.recipes.length} recipes; ${assertions} composition, round-trip, privacy and colour assertions`);

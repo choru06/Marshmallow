@@ -15,16 +15,22 @@ function compareText(a, b) {
     return compareSegments(sortSegments(a), sortSegments(b));
 }
 
-function sortSegments(value) { return normalized(value).split(/([0-9]+)/); }
+function sortSegments(value) {
+    const segments = normalized(value).split(/([0-9]+)/);
+    for (let i = 1; i < segments.length; i += 2) {
+        const digits = segments[i];
+        segments[i] = {digits: digits.replace(/^0+/, "") || "0", length: digits.length};
+    }
+    return segments;
+}
 function compareSegments(left, right) {
     let padding = 0;
     for (let i = 0; i < Math.min(left.length, right.length); i++) {
         let order;
         if (i % 2) {
-            const l = left[i].replace(/^0+/, "") || "0";
-            const r = right[i].replace(/^0+/, "") || "0";
-            order = l.length - r.length || lexical(l, r);
-            if (!padding) padding = left[i].length - right[i].length;
+            const l = left[i], r = right[i];
+            order = l.digits.length - r.digits.length || lexical(l.digits, r.digits);
+            if (!padding) padding = l.length - r.length;
         } else order = lexical(left[i], right[i]);
         if (order) return order;
     }
@@ -62,8 +68,13 @@ function visibleRows(rows, query, folder, sort, extension) {
     // Stable sort preserves the provider's recency order for equal keys.
     if (sort === "name" || sort === "folder") {
         const byFolder = sort === "folder";
+        const cache = new Map();
+        function key(value) {
+            if (!cache.has(value)) cache.set(value, sortSegments(value));
+            return cache.get(value);
+        }
         const keyed = result.map(row => ({
-            row, name: sortSegments(row.name), folder: byFolder ? sortSegments(row.folder) : null
+            row, name: key(row.name), folder: byFolder ? key(row.folder) : null
         }));
         keyed.sort((a, b) => (byFolder ? compareSegments(a.folder, b.folder)
             || lexical(a.row.folder, b.row.folder) : 0) || compareSegments(a.name, b.name));

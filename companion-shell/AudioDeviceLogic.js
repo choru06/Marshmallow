@@ -135,12 +135,12 @@ function streamLabel(node) {
 // Media titles are untrusted local metadata. They are display text only and
 // never identify the node to adjust. Avoid control/bidi characters and huge
 // labels; an absent or ambiguous title gets a short stream-ID label instead.
-function streamMediaLabel(node) {
+function streamMediaLabel(node, nameKey) {
     const raw = props(node)["media.name"];
     if (typeof raw !== "string" || raw.length > 160
             || /[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/.test(raw)) return "";
     const label = raw.trim().replace(/\s+/g, " ");
-    return label && labelKey(label) !== labelKey(streamLabel(node)) ? label : "";
+    return label && labelKey(label) !== (nameKey === undefined ? labelKey(streamLabel(node)) : nameKey) ? label : "";
 }
 function labelKey(text) {
     return text.normalize("NFKC").trim().replace(/\s+/g, " ").toLowerCase();
@@ -158,6 +158,34 @@ function streamDisplayLabel(node, streams) {
     if (media && !peers.some(other => labelKey(streamMediaLabel(other)) === labelKey(media)))
         return media + " · " + name;
     return "스트림 " + node.id + " · " + name;
+}
+
+// Resolve a whole visible stream list once, grouping by normalized app name.
+function streamDisplayLabels(streams) {
+    const result = new Map(), groups = new Map(), seen = new Set();
+    for (const node of streams || []) {
+        if (seen.has(node)) continue;
+        seen.add(node);
+        const name = streamLabel(node), key = labelKey(name);
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push({node, name, key});
+    }
+    for (const group of groups.values()) {
+        if (group.length === 1) {
+            result.set(group[0].node, group[0].name);
+            continue;
+        }
+        const counts = new Map();
+        for (const row of group) {
+            row.media = streamMediaLabel(row.node, row.key);
+            row.mediaKey = labelKey(row.media);
+            counts.set(row.mediaKey, (counts.get(row.mediaKey) || 0) + 1);
+        }
+        for (const row of group)
+            result.set(row.node, row.media && counts.get(row.mediaKey) === 1
+                ? row.media + " · " + row.name : "스트림 " + row.node.id + " · " + row.name);
+    }
+    return result;
 }
 
 // Candidate desktop-entry identities for the shared app-icon lookup, most

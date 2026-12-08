@@ -22,6 +22,8 @@ ColumnLayout {
     Layout.fillWidth: true
 
     AudioDeviceState { id: audio }
+    // One snapshot per stream list/metadata change; never identify actions by labels.
+    readonly property var streamLabels: Logic.streamDisplayLabels(audio.streams)
 
     readonly property var micNode: audio.defaultSource && audio.defaultSource.audio ? audio.defaultSource : null
     readonly property int micPercent: Logic.percent(micNode)
@@ -325,7 +327,8 @@ ColumnLayout {
             required property var modelData
             required property int index
             readonly property int percent: Logic.percent(modelData)
-            readonly property string name: Logic.streamDisplayLabel(modelData, audio.streams)
+            readonly property string name: panel.streamLabels.has(modelData)
+                ? panel.streamLabels.get(modelData) : Logic.streamDisplayLabel(modelData, audio.streams)
             readonly property string icon: panel.iconFor(modelData)
             readonly property Item levelBar: appLevel
             objectName: "appVolume_" + modelData.id

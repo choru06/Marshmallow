@@ -7,7 +7,7 @@ const { test } = require('node:test');
 const source = fs.readFileSync(path.join(__dirname, '../companion-shell/AudioDeviceLogic.js'), 'utf8');
 const logic = vm.runInNewContext(source.replace(/^\.pragma library\s*$/m, '')
     + '\n({deviceCandidates, hardwareDevices, playbackStreams, isVirtual, deviceLabel, deviceKind, kindText,'
-    + ' kindSymbol, streamLabel, streamDisplayLabel, streamIconKeys, percent, liveNode, adjustableNode, microphoneTestSerial, microphoneTestLevel})');
+    + ' kindSymbol, streamLabel, streamDisplayLabel, streamDisplayLabels, streamIconKeys, percent, liveNode, adjustableNode, microphoneTestSerial, microphoneTestLevel})');
 
 // Arrays made inside the vm context have another Array prototype.
 const plain = value => JSON.parse(JSON.stringify(value));
@@ -167,4 +167,17 @@ test('real zero and amplified audio retain their values', () => {
         assert.equal(logic.percent(node(1, {audio: {volume}})), expected);
     assert.equal(logic.percent(node(1, {ready:false, audio:{volume:0.5}})), -1);
     assert.equal(logic.percent(node(1, {audio:null})), -1);
+});
+
+test('shared stream labels equal per-node resolution after media metadata and list changes', () => {
+    const make = (id, name, title) => node(id, {properties: {'application.name':name,'media.name':title}});
+    const music = make(10,'Firefox','Song'), video = make(11,'ＦＩＲＥＦＯＸ','Video');
+    const peer = make(12,'firefox','Ｓｏｎｇ'), other = make(13,'mpv','');
+    for (const list of [[music],[music,video,other],[music,peer,video,other,music],[video,peer]]) {
+        const labels = logic.streamDisplayLabels(list);
+        for (const item of list) assert.equal(labels.get(item), logic.streamDisplayLabel(item,list));
+    }
+    peer.properties = {...peer.properties,'media.name':'Different'};
+    assert.equal(logic.streamDisplayLabels([music,peer]).get(music), 'Song · Firefox');
+    assert.equal(logic.streamDisplayLabels([music]).get(music), 'Firefox');
 });

@@ -321,6 +321,20 @@ function textBackgroundsWithStatic(palette, fixed) {
         [mix(palette.paper, palette.berry, 0.08), mix(palette.tint, palette.berry, 0.15)], fixed.slice(4));
     return backgrounds.filter(function (colour, index) { return backgrounds.indexOf(colour) === index; });
 }
+// Fixed grounds and candidate luminance are independent of the two highlighted
+// surfaces. Keep exact ratios and candidate order without rebuilding lists.
+function fixedGrounds(fixed) {
+    return Array.from(new Set(fixed)).map(luminance);
+}
+function readableBerry(palette, grounds, minimum) {
+    var light = luminance(palette.berry);
+    function passes(other) {
+        return (Math.max(light, other) + 0.05) / (Math.min(light, other) + 0.05) >= minimum;
+    }
+    return grounds.every(passes)
+        && passes(luminance(mix(palette.paper, palette.berry, 0.08)))
+        && passes(luminance(mix(palette.tint, palette.berry, 0.15)));
+}
 function textBackgrounds(palette, options) {
     return textBackgroundsWithStatic(palette, staticTextBackgrounds(palette, options));
 }
@@ -352,9 +366,10 @@ function resolveInteractionColors(result, base, options, dark) {
         // Hover and tint mixes depend on berry. Check them after each adjustment.
         var accent = result.berry;
         var fixed = staticTextBackgrounds(result, options);
+        var fixedLight = fixedGrounds(fixed);
         for (var step = 0; step <= 100; ++step) {
             result.berry = mix(accent, dark ? "#FFFFFF" : "#000000", step / 100);
-            if (textBackgroundsWithStatic(result, fixed).every(function (bg) { return contrast(result.berry, bg) >= minimum; })) break;
+            if (readableBerry(result, fixedLight, minimum)) break;
         }
         var grounds = textBackgroundsWithStatic(result, fixed);
         result.ink = readable(result.ink, grounds, dark, minimum);
@@ -390,9 +405,10 @@ function computePalette(base, options, dark) {
     // Pressed backgrounds include the accent, so evaluate them for each shade.
     var target = dark ? "#FFFFFF" : "#000000";
     var fixed = staticTextBackgrounds(result, options);
+    var fixedLight = fixedGrounds(fixed);
     for (var step = 0; step <= 100; ++step) {
         result.berry = mix(accent, target, step / 100);
-        if (textBackgroundsWithStatic(result, fixed).every(function (background) { return contrast(result.berry, background) >= 4.5; })) break;
+        if (readableBerry(result, fixedLight, 4.5)) break;
     }
     var backgrounds = textBackgroundsWithStatic(result, fixed);
     result.ink = readable(base.ink, backgrounds, dark);
@@ -408,9 +424,10 @@ function resolveAccentPalette(base, options, dark) {
     result.tint = mix(base.paper, accent, luminance(base.paper) < 0.35 ? 0.20 : 0.16);
     var target = dark ? "#FFFFFF" : "#000000";
     var fixed = staticTextBackgrounds(result, options);
+    var fixedLight = fixedGrounds(fixed);
     for (var step = 0; step <= 255; ++step) {
         result.berry = mix(accent, target, step / 255);
-        if (textBackgroundsWithStatic(result, fixed).every(function (background) { return contrast(result.berry, background) >= 4.5; })) break;
+        if (readableBerry(result, fixedLight, 4.5)) break;
     }
     var backgrounds = textBackgroundsWithStatic(result, fixed);
     result.ink = readable(base.ink, backgrounds, dark);

@@ -246,3 +246,17 @@ test('normalized equal names retain recency and case-sensitive folders retain id
     assert.deepEqual(ids(visibleRows(source,'café','/Work','name','.txt')), ['a','b']);
     assert.equal(visibleRows(source,'','','name')[1],source[0]);
 });
+
+test('numeric sort keys preserve arbitrary digit lengths and all zero padding ties', () => {
+    const data = [
+        {id:'long',name:'take90071992547409930000.txt',folder:'/shots'},
+        {id:'short',name:'take90071992547409929999.txt',folder:'/shots'},
+        {id:'padded',name:'take0002_02.txt',folder:'/shots'},
+        {id:'plain',name:'take2_2.txt',folder:'/shots'},
+        {id:'later',name:'take2_10.txt',folder:'/shots'},
+        {id:'duplicate',name:'TAKE2_2.txt',folder:'/shots'}
+    ];
+    const expected = ['plain','duplicate','padded','later','short','long'];
+    assert.deepEqual(ids(visibleRows(data,'','','name')), expected);
+    assert.deepEqual(ids(visibleRows(data,'','','folder')), expected);
+});
