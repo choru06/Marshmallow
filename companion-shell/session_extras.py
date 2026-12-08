@@ -405,25 +405,39 @@ def palette_from_pixels(pixels):
         choices.append(hct_pair(0, 0))
     return {**choices[0], "alternatives": choices, "method": "hct"}
 
+def _palette_stamp(info):
+    return (info.st_dev, info.st_ino, info.st_mode, info.st_size,
+            info.st_mtime_ns, info.st_ctime_ns)
+
+
 def image_palette(path):
     from PIL import Image, ImageOps
     Image.MAX_IMAGE_PIXELS = 20_000_000
-    # Check the opened descriptor rather than a potentially replaced path.
-    descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
-    with os.fdopen(descriptor, "rb") as stream:
-        info = os.fstat(stream.fileno())
+    # Preserve explicitly selected symlink targets, but pin the inode before
+    # opening its contents so a device or FIFO cannot be opened for reading.
+    pinned = os.open(path, os.O_PATH | os.O_CLOEXEC)
+    try:
+        info = os.fstat(pinned)
         if not stat.S_ISREG(info.st_mode) or info.st_size > 64 * 1024 * 1024:
             raise ValueError("Unsupported image file")
-        with Image.open(stream, formats=["PNG", "JPEG", "WEBP", "BMP", "GIF"]) as source:
-            if source.width * source.height > Image.MAX_IMAGE_PIXELS:
-                raise ValueError("Image too large")
-            # Palette extraction only needs a square-bounded color sample.
-            # Thumbnail before EXIF transpose: JPEG can use decoder-level
-            # downsampling and the orientation copy stays at most 64x64.
-            # The original dimensions were validated above, before resizing.
-            source.thumbnail((64, 64))
-            image = ImageOps.exif_transpose(source)
-            return palette_from_pixels(image.convert("RGBA").getdata())
+        stamp = _palette_stamp(info)
+        descriptor = os.open(f"/proc/self/fd/{pinned}", os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+        with os.fdopen(descriptor, "rb") as stream:
+            if _palette_stamp(os.fstat(stream.fileno())) != stamp:
+                raise ValueError("Image changed before decoding")
+            with Image.open(stream, formats=["PNG", "JPEG", "WEBP", "BMP", "GIF"]) as source:
+                if source.width * source.height > Image.MAX_IMAGE_PIXELS:
+                    raise ValueError("Image too large")
+                # Keep the bounded sample and JPEG decoder downsampling.
+                source.thumbnail((64, 64))
+                image = ImageOps.exif_transpose(source)
+                result = palette_from_pixels(image.convert("RGBA").getdata())
+            if (_palette_stamp(os.fstat(stream.fileno())) != stamp
+                    or _palette_stamp(os.stat(path)) != stamp):
+                raise ValueError("Image changed during palette extraction")
+            return result
+    finally:
+        os.close(pinned)
 
 
 def paste_key(key):

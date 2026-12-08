@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
+import contextlib
 import importlib.util
+import io
+import json
+import math
+import tempfile
 from pathlib import Path
 import unittest
 
@@ -61,6 +66,51 @@ class EvaluationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             evaluation.evaluate(data)
 
+
+    def test_schema_must_be_an_integer_not_a_boolean_or_float(self):
+        for schema in (True, 1.0, "1"):
+            with self.subTest(schema=schema), self.assertRaises(ValueError):
+                evaluation.evaluate({**evaluation.template(), "schema": schema})
+
+    def test_oversized_integer_metric_is_a_validation_error(self):
+        row = {**samples()[0], "powerWatts": 10 ** 400}
+        with self.assertRaisesRegex(ValueError, "invalid metric: powerWatts"):
+            evaluation.measurement_summary([row])
+
+    def test_even_median_remains_finite_without_changing_normal_medians(self):
+        runs = [{**samples()[0], "id": str(i), "powerWatts": v}
+                for i, v in enumerate((1e308, 1e308, 1.2e308, 1.2e308))]
+        median = evaluation.measurement_summary(runs)["medians"]["powerWatts"]
+        self.assertTrue(math.isfinite(median))
+        self.assertEqual(median, 1.1e308)
+        runs = [{**row, "powerWatts": i} for i, row in enumerate(samples())]
+        runs.append({**runs[-1], "id": "run-4", "powerWatts": 3})
+        self.assertEqual(evaluation.measurement_summary(runs)["medians"]["powerWatts"], 1.5)
+
+    def test_cli_rejects_ambiguous_and_nonfinite_json(self):
+        valid = json.dumps(evaluation.template())
+        malformed = [
+            valid.replace('"schema": 1', '"schema": 2, "schema": 1', 1),
+            valid.replace('"machine": ""', '"machine": "one", "machine": "two"', 1),
+            valid.replace('"machine": ""', r'"machine": "one", "\u006dachine": "two"', 1),
+            *(valid[:-1] + ', "extra": ' + token + '}'
+              for token in ("NaN", "Infinity", "-Infinity", "1e309")),
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "evidence.json"
+            for payload in malformed:
+                with self.subTest(payload=payload[:120]):
+                    path.write_text(payload, encoding="utf-8")
+                    out, err = io.StringIO(), io.StringIO()
+                    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                        self.assertEqual(evaluation.main(["--evaluate", str(path)]), 1)
+                    self.assertEqual(out.getvalue(), "")
+                    self.assertIn("evidence error:", err.getvalue())
+            path.write_text(valid, encoding="utf-8")
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(evaluation.main(["--evaluate", str(path)]), 0)
+            self.assertFalse(json.loads(out.getvalue())["selectionReady"])
 
 if __name__ == "__main__":
     unittest.main()

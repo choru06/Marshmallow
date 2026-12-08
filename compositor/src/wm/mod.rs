@@ -12,3 +12,4 @@ pub mod magnet;
 pub mod stack;
 
 pub mod snap_assist;
+pub mod snap_groups;

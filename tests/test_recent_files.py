@@ -46,11 +46,14 @@ class RecentFilesTests(unittest.TestCase):
         a = self.file('블렌더.blend')
         b = self.file('other.txt')
         self.write(self.bookmark(a.as_uri()), self.bookmark(b.as_uri()))
-        with patch.object(recent, 'initial_rank', wraps=recent.initial_rank) as fallback:
+        with patch.object(recent, '_initial_rank', wraps=recent._initial_rank) as fallback, \
+                patch.object(recent, 'initial_terms', wraps=recent.initial_terms) as plan:
             self.assertEqual(recent.search_recent(self.db, 'missing'), [])
             self.assertEqual(fallback.call_count, 0)
+            self.assertEqual(plan.call_count, 0)
             self.assertEqual([row['name'] for row in recent.search_recent(self.db, 'ㅂㄹㄷ')], [a.name])
             self.assertGreater(fallback.call_count, 0)
+            self.assertEqual(plan.call_count, 1)
 
     def test_order_dedup_and_original_unicode(self):
         a = self.file('한글 #.blend')

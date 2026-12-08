@@ -27,7 +27,9 @@ class FavoriteFolderTests(unittest.TestCase):
             rows, limited, skipped = favorites.scan_folder(str(self.root), ['missing'], None, 10)
         self.assertEqual((rows, limited, skipped), ([], False, 0))
         self.assertEqual(rank.call_count, 3)
-        self.assertTrue(all(call.kwargs == {'allow_initials': False} for call in rank.call_args_list))
+        for call in rank.call_args_list:
+            self.assertIs(call.kwargs['allow_initials'], False)
+            self.assertIsNone(call.kwargs['initials_plan'])
         normalize.assert_not_called()
         self.assertEqual(self.search('ext:png')['rows'], [
             {'path': str(self.root / '한글.ＰＮＧ'), 'kind': 'file'}])

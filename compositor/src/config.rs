@@ -35,6 +35,15 @@ pub enum AppWindowAction {
     RestoreAll,
 }
 
+/// Window actions scoped to an accepted snap group.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SnapGroupAction {
+    Next,
+    Minimize,
+    Restore,
+    Dissolve,
+}
+
 /// Something a keybinding can do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
@@ -66,6 +75,7 @@ pub enum Action {
     SnapAssistNext,
     SnapAssistAccept,
     SnapAssistCancel,
+    SnapGroup(SnapGroupAction),
     RestoreFloating,
     PlaceFloating(FloatingAnchor),
     NudgeFloating { direction: Nudge, fine: bool },
@@ -499,6 +509,10 @@ fn parse_binding(raw: &RawBinding, zones: &BTreeMap<String, SnapZone>) -> Result
         "snap-assist-next" => Action::SnapAssistNext,
         "snap-assist-accept" => Action::SnapAssistAccept,
         "snap-assist-cancel" => Action::SnapAssistCancel,
+        "snap-group-next" => Action::SnapGroup(SnapGroupAction::Next),
+        "snap-group-minimize" => Action::SnapGroup(SnapGroupAction::Minimize),
+        "snap-group-restore" => Action::SnapGroup(SnapGroupAction::Restore),
+        "snap-group-dissolve" => Action::SnapGroup(SnapGroupAction::Dissolve),
         "place-floating-top-left" => Action::PlaceFloating(FloatingAnchor::TopLeft),
         "place-floating-top" => Action::PlaceFloating(FloatingAnchor::Top),
         "place-floating-top-right" => Action::PlaceFloating(FloatingAnchor::TopRight),
@@ -655,6 +669,9 @@ fn default_bindings() -> Vec<Binding> {
         ("Super+Alt+A", Action::SnapAssistNext),
         ("Super+Alt+Return", Action::SnapAssistAccept),
         ("Super+Alt+Escape", Action::SnapAssistCancel),
+        ("Super+Alt+G", Action::SnapGroup(SnapGroupAction::Next)),
+        ("Super+Alt+R", Action::SnapGroup(SnapGroupAction::Restore)),
+        ("Super+Alt+Shift+G", Action::SnapGroup(SnapGroupAction::Dissolve)),
         ("Super+Ctrl+C", Action::PlaceFloating(FloatingAnchor::Center)),
         ("Super+Shift+H", Action::NudgeFloating { direction: Nudge::Left, fine: false }),
         ("Super+Ctrl+Shift+H", Action::NudgeFloating { direction: Nudge::Left, fine: true }),
@@ -722,6 +739,45 @@ mod tests {
             assert!(parse_zone_profile(bad).is_err(), "accepted {bad:?}");
         }
         assert!(parse_zone_profile("version = 1\n[snap_zones]\n").unwrap().is_empty());
+    }
+
+    #[test]
+    fn snap_group_actions_are_remappable_and_keep_focus_isolation() {
+        let defaults = Config::default();
+        assert_eq!(
+            action_for(&defaults, "Super+Alt+M"),
+            Some(Action::ToggleFocusIsolation)
+        );
+        assert!(!defaults
+            .bindings
+            .iter()
+            .any(|binding| binding.action == Action::SnapGroup(SnapGroupAction::Minimize)));
+
+        for (keys, group_action) in [
+            ("Super+Alt+G", SnapGroupAction::Next),
+            ("Super+Alt+R", SnapGroupAction::Restore),
+            ("Super+Alt+Shift+G", SnapGroupAction::Dissolve),
+        ] {
+            assert_eq!(
+                action_for(&defaults, keys),
+                Some(Action::SnapGroup(group_action))
+            );
+        }
+        for (name, group_action) in [
+            ("snap-group-next", SnapGroupAction::Next),
+            ("snap-group-minimize", SnapGroupAction::Minimize),
+            ("snap-group-restore", SnapGroupAction::Restore),
+            ("snap-group-dissolve", SnapGroupAction::Dissolve),
+        ] {
+            let config = parse(&format!(
+                "default_bindings = false\n[[binding]]\nkeys = \"Alt+F1\"\naction = \"{name}\""
+            ))
+            .unwrap();
+            assert_eq!(
+                action_for(&config, "Alt+F1"),
+                Some(Action::SnapGroup(group_action))
+            );
+        }
     }
 
     #[test]

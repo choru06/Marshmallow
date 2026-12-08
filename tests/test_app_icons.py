@@ -2,6 +2,9 @@
 # SPDX-License-Identifier: MIT
 """Resolve actual temporary app icons, including XDG and desktop-file variants."""
 import importlib.util
+import json
+import subprocess
+import sys
 import os
 from pathlib import Path
 import tempfile
@@ -46,6 +49,18 @@ class OriginalIconTests(unittest.TestCase):
         path = root / "icons/hicolor/index.theme"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
+
+    def test_bridge_reply_is_opt_in_and_matches_raw_catalogue(self):
+        env = {**os.environ, "HOME": str(self.home), "XDG_DATA_HOME": str(self.user),
+               "XDG_DATA_DIRS": str(self.system)}
+        script = ROOT / "companion-shell/app-icons/originals.py"
+        self.image(self.user / "icons/hicolor/scalable/apps/fixture.svg")
+        def run(*args):
+            return json.loads(subprocess.check_output([sys.executable, "-B", str(script), *args],
+                                                      env=env, text=True, timeout=10))
+        raw = run()
+        self.assertIn("fixture", raw)
+        self.assertEqual(run("--bridge-reply"), {"ok": True, "value": raw})
 
     def test_escaped_space_backslash_and_korean_path(self):
         image = self.image(self.home / "한글 name\\logo.svg")
