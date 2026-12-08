@@ -64,7 +64,7 @@ class DirectoryWriteWatchTests(unittest.TestCase):
 
     def test_queue_overflow_requests_reconciliation(self):
         event = struct.pack('=iIII', -1, 0x4000, 0, 0)
-        self.assertEqual(classify_events(event, 1), (True, False))
+        self.assertEqual(classify_events(event, 1), (True, True))
         with self.assertRaises(ValueError):
             classify_events(event[:-1], 1)
 

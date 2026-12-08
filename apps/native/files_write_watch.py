@@ -1,8 +1,9 @@
-"""Supplement Qt directory watches with Linux close-write notifications."""
+"""Supplement Qt directory watches with Linux close-write and metadata notifications."""
 import ctypes
 import os
 import struct
 
+_ATTRIB = 0x00000004
 _CLOSE_WRITE = 0x00000008
 _DELETE_SELF = 0x00000400
 _MOVE_SELF = 0x00000800
@@ -13,7 +14,7 @@ _ONLYDIR = 0x01000000
 _DONT_FOLLOW = 0x02000000
 _ISDIR = 0x40000000
 _EVENT = struct.Struct('=iIII')
-_MASK = _CLOSE_WRITE | _DELETE_SELF | _MOVE_SELF | _ONLYDIR | _DONT_FOLLOW
+_MASK = _ATTRIB | _CLOSE_WRITE | _DELETE_SELF | _MOVE_SELF | _ONLYDIR | _DONT_FOLLOW
 _RETIRED = _DELETE_SELF | _MOVE_SELF | _UNMOUNT | _IGNORED
 
 
@@ -29,11 +30,12 @@ def classify_events(data, wd):
         if offset > len(data):
             raise ValueError('truncated inotify name')
         if mask & _Q_OVERFLOW:
-            dirty = True
+            # A lost IN_IGNORED can leave a dead watch that still looks active.
+            dirty = retired = True
         elif event_wd == wd:
             if mask & _RETIRED:
                 dirty = retired = True
-            elif mask & _CLOSE_WRITE and not mask & _ISDIR:
+            elif mask & _ATTRIB or (mask & _CLOSE_WRITE and not mask & _ISDIR):
                 dirty = True
     return dirty, retired
 
