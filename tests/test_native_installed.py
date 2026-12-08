@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Stage the actual standalone payload; smoke the installed QML with real Qt."""
 import importlib.util
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -67,11 +68,31 @@ class InstalledNativeTests(unittest.TestCase):
                    "QT_QPA_PLATFORM": "offscreen", "QT_QUICK_BACKEND": "software"}
             # Use the CI Qt interpreter, not assume system PySide6 is installed.
             argv = [sys.executable, "-E", "-s", "-B", "-m", "apps.native", "processes", "--check-runtime"]
+            diagnosis = [*argv[:5], "apps.native.diagnostic", "calculator", "--timeout", "5", "--json"]
             with bundle_lock(layout.base, exclusive=True):
                 denied = subprocess.run(argv, cwd=layout.bundle, env=env,
                                         capture_output=True, text=True, timeout=30)
                 self.assertNotEqual(denied.returncode, 0)
                 self.assertIn("설치 변경 중", denied.stderr)
+                locked = subprocess.run(diagnosis, cwd=layout.bundle, env=env,
+                                        capture_output=True, text=True, timeout=10)
+                self.assertEqual(locked.returncode, 1, locked.stderr)
+                locked_row, = json.loads(locked.stdout)["results"]
+                self.assertEqual(locked_row["status"], "failed")
+                self.assertIn("설치 변경 중", locked_row["output"])
+            checked = subprocess.run(diagnosis, cwd=layout.bundle, env=env,
+                                     capture_output=True, text=True, timeout=10)
+            self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+            report = json.loads(checked.stdout)
+            row, = report["results"]
+            self.assertEqual((report["version"], report["mode"]), (1, "offscreen"))
+            self.assertEqual((row["app"], row["status"], row["returncode"]), ("calculator", "ok", 0))
+            self.assertIn("runtime check: ok", row["output"])
+            legacy_calculator = subprocess.run([*argv[:-2], "calculator", "--check-runtime"],
+                                               cwd=layout.bundle, env=env, capture_output=True,
+                                               text=True, timeout=10)
+            self.assertEqual(legacy_calculator.returncode, 2, legacy_calculator.stdout)
+            self.assertIn("--check-runtime", legacy_calculator.stderr)
             result = subprocess.run(argv, cwd=layout.bundle, env=env,
                                     capture_output=True, text=True, timeout=30)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

@@ -293,3 +293,11 @@ python -m apps.native.planning_backup restore calendar /path/events.jsonl --merg
 - `python -m apps.native.launcher list`는 앱 목록과 선택 패키지를 표시합니다. `doctor all`은 QML 파일 존재와 기본 Qt 및 앱별 모듈 import를 점검합니다. QML 렌더링과 실행은 기존 `APP --check-runtime` 지원 범위를 따릅니다.
 - `python -m apps.native.launcher register files`로 앱 메뉴에 추가합니다. `status`, `register`, `remove`는 앱 이름 또는 `all`을 받으며 데스크톱 사용자 권한으로 실행합니다. 기본 작업 범위는 `$XDG_DATA_HOME/applications`입니다. XDG 데이터 경로가 지정되지 않으면 `~/.local/share/applications`를 사용합니다.
 - 일괄 등록·제거는 앱별로 처리합니다. 사용자 편집본, 심볼릭 링크, 다른 설치의 엔트리는 보존합니다. 같은 번들을 가리키는 설치 관리자 형식의 작업 관리자 엔트리는 관리 상태로 표시합니다. 일괄 등록은 이 엔트리를 성공으로 처리하며, 제거는 엔트리를 보존하고 종료 코드 1로 안내합니다.
+
+### 로컬 런타임 진단
+
+`python -m apps.native.diagnostic --list`는 Qt를 불러오지 않고 이 번들의 진단 대상 ID를 표시합니다. `python -m apps.native.diagnostic all --timeout 20 --json`은 지원하는 내장 앱의 QML을 검사하고 버전 1 JSON 결과를 출력합니다. `all` 대신 목록의 앱 ID를 지정할 수 있습니다.
+
+각 앱은 별도 프로세스 그룹, 임시 HOME·XDG 저장소, Qt offscreen/software 모드에서 시작합니다. 사용자 등록 앱, 문서 경로, 외부 실행 명령을 받지 않습니다. 앱별 기본 제한은 20초이며 `--timeout`은 1~60초를 받습니다. BOOTTIME으로 절전 시간도 계산하고, 사용할 수 없는 환경에서는 단조 시계를 사용합니다. 합친 표준 출력과 오류 출력은 64KiB로 제한합니다. 시작 오류, 비정상 종료, 성공 표시 누락, 타임아웃, 출력 초과, 임시 환경 오류를 앱별로 기록한 뒤 다음 앱을 검사합니다. 하나라도 실패하면 종료 코드는 1입니다.
+
+리더가 종료되면 출력 파이프를 물려받은 자식을 포함해 같은 그룹에 남은 프로세스를 정리합니다. 이 검사는 OS 샌드박스나 실제 Wayland·GPU·오디오 재생 검증이 아닙니다. 그룹을 이탈한 자식이나 중단 불가능한 커널 I/O는 시간 제한으로 제어할 수 없습니다.
