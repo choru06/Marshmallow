@@ -138,6 +138,20 @@ def _hex(path):
     return text if re.fullmatch(r'0x[0-9a-f]{4}', text) else ''
 
 
+def _nvidia_identity(device, product):
+    try:
+        resolved = device.resolve(strict=True)
+        key = pci_key(resolved.name)
+        if key is None or Path(os.readlink(resolved/'driver')).name != 'nvidia':
+            return None
+        if _hex(resolved/'vendor') != '0x10de' or _hex(resolved/'device') != product:
+            return None
+        info = resolved.stat()
+        return key, resolved, info.st_dev, info.st_ino
+    except (OSError, RuntimeError):
+        return None
+
+
 def read_gpus(root=Path('/sys/class/drm'), *, nvidia=False, intel=False):
     try:
         cards = []
@@ -150,7 +164,7 @@ def read_gpus(root=Path('/sys/class/drm'), *, nvidia=False, intel=False):
     except OSError:
         return {'status': 'unavailable', 'devices': []}
     devices = []
-    nvidia_rows = None
+    nvidia_targets = []
     intel_targets = []
     for card in sorted(cards, key=lambda x: int(x[4:]))[:MAX_GPUS]:
         device = root/card/'device'
@@ -166,14 +180,6 @@ def read_gpus(root=Path('/sys/class/drm'), *, nvidia=False, intel=False):
             total = _number(device/'mem_info_vram_total', MAX_VALUE)
             if total is None or total == 0 or used is None or used > total:
                 used = total = None
-        elif vendor == '0x10de' and driver == 'nvidia' and nvidia:
-            if nvidia_rows is None:
-                nvidia_rows = query_nvidia()
-            try:
-                key = pci_key(device.resolve(strict=True).name)
-            except (OSError, RuntimeError):
-                key = None
-            busy, used, total = nvidia_rows.get(key, (None, None, None))
         elif vendor == '0x8086' and driver == 'i915':
             clock = _number(root/card/'gt'/'gt0'/'rps_act_freq_mhz', 10000)
             if clock is None:
@@ -182,22 +188,39 @@ def read_gpus(root=Path('/sys/class/drm'), *, nvidia=False, intel=False):
             clock = _number(device/'tile0'/'gt0'/'freq0'/'act_freq', 10000)
         row = {'card': card, 'vendor': vendor, 'device': product,
                'clockMHz': clock, 'busyPercent': busy, 'vramUsedBytes': used, 'vramTotalBytes': total}
+        if nvidia and vendor == '0x10de' and driver == 'nvidia':
+            nvidia_targets.append((row, device, _nvidia_identity(device, product)))
         if intel and vendor == '0x8086' and driver in ('i915', 'xe') and len(intel_targets) < 4:
             intel_targets.append((row, card, driver))
         devices.append(row)
-    # Each selected card has its own DRM/PMU observation. Overlap their
-    # sample intervals, keeping the existing four-card cap and result order.
-    if len(intel_targets) == 1:
-        row, card, driver = intel_targets[0]
-        row.update(query_intel(root, card, driver))
-        row['intelSampled'] = True
-    elif intel_targets:
-        with ThreadPoolExecutor(max_workers=len(intel_targets), thread_name_prefix='mallow-intel-gpu') as pool:
+    def apply_nvidia(observations):
+        for row, device, identity in nvidia_targets:
+            # A replacement or driver rebind invalidates the observation.
+            if identity is not None and _nvidia_identity(device, row['device']) == identity:
+                busy, used, total = observations.get(identity[0], (None, None, None))
+                row.update(busyPercent=busy, vramUsedBytes=used, vramTotalBytes=total)
+
+    # One bounded NVIDIA query and at most four independent Intel queries.
+    # Overlap them only when there is more than one job; the default and
+    # single-job paths do not start additional workers.
+    jobs = len(intel_targets) + bool(nvidia_targets)
+    if jobs > 1:
+        with ThreadPoolExecutor(max_workers=jobs, thread_name_prefix='mallow-gpu-detail') as pool:
+            nvidia_future = pool.submit(query_nvidia) if nvidia_targets else None
             pending = [(row, pool.submit(query_intel, root, card, driver))
                        for row, card, driver in intel_targets]
+            nvidia_rows = nvidia_future.result() if nvidia_future is not None else None
             for row, future in pending:
                 row.update(future.result())
                 row['intelSampled'] = True
+        if nvidia_rows is not None:
+            apply_nvidia(nvidia_rows)
+    elif nvidia_targets:
+        apply_nvidia(query_nvidia())
+    elif intel_targets:
+        row, card, driver = intel_targets[0]
+        row.update(query_intel(root, card, driver))
+        row['intelSampled'] = True
     return {'status': 'limited' if len(cards) > MAX_GPUS else 'ok' if devices else 'empty',
             'devices': devices}
 

@@ -147,6 +147,18 @@ class CompatTests(unittest.TestCase):
         run.assert_not_called()
         self.assertEqual(json.loads(output.getvalue())["operation"], "launch")
 
+    def test_cli_profile_preview_and_bad_json(self):
+        path = self.file("tool.py")
+        profile = {"args": ["--flag", "space value", ""], "cwd": str(self.root), "venv": None}
+        output = io.StringIO()
+        with patch("apps.compat.__main__.execute") as run, contextlib.redirect_stdout(output):
+            self.assertEqual(main(["plan", "python", str(path), "--profile-json", json.dumps(profile)]), 0)
+            self.assertEqual(json.loads(output.getvalue())["argv"][-3:], profile["args"])
+            self.assertEqual(json.loads(output.getvalue())["cwd"], str(self.root))
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(main(["run", "python", str(path), "--profile-json", "null"]), 2)
+            run.assert_not_called()
+
     def test_cli_explicit_run_and_failure(self):
         with patch("apps.compat.__main__.make_plan", return_value=self.plan("steam", "123")), \
                 patch("apps.compat.__main__.execute", return_value=9) as run:

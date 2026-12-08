@@ -65,7 +65,23 @@ pub struct Scene<'a> {
     pub overview_exit: Option<(&'a OverviewExit, &'a OverviewPaint)>,
 }
 
-impl Scene<'_> {
+impl<'a> Scene<'a> {
+    /// Pointer overlays use exactly the same visibility policy for drawing,
+    /// primary output attribution, frame callbacks and presentation feedback.
+    fn pointer_overlays(&self) -> [Option<(&'a WlSurface, Point<i32, Logical>)>; 2] {
+        let cursor = self.cursor.filter(|(surface, _)| surface.is_alive());
+        if let Some(lock) = self.lock {
+            let cursor = cursor.filter(|(surface, _)| lock.is_some_and(|lock|
+                surface.client().zip(lock.wl_surface().client())
+                    .is_some_and(|(cursor, locker)| cursor.id() == locker.id())));
+            return [cursor, None];
+        }
+        if self.overview.is_some() {
+            return [None, None];
+        }
+        [cursor, self.dnd_icon.filter(|(surface, _)| surface.is_alive())]
+    }
+
     pub fn clear_color(&self) -> Color32F {
         if self.lock.is_some() {
             LOCKED_COLOR
@@ -1029,9 +1045,7 @@ where
         // the lock screen. Only a cursor belonging to the current locker
         // is allowed on this branch.
         if let Some(lock_surface) = lock_surface {
-            if let Some((surface, location)) = scene.cursor.filter(|(surface, _)|
-                surface.client().zip(lock_surface.wl_surface().client())
-                    .is_some_and(|(cursor, locker)| cursor.id() == locker.id())) {
+            if let Some((surface, location)) = scene.pointer_overlays()[0] {
                 elements.extend(surface_tree(renderer, surface, location, scale).into_iter().map(SceneElement::Surface));
             }
             elements.extend(surface_tree(
@@ -1044,13 +1058,8 @@ where
         return elements;
     }
 
-    if scene.overview.is_none() {
-        if let Some((surface, location)) = scene.cursor {
-            elements.extend(surface_tree(renderer, surface, location, scale).into_iter().map(SceneElement::Surface));
-        }
-        if let Some((surface, location)) = scene.dnd_icon {
-            elements.extend(surface_tree(renderer, surface, location, scale).into_iter().map(SceneElement::Surface));
-        }
+    for (surface, location) in scene.pointer_overlays().into_iter().flatten() {
+        elements.extend(surface_tree(renderer, surface, location, scale).into_iter().map(SceneElement::Surface));
     }
 
     if let Some((view, paint)) = scene.overview {
@@ -1150,7 +1159,7 @@ pub fn update_primary_outputs(scene: &Scene<'_>, states: &RenderElementStates) {
     if let Some(Some(lock_surface)) = scene.lock {
         with_surfaces_surface_tree(lock_surface.wl_surface(), update);
     }
-    if let Some((surface, _)) = scene.cursor {
+    for (surface, _) in scene.pointer_overlays().into_iter().flatten() {
         with_surfaces_surface_tree(surface, update);
     }
 }
@@ -1212,7 +1221,7 @@ pub fn send_frames(scene: &Scene<'_>, time: Duration) {
             surface_primary_scanout_output,
         );
     }
-    for (surface, _) in scene.cursor.iter().chain(scene.dnd_icon.iter()) {
+    for (surface, _) in scene.pointer_overlays().into_iter().flatten() {
         send_frames_surface_tree(surface, output, time, throttle, surface_primary_scanout_output);
     }
 }
@@ -1224,6 +1233,10 @@ pub fn take_presentation_feedback(
 ) -> OutputPresentationFeedback {
     let output = scene.output;
     let mut feedback = OutputPresentationFeedback::new(output);
+    for (surface, _) in scene.pointer_overlays().into_iter().flatten() {
+        take_presentation_feedback_surface_tree(surface, &mut feedback,
+            surface_primary_scanout_output, |surface, _| surface_presentation_feedback_flags_from_states(surface, states));
+    }
     if let Some(lock_surface) = scene.lock {
         if let Some(lock_surface) = lock_surface {
             take_presentation_feedback_surface_tree(lock_surface.wl_surface(), &mut feedback,

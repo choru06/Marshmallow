@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! Wayfire 0.9+ native IPC. Requires ipc and ipc-rules plugins.
-use crate::{invalid, WindowBackend, LIMIT, TIMEOUT};
+use crate::{invalid, publish_changes, WindowBackend, EVENT_BATCH_LIMIT, LIMIT, TIMEOUT};
 use serde_json::{json, Value};
 use std::{collections::{BTreeMap,BTreeSet},io::{self,BufRead,BufReader,Read,Write},
           os::unix::net::UnixStream,path::PathBuf,time::Instant};
@@ -16,6 +16,39 @@ fn read_frame(reader: &mut dyn Read) -> io::Result<Value> {
     reader.read_exact(&mut data)?;
     serde_json::from_slice(&data).map_err(|_| invalid())
 }
+fn relevant(event: &Value) -> io::Result<bool> {
+    let name=event["event"].as_str().ok_or_else(invalid)?;
+    // Geometry is not published by this backend.
+    Ok(name != "view-geometry-changed" && name != "keyboard-modifier-state-changed"
+        && (name.starts_with("view-") || name.starts_with("output-")
+            || name.starts_with("workspace-") || name.starts_with("wset-")))
+}
+
+fn next_change(reader: &mut dyn BufRead) -> io::Result<()> {
+    loop {
+        if relevant(&read_frame(reader)?)? { return Ok(()); }
+    }
+}
+
+fn next_buffered_batch<R: Read>(reader: &mut BufReader<R>) -> io::Result<usize> {
+    next_change(reader)?;
+    let mut count = 1;
+    // A buffered header does not imply a complete payload. Do not refill the
+    // buffer here: the next snapshot must not wait for another event.
+    while count < EVENT_BATCH_LIMIT {
+        let bytes = reader.buffer();
+        if bytes.len() < 4 { break; }
+        let size = u32::from_le_bytes(bytes[..4].try_into().map_err(|_| invalid())?) as usize;
+        if size == 0 || size > LIMIT { return Err(invalid()); }
+        if bytes.len() - 4 < size { break; }
+        let event = serde_json::from_slice(&bytes[4..4 + size]).map_err(|_| invalid())?;
+        relevant(&event)?;
+        reader.consume(4 + size);
+        count += 1;
+    }
+    Ok(count)
+}
+
 fn write_frame(writer: &mut dyn Write, request: &Value) -> io::Result<()> {
     let data=serde_json::to_vec(request).map_err(|_| invalid())?;
     if data.len()>LIMIT {return Err(invalid());}
@@ -45,6 +78,13 @@ impl WayfireBackend {
     }
     fn request(&self,method:&str,data:Value)->io::Result<Value>{
         request_on(&mut UnixStream::connect(&self.path)?,method,data)
+    }
+    fn event_reader(&self) -> io::Result<BufReader<UnixStream>> {
+        let mut socket=UnixStream::connect(&self.path)?;
+        let reply=request_on(&mut socket,"window-rules/events/watch",json!({}))?;
+        if !success(&reply){return Err(invalid());}
+        socket.set_read_timeout(None)?;
+        Ok(BufReader::new(socket))
     }
 }
 fn normalize(views:&Value,outputs:&Value,focused:&Value,methods:&Value)->io::Result<Value>{
@@ -102,21 +142,14 @@ impl WindowBackend for WayfireBackend {
         normalize(&views,&outputs,&focused,&methods)
     }
     fn subscribe(&self)->io::Result<Box<dyn BufRead>>{
-        let mut socket=UnixStream::connect(&self.path)?;
-        let reply=request_on(&mut socket,"window-rules/events/watch",json!({}))?;
-        if !success(&reply){return Err(invalid());}
-        socket.set_read_timeout(None)?;
-        Ok(Box::new(BufReader::new(socket)))
+        Ok(Box::new(self.event_reader()?))
     }
     fn next_change(&self,reader:&mut dyn BufRead)->io::Result<()>{
-        loop{
-            let event=read_frame(reader)?;
-            let name=event["event"].as_str().ok_or_else(invalid)?;
-            // Window geometry is not published by this backend. A resize must
-            // not trigger four synchronous IPC queries on every geometry event.
-            if name == "view-geometry-changed" || name == "keyboard-modifier-state-changed" {continue;}
-            if name.starts_with("view-")||name.starts_with("output-")||name.starts_with("workspace-")||name.starts_with("wset-"){return Ok(());}
-        }
+        next_change(reader)
+    }
+    fn stream_records(&self, publish: &mut dyn FnMut(&Value) -> io::Result<()>) -> io::Result<()> {
+        let mut events = self.event_reader()?;
+        publish_changes(|| self.snapshot(), || next_buffered_batch(&mut events).map(|_| ()), publish)
     }
     fn validate_action(&self,verb:&str,id:&str,workspace:Option<i64>)->io::Result<()>{action(verb,id,workspace).map(|_|())}
     fn dispatch(&self,verb:&str,id:&str,workspace:Option<i64>)->io::Result<()>{
@@ -127,6 +160,45 @@ impl WindowBackend for WayfireBackend {
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn buffered_burst_reduces_snapshot_requests_without_losing_a_partial_frame() {
+        let mut frame = Vec::new();
+        write_frame(&mut frame, &json!({"event":"view-focused"})).unwrap();
+        let bytes = frame.repeat(EVENT_BATCH_LIMIT + 2);
+        let mut baseline = BufReader::with_capacity(frame.len() * (EVENT_BATCH_LIMIT + 1) + 5, io::Cursor::new(bytes.clone()));
+        let mut baseline_snapshots = 0;
+        let mut baseline_records = Vec::new();
+        let err = publish_changes(|| { baseline_snapshots += 1; Ok(json!({"ok":true})) },
+            || next_change(&mut baseline), &mut |record| { baseline_records.push(record.clone()); Ok(()) }).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
+        assert_eq!(baseline_snapshots, EVENT_BATCH_LIMIT + 3);
+        let mut reader = BufReader::with_capacity(frame.len() * (EVENT_BATCH_LIMIT + 1) + 5, io::Cursor::new(bytes));
+        let mut snapshots = 0;
+        let mut records = Vec::new();
+        let err = publish_changes(|| { snapshots += 1; Ok(json!({"ok":true})) },
+            || next_buffered_batch(&mut reader).map(|_| ()), &mut |record| { records.push(record.clone()); Ok(()) }).unwrap_err();
+        assert_eq!(records, baseline_records);
+        assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
+        assert_eq!(snapshots, 4);
+    }
+
+    #[test]
+    fn buffered_frame_validation_and_no_wait_for_partial_payload() {
+        let mut frame = Vec::new();
+        write_frame(&mut frame, &json!({"event":"view-focused"})).unwrap();
+        let mut bytes = frame.clone();
+        bytes.extend_from_slice(&frame[..5]);
+        let mut reader = BufReader::new(io::Cursor::new(bytes));
+        assert_eq!(next_buffered_batch(&mut reader).unwrap(), 1);
+        assert_eq!(reader.buffer(), &frame[..5]);
+        assert_eq!(next_buffered_batch(&mut reader).unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
+        let mut invalid_size = frame.clone();
+        invalid_size.extend_from_slice(&0u32.to_le_bytes());
+        assert_eq!(next_buffered_batch(&mut BufReader::new(io::Cursor::new(invalid_size))).unwrap_err().kind(), io::ErrorKind::InvalidData);
+        write_frame(&mut frame, &json!({})).unwrap();
+        assert_eq!(next_buffered_batch(&mut BufReader::new(io::Cursor::new(frame))).unwrap_err().kind(), io::ErrorKind::InvalidData);
+    }
+
     #[test]fn frames_and_limits(){
         let mut bytes=Vec::new();
         let value=json!({"event":"view-focused"});

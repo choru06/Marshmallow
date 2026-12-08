@@ -6,6 +6,25 @@ use smithay::output::{Mode, Scale};
 use wayland_client::{protocol::wl_pointer, WEnum};
 
 #[test]
+fn overview_pointer_press_discards_previous_fractional_scroll() {
+    use crate::overview::ScrollTarget;
+    let mut server = TestServer::new();
+    let mut client = server.connect();
+    let _window = server.window(&mut client, 240, 160);
+    server.state.toggle_overview();
+    assert!(server.state.overview.is_some());
+    let target = ScrollTarget::Selection;
+    assert_eq!(server.state.overview_scroll.advance(target, false, 0.75, 10), 0);
+    // A secondary press is consumed but does not select or close the gallery.
+    // No wheel event is delivered during the press itself.
+    server.state.on_pointer_button(0x111, ButtonState::Pressed, 20);
+    server.state.on_pointer_button(0x111, ButtonState::Released, 21);
+    assert!(server.state.overview.is_some());
+    assert_eq!(server.state.overview_scroll.advance(target, false, 0.5, 30), 0);
+    assert_eq!(server.state.overview_scroll.advance(target, false, 0.5, 40), 1);
+}
+
+#[test]
 fn overview_cancels_snap_assist_pointer_pick_and_drains_its_release() {
     let mut server = TestServer::new();
     let mut client = server.connect();

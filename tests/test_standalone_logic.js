@@ -946,12 +946,14 @@ test("stale workspace membership cannot authorize an existing-workspace move", (
         const decoded=decode(snapshot);
         assert.equal(decoded.windows.length,1);
         assert.equal(decoded.windows[0].workspaceRef,undefined);
+        if (backend==="hyprland") assert.equal(decoded.windows[0].workspace,1);
         assert.equal(context.canMoveToWorkspace({workspaceRef:backend+":1"},[ws],ws.id,snapshot.capabilities),false);
         const source={...ws,id:backend+":1",index:1,active:false,focused:false};
         assert.equal(context.canMoveToWorkspace({workspaceRef:source.id},[source,ws],ws.id,snapshot.capabilities),true);
         assert.equal(context.canMoveToWorkspace({workspaceRef:source.id},[source,source,ws],ws.id,snapshot.capabilities),false);
         assert.equal(context.canMoveToWorkspace({workspaceRef:source.id},[source,ws,ws],ws.id,snapshot.capabilities),false);
         assert.equal(decode({...snapshot,workspaces:[source,ws]}).windows[0].workspaceRef,source.id);
+        assert.equal(decode({...snapshot,workspaces:undefined}).windows[0].workspaceRef,undefined);
     }
 });
 test("display moves reject incomplete screen inventories without guessing", () => {
@@ -968,4 +970,82 @@ test("malformed output inventories degrade only optional display metadata", () =
         assert.equal(decoded.displays,undefined);
         assert.deepEqual(decoded.capabilities,["window-list"]);
     }
+});
+
+test("dock selection scans app identity once and preserves global multi-window policy", () => {
+    let reads = 0;
+    const windows = Array.from({length:1000}, (_,i) => ({
+        get appId() { ++reads; return i%2 ? "other" : "editor"; },
+        id:String(i), output:i%4===0?"DP-1":"DP-2", active:i===0, minimized:false
+    }));
+    const action = context.dockAction(windows,"editor","DP-1",["window-focus","window-minimize"]);
+    assert.equal(action.row.id,"4");
+    assert.equal(action.verb,"activate");
+    assert.equal(reads,windows.length);
+});
+test("single-pass selection matches the previous policy across output and focus permutations", () => {
+    function reference(windows, appId, output) {
+        const all = windows.filter(row=>row.appId===appId);
+        const local = all.filter(row=>row.output===output);
+        const rows = local.length ? local : all;
+        return rows.length ? rows[(rows.findIndex(row=>row.active)+1)%rows.length] : null;
+    }
+    for (let mask=0;mask<256;++mask) {
+        for (let active=-1;active<4;++active) {
+            const rows = Array.from({length:4},(_,i)=>({
+                id:String(i), appId:mask&(1<<i)?"editor":"other",
+                output:mask&(16<<i)?"DP-1":"DP-2",active:i===active,minimized:false
+            }));
+            for (const output of ["DP-1","DP-2","absent"]) {
+                assert.equal(context.chooseWindow(rows,"editor",output),reference(rows,"editor",output));
+                const action = context.dockAction(rows,"editor",output,["window-focus","window-minimize"]);
+                const expected = reference(rows,"editor",output);
+                assert.equal(action && action.row,expected);
+                if (expected) assert.equal(action.verb,expected.active && rows.filter(r=>r.appId==="editor").length===1?"minimize":"activate");
+            }
+        }
+    }
+});
+
+test("display move indexes large topology once instead of rescanning per output", () => {
+    let reads=0;
+    const workspaces=Array.from({length:1000},(_,i)=>({
+        get id() { ++reads; return "niri:"+(i+1); },
+        index:i%255+1,output:i<31?"DP-"+(i+1):"DP-0",active:i<31||i===999,name:"W"+i
+    }));
+    const screens=Array.from({length:32},(_,i)=>({name:"DP-"+i}));
+    const source={id:"niri:50",appId:"editor",output:"DP-0",workspaceRef:"niri:1000"};
+    const caps=["workspace-list","window-move-workspace-ref"];
+    const choices=context.outputMoveChoices(source,workspaces,screens,caps,7);
+    assert.equal(choices.length,31);
+    assert.equal(new Set(choices.map(choice=>choice.output)).size,31);
+    assert.ok(choices.every(choice=>choice.from===source.workspaceRef && choice.output!=="DP-0"));
+    assert.ok(reads<=workspaces.length+2*choices.length, "workspace id reads: "+reads);
+    const target=choices.find(choice=>choice.output==="DP-31");
+    assert.equal(context.validOutputMove(source,target,workspaces,screens,caps,7),true);
+    assert.equal(context.validOutputMove(source,target,workspaces,screens.filter(screen=>screen.name!=="DP-31"),caps,7),false);
+});
+
+test("geometry fallback is independent of screen order and does not guess mirrored outputs", () => {
+    const left = {name:"left",x:-1000,y:0,width:1000,height:1000};
+    const right = {name:"right",x:0,y:0,width:1000,height:1000};
+    const centered = {x:-200,y:100,width:400,height:200};
+    for (const screens of [[left,right],[right,left]]) {
+        assert.equal(context.outputForGeometry(centered,screens),"right");
+        assert.equal(context.outputForGeometry({...centered,x:-201},screens),"left");
+        assert.equal(context.outputForGeometry({...centered,x:-199},screens),"right");
+    }
+    const mirror = {...right,name:"mirror"};
+    for (const screens of [[left,right,mirror],[mirror,right,left],[right,left,mirror]]) {
+        assert.equal(context.outputForGeometry(centered,screens),"");
+        assert.equal(context.outputForGeometry({x:-900,y:100,width:100,height:100},screens),"left");
+    }
+    const above = {name:"above",x:0,y:-1000,width:1000,height:1000};
+    assert.equal(context.outputForGeometry({x:100,y:-200,width:200,height:400},[above,right]),"right");
+    assert.equal(context.outputForGeometry({x:100,y:100,width:100,height:100},[null,{...right,name:"",width:2000},right]),"right");
+    assert.equal(context.outputForGeometry({x:100,y:100,width:0,height:100},[right]),"");
+    assert.equal(context.outputForGeometry({x:1000,y:1000,width:100,height:100},[right]),"");
+    // Equal intersections with a gap at the window centre are ambiguous.
+    const spaced = {...right,x:100};
+    assert.equal(context.outputForGeometry({x:-100,y:10,width:300,height:100},[left,spaced]),"");
 });

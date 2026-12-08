@@ -163,6 +163,26 @@ class CatalogTests(Fixture):
         self.assertTrue(target.exists())
         self.assertTrue(self.prefix.exists())
 
+    def test_diagnose_registered_app_without_engine_and_reject_changed_target(self):
+        target = self.pe()
+        app_id = self.store.add("App", "wine", str(target), str(self.prefix))["id"]
+        with patch("apps.compat.core.subprocess.run") as run:
+            result = self.store.diagnose(app_id, lookup=lambda _: None)
+            self.assertEqual(result["preparation"]["status"], "command-missing")
+            self.assertEqual(result["inspection"]["format"], "windows-pe")
+            self.assertEqual(result["inspection"]["dependencies"]["status"], "unavailable")
+            target.write_bytes(b"changed")
+            with self.assertRaises(core.CompatError):
+                self.store.diagnose(app_id, lookup=lambda _: None)
+            run.assert_not_called()
+
+    def test_diagnose_id_registration_without_file(self):
+        app_id = self.store.add("Steam", "steam", "123")["id"]
+        result = self.store.diagnose(app_id, lookup=lambda _: None)
+        self.assertIsNone(result["inspection"])
+        self.assertEqual(result["engine"], "steam")
+        self.assertEqual(result["verification"], "hints-only")
+
     def test_modified_file_requires_registration(self):
         target = self.pe()
         app_id = self.store.add("App", "wine", str(target), str(self.prefix))["id"]

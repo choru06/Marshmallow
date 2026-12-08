@@ -55,6 +55,39 @@ class FilesCompatTests(unittest.TestCase):
         self.assertEqual(candidates["wine"]["status"], "command-found")
         self.assertEqual(candidates["mono"]["status"], "command-missing")
 
+    def test_additional_file_routes_use_existing_approval_flow(self):
+        engine = self.file("engine")
+        engine.chmod(0o700)
+        lookup = lambda _: str(engine)
+        for name, adapter in (("flash.swf", "ruffle"), ("game.love", "love"),
+                              ("tool.wasm", "wasmtime"), ("script.rb", "ruby")):
+            with self.subTest(adapter=adapter):
+                path = self.file(name)
+                expected = file_identity(path.lstat())
+                self.assertTrue(compat_candidate(str(path), path.stat().st_mode))
+                with patch("apps.compat.core.subprocess.run") as run:
+                    plan = prepare_compat(str(path), expected, adapter, lookup=lookup)
+                    self.assertEqual(plan.operation, "launch")
+                    self.assertEqual(plan.argv[-1], str(path))
+                    run.assert_not_called()
+                payload = approval_payload(str(path), expected, plan)
+                with patch("apps.native.files_compat.execute", return_value=0) as run:
+                    self.assertEqual(run_approved(payload, lookup=lookup), 0)
+                    run.assert_called_once_with(plan)
+
+    def test_recommendation_is_a_hint_and_does_not_approve(self):
+        path = self.file("tool.wasm", b"\x00asm\x01\x00\x00\x00")
+        expected = file_identity(path.lstat())
+        with patch("apps.compat.core.subprocess.run") as run:
+            result = inspect_compat(str(path), expected, lookup=lambda _: "/usr/bin/wasmtime")
+        self.assertEqual(result["recommendation"]["engine"], "wasmtime")
+        self.assertEqual(result["recommendation"]["basis"], "header-hint")
+        self.assertEqual(result["preparation"]["engine"], "wasmtime")
+        self.assertTrue(result["preparation"]["documentation"].startswith("https://"))
+        self.assertEqual(result["install_plan"]["present"], ["wasmtime"])
+        self.assertNotIn("plan", result)
+        run.assert_not_called()
+
     def test_changed_links_and_non_candidates_rejected(self):
         path = self.file("game.exe")
         before = file_identity(path.lstat())
@@ -127,6 +160,53 @@ class FilesCompatTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 run_approved(json.dumps(tampered), lookup=lookup)
             app.write_bytes(b"changed app")
+            with self.assertRaises(ValueError):
+                run_approved(payload, lookup=lookup)
+            run.assert_not_called()
+
+    def test_file_approval_rejects_injected_launch_profile(self):
+        import json
+        engine = self.file("engine")
+        engine.chmod(0o700)
+        target = self.file("tool.py")
+        expected = file_identity(target.lstat())
+        lookup = lambda _: str(engine)
+        plan = prepare_compat(str(target), expected, "python", lookup=lookup)
+        payload = approval_payload(str(target), expected, plan)
+        with patch("apps.native.files_compat.execute", return_value=0) as run:
+            self.assertEqual(run_approved(payload, lookup=lookup), 0)
+            run.assert_called_once_with(plan)
+            run.reset_mock()
+            for key, value in (("arguments", ["--unexpected"]), ("cwd", str(self.root)), ("python_venv", str(self.root))):
+                changed = json.loads(payload)
+                changed["plan"][key] = value
+                with self.assertRaises(ValueError):
+                    run_approved(json.dumps(changed), lookup=lookup)
+            run.assert_not_called()
+
+    def test_sysroot_approval_rebuilds_exact_loader_and_root(self):
+        import json
+        from apps.compat.tests.test_elf_launch import elf
+        engine = self.file("engine")
+        engine.chmod(0o700)
+        root = self.root / "guest"
+        (root / "lib").mkdir(parents=True)
+        loader = root / "lib/ld.so"
+        loader.write_bytes(elf(183))
+        target = self.file("arm.elf", elf(183, interpreter="/lib/ld.so"))
+        expected = file_identity(target.lstat())
+        lookup = lambda _: str(engine)
+        plan = prepare_compat(str(target), expected, "qemu-aarch64", lookup=lookup, sysroot=str(root))
+        payload = approval_payload(str(target), expected, plan)
+        with patch("apps.native.files_compat.execute", return_value=0) as run:
+            self.assertEqual(run_approved(payload, lookup=lookup), 0)
+            run.assert_called_once_with(plan)
+            run.reset_mock()
+            tampered = json.loads(payload)
+            tampered["plan"]["argv"][2] = "/"
+            with self.assertRaises(ValueError):
+                run_approved(json.dumps(tampered), lookup=lookup)
+            loader.write_bytes(elf(62))
             with self.assertRaises(ValueError):
                 run_approved(payload, lookup=lookup)
             run.assert_not_called()
