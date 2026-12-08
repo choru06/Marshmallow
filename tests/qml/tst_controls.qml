@@ -2176,6 +2176,30 @@ Item {
             verify(!idleLease.busy);
             verify(!worker.running);
         }
+        function test_idle_inhibit_revocation_during_start_reasserts_stop() {
+            const worker=findChild(idleLease,"idleInhibitWorker");
+            verify(idleLease.start(15));
+            idleLease.sessionAllowed=false;
+            compare(idleLease.phase,"stopping");
+            const watchdog=findChild(idleLease,"idleInhibitShutdown");
+            const count=worker.sentSignals.length;
+            watchdog.stop();
+            worker.started();
+            compare(worker.sentSignals.length,count+1);
+            compare(worker.sentSignals.slice(-1)[0],15);
+            verify(watchdog.running);
+            worker.stdout.read(JSON.stringify({version:1,kind:"idle-inhibit",state:"active",minutes:15}));
+            compare(idleLease.phase,"stopping");
+            worker.running=false;
+            tryCompare(idleLease,"phase","idle");
+            verify(idleLease.message.endsWith("해제했습니다."));
+            idleLease.sessionAllowed=true;
+            verify(idleLease.start(15));
+            worker.running=false;
+            idleLease.sessionAllowed=false;
+            compare(idleLease.phase,"idle");
+            verify(idleLease.message.endsWith("해제했습니다."));
+        }
         function test_idle_inhibit_is_shared_bounded_and_requires_active_ack() {
             scene.standaloneMode=true;
             scene.idleInhibit=idleLease;
