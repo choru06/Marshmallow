@@ -148,7 +148,7 @@ struct RawConfig {
     #[serde(default)]
     binding: Vec<RawBinding>,
     #[serde(default)]
-    snap_zones: BTreeMap<String, [u16; 4]>,
+    snap_zones: BTreeMap<String, Vec<u16>>,
     #[serde(default)]
     autostart: Vec<Vec<String>>,
 }
@@ -196,7 +196,7 @@ pub fn parse(text: &str) -> Result<Config, ConfigError> {
         {
             return Err(ConfigError::Toml(format!("invalid snap zone name {name:?}")));
         }
-        let zone = SnapZone::new(bounds).ok_or_else(|| ConfigError::Toml(format!(
+        let zone = decode_snap_zone(bounds).ok_or_else(|| ConfigError::Toml(format!(
             "invalid snap zone {name:?}: expected [left, top, right, bottom] in 0..=10000 with positive area"
         )))?;
         zones.insert(name, zone);
@@ -233,7 +233,7 @@ pub fn parse(text: &str) -> Result<Config, ConfigError> {
 #[serde(deny_unknown_fields)]
 struct ZoneProfile {
     version: u8,
-    snap_zones: BTreeMap<String, [u16; 4]>,
+    snap_zones: BTreeMap<String, Vec<u16>>,
 }
 
 pub fn parse_zone_profile(text: &str) -> Result<BTreeMap<String, SnapZone>, ConfigError> {
@@ -251,17 +251,15 @@ pub fn parse_zone_profile(text: &str) -> Result<BTreeMap<String, SnapZone>, Conf
         {
             return Err(ConfigError::Toml(format!("invalid zone profile name {name:?}")));
         }
-        let zone = SnapZone::new(bounds).ok_or_else(|| ConfigError::Toml(format!("invalid zone profile bounds {name:?}")))?;
+        let zone = decode_snap_zone(bounds).ok_or_else(|| ConfigError::Toml(format!("invalid zone profile bounds {name:?}")))?;
         zones.insert(name, zone);
     }
     Ok(zones)
 }
 
-/// The caller must have selected editor-owned mode at startup. The main TOML
-/// and its keyboard bindings are not changed by a live profile update.
-pub fn replace_editor_zones(config: &mut Config, zones: BTreeMap<String, SnapZone>) {
-    config.drag_snap_zones = !zones.is_empty();
-    config.snap_zones = zones;
+fn decode_snap_zone(bounds: Vec<u16>) -> Option<SnapZone> {
+    // TOML's fixed-size array deserializer can silently discard extra values.
+    SnapZone::new(bounds.try_into().ok()?)
 }
 
 fn parse_binding(raw: &RawBinding, zones: &BTreeMap<String, SnapZone>) -> Result<Binding, ConfigError> {
@@ -423,27 +421,23 @@ mod tests {
     }
 
     #[test]
-    fn editor_profile_replacement_preserves_other_config_and_rejects_invalid_input() {
-        let first = "version = 1\n[snap_zones]\nmain = [0, 0, 7000, 10000]\n";
-        let second = "version = 1\n[snap_zones]\nother = [5000, 0, 10000, 10000]\n";
-        let mut config = parse("drag_snap = false").unwrap();
-        let original = config.bindings.clone();
-        replace_editor_zones(&mut config, parse_zone_profile(first).unwrap());
-        assert!(config.drag_snap_zones);
-        assert!(!config.drag_snap);
-        assert_eq!(config.snap_zones.get("main").copied(), SnapZone::new([0, 0, 7000, 10000]));
-        replace_editor_zones(&mut config, parse_zone_profile(second).unwrap());
-        assert!(!config.snap_zones.contains_key("main"));
-        assert!(config.snap_zones.contains_key("other"));
+    fn editor_profile_requires_exactly_four_coordinates() {
+        for bounds in ["[0, 0, 7000]", "[0, 0, 7000, 10000, 0]"] {
+            let text = format!("version = 1\n[snap_zones]\nmain = {bounds}");
+            assert!(parse_zone_profile(&text).is_err(), "accepted {bounds}");
+        }
+    }
+
+    #[test]
+    fn editor_profile_parse_accepts_valid_and_empty_tables_and_rejects_invalid_input() {
+        let profile = "version = 1\n[snap_zones]\nmain = [0, 0, 7000, 10000]\n";
+        assert_eq!(parse_zone_profile(profile).unwrap().get("main").copied(),
+            SnapZone::new([0, 0, 7000, 10000]));
         for bad in ["version = 2\n[snap_zones]", "version = 1\n[snap_zones]\nbad = [0,0,0,1]",
                     "version = 1\nextra = true\n[snap_zones]"] {
             assert!(parse_zone_profile(bad).is_err());
         }
-        replace_editor_zones(&mut config, parse_zone_profile("version = 1\n[snap_zones]\n").unwrap());
-        assert!(!config.drag_snap_zones);
-        assert!(config.snap_zones.is_empty());
-        assert!(!config.drag_snap);
-        assert_eq!(config.bindings, original);
+        assert!(parse_zone_profile("version = 1\n[snap_zones]\n").unwrap().is_empty());
     }
 
     #[test]

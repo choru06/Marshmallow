@@ -113,6 +113,7 @@ pub struct State {
     pub clock: Clock<Monotonic>,
     pub backend: Backend,
     pub config: Config,
+    pub zone_profile_monitor: Option<crate::zone_profile::Monitor>,
 
     // Window model
     pub output: Output,
@@ -315,6 +316,7 @@ impl State {
             clock,
             backend,
             config,
+            zone_profile_monitor: None,
             output,
             space,
             stack: Stack::default(),
@@ -357,6 +359,14 @@ impl State {
 
     /// Work done after every event-loop dispatch.
     pub fn refresh(&mut self) {
+        // Keep preview and drop rules stable for a grabbed interaction.
+        let safe = self.zone_profile_monitor.is_some()
+            && self.drag_snap.is_none()
+            && self.can_toggle_desktop()
+            && !self.seat.get_touch().is_some_and(|touch| touch.is_grabbed());
+        if let Some(monitor) = &mut self.zone_profile_monitor {
+            monitor.poll(&mut self.config, safe);
+        }
         self.space.refresh();
         self.popups.cleanup();
         layer_map_for_output(&self.output).cleanup();
