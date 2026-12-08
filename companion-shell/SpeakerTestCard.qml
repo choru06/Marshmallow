@@ -13,7 +13,7 @@ ColumnLayout {
     required property var audio
     property bool requested: false
     readonly property var sink: audio.defaultSink
-    readonly property string serial: Logic.target(audio.ready,audio.outputs,sink,audio.outputRequest)
+    readonly property string serial: Logic.target(audio.ready,audio.outputs,sink,audio.outputRequest,audio.nodes)
     readonly property bool stereo: Logic.stereo(sink)
     readonly property bool presentationActive: requested && visible && enabled
         && Window.visibility !== Window.Hidden && Window.visibility !== Window.Minimized
