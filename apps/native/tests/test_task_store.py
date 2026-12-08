@@ -1,3 +1,4 @@
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -71,6 +72,25 @@ class TasksTests(unittest.TestCase):
                 self.store.remove(task, invalid)
         self.store.remove(task, MAX_REVISION)
         self.assertEqual(self.view('done')['rows'], [])
+
+    def test_row_byte_limit_preserves_maximal_unicode_and_rejects_corruption(self):
+        from apps.native.task_store import MAX_TASK_ROW_BYTES
+        checklist = '\n'.join('- [ ] ' + '😀' * 120 for _ in range(32))
+        task = self.store.save('', 0, '😀' * 160, '😀' * 80, '2026-12-07',
+                               '😀' * 2000, checklist)
+        self.assertEqual(self.store.db.getlimit(sqlite3.SQLITE_LIMIT_LENGTH), MAX_TASK_ROW_BYTES)
+        self.assertEqual(self.view('all')['rows'][0]['checklist'], checklist)
+        # A separate connection simulates a malformed, externally edited DB.
+        with sqlite3.connect(self.path) as external:
+            external.execute('UPDATE tasks SET details=CAST(zeroblob(?) AS TEXT) WHERE id=?',
+                             (8 * 1024 * 1024, task))
+        with self.assertRaises(sqlite3.DataError):
+            self.view('all')
+        with sqlite3.connect(self.path) as external:
+            self.assertEqual(external.execute('SELECT length(CAST(details AS BLOB)) FROM tasks').fetchone()[0],
+                             8 * 1024 * 1024)
+            external.execute("UPDATE tasks SET details='repaired'")
+        self.assertEqual(self.view('all')['rows'][0]['details'], 'repaired')
 
     def test_validation_and_limit(self):
         for args in [(' ',), ('x', '', '2026-02-30'), ('x', '', '', 'bad'), ('x', '', '', '- [ ] x\n'*33)]:

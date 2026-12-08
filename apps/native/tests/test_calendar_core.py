@@ -70,6 +70,28 @@ class CalendarTests(unittest.TestCase):
         self.store.remove(event, MAX_REVISION)
         self.assertEqual(self.store.view('2026-12-07', False)['events'], [])
 
+    def test_row_byte_limit_preserves_maximal_unicode_and_rejects_corruption(self):
+        from apps.native.calendar_core import MAX_EVENT_ROW_BYTES
+        event = self.store.save('', 0, '2026-12-07', '😀' * 120, False,
+                                '09:00', '10:00', '😀' * 2000,
+                                '2026-12-07', 'monthly', '2027-12-07')
+        self.assertEqual(self.store.db.getlimit(sqlite3.SQLITE_LIMIT_LENGTH), MAX_EVENT_ROW_BYTES)
+        self.assertEqual(self.store.view('2026-12-07', False)['events'][0]['details'], '😀' * 2000)
+        self.assertEqual(len(self.store.search('😀')), 1)
+        with sqlite3.connect(self.path) as external:
+            external.execute('PRAGMA ignore_check_constraints=ON')
+            external.execute('UPDATE events SET details=CAST(zeroblob(?) AS TEXT) WHERE id=?',
+                             (8 * 1024 * 1024, event))
+        with self.assertRaises(sqlite3.DataError):
+            self.store.view('2026-12-07', False)
+        with self.assertRaises(sqlite3.DataError):
+            self.store.search('😀')
+        with sqlite3.connect(self.path) as external:
+            self.assertEqual(external.execute('SELECT length(CAST(details AS BLOB)) FROM events').fetchone()[0],
+                             8 * 1024 * 1024)
+            external.execute("UPDATE events SET details='repaired'")
+        self.assertEqual(self.store.view('2026-12-07', False)['events'][0]['details'], 'repaired')
+
     def test_validation_and_limit(self):
         for args in [('2026-12-07', '', True, '', ''), ('2026-12-07', 'x', False, '24:00', '24:01'),
                      ('2026-12-07', 'x', False, '09:00', '09:00'), ('2026-12-07', 'x'*121, True, '', '')]:

@@ -15,6 +15,9 @@ MIN_DATE = date(1900, 1, 1)
 MAX_DATE = date(2100, 12, 31)
 MAX_EVENTS = 2000
 MAX_REVISION = 2**53 - 1
+# IDs, title, details, three dates, two times and repeat, plus SQLite
+# record/sort-key overhead. Refuse overlarge stored rows before decoding.
+MAX_EVENT_ROW_BYTES = 4 * (32 + 120 + 2000 + 30 + 10 + 7) + 1024
 SCHEMA = '''CREATE TABLE events (
     id TEXT PRIMARY KEY NOT NULL, revision INTEGER NOT NULL CHECK(revision>=1),
     day TEXT NOT NULL, title TEXT NOT NULL CHECK(length(title)<=120),
@@ -158,6 +161,7 @@ class CalendarStore:
         self.db = sqlite3.connect(self.path, timeout=0.2, isolation_level=None)
         self.db.row_factory = sqlite3.Row
         try:
+            self.db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, MAX_EVENT_ROW_BYTES)
             self.db.execute('PRAGMA trusted_schema=OFF')
             # Verify current schemas under a read lock. Only creation or
             # migration needs a writer, and its decision must be rechecked
