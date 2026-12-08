@@ -289,6 +289,40 @@ Item {
             compare(dots.phase,0);
             verify(chip.active);
         }
+        function test_empty_action_has_fixed_input_and_scrolls_when_short() {
+            const page = createTemporaryObject(pageFixture, root, {height:180, width:300,
+                emptyActionText:"새로 만들기", emptyMessage:"긴 안내 문장입니다. ".repeat(20)});
+            let actions = 0;
+            page.emptyAction.connect(() => actions++);
+            page.empty = true;
+            const viewport = findChild(page,"pageEmpty");
+            const empty = findChild(page,"pageEmptyCard");
+            const action = empty.actionButton;
+            const message = findChild(empty,"emptyMessage");
+            verify(viewport.visible && action.visible && action.enabled);
+            compare(action.opacity,1);
+            compare(action.scale,1);
+            verify(message.lineCount > 2);
+            tryVerify(() => viewport.contentHeight > viewport.availableHeight);
+            action.forceActiveFocus(Qt.TabFocusReason);
+            tryVerify(() => viewport.flickable.contentY > viewport.flickable.originY);
+            const position = action.mapToItem(empty,0,0);
+            tryCompare(page,"effectProgress",1,3000);
+            compare(action.mapToItem(empty,0,0),position);
+            keyClick(Qt.Key_Return);
+            compare(actions,1);
+            page.visible = false;
+            page.empty = false;
+            compare(page.emptyReveal,0);
+            compare(page.effectProgress,0);
+            page.empty = true;
+            compare(page.emptyReveal,1);
+            compare(page.effectProgress,1);
+            page.visible = true;
+            verify(action.enabled && action.visible);
+            page.empty = false;
+            verify(!viewport.visible && !viewport.enabled);
+        }
         function test_empty_card_effect_is_independent_of_spatial_track() {
             config.applyOptions(config.normalized({animationsEnabled: true,
                 reducedMotion: true, fades: true, speed: 0.5}));

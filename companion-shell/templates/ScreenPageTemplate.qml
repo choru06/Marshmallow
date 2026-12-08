@@ -3,6 +3,7 @@ import QtQuick
 import QtQuick.Layouts
 import ".."
 import "../design.js" as Design
+import "../EmptyStateLogic.js" as Empty
 
 // A whole screen to start from: a compact header (back, a short title, a save
 // status), a scrolling body, an empty state that takes the body's place, and
@@ -70,6 +71,17 @@ FocusScope {
     function scrollToTop() { scroll.scrollToTop(); }
 
     property bool snappingMotion: false
+    readonly property bool paintActive: visible && enabled
+        && Window.visibility !== Window.Hidden && Window.visibility !== Window.Minimized
+    function settleEmptyPose() {
+        if (!footerArea) return;
+        snappingMotion = true;
+        emptyReveal = Qt.binding(() => page.empty ? 1 : 0);
+        effectProgress = Qt.binding(() => page.empty ? 1 : 0);
+        snappingMotion = false;
+    }
+    onPaintActiveChanged: if (!paintActive) settleEmptyPose()
+    // A hidden body keeps its data, not its accessibility/input ownership.
     // 0 = the body is shown, 1 = the empty state is.
     property real emptyReveal: empty ? 1 : 0
     // Effects are independently monotone; a spatial spring may reverse.
@@ -99,23 +111,17 @@ FocusScope {
         id: motion
         theme: page.theme
         channel: "controls"
-        onSignatureChanged: {
-            if (!footerArea) return;
-            page.snappingMotion = true;
-            page.emptyReveal = Qt.binding(() => page.empty ? 1 : 0);
-            page.effectProgress = Qt.binding(() => page.empty ? 1 : 0);
-            page.snappingMotion = false;
-        }
+        onSignatureChanged: page.settleEmptyPose()
     }
     Behavior on effectProgress {
-        enabled: !page.snappingMotion && motion.fade && motion.duration("fade") > 0
+        enabled: page.paintActive && !page.snappingMotion && motion.fade && motion.duration("fade") > 0
         NumberAnimation {
             duration: motion.duration("fade")
             easing.bezierCurve: motion.fadeCurve(page.empty)
         }
     }
     Behavior on emptyReveal {
-        enabled: !page.snappingMotion && motion.spatial && motion.duration("enter") > 0
+        enabled: page.paintActive && !page.snappingMotion && motion.spatial && motion.duration("enter") > 0
         NumberAnimation {
             duration: motion.duration("enter")
             easing.type: motion.easing("enter")
@@ -183,18 +189,11 @@ FocusScope {
                 objectName: "pageScroll"
                 anchors.fill: parent
                 contentHeight: bodyColumn.implicitHeight
-                visible: !page.empty || page.emptyReveal < 1 || (motion.fade && page.effectProgress < 1)
+                // Only the current logical page owns input and is painted.
+                // Do not translate a live editor, scroll view or its hit plane.
+                visible: !page.empty
                 enabled: !page.empty
-                opacity: motion.fade ? 1 - page.effectProgress : 1
-                transform: [
-                    Scale {
-                        origin.x: scroll.width / 2
-                        origin.y: 0
-                        xScale: motion.spatial ? 1 - page.emptyReveal * (1 - page.swapScale) : 1
-                        yScale: xScale
-                    },
-                    Translate { y: motion.spatial ? -page.emptyReveal * page.swapTravel : 0 }
-                ]
+                Accessible.ignored: page.empty
                 ColumnLayout {
                     id: bodyColumn
                     objectName: "pageBody"
@@ -202,47 +201,47 @@ FocusScope {
                     spacing: page.spacing
                 }
             }
-            Item {
+            FocusScrollView {
                 id: emptyArea
                 objectName: "pageEmpty"
                 anchors.fill: parent
-                implicitHeight: page.customEmptyState ? emptySlot.implicitHeight : builtInEmpty.implicitHeight
-                visible: page.empty || page.emptyReveal > 0 || (motion.fade && page.effectProgress > 0)
+                readonly property real readingHeight: page.customEmptyState ? emptySlot.implicitHeight : builtInEmpty.implicitHeight
+                readonly property var reading: Empty.readingExtent(availableHeight, readingHeight)
+                implicitHeight: readingHeight
+                contentHeight: reading.height
+                visible: page.empty
                 enabled: page.empty
-                opacity: motion.fade ? page.effectProgress : 1
-                transform: [
-                    Scale {
-                        origin.x: emptyArea.width / 2
-                        origin.y: emptyArea.height / 2
-                        xScale: motion.spatial ? page.swapScale + (1 - page.swapScale) * page.emptyReveal : 1
-                        yScale: xScale
-                    },
-                    Translate { y: motion.spatial ? (1 - page.emptyReveal) * page.swapTravel : 0 }
-                ]
-                ColumnLayout {
-                    id: emptySlot
-                    anchors.left: parent.left
-                    anchors.right: parent.right
-                    anchors.verticalCenter: parent.verticalCenter
-                    visible: page.customEmptyState
-                    spacing: page.spacing
-                }
-                EmptyStateCard {
-                    id: builtInEmpty
-                    objectName: "pageEmptyCard"
-                    anchors.left: parent.left
-                    anchors.right: parent.right
-                    anchors.verticalCenter: parent.verticalCenter
-                    visible: !page.customEmptyState
-                    theme: page.theme
-                    framed: false
-                    // The swap above already carries it in.
-                    animateEntry: false
-                    message: page.emptyMessage
-                    actionText: page.emptyActionText
-                    actionSymbol: page.emptyActionSymbol
-                    mood: page.emptyMood
-                    onAction: page.emptyAction()
+                Accessible.ignored: !page.empty
+                Item {
+                    width: emptyArea.availableWidth
+                    height: emptyArea.reading.height
+                    ColumnLayout {
+                        id: emptySlot
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        y: emptyArea.reading.top
+                        visible: page.customEmptyState
+                        spacing: page.spacing
+                    }
+                    EmptyStateCard {
+                        id: builtInEmpty
+                        objectName: "pageEmptyCard"
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        y: emptyArea.reading.top
+                        visible: !page.customEmptyState
+                        theme: page.theme
+                        framed: false
+                        animateEntry: false
+                        externalPose: true
+                        externalReveal: page.emptyReveal
+                        externalEffect: page.effectProgress
+                        message: page.emptyMessage
+                        actionText: page.emptyActionText
+                        actionSymbol: page.emptyActionSymbol
+                        mood: page.emptyMood
+                        onAction: page.emptyAction()
+                    }
                 }
             }
         }
