@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import "MallowDialogGeometry.js" as Geometry
 
 Dialog {
     id: control
@@ -60,9 +61,61 @@ Dialog {
         heading: true
         padding: 16
     }
-    contentItem: ColumnLayout {
+    // Default message-only dialogs can receive a long path, warning or
+    // translated paragraph. Reserve the actual action/header height before
+    // sizing the body. Custom contentItem callers keep their own layout.
+    contentItem: ScrollView {
+        id: messageView
+        objectName: "mallowDialogMessageView"
+        readonly property real bodyBudget: control.parent
+            ? Geometry.bodyBudget(control.parent.height, control.implicitHeaderHeight,
+                control.implicitFooterHeight, control.padding, control.spacing, 16)
+            : messageLabel.implicitHeight
+        implicitWidth: 240
+        implicitHeight: Math.min(messageLabel.implicitHeight, bodyBudget)
+        contentWidth: availableWidth
+        contentHeight: messageLabel.implicitHeight
+        clip: true
+        rightPadding: Math.max(8, messageScrollBar.implicitWidth)
+        ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+        ScrollBar.vertical: ScrollBar {
+            id: messageScrollBar
+            policy: ScrollBar.AsNeeded
+        }
+        focusPolicy: contentHeight > availableHeight + 1 ? Qt.StrongFocus : Qt.NoFocus
+        Accessible.name: qsTr("확인 내용")
+        function resetReadingPosition() {
+            if (contentItem && typeof contentItem.contentY === "number")
+                contentItem.contentY = contentItem.originY;
+        }
+        Connections {
+            target: control
+            function onAboutToShow() { messageView.resetReadingPosition(); }
+        }
+        Keys.onPressed: event => {
+            if (event.modifiers !== Qt.NoModifier || !control.presentationRequested
+                    || !contentItem || contentHeight <= availableHeight + 1) {
+                event.accepted = false;
+                return;
+            }
+            const commands = {};
+            commands[Qt.Key_Home] = "home";
+            commands[Qt.Key_End] = "end";
+            commands[Qt.Key_Up] = "up";
+            commands[Qt.Key_Down] = "down";
+            commands[Qt.Key_PageUp] = "pageUp";
+            commands[Qt.Key_PageDown] = "pageDown";
+            const command = commands[event.key];
+            if (!command) { event.accepted = false; return; }
+            contentItem.cancelFlick();
+            contentItem.contentY = Geometry.scrollTarget(contentItem.originY,
+                contentHeight, availableHeight, contentItem.contentY, command);
+            event.accepted = true;
+        }
         MallowLabel {
-            Layout.fillWidth: true
+            id: messageLabel
+            objectName: "mallowDialogMessage"
+            width: messageView.availableWidth
             theme: control.theme
             text: control.message
             wrapMode: Text.Wrap
