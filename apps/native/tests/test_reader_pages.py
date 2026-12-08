@@ -1,0 +1,73 @@
+from pathlib import Path
+import tempfile
+import unittest
+from apps.native.reader_core import ReaderStore, PAGE_SIZE
+
+
+class ReaderPageTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = Path(tmp.name)/'private/reader.sqlite3'
+        self.store = ReaderStore(self.path)
+        self.addCleanup(self.store.close)
+
+    def fill(self, feeds=3, count=200):
+        return [self.store.merge(f'https://example.org/{f}', f'Feed {f}', [
+            dict(key=str(i), title=f'Article {i}', link='', body='한글' if i % 2 else 'plain', published='')
+            for i in range(count)]) for f in range(feeds)]
+
+    def test_all_articles_beyond_old_limit_and_stable_sort(self):
+        self.fill()
+        self.store.db.execute('UPDATE articles SET seen=1 WHERE rowid % 3=0')
+        for oldest in (False, True):
+            expected = [row[0] for row in self.store.db.execute(
+                'SELECT id FROM articles ORDER BY seen ' + ('ASC' if oldest else 'DESC') + ',id')]
+            ids = []
+            for offset in range(0, 600, PAGE_SIZE):
+                page = self.store.article_page(oldest=oldest, offset=offset)
+                self.assertEqual((page['total'], page['offset'], page['pageSize']), (600, offset, PAGE_SIZE))
+                self.assertEqual(len(page['rows']), PAGE_SIZE)
+                ids.extend(row['id'] for row in page['rows'])
+            self.assertEqual(ids, expected)
+            self.assertEqual(len(set(ids)), 600)
+
+    def test_filter_and_batch_read_clamp_page(self):
+        feed = self.fill(feeds=1, count=200)[0]
+        page = self.store.article_page(feed, mode='unread', offset=100)
+        self.assertEqual(page['total'], 200)
+        self.store.mark_read_batch([row['id'] for row in page['rows']])
+        page = self.store.article_page(feed, mode='unread', offset=100)
+        self.assertEqual((page['total'], page['offset'], len(page['rows'])), (100, 0, 100))
+        self.assertEqual(self.store.article_page(feed, query='한글', body_search=True)['total'], 100)
+        self.assertEqual(self.store.article_page(feed, query='한글')['total'], 0)
+        self.assertEqual(self.store.article_page(feed, mode='starred', offset=100),
+                         dict(rows=[], total=0, offset=0, pageSize=100))
+
+    def test_count_and_page_same_read_snapshot(self):
+        self.store.db.execute('PRAGMA journal_mode=WAL')
+        feed = self.fill(feeds=1, count=1)[0]
+        other = ReaderStore(self.path)
+        self.addCleanup(other.close)
+        changed = []
+        def update(sql):
+            if 'ORDER BY seen' in sql and 'OFFSET' in sql and not changed:
+                changed.append(True)
+                other.merge('https://example.org/0', 'Feed 0', [dict(key='new', title='new', link='', body='', published='')])
+        self.store.db.set_trace_callback(update)
+        try:
+            page = self.store.article_page(feed)
+        finally:
+            self.store.db.set_trace_callback(None)
+        self.assertEqual(changed, [True])
+        self.assertEqual((page['total'], len(page['rows'])), (1, 1))
+        self.assertEqual(self.store.article_page(feed)['total'], 2)
+        self.assertFalse(self.store.db.in_transaction)
+
+    def test_invalid_offsets_and_filters_leave_no_transaction(self):
+        for offset in (-1, 1, True, 16001):
+            with self.subTest(offset=offset), self.assertRaises(ValueError):
+                self.store.article_page(offset=offset)
+        with self.assertRaises(ValueError):
+            self.store.article_page(mode='invalid')
+        self.assertFalse(self.store.db.in_transaction)

@@ -408,7 +408,8 @@ class CalculatorHost(AppHost):
 
 
 
-def make_host(app_name, *args, ai_demo=False, notes_path=None, process_reader=None, files_home=None, favorites_path=None, compat_store=None, compat_app_id=None, calendar_path=None, tasks_path=None, **kwargs):
+def make_host(app_name, *args, ai_demo=False, notes_path=None, process_reader=None, files_home=None, favorites_path=None, compat_store=None, compat_app_id=None, calendar_path=None, tasks_path=None,
+              music_path=None, reader_path=None, reader_fetcher=None, **kwargs):
     if app_name == "calculator":
         return CalculatorHost(*args, ai_demo=ai_demo, **kwargs)
     if app_name == "notes":
@@ -429,6 +430,15 @@ def make_host(app_name, *args, ai_demo=False, notes_path=None, process_reader=No
     if app_name == "tasks":
         from .tasks_host import TasksHost
         return TasksHost(*args, tasks_path=tasks_path, **kwargs)
+    if app_name == "video":
+        from .video_host import VideoHost
+        return VideoHost(*args, **kwargs)
+    if app_name == "music":
+        from .music_host import MusicHost
+        return MusicHost(*args, music_path=music_path, **kwargs)
+    if app_name == "reader":
+        from .reader_host import ReaderHost
+        return ReaderHost(*args, reader_path=reader_path, reader_fetcher=reader_fetcher, **kwargs)
     if app_name == "gallery":
         return AppHost(*args, **kwargs)
     raise ValueError("Unknown application")
@@ -438,7 +448,8 @@ def create_engine(app_name, host):
     """No global context property or shell dependency. Load after attaching diagnostics."""
     directory = Path(__file__).resolve().parent / "qml"
     filename = {"calculator": "Calculator.qml", "gallery": "Gallery.qml", "notes": "Notes.qml", "processes": "Processes.qml", "files": "Files.qml", "compat": "CompatCenter.qml",
-                "calendar": "Calendar.qml", "tasks": "Tasks.qml"}[app_name]
+                "calendar": "Calendar.qml", "tasks": "Tasks.qml", "video": "VideoPlayer.qml",
+                "music": "Music.qml", "reader": "Reader.qml"}[app_name]
     engine = QQmlApplicationEngine()
     engine.addImportPath(str(directory))
     engine.setInitialProperties({"host": host})
@@ -459,6 +470,10 @@ def dispose_native_host(host, engine=None):
         host.wait_for_scan()
     if hasattr(host, "close_store"):
         host.close_store()
+    if hasattr(host, "close_music"):
+        host.close_music()
+    if hasattr(host, "close_reader"):
+        host.close_reader()
     # QML still references the host until the engine has been destroyed.
     for obj in (engine, host):
         if obj is not None:
