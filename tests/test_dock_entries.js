@@ -11,9 +11,7 @@ function previous(pinned, runningIds, entries) {
     const add = (id, pinned) => {
         const entry = entries[String(id).toLowerCase()];
         if (!entry || rows.some(row => row.entry === entry)) return;
-        const own = String(entry.id).toLowerCase();
-        const live = runningIds.find(open => String(open).toLowerCase() === own
-            || entries[String(open).toLowerCase()] === entry);
+        const live = runningIds.find(open => entries[String(open).toLowerCase()] === entry);
         if (pinned || live) rows.push({entry, pinned, running: live || ""});
     };
     for (const id of pinned || []) add(id, true);
@@ -60,4 +58,19 @@ test("mixed-case direct and alias IDs resolve without rewriting the dispatch ide
     assert.deepEqual(plain(pinnedRows(["ORG.KDE.KRITA"], ["ALIAS","org.KDE.krita"], entries)),
         plain([{entry:first,pinned:true,running:"ALIAS"}]));
     assert.deepEqual(plain(pinnedRows([], ["AMBIGUOUS"], entries)), []);
+});
+
+test("ambiguous canonical key cannot override a resolved alias or mark another app active", () => {
+    const entry={id:"Editor"}, entries=Object.assign(Object.create(null),{editor:null,alias:entry});
+    assert.deepEqual(plain(pinnedRows(["alias"],["EDITOR","ALIAS"],entries)),
+        plain([{entry,pinned:true,running:"ALIAS"}]));
+    assert.deepEqual(plain(pinnedRows(["alias"],["EDITOR"],entries)),
+        plain([{entry,pinned:true,running:""}]));
+    const fs=require("node:fs"), path=require("node:path");
+    const source=fs.readFileSync(path.join(__dirname,"../companion-shell/ScreenShell.qml"),"utf8");
+    const start=source.indexOf("    function rowIsApp("), end=source.indexOf("\n    }",start);
+    assert.ok(start>=0 && end>start);
+    const matches=new Function("Artwork",source.slice(start,end+6)+";return rowIsApp;")({AppIcons:{entries}});
+    assert.equal(matches({entry,running:"ALIAS"},"EDITOR"),false);
+    assert.equal(matches({entry,running:"ALIAS"},"alias"),true);
 });
