@@ -26,6 +26,28 @@ Item {
                 tryCompare(recording,"phase","idle");
             }
         }
+        function test_stopping_progress_does_not_rearm_after_exit() {
+            verify(recording.start());
+            line({phase:"connecting"});
+            line({phase:"recording"});
+            const preparation = findChild(recording,"recordingPreparation");
+            const watchdog = findChild(recording,"recordingShutdown");
+            preparation.triggered();
+            compare(recording.phase,"recording");
+            verify(recording.stop());
+            verify(watchdog.running);
+            line({phase:"stopping",reason:"manual"});
+            worker().running=false;
+            worker().exited(0,0);
+            verify(!watchdog.running);
+            line({phase:"stopping",reason:"manual"});
+            verify(!watchdog.running);
+            worker().exited(1,1);
+            const path="/tmp/Recordings/marshmallow-20261207-123456-"+"a".repeat(32)+".webm";
+            line({phase:"saved",path:path});
+            tryCompare(recording,"phase","idle");
+            compare(recording.lastPath,path);
+        }
         function test_progress_stop_and_exit_before_success() {
             verify(recording.start());
             verify(!recording.start());

@@ -45,10 +45,10 @@ Scope {
         phase="selecting";
         message="녹화할 화면을 선택하세요. 소리는 녹음하지 않습니다.";
         worker.command=["python3","-B",Quickshell.shellPath("portal_record.py"),"--shell"];
-        worker.running=true;
         startup.restart();
         preparation.interval=285000;
         preparation.restart();
+        worker.running=true;
         return true;
     }
     function stop() {
@@ -56,8 +56,8 @@ Scope {
         phase="stopping";
         message="녹화를 종료하고 있습니다.";
         preparation.stop();
+        armShutdown();
         worker.signal(2);
-        shutdown.restart();
         return true;
     }
     function abort(reason) {
@@ -67,10 +67,15 @@ Scope {
         message=reason;
         preparation.stop();
         if (worker.running) {
+            armShutdown();
             worker.signal(15);
-            shutdown.restart();
         }
         return true;
+    }
+    function armShutdown() {
+        // The first stop owns the deadline. Progress and terminal lines may
+        // not extend it or recreate it after process exit.
+        if (!exitSeen && !shutdown.running) shutdown.start();
     }
     function validPath(path) {
         if (typeof path!=="string" || path.length>4096 || !path.startsWith("/")
@@ -102,7 +107,7 @@ Scope {
                 stopReason=value.reason;
             const limit=stopLimitLabel();
             message=limit ? limit + "에 도달하여 영상을 저장하고 있습니다." : "녹화 영상을 저장하고 있습니다.";
-            shutdown.restart();
+            armShutdown();
         } else if (value.phase==="saved" && phase==="stopping" && validPath(value.path)) {
             terminal={phase:"saved",path:value.path};
         } else if (value.phase==="cancelled") {
@@ -114,7 +119,7 @@ Scope {
         if (terminal) {
             phase="stopping";
             preparation.stop();
-            if (!exitSeen) shutdown.restart();
+            armShutdown();
         }
     }
     function finish(ticket) {
@@ -154,7 +159,7 @@ Scope {
         stdinEnabled: true
         stdout: SplitParser { onRead: line => recording.accept(line) }
         onExited: (code,status) => {
-            if (recording.phase==="idle") return;
+            if (recording.phase==="idle" || recording.exitSeen) return;
             recording.exitSeen=true;
             recording.exitCode=code;
             recording.exitStatus=status;
@@ -171,12 +176,15 @@ Scope {
     }
     Timer {
         id: preparation
-        onTriggered: recording.abort("녹화 준비 시간이 초과되었습니다.")
+        objectName: "recordingPreparation"
+        onTriggered: if (!recording.exitSeen && ["selecting","connecting"].includes(recording.phase))
+            recording.abort("녹화 준비 시간이 초과되었습니다.")
     }
     Timer {
         id: shutdown
+        objectName: "recordingShutdown"
         interval:35000
-        onTriggered: if (worker.running) {
+        onTriggered: if (worker.running && !recording.exitSeen && recording.phase==="stopping") {
             recording.aborting=true;
             recording.message="녹화 종료 시간이 초과되었습니다. 저장 폴더를 확인하세요.";
             worker.signal(9);
