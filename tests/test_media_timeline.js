@@ -51,3 +51,20 @@ test('invalid geometry and out-of-range positions are bounded', () => {
         assert.ok(p.center >= 10 && p.center <= 90);
     }
 });
+
+test("short clips fill the exact duration and duration revisions revoke a seek", () => {
+    for (const duration of [0.001,0.125,0.5,0.99,1,240,86400]) {
+        assert.equal(timeline.sliderEnd(duration), duration);
+        for (let i=0;i<=1000;i++) {
+            const target=duration*i/1000;
+            assert.equal(timeline.validDestination(duration,duration,Math.min(target,duration)),true);
+            assert.equal(timeline.validDestination(duration,duration*2,target),false);
+        }
+        for (const target of [-1,duration+1,NaN,Infinity,undefined])
+            assert.equal(timeline.validDestination(duration,duration,target),false);
+    }
+    for (const duration of [0,-1,NaN,Infinity,undefined]) {
+        assert.equal(timeline.sliderEnd(duration),1);
+        assert.equal(timeline.validDestination(duration,duration,0),false);
+    }
+});

@@ -536,6 +536,38 @@ Item {
             compare(first.position, 0);
             compare(first.positionWrites, 1);
         }
+        function test_same_track_duration_change_discards_in_progress_seek() {
+            const slider = progress.slider;
+            const key = media.trackKey;
+            mousePress(slider, sliderX(0.125), slider.height / 2);
+            mouseMove(slider, sliderX(0.75), slider.height / 2);
+            verify(progress.editing && !progress.invalidated);
+            first.length = 120;
+            compare(media.trackKey, key);
+            verify(progress.invalidated);
+            first.length = 240;
+            verify(progress.invalidated, "restoring the old duration does not restore the old intent");
+            mouseRelease(slider, sliderX(0.75), slider.height / 2);
+            compare(first.positionWrites, 0);
+            compare(first.position, 30);
+            tryCompare(slider, "value", 30);
+            verify(progress.jumpTo(120));
+            compare(first.position, 120);
+            compare(first.positionWrites, 1);
+        }
+        function test_subsecond_clip_uses_the_full_rail() {
+            first.length = 0.5;
+            first.position = 0.25;
+            const slider = progress.slider;
+            tryCompare(slider, "to", 0.5);
+            tryCompare(slider, "value", 0.25);
+            fuzzyCompare(progress.paintedPosition, 0.5, 0.001);
+            first.positionWrites = 0;
+            verify(progress.jumpTo(0.5));
+            compare(first.position, 0.5);
+            tryCompare(progress, "paintedPosition", 1);
+            compare(first.positionWrites, 1);
+        }
         function test_track_change_discards_in_progress_seek() {
             const slider = progress.slider;
             mousePress(slider, sliderX(0.125), slider.height / 2);

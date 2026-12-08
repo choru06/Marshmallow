@@ -34,6 +34,7 @@ ColumnLayout {
     property bool movedDuringEdit: false
     property real draftPosition: 0
     property string gestureTrack: ""
+    property real gestureDuration: 0
     property var gestureMedia: null
     property real paintedPosition: 0
     property bool paintReady: false
@@ -59,6 +60,7 @@ ColumnLayout {
         if (editing) return;
         gestureMedia = media;
         gestureTrack = currentTrackKey;
+        gestureDuration = duration;
         draftPosition = seek.value;
         movedDuringEdit = false;
         invalidated = false;
@@ -75,7 +77,8 @@ ColumnLayout {
     function finishEdit() {
         if (!editing) return;
         const commit = !invalidated && movedDuringEdit && seekable && enabled && visible
-            && gestureMedia === media && gestureTrack === currentTrackKey;
+            && gestureMedia === media && gestureTrack === currentTrackKey
+            && Timeline.validDestination(gestureDuration, duration, draftPosition);
         const destination = draftPosition;
         const key = gestureTrack;
         editing = false;
@@ -94,7 +97,10 @@ ColumnLayout {
     onEnabledChanged: if (!enabled) cancelEdit()
     onInvalidatedChanged: if (editing && invalidated) syncPaintedPosition(true)
     onPlayheadChanged: if (editing && invalidated) syncPaintedPosition(true)
-    onDurationChanged: if (editing && invalidated) syncPaintedPosition(true)
+    onDurationChanged: if (editing) {
+        cancelEdit();
+        syncPaintedPosition(true);
+    }
 
     // The fill and knob share one painted position. Actual input and spoken
     // values continue to use the slider and follow a drag without interpolation.
@@ -160,7 +166,7 @@ ColumnLayout {
         topPadding: 0
         bottomPadding: 0
         from: 0
-        to: Math.max(1, progress.duration)
+        to: Timeline.sliderEnd(progress.duration)
         stepSize: progress.seekStep
         snapMode: Slider.NoSnap
         live: true

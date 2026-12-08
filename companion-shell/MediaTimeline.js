@@ -19,3 +19,14 @@ function showOrigin(editing, observed, preview) {
     return editing === true && !!observed && !!preview && observed.railWidth > 0
         && Math.abs(observed.center - preview.center) >= preview.handleSize * 0.65 + 2;
 }
+
+// Use the exact positive duration, even for sub-second sound clips. A
+// duration change invalidates the old coordinate system, not just its end.
+function sliderEnd(duration) {
+    return Number.isFinite(duration) && duration > 0 ? duration : 1;
+}
+function validDestination(pressedDuration, currentDuration, destination) {
+    return Number.isFinite(currentDuration) && currentDuration > 0
+        && pressedDuration === currentDuration && Number.isFinite(destination)
+        && destination >= 0 && destination <= currentDuration;
+}
