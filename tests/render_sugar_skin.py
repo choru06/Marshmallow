@@ -178,13 +178,18 @@ def timing_pass(view):
                 press(view, point)
                 input_ms.append((time.monotonic_ns() - start) / 1e6)
                 QTest.qWait(280)
+                press_swaps = list(swaps)
+                swaps.clear()
                 release(view, point)
                 QTest.qWait(480)
-                sample = list(swaps)
-                sample_intervals = [(b - a) / 1e6 for a, b in zip(sample, sample[1:]) if b > a]
-                intervals.extend(sample_intervals)
-                trials.append({"contact": name, "frame_swaps": len(sample),
-                               "intervals_ms": sample_intervals})
+                release_swaps = list(swaps)
+                # Do not bridge the stationary hold between press and release,
+                # or the idle gap between contacts, with a single interval.
+                for phase, sample in (("press", press_swaps), ("release", release_swaps)):
+                    sample_intervals = [(b - a) / 1e6 for a, b in zip(sample, sample[1:]) if b > a]
+                    intervals.extend(sample_intervals)
+                    trials.append({"contact": name, "phase": phase,
+                                   "frame_swaps": len(sample), "intervals_ms": sample_intervals})
     finally:
         view.frameSwapped.disconnect(callback)
     return {
@@ -195,7 +200,7 @@ def timing_pass(view):
         "frame_swapped_intervals": distribution(intervals),
         "frame_samples_complete": all(t["frame_swaps"] >= 2 for t in trials),
         "trials": trials,
-        "limitations": "Offscreen QML fixture, QTest dispatch plus state readback; frameSwapped intervals are not GPU render time or input-to-photon. Idle and capture passes are excluded."
+        "limitations": "Offscreen QML fixture, QTest dispatch plus state readback; frameSwapped intervals are not GPU render time or input-to-photon. Hold gaps between phases and capture passes are excluded."
     }
 
 
