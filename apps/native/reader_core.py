@@ -73,6 +73,47 @@ def content(node, tag):
     return ''.join(child.itertext()) if child is not None else ''
 
 
+def atom_text(node, tag, limit):
+    child = node.find(tag)
+    if child is None:
+        return ''
+    kind = child.get('type', 'text')
+    if kind == 'xhtml':
+        # Atom XHTML has a real XML subtree, not an escaped HTML string.
+        # Walk iteratively to avoid recursion on deeply nested feed markup.
+        namespace = '{http://www.w3.org/1999/xhtml}'
+        wrapper = child.find(namespace + 'div')
+        if wrapper is None:
+            return ''
+        parser = Plain()
+        stack = [(wrapper, False)]
+        while stack:
+            element, closing = stack.pop()
+            if closing:
+                parser.handle_endtag(element.tag[len(namespace):])
+                parser.handle_data(element.tail or '')
+                continue
+            if not element.tag.startswith(namespace):
+                parser.handle_data(element.tail or '')
+                continue
+            name = element.tag[len(namespace):]
+            if name in ('script', 'style', 'iframe', 'object', 'template'):
+                parser.handle_data(element.tail or '')
+                continue
+            parser.handle_starttag(name, ())
+            parser.handle_data(element.text or '')
+            stack.append((element, True))
+            stack.extend((sub, False) for sub in reversed(element))
+        value = ''.join(parser.parts)
+    elif kind == 'text':
+        # Literal angle brackets in a plain Atom text construct are text.
+        value = ''.join(child.itertext())
+    else:
+        # Keep existing escaped HTML compatibility for other declared types.
+        return plain(''.join(child.itertext()), limit)
+    return '\n'.join(' '.join(line.split()) for line in value.splitlines() if line.strip())[:limit]
+
+
 def parse_feed(raw, url):
     https_url(url)
     if type(raw) is not bytes or not 0 < len(raw) <= MAX_FEED:
@@ -92,23 +133,26 @@ def parse_feed(raw, url):
         entries = node.findall(tag + 'entry')
     else:
         raise ValueError('invalid-feed')
-    title = plain(content(node, tag+'title'), 256) or urlsplit(url).hostname
+    title = (atom_text(node, tag+'title', 256) if tag else plain(content(node, 'title'), 256)) or urlsplit(url).hostname
     items, used = [], set()
     for entry in entries[:MAX_ITEMS]:
-        name = plain(content(entry, tag+'title'), 256) or '(제목 없음)'
+        name = (atom_text(entry, tag+'title', 256) if tag else plain(content(entry, 'title'), 256)) or '(제목 없음)'
         link = content(entry, 'link') if not tag else next((e.get('href', '') for e in entry.findall(tag+'link') if e.get('rel', 'alternate') == 'alternate'), '')
         try:
             link = https_url(urljoin(url, link)) if link else ''
         except ValueError:
             link = ''
-        body = content(entry, tag+'content') or content(entry, tag+'summary') if tag else content(entry, '{http://purl.org/rss/1.0/modules/content/}encoded') or content(entry, 'description')
+        if tag:
+            body = atom_text(entry, tag+'content', MAX_BODY) or atom_text(entry, tag+'summary', MAX_BODY)
+        else:
+            body = plain(content(entry, '{http://purl.org/rss/1.0/modules/content/}encoded') or content(entry, 'description'), MAX_BODY)
         date = content(entry, tag+'published') or content(entry, tag+'updated') if tag else content(entry, 'pubDate')
-        identity = content(entry, tag+'id' if tag else 'guid') or link or name + '\n' + date
+        identity = content(entry, tag+'id' if tag else 'guid') or link or (plain(content(entry, tag+'title'), 256) or '(제목 없음)') + '\n' + date
         key = hashlib.sha256(identity.encode('utf-8')).hexdigest()
         if key in used:
             continue
         used.add(key)
-        items.append(dict(key=key, title=name, link=link, body=plain(body, MAX_BODY), published=plain(date, 128)))
+        items.append(dict(key=key, title=name, link=link, body=body, published=plain(date, 128)))
     return title, items, len(entries) > MAX_ITEMS
 
 
