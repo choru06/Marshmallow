@@ -106,6 +106,39 @@ class UEFITests(unittest.TestCase):
         self.assertFalse(target.exists())
         self.assertEqual(list(self.root.glob(".mallow-vars-*")), [])
 
+    def test_staging_swap_at_link_never_publishes_foreign_inode(self):
+        target = self.root / "new.fd"
+        moved = self.root / "saved"
+        link = os.link
+        def replace(src, dst, **kwargs):
+            stage = next(self.root.glob(".mallow-vars-*"))
+            stage.rename(moved)
+            stage.write_bytes(b"foreign")
+            return link(src, dst, **kwargs)
+        with patch("apps.compat.firmware.os.geteuid", return_value=1000), patch(
+                "apps.compat.firmware.os.link", side_effect=replace):
+            with self.assertRaises(ValueError):
+                create_vars(str(self.template), str(target))
+        self.assertEqual(target.read_bytes(), self.template.read_bytes())
+        self.assertEqual(moved.read_bytes(), self.template.read_bytes())
+        self.assertEqual(next(self.root.glob(".mallow-vars-*")).read_bytes(), b"foreign")
+
+    def test_published_name_swap_at_sync_is_not_success(self):
+        target = self.root / "new.fd"
+        moved = self.root / "saved"
+        sync = os.fsync
+        def replace(fd):
+            sync(fd)
+            if target.exists():
+                target.rename(moved)
+                target.write_bytes(b"foreign")
+        with patch("apps.compat.firmware.os.geteuid", return_value=1000), patch(
+                "apps.compat.firmware.os.fsync", side_effect=replace):
+            with self.assertRaises(ValueError):
+                create_vars(str(self.template), str(target))
+        self.assertEqual(target.read_bytes(), b"foreign")
+        self.assertEqual(moved.read_bytes(), self.template.read_bytes())
+
     def test_firmware_snapshot_and_persistent_guest_changes(self):
         store = VMProfiles(self.root / "profiles", planner=self.plan)
         row = store.add("UEFI", self.request())
