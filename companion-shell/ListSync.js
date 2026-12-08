@@ -11,16 +11,21 @@ function keyedPatch(current, next) {
     const wanted = Array.from(new Set(next));
     const wantedKeys = new Set(wanted);
     const steps = [];
+    // Recover a model containing duplicate keys, retaining the first
+    // delegate for each wanted key before the unique-key LIS algorithm.
+    const first = new Map();
+    for (let index = 0; index < rows.length; ++index)
+        if (wantedKeys.has(rows[index]) && !first.has(rows[index]))
+            first.set(rows[index], index);
     for (let index = rows.length - 1; index >= 0; --index) {
-        if (!wantedKeys.has(rows[index])) {
+        if (first.get(rows[index]) !== index)
             steps.push({op: "remove", index: index});
-        }
     }
     // Compact surviving rows once, rather than shifting the array per removal.
     if (steps.length) {
         let write = 0;
-        for (const key of rows)
-            if (wantedKeys.has(key)) rows[write++] = key;
+        for (let index = 0; index < rows.length; ++index)
+            if (first.get(rows[index]) === index) rows[write++] = rows[index];
         rows.length = write;
     }
     if (rows.length === wanted.length && rows.every((key, index) => key === wanted[index]))
