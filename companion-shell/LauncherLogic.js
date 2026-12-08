@@ -696,20 +696,45 @@ function windowMatches(rows, query) {
     if (!Array.isArray(rows) || typeof query !== "string") return [];
     const wanted = normalized(query);
     const terms = wanted.split(/\s+/);
-    const seen = new Set();
-    const tiers = [[], [], [], [], [], []];
+    // Quarantine every repeated ID, even when only one row matches.
+    const unique = new Map();
     for (const row of rows) {
-        if (!row || typeof row.id !== "string" || !row.id || seen.has(row.id)) continue;
-        seen.add(row.id);
+        if (!row || typeof row.id !== "string" || !row.id) continue;
+        unique.set(row.id, unique.has(row.id) ? null : row);
+    }
+    const tiers = [[], [], [], [], [], []];
+    for (const row of unique.values()) {
+        if (!validWindowTarget(row)) continue;
         if (matchesWindow(row, wanted)) tiers[windowMatchTier(row, wanted, terms)].push(row);
     }
     return [].concat.apply([], tiers);
 }
 // A title or app change invalidates a captured result. Moving the same window
 // to another screen does not invalidate it.
+function validWindowTarget(row) {
+    return !!row && typeof row.id === "string" && row.id.length > 0
+        && typeof row.appId === "string" && typeof row.title === "string";
+}
+
+// Copy identity fields so a mutable monitor row cannot rewrite captured intent.
+function captureWindowTarget(row) {
+    return validWindowTarget(row) ? {id: row.id, appId: row.appId, title: row.title} : null;
+}
+
 function sameWindowTarget(before, after) {
-    return !!before && !!after && before.id === after.id
+    return validWindowTarget(before) && validWindowTarget(after) && before.id === after.id
         && before.appId === after.appId && before.title === after.title;
+}
+
+function resolveWindowTarget(before, rows) {
+    if (!validWindowTarget(before) || !Array.isArray(rows)) return null;
+    let current = null;
+    for (const row of rows) {
+        if (!row || row.id !== before.id) continue;
+        if (current !== null) return null;
+        current = row;
+    }
+    return sameWindowTarget(before, current) ? current : null;
 }
 
 // A search result is a snapshot of intent, not permission to replace a timer
