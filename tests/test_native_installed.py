@@ -40,7 +40,8 @@ class InstalledNativeTests(unittest.TestCase):
                 self.assertTrue((layout.bundle / "apps/native" / relative).is_file(), relative)
             for relative in ("photos.py", "photos_host.py", "photo_history.py", "qml/Photos.qml",
                              "qml/PhotosTools.qml", "pdf_core.py", "pdf_host.py", "qml/Pdf.qml",
-                             "qml/PdfTools.qml"):
+                             "qml/PdfTools.qml",
+                             "font_catalog.py", "fonts_host.py", "qml/Fonts.qml", "qml/FontPreview.qml"):
                 self.assertTrue((layout.bundle / "apps/native" / relative).is_file(), relative)
             self.assertFalse((layout.bundle / "apps/native/tests").exists())
             self.assertTrue((layout.bundle / "apps/compat/core.py").is_file())
@@ -153,7 +154,8 @@ finally:
             self.assertEqual(files.returncode, 0, files.stdout + files.stderr)
             for app_name, data_file in (("calendar", "calendar/events.sqlite3"),
                                         ("tasks", "tasks/tasks.sqlite3"),
-                                        ("reader", "reader/feeds.sqlite3")):
+                                        ("reader", "reader/feeds.sqlite3"),
+                                        ("fonts", "fonts/favorites.sqlite3")):
                 check = subprocess.run([*argv[:-2], app_name, "--check-runtime"],
                                        cwd=layout.bundle, env=env, capture_output=True, text=True, timeout=30)
                 self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
