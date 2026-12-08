@@ -715,3 +715,27 @@ test('keyboard-layout recovery stops at five exact matches', () => {
     assert.equal(result.length, 5);
     assert.equal(reads, 5);
 });
+
+test('ASCII metadata skips Korean indexing without losing mixed metadata matches', () => {
+    const measured = vm.createContext({});
+    vm.runInContext(code.replace(/^\.pragma library\s*/, ''), measured);
+    vm.runInContext(`var hangulCalls = 0;
+        for (const key of ["keyboardText", "initials", "koreanSpelling"]) {
+            const original = globalThis[key];
+            globalThis[key] = function (...args) {
+                ++hangulCalls;
+                return original(...args);
+            };
+        }`, measured);
+    const [plain] = measured.buildIndex([{id: 'editor', name: 'Visual Studio Code', keywords: ['text']}]);
+    assert.equal(measured.hangulCalls, 0);
+    assert.equal(plain.keyboardName, '');
+    assert.equal(plain.nameInitials, '');
+    assert.equal(plain.searchInitials, '');
+    assert.equal(plain.koreanName, '');
+    assert.equal(plain.koreanWords.length, 0);
+    const mixed = measured.buildIndex([{id: 'editor', name: 'Editor', keywords: ['한글']}]);
+    assert.equal(measured.hangulCalls, 1);
+    assert.equal(mixed[0].searchInitials, measured.initials('한글'));
+    assert.deepEqual(ids(measured.matches(mixed, 'ㅎㄱ', '')), ['editor']);
+});

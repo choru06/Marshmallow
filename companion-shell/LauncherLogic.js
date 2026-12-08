@@ -72,22 +72,27 @@ function buildIndex(applications) {
         const search = normalized([entry.name, entry.genericName, entry.id]
             .concat(Array.from(entry.keywords || [])).join(" "));
         const nameWords = name.split(/[\s\-_.·]+/).filter(Boolean);
+        const compactName = nameWords.join("");
+        // ASCII cannot contain Hangul, even after normalization. Avoid
+        // per-character Korean indexing work for purely ASCII metadata.
+        const asciiName = /^[\x00-\x7f]*$/.test(name);
+        const asciiSearch = /^[\x00-\x7f]*$/.test(search);
         records.push({
             entry: entry,
             name: name,
-            compactName: nameWords.join(""),
+            compactName: compactName,
             acronym: nameWords.length >= 3 && nameWords.length <= 8
                 && nameWords.every(word => /^[a-z][a-z0-9]*$/.test(word))
                 ? nameWords.map(word => word[0]).join("") : "",
             // Word starts: "visual studio code" is found by "code", "kde-connect" by "connect".
             words: " " + name.replace(/[\s\-_.·]+/g, " "),
-            keyboardName: keyboardText(name).replace(/[\s\-_.·]+/g, " "),
+            keyboardName: asciiName ? "" : keyboardText(name).replace(/[\s\-_.·]+/g, " "),
             latinWords: name.split(/[^a-z]+/).filter(word => word.length >= 4 && word.length <= 33),
-            koreanName: koreanSpelling(nameWords.join("")),
-            koreanWords: nameWords.map(koreanSpelling).filter(Boolean),
+            koreanName: asciiName ? "" : koreanSpelling(compactName),
+            koreanWords: asciiName ? [] : nameWords.map(koreanSpelling).filter(Boolean),
             search: search,
-            nameInitials: initials(name),
-            searchInitials: initials(search),
+            nameInitials: asciiName ? "" : initials(name),
+            searchInitials: asciiSearch ? "" : initials(search),
             categories: Array.from(entry.categories || [])
         });
     }
