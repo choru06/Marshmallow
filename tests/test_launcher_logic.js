@@ -219,7 +219,7 @@ test('searches without a prefix suggest at most two settings', () => {
 test('settings only name allowlisted focus targets', () => {
     const targets = Object.fromEntries(logic.settingPages.filter(entry => entry.focusTarget && !entry.module)
         .map(entry => [entry.id, logic.settingFocusTarget(entry)]));
-    assert.deepEqual(targets, {'startup-apps':'startupAppsToggle', brightness: 'brightnessSlider', sound: 'volumeSlider', network: 'wifiToggle',
+    assert.deepEqual(targets, {'startup-apps':'startupAppsToggle', brightness: 'brightnessSlider', sound: 'volumeSlider', network: 'wifiToggle', 'network-addresses': 'networkInfoToggle',
         bluetooth: 'bluetoothToggle', font: 'fontSelector', contrast:'highContrastToggle',
         transparency:'reduceTransparencyToggle', 'text-size':'textScaleSelector',
         'reduce-motion':'reducedMotionToggle', profiles: 'backupSection', 'magnifier':'magnifierToggle', 'auto-power':'autoPowerModeToggle', 'auto-lock':'autoLockToggle', 'default-apps':'defaultAppsToggle', 'system-time':'systemTimeToggle',
@@ -790,4 +790,13 @@ test('window search ranks literal Hangul title matches before keyboard-layout re
     ];
     assert.deepEqual(ids(logic.windowMatches(rows,'략ㄷ랱')), ['exact','prefix','keyboard']);
     assert.deepEqual(ids(logic.windowMatches(rows,'ㅅㅅㅌ ㅅㅈ')), ['settings']);
+});
+
+test('network address information is discoverable without a Wi-Fi capability', () => {
+    for (const query of ['IP 주소', 'ip address', 'IPv6', '유선 연결', '네트워크 정보', '기본 게이트웨이', 'DNS', 'default gateway', 'DNS 서버', '연결 진단', '인터넷 연결 검사', 'connectivity check']) {
+        const found = logic.settingMatches(query, {}).find(entry => entry.id === 'network-addresses');
+        assert.ok(found, query);
+        assert.equal(logic.settingFocusTarget(found), 'networkInfoToggle');
+        assert.equal(found.page, 'controls');
+    }
 });
