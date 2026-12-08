@@ -6,6 +6,7 @@ mod activation;
 mod backend;
 mod cli;
 mod config;
+mod drm_probe;
 mod grabs;
 mod handlers;
 mod input;
@@ -48,6 +49,24 @@ const DEFAULT_LOG_FILTER: &str = "warn,marshmallow_compositor=info";
 fn main() -> ExitCode {
     let options = match cli::parse(std::env::args_os().skip(1)) {
         Ok(Command::Run(options)) => options,
+        Ok(Command::ProbeDrm(path)) => {
+            return match drm_probe::probe(&path) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(err) => {
+                    eprintln!("DRM probe {}: {err}", path.display());
+                    ExitCode::FAILURE
+                }
+            };
+        }
+        Ok(Command::TestDrm(path, connector)) => {
+            return match drm_probe::test_atomic(&path, &connector) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(err) => {
+                    eprintln!("DRM atomic test {} {connector}: {err}", path.display());
+                    ExitCode::FAILURE
+                }
+            };
+        }
         Ok(Command::Help) => {
             print!("{}", cli::USAGE);
             return ExitCode::SUCCESS;
