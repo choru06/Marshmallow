@@ -186,7 +186,7 @@ struct RawConfig {
     #[serde(default)]
     binding: Vec<RawBinding>,
     #[serde(default)]
-    snap_zones: BTreeMap<String, [u16; 4]>,
+    snap_zones: BTreeMap<String, Vec<u16>>,
     #[serde(default)]
     autostart: Vec<Vec<String>>,
 }
@@ -234,7 +234,7 @@ pub fn parse(text: &str) -> Result<Config, ConfigError> {
         {
             return Err(ConfigError::Toml(format!("invalid snap zone name {name:?}")));
         }
-        let zone = SnapZone::new(bounds).ok_or_else(|| ConfigError::Toml(format!(
+        let zone = bounds.try_into().ok().and_then(SnapZone::new).ok_or_else(|| ConfigError::Toml(format!(
             "invalid snap zone {name:?}: expected [left, top, right, bottom] in 0..=10000 with positive area"
         )))?;
         zones.insert(name, zone);
@@ -295,7 +295,7 @@ pub fn parse(text: &str) -> Result<Config, ConfigError> {
 #[serde(deny_unknown_fields)]
 struct ZoneProfile {
     version: u8,
-    snap_zones: BTreeMap<String, [u16; 4]>,
+    snap_zones: BTreeMap<String, Vec<u16>>,
 }
 
 pub fn parse_zone_profile(text: &str) -> Result<BTreeMap<String, SnapZone>, ConfigError> {
@@ -313,7 +313,7 @@ pub fn parse_zone_profile(text: &str) -> Result<BTreeMap<String, SnapZone>, Conf
         {
             return Err(ConfigError::Toml(format!("invalid zone profile name {name:?}")));
         }
-        let zone = SnapZone::new(bounds).ok_or_else(|| ConfigError::Toml(format!("invalid zone profile bounds {name:?}")))?;
+        let zone = bounds.try_into().ok().and_then(SnapZone::new).ok_or_else(|| ConfigError::Toml(format!("invalid zone profile bounds {name:?}")))?;
         zones.insert(name, zone);
     }
     Ok(zones)

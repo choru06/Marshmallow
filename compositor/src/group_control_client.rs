@@ -84,8 +84,9 @@ impl Dispatch<WlRegistry,()> for Client {
 }
 impl Dispatch<Manager,()> for Client {
     fn event(state:&mut Self,_:&Manager,event:Event,_:&(),_:&Connection,_:&QueueHandle<Self>) {
-        if let Event::Reply{json}=event {
-            if json.len()<=16384 && state.reply.is_none() { state.reply=Some(json); }
+        let Event::Reply { json } = event;
+        if json.len() <= 16384 && state.reply.is_none() {
+            state.reply = Some(json);
         }
     }
 }
