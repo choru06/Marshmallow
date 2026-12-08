@@ -1,11 +1,15 @@
 """Explicit HTTPS fetch, public resolved addresses only, no redirects/proxies."""
 import http.client
+import io
 import ipaddress
 import socket
 import ssl
 import time
 from urllib.parse import urlsplit
 from .reader_core import https_url, MAX_FEED, parse_feed
+
+FETCH_TIMEOUT = 20
+IO_TIMEOUT = 8
 
 
 def public_address(value):
@@ -22,26 +26,75 @@ def resolve(host):
     return rows[0]
 
 
+class _DeadlineReader(io.RawIOBase):
+    """Apply the remaining budget to each underlying HTTP receive."""
+    def __init__(self, sock, deadline):
+        super().__init__()
+        self.sock = sock
+        self.deadline = deadline
+        # Retain the socket's file reference: HTTPConnection closes its own
+        # socket when a response has Connection: close.
+        self.raw = sock.makefile('rb', buffering=0)
+
+    def readable(self):
+        return True
+
+    def readinto(self, buffer):
+        self.sock.settimeout(_deadline_check(self.deadline))
+        count = self.raw.readinto(buffer)
+        _deadline_check(self.deadline)
+        return count
+
+    def close(self):
+        if not self.closed:
+            try:
+                raw = getattr(self, 'raw', None)
+                if raw is not None:
+                    raw.close()
+            finally:
+                super().close()
+
+
+class _ResponseSocket:
+    def __init__(self, sock, deadline):
+        self.sock = sock
+        self.deadline = deadline
+
+    def makefile(self, mode):
+        # HTTPResponse reads status, headers, chunk sizes, trailers and body
+        # through this buffer. Checking only body chunks misses slow headers.
+        return io.BufferedReader(_DeadlineReader(self.sock, self.deadline))
+
+
 class PinnedHTTPS(http.client.HTTPSConnection):
-    def __init__(self, host, row):
-        super().__init__(host, 443, timeout=8, context=ssl.create_default_context())
+    def __init__(self, host, row, deadline):
+        super().__init__(host, 443, timeout=IO_TIMEOUT, context=ssl.create_default_context())
         self.row = row
+        self.deadline = deadline
+
+    def response_class(self, sock, *args, **kwargs):
+        return http.client.HTTPResponse(_ResponseSocket(sock, self.deadline), *args, **kwargs)
 
     def connect(self):
         family, kind, proto, _, address = self.row
         sock = socket.socket(family, kind, proto)
         try:
-            sock.settimeout(8)
+            sock.settimeout(_deadline_check(self.deadline))
             sock.connect(address)
-            self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
+            sock.settimeout(_deadline_check(self.deadline))
+            sock = self._context.wrap_socket(sock, server_hostname=self.host)
+            sock.settimeout(_deadline_check(self.deadline))
+            self.sock = sock
         except BaseException:
             sock.close()
             raise
 
 
 def _deadline_check(deadline):
-    if time.clock_gettime(time.CLOCK_BOOTTIME) >= deadline:
+    remaining = deadline - time.clock_gettime(time.CLOCK_BOOTTIME)
+    if remaining <= 0:
         raise TimeoutError('feed-time-limit')
+    return min(IO_TIMEOUT, remaining)
 
 
 def _body_length(response):
@@ -64,10 +117,10 @@ def _body_length(response):
 
 def fetch_feed(url):
     url = urlsplit(https_url(url))
-    deadline = time.clock_gettime(time.CLOCK_BOOTTIME) + 20
+    deadline = time.clock_gettime(time.CLOCK_BOOTTIME) + FETCH_TIMEOUT
     row = resolve(url.hostname)
     _deadline_check(deadline)
-    conn = PinnedHTTPS(url.hostname, row)
+    conn = PinnedHTTPS(url.hostname, row, deadline)
     try:
         _deadline_check(deadline)
         path = url.path or '/'
