@@ -21,6 +21,15 @@ function keyTargets(group) {
 function seenCount(state, group) {
     return keyTargets(group).filter(key => state.seen.includes(key)).length;
 }
+// Counts only: never export key identities, ordering or held states.
+function summaryCounts(state) {
+    const result = {};
+    for (const group of ["basic","letters","numbers","functions"])
+        result[group] = {seen:seenCount(state,group),total:keyTargets(group).length};
+    result.keyboard = {seen:state.seen.length,total:allKeys.length};
+    result.pointer = {seen:state.pointer.length,total:pointer.length};
+    return result;
+}
 function fresh() { return {seen:[], held:[], pointer:[]}; }
 function keyDown(state,id,repeat,group="basic") {
     if (!keyTargets(group).includes(id) || repeat || state.held.includes(id)) return state;
