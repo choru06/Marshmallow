@@ -14,6 +14,23 @@ MallowWindow {
     readonly property bool gridMode: host.gridMode
     property bool restoringTab: false
     property string refreshSelectionPath: ""
+    readonly property var filterChoices: [
+        {category: "all", label: qsTr("전체")},
+        {category: "folder", label: qsTr("폴더")},
+        {category: "file", label: qsTr("일반 파일")},
+        {category: "3d", label: qsTr("3D 에셋")},
+        {category: "image", label: qsTr("이미지")},
+        {category: "document", label: qsTr("문서")},
+        {category: "media", label: qsTr("미디어")},
+        {category: "archive", label: qsTr("압축")},
+        {category: "preview", label: qsTr("미리보기")}
+    ]
+    readonly property string filterLabel: {
+        for (const choice of filterChoices)
+            if (choice.category === host.filterCategory) return choice.label
+        return qsTr("전체")
+    }
+    readonly property bool filtersActive: host.searchQuery.length > 0 || host.filterCategory !== "all"
     readonly property bool automaticRefreshBlocked: previewDialog.visible || nameDialog.visible || moveDialog.visible || compatDialog.visible
     onAutomaticRefreshBlockedChanged: host.setAutoRefreshBlocked(automaticRefreshBlocked)
     readonly property bool thumbnailsEnabled: root.visible && listing.visible && gridMode
@@ -99,15 +116,17 @@ MallowWindow {
         closeTools()
         nameDialog.open()
     }
-    readonly property bool copyActionsReady: !host.busy && !host.previewBusy
+    readonly property bool listingActionsReady: !host.busy && !host.previewBusy
         && !previewDialog.visible && !nameDialog.visible && !moveDialog.visible && !compatDialog.visible && !showingCompactPlaces
-    readonly property bool canSelectCopy: copyActionsReady && host.copyDestinationReady
+    readonly property string copyTargetPath: selectedPath || host.currentPath
+    readonly property bool canCopyPath: listingActionsReady && !host.copySelectionMode && copyTargetPath.length > 0
+    readonly property bool canSelectCopy: listingActionsReady && host.copyDestinationReady
     readonly property bool canCopyFile: canSelectCopy && !host.copySelectionMode && !!listing.currentItem
         && ["file", "directory"].includes(listing.currentItem.modelData.kind)
     readonly property bool canCutFile: canCopyFile && selectedFile
     readonly property bool canCopySelected: canSelectCopy && host.copySelectionMode
         && host.copySelectionPaths.length > 0
-    readonly property bool canPasteFile: copyActionsReady && !host.copySelectionMode && host.copiedName.length > 0
+    readonly property bool canPasteFile: listingActionsReady && !host.copySelectionMode && host.copiedName.length > 0
         && host.copyDestinationReady
     function pasteSelected() {
         if (!canPasteFile) return
@@ -160,6 +179,41 @@ MallowWindow {
         listing.currentIndex = index
         if (index >= 0) listing.positionViewAtIndex(index, GridView.Contain)
     }
+    function applyFilters(query, hidden, category) {
+        if (restoringTab || searchField.inputMethodComposing) return
+        // Model resets can reuse an index for a different file.
+        const path = host.busy ? "" : selectedPath
+        if (!host.filterFiles(query, hidden, category)) return
+        if (!host.busy) {
+            restoreSelection(path)
+            if (listing.currentIndex < 0) listing.positionViewAtBeginning()
+        }
+        copyStatus = ""
+    }
+    function clearSearch(category) {
+        if (searchField.inputMethodComposing) return
+        applyFilters("", hiddenSwitch.checked, category)
+        searchField.clear()
+        searchField.forceActiveFocus()
+    }
+    function resetFilters() {
+        if (searchField.inputMethodComposing) return
+        closeTools()
+        clearSearch("all")
+    }
+    function focusSearchResult(event) {
+        if (event.key !== Qt.Key_Down && event.key !== Qt.Key_Return && event.key !== Qt.Key_Enter)
+            return false
+        if (!listingActionsReady || searchField.inputMethodComposing || listing.count === 0
+                || (event.modifiers & ~Qt.KeypadModifier) !== Qt.NoModifier) return false
+        const index = listing.currentIndex >= 0 && listing.currentIndex < listing.count ? listing.currentIndex : 0
+        listing.cancelFlick()
+        listing.currentIndex = index
+        listing.positionViewAtIndex(index, GridView.Contain)
+        listing.forceActiveFocus(Qt.TabFocusReason)
+        event.accepted = true
+        return true
+    }
     function changeOrder(order) {
         // A row index can refer to a different file after reordering.
         closeTools()
@@ -168,8 +222,8 @@ MallowWindow {
         restoreSelection(path)
         if (listing.currentIndex < 0) listing.positionViewAtBeginning()
     }
-    function copyPath() {
-        copyStatus = host.copyEntryPath(selectedPath || host.currentPath)
+    function copyPath(path) {
+        copyStatus = host.copyEntryPath(path)
                    ? qsTr("경로를 복사했습니다.") : qsTr("복사하지 못했습니다.")
         copyTimer.restart()
     }
@@ -189,7 +243,7 @@ MallowWindow {
         title: qsTr("빠른 미리보기")
         cancelText: qsTr("닫기")
         confirmationText: qsTr("경로 복사")
-        onAccepted: root.host.copyEntryPath(targetPath)
+        onAccepted: root.copyPath(targetPath)
         onClosed: {
             root.host.cancelPreview()
             if (root.visible) listing.forceActiveFocus()
@@ -394,11 +448,13 @@ MallowWindow {
     Shortcut {
         sequence: "Ctrl+L"
         enabled: !previewDialog.visible && !nameDialog.visible && !moveDialog.visible && !compatDialog.visible
+            && !pathField.inputMethodComposing && !searchField.inputMethodComposing
         onActivated: { root.returnToFiles(); pathField.forceActiveFocus(); pathField.selectAll() }
     }
     Shortcut {
         sequence: "Ctrl+F"
         enabled: !previewDialog.visible && !nameDialog.visible && !moveDialog.visible && !compatDialog.visible
+            && !pathField.inputMethodComposing && !searchField.inputMethodComposing
         onActivated: { root.returnToFiles(); searchField.forceActiveFocus(); searchField.selectAll() }
     }
     Shortcut { sequence: "Alt+Left"; enabled: !previewDialog.visible && !nameDialog.visible && !moveDialog.visible && !compatDialog.visible && !root.host.busy && root.host.canBack; onActivated: root.host.goBack() }
@@ -406,6 +462,13 @@ MallowWindow {
     Shortcut { sequence: "Alt+Up"; enabled: !previewDialog.visible && !nameDialog.visible && !moveDialog.visible && !compatDialog.visible && !root.host.busy && root.host.canUp; onActivated: root.host.goUp() }
     Shortcut { sequence: "Ctrl+O"; enabled: root.canOpen; onActivated: root.host.openEntry(root.selectedPath) }
     Shortcut { sequence: "Ctrl+Shift+O"; enabled: root.canCompat; onActivated: root.showCompat() }
+    Shortcut {
+        sequence: "Ctrl+Shift+C"
+        enabled: listing.activeFocus && root.canCopyPath
+            && !pathField.inputMethodComposing && !searchField.inputMethodComposing
+        autoRepeat: false
+        onActivated: root.copyPath(root.copyTargetPath)
+    }
     Shortcut { sequence: "Ctrl+Shift+N"; enabled: root.canMutate && !nameDialog.visible; onActivated: root.askName(false) }
     Shortcut { sequence: "F2"; enabled: root.canRename && !nameDialog.visible; onActivated: root.askName(true) }
     Shortcut { sequence: "Ctrl+C"; enabled: listing.activeFocus && (root.canCopyFile || root.canCopySelected); onActivated: {
@@ -555,6 +618,15 @@ MallowWindow {
                 Layout.fillWidth: true
                 enabled: !root.host.busy
                 onAccepted: if (!inputMethodComposing) root.host.openDirectory(text)
+                Keys.onEscapePressed: event => {
+                    if (inputMethodComposing || text === root.host.currentPath
+                            || (event.modifiers & ~Qt.KeypadModifier) !== Qt.NoModifier) {
+                        event.accepted = false
+                        return
+                    }
+                    text = root.host.currentPath
+                    event.accepted = true
+                }
             }
             MallowButton {
                 objectName: "filesGo"
@@ -574,14 +646,26 @@ MallowWindow {
                 Accessible.name: qsTr("이 폴더의 이름 검색")
                 Layout.fillWidth: true
                 maximumLength: 256
-                onTextEdited: if (!root.restoringTab && !inputMethodComposing) root.host.filterFiles(text, hiddenSwitch.checked)
-                onInputMethodComposingChanged: if (!root.restoringTab && !inputMethodComposing) root.host.filterFiles(text, hiddenSwitch.checked)
-                Keys.onEscapePressed: event => {
-                    if (inputMethodComposing || !text.length) { event.accepted = false; return }
-                    clear()
-                    root.host.filterFiles("", hiddenSwitch.checked)
-                    event.accepted = true
+                onTextEdited: root.applyFilters(text, hiddenSwitch.checked, root.host.filterCategory)
+                onInputMethodComposingChanged: if (!inputMethodComposing)
+                    root.applyFilters(text, hiddenSwitch.checked, root.host.filterCategory)
+                Keys.onPressed: event => {
+                    if (root.focusSearchResult(event)) return
+                    if (event.key === Qt.Key_Escape && !inputMethodComposing && text.length > 0
+                            && (event.modifiers & ~Qt.KeypadModifier) === Qt.NoModifier) {
+                        root.clearSearch(root.host.filterCategory)
+                        event.accepted = true
+                    } else event.accepted = false
                 }
+            }
+            MallowButton {
+                objectName: "filesClearSearch"
+                theme: root.theme
+                text: "×"
+                Accessible.name: qsTr("검색어 지우기")
+                Accessible.description: qsTr("검색창의 Esc 키로도 지울 수 있습니다.")
+                enabled: searchField.text.length > 0 && !searchField.inputMethodComposing
+                onClicked: root.clearSearch(root.host.filterCategory)
             }
             MallowButton {
                 objectName: "filesViewMode"
@@ -591,13 +675,107 @@ MallowWindow {
                 onClicked: root.toggleViewMode()
             }
         }
-        MallowSwitch {
-            id: hiddenSwitch
-            objectName: "filesHidden"
-            theme: root.theme
-            text: qsTr("숨김 파일 표시")
+        RowLayout {
             Layout.fillWidth: true
-            onToggled: if (!root.restoringTab) root.host.filterFiles(searchField.text, checked)
+            spacing: 4
+            MallowSwitch {
+                id: hiddenSwitch
+                objectName: "filesHidden"
+                theme: root.theme
+                text: qsTr("숨김 파일 표시")
+                Layout.fillWidth: true
+                enabled: !searchField.inputMethodComposing
+                onToggled: root.applyFilters(searchField.text, checked, root.host.filterCategory)
+            }
+            MallowButton {
+                id: filterButton
+                objectName: "filesFilterTools"
+                theme: root.theme
+                text: qsTr("유형: %1").arg(root.filterLabel)
+                primary: root.toolPanel === "filter" || root.host.filterCategory !== "all"
+                enabled: !searchField.inputMethodComposing && !root.showingCompactPlaces
+                Accessible.name: qsTr("파일 유형 필터, 현재 %1").arg(root.filterLabel)
+                onClicked: root.toggleTools("filter")
+            }
+        }
+        ScrollView {
+            id: filterScroll
+            objectName: "filesFilterScroll"
+            visible: root.toolPanel === "filter" && !root.showingCompactPlaces
+            Layout.fillWidth: true
+            readonly property real panelHeight: Math.min(filterGrid.implicitHeight,
+                Math.max(root.theme.target, Math.floor(root.height * 0.24)))
+            Layout.minimumHeight: Math.min(root.theme.target, panelHeight)
+            Layout.preferredHeight: panelHeight
+            Layout.maximumHeight: panelHeight
+            contentWidth: availableWidth
+            contentHeight: filterGrid.implicitHeight
+            clip: true
+            ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+            GridLayout {
+                id: filterGrid
+                objectName: "filesFilterGrid"
+                width: filterScroll.availableWidth
+                height: implicitHeight
+                columnSpacing: 4
+                rowSpacing: 4
+                FontMetrics {
+                    id: filterMetrics
+                    font: filterButton.font
+                }
+                readonly property real choiceWidth: {
+                    let widest = 0
+                    for (const choice of root.filterChoices)
+                        widest = Math.max(widest, filterMetrics.advanceWidth(choice.label))
+                    return Math.max(root.theme.target, Math.ceil(widest)
+                        + filterButton.leftPadding + filterButton.rightPadding)
+                }
+                columns: width >= 3 * choiceWidth + 2 * columnSpacing ? 3
+                    : width >= 2 * choiceWidth + columnSpacing ? 2 : 1
+                Repeater {
+                    model: root.filterChoices
+                    MallowButton {
+                        id: choiceButton
+                        required property var modelData
+                        objectName: "filesFilter_" + modelData.category
+                        theme: root.theme
+                        Layout.fillWidth: true
+                        enabled: !searchField.inputMethodComposing
+                        primary: root.host.filterCategory === modelData.category
+                        text: modelData.label
+                        Accessible.name: qsTr("%1 항목 필터").arg(modelData.label)
+                        Accessible.description: modelData.category === "preview"
+                            ? qsTr("지원 확장자 기준 미리보기 후보. 실제 파일 내용은 열 때 검증합니다.") : ""
+                        Accessible.role: Accessible.RadioButton
+                        Accessible.checkable: true
+                        Accessible.checked: primary
+                        Accessible.onToggleAction: if (enabled) choose()
+                        onClicked: choose()
+                        function choose() {
+                            root.applyFilters(searchField.text, hiddenSwitch.checked, modelData.category)
+                            root.closeTools()
+                            filterButton.forceActiveFocus()
+                        }
+                        onActiveFocusChanged: {
+                            if (!activeFocus || !filterScroll.visible) return
+                            const view = filterScroll.contentItem
+                            if (!view) return
+                            if (y < view.contentY) view.contentY = y
+                            else if (y + height > view.contentY + view.height)
+                                view.contentY = Math.max(0, y + height - view.height)
+                        }
+                    }
+                }
+            }
+        }
+        MallowButton {
+            objectName: "filesResetFilters"
+            theme: root.theme
+            Layout.fillWidth: true
+            visible: root.filtersActive && root.toolPanel === "filter"
+            enabled: !searchField.inputMethodComposing
+            text: qsTr("검색·유형 초기화")
+            onClicked: root.resetFilters()
         }
         MallowLabel {
             theme: root.theme
@@ -977,17 +1155,41 @@ MallowWindow {
                         onCountChanged: root.scheduleThumbnails()
                         Accessible.name: qsTr("파일 및 폴더")
                         Accessible.description: root.host.copySelectionMode
-                            ? qsTr("방향키로 이동하고 Enter 또는 Space로 선택합니다. 일반 파일 최대 100개 또는 폴더 하나를 선택하세요.")
-                            : qsTr("방향키로 이동하고 Enter 또는 Space로 폴더를 열거나 지원 파일을 미리 봅니다.")
+                            ? qsTr("방향키, Home, End, Page Up, Page Down으로 이동하고 Enter 또는 Space로 선택합니다. 일반 파일 최대 100개 또는 폴더 하나를 선택하세요.")
+                            : qsTr("방향키, Home, End, Page Up, Page Down으로 이동하고 Enter 또는 Space로 폴더를 열거나 지원 파일을 미리 봅니다. 필터가 활성화된 상태에서 Esc로 검색창에 돌아갑니다.")
                         ScrollBar.vertical: ScrollBar {}
-                        function handleActivationKey(event) {
-                            if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space)
-                                    && (event.modifiers & ~Qt.KeypadModifier) === Qt.NoModifier) {
+                        function handlePageNavigation(event) {
+                            if (count === 0) return false
+                            let target = currentIndex
+                            if (event.key === Qt.Key_Home) target = 0
+                            else if (event.key === Qt.Key_End) target = count - 1
+                            else if (event.key === Qt.Key_PageUp || event.key === Qt.Key_PageDown) {
+                                const columns = Math.max(1, Math.floor(width / cellWidth))
+                                const page = Math.max(1, Math.floor(height / cellHeight)) * columns
+                                target = currentIndex < 0 ? 0 : Math.max(0, Math.min(count - 1,
+                                    currentIndex + (event.key === Qt.Key_PageDown ? page : -page)))
+                            } else return false
+                            cancelFlick()
+                            currentIndex = target
+                            positionViewAtIndex(target, GridView.Contain)
+                            event.accepted = true
+                            return true
+                        }
+                        function handleListingKey(event) {
+                            event.accepted = false
+                            if (!root.listingActionsReady
+                                    || (event.modifiers & ~Qt.KeypadModifier) !== Qt.NoModifier) return
+                            if (handlePageNavigation(event)) return
+                            if (event.key === Qt.Key_Escape && !root.host.copySelectionMode && root.filtersActive) {
+                                searchField.forceActiveFocus(Qt.TabFocusReason)
+                                searchField.selectAll()
+                                event.accepted = true
+                            } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
                                 event.accepted = true
                                 if (!event.isAutoRepeat) root.activateCurrent(true)
                             }
                         }
-                        Keys.onPressed: event => handleActivationKey(event)
+                        Keys.onPressed: event => handleListingKey(event)
                         delegate: MallowButton {
                             id: entry
                             required property var modelData
@@ -997,7 +1199,7 @@ MallowWindow {
                             width: listing.cellWidth - 4
                             height: listing.cellHeight - 4
                             focusPolicy: Qt.NoFocus
-                            Keys.onPressed: event => listing.handleActivationKey(event)
+                            Keys.onPressed: event => listing.handleListingKey(event)
                             text: modelData.name
                             readonly property bool copySelected: root.host.copySelectionMode
                                 && root.host.copySelectionPaths.indexOf(modelData.path) >= 0
@@ -1115,8 +1317,17 @@ MallowWindow {
                         Layout.fillWidth: true
                         visible: root.host.busy || listing.count === 0
                         text: root.host.busy ? qsTr("폴더를 읽는 중…")
-                            : searchField.text.length ? qsTr("검색 결과가 없습니다.")
+                            : root.filtersActive ? qsTr("검색·유형 조건에 맞는 항목이 없습니다.")
                             : qsTr("표시할 항목이 없습니다.")
+                    }
+                    MallowButton {
+                        objectName: "filesEmptyResetFilters"
+                        theme: root.theme
+                        Layout.fillWidth: true
+                        visible: !root.host.busy && listing.count === 0 && root.filtersActive && root.toolPanel !== "filter"
+                        enabled: !searchField.inputMethodComposing
+                        text: qsTr("검색·유형 초기화")
+                        onClicked: root.resetFilters()
                     }
                 }
             }
@@ -1168,7 +1379,13 @@ MallowWindow {
             MallowLabel {
                 theme: root.theme
                 Layout.fillWidth: true
-                text: root.copyStatus || qsTr("%1개 항목").arg(listing.count)
+                objectName: "filesResultCount"
+                text: root.copyStatus || (root.filtersActive
+                    ? qsTr("%1 / %2개 (조회)").arg(listing.count).arg(root.host.scannedCount)
+                    : qsTr("%1개 항목").arg(listing.count))
+                Accessible.name: root.copyStatus || (root.filtersActive
+                    ? qsTr("조회한 %2개 항목 중 %1개 표시").arg(listing.count).arg(root.host.scannedCount)
+                    : qsTr("%1개 항목").arg(listing.count))
                 color: root.theme.muted
             }
             MallowButton {
@@ -1183,8 +1400,9 @@ MallowWindow {
                 theme: root.theme
                 text: qsTr("경로 복사")
                 Accessible.name: root.selectedPath ? qsTr("선택 항목 경로 복사") : qsTr("현재 폴더 경로 복사")
-                enabled: !root.host.copySelectionMode && !root.host.busy && root.host.currentPath.length > 0
-                onClicked: root.copyPath()
+                Accessible.description: qsTr("목록에서 Ctrl+Shift+C")
+                enabled: root.canCopyPath
+                onClicked: root.copyPath(root.copyTargetPath)
             }
         }
     }

@@ -13,6 +13,31 @@ from .files_mutations import directory_identity, entry_identity, open_directory
 MAX_ENTRIES = 5000
 SORT_ORDERS = ('name', 'size', 'modified')
 
+FILTER_CATEGORIES = ('all', 'folder', 'file', '3d', 'image', 'document', 'media', 'archive', 'preview')
+# Keep these display hints in sync with qml/FileTypes.js.
+_CATEGORY_SUFFIXES = {
+    '3d': frozenset('blend obj mtl fbx gltf glb usd usda usdc usdz stl abc ply dae'.split()),
+    'image': frozenset('png jpg jpeg webp gif bmp tif tiff exr hdr psd svg avif'.split()),
+    'document': frozenset(('txt md markdown log csv json py js qml rs toml yaml yml ini xml html css '
+                           'pdf doc docx odt xls xlsx ods ppt pptx odp').split()),
+    'media': frozenset('mp4 mov mkv webm avi mp3 wav flac ogg m4a aac opus'.split()),
+    'archive': frozenset('zip 7z rar tar gz bz2 xz zst'.split()),
+}
+
+
+def _category_match(row, category):
+    kind = row['kind']
+    if category == 'folder':
+        return kind == 'directory'
+    if kind != 'file':
+        return False
+    if category == 'file':
+        return True
+    if category == 'preview':
+        return bool(row.get('previewKind'))
+    stem, dot, suffix = row['name'].rpartition('.')
+    return bool(stem and dot and suffix.lower() in _CATEGORY_SUFFIXES[category])
+
 
 def _key(value):
     return unicodedata.normalize('NFC', value).casefold()
@@ -112,13 +137,17 @@ def index_names(rows):
     return {row['name']: _key(row['name']) for row in rows}
 
 
-def filter_rows(rows, query, show_hidden, order='name', *, name_keys=None, name_ordered=False):
+def filter_rows(rows, query, show_hidden, order='name', *,
+                name_keys=None, name_ordered=False, category='all'):
     if order not in SORT_ORDERS:
         raise ValueError('invalid sort order')
+    if category not in FILTER_CATEGORIES:
+        raise ValueError('invalid filter category')
     needle = _key(query)
     name_key = _key if name_keys is None else name_keys.__getitem__
     visible = [row for row in rows if (show_hidden or not row['hidden'])
-               and (not needle or needle in name_key(row['name']))]
+               and (not needle or needle in name_key(row['name']))
+               and (category == 'all' or _category_match(row, category))]
     if order == 'name':
         # The scan already returns folder-first name order.
         return visible
