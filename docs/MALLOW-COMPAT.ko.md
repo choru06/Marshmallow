@@ -442,3 +442,16 @@ APK는 중앙 디렉터리의 manifest 이름/알려진 ABI 디렉터리와 호�
 Flatpak은 사용자 및 기본 시스템 설치의 전체 ref(앱/아키텍처/브랜치)를 각각 관측한다. 일반 ID의 유일한 후보는 두 범위가 모두 정상 조회된 경우에만 제안한다. 중복/부분 조회를 자동 선택하거나 다른 엔진으로 등록하지 않는다. 정확한 참조에서 `flatpak info --show-runtime`으로 직접 런타임을 조회하고 같은 범위의 런타임 목록과 비교한다. 다른 시스템 설치 이름, 타 범위에서 제공되는 런타임, 런타임 확장, 앱 권한, 다운로드 가능 여부는 미검증이며 같은 범위에 없다는 것이 미설치 확정은 아니다.
 
 조회는 명시적 1회만 수행한다. 공통 inventory의 Linux CLOCK_BOOTTIME 기반 제한(#997 변경을 이 브랜치로 통합), 전체 패키지 관측 8초/개별 명령 최대 4초, stdout 256 KiB 제한, 명령 파일 fingerprint 전후 비교를 사용한다. 프로세스 시작/커널 I/O/자식 정리 비용은 별도로 제한의 엄격한 wall-clock 보장을 제공하지 않는다. 목록·계획·승인 실행은 그대로 유지한다. 공식 안내: https://docs.waydro.id/usage/install-on-desktops , https://docs.waydro.id/usage/install-and-run-android-applications , https://docs.flatpak.org/en/latest/flatpak-command-reference.html .
+
+## Bottles·Distrobox 외부 환경 탐색 및 등록
+
+앱 센터의 **Bottles · Distrobox** 화면에서 원본 엔진을 선택하고 환경 목록을 명시적으로 조회한다. Bottles는 선택한 환경의 보고된 프로그램 이름을 다시 조회해 내 앱에 등록한다. Distrobox는 컨테이너 이름·이미지·상태만 관측하며, 사용자가 알고 있는 내부 명령 이름을 직접 입력하여 등록한다. 내부 프로그램 목록을 읽기 위해 컨테이너에 진입하거나 시작하지 않는다. 실행 시 기존 Distrobox 어댑터가 컨테이너를 시작할 수 있으므로 기존 별도 실행 승인을 유지한다.
+
+    python3 -B -m apps.compat inventory bottles
+    python3 -B -m apps.compat inventory bottles-flatpak --environment Work
+    python3 -B -m apps.compat inventory distrobox
+    python3 -B -m apps.compat inventory distrobox --environment dev
+
+Bottles는 문서화된 `--json list bottles` 및 `--json programs -b NAME`, Distrobox는 `list --no-color`를 사용한다. 기존 native/Flatpak 어댑터를 구분하며 Flatpak 내부 설치 범위는 기존 어댑터의 기본 선택을 따른다. 기존 환경/프로그램 이름 검증을 그대로 사용하여 지원하지 않는 이름, 중복 이름, 잘못된 레코드, 불완전 출력 및 제거된 프로그램을 처리한다. 제거된 항목은 조회 측에서 제외하며 CLI가 보고하지 않은 숨은 중복은 알 수 없다. 등록 전 선택한 프로그램과 환경 및 실행 도구를 다시 조회하고 관측된 변경 시 거절한다. 등록은 기존 앱 ID 중복 방지 및 실행 승인 경로를 재사용한다. 단, 관측된 ID/설정 digest는 등록 전 검토용이며 향후 환경 이름 재사용, 프로그램 이름 변경이나 외부 도구의 숨은 선택 규칙을 영구적으로 고정하지 않는다. 등록 앱 진단에서 다시 조회할 수 있다.
+
+총 관측 8초, 개별 명령 최대 4초, 출력 256 KiB, 최대 4096개 레코드 및 CLOCK_BOOTTIME 제한을 사용한다. 명령 파일 변경, 중복 JSON 키, 만료 결과 및 변경된 환경을 거절한다. 프로그램 경로/인수/전체 설정은 직접 표시하거나 등록하지 않는다. 진단은 관측된 선택자 수준이며 실제 설치·실행·권한·보안 격리 보장이 아니다. 외부 도구가 CLI 초기화 과정에서 자체 파일이나 서비스를 준비할 수 있으며, Mallow는 별도 실행·설치·권한 상승 명령을 보내지 않는다. 새 Bottles/Distrobox CLI 형식은 자동 추측하지 않는다. 공식 참고: https://docs.usebottles.com/advanced/cli , https://distrobox.it/usage/distrobox-list/ , https://distrobox.it/usage/distrobox-enter/ .
