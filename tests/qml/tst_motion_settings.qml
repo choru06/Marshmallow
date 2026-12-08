@@ -514,6 +514,22 @@ Item {
             settleSettings();
             compare(config.animationsEnabled, true);
         }
+        function test_initial_folded_tuning_defers_slider_groups() {
+            const fresh = createTemporaryObject(studioComponent, root, {theme: config});
+            verify(fresh !== null);
+            compare(fresh.tuningOpen, false);
+            verify(findChild(fresh, "motionControlGroups") !== null);
+            compare(findChild(fresh, "motion-speed"), null);
+            compare(findChild(fresh, "motion-motionStrength"), null);
+            fresh.tuningOpen = true;
+            tryVerify(() => findChild(fresh, "motion-speed") !== null);
+            const slider = findChild(fresh, "motion-speed");
+            fresh.tuningOpen = false;
+            compare(findChild(fresh, "motion-speed"), slider);
+            fresh.tuningOpen = true;
+            compare(findChild(fresh, "motion-speed"), slider);
+            compare(slider.value, config.motionValue("speed"));
+        }
         function test_fine_tuning_is_a_second_level() {
             studio.tuningOpen = false;
             waitForRendering(studio);
