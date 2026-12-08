@@ -265,11 +265,29 @@ MallowWindow {
                 text: root.host.preview.channelError || ""
                 textFormat: Text.PlainText
             }
-            RowLayout {
+            GridLayout {
+                id: zoomControls
+                objectName: "filesPreviewZoomControls"
                 visible: root.host.preview.kind === "image"
                 Layout.fillWidth: true
-                spacing: 4
+                columnSpacing: 4
+                rowSpacing: 4
+                FontMetrics {
+                    id: zoomMetrics
+                    font: zoomFitButton.font
+                }
+                readonly property real fitLabelWidth: {
+                    let widest = 0
+                    for (let percent = 100; percent <= 400; percent += 50)
+                        widest = Math.max(widest, zoomMetrics.advanceWidth(qsTr("맞춤 %1%").arg(percent)))
+                    return Math.max(root.theme.target, Math.ceil(widest)
+                                    + zoomFitButton.leftPadding + zoomFitButton.rightPadding)
+                }
+                columns: previewDialog.availableWidth >= pixelFilterButton.implicitWidth
+                    + zoomOutButton.implicitWidth + fitLabelWidth + zoomInButton.implicitWidth
+                    + 3 * columnSpacing ? 4 : 2
                 MallowButton {
+                    id: pixelFilterButton
                     objectName: "filesPreviewPixelFilter"
                     theme: root.theme
                     text: qsTr("픽셀")
@@ -282,6 +300,7 @@ MallowWindow {
                     onClicked: previewDialog.pixelated = !previewDialog.pixelated
                 }
                 MallowButton {
+                    id: zoomOutButton
                     objectName: "filesPreviewZoomOut"
                     theme: root.theme
                     text: "−"
@@ -290,15 +309,18 @@ MallowWindow {
                     onClicked: previewViewport.setZoom(previewViewport.zoom - 0.5)
                 }
                 MallowButton {
+                    id: zoomFitButton
                     objectName: "filesPreviewZoomFit"
                     theme: root.theme
                     Layout.fillWidth: true
+                    Layout.preferredWidth: zoomControls.fitLabelWidth
                     text: qsTr("맞춤 %1%").arg(Math.round(previewViewport.zoom * 100))
                     Accessible.name: qsTr("화면 맞춤 복원, 현재 맞춤 배율 %1%").arg(Math.round(previewViewport.zoom * 100))
                     enabled: previewImage.previewReady
                     onClicked: previewViewport.resetZoom()
                 }
                 MallowButton {
+                    id: zoomInButton
                     objectName: "filesPreviewZoomIn"
                     theme: root.theme
                     text: "+"
