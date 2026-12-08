@@ -342,7 +342,10 @@ Slider {
             x: Geometry.gripStart(parent.width, fill.width, width, 9, bar.mirrored)
             anchors.verticalCenter: fill.verticalCenter
             width: 4
-            readonly property real targetHeight: bar.held && motion.spatial && bar.paintActive ? 20 + 6 * Math.min(1, motion.stretch / 0.035) : 20
+            // Reduced motion preserves the immediate held-state marker
+            // required by the accessibility test, without animated stretch.
+            readonly property real targetHeight: !bar.held || !bar.paintActive ? 20
+                : !motion.spatial ? 26 : 20 + 6 * Math.min(1, motion.stretch / 0.035)
             height: targetHeight
             radius: 2
             color: bar.theme.berry
