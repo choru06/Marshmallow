@@ -57,28 +57,25 @@ class FolderStagingTests(unittest.TestCase):
         self.assertEqual((self.source / 'a.txt').read_text(), 'original')
 
     def test_replaced_parent_never_receives_next_child(self):
-        sync = os.fsync
         retired = self.root / 'retired'
         attempts = []
 
-        def replace(fd):
-            sync(fd)
-            if retired.exists() or not list(self.dest.glob('.mallow-folder-*')):
-                return
-            staged = self.staged()
-            if directory_identity(os.fstat(fd)) == directory_identity(staged.stat()) and (staged / 'a.txt').exists():
+        def observe(*args, **kwargs):
+            name = Path(args[0]).name
+            if name == 'b.txt':
+                attempts.append(args[3])
+            result = copy_file(*args, **kwargs)
+            # Replace the parent immediately after the first child is staged,
+            # regardless of whether the private directory is synced yet.
+            if name == 'a.txt':
+                staged = self.staged()
                 staged.rename(retired)
                 staged.mkdir()
                 (staged / 'foreign').write_text('keep')
                 (staged / 'a.txt').write_text('foreign first')
+            return result
 
-        def observe(*args, **kwargs):
-            if Path(args[0]).name == 'b.txt':
-                attempts.append(args[3])
-            return copy_file(*args, **kwargs)
-
-        with patch('os.fsync', side_effect=replace), \
-                patch('apps.native.files_folder_copy.copy_file', side_effect=observe), \
+        with patch('apps.native.files_folder_copy.copy_file', side_effect=observe), \
                 self.assertRaises((OSError, ValueError)):
             self.copy()
         self.assertTrue(retired.is_dir())

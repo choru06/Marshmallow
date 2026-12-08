@@ -116,8 +116,16 @@ def _copy_payload(src, out, before, cancel, progress):
     _copy_range(src, out, done, size, cancel, progress)
 
 
-def copy_file(source, expected, destination, destination_id, cancel, progress=None, *, record_published=None):
-    """Copy bytes only; return whether staging cleanup and directory sync succeeded."""
+def copy_file(source, expected, destination, destination_id, cancel, progress=None, *,
+              record_published=None, defer_directory_sync=False):
+    """Copy bytes only; return whether staging cleanup and required sync succeeded.
+
+    Only a private folder-staging caller may defer the directory barrier. It
+    must record the published inode and sync all staged directories before
+    publishing the complete tree. File data is always synced here.
+    """
+    if defer_directory_sync and record_published is None:
+        raise ValueError('deferred directory sync requires a publication receipt')
     if not os.path.isabs(source) or not os.path.isabs(destination):
         raise ValueError('absolute paths required')
     name = os.path.basename(source)
@@ -216,8 +224,9 @@ def copy_file(source, expected, destination, destination_id, cancel, progress=No
                 record_published(receipt)
             except (OSError, ValueError):
                 cleaned = False
-        try:
-            os.fsync(dst)
-        except OSError:
-            return False
+        if not defer_directory_sync:
+            try:
+                os.fsync(dst)
+            except OSError:
+                return False
         return cleaned

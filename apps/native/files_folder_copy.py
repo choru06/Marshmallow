@@ -140,12 +140,16 @@ def copy_folder(source, expected, destination, destination_id, cancel, progress=
                         if progress is not None:
                             progress(done + count, total)
                     copied = copy_file(src, expected_file, parent, parent_id, cancel, report,
-                                       record_published=lambda stamp: created.append((target, False, stamp)))
+                                       record_published=lambda stamp: created.append((target, False, stamp)),
+                                       defer_directory_sync=True)
                     if not copied:
                         raise OSError('file staging cleanup or sync failed')
                     done += identity[3]
+            # Child copies have synced their data, but are still private.
+            # Sync each staged directory once, bottom-up, before publication.
             for path, is_directory, identity in reversed(created):
                 if is_directory:
+                    check_cancel(cancel)
                     fd = os.open(path, FLAGS)
                     try:
                         if directory_identity(os.fstat(fd)) != identity:
