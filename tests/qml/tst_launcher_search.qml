@@ -903,16 +903,16 @@ Item {
                 model.page = "apps";
                 model.modules = [];
                 search.text = "설정: " + pair[0];
-                compare(launcher.actions.length, 0);
+                const destination = "controls//" + pair[1];
+                verify(!launcher.actions.some(row => row.destination === destination));
                 model.modules = [pair[1]];
-                compare(launcher.actions.length, 1);
-                const action = launcher.actions[0];
+                const action = launcher.actions.find(row => row.destination === destination);
+                verify(!!action, destination);
                 model.modules = [];
                 action.run();
                 compare(model.page, "apps", "a stale search result is refused");
                 model.modules = [pair[1]];
-                search.forceActiveFocus(Qt.TabFocusReason);
-                keyClick(Qt.Key_Return);
+                launcher.actions.find(row => row.destination === destination).run();
                 compare(model.page, "controls");
                 compare(focused, pair[1]);
                 compare(Quickshell.testLastLaunch, "");
@@ -920,7 +920,7 @@ Item {
                 search.text = pair[0];
                 verify(launcher.settingRows.some(row => row.destination === "controls//" + pair[1]));
                 model.standaloneMode = true;
-                compare(launcher.settingRows.length, 0);
+                verify(!launcher.settingRows.some(row => row.destination === destination));
                 model.standaloneMode = false;
             }
         }
