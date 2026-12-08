@@ -41,6 +41,20 @@ FocusScope {
         : controller.message
     readonly property bool messageIsError: !preview && !!controller && (controller.messageIsError || controller.waiting)
     readonly property bool inputEnabled: preview || (!!controller && controller.canSubmit)
+    // The surface never treats a lock request as compositor confirmation.
+    // These are presentation states only, not authentication decisions.
+    readonly property string lockPresentation: presentationState(preview, controller)
+    function presentationState(isPreview, control) {
+        if (isPreview) return "preview";
+        if (control && control.locked === true && control.secure === true) return "secure";
+        if (control && control.locked === true) return "pending";
+        return "unconfirmed";
+    }
+    readonly property string lockStatusText: lockPresentation === "preview" ? "잠금 화면 미리 보기"
+        : lockPresentation === "secure" ? "잠금됨"
+        : lockPresentation === "pending" ? "잠금 확인 중" : "잠금 확인되지 않음"
+    // Do not leave a revealed password on screen while PAM is working.
+    onInputEnabledChanged: if (!inputEnabled) showPassword = false
     readonly property bool useArtwork: !!theme && theme.isDark !== true && theme.colorMode === "palette"
         && ["Strawberry", "Cream", "Lavender", "Mint"].includes(theme.flavour)
     readonly property string weatherLine: {
@@ -131,7 +145,9 @@ FocusScope {
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.top: parent.top
         anchors.topMargin: Math.round(surface.height * (surface.portrait ? 0.12 : 0.10))
-        width: Math.min(parent.width - 32, 720)
+        width: Math.max(0, Math.min(parent.width - 32, 720))
+        // When the output is too short, password access wins over the clock.
+        visible: promptViewport.y >= Math.max(100, 2 * surface.theme.typeScale.section + 56)
         spacing: 4
         Text {
             objectName: "lockClock"
@@ -142,7 +158,8 @@ FocusScope {
             color: surface.theme.ink
             font.family: surface.theme.fontFamily
             font.weight: Font.Bold
-            font.pixelSize: Math.round(Math.max(48, Math.min(120, Math.min(surface.width, surface.height) * (surface.preview ? 0.16 : 0.11))))
+            font.pixelSize: Math.round(Math.max(28, Math.min(120, promptViewport.y * 0.35,
+                Math.min(surface.width, surface.height) * (surface.preview ? 0.16 : 0.11))))
             Accessible.role: Accessible.StaticText
             Accessible.name: text
         }
@@ -162,7 +179,7 @@ FocusScope {
         Text {
             objectName: "lockWeather"
             Layout.fillWidth: true
-            visible: text !== ""
+            visible: text !== "" && promptViewport.y >= 180
             horizontalAlignment: Text.AlignHCenter
             textFormat: Text.PlainText
             text: surface.weatherLine
@@ -175,43 +192,146 @@ FocusScope {
     }
 
     // ---- prompt ----------------------------------------------------------
-    Rectangle {
-        id: promptCard
-        objectName: "lockPrompt"
+    Flickable {
+        id: promptViewport
+        objectName: "lockPromptViewport"
         anchors.horizontalCenter: parent.horizontalCenter
-        y: Math.round(surface.height * (surface.portrait ? 0.52 : 0.48))
-        width: Math.min(surface.width - 32, 420)
-        implicitHeight: promptColumn.implicitHeight + 32
-        height: implicitHeight
-        radius: surface.theme.radius + 8
-        color: Qt.rgba(surface.theme.card.r, surface.theme.card.g, surface.theme.card.b, 0.86)
-        border.width: 1
-        border.color: Qt.rgba(surface.theme.berry.r, surface.theme.berry.g, surface.theme.berry.b, 0.18)
-        // Authentication feedback must never move the password field or its
-        // hit targets. Only the error message uses the shared spatial pose.
-        Shell.MotionStyle {
-            id: feedbackMotion
-            theme: surface.theme
-            channel: "controls"
+        width: Math.max(0, Math.min(surface.width - 16, 420))
+        // Reserve room for the permanent controls, not the changing error or
+        // retry message. Authentication never moves the input plane.
+        readonly property real reservedHeight: promptCard.controlsBottom + promptCard.padding + 36
+        y: Math.max(0, Math.min(Math.round(surface.height * (surface.portrait ? 0.52 : 0.48)),
+            surface.height - reservedHeight - 8))
+        height: Math.max(0, surface.height - y - 8)
+        contentWidth: width
+        contentHeight: Math.max(height, promptCard.height)
+        interactive: contentHeight > height
+        onInteractiveChanged: if (!interactive) contentY = 0
+        boundsBehavior: Flickable.StopAtBounds
+        clip: true
+        function revealControl(control) {
+            if (!interactive || !control) return;
+            const top = control.mapToItem(promptCard, 0, 0).y;
+            if (top < contentY) contentY = Math.max(0, top);
+            else if (top + control.height > contentY + height)
+                contentY = Math.max(0, Math.min(contentHeight - height, top + control.height - height));
         }
-        Shell.MotionTransition {
-            id: errorPose
-            objectName: "lockErrorTransition"
-            style: feedbackMotion
-            animateOnCompleted: false
-            entryX: 0
-            entryY: feedbackMotion.spatial ? -Math.min(8, feedbackMotion.travel) : 0
-            entryScale: feedbackMotion.spatial ? Math.max(0.96, feedbackMotion.entryScale) : 1
-        }
+        Rectangle {
+            id: promptCard
+            objectName: "lockPrompt"
+            width: promptViewport.width
+            readonly property real padding: width < 260 ? 8 : 16
+            readonly property real gap: 10
+            readonly property real innerWidth: Math.max(0, width - 2 * padding)
+            readonly property real controlsBottom: inputGrid.y + inputGrid.height
+            implicitHeight: Math.max(controlsBottom, feedbackColumn.visible
+                ? feedbackColumn.y + feedbackColumn.implicitHeight : 0) + padding
+            height: implicitHeight
+            radius: Math.max(0, Math.min(surface.theme.radius + 8, width / 2, height / 2))
+            color: surface.theme.highContrast === true ? surface.theme.card
+                : Qt.rgba(surface.theme.card.r, surface.theme.card.g, surface.theme.card.b, 0.96)
+            border.width: surface.theme.highContrast === true ? 2 : 1
+            border.color: surface.theme.highContrast === true ? surface.theme.ink
+                : Qt.rgba(surface.theme.berry.r, surface.theme.berry.g, surface.theme.berry.b, 0.24)
+            // Authentication feedback must never move the password field or its
+            // hit targets. Only the error message uses the shared spatial pose.
+            Shell.MotionStyle {
+                id: feedbackMotion
+                theme: surface.theme
+                channel: "controls"
+            }
+            Shell.MotionTransition {
+                id: errorPose
+                objectName: "lockErrorTransition"
+                style: feedbackMotion
+                animateOnCompleted: false
+                entryX: 0
+                entryY: feedbackMotion.spatial ? -Math.min(8, feedbackMotion.travel) : 0
+                entryScale: feedbackMotion.spatial ? Math.max(0.96, feedbackMotion.entryScale) : 1
+            }
 
-        ColumnLayout {
-            id: promptColumn
-            anchors.fill: parent
-            anchors.margins: 16
-            spacing: 10
+            // Anchor the permanent controls independently of the growing
+            // feedback text. A layout's implicit height and polish can change
+            // after an auth result; neither may reposition the password field.
+            FontMetrics {
+                id: statusMetrics
+                font.family: surface.theme.fontFamily
+                font.pixelSize: surface.theme.typeScale.caption + 1
+                font.weight: Font.DemiBold
+            }
+            FontMetrics {
+                id: fieldMetrics
+                font.family: surface.theme.fontFamily
+                font.pixelSize: surface.theme.typeScale.body
+            }
+            TextMetrics {
+                id: showMetrics
+                font.family: surface.theme.fontFamily
+                font.pixelSize: surface.theme.typeScale.control
+                font.weight: Font.DemiBold
+                text: "보기"
+            }
+            TextMetrics {
+                id: hideMetrics
+                font: showMetrics.font
+                text: "숨김"
+            }
+            RowLayout {
+                id: statusRow
+                objectName: "lockStatusSeal"
+                x: promptCard.padding
+                y: promptCard.padding
+                width: promptCard.innerWidth
+                height: Math.max(24, Math.ceil(statusMetrics.height))
+                spacing: 6
+                Item { Layout.fillWidth: true }
+                Rectangle {
+                    objectName: "lockConfirmedSeal"
+                    Layout.preferredWidth: 24
+                    Layout.preferredHeight: 24
+                    radius: 12
+                    color: surface.theme.tint
+                    visible: surface.lockPresentation === "secure"
+                    Accessible.ignored: true
+                    // The outline is local geometry, avoiding image loading
+                    // or icon-theme dependencies on the secure surface.
+                    Rectangle {
+                        x: 8; y: 4; width: 8; height: 10; radius: 4
+                        color: "transparent"
+                        border.width: 2
+                        border.color: surface.theme.ink
+                    }
+                    Rectangle {
+                        x: 6; y: 10; width: 12; height: 10; radius: 3
+                        color: surface.theme.ink
+                    }
+                    Rectangle {
+                        x: 11; y: 13; width: 2; height: 4; radius: 1
+                        color: surface.theme.paper
+                    }
+                }
+                Text {
+                    objectName: "lockStatusLabel"
+                    Layout.maximumWidth: Math.max(0, statusRow.width - 36)
+                    text: surface.lockStatusText
+                    textFormat: Text.PlainText
+                    elide: Text.ElideRight
+                    color: surface.theme.ink
+                    font.family: surface.theme.fontFamily
+                    font.weight: Font.DemiBold
+                    font.pixelSize: surface.theme.typeScale.caption + 1
+                    Accessible.role: Accessible.StaticText
+                    Accessible.name: text
+                }
+                Item { Layout.fillWidth: true }
+            }
             Text {
+                id: userLabel
                 objectName: "lockUser"
-                Layout.fillWidth: true
+                x: promptCard.padding
+                y: statusRow.y + statusRow.height + promptCard.gap
+                width: promptCard.innerWidth
+                height: Math.ceil(fieldMetrics.height)
                 visible: text !== ""
                 horizontalAlignment: Text.AlignHCenter
                 textFormat: Text.PlainText
@@ -222,14 +342,29 @@ FocusScope {
                 font.weight: Font.DemiBold
                 font.pixelSize: surface.theme.typeScale.body
             }
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 6
+            Item {
+                id: inputGrid
+                objectName: "lockInputGrid"
+                x: promptCard.padding
+                y: (userLabel.visible ? userLabel.y + userLabel.height
+                    : statusRow.y + statusRow.height) + promptCard.gap
+                width: promptCard.innerWidth
+                readonly property real toggleWidth: Math.max(48,
+                    Math.ceil(Math.max(showMetrics.advanceWidth, hideMetrics.advanceWidth)) + 28)
+                readonly property real rowHeight: Math.max(52, Math.ceil(fieldMetrics.height) + 28)
+                readonly property real gap: 6
+                readonly property bool stacked: width < 2 * 48 + gap
+                readonly property bool compact: stacked || width < 120 + toggleWidth + submitButton.implicitWidth + 2 * gap
+                readonly property real pairWidth: Math.max(0, (width - gap) / 2)
+                height: stacked ? 3 * rowHeight + 2 * gap : compact ? 2 * rowHeight + gap : rowHeight
                 TextField {
                     id: passwordField
                     objectName: "lockPasswordField"
-                    Layout.fillWidth: true
-                    implicitHeight: 52
+                    x: 0
+                    y: 0
+                    width: inputGrid.compact ? inputGrid.width
+                        : Math.max(0, inputGrid.width - togglePassword.width - submitButton.width - 2 * inputGrid.gap)
+                    height: inputGrid.rowHeight
                     padding: 14
                     focus: true
                     maximumLength: 512
@@ -246,6 +381,7 @@ FocusScope {
                     font.pixelSize: surface.theme.typeScale.body
                     Accessible.name: surface.controller && surface.controller.secondaryPrompt ? surface.message : "비밀번호"
                     onAccepted: surface.submit()
+                    onActiveFocusChanged: if (activeFocus) promptViewport.revealControl(passwordField)
                     Keys.onEscapePressed: surface.clear()
                     Keys.onPressed: event => surface.noteKey(event)
                     background: Rectangle {
@@ -256,7 +392,14 @@ FocusScope {
                     }
                 }
                 Shell.TouchButton {
+                    id: togglePassword
                     objectName: "lockTogglePassword"
+                    x: inputGrid.compact ? 0 : passwordField.width + inputGrid.gap
+                    y: inputGrid.compact ? inputGrid.rowHeight + inputGrid.gap : 0
+                    width: inputGrid.stacked ? inputGrid.width : inputGrid.compact ? inputGrid.pairWidth : inputGrid.toggleWidth
+                    height: inputGrid.rowHeight
+                    enabled: surface.inputEnabled
+                    onActiveFocusChanged: if (activeFocus) promptViewport.revealControl(togglePassword)
                     theme: surface.theme
                     plain: true
                     baseHeight: 52
@@ -270,7 +413,13 @@ FocusScope {
                     }
                 }
                 Shell.TouchButton {
+                    id: submitButton
                     objectName: "lockSubmit"
+                    x: inputGrid.stacked ? 0 : togglePassword.x + togglePassword.width + inputGrid.gap
+                    y: inputGrid.stacked ? 2 * (inputGrid.rowHeight + inputGrid.gap) : togglePassword.y
+                    width: inputGrid.stacked ? inputGrid.width : inputGrid.compact ? inputGrid.pairWidth : implicitWidth
+                    height: inputGrid.rowHeight
+                    onActiveFocusChanged: if (activeFocus) promptViewport.revealControl(submitButton)
                     theme: surface.theme
                     accent: true
                     baseHeight: 52
@@ -282,36 +431,48 @@ FocusScope {
                     onClicked: surface.submit()
                 }
             }
-            Text {
-                objectName: "lockCapsLock"
-                Layout.fillWidth: true
-                visible: surface.capsLockLikely && passwordField.activeFocus
-                horizontalAlignment: Text.AlignHCenter
-                textFormat: Text.PlainText
-                text: "Caps Lock이 켜져 있는 것 같습니다."
-                color: surface.theme.berry
-                font.family: surface.theme.fontFamily
-                font.pixelSize: surface.theme.typeScale.caption + 1
-            }
-            Text {
-                objectName: "lockMessage"
-                Layout.fillWidth: true
-                visible: text !== ""
-                horizontalAlignment: Text.AlignHCenter
-                wrapMode: Text.Wrap
-                textFormat: Text.PlainText
-                text: surface.message
-                // The error remains readable at full opacity even while settling.
-                transformOrigin: Item.Top
-                scale: surface.messageIsError && feedbackMotion.spatial ? errorPose.poseScale : 1
-                transform: Translate { y: surface.messageIsError && feedbackMotion.spatial ? errorPose.poseY : 0 }
-                color: surface.messageIsError ? surface.theme.berry : surface.theme.secondary
-                font.family: surface.theme.fontFamily
-                font.pixelSize: surface.theme.typeScale.caption + 1
-                Accessible.role: surface.messageIsError ? Accessible.AlertMessage : Accessible.StaticText
-                Accessible.name: text
+            Column {
+                id: feedbackColumn
+                x: promptCard.padding
+                y: promptCard.controlsBottom + promptCard.gap
+                width: promptCard.innerWidth
+                spacing: promptCard.gap
+                visible: (surface.capsLockLikely && passwordField.activeFocus) || surface.message !== ""
+                Text {
+                    id: capsNotice
+                    objectName: "lockCapsLock"
+                    width: parent.width
+                    wrapMode: Text.Wrap
+                    visible: surface.capsLockLikely && passwordField.activeFocus
+                    horizontalAlignment: Text.AlignHCenter
+                    textFormat: Text.PlainText
+                    text: "Caps Lock이 켜져 있는 것 같습니다."
+                    color: surface.theme.berry
+                    font.family: surface.theme.fontFamily
+                    font.pixelSize: surface.theme.typeScale.caption + 1
+                }
+                Text {
+                    id: authNotice
+                    objectName: "lockMessage"
+                    width: parent.width
+                    visible: text !== ""
+                    horizontalAlignment: Text.AlignHCenter
+                    wrapMode: Text.Wrap
+                    textFormat: Text.PlainText
+                    text: surface.message
+                    // The error remains readable at full opacity even while settling.
+                    transformOrigin: Item.Top
+                    scale: surface.messageIsError && feedbackMotion.spatial ? errorPose.poseScale : 1
+                    transform: Translate { y: surface.messageIsError && feedbackMotion.spatial ? errorPose.poseY : 0 }
+                    color: surface.messageIsError ? surface.theme.berry : surface.theme.secondary
+                    font.family: surface.theme.fontFamily
+                    font.pixelSize: surface.theme.typeScale.caption + 1
+                    Accessible.role: surface.messageIsError ? Accessible.AlertMessage : Accessible.StaticText
+                    Accessible.name: text
+                }
             }
         }
+
     }
 
     // Typing anywhere goes to the password field; Escape clears it.
