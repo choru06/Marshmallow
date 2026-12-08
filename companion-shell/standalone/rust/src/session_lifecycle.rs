@@ -121,7 +121,6 @@ struct SessionPin {
     retired: bool,
 }
 
-#[cfg(test)]
 async fn stream(conn: &Connection, emit: impl FnMut(&Value) -> io::Result<()>) -> io::Result<()> {
     stream_pinned(conn, &mut SessionPin::default(), emit).await
 }
