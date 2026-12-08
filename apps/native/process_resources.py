@@ -94,7 +94,7 @@ def read_gpus(root=Path('/sys/class/drm'), *, nvidia=False, intel=False):
         return {'status': 'unavailable', 'devices': []}
     devices = []
     nvidia_rows = None
-    intel_count = 0
+    intel_targets = []
     for card in sorted(cards, key=lambda x: int(x[4:]))[:MAX_GPUS]:
         device = root/card/'device'
         vendor, product = _hex(device/'vendor'), _hex(device/'device')
@@ -125,12 +125,22 @@ def read_gpus(root=Path('/sys/class/drm'), *, nvidia=False, intel=False):
             clock = _number(device/'tile0'/'gt0'/'freq0'/'act_freq', 10000)
         row = {'card': card, 'vendor': vendor, 'device': product,
                'clockMHz': clock, 'busyPercent': busy, 'vramUsedBytes': used, 'vramTotalBytes': total}
-        if intel and vendor == '0x8086' and driver in ('i915', 'xe') and intel_count < 4:
-            intel_count += 1
-            details = query_intel(root, card, driver)
-            row.update(details)
-            row['intelSampled'] = True
+        if intel and vendor == '0x8086' and driver in ('i915', 'xe') and len(intel_targets) < 4:
+            intel_targets.append((row, card, driver))
         devices.append(row)
+    # Each selected card has its own DRM/PMU observation. Overlap their
+    # sample intervals, keeping the existing four-card cap and result order.
+    if len(intel_targets) == 1:
+        row, card, driver = intel_targets[0]
+        row.update(query_intel(root, card, driver))
+        row['intelSampled'] = True
+    elif intel_targets:
+        with ThreadPoolExecutor(max_workers=len(intel_targets), thread_name_prefix='mallow-intel-gpu') as pool:
+            pending = [(row, pool.submit(query_intel, root, card, driver))
+                       for row, card, driver in intel_targets]
+            for row, future in pending:
+                row.update(future.result())
+                row['intelSampled'] = True
     return {'status': 'limited' if len(cards) > MAX_GPUS else 'ok' if devices else 'empty',
             'devices': devices}
 

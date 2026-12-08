@@ -32,6 +32,40 @@ Item {
             savingSettings = false;
         }
     }
+    QtObject {
+        id: localTheme
+        property bool animationsEnabled: true
+        property bool motionEnabled: true
+        property bool reducedMotion: false
+        property real motionStrength: 1
+        property real motionDistance: 12
+        property real travel: 12
+        property real speed: 1
+        property bool fades: true
+        property string motionBase: "house"
+        property string motionDessert: "marshmallow"
+        property var motionOverrides: ({})
+        property bool weatherAnimations: true
+        property string weatherSceneMode: "clear"
+        property int weatherIntensity: 60
+        property color paper: "#fff8f8"
+        property color card: "#fff0f0"
+        property color tint: "#f5d1d8"
+        property color berry: "#934358"
+        property color ink: "#493239"
+        property color secondary: "#7b5d66"
+        property color wallpaper: "#f5c6cd"
+        property bool isDark: false
+    }
+    QtObject {
+        id: observation
+        property bool dataValid: false
+        property var data: null
+    }
+    Component {
+        id: weatherWallpaper
+        Native.NativeWallpaper { width: 320; height: 200; theme: localTheme; weather: observation; mode: "weather" }
+    }
     Component {
         id: settingsComponent
         Native.NativeWallpaperSettings { width: 320; theme: fixture }
@@ -63,6 +97,42 @@ Item {
             // on keyboard layout for slashes and unicode characters.
             settings.editPath(text);
             compare(field.text, text);
+        }
+        function test_native_weather_lighting_respects_observation_and_ambient_policy() {
+            localTheme.motionOverrides = ({});
+            localTheme.reducedMotion = false;
+            observation.dataValid = false;
+            observation.data = null;
+            const wallpaper = createTemporaryObject(weatherWallpaper, root);
+            verify(wallpaper !== null);
+            wait(0);
+            wallpaper.localMinute = 360;
+            compare(wallpaper.daylight, 0.5);
+            compare(wallpaper.lightLabel, "새벽빛");
+            const scene = findChild(wallpaper, "nativeWallpaperWeather");
+            verify(scene !== null);
+            compare(scene.light, 0.5);
+            observation.data = {isDay:false,code:0};
+            observation.dataValid = true;
+            compare(wallpaper.daylight, 0);
+            compare(scene.light, 0);
+            observation.data = {isDay:true,code:0};
+            compare(scene.light, 1);
+            observation.dataValid = false;
+            wallpaper.localMinute = 1140;
+            compare(wallpaper.lightLabel, "노을빛");
+            compare(scene.light, 0.5);
+            tryCompare(scene, "clockRunning", true);
+            localTheme.motionOverrides = ({ambientEnabled:false});
+            compare(scene.clockRunning, false);
+            compare(scene.light, 0.5);
+            localTheme.motionOverrides = ({});
+            tryCompare(scene, "clockRunning", true);
+            wallpaper.presentationActive = false;
+            compare(scene.clockRunning, false);
+            compare(findChild(wallpaper, "nativeWallpaperLightClock").running, false);
+            wallpaper.mode = "theme";
+            compare(scene.clockRunning, false);
         }
         function test_blur_and_mode_change_do_not_commit_path() {
             edit("/tmp/not-yet-applied.png");

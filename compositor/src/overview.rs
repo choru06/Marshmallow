@@ -512,7 +512,7 @@ impl<T: PartialEq> Overview<T> {
         MetadataUpdate::Results
     }
 
-    pub fn matches<'a>(&self, workspace: u8, windows: impl Iterator<Item = (&'a T, u8, bool)>) -> bool
+    pub fn matches<'a>(&'a self, workspace: u8, windows: impl Iterator<Item = (&'a T, u8, bool)>) -> bool
     where T: 'a
     {
         self.active_workspace == workspace &&

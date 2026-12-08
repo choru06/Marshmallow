@@ -100,7 +100,7 @@ Scope {
     property var remoteTool: null
     property string toolTab: "units"
     function openTools(tab) {
-        if (["units", "ratio", "color", "date", "text", "split", "random"].includes(tab)) toolTab = tab;
+        if (["units", "ratio", "color", "date", "text", "split", "zones", "random"].includes(tab)) toolTab = tab;
         openPage("tools");
     }
     // Capture is shared by every output (CaptureState in shell.qml). Each
@@ -2935,6 +2935,28 @@ Scope {
             transformOrigin: Item.Bottom
             scale: (dockMotion.spatial ? Math.min(1.04, dockTransition.poseScale) : 1)
                 * (scene.startupReveal ? scene.startupReveal.dockScale : 1)
+            // Brief reflected light at the moving edge. Use the existing bounded
+            // reveal; no new animation, raster, input region or layout geometry.
+            Rectangle {
+                objectName: "dockArrivalRim"
+                anchors.fill: parent
+                anchors.margins: 1
+                radius: Math.max(0, dockBody.radius - 1)
+                color: "transparent"
+                border.width: 1
+                border.color: scene.theme.isDark ? scene.theme.ink : scene.theme.paper
+                antialiasing: true
+                enabled: false
+                Accessible.ignored: true
+                readonly property real progress: Math.max(0, Math.min(1, dock.reveal))
+                readonly property real gloss: typeof scene.theme.glossStrength === "number"
+                    ? Math.max(0, Math.min(100, scene.theme.glossStrength)) / 100 : 0.6
+                opacity: 0.48 * gloss * 4 * progress * (1 - progress) * dockBody.color.a
+                visible: dockMotion.spatial && dockBody.width >= 4 && dockBody.height >= 4
+                    && scene.theme.highContrast !== true
+                    && (scene.theme.effectiveGraphicsQuality || scene.theme.graphicsQuality) !== "simple"
+                    && opacity > 0.005
+            }
             HoverHandler {
                 id: dockHover
                 acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad

@@ -29,7 +29,9 @@ tracing-subscriber = { version = "0.3", default-features = false, features = ["e
 [dependencies.smithay]
 version = "0.7.0"
 default-features = false
-features = ["backend_drm", "backend_winit", "desktop", "renderer_gl", "renderer_pixman", "wayland_frontend"]
+# libwayland ignores errors targeting destroyed resources. Smithay 0.7 still
+# validates commits after layer-role destruction (Smithay #2174).
+features = ["backend_drm", "backend_winit", "desktop", "renderer_gl", "renderer_pixman", "use_system_lib", "wayland_frontend"]
 
 [dev-dependencies]
 wayland-client = "0.31"

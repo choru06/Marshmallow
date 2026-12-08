@@ -18,8 +18,12 @@ var TRAILING_KEYS = ["r", "R", "rt", "s", "sw", "sg", "e", "f", "fr", "fa", "fq"
 // The leading consonant (초성) of each Hangul syllable, ignoring everything else:
 // "시스템 설정" → "ᄉᄉᄐᄉᄌ".
 function initials(text) {
+    const source = String(text || "");
+    // Most application metadata has no modern Hangul. Skip the JS loop
+    // when none of the code points that contribute initials are present.
+    if (!/[\u1100-\u1112\uac00-\ud7a3]/.test(source)) return "";
     let result = "";
-    for (const character of String(text || "")) {
+    for (const character of source) {
         const code = character.codePointAt(0);
         if (code >= HANGUL_FIRST && code <= HANGUL_LAST)
             result += String.fromCharCode(LEADING_FIRST + Math.floor((code - HANGUL_FIRST) / 588));
@@ -39,8 +43,12 @@ function isInitialsQuery(query) {
 // on: "ㄹㅑㄱㄷ래ㅌ" or "략ㄷ랱" → "firefox", "ㅊㅐㅇㄷ" → "code". Other characters
 // are kept. Returns "" when the text contains no Hangul at all.
 function keyboardText(text) {
+    const source = String(text || "").normalize("NFKC");
+    // Test after normalization: compatibility jamo and enclosed Hangul
+    // can become modern syllables or jamo even if the input has none.
+    if (!/[\u1100-\u1112\u1161-\u1175\u11a8-\u11c2\uac00-\ud7a3]/.test(source)) return "";
     let result = "", hangul = false;
-    for (const character of String(text || "").normalize("NFKC")) {
+    for (const character of source) {
         const code = character.codePointAt(0);
         if (code >= HANGUL_FIRST && code <= HANGUL_LAST) {
             const offset = code - HANGUL_FIRST;
@@ -160,9 +168,10 @@ function recoverKoreanApps(index, query, category) {
     const whole = [], words = [];
     for (const record of index) {
         if (category && !record.categories.includes(category)) continue;
-        if (record.koreanName && oneTypo(spelling, record.koreanName))
+        if (record.koreanName && oneTypo(spelling, record.koreanName)) {
             whole.push({entry: record.entry, tier: 18});
-        else if (record.koreanWords.some(word => oneTypo(spelling, word)))
+            if (whole.length === 5) break;
+        } else if (words.length < 5 && record.koreanWords.some(word => oneTypo(spelling, word)))
             words.push({entry: record.entry, tier: 19});
     }
     return whole.concat(words).slice(0, 5);
@@ -177,15 +186,24 @@ function recoverApps(index, query, category) {
             || compact.replace(/ /g, "").length < 3) return [];
     const layout = [[], [], []], typos = [[], []];
     const typoQuery = /^[a-z]{4,32}$/.test(compact);
+    let hasLayout = false;
     for (const record of index) {
         if (category && !record.categories.includes(category)) continue;
         const keys = record.keyboardName;
         const tier = !keys ? -1 : keys === compact ? 0 : keys.startsWith(compact) ? 1
             : (" " + keys).includes(" " + compact) ? 2 : -1;
-        if (tier >= 0) layout[tier].push({entry: record.entry, tier: 10 + tier});
-        if (typoQuery && record.latinWords.some(word => oneTypo(compact, word))) {
+        if (tier >= 0) {
+            hasLayout = true;
+            if (layout[tier].length < 5) layout[tier].push({entry: record.entry, tier: 10 + tier});
+            if (layout[0].length === 5) break;
+        }
+        // Layout matches always win over typos. Until one exists, retain only
+        // the first five candidates per typo tier in stable index order.
+        if (typoQuery && !hasLayout) {
             const exactName = record.name === record.latinWords[0] && record.latinWords.length === 1;
-            typos[exactName ? 0 : 1].push({entry: record.entry, tier: exactName ? 13 : 14});
+            const group = typos[exactName ? 0 : 1];
+            if (group.length < 5 && record.latinWords.some(word => oneTypo(compact, word)))
+                group.push({entry: record.entry, tier: exactName ? 13 : 14});
         }
     }
     const layoutMatches = [].concat.apply([], layout);
@@ -217,14 +235,18 @@ function recoverNameForms(index, query, category) {
         return [];
     const mixed = /^[가-힣\u1100-\u1112]+$/.test(compact) && /[\u1100-\u1112]/.test(compact);
     const groups = [[], [], []];
+    const acronymQuery = /^[a-z]{3,8}$/.test(query);
     for (const record of index) {
         if (category && !record.categories.includes(category)) continue;
         let tier = -1;
         if (mixed) tier = mixedNameTier(record.compactName, compact);
         else if (record.compactName === compact) tier = 0;
         else if (record.compactName.startsWith(compact)) tier = 1;
-        else if (/^[a-z]{3,8}$/.test(query) && record.acronym === query) tier = 2;
-        if (tier >= 0) groups[tier].push({entry: record.entry, tier: 15 + tier});
+        else if (acronymQuery && record.acronym === query) tier = 2;
+        if (tier >= 0 && groups[tier].length < 5) {
+            groups[tier].push({entry: record.entry, tier: 15 + tier});
+            if (groups[0].length === 5) break;
+        }
     }
     return [].concat.apply([], groups).slice(0, 5);
 }
@@ -328,6 +350,11 @@ function calculate(text) {
         offset += operator[0].length;
     }
     let at = 0;
+    // Reject invalid intermediate values before another operation can hide them.
+    function finite(value) {
+        if (!Number.isFinite(value)) throw new Error("Non-finite result");
+        return value;
+    }
     function primary() {
         const token = tokens[at++];
         if (typeof token === "number") return token;
@@ -340,7 +367,7 @@ function calculate(text) {
         const base = primary();
         if (tokens[at] !== "^" && tokens[at] !== "**") return base;
         at++;
-        return Math.pow(base, unary());
+        return finite(Math.pow(base, unary()));
     }
     function unary() {
         if (tokens[at] === "+") { at++; return unary(); }
@@ -352,7 +379,7 @@ function calculate(text) {
         while (["*", "/", "%"].includes(tokens[at])) {
             const operation = tokens[at++];
             const right = unary();
-            value = operation === "*" ? value * right : operation === "/" ? value / right : value % right;
+            value = finite(operation === "*" ? value * right : operation === "/" ? value / right : value % right);
         }
         return value;
     }
@@ -361,7 +388,7 @@ function calculate(text) {
         while (tokens[at] === "+" || tokens[at] === "-") {
             const operation = tokens[at++];
             const right = product();
-            value = operation === "+" ? value + right : value - right;
+            value = finite(operation === "+" ? value + right : value - right);
         }
         return value;
     }
@@ -608,21 +635,28 @@ function matchesWindow(row, text) {
     if (query === "") return true;
     const caption = normalized(row.title);
     const name = normalized(caption + " " + (row.appId || "") + " " + (row.icon || ""));
-    const compactCaption = caption.replace(/\s+/g, "");
-    const captionInitials = initials(caption);
-    // Do not redo the title's keyboard conversion for each search word.
-    const captionKeys = caption.split(/\s+/).map(word => keyboardText(word)).filter(Boolean);
+    // Most title/app ID matches need no Hangul-specific work. Compute each
+    // fallback lazily, at most once per row even for a multi-term query.
+    let compactCaption, captionInitials, captionKeys;
     function matchesTerm(term) {
         if (name.includes(term)) return true;
         const compact = term.replace(/\s+/g, "");
-        if (isInitialsQuery(term) && captionInitials.includes(compact)) return true;
+        if (isInitialsQuery(term)) {
+            if (captionInitials === undefined) captionInitials = initials(caption);
+            if (captionInitials.includes(compact)) return true;
+        }
         // Allow omitted Hangul spacing without broadening one- or
         // two-character guesses or joining words across punctuation.
-        if (term.length >= 3 && /^[가-힣]+$/.test(term) && compactCaption.includes(term)) return true;
+        if (term.length >= 3 && /^[가-힣]+$/.test(term)) {
+            if (compactCaption === undefined) compactCaption = caption.replace(/\s+/g, "");
+            if (compactCaption.includes(term)) return true;
+        }
         const keys = keyboardText(term);
         if (keys.length >= 2 && name.includes(keys)) return true;
         // Preserve the short-query guard for Latin keys typed for Hangul.
         if (compact.length < 2 || !/^[a-z]+$/.test(compact)) return false;
+        if (captionKeys === undefined)
+            captionKeys = caption.split(/\s+/).map(word => keyboardText(word)).filter(Boolean);
         return captionKeys.some(wordKeys => wordKeys.startsWith(compact)
             || (compact.length >= 3 && wordKeys.includes(compact)));
     }
@@ -636,14 +670,32 @@ function windowQuery(text) {
     const match = /^(?:창|window|windows)\s*:\s*(.*)$/.exec(normalized(text));
     return match ? match[1].trim().slice(0, 120) : null;
 }
+// Exact window titles and app identities beat incidental mentions. Keep the
+// monitor's order inside each tier (and for an empty query).
+function windowMatchTier(row, query, terms) {
+    if (!query) return 0;
+    const title = normalized(row.title);
+    const appId = normalized(row.appId).replace(/\.desktop$/, "");
+    if (title === query) return 0;
+    if (appId === query || appId.split(".").pop() === query) return 1;
+    if (title.startsWith(query)) return 2;
+    if (terms.every(term => title.includes(term))) return 3;
+    const fields = normalized(title + " " + (row.appId || "") + " " + (row.icon || ""));
+    if (terms.every(term => fields.includes(term))) return 4;
+    return 5; // Existing Hangul initials, spacing and keyboard-layout recovery.
+}
 function windowMatches(rows, query) {
     if (!Array.isArray(rows) || typeof query !== "string") return [];
+    const wanted = normalized(query);
+    const terms = wanted.split(/\s+/);
     const seen = new Set();
-    return rows.filter(row => {
-        if (!row || typeof row.id !== "string" || !row.id || seen.has(row.id)) return false;
+    const tiers = [[], [], [], [], [], []];
+    for (const row of rows) {
+        if (!row || typeof row.id !== "string" || !row.id || seen.has(row.id)) continue;
         seen.add(row.id);
-        return matchesWindow(row, query);
-    });
+        if (matchesWindow(row, wanted)) tiers[windowMatchTier(row, wanted, terms)].push(row);
+    }
+    return [].concat.apply([], tiers);
 }
 // A title or app change invalidates a captured result. Moving the same window
 // to another screen does not invalidate it.

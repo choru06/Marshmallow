@@ -113,6 +113,9 @@ pub struct State {
     pub clock: Clock<Monotonic>,
     pub backend: Backend,
     pub config: Config,
+    pub config_path: Option<std::path::PathBuf>,
+    pub zone_profile_path: Option<std::path::PathBuf>,
+    pub config_reload: crate::reload::ReloadTask,
 
     // Window model
     pub output: Output,
@@ -122,6 +125,8 @@ pub struct State {
     pub membership_subscribers: Vec<crate::handlers::window_workspace::Manager>,
     /// Toplevels that exist but have not committed a buffer yet (or unmapped).
     pub unmapped: Vec<Window>,
+    /// Includes pending layers; only buffer-mapped entries enter LayerMap.
+    pub(crate) layer_surfaces: Vec<crate::handlers::layer::LayerEntry>,
     pub popups: PopupManager,
     /// Last decision of the focus policy; focus is only re-applied when it changes.
     pub focus: Option<FocusTarget<WlSurface>>,
@@ -141,14 +146,15 @@ pub struct State {
     /// Key codes whose press was consumed by a compositor binding; their
     /// release must not reach clients either.
     pub suppressed_keys: Vec<smithay::input::keyboard::Keycode>,
-    /// Only keys explicitly released during a host focus reset. A fresh
-    /// hardware press supersedes the tombstone; unrelated releases route normally.
-    pub discarded_host_keys: Vec<smithay::input::keyboard::Keycode>,
     // Focus loss can discard a release at the host. Keep tombstones for
     // consumed contacts until their next release or a fresh press.
     pub discarded_overview_buttons: Vec<u32>,
     pub discarded_overview_touches: Vec<smithay::backend::input::TouchSlot>,
     pub idle_inhibitors: HashSet<WlSurface>,
+    pub(crate) touch_input: crate::touch::TouchInputState,
+    pub activation_ledger: crate::activation::ActivationLedger<
+        ClientId, WlSurface, smithay::wayland::xdg_activation::XdgActivationToken,
+    >,
 
     // Rendering
     pub needs_redraw: bool,
@@ -332,12 +338,16 @@ impl State {
             clock,
             backend,
             config,
+            config_path: None,
+            zone_profile_path: None,
+            config_reload: crate::reload::ReloadTask::default(),
             output,
             space,
             stack: Stack::default(),
             workspace_subscribers: Vec::new(),
             membership_subscribers: Vec::new(),
             unmapped: Vec::new(),
+            layer_surfaces: Vec::new(),
             popups: PopupManager::default(),
             focus: None,
             requested_layer: None,
@@ -348,10 +358,11 @@ impl State {
             cursor_status: CursorImageStatus::default_named(),
             dnd_icon: None,
             suppressed_keys: Vec::new(),
-            discarded_host_keys: Vec::new(),
             discarded_overview_buttons: Vec::new(),
             discarded_overview_touches: Vec::new(),
             idle_inhibitors: HashSet::new(),
+            touch_input: crate::touch::TouchInputState::default(),
+            activation_ledger: crate::activation::ActivationLedger::default(),
             needs_redraw: true,
             drag_snap: None,
             snap_preview_paint: crate::render::PreviewPaint::default(),
@@ -389,7 +400,10 @@ impl State {
         self.space.refresh();
         self.validate_overview();
         self.popups.cleanup();
-        layer_map_for_output(&self.output).cleanup();
+        self.refresh_layer_surfaces();
+        self.refresh_interactive_grabs();
+        self.refresh_activation_tokens();
+        self.poll_config_reload();
         self.foreign_toplevel_state.cleanup_closed_handles();
         self.refresh_workspace_subscribers();
         self.membership_subscribers.retain(|manager| smithay::reexports::wayland_server::Resource::is_alive(manager));
