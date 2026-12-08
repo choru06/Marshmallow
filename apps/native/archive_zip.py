@@ -175,7 +175,7 @@ def create_zip(source, expected, destination, destination_id, name, cancel, prog
             size = os.fstat(out.fileno()).st_size
             if size > MAX_ARCHIVE:
                 raise ValueError('ZIP output limit')
-            _central(out, size)
+            _central(out, size, cancel=cancel)
             return plan
 
     plan = None
@@ -215,7 +215,9 @@ def create_zip(source, expected, destination, destination_id, name, cancel, prog
     return True
 
 
-def _central(stream, size):
+def _central(stream, size, *, cancel=None):
+    if cancel is not None:
+        check_cancel(cancel)
     # Check the conventional end record before ZipFile allocates its directory.
     stream.seek(max(0, size - 65557))
     tail = stream.read(65557)
@@ -234,6 +236,8 @@ def _central(stream, size):
     # Reject forged counts before ZipFile allocates one object per entry.
     stream.seek(start)
     for _ in range(count):
+        if cancel is not None:
+            check_cancel(cancel)
         header = stream.read(46)
         if len(header) != 46 or header[:4] != b'PK\x01\x02':
             raise ValueError('invalid ZIP central header')
@@ -243,16 +247,22 @@ def _central(stream, size):
         stream.seek(sum(sizes), os.SEEK_CUR)
     if stream.tell() != end:
         raise ValueError('ZIP entry count mismatch')
+    if cancel is not None:
+        check_cancel(cancel)
     return count
 
 
-def _extract_plan(archive, count):
+def _extract_plan(archive, count, *, cancel=None):
+    if cancel is not None:
+        check_cancel(cancel)
     infos = archive.infolist()
     if len(infos) != count:
         raise ValueError('ZIP entry count mismatch')
     paths, explicit, entries = {}, set(), []
     total = 0
     for info in infos:
+        if cancel is not None:
+            check_cancel(cancel)
         directory = info.is_dir()
         if info.orig_filename != info.filename:
             raise ValueError('truncated ZIP name')
@@ -265,9 +275,11 @@ def _extract_plan(archive, count):
         if parts in explicit:
             raise ValueError('duplicate ZIP entry')
         explicit.add(parts)
+        # Normalize each component once, then reuse its prefix keys.
+        normalized = tuple(unicodedata.normalize('NFC', x).casefold() for x in parts)
         for i in range(1, len(parts) + 1):
             p = parts[:i]
-            key = tuple(unicodedata.normalize('NFC', x).casefold() for x in p)
+            key = normalized[:i]
             is_dir = i < len(parts) or directory
             if key in paths and paths[key] != (p, is_dir):
                 raise ValueError('conflicting ZIP paths')
@@ -278,6 +290,8 @@ def _extract_plan(archive, count):
         if total > MAX_BYTES:
             raise ValueError('ZIP byte limit')
         entries.append((parts, info))
+    if cancel is not None:
+        check_cancel(cancel)
     return entries, sorted(p for p, directory in paths.values() if directory), total
 
 
@@ -290,9 +304,9 @@ def extract_zip(source, expected, destination, destination_id, name, cancel, pro
 
     def build(target):
         with _source(source, expected) as pinned, open(f'/proc/self/fd/{pinned}', 'rb') as stream:
-            count = _central(stream, expected[3])
+            count = _central(stream, expected[3], cancel=cancel)
             with zipfile.ZipFile(stream) as archive:
-                entries, directories, total = _extract_plan(archive, count)
+                entries, directories, total = _extract_plan(archive, count, cancel=cancel)
                 check_cancel(cancel)
                 os.mkdir(target, 0o700)
                 for parts in directories:
