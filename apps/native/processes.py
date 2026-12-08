@@ -88,7 +88,7 @@ def _read_snapshot(root=Path("/proc"), *, uid=None, page_size=None,
                             row = parse_stat(raw.decode("utf-8", errors="replace"), pid, page_size,
                                              include_cpu=include_cpu)
                             if include_cpu:
-                                row["sampledNs"] = time.monotonic_ns()
+                                row["sampledNs"] = time.clock_gettime_ns(time.CLOCK_BOOTTIME)
                                 row.update(uid=owner.st_uid, device=owner.st_dev, inode=owner.st_ino)
                             rows.append(row)
                         finally:

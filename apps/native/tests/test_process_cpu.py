@@ -61,6 +61,21 @@ class CpuTests(unittest.TestCase):
         self.assertIsNone(cpu_percent(None, a, 100))
         self.assertIsNone(cpu_percent(a, a, 0))
 
+    def test_real_snapshot_uses_boot_clock_for_process_rate(self):
+        import time
+        from apps.native.processes import _read_snapshot
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / '42').mkdir()
+            path = root / '42' / 'stat'
+            path.write_text(stat(42, ticks=100))
+            with patch('apps.native.processes.time.clock_gettime_ns', side_effect=[1_000_000_000, 61_000_000_000]) as clock:
+                before = _read_snapshot(root, include_cpu=True)['rows'][0]
+                path.write_text(stat(42, ticks=200))
+                after = _read_snapshot(root, include_cpu=True)['rows'][0]
+            self.assertIsNone(cpu_percent(before, after, 100))
+            self.assertEqual([call.args for call in clock.call_args_list], [(time.CLOCK_BOOTTIME,)] * 2)
+
     def test_sample_joins_identity_and_drops_raw_counters(self):
         before = {'rows': [row(7, 100, 1_000_000_000), row(8, 5, 1_000_000_000)], 'skipped': 0, 'limited': False}
         after = {'rows': [row(7, 150, 2_000_000_000), row(8, 10, 2_000_000_000, start=101), row(9, 0, 2_000_000_000)], 'skipped': 2, 'limited': True}
