@@ -3,6 +3,7 @@ import struct
 import zlib
 
 from .files_preview import IMAGE_LIMIT, MAX_PNG_EDGE, MAX_PREVIEW_EDGE
+from .files_png_box import BoxSampler
 
 SIGNATURE = b'\x89PNG\r\n\x1a\n'
 CHANNELS = {0: 1, 2: 3, 4: 2, 6: 4}
@@ -23,13 +24,15 @@ def _chunk(kind, payload):
             + struct.pack('>I', zlib.crc32(payload, zlib.crc32(kind))))
 
 
-def stream_png_preview(data, max_edge=MAX_PREVIEW_EDGE):
+def stream_png_preview(data, max_edge=MAX_PREVIEW_EDGE, *, sampling='nearest'):
     """Return (PNG bytes, sampled width, sampled height, alpha-channel flag).
 
-    The result uses nearest pixel-center samples, not an area average. Input
-    stays compressed except for bounded blocks and two scanlines. No full-size
-    raster or unbounded zlib output is allocated, even for rejected inputs.
+    Nearest preserves pixel-center samples; box averages bounded integer bins.
+    Input stays compressed except for bounded blocks, scanlines and (for box)
+    at most two small strips. No full-size raster is allocated.
     """
+    if sampling not in ('nearest', 'box'):
+        raise ValueError('invalid PNG sampling')
     width, height = png_dimensions(data)
     if (len(data) > IMAGE_LIMIT or not (1 <= width <= MAX_PNG_EDGE and 1 <= height <= MAX_PNG_EDGE)
             or type(max_edge) is not int or not 1 <= max_edge <= MAX_PREVIEW_EDGE):
@@ -45,6 +48,7 @@ def stream_png_preview(data, max_edge=MAX_PREVIEW_EDGE):
     out_h = max(1, (height * min(longest, max_edge) + longest // 2) // longest)
     xs = [((2 * x + 1) * width // (2 * out_w)) * bpp for x in range(out_w)]
     ys = [(2 * y + 1) * height // (2 * out_h) for y in range(out_h)]
+    box = BoxSampler(width, height, out_w, out_h, bpp, color in (4, 6)) if sampling == 'box' else None
     low = int.from_bytes(b'\x7f' * row_size, 'little')
     high = int.from_bytes(b'\x80' * row_size, 'little')
 
@@ -109,8 +113,13 @@ def stream_png_preview(data, max_edge=MAX_PREVIEW_EDGE):
                 row = bytes(row)
             else:
                 raise ValueError('PNG filter')
-            if sampled < out_h and rows == ys[sampled]:
+            if box is not None:
+                selected = box.push(row)
+            elif sampled < out_h and rows == ys[sampled]:
                 selected = b''.join(row[x:x + bpp] for x in xs)
+            else:
+                selected = None
+            if selected is not None:
                 encoded.extend(encoder.compress(b'\0' + selected))
                 sampled += 1
             previous = row
