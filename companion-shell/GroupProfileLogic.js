@@ -36,6 +36,7 @@ function validReply(reply) {
     }
     return true;
 }
+function exactIndex(rows,name) { return rows.findIndex(p=>p.name===name); }
 function selectIndex(rows,name) {
     const i=rows.findIndex(p=>p.name===name);
     return i>=0?i:rows.length?0:-1;

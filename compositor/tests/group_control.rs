@@ -118,3 +118,19 @@ fn search_is_opt_in_and_echoes_filtered_empty_results() {
     assert!(reply.contains("\"total\":0"));
     assert!(reply.contains("\"windows\":[]"));
 }
+
+#[test]
+fn catalog_is_opt_in_and_searches_empty_workspaces() {
+    let off=Session::start(false);
+    assert!(off.cli(&["catalog","","all","0"]).contains("control-unavailable"));
+    drop(off);
+    let session=Session::start(true);
+    let reply=session.cli(&["catalog","workspace 3","workspaces","99"]);
+    assert!(reply.contains("\"ok\":true"),"{reply}");
+    assert!(reply.contains("\"total\":1"));
+    assert!(reply.contains("\"page\":0"));
+    assert!(reply.contains("\"key\":\"3\""));
+    assert!(reply.contains("\"workspace\":3"));
+    assert!(session.cli(&["catalog","","apps","0"]).contains("\"total\":0"));
+    assert!(session.cli(&["catalog","","groups","0"]).contains("\"total\":0"));
+}

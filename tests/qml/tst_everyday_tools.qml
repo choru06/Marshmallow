@@ -11,6 +11,7 @@ Item {
     EverydayTheme { id: sampleTheme }
     EverydayState { id: sampleState; theme: sampleTheme }
     Component { id: toolsComponent; Shell.ToolsPanel { stateModel: sampleState; width: 400; height: 620 } }
+    Component { id: navigatorComponent; Shell.DesktopNavigatorTool { theme: sampleTheme; width: 400; height: 620 } }
     Component { id: windowSearchComponent; Shell.WindowSearchTool { theme: sampleTheme; width: 400; height: 620 } }
     Component { id: overviewComponent; Shell.WorkspaceOverviewTool { theme: sampleTheme; width: 400; height: 620 } }
     Component { id: profilesComponent; Shell.GroupProfileTool { theme: sampleTheme; width: 400; height: 620 } }
@@ -128,6 +129,32 @@ Item {
             verify(!widget.acceptInventory({ok:false,error:"busy"}));
             compare(widget.pendingDestination,0);
             compare(widget.dragTarget,"");
+        }
+        function test_navigator_rejects_stale_catalog_and_clears_pending() {
+            create(navigatorComponent);
+            const spec={query:"",kind:"workspaces",page:0};
+            const reply={ok:true,epoch:"0123456789abcdef",active:1,query:"",kind:"workspaces",page:0,total:1,
+                entries:[{kind:"workspace",key:"3",title:"작업 공간 3",detail:"",workspace:3,count:0,hidden:0,target:""}]};
+            verify(widget.acceptReply(reply,spec));
+            compare(widget.selectedIndex,0);
+            widget.pending={row:reply.entries[0]};
+            verify(!widget.acceptReply(reply,{...spec,query:"old"}));
+            compare(widget.result,null);
+            compare(widget.pending,null);
+        }
+        function test_profile_handoff_does_not_fall_back_to_default() {
+            create(profilesComponent);
+            const legacy={name:"",status:"missing",workspace:0,members:[],save:[],launch:[],restore:[]};
+            const creative={...legacy,name:"creative"};
+            verify(widget.requestProfile("creative"));
+            compare(widget.selectedIndex,-1);
+            verify(widget.acceptReply({ok:true,enabled:true,profiles:[legacy,creative]}));
+            compare(widget.selected.name,"creative");
+            verify(widget.requestProfile("deleted"));
+            verify(widget.acceptReply({ok:true,enabled:true,profiles:[legacy,creative]}));
+            compare(widget.selectedIndex,-1);
+            compare(widget.selected,null);
+            verify(!widget.requestProfile("../bad"));
         }
         function test_window_search_rejects_old_reply_and_clears_pending() {
             create(windowSearchComponent);

@@ -51,10 +51,21 @@ function initials(s) {
     const letters="ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ";
     return Array.from(s,c=>{const n=c.charCodeAt(0);return n>=0xac00&&n<=0xd7a3?letters[Math.floor((n-0xac00)/588)]:c;}).join("");
 }
-function matches(query,fields) {
+function localScore(query,fields) {
     const tokens=query.trim().toLowerCase().split(/\s+/).filter(Boolean);
     const values=fields.map(v=>String(v).toLowerCase());
-    return tokens.every(t=>values.some(v=>v.includes(t)||initials(v).includes(t)));
+    let score=0;
+    for (const t of tokens) {
+        let best=0;
+        for (const v of values) {
+            const compact=v.replace(/[\s._-]/g,""),needle=t.replace(/[\s._-]/g,"");
+            best=Math.max(best,v===t?100:v.startsWith(t)?85:v.includes(t)?65:
+                needle&&compact.includes(needle)?50:/^[ㄱ-ㅎ]+$/.test(t)&&initials(v).includes(t)?45:0);
+        }
+        if (!best) return -1;
+        score+=best;
+    }
+    return score;
 }
 function localRows(s,profiles) {
     if (!validSpec(s)) return [];
@@ -64,22 +75,30 @@ function localRows(s,profiles) {
             if (p.status!=="saved") continue;
             const title=p.name||"기본 슬롯";
             const apps=p.members.map(m=>m.appId);
-            if (matches(s.query,[title,"프로필 작업 환경 profile",String(p.workspace),...apps])) {
-                rows.push({kind:"profile",key:p.name,title,detail:apps.slice(0,3).map(a=>a.slice(0,40)).join(" / "),
+            const rank=localScore(s.query,[title,"프로필 작업 환경 profile",String(p.workspace),...apps]);
+            if (rank>=0) {
+                rows.push({kind:"profile",key:p.name,title,rank,detail:apps.slice(0,3).map(a=>a.slice(0,40)).join(" / "),
                     workspace:p.workspace,count:p.members.length,hidden:0,target:""});
             }
         }
     }
     if (s.kind==="all"||s.kind==="tools") {
-        for (const t of tools) if (matches(s.query,[t.title,t.detail,t.key])) rows.push({...t,kind:"tool",workspace:0,count:0,hidden:0,target:""});
+        for (const t of tools) {
+            const rank=localScore(s.query,[t.title,t.detail,t.key]);
+            if (rank>=0) rows.push({...t,rank,kind:"tool",workspace:0,count:0,hidden:0,target:""});
+        }
     }
-    return rows;
+    return rows.sort((a,b)=>b.rank-a.rank);
 }
 function action(r,s,e) {
     if (!validReply(r,s)||!e||!r.entries.includes(e)) return null;
     let operation=e.kind==="app"?"window":e.kind;
     if (operation==="workspace"?e.workspace===r.active:!marker(e.target)) return null;
     return ["marshmallow-compositor","--group-control","navigate",operation,String(r.active),String(e.workspace),e.target,r.epoch];
+}
+function restoreIndex(rows,previous) {
+    const i=previous?rows.findIndex(e=>e.kind===previous.kind&&e.key===previous.key):-1;
+    return i>=0?i:rows.length?0:-1;
 }
 function nextIndex(rows,index,delta) {
     if (!rows.length) return -1;

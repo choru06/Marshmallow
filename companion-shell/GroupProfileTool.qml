@@ -15,6 +15,8 @@ ToolPage {
     property string selectedName: ""
     property var requestedProfile: null
     property bool missingRequestedProfile: false
+    property int profileGeneration: 0
+    property int readGeneration: -1
     property string message: ""
     property var live: null
     property string controlMessage: ""
@@ -32,6 +34,7 @@ ToolPage {
     // Never silently choose the unnamed slot if the target disappeared.
     function requestProfile(name) {
         if (!Logic.validName(name)||controller.running||autoRunning) return false;
+        profileGeneration++;
         requestedProfile=name;
         missingRequestedProfile=false;
         live=null; pendingOperation="";
@@ -45,6 +48,7 @@ ToolPage {
         ready=false;
         profiles=[];
         enabledProfiles=false;
+        readGeneration=profileGeneration;
         // Read-only subcommand; no fallback to arbitrary command execution.
         if (!reader.start(["marshmallow-compositor","--group-profiles"]))
             message="프로필 조회를 시작하지 못했어요.";
@@ -62,7 +66,7 @@ ToolPage {
         ready=true;
         if (requestedProfile!==null) {
             const name=requestedProfile;
-            const exists=profiles.some(p=>p.name===name);
+            const exists=Logic.exactIndex(profiles,name)>=0;
             selectedName=name;
             missingRequestedProfile=!exists;
             requestedProfile=null;
@@ -84,7 +88,13 @@ ToolPage {
     BridgeProcess {
         id: reader
         timeoutMs: 5000
-        onFinished: result => manager.acceptReply(result)
+        onFinished: result => {
+            if (manager.readGeneration!==manager.profileGeneration) {
+                if (manager.active&&manager.visible) manager.refresh();
+                return;
+            }
+            manager.acceptReply(result);
+        }
     }
 
     function inspectControl() {

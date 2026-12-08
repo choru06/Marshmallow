@@ -18,6 +18,9 @@ ToolPage {
     property var result: null
     property var acceptedSpec: null
     property var profileRows: []
+    property int profileGeneration: 0
+    property int profileSentGeneration: -1
+    property string actionMessage: ""
     property string profileMessage: ""
     property string message: ""
     property var pending: null
@@ -47,8 +50,11 @@ ToolPage {
         message="현재 세션 검색 중…"; debounce.restart();
     }
     function loadProfiles() {
-        if (!active||!visible||profileReader.running) return;
+        if (!active||!visible) return;
+        profileGeneration++;
         profileRows=[]; pending=null; selectedIndex=-1; profileMessage="저장 프로필 확인 중…";
+        if (profileReader.running) return;
+        profileSentGeneration=profileGeneration;
         if (!profileReader.start(["marshmallow-compositor","--group-profiles"])) profileMessage="프로필 조회를 시작하지 못했어요.";
     }
     function requestPage() {
@@ -66,8 +72,9 @@ ToolPage {
             selectedIndex=rows.length?0:-1;
             return false;
         }
+        const previous=selected;
         result=reply; acceptedSpec=expected;
-        selectedIndex=rows.length?0:-1;
+        selectedIndex=Logic.restoreIndex(rows,previous);
         message="실시간 항목 "+reply.total+"개 · 현재 작업 공간 "+reply.active;
         return true;
     }
@@ -96,10 +103,10 @@ ToolPage {
     onKindChanged: schedule(0)
     onActiveChanged: {
         if (active&&visible) { schedule(0); loadProfiles(); }
-        else { debounce.stop(); invalidate(); profileRows=[]; }
+        else { debounce.stop(); invalidate(); profileGeneration++; profileRows=[]; actionMessage=""; }
     }
     onVisibleChanged: {
-        if (!visible) { debounce.stop(); invalidate(); profileRows=[]; }
+        if (!visible) { debounce.stop(); invalidate(); profileGeneration++; profileRows=[]; actionMessage=""; }
         else if (active) { schedule(0); loadProfiles(); }
     }
     Component.onCompleted: if (active&&visible) { schedule(0); loadProfiles(); }
@@ -109,10 +116,12 @@ ToolPage {
         timeoutMs: 5000
         onFinished: reply => {
             if (!nav.active||!nav.visible) return;
+            if (nav.profileSentGeneration!==nav.profileGeneration) { nav.loadProfiles(); return; }
+            const previous=nav.selected;
             nav.pending=null;
             nav.profileRows=Profiles.validReply(reply)?reply.profiles:[];
             nav.profileMessage=Profiles.validReply(reply)?(reply.enabled?"저장 프로필 조회 완료":"프로필 저장 기능 꺼짐"):"저장 프로필을 읽지 못했어요.";
-            nav.selectedIndex=nav.rows.length?0:-1;
+            nav.selectedIndex=Logic.restoreIndex(nav.rows,previous);
         }
     }
     BridgeProcess {
@@ -131,7 +140,8 @@ ToolPage {
                 if (!reply||reply.ok!==true||reply.operation!==action.operation||reply.workspace!==action.workspace) {
                     nav.message=Profiles.errorLabel(reply?reply.error:"invalid-response"); return;
                 }
-                nav.message="작업 공간 "+action.workspace+" 전환 요청 완료 · 새로고침해 확인하세요.";
+                nav.actionMessage="작업 공간 "+action.workspace+" 전환 요청 완료";
+                nav.schedule(nav.page);
                 return;
             }
             nav.acceptReply(reply,nav.sentSpec);
@@ -174,6 +184,7 @@ ToolPage {
         TouchButton { theme: nav.theme; Layout.fillWidth: true; text: "창 상세 검색"; enabled: !nav.actionBusy; onClicked: nav.windowSearchRequested(nav.query) }
     }
     ToolLabel { theme: nav.theme; text: nav.message; Accessible.role: Accessible.AlertMessage }
+    ToolLabel { theme: nav.theme; text: nav.actionMessage; visible: text!==""; Accessible.role: Accessible.AlertMessage }
     ToolLabel { theme: nav.theme; visible: nav.kind==="all"||nav.kind==="profiles"; text: nav.profileMessage }
     ToolLabel {
         theme: nav.theme; heading: true; visible: !!nav.selected
@@ -181,7 +192,7 @@ ToolPage {
     }
     ToolLabel {
         theme: nav.theme; visible: !!nav.selected
-        text: nav.selected?Logic.safeLabel(nav.selected.detail)+(nav.selected.workspace?" · 공간 "+nav.selected.workspace+" · 창/앱 "+nav.selected.count+"개":""):""
+        text: nav.selected?Logic.safeLabel(nav.selected.detail)+(nav.selected.workspace?" · 공간 "+nav.selected.workspace+" · "+nav.selected.count+"개":"")+(nav.selected.hidden?" · 최소화 "+nav.selected.hidden+"개":""):""
     }
     TouchButton {
         theme: nav.theme; Layout.fillWidth: true
@@ -189,6 +200,13 @@ ToolPage {
         enabled: !!nav.selected&&!bridge.running&&(nav.selected.kind==="profile"||nav.selected.kind==="tool"||!!Logic.action(nav.result,nav.acceptedSpec,nav.selected))
         text: nav.selected?(nav.selected.kind==="profile"?"프로필 관리자에서 열기":nav.selected.kind==="tool"?"도구 열기":nav.selected.kind==="app"?"대표 창 전환":nav.selected.kind==="group"?"그룹 전환":"작업 공간 전환"):"열기"
         onClicked: nav.choose()
+    }
+    TouchButton {
+        theme: nav.theme; Layout.fillWidth: true
+        visible: !!nav.selected&&nav.selected.kind==="app"
+        enabled: !!nav.selected&&!bridge.running&&Logic.validSpec({query:nav.selected.key,kind:"all",page:0})
+        text: "이 앱 관련 창 검색"
+        onClicked: nav.windowSearchRequested(nav.selected.key)
     }
     ToolLabel {
         theme: nav.theme; visible: !!nav.pending

@@ -43,11 +43,11 @@ impl<'a> Bucket<'a> {
         self.hidden+=usize::from(hidden as u8);
         self.members.push((window,workspace,z,hidden));
     }
-    fn representative(&self,state:&State,visible_only:bool)->Option<(String,u8)> {
+    fn representative(&self,state:&State,visible_only:bool)->Option<(String,u8,String)> {
         let active=state.stack.active_workspace();
         self.members.iter().filter(|(_,_,_,hidden)|!visible_only||!*hidden)
-            .filter_map(|(w,ws,z,hidden)|Some(((!*hidden,*ws==active,*z),window_marker(state,w)?,*ws)))
-            .max_by_key(|(rank,_,_)|*rank).map(|(_,id,ws)|(id,ws))
+            .filter_map(|(w,ws,z,hidden)|Some(((!*hidden,*ws==active,*z),window_marker(state,w)?,*ws,*w)))
+            .max_by_key(|(rank,_,_,_)|*rank).map(|(_,id,ws,w)|(id,ws,label(&title_and_app_id(w).0,80)))
     }
 }
 
@@ -76,8 +76,8 @@ pub fn catalog(state:&State,query:&str,kind:&str,page:u32)->String {
         let mut fields=vec![Field::new(&app)];
         for (w,_,_,_) in &bucket.members { fields.push(Field::new(&title_and_app_id(w).0)); }
         let Some(rank)=score(&tokens,&fields) else { continue; };
-        let Some((target,workspace))=bucket.representative(state,false) else { continue; };
-        rows.push(Entry{kind:Kind::App,key:app.clone(),title:label(&app,80),detail:String::new(),
+        let Some((target,workspace,detail))=bucket.representative(state,false) else { continue; };
+        rows.push(Entry{kind:Kind::App,key:app.clone(),title:label(&app,80),detail,
             workspace,count:bucket.members.len(),hidden:bucket.hidden,target,score:rank});
     }
     for (id,bucket) in groups {
@@ -90,7 +90,7 @@ pub fn catalog(state:&State,query:&str,kind:&str,page:u32)->String {
         }
         let Some(rank)=score(&tokens,&fields) else { continue; };
         let workspace=bucket.members[0].1;
-        let target=bucket.representative(state,true).map_or_else(String::new,|(id,_)|id);
+        let target=bucket.representative(state,true).map_or_else(String::new,|(id,_,_)|id);
         rows.push(Entry{kind:Kind::Group,key:id,title:format!("스냅 그룹 {}",bucket.members.len()),
             detail:names.join(" / "),workspace,count:bucket.members.len(),hidden:bucket.hidden,target,score:rank});
     }
