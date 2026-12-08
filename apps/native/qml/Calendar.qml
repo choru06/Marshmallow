@@ -70,7 +70,10 @@ MallowWindow {
                 ? point.y + button.height - view.height : view.contentY))
     }
     function navigateDay(day, event) {
-        if ((event.modifiers & ~Qt.KeypadModifier) !== Qt.NoModifier) return
+        if ((event.modifiers & ~Qt.KeypadModifier) !== Qt.NoModifier) {
+            event.accepted = false
+            return
+        }
         const amount = event.key === Qt.Key_Left ? -1 : event.key === Qt.Key_Right ? 1
             : event.key === Qt.Key_Up ? -7 : event.key === Qt.Key_Down ? 7 : 0
         if (!amount) return
