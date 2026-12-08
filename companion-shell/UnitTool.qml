@@ -194,4 +194,73 @@ ToolPage {
             }
         }
     }
+    property bool transferOpen: false
+    readonly property bool transferTime: transferMode.currentValue !== "rate"
+    readonly property var transferResult: transferOpen ? MathTools.transferPlan(
+        transferSize.text, transferSizeUnit.currentValue, transferSpeed.text, transferSpeedUnit.currentValue,
+        transferEfficiency.text, transferTime ? "time" : "rate", transferDuration.text, transferDurationUnit.currentValue) : null
+    readonly property bool transferComposing: transferSize.inputMethodComposing || transferEfficiency.inputMethodComposing
+        || (transferTime ? transferSpeed.inputMethodComposing : transferDuration.inputMethodComposing)
+    TouchButton {
+        objectName: "transferPlanningToggle"
+        theme: tool.theme
+        Layout.fillWidth: true
+        text: tool.transferOpen ? qsTr("전송 계획 접기") : qsTr("파일 전송 시간·속도 계산")
+        accent: tool.transferOpen
+        Component.onCompleted: A11y.bindDisclosure(Accessible, () => tool.transferOpen)
+        onClicked: tool.transferOpen = !tool.transferOpen
+    }
+    ColumnLayout {
+        visible: tool.transferOpen
+        enabled: visible
+        Layout.fillWidth: true
+        spacing: 8
+        ToolLabel { theme: tool.theme; text: qsTr("파일 크기와 명목 속도로 시간을 예상하거나, 목표 시간에 필요한 속도를 계산합니다. 실제 전송을 측정하지 않습니다.") }
+        ToolChoice {
+            id: transferMode
+            objectName: "transferMode"
+            theme: tool.theme
+            label: qsTr("전송 계획 방식")
+            model: [{id:"time",label:qsTr("예상 시간")},{id:"rate",label:qsTr("필요 속도")}]
+        }
+        ToolLabel { theme: tool.theme; text: qsTr("전송할 데이터 용량") }
+        RowLayout {
+            Layout.fillWidth: true
+            ToolField { id: transferSize; objectName:"transferSize"; theme:tool.theme; label:qsTr("전송 용량"); text:"1"; inputMethodHints:Qt.ImhFormattedNumbersOnly; Layout.preferredWidth:1 }
+            ToolChoice {
+                id:transferSizeUnit; objectName:"transferSizeUnit"; theme:tool.theme; label:qsTr("용량 단위"); Layout.preferredWidth:1
+                model:MathTools.categories.find(c=>c.id==="data").units
+                currentIndex:2
+            }
+        }
+        ToolLabel { theme: tool.theme; visible:tool.transferTime; text:qsTr("명목 전송 속도") }
+        RowLayout {
+            visible:tool.transferTime
+            Layout.fillWidth:true
+            ToolField { id:transferSpeed; objectName:"transferSpeed"; theme:tool.theme; label:qsTr("전송 속도"); text:"100"; inputMethodHints:Qt.ImhFormattedNumbersOnly; Layout.preferredWidth:1 }
+            ToolChoice { id:transferSpeedUnit; objectName:"transferSpeedUnit"; theme:tool.theme; label:qsTr("속도 단위"); model:MathTools.categories.find(c=>c.id==="data-rate").units; Layout.preferredWidth:1 }
+        }
+        ToolLabel { theme:tool.theme; visible:!tool.transferTime; text:qsTr("목표 완료 시간") }
+        RowLayout {
+            visible:!tool.transferTime
+            Layout.fillWidth:true
+            ToolField { id:transferDuration; objectName:"transferDuration"; theme:tool.theme; label:qsTr("목표 시간"); text:"2"; inputMethodHints:Qt.ImhFormattedNumbersOnly; Layout.preferredWidth:1 }
+            ToolChoice { id:transferDurationUnit; objectName:"transferDurationUnit"; theme:tool.theme; label:qsTr("시간 단위"); model:MathTools.categories.find(c=>c.id==="duration").units; currentIndex:1; Layout.preferredWidth:1 }
+        }
+        ToolLabel { theme:tool.theme; text:qsTr("유효 전송률 (%) · 실제로 사용할 명목 속도의 비율") }
+        ToolField { id:transferEfficiency; objectName:"transferEfficiency"; theme:tool.theme; label:qsTr("유효 전송률 퍼센트"); text:"80"; inputMethodHints:Qt.ImhFormattedNumbersOnly }
+        ToolResult {
+            objectName:"transferResult"
+            theme:tool.theme
+            valid:tool.transferOpen && !tool.transferComposing && !!tool.transferResult && tool.transferResult.ok
+            value:valid ? tool.transferResult.text : ""
+            detail:valid ? tool.transferResult.detail : ""
+            error:tool.transferComposing ? qsTr("입력을 완료하세요.") : tool.transferResult ? tool.transferResult.error || "" : ""
+            copyValue:valid ? tool.transferResult.copyValue : ""
+            copyLabel:tool.transferTime ? qsTr("예상 시간의 초 단위 숫자 복사") : qsTr("필요 속도의 Mbps 숫자 복사")
+            onCopyRequested: text => { if (valid && tool.visible && tool.enabled) tool.copyRequested(text); }
+        }
+        ToolLabel { theme:tool.theme; text:qsTr("전송 장치·프로토콜·혼잡에 따라 실제 시간은 달라집니다. Mbps는 비트, MB/s는 바이트 기준입니다.") }
+    }
+
 }

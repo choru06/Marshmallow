@@ -459,3 +459,37 @@ function suggestContrast(front, back, opacityText) {
     }
     return best || failure("현재 불투명도에서는 일반 글자 AA 대비를 충족할 수 없습니다. 불투명도를 높여 보세요.");
 }
+
+ // Transfer planning uses the same SI/IEC scales as the converter. Efficiency
+ // is the usable fraction of nominal speed, not a measured connection.
+function transferPlan(sizeText, sizeUnit, speedText, speedUnit, efficiencyText, mode, durationText, durationUnit) {
+    const scale = (category, unit) => categories.find(c => c.id === category).units.find(u => u.id === unit)?.scale;
+    const size = number(sizeText), sizeScale = scale("data",sizeUnit), efficiency = number(efficiencyText);
+    if (!(size > 0) || !sizeScale) return failure("전송할 용량과 단위를 확인하세요.");
+    if (!(efficiency > 0 && efficiency <= 100)) return failure("유효 전송률은 0% 초과, 100% 이하입니다.");
+    const bytes = size * sizeScale, fraction = efficiency / 100;
+    if (mode === "time") {
+        const speed = number(speedText), speedScale = scale("data-rate",speedUnit);
+        if (!(speed > 0) || !speedScale) return failure("전송 속도와 단위를 확인하세요.");
+        const seconds = bytes / (speed * speedScale * fraction);
+        if (!(seconds > 0) || !Number.isFinite(seconds) || seconds > Number.MAX_SAFE_INTEGER)
+            return failure("예상 시간이 계산 범위를 벗어났습니다.");
+        let rest = Math.ceil(seconds);
+        const days = Math.floor(rest / 86400); rest %= 86400;
+        const hours = Math.floor(rest / 3600); rest %= 3600;
+        const minutes = Math.floor(rest / 60); rest %= 60;
+        const text = seconds < 1 ? "1초 미만" : [days ? days + "일" : "", hours ? hours + "시간" : "",
+            minutes ? minutes + "분" : "", rest ? rest + "초" : ""].filter(Boolean).join(" ");
+        return {ok:true,seconds:seconds,text:text,copyValue:copy(seconds),detail:"초 단위 약 " + format(seconds) + " · 예상값"};
+    }
+    if (mode === "rate") {
+        const duration = number(durationText), durationScale = scale("duration",durationUnit);
+        if (!(duration > 0) || !durationScale) return failure("목표 시간과 단위를 확인하세요.");
+        const megabits = bytes / (duration * durationScale) / fraction / 125000;
+        if (!(megabits > 0) || !Number.isFinite(megabits) || megabits > Number.MAX_SAFE_INTEGER)
+            return failure("필요 속도가 계산 범위를 벗어났습니다.");
+        return {ok:true,megabits:megabits,unit:"Mbps",text:format(megabits)+" Mbps",
+            copyValue:copy(megabits),detail:"명목 속도 약 " + format(megabits/8) + " MB/s"};
+    }
+    return failure("계산 방식을 선택하세요.");
+}
