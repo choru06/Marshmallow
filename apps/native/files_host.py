@@ -19,7 +19,7 @@ from .files_preview_cache import PreviewCache
 from .files_thumbnail_window import ThumbnailWindow, MAX_VISIBLE
 from .files_places import PlacesStore, places_path
 from .files_tabs import BrowserTabs, MAX_TABS, RefreshQueue, retains_selection, watch_needs_reset
-from .files_mutations import create_folder, rename_entry, validate_name
+from .files_mutations import MutationCheckRequired, create_folder, rename_entry, validate_name
 from .files_copy import copy_file, CopyCancelled
 from .files_move import move_file
 from .files_progress import CopyProgress
@@ -824,6 +824,8 @@ class FilesHost(AppHost):
     def _finish_mutation(self, future):
         try:
             future.result()
+        except MutationCheckRequired:
+            self._set_mutation_message('작업은 실행됐지만 저장 또는 파일 상태를 확인하지 못했습니다. 새로고침 후 결과를 확인하세요.')
         except FileExistsError:
             self._set_mutation_message('같은 이름의 항목이 이미 있습니다. 덮어쓰지 않았습니다.')
         except (OSError, ValueError, RuntimeError) as error:
