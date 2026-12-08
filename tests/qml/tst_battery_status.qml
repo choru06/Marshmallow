@@ -9,6 +9,16 @@ Item {
         id: batteryComponent
         Shell.BatteryStatus { nativeEnabled: false }
     }
+    QtObject {
+        id: palette
+        property color ink: "#222222"
+        property color berry: "#b23c55"
+        property bool highContrast: false
+    }
+    Component {
+        id: indicatorComponent
+        Shell.BatteryIndicator { theme: palette; width: implicitWidth; height: implicitHeight }
+    }
     TestCase {
         id: tests
         name: "BatteryStatus"
