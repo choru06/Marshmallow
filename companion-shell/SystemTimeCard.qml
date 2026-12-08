@@ -180,7 +180,7 @@ Group {
             theme: card.theme
             Layout.fillWidth: true
             text: qsTr("시간대 적용")
-            enabled: card.zoneSelectionReady && card.chosen !== card.snapshot.zone
+            enabled: !!card.snapshot && card.zoneSelectionReady && card.chosen !== card.snapshot.zone
                 && card.visibleZones.includes(card.chosen)
             intent: Intent.intent(card.generation,"zone",card.chosen,card.snapshot ? card.snapshot.zone : "",enabled && visible)
             onAccepted: card.start("zone", card.chosen)
