@@ -342,7 +342,7 @@ ColumnLayout {
         clipboard: !!stateModel.sessionExtras, timer: !!stateModel.shellTimer,
         audioOutput: settingHasOutput, audioInput: settingHasInput,
         audioDevices: settingHasOutput || settingAudio?.sourceReady === true || stateModel.device?.mic?.available === true,
-        keepAwake: !!stateModel.idleInhibit || !!stateModel.sessionExtras,
+        keepAwake: (stateModel.standaloneMode === true && !!stateModel.idleInhibit) || !!stateModel.sessionExtras,
         autoLock: stateModel.standaloneMode === true && !!stateModel.autoLockState,
         startupApps: stateModel.startupAppsAvailable === true,
         nightLight: stateModel.standaloneMode === true && !!stateModel.nightLight && stateModel.nightLight.hidden === false,
