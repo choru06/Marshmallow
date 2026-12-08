@@ -114,3 +114,25 @@ class TestFutureDelivery(unittest.TestCase):
                                  [str(root / 'document.txt')])
             finally:
                 dispose_native_host(host)
+
+    def test_planning_backup_inspection_delivered_without_timer(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        from PySide6.QtCore import QUrl
+        from apps.native.planning_backup_host import PlanningBackupHost
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            host = PlanningBackupHost('calendar', root / 'store.sqlite3')
+            try:
+                future = Future()
+                future.set_result({'count': 3})
+                with patch.object(host._pool, 'submit', return_value=future):
+                    self.assertTrue(host.inspectFile(QUrl.fromLocalFile(str(root / 'backup.jsonl'))))
+                self.assertTrue(host.busy)
+                QCoreApplication.sendPostedEvents(host._completion, QEvent.Type.MetaCall.value)
+                self.assertFalse(host.busy)
+                self.assertEqual(host.preview, {'name': 'backup.jsonl', 'count': 3})
+            finally:
+                host.close()
