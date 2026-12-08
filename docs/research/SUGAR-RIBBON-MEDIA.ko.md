@@ -18,3 +18,7 @@
 - 생산 JS 수식을 V8에서 579개 조합으로 실행했다. 정방향·역방향·RTL·경계·작은 폭·숨김·잘못된 관측 포함. 기존 코드에는 새 함수가 없어 사전 실패했다.
 - `node --test tests/test_media_timeline.js` 및 `python3 -B tests/shell_components.py --require-runtime --suite media`는 CI 대상이다.
 - 실제 Qt/Wayland 런타임은 현재 작업 환경에 없다. 신규 PNG/MP4, frameSwapped 간격, 입력 지연의 실측은 미완료. 기존 PNG는 참고만 한다. 전체 세션, 실제 GPU 및 input-to-photon은 별도 장비 검증이 필요하다.
+
+## 전후 기록 자동화
+
+`tests/render_sugar_ribbon.py`를 같은 환경에서 기준판/후보판에 각각 실행한다. 실제 공통 MediaSeekBar에 예시 재생기 상태를 연결하고 라이트/다크, 앞/뒤 탐색, 취소/확정을 재현한다. PNG 및 MP4와 별도 패스의 frameSwapped 간격 p50/p95/p99, QTest 입력→editing 읽기 지연을 기록한다. `.github/workflows/sugar-ribbon-evidence.yml`의 artifact로 업로드하며 실제 결과를 확인하기 전에는 성능/화면 검증을 통과로 간주하지 않는다.
