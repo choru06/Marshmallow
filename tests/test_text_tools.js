@@ -156,4 +156,25 @@ test("mixed multilingual clusters agree with Intl on deterministic combinations"
         assert.equal(tools.graphemes(value), [...seg.segment(value)].length, JSON.stringify(value));
     }
 });
+
+test("mixed simple runs preserve complex boundaries and skip repeated classification", () => {
+    const original = tools.isExtend;
+    let calls = 0;
+    tools.isExtend = cp => { calls++; return original(cp); };
+    try {
+        const unit = "한글 Blender 3D project 001\r\n";
+        const s = unit.repeat(1000) + "👩🏻‍💻";
+        const one = tools.count(unit);
+        calls = 0;
+        assert.deepEqual(stats(s), [one.characters * 1000 + 1,
+            one.nonSpace * 1000 + 1, one.words * 1000 + 1,
+            (one.lines - 1) * 1000 + 1, Buffer.byteLength(s)]);
+        assert.ok(calls <= 6, "simple runs must not enter the full classification path: " + calls);
+    } finally { tools.isExtend = original; }
+    for (const [s, expected] of [
+        ["\u0600한A", 2], ["ᄀ가Aᆨ", 3], ["a\r\n\u0301한A", 5],
+        ["😀\u200d한A", 3], ["한A\u0301", 2], ["🇰한A🇷", 4],
+        ["\u0600 \u0301aB", 3], ["क्\u200dष한A", 3]
+    ]) assert.equal(tools.count(s).characters, expected, JSON.stringify(s));
+});
 console.log(`${count} text tool tests passed`);
