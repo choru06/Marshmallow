@@ -47,7 +47,7 @@ pub fn magnetic_origin(
         let end = start + length;
         // Match the existing reachability policy; never attract to a
         // coordinate that keep_reachable would subsequently undo.
-        let margin = extent.min(i64::from(super::geometry::REACHABLE_MARGIN));
+        let margin = extent.min(length).min(i64::from(super::geometry::REACHABLE_MARGIN));
         let low = if vertical { start } else { start - extent + margin };
         let high = (end - margin).max(low);
         let mut best: Option<(i64, u8, i64)> = None;
@@ -133,6 +133,29 @@ mod tests {
         let b = rect(320,200,100,100);
         assert_eq!(align(210,205,&[a,b]), align(210,205,&[b,a]));
         assert_eq!(align(210,205,&[a,b]).x, 200);
+    }
+
+    #[test]
+    fn tiny_work_areas_use_the_same_reachable_margin_as_floating_moves() {
+        use super::super::geometry::keep_reachable;
+        // A large floating window can still align both horizontal edges of
+        // a tiny usable strip; its top edge remains inside vertically.
+        for width in [1, 12, 20, 47, 48, 49] {
+            for height in [1, 12, 47, 48, 49] {
+                let area = rect(-20, 40, width, height);
+                let size = (100, 100).into();
+                let left = (-20, 40).into();
+                let right = (-20 + width - 100, 40).into();
+                for (wanted, target) in [
+                    ((-21, 41).into(), left),
+                    ((-20 + width - 99, 41).into(), right),
+                ] {
+                    let aligned = magnetic_origin(wanted, size, area, &[], 12);
+                    assert_eq!(aligned, target);
+                    assert_eq!(keep_reachable(aligned, size, area), aligned);
+                }
+            }
+        }
     }
 
     #[test]
