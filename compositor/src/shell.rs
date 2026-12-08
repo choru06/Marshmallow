@@ -620,6 +620,26 @@ impl State {
         })
     }
 
+    /// Size hints are double-buffered xdg state. Reconcile a mapped window
+    /// only after its commit; compatible commits never send a configure.
+    /// Hidden windows update their restore memory without being mapped.
+    pub(crate) fn reconcile_committed_snap_limits(&mut self, window: &Window) {
+        let Some(side) = with_extra(window, |extra| extra.placement.side()) else {
+            return;
+        };
+        if snap_rect(self.usable_area(), side, window_size_limits(window)).is_some() {
+            return;
+        }
+        self.clear_snap_assist_for(window);
+        self.clear_drag_snap_for(window);
+        crate::grabs::clear_resize_tracking(window);
+        self.unsnap_window(window);
+        if self.stack.is_visible(window) {
+            self.sync_space();
+            self.refresh_workspace_pointer();
+        }
+    }
+
     pub fn is_snapped(&self, window: &Window) -> bool {
         with_extra(window, |extra| extra.placement.side().is_some())
     }

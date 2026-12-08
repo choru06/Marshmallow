@@ -484,7 +484,10 @@ pub fn snap_rect(
     side: SnapSide,
     limits: SizeLimits,
 ) -> Option<Rectangle<i32, Logical>> {
-    if usable.size.w < 1 || usable.size.h < 1 {
+    if usable.size.w < 1 || usable.size.h < 1
+        || usable.loc.x.checked_add(usable.size.w).is_none()
+        || usable.loc.y.checked_add(usable.size.h).is_none()
+    {
         return None;
     }
     if let SnapSide::Zone(zone) = side {
@@ -1038,6 +1041,18 @@ mod tests {
         assert_eq!(snap_rect(rect(0, 0, 1000, 600), SnapSide::Left, limits), None);
         let limits = SizeLimits { min: (100, 100).into(), max: (0, 500).into() };
         assert_eq!(snap_rect(rect(0, 0, 1000, 600), SnapSide::Right, limits), None);
+    }
+
+    #[test]
+    fn standard_snap_rejects_unrepresentable_far_edges() {
+        for side in [SnapSide::Left, SnapSide::Right, SnapSide::Top,
+            SnapSide::Bottom, SnapSide::TopLeft, SnapSide::TopRight,
+            SnapSide::BottomLeft, SnapSide::BottomRight] {
+            assert!(snap_rect(rect(i32::MAX - 5, 0, 100, 100), side, SizeLimits::default()).is_none());
+            assert!(snap_rect(rect(0, i32::MAX - 5, 100, 100), side, SizeLimits::default()).is_none());
+            let valid = rect(i32::MAX - 100, i32::MIN, 100, 100);
+            assert!(snap_rect(valid, side, SizeLimits::default()).is_some());
+        }
     }
 
     #[test]
