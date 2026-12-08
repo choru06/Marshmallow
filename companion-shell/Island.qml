@@ -753,14 +753,36 @@ FocusScope {
     component ProgressTrack: Rectangle {
         id: track
         property real progress: 0
+        property bool sugarFinish: false
+        readonly property bool solidTrack: island.theme.highContrast === true || island.theme.reduceTransparency === true
+        readonly property real gloss: Number.isFinite(island.theme.glossStrength)
+            ? Math.max(0, Math.min(100, island.theme.glossStrength)) / 100 : 0.6
+        readonly property var pose: TimerDial.trackGeometry(width, height, progress)
         implicitHeight: 4
-        radius: 2
-        color: Qt.rgba(island.text.r, island.text.g, island.text.b, 0.18)
+        radius: height / 2
+        color: solidTrack ? "transparent" : Qt.rgba(island.text.r, island.text.g, island.text.b, 0.18)
+        border.width: solidTrack ? 1 : 0
+        border.color: island.text
+        Accessible.ignored: true
         Rectangle {
-            width: parent.width * Math.max(0, Math.min(1, track.progress))
+            objectName: "islandProgressFill"
+            width: track.pose.width
             height: parent.height
-            radius: 2
+            radius: track.pose.radius
+            visible: width > 0
             color: island.text
+            Rectangle {
+                objectName: "islandProgressGlaze"
+                visible: track.sugarFinish && !track.solidTrack && track.gloss > 0
+                    && (island.theme.effectiveGraphicsQuality || island.theme.graphicsQuality) !== "simple"
+                    && track.pose.highlightVisible
+                x: 3; y: 1
+                width: track.pose.highlightWidth
+                height: 2
+                radius: 1
+                color: island.ground
+                opacity: track.gloss * 0.25
+            }
         }
     }
     component Bars: Row {
@@ -1119,6 +1141,8 @@ FocusScope {
                                 }
                                 ProgressTrack {
                                     objectName: "islandTimerProgress"
+                                    sugarFinish: true
+                                    implicitHeight: 8
                                     Layout.fillWidth: true
                                     visible: !!island.timer && (island.timer.finished === true || Number.isFinite(island.timer.progress))
                                     // Completion is an explicit state, not a stale sampled percentage.

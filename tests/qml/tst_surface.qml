@@ -42,6 +42,7 @@ Item {
         property int shadowStrength: 100
         property int glossStrength: 60
         property bool highContrast: false
+        property bool reduceTransparency: false
         property string graphicsQuality: "balanced"
         property var typeScale: ({caption: 13, control: 15, body: 16})
         function fontAxes(weight) { return {}; }
@@ -99,6 +100,7 @@ Item {
             theme.reducedMotion = false;
             theme.glossStrength = 60;
             theme.highContrast = false;
+            theme.reduceTransparency = false;
             theme.graphicsQuality = "balanced";
             theme.touchGesturesEnabled = true;
             theme.motionBase = "house";
@@ -503,6 +505,27 @@ Item {
             compare(bar.width, 44, "motion strength 0 keeps the grip still");
             release(touch);
             theme.motionStrength = 1;
+        }
+        function test_grip_detent_follows_release_candidate_without_extra_motion() {
+            const handle = createTemporaryObject(standaloneHandle, root,
+                {theme: theme, y: 200, direction: 1});
+            const spy = createTemporaryObject(handleSpy, root, {target: handle});
+            const mark = findChild(handle, "sheetGripDetent");
+            const bar = findChild(handle, "sheetGrip");
+            verify(mark && bar);
+            waitForRendering(handle);
+            verify(!mark.visible);
+            theme.reduceTransparency = true;
+            compare(bar.opacity, 1);
+            theme.reducedMotion = true;
+            handle.gesture.holdDuration = 0;
+            const touch = begin(handle, 0, 120);
+            tryVerify(() => handle.gesture.releaseCandidate !== 0 && mark.visible);
+            compare(spy.count, 0);
+            verify(mark.width <= handle.width);
+            release(touch);
+            compare(spy.count, 1);
+            verify(!mark.visible);
         }
         function test_grip_area_direction_and_interruption() {
             const handle = createTemporaryObject(standaloneHandle, root, {theme: theme, direction: 1, y: 200});
