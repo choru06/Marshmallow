@@ -2588,8 +2588,10 @@ def main(args):
             wifi_nearby.join_open(output, selected["bssid"], selected["name"])
         except wifi_nearby.WifiError as error:
             value = None
-            if error.code == "wifi-open-autoconnect":
-                # The join may have changed the network: report it with the warning.
+            if error.code in ("wifi-open-autoconnect", "wifi-open-profile-unconfirmed",
+                              "wifi-open-failed", "wifi-open-unconfirmed", "wifi-open-saved"):
+                # A manual profile or active connection may now exist; refresh
+                # even on failure so the user can choose it without replaying a write.
                 current, profiles = wifi_snapshot()
                 value = {"wifiList": profiles, **({"wifi": current} if current is not None else {})}
             raise BridgeError(error.code, error.message, value=value) from error

@@ -193,13 +193,50 @@ class RecordingTests(unittest.TestCase):
                 progress = Mock()
                 with patch.object(record.subprocess, 'Popen', return_value=proc), \
                         patch.object(record, 'verify_video') as verify, \
-                        patch.object(record.time, 'monotonic', side_effect=clock), \
+                        patch.object(record.time, 'clock_gettime', side_effect=clock), \
                         patch.object(record.os, 'fstat', return_value=Mock(st_size=size)):
                     record.encode_video('gst', 'probe', 42, 5, 7, lambda: stopped,
                                         lambda: True, progress=progress)
                 self.assertEqual([c.args[0] for c in progress.call_args_list], ['recording', 'stopping'])
                 self.assertEqual(progress.call_args.kwargs, {'reason': expected})
                 verify.assert_called_once_with('probe', 7)
+
+    def test_suspend_counts_toward_recording_deadline(self):
+        proc = Mock()
+        proc.poll.return_value = None
+        proc.wait.return_value = 0
+        progress = Mock()
+        with patch.object(record.subprocess, 'Popen', return_value=proc), \
+                patch.object(record, 'verify_video') as verify, \
+                patch.object(record.os, 'fstat', return_value=Mock(st_size=100)), \
+                patch.object(record.time, 'monotonic', return_value=100), \
+                patch.object(record.time, 'clock_gettime', side_effect=[100, 1900]), \
+                patch.object(record.time, 'sleep', side_effect=AssertionError('expired recording must stop')):
+            record.encode_video('gst', 'probe', 42, 5, 7, lambda: False, lambda: True, progress=progress)
+        self.assertEqual(progress.call_args.kwargs, {'reason': 'time-limit'})
+        proc.send_signal.assert_called_once_with(record.signal.SIGINT)
+        verify.assert_called_once_with('probe', 7)
+
+    def test_unavailable_clock_never_starts_encoder(self):
+        with patch.object(record.subprocess, 'Popen') as popen, \
+                patch.object(record.time, 'clock_gettime', side_effect=OSError('clock unavailable')):
+            with self.assertRaises(OSError):
+                record.encode_video('gst', 'probe', 42, 5, 7, lambda: False, lambda: True)
+            popen.assert_not_called()
+
+    def test_clock_failure_after_launch_reaps_encoder(self):
+        proc = Mock()
+        proc.poll.return_value = None
+        proc.wait.return_value = 0
+        with patch.object(record.subprocess, 'Popen', return_value=proc), \
+                patch.object(record, 'verify_video') as verify, \
+                patch.object(record.os, 'fstat', return_value=Mock(st_size=100)), \
+                patch.object(record.time, 'clock_gettime', side_effect=[100, OSError('clock unavailable')]):
+            with self.assertRaises(OSError):
+                record.encode_video('gst', 'probe', 42, 5, 7, lambda: False, lambda: True)
+        proc.terminate.assert_called_once()
+        proc.wait.assert_called_once_with(timeout=2)
+        verify.assert_not_called()
 
     def test_recording_never_publishes_when_owner_disappears(self):
         with tempfile.TemporaryDirectory() as root:

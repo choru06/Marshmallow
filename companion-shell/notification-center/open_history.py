@@ -39,12 +39,32 @@ def notification_widget_ids():
     return ids
 
 
-def shortcut(bus):
+class ActivationUncertain(RuntimeError):
+    """An activation may already have happened; do not try another toggle."""
+
+
+class ServiceChanged(RuntimeError):
+    pass
+
+
+def require_owner(bus, expected):
     import dbus
     try:
-        if not bus.name_has_owner(ACCEL):
-            return False
-        instance = bus.get_object(ACCEL, "/component/plasmashell", introspect=False)
+        if (bus.get_name_owner(PLASMA) == expected
+                and bus.get_name_owner("org.freedesktop.Notifications") == expected):
+            return
+    except dbus.DBusException:
+        pass
+    raise ServiceChanged("notification service changed")
+
+
+def shortcut(bus, plasma_owner=None):
+    import dbus
+    try:
+        if plasma_owner is None:
+            plasma_owner = bus.get_name_owner(PLASMA)
+        accel_owner = bus.get_name_owner(ACCEL)
+        instance = bus.get_object(accel_owner, "/component/plasmashell", introspect=False)
         names = instance.get_dbus_method("shortcutNames", COMPONENT)(timeout=1.5)
         if not isinstance(names, (list, tuple)):
             return False
@@ -52,14 +72,17 @@ def shortcut(bus):
         for name in ["show notification history", "Show Notification History",
                      *("activate widget " + str(i) for i in notification_widget_ids())]:
             if name in names:
+                require_owner(bus, plasma_owner)
+                if bus.get_name_owner(ACCEL) != accel_owner:
+                    return False
+                invoke = instance.get_dbus_method("invokeShortcut", COMPONENT)
                 try:
-                    instance.get_dbus_method("invokeShortcut", COMPONENT)(name, signature="s", timeout=1.5)
-                    return True
-                except dbus.DBusException:
-                    # A widget or a shortcut can disappear after the names were
-                    # read. Try the remaining registered notification actions.
-                    continue
+                    invoke(name, signature="s", timeout=1.5)
+                except dbus.DBusException as error:
+                    raise ActivationUncertain("notification activation uncertain") from error
+                return True
     except dbus.DBusException:
+        # Discovery failed before dispatch; accessibility fallback is safe.
         pass
     return False
 
@@ -116,7 +139,7 @@ def names_from_metadata(source):
             if (key == "Name" or key.startswith("Name[")) and isinstance(value, str) and value}
 
 
-def press_notification_button(Atspi, application, labels):
+def press_notification_button(Atspi, application, labels, before_press=lambda: None):
     from gi.repository import GLib
     # Qt exposes the visible tray and its hidden-items grid as separate windows.
     # Read names only on native tray button controls. Notification rows and
@@ -145,8 +168,16 @@ def press_notification_button(Atspi, application, labels):
                             action = item.get_action_iface()
                             if action:
                                 for i in range(action.get_n_actions()):
-                                    if action.get_action_name(i).casefold() == "press" and action.do_action(i):
-                                        return True
+                                    if action.get_action_name(i).casefold() != "press":
+                                        continue
+                                    before_press()
+                                    try:
+                                        pressed = action.do_action(i)
+                                    except GLib.Error as error:
+                                        raise ActivationUncertain("notification activation uncertain") from error
+                                    if not pressed:
+                                        raise ActivationUncertain("notification activation uncertain")
+                                    return True
                     stack.extend((item.get_child_at_index(i), depth + 1)
                                  for i in reversed(range(item.get_child_count())))
                 except GLib.Error:
@@ -179,9 +210,17 @@ def open_existing(prepare=False):
             return 2
     except dbus.DBusException:
         return 2
-    if shortcut(bus):
-        return 0
+    try:
+        if shortcut(bus, owner):
+            return 0
+        return open_accessible(bus, owner)
+    except ActivationUncertain:
+        return 1
+    except ServiceChanged:
+        return 2
 
+
+def open_accessible(bus, owner):
     import gi
     gi.require_version("Atspi", "2.0")
     from gi.repository import Atspi
@@ -196,7 +235,8 @@ def open_existing(prepare=False):
         for i in range(desktop.get_child_count()):
             app = desktop.get_child_at_index(i)
             try:
-                if app and app.get_process_id() == pid and press_notification_button(Atspi, app, labels):
+                if app and app.get_process_id() == pid and press_notification_button(
+                        Atspi, app, labels, lambda: require_owner(bus, owner)):
                     return 0
             except GLib.Error:
                 continue

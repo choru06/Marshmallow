@@ -24,6 +24,12 @@ REQUEST_TIMEOUT = 0.25
 MAX_REQUEST = 32
 
 
+def request_clock():
+    # Requests must not remain valid across suspend. The graceful compositor
+    # shutdown timer deliberately retains its existing monotonic semantics.
+    return time.clock_gettime(time.CLOCK_BOOTTIME)
+
+
 def runtime_directory(value):
     path = Path(value)
     if not path.is_absolute():
@@ -119,7 +125,7 @@ def supervise(command, runtime, *, stop_timeout=8):
                         break
                     # Normally only incomplete clients need a timer. If
                     # SIGCHLD is blocked, bound the wait to observe child exit.
-                    timeout = max(0, min(deadline for deadline, _ in clients.values()) - time.monotonic()) if clients else None
+                    timeout = max(0, min(deadline for deadline, _ in clients.values()) - request_clock()) if clients else None
                     if poll_timeout is not None:
                         timeout = poll_timeout if timeout is None else min(timeout, poll_timeout)
                     ready = {key.fileobj for key, _ in selector.select(timeout)}
@@ -134,7 +140,7 @@ def supervise(command, runtime, *, stop_timeout=8):
                     # Handle already accepted peers before admitting another.
                     # Each receives one bounded read per selector iteration.
                     for connection, (deadline, data) in list(clients.items()):
-                        if time.monotonic() >= deadline:
+                        if request_clock() >= deadline:
                             close_client(connection)
                             continue
                         if connection not in ready:
@@ -146,6 +152,9 @@ def supervise(command, runtime, *, stop_timeout=8):
                         done = True
                         try:
                             done, request = read_request(connection, data)
+                            if request_clock() >= deadline:
+                                done = True
+                                continue
                             if not done:
                                 continue
                             if request == b"status\n":
@@ -178,7 +187,7 @@ def supervise(command, runtime, *, stop_timeout=8):
                         _, uid, _ = struct.unpack("3i", connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")))
                         if uid == os.getuid() and len(clients) < MAX_CLIENTS:
                             selector.register(connection, selectors.EVENT_READ)
-                            clients[connection] = (time.monotonic() + REQUEST_TIMEOUT, bytearray())
+                            clients[connection] = (request_clock() + REQUEST_TIMEOUT, bytearray())
                             admitted = True
                     except (OSError, ValueError):
                         pass

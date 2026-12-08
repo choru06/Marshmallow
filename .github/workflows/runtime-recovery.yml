@@ -54,6 +54,7 @@ jobs:
           python3 -B tests/test_window_state_feed.py
           node tests/test_window_state_script.js
           python3 -B tests/test_desktop_integration.py
+          python3 -B tests/test_notification_activation.py
           python3 -B tests/test_app_icons.py
           python3 -B tests/test_compositor_benchmark.py
           python3 -B tests/test_compositor_evaluation.py
@@ -63,6 +64,7 @@ jobs:
           python3 -B tests/test_session_diagnostics.py
           python3 -B tests/test_session_supervisor.py
           python3 -B tests/test_session_control_concurrency.py
+          python3 -B tests/test_session_request_deadline.py
           python3 -B tests/test_outputctl.py
           python3 -B tests/test_outputctl_safety.py
           python3 -B tests/test_standalone_start.py
