@@ -108,6 +108,15 @@ fn display_rows(outputs: &Value) -> io::Result<Value> {
     Ok(json!(rows))
 }
 
+const WINDOW_CAPABILITIES: &[&str] = &["window-focus","window-close"];
+
+fn window_identity(win: &Value) -> io::Result<(u64, String, bool)> {
+    let id = win["id"].as_u64().ok_or_else(invalid)?;
+    let app = win["app_id"].as_str().unwrap_or("");
+    let active = win["is_focused"].as_bool().ok_or_else(invalid)?;
+    Ok((id, app.strip_suffix(".desktop").unwrap_or(app).to_lowercase(), active))
+}
+
 fn normalize(windows: &Value, workspaces: &Value, outputs: &Value) -> io::Result<Value> {
     let display = display_rows(outputs).ok();
     let mut workspace_outputs = BTreeMap::new();
@@ -125,12 +134,9 @@ fn normalize(windows: &Value, workspaces: &Value, outputs: &Value) -> io::Result
     let outputs: BTreeSet<_> = outputs.as_object().ok_or_else(invalid)?.keys().collect();
     let mut rows = BTreeMap::new();
     for win in windows.as_array().ok_or_else(invalid)? {
-        let id = win["id"].as_u64().ok_or_else(invalid)?;
-        let app = win["app_id"].as_str().unwrap_or("");
-        let app = app.strip_suffix(".desktop").unwrap_or(app).to_lowercase();
+        let (id, app, active) = window_identity(win)?;
         let workspace = win["workspace_id"].as_u64();
         let output = workspace.and_then(|id| workspace_outputs.get(&id).copied().flatten());
-        let active = win["is_focused"].as_bool().ok_or_else(invalid)?;
         let title = win["title"].as_str().unwrap_or("").chars().filter(|c| !c.is_control()).take(512).collect::<String>();
         let mut row = json!({"id":format!("niri:{id}"),"appId":app,"output":output,"workspace":workspace,"active":active,"title":title});
         if let Some(id) = workspace { row["workspaceRef"] = json!(format!("niri:{id}")); }
@@ -182,6 +188,13 @@ impl WindowBackend for NiriBackend {
         if self.request(&focus_request(id)?)? == json!("Handled") { Ok(()) } else { Err(invalid()) }
     }
     fn name(&self) -> &'static str { "niri" }
+    fn window_authority(&self) -> io::Result<Value> {
+        let w = self.request(&json!("Windows"))?;
+        crate::identity_authority(w["Windows"].as_array().ok_or_else(invalid)?.iter().map(|win| {
+            let (id, app, _) = window_identity(win)?;
+            Ok(Some((format!("niri:{id}"), app)))
+        }), WINDOW_CAPABILITIES)
+    }
     fn snapshot(&self) -> io::Result<Value> {
         let w = self.request(&json!("Windows"))?;
         let s = self.request(&json!("Workspaces"))?;
