@@ -37,6 +37,8 @@ class ProcessHost(AppHost):
         self._resource_history = []
         self._identities = {}
         self._generation = 0
+        self._view_generation = -1
+        self._view_cache = []
         self._selection = {}
         self._selection_identity = None
         self._stop = None
@@ -73,15 +75,21 @@ class ProcessHost(AppHost):
     def setTreeMode(self, enabled):
         if enabled != self._tree_mode and not self._closed and self._stop is None:
             self._tree_mode = enabled
-            self._clear_selection()
             self._generation += 1
+            self._clear_selection()
             self.snapshotChanged.emit()
 
     def _view_rows(self):
-        if self._tree_mode:
-            return tree_rows(self._rows, self._identities, self._query, self._order,
-                             collapsed={key[0] for key in self._collapsed})
-        return select_processes(self._rows, self._query, self._order)
+        # Cache only the derived rows. Public action flags and tokens are
+        # projected from the current identities and credentials on demand.
+        if self._view_generation != self._generation:
+            if self._tree_mode:
+                self._view_cache = tree_rows(self._rows, self._identities, self._query, self._order,
+                                             collapsed={key[0] for key in self._collapsed})
+            else:
+                self._view_cache = select_processes(self._rows, self._query, self._order)
+            self._view_generation = self._generation
+        return self._view_cache
 
     @Slot(int, str)
     def toggleBranch(self, pid, token):
@@ -97,8 +105,8 @@ class ProcessHost(AppHost):
             self._collapsed.remove(key)
         else:
             self._collapsed.add(key)
-        self._clear_selection()
         self._generation += 1
+        self._clear_selection()
         self.snapshotChanged.emit()
 
     @Slot()
@@ -106,8 +114,8 @@ class ProcessHost(AppHost):
         if self._closed or self._stop is not None or not self._collapsed:
             return
         self._collapsed.clear()
-        self._clear_selection()
         self._generation += 1
+        self._clear_selection()
         self.snapshotChanged.emit()
 
     @Property("QVariantList", notify=snapshotChanged)
@@ -212,8 +220,8 @@ class ProcessHost(AppHost):
         result = request.confirm()
         self._identities.pop(self._stop_pid, None)
         self._stop_pid = None
-        self._clear_selection()
         self._generation += 1
+        self._clear_selection()
         self._target = ""
         self._stop_message = {
             "sent": "종료 신호를 전달했습니다. 실제 종료 여부는 새로 고침하여 확인하세요.",
@@ -256,8 +264,8 @@ class ProcessHost(AppHost):
         if value == self._query:
             return
         self._query = value
-        self._clear_selection()
         self._generation += 1
+        self._clear_selection()
         self.queryChanged.emit()
         self.snapshotChanged.emit()
 
@@ -335,7 +343,6 @@ class ProcessHost(AppHost):
             self._resources = result.get("resources", {})
             self._resource_history = append_history(self._resource_history, self._resources,
                                                     result.get("resourceStamp", resource_clock()))
-            self.resourcesChanged.emit()
             self._identities = result.get("identities", {})
             self._collapsed = current_collapses(self._collapsed, self._identities)
             self._failed = False
@@ -346,17 +353,23 @@ class ProcessHost(AppHost):
             self._rows = []
             self._resources = {}
             self._resource_history = append_history(self._resource_history, {}, resource_clock())
-            self.resourcesChanged.emit()
             self._identities = {}
             self._collapsed.clear()
             self._failed = True
             self._status = "프로세스를 조회하지 못했습니다. 다시 시도하세요."
         finally:
-            self._future = None
             self._generation += 1
-            self._renew_selection()
-            self.busyChanged.emit()
-            self.snapshotChanged.emit()
+            # Synchronous observers must see one generation, with the refresh
+            # fence still held until selection and resource publication finish.
+            try:
+                self._renew_selection()
+                if not self._closed:
+                    self.resourcesChanged.emit()
+            finally:
+                if not self._closed:
+                    self._future = None
+                    self.busyChanged.emit()
+                    self.snapshotChanged.emit()
 
     @Slot()
     def closeMonitor(self):

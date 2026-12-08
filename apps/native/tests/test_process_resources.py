@@ -297,8 +297,13 @@ class SamplerTests(unittest.TestCase):
         self.advance(2)
         self.snapshots.append(observation(3_350_000_000, 235))
         self.counters.append(counters(235, 435))
-        self.sampler(nvidia=True, intel=True)
-        self.assertEqual(resources._resource_values.call_args.kwargs, {'nvidia': True, 'intel': True})
+        gpu = {'devices': []}
+        with patch.object(resources, 'read_gpus', return_value=gpu) as reader:
+            self.sampler(nvidia=True, intel=True)
+        reader.assert_called_once_with(nvidia=True, intel=True)
+        options = resources._resource_values.call_args.kwargs
+        self.assertTrue(options['nvidia'] and options['intel'])
+        self.assertIs(options['gpu_future'].result(), gpu)
 
 
 class ColdGpuSamplerTests(unittest.TestCase):
@@ -405,16 +410,61 @@ class ColdGpuSamplerTests(unittest.TestCase):
         self.assertTrue(self.gpu_finished.is_set())
         self.assertIsNone(self.sampler._previous)
 
-    def test_warm_and_default_paths_keep_gpu_on_sampler_thread(self):
-        import threading
+    def prime_warm_baseline(self):
         self.sleep.side_effect = lambda seconds: setattr(self, 'clock', self.clock + seconds)
-        self.reader.side_effect = lambda *a, **kw: (self.gpu_threads.append(threading.get_ident()) or self.gpu)
+        self.reader.side_effect = lambda *a, **kw: self.gpu
         self.sampler()
         self.clock += 1
-        self.sampler(nvidia=True)
-        self.assertEqual(self.gpu_threads, [self.owner, self.owner])
-        self.assertEqual(self.scans.call_count, 3)
-        self.sleep.assert_called_once_with(.35)
+        self.cpu_finished.clear()
+        self.scans.reset_mock()
+        self.sleep.reset_mock()
+        self.reader.reset_mock(side_effect=True)
+        self.reader.side_effect = self.read_gpu
+
+    def test_warm_explicit_gpu_overlaps_one_scan_and_keeps_baseline(self):
+        self.prime_warm_baseline()
+
+        def scan(**kwargs):
+            self.assertEqual(threading.get_ident(), self.owner)
+            self.assertTrue(self.gpu_started.wait(1), 'warm GPU read did not overlap process scan')
+            self.cpu_finished.set()
+            return observation(round(self.clock * 1e9), round(self.clock * 100))
+
+        self.scans.side_effect = scan
+        result = self.sampler(nvidia=True)
+        self.scans.assert_called_once_with(include_cpu=True)
+        self.sleep.assert_not_called()
+        self.reader.assert_called_once_with(nvidia=True, intel=False)
+        self.assertTrue(self.gpu_finished.is_set())
+        self.assertEqual(len(self.gpu_threads), 1)
+        self.assertNotEqual(self.gpu_threads[0], self.owner)
+        self.assertEqual(result['resources']['gpu'], self.gpu)
+        self.assertEqual(result['rows'][0]['cpuPercent'], 100.)
+        self.assertEqual(self.sampler._previous[2], self.clock)
+
+    def test_warm_scan_failure_joins_gpu_and_discards_baseline(self):
+        self.prime_warm_baseline()
+
+        def fail(**kwargs):
+            self.cpu_finished.set()
+            raise OSError('warm CPU fixture failure')
+
+        self.scans.side_effect = fail
+        with self.assertRaisesRegex(OSError, 'warm CPU fixture failure'):
+            self.sampler(intel=True)
+        self.assertTrue(self.gpu_finished.is_set())
+        self.assertIsNone(self.sampler._previous)
+        self.sleep.assert_not_called()
+
+    def test_default_warm_refresh_keeps_gpu_on_sampler_thread(self):
+        self.prime_warm_baseline()
+        self.reader.side_effect = lambda *a, **kw: (self.gpu_threads.append(threading.get_ident()) or self.gpu)
+        with patch.object(resources, 'ThreadPoolExecutor') as pool:
+            self.sampler()
+        pool.assert_not_called()
+        self.assertEqual(self.gpu_threads, [self.owner])
+        self.scans.assert_called_once_with(include_cpu=True)
+        self.sleep.assert_not_called()
 
 
 class ResourceDetailTests(unittest.TestCase):
