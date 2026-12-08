@@ -2,6 +2,7 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
+import Quickshell
 import "InputCheckLogic.js" as Logic
 
 ColumnLayout {
@@ -18,12 +19,36 @@ ColumnLayout {
     ]
     readonly property var keyRows: Logic.keyTargets(keyGroup).map(id => ({id:id,label:card.keyLabel(id)}))
     property var observation: Logic.fresh()
+    property bool summaryCopied: false
+    onObservationChanged: summaryCopied = false
+    readonly property bool summaryReady: testing && (observation.seen.length > 0 || observation.pointer.length > 0)
     readonly property bool testing: requested && visible && enabled && armed
     spacing: 8
     Layout.fillWidth: true
     onRequestedChanged: if (!requested) stop()
     onVisibleChanged: if (!visible) stop()
     onEnabledChanged: if (!enabled) stop()
+
+    function buildSummary() {
+        if (!summaryReady) return "";
+        const counts = Logic.summaryCounts(observation);
+        const lines = [qsTr("Marshmallow 입력 점검 요약 (개수만)"),
+            qsTr("전체 키 %1/%2").arg(counts.keyboard.seen).arg(counts.keyboard.total)];
+        for (const option of groupOptions) {
+            const group = counts[option.id];
+            lines.push(qsTr("%1 %2/%3").arg(option.label).arg(group.seen).arg(group.total));
+        }
+        lines.push(qsTr("포인터 %1/%2").arg(counts.pointer.seen).arg(counts.pointer.total));
+        lines.push(qsTr("미확인은 고장을 뜻하지 않습니다."));
+        return lines.join("\n");
+    }
+    function copySummary() {
+        const report = buildSummary();
+        if (report === "") return false;
+        Quickshell.clipboardText = report;
+        summaryCopied = true;
+        return true;
+    }
 
     function stop() {
         armed = false;
@@ -289,6 +314,23 @@ ColumnLayout {
         theme: card.theme
         visible: card.testing
         text: qsTr("미확인은 고장을 뜻하지 않습니다. 영문 키는 영문 입력 상태에서, 숫자패드는 Num Lock을 켠 상태에서 검사하세요. 수정 키를 조합한 단축키와 운영체제가 가로채는 입력은 검사하지 않습니다. Tab으로 영역을 벗어나거나 Esc로 제어 센터를 닫을 수 있습니다.")
+    }
+    TouchButton {
+        objectName: "inputCheckCopySummary"
+        theme: card.theme
+        Layout.fillWidth: true
+        visible: card.testing
+        plain: true
+        text: qsTr("점검 결과 복사")
+        label: qsTr("입력 종류별 확인 개수만 복사")
+        enabled: card.summaryReady
+        onClicked: card.copySummary()
+    }
+    ToolLabel {
+        theme: card.theme
+        visible: card.testing && card.summaryCopied
+        text: qsTr("확인 개수만 복사했습니다.")
+        Accessible.role: Accessible.AlertMessage
     }
     TouchButton {
         objectName: "inputCheckReset"
