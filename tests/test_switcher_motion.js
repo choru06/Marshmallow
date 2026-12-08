@@ -143,7 +143,12 @@ test("no hardcoded switcher timing remains", () => {
 function switcherFixture(windows, recent = []) {
     const scope = {
         Layout, Standalone,
-        rows: [], recent: recent.slice(), currentIndex: -1, shown: false, presentationRevision: 0,
+        rows: [], recentIdentities: recent.flatMap(id => {
+            const row = windows.find(window => window.id === id);
+            return row ? [{id, appId: row.appId}] : [];
+        }),
+        get recent() { return this.recentIdentities.map(row => row.id); },
+        currentIndex: -1, shown: false, presentationRevision: 0,
         holdToCommit: false, ready: true, canActivate: true,
         monitor: {ready: true, windows: windows.slice()},
         emptyClose: {restart() {}, stop() {}},
@@ -275,4 +280,22 @@ test("same-title windows expose their captured location and minimized state with
     assert.deepEqual(f.scope.calls,["b"]);
     f.open(false,true);
     assert.equal(f.scope.currentRow.context,"작업 공간 2 · DP-1");
+});
+
+
+test("MRU fixture drops a replaced window identity and rejects ambiguous activation", () => {
+    const f = switcherFixture([firstWindow, secondWindow, thirdWindow], ["b", "c"]);
+    f.open(false, true);
+    const target = f.scope.currentRow;
+    assert.equal(target.id, "b");
+    f.scope.monitor.windows = [firstWindow, {...secondWindow, appId: "replacement"}, thirdWindow];
+    f.noteActive();
+    assert.deepEqual(f.scope.recent, ["a", "c"]);
+    assert.equal(f.selectRow(target), false);
+    assert.equal(f.commit(), "cancelled");
+    f.open(false, true);
+    assert.deepEqual(f.scope.rows.map(row => row.id), ["a", "c", "b"]);
+    f.scope.monitor.windows.push({...thirdWindow});
+    assert.equal(f.commit(), "cancelled");
+    assert.deepEqual(f.scope.calls, []);
 });
