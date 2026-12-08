@@ -439,6 +439,9 @@ def make_host(app_name, *args, ai_demo=False, notes_path=None, process_reader=No
     if app_name == "reader":
         from .reader_host import ReaderHost
         return ReaderHost(*args, reader_path=reader_path, reader_fetcher=reader_fetcher, **kwargs)
+    if app_name == "archive":
+        from .archive_host import ArchiveHost
+        return ArchiveHost(*args, **kwargs)
     if app_name == "gallery":
         return AppHost(*args, **kwargs)
     raise ValueError("Unknown application")
@@ -449,7 +452,7 @@ def create_engine(app_name, host):
     directory = Path(__file__).resolve().parent / "qml"
     filename = {"calculator": "Calculator.qml", "gallery": "Gallery.qml", "notes": "Notes.qml", "processes": "Processes.qml", "files": "Files.qml", "compat": "CompatCenter.qml",
                 "calendar": "Calendar.qml", "tasks": "Tasks.qml", "video": "VideoPlayer.qml",
-                "music": "Music.qml", "reader": "Reader.qml"}[app_name]
+                "music": "Music.qml", "reader": "Reader.qml", "archive": "ArchiveManager.qml"}[app_name]
     engine = QQmlApplicationEngine()
     engine.addImportPath(str(directory))
     engine.setInitialProperties({"host": host})
@@ -468,6 +471,8 @@ def dispose_native_host(host, engine=None):
         host.wait_for_monitor()
     if hasattr(host, "wait_for_scan"):
         host.wait_for_scan()
+    if hasattr(host, "close_archive"):
+        host.close_archive()
     if hasattr(host, "close_store"):
         host.close_store()
     if hasattr(host, "close_music"):

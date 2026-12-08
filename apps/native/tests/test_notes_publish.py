@@ -242,3 +242,28 @@ class NotesPublishTests(unittest.TestCase):
                         self.assertFalse(path.exists())
                     self.assertFalse(list(self.root.glob('.mallow-notes-*')))
                     self.assertEqual(len(os.listdir('/proc/self/fd')), before)
+
+    def test_late_collision_and_preflight_refuse_without_overwrite(self):
+        with self.assertRaises(FileExistsError):
+            with publish_new_file(self.path) as stream:
+                stream.write(b'new')
+                self.path.write_bytes(b'keep')
+        self.assertEqual(self.path.read_bytes(), b'keep')
+        with self.assertRaises(FileExistsError):
+            with publish_new_file(self.path):
+                self.fail('existing names must be detected before writing')
+        self.assertEqual(list(self.root.iterdir()), [self.path])
+
+
+    def test_publish_links_the_pinned_file_descriptor(self):
+        real_link = os.link
+
+        def check_source(source, destination, **kwargs):
+            self.assertTrue(source.startswith("/proc/self/fd/"))
+            self.assertTrue(kwargs["follow_symlinks"])
+            self.assertEqual(os.fstat(int(source.rsplit("/", 1)[-1])).st_mode & 0o777, 0o600)
+            return real_link(source, destination, **kwargs)
+
+        with patch("os.link", side_effect=check_source):
+            self.publish()
+        self.assertEqual(self.path.read_bytes(), b"complete backup")
