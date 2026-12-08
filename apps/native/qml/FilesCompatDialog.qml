@@ -79,6 +79,29 @@ MallowConfirmDialog {
                 textFormat: Text.PlainText
                 wrapMode: Text.Wrap
             }
+            MallowButton {
+                objectName: "filesApkReadiness"
+                theme: dialog.theme
+                Layout.fillWidth: true
+                visible: dialog.inspection.format === "apk-candidate" && !dialog.plan
+                enabled: !dialog.host.busy && !dialog.host.compatRunning
+                text: qsTr("Android 설치 준비 점검")
+                onClicked: dialog.host.diagnoseApk()
+            }
+            MallowLabel {
+                theme: dialog.theme
+                Layout.fillWidth: true
+                visible: !dialog.plan && (!!dialog.info.readinessLoading || !!dialog.info.readinessError)
+                text: dialog.info.readinessLoading ? qsTr("Android 환경을 조회하는 중…") : dialog.info.readinessError || ""
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+            }
+            CompatPackageReadinessPanel {
+                theme: dialog.theme
+                Layout.fillWidth: true
+                report: dialog.info.package_readiness || ({})
+                visible: !dialog.plan && !!report.engine
+            }
             CompatDependencySummary {
                 theme: dialog.theme
                 Layout.fillWidth: true

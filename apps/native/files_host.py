@@ -12,7 +12,7 @@ from PySide6.QtGui import QGuiApplication, QDesktopServices
 from .host import AppHost
 from .files import scan_directory, SORT_ORDERS
 from .files_open import validate_open, verify_open_dispatch
-from .files_compat import inspect_compat, prepare_compat, start_approved
+from .files_compat import inspect_compat, prepare_compat, start_approved, apk_readiness
 from .files_image_preview import load_preview, load_thumbnail
 from .files_preview import preview_for_display
 from .files_preview_cache import PreviewCache
@@ -485,9 +485,11 @@ class FilesHost(AppHost):
             return
         future, self._future = self._future, None
         self._poll.stop()
-        if self._action in ('compat-file', 'compat-plan'):
+        if self._action in ('compat-file', 'compat-plan', 'compat-apk-readiness'):
             if self._action == 'compat-file':
                 self._finish_compat(future)
+            elif self._action == 'compat-apk-readiness':
+                self._finish_apk_readiness(future)
             else:
                 self._finish_compat_plan(future)
             self.busyChanged.emit()
@@ -677,6 +679,34 @@ class FilesHost(AppHost):
         return bool(self._compat_target and not self.copySelectionMode
                     and self._tab.snapshot.get('identities', {}).get(self._compat_target) == self._compat_expected and any(
             row['path'] == self._compat_target and row.get('canCompat') is True for row in self._rows))
+
+    @Slot(result=bool)
+    def diagnoseApk(self):
+        if (self._closed or self.busy or self.compatRunning or not self._compat_visible()
+                or self._compat_expected is None or self._compat_plan is not None
+                or self._compat.get('inspection', {}).get('format') != 'apk-candidate'):
+            return False
+        self._compat = {key: value for key, value in self._compat.items() if key != 'package_readiness'}
+        self._compat = dict(self._compat, readinessLoading=True, readinessError='')
+        self._action = 'compat-apk-readiness'
+        self._future = self._pool.submit(apk_readiness, self._compat_target, self._compat_expected)
+        self.compatChanged.emit()
+        self.busyChanged.emit()
+        self._poll.start()
+        return True
+
+    def _finish_apk_readiness(self, future):
+        if self._closed or not self._compat_visible():
+            self.cancelCompat()
+            return
+        try:
+            report = future.result()
+        except (OSError, ValueError, RuntimeError):
+            self._compat = dict(self._compat, readinessLoading=False,
+                                readinessError='APK 또는 환경이 변경되었습니다. 다시 확인해 주세요.')
+        else:
+            self._compat = dict(self._compat, readinessLoading=False, package_readiness=report)
+        self.compatChanged.emit()
 
     @Slot(str, str, result=bool)
     @Slot(str, str, str, result=bool)

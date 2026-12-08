@@ -51,6 +51,21 @@ def inspect_compat(path, expected, lookup=shutil.which):
     return route_preparation(result, setup_report(lookup=lookup))
 
 
+def apk_readiness(path, expected, lookup=shutil.which):
+    """An explicit APK-only query, separate from planning and approval."""
+    from apps.compat.package_readiness import readiness
+    def unchanged():
+        info = os.lstat(path)
+        return (compat_candidate(path, info.st_mode) and file_identity(info) == expected
+                and str(Path(path).resolve(strict=True)) == path)
+    if Path(path).suffix.lower() != ".apk" or not unchanged():
+        raise CompatError("선택한 APK 파일을 다시 확인해 주세요.")
+    report = readiness("apk", path, lookup=lookup)
+    if not unchanged():
+        raise CompatError("진단 중 선택한 APK 파일이 바뀌었습니다.")
+    return report
+
+
 MAX_APPROVAL_BYTES = 65536
 
 

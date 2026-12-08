@@ -159,6 +159,15 @@ class CompatTests(unittest.TestCase):
                 self.assertEqual(main(["run", "python", str(path), "--profile-json", "null"]), 2)
             run.assert_not_called()
 
+    def test_cli_package_readiness_is_read_only(self):
+        output = io.StringIO()
+        with patch("apps.compat.package_readiness.readiness", return_value={"status": "unknown"}) as read, \
+                patch("apps.compat.__main__.execute") as run, contextlib.redirect_stdout(output):
+            self.assertEqual(main(["runtime", "readiness", "android", "com.example.app"]), 0)
+            read.assert_called_once_with("android", "com.example.app")
+            self.assertEqual(json.loads(output.getvalue())["status"], "unknown")
+            run.assert_not_called()
+
     def test_cli_explicit_run_and_failure(self):
         with patch("apps.compat.__main__.make_plan", return_value=self.plan("steam", "123")), \
                 patch("apps.compat.__main__.execute", return_value=9) as run:
