@@ -428,6 +428,62 @@ Item {
             tryVerify(() => grabImage(surface).equals(baseline), 1000,
                       "semantic solid fills still suppress the finish");
         }
+        function test_quality_changes_edge_density_without_affecting_the_centre() {
+            config.applyOptions(config.normalized({animationsEnabled:false,graphicsQuality:"balanced"}));
+            const surface = createTemporaryObject(specimenComponent,root,{
+                width:420,height:150,radius:24,color:"#EAC7D6",
+                materialOverride:"knit",decorationOverride:"none",
+                effectLayersOverride:["stitches"],effectStrengthOverride:100,
+                glossOverride:0,textureOverride:100});
+            verify(surface !== null);
+            verify(waitForRendering(surface));
+            wait(50);
+            const finish = findChild(surface,"materialFinish");
+            verify(finish !== null && finish.visible);
+            const balanced = grabImage(surface);
+            fuzzyCompare(balanced.pixel(210,75),"#EAC7D6",0.005);
+            config.applyOptions({graphicsQuality:"detail"});
+            tryCompare(finish,"detailed",true);
+            tryVerify(() => !grabImage(surface).equals(balanced),1000);
+            fuzzyCompare(grabImage(surface).pixel(210,75),"#EAC7D6",0.005);
+            config.applyOptions({graphicsQuality:"balanced"});
+            tryCompare(finish,"detailed",false);
+            tryVerify(() => grabImage(surface).equals(balanced),1000);
+            surface.textureOverride = 0;
+            surface.effectStrengthOverride = 0;
+            tryVerify(() => !grabImage(surface).equals(balanced),1000);
+            fuzzyCompare(grabImage(surface).pixel(210,75),"#EAC7D6",0.005);
+        }
+        function test_disabled_finish_channels_clear_cached_pixels_independently() {
+            config.applyOptions(config.normalized({animationsEnabled:false,graphicsQuality:"balanced"}));
+            const surface = createTemporaryObject(specimenComponent,root,{
+                color:"#EAC7D6",materialOverride:"milk",decorationOverride:"none",
+                effectLayersOverride:[],effectStrengthOverride:0,
+                decorationStrengthOverride:0,glossOverride:0,textureOverride:0});
+            verify(surface !== null);
+            verify(waitForRendering(surface));
+            wait(30);
+            const plain = grabImage(surface);
+            // A real painted finish is disabled again while the Canvas remains visible.
+            surface.materialOverride = "marshmallow";
+            surface.textureOverride = 100;
+            tryVerify(() => !grabImage(surface).equals(plain),1000);
+            surface.textureOverride = 0;
+            tryVerify(() => grabImage(surface).equals(plain),1000);
+            // Ornament-only rendering doesn't need the material centre erase pass.
+            surface.decorationOverride = "pearls";
+            surface.decorationStrengthOverride = 100;
+            tryVerify(() => !grabImage(surface).equals(plain),1000);
+            const ornaments = grabImage(surface);
+            surface.effectLayersOverride = ["sugar"];
+            surface.effectStrengthOverride = 100;
+            tryVerify(() => !grabImage(surface).equals(ornaments),1000);
+            surface.effectStrengthOverride = 0;
+            tryVerify(() => grabImage(surface).equals(ornaments),1000);
+            surface.decorationStrengthOverride = 0;
+            tryVerify(() => grabImage(surface).equals(plain),1000);
+            fuzzyCompare(grabImage(surface).pixel(130,75),"#EAC7D6",0.005);
+        }
         function test_every_topping_changes_the_edge_and_can_be_removed() {
             const surface = createTemporaryObject(specimenComponent, root, {
                 materialOverride: "jelly", decorationStrengthOverride: 100, decorationOverride: "none"});
