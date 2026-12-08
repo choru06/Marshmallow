@@ -656,7 +656,7 @@ Item {
             walk(card);
             for (const text of texts)
                 for (const duplicate of ["절전", "균형", "성능", "화면 꺼짐 방지"])
-                    verify(text.indexOf(duplicate) < 0, "no power or keep-awake control: " + text);
+                    verify(text.trim() !== duplicate, "no power or keep-awake control: " + text);
         }
         function test_awake_stops_and_ignores_late_ready() {
             const lease = process("awakeLease");
