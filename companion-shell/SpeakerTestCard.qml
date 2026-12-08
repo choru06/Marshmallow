@@ -23,6 +23,9 @@ ColumnLayout {
     property string pendingChannel: ""
     property var results: Logic.freshResults()
     property int feedbackEpoch: 0
+    property bool resultsCopied: false
+    onResultsChanged: resultsCopied = false
+    readonly property bool resultsReady: eligible && !busy && Object.values(results).some(value => value !== "untested")
     readonly property bool feedbackReady: eligible && !busy && pendingChannel !== ""
     property bool awaitingExit: false
     property bool cancelled: false
@@ -70,6 +73,19 @@ ColumnLayout {
         case "not-heard": return qsTr("들리지 않음");
         default: return qsTr("미확인");
         }
+    }
+
+    function resultsText() {
+        const lines = [];
+        for (const channel of (stereo ? ["left","right","both"] : ["both"]))
+            lines.push(qsTr("%1: %2").arg(channelLabel(channel)).arg(outcomeLabel(results[channel])));
+        return lines.join("\n");
+    }
+    function copyResults() {
+        if (!resultsReady) return false;
+        Quickshell.clipboardText = qsTr("Marshmallow 스피커 청취 점검 (직접 확인)") + "\n" + resultsText();
+        resultsCopied = true;
+        return true;
     }
 
     function start(channel) {
@@ -192,9 +208,9 @@ ColumnLayout {
         onClicked: {
             const valid = pressedEpoch === card.feedbackEpoch;
             pressedEpoch = -1;
+            const channel = card.pendingChannel;
             if (valid && card.confirmHearing(outcome)) {
-                const next = card.stereo && outcome === "heard" && card.results.right === "untested"
-                    ? rightButton : bothButton;
+                const next = channel === "left" ? leftButton : channel === "right" ? rightButton : bothButton;
                 if (next.visible && next.enabled) next.forceActiveFocus(Qt.TabFocusReason);
             }
         }
@@ -246,6 +262,7 @@ ColumnLayout {
         rowSpacing: 6
         visible: card.stereo
         TestButton {
+            id: leftButton
             objectName: "speakerTestLeft"
             channel: "left"
             text: qsTr("왼쪽 테스트")
@@ -298,14 +315,29 @@ ColumnLayout {
         objectName: "speakerTestResults"
         theme: card.theme
         visible: card.eligible
-        text: (card.stereo ? qsTr("왼쪽: %1 · 오른쪽: %2").arg(card.outcomeLabel(card.results.left))
-            .arg(card.outcomeLabel(card.results.right)) + "\n" : "")
-            + qsTr("%1: %2").arg(card.channelLabel("both")).arg(card.outcomeLabel(card.results.both))
+        text: card.resultsText()
     }
     ToolLabel {
         theme: card.theme
         visible: card.eligible && Object.values(card.results).includes("not-heard")
         text: qsTr("들리지 않은 경우 출력 장치 선택, 음량, 케이블 또는 헤드폰 연결을 확인하고 다시 테스트하세요.")
+    }
+    TouchButton {
+        objectName: "speakerTestCopyResults"
+        theme: card.theme
+        Layout.fillWidth: true
+        plain: true
+        visible: card.eligible
+        enabled: card.resultsReady
+        text: qsTr("청취 결과 복사")
+        label: qsTr("장치 이름 없이 청취 결과 복사")
+        onClicked: card.copyResults()
+    }
+    ToolLabel {
+        theme: card.theme
+        visible: card.resultsReady && card.resultsCopied
+        text: qsTr("청취 결과를 복사했습니다.")
+        Accessible.role: Accessible.AlertMessage
     }
     ToolLabel {
         theme: card.theme
