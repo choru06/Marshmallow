@@ -19,6 +19,13 @@ Scope {
     property bool automaticPaste: false
     onRecordingChanged: if (!recording) automaticPaste = false
     readonly property ImeState ime: ImeState {}
+    property bool recordingAllowed: true
+    onRecordingAllowedChanged: if (!recordingAllowed) stopForSessionBoundary()
+    function stopForSessionBoundary() {
+        if (!recording) return;
+        setRecording(false);
+        clipboardMessage = "세션 상태가 바뀌어 기록을 중지하고 지웠습니다. 활성 세션에서 다시 시작하세요.";
+    }
     property bool recording: false
     property bool recordingReady: false
     // Keep the old watcher fenced off until its exit handler has finished,
@@ -137,7 +144,7 @@ Scope {
     }
     function setRecording(wanted) {
         if (typeof wanted !== "boolean" || wanted === recording || recordingStopping) return false;
-        if (wanted && (clipboardWatcher.running || ![15, 30, 60, 0].includes(recordingMinutes))) return false;
+        if (wanted && (!recordingAllowed || clipboardWatcher.running || ![15, 30, 60, 0].includes(recordingMinutes))) return false;
         if (!wanted && clipboardWatcher.running) recordingStopping = true;
         recording = wanted;
         recordingReady = false;
@@ -160,6 +167,10 @@ Scope {
     // periodic timer or the helper's CLOCK_BOOTTIME expiry message.
     function recordingUsable(at = Date.now()) {
         if (!recording) return false;
+        if (!recordingAllowed) {
+            stopForSessionBoundary();
+            return false;
+        }
         if (recordingDeadline > 0 && at >= recordingDeadline) {
             setRecording(false);
             clipboardMessage = "설정한 시간이 지나 기록을 중지하고 지웠습니다.";

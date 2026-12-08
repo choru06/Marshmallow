@@ -80,7 +80,12 @@ ShellRoot {
     }
     // One optional PipeWire capture observer for both session types and all outputs.
     Loader { id: audioPrivacy; source: Quickshell.shellPath("AudioPrivacyState.qml") }
-    SessionExtras { id: sharedSessionExtras }
+    SessionExtras {
+        id: sharedSessionExtras
+        recordingAllowed: Standalone.clipboardSessionAllowed(root.standaloneMode,
+            root.taskMonitor ? root.taskMonitor.sessionLifecycle : null,
+            Quickshell.env("MARSHMALLOW_SESSION_CONTROL") !== "", lockRouter.lockState, lockRouter.pending)
+    }
     AppLabState {
         id: appLaboratory
         theme: palette
