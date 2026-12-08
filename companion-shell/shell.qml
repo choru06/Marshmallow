@@ -125,31 +125,43 @@ ShellRoot {
     QtObject {
         id: timerEarcon
         readonly property var volume: volumeChoice.item
+        readonly property var targetSink: volume ? volume.sink : null
         readonly property string targetSerial: root.standaloneMode && volume && volume.percent > 0
-            ? OutputTest.target(volume.sinkReady, volume.outputNodes, volume.sink, false) : ""
+            ? OutputTest.target(volume.sinkReady, volume.outputNodes, targetSink, volume.sinkSelectionBusy) : ""
         readonly property bool allowed: palette.timerCompletionSound === true
             && palette.editingOptions.timerCompletionSound === true && targetSerial !== ""
             && palette.editingOptions.doNotDisturb !== true
         property string playingSerial: ""
+        property var playingSink: null
+        property bool cancelRequested: false
         function play(kind) {
             if (!allowed || player.running || !["timer", "focus", "break"].includes(kind)) return;
             playingSerial = targetSerial;
+            playingSink = targetSink;
+            cancelRequested = false;
             player.command = ["python3", "-B", Quickshell.shellPath("speaker_test.py"),
                 playingSerial, "earcon", kind];
             player.running = true;
         }
         function cancelIfInvalid() {
-            if (player && player.running && (!allowed || playingSerial !== targetSerial)) {
+            if (player && player.running && !cancelRequested && (!allowed
+                    || !OutputTest.playbackTargetMatches(playingSink, playingSerial, targetSink, targetSerial))) {
+                cancelRequested = true;
                 try { player.write("STOP\n"); } catch (_) {}
                 player.signal(15);
             }
         }
         onAllowedChanged: cancelIfInvalid()
         onTargetSerialChanged: cancelIfInvalid()
+        onTargetSinkChanged: cancelIfInvalid()
         property Process player: Process {
             objectName: "timerEarconPlayer"
             stdinEnabled: true
-            onExited: timerEarcon.playingSerial = ""
+            onExited: {
+                timerEarcon.playingSerial = "";
+                timerEarcon.playingSink = null;
+                timerEarcon.cancelRequested = false;
+            }
         }
     }
     // One countdown for the whole shell, shown in every screen's island.
