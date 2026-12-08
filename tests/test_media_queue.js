@@ -68,3 +68,15 @@ test("a newly playing instance takes over even when its bus name was already pla
     assert.equal(logic.hasNewPlayback([],recent,[old]),false);
     assert.equal(logic.hasNewPlayback([replacement],null,[old]),false);
 });
+
+test("incomplete or ambiguous repeat enums never authorize a property write", () => {
+    for (const invalid of [null, {}, {none:0,track:1}, {none:0,playlist:0,track:1},
+        {none:0,playlist:NaN,track:1}, {none:0,playlist:"2",track:1}]) {
+        const p = player();
+        assert.equal(logic.loopMode(p, invalid), null);
+        assert.equal(logic.changeLoop(p,p,"none",invalid), false);
+        assert.equal(p.loopState,0);
+    }
+    const p = player({loopState:undefined});
+    assert.equal(logic.loopMode(p, {}), null);
+});

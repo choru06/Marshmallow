@@ -119,15 +119,22 @@ def hangul_initials(name):
     return ''.join(result)
 
 
-def initial_rank(name, text, terms):
-    shorthand = [term for term in terms if initial_query(term)]
-    if not shorthand:
-        return None
-    literal = [term for term in terms if not initial_query(term)]
-    if not all(term in text for term in literal):
-        return None
-    if not literal:
+def initial_terms(terms):
+    shorthand, literal = [], []
+    for term in terms:
+        (shorthand if initial_query(term) else literal).append(term)
+    if shorthand and not literal:
         shorthand = [''.join(shorthand)]
+    return tuple(shorthand), tuple(literal)
+
+
+def initial_rank(name, text, terms):
+    return _initial_rank(name, text, *initial_terms(terms))
+
+
+def _initial_rank(name, text, shorthand, literal):
+    if not shorthand or not all(term in text for term in literal):
+        return None
     initials = hangul_initials(name)
     # A single consonant only starts a name, matching app search behavior.
     if not all(initials.startswith(term) if len(term) == 1 else term in initials
@@ -140,7 +147,7 @@ def initial_rank(name, text, terms):
     return 6 if initials.startswith(shorthand[0]) else 7
 
 
-def search_rank(target, terms, phrase, *, allow_initials=True):
+def search_rank(target, terms, phrase, *, allow_initials=True, initials_plan=None, relative_parent=None):
     """Prefer file names over containing folders, without changing file identity."""
     name = ' '.join(unicodedata.normalize('NFKC', target.name).casefold().split())
     if name == phrase:
@@ -152,11 +159,27 @@ def search_rank(target, terms, phrase, *, allow_initials=True):
         return 2
     if all(term in name for term in terms):
         return 3
-    text = unicodedata.normalize('NFKC', str(target)).casefold()
+    path = str(target) if relative_parent is None else relative_parent + target.name
+    text = unicodedata.normalize('NFKC', path).casefold()
     if all(term in text for term in terms):
         return 4
     # Direct name/path matches always outrank shorthand recovery.
-    return initial_rank(name, text, terms) if allow_initials else None
+    if not allow_initials:
+        return None
+    if initials_plan is None:
+        return initial_rank(name, text, terms)
+    return _initial_rank(name, text, *initials_plan)
+
+
+def prepare_search_rank(terms, phrase, *, allow_initials=True):
+    """Reuse query-only work for the lifetime of a single search."""
+    terms = tuple(terms)
+    plan = initial_terms(terms) if allow_initials else None
+
+    def rank(target, *, relative_parent=None):
+        return search_rank(target, terms, phrase, allow_initials=allow_initials,
+                           initials_plan=plan, relative_parent=relative_parent)
+    return rank
 
 
 def entries(path, query=None, *, properties_key=None, include_properties=False):
@@ -173,13 +196,13 @@ def entries(path, query=None, *, properties_key=None, include_properties=False):
         records[target] = max(records.get(target, float('-inf')), date_of(item))
     # Rank only explicit searches, before applying the result limit. The
     # normal recent list (including metadata) retains its existing ordering.
-    phrase = ' '.join(terms)
-    allow_initials = any(initial_query(term) for term in terms)
+    rank_target = prepare_search_rank(terms, ' '.join(terms),
+                                      allow_initials=any(initial_query(term) for term in terms)) if terms else None
     candidates = []
     for target, visited in records.items():
         if target in private:
             continue
-        rank = search_rank(target, terms, phrase, allow_initials=allow_initials) if terms else 0
+        rank = rank_target(target) if rank_target else 0
         if rank is not None:
             candidates.append((rank, -visited, str(target), target))
     rows = []
