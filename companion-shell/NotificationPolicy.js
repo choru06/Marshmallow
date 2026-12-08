@@ -256,6 +256,28 @@ function markRead(notes, order, readOrder, targets) {
 }
 
 
+// Reopening a read delivery is an acknowledgement change only. Do not
+// present the notification again or change its arrival revision.
+function isRead(note, order, readOrder) {
+    if (!note || note.transient || !readOrder) return false;
+    const revision = order && order[note.id];
+    return Number.isFinite(revision) && revision > 0 && readOrder[note.id] === revision;
+}
+function markUnread(notes, order, readOrder, targets) {
+    let next = readOrder;
+    for (const target of targets) {
+        if (!target) continue;
+        const note = notes.find(item => noteKey(item) === target.key);
+        if (!isRead(note, order, next)) continue;
+        const current = {key: noteKey(note), app: target.app, note: note,
+            revision: order[note.id], summary: note.summary, body: note.body, urgency: note.urgency};
+        if (!sameClearTarget(target, current)) continue;
+        if (next === readOrder) next = Object.assign(Object.create(null), readOrder);
+        delete next[note.id];
+    }
+    return next;
+}
+
 // The read filter is a view over existing history, not an acknowledgement.
 // Unknown read state must never be presented as unread.
 function filterHistory(entries, app, terms, unreadOnly, order, readOrder) {

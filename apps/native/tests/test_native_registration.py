@@ -39,8 +39,8 @@ class RegistrationTests(unittest.TestCase):
         self.assertIn("PySide6-Addons", listed.stdout)
         ids = {line.split()[0] for line in listed.stdout.splitlines()}
         self.assertIn("files", ids)
-        self.assertFalse({"gallery", "compat", "fonts"} & ids)
-        self.assertTrue({"photos", "pdf"} <= ids)
+        self.assertFalse({"gallery", "compat"} & ids)
+        self.assertTrue({"photos", "pdf", "fonts"} <= ids)
         self.assertEqual(self.cli("status").returncode, 0)
         self.assertFalse(self.data.exists())
         self.applications.mkdir(parents=True)

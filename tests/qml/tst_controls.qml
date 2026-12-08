@@ -1163,6 +1163,39 @@ Item {
             activate("wifiProfile_우리 집");
             compare(scene.actions[2], {action: "wifi-connect", value: "우리 집"});
         }
+        function test_saved_wifi_name_filter_is_independent_and_guards_targets() {
+            controls.width = 260;
+            const home = {name:"Home",active:true};
+            const cafe = {name:"Cafe 5G",active:false};
+            const work = {name:"한글 작업실",active:false};
+            scene.device = {wifi:{enabled:true,name:"Home",state:"connected"},wifiList:[home,cafe,work]};
+            activate("wifiSettings");
+            const field = findChild(controls,"wifiSavedNameFilter");
+            tryVerify(()=>field.visible && field.height>=48);
+            field.text = "ＣＡＦＥ";
+            tryVerify(()=>findChild(controls,"wifiProfile_Home")===null && findChild(controls,"wifiProfile_한글 작업실")===null);
+            compare(findChild(controls,"wifiSavedFilterCount").text,"저장된 Wi-Fi 1개 / 3개");
+            const count = scene.actions.length;
+            verify(!controls.connectSavedWifi(work));
+            compare(scene.actions.length,count);
+            activate("wifiProfile_Cafe 5G");
+            compare(scene.actions[count],{action:"wifi-connect",value:"Cafe 5G"});
+            scene.actionMessage = "연결하지 못했습니다.";
+            field.text = "없음";
+            verify(findChild(controls,"wifiSavedFilterCount").text.includes("없습니다"));
+            field.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Escape);
+            compare(field.text,"");
+            verify(findChild(controls,"radioDrawer").expanded);
+            field.text = "작업실";
+            activate("wifiSavedFilterReset");
+            compare(field.text,"");
+            field.text = "Cafe";
+            activate("wifiSettings");
+            activate("wifiSettings");
+            compare(field.text,"");
+            tryVerify(()=>findChild(controls,"wifiProfile_한글 작업실")!==null);
+        }
         function test_wifi_rows_show_connecting_until_the_result() {
             scene.device = {wifi: {enabled: true, name: "우리 집", state: "connected"},
                             wifiList: [{name: "우리 집", active: true}, {name: "작업실", active: false},
@@ -1264,6 +1297,24 @@ Item {
             worker.running = false;
             worker.exited(0, 0);
             tryVerify(() => !request.running);
+        }
+        function test_saved_and_nearby_wifi_filters_do_not_hide_each_others_rows() {
+            scene.device={wifi:{enabled:true,name:"",state:"disconnected"},
+                wifiList:[{name:"Home",active:false},{name:"Office",active:false}]};
+            const cafe={name:"Cafe",bssid:"00:11:22:33:44:55",signal:60,open:true,active:false,band:"2.4"};
+            activate("wifiSettings");
+            scanNearby([cafe]);
+            const saved=findChild(controls,"wifiSavedNameFilter");
+            const nearby=findChild(controls,"wifiNearbyNameFilter");
+            saved.text="office";
+            tryVerify(()=>findChild(controls,"wifiProfile_Home")===null);
+            verify(button("wifiNearby_"+cafe.bssid).visible);
+            nearby.text="no match";
+            tryVerify(()=>findChild(controls,"wifiNearby_"+cafe.bssid)===null);
+            verify(button("wifiProfile_Office").visible);
+            activate("wifiSavedFilterReset");
+            compare(nearby.text,"no match");
+            verify(button("wifiProfile_Home").visible);
         }
         function test_nearby_wifi_filters_only_the_visible_scan_and_reset_on_close() {
             controls.width=260;
@@ -1543,6 +1594,45 @@ Item {
             activate("bluetoothSettings");
             compare(choice.currentValue,"");
             verify(button("btDevice_"+a.address).visible);
+        }
+        function test_paired_bluetooth_search_composes_with_state_and_rejects_hidden_targets() {
+            const a={address:"00:11:22:33:44:55",name:"USB Headset",connected:false};
+            const b={address:"00:11:22:33:44:66",name:"ＵＳＢ Headset",connected:true};
+            const c={address:"00:11:22:33:44:77",name:"키보드",connected:true};
+            scene.device={wifi:{enabled:true,name:"Home"},wifiList:[],bluetooth:{enabled:true},btDevices:[a,b,c]};
+            activate("bluetoothSettings");
+            const field=findChild(controls,"btPairedNameFilter");
+            tryVerify(()=>field.visible && field.height>=48);
+            field.text="usb headset";
+            tryVerify(()=>findChild(controls,"btDevice_"+c.address)===null);
+            compare(findChild(controls,"btPairedSearchCount").text,"검색 결과 2개 / 3개");
+            const choice=findChild(controls,"btPairedStateFilter");
+            choice.activated(1);
+            tryVerify(()=>findChild(controls,"btDevice_"+a.address)===null);
+            const before=scene.actions.length;
+            verify(!controls.changePairedBt(a));
+            verify(!controls.changePairedBt(c));
+            compare(scene.actions.length,before);
+            field.text="44:55";
+            tryVerify(()=>findChild(controls,"btPairedFilterEmpty").visible);
+            choice.activated(2);
+            tryVerify(()=>findChild(controls,"btDevice_"+a.address)!==null);
+            activate("btDevice_"+a.address);
+            compare(scene.actions[scene.actions.length-1],{action:"bt-connect",value:a.address});
+            scene.deviceState.stale=true;
+            verify(!field.enabled);
+            verify(!controls.changePairedBt(a));
+            scene.deviceState.stale=false;
+            field.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Escape);
+            compare(field.text,"");
+            compare(choice.currentValue,"disconnected","Escape clears only the query");
+            field.text="Headset";
+            activate("wifiSettings");
+            compare(field.text,"");
+            activate("bluetoothSettings");
+            compare(choice.currentValue,"");
+            compare(field.text,"");
         }
         function test_cached_radio_rows_switch_devices_and_close_with_controls() {
             const address = "00:11:22:AA:BB:CC";

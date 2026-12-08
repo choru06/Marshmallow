@@ -96,6 +96,107 @@ class QmlTests(unittest.TestCase):
         QTest.mouseClick(self.window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, QPoint(round(p.x()), round(p.y())))
         QTest.qWait(30)
 
+
+    def test_fonts_preview_favorites_and_narrow_layout(self):
+        storage = tempfile.TemporaryDirectory()
+        self.addCleanup(storage.cleanup)
+        self.load("fonts", fonts_path=Path(storage.name) / "private/favorites.sqlite3")
+        names = self.host.fontFamilies
+        self.assertTrue(names, "Qt must see the existing system font catalog")
+        self.assertTrue(self.host.favoritesAvailable, self.host.fontStatus)
+        self.window.resize(1320, 760)
+        QTest.qWait(70)
+        self.shortcut(Qt.Key.Key_F)
+        self.assertTrue(self.item("fontSearch").hasActiveFocus())
+        self.click("fontFamily0")
+        self.assertEqual(self.window.property("familyA"), names[0])
+
+        field = self.item("fontSample")
+        field.setProperty("text", "한글 ABC <b>plain</b>")
+        self.click("fontCompare")
+        self.assertTrue(self.window.property("compare"))
+        for label in ("A", "B"):
+            self.assertEqual(self.item("fontSpecimen" + label).property("text"), field.property("text"))
+        self.click("fontChooseB")
+        self.click("fontFamily0")
+        self.assertEqual(self.window.property("familyB"), names[0])
+        field.setProperty("text", "x" * 511 + "😀" + "y")
+        self.assertEqual(self.window.property("sample"), "x" * 511)
+        field.setProperty("text", "한글 ABC <b>plain</b>")
+        self.click("fontFavorite0")
+        self.click("fontFavoritesFilter")
+
+        self.window.resize(320, 520)
+        QTest.qWait(70)
+        font_list = self.item("fontFamilyList")
+        self.assertEqual(font_list.property("count"), 1)
+        self.assertGreaterEqual(font_list.height(), 48)
+        end = font_list.mapToScene(font_list.boundingRect().bottomLeft()).y()
+        preview = self.item("fontChooseA").parentItem().parentItem()
+        start = preview.mapToScene(preview.boundingRect().topLeft()).y()
+        self.assertLessEqual(end, start, "the portrait preview must not overlap the list")
+        self.assertEqual(self.window.property("sample"), "한글 ABC <b>plain</b>")
+        field.setProperty("text", "한글 ABC\n" * 30)
+        field.forceActiveFocus()
+        QTest.keyClick(self.window, Qt.Key.Key_End, Qt.KeyboardModifier.ControlModifier)
+        QTest.qWait(50)
+        cursor = field.property("cursorRectangle")
+        cursor_bottom = field.mapToScene(cursor.bottomLeft()).y()
+        size_top = self.item("fontSize").mapToScene(self.item("fontSize").boundingRect().topLeft()).y()
+        self.assertLess(cursor_bottom, size_top, "the sample editor must scroll to the caret")
+        self.assertFalse(self.warnings, self.warnings)
+
+
+    def test_fonts_presets_script_filter_and_style_refresh(self):
+        storage = tempfile.TemporaryDirectory()
+        self.addCleanup(storage.cleanup)
+        self.load("fonts", fonts_path=Path(storage.name) / "private/favorites.sqlite3")
+        self.window.resize(1320, 820)
+        QTest.qWait(60)
+        preset = self.item("fontPreset")
+        preset.forceActiveFocus()
+        QTest.keyClick(self.window, Qt.Key.Key_Down)
+        self.assertIn("가나다라마바사", self.window.property("sample"))
+        self.assertEqual(preset.property("currentIndex"), 0)
+
+        script = self.item("fontScript")
+        script.forceActiveFocus()
+        QTest.keyClick(self.window, Qt.Key.Key_Down)
+        QTest.keyClick(self.window, Qt.Key.Key_Down)
+        self.assertEqual(self.window.property("script"), "latin")
+        listing = self.item("fontFamilyList")
+        self.assertEqual(listing.property("count"),
+                         len(self.host.filterFontsByScript("", False, "latin")))
+        self.assertEqual(self.host.filterFontsByScript("", False, "unknown"), [])
+
+        family = next((name for name in self.host.fontFamilies if len(self.host.fontStyles(name)) > 1), None)
+        self.assertIsNotNone(family, "Qt smoke environment needs one family with multiple styles")
+        self.window.setProperty("familyA", family)
+        self.window.setProperty("familyB", family)
+        self.click("fontPair")
+        self.assertTrue(self.window.property("compare"))
+        self.assertTrue(self.window.property("pairing"))
+        self.click("fontPair")
+        style_a, style_b = (self.item("fontStyle" + label) for label in ("A", "B"))
+        before = style_a.property("currentIndex")
+        self.assertEqual(style_b.property("currentIndex"), before)
+        style_a.forceActiveFocus()
+        key = Qt.Key.Key_Down if before == 0 else Qt.Key.Key_Up
+        QTest.keyClick(self.window, key)
+        chosen = style_a.property("currentIndex")
+        self.assertNotEqual(chosen, before)
+        self.assertEqual(style_b.property("currentIndex"), before)
+
+        self.click("fontCoverageCheckA")
+        coverage = self.item("fontCoverageA")
+        self.assertIn("고유 문자", coverage.property("text"))
+        QTest.keyClick(self.window, Qt.Key.Key_F5)
+        QTest.qWait(50)
+        self.assertEqual(style_a.property("currentIndex"), chosen)
+        self.assertEqual(style_b.property("currentIndex"), before)
+        self.assertIn("시스템 대체 글꼴", coverage.property("text"))
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_clipboard_manual_capture_filters_and_expiry(self):
         from PySide6.QtCore import QMimeData
         from PySide6.QtGui import QImage, QColor
@@ -6036,6 +6137,69 @@ class QmlTests(unittest.TestCase):
         self.assertIs(self.item("noteBody"), editor)
         self.assertEqual(editor.property("text"), "보존할 초안")
         self.assertEqual(editor.property("cursorPosition"), 2)
+
+    def test_notes_compact_navigation_restores_focus_and_draft(self):
+        self.load("notes")
+        self.click("newNote")
+        title = self.item("noteTitle")
+        editor = self.item("noteBody")
+        title.setProperty("text", "작업")
+        editor.setProperty("text", "abcd")
+        editor.forceActiveFocus()
+        editor.setProperty("cursorPosition", 2)
+        QTest.keyClick(self.window, Qt.Key.Key_X)
+        self.assertTrue(editor.property("canUndo"))
+        self.assertTrue(self.window.property("dirty"))
+        cursor = editor.property("cursorPosition")
+        original = editor.property("text")
+        back = self.item("backToNotes")
+        back.forceActiveFocus()
+        QTest.keyClick(self.window, Qt.Key.Key_Return)
+        QTest.qWait(50)
+        self.assertTrue(self.item("notesTab").hasActiveFocus())
+        resume = self.item("resumeDraft")
+        resume.forceActiveFocus()
+        QTest.keyClick(self.window, Qt.Key.Key_Return)
+        QTest.qWait(50)
+        self.assertTrue(editor.hasActiveFocus())
+        self.assertEqual(editor.property("text"), original)
+        self.assertEqual(editor.property("cursorPosition"), cursor)
+        self.assertTrue(editor.property("canUndo"))
+        self.assertTrue(self.window.property("dirty"))
+        self.click("saveNote")
+        note_id = self.window.property("noteId")
+        self.click("backToNotes")
+        row = self.item("note_" + note_id)
+        row.forceActiveFocus()
+        QTest.keyClick(self.window, Qt.Key.Key_Return)
+        QTest.qWait(50)
+        self.assertTrue(editor.hasActiveFocus())
+        self.assertEqual(editor.property("text"), original)
+        self.assertEqual(self.window.property("noteId"), note_id)
+        self.assertFalse(self.window.property("dirty"))
+        self.assertFalse(self.warnings, self.warnings)
+
+    def test_notes_compact_resume_keeps_preview_and_body_search(self):
+        self.load("notes")
+        self.click("newNote")
+        editor = self.item("noteBody")
+        editor.setProperty("text", "# 한글\n한글")
+        self.click("toggleNotePreview")
+        self.assertTrue(self.window.property("previewOpen"))
+        self.click("backToNotes")
+        self.click("resumeDraft")
+        self.assertTrue(self.window.property("previewOpen"))
+        self.assertTrue(self.item("notePreview").hasActiveFocus())
+        self.click("toggleNotePreview")
+        self.click("openBodySearch")
+        search = self.item("bodySearchField")
+        search.setProperty("text", "한글")
+        self.assertTrue(self.window.property("bodySearchOpen"))
+        self.click("backToNotes")
+        self.click("resumeDraft")
+        self.assertTrue(search.hasActiveFocus())
+        self.assertEqual(search.property("text"), "한글")
+        self.assertEqual(editor.property("text"), "# 한글\n한글")
         self.assertTrue(self.window.property("dirty"))
         self.assertFalse(self.warnings, self.warnings)
 
@@ -6173,6 +6337,55 @@ class QmlTests(unittest.TestCase):
         self.assertEqual(button.property("paintedScale"), 1)
         self.assertEqual(button.property("paintedY"), 0)
         self.assertEqual(self.host.theme["releaseMs"], 0)
+        self.assertFalse(self.warnings, self.warnings)
+
+    def test_input_boundaries_remain_visible_with_high_contrast(self):
+        from PySide6.QtQml import QQmlProperty
+
+        self.load("notes", reduced_motion=False, appearance_settings={
+            "highContrast": True, "textScale": 1.3,
+            "colorMode": "custom", "customTint": "#777777",
+            "customAccent": "#888888"})
+        self.click("newNote")
+        title = self.item("noteTitle")
+        editor = self.item("noteBody")
+        title.setProperty("text", "읽을 수 있는 제목")
+        editor.setProperty("text", "읽을 수 있는 본문")
+        for dark in (False, True):
+            self.assertTrue(self.host.selectTheme("Mint", dark, 16, False))
+            QTest.qWait(30)
+            for control, other in ((title, editor), (editor, title)):
+                bg = control.property("background")
+                border_color = QQmlProperty(bg, "border.color")
+                border_width = QQmlProperty(bg, "border.width")
+                other.forceActiveFocus()
+                self.assertFalse(control.hasActiveFocus())
+                self.assertEqual(border_color.read().name().upper(),
+                                 self.host.theme["muted"].upper())
+                self.assertEqual(border_width.read(), 2)
+                self.assertGreaterEqual(contrast(border_color.read().name(),
+                                                 bg.property("color").name()), 7)
+                control.forceActiveFocus()
+                self.assertTrue(control.hasActiveFocus())
+                self.assertEqual(border_width.read(), 2)
+                self.assertEqual(border_color.read().name().upper(),
+                                 self.host.theme["accent"].upper())
+                control.setProperty("enabled", False)
+                self.assertEqual(control.property("color").name().upper(),
+                                 self.host.theme["muted"].upper())
+                self.assertEqual(border_color.read().name().upper(),
+                                 self.host.theme["muted"].upper())
+                control.setProperty("enabled", True)
+                self.assertEqual(control.property("color").name().upper(),
+                                 self.host.theme["ink"].upper())
+            self.assertGreaterEqual(title.height() + 1, title.property("contentHeight")
+                                    + title.property("topPadding") + title.property("bottomPadding"))
+        # Read-only is not disabled: a preview remains readable/selectable.
+        self.click("toggleNotePreview")
+        preview = self.item("notePreview")
+        self.assertTrue(preview.property("readOnly"))
+        self.assertEqual(preview.property("color").name().upper(),
+                         self.host.theme["ink"].upper())
         self.assertFalse(self.warnings, self.warnings)
 
     def test_disabled_controls_keep_opaque_semantic_contrast(self):

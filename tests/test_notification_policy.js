@@ -428,3 +428,32 @@ test('malformed quoted markup stays bounded even with repeated tag-like starts',
     const comparisons = '< 5 > '.repeat(30000);
     assert.equal(policy.cleanText(comparisons), comparisons);
 });
+
+test('mark unread restores exactly one read delivery without changing notes or other acknowledgements', () => {
+    const a={id:1,summary:"작업 완료",body:"내용",urgency:1}, b={id:2,summary:"다른 알림",body:"",urgency:1};
+    const notes=[a,b], order={1:4,2:5}, read={1:4,2:5};
+    const target=policy.clearTargets([{key:"1",app:"작업",note:a}],"",order)[0];
+    assert.equal(policy.isRead(a,order,read),true);
+    const next=policy.markUnread(notes,order,read,[target]);
+    assert.equal(next[1],undefined);
+    assert.equal(next[2],5);
+    assert.equal(read[1],4);
+    assert.equal(policy.unreadCount(notes,order,next),1);
+    assert.equal(policy.markUnread(notes,order,next,[target]),next);
+    assert.equal(policy.markRead(notes,order,next,[target])[1],4);
+    assert.equal(notes[0],a);
+});
+test('unread mutation rejects stale deliveries, recycled IDs, transient and unknown read state', () => {
+    const a={id:1,summary:"old",body:"body",urgency:1}, order={1:4}, read={1:4};
+    const target=policy.clearTargets([{key:"1",app:"app",note:a}],"",order)[0];
+    for(const notes of [[],[{...a}],[{...a,transient:true}]])
+        assert.equal(policy.markUnread(notes,order,read,[target]),read);
+    assert.equal(policy.markUnread([a],{1:5},{1:5},[target])[1],5);
+    assert.equal(policy.markUnread([a],order,null,[target]),null);
+    assert.equal(policy.markUnread([a],order,read,[null]),read);
+    assert.equal(policy.isRead(a,{},read),false);
+    assert.equal(policy.isRead(a,order,null),false);
+    assert.equal(policy.isRead({...a,transient:true},order,read),false);
+    a.body="replacement";
+    assert.equal(policy.markUnread([a],order,read,[target]),read);
+});

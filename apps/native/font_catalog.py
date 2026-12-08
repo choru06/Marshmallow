@@ -1,0 +1,91 @@
+"""Bounded installed-family browsing and private favorite identities."""
+import os
+from pathlib import Path
+import sqlite3
+import unicodedata
+from .notes_store import private_path
+
+MAX_FAMILIES = 4096
+MAX_FAVORITES = 512
+SCHEMA = 'CREATE TABLE favorites (family TEXT PRIMARY KEY NOT NULL)'
+
+
+def valid_name(value):
+    return type(value) is str and 0 < len(value) <= 256 and all(c.isprintable() for c in value)
+
+
+def key(value):
+    return unicodedata.normalize('NFC', value).casefold()
+
+
+def catalog(names):
+    unique = sorted({name for name in names if valid_name(name)}, key=lambda name: (key(name), name))
+    return unique[:MAX_FAMILIES], len(unique) > MAX_FAMILIES
+
+
+def filtered(names, favorites, query, only_favorites):
+    if type(query) is not str or len(query) > 120 or type(only_favorites) is not bool:
+        raise ValueError('invalid-filter')
+    terms = key(query).split()
+    rows = []
+    for name in names:
+        if only_favorites and name not in favorites:
+            continue
+        if terms:
+            normalized = key(name)
+            if not all(term in normalized for term in terms):
+                continue
+        rows.append(dict(family=name, favorite=name in favorites))
+    return rows
+
+
+def data_path():
+    configured = os.environ.get('XDG_DATA_HOME', '')
+    root = Path(configured) if configured and Path(configured).is_absolute() else Path.home() / '.local/share'
+    return root / 'marshmallow' / 'fonts' / 'favorites.sqlite3'
+
+
+class Favorites:
+    def __init__(self, path):
+        self.db = sqlite3.connect(private_path(path), timeout=0.2, isolation_level=None)
+        try:
+            self.db.execute('PRAGMA trusted_schema=OFF')
+            self.db.execute('BEGIN IMMEDIATE')
+            version = self.db.execute('PRAGMA user_version').fetchone()[0]
+            objects = self.db.execute("SELECT type,name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'").fetchall()
+            if version == 0 and not objects:
+                self.db.execute(SCHEMA)
+                self.db.execute('PRAGMA user_version=1')
+            elif version != 1 or objects != [('table', 'favorites', SCHEMA)]:
+                raise ValueError('unsupported-schema')
+            self.db.execute('COMMIT')
+        except BaseException:
+            self.db.close()
+            raise
+
+    def close(self):
+        self.db.close()
+
+    def names(self):
+        rows = [row[0] for row in self.db.execute('SELECT family FROM favorites LIMIT ?', (MAX_FAVORITES + 1,))]
+        if len(rows) > MAX_FAVORITES or not all(valid_name(name) for name in rows):
+            raise ValueError('invalid-favorites')
+        return set(rows)
+
+    def set(self, family, enabled):
+        if not valid_name(family) or type(enabled) is not bool:
+            raise ValueError('invalid-favorite')
+        self.db.execute('BEGIN IMMEDIATE')
+        try:
+            existing = self.names()
+            if enabled:
+                if family not in existing and len(existing) >= MAX_FAVORITES:
+                    raise ValueError('favorite-limit')
+                self.db.execute('INSERT OR IGNORE INTO favorites VALUES (?)', (family,))
+            else:
+                self.db.execute('DELETE FROM favorites WHERE family=?', (family,))
+            self.db.execute('COMMIT')
+        except BaseException:
+            if self.db.in_transaction:
+                self.db.execute('ROLLBACK')
+            raise

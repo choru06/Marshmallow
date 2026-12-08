@@ -54,13 +54,13 @@ def _main_locked(argv, root, *, diagnostic=False):
         if options.app != "compat" or not ID.fullmatch(options.app_id):
             parser.error("--app-id는 호환 앱 센터의 등록 ID 전용입니다.")
     if options.check_runtime:
-        if options.app in ("calendar", "tasks", "music", "reader", "reference"):
+        if options.app in ("calendar", "tasks", "music", "reader", "reference", "fonts"):
             from tempfile import TemporaryDirectory
             with TemporaryDirectory(prefix="mallow-native-check-") as tmp:
                 path_option = "board_path" if options.app == "reference" else options.app + "_path"
                 return _run(options, **{path_option: Path(tmp) / "private/store.sqlite3"})
         if not diagnostic and options.app not in ("processes", "video", "archive", "clipboard", "disk", "photos", "pdf"):
-            parser.error("--check-runtime은 작업 관리자, 캘린더, 할 일, 동영상, 음악, 리더, 압축, 레퍼런스, 클립보드, 디스크 공간, 사진, PDF 앱에서 지원합니다.")
+            parser.error("--check-runtime은 작업 관리자, 캘린더, 할 일, 동영상, 음악, 리더, 압축, 레퍼런스, 클립보드, 디스크 공간, 사진, PDF, 글꼴 앱에서 지원합니다.")
     return _run(options)
 
 
@@ -109,6 +109,7 @@ def _run(options, **app_options):
             or (options.app == "music" and not host.musicAvailable)
             or (options.app == "reader" and not host.readerAvailable)
             or (options.app == "reference" and not host.boardAvailable)
+            or (options.app == "fonts" and not host.favoritesAvailable)
         ):
             print(f"{options.app}: 저장소를 열지 못했습니다.", file=sys.stderr)
             return 1

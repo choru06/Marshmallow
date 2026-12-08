@@ -65,6 +65,8 @@ _SHIPPED = (
         "Graphics;Photography;", "Photo;Image;사진;이미지;"),
     App("pdf", "Pdf.qml", "PDF", "PDF", "PDF Viewer", "application-pdf",
         "Office;Viewer;", "PDF;Document;문서;", optional=(("pypdfium2", "pypdfium2==5.8.0"), _IMAGE)),
+    App("fonts", "Fonts.qml", "Fonts", "글꼴", "Font Browser", "preferences-desktop-font",
+        "Utility;Graphics;", "Fonts;Typeface;Glyph;글꼴;폰트;"),
     App("compat", "CompatCenter.qml", "Compatibility Center", "앱 센터", menu=False),
     App("gallery", "Gallery.qml", "Gallery", "갤러리", menu=False),
 )
