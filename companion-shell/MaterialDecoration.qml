@@ -1,5 +1,6 @@
 import QtQuick
 import "CrystalFinish.js" as Crystal
+import "EdgeDetail.js" as Edge
 
 // Static, cached paint: no shaders, random noise or input handlers. Its only
 // timer throttles repaints of costly finishes while the surface is resized.
@@ -164,6 +165,7 @@ Canvas {
         const white = Qt.rgba(1, 1, 1, 1);
         const shine = gloss * (dark ? 0.45 : 1);
         const grain = texture;
+        const detailed = finish.detailed;
         p.save();
         p.beginPath(); p.roundedRect(0, 0, w, h, r, r); p.clip();
 
@@ -318,11 +320,10 @@ Canvas {
             if (!small && grain > 0 && band >= 4) {
                 for (let side = 0; side < 4; ++side) {
                     const horizontal = side < 2;
-                    const length = (horizontal ? w : h) - 2 * (r + 3);
-                    const count = Math.min(18, Math.max(0, Math.floor(length / 9)));
-                    for (let i = 0; i < count; ++i) {
+                    const plan = Edge.edgePlan(horizontal ? w : h, r + 3, 9, 18, detailed);
+                    for (let i = 0; i < plan.count; ++i) {
                         const jitter = ((i * 13 + side * 5) % 7 - 3) / 14;
-                        const along = r + 3 + length * (i + 0.5 + jitter) / count;
+                        const along = plan.start + plan.step * (i + jitter);
                         const depth = band * (0.25 + ((i * 5 + side * 3) % 7) * 0.075);
                         const x = horizontal ? along : side === 2 ? depth : w - depth;
                         const y = horizontal ? side === 0 ? depth : h - depth : along;
@@ -345,13 +346,18 @@ Canvas {
             outline(0.8, 1, alpha(accent, 0.16 * grain));
             // Fibres have fixed positions and only repaint on a setting/size change.
             p.strokeStyle = alpha(ink, (dark ? 0.08 : 0.06) * grain); p.lineWidth = 0.65;
-            for (let i = 0; i < Math.min(140, Math.ceil((w + h) / 5)); ++i) {
-                const side = i % 4;
-                const along = (i * 37 + 11);
-                const inset = 3 + (i % 4) * 2;
-                const x = side < 2 ? along % w : side === 2 ? inset : w - inset;
-                const y = side < 2 ? side === 0 ? inset : h - inset : along % h;
-                p.beginPath(); p.moveTo(x, y); p.lineTo(x + 2 + i % 3, y + (i % 2 ? 1 : -1)); p.stroke();
+            if (grain > 0) for (let side = 0; side < 4; ++side) {
+                const horizontal = side < 2;
+                const plan = Edge.edgePlan(horizontal ? w : h, r + 5, 10, 35, detailed);
+                for (let i = 0; i < plan.count; ++i) {
+                    const along = plan.start + plan.step * i;
+                    const inset = 3 + ((i + side) % 4) * 1.5;
+                    const x = horizontal ? along : side === 2 ? inset : w - inset;
+                    const y = horizontal ? side === 0 ? inset : h - inset : along;
+                    const dx = horizontal ? 2 + i % 3 : (i % 2 ? 1 : -1);
+                    const dy = horizontal ? (i % 2 ? 1 : -1) : 2 + i % 3;
+                    p.beginPath(); p.moveTo(x, y); p.lineTo(x + dx, y + dy); p.stroke();
+                }
             }
             if (!small) {
                 const fold = Math.min(17, r + 4);
@@ -373,9 +379,10 @@ Canvas {
             p.lineTo(w * 0.81, 5); p.bezierCurveTo(w * 0.80, 14, w * 0.75, 14, w * 0.74, 5);
             p.lineTo(w * 0.39, 5); p.bezierCurveTo(w * 0.38, 10, w * 0.34, 10, w * 0.33, 5);
             p.lineTo(0, 5); p.closePath(); p.fill();
-            for (let i = 0; i < Math.min(18, Math.floor(w / 16)); ++i) {
-                const x = r + 8 + i * 13;
-                if (x < w - r - 3) hexagon(x, h - 5, 3.5, alpha(amber, 0.48 * grain));
+            if (grain > 0) {
+                const plan = Edge.edgePlan(w, r + 5, 13, 18, detailed);
+                for (let i = 0; i < plan.count; ++i)
+                    hexagon(plan.start + plan.step * i, h - 5, 3.5, alpha(amber, 0.48 * grain));
             }
             outline(5.1, 1.2, alpha(white, 0.42 * shine));
             topGlint(w * 0.25, 2.8, 0.95);
@@ -392,8 +399,10 @@ Canvas {
             outline(2.3, 3.8, alpha(accent, 0.12 * grain));
             p.lineCap = "round";
             // Paired yarn loops are actual geometry, not noise or a bitmap.
-            for (let i = 0; i < Math.min(90, Math.ceil(w / 9)); ++i) {
-                const x = i * 9 + 4;
+            const horizontal = Edge.edgePlan(w, r + 5, 9, 90, detailed);
+            const vertical = Edge.edgePlan(h, r + 4, 10, 70, detailed);
+            for (let i = 0; grain > 0 && i < horizontal.count; ++i) {
+                const x = horizontal.start + horizontal.step * i;
                 for (let side = 0; side < 2; ++side) {
                     const y = side ? h - 6 : 6;
                     p.strokeStyle = alpha(accent, 0.42 * grain); p.lineWidth = 1.45;
@@ -404,8 +413,8 @@ Canvas {
                     p.beginPath(); p.moveTo(x - 2.3, y - 2.7); p.quadraticCurveTo(x + 0.5, y, x, y + 2); p.stroke();
                 }
             }
-            for (let i = 0; i < Math.min(70, Math.ceil(h / 10)); ++i) {
-                const y = i * 10 + 5;
+            for (let i = 0; grain > 0 && i < vertical.count; ++i) {
+                const y = vertical.start + vertical.step * i;
                 p.strokeStyle = alpha(accent, 0.30 * grain); p.lineWidth = 1.2;
                 p.beginPath(); p.moveTo(3, y - 3); p.quadraticCurveTo(11, y, 3, y + 3); p.stroke();
                 p.beginPath(); p.moveTo(w - 3, y - 3); p.quadraticCurveTo(w - 11, y, w - 3, y + 3); p.stroke();
@@ -487,8 +496,9 @@ Canvas {
                 }
             } else if (effect === "stitches") {
                 p.lineCap = "round";
-                for (let i = 0; i < Math.min(96, Math.ceil(w / 10)); ++i) {
-                    const x = i * 10 + 5;
+                const plan = Edge.edgePlan(w, r + 4, 10, 96, detailed);
+                for (let i = 0; i < plan.count; ++i) {
+                    const x = plan.start + plan.step * i;
                     p.strokeStyle = alpha(accent, 0.65 * strength); p.lineWidth = 1.35;
                     p.beginPath(); p.moveTo(x - 2, 3.5); p.lineTo(x + 2, 7.5);
                     p.moveTo(x + 2, 3.5); p.lineTo(x - 2, 7.5);
