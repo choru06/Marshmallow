@@ -119,6 +119,12 @@ MallowConfirmDialog {
                 textFormat: Text.PlainText
                 wrapMode: Text.WrapAnywhere
             }
+            CompatElfLibrariesPanel {
+                theme: dialog.theme
+                Layout.fillWidth: true
+                report: dialog.report.elf_libraries || ({})
+                visible: !!report.status
+            }
             CompatDependencySummary {
                 theme: dialog.theme
                 Layout.fillWidth: true
