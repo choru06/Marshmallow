@@ -611,7 +611,6 @@ test('explicit window search shares the window finder and preserves distinct doc
         {id:'2', title:'Other.blend — Blender', appId:'blender'},
         {id:'3', title:'시스템 설정', appId:'settings'},
         {id:'4', title:'Firefox', appId:'firefox'},
-        {id:'2', title:'duplicate', appId:'blender'},
         {id:'', title:'invalid'}, null
     ];
     assert.equal(logic.windowQuery('창:'), '');
@@ -770,7 +769,6 @@ test('window search ranks exact title and app identity before incidental matches
         {id:'other', title:'Other.blend', appId:'blender'},
         {id:'exact', title:'Blender', appId:'other'},
         {id:'icon', title:'Untitled', appId:'other', icon:'blender'},
-        {id:'scene', title:'duplicate', appId:'blender'},
         {id:'invalid', title:'Unrelated', appId:'other'}, null
     ];
     assert.deepEqual(ids(logic.windowMatches(rows,'  BLENDER  ')),
@@ -778,7 +776,7 @@ test('window search ranks exact title and app identity before incidental matches
     assert.deepEqual(ids(logic.windowMatches(rows,'  ')),
         ['notes','prefix','scene','other','exact','icon','invalid']);
     assert.equal(logic.windowMatches(rows,'blender')[1], rows[2]);
-    assert.deepEqual(ids(rows.filter(Boolean)), ['notes','prefix','scene','other','exact','icon','scene','invalid']);
+    assert.deepEqual(ids(rows.filter(Boolean)), ['notes','prefix','scene','other','exact','icon','invalid']);
 });
 
 test('window search ranks literal Hangul title matches before keyboard-layout recovery', () => {
@@ -799,4 +797,36 @@ test('network address information is discoverable without a Wi-Fi capability', (
         assert.equal(logic.settingFocusTarget(found), 'networkInfoToggle');
         assert.equal(found.page, 'controls');
     }
+});
+
+test('window search quarantines ambiguous IDs independently of query and ordering', () => {
+    const a = {id:'a', title:'Blender', appId:'blender'};
+    const b = {id:'b', title:'Editor', appId:'editor'};
+    const duplicate = {...a, title:'unrelated'};
+    for (const rows of [[a,b,duplicate], [duplicate,b,a], [a,b,{id:'a'}], [a,a,b]]) {
+        assert.deepEqual(ids(logic.windowMatches(rows,'')), ['b']);
+        assert.deepEqual(ids(logic.windowMatches(rows,'blender')), []);
+        assert.deepEqual(ids(logic.windowMatches(rows,'editor')), ['b']);
+    }
+});
+test('captured window identity survives row mutation but does not authorize it', () => {
+    const row = {id:'a', title:'Blender', appId:'blender', output:'DP-1'};
+    const captured = logic.captureWindowTarget(row);
+    assert.deepEqual(JSON.parse(JSON.stringify(captured)), {id:'a',title:'Blender',appId:'blender'});
+    assert.equal(logic.resolveWindowTarget(captured, [null,row]), row);
+    row.output = 'DP-2';
+    assert.equal(logic.resolveWindowTarget(captured, [row]), row);
+    assert.equal(logic.resolveWindowTarget(captured, [row,{...row}]), null);
+    assert.equal(logic.resolveWindowTarget(captured, [row,{id:'a'}]), null);
+    assert.equal(logic.resolveWindowTarget(captured, []), null);
+    row.title = 'Different project';
+    assert.equal(captured.title, 'Blender');
+    assert.equal(logic.resolveWindowTarget(captured, [row]), null);
+});
+test('incomplete window identity never produces an actionable search result', () => {
+    const rows = [{id:'a'}, {id:'b',title:'Blender'}, {id:'c',title:42,appId:'blender'}, {id:'d',title:'',appId:''}];
+    assert.deepEqual(ids(logic.windowMatches(rows,'')), ['d']);
+    assert.equal(logic.sameWindowTarget(rows[0],rows[0]), false);
+    assert.equal(logic.captureWindowTarget(rows[0]), null);
+    assert.equal(logic.resolveWindowTarget(rows[0],rows), null);
 });
