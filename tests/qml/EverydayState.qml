@@ -44,6 +44,9 @@ QtObject {
         property string statusText: "전체 화면·영역·활성 창을 사진 폴더에 저장합니다."
         property string errorMessage: ""
         property var recentCaptures: []
+        property var forgetUndo: null
+        readonly property bool canUndoForget: false
+        signal forgetUndoAboutToDisappear()
         readonly property var lastCapture: recentCaptures.length ? recentCaptures[0] : null
         function lookupCapture(path) { return recentCaptures.find(entry => entry.path === path) || null; }
         function openCapture(kind, path) { return false; }
