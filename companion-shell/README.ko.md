@@ -62,8 +62,6 @@ Python 3만 있으면 점검을 시작할 수 있습니다. 첫 번째 문제에
 
 ## 손과 키보드로 쓰기
 
-**입력 점검:** 제어 센터의 기기 정보에서 입력 테스트를 시작하고 기본 키, 영문 A–Z, 숫자열·숫자패드, 기능 키 F1–F12 중 검사할 종류를 고릅니다. 전체 73개 고유 키와 10개 포인터 입력(왼쪽 더블클릭 포함)을 확인할 수 있습니다. 종류를 바꿔도 확인 결과는 유지되며, 눌림 표시는 해제됩니다. 영문 입력 상태와 Num Lock을 확인하세요. 단축키 조합과 Tab/Esc는 가로채지 않으며, 운영체제 또는 입력기가 전달한 입력만 관찰합니다. 결과 초기화 또는 패널 닫기로 기록을 지웁니다. 입력 문자·순서·시각·기기 ID는 저장하지 않습니다.
-
 | 화면 | 동작 |
 | --- | --- |
 | 상태 칩 | 오른쪽 위에 날짜·Wi-Fi·방해 금지·배터리·시각을 보여 줍니다. 누르면 제어 센터가 열립니다. |
@@ -84,6 +82,8 @@ Python 3만 있으면 점검을 시작할 수 있습니다. 첫 번째 문제에
 독은 기본적으로 자동으로 숨습니다. 독을 벗어난 뒤 1.6초가 지나면 접히고, 버튼을 누르거나 키보드로 탐색하는 동안에는 열려 있습니다. **제어 센터 → 앱 바 열기**로도 열 수 있습니다. 계속 보려면 **모양과 움직임 → 독 자동 숨기기**를 끄세요. 키보드 단축키에 연결하려면 `qs ipc --path "$PWD/shell.qml" call "dock-출력이름" showDock`에서 출력이름을 실제 이름으로 바꿉니다. 같은 명령의 `showDock` 자리에 `showControls`, `showApps`, `showWindows`, `showPairing`, `showAppearance`, `closePage`, `toggleIsland`, `pauseTimer`, `resumeTimer`, `cancelTimer`, `startBreak`, `showWidgets`, `showIslandSettings`, `showProfiles`, `showTasks`, `showCalendar`, `showTools`, `showCapture`를 쓸 수 있습니다. 타이머는 `startTimer 5`처럼 분을 붙여 시작합니다.
 
 앱 목록은 세션의 데스크톱 항목을 읽습니다. **지원 앱에도 테마 사용**을 켜면 지원되는 새 Qt 앱 실행에 선택한 팔레트를 전달합니다. 기본은 각 앱의 등록된 실행 방식입니다. 창 전환에는 KWin WindowsRunner, 창 배치에는 KWin 스크립팅·dbus-python·PyGObject, 음량에는 WirePlumber의 `wpctl`과 기본 오디오 출력이 필요합니다. 밝기는 `brightnessctl`, Wi-Fi는 `nmcli`, 블루투스는 `bluetoothctl`, 방해 금지는 `kreadconfig6`·`kwriteconfig6`(Plasma 알림 설정의 `DoNotDisturb`)을 씁니다. 독의 실행 중 표시는 Plasma의 `org.kde.taskmanager` 모듈에서 앱 ID만 읽습니다. 미디어 카드는 MPRIS, 잠금은 `loginctl lock-session`(세션 ID가 있으면 그 세션) 또는 `org.freedesktop.ScreenSaver`, 로그아웃·다시 시작·종료는 `org.kde.LogoutPrompt`를 씁니다. Wi-Fi 장치가 없는 컴퓨터에서는 Wi-Fi 칸을 숨기고, 방해 금지 설정을 읽지 못하면 꺼짐으로 표시하지 않습니다. 밝기 장치가 여럿이면 KDE와 같은 순서(firmware → platform → raw)로 고릅니다.
+
+**입력 점검:** 제어 센터의 기기 정보에서 입력 테스트를 시작하고 기본 키, 영문 A–Z, 숫자열·숫자패드, 기능 키 F1–F12 중 검사할 종류를 고릅니다. 전체 73개 고유 키와 10개 포인터 입력(왼쪽 더블클릭 포함)을 확인할 수 있습니다. 종류를 바꿔도 확인 결과는 유지되며, 눌림 표시는 해제됩니다. 영문 입력 상태와 Num Lock을 확인하세요. 단축키 조합과 Tab/Esc는 가로채지 않으며, 운영체제 또는 입력기가 전달한 입력만 관찰합니다. 결과 초기화 또는 패널 닫기로 기록을 지웁니다. 입력 문자·순서·시각·기기 ID는 저장하지 않습니다.
 
 ## 모양과 움직임
 
