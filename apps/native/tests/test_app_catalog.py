@@ -8,7 +8,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[3]
 SHIPPED = {
     "files", "notes", "calendar", "tasks", "calculator", "video", "music",
-    "processes", "reference", "archive", "reader",
+    "processes", "reference", "archive", "reader", "photos", "pdf",
 }
 
 

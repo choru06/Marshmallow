@@ -36,7 +36,8 @@ def _main_locked(argv, root, *, diagnostic=False):
     parser.add_argument("--check-runtime", action="store_true",
                         help="load the app QML, check warnings and exit")
     parser.add_argument("--app-id", help="open a registered compatibility app's launch plan")
-    options = parser.parse_args(argv)
+    parser.add_argument("photo_path", nargs="?", help="local photo path (photos only)")
+    options = parser.parse_intermixed_args(argv)
     if options.list_apps:
         if options.app is not None or options.app_id is not None:
             parser.error("--list-apps는 앱 이름이나 --app-id 없이 사용하세요.")
@@ -46,6 +47,8 @@ def _main_locked(argv, root, *, diagnostic=False):
         return 0
     if options.app is None:
         parser.error("앱 이름을 입력하거나 --list-apps를 사용하세요.")
+    if options.photo_path is not None and options.app != "photos":
+        parser.error("사진 경로는 사진 앱 전용입니다.")
     if options.app_id is not None:
         from apps.compat.catalog import ID
         if options.app != "compat" or not ID.fullmatch(options.app_id):
@@ -56,15 +59,15 @@ def _main_locked(argv, root, *, diagnostic=False):
             with TemporaryDirectory(prefix="mallow-native-check-") as tmp:
                 path_option = "board_path" if options.app == "reference" else options.app + "_path"
                 return _run(options, **{path_option: Path(tmp) / "private/store.sqlite3"})
-        if not diagnostic and options.app not in ("processes", "video", "archive", "clipboard", "disk"):
-            parser.error("--check-runtime은 작업 관리자, 캘린더, 할 일, 동영상, 음악, 리더, 압축, 레퍼런스, 클립보드, 디스크 공간 앱에서 지원합니다.")
+        if not diagnostic and options.app not in ("processes", "video", "archive", "clipboard", "disk", "photos", "pdf"):
+            parser.error("--check-runtime은 작업 관리자, 캘린더, 할 일, 동영상, 음악, 리더, 압축, 레퍼런스, 클립보드, 디스크 공간, 사진, PDF 앱에서 지원합니다.")
     return _run(options)
 
 
 def _run(options, **app_options):
     try:
         from PySide6.QtGui import QGuiApplication
-        from PySide6.QtCore import Qt, QTimer
+        from PySide6.QtCore import Qt, QTimer, QUrl
         from PySide6.QtQuickControls2 import QQuickStyle
         from .host import make_host, create_engine, dispose_native_host
     except (ImportError, OSError) as error:
@@ -117,12 +120,31 @@ def _run(options, **app_options):
         engine.load(url)
         if not engine.rootObjects():
             return 1
+        if options.photo_path is not None:
+            host.openFile(QUrl.fromLocalFile(str(Path(options.photo_path).absolute())))
         if options.check_runtime:
-            QTimer.singleShot(100, app.quit)
+            if options.photo_path is None:
+                QTimer.singleShot(100, app.quit)
+            else:
+                # Wait for the startup photo worker and the resulting QML update.
+                check_timer = QTimer()
+                check_timer.setSingleShot(True)
+                check_timer.timeout.connect(app.quit)
+
+                def photo_finished():
+                    if not host.busy:
+                        check_timer.start(100)
+
+                host.changed.connect(photo_finished)
+                check_timer.start(10_000)
+                photo_finished()
         result = app.exec()
         if options.check_runtime:
             if warnings:
                 print("\n".join(warnings), file=sys.stderr)
+                return 1
+            if options.photo_path is not None and (host.busy or not host.ready):
+                print("photos: " + host.status, file=sys.stderr)
                 return 1
             if result == 0:
                 print("runtime check: ok")

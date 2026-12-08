@@ -15,7 +15,7 @@ import time
 # neither listing nor selecting an app imports Qt, a host or a user registry.
 SUPPORTED_APPS = (
     'calculator', 'notes', 'processes', 'files', 'compat', 'calendar',
-    'tasks', 'video', 'music', 'reader', 'archive', 'reference', 'clipboard', 'disk',
+    'tasks', 'video', 'music', 'reader', 'archive', 'reference', 'clipboard', 'disk', 'photos', 'pdf',
 )
 MAX_OUTPUT = 64 * 1024
 DEFAULT_TIMEOUT = 20

@@ -61,6 +61,10 @@ _SHIPPED = (
         "package-x-generic", "Utility;Archiving;", "ZIP;Archive;압축;해제;"),
     App("reader", "Reader.qml", "Reader", "리더", "Feed Reader", "application-rss+xml",
         "Network;News;", "RSS;Atom;Reader;뉴스;리더;"),
+    App("photos", "Photos.qml", "Photos", "사진", "Photo Viewer", "image-x-generic",
+        "Graphics;Photography;", "Photo;Image;사진;이미지;"),
+    App("pdf", "Pdf.qml", "PDF", "PDF", "PDF Viewer", "application-pdf",
+        "Office;Viewer;", "PDF;Document;문서;", optional=(("pypdfium2", "pypdfium2==5.8.0"), _IMAGE)),
     App("compat", "CompatCenter.qml", "Compatibility Center", "앱 센터", menu=False),
     App("gallery", "Gallery.qml", "Gallery", "갤러리", menu=False),
 )

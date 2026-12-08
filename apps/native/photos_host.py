@@ -1,0 +1,366 @@
+"""Photo application state and bounded background I/O."""
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from threading import Lock
+
+from PySide6.QtCore import Property, Signal, Slot, QTimer, QUrl, QSize, Qt
+from PySide6.QtGui import QImage
+from PySide6.QtQuick import QQuickImageProvider
+
+from .host import AppHost
+from .photo_history import EditHistory
+from .notes_store import NotesError
+from .photos import list_photos, read_photo, edit_photo, save_copy, RATIOS, compose_crop, rotate_crop
+
+
+class PhotoImages(QQuickImageProvider):
+    def __init__(self):
+        super().__init__(QQuickImageProvider.ImageType.Image)
+        self.lock = Lock()
+        self.paths = {}
+        self.original = QImage()
+        self.edited = QImage()
+
+    def requestImage(self, image_id, size, requested_size):
+        key = image_id.split("/")
+        with self.lock:
+            path = self.paths.get(image_id)
+            image = QImage(self.original if key[0] == "before" else self.edited) if key[0] in ("before", "after") else QImage()
+        if path is not None:
+            try:
+                image = read_photo(path, 160)
+            except (OSError, ValueError, NotesError):
+                # A transparent placeholder prevents an expected corrupt file
+                # from becoming an engine-level missing-provider warning.
+                image = QImage(1, 1, QImage.Format.Format_ARGB32)
+                image.fill(Qt.GlobalColor.transparent)
+        if size is not None:
+            size.setWidth(image.width())
+            size.setHeight(image.height())
+        if requested_size.isValid() and not image.isNull():
+            return image.scaled(requested_size, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+        return image
+
+
+class PhotosHost(AppHost):
+    changed = Signal()
+    photosChanged = Signal()
+    selectionChanged = Signal()
+    previewChanged = Signal()
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.images = PhotoImages()
+        self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="mallow-photos")
+        self._timer = QTimer(self)
+        self._timer.setInterval(30)
+        self._timer.timeout.connect(self._finish)
+        self._future = None
+        self._callback = None
+        self._photos = []
+        self._folder = ""
+        self._index = -1
+        self._full = QImage()
+        self._preview = QImage()
+        self._turns = 0
+        self._ratio = "original"
+        self._brightness = 0
+        self._saved = (0, "original", 0)
+        self._history = EditHistory(self._saved)
+        self._brightness_drag = False
+        self._revision = 0
+        self._generation = 0
+        self._status = "폴더를 열어 사진을 둘러보세요."
+
+    @Property(bool, notify=changed)
+    def busy(self):
+        return self._future is not None
+
+    @Property(bool, notify=changed)
+    def ready(self):
+        return not self._full.isNull()
+
+    @Property(bool, notify=changed)
+    def dirty(self):
+        return self.ready and self._edit() != self._saved
+
+    @Property("QVariantList", notify=photosChanged)
+    def photos(self):
+        return [{"name": p.name, "thumb": f"image://photos/thumb/{self._generation}/{i}"}
+                for i, p in enumerate(self._photos)]
+
+    @Property(int, notify=selectionChanged)
+    def index(self):
+        return self._index
+
+    @Property(str, notify=changed)
+    def folder(self):
+        return self._folder
+
+    @Property(str, notify=changed)
+    def filename(self):
+        return self._photos[self._index].name if self._index >= 0 else ""
+
+    @Property(str, notify=changed)
+    def dimensions(self):
+        return f"{self._full.width()} × {self._full.height()}" if self.ready else ""
+
+    @Property(str, notify=previewChanged)
+    def previewUrl(self):
+        return f"image://photos/after/{self._revision}" if self.ready else ""
+
+    @Property(str, notify=previewChanged)
+    def originalUrl(self):
+        return f"image://photos/before/{self._revision}" if self.ready else ""
+
+    @Property(str, notify=changed)
+    def ratio(self):
+        return 'custom' if isinstance(self._ratio, tuple) else self._ratio
+
+    @Property(int, notify=changed)
+    def brightness(self):
+        return self._brightness
+
+    @Property(bool, notify=changed)
+    def canUndo(self):
+        return self.ready and not self.busy and not self._brightness_drag and self._history.can_undo
+
+    @Property(bool, notify=changed)
+    def canRedo(self):
+        return self.ready and not self.busy and not self._brightness_drag and self._history.can_redo
+
+    @Property(str, notify=changed)
+    def status(self):
+        return self._status
+
+    def _edit(self):
+        return self._turns, self._ratio, self._brightness
+
+    def _apply_edit(self, recipe, *, record=True):
+        self.endBrightness()
+        if record and not self._history.push(recipe):
+            return
+        self._turns, self._ratio, self._brightness = recipe
+        self._refresh()
+
+    @Slot()
+    def undo(self):
+        if self.canUndo:
+            self._apply_edit(self._history.undo(), record=False)
+
+    @Slot()
+    def redo(self):
+        if self.canRedo:
+            self._apply_edit(self._history.redo(), record=False)
+
+    def _start(self, work, done, message):
+        if self.busy:
+            return
+        self._future = self._pool.submit(work)
+        self._callback = done
+        self._status = message
+        self._timer.start()
+        self.changed.emit()
+
+    def _finish(self):
+        future = self._future
+        if future is None or not future.done():
+            return
+        self._timer.stop()
+        callback = self._callback
+        self._future = self._callback = None
+        try:
+            callback(future.result())
+        except NotesError as error:
+            self._status = ("파일은 생성됐지만 저장 완료를 확인하지 못했습니다. 저장 위치를 확인하세요."
+                            if str(error) == "export-sync-failed" else
+                            "파일을 읽거나 저장하지 못했습니다. 형식과 저장 위치를 확인하세요.")
+        except FileExistsError:
+            self._status = "같은 이름의 파일이 있습니다. 다른 이름을 선택하세요."
+        except (ValueError, OSError):
+            self._status = "사진을 열거나 저장하지 못했습니다. 파일 형식, 크기 및 권한을 확인하세요."
+        self.changed.emit()
+
+    def _refresh(self):
+        edited = edit_photo(self._preview, *self._edit())
+        with self.images.lock:
+            self.images.original = QImage(self._preview)
+            self.images.edited = edited
+        self._revision += 1
+        self.previewChanged.emit()
+        self.changed.emit()
+
+    def _set_photo(self, index, image):
+        self._index = index
+        self._full = image
+        self._turns, self._ratio, self._brightness = 0, "original", 0
+        self._saved = self._edit()
+        self._history.reset(self._saved)
+        self._brightness_drag = False
+        if image.isNull():
+            self._preview = QImage()
+            with self.images.lock:
+                self.images.original = self.images.edited = QImage()
+            self._status = ("이 사진을 열 수 없습니다. 다른 사진을 선택하세요." if index >= 0
+                            else "지원하는 사진이 없습니다. 다른 폴더를 열어 보세요.")
+        else:
+            self._preview = image.scaled(QSize(1600, 1600), Qt.AspectRatioMode.KeepAspectRatio,
+                                         Qt.TransformationMode.SmoothTransformation) if max(image.width(), image.height()) > 1600 else QImage(image)
+            self._status = "원본은 변경하지 않습니다."
+            self._refresh()
+        self.previewChanged.emit()
+        self.selectionChanged.emit()
+
+    def _replace_collection(self, folder, paths, index, image):
+        self._photos = paths
+        self._folder = str(folder)
+        self._generation += 1
+        with self.images.lock:
+            self.images.paths = {f"thumb/{self._generation}/{i}": p for i, p in enumerate(paths)}
+        self._set_photo(index, image)
+        self.photosChanged.emit()
+
+    @Slot(QUrl)
+    def openFolder(self, url):
+        if self.busy or self.dirty or not url.isLocalFile():
+            return
+        folder = Path(url.toLocalFile())
+
+        def work():
+            paths = list_photos(folder)
+            # Keep corrupt entries browsable; select the first decodable photo.
+            for index, path in enumerate(paths):
+                try:
+                    return paths, index, read_photo(path)
+                except (OSError, ValueError, NotesError):
+                    continue
+            return paths, -1, QImage()
+
+        def done(result):
+            paths, index, image = result
+            self._replace_collection(folder, paths, index, image)
+
+        self._start(work, done, "사진을 찾는 중입니다.")
+
+    @Slot(QUrl)
+    def openFile(self, url):
+        if self.busy or self.dirty or not url.isLocalFile():
+            return
+        path = Path(url.toLocalFile())
+
+        def work():
+            image = read_photo(path)
+            try:
+                paths = list_photos(path.parent)
+            except (ValueError, OSError):
+                paths = [path]
+            if path not in paths:
+                paths = [path]
+            return paths, paths.index(path), image
+
+        def done(result):
+            paths, index, image = result
+            self._replace_collection(path.parent, paths, index, image)
+
+        self._start(work, done, "사진을 여는 중입니다.")
+
+    @Slot(int)
+    def select(self, index):
+        if self.busy or self.dirty or not 0 <= index < len(self._photos) or index == self._index:
+            return
+        path = self._photos[index]
+        def work():
+            try:
+                return read_photo(path)
+            except (OSError, ValueError, NotesError):
+                # Select the failed entry so previous/next can move past it.
+                return QImage()
+
+        self._start(work, lambda image: self._set_photo(index, image), "사진을 여는 중입니다.")
+
+    @Slot()
+    def discardEdits(self):
+        """Restore the last exported edit (or the original), not an unrelated image."""
+        if self.ready and not self.busy and self.dirty:
+            self._brightness_drag = False
+            self._history.reset(self._saved)
+            self._status = "미저장 편집을 취소했습니다."
+            self._apply_edit(self._saved, record=False)
+
+    @Slot()
+    def rotate(self):
+        if self.ready and not self.busy:
+            self._apply_edit(((self._turns + 1) % 4, rotate_crop(self._ratio), self._brightness))
+
+    @Slot(str)
+    def setRatio(self, ratio):
+        if self.ready and not self.busy and ratio in RATIOS and ratio != self._ratio:
+            self._apply_edit((self._turns, ratio, self._brightness))
+
+    @Slot(float, float, float, float)
+    def crop(self, x, y, w, h):
+        if not self.ready or self.busy:
+            return
+        width, height = self._full.width(), self._full.height()
+        if self._turns % 2:
+            width, height = height, width
+        try:
+            ratio = compose_crop(width, height, self._ratio, x, y, w, h)
+        except ValueError:
+            self._status = "자를 영역을 충분히 크게 선택하세요."
+            self.changed.emit()
+            return
+        self._apply_edit((self._turns, ratio, self._brightness))
+
+    @Slot()
+    def beginBrightness(self):
+        if self.ready and not self.busy and not self._brightness_drag:
+            self._brightness_drag = True
+            self.changed.emit()
+
+    @Slot(int)
+    def previewBrightness(self, value):
+        if self._brightness_drag and self.ready and not self.busy and -100 <= value <= 100 and value != self._brightness:
+            self._brightness = value
+            self._refresh()
+
+    @Slot()
+    def endBrightness(self):
+        if self._brightness_drag:
+            self._brightness_drag = False
+            self._history.push(self._edit())
+            self.changed.emit()
+
+    @Slot(int)
+    def setBrightness(self, value):
+        if self.ready and not self.busy and -100 <= value <= 100 and value != self._brightness:
+            self._apply_edit((self._turns, self._ratio, value))
+
+    @Slot()
+    def reset(self):
+        if self.ready and not self.busy:
+            self._status = "원본 보기로 돌아왔습니다."
+            self._apply_edit((0, "original", 0))
+            self.changed.emit()
+
+    @Slot(QUrl)
+    def saveCopy(self, url):
+        if self.busy or not self.ready or not url.isLocalFile():
+            return
+        self.endBrightness()
+        path = Path(url.toLocalFile())
+        original = QImage(self._full)
+        edit = self._edit()
+
+        def work():
+            save_copy(edit_photo(original, *edit), path)
+
+        def done(_):
+            self._saved = edit
+            self._status = "복사본을 저장했습니다: " + path.name
+
+        self._start(work, done, "복사본을 저장하는 중입니다.")
+
+    def wait_for_photos(self):
+        self._timer.stop()
+        self._pool.shutdown(wait=True)

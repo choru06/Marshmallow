@@ -210,7 +210,7 @@ raise SystemExit(diagnostic.main(sys.argv[1:]))
         report = cli('--list', '--json')
         self.assertEqual(report.returncode, 0, report.stderr)
         apps = ('calculator', 'notes', 'processes', 'files', 'compat', 'calendar',
-                'tasks', 'video', 'music', 'reader', 'archive', 'reference', 'clipboard', 'disk')
+                'tasks', 'video', 'music', 'reader', 'archive', 'reference', 'clipboard', 'disk', 'photos', 'pdf')
         self.assertEqual(tuple(json.loads(report.stdout)['apps']), apps)
         self.assertEqual(SUPPORTED_APPS, apps)
         self.assertEqual(cli().returncode, 2)
@@ -218,7 +218,7 @@ raise SystemExit(diagnostic.main(sys.argv[1:]))
         self.assertEqual(selected.returncode, 0, selected.stderr)
         row, = json.loads(selected.stdout)['results']
         self.assertEqual((row['app'], row['status']), ('files', 'ok'))
-        for missing in ('photos', 'pdf', 'fonts', '/tmp/external'):
+        for missing in ('fonts', '/tmp/external'):
             with self.subTest(missing=missing):
                 rejected = cli(missing, '--json')
                 self.assertEqual(rejected.returncode, 2, rejected.stderr)

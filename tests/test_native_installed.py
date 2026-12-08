@@ -38,6 +38,10 @@ class InstalledNativeTests(unittest.TestCase):
             for relative in ("clipboard_history.py", "clipboard_host.py", "qml/ClipboardManager.qml",
                              "disk_host.py", "disk_scan.py", "qml/DiskAnalyzer.qml", "qml/DiskBreakdown.qml"):
                 self.assertTrue((layout.bundle / "apps/native" / relative).is_file(), relative)
+            for relative in ("photos.py", "photos_host.py", "photo_history.py", "qml/Photos.qml",
+                             "qml/PhotosTools.qml", "pdf_core.py", "pdf_host.py", "qml/Pdf.qml",
+                             "qml/PdfTools.qml"):
+                self.assertTrue((layout.bundle / "apps/native" / relative).is_file(), relative)
             self.assertFalse((layout.bundle / "apps/native/tests").exists())
             self.assertTrue((layout.bundle / "apps/compat/core.py").is_file())
             for component in ("FilesCompatDialog", "FilesPreviewDialog", "FilesSplitPane"):
@@ -188,6 +192,35 @@ finally:
                 self.assertIn("Pillow==12.3.0", reference.stderr)
                 self.assertNotIn("Traceback", reference.stderr)
             self.assertFalse((layout.data / "marshmallow/reference").exists())
+            from PySide6.QtGui import QImage
+            photo = root / "photo with spaces.png"
+            image = QImage(80, 40, QImage.Format.Format_RGB32)
+            image.fill(0xff123456)
+            self.assertTrue(image.save(str(photo)))
+            original = photo.read_bytes()
+            for args in ([], ["--", str(photo)]):
+                with self.subTest(photo_arguments=args):
+                    check = subprocess.run([*argv[:-2], "photos", "--check-runtime", *args],
+                                           cwd=layout.bundle, env=env, capture_output=True, text=True, timeout=30)
+                    self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
+                    self.assertIn("runtime check: ok", check.stdout)
+            missing_photo = subprocess.run([*argv[:-2], "photos", "--check-runtime", "--", str(root / "missing.png")],
+                                           cwd=layout.bundle, env=env, capture_output=True, text=True, timeout=30)
+            self.assertEqual(missing_photo.returncode, 1, missing_photo.stdout + missing_photo.stderr)
+            self.assertNotIn("runtime check: ok", missing_photo.stdout)
+            self.assertNotIn("Traceback", missing_photo.stderr)
+            self.assertEqual(photo.read_bytes(), original)
+            pdfium_available = importlib.util.find_spec("pypdfium2") is not None
+            pdf = subprocess.run([*argv[:-2], "pdf", "--check-runtime"],
+                                 cwd=layout.bundle, env=env, capture_output=True, text=True, timeout=30)
+            self.assertEqual(pdf.returncode, 0 if pdfium_available and pillow_available else 1,
+                             pdf.stdout + pdf.stderr)
+            if pdfium_available and pillow_available:
+                self.assertIn("runtime check: ok", pdf.stdout)
+            else:
+                self.assertIn("pdf:", pdf.stderr)
+                self.assertIn("pypdfium2==5.8.0" if not pdfium_available else "Pillow==12.3.0", pdf.stderr)
+                self.assertNotIn("Traceback", pdf.stderr)
             self.assertEqual(session.recorded(session.signature(layout.bundle)), before)
 
 
