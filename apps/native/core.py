@@ -2,6 +2,7 @@
 from decimal import Decimal, DecimalException, Context, localcontext
 from functools import lru_cache
 import json
+import math
 import hashlib
 import os
 from datetime import datetime
@@ -253,14 +254,30 @@ def _read_shell_settings(path):
         with os.fdopen(fd, "rb") as source:
             if _settings_stamp(os.fstat(source.fileno())) != stamp:
                 raise ValueError("settings changed before read")
-            raw = source.read(SHELL_SETTINGS_LIMIT + 1)
-            if (len(raw) > SHELL_SETTINGS_LIMIT
+            raw = source.read(info.st_size + 1)
+            if (len(raw) != info.st_size
                     or _settings_stamp(os.fstat(source.fileno())) != stamp
                     or _settings_stamp(path.stat()) != stamp):
                 raise ValueError("settings changed during read")
         return raw
     finally:
         os.close(pinned)
+
+
+def _unique_settings_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate settings key")
+        result[key] = value
+    return result
+
+
+def _finite_settings_float(value):
+    number = float(value)
+    if not math.isfinite(number):
+        raise ValueError("nonfinite settings number")
+    return number
 
 
 def shell_preferences(path=None, *, hour=None, system_dark=False, strict=False):
@@ -271,7 +288,8 @@ def shell_preferences(path=None, *, hour=None, system_dark=False, strict=False):
         raw = _read_shell_settings(path)
         def invalid_constant(value):
             raise ValueError(value)
-        data = json.loads(raw, parse_constant=invalid_constant)
+        data = json.loads(raw, parse_constant=invalid_constant,
+                          parse_float=_finite_settings_float, object_pairs_hook=_unique_settings_object)
         if type(data) is not dict:
             return invalid
         version = data.get("schemaVersion", 0)
