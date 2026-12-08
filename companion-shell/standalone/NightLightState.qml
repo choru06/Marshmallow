@@ -83,12 +83,16 @@ Scope {
         if (hidden) return "";
         if (!supported || phase === "failed") return "settings";
         const stamp = Date.now();
-        const action = Logic.toggleAction(settings, plan, stamp);
+        // The display plan is sampled by a timer. A tap must use the
+        // schedule/override at the instant of the tap, not the last tick.
+        const current = Logic.evaluate(settings, stamp, override, rampMinutes);
+        const action = Logic.toggleAction(settings, current, stamp);
+        now = stamp;
+        if (override && !Logic.overrideActive(override, stamp)) override = null;
         if (action.openSettings) return "settings";
         if (action.options && (!theme || typeof theme.setOptions !== "function" || !theme.setOptions(action.options)))
             return "";
         override = action.override;
-        now = stamp;
         return "";
     }
     function retry() {
