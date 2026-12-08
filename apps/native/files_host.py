@@ -14,12 +14,12 @@ from .files import FILTER_CATEGORIES, SORT_ORDERS, scan_directory
 from .files_open import validate_open, verify_open_dispatch
 from .files_compat import (inspect_compat, prepare_compat, start_approved, apk_readiness,
                            elf_library_readiness)
-from .files_image_preview import load_preview, load_thumbnail
-from .files_preview import preview_for_display
+from .files_image_preview import load_preview, load_preview_channel, load_thumbnail
+from .files_preview import PreviewPathChanged, preview_for_display, verify_path_identity
 from .files_preview_cache import PreviewCache
 from .files_thumbnail_window import ThumbnailWindow, MAX_VISIBLE
 from .files_places import PlacesStore, places_path
-from .files_tabs import BrowserTabs, MAX_TABS, RefreshQueue, retains_selection, watch_needs_reset
+from .files_tabs import BrowserTab, BrowserTabs, MAX_TABS, RefreshQueue, retains_selection, watch_needs_reset
 from .files_mutations import MutationCheckRequired, create_folder, rename_entry, validate_name
 from .files_copy import copy_file, CopyCancelled
 from .files_move import move_file
@@ -47,6 +47,8 @@ class FilesHost(AppHost):
     mutationChanged = Signal()
     copyChanged = Signal()
     copySelectionChanged = Signal()
+    splitChanged = Signal()
+    splitPathChanged = Signal()
     autoRefreshApplying = Signal()
     autoRefreshApplied = Signal()
     manualRefreshApplied = Signal(str)
@@ -57,6 +59,9 @@ class FilesHost(AppHost):
         self._tabs = BrowserTabs()
         self._rows = []
         self._order = 'name'
+        self._split = BrowserTab()
+        self._split_rows = []
+        self._split_order = 'name'
         self._closed = False
         self._future = None
         self._action = ''
@@ -83,6 +88,8 @@ class FilesHost(AppHost):
         self._preview = {}
         self._preview_future = None
         self._preview_request = None
+        self._preview_cancel = None
+        self._preview_channel = None
         self._preview_cache = PreviewCache()
         self._thumbnail_cache = PreviewCache(max_entries=96, max_bytes=8 * 1024 * 1024)
         self._thumbnail_window = ThumbnailWindow()
@@ -148,6 +155,24 @@ class FilesHost(AppHost):
     @Property(int, notify=tabsChanged)
     def activeTab(self):
         return self._tabs.index
+
+    @Property(bool, notify=tabsChanged)
+    def canReopenTab(self):
+        return bool(self._tabs.closed_paths) and len(self._tabs.tabs) < MAX_TABS
+
+    @Slot(result=bool)
+    def reopenTab(self):
+        if not self._can_change_tabs() or self.copySelectionMode or not self.canReopenTab:
+            return False
+        self._start_aux_scan(self._tabs.closed_paths[-1], 'reopen-tab')
+        return True
+
+    @Slot(int, result=bool)
+    def moveActiveTab(self, delta):
+        if not self._can_change_tabs() or not self._tabs.move_current(delta):
+            return False
+        self.tabsChanged.emit()
+        return True
 
     @Property(int, constant=True)
     def tabLimit(self):
@@ -457,6 +482,85 @@ class FilesHost(AppHost):
                         self._watch_current()
         self._schedule_refresh()
 
+    @Property(str, notify=splitPathChanged)
+    def splitPath(self):
+        return self._split.path
+
+    @Property('QVariantList', notify=splitChanged)
+    def splitRows(self):
+        return self._split_rows
+
+    @Property(bool, notify=splitPathChanged)
+    def splitCanUp(self):
+        return bool(self.splitPath and self.splitPath != self._split.snapshot['parent'])
+
+    @Property(bool, notify=splitChanged)
+    def splitLimited(self):
+        return self._split.snapshot['limited'] or self._split.snapshot['skipped'] > 0
+
+    @Property(str, notify=splitChanged)
+    def splitError(self):
+        return self._split.error
+
+    @Slot(str, bool, str)
+    def filterSplit(self, query, hidden, order):
+        if self._closed or order not in SORT_ORDERS:
+            return
+        state = query[:256], hidden, order
+        if state != (self._split.query, self._split.hidden, self._split_order):
+            self._split.query, self._split.hidden, self._split_order = state
+            self._split_rows = self._split.visible_rows(order)
+            self.splitChanged.emit()
+
+    @Slot(str, result=bool)
+    def openSplit(self, path):
+        if not self._can_change_tabs() or self.copySelectionMode:
+            return False
+        self._start_aux_scan(path, 'split-scan')
+        return True
+
+    @Slot(str)
+    def activateSplit(self, path):
+        if any(row['path'] == path and row['kind'] == 'directory' for row in self._split_rows):
+            self.openSplit(path)
+
+    @Slot()
+    def splitUp(self):
+        if self.splitCanUp:
+            self.openSplit(self._split.snapshot['parent'])
+
+    @Slot()
+    def refreshSplit(self):
+        self.openSplit(self.splitPath or self.currentPath or self._home)
+
+    def _start_aux_scan(self, path, action):
+        # The right pane and failed tab reopens must not publish a left snapshot.
+        self._action = action
+        self._future = self._pool.submit(scan_directory, path)
+        self.busyChanged.emit()
+        self._poll.start()
+
+    def _finish_aux_scan(self, future):
+        split = self._action == 'split-scan'
+        try:
+            result = future.result()
+        except (OSError, ValueError, RuntimeError):
+            if split:
+                self._split.error = '다른 폴더를 열 수 없습니다. 경로와 접근 권한을 확인하세요.'
+                self.splitChanged.emit()
+            else:
+                self._set_open_message('닫은 탭의 폴더를 열 수 없습니다. 경로와 접근 권한을 확인하세요.')
+        else:
+            if split:
+                self._split.commit(result, 'refresh')
+                self._split_rows = self._split.visible_rows(self._split_order)
+                self.splitPathChanged.emit()
+                self.splitChanged.emit()
+            elif self._tabs.reopen(result):
+                self._set_open_message('')
+                self._activate_tab()
+        self.busyChanged.emit()
+
     def _start(self, path, action='open'):
         if self._closed or self.busy:
             return
@@ -486,6 +590,9 @@ class FilesHost(AppHost):
             return
         future, self._future = self._future, None
         self._poll.stop()
+        if self._action in ('split-scan', 'reopen-tab'):
+            self._finish_aux_scan(future)
+            return
         if self._action in ('compat-file', 'compat-plan', 'compat-apk-readiness', 'compat-elf-libraries'):
             if self._action == 'compat-file':
                 self._finish_compat(future)
@@ -1318,17 +1425,58 @@ class FilesHost(AppHost):
         self.suspendThumbnails()
         self._preview_request = (path, expected)
         self._preview = {'kind': 'loading', 'name': row['name']}
-        self._preview_future = self._preview_pool.submit(self._preview_cache.load, path, expected, load_preview)
+        self._preview_cancel = Event()
+        self._preview_future = self._preview_pool.submit(
+            self._preview_cache.load, path, expected, load_preview,
+            cancelled=self._preview_cancel.is_set)
         self._preview_poll.start()
         self.previewChanged.emit()
         return True
+
+    @Slot(str, result=bool)
+    def requestPreviewChannel(self, mode):
+        if (self._closed or self.busy or self.previewBusy or self._preview_request is None
+                or self._preview.get('kind') != 'image' or self._preview.get('blendVersion')
+                or mode not in ('rgba', 'r', 'g', 'b', 'a')):
+            return False
+        self._preview_channel = mode
+        self._preview_cancel = Event()
+        self._preview_future = self._preview_pool.submit(
+            self._preview_cache.load_channel, *self._preview_request, self._preview['source'],
+            mode, load_preview_channel, cancelled=self._preview_cancel.is_set)
+        self._preview_poll.start()
+        self.previewChanged.emit()
+        return True
+
+    def _finish_preview_channel(self, future, mode):
+        path, expected = self._preview_request
+        name = self._preview['name']
+        try:
+            # The model receives the result later than the worker's last check.
+            verify_path_identity(path, expected)
+            source = future.result()
+        except (OSError, PreviewPathChanged):
+            self._preview = {'kind': 'error', 'name': name,
+                             'message': '파일이 변경됐거나 읽을 수 없습니다. 새로고침 후 다시 확인하세요.'}
+        except (ValueError, RuntimeError):
+            self._preview['channelError'] = '채널을 표시할 수 없습니다.'
+        else:
+            self._preview['channelMode'] = mode
+            self._preview['channelSource'] = source
+            self._preview.pop('channelError', None)
 
     def _finish_preview(self):
         if self._preview_future is None or not self._preview_future.done():
             return
         future, self._preview_future = self._preview_future, None
         self._preview_poll.stop()
+        self._preview_cancel = None
+        mode, self._preview_channel = self._preview_channel, None
         if self._preview_request is not None and not self._closed:
+            if mode is not None:
+                self._finish_preview_channel(future, mode)
+                self.previewChanged.emit()
+                return
             path, expected = self._preview_request
             name = self._preview['name']
             try:
@@ -1341,8 +1489,16 @@ class FilesHost(AppHost):
         self.previewChanged.emit()
 
     @Slot()
-    def cancelPreview(self):
+    def stopPreviewWork(self):
         self._preview_request = None
+        if self._preview_cancel is not None:
+            self._preview_cancel.set()
+
+    @Slot()
+    def cancelPreview(self):
+        # Keep the painted contents through modal exit, but retire worker delivery
+        # as soon as dismissal starts.
+        self.stopPreviewWork()
         if self._preview:
             self._preview = {}
             self.previewChanged.emit()
@@ -1367,6 +1523,8 @@ class FilesHost(AppHost):
                 self._watcher.removePaths(watched)
             self.suspendThumbnails()
             self.cancelPreview()
+            self._preview_cache.close()
+            self._thumbnail_cache.close()
             self._copy_cancel.set()
             self._pool.shutdown(wait=False, cancel_futures=True)
             self._preview_pool.shutdown(wait=False, cancel_futures=True)

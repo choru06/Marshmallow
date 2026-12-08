@@ -34,7 +34,8 @@ class InstalledNativeTests(unittest.TestCase):
                 self.assertTrue((layout.bundle / "apps/native" / relative).is_file(), relative)
             self.assertFalse((layout.bundle / "apps/native/tests").exists())
             self.assertTrue((layout.bundle / "apps/compat/core.py").is_file())
-            self.assertTrue((layout.bundle / "apps/native/qml/FilesCompatDialog.qml").is_file())
+            for component in ("FilesCompatDialog", "FilesPreviewDialog", "FilesSplitPane"):
+                self.assertTrue((layout.bundle / "apps/native/qml" / (component + ".qml")).is_file(), component)
             self.assertTrue((layout.bundle / "apps/native/qml/CompatCenter.qml").is_file())
             self.assertTrue((layout.bundle / "apps/native/compat_center.py").is_file())
             self.assertTrue((layout.bundle / "apps/native/compat_launcher.py").is_file())
@@ -74,6 +75,48 @@ class InstalledNativeTests(unittest.TestCase):
                                      cwd=layout.bundle, env=env, capture_output=True, text=True, timeout=30)
             self.assertEqual(archive.returncode, 0, archive.stdout + archive.stderr)
             self.assertIn("runtime check: ok", archive.stdout)
+            files_runtime = """
+from pathlib import Path
+import sys
+from PySide6.QtGui import QGuiApplication, QImage
+from PySide6.QtTest import QTest
+from apps.native.host import create_engine, dispose_native_host, make_host
+
+def settle(predicate):
+    for _ in range(150):
+        if predicate():
+            return
+        QTest.qWait(20)
+    assert predicate(), "Files worker did not settle"
+
+app = QGuiApplication([])
+home = Path(sys.argv[1])
+image_path = home / "installed.png"
+image = QImage(60, 40, QImage.Format.Format_RGBA8888)
+image.fill(0xff006688)
+assert image.save(str(image_path))
+host = make_host("files", files_home=home, reduced_motion=True)
+engine, url = create_engine("files", host)
+warnings = []
+engine.warnings.connect(lambda errors: warnings.extend(error.toString() for error in errors))
+try:
+    engine.load(url)
+    assert engine.rootObjects(), warnings
+    settle(lambda: not host.busy and host.currentPath == str(home))
+    assert host.openSplit(str(home))
+    settle(lambda: not host.busy and host.splitPath == str(home))
+    assert host.requestPreview(str(image_path))
+    settle(lambda: not host.previewBusy)
+    assert host.preview.get("imageInfo", {}).get("previewWidth") == 60, host.preview
+    assert not warnings, warnings
+finally:
+    dispose_native_host(host, engine)
+"""
+            files_home = root / "files-home"
+            files_home.mkdir()
+            files = subprocess.run([sys.executable, "-E", "-s", "-B", "-c", files_runtime, str(files_home)],
+                                   cwd=layout.bundle, env=env, capture_output=True, text=True, timeout=30)
+            self.assertEqual(files.returncode, 0, files.stdout + files.stderr)
             for app_name, data_file in (("calendar", "calendar/events.sqlite3"),
                                         ("tasks", "tasks/tasks.sqlite3"),
                                         ("reader", "reader/feeds.sqlite3")):

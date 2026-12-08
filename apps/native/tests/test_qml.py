@@ -1862,6 +1862,223 @@ class QmlTests(unittest.TestCase):
             self.assertTrue(app.exists())
             self.assertFalse(self.warnings, self.warnings)
 
+    def files_until(self, predicate):
+        for _ in range(150):
+            if predicate():
+                return
+            QTest.qWait(20)
+        self.assertTrue(predicate(), self.warnings)
+
+    def test_files_split_search_sort_and_fresh_tab_reopen(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            left = Path(tmp)
+            right = left / "other"
+            right.mkdir()
+            (left / "keep.png").write_bytes(b"x")
+            (left / "keep.txt").write_text("text")
+            (right / "match-a.txt").write_text("a")
+            (right / "match-b.txt").write_text("bbbb")
+            (right / "other.txt").write_text("other")
+            (right / ".match-hidden.txt").write_text("hidden")
+            self.load("files", files_home=left)
+            self.window.resize(1060, 760)
+            QTest.qWait(100)
+            self.files_until(lambda: not self.host.busy)
+            self.host.filterFiles("keep", False, "image")
+            selected = self.item("filesListing")
+            selected.setProperty("currentIndex", 0)
+            self.click("filesSplit")
+            self.files_until(lambda: not self.host.busy)
+            folder = self.item("filesSplitPath")
+            self.click("filesSplitPath")
+            folder.setProperty("text", str(right))
+            QTest.keyClick(self.window, Qt.Key.Key_Return)
+            self.files_until(lambda: not self.host.busy and self.host.splitPath == str(right))
+            search = self.item("filesSplitSearch")
+            self.click("filesSplitSearch")
+            for key in (Qt.Key.Key_M, Qt.Key.Key_A, Qt.Key.Key_T, Qt.Key.Key_C, Qt.Key.Key_H):
+                QTest.keyClick(self.window, key)
+            self.assertEqual([row["name"] for row in self.host.splitRows], ["match-a.txt", "match-b.txt"])
+            sort = self.item("filesSplitSort")
+            sort.forceActiveFocus()
+            QTest.keyClick(self.window, Qt.Key.Key_Down)
+            self.assertEqual([row["name"] for row in self.host.splitRows], ["match-b.txt", "match-a.txt"])
+            self.assertEqual(self.host.filterCategory, "image")
+            self.assertEqual(self.host.searchQuery, "keep")
+            self.assertEqual([row["name"] for row in self.host.rows], ["keep.png"])
+            self.assertEqual(selected.property("currentIndex"), 0)
+
+            self.click("filesNewTab")
+            self.host.openDirectory(str(right))
+            self.files_until(lambda: not self.host.busy and self.host.currentPath == str(right))
+            self.host.filterFiles("match", True, "document")
+            self.window.requestActivate()
+            self.assertTrue(QTest.qWaitForWindowActive(self.window, 1000))
+            QTest.keyClick(self.window, Qt.Key.Key_Left,
+                           Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier)
+            QTest.qWait(60)
+            self.assertEqual(self.host.activeTab, 0)
+            self.assertEqual(self.host.filterCategory, "document")
+            self.click("filesCloseTab")
+            (right / "fresh.txt").write_text("fresh")
+            self.assertEqual(self.host.filterCategory, "image")
+            QTest.keyClick(self.window, Qt.Key.Key_T,
+                           Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier)
+            self.files_until(lambda: not self.host.busy and self.host.currentPath == str(right))
+            self.assertEqual(self.host.searchQuery, "")
+            self.assertEqual(self.host.filterCategory, "all")
+            self.assertFalse(self.host.showHidden)
+            self.assertFalse(self.host.canBack)
+            self.assertIn("fresh.txt", [row["name"] for row in self.host.rows])
+            self.assertEqual(search.property("text"), "match")
+            self.window.resize(600, 760)
+            self.files_until(lambda: not search.isVisible())
+            self.window.resize(1060, 760)
+            self.files_until(search.isVisible)
+            self.assertEqual(self.host.splitPath, str(right))
+            self.assertFalse(self.warnings, self.warnings)
+
+    def test_files_reopen_failure_keeps_active_tab_and_retries(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            folder = home / "closed"
+            folder.mkdir()
+            (home / "active.txt").write_text("keep me")
+            self.load("files", files_home=home)
+            self.files_until(lambda: not self.host.busy)
+            self.assertTrue(self.host.newTab())
+            self.host.openDirectory(str(folder))
+            self.files_until(lambda: not self.host.busy)
+            self.assertTrue(self.host.closeTab())
+            self.host.filterFiles("active", False, "document")
+            listing = self.item("filesListing")
+            listing.setProperty("currentIndex", 0)
+            folder.rmdir()
+            self.assertTrue(self.host.reopenTab())
+            self.files_until(lambda: not self.host.busy)
+            self.assertEqual(len(self.host.tabs), 1)
+            self.assertEqual(self.host.currentPath, str(home))
+            self.assertEqual(listing.property("currentIndex"), 0)
+            self.assertEqual(self.host.filterCategory, "document")
+            self.assertTrue(self.host.canReopenTab)
+            self.assertTrue(self.host.openMessage)
+            folder.mkdir()
+            (folder / "fresh.txt").write_text("fresh")
+            self.assertTrue(self.host.reopenTab())
+            self.files_until(lambda: not self.host.busy)
+            self.assertEqual(self.host.currentPath, str(folder))
+            self.assertEqual([row["name"] for row in self.host.rows], ["fresh.txt"])
+            self.assertFalse(self.host.canReopenTab)
+            self.assertFalse(self.warnings, self.warnings)
+
+    def test_files_channel_delivery_rejects_replacement_after_cache_hit(self):
+        from unittest.mock import patch
+        from PySide6.QtGui import QImage
+
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            path = home / "texture.png"
+            replacement = home / "replacement.png"
+            image = QImage(64, 64, QImage.Format.Format_RGBA8888)
+            image.fill(0x807F4020)
+            self.assertTrue(image.save(str(path)))
+            self.assertTrue(image.save(str(replacement)))
+            self.load("files", files_home=home)
+            self.files_until(lambda: not self.host.busy)
+            self.host.setAutoRefreshBlocked(True)
+            self.assertTrue(self.host.requestPreview(str(path)))
+            self.files_until(lambda: not self.host.previewBusy)
+            self.assertTrue(self.host.requestPreviewChannel("r"))
+            self.files_until(lambda: not self.host.previewBusy)
+            original = self.host._preview_cache.load_channel
+
+            def replace_after_hit(*args, **kwargs):
+                source = original(*args, **kwargs)
+                replacement.replace(path)
+                return source
+
+            with (
+                patch.object(self.host._preview_cache, "load_channel", side_effect=replace_after_hit),
+                patch("apps.native.files_host.load_preview_channel",
+                      side_effect=AssertionError("a preview cache hit must not decode")),
+            ):
+                self.assertTrue(self.host.requestPreviewChannel("r"))
+                self.files_until(lambda: not self.host.previewBusy)
+            self.assertEqual(self.host.preview.get("kind"), "error")
+            self.assertNotIn("source", self.host.preview)
+            self.assertNotIn("channelSource", self.host.preview)
+
+    def test_files_image_inspector_keyboard_and_resize(self):
+        from PySide6.QtCore import QPointF
+        from PySide6.QtGui import QImage, QWheelEvent
+
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            image = QImage(800, 600, QImage.Format.Format_RGBA8888)
+            image.fill(0x807F4020)
+            texture = folder / "texture.png"
+            self.assertTrue(image.save(str(texture)))
+            original = texture.read_bytes()
+            self.load("files", files_home=folder)
+            self.window.resize(840, 800)
+            self.files_until(lambda: not self.host.busy)
+            self.click("fileEntry0")
+            QTest.keyClick(self.window, Qt.Key.Key_Space)
+            self.files_until(lambda: not self.host.previewBusy and self.host.preview.get("kind") == "image")
+            self.files_until(lambda: self.item("filesPreviewImage").property("previewReady"))
+            self.assertEqual(self.host.preview["imageInfo"]["previewWidth"], 800)
+            viewport = self.item("filesPreviewViewport")
+            viewport.forceActiveFocus()
+            point = viewport.mapToScene(QPointF(viewport.width() * 0.7, viewport.height() * 0.4))
+            wheel = QWheelEvent(point, point, QPoint(), QPoint(0, 120), Qt.MouseButton.NoButton,
+                                Qt.KeyboardModifier.NoModifier, Qt.ScrollPhase.NoScrollPhase, False)
+            QGuiApplication.sendEvent(self.window, wheel)
+            self.assertEqual(viewport.property("zoom"), 1.5)
+            for _ in range(4):
+                QTest.keyClick(self.window, Qt.Key.Key_Equal)
+            QTest.keyClick(self.window, Qt.Key.Key_Right)
+            self.assertEqual(viewport.property("zoom"), 3.5)
+
+            def normalized_x():
+                return (viewport.property("contentX") + viewport.width() / 2) / (
+                    viewport.property("fitWidth") * viewport.property("zoom"))
+
+            before = normalized_x()
+            QTest.keyClick(self.window, Qt.Key.Key_R)
+            self.files_until(lambda: self.host.preview.get("channelMode") == "r")
+            channel = self.item("filesPreviewChannelImage")
+            self.files_until(channel.isVisible)
+            self.assertFalse(self.item("filesPreviewImage").isVisible())
+            QTest.keyClick(self.window, Qt.Key.Key_P)
+            self.assertFalse(channel.property("smooth"))
+            self.window.resize(320, 630)
+            QTest.qWait(100)
+            zoom_controls = self.item("filesPreviewZoomControls")
+            self.assertEqual(zoom_controls.property("columns"), 2)
+            self.assertTrue(self.item("filesPreviewSummary").isVisible())
+            self.assertAlmostEqual(normalized_x(), before, delta=0.02)
+            self.click("filesPreviewDetailsToggle")
+            self.assertTrue(self.item("filesPreviewStatus").isVisible())
+            viewport.forceActiveFocus()
+            QTest.keyClick(self.window, Qt.Key.Key_C)
+            self.files_until(lambda: self.host.preview.get("channelMode") == "rgba")
+            self.assertTrue(self.item("filesPreviewImage").isVisible())
+            self.assertFalse(self.item("filesPreviewImage").property("smooth"))
+            QTest.keyClick(self.window, Qt.Key.Key_0)
+            self.assertEqual(viewport.property("zoom"), 1)
+            self.window.resize(320, 360)
+            QTest.qWait(100)
+            self.assertGreaterEqual(viewport.height(), 48)
+            zoom_in = self.item("filesPreviewZoomIn")
+            zoom_in.forceActiveFocus()
+            QTest.qWait(30)
+            self.click("filesPreviewZoomIn")
+            self.assertEqual(viewport.property("zoom"), 1.5)
+            QTest.keyClick(self.window, Qt.Key.Key_Escape)
+            self.files_until(lambda: not self.host.preview)
+            self.assertEqual(texture.read_bytes(), original)
+            self.assertFalse(self.warnings, self.warnings)
+
     def test_files_tabs_preserve_navigation_and_filters(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
@@ -2176,8 +2393,8 @@ class QmlTests(unittest.TestCase):
 
             until(lambda: not self.host.busy and self.host.currentPath == tmp)
 
-            def decode_then_replace(path, expected):
-                result = load_preview(path, expected)
+            def decode_then_replace(path, expected, *, cancelled=None):
+                result = load_preview(path, expected, cancelled=cancelled)
                 replacement = root / "replacement"
                 replacement.write_text("new")
                 replacement.replace(document)
@@ -2480,7 +2697,7 @@ class QmlTests(unittest.TestCase):
 
         started, release = Event(), Event()
 
-        def slow_preview(path, expected):
+        def slow_preview(path, expected, *, cancelled=None):
             started.set()
             if not release.wait(15):
                 raise RuntimeError("test preview was not released")
