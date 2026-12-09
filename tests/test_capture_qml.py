@@ -1017,10 +1017,15 @@ QtObject {
                + chunk(b"IDAT", zlib.compress(b"\x00" + b"\xff\x00\x00" * 2)) + chunk(b"IEND", b""))
         preview = {"width":800,"height":400,"png":base64.b64encode(png).decode("ascii"),"token":"a"*64}
         call(self.opener,"complete",json.dumps({"ok":True,"value":preview}),0,0)
-        QTest.qWait(80)
+        for _ in range(100):
+            if self.panel.property("markPreviewReady"):
+                break
+            QTest.qWait(10)
         image = self.button("captureMarkImage")
         save = self.button("captureMarkSave")
-        self.assertEqual(image.property("status"), 1)
+        self.assertTrue(self.panel.property("markPreviewReady"), "actual image decode must complete")
+        self.assertGreater(image.width(), 0)
+        self.assertGreater(image.height(), 0)
         self.assertTrue(call(self.panel,"beginMarkDrag",10,10))
         self.assertTrue(call(self.panel,"moveMarkDrag",30,30))
         self.assertFalse(save.isEnabled())
@@ -1051,6 +1056,7 @@ QtObject {
         self.panel.setVisible(True)
         QTest.qWait(5)
         self.assertIsNone(variant(self.panel.property("markPreview")))
+        self.assertFalse(self.panel.property("markPreviewReady"))
         self.assertFalse(self.button("captureMarkSave").isVisible())
 
     def test_capture_edit_button_uses_selected_result_and_keyboard(self):
