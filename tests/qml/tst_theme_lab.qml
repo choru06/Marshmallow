@@ -290,6 +290,47 @@ Item {
             compare(config.activeThemeRecipe, "custard-pudding");
             verify(mark.visible);
         }
+        function test_scoped_recipe_preview_apply_and_undo() {
+            config.applyOptions(config.normalized({appearanceMode: "dark", reducedMotion: true,
+                animationsEnabled: false, material: "porcelain", colorMode: "custom",
+                customAccent: "#426B80", customTint: "#D7D4EA", customPressColor: "#123456",
+                pressColorMode: "custom", surfaceMaterials: {panel: "glass", dock: "paper", widget: "knit", control: "honey"},
+                motionDessert: "mochi", memo: "개인 메모", graphicsQuality: "simple"}));
+            const before = config.editingOptions;
+            const original = control("themeRecipe_custard-pudding");
+            const live = control("liveThemePreview");
+            verify(waitForRendering(live));
+            const beforeImage = grabImage(live);
+            activate("recipeScope_material");
+            compare(studio.recipeScope, "material");
+            compare(store.writeCount, 0, "switching scope is not a write");
+            compare(control("themeRecipe_custard-pudding"), original);
+            const preview = control("recipeSpecimen_custard-pudding");
+            compare(preview.sampleTheme.material, "pudding");
+            compare(preview.sampleTheme.materialForRole("panel"), "glass");
+            compare(preview.sampleTheme.graphicsQuality, "simple");
+            compare(preview.values.customAccent, before.customAccent);
+            activate("themeRecipe_custard-pudding");
+            compare(config.editingOptions.material, "pudding");
+            compare(config.editingOptions.surfaceMaterials.panel, "glass");
+            compare(config.editingOptions.customPressColor, "#123456");
+            compare(config.editingOptions.motionDessert, "mochi");
+            flush();
+            compare(config.material, "pudding");
+            fuzzyCompare(live.sampleTheme.paper, preview.sampleTheme.paper, 0.005);
+            fuzzyCompare(live.sampleTheme.surfaceColor(false), preview.sampleTheme.surfaceColor(false), 0.005);
+            verify(waitForRendering(live));
+            verify(!grabImage(live).equals(beforeImage), "changing material alters the rendered specimen");
+            const writes = store.writeCount;
+            activate("themeRecipe_custard-pudding");
+            compare(store.writeCount, writes, "reapplying an identical ingredient does not write");
+            verify(config.undoThemeChange());
+            flush();
+            compare(config.material, before.material);
+            compare(config.customAccent, before.customAccent);
+            compare(config.memo, "개인 메모");
+            compare(config.surfaceMaterials.control, "honey");
+        }
         function test_unrelated_edits_keep_recipe_cards_in_place() {
             const original = control("themeRecipe_custard-pudding");
             config.setOption("memo", "메모 편집"); flush();

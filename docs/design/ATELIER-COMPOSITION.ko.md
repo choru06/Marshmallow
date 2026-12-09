@@ -1,0 +1,24 @@
+# Atelier composition — 재료를 선택하는 운영 환경
+
+2026-12-09 · 디자인 결정 기록
+
+## 조사와 재해석
+
+- [Apple HIG Materials](https://developer.apple.com/design/human-interface-guidelines/materials): 콘텐츠 위의 재질은 계층을 설명하고 투명도 감소와 대비 증가에 반응해야 한다. Marshmallow는 유리를 복제하지 않고 우유빛·보송한 확산·젤리의 가장자리 광택을 기존 MaterialSurface로 유지한다.
+- [Google Material 3 Expressive 연구](https://design.google/library/expressive-material-design-google-research): 색·형태·크기·움직임·그룹화의 표현력이 중요하다. 여기서는 레시피의 형태와 색을 따로 선택하고 기존 모션 엔진을 독립적으로 유지한다.
+- [Fluent 2 tokens](https://fluent2.microsoft.design/design-tokens/): 원시 값과 시맨틱 역할을 분리한다. 기존 토큰과 색상 해석기를 단일 출처로 유지하고 갤러리용 별도 팔레트를 만들지 않는다.
+- [DTCG 2025.10](https://www.w3.org/community/reports/design-tokens/CG-FINAL-format-20251028/): 토큰 별칭은 의미와 참조를 분리한다. 호환 색 모드/모서리 별칭은 같은 패치에 넣는다. DTCG 포맷 준수를 주장하는 것은 아니다.
+- [WCAG2ICT](https://www.w3.org/TR/2025/NOTE-wcag2ict-22-20251211/): 데스크톱 소프트웨어의 대비/포커스에 적용할 기준. 실제 렌더 대비 검증은 별도로 필요하다.
+
+## 디자인 결정
+
+갤러리는 완성된 스타일뿐 아니라 재료를 제공한다. 전체 적용은 하위 호환하며, 부분 적용은 다른 축과 개인 선택을 보존한다. 형태/색상/재질/마감/눌림 색은 서로 겹치지 않는 키 집합이다. 기존 부위별 재질을 유지해야 패널은 보송하게, 독은 도자기처럼, 조작 표면은 젤리처럼 구성할 수 있다. 움직임, 위젯, 배치는 기존 독립 편집기에서 조합한다. 마감은 최대 2개의 효과라는 기존 예산을 유지한다. 좁은 화면의 카드는 열 수를 줄여 제목과 48px 즐겨찾기 버튼의 공간을 확보한다.
+
+카드와 실제 적용은 동일한 recipePatch를 사용한다. 프리뷰에는 렌더링 관련 설정만 전달하며 접근성·전력 정책을 보존한다. 카드의 적용 범위는 로컬 탐색 상태이며 저장 스키마의 변경이 아니다. 부분 적용에서 동일 값은 쓰기/undo 갱신을 생략한다.
+
+## 검증과 한계
+
+- Node: `node --test tests/test_recipe_ingredients.js tests/test_theme_catalog.js` 및 전체 JS 회귀.
+- Qt: `python3 -B tests/shell_components.py --require-runtime --suite theme_lab` (기존 실행기에서 전체 테스트도 실행). 실제 MaterialSurface 견본의 전후 픽셀 변화, 카드/라이브 색상 일치, 키보드로 선택, 미변경 시 쓰기 없음, undo를 검증하는 테스트를 추가한다.
+- 기기 수준: 실제 Wayland 출력의 밝음/어두움/고대비/투명도 감소, 다양한 배경, 1x/2x 스케일, 프레임 타이밍과 CPU/GPU 비용을 비교해야 한다.
+- 이번 변경은 모든 앱에 대한 재디자인이나 임의 코드/아이콘 패키지 로더가 아니다. 기존 셸의 갤러리 조합 경계를 확장한다. 로컬 Qt 및 실제 Wayland 렌더 결과가 없는 상태에서 전체 OS의 시각 품질 또는 성능을 보증하지 않는다.

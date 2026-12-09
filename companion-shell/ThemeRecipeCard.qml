@@ -2,6 +2,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import "ThemeCatalog.js" as Catalog
 
 // Applying a recipe and keeping a favourite are independent keyboard targets.
 Item {
@@ -10,14 +11,15 @@ Item {
     required property var recipe
     property bool chosen: false
     property bool favorite: false
-    readonly property string previewAppearanceMode: theme.editingOptions.appearanceMode
-    readonly property var previewValues: Object.assign({appearanceMode: previewAppearanceMode}, recipe.settings)
+    property string scope: "all"
+    property var previewBase: Catalog.previewContext(theme.editingOptions)
+    readonly property var previewValues: Object.assign({}, previewBase, Catalog.recipePatch(recipe.id, scope) || {})
     signal clicked()
     signal favoriteRequested()
     z: (applyButton.pressed || applyButton.down || applyPull.activeMotion
         || favoriteButton.pressed || favoriteButton.down || favoritePull.activeMotion) ? 20 : 0
-    implicitHeight: 180
-    implicitWidth: 180
+    implicitHeight: 192
+    implicitWidth: 192
     property bool snappingMotion: false
     MotionStyle {
         id: motion
@@ -43,11 +45,14 @@ Item {
         z: (pressed || down || applyPull.activeMotion) ? 2 : 0
         padding: 10
         focusPolicy: Qt.StrongFocus
-        Accessible.role: Accessible.RadioButton
+        // Multiple recipes can share an ingredient, so a partial match is
+        // not a mutually exclusive radio selection.
+        Accessible.role: card.scope === "all" ? Accessible.RadioButton : Accessible.Button
         Accessible.name: card.recipe.name
-        Accessible.description: card.recipe.note
-        Accessible.checkable: true
-        Accessible.checked: card.chosen
+        Accessible.description: card.scope === "all" ? card.recipe.note
+            : (card.chosen ? "현재 요소와 같음. " : "") + card.recipe.note
+        Accessible.checkable: card.scope === "all"
+        Accessible.checked: card.scope === "all" && card.chosen
         Accessible.onPressAction: if (enabled) card.clicked()
         onClicked: card.clicked()
         Keys.onPressed: event => {
@@ -100,6 +105,7 @@ Item {
             transform: Translate { x: applyPull.offset.x; y: applyPull.offset.y }
             spacing: 6
             ThemePreview {
+                objectName: "recipeSpecimen_" + card.recipe.id
                 theme: card.theme
                 values: card.previewValues
                 compact: true

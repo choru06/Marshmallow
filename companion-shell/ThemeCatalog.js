@@ -149,6 +149,49 @@ function recipe(id) {
         if (recipes[i].id === id) return copy(recipes[i].settings);
     return null;
 }
+// A gallery recipe is an ingredient source, not just a full theme. Keep
+// alias pairs atomic; material-only application deliberately retains role
+// overrides, and colour-only application deliberately retains press colour.
+var recipeScopes = [
+    {id: "all", name: "전체", note: "색, 재질, 형태, 장식, 눌림 색과 부위별 재질을 교체합니다."},
+    {id: "color", name: "색상", note: "기본 색과 강조색만 가져옵니다."},
+    {id: "material", name: "재질", note: "전체 재질, 투명도, 광택과 질감만 가져옵니다. 부위별 재질은 유지합니다."},
+    {id: "shape", name: "형태", note: "모서리 둥글기만 가져옵니다."},
+    {id: "finish", name: "마감", note: "장식, 효과, 그림자와 각각의 강도만 가져옵니다."},
+    {id: "press", name: "눌림 색", note: "눌림 색만 가져옵니다. 움직임은 유지합니다."}
+];
+var scopeKeys = {
+    color: ["flavour", "colorMode", "accentMode", "customColorsEnabled", "customAccent", "customTint"],
+    material: ["material", "opacityPercent", "glossStrength", "textureStrength"],
+    shape: ["surfaceRoundness", "surfaceRadius"],
+    finish: ["decoration", "decorationStrength", "effectLayers", "effectStrength", "shadowStrength"],
+    press: ["pressColorMode", "customPressColor"]
+};
+function recipePatch(id, scope) {
+    var values = recipe(id);
+    if (!values) return null;
+    if (scope === undefined || scope === "all") return values;
+    if (!Object.prototype.hasOwnProperty.call(scopeKeys, scope)) return null;
+    var result = {};
+    scopeKeys[scope].forEach(function (key) { result[key] = values[key]; });
+    return result;
+}
+function scopeMatches(options, id, scope) {
+    var patch = recipePatch(id, scope);
+    return !!patch && !!options && Object.keys(patch).every(function (key) {
+        return sameValue(options[key], patch[key]);
+    });
+}
+// Only renderer-relevant public settings enter gallery previews. A memo,
+// favourite, or pending -> saved transition must not invalidate their model.
+function previewContext(options) {
+    var result = appearance(options);
+    ["appearanceMode", "highContrast", "reduceTransparency", "graphicsQuality",
+        "graphicsOnBattery", "pressResponse"].forEach(function (key) {
+        if (options && Object.prototype.hasOwnProperty.call(options, key)) result[key] = copy(options[key]);
+    });
+    return result;
+}
 function sameValue(a, b) {
     if (a === b) return true;
     if (a === null || b === null || typeof a !== "object" || typeof b !== "object" || Array.isArray(a) !== Array.isArray(b)) return false;
