@@ -63,7 +63,9 @@ QtObject {
     property var command: []
     property var environment: ({})
     property bool running: false
+    property var processId: running ? 1234 : null
     property bool failStart: false
+    property bool deferStart: false
     property bool exitOnStart: false
     property QtObject stdout
     property int starts: 0
@@ -73,7 +75,7 @@ QtObject {
     onRunningChanged: if (running) {
         starts++;
         if (failStart) running = false;
-        else {
+        else if (!deferStart) {
             started();
             if (exitOnStart) finish(0,0);
         }
@@ -253,6 +255,36 @@ QtObject {
         self.assertEqual(self.results, [{"ok": False, "error": "timeout"}])
         self.assertFalse(self.request.property("running"))
         self.request.setProperty("timeoutMs", 45000)
+        self.start()
+        self.finish('{"ok":true}')
+        self.assertTrue(self.results[-1]["ok"])
+
+    def test_pre_pid_timeout_never_signals_the_process_group(self):
+        self.worker.setProperty("deferStart", True)
+        self.worker.setProperty("processId", 0)
+        self.request.setProperty("timeoutMs", 30)
+        self.start()
+        QTest.qWait(80)
+        self.assertEqual(variant(self.worker.property("kills")), [])
+        self.assertEqual(self.results, [{"ok": False, "error": "timeout"}])
+        self.assertFalse(self.request.property("running"))
+        self.worker.setProperty("processId", 1234)
+        self.worker.setProperty("deferStart", False)
+        self.request.setProperty("timeoutMs", 45000)
+        self.start()
+        self.finish('{"ok":true}')
+        self.assertTrue(self.results[-1]["ok"])
+
+    def test_start_failure_after_watchdog_finishes_without_exit(self):
+        self.worker.setProperty("deferStart", True)
+        self.start()
+        call(self.request, "checkLaunch")
+        self.assertEqual(self.results, [])
+        self.worker.setProperty("running", False)
+        QTest.qWait(30)
+        self.assertEqual(self.results, [{"ok": False, "error": "process-exit"}])
+        self.assertFalse(self.request.property("running"))
+        self.worker.setProperty("deferStart", False)
         self.start()
         self.finish('{"ok":true}')
         self.assertTrue(self.results[-1]["ok"])
