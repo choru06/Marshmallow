@@ -54,10 +54,10 @@ Item {
             TestFileStore.reset();
         }
         function test_translucent_tone_reuses_rgb_url_and_preserves_artwork_fallback() {
-            TestFileStore.files[Quickshell.shellPath("icons/alpha-fixture.svg")] =
+            TestFileStore.files[Quickshell.shellPath("icons/heart.svg")] =
                 '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><rect width="24" height="24" fill="#212121"/></svg>';
             const glyph = createTemporaryObject(lightGlyph,root,{
-                source: Qt.resolvedUrl("shell/icons/alpha-fixture.svg"),
+                source: Qt.resolvedUrl("shell/icons/heart.svg"),
                 tone: Qt.rgba(1,0.5,0,0.25)
             });
             const rendered = findChild(glyph,"shellGlyphImage");
