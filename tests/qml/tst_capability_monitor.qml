@@ -36,6 +36,29 @@ Item {
             }
             wait(0);
         }
+        function test_refresh_in_bridge_retirement_gap_coalesces() {
+            const monitor = createMonitor(true);
+            const request = findChild(monitor, "capabilityRequest");
+            let observed = 0;
+            function onBridgeRunningChanged() {
+                if (!request.running) {
+                    observed++;
+                    monitor.refresh();
+                    monitor.refresh();
+                }
+            }
+            request.runningChanged.connect(onBridgeRunningChanged);
+            reply(monitor, {ok:true, value:{session:["lock"], pending:[]}}, 0, false);
+            request.runningChanged.disconnect(onBridgeRunningChanged);
+            compare(observed, 1);
+            tryCompare(request, "serial", 2);
+            verify(monitor.state.session.includes("lock"));
+            verify(!monitor.refreshQueued);
+            reply(monitor, {ok:true, value:{session:["logout"], pending:[]}}, 0, false);
+            tryCompare(monitor, "running", false);
+            compare(monitor.state.session, ["logout"]);
+        }
+
         function test_initial_probe_shared_and_explicit_refresh_coalesced() {
             const monitor = createMonitor(false);
             const request = findChild(monitor, "capabilityRequest");
