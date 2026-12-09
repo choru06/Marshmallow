@@ -7,3 +7,5 @@
 
 ## 실제 전후 evidence
 `tests/render_sugar_ratio_frame.py` 및 전용 workflow를 추가했다. 원본/후보의 실제 Qt 입력·state readback, PNG/MP4, first frameSwapped 및 연속 callback 간격을 분리 수집한다. QML import는 단일 URI marker를 치환하고 engine warnings의 binding error를 실패 처리한다. 장면은 synthetic services이며 GPU render time/input-to-photon과 구분한다. 새 CI 결과는 아직 미확인.
+
+자체 리뷰: invalid/zero/subnormal viewport에 0 scale을 전달하지 않고, geometry 교체 중 시각 binding의 null 접근 및 crop mode/valid 상태 직접 판정으로 이전 copy snapshot을 더 방어했다. 최종 생산 JS 회귀 3/3, 24903 assertions V8 대역 통과.

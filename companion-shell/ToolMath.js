@@ -565,6 +565,7 @@ function ratioPreviewGeometry(viewWidth, viewHeight, sourceWidth, sourceHeight, 
     const slot = crop ? viewWidth : (viewWidth - gap) / 2;
     const scale = Math.min(slot / Math.max(sourceWidth,result.width,bounds ? bounds.width : 0),
         viewHeight / Math.max(sourceHeight,result.height,bounds ? bounds.height : 0));
+    if (!Number.isFinite(scale) || scale <= 0) return null;
     const centered = (w,h,cx) => ({x:cx-w*scale/2,y:(viewHeight-h*scale)/2,width:w*scale,height:h*scale});
     const source = centered(sourceWidth,sourceHeight,crop ? viewWidth/2 : slot/2);
     const output = crop ? {x:source.x+result.left*scale,y:source.y+result.top*scale,

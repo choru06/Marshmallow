@@ -193,7 +193,7 @@ ToolPage {
                     id: originalOutline
                     objectName: "ratioPreviewSource"
                     readonly property var rect: sizePreview.geometry ? sizePreview.geometry.source : null
-                    visible: !!rect && sizePreview.geometry.legible
+                    visible: !!rect && sizePreview.geometry?.legible === true
                     x: rect ? rect.x : 0; y: rect ? rect.y : 0
                     width: rect ? rect.width : 0; height: rect ? rect.height : 0
                     color: tool.theme.tint
@@ -203,7 +203,7 @@ ToolPage {
                 Rectangle {
                     objectName: "ratioFitBounds"
                     readonly property var rect: sizePreview.geometry ? sizePreview.geometry.limit : null
-                    visible: !!rect && sizePreview.geometry.legible
+                    visible: !!rect && sizePreview.geometry?.legible === true
                     x: rect ? rect.x : 0; y: rect ? rect.y : 0
                     width: rect ? rect.width : 0; height: rect ? rect.height : 0
                     color: "transparent"
@@ -213,7 +213,7 @@ ToolPage {
                 Rectangle {
                     objectName: tool.cropping ? "ratioCropArea" : "ratioPreviewOutput"
                     readonly property var rect: sizePreview.geometry ? sizePreview.geometry.output : null
-                    visible: !!rect && sizePreview.geometry.legible
+                    visible: !!rect && sizePreview.geometry?.legible === true
                     x: rect ? rect.x : 0; y: rect ? rect.y : 0
                     width: rect ? rect.width : 0; height: rect ? rect.height : 0
                     color: tool.theme.paper
@@ -274,7 +274,7 @@ ToolPage {
         property bool invalidated: false
         property bool retry: false
         property string pressedSnapshot: ""
-        readonly property string snapshot: visible && tool.visible && tool.enabled && !tool.cropComposing
+        readonly property string snapshot: tool.cropping && tool.result.ok && visible && tool.visible && tool.enabled && !tool.cropComposing
             && Window.visibility !== Window.Hidden && Window.visibility !== Window.Minimized
             ? tool.result.sourceWidth + "x" + tool.result.sourceHeight + ":" + tool.result.coordinates : ""
         onSnapshotChanged: {

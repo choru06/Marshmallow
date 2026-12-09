@@ -46,7 +46,7 @@ test("resize and fit panels share scale and never overlap or exceed the viewport
 
 test("invalid coordinates and tiny visual geometry do not invent pixels", () => {
     const crop=math.centerCrop("1920","1080","1","1");
-    for(const width of [0,-1,NaN,Infinity]) assert.equal(math.ratioPreviewGeometry(width,120,1920,1080,crop,null),null);
+    for(const width of [0,-1,NaN,Infinity,Number.MIN_VALUE]) assert.equal(math.ratioPreviewGeometry(width,120,1920,1080,crop,null),null);
     assert.equal(math.ratioPreviewGeometry(300,120,1920,1080,{...crop,left:9999},null),null);
     assert.equal(math.ratioPreviewGeometry(300,120,1920,1080,crop,{width:1,height:1}),null);
     const extreme=math.centerCrop("10000000","1","10000000","1");
