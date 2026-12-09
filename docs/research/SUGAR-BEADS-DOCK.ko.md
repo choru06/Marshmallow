@@ -12,3 +12,6 @@
 - Qt fixture에서 중간 프레임의 대칭/간격, 반전 연속성, 조작 영역 불변, reduced motion 정착을 검증하는 회귀 추가. Qt 실행 환경 제한으로 미실행.
 - #1541은 미리보기 visibility 및 identity, #1585는 reachability 영역으로 확인한 패치의 변경 hunk는 겹치지 않는다. 같은 파일을 편집하므로 병합 순서에 따라 충돌 확인 필요.
 - PNG/MP4, frameSwapped 분포, QTest dispatch 및 실기기 input-to-photon 미측정. 기존 CI 통과 및 실제 전후 비교 후 병합한다.
+
+## 재현 가능한 증거 수집
+`tests/render_sugar_beads.py`는 기존 dock fixture 생성기와 동일한 Qt 테스트의 theme/task stand-in을 사용한다. 실제 ScreenShell.qml의 앱 바와 저장소 아이콘·팔레트를 렌더링한다. 낮/밤, 단일→다중→단일, 반전, reduced motion의 PNG/MP4, 실제 delegate geometry, 이미지 grab과 분리한 frameSwapped 및 QTest activation dispatch/readback JSON을 baseline/candidate로 비교한다. 앱 아이콘 외부 검색은 대역이며, 실기기 컴포지터·GPU·입력 지연 검증은 아니다. 실행: `python -B tests/render_sugar_beads.py --repo <worktree> --output-dir <output>` (PySide6-Essentials, ffmpeg). CI 및 실제 캡처 검토 미완료.
