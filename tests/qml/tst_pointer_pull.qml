@@ -158,6 +158,23 @@ Item {
             button = null;
         }
 
+        function test_reparent_during_hold_releases_original_ancestors() {
+            mousePress(button);
+            compare(outerView.acquired,1);
+            compare(innerView.acquired,1);
+            button.parent=outerView;
+            tryCompare(outerView,"released",1);
+            tryCompare(innerView,"released",1);
+            verify(!button.pull.holding);
+            mouseRelease(button);
+            compare(outerView.released,1);
+            compare(innerView.released,1);
+            mousePress(button);
+            tryCompare(outerView,"acquired",2);
+            compare(innerView.acquired,1);
+            mouseRelease(button);
+            compare(outerView.released,2);
+        }
         function test_slider_mode_takes_the_finger_at_once() {
             button.pull.follows = false;
             mousePress(button);

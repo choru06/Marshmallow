@@ -36,7 +36,7 @@ QtObject {
         state=next;
     }
     function reset() {
-        delay.stop();
+        if (delay) delay.stop();
         state=Logic.clear(state);
     }
     onPresentationActiveChanged: if (!presentationActive) reset()

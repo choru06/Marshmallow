@@ -85,7 +85,7 @@ Item {
     Component.onCompleted: updateHold()
     Component.onDestruction: unhold()
     function reset() {
-        cancelCheck.stop();
+        if (cancelCheck) cancelCheck.stop();
         rebound.stop();
         tracking = false;
         displacement = Qt.point(0, 0);
