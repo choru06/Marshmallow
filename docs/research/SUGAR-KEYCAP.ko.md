@@ -1,0 +1,2 @@
+# Sugar Keycap — 단축키의 읽기 가능한 설탕 각인
+기준 a71d92b0f9588771014f91f1316386182dcb86b1. 기존 key cap은 폭이 좁거나 큰 글꼴에서 실제 modifier 이름을 elide하고 +가 공간을 차지하면 cap 폭이 사라질 수 있습니다. 이름의 실제 글꼴 폭과 높이를 측정해 기존 silhouette와 2px 바닥 edge 유지, 일반 폭에서는 원래 inline, 극소 폭에서는 +를 위에 놓고 key text를 줄바꿈합니다. 기존 키 순서, 검색, 포커스, 접근성 이름 유지. 새 clock/Canvas 없음. 한 글리프보다 좁은 비현실적 폭에서는 완전한 읽기 보장 불가. V8 1680 geometry 조합, Node 2개 및 실제 Qt 회귀 추가. 실제 Qt/CI/화면 전 Draft.

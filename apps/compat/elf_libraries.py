@@ -61,6 +61,13 @@ def read_object(path):
         os.close(pinned)
 
 
+def canonical_stamp(actual):
+    # The lookup name has just been resolved. Check the regular canonical
+    # entry without following a replacement symlink at its final component.
+    # Every original alias is still re-resolved at report publication.
+    return str(actual), *file_stamp(os.lstat(actual))
+
+
 def absolute(value):
     if (not isinstance(value, str) or not 0 < len(value) <= 4096 or not value.startswith('/')
             or any(ord(c) < 32 or ord(c) == 127 for c in value)
@@ -138,6 +145,10 @@ def library_report(target, *, sysroot=None, directories=()):
     if root is None and initial['abi'] != NATIVE.get(platform.machine().lower()):
         raise CompatError('다른 CPU의 ELF에는 명시적인 게스트 sysroot가 필요합니다.')
     evidence = {str(path): initial['identity']}
+    # Distinct lookup names can resolve to the same canonical ELF (for
+    # example /lib and /usr/lib on merged-usr Linux). Share parsed metadata
+    # only within this report, but keep every alias as separate evidence.
+    parsed = {initial['path']: initial}
     loader = {'status': 'no-pt-interp', 'path': initial['interpreter']}
     if initial['interpreter']:
         interp = initial['interpreter']
@@ -151,6 +162,7 @@ def library_report(target, *, sysroot=None, directories=()):
             if not inside(Path(item['identity'][0]), root) or item['abi'] != initial['abi'] or item['interpreter'] is not None:
                 raise ValueError('wrong loader')
             evidence[str(candidate)] = item['identity']
+            parsed[item['path']] = item
             loader = {'status': 'metadata-matched', 'path': str(candidate)}
         except (OSError, ValueError, RuntimeError):
             loader['status'] = 'unavailable-or-mismatched'
@@ -189,10 +201,16 @@ def library_report(target, *, sysroot=None, directories=()):
                         actual = candidate.resolve(strict=True)
                         if not inside(actual, root):
                             raise ValueError('outside sysroot')
-                        item = read_object(actual)
+                        item = parsed.get(str(actual))
+                        # A canonical name is not a file identity. Recheck the
+                        # canonical entry's full fingerprint before reuse;
+                        # a changed candidate must go through the normal read.
+                        if item is None or canonical_stamp(actual) != item['identity']:
+                            item = read_object(actual)
                         if not inside(Path(item['path']), root):
                             raise ValueError('outside sysroot')
                         evidence[key] = item['identity']
+                        parsed[item['path']] = item
                         if item['elf_type'] != 3 or not item['dynamic']:
                             raise ValueError('not dynamic library')
                         cache[key] = item

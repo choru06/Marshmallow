@@ -126,7 +126,7 @@ fn window_identity(win: &Value) -> io::Result<(u64, String, bool)> {
     let id = win["id"].as_u64().ok_or_else(invalid)?;
     let app = win["app_id"].as_str().unwrap_or("");
     let active = win["is_focused"].as_bool().ok_or_else(invalid)?;
-    Ok((id, app.strip_suffix(".desktop").unwrap_or(app).to_lowercase(), active))
+    Ok((id, app.strip_suffix(".desktop").unwrap_or(app).to_owned(), active))
 }
 
 fn normalize(windows: &Value, workspaces: &Value, outputs: &Value) -> io::Result<Value> {
@@ -155,7 +155,7 @@ fn normalize(windows: &Value, workspaces: &Value, outputs: &Value) -> io::Result
         if let Some(urgent) = win["is_urgent"].as_bool() { row["urgent"] = json!(urgent && !active); }
         if rows.insert(id, row).is_some() { return Err(invalid()); }
     }
-    let mut result = json!({"version":1,"backend":"niri","ok":true,"windows":rows.into_values().collect::<Vec<_>>(),
+    let mut result = json!({"version":1,"backend":"niri","ok":true,"appIdExact":true,"windows":rows.into_values().collect::<Vec<_>>(),
               "outputs":outputs,"capabilities":["window-list","active-window","output-list","window-focus","window-close"]});
     if let Some(rows) = display {
         result["displays"] = rows;
@@ -295,7 +295,7 @@ mod tests {
         let v = normalize(&w,&ws,&o).unwrap();
         assert_eq!(v["windows"][0]["id"], "niri:18446744073709551615");
         assert_eq!(v["windows"][0]["output"], "DP-1");
-        assert_eq!(v["windows"][0]["appId"], "firefox");
+        assert_eq!(v["windows"][0]["appId"], "Firefox");
         assert!(v["windows"][0].get("urgent").is_none(), "an older niri does not report urgency");
         let asking = json!([{"id":1,"app_id":"chat","workspace_id":2,"is_focused":false,"is_urgent":true},
             {"id":2,"app_id":"mail","workspace_id":2,"is_focused":true,"is_urgent":true},

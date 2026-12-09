@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
-from apps.native.calendar_core import CalendarStore, civil, view_days, step_date, shift_day, step_month
+from apps.native.calendar_core import CalendarStore, civil, view_days, step_date, shift_day, step_month, event_content
 
 
 class CalendarTests(unittest.TestCase):
@@ -62,6 +62,29 @@ class CalendarTests(unittest.TestCase):
         for amount in (True, 0, 2, -8):
             with self.assertRaises(ValueError):
                 shift_day('2024-01-31', amount)
+
+    def test_event_draft_validation_matches_save_without_writes(self):
+        from itertools import product
+        days = ('2024-02-29', '2025-02-29', '2100-12-31')
+        for day, all_day, start, end, end_day, repeat, until in product(
+                days, (True, False), ('09:00', '25:00'), ('10:00', '08:00'),
+                ('', '2024-03-01'), ('none', 'weekly'), ('', '2024-03-02')):
+            args = (day, '작업', all_day, start, end, '설명', end_day, repeat, until)
+            before = self.store.db.total_changes
+            try:
+                expected = event_content(*args)
+            except ValueError as error:
+                self.assertEqual(self.store.db.total_changes, before)
+                with self.assertRaises(ValueError) as saved:
+                    self.store.save('', 0, *args)
+                self.assertEqual(str(error), str(saved.exception))
+            else:
+                self.assertEqual(self.store.db.total_changes, before)
+                event = self.store.save('', 0, *args)
+                row = self.store.db.execute('SELECT day,title,allDay,start,end,details,endDay,repeat,repeatUntil FROM events WHERE id=?', (event,)).fetchone()
+                self.assertEqual(tuple(row), expected)
+                self.store.remove(event, 1)
+        self.assertEqual(self.store.db.execute('SELECT count(*) FROM events').fetchone()[0], 0)
 
     def test_grid_and_agenda(self):
         self.add()

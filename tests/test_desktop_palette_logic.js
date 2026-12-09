@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: MIT
 const assert=require("node:assert/strict");
-const fs=require("node:fs"),path=require("node:path"),vm=require("node:vm");
 const {test}=require("node:test");
-const logic=vm.createContext({});
-vm.runInContext(fs.readFileSync(path.join(__dirname,"../companion-shell/DesktopPaletteLogic.js"),"utf8").replace(/^\.pragma library\s*/m,""),logic);
+const logic=require("./qml_js_loader")("DesktopPaletteLogic.js");
 const sample=()=>[{name:"creative",status:"saved",workspace:3,members:[{appId:"org.blender.Blender"},{appId:"org.kde.krita"}]},
     {name:"",status:"missing",workspace:0,members:[]}];
 const live=()=>({query:"blender",windows:[{id:"1111111111111111",title:"Blender",app:"blender",workspace:3,hidden:false,group:"",groupSize:0}]});

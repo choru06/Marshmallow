@@ -6,7 +6,7 @@ use std::{cell::RefCell, rc::Rc, collections::{HashMap, HashSet}, hash::Hash, fs
 use smithay::{
     backend::{
         drm::{DrmNode, NodeType},
-        input::{ButtonState, Device, DeviceCapability, Event as InputEventTrait, InputEvent, KeyState, KeyboardKeyEvent, PointerButtonEvent},
+        input::{ButtonState, Device, Event as InputEventTrait, InputEvent, KeyState, KeyboardKeyEvent, PointerButtonEvent},
         udev::{self, UdevBackend, UdevEvent},
         libinput::{LibinputInputBackend, LibinputSessionInterface},
         session::{libseat::{LibSeatSession, LibSeatSessionNotifier}, Event, Session},
@@ -300,20 +300,18 @@ impl InputTracker {
         self.generation = self.generation.wrapping_add(1);
         let serial = SERIAL_COUNTER.next_serial();
         let time = std::time::Duration::from(state.clock.now()).as_millis() as u32;
-        state.clear_drag_snap();
+        // Use the same lifecycle recovery as the nested backend. In
+        // particular, cancel modal transactions before synthetic releases.
+        let keys = self.keys.clear();
+        let buttons = self.buttons.clear();
+        state.recover_host_input(&keys, &buttons, time);
         if let Some(pointer) = state.seat.get_pointer() {
             if pointer.is_grabbed() { pointer.unset_grab(state, serial, time); }
         }
         if let Some(keyboard) = state.seat.get_keyboard() {
             if keyboard.is_grabbed() { keyboard.unset_grab(state); }
         }
-        if let Some(touch) = state.seat.get_touch() {
-            touch.cancel(state);
-            if touch.is_grabbed() { touch.unset_grab(state); touch.cancel(state); }
-        }
         state.dnd_icon = None;
-        for key in self.keys.clear() { state.on_key(key, KeyState::Released, time); }
-        for button in self.buttons.clear() { state.on_pointer_button(button, ButtonState::Released, time); }
     }
 
     fn route(&mut self, event: InputEvent<LibinputInputBackend>, state: &mut State) {
@@ -337,14 +335,8 @@ impl InputTracker {
                 for button in self.buttons.remove(&id) {
                     state.on_pointer_button(button, ButtonState::Released, time);
                 }
-                // Touch slots are shared in the current seat implementation.
-                // Cancel the whole sequence rather than leave stale contacts.
-                if Device::has_capability(device, DeviceCapability::Touch) {
-                    if let Some(touch) = state.seat.get_touch() {
-                        touch.cancel(state);
-                    }
-                }
-                return;
+                // Fall through to the common dispatcher: it owns touch
+                // lifetime and device-specific viewport swipe cancellation.
             }
             InputEvent::DeviceAdded { device } => {
                 tracing::info!(device = %device.id(), "native input device connected");

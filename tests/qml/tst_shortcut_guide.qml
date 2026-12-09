@@ -235,6 +235,34 @@ Item {
             tryCompare(row("sheet", "back"), "activeFocus", true);
         }
 
+        function test_key_names_are_not_elided_with_large_text() {
+            const original = palette.typeScale;
+            try {
+                guide.width = 180;
+                palette.typeScale = {caption: 34, control: 34, body: 36};
+                const target = row("global","switch-back");
+                tryVerify(() => target.stacked);
+                wait(30);
+                let count = 0;
+                function check(item) {
+                    if (item.objectName === "shortcutKeyText") {
+                        count++;
+                        verify(item.text.length > 0);
+                        verify(!item.truncated);
+                        verify(item.contentWidth <= item.width + 1);
+                        const p = item.mapToItem(target,0,0);
+                        verify(p.x >= 0 && p.x + item.width <= target.width + 1);
+                        verify(p.y >= 0 && p.y + item.height <= target.height + 1);
+                    }
+                    for (const child of item.children) check(child);
+                }
+                check(target);
+                verify(count >= 2);
+            } finally {
+                palette.typeScale = original;
+                guide.width = 440;
+            }
+        }
         function test_narrow_width_stacks_keys_under_the_action() {
             guide.width = 300;
             wait(20);

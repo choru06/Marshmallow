@@ -16,3 +16,14 @@ function span(width, confirmed, proposed, mirrored) {
     return {x: w * (mirrored ? 1-end : start), width: size,
         direction: b > a ? 1 : b < a ? -1 : 0, markVisible: size >= 14};
 }
+
+// The number's elastic pop is budgeted before layout. At narrow widths
+// move the controls to their own row instead of eliding significant digits.
+function countColumns(width,numberWidth) {
+    if (!Number.isFinite(width) || width<104) return 1;
+    if (!Number.isFinite(numberWidth) || numberWidth<0) return 2;
+    return width>=Math.ceil(numberWidth*1.12)+112 ? 3 : 2;
+}
+function popScale(value) {
+    return Number.isFinite(value)?Math.max(1,Math.min(1.12,value)):1;
+}

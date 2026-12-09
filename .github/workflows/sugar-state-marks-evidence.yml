@@ -10,6 +10,8 @@ name: Sugar State Marks paired QML evidence
       - 'companion-shell/CalendarWidget.qml'
       - 'companion-shell/BatteryIndicator.qml'
       - 'tests/render_sugar_skin.py'
+      - 'tests/sugar_evidence.py'
+      - 'tests/test_sugar_evidence.py'
       - 'tests/render_sugar_state_marks.py'
       - '.github/workflows/sugar-state-marks-evidence.yml'
 
@@ -34,6 +36,8 @@ jobs:
           ref: ${{ github.event.pull_request.base.sha }}
           path: baseline
           persist-credentials: false
+      - name: Validate fixture templates before installing Qt
+        run: python3 -B candidate/tests/test_sugar_evidence.py
       - name: Install fixture runtime
         run: |
           sudo apt-get update

@@ -592,6 +592,30 @@ function gestureDuration(resolved, from, to, velocity, milliseconds, role, refer
 // Normalized mass-spring-damper solution for all three damping regimes.
 // R'' + 2*zeta*omega*R' + omega²*R = 0; R(0)=1, R'(0)=-slope.
 // Time is normalized to the finite plan, not real hardware seconds.
+// Only nonlinear spring plans need numerical integration. Retain a tiny
+// exact-parameter cache of their geometry; every caller owns its array.
+// No quantization of the velocity, spring settings, or elapsed time.
+var nonlinearCurves = (function () {
+    const entries = [];
+    return {
+        get: function (key) {
+            for (let i = entries.length - 1; i >= 0; --i) {
+                const entry = entries[i];
+                if (!entry.key.every((value, index) => Object.is(value, key[index]))) continue;
+                if (i !== entries.length - 1) {
+                    entries.splice(i, 1);
+                    entries.push(entry);
+                }
+                return entry.points.slice();
+            }
+            return null;
+        },
+        put: function (key, points) {
+            if (entries.length === 8) entries.shift();
+            entries.push({key: key, points: points.slice()});
+        }
+    };
+})();
 function mechanicalCurve(initialSlope, rebound, mass, stiffness, dampingRatio, frequency, nonlinear) {
     rebound = bounded(rebound, 0, 0, 3);
     if (rebound === 0) return kineticCurve(initialSlope, 0, 0, 1);
@@ -603,6 +627,12 @@ function mechanicalCurve(initialSlope, rebound, mass, stiffness, dampingRatio, f
     var slope = bounded(initialSlope, 0, -Math.min(1.5, omega * 0.5), Math.min(5, omega * 0.5));
     var alpha = zeta * omega;
     var extra = bounded(nonlinear, 0, 0, 1);
+    var weight = Math.min(1, rebound);
+    var cacheKey = extra > 0 ? [slope, weight, zeta, omega, extra] : null;
+    if (cacheKey) {
+        var cached = nonlinearCurves.get(cacheKey);
+        if (cached) return cached;
+    }
     // For nonzero extra damping, integrate the normalized residual once at
     // plan creation, not on the render thread at every frame. RK4 with 16
     // substeps per Hermite segment is deterministic and bounded for this
@@ -611,9 +641,10 @@ function mechanicalCurve(initialSlope, rebound, mass, stiffness, dampingRatio, f
     if (extra > 0) {
         states = [[1, -slope]];
         var q = 1, v = -slope, dt = 1 / (24 * 16);
+        var spring = -omega * omega, friction = 2 * alpha, drag = extra * 1.5;
         function force(x, speed) {
-            return -omega * omega * x - 2 * alpha * speed
-                - extra * 1.5 * speed * Math.abs(speed);
+            return spring * x - friction * speed
+                - drag * speed * Math.abs(speed);
         }
         for (var n = 1; n <= 24 * 16; n++) {
             var a = force(q, v);
@@ -652,7 +683,6 @@ function mechanicalCurve(initialSlope, rebound, mass, stiffness, dampingRatio, f
         var u = Math.max(0, (t - 0.8) / 0.2);
         var tail = 1 - u * u * u * (10 + u * (-15 + 6 * u));
         var tailDerivative = -30 * u * u * (1 - u) * (1 - u) / 0.2;
-        var weight = Math.min(1, rebound);
         var monoSlope = Math.max(0, Math.min(3, slope));
         var monotone = t * t * (3 - 2 * t) + monoSlope * t * (1 - t) * (1 - t);
         var monoDerivative = 6 * t * (1 - t) + monoSlope * (1 - 4 * t + 3 * t * t);
@@ -660,12 +690,15 @@ function mechanicalCurve(initialSlope, rebound, mass, stiffness, dampingRatio, f
             monoDerivative * (1 - weight) + (-derivative * tail - residual * tailDerivative) * weight];
     }
     var points = [], segments = 24;
+    var left = sample(0);
     for (var i = 0; i < segments; ++i) {
         var a = i / segments, z = (i + 1) / segments, h = (z - a) / 3;
-        var left = sample(a), right = sample(z);
+        var right = sample(z);
         points.push(a + h, left[0] + h * left[1], z - h,
             i === segments - 1 ? 1 : right[0] - h * right[1], z, i === segments - 1 ? 1 : right[0]);
+        left = right;
     }
+    if (cacheKey) nonlinearCurves.put(cacheKey, points);
     return points;
 }
 
@@ -1574,14 +1607,27 @@ function pressResponsePose(mode, stretch, pressure, hover) {
     pressure = bounded(pressure, 0, -2, 3);
     var p = bounded(pressure, 0, 0, 1), h = bounded(hover, 0, 0, 1);
     var amount = Math.min(1.5, stretch / 0.035);
-    var x = mode === "squish" ? 1 + amount * (0.035*p + 0.006*h)
-        : mode === "lift" ? 1 + amount * (0.012*h - 0.014*p)
-        : mode === "tilt" ? 1 : 1 + pressure * stretch * 0.30;
-    var y = mode === "squish" ? 1 + amount * (-0.065*p + 0.006*h)
-        : mode === "lift" || mode === "tilt" ? x : 1 - pressure * stretch;
-    return {scaleX: bounded(x, 1, 0.84, 1.16), scaleY: bounded(y, 1, 0.84, 1.16),
-        rotation: mode === "tilt" ? amount * (0.7*h - 1.5*p) : 0,
-        lift: mode === "lift" ? -amount * (2*h + 0.9*p) : 0};
+    if (mode === "lift" || mode === "tilt") {
+        var size = mode === "lift" ? 1 + amount * (0.012*h - 0.014*p) : 1;
+        return {scaleX: size, scaleY: size,
+            rotation: mode === "tilt" ? amount * (0.7*h - 1.5*p) : 0,
+            lift: mode === "lift" ? -amount * (2*h + 0.9*p) : 0};
+    }
+    // Aerated sugar foam: compression loses a little projected area, then
+    // restores it on release. The signed recipe phase must survive zero:
+    // rebound stretches vertically while the waist contracts. No new clock,
+    // hit geometry, texture or independent overshoot on the effects track.
+    var squash = mode === "squish";
+    var compression = bounded(squash ? amount * 0.065 * bounded(pressure, 0, -1, 1)
+        : stretch * pressure, 0, -0.16, 0.16);
+    // Hover is a small isotropic swell; it yields continuously to contact.
+    var swell = squash ? amount * 0.006 * h * (1 - p) : 0;
+    var y = bounded(1 - compression + swell, 1, 0.84, 1.16);
+    // A stylized area proxy (not a measured material modulus). At maximum
+    // compression the face loses at most 3.84% before the user's scale cap.
+    var area = (1 + swell) * (1 + swell) - 0.24 * Math.max(0, compression);
+    var x = bounded(area / y, 1, 0.84, 1.16);
+    return {scaleX: x, scaleY: y, rotation: 0, lift: 0};
 }
 
 function resolve(settings, channel) {

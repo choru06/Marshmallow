@@ -245,25 +245,53 @@ def filter_processes(rows, query):
     if not text_terms:
         return [row for row in rows if isinstance(state := row.get("state"), str) and state in states]
 
-    # Only ASCII decimal text can match a PID from the Linux snapshot.
-    try_pid_only = all(term.isascii() and term.isdecimal() for term in text_terms)
+    # Apply state constraints before doing any name/PID work. Only ASCII
+    # decimal terms can match a canonical Linux PID.
+    if states is not None:
+        rows = (row for row in rows if isinstance(state := row.get("state"), str) and state in states)
+    pid_terms, name_terms = [], []
+    for term in text_terms:
+        (pid_terms if term.isascii() and term.isdecimal() else name_terms).append(term)
 
-    def matches(row):
-        pid = str(row["pid"])
-        if states is not None:
-            state = row.get("state")
-            if not isinstance(state, str) or state not in states:
-                return False
-        if try_pid_only:
-            for term in text_terms:
+    if not pid_terms:
+        if len(name_terms) == 1:
+            term = name_terms[0]
+            return [row for row in rows if term in search_text(row["name"])]
+        def matches_name(row):
+            name = search_text(row["name"])
+            for term in name_terms:
+                if term not in name:
+                    return False
+            return True
+        return [row for row in rows if matches_name(row)]
+
+    if not name_terms:
+        def matches_pid(row):
+            pid = str(row["pid"])
+            for term in pid_terms:
                 if term not in pid:
                     break
             else:
                 return True
+            name = search_text(row["name"])
+            for term in pid_terms:
+                if term not in name and term not in pid:
+                    return False
+            return True
+        return [row for row in rows if matches_pid(row)]
+
+    def matches(row):
+        pid = None
         name = search_text(row["name"])
-        for term in text_terms:
-            if term not in name and term not in pid:
+        for term in name_terms:
+            if term not in name:
                 return False
+        for term in pid_terms:
+            if term not in name:
+                if pid is None:
+                    pid = str(row["pid"])
+                if term not in pid:
+                    return False
         return True
 
     return [row for row in rows if matches(row)]

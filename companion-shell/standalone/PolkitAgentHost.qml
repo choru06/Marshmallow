@@ -30,7 +30,7 @@ Scope {
         if (next === host.targetScreen) return;
         // A partially typed response belongs to the old presentation.
         // Do not carry it to a different screen, even a same-name reconnect.
-        if (prompt) prompt.clearResponse();
+        if (prompt) prompt.retireResponse();
         host.targetScreen = next;
         if (next && host.shown && prompt) Qt.callLater(() => {
             if (host.shown && host.targetScreen === next) prompt.focusField();

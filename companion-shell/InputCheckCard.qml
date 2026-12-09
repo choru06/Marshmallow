@@ -253,6 +253,77 @@ ColumnLayout {
             onWheel: event => card.recordWheel(event)
         }
     }
+    // Separate local stylus pad. Never persist paths, IDs or pressure
+    // history and never count synthetic mouse events as pen input.
+    ToolLabel {
+        theme: card.theme
+        heading: true
+        visible: card.testing
+        text: qsTr("펜 · 실시간 입력")
+    }
+    Rectangle {
+        id: penPad
+        objectName: "inputCheckPenPad"
+        Layout.fillWidth: true
+        implicitHeight: Math.max(144, penHint.implicitHeight + 24)
+        visible: card.testing
+        enabled: card.testing
+        clip: true
+        radius: Math.min(card.theme.radius, height / 2)
+        color: card.theme.paper
+        border.width: card.theme.highContrast === true ? 2 : 1
+        border.color: card.theme.stroke
+        readonly property bool touching: enabled && penPoint.active
+        readonly property bool hovering: enabled && !touching && penHover.hovered
+        readonly property var livePressure: touching ? Logic.penPressure(penPoint.point.pressure) : null
+        readonly property string status: touching
+            ? (livePressure === null ? qsTr("펜 접촉 · 필압 값 없음") : qsTr("펜 접촉 · 전달된 필압 %1%").arg(livePressure))
+            : hovering ? qsTr("펜 호버 확인") : qsTr("펜을 가까이 가져가거나 이 영역에 접촉하세요.")
+        Accessible.role: Accessible.Client
+        Accessible.name: qsTr("펜 입력 확인 영역")
+        Accessible.description: qsTr("펜 호버와 접촉, 전달된 필압을 확인합니다. 입력은 기록하지 않습니다.")
+        HoverHandler {
+            id: penHover
+            enabled: penPad.enabled
+            acceptedDevices: PointerDevice.Stylus | PointerDevice.Airbrush
+        }
+        PointHandler {
+            id: penPoint
+            enabled: penPad.enabled
+            target: null
+            acceptedDevices: PointerDevice.Stylus | PointerDevice.Airbrush
+            acceptedButtons: Qt.NoButton
+        }
+        Rectangle {
+            readonly property point sample: penPad.touching ? penPoint.point.position : penHover.point.position
+            visible: penPad.touching || penPad.hovering
+            width: penPad.touching && penPad.livePressure !== null ? 16 + penPad.livePressure * 0.24 : 20
+            height: width
+            radius: width / 2
+            x: sample.x - width / 2
+            y: sample.y - height / 2
+            color: "transparent"
+            border.color: card.theme.berry
+            border.width: 2
+            Accessible.ignored: true
+        }
+        Text {
+            id: penHint
+            anchors.centerIn: parent
+            width: Math.max(1, parent.width - 24)
+            text: penPad.status
+            wrapMode: Text.Wrap
+            horizontalAlignment: Text.AlignHCenter
+            font.family: card.theme.fontFamily
+            font.pixelSize: card.theme.typeScale.control
+            color: card.theme.ink
+        }
+    }
+    ToolLabel {
+        theme: card.theme
+        visible: card.testing
+        text: qsTr("필압 0은 장치 지원 여부를 뜻하지 않습니다. 호버·필압은 시스템이 실제 펜 이벤트를 전달할 때만 확인할 수 있으며 기울기와 팜 리젝션은 이 검사로 판단하지 않습니다.")
+    }
     ToolLabel {
         objectName: "inputCheckSummary"
         theme: card.theme

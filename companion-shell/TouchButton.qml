@@ -48,13 +48,17 @@ Button {
     // Return and keypad Enter activate the focused button, like Space. A held
     // key repeats nothing; a page's own Keys.onReturnPressed still wins.
     function handleActivationKey(event) {
-        if (event.key !== Qt.Key_Return && event.key !== Qt.Key_Enter) return false;
+        if (event.key !== Qt.Key_Return && event.key !== Qt.Key_Enter && event.key !== Qt.Key_Select) return false;
         if ((event.modifiers & ~Qt.KeypadModifier) !== Qt.NoModifier) return false;
         event.accepted = true;
         if (!event.isAutoRepeat && control.enabled) control.click();
         return true;
     }
     Keys.onPressed: event => control.handleActivationKey(event)
+    Keys.onReleased: event => {
+        if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Select)
+                && (event.modifiers & ~Qt.KeypadModifier) === Qt.NoModifier) event.accepted = true;
+    }
 
     background: PressSurface {
         id: buttonSurface

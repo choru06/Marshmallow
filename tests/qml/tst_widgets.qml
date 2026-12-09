@@ -36,6 +36,7 @@ Item {
         property int radius: 16
         property string fontFamily: "sans"
         property var typeScale: ({caption: 13, control: 15, body: 16, section: 24})
+        property string graphicsQuality: "balanced"
         property bool shellNotifications: true
         property bool doNotDisturb: false
         property int focusMinutes: 25
@@ -170,7 +171,12 @@ Item {
         fitHeight: 0
     }
     SignalSpy { id: completion; target: countdown; signalName: "completed" }
+    Component { id: habitFixture; Shell.HabitWidget { width: 180 } }
     Component { id: widgetSettings; Shell.WidgetSettings { width: 350; z: 1 } }
+    Component {
+        id: systemFixture
+        Shell.SystemWidget { width: 330; metrics: ({cpuPercent: 100,memPercent: 90}); battery: null }
+    }
 
     TestCase {
         name: "CountdownState"
@@ -344,6 +350,42 @@ Item {
             verify(button.height >= 48);
             mouseClick(button);
             compare(scene.openedPage, "controls");
+        }
+        function test_system_sparkline_reserves_stable_space_and_yields_to_large_text() {
+            const widget=createTemporaryObject(systemFixture,root,{theme:theme});
+            const flow=findChild(widget,"systemReadingsFlow");
+            const cpu=findChild(widget,"systemMetric_cpu");
+            const ram=findChild(widget,"systemMetric_memory");
+            const spark=findChild(widget,"systemSparkline_cpu");
+            const originalScale=theme.typeScale;
+            try {
+                wait(30);
+                verify(cpu.graphWidth>0);
+                verify(!spark.visible);
+                const initial=[cpu.x,cpu.y,ram.x,ram.y,widget.implicitHeight];
+                widget.recordSample({cpuPercent:100,memPercent:90},1000);
+                widget.recordSample({cpuPercent:100,memPercent:90},4000);
+                tryCompare(spark,"visible",true);
+                wait(30);
+                compare([cpu.x,cpu.y,ram.x,ram.y,widget.implicitHeight],initial);
+                theme.typeScale={caption:22,control:32,body:32,section:36};
+                widget.width=96;
+                wait(30);
+                compare(cpu.graphWidth,0);
+                verify(!spark.visible);
+                verify(cpu.width<=flow.width+0.001 && ram.width<=flow.width+0.001);
+                verify(widget.label.includes("CPU 100%"));
+                verify(widget.Accessible.description.includes("100%"));
+                widget.width=400;
+                tryVerify(()=>cpu.graphWidth>0 && spark.visible);
+                theme.graphicsQuality="simple";
+                compare(cpu.graphWidth,0);
+                verify(!spark.visible);
+                compare(widget.cpuHistory.length,2,"visual budget does not discard observation history");
+            } finally {
+                theme.graphicsQuality="balanced";
+                theme.typeScale=originalScale;
+            }
         }
         function test_system_sparkline_follows_actual_samples_and_resets_on_pause() {
             showCards(["system"]);
@@ -644,6 +686,37 @@ Item {
             theme.ddayDate = "2026-02-31";
             compare(label.text, "");
             compare(label.font.family, theme.fontFamily);
+        }
+        function test_habit_large_readout_and_pop_stay_in_layout_slot() {
+            const original=theme.typeScale;
+            const habit=createTemporaryObject(habitFixture,root,{theme:theme});
+            verify(habit!==null);
+            try {
+                theme.typeScale={caption:26,control:28,body:30,section:48};
+                theme.habitGoal=99; theme.habitCount=98;
+                const count=findChild(habit,"widgetHabitCount"),slot=findChild(habit,"widgetHabitCountSlot");
+                const plus=findChild(habit,"widgetHabitPlus"),minus=findChild(habit,"widgetHabitMinus");
+                const achieved=findChild(habit,"widgetHabitAchieved");
+                tryCompare(habit,"countColumns",2);
+                wait(30);
+                verify(plus.width>=48 && minus.width>=48);
+                verify(plus.mapToItem(habit,0,0).y>=slot.mapToItem(habit,0,slot.height).y-0.001);
+                plus.clicked();
+                compare(count.text,"99 / 99");
+                tryCompare(achieved,"visible",true);
+                for (const raw of [1,1.12,1.5,0.5]) {
+                    count.paintedScale=raw;
+                    const left=count.mapToItem(slot,0,0);
+                    const right=count.mapToItem(slot,count.width,count.height);
+                    verify(left.x>=-0.001 && right.x<=slot.width+0.001);
+                    verify(left.y>=-0.001 && right.y<=slot.height+0.001);
+                }
+                verify(!count.truncated);
+                verify(count.Accessible.name.includes("99"));
+                habit.width=400;
+                tryCompare(habit,"countColumns",3);
+                verify(plus.enabled===false && minus.enabled);
+            } finally { theme.typeScale=original; }
         }
         function test_habit_counts_queued_taps_caps_progress_and_respects_bounds() {
             showCards(["habit"]);

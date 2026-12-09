@@ -315,3 +315,35 @@ class ZipTests(unittest.TestCase):
                     self.extract()
                 self.assertFalse(self.output.exists())
                 self.assertEqual(list(self.dest.iterdir()), [self.archive])
+
+    def test_round_trip_preserves_file_and_explicit_directory_mtime(self):
+        stamp = 1700000001 * 10**9
+        for path in (self.source / 'scene.blend', self.source / 'empty', self.source):
+            os.utime(path, ns=(stamp, stamp))
+        self.assertTrue(self.create())
+        with zipfile.ZipFile(self.archive) as archive:
+            info = archive.getinfo('작업/scene.blend')
+            self.assertEqual(info.extra, struct.pack('<HHBi', 0x5455, 5, 1, 1700000001))
+        self.assertTrue(self.extract())
+        for name in ('작업/scene.blend', '작업/empty', '작업'):
+            self.assertEqual((self.output / name).stat().st_mtime_ns, stamp)
+
+    def test_external_zip_timestamp_and_permissions(self):
+        import time
+        info = zipfile.ZipInfo('folder/file', (2024, 5, 6, 12, 30, 24))
+        info.create_system = 3
+        info.external_attr = (stat.S_IFREG | 0o777) << 16
+        with zipfile.ZipFile(self.archive, 'w') as archive:
+            archive.writestr(info, b'payload')
+        self.assertTrue(self.extract())
+        target = self.output / 'folder/file'
+        self.assertEqual(target.stat().st_mtime, time.mktime((2024, 5, 6, 12, 30, 24, 0, 0, -1)))
+        self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o600)
+
+    def test_timestamp_outside_dos_range_and_invalid_optional_date(self):
+        from apps.native.archive_zip import _zip_date, _zip_mtime
+        self.assertEqual(_zip_date(-2208988800 * 10**9), (1980, 1, 1, 0, 0, 0))
+        self.assertEqual(_zip_date(5000000000 * 10**9), (2107, 12, 31, 23, 59, 58))
+        info = zipfile.ZipInfo('file')
+        info.date_time = (2024, 2, 31, 0, 0, 0)
+        self.assertIsNone(_zip_mtime(info))

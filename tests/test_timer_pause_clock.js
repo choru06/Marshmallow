@@ -8,7 +8,8 @@ function run(source, times, end=11000, last=1000) {
     const methods = [...source.matchAll(/^    function (\w+)\([^]*?^    }/gm)].filter(x=>["pause","tick"].includes(x[1]));
     let reads=0;
     const scope={endsAt:end,lastTickAt:last,total:10,remaining:10,paused:false,pausedMilliseconds:0,
-        finished:false,focus:false,rest:false,theme:{},writes:0,completions:0,
+        finished:false,focus:false,rest:false,lastWasFocus:false,lastWasRest:false,
+        sessionGeneration:0,quietOwned:false,quietBefore:false,theme:{},writes:0,completions:0,
         Date:{now(){return times[Math.min(reads++,times.length-1)]}},
         persist(){this.writes++},desiredOption(){return false},soundAllowed(){return false},
         endFocus(){return {}},completed(){this.completions++},audibleCompleted(){},

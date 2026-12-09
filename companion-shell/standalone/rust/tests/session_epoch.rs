@@ -91,7 +91,7 @@ fn stale_epoch_cannot_dispatch_to_reused_window_id() {
     assert_eq!(next["windows"][0]["id"],"0xabc");
     for (serial, generation, expected) in [(1,epoch,false),(2,next_epoch,true)] {
         let request = json!({"version":1,"requestId":serial,"sessionEpoch":generation,
-            "verb":"close","targets":[{"id":"0xabc","appId":"browser"}]});
+            "verb":"close","targets":[{"id":"0xabc","appId":"Browser"}]});
         writeln!(input,"{request}").unwrap();
         input.flush().unwrap();
         let reply = rx.recv_timeout(Duration::from_secs(5)).unwrap();

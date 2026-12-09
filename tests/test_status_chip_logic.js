@@ -27,3 +27,8 @@ test("three bead poses conserve area and remain bounded across the loop seam", (
     const rest=S.beadPose(0.5,0,0.25,3,false);
     assert.equal(rest.xScale,1); assert.equal(rest.yScale,1); assert.equal(rest.lift,0);
 });
+
+test("success receipt expires only after a presented reading window",()=>{
+    for(const status of ["","saving","applied","failed"])for(const rested of [true,false])for(const visible of [true,false])for(const ms of [-1,0,1,2400,NaN,Infinity])
+        assert.equal(S.shouldRest(status,rested,visible,ms),status==="applied"&&!rested&&visible&&Number.isFinite(ms)&&ms>0);
+});

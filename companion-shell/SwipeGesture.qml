@@ -130,6 +130,7 @@ Item {
         if (!tracking || rejected || finishing) return;
         const dx = point.scenePosition.x - origin.x;
         const dy = point.scenePosition.y - origin.y;
+        if (!Number.isFinite(dx) || !Number.isFinite(dy)) { cancel(); return; }
         const primary = axis === Qt.Horizontal ? dx : dy;
         const cross = axis === Qt.Horizontal ? dy : dx;
         if (!acceptedIntent) {
@@ -141,7 +142,7 @@ Item {
             const now = Date.now();
             const elapsed = now - lastMoveTime;
             // Long pauses and a clock adjustment must not leave a stale fling.
-            speed = elapsed > 0 && elapsed <= 150 ? (primary - lastPosition) * 1000 / Math.max(8, elapsed) : 0;
+            speed = Gesture.actionVelocitySample(speed, primary - lastPosition, elapsed);
             visualSpeed = Gesture.visualVelocitySample(visualSpeed, primary - lastPosition, elapsed, visualSmoothing);
             lastPosition = primary;
             lastMoveTime = now;
@@ -161,6 +162,8 @@ Item {
         }
         // eventPoint is still valid here even though handlerPoint has reset.
         update(point);
+        // An invalid final sample may have canceled the sequence synchronously.
+        if (!tracking || rejected) return;
         const hadGrab = claimed && !rejected;
         const age = Date.now() - lastMoveTime;
         if (age < 0 || age > 100) speed = 0;

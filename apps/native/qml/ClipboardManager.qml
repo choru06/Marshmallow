@@ -18,13 +18,43 @@ MallowWindow {
     property var detail: ({})
     readonly property bool wide: width >= 760
 
+    property string committedQuery: ""
+    readonly property string detailKey: !concealed && detail.id === selectedId ? selectedId : ""
+    function retainedSelection(rows, selected) {
+        return selected && rows.some(row => row.id === selected) ? selected : ""
+    }
+    function approvedAction(pressed, current) {
+        return !!pressed && pressed === current
+    }
+
     function refresh() {
         debounce.stop()
-        if (!concealed && search.inputMethodComposing) return
+        // History removal is authoritative even while the IME is composing.
+        if (!search.inputMethodComposing) committedQuery = search.text
         rows = concealed ? host.clipboardHiddenRows(kind, pinned)
-                         : host.clipboardRows(search.text, kind, pinned, literal)
-        if (!rows.some(r => r.id === selectedId)) selectedId = rows.length ? rows[0].id : ""
+                         : host.clipboardRows(committedQuery, kind, pinned, literal)
+        selectedId = retainedSelection(rows, selectedId)
         detail = selectedId && !concealed ? host.clipboardDetail(selectedId) : ({})
+    }
+    function validateTransform() {
+        if (!transformDialog.entryId) return
+        const live = host.clipboardHiddenRows("all", false)
+        if (concealed || !retainedSelection(live, transformDialog.entryId))
+            transformDialog.revoke()
+    }
+    component ClipAction: MallowButton {
+        property string actionKey: ""
+        property string pressedKey: ""
+        signal approved()
+        onPressed: pressedKey = actionKey
+        // A temporarily replaced target must not revive an earlier press.
+        onActionKeyChanged: if (pressedKey !== actionKey) pressedKey = ""
+        onCanceled: pressedKey = ""
+        onClicked: {
+            const valid = root.approvedAction(pressedKey, actionKey)
+            pressedKey = ""
+            if (valid) approved()
+        }
     }
     function capture() {
         const id = host.captureClipboard()
@@ -38,13 +68,17 @@ MallowWindow {
     Component.onCompleted: refresh()
     Connections {
         target: root.host
-        function onHistoryChanged() { root.refresh() }
+        function onHistoryChanged() {
+            root.validateTransform()
+            root.refresh()
+        }
         function onHistoryCleared() {
             root.selectedId = ""
             root.detail = ({})
             root.rows = []
-            transformDialog.close()
+            transformDialog.revoke()
             search.clear()
+            root.committedQuery = ""
             root.kind = "all"
             root.pinned = false
             root.literal = false
@@ -87,11 +121,24 @@ MallowWindow {
         title: qsTr("텍스트 변환")
         property string entryId: ""
         property var previewData: ({ok:false})
+        property string previewMode: ""
+        function revoke() {
+            entryId = ""
+            previewMode = ""
+            previewData = ({ok:false})
+            close()
+        }
         function refreshPreview() {
-            previewData = root.host.previewClipboardTransform(entryId, transformMode.currentValue)
+            const target = entryId
+            const mode = transformMode.currentValue
+            previewMode = ""
+            const value = target ? root.host.previewClipboardTransform(target, mode) : ({ok:false})
+            if (target !== entryId || root.concealed) return
+            previewData = value
+            previewMode = value.ok ? mode : ""
         }
         onOpened: { transformMode.currentIndex = 0; refreshPreview() }
-        onClosed: { entryId = ""; previewData = ({ok:false}) }
+        onClosed: { entryId = ""; previewMode = ""; previewData = ({ok:false}) }
         background: Rectangle { color: root.theme.card; radius: root.theme.radius; border.color: root.theme.tint }
         contentItem: ColumnLayout {
             ComboBox {
@@ -123,15 +170,18 @@ MallowWindow {
             RowLayout {
                 Layout.fillWidth: true
                 MallowButton { theme: root.theme; text: qsTr("취소"); Layout.fillWidth: true; onClicked: transformDialog.close() }
-                MallowButton {
+                ClipAction {
                     theme: root.theme
                     objectName: "clipCopyTransform"
+                    actionKey: transformDialog.previewData.ok && transformDialog.entryId && !root.concealed
+                        && transformDialog.previewMode === transformMode.currentValue
+                        ? JSON.stringify([transformDialog.entryId, transformDialog.previewMode]) : ""
                     text: qsTr("변환 결과 복사")
                     Layout.fillWidth: true
                     primary: true
-                    enabled: transformDialog.previewData.ok
-                    onClicked: {
-                        if (root.host.copyClipboardTransform(transformDialog.entryId, transformMode.currentValue))
+                    enabled: !!actionKey
+                    onApproved: {
+                        if (root.host.copyClipboardTransform(transformDialog.entryId, transformDialog.previewMode))
                             transformDialog.close()
                     }
                 }
@@ -189,8 +239,9 @@ MallowWindow {
                     // search (which may still be composing an IME string).
                     root.rows = []
                     root.detail = ({})
-                    transformDialog.close()
+                    transformDialog.revoke()
                     search.clear()
+                    root.committedQuery = ""
                 }
                 root.refresh()
             }
@@ -339,40 +390,45 @@ MallowWindow {
                         Accessible.name: qsTr("보관한 이미지")
                     }
                     Item { visible: !root.detail.id; Layout.fillHeight: true }
-                    MallowButton {
+                    ClipAction {
                         theme: root.theme
                         objectName: "clipTransform"
+                        actionKey: root.detailKey
                         text: qsTr("텍스트 변환…")
                         Layout.fillWidth: true
                         visible: root.detail.kind === "text" && !root.concealed
-                        onClicked: { transformDialog.entryId = root.selectedId; transformDialog.open() }
+                        enabled: !!actionKey
+                        onApproved: { transformDialog.entryId = root.selectedId; transformDialog.open() }
                     }
                     RowLayout {
                         Layout.fillWidth: true
-                        MallowButton {
+                        ClipAction {
                             theme: root.theme
                             objectName: "clipCopy"
+                            actionKey: root.detailKey
                             Layout.fillWidth: true
                             primary: true
                             text: qsTr("복사")
-                            enabled: !!root.detail.id
-                            onClicked: root.host.copyClipboard(root.selectedId)
+                            enabled: !!actionKey
+                            onApproved: root.host.copyClipboard(root.selectedId)
                         }
-                        MallowButton {
+                        ClipAction {
                             theme: root.theme
                             objectName: "clipPin"
+                            actionKey: root.detailKey ? JSON.stringify([root.detailKey, root.detail.pinned]) : ""
                             text: root.detail.pinned ? "★" : "☆"
                             Accessible.name: root.detail.pinned ? qsTr("고정 해제") : qsTr("고정")
-                            enabled: !!root.detail.id
-                            onClicked: root.host.pinClipboard(root.selectedId, !root.detail.pinned)
+                            enabled: !!actionKey
+                            onApproved: root.host.pinClipboard(root.selectedId, !root.detail.pinned)
                         }
-                        MallowButton {
+                        ClipAction {
                             theme: root.theme
                             objectName: "clipRemove"
+                            actionKey: root.detailKey
                             text: "×"
                             Accessible.name: qsTr("보관함에서 제거")
-                            enabled: !!root.detail.id
-                            onClicked: root.host.removeClipboard(root.selectedId)
+                            enabled: !!actionKey
+                            onApproved: root.host.removeClipboard(root.selectedId)
                         }
                     }
                 }
