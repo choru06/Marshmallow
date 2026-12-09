@@ -6,6 +6,15 @@ from apps.native.task_store import TaskStore, checklist_items
 
 
 class TasksTests(unittest.TestCase):
+    def test_optional_planned_date_validation(self):
+        from apps.native.task_store import valid_task_date
+        for value in ('', '0001-01-01', '2000-02-29', '2024-02-29', '9999-12-31'):
+            self.assertTrue(valid_task_date(value), value)
+        for value in ('0000-01-01', '1900-02-29', '2100-02-29', '2025-02-29',
+                      '2024-02-30', '2024-2-29', '2024/02/29', '２０２４-０２-２９',
+                      '2024-02-29\n', None, True, 1):
+            self.assertFalse(valid_task_date(value), value)
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)

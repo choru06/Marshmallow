@@ -13,6 +13,7 @@ Dialog {
     property bool deleting: false
     readonly property bool composing: titleField.inputMethodComposing || projectField.inputMethodComposing
         || dateField.inputMethodComposing || details.inputMethodComposing || checklist.inputMethodComposing
+    readonly property bool validDate: host.validTaskDate(dateField.text.trim())
     signal committed()
     title: taskId ? qsTr("할 일 수정") : qsTr("새 할 일")
     anchors.centerIn: parent
@@ -34,7 +35,7 @@ Dialog {
         open()
     }
     function save() {
-        if (composing || deleting) return
+        if (composing || deleting || !validDate) return
         const result = host.saveTask(taskId, revision, titleField.text, projectField.text, dateField.text.trim(), details.text, checklist.text)
         if (!result.ok) { status = result.error; return }
         committed()
@@ -106,6 +107,13 @@ Dialog {
                 Accessible.name: placeholderText
                 maximumLength: 10
                 Layout.fillWidth: true
+            }
+            MallowLabel {
+                theme: panel.theme
+                objectName: "taskDateFeedback"
+                Layout.fillWidth: true
+                visible: !panel.validDate && !dateField.inputMethodComposing
+                text: qsTr("유효한 날짜를 YYYY-MM-DD 형식으로 입력하세요.")
             }
             RowLayout {
                 Layout.fillWidth: true
@@ -222,7 +230,7 @@ Dialog {
                 primary: true
                 Layout.fillWidth: true
                 visible: !panel.deleting
-                enabled: !panel.composing
+                enabled: !panel.composing && panel.validDate
                 onClicked: panel.save()
             }
         }

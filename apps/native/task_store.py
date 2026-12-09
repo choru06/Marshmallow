@@ -30,6 +30,17 @@ def civil(value):
     return date.fromisoformat(value).isoformat()
 
 
+def valid_task_date(value):
+    """Validate the optional planned date without changing any task."""
+    if value == '':
+        return True
+    try:
+        civil(value)
+        return True
+    except ValueError:
+        return False
+
+
 def text(value, limit, single=False):
     if type(value) is not str or len(value) > limit or '\0' in value or (single and any(c in value for c in '\r\n')):
         raise ValueError('invalid-content')
