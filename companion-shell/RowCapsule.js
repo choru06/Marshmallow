@@ -30,7 +30,14 @@ function pose(position, trackWidth, diameter, stretch, trackHeight = diameter+8)
     const height=2*area/(width+Math.sqrt(Math.max(0,width*width-4*corner*area)));
     return {x:center-width/2,width:width,height:height};
 }
-function target(trackWidth, diameter, checked, mirrored, trackHeight = diameter+8) {
+// A dimensionless logical spring is independent of track geometry. Allow
+// bounded overshoot for the existing elastic contour; paint itself clamps.
+function position(trackWidth, diameter, phase, mirrored, trackHeight = diameter+8) {
     const g=geometry(trackWidth,trackHeight,diameter);
-    return checked !== mirrored ? g.width-g.diameter-g.inset : g.inset;
+    const p=Number.isFinite(phase)?Math.max(-1,Math.min(2,phase)):0;
+    const travel=Math.max(0,g.width-g.diameter-2*g.inset);
+    return g.inset+travel*(mirrored?1-p:p);
+}
+function target(trackWidth, diameter, checked, mirrored, trackHeight = diameter+8) {
+    return position(trackWidth,diameter,checked?1:0,mirrored,trackHeight);
 }

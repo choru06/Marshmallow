@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 import QtQuick
+import QtQuick.Layouts
 import QtTest
 import "shell" as Shell
 import "shell/RowCapsule.js" as Capsule
@@ -89,6 +90,34 @@ Item {
             wait(64);
             compare(p.knob.x, 24, "the interrupted animation no longer writes to the knob");
             compare(clicks.count, 0);
+        }
+        function test_resize_reprojects_the_same_painted_phase_without_a_snap() {
+            const p=parts();
+            verify(p.knob.elastic);
+            // Freeze a representative in-flight pose without clock jitter;
+            // the real click/reversal tests below exercise the animation.
+            p.knob.paintedPhase=0.37;
+            try {
+                for (const w of [52,32,16,80,52]) {
+                    p.track.Layout.minimumWidth=0;
+                    p.track.Layout.maximumWidth=w;
+                    p.track.Layout.preferredWidth=w;
+                    p.track.Layout.minimumWidth=w;
+                    tryCompare(p.track,"width",w);
+                    fuzzyCompare(p.knob.paintedPhase,0.37,0.00001);
+                    fuzzyCompare(p.knob.x,Capsule.position(w,24,0.37,false,p.track.height),0.01);
+                    const x=p.knob.x+p.face.x;
+                    verify(x>=-0.01 && x+p.face.width<=w+0.01);
+                    verify(p.face.height<=p.track.height+0.01);
+                }
+                compare(clicks.count,0);
+                compare(row.current,false);
+            } finally {
+                p.track.Layout.minimumWidth=0;
+                p.track.Layout.maximumWidth=Infinity;
+                p.track.Layout.preferredWidth=52;
+                p.knob.syncPhase(true);
+            }
         }
         function test_actual_click_stretches_and_reversal_settles() {
             const p = parts();
