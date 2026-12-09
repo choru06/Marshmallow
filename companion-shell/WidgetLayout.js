@@ -104,3 +104,20 @@ function physicalPositions(result, width, gap, alignRight, alignBottom) {
     }
     return positions;
 }
+
+// Publish only measured rectangles and widget identifiers, never their
+// text, time, weather, account details or live widget objects.
+function screenReport(result, positions, columnWidth, gap, availableWidth, availableHeight,
+                      alignRight, alignBottom, compact, autoCompact) {
+    var width = Number.isFinite(availableWidth) ? Math.max(0,availableWidth) : 0;
+    var height = Number.isFinite(availableHeight) ? Math.max(0,availableHeight) : 0;
+    var boardWidth = result.shown.length ? result.columns * columnWidth + (result.columns-1)*gap : 0;
+    var offsetX = alignRight ? Math.max(0,width-boardWidth) : 0;
+    var offsetY = alignBottom ? Math.max(0,height-result.height) : 0;
+    return {width:width,height:height,columns:result.shown.length ? result.columns : 0,
+        compact:compact === true,autoCompact:autoCompact === true,
+        cards:result.shown.map(function (id) {
+            return {id:id,x:offsetX+positions[id].x,y:offsetY+positions[id].y,
+                width:columnWidth,height:result.heights[id]};
+        }),omitted:result.omitted.slice()};
+}

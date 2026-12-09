@@ -134,4 +134,25 @@ test("missing measurements are omitted until positive and finite", () => {
     assert.deepEqual(Array.from(result.shown),["e"]);
     assert.deepEqual(Array.from(result.omitted),["a","b","c","d"]);
 });
+test("per-output reports contain actual anchored rectangles and no content", () => {
+    for (const w of [0,320,800,1600,2560]) for (const h of [0,250,600,1000])
+        for (const right of [false,true]) for (const bottom of [false,true]) for (const edge of [false,true]) {
+            const g = layout.columnGeometry(w,false,"wide","airy",3);
+            const result = layout.fit(ids,heights,w > 0 ? h : 0,g.columns,g.gap);
+            const local = layout.physicalPositions(result,g.width,g.gap,right && edge,bottom);
+            const report = layout.screenReport(result,local,g.width,g.gap,w,h,right,bottom,false,false);
+            assert.deepEqual(Array.from(report.cards.map(c=>c.id)),Array.from(result.shown));
+            assert.deepEqual(Array.from(report.omitted),Array.from(result.omitted));
+            assert.deepEqual(Object.keys(report).sort(),["autoCompact","cards","columns","compact","height","omitted","width"]);
+            for(const card of report.cards) {
+                assert.deepEqual(Object.keys(card).sort(),["height","id","width","x","y"]);
+                assert.ok(card.x >= 0 && card.x+card.width <= w);
+                assert.ok(card.y >= 0 && card.y+card.height <= h);
+            }
+            if(report.cards.length) {
+                assert.equal(Math.min(...report.cards.map(c=>c.x)),right ? w-result.columns*g.width-(result.columns-1)*g.gap : 0);
+                assert.equal(Math.min(...report.cards.map(c=>c.y)),bottom ? h-result.height : 0);
+            } else assert.equal(report.columns,0);
+        }
+});
 console.log(`${count} widget layout tests passed`);

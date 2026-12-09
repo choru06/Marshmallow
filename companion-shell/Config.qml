@@ -154,6 +154,8 @@ Scope {
     }
     // Runtime only, never saved: screen name -> desktop widgets that did not fit there.
     property var widgetOverflow: ({})
+    // Per-output measured layout, runtime only. Never a settings/profile key.
+    property var widgetLayouts: ({})
     readonly property var defaultPinned: ["org.kde.dolphin", "firefox", "org.kde.konsole", "org.kde.kate", "systemsettings"]
     property string fontChoice: "rounded"
     property real textScale: 1.0
@@ -1109,6 +1111,13 @@ Scope {
     function resetCustomization() {
         return replaceCustomization(SettingsSchema.lookOnly(SettingsSchema.profile(normalized({}))),
             "모양·글꼴·움직임 스타일·위젯·아일랜드를 기본값으로 되돌렸습니다. 움직임 줄이기·애니메이션·제스처·독 자동 숨기기·날씨 단위와 메모·할 일은 그대로입니다.");
+    }
+    function reportWidgetLayout(screen, report) {
+        if (typeof screen !== "string" || !screen) return;
+        const next = Object.assign(Object.create(null),widgetLayouts);
+        if (report) next[screen] = report;
+        else delete next[screen];
+        if (!SettingsSchema.sameValue(widgetLayouts,next)) widgetLayouts = next;
     }
     function reportWidgetOverflow(screen, ids) {
         const next = Object.assign({}, widgetOverflow);

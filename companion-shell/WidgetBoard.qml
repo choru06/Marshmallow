@@ -55,6 +55,8 @@ FocusScope {
     property real boardHeight: 0
     property bool layoutPending: false
     property bool layoutReady: false
+    property var layoutReport: null
+    property string layoutReportKey: ""
     // Last measured heights per card in each size; a compacted board decides
     // with the comfortable heights so it cannot flip back and forth.
     property var comfortableHeights: ({})
@@ -174,6 +176,17 @@ FocusScope {
             }
         }
         layoutReady = true;
+        // Report only the settled logical layout, not transient motion poses.
+        // A two-pass density change will publish after its next measurement.
+        if (!layoutPending) {
+            const report = fitting ? WidgetLayout.screenReport(result,placements,columnWidth,gap,fitWidth,fitHeight,
+                alignRight,alignBottom,compact,autoCompact) : null;
+            const key = JSON.stringify(report);
+            if (key !== layoutReportKey) {
+                layoutReportKey = key;
+                layoutReport = report;
+            }
+        }
     }
     onWidgetIdsChanged: syncCards()
     onFittingChanged: scheduleLayout()

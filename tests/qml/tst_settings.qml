@@ -632,6 +632,18 @@ TestCase {
         compare(config.flavour, "Strawberry");
         compare(undo.enabled, false, "successful undo no longer needs another write");
     }
+    function test_widget_layout_reports_are_runtime_only() {
+        const report = {width:1000,height:600,columns:1,compact:false,autoCompact:false,
+            cards:[{id:"clock",x:0,y:0,width:368,height:150}],omitted:["memo"]};
+        const writes = store.writeCount;
+        config.reportWidgetLayout("DP-1",report);
+        compare(config.widgetLayouts["DP-1"].width,1000);
+        verify(!Object.prototype.hasOwnProperty.call(config.editingOptions,"widgetLayouts"));
+        verify(!JSON.stringify(JSON.parse(config.exportCustomization()).settings).includes("DP-1"));
+        config.reportWidgetLayout("DP-1",null);
+        compare(Object.keys(config.widgetLayouts).length,0);
+        compare(store.writeCount,writes);
+    }
     function test_icon_profile_can_be_layered_without_touching_visual_or_private_state() {
         config.applyOptions(config.normalized({appIconMode:"pack",appIconTheme:"Dessert",
             appIconOverlay:true,flavour:"Lavender",memo:"비공개"}));

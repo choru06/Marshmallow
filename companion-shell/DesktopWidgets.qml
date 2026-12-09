@@ -135,6 +135,15 @@ PanelWindow {
     }
     // Settings name the cards this screen had to leave out.
     readonly property var omitted: theme.desktopWidget ? board.omittedIds : []
+    readonly property var layoutReport: theme.desktopWidget ? board.layoutReport : null
+    property string layoutScreen: ""
+    function publishLayout() {
+        if (!theme || typeof theme.reportWidgetLayout !== "function") return;
+        if (layoutScreen && layoutScreen !== screenKey) theme.reportWidgetLayout(layoutScreen,null);
+        layoutScreen = screenKey;
+        if (layoutScreen) theme.reportWidgetLayout(layoutScreen,layoutReport);
+    }
+    onLayoutReportChanged: publishLayout()
     readonly property string screenKey: shell.targetScreen ? String(shell.targetScreen.name) : ""
     property string reportedScreen: ""
     function reportOverflow(ids) {
@@ -145,10 +154,12 @@ PanelWindow {
         if (reportedScreen) theme.reportWidgetOverflow(reportedScreen, ids);
     }
     onOmittedChanged: reportOverflow(omitted)
-    onScreenKeyChanged: reportOverflow(omitted)
-    Component.onCompleted: reportOverflow(omitted)
+    onScreenKeyChanged: { reportOverflow(omitted); publishLayout(); }
+    Component.onCompleted: { reportOverflow(omitted); publishLayout(); }
     Component.onDestruction: {
         if (reportedScreen && theme && typeof theme.reportWidgetOverflow === "function")
             theme.reportWidgetOverflow(reportedScreen, []);
+        if (layoutScreen && theme && typeof theme.reportWidgetLayout === "function")
+            theme.reportWidgetLayout(layoutScreen,null);
     }
 }

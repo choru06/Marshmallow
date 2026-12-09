@@ -18,6 +18,11 @@ ColumnLayout {
             for (const id of overflow[key]) if (!ids.includes(id)) ids.push(id);
         return options.widgetOrder.filter(id => ids.includes(id));
     }
+    readonly property var displayReports: theme.widgetLayouts || ({})
+    readonly property var displayKeys: Object.keys(displayReports).sort()
+    property string selectedDisplay: ""
+    readonly property string activeDisplay: displayKeys.includes(selectedDisplay) ? selectedDisplay : displayKeys[0] || ""
+    readonly property var measuredLayout: activeDisplay ? displayReports[activeDisplay] : null
     spacing: 16
     function cardName(id) {
         return id === "system" ? "기기 상태" : id === "shortcuts" ? "빠른 앱" : theme.widgetName(id);
@@ -387,6 +392,74 @@ ColumnLayout {
             const clock = cardRows.itemAt(settings.options.widgetOrder.indexOf("clock"));
             if (clock) clock.focusToggle();
         }
+    }
+    ColumnLayout {
+        objectName: "widgetMeasuredLayout"
+        Layout.fillWidth: true
+        visible: settings.options.desktopWidget && settings.measuredLayout !== null
+        spacing: 8
+        Caption { text: "화면별 실제 배치"; Accessible.role: Accessible.Heading }
+        ComboBox {
+            id: displayChoice
+            objectName: "widgetDisplayChoice"
+            Layout.fillWidth: true
+            Layout.minimumHeight: 48
+            visible: settings.displayKeys.length > 1
+            model: settings.displayKeys
+            currentIndex: settings.displayKeys.indexOf(settings.activeDisplay)
+            Accessible.name: "배치를 확인할 화면"
+            font.family: settings.theme.fontFamily
+            font.pixelSize: settings.theme.typeScale.control
+            onActivated: index => settings.selectedDisplay = model[index]
+            contentItem: Text {
+                leftPadding: 12
+                rightPadding: 30
+                text: displayChoice.displayText
+                textFormat: Text.PlainText
+                elide: Text.ElideRight
+                verticalAlignment: Text.AlignVCenter
+                font: displayChoice.font
+                color: settings.theme.ink
+            }
+            background: Rectangle {
+                radius: Math.max(4,Math.min(14,settings.theme.radius))
+                color: settings.theme.card
+                border.width: displayChoice.activeFocus ? 2 : 1
+                border.color: displayChoice.activeFocus ? settings.theme.berry : settings.theme.stroke
+            }
+        }
+        Caption {
+            objectName: "widgetMeasuredStatus"
+            text: {
+                const report = settings.measuredLayout;
+                if (!report) return "";
+                return settings.activeDisplay + " · 사용 가능 " + Math.round(report.width) + "×" + Math.round(report.height)
+                    + " · " + report.columns + "열 · 카드 " + report.cards.length + "개"
+                    + (report.autoCompact ? " · 자동 축소" : report.compact ? " · 작게" : "");
+            }
+        }
+        Loader {
+            Layout.fillWidth: true
+            active: settings.measuredLayout !== null && settings.options.desktopWidget && settings.visible
+            sourceComponent: WidgetLayoutMap {
+                theme: settings.theme
+                report: settings.measuredLayout
+            }
+        }
+        Caption {
+            objectName: "widgetMeasuredOmitted"
+            visible: settings.measuredLayout !== null && settings.measuredLayout.omitted.length > 0
+            text: visible ? "이 화면에 표시되지 않음: " + settings.measuredLayout.omitted.map(id => settings.cardName(id)).join(", ") : ""
+            color: settings.theme.berry
+        }
+        Caption {
+            text: settings.theme.optionsSaving === true ? "저장 중 · 현재 바탕 화면의 배치입니다."
+                : "현재 측정된 좌표만 표시합니다. 개인 내용이나 실제 위젯은 불러오지 않습니다."
+        }
+    }
+    Caption {
+        visible: settings.options.desktopWidget && settings.measuredLayout === null
+        text: "바탕 화면의 배치가 확인되면 화면별 미리보기가 나타납니다."
     }
     Caption { text: "카드와 순서"; Accessible.role: Accessible.Heading; enabled: settings.options.desktopWidget; opacity: enabled ? 1 : 0.48 }
     // The list, place, size, clock style and mascot only affect the desktop board.

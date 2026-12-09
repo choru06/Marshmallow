@@ -82,6 +82,7 @@ Item {
             } else optionsSaveFailed();
         }
         property bool desktopWidget: true
+        property var widgetLayouts: ({})
         readonly property var editingOptions: ({
             desktopWidget: desktopWidget, widgetEnabled: widgetEnabled, widgetOrder: widgetOrder,
             widgetSize: widgetSize, widgetPosition: "top-left", widgetClockFormat: widgetClockFormat,
@@ -1555,6 +1556,39 @@ Item {
             assertWhole();
         }
 
+        function test_measured_layout_report_matches_live_cards_and_does_not_include_content() {
+            fitBoard.visible = true;
+            fitBoard.fitWidth = 1400;
+            fitBoard.fitHeight = 500;
+            fitBoard.alignRight = true;
+            fitBoard.alignBottom = true;
+            theme.widgetFlow = "edge";
+            theme.memo = "비공개 내용";
+            settle();
+            const report = fitBoard.layoutReport;
+            verify(report !== null);
+            compare(report.cards.map(c=>c.id).join(),fitBoard.shownIds.join());
+            compare(report.omitted.join(),fitBoard.omittedIds.join());
+            verify(!JSON.stringify(report).includes("비공개 내용"));
+            const dx = fitBoard.fitWidth-fitBoard.implicitWidth;
+            const dy = fitBoard.fitHeight-fitBoard.implicitHeight;
+            for(const entry of report.cards) {
+                const item = card(entry.id);
+                fuzzyCompare(entry.x,item.x+dx,0.5);
+                fuzzyCompare(entry.y,item.y+dy,0.5);
+                fuzzyCompare(entry.height,item.item.implicitHeight,0.5);
+            }
+            theme.widgetLayouts = ({"DP-1":report});
+            const settings = createTemporaryObject(widgetSettings,root,{theme:theme});
+            verify(settings !== null);
+            const status = findChild(settings,"widgetMeasuredStatus");
+            verify(status.text.includes("DP-1"));
+            const map = findChild(settings,"widgetLayoutMap");
+            verify(map !== null);
+            verify(waitForRendering(map));
+            verify(grabImage(map).width > 0);
+            theme.widgetLayouts = ({});
+        }
         function test_custom_board_geometry_and_edge_flow_keep_card_instances() {
             fitBoard.visible = true;
             fitBoard.fitWidth = 1600;
