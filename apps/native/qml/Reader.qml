@@ -29,6 +29,9 @@ MallowWindow {
     property int pageTotal: 0
     property int pageSize: 100
     property bool pageError: false
+    // The last successful observation and a failed request have separate ownership.
+    property string pageScope: ""
+    property var failedPage: null
     property var article: ({})
     property string pendingFeed: ""
     property string pendingArticle: ""
@@ -57,29 +60,59 @@ MallowWindow {
         if (feed) host.refreshReader(feed)
         else refreshAllDialog.open()
     }
-    function refresh(edgeDirection) {
+    function refresh(edgeDirection, requestedOffset) {
         if (feed && !feeds.some(f => f.id === feed)) {
             feed = ""
-            pageOffset = 0
+            requestedOffset = 0
         }
-        const page = host.readerPage(feed, mode, search.text, bodySearch, oldest, pageOffset)
-        pageError = !page.ok
+        const scope = JSON.stringify([feed, mode, search.text, bodySearch, oldest])
+        const retry = requestedOffset === undefined && failedPage && failedPage.scope === scope
+            ? failedPage : null
+        const target = requestedOffset !== undefined ? requestedOffset
+            : retry ? retry.offset : pageOffset
+        const direction = retry ? retry.direction : edgeDirection
+        const page = host.readerPage(feed, mode, search.text, bodySearch, oldest, target)
+        if (!page.ok) {
+            failedPage = {scope:scope, offset:target, direction:direction}
+            pageError = true
+            // Never label rows from a different query as its results.
+            // In the same scope, keep the previously observed article readable.
+            if (pageScope !== scope) {
+                rows = []
+                pageOffset = target
+                pageTotal = 0
+                pageSize = page.pageSize
+                pageScope = ""
+                select("")
+                if (focusReading) focusReading = false
+            }
+            return false
+        }
+        failedPage = null
+        pageScope = scope
         rows = page.rows
         pageOffset = page.offset
         pageTotal = page.total
         pageSize = page.pageSize
-        const edge = edgeDirection === -1 ? rows.length - 1 : edgeDirection === 1 ? 0 : -1
-        const retained = page.ok && rows.some(row => row.id === selectedId) ? selectedId : ""
+        const edge = direction === -1 ? rows.length - 1 : direction === 1 ? 0 : -1
+        const retained = rows.some(row => row.id === selectedId) ? selectedId : ""
         // Select the new edge before deciding whether focused reading survives.
-        select(!pageError && edge >= 0 && edge < rows.length ? rows[edge].id : retained)
+        select(edge >= 0 && edge < rows.length ? rows[edge].id : retained)
         if (focusReading && !selectedId) focusReading = false
+        pageError = false
+        if (requestedOffset !== undefined || retry) {
+            list.positionViewAtBeginning()
+            if (edge >= 0 && selectedId) {
+                const index = rows.findIndex(row => row.id === selectedId)
+                if (index >= 0) list.positionViewAtIndex(index, ListView.Contain)
+            }
+        }
+        return true
     }
     function resetPage() {
         if (search.inputMethodComposing) return
         debounce.stop()
-        pageOffset = 0
-        refresh()
-        list.positionViewAtBeginning()
+        refresh(0, 0)
     }
     function select(id) {
         article = id ? host.readerDetail(id) : ({})
@@ -89,13 +122,7 @@ MallowWindow {
         if (queryPending || pageError) return
         const target = pageOffset + delta * pageSize
         if (target < 0 || target >= pageTotal) return
-        pageOffset = target
-        refresh(selectEdge ? delta : 0)
-        list.positionViewAtBeginning()
-        if (selectEdge && selectedId) {
-            const index = rows.findIndex(row => row.id === selectedId)
-            if (index >= 0) list.positionViewAtIndex(index, ListView.Contain)
-        }
+        refresh(selectEdge ? delta : 0, target)
     }
     function stepArticle(delta) {
         if (delta !== -1 && delta !== 1) return
@@ -174,7 +201,7 @@ MallowWindow {
         property string scope: ""
         property var ids: []
         property bool limited: false
-        readonly property string currentScope: root.queryPending ? "" : root.readBatchScope(acrossPages)
+        readonly property string currentScope: root.queryPending || root.pageError ? "" : root.readBatchScope(acrossPages)
         onCurrentScopeChanged: if (presentationRequested && scope && currentScope !== scope) reject()
         title: acrossPages ? qsTr("검색 결과 읽음 처리") : qsTr("표시된 기사 읽음 처리")
         message: acrossPages
@@ -344,7 +371,8 @@ MallowWindow {
             elide: Text.ElideMiddle
         }
         confirmationText: qsTr("열기")
-        onAccepted: root.host.openReaderOriginal(root.pendingArticle, root.pendingLink)
+        confirmationEnabled: !root.pageError
+        onAccepted: if (!root.pageError) root.host.openReaderOriginal(root.pendingArticle, root.pendingLink)
     }
     ColumnLayout {
         anchors.fill: parent
@@ -491,6 +519,7 @@ MallowWindow {
             }
             MallowButton {
                 theme: root.theme
+                id: focusToggle
                 objectName: "readerFocusReading"
                 text: root.focusReading ? qsTr("목록 표시") : qsTr("집중 읽기")
                 Layout.fillWidth: true
@@ -498,14 +527,31 @@ MallowWindow {
                 onClicked: root.toggleFocusReading()
             }
         }
-        MallowLabel {
-            theme: root.theme
+        RowLayout {
             Layout.fillWidth: true
-            text: root.pageError ? qsTr("기사 목록을 읽지 못했습니다. 다시 갱신하세요.")
-                : root.host.readerStatus || qsTr("%1개 기사").arg(root.pageTotal)
-            maximumLineCount: 2
-            elide: Text.ElideRight
-            objectName: "readerStatus"
+            MallowLabel {
+                theme: root.theme
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                text: root.pageError ? (root.rows.length ? qsTr("기사 목록 읽기 실패 · 이전 화면 유지") : qsTr("기사 목록을 읽지 못했습니다."))
+                    : root.host.readerStatus || qsTr("%1개 기사").arg(root.pageTotal)
+                maximumLineCount: 2
+                elide: Text.ElideRight
+                objectName: "readerStatus"
+                Accessible.role: root.pageError ? Accessible.AlertMessage : Accessible.StaticText
+            }
+            MallowButton {
+                theme: root.theme
+                objectName: "readerRetryPage"
+                text: qsTr("다시 읽기")
+                Accessible.name: qsTr("저장된 기사 목록 다시 읽기")
+                visible: root.pageError
+                enabled: root.host.readerAvailable && !root.queryPending
+                onClicked: if (root.refresh()) {
+                    if (focusToggle.enabled) focusToggle.forceActiveFocus()
+                    else search.forceActiveFocus()
+                }
+            }
         }
         RowLayout {
             Layout.fillWidth: true
@@ -564,12 +610,14 @@ MallowWindow {
                     primary: root.selectedId === modelData.id
                     text: (modelData.starred ? "★ " : "") + (modelData.unread ? "● " : "") + modelData.title
                     Accessible.name: (modelData.unread ? qsTr("읽지 않은 기사") : qsTr("읽은 기사")) + " · " + modelData.title
-                    onClicked: root.select(modelData.id)
+                    enabled: !root.pageError && !root.queryPending
+                    onClicked: if (!root.pageError && !root.queryPending) root.select(modelData.id)
                 }
             }
             ReaderArticle {
                 theme: root.theme
                 article: root.article
+                actionsEnabled: !root.pageError
                 readingSize: root.readingSize
                 canPrevious: root.navigation.previous
                 canNext: root.navigation.next
@@ -582,9 +630,10 @@ MallowWindow {
                 Layout.fillHeight: true
                 Layout.preferredWidth: root.wide ? 630 : -1
                 Layout.minimumHeight: 150
-                onMarkRead: unread => root.host.flagReader(root.selectedId, "unread", unread)
-                onStar: starred => root.host.flagReader(root.selectedId, "starred", starred)
+                onMarkRead: unread => { if (!root.pageError) root.host.flagReader(root.selectedId, "unread", unread) }
+                onStar: starred => { if (!root.pageError) root.host.flagReader(root.selectedId, "starred", starred) }
                 onOriginal: {
+                    if (root.pageError) return
                     root.pendingArticle = root.selectedId
                     root.pendingLink = root.article.link
                     originalDialog.open()
