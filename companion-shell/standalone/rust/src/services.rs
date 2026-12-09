@@ -728,6 +728,7 @@ async fn wait_saved_activation(conn: &Connection, owner: &str, path: &OwnedObjec
         }
         if state >= 3 || deadline <= Instant::now() { return Err("unconfirmed"); }
         let pause = SAVED_ACTIVATION_POLL.min(deadline.saturating_duration_since(Instant::now()));
+        let next_poll = Instant::now() + pause;
         if let Some(stream) = changes.as_mut() {
             // At most one early read for a terminal hint over the lifetime
             // of this activation. Ignore malformed and nonterminal events.
@@ -747,7 +748,7 @@ async fn wait_saved_activation(conn: &Connection, owner: &str, path: &OwnedObjec
             }).await;
             if let Ok(terminal) = hint {
                 changes = None;
-                if !terminal { tokio::time::sleep(pause.min(deadline.saturating_duration_since(Instant::now()))).await; }
+                if !terminal { tokio::time::sleep(next_poll.saturating_duration_since(Instant::now())).await; }
             }
         } else {
             tokio::time::sleep(pause).await;
