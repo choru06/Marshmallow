@@ -27,6 +27,8 @@ use smithay::{
         cursor_shape::CursorShapeManagerState,
         relative_pointer::RelativePointerManagerState,
         pointer_constraints::PointerConstraintsState,
+        pointer_gestures::PointerGesturesState,
+        tablet_manager::TabletManagerState,
         dmabuf::{DmabufGlobal, DmabufState},
         foreign_toplevel_list::ForeignToplevelListState,
         fractional_scale::FractionalScaleManagerState,
@@ -136,10 +138,17 @@ pub struct State {
     pub(crate) closed_animations: Vec<crate::shell::ClosedAnimation>,
     pub viewport_swipe: Option<crate::wm::gesture::ViewportSwipe>,
     pub viewport_slide: Option<crate::wm::animation::ViewportSlide>,
-    pub viewport_slide_tick: std::time::Instant,
+    pub(crate) viewport_slide_clock: crate::wm::animation::AnimationClock,
     pub workspace_subscribers: Vec<crate::handlers::workspace::Subscription>,
     pub membership_subscribers: Vec<crate::handlers::window_workspace::Manager>,
     pub(crate) membership_publication: Option<crate::handlers::window_workspace::Publication>,
+    pub screencopy: crate::handlers::screencopy::ScreencopyState,
+    pub wlr_foreign_toplevel: crate::handlers::foreign_toplevel::WlrForeignToplevelState,
+    pub output_management: crate::handlers::output_management::OutputManagementState,
+    pub output_power: crate::handlers::output_power::OutputPowerState,
+    pub gamma_control: crate::handlers::gamma_control::GammaControlState,
+    pub vt_switcher: Option<Box<dyn FnMut(i32) -> Result<(), String>>>,
+    pub xwayland: Option<crate::xwayland::XWaylandSupervisor>,
     /// Toplevels that exist but have not committed a buffer yet (or unmapped).
     pub unmapped: Vec<Window>,
     /// Includes pending layers; only buffer-mapped entries enter LayerMap.
@@ -176,6 +185,9 @@ pub struct State {
     pub discarded_overview_touches: Vec<smithay::backend::input::TouchSlot>,
     pub idle_inhibitors: HashMap<WlSurface, usize>,
     pub(crate) touch_input: crate::touch::TouchInputState,
+    pub(crate) client_gesture: Option<crate::client_gestures::ClientGesture>,
+    pub(crate) tablet_input: crate::tablet_input::TabletInput,
+    pub(crate) physical_touches: crate::physical_touches::PhysicalTouches,
     pub(crate) pointer_constraint_state: crate::pointer_constraints::ConstraintState,
     pub activation_ledger: crate::activation::ActivationLedger<
         ClientId, WlSurface, smithay::wayland::xdg_activation::XdgActivationToken,
@@ -191,6 +203,8 @@ pub struct State {
     pub drag_snap: Option<crate::grabs::DragSnap>,
     pub snap_preview_paint: crate::render::PreviewPaint,
     pub overview: Option<crate::overview::Overview<Window>>,
+    /// Invalidates physical navigation ownership on another input or modal lifecycle.
+    pub(crate) overview_input_epoch: u64,
     pub overview_exit: Option<crate::render::OverviewExit>,
     /// True only during a synchronous Overview stack edit or activation.
     pub overview_editing: bool,
@@ -344,6 +358,8 @@ impl State {
         CursorShapeManagerState::new::<Self>(&dh);
         RelativePointerManagerState::new::<Self>(&dh);
         PointerConstraintsState::new::<Self>(&dh);
+        PointerGesturesState::new::<Self>(&dh);
+        TabletManagerState::new::<Self>(&dh);
         TextInputManagerState::new::<Self>(&dh);
         InputMethodManagerState::new::<Self, _>(&dh, is_trusted);
         VirtualKeyboardManagerState::new::<Self, _>(&dh, is_trusted);
@@ -377,6 +393,17 @@ impl State {
         let _global = output.create_global::<Self>(&dh);
         dh.create_global::<Self, crate::handlers::window_workspace::Manager, _>(1, ());
         dh.create_global::<Self, smithay::reexports::wayland_protocols::ext::workspace::v1::server::ext_workspace_manager_v1::ExtWorkspaceManagerV1, _>(1, ());
+        crate::handlers::screencopy::register(&dh);
+        crate::handlers::foreign_toplevel::register(&dh);
+        crate::handlers::output_management::register(&dh);
+        crate::handlers::output_power::register(&dh);
+        crate::handlers::gamma_control::register(&dh);
+        let mut gamma_control = crate::handlers::gamma_control::GammaControlState::default();
+        if let Backend::Headless(ref headless) = backend {
+            if let Some(len) = headless.gamma_length() {
+                gamma_control.set_output_gamma_size(&output.name(), len);
+            }
+        }
         let mut space = Space::default();
         space.map_output(&output, (0, 0));
         let usable_area = layer_map_for_output(&output).non_exclusive_zone();
@@ -411,10 +438,17 @@ impl State {
             closed_animations: Vec::new(),
             viewport_swipe: None,
             viewport_slide: None,
-            viewport_slide_tick: std::time::Instant::now(),
+            viewport_slide_clock: crate::wm::animation::AnimationClock::new(std::time::Instant::now()),
             workspace_subscribers: Vec::new(),
             membership_subscribers: Vec::new(),
             membership_publication: None,
+            screencopy: crate::handlers::screencopy::ScreencopyState::default(),
+            wlr_foreign_toplevel: crate::handlers::foreign_toplevel::WlrForeignToplevelState::default(),
+            output_management: crate::handlers::output_management::OutputManagementState::default(),
+            output_power: crate::handlers::output_power::OutputPowerState::default(),
+            gamma_control,
+            vt_switcher: None,
+            xwayland: None,
             unmapped: Vec::new(),
             layer_surfaces: Vec::new(),
             popups: PopupManager::default(),
@@ -435,6 +469,9 @@ impl State {
             discarded_overview_touches: Vec::new(),
             idle_inhibitors: HashMap::new(),
             touch_input: crate::touch::TouchInputState::default(),
+            client_gesture: None,
+            tablet_input: Default::default(),
+            physical_touches: Default::default(),
             pointer_constraint_state: Default::default(),
             activation_ledger: crate::activation::ActivationLedger::default(),
             needs_redraw: true,
@@ -446,6 +483,7 @@ impl State {
             drag_snap: None,
             snap_preview_paint: crate::render::PreviewPaint::default(),
             overview: None,
+            overview_input_epoch: 0,
             overview_exit: None,
             overview_editing: false,
             overview_paint: crate::render::OverviewPaint::default(),
@@ -496,6 +534,16 @@ impl State {
             if monitor.poll(&mut self.config, safe) {
                 self.validate_snap_assist();
             }
+        }
+    }
+
+    pub fn xwayland_display(&self) -> Option<&str> {
+        self.xwayland.as_ref().and_then(|supervisor| supervisor.display_name())
+    }
+
+    pub fn poll_xwayland(&mut self) {
+        if let Some(supervisor) = &mut self.xwayland {
+            let _ = supervisor.poll(std::time::Instant::now());
         }
     }
 
@@ -557,12 +605,18 @@ impl State {
         self.refresh_popup_constraints();
         self.refresh_interactive_grabs();
         self.refresh_pointer_constraints();
+        if self.client_gesture.is_some() {
+            let time = std::time::Duration::from(self.clock.now()).as_millis() as u32;
+            self.validate_client_gesture(time);
+        }
+        self.validate_tablet_input();
         self.refresh_activation_tokens();
         if self.config_reload.is_pending() {
             self.poll_config_reload();
         } else {
             self.poll_zone_profile();
         }
+        self.refresh_wlr_foreign_toplevels();
         self.foreign_toplevel_state.cleanup_closed_handles();
         self.refresh_idle_inhibition();
         self.refresh_auto_layout();
@@ -573,8 +627,54 @@ impl State {
         self.advance_closed_animations();
         self.refresh_workspace_subscribers();
         self.prune_membership_subscribers();
+        self.apply_pending_gamma();
+        crate::handlers::output_management::sync_outputs(self);
         if let Err(err) = self.display_handle.flush_clients() {
             warn!(%err, "cannot flush clients");
+        }
+    }
+
+    pub fn request_vt_switch(&mut self, vt: u8) {
+        if !(1..=12).contains(&vt) {
+            warn!(vt, "ignoring out-of-range VT switch request");
+            return;
+        }
+        match self.vt_switcher.as_mut() {
+            Some(switcher) => match switcher(i32::from(vt)) {
+                Ok(()) => info!(vt, "VT switch requested"),
+                Err(err) => warn!(vt, %err, "VT switch failed"),
+            },
+            None => tracing::debug!(vt, "VT switch ignored on non-native backend"),
+        }
+    }
+
+    pub(crate) fn apply_pending_gamma(&mut self) {
+        let updates = self.gamma_control.take_dirty_outputs();
+        if updates.is_empty() {
+            return;
+        }
+        let primary_name = self.output.name();
+        for (name, ramp) in updates {
+            let apply_to = |headless: &crate::backend::headless::HeadlessBackend,
+                            ramp: &Option<crate::handlers::gamma_control::GammaRamp>| {
+                let len = headless
+                    .gamma_length()
+                    .unwrap_or(crate::handlers::gamma_control::DEFAULT_GAMMA_SIZE);
+                let table = match ramp {
+                    Some(r) if r.red.len() == len => r.clone(),
+                    _ => crate::handlers::gamma_control::GammaRamp::identity(len),
+                };
+                if let Err(err) = headless.set_gamma(&table.red, &table.green, &table.blue) {
+                    warn!(output = %name, %err, "failed to apply DRM gamma ramp");
+                }
+            };
+            if name == primary_name {
+                if let Backend::Headless(ref headless) = self.backend {
+                    apply_to(headless, &ramp);
+                }
+            } else if let Some(extra) = self.extra_outputs.iter().find(|e| e.output.name() == name) {
+                apply_to(&extra.backend, &ramp);
+            }
         }
     }
 }

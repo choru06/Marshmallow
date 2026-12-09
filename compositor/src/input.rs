@@ -7,7 +7,7 @@
 use smithay::{
     backend::input::{
         AbsolutePositionEvent, Axis, AxisSource, ButtonState, Device, DeviceCapability, Event, InputBackend, InputEvent,
-        GestureBeginEvent, GestureEndEvent, GestureSwipeUpdateEvent,
+        GestureBeginEvent, GestureEndEvent, GestureSwipeUpdateEvent, GesturePinchUpdateEvent,
         KeyState, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent, PointerMotionEvent, TouchEvent,
     },
     input::{
@@ -22,6 +22,7 @@ use tracing::{debug, info};
 
 use crate::{
     activation::InputKind,
+    client_gestures::Kind,
     config::{find_binding, Action, Modifiers},
     grabs::ResizeStart,
     overview::Manage,
@@ -30,6 +31,17 @@ use crate::{
     state::State,
     wm::geometry::nearest_corner,
 };
+
+/// Map XKB `XF86_Switch_VT_1`..=`XF86_Switch_VT_12` keysyms to VT numbers 1..=12.
+fn vt_switch_from_keysym(raw: u32) -> Option<u8> {
+    const XF86_SWITCH_VT_1: u32 = 0x1008_fe01;
+    const XF86_SWITCH_VT_12: u32 = 0x1008_fe0c;
+    if (XF86_SWITCH_VT_1..=XF86_SWITCH_VT_12).contains(&raw) {
+        Some((raw - XF86_SWITCH_VT_1 + 1) as u8)
+    } else {
+        None
+    }
+}
 
 /// Preserve continuous pixel motion and discrete v120 independently, while
 /// refusing values outside Wayland's signed fixed-point wire range.
@@ -177,15 +189,31 @@ impl State {
         // A new deliberate input must interact with the native layout, not
         // a moving preview. Do not cancel on the release that ended Overview.
         match &event {
-            InputEvent::Keyboard { event } if event.state() == KeyState::Pressed => self.cancel_overview_exit(),
-            InputEvent::PointerButton { event } if event.state() == ButtonState::Pressed => self.cancel_overview_exit(),
-            InputEvent::TouchDown { .. } | InputEvent::PointerAxis { .. } => self.cancel_overview_exit(),
+            InputEvent::Keyboard { event } if event.state() == KeyState::Pressed => {
+                self.overview_input_epoch = self.overview_input_epoch.wrapping_add(1);
+                self.cancel_overview_exit();
+            }
+            InputEvent::PointerButton { event } if event.state() == ButtonState::Pressed => {
+                self.overview_input_epoch = self.overview_input_epoch.wrapping_add(1);
+                self.cancel_overview_exit();
+            }
+            InputEvent::TouchDown { .. } | InputEvent::PointerAxis { .. } => {
+                self.overview_input_epoch = self.overview_input_epoch.wrapping_add(1);
+                self.cancel_overview_exit();
+            }
             _ => {}
         }
-        self.idle_notifier_state.notify_activity(&self.seat);
+        // Plug/unplug is topology, not deliberate user activity.
+        if !matches!(&event, InputEvent::DeviceAdded { .. } | InputEvent::DeviceRemoved { .. }) {
+            self.idle_notifier_state.notify_activity(&self.seat);
+        }
         match event {
             InputEvent::Keyboard { event } => {
-                if event.state() == KeyState::Pressed { self.abort_viewport_swipe(); }
+                if event.state() == KeyState::Pressed {
+                    self.cancel_client_gesture(event.time_msec());
+                    self.abort_viewport_swipe();
+                    self.overview_scroll.reset();
+                }
                 self.on_key(event.key_code(), event.state(), event.time_msec());
             }
             InputEvent::PointerMotion { event } => {
@@ -205,42 +233,66 @@ impl State {
                 }
             }
             InputEvent::PointerButton { event } => {
-                if event.state() == ButtonState::Pressed { self.abort_viewport_swipe(); }
+                if event.state() == ButtonState::Pressed {
+                    self.cancel_client_gesture(event.time_msec());
+                    self.abort_viewport_swipe();
+                }
                 self.on_pointer_button(event.button_code(), event.state(), event.time_msec());
             }
             InputEvent::PointerAxis { event } => {
+                self.cancel_client_gesture(event.time_msec());
                 self.abort_viewport_swipe();
                 self.on_pointer_axis::<B>(&event);
             }
-            InputEvent::GestureSwipeBegin { event } => self.begin_viewport_swipe(event.device().id(), event.fingers(), event.time_msec()),
+            InputEvent::GestureSwipeBegin { event } => self.begin_input_gesture(Kind::Swipe, event.device().id(), event.fingers(), event.time_msec()),
             InputEvent::GestureSwipeUpdate { event } => {
                 if self.viewport_swipe.as_ref().is_some_and(|swipe| swipe.owns_device(&event.device().id())) {
                     self.update_viewport_swipe(event.delta_x(), event.delta_y(), event.time_msec());
+                } else {
+                    self.update_client_swipe(&event.device().id(), event.delta_x(), event.delta_y(), event.time_msec());
                 }
             }
             InputEvent::GestureSwipeEnd { event } => {
                 if self.viewport_swipe.as_ref().is_some_and(|swipe| swipe.owns_device(&event.device().id())) {
                     self.end_viewport_swipe(event.cancelled(), event.time_msec());
+                } else {
+                    self.end_client_gesture(Kind::Swipe, &event.device().id(), event.cancelled(), event.time_msec());
                 }
             }
+            InputEvent::GesturePinchBegin { event } => self.begin_input_gesture(Kind::Pinch, event.device().id(), event.fingers(), event.time_msec()),
+            InputEvent::GesturePinchUpdate { event } => self.update_client_pinch(&event.device().id(),
+                event.delta_x(), event.delta_y(), event.scale(), event.rotation(), event.time_msec()),
+            InputEvent::GesturePinchEnd { event } => self.end_client_gesture(Kind::Pinch, &event.device().id(), event.cancelled(), event.time_msec()),
+            InputEvent::GestureHoldBegin { event } => self.begin_input_gesture(Kind::Hold, event.device().id(), event.fingers(), event.time_msec()),
+            InputEvent::GestureHoldEnd { event } => self.end_client_gesture(Kind::Hold, &event.device().id(), event.cancelled(), event.time_msec()),
+            InputEvent::DeviceAdded { device } => {
+                if device.has_capability(DeviceCapability::TabletTool) { self.register_tablet(&device); }
+            }
+            InputEvent::TabletToolProximity { event } => self.tablet_proximity::<B>(&event),
+            InputEvent::TabletToolAxis { event } => self.tablet_axis::<B>(&event),
+            InputEvent::TabletToolTip { event } => self.tablet_tip::<B>(&event),
+            InputEvent::TabletToolButton { event } => self.tablet_button::<B>(&event),
             InputEvent::DeviceRemoved { device } => {
+                let time = std::time::Duration::from(self.clock.now()).as_millis() as u32;
+                if self.client_gesture.as_ref().is_some_and(|gesture| gesture.device == device.id()) {
+                    self.cancel_client_gesture(time);
+                }
                 self.overview_scroll.remove_device(&device.id());
+                if device.has_capability(DeviceCapability::TabletTool) { self.remove_tablet(&device, time); }
                 if self.viewport_swipe.as_ref().is_some_and(|swipe| swipe.owns_device(&device.id())) {
                     self.abort_viewport_swipe();
                 }
-                // The seat currently shares touch slots across devices. End the
-                // physical stream rather than leaving a removed device's slots
-                // or modal presses alive until an Up that can never arrive.
-                if device.has_capability(DeviceCapability::Touch) {
+                if device.has_capability(DeviceCapability::Touch)
+                    && self.physical_touches.cancel_device(&device.id()) {
                     self.cancel_physical_touch();
                 }
             }
             InputEvent::TouchDown { event } => {
+                self.cancel_client_gesture(event.time_msec());
                 self.abort_viewport_swipe();
-                let output = self.output_geometry();
-                let location = touch_location.unwrap_or_else(|| event.position_transformed(output.size) + output.loc.to_f64());
+                let location = touch_location.unwrap_or_else(|| self.map_direct_input::<B, _>(&event));
                 if !location.x.is_finite() || !location.y.is_finite() { return; }
-                let slot = event.slot();
+                let Some(slot) = self.physical_touches.down(&event.device().id(), event.slot()) else { return; };
                 self.assist_touch.forget_orphan(slot);
                 self.discarded_overview_touches.retain(|old| *old != slot);
                 if self.overview.is_some() || !self.overview_touches.is_empty() || !self.overview_buttons.is_empty() {
@@ -258,38 +310,40 @@ impl State {
                 self.on_touch_down(slot, location, event.time_msec());
             }
             InputEvent::TouchMotion { event } => {
-                let output = self.output_geometry();
-                let location = touch_location.unwrap_or_else(|| event.position_transformed(output.size) + output.loc.to_f64());
+                let location = touch_location.unwrap_or_else(|| self.map_direct_input::<B, _>(&event));
                 if !location.x.is_finite() || !location.y.is_finite() { return; }
-                if self.assist_touch.is_orphaned(event.slot()) || self.discarded_overview_touches.contains(&event.slot()) {
+                let Some(slot) = self.physical_touches.motion(&event.device().id(), event.slot()) else { return; };
+                if self.assist_touch.is_orphaned(slot) || self.discarded_overview_touches.contains(&slot) {
                     return;
                 }
-                if self.overview_touches.contains(&event.slot()) {
-                    if let Some((slot, mut press)) = self.overview_touch_press.filter(|(slot, _)| *slot == event.slot()) {
+                if self.overview_touches.contains(&slot) {
+                    if let Some((slot, mut press)) = self.overview_touch_press.filter(|(contact, _)| *contact == slot) {
                         press.advance(location, self.overview_hit(location));
                         self.overview_touch_press = Some((slot, press));
                         self.set_overview_drag(Some(press));
                     }
                     return;
                 }
-                self.on_touch_motion(event.slot(), location, event.time_msec());
+                self.on_touch_motion(slot, location, event.time_msec());
             }
             InputEvent::TouchUp { event } => {
-                if self.assist_touch.forget_orphan(event.slot()) { return; }
-                if consume_discarded(&mut self.discarded_overview_touches, event.slot(), false) { return; }
-                if self.overview_touches.contains(&event.slot()) {
-                    self.overview_touches.retain(|slot| *slot != event.slot());
-                    if let Some((_, press)) = self.overview_touch_press.take().filter(|(slot, _)| *slot == event.slot()) {
+                let Some(slot) = self.physical_touches.up(&event.device().id(), event.slot()) else { return; };
+                if self.assist_touch.forget_orphan(slot) { return; }
+                if consume_discarded(&mut self.discarded_overview_touches, slot, false) { return; }
+                if self.overview_touches.contains(&slot) {
+                    self.overview_touches.retain(|contact| *contact != slot);
+                    if let Some((_, press)) = self.overview_touch_press.take().filter(|(contact, _)| *contact == slot) {
                         self.release_overview_press(press);
                     }
                     return;
                 }
-                self.on_touch_up(event.slot(), event.time_msec());
+                self.on_touch_up(slot, event.time_msec());
             }
             InputEvent::TouchFrame { .. } => self.on_touch_frame(),
-            InputEvent::TouchCancel { .. } => self.cancel_physical_touch(),
-            // Other gesture types, relative motion, tablets and switches
-            // retain the existing stage-0 routing policy.
+            InputEvent::TouchCancel { event } => {
+                if self.physical_touches.cancel_device(&event.device().id()) { self.cancel_physical_touch(); }
+            }
+            // Switches retain the existing stage-0 routing policy.
             _ => {}
         }
     }
@@ -321,6 +375,10 @@ impl State {
     /// focus cannot select an Overview card or commit an edge snap.
     /// Ordinary client presses still receive matching releases via their grab.
     pub(crate) fn recover_host_input(&mut self, keys: &[smithay::input::keyboard::Keycode], buttons: &[u32], time: u32) {
+        self.cancel_client_gesture(time);
+        self.reset_tablet_devices(time);
+        self.physical_touches.reset();
+        self.overview_scroll.reset();
         self.abort_viewport_swipe();
         self.release_pointer_constraint();
         self.abandon_snap_assist();
@@ -380,6 +438,12 @@ impl State {
             }
             let mut syms = handle.raw_syms();
             syms.extend(handle.raw_latin_sym_or_raw_current_sym());
+            // Standard Linux Ctrl+Alt+F1..F12 (XF86_Switch_VT_1..12) stays
+            // reachable even when a client inhibits shortcuts or locks input.
+            if let Some(vt) = vt_switch_from_keysym(handle.modified_sym().raw()) {
+                state.suppressed_keys.push(keycode);
+                return FilterResult::Intercept(Some(Action::SwitchVt(vt)));
+            }
             // Reserved escape remains available even with custom bindings or
             // client shortcut inhibition; a client cannot trap the pointer.
             if state.pointer_constrained()
@@ -616,11 +680,12 @@ impl State {
         match action {
             Action::ReloadConfig => self.request_config_reload(),
             Action::ReleasePointer => self.release_pointer_constraint(),
+            Action::SwitchVt(vt) => self.request_vt_switch(vt),
             Action::Quit => {
                 info!("quit requested");
                 self.loop_signal.stop();
             }
-            Action::Spawn(argv) => spawn::spawn(&argv, &self.socket_name),
+            Action::Spawn(argv) => spawn::spawn_with_display(&argv, &self.socket_name, self.xwayland_display()),
             Action::Screenshot => self.take_user_screenshot(),
             Action::ConfirmRecording => {
                 if !self.lock.is_locked()
@@ -799,6 +864,7 @@ impl State {
         if let Some((position, surface, origin)) = &constrained {
             location = *position;
             if self.pointer_locked() {
+                self.cancel_client_gesture(time);
                 if let Some(event) = relative {
                     pointer.relative_motion(self, Some((surface.clone(), *origin)), &event);
                     pointer.frame(self);
@@ -818,6 +884,14 @@ impl State {
             || (!pointer.is_grabbed() && self.assist_card_at(location).is_some()) {
             None
         } else { self.hit_test(location).map(|(_, surface, loc)| (surface, loc)) };
+        // End before sending leave/enter. A different surface must never
+        // inherit a partially completed gesture (even in the same client).
+        if self.client_gesture.as_ref().is_some_and(|gesture|
+            under.as_ref().map(|(surface, _)| surface) != Some(&gesture.surface)
+            || previous != location || pointer.is_grabbed())
+        {
+            self.cancel_client_gesture(time);
+        }
         let relative_focus = relative.as_ref().and_then(|_| under.clone());
         pointer.motion(
             self,
@@ -841,6 +915,25 @@ impl State {
         {
             self.needs_redraw = true;
         }
+    }
+
+    /// A physical unplug is not an intentional release of a shell action.
+    /// Keep ordinary client button balancing, but disarm compositor picks.
+    #[cfg_attr(not(any(feature = "native-session", test)), allow(dead_code))]
+    pub(crate) fn release_removed_buttons(&mut self, buttons: &[u32], time: u32) {
+        if buttons.is_empty() { return; }
+        if self.overview_pointer_press.is_some_and(|(button, _)| buttons.contains(&button)) {
+            self.cancel_overview_press();
+        }
+        if buttons.iter().any(|button| self.assist_pointer.owns(*button)) {
+            self.assist_pointer.cancel();
+        }
+        self.clear_drag_snap();
+        // Reorder commits on the last pointer release; discard its preview
+        // before an unplug can be mistaken for a deliberate drop.
+        self.cancel_strip_reorder();
+        self.invalidate_activation_tokens();
+        for &button in buttons { self.on_pointer_button(button, ButtonState::Released, time); }
     }
 
     pub(crate) fn on_pointer_button(&mut self, button: u32, button_state: ButtonState, time: u32) {
@@ -1569,5 +1662,15 @@ mod tests {
         assert!(!discarded.contains(&1));
         assert!(discarded.contains(&3));
         assert!(!consume_discarded(&mut discarded, 9, false));
+    }
+
+    #[test]
+    fn vt_switch_keysym_maps_f1_through_f12_only() {
+        assert_eq!(super::vt_switch_from_keysym(0x1008_fe00), None);
+        for vt in 1u8..=12 {
+            assert_eq!(super::vt_switch_from_keysym(0x1008_fe00 + u32::from(vt)), Some(vt));
+        }
+        assert_eq!(super::vt_switch_from_keysym(0x1008_fe0d), None);
+        assert_eq!(super::vt_switch_from_keysym(0xff1b), None); // Escape
     }
 }

@@ -1,0 +1,5 @@
+# 창 이동의 누름 의도와 작업 공간 세대
+
+기준 a71d92b0f9588771014f91f1316386182dcb86b1. #1439 전환기, #1435 창 검색, #1463 Overview drag와 달리 Windows.qml의 창 관리 화면. 기존 layoutTarget은 이미 press-time snapshot이나 화면/기존 작업 공간/번호 이동은 release 때 선택한 대상을 재해석했습니다. [Qt AbstractButton](https://doc.qt.io/qt-6/qml-qtquick-controls-abstractbutton.html) pressed/canceled/clicked 수명, [Niri workspaces](https://niri-wm.github.io/niri/Workspaces.html)와 [Hyprland dispatchers](https://wiki.hypr.land/Configuring/Dispatchers/)의 opaque workspace identity를 참고. 선택한 창, 앱 ID, 출발 공간·출력, 목적지, 세션 epoch 및 capability가 변하면 보류한 누름 의도를 폐기합니다. A→B→A도 중간 관측에서 무효화. 명시적 번호 입력 Enter는 현재 입력의 새 의도. 출력 이동의 기존 active-workspace guard 및 daemon 검증 유지. 접근성/키보드/터치 영역 및 모션 토큰 유지. 새 런타임 파일 없음.
+
+V8 생산 함수 직접 실행: 신규 회귀 19 assertion 통과. 9개 작업 공간에서 서로 다른 출발/누름 목적지/해제 목적지 504 조합: 기존 release-time validation 허용 504, 새 의도 일치 0. 실제 UI 조작 성공률이 아닌 정책 조합 검증. Qt mouse press/release 및 세션 교체 회귀 추가(미실행). Node/Qt 전체 CI, 실제 Wayland와 터치/키보드 검증, 기존 PR 통합 확인 필요. 관측되지 않은 동일 ID·동일 앱·동일 공간의 재사용까지 감지한다고 주장하지 않습니다.

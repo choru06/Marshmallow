@@ -53,7 +53,7 @@ class PublicationTests(unittest.TestCase):
                     self.assertEqual(stat.S_IMODE((self.dest / name).stat().st_mode), 0o700)
                     subprocess.run(['/bin/sh', '-n', str(self.dest / name)], check=True)
                 self.assertIn(str(self.dest / 'login.sh'), (self.dest / ('marshmallow-' + backend + '.desktop')).read_text())
-        self.assertEqual(len(list(self.root.iterdir())), 6)
+        self.assertEqual(len(list(self.root.iterdir())), len(profile.BACKENDS) + 1)
 
     def test_write_failure_leaves_no_destination_and_can_retry(self):
         original = profile.write_new

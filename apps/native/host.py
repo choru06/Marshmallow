@@ -8,6 +8,7 @@ from PySide6.QtQml import QQmlApplicationEngine, QJSEngine
 from .core import (ROOT, theme_snapshot, shell_preferences, shell_settings_path, contrast,
                    shader_pack_ready, on_battery, material_opacity, effective_graphics_quality, accessible_palette)
 from .intents import CalculatorSession, Rejected
+from .theme_reload import snapshot_key
 
 
 class AppHost(QObject):
@@ -21,6 +22,7 @@ class AppHost(QObject):
         self._motion_settings = dict(motion_settings or {})
         self._appearance_settings = dict(appearance_settings or {})
         self._shell_overrides = None
+        self._last_shell_key = None
         self._shader_ready = shader_pack_ready()
         # Execute only the shipped resolver, never code from a settings file.
         self._motion_engine = QJSEngine(self)
@@ -115,13 +117,16 @@ class AppHost(QObject):
             self._font_cache[choice] = family if valid else ""
         return self._font_cache[choice] or (self._font_for_choice("suit") if choice == "rounded" else system)
 
-    def _apply_material_policy(self, theme):
+    def _apply_material_policy(self, theme, battery=None):
         options = self._appearance_settings
         quality = options.get("graphicsQuality", "balanced")
         if quality not in ("simple", "balanced", "detail"):
             quality = "balanced"
         accessibility = theme["highContrast"] or options.get("reduceTransparency") is True
-        effective = effective_graphics_quality(quality, options.get("graphicsOnBattery"), on_battery())
+        simplify = options.get("graphicsOnBattery") is True
+        if battery is None:
+            battery = on_battery() if simplify else False
+        effective = effective_graphics_quality(quality, simplify, battery)
         theme.update(berry=theme["accent"], graphicsQuality=quality, effectiveGraphicsQuality=effective,
                      reduceTransparency=options.get("reduceTransparency") is True,
                      materialEffectsAllowed=not accessibility and effective != "simple",
@@ -174,20 +179,26 @@ class AppHost(QObject):
         if prefs is None:
             return  # Keep last good snapshot on missing, partial or newer schema.
         prefs.update(self._shell_overrides)
+        appearance = prefs.get("appearance_settings", {})
+        battery = on_battery() if appearance.get("graphicsOnBattery") is True else False
+        key = snapshot_key(prefs, battery, QGuiApplication.font().family(), ROOT / "source")
+        if key is not None and key == self._last_shell_key:
+            return  # Memo/tasks/other private writes need no palette or motion resolution.
         old_motion, old_appearance = self._motion_settings, self._appearance_settings
         self._motion_settings = dict(prefs.get("motion_settings", {}))
         self._appearance_settings = dict(prefs.get("appearance_settings", {}))
         try:
             new = self._snapshot(prefs.get("flavour", "Strawberry"), prefs.get("dark", False),
-                                 prefs.get("radius"), prefs.get("reduced_motion", False))
+                                 prefs.get("radius"), prefs.get("reduced_motion", False), battery=battery)
         except (ValueError, KeyError, OSError):
             self._motion_settings, self._appearance_settings = old_motion, old_appearance
             return
+        self._last_shell_key = key
         if new != self._theme:
             self._theme = new
             self.themeChanged.emit()
 
-    def _snapshot(self, flavour, dark, radius, reduced_motion):
+    def _snapshot(self, flavour, dark, radius, reduced_motion, *, battery=None):
         theme = theme_snapshot(flavour, dark, radius, reduced_motion)
         font_choice = self._appearance_settings.get("fontChoice", "rounded")
         if font_choice not in ("rounded", "suit", "system"):
@@ -195,7 +206,7 @@ class AppHost(QObject):
         theme.update(fontChoice=font_choice, fontFamily=self._font_for_choice(font_choice),
                      pressResponse=self._appearance_settings.get("pressResponse", "classic"))
         self._apply_palette(theme)
-        self._apply_material_policy(theme)
+        self._apply_material_policy(theme, battery)
         # A missing/incompatible shared resolver fails to still motion.
         theme.update(motionSpatial=False, motionAvailable=False, pressedScale=1.0,
                      pressDepth=0.0, pressMs=0, releaseMs=0,
@@ -255,6 +266,7 @@ class AppHost(QObject):
         except (ValueError, KeyError, OSError):
             return False
         if self._shell_overrides is not None:
+            self._last_shell_key = None  # The next reload must evaluate the local override.
             for key, snapshot_key, value in (("flavour", "flavour", flavour), ("dark", "dark", dark),
                     ("radius", "radius", radius), ("reduced_motion", "reducedMotion", reduced_motion)):
                 if self._theme[snapshot_key] != value:

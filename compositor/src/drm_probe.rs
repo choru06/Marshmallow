@@ -402,10 +402,17 @@ fn select_output(device: &ProbeDevice, name: &str, verify: bool, connector_id: O
             }
             occupied.push(crtc);
         }
-        if connector_id.map_or_else(
-            || format!("{}-{}", info.interface().as_str(), info.interface_id()) == name,
+        let matched = connector_id.map_or_else(
+            || {
+                if name == "auto" {
+                    target.is_none() && info.state() == connector::State::Connected
+                } else {
+                    format!("{}-{}", info.interface().as_str(), info.interface_id()) == name
+                }
+            },
             |id| u32::from(handle) == id,
-        ) {
+        );
+        if matched {
             target = Some((info, current));
         } else if let Some(crtc) = current {
             other_crtcs.push(crtc);
@@ -952,7 +959,7 @@ impl VkmsOutput {
         if !is_virtual_test_driver(device.get_driver()?.name()) {
             return Err(invalid("live CPU scanout is restricted to vkms"));
         }
-        Self::open_device(device, name, None, None, #[cfg(feature = "native-session")] None, #[cfg(feature = "native-session")] None, #[cfg(feature = "native-session")] None)
+        Self::open_device(device, name, None, None, false, #[cfg(feature = "native-session")] None, #[cfg(feature = "native-session")] None, #[cfg(feature = "native-session")] None)
     }
 
     /// One DRM file description for the entire virtual display device.
@@ -1047,24 +1054,24 @@ impl VkmsOutput {
         let (lease, file, connector_id) = LeaseSession::acquire(socket, name)?;
         let flags = smithay::reexports::rustix::fs::fcntl_getfl(&file).map_err(|err| err.to_string())?;
         smithay::reexports::rustix::fs::fcntl_setfl(&file, flags | OFlags::NONBLOCK).map_err(|err| err.to_string())?;
-        Self::open_device(ProbeDevice(file), name, Some(connector_id), Some(lease), #[cfg(feature = "native-session")] None, #[cfg(feature = "native-session")] None, #[cfg(feature = "native-session")] None).map_err(|err| err.to_string())
+        Self::open_device(ProbeDevice(file), name, Some(connector_id), Some(lease), false, #[cfg(feature = "native-session")] None, #[cfg(feature = "native-session")] None, #[cfg(feature = "native-session")] None).map_err(|err| err.to_string())
     }
 
     #[cfg(feature = "native-session")]
-    pub fn open_native(session: &smithay::backend::session::libseat::LibSeatSession, path: &Path, name: &str, gbm_renderer: Option<&mut GlesRenderer>, expected_mode: Option<drm::control::Mode>) -> Result<Self, String> {
+    pub fn open_native(session: &smithay::backend::session::libseat::LibSeatSession, path: &Path, name: &str, gbm_renderer: Option<&mut GlesRenderer>, expected_mode: Option<drm::control::Mode>, allow_active_takeover: bool) -> Result<Self, String> {
         let (guard, file) = crate::native_session::SeatDevice::open(session, path)?;
-        let output = Self::open_device(ProbeDevice(file), name, None, None, Some(std::rc::Rc::new(guard)), gbm_renderer, expected_mode).map_err(|err| err.to_string())?;
+        let output = Self::open_device(ProbeDevice(file), name, None, None, allow_active_takeover, Some(std::rc::Rc::new(guard)), gbm_renderer, expected_mode).map_err(|err| err.to_string())?;
         let mut bytes = [0u8; 1024];
         drain_stale_events(|| (&output.device.0).read(&mut bytes)).map_err(|err| err.to_string())?;
         Ok(output)
     }
 
-    fn open_device(device: ProbeDevice, name: &str, connector_id: Option<u32>, lease: Option<LeaseSession>,
+    fn open_device(device: ProbeDevice, name: &str, connector_id: Option<u32>, lease: Option<LeaseSession>, allow_active_takeover: bool,
         #[cfg(feature = "native-session")] seat_device: Option<std::rc::Rc<crate::native_session::SeatDevice>>,
         #[cfg(feature = "native-session")] gbm_renderer: Option<&mut GlesRenderer>,
         #[cfg(feature = "native-session")] expected_mode: Option<drm::control::Mode>) -> io::Result<Self> {
         device.set_client_capability(ClientCapability::Atomic, true)?;
-        let plan = select_output(&device, name, true, connector_id)?;
+        let plan = select_output(&device, name, !allow_active_takeover, connector_id)?;
         #[cfg(feature = "native-session")]
         if expected_mode.is_some_and(|mode| mode != plan.mode) {
             return Err(invalid("native resume requires unchanged display mode"));
@@ -1370,6 +1377,24 @@ impl VkmsOutput {
 
     pub fn crtc(&self) -> crtc::Handle {
         self.plan.crtc
+    }
+
+    pub fn gamma_length(&self) -> Option<usize> {
+        if !self.session_active() {
+            return None;
+        }
+        self.device
+            .get_crtc(self.plan.crtc)
+            .ok()
+            .map(|info| info.gamma_length() as usize)
+            .filter(|&len| len >= 2)
+    }
+
+    pub fn set_gamma(&self, red: &[u16], green: &[u16], blue: &[u16]) -> io::Result<()> {
+        if !self.session_active() {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "KMS session inactive"));
+        }
+        self.device.set_gamma(self.plan.crtc, red, green, blue)
     }
 
     pub fn complete_event(&mut self, event: &drm::control::PageFlipEvent) -> io::Result<Option<FlipCompletion>> {

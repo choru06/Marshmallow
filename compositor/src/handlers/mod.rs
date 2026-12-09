@@ -21,7 +21,7 @@ use smithay::{
     delegate_data_device, delegate_ext_data_control, delegate_foreign_toplevel_list,
     delegate_fractional_scale, delegate_idle_inhibit, delegate_idle_notify,
     delegate_input_method_manager, delegate_keyboard_shortcuts_inhibit, delegate_output,
-    delegate_presentation, delegate_primary_selection, delegate_relative_pointer, delegate_seat, delegate_security_context,
+    delegate_presentation, delegate_primary_selection, delegate_relative_pointer, delegate_pointer_gestures, delegate_seat, delegate_security_context,
     delegate_single_pixel_buffer, delegate_text_input_manager, delegate_viewporter,
     delegate_virtual_keyboard_manager, delegate_xdg_foreign, delegate_xdg_system_bell,
     delegate_xdg_toplevel_icon, delegate_xdg_toplevel_tag,
@@ -96,6 +96,7 @@ impl SeatHandler for State {
 }
 delegate_seat!(State);
 delegate_relative_pointer!(State);
+delegate_pointer_gestures!(State);
 
 impl SelectionHandler for State {
     type SelectionUserData = ();
@@ -158,8 +159,10 @@ delegate_content_type!(State);
 delegate_text_input_manager!(State);
 delegate_virtual_keyboard_manager!(State);
 
-// No tablet input before stage 2; cursor-shape requires the trait anyway.
+// Tablet events are independent of the mouse cursor. App-requested tablet
+// cursor images need a separate render path, not a mutation of wl_pointer.
 impl smithay::wayland::tablet_manager::TabletSeatHandler for State {}
+smithay::delegate_tablet_manager!(State);
 
 impl FractionalScaleHandler for State {
     fn new_fractional_scale(&mut self, surface: WlSurface) {
@@ -324,3 +327,8 @@ pub mod workspace;
 
 pub mod window_workspace;
 pub mod group_control;
+pub mod screencopy;
+pub mod foreign_toplevel;
+pub mod output_management;
+pub mod output_power;
+pub mod gamma_control;

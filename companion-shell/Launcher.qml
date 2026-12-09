@@ -7,6 +7,7 @@ import "app-icons" as Artwork
 import "icons/Fluent.js" as Fluent
 import "app-launch" as AppLaunch
 import "LauncherLogic.js" as Logic
+import "SemanticKeys.js" as SemanticKeys
 import "LauncherShelf.js" as Shelf
 import "DockEntries.js" as DockIdentity
 import "launcher-catalog" as Catalog
@@ -701,7 +702,7 @@ ColumnLayout {
         scopedQuickMessage = "";
     }
     function scopedPreviewKind(row) {
-        return row && row.kind === "file"
+        return Scoped.canOpen(row)
             ? FileView.previewKind({name:row.path.split("/").pop(),canOpen:true}) : "";
     }
     function scopedRowFor(result) {
@@ -740,7 +741,7 @@ ColumnLayout {
         const command = ["python3","-B",Quickshell.shellPath("favorite_folders.py"),
             kind === "copy" ? "copy-result" : kind === "open" ? "open-result" : "preview-result",row.root,row.path];
         if (kind === "copy") command.push(row.kind);
-        if (kind === "open") command.push(row.openToken);
+        if (kind === "open" || kind === "preview") command.push(row.openToken);
         if (scopedRequest.start(command)) return true;
         scopedQuickMessage = "요청을 시작하지 못했습니다. 다시 시도하세요.";
         return false;
@@ -824,7 +825,7 @@ ColumnLayout {
                     }
                     library.scopedQuickMessage = "기본 앱으로 열지 못했습니다. 파일 관리자에서 확인하세요.";
                     return;
-                } else if (result.value.path === row.path
+                } else if (Scoped.previewReply(result.value,row)
                         && FileView.validPreviewContent(result.value,library.scopedPreviewKind(row))) {
                     library.scopedPreview = result.value;
                     library.scopedQuickMessage = "";
@@ -1229,8 +1230,8 @@ ColumnLayout {
         Accessible.name: modelData.label
         Accessible.description: (enterTarget ? "검색창에서 Enter로 실행. " : "") + modelData.hint
         onClicked: modelData.run()
-        Keys.onReturnPressed: modelData.run()
-        Keys.onEnterPressed: modelData.run()
+        Keys.onPressed: event => SemanticKeys.press(event, act.enabled, () => act.click())
+        Keys.onReleased: event => SemanticKeys.release(event)
         background: PressSurface {
             id: actFace
             theme: library.theme
@@ -1503,6 +1504,7 @@ ColumnLayout {
                 if (library.recentSearching) library.resetRecentSearch();
                 if (library.scopedSearching) library.resetScopedSearch();
             }
+            Keys.onPressed: event => SemanticKeys.searchPress(event, inputMethodComposing, () => library.runEnterTarget())
             onAccepted: {
                 if (inputMethodComposing) return;
                 library.runEnterTarget();
@@ -1550,14 +1552,23 @@ ColumnLayout {
                     Accessible.ignored: true
                 }
             }
+            property int armedActivationKey: 0
+            onActiveFocusChanged: if (!activeFocus) armedActivationKey = 0
+            onEnabledChanged: if (!enabled) armedActivationKey = 0
+            onVisibleChanged: if (!visible) armedActivationKey = 0
+            Connections {
+                target: scopeChoice.popup
+                function onVisibleChanged() { scopeChoice.armedActivationKey = 0; }
+            }
             Keys.onPressed: event => {
-                if (!popup.visible && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter))
-                    event.accepted = true;
+                if (!popup.visible)
+                    SemanticKeys.press(event, enabled, () => { armedActivationKey = event.key; });
             }
             Keys.onReleased: event => {
-                if (!popup.visible && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter)) {
-                    event.accepted = true;
-                    if (!event.isAutoRepeat) popup.open();
+                if (!popup.visible && SemanticKeys.release(event) && !event.isAutoRepeat) {
+                    const armed = armedActivationKey === event.key;
+                    armedActivationKey = 0;
+                    if (armed && enabled && activeFocus) popup.open();
                 }
             }
             onActivated: index => {
@@ -1656,8 +1667,8 @@ ColumnLayout {
             Quickshell.clipboardText = library.answer;
             copied.restart();
         }
-        Keys.onReturnPressed: sum.clicked()
-        Keys.onEnterPressed: sum.clicked()
+        Keys.onPressed: event => SemanticKeys.press(event, sum.enabled, () => sum.click())
+        Keys.onReleased: event => SemanticKeys.release(event)
         Keys.onUpPressed: library.focusResult(-1)
         Keys.onDownPressed: library.focusResult(1)
         Timer { id: copied; interval: 1600 }
@@ -2039,20 +2050,22 @@ ColumnLayout {
                             Accessible.description: "길게 누르면 앱 메뉴를 엽니다."
                             onClicked: library.launch(modelData)
                             onPressAndHold: library.openAppMenu(modelData, recent, false)
-                            Keys.onMenuPressed: library.openAppMenu(modelData, recent, true)
+                            Keys.onMenuPressed: event => {
+                                if (!event.isAutoRepeat) library.openAppMenu(modelData, recent, true);
+                            }
                             Keys.onPressed: event => {
-                                if (event.key === Qt.Key_F10 && (event.modifiers & Qt.ShiftModifier)) {
-                                    library.openAppMenu(modelData, recent, true);
+                                if (SemanticKeys.press(event, recent.enabled, () => recent.click())) return;
+                                if (event.key === Qt.Key_F10 && event.modifiers === Qt.ShiftModifier) {
+                                    if (!event.isAutoRepeat) library.openAppMenu(modelData, recent, true);
                                     event.accepted = true;
                                 }
                             }
+                            Keys.onReleased: event => SemanticKeys.release(event)
                             onActiveFocusChanged: if (activeFocus) {
                                 if (x < recentScroll.contentX) recentScroll.contentX = x;
                                 else if (x + width > recentScroll.contentX + recentScroll.width)
                                     recentScroll.contentX = x + width - recentScroll.width;
                             }
-                            Keys.onReturnPressed: library.launch(modelData)
-                            Keys.onEnterPressed: library.launch(modelData)
                             background: PressSurface {
                                 id: recentFace
                                 theme: library.theme
@@ -2292,13 +2305,17 @@ ColumnLayout {
                     onPressed: library.settleAppearances()
                     onClicked: library.launch(cell.modelData)
                     onPressAndHold: library.openAppMenu(cell.modelData, tile, false)
-                    Keys.onMenuPressed: library.openAppMenu(cell.modelData, tile, true)
+                    Keys.onMenuPressed: event => {
+                        if (!event.isAutoRepeat) library.openAppMenu(cell.modelData, tile, true);
+                    }
                     Keys.onPressed: event => {
-                        if (event.key === Qt.Key_F10 && (event.modifiers & Qt.ShiftModifier)) {
-                            library.openAppMenu(cell.modelData, tile, true);
+                        if (SemanticKeys.press(event, tile.enabled, () => tile.click())) return;
+                        if (event.key === Qt.Key_F10 && event.modifiers === Qt.ShiftModifier) {
+                            if (!event.isAutoRepeat) library.openAppMenu(cell.modelData, tile, true);
                             event.accepted = true;
                         }
                     }
+                    Keys.onReleased: event => SemanticKeys.release(event)
                     Accessible.description: (library.enterTarget === "app" && cell.index === 0 ? "검색창에서 Enter로 엽니다. " : "")
                         + (tile.running ? "실행 중. " : "")
                         + (library.isPinned(cell.modelData) ? "앱 바에 고정됨. " : "") + "길게 누르거나 메뉴 버튼을 눌러 앱 메뉴를 엽니다."
@@ -2306,8 +2323,6 @@ ColumnLayout {
                         acceptedButtons: Qt.RightButton
                         onTapped: library.openAppMenu(cell.modelData, tile, false)
                     }
-                    Keys.onReturnPressed: library.launch(cell.modelData)
-                    Keys.onEnterPressed: library.launch(cell.modelData)
                     background: PressSurface {
                         id: tileSurface
                         theme: library.theme

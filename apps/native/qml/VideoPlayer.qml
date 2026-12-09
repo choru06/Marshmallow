@@ -229,9 +229,9 @@ MallowWindow {
     }
     NativeDialogs.FileDialog {
         id: subtitleDialog
-        title: qsTr("UTF-8 SRT 자막 선택")
+        title: qsTr("UTF-8 외부 자막 선택 · 평문")
         fileMode: NativeDialogs.FileDialog.OpenFile
-        nameFilters: [qsTr("SRT 자막 (*.srt)")]
+        nameFilters: [qsTr("외부 자막 (*.srt *.vtt)")]
         property int targetGeneration: -1
         onAccepted: root.loadExternalSubtitle(selectedFile, targetGeneration)
     }
@@ -485,7 +485,7 @@ MallowWindow {
                     theme: root.theme
                     Layout.fillWidth: true
                     text: root.subtitleName.length ? qsTr("%1초 · 양수는 늦게 표시").arg((root.subtitleDelay / 1000).toFixed(1))
-                        : qsTr("외부 SRT 자막을 먼저 여세요.")
+                        : qsTr("외부 자막(SRT·VTT)을 먼저 여세요.")
                     objectName: "videoSubtitleDelayText"
                 }
                 RowLayout {
@@ -821,7 +821,7 @@ MallowWindow {
                 theme: root.theme
                 Layout.fillWidth: true
                 Layout.preferredWidth: 48
-                text: root.subtitleName.length ? qsTr("SRT 끄기")
+                text: root.subtitleName.length ? qsTr("외부 끄기")
                     : player.activeSubtitleTrack < 0 ? qsTr("자막 끔") : qsTr("자막 %1").arg(player.activeSubtitleTrack + 1)
                 objectName: "videoSubtitleToggle"
                 enabled: root.loaded && (root.subtitleName.length > 0 || player.subtitleTracks.length > 0)
@@ -832,7 +832,8 @@ MallowWindow {
                 theme: root.theme
                 Layout.fillWidth: true
                 Layout.preferredWidth: 48
-                text: qsTr("SRT 열기")
+                text: qsTr("자막 열기")
+                Accessible.description: qsTr("UTF-8 SRT와 평문 WebVTT 자막을 지원합니다.")
                 enabled: root.loaded
                 onClicked: { subtitleDialog.targetGeneration = root.generation; subtitleDialog.open() }
             }

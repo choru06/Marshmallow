@@ -240,3 +240,65 @@ class BoardTests(unittest.TestCase):
         self.assertEqual(layout_positions(rows, 'grid'), [(32,32), (176,32), (32,176), (176,176)])
         with self.assertRaisesRegex(ValueError, 'layout-too-large'):
             layout_positions([dict(id=str(i), x=0, y=0, size=720) for i in range(64)], 'grid')
+
+    def test_layout_reads_selected_metadata_once_in_selection_order(self):
+        board = self.store.create('A')
+        other = self.store.create('B')
+        for _ in range(4):
+            self.store.add(board, [('reference', b'x' * 131072)] * 16)
+        self.store.add(other, [('outside', b'y')])
+        before = self.store.cards(board)
+        selected = [(row['id'], row['revision']) for row in reversed(before)]
+        trace = []
+        self.store.db.set_trace_callback(trace.append)
+        try:
+            with self.store.transaction():
+                rows = self.store._layout_rows(board, selected)
+            self.assertEqual([r['id'] for r in rows], [r[0] for r in selected])
+            reads = [sql for sql in trace if sql.startswith('SELECT')]
+            self.assertEqual(len(reads), 1)
+            self.assertNotIn('preview', reads[0])
+        finally:
+            self.store.db.set_trace_callback(None)
+        outside = self.store.cards(other)[0]
+        for invalid in ([(selected[0][0], 2)], [(outside['id'], 1)],
+                        [('f' * 32, 1)], selected[:1] * 2):
+            with self.assertRaises(ValueError):
+                self.store.arrange(board, invalid, 'move', 1, 1)
+            self.assertEqual(self.store.cards(board), before)
+            self.assertFalse(self.store.db.in_transaction)
+        undo = self.store.arrange(board, selected, 'move', 1, 1)
+        self.assertEqual([item[0] for item in undo], [item[0] for item in selected])
+        self.store.restore_layout(board, undo)
+        self.assertEqual([(r['id'], r['x'], r['y'], r['preview']) for r in self.store.cards(board)],
+                         [(r['id'], r['x'], r['y'], r['preview']) for r in before])
+
+    def test_noop_edit_preserves_revision_and_other_window_approval(self):
+        board = self.store.create('A')
+        self.store.add(board, [('reference', b'preview')])
+        before = self.store.cards(board)[0]
+        card = before['id']
+        other = BoardStore(self.path)
+        self.addCleanup(other.close)
+        self.store.edit(board, card, 1, before['x'], before['y'], before['size'], '  ')
+        self.assertEqual(self.store.cards(board), [before])
+        other.edit(board, card, 1, before['x'] + 1, before['y'], before['size'], 'group')
+        changed = self.store.cards(board)[0]
+        self.assertEqual(changed['revision'], 2)
+        with self.assertRaisesRegex(ValueError, 'conflict'):
+            self.store.edit(board, card, 1, changed['x'], changed['y'], changed['size'], 'group')
+        self.assertEqual(self.store.cards(board), [changed])
+
+    def test_final_revision_remains_removable_but_cannot_advance(self):
+        board = self.store.create('A')
+        self.store.add(board, [('reference', b'preview')])
+        row = self.store.cards(board)[0]
+        card = row['id']
+        final = 2**53 - 1
+        self.store.db.execute('UPDATE cards SET revision=? WHERE id=?', (final, card))
+        with self.assertRaisesRegex(ValueError, 'invalid-revision'):
+            self.store.edit(board, card, final, row['x'] + 1, row['y'], row['size'], '')
+        with self.assertRaisesRegex(ValueError, 'conflict'):
+            self.store.remove(board, card, final - 1)
+        self.store.remove(board, card, final)
+        self.assertEqual(self.store.cards(board), [])

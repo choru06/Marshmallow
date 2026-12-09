@@ -11,6 +11,37 @@ Dialog {
     required property var entries
     required property var copyText
     property string copyStatus: ""
+    property string clearStatus: ""
+    property double historyGeneration: 0
+    property var clearApproval: null
+    readonly property bool clearApprovalValid: visible && validClearIntent(clearApproval)
+    function clearIntent() {
+        return {generation: historyGeneration, count: entries.length};
+    }
+    function validClearIntent(expected) {
+        return !!expected && expected.count > 0 && expected.count === entries.length
+            && expected.generation === historyGeneration;
+    }
+    function askClear(expected) {
+        if (!visible || confirmClear.visible || !validClearIntent(expected)) {
+            clearStatus = qsTr("기록이 바뀌었습니다. 다시 확인하세요.");
+            return false;
+        }
+        clearStatus = "";
+        clearApproval = expected;
+        confirmClear.open();
+        return true;
+    }
+    function finishClear() {
+        const expected = clearApproval;
+        clearApproval = null;
+        if (!visible || !validClearIntent(expected)) {
+            clearStatus = qsTr("기록이 바뀌었습니다. 다시 확인하세요.");
+            return false;
+        }
+        clearRequested();
+        return true;
+    }
     property bool searchActive: false
     property bool returnToExpression: false
     readonly property string searchQuery: searchActive ? searchField.text : ""
@@ -45,7 +76,11 @@ Dialog {
         copyStatus = copied ? qsTr("결과를 복사했습니다") : qsTr("복사하지 못했습니다")
         return copied
     }
-    onEntriesChanged: copyStatus = ""
+    onEntriesChanged: {
+        historyGeneration += 1;
+        copyStatus = "";
+        clearStatus = "";
+    }
     property bool restoreInputFocus: false
     signal reuseRequested(int entryId, bool useAnswer)
     signal clearRequested()
@@ -142,6 +177,15 @@ Dialog {
             Layout.fillWidth: true
             visible: text.length > 0
             text: history.copyStatus
+            Accessible.role: Accessible.AlertMessage
+        }
+        MallowLabel {
+            objectName: "historyClearFeedback"
+            theme: history.theme
+            Layout.fillWidth: true
+            visible: text.length > 0
+            text: history.clearStatus
+            wrapMode: Text.WrapAtWordBoundaryOrAnywhere
             Accessible.role: Accessible.AlertMessage
         }
         Flickable {
@@ -265,7 +309,14 @@ Dialog {
                 text: qsTr("모두 지우기")
                 enabled: history.entries.length > 0
                 Layout.fillWidth: true
-                onClicked: confirmClear.open()
+                property var heldIntent: undefined
+                onPressed: heldIntent = history.clearIntent()
+                onCanceled: heldIntent = undefined
+                onClicked: {
+                    const expected = heldIntent === undefined ? history.clearIntent() : heldIntent;
+                    heldIntent = undefined;
+                    history.askClear(expected);
+                }
             }
             MallowButton {
                 id: closeHistory
@@ -282,20 +333,30 @@ Dialog {
         parent: history.parent
         theme: history.theme
         title: qsTr("계산 기록을 지울까요?")
-        message: qsTr("검색 결과와 관계없이 모든 기록을 지웁니다. 현재 입력과 결과는 유지됩니다.")
+        objectName: "historyClearConfirmation"
+        message: history.clearApprovalValid
+            ? qsTr("검색 결과와 관계없이 현재 기록 %1개를 모두 지웁니다. 현재 입력과 결과는 유지됩니다.").arg(history.clearApproval.count)
+            : qsTr("확인하는 동안 기록이 바뀌었습니다. 취소하고 다시 확인하세요.")
         confirmationText: qsTr("지우기")
+        confirmationEnabled: history.clearApprovalValid
         width: Math.min(360, parent ? parent.width - 24 : 300)
         anchors.centerIn: parent
-        onAccepted: history.clearRequested()
+        onAccepted: history.finishClear()
         onClosed: {
+            history.clearApproval = null;
             if (history.opened) {
                 if (clearHistory.enabled) clearHistory.forceActiveFocus()
                 else closeHistory.forceActiveFocus()
             }
         }
     }
+    onAboutToHide: {
+        clearApproval = null;
+        if (confirmClear.visible) confirmClear.reject();
+    }
     onOpened: {
         copyStatus = ""
+        clearStatus = ""
         historyList.contentY = 0
         if (searchActive) searchField.forceActiveFocus()
         else closeHistory.forceActiveFocus()

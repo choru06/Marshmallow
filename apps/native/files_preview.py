@@ -242,6 +242,12 @@ def preview_dimensions_allowed(width, height, image_format, native_scaled=False,
             and max(width, height) <= MAX_JPEG_EDGE)
 
 
+# A forbidden entropy marker is the last FF in a fill run followed by
+# anything except stuffing, another FF, or a restart marker. No repeated
+# regex quantifier: even a hostile all-FF run is scanned in linear time.
+_JPEG_SCAN_MARKER = re.compile(rb'\xff[^\x00\xff\xd0-\xd7]')
+_JPEG_NON_FILL = re.compile(rb'[^\xff]')
+
 def jpeg_single_scan_dimensions(data):
     """Conservative gate, not a JPEG validator: one 8-bit baseline scan, all components.
 
@@ -256,8 +262,12 @@ def jpeg_single_scan_dimensions(data):
     for _ in range(4096):
         if pos >= len(data) or data[pos] != 255:
             return None
-        while pos < len(data) and data[pos] == 255:
-            pos += 1
+        pos += 1
+        if pos < len(data) and data[pos] == 255:
+            fill_end = _JPEG_NON_FILL.search(data, pos)
+            if fill_end is None:
+                return None
+            pos = fill_end.start()
         if pos + 3 > len(data):
             return None
         marker = data[pos]
@@ -297,14 +307,14 @@ def jpeg_single_scan_dimensions(data):
         pos = data.find(b'\xff', pos)
         if pos < 0:
             return None
-        while pos < len(data) and data[pos] == 255:
-            pos += 1
-        if pos == len(data):
+        # find() skips marker-free spans at native byte-search speed. Only
+        # scan a bounded window starting at an actual marker; retain one
+        # byte of overlap so a marker crossing a boundary is never missed.
+        end = min(len(data), pos + 65536)
+        match = _JPEG_SCAN_MARKER.search(data, pos, end)
+        if match is not None:
+            return dimensions if match.end() == len(data) and data[match.end() - 1] == 0xd9 else None
+        if end == len(data):
             return None
-        marker = data[pos]
-        pos += 1
-        if marker == 0xd9:
-            return dimensions if pos == len(data) else None
-        if marker != 0 and not 0xd0 <= marker <= 0xd7:
-            return None
+        pos = end - 1
     return None

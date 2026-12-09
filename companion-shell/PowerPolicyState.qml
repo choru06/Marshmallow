@@ -19,6 +19,9 @@ Scope {
     property var pendingOwner: null
     property string message: ""
     property bool started: false
+    // Non-notifying dispatch reservation. Acquisition can synchronously
+    // publish new observations before the lease is returned.
+    readonly property var dispatchGate: ({busy:false,intent:null})
     signal notice(string message)
     readonly property bool busy: token !== 0
     readonly property var input: {
@@ -36,9 +39,31 @@ Scope {
                 || (typeof m.radioBusyFor === "function" && m.radioBusyFor("power-profile"))};
     }
     readonly property bool available: Logic.eligible(Object.assign({}, input, {enabled:true}))
+    function dispatchCurrent(intent) {
+        return !!intent && !intent.retired && started && intent.monitor === monitor
+            && intent.device === deviceState && Logic.eligible(input)
+            && intent.epoch === input.epoch && intent.plugged === input.battery.plugged
+            && intent.profile === input.profile && input.profiles.includes(intent.target);
+    }
+    function invalidateDispatch() {
+        const intent = dispatchGate.intent;
+        if (intent && !dispatchCurrent(intent)) intent.retired = true;
+    }
     function observe() {
-        if (!started) return;
+        if (!started || dispatchGate.busy) return;
+        dispatchGate.busy = true;
+        try { observeTransition(); }
+        finally {
+            dispatchGate.intent = null;
+            dispatchGate.busy = false;
+        }
+    }
+    function observeTransition() {
         const next = Logic.step(baseline, input);
+        const m = monitor, d = deviceState, epoch = input.epoch;
+        const intent = next.target ? {monitor:m, device:d, epoch:epoch, plugged:next.baseline.plugged,
+            profile:input.profile, target:next.target, retired:false} : null;
+        dispatchGate.intent = intent;
         baseline = next.baseline;
         if (!next.baseline) {
             message = "";
@@ -51,15 +76,15 @@ Scope {
         }
         if (!next.target) return;
         // Consume the transition before attempting to acquire the shared lease.
-        const m = monitor, d = deviceState, epoch = input.epoch;
-        if (!m || !d) return;
+        if (!m || !d || !dispatchCurrent(intent)) return;
         const lease = d.beginMutation(policy);
         if (!lease) {
             message = qsTr("다른 작업 중이어서 전원 모드를 유지했습니다.");
             notice(message);
             return;
         }
-        if (m !== monitor || d !== deviceState || epoch !== input.epoch || !Logic.eligible(input)) {
+        if (!dispatchCurrent(intent) || m.actionBusy === true
+                || (typeof m.radioBusyFor === "function" && m.radioBusyFor("power-profile"))) {
             d.finishMutation(lease, null);
             return;
         }
@@ -72,6 +97,15 @@ Scope {
         pendingTarget = next.target;
         token = lease;
         message = qsTr("전원 모드 변경 중…");
+        // The lease fields and message also emit synchronous signals.
+        if (!dispatchCurrent(intent) || token !== lease || pendingOwner !== owner
+                || m.actionBusy === true || (typeof m.radioBusyFor === "function" && m.radioBusyFor("power-profile"))) {
+            if (token === lease && pendingDeviceState === d) {
+                pendingOwner = null;
+                finish({ok:false,message:qsTr("전원 상태가 변경되어 이전 요청을 취소했습니다.")});
+            }
+            return;
+        }
         if (!m.sendRadio("power-profile", next.target, owner))
             finish({ok:false,message:qsTr("전원 모드를 변경하지 못했습니다. 직접 선택하세요.")});
     }
@@ -104,6 +138,7 @@ Scope {
         }
     }
     onInputChanged: {
+        invalidateDispatch();
         // Losing a service/active login resets the baseline even if it returns
         // before the next event-loop turn. Recovery alone never causes a write.
         if (!Logic.eligible(input)) baseline = null;
@@ -121,10 +156,12 @@ Scope {
         if (started) Qt.callLater(policy.observe);
     }
     onMonitorChanged: {
+        invalidateDispatch();
         baseline = null;
         retireChangedRequest();
     }
     onDeviceStateChanged: {
+        invalidateDispatch();
         baseline = null;
         retireChangedRequest();
     }

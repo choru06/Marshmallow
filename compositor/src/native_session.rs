@@ -131,6 +131,7 @@ pub struct ResumeConfig {
     pub render: PathBuf,
     pub connector: String,
     pub gbm: bool,
+    pub allow_active_takeover: bool,
     pub input_paths: Vec<PathBuf>,
     pub input_auto: bool,
 }
@@ -147,6 +148,11 @@ fn install_input(handle: &LoopHandle<'static, State>, session: LibSeatSession,
     }).map(Some).map_err(|err| err.to_string())
 }
 
+pub fn vt_switcher(session: &LibSeatSession) -> Box<dyn FnMut(i32) -> Result<(), String>> {
+    let mut session = session.clone();
+    Box::new(move |vt| session.change_vt(vt).map_err(|err| err.to_string()))
+}
+
 pub fn register(
     handle: &LoopHandle<'static, State>,
     session: LibSeatSession,
@@ -155,9 +161,11 @@ pub fn register(
     monitor: UdevBackend,
     device_id: u64,
     resume: Option<ResumeConfig>,
+    controller: Option<crate::controller_device::Config>,
 ) -> Result<(), String> {
     let tracker = Rc::new(RefCell::new(InputTracker::default()));
     let mut input_token = install_input(handle, session.clone(), input, tracker.clone())?;
+    let mut controller_token = crate::controller_device::install(handle, session.clone(), controller.as_ref());
     // Smithay acknowledges PauseSession before notifying us. Never issue KMS
     // ioctls after pause. Resume is explicitly opt-in while device support
     // is being validated; do not retain an old scanout fd across the boundary.
@@ -167,6 +175,7 @@ pub fn register(
         match event {
             Event::PauseSession => {
                 if let Some(token) = input_token.take() { handle.remove(token); }
+                if let Some(token) = controller_token.take() { handle.remove(token); }
                 tracker.borrow_mut().reset(state);
                 if resume.is_none() {
                     if let Backend::Headless(backend) = &mut state.backend { backend.pause_native(); }
@@ -195,8 +204,9 @@ pub fn register(
                     }
                     let source = crate::native_session::input(&session, &config.input_paths, config.input_auto)?;
                     let Backend::Headless(backend) = &mut state.backend else { return Err("missing native backend".into()); };
-                    backend.resume_native(&session, &primary, &config.connector, config.gbm, &state.output, &handle)?;
+                    backend.resume_native(&session, &primary, &config.connector, config.gbm, config.allow_active_takeover, &state.output, &handle)?;
                     input_token = install_input(&handle, session.clone(), source, tracker.clone())?;
+                    controller_token = crate::controller_device::install(&handle, session.clone(), controller.as_ref());
                     // Force a new keyboard focus calculation after clearing grabs.
                     state.focus = None;
                     state.update_focus();
@@ -332,15 +342,15 @@ impl InputTracker {
                 for key in self.keys.remove(&id) {
                     state.on_key(key, KeyState::Released, time);
                 }
-                for button in self.buttons.remove(&id) {
-                    state.on_pointer_button(button, ButtonState::Released, time);
-                }
+                state.release_removed_buttons(&self.buttons.remove(&id), time);
                 // Fall through to the common dispatcher: it owns touch
                 // lifetime and device-specific viewport swipe cancellation.
             }
             InputEvent::DeviceAdded { device } => {
                 tracing::info!(device = %device.id(), "native input device connected");
-                return;
+                let mut dev = device.clone();
+                crate::input_config::apply_libinput_device(&mut dev, &state.config.input);
+                // Forward topology so tablet-v2 clients see the actual device.
             }
             _ => {}
         }

@@ -19,13 +19,19 @@ ColumnLayout {
     property bool invalidatedPress: false
     property bool requestHidden: false
     readonly property bool saving: submitted !== null
-    readonly property bool canApply: visible && enabled && !reader.running && !saving
+    readonly property var hostWindow: Window.window
+    readonly property bool presentationActive: Selection.presented(visible, enabled,
+        !hostWindow || (hostWindow.visibility !== Window.Hidden && hostWindow.visibility !== Window.Minimized))
+    readonly property bool canApply: presentationActive && !reader.running && !saving
         && theme.settingsWritable !== false && theme.optionsSaving !== true
         && !!suggestion && (!coverRequest || !coverStale)
     onSuggestionChanged: if (pressedSuggestion && !Selection.samePair(pressedSuggestion, suggestion)) invalidatedPress = true
-    onVisibleChanged: if (!visible) {
-        if (reader && reader.running) requestHidden = true;
-        if (pressedSuggestion) invalidatedPress = true;
+    onPresentationActiveChanged: {
+        requestHidden = Selection.invalidate(requestHidden, !!reader && reader.running, presentationActive);
+        invalidatedPress = Selection.invalidate(invalidatedPress, !!pressedSuggestion, presentationActive);
+    }
+    onCanApplyChanged: {
+        invalidatedPress = Selection.invalidate(invalidatedPress, !!pressedSuggestion, canApply);
     }
     function finishApply(ok) {
         if (!submitted) return;
@@ -72,7 +78,7 @@ ColumnLayout {
         return true;
     }
     function request(cover) {
-        if (!visible || !enabled || reader.running || saving || (cover && !localArtwork)) return;
+        if (!presentationActive || reader.running || saving || (cover && !localArtwork)) return;
         requestHidden = false;
         suggestions = [];
         selectedIndex = 0;
@@ -89,7 +95,7 @@ ColumnLayout {
         objectName: "paletteReader"
         timeoutMs: 110000
         onFinished: result => {
-            if (picker.requestHidden) {
+            if (picker.requestHidden || !picker.presentationActive) {
                 picker.suggestions = [];
                 picker.message = "화면을 벗어나 색 추천을 취소했습니다. 다시 추천받으세요.";
                 return;
@@ -132,7 +138,7 @@ ColumnLayout {
     }
     // Moves the choice by one with the arrow keys and keeps focus on it, like a radio group.
     function moveSelection(step) {
-        if (!visible || !enabled || saving || reader.running || suggestions.length < 2) return false;
+        if (!presentationActive || saving || reader.running || suggestions.length < 2) return false;
         selectedIndex = Math.max(0, Math.min(suggestions.length - 1, selectedIndex + step));
         const chip = suggestionChips.itemAt(selectedIndex);
         if (chip) chip.forceActiveFocus(Qt.TabFocusReason);
@@ -161,7 +167,8 @@ ColumnLayout {
                 Accessible.role: Accessible.RadioButton
                 Accessible.checkable: true
                 Accessible.checked: accent
-                onClicked: if (enabled && visible && Selection.samePair(picker.suggestions[index], modelData)) picker.selectedIndex = index
+                onClicked: if (enabled && visible && picker.presentationActive
+                    && Selection.samePair(picker.suggestions[index], modelData)) picker.selectedIndex = index
                 Keys.onLeftPressed: event => { event.accepted = picker.moveSelection(LayoutMirroring.enabled ? 1 : -1); }
                 Keys.onRightPressed: event => { event.accepted = picker.moveSelection(LayoutMirroring.enabled ? -1 : 1); }
                 Keys.onUpPressed: event => { event.accepted = picker.moveSelection(-1); }

@@ -1,0 +1,2 @@
+# Sugar Observation — 실제 표본의 조형
+기준 a71d92b0f9588771014f91f1316386182dcb86b1. ResourceGraph가 폭 60px 미만에서 최소 1px 폭을 강제해 인접 시계열 슬롯을 침범합니다. 실제 60개 고정 슬롯 안에 간격과 폭을 계산하고 오른쪽 정렬을 유지합니다. 0은 muted baseline mark, 결측·음수·범위 밖·비유한 값은 빈 슬롯. 분모가 1보다 작은 정상 scale도 실제 비율 유지. 바의 설탕처럼 둥근 끝은 슬롯 안에만 존재합니다. 최소화/숨김에서 delegate 제거, 기존 60개 history/clock/scale 계약 유지. 새 Canvas/animation 없음. V8 6100 slot 조합 통과, Node 및 실제 ResourceDialog Qt 회귀 추가. 실제 Qt 및 CI 전 Draft.

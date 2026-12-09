@@ -1,6 +1,26 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Bounded, time-based horizontal page transitions. No renderer or client state.
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+/// Sample only intervals known to have been free of a coordinate-owning
+/// grab. A release dispatch can arrive long after the last paused sample;
+/// its elapsed time still belongs to the pause, not the animation.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct AnimationClock {
+    tick: Instant,
+    paused: bool,
+}
+
+impl AnimationClock {
+    pub(crate) fn new(now: Instant) -> Self { Self { tick: now, paused: false } }
+
+    pub(crate) fn sample(&mut self, now: Instant, paused: bool) -> Duration {
+        let delta = now.saturating_duration_since(self.tick);
+        self.tick = now;
+        let was_paused = std::mem::replace(&mut self.paused, paused);
+        if paused || was_paused { Duration::ZERO } else { delta }
+    }
+}
 
 pub const DEFAULT_VIEWPORT_ANIMATION_MS: u16 = 180;
 pub const MAX_VIEWPORT_ANIMATION_MS: u16 = 500;
@@ -98,6 +118,25 @@ impl OpacityTransition {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paused_intervals_never_leak_into_the_first_ungrabbed_frame() {
+        let t = Instant::now();
+        for gap in [1, 16, 250, 500, 30_000] {
+            let mut clock = AnimationClock::new(t);
+            let mut slide = ViewportSlide::new(1000, 200).unwrap();
+            slide.advance(clock.sample(t + Duration::from_millis(20), false));
+            let frozen = slide.offset();
+            slide.advance(clock.sample(t + Duration::from_millis(21), true));
+            slide.advance(clock.sample(t + Duration::from_millis(21 + gap), true));
+            slide.advance(clock.sample(t + Duration::from_millis(21 + 2 * gap), false));
+            assert_eq!(slide.offset(), frozen, "gap={gap}");
+            slide.advance(clock.sample(t + Duration::from_millis(41 + 2 * gap), false));
+            assert!(slide.offset() < frozen);
+            slide.advance(clock.sample(t + Duration::from_millis(241 + 2 * gap), false));
+            assert!(slide.finished());
+        }
+    }
 
     #[test]
     fn lifecycle_fades_are_monotonic_bounded_and_reversible() {

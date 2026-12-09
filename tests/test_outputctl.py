@@ -23,7 +23,7 @@ class OutputTests(unittest.TestCase):
         hypr=[{"name":"eDP-1","width":1920,"height":1080,"refreshRate":60.0,"x":0,"y":0,
                "scale":1.25,"transform":0,"availableModes":["1920x1080@60.00Hz"]}]
         wlr='eDP-1 "Panel"\n  Enabled: yes\n  Position: 0,0\n  Transform: normal\n  Scale: 1.250000\n'
-        inputs={"kwin":json.dumps(kwin),"niri":json.dumps(niri),"hyprland":json.dumps(hypr),"wayfire":wlr,"labwc":wlr}
+        inputs={"kwin":json.dumps(kwin),"niri":json.dumps(niri),"hyprland":json.dumps(hypr),"wayfire":wlr,"labwc":wlr,"marshmallow":wlr}
         for backend,raw in inputs.items():
             state=out.parse_outputs(backend,raw)[0]
             self.assertEqual(state["scale"],1.25)
@@ -267,7 +267,7 @@ class OutputTests(unittest.TestCase):
                              dict(changed,scale=1.51), dict(changed,rotation="normal")):
                 with self.subTest(backend=backend,external=external), \
                      patch.object(out,"single_output",side_effect=(
-                         [original,changed,external] if backend in ("wayfire","labwc") else [changed,external])), \
+                         [original,changed,external] if backend in ("wayfire","labwc","marshmallow") else [changed,external])), \
                      patch.object(out,"apply_commands") as apply,patch.object(out,"run"):
                     with self.assertRaisesRegex(ValueError,"automatic rollback skipped"):
                         out.transact(backend,original,1.5,"90","lua",lambda:False)
@@ -396,7 +396,7 @@ class OutputTests(unittest.TestCase):
         original=out.row("DP-1",1.0,"normal")
         cases=([dict(original,scale=1.25)], [dict(original,rotation="180")],
                [], [out.row("DP-2",1.0,"normal")], [original,out.row("DP-2",1.0,"normal")])
-        for backend in ("wayfire","labwc"):
+        for backend in ("wayfire","labwc","marshmallow"):
             for current in cases:
                 with self.subTest(backend=backend,current=current), \
                      patch.object(out,"current_outputs",return_value=current), \
@@ -414,7 +414,7 @@ class OutputTests(unittest.TestCase):
     def test_wlr_unchanged_after_dry_run_still_applies_and_can_restore(self):
         original=out.row("DP-1",1.0,"normal")
         changed=dict(original,scale=1.5,rotation="90")
-        for backend in ("wayfire","labwc"):
+        for backend in ("wayfire","labwc","marshmallow"):
             for keep in (True,False):
                 states=[original,changed,changed] + ([] if keep else [original])
                 with self.subTest(backend=backend,keep=keep), \

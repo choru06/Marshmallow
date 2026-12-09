@@ -16,3 +16,7 @@
 - Qt 미디어 테스트에 고정 핸들·면적·레일 정렬·접근성 설정·단일 커밋 검증을 추가했다. 기존 숨김·비활성화 테스트의 그림 상태 단언도 새 압력 모델에 맞췄다.
 - 기존 `Sugar Ribbon paired QML evidence` workflow는 이 변경 경로를 감지하며 동일한 실제 QML fixture의 기준/후보 PNG·MP4 및 frameSwapped/입력 readback JSON을 수집한다. 결과가 나오기 전까지 시각적/성능 통과를 주장하지 않는다.
 - 이 작업 환경은 GitHub clone DNS 및 Qt 실행이 제한되어 실제 화면, 실기기 GPU 프레임 시간, input-to-photon, 전체 Node/Qt CI를 직접 확인하지 못했다. offscreen 자료 또한 실기기 성능을 대체하지 않는다.
+
+## main 갱신 (2026-12-09)
+
+`ea85ec5a`의 MediaState 재진입 회귀를 보존한 병합 커밋. 기존 테스트 변경은 손잡이 압력·고정 입력면 검증에 국한. 로컬 Node v22 사용 가능하지만 git clone DNS 실패 및 PySide6 미설치 재확인. GitHub CI는 대기 중.

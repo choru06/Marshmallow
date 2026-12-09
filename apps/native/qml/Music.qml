@@ -20,6 +20,7 @@ MallowWindow {
     property var queue: []
     property string currentId: ""
     property int generation: 0
+    property int navigationEpoch: 0
     property url artwork: ""
     property string playbackMessage: ""
     property string removeId: ""
@@ -73,9 +74,22 @@ MallowWindow {
         return Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0")
     }
 
+    function cancelNavigation() { navigationEpoch += 1 }
+
+    onQueueChanged: cancelNavigation()
+    onRepeatModeChanged: cancelNavigation()
+
     function startTrack(id, replaceQueue) {
+        cancelNavigation()
+        return tryTrack(id, replaceQueue, true)
+    }
+
+    function tryTrack(id, replaceQueue, reportFailure) {
         const result = host.musicSource(id)
-        if (!result.ok) { playbackMessage = result.error; return false }
+        if (!result.ok) {
+            if (reportFailure) playbackMessage = result.error
+            return false
+        }
         if (replaceQueue) queue = filtered.map(t => t.id)
         generation += 1
         player.stop()
@@ -88,10 +102,41 @@ MallowWindow {
         return true
     }
 
-    function step(direction) {
-        let index = queueIndex + direction
-        if (repeatMode === "all" && queue.length) index = (index + queue.length) % queue.length
-        if (index >= 0 && index < queue.length) startTrack(queue[index], false)
+    // Snapshot a bounded route, not the library itself. Manual navigation
+    // never restarts the current track; automatic repeat-all may do so last.
+    function step(direction, automatic) {
+        cancelNavigation()
+        if ((direction !== 1 && direction !== -1) || queueIndex < 0) return
+        const wrap = repeatMode === "all"
+        const candidates = []
+        const count = queue.length
+        const maxSteps = wrap && automatic === true ? count : count - 1
+        for (let offset = 1; offset <= maxSteps; ++offset) {
+            let index = queueIndex + direction * offset
+            if (wrap) index = (index + count) % count
+            else if (index < 0 || index >= count) break
+            candidates.push(queue[index])
+        }
+        if (!candidates.length) {
+            if (automatic === true) playbackMessage = qsTr("대기열이 끝났습니다.")
+            return
+        }
+        advanceNavigation(navigationEpoch, generation, candidates, 0)
+    }
+
+    function advanceNavigation(epoch, token, candidates, offset) {
+        if (epoch !== navigationEpoch || token !== generation) return
+        if (tryTrack(candidates[offset], false, false)) {
+            if (offset) playbackMessage = qsTr("재생할 수 없는 %1곡을 건너뛰었습니다.").arg(offset)
+            return
+        }
+        if (offset + 1 === candidates.length) {
+            playbackMessage = qsTr("재생할 수 없는 %1곡을 확인했습니다. 파일을 다시 가져오세요.").arg(candidates.length)
+            return
+        }
+        // Yield between filesystem checks so a new command, queue edit or
+        // window closure can invalidate the remaining work.
+        Qt.callLater(() => advanceNavigation(epoch, token, candidates, offset + 1))
     }
     function shuffleUpcoming() {
         const start = Math.max(0, queueIndex + 1)
@@ -122,6 +167,7 @@ MallowWindow {
     }
 
     function togglePlay() {
+        cancelNavigation()
         if (!currentId) {
             if (visibleTracks.length) startTrack(visibleTracks[0].id, !showQueue)
             else if (tracks.length) {
@@ -135,6 +181,7 @@ MallowWindow {
     }
 
     function unload() {
+        cancelNavigation()
         generation += 1
         currentId = ""
         player.stop()
@@ -164,11 +211,12 @@ MallowWindow {
         onMediaStatusChanged: {
             if (mediaStatus !== MediaPlayer.EndOfMedia || !root.currentId) return
             const token = root.generation
+            const epoch = root.navigationEpoch
             Qt.callLater(() => {
-                if (token !== root.generation || player.mediaStatus !== MediaPlayer.EndOfMedia) return
+                if (token !== root.generation || epoch !== root.navigationEpoch
+                    || player.mediaStatus !== MediaPlayer.EndOfMedia) return
                 if (root.repeatMode === "one") root.startTrack(root.currentId, false)
-                else if (root.queueIndex + 1 < root.queue.length || (root.repeatMode === "all" && root.queue.length)) root.step(1)
-                else root.playbackMessage = qsTr("대기열이 끝났습니다.")
+                else root.step(1, true)
             })
         }
     }

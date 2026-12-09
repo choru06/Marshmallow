@@ -120,7 +120,8 @@ Item {
             compare(config.fontChoice, before);
         }
         function test_accessibility_settings_are_focused_without_writes_data() {
-            return [{tag:"contrast", query:"고대비", control:"highContrastToggle", section:"behavior", key:"highContrast"},
+            return [{tag:"reach", query:"한 손 조작", control:"reachHandSelector", section:"behavior", key:"reachHand"},
+                    {tag:"contrast", query:"고대비", control:"highContrastToggle", section:"behavior", key:"highContrast"},
                     {tag:"transparency", query:"설정: 투명도 줄이기", control:"reduceTransparencyToggle", section:"behavior", key:"reduceTransparency"},
                     {tag:"text", query:"설정: 글자 크기", control:"textScaleSelector", section:"appearance", key:"textScale"},
                     {tag:"motion-disabled", query:"움직임 줄이기", control:"animationsToggle", section:"behavior", key:"reducedMotion"}];

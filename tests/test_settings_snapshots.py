@@ -594,5 +594,84 @@ class SnapshotReadAllocationTests(unittest.TestCase):
                 os.close(fd)
 
 
+
+class PinnedReadTests(unittest.TestCase):
+    def setUp(self):
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        self.root = Path(t.name)
+        self.fd = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY)
+        self.addCleanup(os.close, self.fd)
+        self.path = self.root/'data'
+        self.real = os.open
+
+    def test_no_read_open_special(self):
+        for kind in ('fifo','symlink','directory'):
+            with self.subTest(kind=kind):
+                if kind == 'fifo':
+                    os.mkfifo(self.path)
+                elif kind == 'directory':
+                    self.path.mkdir()
+                else:
+                    self.path.symlink_to('/dev/null')
+                calls = []
+                def trace(path, flags, *args, **kwargs):
+                    if not flags & os.O_PATH:
+                        calls.append(path)
+                    return self.real(path, flags, *args, **kwargs)
+                with patch.object(os,'open',side_effect=trace), self.assertRaises(ValueError):
+                    snapshots._read(self.fd,'data')
+                self.assertEqual(calls,[])
+                if kind == 'directory':
+                    self.path.rmdir()
+                else:
+                    self.path.unlink()
+
+    def test_swap_before_read_open(self):
+        self.path.write_bytes(b'original')
+        self.path.chmod(0o600)
+        opened = []
+        def trace(path, flags, *args, **kwargs):
+            if str(path).startswith('/proc/self/fd/'):
+                self.path.rename(self.root/'retired')
+                self.path.write_bytes(b'foreign')
+                self.path.chmod(0o600)
+                fd = self.real(path,flags,*args,**kwargs)
+                opened.append(os.fstat(fd).st_ino)
+                return fd
+            return self.real(path,flags,*args,**kwargs)
+        before = set(os.listdir('/proc/self/fd'))
+        with patch.object(os,'open',side_effect=trace), self.assertRaisesRegex(ValueError,'changed'):
+            snapshots._read(self.fd,'data')
+        self.assertEqual(opened,[(self.root/'retired').stat().st_ino])
+        self.assertEqual(set(os.listdir('/proc/self/fd')),before)
+
+    def test_exact_limit_and_modes(self):
+        raw = b'x'*snapshots.LIMIT
+        self.path.write_bytes(raw)
+        self.path.chmod(0o600)
+        self.assertEqual(snapshots._read(self.fd,'data',private=True),(raw,snapshots._stamp(self.path.stat())))
+        self.path.chmod(0o644)
+        self.assertEqual(snapshots._read(self.fd,'data'),(raw,snapshots._stamp(self.path.stat())))
+        with self.assertRaises(ValueError):
+            snapshots._read(self.fd,'data',private=True)
+        self.path.write_bytes(raw+b'x')
+        self.path.chmod(0o600)
+        with self.assertRaises(ValueError):
+            snapshots._read(self.fd,'data')
+
+    def test_read_open_failure_closes_pin(self):
+        self.path.write_bytes(b'old')
+        self.path.chmod(0o600)
+        before = set(os.listdir('/proc/self/fd'))
+        def trace(path,flags,*args,**kwargs):
+            if str(path).startswith('/proc/self/fd/'):
+                raise PermissionError('fixture')
+            return self.real(path,flags,*args,**kwargs)
+        with patch.object(os,'open',side_effect=trace), self.assertRaises(PermissionError):
+            snapshots._read(self.fd,'data')
+        self.assertEqual(set(os.listdir('/proc/self/fd')),before)
+
+
 if __name__ == '__main__':
     unittest.main()

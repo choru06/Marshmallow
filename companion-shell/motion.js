@@ -1340,9 +1340,37 @@ function customBezier(settings) {
     return [Math.min(x1, x2), value(settings, "curveY1"), Math.max(x1, x2), value(settings, "curveY2"), 1, 1];
 }
 
+/* BezierEasing v2.1.0 — adapted polynomial and Newton inversion in splineSlope.
+ * Source: https://github.com/gre/bezier-easing/blob/b9f7a8b623c00ecdbf304c2d542adfa9e5c63872/src/index.js
+ * Changes: segment normalization, bounded iteration, verified dyadic cell
+ * and original subdivision fallback; no sample table or module dependency.
+ *
+ * Copyright (c) 2014 Gaëtan Renaudeau
+ *
+ * Permission is hereby granted, free of charge, to any person
+ * obtaining a copy of this software and associated documentation
+ * files (the "Software"), to deal in the Software without
+ * restriction, including without limitation the rights to use,
+ * copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the
+ * Software is furnished to do so, subject to the following
+ * conditions:
+ *
+ * The above copyright notice and this permission notice shall be
+ * included in all copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+ * EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES
+ * OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+ * NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT
+ * HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
+ * WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+ * FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
+ * OTHER DEALINGS IN THE SOFTWARE.
+ */
 // Time-domain dy/dx of a Qt BezierSpline, including nonuniform X handles.
 // Used only when retargeting an ordinary transition, never per input/frame.
-// Invert each monotone cubic X with bisection; cap singular tangents so
+// Invert cubic X with verified Newton acceleration or bisection; cap tangents so
 // legal custom curves with flat X handles cannot inject infinite energy.
 function splineSlope(points, phase) {
     if (!Array.isArray(points) || !points.length || points.length % 6 !== 0
@@ -1363,10 +1391,41 @@ function splineSlope(points, phase) {
         return 3 * (u*u*(b-a) + 2*u*t*(c-b) + t*t*(d-c));
     }
     var lo = 0, hi = 1;
-    for (var j = 0; j < 32; j++) {
-        var mid = (lo + hi) / 2;
-        if (at(mid, ax, bx, cx, dx) < x) lo = mid;
-        else hi = mid;
+    // BezierEasing v2.1.0 (MIT, Gaëtan Renaudeau): Horner cubic and
+    // Newton-Raphson inversion. Unlike a CSS easing value, we need dy/dx,
+    // so an approximate X residual alone is not sufficient near flat X.
+    // Restrict acceleration to well-conditioned monotone segments. Verify
+    // the *same* dyadic cell as the original 32 bisections using Bernstein
+    // evaluation; otherwise use the unchanged bounded subdivision.
+    var span = dx - ax, solved = false;
+    if (ax >= 0 && dx <= 1 && span >= 0.01 && x >= ax && x <= dx
+            && Math.min(bx - ax, cx - bx, dx - cx) >= span * 0.05) {
+        var x1 = (bx - ax) / span, x2 = (cx - ax) / span;
+        var a = 1 - 3 * x2 + 3 * x1, b = 3 * x2 - 6 * x1, c = 3 * x1;
+        var target = (x - ax) / span, guess = target;
+        for (var n = 0; n < 6; n++) {
+            var slope = (3 * a * guess + 2 * b) * guess + c;
+            var next = guess - ((((a * guess + b) * guess + c) * guess) - target) / slope;
+            if (!(next >= 0 && next <= 1) || next === guess) break;
+            guess = next;
+        }
+        var grid = 4294967296; // 2^32, exactly representable as a double
+        var cell = Math.max(0, Math.min(grid - 1, Math.ceil(guess * grid) - 1));
+        var lower = cell / grid, upper = (cell + 1) / grid;
+        // Strict < matches the original tie rule (equal X selects hi).
+        if ((cell === 0 || at(lower, ax, bx, cx, dx) < x)
+                && (cell === grid - 1 || at(upper, ax, bx, cx, dx) >= x)) {
+            lo = lower;
+            hi = upper;
+            solved = true;
+        }
+    }
+    if (!solved) {
+        for (var j = 0; j < 32; j++) {
+            var mid = (lo + hi) / 2;
+            if (at(mid, ax, bx, cx, dx) < x) lo = mid;
+            else hi = mid;
+        }
     }
     var t = Math.max(0.000001, Math.min(0.999999, (lo + hi) / 2));
     var vx = derivative(t, ax, bx, cx, dx), vy = derivative(t, ay, by, cy, dy);

@@ -19,7 +19,25 @@ ColumnLayout {
     property bool summaryCopied: false
     readonly property bool summaryReady: presentationActive && !request.running && !routing.busy && !connectivity.busy
         && (rows !== null || routing.snapshot !== null || connectivity.snapshot !== null)
-    onSummaryReadyChanged: if (!summaryReady) summaryCopied = false
+    // Only the redacted report, never raw addresses, becomes a press
+    // snapshot. A receipt is valid for exactly the report that was copied.
+    readonly property string summaryPayload: buildSummary()
+    property double summaryGeneration: 0
+    property bool summaryRetry: false
+    property bool summaryDispatching: false
+    onSummaryReadyChanged: if (!summaryReady) {
+        summaryGeneration += 1;
+        summaryCopied = false;
+        summaryRetry = false;
+    }
+    onSummaryPayloadChanged: {
+        summaryGeneration += 1;
+        summaryCopied = false;
+        if (!summaryPayload) summaryRetry = false;
+    }
+    function summaryIntent() {
+        return {generation:summaryGeneration, payload:summaryPayload};
+    }
     spacing: 8
     Layout.fillWidth: true
 
@@ -133,12 +151,26 @@ ColumnLayout {
         return lines.join("\n");
     }
 
-    function copySummary() {
-        const summary = buildSummary();
-        if (summary === "") return false;
-        Quickshell.clipboardText = summary;
-        summaryCopied = true;
-        return true;
+    function copySummary(expected) {
+        if (summaryDispatching) return false;
+        const observed = expected === undefined ? summaryIntent() : expected;
+        const current = summaryIntent();
+        summaryDispatching = true;
+        try {
+            summaryRetry = false;
+            if (!summaryReady || !current.payload || !observed
+                    || observed.generation !== current.generation || observed.payload !== current.payload
+                    || current.generation !== summaryGeneration || current.payload !== summaryPayload) {
+                summaryRetry = !!summaryPayload;
+                return false;
+            }
+            Quickshell.clipboardText = current.payload;
+            // Clipboard observers can synchronously withdraw the report.
+            summaryCopied = current.generation === summaryGeneration && current.payload === summaryPayload;
+            return true;
+        } finally {
+            summaryDispatching = false;
+        }
     }
 
     BridgeProcess {
@@ -226,7 +258,9 @@ ColumnLayout {
                         wrapMode: Text.WrapAnywhere
                         text: "IPv" + addressRow.modelData.family + " · " + addressRow.modelData.address + "/" + addressRow.modelData.prefix
                     }
-                    TouchButton {
+                    NetworkCopyButton {
+                        observation: card.rows
+                        payload: addressRow.modelData.address
                         objectName: "networkAddressCopy_" + deviceRow.modelData.name + "_" + addressRow.index
                         theme: card.theme
                         plain: true
@@ -234,7 +268,7 @@ ColumnLayout {
                         label: qsTr("%1의 IPv%2 주소 %3 복사").arg(deviceRow.modelData.name)
                             .arg(addressRow.modelData.family).arg(addressRow.modelData.address)
                         enabled: card.presentationActive && !request.running
-                        onClicked: card.copyAddress(deviceRow.modelData.name, addressRow.modelData.address,
+                        onObservedCopy: value => card.copyAddress(deviceRow.modelData.name, value,
                             addressRow.modelData.family, addressRow.modelData.prefix)
                     }
                 }
@@ -262,19 +296,27 @@ ColumnLayout {
         theme: card.theme
         text: qsTr("지원 요청에 필요한 상태와 개수만 복사합니다. IP 주소, DNS 주소, 장치 이름은 포함하지 않습니다.")
     }
-    TouchButton {
+    NetworkCopyButton {
+        observation: card.summaryReady ? [card.summaryGeneration, card.rows, routing.snapshot, connectivity.snapshot] : null
+        payload: card.summaryPayload
         objectName: "networkSummaryCopy"
         theme: card.theme
         Layout.fillWidth: true
         plain: true
-        text: qsTr("상태 요약 복사")
-        enabled: card.summaryReady
+        text: card.summaryRetry ? qsTr("요약 다시 복사") : qsTr("상태 요약 복사")
+        label: card.summaryRetry ? qsTr("네트워크 상태가 바뀌었습니다. 주소 제외 요약을 다시 복사하세요.")
+            : qsTr("주소가 제외된 네트워크 상태 요약 복사")
+        enabled: card.summaryReady && card.summaryPayload !== ""
         disabledReason: qsTr("현재 네트워크 조회가 끝나면 사용할 수 있습니다.")
-        onClicked: card.copySummary()
+        onInvalidatedChanged: if (invalidated && held && card.summaryReady) card.summaryRetry = true
+        onObservedCopy: value => card.copySummary({generation: card.summaryGeneration, payload: value})
     }
     ToolLabel {
         theme: card.theme
-        visible: card.summaryCopied && card.summaryReady
-        text: qsTr("주소가 제외된 상태 요약을 복사했습니다.")
+        objectName: "networkSummaryReceipt"
+        visible: card.summaryReady && (card.summaryCopied || card.summaryRetry)
+        text: card.summaryRetry ? qsTr("상태가 바뀌었습니다. 현재 요약을 다시 복사하세요.")
+            : qsTr("주소가 제외된 현재 상태 요약을 복사했습니다.")
+        Accessible.role: Accessible.AlertMessage
     }
 }

@@ -315,6 +315,30 @@ Item {
             verify(media.toggle());
             compare(first.toggles,1);
         }
+        function test_seek_rechecks_duration_after_remembering() {
+            for (const command of ["seekTo", "seekBy"]) {
+                for (const restored of [false, true]) {
+                    media.recentInstance = null;
+                    first.length = 240;
+                    first.position = 30;
+                    first.positionWrites = 0;
+                    const change = () => {
+                        if (media.recentInstance !== first) return;
+                        first.length = 120;
+                        if (restored) first.length = 240;
+                    };
+                    media.recentInstanceChanged.connect(change);
+                    try {
+                        verify(!media[command](200, media.trackKey));
+                        compare(first.position, 30);
+                        compare(first.positionWrites, 0);
+                        compare(first.seekCalls, 0);
+                    } finally { media.recentInstanceChanged.disconnect(change); }
+                }
+            }
+            verify(media.seekTo(100, media.trackKey));
+            compare(first.position, 100);
+        }
         function test_player_management_buttons_do_not_redirect_a_held_press() {
             Mpris.players.values = [first, second, third];
             verify(media.selectPlayer(first.dbusName));

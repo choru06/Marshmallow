@@ -198,6 +198,7 @@ Item {
             appearance.selectedSection = "profiles";
             widgetsScroll.scrollToTop();
             appearanceScroll.scrollToTop();
+            tallEditor.text = "큰 입력 영역";
             tallScroll.scrollToTop();
             transformedScroll.height = 240;
             transformedParent.y = 0;
@@ -599,6 +600,24 @@ Item {
             transformedAlternate.forceActiveFocus(Qt.TabFocusReason);
             tryVerify(() => visibleIn(transformedAlternate, transformedScroll));
             verify(transformedScroll.followFocus);
+        }
+        function test_editing_same_focused_editor_restores_caret_after_manual_scroll() {
+            root.panel = "tall";
+            wait(30);
+            tallEditor.forceActiveFocus(Qt.TabFocusReason);
+            tallEditor.cursorPosition = 0;
+            tryVerify(() => tallScroll.flickable.contentY > 0);
+            const flick = tallScroll.flickable;
+            tallScroll.suspendFocusFollowing();
+            flick.contentY = flick.originY + Math.max(0, flick.contentHeight - flick.height);
+            verify(!tallScroll.followFocus);
+            verify(tallEditor.activeFocus);
+            keyClick(Qt.Key_A);
+            tryVerify(() => tallScroll.followFocus);
+            tryVerify(() => {
+                const caret = tallEditor.mapToItem(tallScroll, tallEditor.cursorRectangle.x, tallEditor.cursorRectangle.y);
+                return caret.y >= -1 && caret.y + tallEditor.cursorRectangle.height <= tallScroll.height + 1;
+            });
         }
         function test_ancestor_changes_defer_reveal_while_held() {
             root.panel = "transformed";

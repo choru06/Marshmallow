@@ -2,9 +2,10 @@
 //! Experimental, explicitly requested single-output recording. No Wayland
 //! capture global is exposed. The compositor owns consent and publication.
 use std::{
-    fs::{self, File, OpenOptions},
+    ffi::OsString,
+    fs::{self, File},
     io::{self, Write},
-    os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt},
+    os::{fd::AsRawFd, unix::fs::{FileExt, MetadataExt}},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{
@@ -16,6 +17,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use rustix::fs::{linkat, open, openat, statat, unlinkat, AtFlags, Mode, OFlags, CWD};
 use crate::{recording_lease::RecordingLease, render::{capture_id, CapturedFrame}};
 
 pub const FPS: u32 = 15;
@@ -81,53 +83,87 @@ impl Schedule {
 
 struct Stage {
     file: File,
-    temporary: PathBuf,
+    directory: File,
+    parent: PathBuf,
+    temporary: OsString,
     destination: PathBuf,
+    name: OsString,
 }
 
 impl Stage {
     fn new(path: &Path) -> io::Result<Self> {
-        let name = path.file_name().ok_or_else(|| error("invalid recording path"))?;
+        let name = path.file_name().ok_or_else(|| error("invalid recording path"))?.to_owned();
         if path.extension().and_then(|s| s.to_str()) != Some("webm") {
             return Err(error("recording path must end in .webm"));
         }
         let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
         let parent = parent.canonicalize()?;
-        let destination = parent.join(name);
-        match fs::symlink_metadata(&destination) {
-            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-            Err(err) => return Err(err),
+        let directory = File::from(open(&parent, OFlags::RDONLY | OFlags::DIRECTORY
+            | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty())?);
+        let destination = parent.join(&name);
+        match statat(&directory, &name, AtFlags::SYMLINK_NOFOLLOW) {
+            Err(err) if err == rustix::io::Errno::NOENT => {}
+            Err(err) => return Err(err.into()),
             Ok(_) => return Err(error("recording destination already exists")),
         }
-        let temporary = parent.join(format!(".marshmallow-record-{}.tmp", capture_id()));
-        let file = OpenOptions::new().read(true).write(true).create_new(true).mode(0o600).open(&temporary)?;
-        Ok(Self { file, temporary, destination })
+        let temporary = OsString::from(format!(".marshmallow-record-{}.tmp", capture_id()));
+        let file = File::from(openat(&directory, &temporary, OFlags::RDWR | OFlags::CREATE
+            | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::RUSR | Mode::WUSR)?);
+        let stage = Self { file, directory, parent, temporary, destination, name };
+        if !stage.parent_current() {
+            return Err(error("recording folder changed"));
+        }
+        Ok(stage)
+    }
+
+    fn parent_current(&self) -> bool {
+        let (Ok(opened), Ok(current)) = (self.directory.metadata(), fs::symlink_metadata(&self.parent)) else {
+            return false;
+        };
+        current.is_dir() && opened.dev() == current.dev() && opened.ino() == current.ino()
     }
 
     fn same_inode(&self) -> bool {
-        let (Ok(opened), Ok(current)) = (self.file.metadata(), fs::symlink_metadata(&self.temporary)) else {
+        let (Ok(opened), Ok(current)) = (self.file.metadata(),
+            statat(&self.directory, &self.temporary, AtFlags::SYMLINK_NOFOLLOW)) else {
             return false;
         };
-        current.is_file() && opened.dev() == current.dev() && opened.ino() == current.ino()
+        opened.is_file() && opened.dev() == current.st_dev as u64 && opened.ino() == current.st_ino as u64
     }
 
     fn verify(&self) -> io::Result<()> {
         let size = self.file.metadata()?.len();
         let mut magic = [0; 4];
         self.file.read_exact_at(&mut magic, 0)?;
-        if size <= 4 || size > MAX_BYTES || magic != [0x1a, 0x45, 0xdf, 0xa3] || !self.same_inode() {
+        if size <= 4 || size > MAX_BYTES || magic != [0x1a, 0x45, 0xdf, 0xa3]
+            || !self.same_inode() || !self.parent_current() {
             return Err(error("invalid recording output"));
         }
         self.file.sync_all()
     }
 
+    // Link the verified open file, not a pathname that can be replaced
+    // between same_inode() and the publication syscall. Linux supports
+    // this procfs form without CAP_DAC_READ_SEARCH (unlike AT_EMPTY_PATH).
+    // Both ends are descriptor-bound and linkat never overwrites.
+    fn link_verified(&self) -> io::Result<()> {
+        let source = format!("/proc/self/fd/{}", self.file.as_raw_fd());
+        linkat(CWD, source.as_str(), &self.directory, &self.name, AtFlags::SYMLINK_FOLLOW)?;
+        Ok(())
+    }
+
     // Only called on the compositor thread after a successful worker exit,
     // with the original session still valid. Never overwrite a destination.
     fn publish(self) -> io::Result<PathBuf> {
-        if !self.same_inode() {
-            return Err(error("recording stage changed"));
+        if !self.same_inode() || !self.parent_current() {
+            return Err(error("recording stage or folder changed"));
         }
-        fs::hard_link(&self.temporary, &self.destination)?;
+        self.link_verified()?;
+        // A concurrent parent rename cannot redirect the publication, but
+        // it can invalidate the path we would otherwise report as saved.
+        if !self.parent_current() {
+            return Err(error("recording folder changed during publication"));
+        }
         Ok(self.destination.clone())
     }
 }
@@ -135,7 +171,7 @@ impl Stage {
 impl Drop for Stage {
     fn drop(&mut self) {
         if self.same_inode() {
-            let _ = fs::remove_file(&self.temporary);
+            let _ = unlinkat(&self.directory, &self.temporary, AtFlags::empty());
         }
     }
 }
@@ -553,5 +589,49 @@ mod tests {
         assert!(write_samples(&mut output, rx, &AtomicU32::new(15), &AtomicBool::new(false),
             &AtomicBool::new(true), &AtomicBool::new(false)).is_err());
         assert!(output.is_empty());
+    }
+
+    #[test]
+    fn stage_publication_links_the_open_inode_not_a_replaced_source_name() {
+        let folder = std::env::temp_dir().join(format!("mm-record-fd-{}", capture_id()));
+        fs::create_dir(&folder).unwrap();
+        let destination = folder.join("test.webm");
+        let stage = Stage::new(&destination).unwrap();
+        stage.file.write_all_at(b"\x1a\x45\xdf\xa3verified",0).unwrap();
+        stage.verify().unwrap();
+        let temporary = folder.join(&stage.temporary);
+        fs::rename(&temporary, folder.join("retired")).unwrap();
+        fs::write(&temporary,b"replacement").unwrap();
+        assert!(!stage.same_inode());
+        // Simulate the replacement after the normal preflight check.
+        stage.link_verified().unwrap();
+        assert_eq!(fs::read(&destination).unwrap(), b"\x1a\x45\xdf\xa3verified");
+        assert_eq!(fs::metadata(&destination).unwrap().ino(),stage.file.metadata().unwrap().ino());
+        assert!(stage.link_verified().is_err(),"never overwrite");
+        drop(stage);
+        assert_eq!(fs::read(&temporary).unwrap(),b"replacement");
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn stage_parent_replacement_neither_redirects_nor_deletes_new_files() {
+        let root = std::env::temp_dir().join(format!("mm-record-dir-{}", capture_id()));
+        let folder = root.join("recordings");
+        fs::create_dir_all(&folder).unwrap();
+        let stage = Stage::new(&folder.join("test.webm")).unwrap();
+        stage.file.write_all_at(b"\x1a\x45\xdf\xa3verified",0).unwrap();
+        stage.verify().unwrap();
+        let temporary = stage.temporary.clone();
+        let retired = root.join("retired");
+        fs::rename(&folder,&retired).unwrap();
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join(&temporary),b"replacement").unwrap();
+        assert!(!stage.parent_current());
+        assert!(stage.publish().is_err());
+        assert!(!folder.join("test.webm").exists());
+        assert!(!retired.join("test.webm").exists());
+        assert!(!retired.join(&temporary).exists());
+        assert_eq!(fs::read(folder.join(&temporary)).unwrap(),b"replacement");
+        fs::remove_dir_all(root).unwrap();
     }
 }

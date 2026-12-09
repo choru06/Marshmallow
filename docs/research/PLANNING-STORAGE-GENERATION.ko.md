@@ -1,0 +1,4 @@
+# 일정·할 일 SQLite 저장소 세대 보존
+기준 16a4d8c568bd56edc8df0052e80f53591b2b710f. TaskStore/CalendarStore는 private_path를 생성 시에만 검증하여 열린 파일 또는 부모 경로가 교체되면 retired 연결의 데이터를 계속 읽을 수 있었다. 공통 PrivateStorageIdentity를 기존 notes_store 모듈에 추가해 두 저장소의 연결/트랜잭션 시작·commit 전후 및 읽기 반환 경계에서 검증한다. 관측된 교체/권한 위반은 영구 무효화. backup export는 쓰기 전과 fsync 이후 게시 전에 확인하며 restore는 transaction 검증을 사용한다. 기존 schema 및 concurrent reader/writer 정책 유지. commit 도중 실제 변경이 발생하면 실패로 보고할 수 있으나 이미 commit된 데이터를 되돌리지 않는다. same-UID 비협조적 pathname race에 대한 원자적 보장은 아니다.
+
+Linux CPython 3.13.5 실제 SQLite: 동일 private storage helper 및 transaction 경계 추출/간소화 fixture로 6/6 테스트(기준 stale read 재현, file/parent replacement, permission retirement, rollback, concurrent read). 전체 앱의 DB schema 및 view/export integration은 신규 test_task_storage_generation.py 5 tests(양쪽 store 포함)로 CI 등록. 전체 모듈/Qt 통합 CI 미실행. 재현: python3 -B -m unittest apps.native.tests.test_task_storage_generation

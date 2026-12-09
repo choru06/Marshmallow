@@ -1,0 +1,296 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Marshmallow backend contracts; POSIX execution is skipped on Windows."""
+import configparser
+import importlib.util
+import json
+import os
+from pathlib import Path
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import tomllib
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+STANDALONE = ROOT / "companion-shell/standalone"
+
+
+def load_module(name):
+    spec = importlib.util.spec_from_file_location(name, STANDALONE / (name + ".py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+profile = load_module("session_profile")
+POSIX = os.name == "posix" and shutil.which("sh") is not None
+
+
+class MarshmallowProfileTests(unittest.TestCase):
+    def test_display_manager_uses_native_kms(self):
+        entry = configparser.ConfigParser(interpolation=None)
+        entry.read(STANDALONE / "marshmallow.desktop", encoding="utf-8")
+        desktop = entry["Desktop Entry"]
+        self.assertEqual(desktop["Exec"], "marshmallow-session --native")
+        self.assertEqual(desktop["TryExec"], "marshmallow-compositor")
+        self.assertEqual(desktop["Type"], "Application")
+        self.assertEqual(desktop["DesktopNames"], "marshmallow")
+
+    @unittest.skipUnless(POSIX, "profile paths use POSIX grammar")
+    def test_config_uses_compositor_schema_and_shell_actions(self):
+        files = profile.configs("marshmallow", "/tmp/profile", "/tmp/profile/shell.sh",
+                                "/src/companion-shell/standalone/gesture.sh", "lua",
+                                shortcuts=["apps=Super+Ctrl+K"],
+                                task_manager="/tmp/profile/task-manager.sh")
+        self.assertEqual(set(files), {"config/marshmallow/compositor.toml"})
+        config = tomllib.loads(files["config/marshmallow/compositor.toml"])
+        self.assertTrue(config["default_bindings"])
+        self.assertEqual(config["input"], {"tap_to_click": True, "natural_scroll": True})
+        bindings = {item["keys"]: item for item in config["binding"]}
+        self.assertEqual(len(bindings), len(config["binding"]))
+        ipc = ["qs", "ipc", "--path", "/src/companion-shell/shell.qml", "call", "marshmallow"]
+        for chord, argv in {
+            "Super+Ctrl+K": [*ipc, "toggleApps"],
+            "Super+W": [*ipc, "toggleWindows"],
+            "Super+C": [*ipc, "toggleControls"],
+            "Super+D": [*ipc, "toggleDock"],
+            "Super+N": [*ipc, "toggleNotifications"],
+            "Super+I": [*ipc, "toggleIsland"],
+            "Super+L": [*ipc, "lockScreen"],
+            "Super+E": [*ipc, "openFileManager"],
+            "Super+V": [*ipc, "openClipboard"],
+            "Super+Shift+A": ["/src/companion-shell/standalone/gesture.sh", "apps"],
+            "Super+Shift+W": ["/src/companion-shell/standalone/gesture.sh", "windows"],
+            "Super+Shift+C": ["/src/companion-shell/standalone/gesture.sh", "controls"],
+            "Super+Shift+D": ["/src/companion-shell/standalone/gesture.sh", "dock"],
+            "Super+Tab": [*ipc, "switcher", "next"],
+            "Alt+Tab": [*ipc, "switcher", "next"],
+            "Super+Shift+Tab": [*ipc, "switcher", "previous"],
+            "Alt+Shift+Tab": [*ipc, "switcher", "previous"],
+            "Super+Shift+S": [*ipc, "capture", "region"],
+            "Print": [*ipc, "capture", "full"],
+            "Ctrl+Shift+Escape": ["/tmp/profile/task-manager.sh"],
+        }.items():
+            self.assertEqual(bindings[chord], {"keys": chord, "action": "spawn", "command": argv})
+
+    @unittest.skipUnless(POSIX, "profile publishing requires Linux/POSIX")
+    def test_cli_generates_native_profile_and_valid_scripts(self):
+        with tempfile.TemporaryDirectory(prefix="mm-native-profile-") as folder:
+            dest = Path(folder) / "profile"
+            result = subprocess.run([sys.executable, "-B", str(STANDALONE / "session_profile.py"),
+                                     "marshmallow", "--output", str(dest), "--session-bus", "private",
+                                     "--sleep-guard", "--startup-apps"], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            data = json.loads((dest / "profile.json").read_text())
+            self.assertEqual(data["backend"], "marshmallow")
+            self.assertEqual(data["configuration"], str(dest / "config"))
+            self.assertEqual(data["sessionBus"], "private")
+            self.assertTrue(data["sleepGuard"])
+            self.assertTrue(data["startupApps"])
+            expected = ["marshmallow-compositor", "--backend", "headless", "--no-autostart",
+                        "--headless-gles", "--native-output", "auto", "auto", "--render-node", "auto",
+                        "--native-gbm", "--input-auto", "--native-resume", "--allow-active-takeover",
+                        "--spawn", str(dest / "shell.sh")]
+            self.assertEqual(data["command"], expected)
+            for filename in ("login.sh", "shell.sh"):
+                subprocess.run(["sh", "-n", str(dest / filename)], check=True)
+                self.assertTrue(os.access(dest / filename, os.X_OK))
+            login = (dest / "login.sh").read_text()
+            self.assertIn("exec dbus-run-session -- ", login)
+            self.assertIn("export MARSHMALLOW_SLEEP_GUARD=1", login)
+            self.assertIn("export MARSHMALLOW_STARTUP_APPS=1", login)
+            self.assertTrue((dest / "marshmallow-marshmallow.desktop").is_file())
+            tomllib.loads((dest / "config/marshmallow/compositor.toml").read_text())
+
+    @unittest.skipUnless(POSIX, "login execution requires Linux/POSIX")
+    def test_login_resolves_xwayland_at_runtime_and_preserves_bus_policy(self):
+        with tempfile.TemporaryDirectory(prefix="mm-native-login-") as folder:
+            root = Path(folder)
+            tools = root / "bin"
+            tools.mkdir()
+            (tools / "id").symlink_to(shutil.which("id"))
+            def tool(name, text):
+                path = tools / name
+                path.write_text(text)
+                path.chmod(0o755)
+                return path
+            for name in ("qs", "busctl", "marshmallow-daemon", "marshmallow-compositor"):
+                tool(name, "#!/bin/sh\nexit 0\n")
+            tool("dbus-run-session", '#!/bin/sh\nshift\nexport DBUS_SESSION_BUS_ADDRESS=private-test\nexec "$@"\n')
+            # Stop at the supervisor boundary; never start a compositor.
+            tool("python3", "#!" + sys.executable + "\nimport json, os, sys\n"
+                 "print(json.dumps({'argv': sys.argv[1:], 'bus': os.environ.get('DBUS_SESSION_BUS_ADDRESS'), "
+                 "'backend': os.environ.get('MARSHMALLOW_COMPOSITOR')}))\n")
+            env = {**os.environ, "PATH": str(tools), "MARSHMALLOW_DAEMON": str(tools / "marshmallow-daemon"),
+                   "DBUS_SESSION_BUS_ADDRESS": "inherited-test"}
+            for name in ("WAYLAND_DISPLAY", "DISPLAY", "WAYLAND_SOCKET"):
+                env.pop(name, None)
+            for policy in ("inherit", "private"):
+                dest = profile.generate("marshmallow", root / policy, ROOT, session_bus=policy)
+                for installed in (False, True):
+                    with self.subTest(policy=policy, xwayland=installed):
+                        if installed:
+                            tool("xwayland-satellite", "#!/bin/sh\nexit 0\n")
+                        result = subprocess.run([shutil.which("sh"), str(dest / "login.sh")],
+                                                env=env, capture_output=True, text=True, timeout=10)
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        data = json.loads(result.stdout)
+                        self.assertEqual(data["bus"], "inherited-test" if policy == "inherit" else "private-test")
+                        self.assertEqual(data["backend"], "marshmallow")
+                        args = data["argv"]
+                        self.assertIn("--allow-active-takeover", args)
+                        self.assertEqual(args[args.index("--spawn") + 1], str(dest / "shell.sh"))
+                        self.assertEqual("--xwayland-satellite" in args, installed)
+                (tools / "xwayland-satellite").unlink()
+
+
+@unittest.skipUnless(POSIX, "launcher execution requires POSIX sh")
+class MarshmallowLauncherTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="mm-launcher-")
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.tools = self.root / "bin"
+        self.tools.mkdir()
+        for tool in ("dirname", "find", "sed", "cat", "mkdir", "mv"):
+            source = shutil.which(tool)
+            if source:
+                (self.tools / tool).symlink_to(source)
+        self.env = {**os.environ, "PATH": str(self.tools), "HOME": str(self.root),
+                    "XDG_DATA_HOME": str(self.root / "data"), "XDG_STATE_HOME": str(self.root / "state")}
+        for name in ("MARSHMALLOW_SHELL_DIR", "MARSHMALLOW_COMPOSITOR_BIN", "MARSHMALLOW_DAEMON"):
+            self.env.pop(name, None)
+
+    def tool(self, name, body="exit 0\n"):
+        path = self.tools / name
+        path.write_text("#!/bin/sh\n" + body)
+        path.chmod(0o755)
+        return path
+
+    def launch(self, *args, launcher=None):
+        return subprocess.run([shutil.which("sh"), str(launcher or STANDALONE / "marshmallow-session.sh"),
+                               *args], env=self.env, capture_output=True, text=True, timeout=10)
+
+    def command(self, result):
+        self.assertEqual(result.returncode, 0, result.stderr)
+        line = next(line for line in result.stdout.splitlines() if line.startswith("command:"))
+        return shlex.split(line[len("command:"):])
+
+    def test_dry_run_modes_and_transform_without_xwayland(self):
+        self.tool("xwayland-satellite")
+        for flags, backend in ((("--nested",), "winit"), (("--native",), "headless"),
+                               (("--native", "--allow-active-takeover", "--transform", "90", "--no-xwayland"), "headless")):
+            with self.subTest(flags=flags):
+                command = self.command(self.launch(*flags, "--dry-run"))
+                self.assertEqual(command[command.index("--backend") + 1], backend)
+                self.assertEqual("--xwayland-satellite" in command, "--no-xwayland" not in flags)
+                if "--transform" in flags:
+                    self.assertEqual(command[command.index("--transform") + 1], "90")
+                    self.assertIn("--allow-active-takeover", command)
+                spawn = command[command.index("--spawn") + 1]
+                self.assertIn("dbus-update-activation-environment --systemd WAYLAND_DISPLAY", spawn)
+                self.assertIn("XDG_SESSION_TYPE DISPLAY", spawn)
+                self.assertIn("--run", spawn)
+        self.assertFalse((self.root / "state").exists(), "dry-run must not create logs")
+
+    def test_installed_launcher_uses_latest_bundle_then_override(self):
+        installed = self.root / "local/bin/marshmallow-session"
+        installed.parent.mkdir(parents=True)
+        shutil.copyfile(STANDALONE / "marshmallow-session.sh", installed)
+        for timestamp, version in enumerate(("20260101", "20261209"), start=1):
+            start = self.root / "data/marshmallow-standalone" / version / "companion-shell/start.sh"
+            start.parent.mkdir(parents=True)
+            start.write_text("#!/bin/sh\nexit 0\n")
+            os.utime(start.parents[1], (timestamp, timestamp))
+        command = self.command(self.launch("--nested", "--dry-run", launcher=installed))
+        self.assertIn("20261209/companion-shell/start.sh", command[-1])
+        override = self.root / "custom shell"
+        override.mkdir()
+        (override / "start.sh").write_text("#!/bin/sh\nexit 0\n")
+        self.env["MARSHMALLOW_SHELL_DIR"] = str(override)
+        command = self.command(self.launch("--nested", "--dry-run", launcher=installed))
+        self.assertIn(str(override / "start.sh"), command[-1])
+
+    def test_check_reports_missing_core_without_starting_compositor(self):
+        result = self.launch("--check")
+        self.assertEqual(result.returncode, 1)
+        for tool in ("marshmallow-compositor", "marshmallow-daemon", "qs", "python3", "busctl",
+                     "xwayland-satellite", "wlr-randr", "grim", "slurp", "gammastep", "wlsunset"):
+            self.assertIn(tool, result.stdout + result.stderr)
+        marker = self.root / "started"
+        self.tool("marshmallow-compositor", "touch " + shlex.quote(str(marker)) + "\n")
+        for name in ("marshmallow-daemon", "qs", "python3", "busctl"):
+            self.tool(name)
+        result = self.launch("--check")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse(marker.exists())
+
+    def test_native_logs_rotate_but_nested_stderr_stays_on_terminal(self):
+        self.tool("marshmallow-compositor", "echo compositor-output\necho compositor-error >&2\n")
+        log = self.root / "state/marshmallow/compositor.log"
+        log.parent.mkdir(parents=True)
+        log.write_text("old-log\n")
+        result = self.launch("--native")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(log.with_suffix(".log.prev").read_text(), "old-log\n")
+        self.assertIn("compositor-error", log.read_text())
+        result = self.launch("--nested")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("compositor-error", result.stderr)
+        explicit = self.root / "explicit.log"
+        result = self.launch("--nested", "--log", str(explicit))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("compositor-error", explicit.read_text())
+
+
+@unittest.skipUnless(os.name == "posix", "output control uses POSIX fcntl/termios")
+class MarshmallowOutputTests(unittest.TestCase):
+    def test_wlr_query_and_apply_adapter(self):
+        outputctl = load_module("outputctl")
+        self.assertIn("marshmallow", outputctl.BACKENDS)
+        raw = "eDP-1 Built-in display\n  Enabled: yes\n  Scale: 1.25\n  Transform: normal\n"
+        expected = [{"name": "eDP-1", "scale": 1.25, "rotation": "normal"}]
+        self.assertEqual(outputctl.parse_outputs("marshmallow", raw), expected)
+        with patch.object(outputctl, "run", return_value=raw) as run:
+            self.assertEqual(outputctl.current_outputs("marshmallow"), expected)
+            self.assertEqual(run.call_args.args[0], ["wlr-randr"])
+        self.assertEqual(outputctl.plan("marshmallow", expected[0], 1.5, "90"),
+                         [["wlr-randr", "--output", "eDP-1", "--scale", "1.5", "--transform", "90"]])
+
+    def test_transaction_rechecks_after_wlr_dryrun_and_preserves_external_change(self):
+        out = load_module("outputctl")
+        original = {"name": "DP-1", "scale": 1.0, "rotation": "normal"}
+        changed = dict(original, scale=1.5, rotation="90")
+        external = dict(changed, scale=2.0)
+        with patch.object(out, "single_output", side_effect=[original, changed, external]), \
+             patch.object(out, "run") as run, patch.object(out, "apply_commands") as apply:
+            with self.assertRaisesRegex(ValueError, "automatic rollback skipped"):
+                out.transact("marshmallow", original, 1.5, "90", "", lambda: False)
+            self.assertEqual(run.call_args.args[0], ["wlr-randr", "--dryrun", "--output", "DP-1",
+                                                   "--scale", "1.5", "--transform", "90"])
+            self.assertEqual(apply.call_args_list[0].args[0],
+                             [["wlr-randr", "--output", "DP-1", "--scale", "1.5", "--transform", "90"]])
+            self.assertEqual(apply.call_count, 1, "must not overwrite an external setting during rollback")
+
+
+class MarshmallowNightLightTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("node"), "node is unavailable")
+    def test_wlroots_helpers_are_selected_for_marshmallow(self):
+        script = """
+const assert = require('node:assert/strict');
+const logic = require('./tests/qml_js_loader')('standalone/NightLightLogic.js');
+assert.ok(logic.compositors.includes('marshmallow'));
+assert.equal(logic.chooseBackend('marshmallow', {gammastep: true, wlsunset: true}, true).backend, 'gammastep');
+assert.equal(logic.chooseBackend('marshmallow', {wlsunset: true}, true).backend, 'wlsunset');
+assert.equal(logic.chooseBackend('marshmallow', {}, true).supported, false);
+"""
+        result = subprocess.run([shutil.which("node"), "-e", script], cwd=ROOT, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

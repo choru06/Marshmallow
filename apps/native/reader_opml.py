@@ -11,6 +11,18 @@ MAX_OPML = 256 * 1024
 MAX_OUTLINES = 1024
 
 
+def _label(url, *values):
+    for value in values:
+        if type(value) is not str:
+            raise ValueError('invalid-label')
+        label = value[:256]
+        if label.strip():
+            if re.search(r'[^\x09\x0a\x0d\x20-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]', label):
+                raise ValueError('invalid-label')
+            return label
+    return url[:256]
+
+
 def parse_opml(raw):
     if type(raw) is not bytes or not 0 < len(raw) <= MAX_OPML:
         raise ValueError('opml-limit')
@@ -35,9 +47,7 @@ def parse_opml(raw):
         if len(rows) >= MAX_FEEDS:
             raise ValueError('feed-limit')
         # XML attributes are already decoded literal text, not HTML.
-        title = item.get('title', '')
-        label = title if title.strip() else item.get('text', '')
-        rows.append((url, label[:256] if label.strip() else url))
+        rows.append((url, _label(url, item.get('title', ''), item.get('text', ''))))
     if not rows:
         raise ValueError('empty-opml')
     return rows
@@ -74,7 +84,9 @@ def encode_opml(rows):
     ET.SubElement(head, 'title').text = 'Marshmallow Reader'
     body = ET.SubElement(root, 'body')
     for row in rows:
-        ET.SubElement(body, 'outline', type='rss', text=row['title'], title=row['title'], xmlUrl=https_url(row['url']))
+        url = https_url(row['url'])
+        label = _label(url, row['title'])
+        ET.SubElement(body, 'outline', type='rss', text=label, title=label, xmlUrl=url)
     data = ET.tostring(root, encoding='utf-8', xml_declaration=True)
     if len(data) > MAX_OPML:
         raise ValueError('opml-limit')

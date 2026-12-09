@@ -27,10 +27,10 @@ class SessionProfileTests(unittest.TestCase):
                 self.assertEqual(data["backend"], backend)
                 self.assertEqual(data["configuration"], str(dest / "config"))
                 portal = (dest / "config/xdg-desktop-portal/portals.conf").read_text()
-                preferred = {"kwin":"kde","wayfire":"wlr","labwc":"wlr","hyprland":"hyprland","niri":"gnome"}[backend]
+                preferred = {"kwin":"kde","wayfire":"wlr","labwc":"wlr","hyprland":"hyprland","niri":"gnome","marshmallow":"wlr"}[backend]
                 self.assertIn("org.freedesktop.impl.portal.ScreenCast=" + preferred + "\n", portal)
                 self.assertIn("org.freedesktop.impl.portal.Screenshot=" + preferred + "\n", portal)
-                self.assertEqual(data["command"][0], {"kwin":"kwin_wayland","hyprland":"Hyprland"}.get(backend, backend))
+                self.assertEqual(data["command"][0], {"kwin":"kwin_wayland","hyprland":"Hyprland","marshmallow":"marshmallow-compositor"}.get(backend, backend))
                 login = (dest / "login.sh").read_text()
                 self.assertIn("MARSHMALLOW_COMPOSITOR=" + backend, login)
                 self.assertIn("session_supervisor.py -- ", login)
@@ -39,6 +39,7 @@ class SessionProfileTests(unittest.TestCase):
                 shell_text = (dest / "shell.sh").read_text()
                 self.assertEqual("export MARSHMALLOW_PROFILE_SHORTCUTS=2\n" in shell_text,
                                  backend != "kwin", "only generated profiles with bindings advertise new shortcuts")
+                self.assertIn("unset MARSHMALLOW_TASK_MANAGER_SHORTCUT\n", shell_text)
                 for name in ("login.sh", "shell.sh"):
                     subprocess.run(["/bin/sh", "-n", str(dest / name)], check=True)
                     self.assertTrue(os.access(dest / name, os.X_OK))
@@ -100,10 +101,12 @@ class SessionProfileTests(unittest.TestCase):
                 config = (dest / filename).read_text()
                 self.assertIn(chord, config)
                 self.assertIn(str(script), config)
+                self.assertIn("export MARSHMALLOW_TASK_MANAGER_SHORTCUT=1\n", (dest / "shell.sh").read_text())
                 self.assertEqual(json.loads((dest / "profile.json").read_text())["taskManagerShortcut"],
                                  "Ctrl+Shift+Escape")
             default = profile.generate("niri", root / "default", ROOT)
             self.assertFalse((default / "task-manager.sh").exists())
+            self.assertIn("unset MARSHMALLOW_TASK_MANAGER_SHORTCUT\n", (default / "shell.sh").read_text())
             self.assertNotIn("taskManagerShortcut", json.loads((default / "profile.json").read_text()))
             for backend, python in (("kwin", Path(sys.executable)), ("niri", root / "missing")):
                 target = root / ("invalid-" + backend)

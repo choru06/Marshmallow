@@ -67,6 +67,7 @@ MallowWindow {
             }
             MallowTabBar {
                 id: tabs
+                objectName: "galleryTabBar"
                 theme: root.theme
                 Layout.fillWidth: true
                 Layout.leftMargin: 12

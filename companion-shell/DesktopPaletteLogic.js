@@ -29,28 +29,45 @@ function koreanInitials(s) {
         return n>=0&&n<11172?initials[Math.floor(n/588)]:c;
     }).join("");
 }
-function tokenScore(field,token) {
-    if (field===token) return 100;
-    if (field.startsWith(token)) return 85;
-    if (field.split(/[\s._\-\/]+/).includes(token)) return 75;
-    if (field.includes(token)) return 65;
-    const compact=s=>s.replace(/[\s._\-\/]+/g,"");
-    const t=compact(token);
-    if (t&&compact(field).includes(t)) return 50;
-    if (Array.from(token).every(c=>initials.includes(c))&&koreanInitials(field).includes(token)) return 45;
-    return 0;
+// A query's normalized needles are shared by every local catalog row.
+function prepareTerms(query) {
+    return Search.queryTokens(fold(query)).map(text=>({
+        text, compact:text.replace(/[\s._\-\/]+/g,""),
+        initial:Array.from(text).every(c=>initials.includes(c))
+    }));
 }
-function rank(query,fields) {
-    const terms=Search.queryTokens(fold(query));
+function rankTerms(terms,fields) {
+    if (!terms.length) return 0;
     const prepared=fields.map(fold);
+    // Lazy, row-local derivatives: ordinary exact/prefix matches need none.
+    const compact=[], initial=[];
     let score=0;
-    for (const t of terms) {
-        const best=Math.max(0,...prepared.map(field=>tokenScore(field,t)));
+    for (const term of terms) {
+        const t=term.text;
+        let best=0;
+        for (let i=0;i<prepared.length;i++) {
+            const field=prepared[i];
+            if (field===t) { best=100; break; }
+            let value=0;
+            if (field.startsWith(t)) value=85;
+            else if (field.includes(t))
+                value=field.split(/[\s._\-\/]+/).includes(t)?75:65;
+            else if (best<50 && term.compact) {
+                if (compact[i]===undefined) compact[i]=field.replace(/[\s._\-\/]+/g,"");
+                if (compact[i].includes(term.compact)) value=50;
+            }
+            if (value===0 && best<45 && term.initial) {
+                if (initial[i]===undefined) initial[i]=koreanInitials(field);
+                if (initial[i].includes(t)) value=45;
+            }
+            if (value>best) best=value;
+        }
         if (!best) return -1;
         score+=best;
     }
     return score;
 }
+function rank(query,fields) { return rankTerms(prepareTerms(query),fields); }
 function validQuery(query) { return Search.validQuery(query); }
 function safeLabel(s) {
     return s.replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g,"\ufffd");
@@ -58,8 +75,9 @@ function safeLabel(s) {
 function localRows(query,category,profiles) {
     if (!validQuery(query)||!categories.includes(category)) return [];
     const results=[];
+    const terms=prepareTerms(query);
     function add(row,fields) {
-        const score=rank(query,fields);
+        const score=rankTerms(terms,fields);
         if (score>=0) results.push(Object.assign({},row,{score:score}));
     }
     if (category==="all"||category==="tool") for (const [tab,title,keywords] of tools) {

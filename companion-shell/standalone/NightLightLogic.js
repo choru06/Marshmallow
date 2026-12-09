@@ -16,7 +16,7 @@ var defaultTemperature = 4000;
 var temperatureStep = 50;
 var defaultRampMinutes = 3;
 var schedules = ["off", "custom", "sun"];
-var compositors = ["hyprland", "niri", "wayfire", "labwc", "kwin", "ext-toplevel"];
+var compositors = ["hyprland", "niri", "wayfire", "labwc", "kwin", "ext-toplevel", "marshmallow"];
 var roles = ["hyprsunset", "hyprctl", "gammastep", "wlsunset"];
 var minuteMs = 60000;
 var dayMs = 86400000;
@@ -139,16 +139,48 @@ function customEdges(nowMs, startMinute, endMinute) {
     return edges;
 }
 function sunEdges(nowMs, latitude, longitude) {
-    var edges = [], polar = "";
-    for (var offset = -2; offset <= 2; ++offset) {
-        var times = sunTimes(localAt(nowMs, offset, 720), latitude, longitude);
-        if (!times) return null;
-        if (offset === 0) polar = times.polar;
-        if (times.polar) continue;
-        edges.push({at: times.sunrise, on: false});
-        edges.push({at: times.sunset, on: true});
+    // The weather location's solar day is independent of the machine's
+    // timezone. The neighbouring transits bound each approximate solar day.
+    // Keep the existing short observation horizon, plus one transit at
+    // either end to establish the actual interval boundaries.
+    var days = [], windows = [], polar = "";
+    for (var offset = -3; offset <= 3; ++offset) {
+        var times = sunTimes(nowMs + offset * dayMs, latitude, longitude);
+        if (!times || !finite(times.noon) || (days.length && times.noon <= days[days.length-1].noon)) return null;
+        days.push(times);
     }
-    return {edges: edges, polar: polar};
+    function append(start, end) {
+        if (end <= start) return;
+        var last = windows.length ? windows[windows.length-1] : null;
+        if (last && start <= last.end) last.end = Math.max(last.end, end);
+        else windows.push({start: start, end: end});
+    }
+    var first = Math.round((days[0].noon + days[1].noon) / 2);
+    var last = first;
+    for (var i = 1; i < days.length-1; ++i) {
+        var day = days[i], start = last;
+        last = Math.round((day.noon + days[i+1].noon) / 2);
+        if (nowMs >= start && nowMs < last) polar = day.polar;
+        if (day.polar === "night") append(start, last);
+        else if (!day.polar) {
+            // Near the polar circle a daily approximation may put a rise
+            // or set a few minutes beyond its adjacent transit midpoint.
+            // Clip only to that solar day, never to a host-calendar date.
+            var rise = Math.max(start, Math.min(last, day.sunrise));
+            var set = Math.max(start, Math.min(last, day.sunset));
+            append(start, rise);
+            append(set, last);
+        }
+    }
+    var edges = [];
+    for (var window of windows) {
+        // The scan horizon is not an observed state transition. Continuous
+        // polar intervals and ordinary nights merge across day boundaries.
+        if (window.start > first) edges.push({at: window.start, on: true});
+        if (window.end < last) edges.push({at: window.end, on: false});
+    }
+    return {edges: edges, polar: polar,
+        wanted: windows.some(window => nowMs >= window.start && nowMs < window.end)};
 }
 function locate(edges, nowMs) {
     var last = null, next = null, previous = null;
@@ -202,27 +234,27 @@ function evaluate(settings, nowMs, override, rampMinutes) {
         result.reason = "manual";
         return result;
     }
-    var located;
+    var located, sun = null;
     if (s.schedule === "custom") {
         if (s.startMinute === s.endMinute) { result.reason = "empty-window"; return result; }
         located = locate(customEdges(nowMs, s.startMinute, s.endMinute), nowMs);
     } else {
         if (!s.location) { result.reason = "no-location"; return result; }
-        var sun = sunEdges(nowMs, s.location.latitude, s.location.longitude);
+        sun = sunEdges(nowMs, s.location.latitude, s.location.longitude);
         if (!sun) { result.reason = "no-location"; return result; }
         located = locate(sun.edges, nowMs);
-        // In a polar day or night the last edge can be days away: no ramp.
-        if (sun.polar) {
-            result.wanted = sun.polar === "night";
-            result.temperature = result.wanted ? s.temperature : neutral;
-            result.next = located.next ? located.next.at : null;
-            result.reason = "polar-" + sun.polar;
-            return applyOverride(result, s, nowMs, override);
-        }
     }
-    result.reason = "schedule";
+    result.reason = sun && sun.polar ? "polar-" + sun.polar : "schedule";
     result.next = located.next ? located.next.at : null;
-    if (!located.last) return applyOverride(result, s, nowMs, override);
+    if (!located.last) {
+        // The previous real edge can predate the bounded scan, especially
+        // before the first sunrise after weeks of polar night.
+        if (sun) {
+            result.wanted = sun.wanted;
+            result.temperature = result.wanted ? s.temperature : neutral;
+        }
+        return applyOverride(result, s, nowMs, override);
+    }
     result.wanted = located.last.on;
     result.since = located.last.at;
     var elapsed = nowMs - located.last.at;

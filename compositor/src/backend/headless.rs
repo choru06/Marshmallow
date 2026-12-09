@@ -167,7 +167,7 @@ impl HeadlessBackend {
 
     #[cfg(feature = "native-session")]
     pub fn resume_native(&mut self, session: &smithay::backend::session::libseat::LibSeatSession,
-        path: &Path, connector: &str, gbm: bool, output: &Output, handle: &LoopHandle<'static, State>) -> Result<(), String> {
+        path: &Path, connector: &str, gbm: bool, allow_active_takeover: bool, output: &Output, handle: &LoopHandle<'static, State>) -> Result<(), String> {
         let Some(mode) = self.suspended_mode else { return Ok(()); };
         let RenderTarget::GlesDirect { images, renderer } = &mut self.target else {
             return Err("native resume requires direct GLES".into());
@@ -175,7 +175,7 @@ impl HeadlessBackend {
         // Keep the existing EGL context (and advertised DMA-BUF formats), but
         // obtain a fresh broker fd and freshly initialized scanout buffers.
         renderer.cleanup_texture_cache().map_err(|err| err.to_string())?;
-        let kms = VkmsOutput::open_native(session, path, connector, gbm.then_some(&mut *renderer), Some(mode))?;
+        let kms = VkmsOutput::open_native(session, path, connector, gbm.then_some(&mut *renderer), Some(mode), allow_active_takeover)?;
         let mut targets = kms.export_targets().map_err(|err| err.to_string())?;
         for target in &mut targets {
             let _binding = renderer.bind(target).map_err(|err| err.to_string())?;
@@ -266,6 +266,17 @@ impl HeadlessBackend {
 
     pub fn reset_damage(&mut self, output: &Output) {
         self.damage_tracker = OutputDamageTracker::from_output(output);
+    }
+
+    pub fn gamma_length(&self) -> Option<usize> {
+        self.vkms.as_ref().and_then(|output| output.gamma_length())
+    }
+
+    pub fn set_gamma(&self, red: &[u16], green: &[u16], blue: &[u16]) -> Result<(), String> {
+        match &self.vkms {
+            Some(output) => output.set_gamma(red, green, blue).map_err(|err| err.to_string()),
+            None => Ok(()),
+        }
     }
 
     pub fn render(&mut self, scene: &render::Scene<'_>, force_redraw: bool) -> Result<Option<RenderElementStates>, String> {
@@ -454,10 +465,10 @@ pub fn init_leased(socket: &Path, connector: &str, render_node: Option<&Path>) -
 }
 
 #[cfg(feature = "native-session")]
-pub fn init_native(session: &smithay::backend::session::libseat::LibSeatSession, path: &Path, connector: &str, render_node: Option<&Path>, gbm: bool) -> Result<(HeadlessBackend, Output), String> {
+pub fn init_native(session: &smithay::backend::session::libseat::LibSeatSession, path: &Path, connector: &str, render_node: Option<&Path>, gbm: bool, allow_active_takeover: bool) -> Result<(HeadlessBackend, Output), String> {
     // GBM requires the EGL render formats before choosing KMS buffer storage.
     let mut renderer = if gbm { Some(create_gles(render_node)?) } else { None };
-    let output = VkmsOutput::open_native(session, path, connector, renderer.as_mut(), None)?;
+    let output = VkmsOutput::open_native(session, path, connector, renderer.as_mut(), None, allow_active_takeover)?;
     let (size, refresh) = output.mode();
     init_output(size, refresh, Some(output), true, render_node, true, renderer)
 }
@@ -673,7 +684,7 @@ pub fn schedule_virtual_frames(state: &mut State) -> Result<(), String> {
     let pending = matches!(state.lock, crate::state::LockState::Pending(_));
     let epoch = state.lock_epoch;
     for (index, extra) in state.extra_outputs.iter_mut().enumerate() {
-        if extra.backend.busy() { continue; }
+        if extra.backend.busy() || extra.backend.failed() || extra.backend.is_suspended() { continue; }
         let dirty = extra.dirty || (pending && extra.lock_epoch != Some(epoch));
         if let Some(deadline) = extra.backend.pacer.deadline(now, dirty) {
             if let Err(err) = handle.insert_source(Timer::from_deadline(deadline), move |_, _, state| {

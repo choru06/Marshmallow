@@ -143,6 +143,16 @@ Item {
             tryCompare(switcher, "shown", false);
             compare(root.activated, ["window-9"]);
         }
+        function test_semantic_select_commits_current_window() {
+            show();
+            const surface = part("nativeSwitcher");
+            tryVerify(() => surface.activeFocus);
+            keyClick(Qt.Key_End);
+            tryCompare(switcher, "currentIndex", 9);
+            keyClick(Qt.Key_Select);
+            tryCompare(switcher, "shown", false);
+            compare(root.activated, ["window-9"]);
+        }
         function test_reopen_reveals_unchanged_selection_and_card_click() {
             show();
             const strip = part("nativeSwitcherStrip");
