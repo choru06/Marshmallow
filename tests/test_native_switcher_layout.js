@@ -178,7 +178,9 @@ test('held switcher tap owns its original membership, delegate and presentation'
     assert.equal(logic.cardPressMatches(intent,b,rows,1),false);
     assert.equal(logic.cardPressMatches(intent,a,[a],1),false);
     assert.equal(logic.cardPressMatches(intent,a,[a,b],1),false);
-    assert.equal(logic.cardPressMatches(intent,{...a},rows,1),false);
+    // QML may expose modelData through a value wrapper, not the same JS object.
+    assert.equal(logic.cardPressMatches(intent,{...a},rows,1),true);
+    assert.equal(logic.cardPressMatches(intent,{...a,appId:"replacement"},rows,1),false);
     assert.equal(logic.cardPressMatches(intent,a,rows,2),false);
     assert.equal(logic.cardPressMatches(null,a,rows,1),false);
     assert.equal(logic.cardPressIntent(a,[b],1),null);

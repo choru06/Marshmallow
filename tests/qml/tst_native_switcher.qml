@@ -379,6 +379,7 @@ Item {
             verify(!!card);
             const point = card.mapToItem(strip, card.width / 2, card.height / 2);
             mousePress(strip, point.x, point.y);
+            tryVerify(() => card.pressIntent !== null);
             // The target survives, but a preceding card disappears and the
             // strip may reposition. No action may come from the old press.
             testMonitor.windows = testMonitor.windows.filter(row => row.id !== "window-0");

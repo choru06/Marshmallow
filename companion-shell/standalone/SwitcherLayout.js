@@ -58,12 +58,13 @@ function cardTitle(title, active, showBadge, inlineContext = "") {
 // Capture a tap at press time. A membership change may reposition cards
 // under a stationary finger, even when the original window survives.
 function cardPressIntent(row, rows, revision) {
-    if (!row || row.revision !== revision || !rows.includes(row)) return null;
-    return {row: row, rows: rows, revision: revision};
+    if (!row || row.revision !== revision
+            || !rows.some(candidate => sameWindow(candidate, row) && candidate.revision === revision)) return null;
+    return {id: row.id, appId: row.appId, rows: rows, revision: revision};
 }
 function cardPressMatches(intent, row, rows, revision) {
     return !!intent && intent.rows === rows && intent.revision === revision
-        && intent.row === row && row.revision === revision && rows.includes(row);
+        && sameWindow(intent, row) && row.revision === revision;
 }
 
 
