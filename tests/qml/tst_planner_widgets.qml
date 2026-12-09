@@ -489,6 +489,55 @@ Item {
             keyClick(Qt.Key_Tab);
             verify(findChild(calendar, "calendarToday").activeFocus, "Tab leaves the date grid after one date");
         }
+        function test_calendar_mirrored_arrow_tracks_the_displayed_neighbor() {
+            const oldWidth = calendarScroll.width;
+            try {
+                calendarScroll.width = 190;
+                calendar.LayoutMirroring.enabled = true;
+                calendar.LayoutMirroring.childrenInherit = true;
+                calendar.select(new Date(2024, 1, 14, 12), true);
+                tryVerify(() => calendar.mirroredDays && selectedDay().activeFocus);
+                const prior = selectedDay().x;
+                keyClick(Qt.Key_Left);
+                compareDate(calendar.selectedDate, 2024, 1, 15);
+                tryVerify(() => selectedDay().x < prior);
+                const grid = calendar.gridViewport;
+                tryVerify(() => {
+                    const day = selectedDay();
+                    const p = day.mapToItem(grid, 0, 0);
+                    return p.x >= -1 && p.x + day.width <= grid.width + 1;
+                });
+                keyClick(Qt.Key_Right);
+                compareDate(calendar.selectedDate, 2024, 1, 14);
+                keyClick(Qt.Key_Down);
+                compareDate(calendar.selectedDate, 2024, 1, 21);
+            } finally {
+                calendar.LayoutMirroring.enabled = false;
+                calendar.LayoutMirroring.childrenInherit = false;
+                calendarScroll.width = oldWidth;
+            }
+        }
+        function test_calendar_actions_reflow_with_live_text_scale() {
+            const oldWidth = calendarScroll.width;
+            const oldScale = config.textScale;
+            try {
+                calendarScroll.width = 330;
+                calendar.select(new Date(2024, 1, 29, 12), false);
+                const row = findChild(calendar, "calendarSelectionRow");
+                const today = findChild(calendar, "calendarToday");
+                const copy = findChild(calendar, "calendarCopyDate");
+                tryVerify(() => row.visible && row.columns === 3);
+                config.textScale = 1.5;
+                calendarScroll.width = 180;
+                tryVerify(() => row.columns < 3);
+                verify(today.width >= 48 && copy.width >= 48);
+                verify(today.mapToItem(row, today.width, 0).x <= row.width + 1);
+                verify(copy.mapToItem(row, copy.width, 0).x <= row.width + 1);
+            } finally {
+                config.textScale = oldScale;
+                calendarScroll.width = oldWidth;
+            }
+        }
         function test_calendar_deferred_reveal_does_not_steal_new_focus() {
             const month = findChild(calendar, "calendarMonth");
             const field = findChild(calendar, "calendarJumpDate");
