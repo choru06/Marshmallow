@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Bounded overview pages over the live stack, not a screenshot or window cache.
-use std::{collections::BTreeSet,hash::{Hash,Hasher},time::{Duration,Instant}};
+use std::{collections::{BTreeSet,HashMap},hash::{Hash,Hasher},time::{Duration,Instant}};
 use smithay::{desktop::Window,utils::{Logical,Rectangle}};
-use crate::{group_inventory::quoted,group_session,handlers::group_control::{epoch,error},shell::title_and_app_id,state::State,wm::stack::WORKSPACE_COUNT};
+use crate::{group_inventory::quoted,group_session,handlers::group_control::{epoch,error},shell::title_and_app_id,state::State,wm::{snap_groups::{Group,Groups},stack::WORKSPACE_COUNT}};
 const PAGE:usize=8;
 type Rect=Rectangle<i32,Logical>;
 
@@ -12,13 +12,40 @@ fn marker<T:Hash>(value:&T)->String {
     format!("{:016x}",h.finish())
 }
 
-pub(crate) fn group_marker(state:&State,window:&Window)->Option<String> {
-    let group=state.snap_groups.group_of(window)?;
+struct GroupObservation {
+    marker:String,
+    visible:bool,
+}
+
+fn observe_group<T>(group:&Group<T>,mut identifier:impl FnMut(&T)->Option<String>,
+    mut minimized:impl FnMut(&T)->bool)->Option<GroupObservation> {
     let mut members=group.members.iter().map(|w| {
-        Some((State::foreign_identifier(w)?,state.stack.is_minimized(w)))
+        Some((identifier(w)?,minimized(w)))
     }).collect::<Option<Vec<_>>>()?;
+    let visible=members.iter().any(|(_,hidden)| !hidden);
     members.sort();
-    Some(marker(&(group.workspace,members)))
+    Some(GroupObservation { marker:marker(&(group.workspace,members)),visible })
+}
+
+pub(crate) fn group_marker(state:&State,window:&Window)->Option<String> {
+    observe_group(state.snap_groups.group_of(window)?,State::foreign_identifier,
+        |w|state.stack.is_minimized(w)).map(|group|group.marker)
+}
+
+// Index only complete group observations for this synchronous inventory.
+// The index borrows group membership and never outlives the immutable state.
+fn group_inventory<'a,T:Clone+Eq+Hash>(groups:&'a Groups<T>,
+    mut identifier:impl FnMut(&T)->Option<String>,mut minimized:impl FnMut(&T)->bool)
+    ->(HashMap<&'a T,usize>,Vec<GroupObservation>) {
+    let mut index=HashMap::new();
+    let mut observations=Vec::new();
+    for group in groups.iter() {
+        let Some(observation)=observe_group(group,&mut identifier,&mut minimized) else { continue; };
+        let next=observations.len();
+        observations.push(observation);
+        for member in &group.members { index.insert(member,next); }
+    }
+    (index,observations)
 }
 
 pub(crate) fn window_marker(state:&State,window:&Window)->Option<String> {
@@ -58,29 +85,42 @@ pub fn inventory(state:&State,workspace:u32,page:u32)->String {
     let selected=if workspace==0 { active } else if (1..=u32::from(WORKSPACE_COUNT)).contains(&workspace) { workspace as u8 } else { return error("invalid-workspace"); };
     let mut counts=[0usize;WORKSPACE_COUNT as usize];
     let mut hidden=[0usize;WORKSPACE_COUNT as usize];
-    let mut groups:[BTreeSet<String>;WORKSPACE_COUNT as usize]=std::array::from_fn(|_|BTreeSet::new());
     let mut selected_windows=Vec::new();
-    for (window,number) in state.stack.all_with_workspace() {
+    // No hash table for the common ungrouped desktop. Group members use the
+    // same minimized observation as the stack entries (unknown => false,
+    // matching Stack::is_minimized).
+    let minimized:HashMap<_,_>=if state.snap_groups.iter().len()==0 { HashMap::new() }
+        else { state.stack.overview_entries().map(|(w,_,hidden)|(w,hidden)).collect() };
+    let (group_index,observations)=group_inventory(&state.snap_groups,State::foreign_identifier,
+        |w|minimized.get(w).copied().unwrap_or(false));
+    let observation=|window:&Window|group_index.get(window).map(|&index|&observations[index]);
+    let mut groups:[BTreeSet<&str>;WORKSPACE_COUNT as usize]=std::array::from_fn(|_|BTreeSet::new());
+    for (window,number,is_hidden) in state.stack.overview_entries() {
         let index=usize::from(number-1);
         counts[index]+=1;
-        hidden[index]+=if state.stack.is_minimized(window){1}else{0};
-        if let Some(group)=group_marker(state,window) { groups[index].insert(group); }
-        if number==selected { selected_windows.push(window); }
+        hidden[index]+=usize::from(is_hidden);
+        if let Some(group)=observation(window) { groups[index].insert(group.marker.as_str()); }
+        if number==selected { selected_windows.push((window,is_hidden)); }
     }
     // Topmost first; page changes do not mutate the stack.
     selected_windows.reverse();
     let total=selected_windows.len();
     let (page,start,end)=page_range(total,page);
     let area=state.usable_area();
-    let rows:Vec<_>=selected_windows[start..end].iter().map(|window| {
+    let rows:Vec<_>=selected_windows[start..end].iter().map(|&(window,is_hidden)| {
         let (title,app)=title_and_app_id(window);
         let bounds=state.overview_geometry(window).and_then(|r|normalized(r,area))
             .map_or("null".into(),|[l,t,r,b]|format!("[{l},{t},{r},{b}]"));
-        let group=group_marker(state,window).unwrap_or_default();
-        let group_visible=!group.is_empty()&&state.snap_groups.group_of(window).is_some_and(|g|g.members.iter().any(|w|!state.stack.is_minimized(w)));
+        let group=observation(window);
+        let group_visible=group.is_some_and(|g|g.visible);
+        // Hash the identical tuple as window_marker; references hash their
+        // referents. Mutation requests still recompute the live marker.
+        let id=State::foreign_identifier(window).map(|id|
+            marker(&(id,selected,is_hidden,group.map(|g|g.marker.as_str()),(&title,&app))))
+            .unwrap_or_default();
         format!("{{\"id\":{},\"title\":{},\"app\":{},\"hidden\":{},\"group\":{},\"groupVisible\":{},\"bounds\":{bounds}}}",
-            quoted(&window_marker(state,window).unwrap_or_default()),quoted(&label(&title,80)),quoted(&label(&app,64)),
-            state.stack.is_minimized(window),quoted(&group),group_visible)
+            quoted(&id),quoted(&label(&title,80)),quoted(&label(&app,64)),
+            is_hidden,quoted(group.map_or("",|g|g.marker.as_str())),group_visible)
     }).collect();
     let workspaces:Vec<_>=(1..=WORKSPACE_COUNT).map(|n| {
         let i=usize::from(n-1);
@@ -162,6 +202,38 @@ pub fn relocate(state:&mut State,operation:&str,active:u32,origin:u32,destinatio
 mod tests {
     use super::*;
     fn r(x:i32,y:i32,w:i32,h:i32)->Rect { Rect::new((x,y).into(),(w,h).into()) }
+    #[test]
+    fn inventory_group_observations_match_original_markers_once_per_member() {
+        let mut groups=Groups::default();
+        for g in 0..32 {
+            assert!(groups.create((g%9+1) as u8,(g*32..(g+1)*32).collect::<Vec<i32>>()));
+        }
+        let mut ids=0;
+        let mut states=0;
+        let (index,observed)=group_inventory(&groups,|w|{ids+=1;Some(format!("window-{w}"))},
+            |w|{states+=1;w%5==0});
+        assert_eq!((ids,states),(1024,1024));
+        assert_eq!(observed.len(),32);
+        for w in 0..1024 {
+            let group=groups.group_of(&w).unwrap();
+            let mut members=group.members.iter().map(|w|(format!("window-{w}"),w%5==0)).collect::<Vec<_>>();
+            members.sort();
+            let info=&observed[index[&w]];
+            assert_eq!(info.marker,marker(&(group.workspace,members)));
+            assert_eq!(info.visible,group.members.iter().any(|w|w%5!=0));
+            let id=format!("window-{w}");
+            let title=format!("title-{w}");
+            let app="app".to_owned();
+            assert_eq!(marker(&(id.clone(),group.workspace,w%5==0,Some(info.marker.clone()),(title.clone(),app.clone()))),
+                marker(&(id,group.workspace,w%5==0,Some(info.marker.as_str()),(&title,&app))));
+        }
+        let (index,observed)=group_inventory(&groups,|w|(*w!=0).then(||format!("window-{w}")),|_|true);
+        assert_eq!(observed.len(),31);
+        assert!(observed.iter().all(|g|!g.visible));
+        assert!((0..32).all(|w|!index.contains_key(&w)));
+        assert_eq!(index.len(),992);
+    }
+
     #[test]
     fn geometry_is_clipped_with_negative_origins() {
         let area=r(-100,40,1000,800);
