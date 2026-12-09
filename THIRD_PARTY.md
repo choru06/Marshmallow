@@ -22,6 +22,10 @@ SHA-256 `12e1fea375d27869a686d7432c1e6a38154d394994f5d82ace24f36a7db68333`
 
 **unslop** by **Damir Sokolovsky** (@heydamir) is licensed under Creative Commons Attribution 4.0 International. 마시멜로는 이 지침의 글자·표면·움직임 검토 방식을 한글과 터치 중심의 Plasma 환경에 맞춰 적용했습니다. [작가의 원본 / Original](https://heydamir.design/unslop) · [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
 
+## 세그먼트 contact 교차 · three.js Ray
+
+`companion-shell/SegmentGeometry.js`의 contact-cell 추정은 [three.js Ray.intersectSphere](https://github.com/mrdoob/three.js/blob/0af9729d0c143a86a1d725d6e2c3ad83301f3f34/src/math/Ray.js)의 MIT 투영식을 변형했습니다. Copyright © 2010–2025 three.js authors; MIT 전문은 해당 JS 파일에 포함합니다. 2026-12-09 변경: 비정규화 2D ray, rounded-rectangle branch, 원본 predicate 검증 및 12단계 fallback. [검증 기록](docs/research/MIT-SEGMENT-CONTACT-RAY.ko.md).
+
 ## 그림과 캡처 · Artwork and screenshots
 
 | 파일 / Files | 출처와 적용 범위 / Origin and terms |
