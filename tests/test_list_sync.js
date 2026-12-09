@@ -275,3 +275,40 @@ test('identity reconciliation remains correct across large reordered and duplica
     const reference=new Map(first.records.map(record=>[record.item,record]));
     for(let i=0;i<next.length;i++) assert.equal(plan.records[i],reference.get(next[i]));
 });
+
+
+test('many separated insertions with one move use the rank index', () => {
+    const measured = vm.createContext({});
+    const arrayOnly = vm.createContext({});
+    vm.runInContext(code.replace(/^\.pragma library\s*/, ''), measured);
+    vm.runInContext(code.replace(/^\.pragma library\s*/, '')
+        .replace('rows.length >= 4096 && (rows.length - stationary.size >= 2048 || insertionRuns >= 2048)', 'false'), arrayOnly);
+    vm.runInContext(`var searches = 0;
+        const originalIndexOf = Array.prototype.indexOf;
+        Array.prototype.indexOf = function (...args) {
+            ++searches;
+            return originalIndexOf.apply(this, args);
+        };`, measured);
+    const keys = Array.from({length: 4096}, (_, i) => String(i));
+    const rotated = keys.slice(1).concat(keys[0]);
+    const mixed = rotated.flatMap((key, i) => [key, 'new-' + i]);
+    const steps = measured.keyedPatch(keys, mixed);
+    assert.equal(JSON.stringify(steps), JSON.stringify(arrayOnly.keyedPatch(keys, mixed)));
+    assert.equal(measured.searches, 0);
+    assert.equal(steps.filter(step => step.op === 'move').length, 1);
+    const rows = keys.map(key => ({key})), retained = new Map(rows.map(row => [row.key, row]));
+    for (const step of steps) {
+        if (step.op === 'move') rows.splice(step.to, 0, rows.splice(step.from, 1)[0]);
+        else if (step.op === 'insert') rows.splice(step.index, 0, {key: step.key});
+        else rows.splice(step.index, 1);
+    }
+    assert.deepEqual(rows.map(row => row.key), mixed);
+    for (const row of rows) if (retained.has(row.key)) assert.equal(row, retained.get(row.key));
+
+    measured.searches = 0;
+    const singleRun = rotated.slice(0, 2048).concat(
+        Array.from({length: 4096}, (_, i) => 'new-' + i), rotated.slice(2048));
+    const single = measured.keyedPatch(keys, singleRun);
+    assert.equal(JSON.stringify(single), JSON.stringify(arrayOnly.keyedPatch(keys, singleRun)));
+    assert.ok(measured.searches > 0 && measured.searches <= 3);
+});
