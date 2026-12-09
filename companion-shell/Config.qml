@@ -47,6 +47,7 @@ Scope {
     property bool styleApps: false
     property bool dockAutoHide: true
     property bool touchGesturesEnabled: true
+    property string reachHand: "off"
     property var pinnedApps: defaultPinned
     property var recentApps: []
     property bool recentAppsRecording: true

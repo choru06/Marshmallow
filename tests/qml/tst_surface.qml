@@ -22,6 +22,7 @@ Item {
         property bool motionEnabled: true
         property bool reducedMotion: false
         property bool touchGesturesEnabled: true
+        property string reachHand: "off"
         property bool fades: true
         property real motionStrength: 1
         property string motionBase: "house"
@@ -107,6 +108,7 @@ Item {
             theme.effectiveGraphicsQuality = Qt.binding(() => theme.graphicsQuality);
             theme.graphicsQuality = "balanced";
             theme.touchGesturesEnabled = true;
+            theme.reachHand = "off";
             theme.motionBase = "house";
             theme.motionDessert = "marshmallow";
             theme.motionOverrides = {};
@@ -142,6 +144,44 @@ Item {
             return pendingTouch;
         }
         function release(touch) { touch.sequence.release(0, root, touch.x, touch.y).commit(); pendingTouch = null; wait(30); }
+        function test_reach_layout_bottom_side_and_keyboard_buttons() {
+            theme.motionEnabled = false;
+            theme.animationsEnabled = false;
+            root.width = 800;
+            root.height = 1000;
+            state.openPage("controls");
+            surface.sheetOrigin = "status";
+            theme.reachHand = "left";
+            tryVerify(() => surface.reachable && !surface.fromTop && !surface.chipMorph);
+            tryVerify(() => Math.abs(surface.panelBounds.x - surface.inset) < 1);
+            tryVerify(() => Math.abs(surface.panelBounds.y + surface.panelBounds.height + surface.inset - root.height) < 1);
+            const close = findChild(surface, "reachCloseButton");
+            verify(close.visible && close.width >= 48 && close.height >= 48);
+            theme.reachHand = "right";
+            tryVerify(() => Math.abs(surface.panelBounds.x + surface.panelBounds.width + surface.inset - root.width) < 1);
+            theme.touchGesturesEnabled = false;
+            verify(close.visible);
+            close.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            tryCompare(state, "page", "");
+        }
+        function test_reach_mode_cancels_old_grip_and_preserves_full_launcher() {
+            const held = begin(grip(), 0, -110);
+            theme.reachHand = "left";
+            release(held);
+            compare(state.page, "controls");
+            state.openPage("apps");
+            tryVerify(() => surface.full && !surface.reachable);
+            theme.reachHand = "right";
+            verify(!surface.reachable);
+            state.openPage("appearance");
+            tryVerify(() => surface.reachable);
+            const back = findChild(surface, "reachBackButton");
+            verify(back.visible && back.width >= 48 && back.height >= 48);
+            back.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            tryCompare(state, "page", "controls");
+        }
         function test_gpu_trail_policy_stops_decorative_work_without_changing_shadow_padding() {
             const host = createTemporaryObject(shadowFixture, root);
             verify(host !== null);
