@@ -5,3 +5,7 @@
 준비 의도를 임시 객체로 예약하고 관측된 변경 시 monotonic retire. 정리 중에도 예약 유지. 실패는 false 반환 및 민감 텍스트·대상·시간·타이머 제거, 성공은 기존 2초·대상 검증/Wayland unobservable empty clipboard/handoff 정책 유지. helper/키 주입 권한이나 프로토콜 변경 없음.
 
 실제 QML 함수 본문과 기존/신규 JS 테스트를 동일 V8 assertion 대역에서 실행: main 116/220 불일치 → 후보 3 tests 220 assertions 통과. 6 공개 속성×5 관측/재진입 경계, 정상 1회 dispatch 및 이전 handoff 테스트 유지. 실제 Qt fixture 추가, Qt/Wayland/전체 Node suite 미실행. 실기기 latency 수치 주장 없음.
+
+## 취소 경계 추가 검토
+
+일반 cancel()에서도 pending=false가 먼저 노출되면 새 arm()을 수락한 뒤 이전 취소가 새 상태를 덮어쓸 수 있다. 취소 예약을 정리 완료까지 유지하며, 여섯 공개 속성 각각에서 재진입을 거절하고 취소 이후 새 요청은 정상 전송하는 회귀 테스트를 추가했다. 이전 후보에서 신규 테스트 실패(pending: true !== false), 개선 후보에서 실제 함수 본문 V8 대역 4 tests / 280 assertions 통과. Qt 런타임 및 전체 CI 미실행.
