@@ -62,10 +62,11 @@ impl<O: PartialEq> Snapshot<O> {
     }
 }
 
-use crate::state::State;
+use crate::{state::State, wm::geometry::ViewportClip};
 use smithay::{
     desktop::Window,
     output::Output,
+    utils::{Logical, Rectangle},
     reexports::{
         wayland_protocols::xdg::shell::server::xdg_toplevel,
         wayland_protocols_wlr::foreign_toplevel::v1::server::{
@@ -115,11 +116,49 @@ struct WindowSnapshot {
     title: String,
     app_id: String,
     flags: Flags,
-    visible: bool,
+    outputs: Vec<Output>,
+}
+
+// Positive-area overlap in widened coordinates. A shared boundary alone
+// never makes a window visible on the neighbouring output.
+fn overlaps_visible_area(
+    bounds: Rectangle<i32, Logical>,
+    clip: ViewportClip,
+    output: Rectangle<i32, Logical>,
+) -> bool {
+    let axes = |rect: Rectangle<i32, Logical>| {
+        let x = i64::from(rect.loc.x);
+        let y = i64::from(rect.loc.y);
+        (x, y, x + i64::from(rect.size.w), y + i64::from(rect.size.h))
+    };
+    let (mut l, mut t, mut r, mut b) = axes(bounds);
+    let (ol, ot, or, ob) = axes(output);
+    l = l.max(ol); t = t.max(ot); r = r.min(or); b = b.min(ob);
+    match clip {
+        ViewportClip::Hidden => return false,
+        ViewportClip::Unrestricted => {}
+        ViewportClip::Cell(cell) => {
+            let (cl, ct, cr, cb) = axes(cell);
+            l = l.max(cl); t = t.max(ct); r = r.min(cr); b = b.min(cb);
+        }
+    }
+    r > l && b > t
+}
+
+fn window_outputs(state: &State, window: &Window, usable: Rectangle<i32, Logical>) -> Vec<Output> {
+    if !state.stack.is_visible(window) { return Vec::new(); }
+    let Some(bounds) = state.space.element_bbox(window) else { return Vec::new(); };
+    // Advertise committed placement rather than transient Overview thumbnails,
+    // fades or viewport slide offsets. Parked viewport cells are clipped.
+    let clip = crate::shell::viewport_clip(window, usable, 0);
+    if clip == ViewportClip::Hidden { return Vec::new(); }
+    state.outputs().filter(|output| state.space.output_geometry(output)
+        .is_some_and(|geometry| overlaps_visible_area(bounds, clip, geometry)))
+        .cloned().collect()
 }
 
 impl WindowSnapshot {
-    fn for_client(&self, outputs: &[WlOutput], version: u32) -> Snapshot<WlOutput> {
+    fn for_client(&self, client: &Client, version: u32) -> Snapshot<WlOutput> {
         let mut flags = self.flags;
         // Fullscreen was added in version 2, including its state enum entry.
         flags.fullscreen &= version >= 2;
@@ -127,11 +166,9 @@ impl WindowSnapshot {
             title: self.title.clone(),
             app_id: self.app_id.clone(),
             flags,
-            outputs: if self.visible {
-                outputs.to_vec()
-            } else {
-                Vec::new()
-            },
+            // Each subscriber may bind a different subset of output resources.
+            outputs: self.outputs.iter().flat_map(|output| output.client_outputs(client))
+                .filter(Resource::is_alive).collect(),
         }
     }
 }
@@ -172,7 +209,7 @@ fn send_changes(
 }
 
 impl Subscription {
-    fn refresh(&mut self, dh: &DisplayHandle, windows: &[WindowSnapshot], output: &Output) -> bool {
+    fn refresh(&mut self, dh: &DisplayHandle, windows: &[WindowSnapshot]) -> bool {
         if !self.manager.is_alive() {
             return false;
         }
@@ -194,15 +231,11 @@ impl Subscription {
             }
             true
         });
-        let outputs: Vec<_> = output
-            .client_outputs(&client)
-            .filter(Resource::is_alive)
-            .collect();
         for row in windows {
             if self.retired.contains(&row.window) {
                 continue;
             }
-            let next = row.for_client(&outputs, self.manager.version());
+            let next = row.for_client(&client, self.manager.version());
             if let Some(entry) = self
                 .handles
                 .values_mut()
@@ -248,7 +281,9 @@ impl Subscription {
 impl State {
     /// Reconcile after window, focus, lock, workspace, output or committed XDG state changes.
     pub fn refresh_wlr_foreign_toplevels(&mut self) {
+        if self.wlr_foreign_toplevel.subscribers.is_empty() { return; }
         let focused = self.focused_window();
+        let usable = self.usable_area();
         let windows: Vec<_> = self
             .stack
             .all_with_workspace()
@@ -275,13 +310,13 @@ impl State {
                     title,
                     app_id,
                     flags,
-                    visible: self.stack.is_visible(window),
+                    outputs: window_outputs(self, window, usable),
                 }
             })
             .collect();
         self.wlr_foreign_toplevel
             .subscribers
-            .retain_mut(|sub| sub.refresh(&self.display_handle, &windows, &self.output));
+            .retain_mut(|sub| sub.refresh(&self.display_handle, &windows));
     }
 }
 
@@ -394,6 +429,48 @@ impl Dispatch<ZwlrForeignToplevelHandleV1, HandleData> for State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn output_membership_intersects_bounds_clip_and_output() {
+        let rect = |x, y, w, h| Rectangle::new((x,y).into(), (w,h).into());
+        let bounds = rect(750, 10, 100, 80);
+        let primary = rect(0, 0, 800, 600);
+        let secondary = rect(800, 0, 640, 480);
+        assert!(overlaps_visible_area(bounds, ViewportClip::Unrestricted, primary));
+        assert!(overlaps_visible_area(bounds, ViewportClip::Unrestricted, secondary));
+        assert!(!overlaps_visible_area(bounds, ViewportClip::Hidden, primary));
+        let clip = ViewportClip::Cell(rect(0, 0, 800, 600));
+        assert!(overlaps_visible_area(bounds, clip, primary));
+        assert!(!overlaps_visible_area(bounds, clip, secondary));
+        assert!(!overlaps_visible_area(rect(800, 10, 100, 80), ViewportClip::Unrestricted, primary));
+        assert!(!overlaps_visible_area(rect(799, 10, 0, 80), ViewportClip::Unrestricted, primary));
+        assert!(overlaps_visible_area(rect(-100, -20, 120, 40), ViewportClip::Unrestricted, primary));
+        assert!(overlaps_visible_area(rect(i32::MAX - 5, 0, 20, 10), ViewportClip::Unrestricted,
+            rect(i32::MAX - 2, 0, 10, 10)));
+    }
+
+    #[test]
+    fn mapped_window_membership_follows_secondary_and_shared_edge() {
+        use crate::{backend::headless, test_support::TestServer};
+        let mut server = TestServer::new();
+        let extra = headless::virtual_outputs(&server.state.output, &[((640,480),60_000)]).unwrap();
+        server.state.add_extra_outputs(extra);
+        let mut client = server.connect();
+        let window = server.window(&mut client, 100, 80);
+        let primary = server.state.output.clone();
+        let secondary = server.state.extra_outputs[0].output.clone();
+        let right = server.state.space.output_geometry(&secondary).unwrap().loc.x;
+        let outputs = |state: &State| window_outputs(state, &window.window, state.usable_area());
+        for (x, expected) in [(100, vec![primary.clone()]),
+            (right-50, vec![primary.clone(), secondary.clone()]),
+            (right, vec![secondary.clone()]), (right+640, vec![])] {
+            server.state.space.map_element(window.window.clone(), (x,40), false);
+            assert_eq!(outputs(&server.state), expected);
+        }
+        server.state.space.map_element(window.window.clone(), (right,40), false);
+        server.state.minimize(&window.window);
+        assert!(outputs(&server.state).is_empty());
+    }
 
     #[test]
     fn state_array_has_little_endian_protocol_discriminants() {
