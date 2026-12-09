@@ -126,14 +126,24 @@ def stream_png_preview(data, max_edge=MAX_PREVIEW_EDGE, *, sampling='nearest', c
         # Parallel modulo-256 addition without carry between bytes.
         return ((a & low) + (b & low)) ^ ((a ^ b) & high)
 
+    last_sub_raw = last_sub_row = None
+
     def sub_row(raw):
+        # Sub depends only on the residual bytes, not the preceding row.
+        # Retain one decoded scanline for repeated horizontal bands. The
+        # zero-predecessor Paeth shortcut is mathematically the same filter.
+        nonlocal last_sub_raw, last_sub_row
+        if raw == last_sub_raw:
+            return last_sub_row
         # Parallel prefix sums independently in each interleaved channel.
         value = int.from_bytes(raw, 'little')
         shift = bpp * 8
         while shift < row_size * 8:
             value = add_bytes(value, value << shift)
             shift *= 2
-        return value.to_bytes(row_size, 'little')
+        last_sub_raw = raw
+        last_sub_row = value.to_bytes(row_size, 'little')
+        return last_sub_row
 
     previous = bytes(row_size)
     pending = b''
