@@ -48,16 +48,19 @@ Item {
         // Every scrolling ancestor holds still, so an outer sheet cannot take
         // the drag from a control inside a nested list. A returned token may
         // belong to a hold that was retired while acquireScrollLock ran.
-        for (let node = target.parent; node && leaseState.owner === owner; node = node.parent) {
-            if (typeof node.acquireScrollLock !== "function") continue;
+        if (leaseState.owner !== owner || !target) return;
+        for (let node = target.parent; node && leaseState.owner === owner;) {
+            const ancestor = node.parent;
+            if (typeof node.acquireScrollLock !== "function") { node = ancestor; continue; }
             const token = node.acquireScrollLock(!follows);
-            if (!token) continue;
+            if (!token) { node = ancestor; continue; }
             if (leaseState.owner !== owner) {
                 if (node && typeof node.releaseScrollLock === "function") node.releaseScrollLock(token);
                 break;
             }
             leaseState = {owner:owner, views:leaseState.views.concat([{view:node,token:token}])};
             if (leaseState.owner !== owner) break;
+            node = ancestor;
         }
         if (leaseState.owner !== owner || !target || control !== target) return;
         if (typeof target.focusPolicy === "number" && target.focusPolicy !== Qt.NoFocus && !target.activeFocus)
