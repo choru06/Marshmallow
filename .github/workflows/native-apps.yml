@@ -108,6 +108,7 @@ jobs:
           python3 -B -m unittest discover -s apps/native/tests -p test_process_view.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_process_stop.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_process_resources.py -v
+          python3 -B -m unittest discover -s apps/native/tests -p test_process_gpu_inventory_isolation.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_process_io.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_process_io_clock.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_process_tree.py -v
