@@ -191,7 +191,7 @@ Button {
                 x: targetX
                 width: rest.diameter
                 height: rest.diameter
-                onRestChanged: row.settlePaint()
+                onRestChanged: Qt.callLater(row.settlePaint)
 
                 // Use the actual position of the existing spring as the
                 // deformation clock. Reversing a choice reverses the same
