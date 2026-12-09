@@ -927,6 +927,7 @@ impl State {
         // the snapshot. Keep consumed button/touch IDs until their release.
         self.cancel_overview_press();
         self.overview_scroll.reset();
+        self.overview_input_epoch = self.overview_input_epoch.wrapping_add(1);
         if let Some(view) = updated {
             self.overview = Some(view);
             self.needs_redraw = true;
@@ -963,6 +964,7 @@ impl State {
                 }
                 view.start_entry_reveal(self.config.overview_animations, Instant::now());
                 self.overview = Some(view);
+                self.overview_input_epoch = self.overview_input_epoch.wrapping_add(1);
                 self.clear_drag_snap();
                 // Virtual keyboard events can bypass process_input_event;
                 // remove actual client keyboard focus while the modal owns it.
@@ -979,6 +981,7 @@ impl State {
     pub fn close_overview(&mut self) {
         self.cancel_overview_exit();
         if self.overview.take().is_some() {
+            self.overview_input_epoch = self.overview_input_epoch.wrapping_add(1);
             self.overview_scroll.reset();
             // Release the gallery cursor before the next real pointer enter;
             // the newly focused client may then request its own cursor.

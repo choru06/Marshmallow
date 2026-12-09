@@ -23,6 +23,8 @@ usage: marshmallow-compositor [options]
   --native-resume            opt-in VT suspend/resume with fresh KMS buffers
   --input-device PATH        explicit evdev input path for native session (repeatable)
   --input-auto               discover and hotplug inputs on active seat (native only)
+  --controller-device PATH   opt-in gamepad Overview navigation (native only; stable event-joystick symlink)
+  --controller-stick-range MIN:MAX  optional calibrated ABS_X/Y range; default D-pad only
   --headless-gles            render headless scenes with offscreen EGL/GLES
   --vkms-direct              render directly into exported VKMS DMA-BUFs (requires GLES and VKMS)
   --render-node PATH|auto    exact EGL DRM render node (auto is native-only)
@@ -80,6 +82,8 @@ pub struct Options {
     pub native_resume: bool,
     pub input_devices: Vec<PathBuf>,
     pub input_auto: bool,
+    pub controller_device: Option<PathBuf>,
+    pub controller_stick_range: Option<(i32, i32)>,
     pub headless_gles: bool,
     pub vkms_direct: bool,
     pub render_node: Option<PathBuf>,
@@ -112,6 +116,8 @@ impl Default for Options {
             native_resume: false,
             input_devices: Vec::new(),
             input_auto: false,
+            controller_device: None,
+            controller_stick_range: None,
             headless_gles: false,
             vkms_direct: false,
             render_node: None,
@@ -294,6 +300,21 @@ where
             "--native-resume" => options.native_resume = true,
             "--input-device" => options.input_devices.push(PathBuf::from(value(&arg)?)),
             "--input-auto" => options.input_auto = true,
+            "--controller-device" => {
+                if options.controller_device.is_some() { return Err("duplicate controller device".into()); }
+                let path = PathBuf::from(value(&arg)?);
+                if !path.is_absolute() { return Err("--controller-device requires an absolute path".into()); }
+                options.controller_device = Some(path);
+            }
+            "--controller-stick-range" => {
+                if options.controller_stick_range.is_some() { return Err("duplicate controller stick range".into()); }
+                let raw = value(&arg)?;
+                let (min, max) = raw.split_once(':').ok_or("expected MIN:MAX")?;
+                let min = min.parse::<i32>().map_err(|_| "invalid stick minimum")?;
+                let max = max.parse::<i32>().map_err(|_| "invalid stick maximum")?;
+                if i64::from(max) - i64::from(min) < 8 { return Err("stick range must span at least 8 units".into()); }
+                options.controller_stick_range = Some((min, max));
+            }
             "--headless-gles" => options.headless_gles = true,
             "--vkms-direct" => options.vkms_direct = true,
             "--render-node" => options.render_node = Some(PathBuf::from(value(&arg)?)),
@@ -345,8 +366,11 @@ where
         {
             return Err("--native-output requires --backend headless --no-autostart --headless-gles --render-node PATH and an absolute DRM device or auto; cannot combine with VKMS or lease".into());
         }
-    } else if !options.input_devices.is_empty() || options.input_auto {
+    } else if !options.input_devices.is_empty() || options.input_auto || options.controller_device.is_some() {
         return Err("native input options require --native-output".into());
+    }
+    if options.controller_stick_range.is_some() && options.controller_device.is_none() {
+        return Err("--controller-stick-range requires --controller-device".into());
     }
     if options.input_auto && !options.input_devices.is_empty() {
         return Err("--input-auto cannot combine with --input-device".into());
@@ -658,6 +682,27 @@ mod tests {
         assert!(!Options::default().native_resume);
         assert!(run(&["--native-resume"]).is_err());
         assert!(run(&["--backend", "headless", "--no-autostart", "--headless-gles", "--render-node", "auto", "--native-output", "auto", "DP-1", "--native-resume"]).unwrap().native_resume);
+    }
+
+    #[test]
+    fn controller_navigation_is_explicit_native_only_and_calibration_is_validated() {
+        assert!(Options::default().controller_device.is_none());
+        assert!(run(&["--controller-device", "/dev/input/event1"]).is_err());
+        let base = ["--backend", "headless", "--no-autostart", "--headless-gles", "--render-node", "auto", "--native-output", "auto", "DP-1"];
+        let mut args = base.to_vec();
+        args.extend(["--controller-stick-range", "-32768:32767"]);
+        assert!(run(&args).is_err());
+        args.extend(["--controller-device", "/dev/input/by-id/usb-pad-event-joystick"]);
+        let parsed = run(&args).unwrap();
+        assert_eq!(parsed.controller_stick_range, Some((-32768, 32767)));
+        for invalid in ["2:1", "0:7", "x:10", "1:2:3"] {
+            let mut args = base.to_vec();
+            args.extend(["--controller-device", "/dev/input/by-id/usb-pad-event-joystick", "--controller-stick-range", invalid]);
+            assert!(run(&args).is_err());
+        }
+        let mut args = base.to_vec();
+        args.extend(["--controller-device", "event1"]);
+        assert!(run(&args).is_err());
     }
 
     #[test]

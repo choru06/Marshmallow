@@ -6,6 +6,10 @@ mod activation;
 mod backend;
 mod cli;
 mod config;
+#[cfg(any(feature = "native-session", test))]
+mod controller;
+#[cfg(feature = "native-session")]
+mod controller_device;
 mod drm_lease;
 mod drm_probe;
 #[cfg(feature = "native-session")]
@@ -271,7 +275,10 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
 
     #[cfg(feature = "native-session")]
     if let Some((session, notifier, input, monitor, device_id, resume)) = native_events {
-        native_session::register(&handle, session, notifier, input, monitor, device_id, resume)?;
+        native_session::register(&handle, session, notifier, input, monitor, device_id, resume,
+            options.controller_device.clone().map(|path| crate::controller_device::Config {
+                path, stick_range: options.controller_stick_range,
+            }))?;
     }
 
     if let Some(after) = options.exit_after {

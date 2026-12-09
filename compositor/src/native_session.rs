@@ -155,9 +155,11 @@ pub fn register(
     monitor: UdevBackend,
     device_id: u64,
     resume: Option<ResumeConfig>,
+    controller: Option<crate::controller_device::Config>,
 ) -> Result<(), String> {
     let tracker = Rc::new(RefCell::new(InputTracker::default()));
     let mut input_token = install_input(handle, session.clone(), input, tracker.clone())?;
+    let mut controller_token = crate::controller_device::install(handle, session.clone(), controller.as_ref());
     // Smithay acknowledges PauseSession before notifying us. Never issue KMS
     // ioctls after pause. Resume is explicitly opt-in while device support
     // is being validated; do not retain an old scanout fd across the boundary.
@@ -167,6 +169,7 @@ pub fn register(
         match event {
             Event::PauseSession => {
                 if let Some(token) = input_token.take() { handle.remove(token); }
+                if let Some(token) = controller_token.take() { handle.remove(token); }
                 tracker.borrow_mut().reset(state);
                 if resume.is_none() {
                     if let Backend::Headless(backend) = &mut state.backend { backend.pause_native(); }
@@ -197,6 +200,7 @@ pub fn register(
                     let Backend::Headless(backend) = &mut state.backend else { return Err("missing native backend".into()); };
                     backend.resume_native(&session, &primary, &config.connector, config.gbm, &state.output, &handle)?;
                     input_token = install_input(&handle, session.clone(), source, tracker.clone())?;
+                    controller_token = crate::controller_device::install(&handle, session.clone(), controller.as_ref());
                     // Force a new keyboard focus calculation after clearing grabs.
                     state.focus = None;
                     state.update_focus();

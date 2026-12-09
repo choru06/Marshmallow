@@ -191,6 +191,8 @@ pub struct State {
     pub drag_snap: Option<crate::grabs::DragSnap>,
     pub snap_preview_paint: crate::render::PreviewPaint,
     pub overview: Option<crate::overview::Overview<Window>>,
+    /// Invalidates physical navigation ownership on another input or modal lifecycle.
+    pub(crate) overview_input_epoch: u64,
     pub overview_exit: Option<crate::render::OverviewExit>,
     /// True only during a synchronous Overview stack edit or activation.
     pub overview_editing: bool,
@@ -446,6 +448,7 @@ impl State {
             drag_snap: None,
             snap_preview_paint: crate::render::PreviewPaint::default(),
             overview: None,
+            overview_input_epoch: 0,
             overview_exit: None,
             overview_editing: false,
             overview_paint: crate::render::OverviewPaint::default(),
