@@ -842,6 +842,40 @@ Item {
             compare(scene.launches, 1, "a middle click starts a new window");
             compare(part("dock").bubbleMenu, false);
         }
+        function test_window_bead_split_is_centered_and_can_reverse() {
+            testTheme.durationLimit = 700;
+            testTheme.dockAutoHide = false;
+            scene.taskMonitor = tasks;
+            tasks.appCounts = {"test.app1": 1};
+            const entries = scene.pinnedEntries.map(row => Object.assign({}, row));
+            entries[1].running = "test.app1";
+            scene.pinnedEntries = entries;
+            const marker = part("runningIndicator-test.app1");
+            const bead = part("secondWindowDot-test.app1");
+            const button = part("pinned-test.app1");
+            const hitWidth = button.width;
+            tryCompare(marker, "width", 14, 2000);
+            compare(marker.splitProgress, 0);
+            compare(bead.opacity, 0);
+            tasks.appCounts = {"test.app1": 2};
+            tryVerify(() => marker.splitProgress > 0 && marker.splitProgress < 1, 2000);
+            const p = marker.splitPose.progress;
+            fuzzyCompare(bead.x - (marker.x + marker.width), 4 * p, 0.01);
+            fuzzyCompare(marker.x + bead.x + bead.width, marker.parent.width, 0.01);
+            compare(button.width, hitWidth);
+            tasks.appCounts = {"test.app1": 1};
+            fuzzyCompare(marker.splitProgress, p, 0.02);
+            tryCompare(marker, "splitProgress", 0, 2000);
+            compare(bead.opacity, 0);
+            tasks.appCounts = {"test.app1": 2};
+            tryVerify(() => marker.splitProgress > 0 && marker.splitProgress < 1, 2000);
+            testTheme.reducedMotion = true;
+            compare(marker.splitProgress, 1);
+            compare(marker.width, 6);
+            compare(bead.width, 6);
+            fuzzyCompare(bead.x - (marker.x + marker.width), 4, 0.01);
+            compare(scene.launches, 0);
+        }
         function test_several_windows_show_two_dots_and_can_be_closed() {
             scene.taskMonitor = tasks;
             tasks.appCounts = {"test.app1": 3, "test.app2": 1};

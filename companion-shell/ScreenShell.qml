@@ -3371,7 +3371,18 @@ Scope {
                                         property bool snappingMotion: false
                                         objectName: "runningIndicator-" + pinned.row.entry.id
                                         anchors.horizontalCenter: parent.horizontalCenter
-                                        anchors.horizontalCenterOffset: DockCandy.primaryOffset(pinned.markerPose.multi)
+                                        anchors.horizontalCenterOffset: splitPose.primary
+                                        anchors.alignWhenCentered: false
+                                        // Separate the bead spatially; paint geometry never changes the hit target.
+                                        property real splitProgress: pinned.markerPose.multi ? 1 : 0
+                                        readonly property var splitPose: DockCandy.splitPose(width, splitProgress)
+                                        Behavior on splitProgress {
+                                            enabled: dockMotion.spatial && scene.dockShown && !runningIndicator.snappingMotion
+                                            NumberAnimation {
+                                                duration: dockMotion.duration("settle")
+                                                easing.type: Easing.OutCubic
+                                            }
+                                        }
                                         anchors.bottom: parent.bottom
                                         anchors.bottomMargin: 1
                                         opacity: pinned.markerPose.opacity
@@ -3395,8 +3406,19 @@ Scope {
                                             function onSignatureChanged() {
                                                 runningIndicator.snappingMotion = true;
                                                 runningIndicator.width = Qt.binding(() => pinned.indicatorWidth);
+                                                runningIndicator.splitProgress = Qt.binding(() => pinned.markerPose.multi ? 1 : 0);
                                                 runningIndicator.opacity = Qt.binding(() => pinned.markerPose.opacity);
                                                 runningIndicator.snappingMotion = false;
+                                            }
+                                        }
+                                        Connections {
+                                            target: scene
+                                            function onDockShownChanged() {
+                                                if (!scene.dockShown) {
+                                                    runningIndicator.snappingMotion = true;
+                                                    runningIndicator.splitProgress = Qt.binding(() => pinned.markerPose.multi ? 1 : 0);
+                                                    runningIndicator.snappingMotion = false;
+                                                }
                                             }
                                         }
                                     }
@@ -3418,24 +3440,31 @@ Scope {
                                         objectName: "secondWindowDot-" + pinned.row.entry.id
                                         property bool snappingMotion: false
                                         anchors.horizontalCenter: parent.horizontalCenter
-                                        anchors.horizontalCenterOffset: DockCandy.secondaryOffset(runningIndicator.width)
+                                        anchors.horizontalCenterOffset: dockMotion.spatial
+                                            ? runningIndicator.splitPose.secondary : DockCandy.secondaryOffset(runningIndicator.width)
+                                        anchors.alignWhenCentered: false
                                         anchors.bottom: parent.bottom
                                         anchors.bottomMargin: 1
-                                        width: 6
+                                        width: dockMotion.spatial ? runningIndicator.splitPose.dotWidth : 6
                                         height: 4
-                                        radius: 2
+                                        radius: Math.min(width, height) / 2
                                         color: scene.theme.berry
-                                        visible: opacity > 0
-                                        opacity: pinned.markerPose.multi ? 1 : 0
+                                        visible: opacity > 0 && width > 0
+                                        function targetOpacity() {
+                                            if (!dockMotion.spatial) return pinned.markerPose.multi ? 1 : 0;
+                                            const p = runningIndicator.splitPose.progress;
+                                            return p > 0 ? runningIndicator.opacity * (dockMotion.fade ? p : 1) : 0;
+                                        }
+                                        opacity: targetOpacity()
                                         Behavior on opacity {
-                                            enabled: dockMotion.fade && !secondWindowDot.snappingMotion
+                                            enabled: !dockMotion.spatial && dockMotion.fade && !secondWindowDot.snappingMotion
                                             NumberAnimation { duration: dockMotion.duration("fade") }
                                         }
                                         Connections {
                                             target: dockMotion
                                             function onSignatureChanged() {
                                                 secondWindowDot.snappingMotion = true;
-                                                secondWindowDot.opacity = Qt.binding(() => pinned.markerPose.multi ? 1 : 0);
+                                                secondWindowDot.opacity = Qt.binding(() => secondWindowDot.targetOpacity());
                                                 secondWindowDot.snappingMotion = false;
                                             }
                                         }

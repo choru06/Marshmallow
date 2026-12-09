@@ -19,6 +19,23 @@ test("dock markers distinguish launch, foreground and multiple windows without c
     }
 });
 
+test("sugar bead separation stays centered at every interrupted split pose", () => {
+    for (const width of [4, 6, 8, 14, 16, 22, 27.5]) {
+        for (let i = -20; i <= 120; i++) {
+            const p = candy.splitPose(width, i / 100);
+            const progress = Math.max(0, Math.min(1, i / 100));
+            assert.equal(p.progress, progress);
+            assert.ok(Math.abs((p.secondary - p.dotWidth / 2) - (p.primary + width / 2) - 4 * progress) < 1e-9);
+            assert.ok(Math.abs(p.primary - width / 2 + p.secondary + p.dotWidth / 2) < 1e-9);
+            assert.ok(p.dotWidth >= 0 && p.dotWidth <= 6);
+        }
+        assert.equal(candy.splitPose(width, 1).primary, candy.primaryOffset(true));
+        assert.equal(candy.splitPose(width, 1).secondary, candy.secondaryOffset(width));
+        assert.equal(candy.splitPose(width, 0).primary, candy.primaryOffset(false));
+    }
+    assert.deepEqual(plain(candy.splitPose(NaN, Infinity)), {progress:0, primary:0, secondary:0, dotWidth:0});
+});
+
 test("hover rise and scale stay inside compact and wide resting icon slots", () => {
     for (const size of [44, 46, 48, 56, 64, 80]) {
         for (const presence of [0, 0.1, 0.5, 1, 1.5, -1]) {
