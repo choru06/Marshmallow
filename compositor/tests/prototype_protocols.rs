@@ -988,10 +988,11 @@ fn ipc_msg_queries_live_state_and_runs_actions() {
     surface.commit();
     queue.roundtrip(&mut state).unwrap();
 
+    let socket_name = comp.socket.file_name().expect("socket filename");
     let run_msg = |args: &[&str]| -> String {
         let out = Command::new(env!("CARGO_BIN_EXE_marshmallow-compositor"))
             .env("XDG_RUNTIME_DIR", &comp.runtime_dir)
-            .env("WAYLAND_DISPLAY", &comp.socket)
+            .env("WAYLAND_DISPLAY", socket_name)
             .arg("msg")
             .args(args)
             .output()
