@@ -1,5 +1,9 @@
 # 서체와 이미지 출처 · Credits and licenses
 
+## Gregorian 날짜 변환 · Howard Hinnant/date
+
+`companion-shell/CivilDate.js`의 `dayNumber`와 `fromDayNumber`는 [date v3.0.3의 고정 헤더](https://github.com/HowardHinnant/date/blob/5bdb7e6f31fac909c090a46dbd9fea27b6e609a4/include/date/date.h)의 MIT Gregorian 알고리즘을 JavaScript로 옮겼습니다. Copyright (c) 2015–2017 Howard Hinnant 및 해당 헤더의 모든 공동 저자 고지와 MIT 전문은 CivilDate.js에 포함합니다. 2026-12-09 변경: Math.floor, 공개 범위 검증 및 기존 반환 계약 보존. [연구 및 검증](docs/research/MIT-CIVIL-CONVERSION.ko.md).
+
 ## 개발 에이전트 스킬 · Development agent skills
 
 `.agents/skills/`에는 Qt 공식 `TheQtCompanyRnD/agent-skills`의 QML 작성·테스트·UI 설계·프로파일링 스킬 4개(BSD-3-Clause, Copyright 2026 The Qt Company Ltd.), `obra/superpowers`의 디버깅·TDD·완료 검증 스킬 3개(MIT, Copyright 2025 Jesse Vincent), `apollographql/skills`의 Rust 지침 1개(MIT, Copyright 2024 Apollo Graph, Inc.)를 포함합니다. 각 스킬에 원본 라이선스 고지를 동봉했습니다. 프로젝트 경로·도구 호환성을 위한 변경, 고정 커밋, 스킬별 변경일과 원본·설치본 SHA-256은 [스킬 안내](.agents/README.ko.md)와 [잠금 파일](.agents/skills.lock.json)에 기록합니다. `.claude/skills/`와 `.agent/skills/`의 링크는 이 파일들을 공유합니다. [Qt 원본](https://github.com/TheQtCompanyRnD/agent-skills) · [Superpowers 원본](https://github.com/obra/superpowers) · [Apollo 원본](https://github.com/apollographql/skills)
