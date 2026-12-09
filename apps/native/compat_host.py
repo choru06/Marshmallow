@@ -26,6 +26,7 @@ from .compat_discovery import discover, register_discovered
 from .compat_wine import discover_wine, register_wine
 from .compat_launcher import catalog_launcher
 from .host import AppHost
+from .future_delivery import FutureDelivery
 
 
 class CompatHost(AppHost):
@@ -64,9 +65,7 @@ class CompatHost(AppHost):
         self._closed = False
         self._process = None
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="mallow-compat")
-        self._timer = QTimer(self)
-        self._timer.setInterval(30)
-        self._timer.timeout.connect(self._finish)
+        self._completion = FutureDelivery(self, self._finish)
         self._process_timer = QTimer(self)
         self._process_timer.setInterval(250)
         self._process_timer.timeout.connect(self._finish_process)
@@ -552,8 +551,8 @@ class CompatHost(AppHost):
         self._status = ""
         self._action = action
         self._future = self._pool.submit(func, *args)
-        self._timer.start()
         self.changed.emit()
+        self._completion.watch(self._future)
         return True
 
     @Property("QVariantMap", notify=changed)
@@ -708,7 +707,6 @@ class CompatHost(AppHost):
         if self._future is None or not self._future.done():
             return
         future, self._future = self._future, None
-        self._timer.stop()
         if self._closed:
             return
         try:
@@ -911,7 +909,7 @@ class CompatHost(AppHost):
         self._scoped_discovery = {}
         self._waydroid_wanted = False
         self._waydroid_readiness = {}
-        self._timer.stop()
+        self._completion.close()
         self._process_timer.stop()
         self._plan = None
         self._vm_plan = None

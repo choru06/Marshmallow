@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! A monotonic, output-rate-aware demand frame clock. Used by headless
-//! output now; the native backend can use the same interval calculation
-//! for no-damage timer fallback, rather than hard-coding 60 Hz.
+//! A monotonic, output-rate-aware demand frame clock shared by headless and
+//! nested output. A future native backend can reuse its interval calculation
+//! for the no-damage timer fallback.
 
 use std::time::{Duration, Instant};
 
@@ -31,6 +31,37 @@ impl FrameClock {
     pub(super) fn started_at(&mut self, now: Instant) {
         // Pace from actual frame start, never attempt a catch-up burst.
         self.last_start = Some(now);
+    }
+}
+
+/// One requested frame, from timer arming until the host delivers its redraw.
+/// The pending bit covers both stages so event-loop maintenance cannot queue
+/// another timer while waiting for the host to become drawable.
+pub(super) struct FrameScheduler {
+    clock: FrameClock,
+    pending: bool,
+}
+
+impl FrameScheduler {
+    pub(super) fn new(refresh_millihertz: i32) -> Option<Self> {
+        Some(Self { clock: FrameClock::new(refresh_millihertz)?, pending: false })
+    }
+
+    pub(super) fn request_at(&mut self, now: Instant) -> Option<Duration> {
+        if self.pending {
+            return None;
+        }
+        self.pending = true;
+        Some(self.clock.delay_at(now))
+    }
+
+    pub(super) fn started_at(&mut self, now: Instant) {
+        self.pending = false;
+        self.clock.started_at(now);
+    }
+
+    pub(super) fn cancel(&mut self) {
+        self.pending = false;
     }
 }
 
@@ -76,5 +107,35 @@ mod tests {
         assert_eq!(clock.delay_at(after_idle), Duration::ZERO);
         clock.started_at(after_idle);
         assert_eq!(clock.delay_at(after_idle), Duration::from_millis(10));
+    }
+
+    #[test]
+    fn nested_requests_coalesce_until_the_host_actually_starts_a_frame() {
+        let mut scheduler = FrameScheduler::new(100_000).unwrap();
+        let t = Instant::now();
+        assert_eq!(scheduler.request_at(t), Some(Duration::ZERO));
+        for millis in [0, 3, 10, 500] {
+            assert_eq!(scheduler.request_at(t + Duration::from_millis(millis)), None);
+        }
+        // A delayed host starts the next interval at actual presentation work,
+        // not at the stale timer deadline. No catch-up burst follows it.
+        scheduler.started_at(t + Duration::from_millis(500));
+        assert_eq!(scheduler.request_at(t + Duration::from_millis(503)), Some(Duration::from_millis(7)));
+        assert_eq!(scheduler.request_at(t + Duration::from_millis(510)), None);
+    }
+
+    #[test]
+    fn suspended_or_failed_requests_can_retry_without_bypassing_pacing() {
+        let mut scheduler = FrameScheduler::new(100_000).unwrap();
+        let t = Instant::now();
+        scheduler.started_at(t);
+        assert_eq!(scheduler.request_at(t + Duration::from_millis(3)), Some(Duration::from_millis(7)));
+        scheduler.cancel();
+        assert_eq!(scheduler.request_at(t + Duration::from_millis(4)), Some(Duration::from_millis(6)));
+        scheduler.cancel();
+        assert_eq!(scheduler.request_at(t + Duration::from_secs(1)), Some(Duration::ZERO));
+        // Even a render that failed consumed its scheduled attempt.
+        scheduler.started_at(t + Duration::from_secs(1));
+        assert_eq!(scheduler.request_at(t + Duration::from_secs(1)), Some(Duration::from_millis(10)));
     }
 }

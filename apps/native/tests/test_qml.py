@@ -147,6 +147,44 @@ class QmlTests(unittest.TestCase):
         self.assertFalse(self.warnings, self.warnings)
 
 
+    def test_fonts_empty_filter_recovery_and_unchanged_favorites(self):
+        from PySide6.QtTest import QSignalSpy
+
+        storage = tempfile.TemporaryDirectory()
+        self.addCleanup(storage.cleanup)
+        self.load("fonts", fonts_path=Path(storage.name) / "private/favorites.sqlite3")
+        self.window.resize(1320, 820)
+        QTest.qWait(70)
+        search = self.item("fontSearch")
+        script = self.item("fontScript")
+        original_family = self.window.property("familyA")
+        original_sample = self.window.property("sample")
+        spy = QSignalSpy(self.host.favoritesChanged)
+        self.host.refreshFontFavorites()
+        self.assertEqual(spy.count(), 0)
+        self.assertTrue(self.host.setFontFavorite(original_family, True))
+        self.assertEqual(spy.count(), 1)
+        self.host.refreshFontFavorites()
+        self.assertEqual(spy.count(), 1)
+        self.click("fontFavoritesFilter")
+        script.forceActiveFocus()
+        QTest.keyClick(self.window, Qt.Key.Key_Down)
+        self.assertNotEqual(self.window.property("script"), "all")
+        search.setProperty("text", "no-such-font-9ac781")
+        QTest.qWait(200)
+        self.assertEqual(self.item("fontFamilyList").property("count"), 0)
+        self.assertTrue(self.item("fontClearFilters").isVisible())
+        self.click("fontClearFilters")
+        self.assertEqual(search.property("text"), "")
+        self.assertTrue(search.hasActiveFocus())
+        self.assertFalse(self.window.property("onlyFavorites"))
+        self.assertEqual(self.window.property("script"), "all")
+        self.assertEqual(script.property("currentIndex"), 0)
+        self.assertEqual(self.item("fontFamilyList").property("count"), len(self.host.fontFamilies))
+        self.assertEqual(self.window.property("familyA"), original_family)
+        self.assertEqual(self.window.property("sample"), original_sample)
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_fonts_presets_script_filter_and_style_refresh(self):
         storage = tempfile.TemporaryDirectory()
         self.addCleanup(storage.cleanup)
@@ -296,6 +334,68 @@ class QmlTests(unittest.TestCase):
         self.assertEqual(self.window.property("selectedId"), "")
         self.assertEqual(self.item("clipImagePreview").property("source").toString(), "")
         self.assertFalse(self.item("clipImagePreview").property("imageReady"))
+        self.assertFalse(self.warnings, self.warnings)
+
+    def test_clipboard_expiry_and_clear_during_capture_or_transform(self):
+        import hashlib
+        from unittest.mock import patch
+        from PySide6.QtCore import QMimeData
+        from apps.native.clipboard_history import transform_text
+
+        class FixtureClipboard:
+            def __init__(self):
+                self.mime = QMimeData()
+                self.mime.setText("private")
+                self.before_read = lambda: None
+                self.written = None
+
+            def mimeData(self):
+                self.before_read()
+                return self.mime
+
+            def setText(self, text):
+                self.written = text
+
+        clipboard = FixtureClipboard()
+        now = [0]
+        self.load("clipboard", clipboard=clipboard, clipboard_clock=lambda: now[0])
+        clears = []
+        self.host.historyCleared.connect(lambda: clears.append(True))
+        first = self.host.captureClipboard()
+        self.assertTrue(first)
+        self.assertTrue(self.host.pinClipboard(first, True))
+
+        now[0] = 899
+        original = hashlib.sha256
+        def expired(data):
+            now[0] = 900
+            return original(data)
+        with patch("apps.native.clipboard_history.hashlib.sha256", side_effect=expired):
+            self.assertEqual(self.host.captureClipboard(), "")
+        self.assertEqual(self.host.clipboardRows("", "all", False, False), [])
+        self.assertEqual(self.host.clipboardDetail(first), {})
+        self.assertEqual(len(clears), 1)
+
+        # An explicit new capture starts a fresh session. A reentrant clear
+        # while reading the platform clipboard invalidates that acquisition.
+        self.assertTrue(self.host.captureClipboard())
+        clipboard.before_read = self.host.clearClipboardHistory
+        self.assertEqual(self.host.captureClipboard(), "")
+        self.assertEqual(self.host.clipboardRows("", "all", False, False), [])
+        self.assertEqual(len(clears), 2)
+        clipboard.before_read = lambda: None
+
+        current = self.host.captureClipboard()
+        self.assertTrue(current)
+        now[0] = 1799
+        def transform(data, mode):
+            now[0] = 1800
+            return transform_text(data, mode)
+        with patch("apps.native.clipboard_host.transform_text", side_effect=transform):
+            self.assertFalse(self.host.copyClipboardTransform(current, "upper"))
+        self.assertIsNone(clipboard.written)
+        self.assertEqual(self.host.clipboardDetail(current), {})
+        self.assertEqual(len(clears), 3)
         self.assertFalse(self.warnings, self.warnings)
 
     def test_clipboard_removed_selection_and_transform_are_revoked(self):
@@ -467,6 +567,39 @@ class QmlTests(unittest.TestCase):
             self.assertEqual(self.item("diskRows").property("count"), 1)
             self.assertFalse(self.warnings, self.warnings)
 
+    def test_disk_search_is_scoped_to_successful_folder_navigation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            sub = path / "subfolder"
+            sub.mkdir()
+            (sub / "content.txt").write_text("data")
+            (path / "other.txt").write_text("other")
+            self.load("disk")
+            self.window.resize(980, 720)
+            self.assertTrue(self.host.scanDisk(QUrl.fromLocalFile(str(path))))
+            self.wait_for_disk()
+            field = self.item("diskFilter")
+            field.forceActiveFocus()
+            for key in (Qt.Key.Key_S, Qt.Key.Key_U, Qt.Key.Key_B):
+                QTest.keyClick(self.window, key)
+            self.assertEqual(self.window.property("filterText").lower(), "sub")
+            self.assertEqual(self.item("diskRows").property("count"), 1)
+            self.click("diskCancel")  # Same-folder refresh retains search.
+            self.wait_for_disk()
+            self.assertEqual(self.window.property("filterText").lower(), "sub")
+            self.assertEqual(self.item("diskRows").property("count"), 1)
+            self.click("diskRow0")
+            self.wait_for_disk()
+            self.assertEqual(self.host.diskResult["path"], str(sub))
+            self.assertEqual(self.window.property("filterText"), "")
+            self.assertEqual(field.property("text"), "")
+            self.assertEqual(self.item("diskRows").property("count"), 1)
+            self.click("diskBack")
+            self.wait_for_disk()
+            self.assertEqual(self.host.diskResult["path"], str(path))
+            self.assertEqual(self.item("diskRows").property("count"), 2)
+            self.assertFalse(self.warnings, self.warnings)
+
     def test_disk_observation_and_replaced_root_keep_previous_result(self):
         from unittest.mock import patch
         from apps.native.disk_scan import scan
@@ -588,6 +721,39 @@ class QmlTests(unittest.TestCase):
             self.assertEqual(self.item("readerRows").property("count"), 1)
             self.assertFalse(self.warnings, self.warnings)
 
+    def test_reader_focus_entry_and_subscription_removal_recover_list(self):
+        from apps.native.reader_core import ReaderStore
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "private/feeds.sqlite3"
+            store = ReaderStore(path)
+            try:
+                store.merge("https://example.org/one", "One", [
+                    dict(key="a", title="First", link="", body="Body", published="")])
+                store.merge("https://example.org/two", "Two", [
+                    dict(key="b", title="Second", link="", body="Body", published="")])
+            finally:
+                store.close()
+            self.load("reader", reader_path=path)
+            self.window.resize(1060, 760)
+            QTest.qWait(100)
+            self.assertEqual(self.window.property("selectedId"), "")
+            self.click("readerFocusReading")
+            self.assertTrue(self.window.property("focusReading"))
+            self.assertTrue(self.window.property("selectedId"))
+            self.click("readerFocusReading")
+            self.window.setProperty("feed", self.host.readerFeeds[0]["id"])
+            self.window.refresh()
+            QTest.qWait(50)
+            self.click("readerFocusReading")
+            self.click("readerRemoveFeed")
+            self.click("confirmButton")
+            self.assertEqual(self.window.property("feed"), "")
+            self.assertEqual(self.window.property("selectedId"), "")
+            self.assertFalse(self.window.property("focusReading"))
+            self.assertEqual(self.window.property("pageOffset"), 0)
+            self.assertEqual(self.item("readerRows").property("count"), 1)
+            self.assertFalse(self.warnings, self.warnings)
+
     def test_reader_page_navigation_and_cross_page_reading(self):
         from apps.native.reader_core import ReaderStore
         with tempfile.TemporaryDirectory() as tmp:
@@ -692,6 +858,33 @@ class QmlTests(unittest.TestCase):
             self.assertEqual(self.window.property("pageOffset"), 100)
             self.click("readerPreviousPage")
             self.assertEqual(self.item("readerRows").property("count"), 100)
+            self.assertFalse(self.warnings, self.warnings)
+
+    def test_reader_metadata_updates_preserve_scroll_until_article_changes(self):
+        from apps.native.reader_core import ReaderStore
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "private/feeds.sqlite3"
+            store = ReaderStore(path)
+            try:
+                store.merge("https://example.org/feed", "Feed", [
+                    dict(key=str(i), title=f"Article {i}", link="",
+                         body="Long article paragraph. " * 400, published="")
+                    for i in range(2)])
+            finally:
+                store.close()
+            self.load("reader", reader_path=path)
+            self.window.resize(1060, 760)
+            QTest.qWait(100)
+            self.click("readerRow0")
+            flick = self.item("readerArticleScroll").property("contentItem")
+            self.assertGreater(flick.property("contentHeight"), flick.height() + 100)
+            flick.setProperty("contentY", 100)
+            self.click("readerStar")
+            self.assertAlmostEqual(flick.property("contentY"), 100, delta=1)
+            self.click("readerMarkRead")
+            self.assertAlmostEqual(flick.property("contentY"), 100, delta=1)
+            self.click("readerNextArticle")
+            self.assertAlmostEqual(flick.property("contentY"), 0, delta=1)
             self.assertFalse(self.warnings, self.warnings)
 
     def test_reader_current_page_batch_clamps_unread_page(self):
@@ -806,6 +999,31 @@ class QmlTests(unittest.TestCase):
             self.click("archiveExtract")
             self.assertTrue(self.host.chooseArchiveSource(QUrl.fromLocalFile(str(archive))))
             settle()
+            self.assertEqual(self.item("archiveRows").property("count"), 1)
+            from PySide6.QtTest import QSignalSpy
+            catalog_spy = QSignalSpy(self.host.archiveCatalogChanged)
+            state_spy = QSignalSpy(self.host.archiveChanged)
+            search = self.item("archiveSearch")
+            search.forceActiveFocus()
+            QTest.keyClick(self.window, Qt.Key.Key_Z)
+            QTest.qWait(50)
+            self.assertEqual(self.item("archiveRows").property("count"), 0)
+            self.click("archiveClearFilters")
+            self.assertEqual(search.property("text"), "")
+            self.assertTrue(search.hasActiveFocus())
+            self.assertEqual(self.item("archiveRows").property("count"), 1)
+            self.click("archiveFilesOnly")
+            self.click("archiveVerify")
+            settle()
+            self.assertTrue(self.host.archiveVerified)
+            self.assertGreater(state_spy.count(), 0)
+            self.assertEqual(catalog_spy.count(), 0)
+            self.assertTrue(self.window.property("filesOnly"))
+            # A different catalog invalidates the previous view filters.
+            self.assertTrue(self.host.chooseArchiveSource(QUrl.fromLocalFile(str(archive))))
+            settle()
+            self.assertEqual(catalog_spy.count(), 2)
+            self.assertFalse(self.window.property("filesOnly"))
             self.assertEqual(self.item("archiveRows").property("count"), 1)
             self.click("archiveVerify")
             settle()
@@ -1280,7 +1498,10 @@ class QmlTests(unittest.TestCase):
                 self.assertEqual(host.thumbnailSource(paths[0]), source)
                 self.assertEqual(submit.call_count, 2)
 
+                retained_cancel = submit.call_args.kwargs['cancelled']
+                self.assertFalse(retained_cancel())
                 host.pauseThumbnailRequests()
+                self.assertFalse(retained_cancel())
                 worker.submit(futures[1].set_result, {'source': source}).result(timeout=5)
                 self.assertEqual(host.thumbnailSource(paths[1]), '')
                 deliver()
@@ -1289,7 +1510,10 @@ class QmlTests(unittest.TestCase):
 
                 host.setThumbnailRange(0, 3, True)
                 self.assertEqual(submit.call_count, 3)
+                retired_cancel = submit.call_args.kwargs['cancelled']
+                self.assertFalse(retired_cancel())
                 host.setThumbnailRange(3, 4, True)
+                self.assertTrue(retired_cancel())
                 self.assertEqual(submit.call_count, 3)
                 worker.submit(futures[2].set_result, {'source': source}).result(timeout=5)
                 deliver()
@@ -1298,8 +1522,11 @@ class QmlTests(unittest.TestCase):
                 self.assertEqual(host.thumbnailSource(paths[3]), '')
 
                 # A completed but still queued result cannot publish on close.
+                closing_cancel = submit.call_args.kwargs['cancelled']
+                self.assertFalse(closing_cancel())
                 worker.submit(futures[3].set_result, {'source': source}).result(timeout=5)
                 host.closeBrowser()
+                self.assertTrue(closing_cancel())
                 epoch = host.thumbnailEpoch
                 deliver()
                 self.assertEqual(host.thumbnailEpoch, epoch)
@@ -1978,7 +2205,8 @@ class QmlTests(unittest.TestCase):
         from apps.compat.catalog import Catalog
         from apps.compat.core import make_plan
         from apps.compat.tests.test_binary_details import pe
-        with tempfile.TemporaryDirectory() as tmp:
+        # Probe only fixture tools, not the machine's installed runtimes or slow WSL PATH mounts.
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"PATH": tmp}):
             root = Path(tmp)
             engine = root / "engine"
             engine.write_bytes(b"fixture")
@@ -2478,11 +2706,12 @@ class QmlTests(unittest.TestCase):
             QTest.keyClick(self.window, Qt.Key.Key_T,
                            Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier)
             self.files_until(lambda: not self.host.busy and self.host.currentPath == str(right))
-            self.assertEqual(self.host.searchQuery, "")
-            self.assertEqual(self.host.filterCategory, "all")
-            self.assertFalse(self.host.showHidden)
-            self.assertFalse(self.host.canBack)
-            self.assertIn("fresh.txt", [row["name"] for row in self.host.rows])
+            self.assertEqual(self.host.searchQuery, "match")
+            self.assertEqual(self.host.filterCategory, "document")
+            self.assertTrue(self.host.showHidden)
+            self.assertTrue(self.host.canBack)
+            # Search state is preserved; check the fresh scan before filtering.
+            self.assertIn("fresh.txt", [row["name"] for row in self.host._tab.snapshot["rows"]])
             self.assertEqual(search.property("text"), "match")
             self.window.resize(600, 760)
             self.files_until(lambda: not search.isVisible())
@@ -3412,7 +3641,8 @@ class QmlTests(unittest.TestCase):
 
     def test_files_compat_dialog_is_explicit_and_read_only(self):
         from unittest.mock import patch
-        with tempfile.TemporaryDirectory() as tmp:
+        # Keep real discovery deterministic and independent of host/WSL PATH mounts.
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"PATH": tmp}):
             path = Path(tmp)
             exe = path / "app.exe"
             exe.write_bytes(b"MZ")
@@ -3459,7 +3689,8 @@ class QmlTests(unittest.TestCase):
     def test_files_apk_readiness_is_separate_from_install_approval(self):
         import zipfile
         from unittest.mock import patch
-        with tempfile.TemporaryDirectory() as tmp:
+        # Keep real discovery deterministic and independent of host/WSL PATH mounts.
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"PATH": tmp}):
             path = Path(tmp)
             apk = path / "app.apk"
             with zipfile.ZipFile(apk, "w") as archive:
@@ -3496,7 +3727,8 @@ class QmlTests(unittest.TestCase):
     def test_files_elf_libraries_are_explicit_and_not_an_approval(self):
         from unittest.mock import patch
         from apps.compat.tests.test_elf_libraries import fixture
-        with tempfile.TemporaryDirectory() as tmp:
+        # Keep real discovery deterministic and independent of host/WSL PATH mounts.
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"PATH": tmp}):
             path = Path(tmp)
             app = path / "app.elf"
             app.write_bytes(fixture(kind=2))
@@ -5545,17 +5777,41 @@ class QmlTests(unittest.TestCase):
         self.assertFalse(self.host.busy)
         self.assertEqual(self.host.resources["cpuPercent"], 20.0)
         self.assertEqual(self.host.resourceHistory[-1]["memory"], 50.0)
-        self.click("openResources")
-        QTest.qWait(50)
-        # Popup is a QObject rather than a QQuickWindow; find by QObject.
         from PySide6.QtCore import QObject
         dialog = self.window.findChild(QObject, "resourceDialog")
         self.assertIsNotNone(dialog)
+        self.assertFalse(dialog.property("visible"))
+        snapshot = dialog.property("historySnapshot")
+        self.assertEqual(snapshot.toVariant() if hasattr(snapshot, "toVariant") else snapshot, [])
+        self.click("openResources")
+        QTest.qWait(50)
         self.assertTrue(dialog.property("visible"))
+        cpu = self.item("systemCpuGraph")
+        memory = self.item("systemMemoryGraph")
+        self.assertEqual(cpu.property("sampleDelegateCount"), 1)
+        self.assertEqual(memory.property("sampleDelegateCount"), 1)
         self.assertEqual(self.item("systemMemoryDetail").property("text"), "RAM 사용 512.0 MiB / 전체 1.0 GiB")
         QTest.keyClick(self.window, Qt.Key.Key_Escape)
-        QTest.qWait(50)
+        QTest.qWait(80)
         self.assertFalse(dialog.property("visible"))
+        snapshot = dialog.property("historySnapshot")
+        self.assertEqual(snapshot.toVariant() if hasattr(snapshot, "toVariant") else snapshot, [])
+        self.assertEqual(cpu.property("sampleDelegateCount"), 0)
+        self.assertEqual(memory.property("sampleDelegateCount"), 0)
+        self.host.refreshProcesses()
+        for _ in range(50):
+            if not self.host.busy:
+                break
+            QTest.qWait(20)
+        self.assertFalse(self.host.busy)
+        self.assertEqual(len(self.host.resourceHistory), 2)
+        snapshot = dialog.property("historySnapshot")
+        self.assertEqual(snapshot.toVariant() if hasattr(snapshot, "toVariant") else snapshot, [])
+        self.assertEqual(cpu.property("sampleDelegateCount"), 0)
+        self.click("openResources")
+        QTest.qWait(80)
+        self.assertEqual(cpu.property("sampleDelegateCount"), 2)
+        self.assertEqual(memory.property("sampleDelegateCount"), 2)
         self.assertEqual(self.warnings, [])
 
     def test_process_io_dashboard_device_selection_and_failure(self):
@@ -5922,6 +6178,40 @@ class QmlTests(unittest.TestCase):
         self.assertTrue(field.hasActiveFocus())
         self.shortcut(Qt.Key.Key_H)
         self.assertTrue(self.item("historySearchField").hasActiveFocus())
+        self.assertFalse(self.warnings, self.warnings)
+
+    def test_calculator_window_close_protects_unsaved_notebook(self):
+        self.load("calculator")
+        self.window.resize(880, 620)
+        field = self.item("expression")
+        field.setProperty("text", "2+3")
+        self.host.evaluateCalculator()
+        history = self.host.calculationHistory
+        self.assertTrue(history)
+        self.click("openCalculationNotebook")
+        editor = self.item("calculationNotebookSource")
+        editor.setProperty("text", "가격 = 1200원\n$가격*3")
+        QTest.qWait(230)
+        self.click("closeCalculationNotebook")
+        self.assertFalse(editor.isVisible())
+        self.assertFalse(self.window.close())
+        QTest.qWait(100)
+        self.assertTrue(self.window.isVisible())
+        self.assertEqual(self.host.calculationHistory, history)
+        cancel = self.item("cancelButton")
+        self.assertTrue(cancel.hasActiveFocus())
+        self.click("cancelButton")
+        QTest.qWait(100)
+        self.assertTrue(editor.isVisible())
+        self.assertTrue(editor.hasActiveFocus())
+        self.assertEqual(editor.property("text"), "가격 = 1200원\n$가격*3")
+        self.assertEqual(self.host.calculationHistory, history)
+        self.assertFalse(self.window.close())
+        QTest.qWait(100)
+        self.click("confirmButton")
+        QTest.qWait(150)
+        self.assertFalse(self.window.isVisible())
+        self.assertEqual(self.host.calculationHistory, [])
         self.assertFalse(self.warnings, self.warnings)
 
     def test_calculator_notebook_preedit_blocks_result_actions_and_close(self):
@@ -6869,6 +7159,33 @@ class QmlTests(unittest.TestCase):
         self.assertIn("한도 초과", self.item("bodyCharacterCount").property("text"))
         self.click("discardNote")
         self.assertFalse(self.window.property("dirty"))
+        self.assertFalse(self.warnings, self.warnings)
+
+    def test_notes_body_search_resumes_from_editor_caret(self):
+        self.load("notes")
+        self.click("newNote")
+        body = self.item("noteBody")
+        source = "😀한글\n😀한글\nx\n한글\n한글"
+        body.setProperty("text", source)
+        self.click("openBodySearch")
+        query = self.item("bodySearchField")
+        query.setProperty("text", "한글")
+        self.assertEqual(body.property("selectionStart"), 2)
+        body.forceActiveFocus()
+        body.setProperty("cursorPosition", 10)
+        QTest.keyClick(self.window, Qt.Key.Key_F3)
+        QTest.qWait(30)
+        self.assertEqual(body.property("selectionStart"), 12)
+        body.setProperty("cursorPosition", 10)
+        QTest.keyClick(self.window, Qt.Key.Key_F3, Qt.KeyboardModifier.ShiftModifier)
+        QTest.qWait(30)
+        self.assertEqual(body.property("selectionStart"), 7)
+        body.setProperty("cursorPosition", 13)
+        self.click("nextBodyMatch")
+        self.assertEqual(body.property("selectionStart"), 12)
+        self.click("nextBodyMatch")
+        self.assertEqual(body.property("selectionStart"), 15)
+        self.assertEqual(body.property("text"), source)
         self.assertFalse(self.warnings, self.warnings)
 
     def test_notes_body_replace_is_literal_bounded_and_unsaved(self):
@@ -8133,6 +8450,26 @@ class QmlTests(unittest.TestCase):
         self.assertFalse(self.warnings, self.warnings)
 
 
+    def test_tasks_creation_context_and_reversible_selection(self):
+        self.load("tasks")
+        self.window.resize(1020, 760)
+        QTest.qWait(100)
+        self.click("taskMode_upcoming")
+        self.click("taskNew")
+        self.assertEqual(self.item("taskDate").property("text"), self.host.taskDateOffset(1))
+        self.item("taskTitle").setProperty("text", "예정 작업")
+        self.click("taskSave")
+        self.assertEqual(self.item("taskList").property("count"), 1)
+        self.assertTrue(self.host.quickAddTask("두 번째", "", self.host.taskDateOffset(1))["ok"])
+        QTest.keyClick(self.window, Qt.Key.Key_F5)
+        QTest.qWait(50)
+        self.click("taskSelectMode")
+        self.click("taskSelectAll")
+        self.assertEqual(self.window.property("selectedCount"), 2)
+        self.click("taskSelectAll")
+        self.assertEqual(self.window.property("selectedCount"), 0)
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_tasks_planner_create_complete_restore(self):
         self.load("tasks")
         self.window.resize(900, 720)
@@ -8186,6 +8523,32 @@ class QmlTests(unittest.TestCase):
         self.click("calendarWeek")
         self.assertFalse(self.warnings, self.warnings)
 
+
+    def test_calendar_month_anchor_and_arrow_navigation(self):
+        self.load("calendar")
+        self.window.resize(1020, 760)
+        self.window.setProperty("selectedDay", "2024-01-31")
+        QTest.keyClick(self.window, Qt.Key.Key_F5)
+        self.click("calendarNext")
+        self.assertEqual(self.window.property("selectedDay"), "2024-02-29")
+        self.click("calendarNext")
+        self.assertEqual(self.window.property("selectedDay"), "2024-03-31")
+        self.click("calendarPrevious")
+        self.assertEqual(self.window.property("selectedDay"), "2024-02-29")
+        self.click("calendarPrevious")
+        self.assertEqual(self.window.property("selectedDay"), "2024-01-31")
+        self.item("calendarDay2024-01-31").forceActiveFocus()
+        QTest.keyClick(self.window, Qt.Key.Key_Right)
+        QTest.qWait(60)
+        self.assertEqual(self.window.property("selectedDay"), "2024-02-01")
+        self.assertTrue(self.item("calendarDay2024-02-01").hasActiveFocus())
+        QTest.keyClick(self.window, Qt.Key.Key_Down)
+        QTest.qWait(60)
+        self.assertEqual(self.window.property("selectedDay"), "2024-02-08")
+        self.assertTrue(self.item("calendarDay2024-02-08").hasActiveFocus())
+        self.click("calendarNext")
+        self.assertEqual(self.window.property("selectedDay"), "2024-03-08")
+        self.assertFalse(self.warnings, self.warnings)
 
     def test_calendar_pressed_date_survives_refresh_until_release(self):
         from PySide6.QtCore import QMetaObject
