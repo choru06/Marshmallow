@@ -61,6 +61,10 @@ KDE Plasma, KWin, KSvg, Qt와 Quickshell은 시스템이 제공하는 실행·�
 
 활성 창의 최대화·전체화면 상태를 읽는 두 QML 파일은 각 파일의 표시대로 Apache-2.0을 사용합니다. [해당 파일과 라이선스](companion-shell/window-state/LICENSE.txt)
 
+## 세그먼트 contact 교차 · three.js Ray
+
+`companion-shell/SegmentGeometry.js`의 contact-cell 추정은 [three.js Ray.intersectSphere](https://github.com/mrdoob/three.js/blob/0af9729d0c143a86a1d725d6e2c3ad83301f3f34/src/math/Ray.js)의 MIT 투영식을 변형했습니다. Copyright © 2010–2025 three.js authors; MIT 전문은 해당 JS 파일에 포함합니다. 2026-12-09 변경: 비정규화 2D ray, rounded-rectangle branch, 원본 predicate 검증 및 12단계 fallback. [검증 기록](docs/research/MIT-SEGMENT-CONTACT-RAY.ko.md).
+
 ## 독립 세션 Rust 데몬 의존성 (`companion-shell/standalone/rust/`)
 
 MIT 라이선스의 `marshmallow-daemon`은 `companion-shell/standalone/rust/Cargo.toml`과 `Cargo.lock`에 고정된 다음 Rust 크레이트를 직접 의존성으로 사용합니다(세부 전이 의존성·원문 라이선스는 `Cargo.lock` 기준): `serde_json`, `zbus`, `tokio`, `futures-util`, `wayland-client`, `wayland-scanner`, `wayland-backend`, `wayland-protocols`, `wayland-protocols-plasma`, `wayland-protocols-wlr`.

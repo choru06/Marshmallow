@@ -35,6 +35,59 @@ function capsuleFits(cx,cy,width,height,pillWidth,pillHeight,sx,fit,dx,dy) {
     return x*x+y*y<=room*room+1e-10;
 }
 
+/* Ray projection adapted from three.js Ray.intersectSphere.
+ * https://github.com/mrdoob/three.js/blob/0af9729d0c143a86a1d725d6e2c3ad83301f3f34/src/math/Ray.js
+ * Changes: scalar 2D non-unit ray, rounded-rectangle branch selection,
+ * original 12-step quantization and fit-predicate verification/fallback.
+ *
+ * The MIT License
+ *
+ * Copyright © 2010-2025 three.js authors
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in
+ * all copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+ * THE SOFTWARE.
+ */
+// The endpoint selects one linear branch of the rounded-rectangle distance.
+// Project the ray onto the circle as in three.js Ray.intersectSphere; the
+// candidate is only a guess until the original quantized cell is checked.
+function contactCell(cx,cy,width,height,pillWidth,pillHeight,sx,fit,x,y) {
+    const R=Math.min(width,height)/2,r=Math.min(pillWidth,pillHeight)/2;
+    const room=R-r*sx*fit;
+    if(room<0 || !capsuleFits(cx,cy,width,height,pillWidth,pillHeight,sx,fit,0,0))return -1;
+    const hx=width/2-R-(pillWidth/2-r)*sx*fit;
+    const hy=height/2-R-(pillHeight/2-r)*fit/sx;
+    const px=cx-width/2,py=cy-height/2;
+    const ex=px+x,ey=py+y,signX=ex<0?-1:1,signY=ey<0?-1:1;
+    const activeX=Math.abs(ex)>hx,activeY=Math.abs(ey)>hy;
+    const ax=activeX?signX*px-hx:0,ay=activeY?signY*py-hy:0;
+    const vx=activeX?signX*x:0,vy=activeY?signY*y:0;
+    const q=vx*vx+vy*vy, dot=ax*vx+ay*vy;
+    if(!(q>0))return -1;
+    const tca=-dot/q,d2=ax*ax+ay*ay-dot*dot/q;
+    const root=tca+Math.sqrt((room*room+1e-10-d2)/q);
+    if(!(root>=0&&root<=1))return -1;
+    const cell=Math.min(4095,Math.floor(root*4096)),lo=cell/4096,hi=(cell+1)/4096;
+    // The feasible set along a segment from a fitting origin is convex.
+    // This also rejects a guessed root from a different piece of the contour.
+    return capsuleFits(cx,cy,width,height,pillWidth,pillHeight,sx,fit,x*lo,y*lo)
+        && !capsuleFits(cx,cy,width,height,pillWidth,pillHeight,sx,fit,x*hi,y*hi)?lo:-1;
+}
+
 // Constrain the complete painted shape. Preserve area where the normal rest
 // capsule fits; exceptionally tall, narrow tracks may need a smaller rest
 // silhouette. Restrict only paint, never the choice or the input plane.
@@ -70,11 +123,15 @@ function pullPose(pose,width,height,pillWidth,pillHeight,distance,dx,dy) {
     let x=Math.max(-Math.max(0,cx-rx),Math.min(Math.max(0,width-cx-rx),dx*weight));
     let y=Math.max(-Math.max(0,cy-ry),Math.min(Math.max(0,height-cy-ry),dy*weight));
     if((x!==0||y!==0)&&!capsuleFits(cx,cy,width,height,pillWidth,pillHeight,sx,fit,x,y)) {
-        let lo=0,hi=1;
-        for(let i=0;i<12;++i) {
-            const mid=(lo+hi)/2;
-            if(capsuleFits(cx,cy,width,height,pillWidth,pillHeight,sx,fit,x*mid,y*mid))lo=mid;
-            else hi=mid;
+        let lo=contactCell(cx,cy,width,height,pillWidth,pillHeight,sx,fit,x,y);
+        if(lo<0) {
+            lo=0;
+            let hi=1;
+            for(let i=0;i<12;++i) {
+                const mid=(lo+hi)/2;
+                if(capsuleFits(cx,cy,width,height,pillWidth,pillHeight,sx,fit,x*mid,y*mid))lo=mid;
+                else hi=mid;
+            }
         }
         x*=lo;y*=lo;
     }
