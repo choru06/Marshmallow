@@ -1301,3 +1301,24 @@ test("exact app identity is explicit and survives the full shell snapshot", () =
         assert.equal(legacy.appIdExact,undefined);
     }
 });
+
+test("output identity is checked before geometry availability and never retargets a dock", () => {
+    const a={name:"DP-1",x:0,y:0,width:1000,height:800};
+    const b={name:"DP-2",x:1000,y:0,width:1000,height:800};
+    const g={x:20,y:20,width:100,height:100};
+    for (const geometry of [{width:0},{height:-1},{x:NaN},{width:Infinity},
+            {x:Number.MAX_VALUE,width:Number.MAX_VALUE}]) {
+        const duplicate={...a,...geometry};
+        for (const screens of [[a,duplicate,b],[duplicate,b,a],[b,a,duplicate]]) {
+            assert.equal(context.windowOutputTopology(screens),null);
+            assert.equal(context.outputForGeometry(g,screens),"");
+            assert.equal(context.dockOutput(screens,g,"DP-1"),null);
+            assert.equal(context.dockOutput(screens,b,"DP-2"),null);
+        }
+        // An unrelated incomplete geometry still permits unique outputs.
+        assert.equal(context.outputForGeometry(g,[a,{...b,...geometry}]),"DP-1");
+        assert.equal(context.dockOutput([a,{...b,...geometry}],g,"DP-1"),"DP-1");
+    }
+    assert.equal(context.dockOutput([a,b],b,"DP-2"),"DP-2");
+    assert.equal(context.outputForGeometry(g,[a,b]),"DP-1");
+});

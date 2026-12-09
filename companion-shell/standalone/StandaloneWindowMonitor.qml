@@ -69,10 +69,10 @@ QtObject {
     readonly property bool canClose: capabilities.includes("window-close")
     readonly property bool canActivate: capabilities.includes("window-focus")
     readonly property rect activeScreen: {
-        for (const screen of Quickshell.screens)
-            if (screen.name === activeOutput)
-                return Qt.rect(screen.x, screen.y, screen.width, screen.height);
-        return Qt.rect(0, 0, 0, 0);
+        const topology = Logic.windowOutputTopology(Array.from(Quickshell.screens));
+        const screen = topology && topology.find(row => row.name === activeOutput);
+        return screen ? Qt.rect(screen.left, screen.top, screen.right-screen.left, screen.bottom-screen.top)
+            : Qt.rect(0, 0, 0, 0);
     }
     property int serial: 0
     property int pending: 0
