@@ -13,7 +13,7 @@ MallowWindow {
     height: 620
     readonly property bool gridMode: host.gridMode
     property bool splitOpen: false
-    readonly property bool splitVisible: splitOpen && width >= 720 && height >= 560
+    readonly property bool splitVisible: splitOpen && width >= 720 && height >= 720
     function toggleSplit() {
         splitOpen = !splitOpen
         if (splitOpen) {
@@ -46,7 +46,7 @@ MallowWindow {
         return qsTr("전체")
     }
     readonly property bool filtersActive: host.searchQuery.length > 0 || host.filterCategory !== "all"
-    readonly property bool automaticRefreshBlocked: previewDialog.visible || nameDialog.visible
+    readonly property bool automaticRefreshBlocked: previewDialog.visible || propertiesDialog.visible || nameDialog.visible
         || transferDialog.visible || compatDialog.visible || trashConfirm.visible || trashDialog.visible
     onAutomaticRefreshBlockedChanged: host.setAutoRefreshBlocked(automaticRefreshBlocked)
     readonly property bool thumbnailsEnabled: root.visible && listing.visible && gridMode
@@ -109,8 +109,26 @@ MallowWindow {
     onWidePlacesChanged: if (widePlaces) placesOpen = false
     property string copyStatus: ""
     readonly property string selectedPath: listing.currentItem ? listing.currentItem.modelData.path : ""
-    readonly property bool canPreview: !host.copySelectionMode && listing.currentItem !== null && listing.currentItem !== undefined
+    readonly property bool canPreview: !propertiesDialog.visible && !host.copySelectionMode && listing.currentItem !== null && listing.currentItem !== undefined
         && !!listing.currentItem.modelData.previewKind && !host.busy && !host.previewBusy
+    readonly property string propertiesTarget: selectedPath || host.currentPath
+    readonly property bool canProperties: propertiesTarget.length > 0 && canChangeTabs
+        && !host.copySelectionMode && !showingCompactPlaces
+        && (!selectedPath || ["file", "directory"].includes(listing.currentItem.modelData.kind))
+    function showProperties() {
+        if (canProperties && host.requestProperties(propertiesTarget)) propertiesDialog.open()
+    }
+    function showBetween(path, fromRight, moving) {
+        if (!canChangeTabs || host.copySelectionMode || splitPane.composing) return
+        const token = host.prepareBetween(path, fromRight, moving)
+        if (!token) return
+        transferDialog.between = true
+        transferDialog.moving = moving
+        transferDialog.token = token
+        transferDialog.source = path
+        transferDialog.destination = fromRight ? host.currentPath : host.splitPath
+        transferDialog.open()
+    }
     readonly property bool selectedFile: !!listing.currentItem
         && listing.currentItem.modelData.kind === "file"
     readonly property bool canOpen: !host.copySelectionMode && selectedFile && listing.currentItem.modelData.canOpen === true
@@ -161,6 +179,7 @@ MallowWindow {
         if (!token) return
         transferDialog.moving = moving
         transferDialog.token = token
+        transferDialog.between = false
         transferDialog.source = host.copySourcePath
         transferDialog.destination = host.currentPath
         transferDialog.open()
@@ -385,6 +404,7 @@ MallowWindow {
         title: moving ? qsTr("파일 이동") : qsTr("파일 복사")
         confirmationText: moving ? qsTr("이동") : qsTr("복사")
         property bool moving: true
+        property bool between: false
         property string token: ""
         property string source: ""
         property string destination: ""
@@ -392,17 +412,30 @@ MallowWindow {
             + qsTr("대상 폴더: %1").arg(destination) + "\n\n"
             + qsTr("같은 이름의 항목은 덮어쓰지 않습니다.")
         onAccepted: {
-            if (moving) root.host.confirmMove(token)
+            if (between) root.host.confirmBetween(token)
+            else if (moving) root.host.confirmMove(token)
             else root.host.confirmCopy(token, source, destination)
         }
         onClosed: {
-            if (moving) root.host.cancelMoveApproval()
+            if (between) root.host.cancelBetweenApproval(token)
+            else if (moving) root.host.cancelMoveApproval()
             else root.host.cancelCopyApproval(token)
             token = ""
             source = ""
             destination = ""
             if (root.visible) listing.forceActiveFocus()
         }
+    }
+    FilesPropertiesDialog {
+        id: propertiesDialog
+        host: root.host
+        theme: root.theme
+        onDismissed: if (root.visible) listing.forceActiveFocus()
+    }
+    Shortcut {
+        sequence: "Alt+Return"
+        enabled: root.canProperties && listing.activeFocus
+        onActivated: root.showProperties()
     }
     Component.onCompleted: {
         host.goHome()
@@ -426,6 +459,7 @@ MallowWindow {
             root.copyStatus = ""
         }
         function onSnapshotChanged() {
+            if (propertiesDialog.visible) propertiesDialog.close()
             listing.currentIndex = -1
             root.scheduleThumbnails()
         }
@@ -532,7 +566,7 @@ MallowWindow {
             MallowButton {
                 objectName: "filesSplit"
                 theme: root.theme
-                visible: root.width >= 720 && root.height >= 560
+                visible: root.width >= 720 && root.height >= 720
                 enabled: root.canChangeTabs && !root.host.copySelectionMode && !splitPane.composing
                 text: root.splitOpen ? qsTr("분할 닫기") : qsTr("분할 보기")
                 checkable: true
@@ -1471,6 +1505,8 @@ MallowWindow {
                 id: splitPane
                 theme: root.theme
                 host: root.host
+                selectedLeftPath: root.selectedFile ? root.selectedPath : ""
+                onTransferRequested: (path, fromRight, moving) => root.showBetween(path, fromRight, moving)
                 visible: root.splitVisible
                 enabled: visible
                 Accessible.ignored: !visible
@@ -1534,6 +1570,15 @@ MallowWindow {
                     ? qsTr("조회한 %2개 항목 중 %1개 표시").arg(listing.count).arg(root.host.scannedCount)
                     : qsTr("%1개 항목").arg(listing.count))
                 color: root.theme.muted
+            }
+            MallowButton {
+                objectName: "filesProperties"
+                theme: root.theme
+                text: qsTr("속성")
+                enabled: root.canProperties
+                Accessible.name: root.selectedPath ? qsTr("선택 항목 속성") : qsTr("현재 폴더 속성")
+                Accessible.description: qsTr("Alt+Enter")
+                onClicked: root.showProperties()
             }
             MallowButton {
                 objectName: "filesPreview"

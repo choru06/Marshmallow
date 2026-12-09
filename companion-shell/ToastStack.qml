@@ -60,7 +60,7 @@ PanelWindow {
     onNotesChanged: syncCards()
     Component.onCompleted: syncCards()
     ListModel { id: cards }
-    readonly property int pad: 22
+    readonly property int pad: Geometry.shadowPadding(availableWidth, shell.targetScreen.height - 2 * edgeMargin)
     readonly property int edgeMargin: 2
     readonly property real availableWidth: Math.max(1, shell.targetScreen.width - 2 * edgeMargin)
     readonly property real availableHeight: Math.max(1, shell.targetScreen.height - margins.top - edgeMargin)
@@ -82,7 +82,7 @@ PanelWindow {
     margins.top: Math.min(topClearance, Math.max(edgeMargin, shell.targetScreen.height - 48 - 2 * pad - edgeMargin))
     margins.right: edgeMargin
     // Shadow space belongs to the native window's budget, not outside it.
-    implicitWidth: Math.max(2 * pad + 1, Math.min(380 + 2 * pad, availableWidth))
+    implicitWidth: Math.min(380 + 2 * pad, availableWidth)
     implicitHeight: Math.min(toastColumn.implicitHeight + 2 * pad, availableHeight)
     color: "transparent"
     // Keep the shadow click-through and clip input to the visible part of the
@@ -90,8 +90,8 @@ PanelWindow {
     mask: Region {
         x: toasts.pad
         y: Math.floor(toasts.inputTop)
-        width: toastColumn.width
-        height: Math.max(0, Math.ceil(toasts.inputBottom) - y)
+        width: Math.max(0, Math.floor(toasts.width - 2 * toasts.pad))
+        height: Math.max(0, Math.min(Math.floor(toasts.height), Math.ceil(toasts.inputBottom)) - y)
     }
     exclusionMode: ExclusionMode.Ignore
     WlrLayershell.namespace: "notification"

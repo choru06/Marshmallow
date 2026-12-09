@@ -18,7 +18,7 @@ Scope {
     property int suspendTimeoutMs: 8000
 
     readonly property string provider: theme && Logic.lockProviders.includes(theme.lockProvider) ? theme.lockProvider : "swaylock"
-    readonly property bool nativeAvailable: !!nativeLock && nativeLock.available === true
+    readonly property bool nativeAvailable: !!nativeLock && !!nativeLock.controller && nativeLock.available === true
     readonly property string effective: Logic.lockProviderPlan(provider, nativeAvailable)
     readonly property bool nativeEffective: effective === "native"
     readonly property var controller: nativeLock ? nativeLock.controller : null
@@ -27,6 +27,13 @@ Scope {
         : controller.locked ? controller.state : nativeEffective ? controller.state : "unavailable"
     // What the native lock asked for and has not settled yet: "", "lock", "suspend".
     property string pending: ""
+    // A deferred sleep request belongs to the exact provider and controller
+    // that received it. A replacement lock cannot inherit the user's intent.
+    property var pendingLock: null
+    property var pendingController: null
+    onNativeLockChanged: cancelIfRetired()
+    onControllerChanged: cancelIfRetired()
+    onNativeEffectiveChanged: cancelIfRetired()
     // The settings page's 미리 보기 window (shell.qml); never a lock.
     property bool previewOpen: false
     // The bridge verbs last sent (["session", "lock"]), for checks.
@@ -36,12 +43,38 @@ Scope {
     function handles(kind) {
         return nativeEffective && (kind === "lock" || kind === "suspend");
     }
+    function pendingCurrent() {
+        return !!pending && nativeEffective && !!controller && pendingLock === nativeLock
+            && pendingController === controller;
+    }
+    function clearPending() {
+        pending = "";
+        pendingLock = null;
+        pendingController = null;
+        suspendDeadline.stop();
+    }
+    function cancelIfRetired() {
+        if (!pending || pendingCurrent()) return false;
+        const kind = pending;
+        clearPending();
+        notice(kind === "suspend"
+            ? "잠금 제공자가 변경되어 절전하지 않았습니다."
+            : "잠금 제공자가 변경되어 잠금 요청을 확인하지 못했습니다.");
+        return true;
+    }
+    function secureObserved() {
+        if (!pending || cancelIfRetired() || !controller.locked || !controller.secure) return;
+        if (pending === "suspend") startSuspend();
+        else clearPending();
+    }
     function request(kind) {
-        if (!handles(kind) || pending === "suspend" || suspendRequest.running) return false;
-        if (controller.secure) {
+        if (!handles(kind) || !controller || pending === "suspend" || suspendRequest.running) return false;
+        if (controller.locked && controller.secure) {
             if (kind === "suspend") startSuspend();
             return true;
         }
+        pendingLock = nativeLock;
+        pendingController = controller;
         pending = kind;
         let started = false;
         try { started = nativeLock.lock() === true; } catch (_) { started = false; }
@@ -56,9 +89,9 @@ Scope {
     }
     // The existing bridge command, exactly as Controls.runSession sends it.
     function fallback(reason) {
-        const kind = pending || "lock";
-        pending = "";
-        suspendDeadline.stop();
+        if (!pending || cancelIfRetired()) return;
+        const kind = pending;
+        clearPending();
         if (reason) notice(reason);
         const command = ["python3", "-B", helper, "session", kind];
         for (const color of [theme.paper, theme.berry])
@@ -67,8 +100,12 @@ Scope {
         else notice("잠금 요청이 이미 진행 중입니다.");
     }
     function startSuspend() {
-        pending = "";
-        suspendDeadline.stop();
+        if (pending && cancelIfRetired()) return;
+        if (!nativeEffective || !controller || !controller.locked || !controller.secure) {
+            clearPending();
+            return;
+        }
+        clearPending();
         // The bridge rechecks the session, the permission and, over IPC, that
         // this lock is still secure before it asks logind to suspend.
         if (suspendRequest.start(["python3", "-B", helper, "session", "suspend-locked"]))
@@ -93,11 +130,7 @@ Scope {
 
     Connections {
         target: router.controller
-        function onSecureChanged() {
-            if (!router.controller.secure) return;
-            if (router.pending === "suspend") router.startSuspend();
-            else router.pending = "";
-        }
+        function onSecureChanged() { router.secureObserved(); }
         function onLockFailed(reason) {
             if (router.pending) router.fallback("마시멜로 잠금을 컴포지터가 거절해 기본 잠금(swaylock)을 사용합니다.");
         }
@@ -107,7 +140,7 @@ Scope {
         interval: router.suspendTimeoutMs
         // Unconfirmed: never suspend, never unlock; the lock request stays.
         onTriggered: if (router.pending === "suspend") {
-            router.pending = "";
+            router.clearPending();
             router.notice("잠금을 확인하지 못해 절전하지 않았습니다.");
         }
     }

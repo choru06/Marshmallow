@@ -13,13 +13,16 @@ import time
 import unicodedata
 
 
+UNSAFE_PATH_TEXT = re.compile(r'[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]')
+
+
 class FolderError(ValueError):
     pass
 
 
 def _checked_path_text(value):
     if (not isinstance(value, str) or not value.startswith('/') or value.startswith('//')
-            or len(value) > 4096 or re.search(r'[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]', value)):
+            or len(value) > 4096 or UNSAFE_PATH_TEXT.search(value)):
         raise FolderError('로컬 폴더의 절대 경로를 확인하세요.')
     value = value.rstrip('/') or '/'
     if '//' in value or any(part in ('.', '..') for part in value.split('/')):
@@ -30,6 +33,19 @@ def _checked_path_text(value):
     except UnicodeError as error:
         raise FolderError('폴더 경로를 확인하세요.') from error
     return value
+
+
+def _checked_child_text(prefix, prefix_bytes, name):
+    """Append one scandir component to an already validated absolute prefix."""
+    if (not name or '/' in name or name in ('.', '..')
+            or len(prefix) + len(name) > 4096 or UNSAFE_PATH_TEXT.search(name)):
+        raise FolderError('로컬 폴더의 절대 경로를 확인하세요.')
+    try:
+        if prefix_bytes + len(name.encode('utf-8')) > 4096:
+            raise FolderError('폴더 경로가 너무 깁니다.')
+    except UnicodeError as error:
+        raise FolderError('폴더 경로를 확인하세요.') from error
+    return prefix + name
 
 
 def checked_path(value):
@@ -149,7 +165,8 @@ def search_directory_fd(root_fd, chain):
 class FolderScan:
     """One resumable, breadth-first scan with at most one open directory."""
 
-    def __init__(self, value, terms, extension, deadline=None):
+    def __init__(self, value, terms, extension, deadline=None, policy=None):
+        self.policy = policy
         self.matches = []
         self.limited = False
         self.skipped = 0
@@ -197,6 +214,10 @@ class FolderScan:
                     self.limited = True
                     return
                 parent, chain = pending.popleft()
+                # Parent was validated when pinned or discovered. Check its
+                # length/encoding once, and validate each new component only.
+                prefix = str(parent).rstrip('/') + '/'
+                prefix_bytes = len(prefix.encode('utf-8'))
                 # Only real path components from the descriptor-validated chain.
                 # Do not allocate a new relative Path for every directory entry.
                 relative_parent = '/'.join(part[0] for part in chain) + '/' if chain else ''
@@ -209,10 +230,8 @@ class FolderScan:
                                 return
                             if entry.name.startswith('.'):
                                 continue
-                            target = parent / entry.name
                             try:
-                                target_text = str(target)
-                                _checked_path_text(target_text)
+                                target_text = _checked_child_text(prefix, prefix_bytes, entry.name)
                                 info = entry.stat(follow_symlinks=False)
                                 is_dir = stat.S_ISDIR(info.st_mode)
                                 if info.st_dev != device:
@@ -221,17 +240,23 @@ class FolderScan:
                                 if not is_dir and not stat.S_ISREG(info.st_mode):
                                     continue
                                 if extension is None or (not is_dir and
-                                        unicodedata.normalize('NFKC', target.suffix).casefold() == extension):
-                                    rank = rank_target(target, relative_parent=relative_parent) if rank_target else 0
+                                        unicodedata.normalize('NFKC', os.path.splitext(entry.name)[1]).casefold() == extension):
+                                    # For extension-only scans no file Path is
+                                    # required. Preserve the ranker's Path stem
+                                    # semantics for textual queries.
+                                    rank = rank_target(parent / entry.name, relative_parent=relative_parent) if rank_target else 0
                                     if rank is not None:
                                         # Only actual candidates need the display ordering key.
                                         name = unicodedata.normalize('NFKC', entry.name).casefold()
-                                        self.matches.append((rank, name, target_text, 'folder' if is_dir else 'file'))
+                                        match = (rank, name, target_text, 'folder' if is_dir else 'file')
+                                        if self.policy is not None:
+                                            match += (open_token(self.policy, root, self.root_info, chain, target_text, info),)
+                                        self.matches.append(match)
                                 if is_dir:
                                     if len(chain) >= SEARCH_DEPTH:
                                         self.limited = True
                                         continue
-                                    pending.append((target, chain + ((entry.name, info.st_dev, info.st_ino),)))
+                                    pending.append((parent / entry.name, chain + ((entry.name, info.st_dev, info.st_ino),)))
                             except (FolderError, OSError):
                                 self.skipped += 1
                 except (FolderError, OSError):
@@ -256,7 +281,7 @@ def search_folder(value, query):
             'limited': limited or len(matches) > SEARCH_RESULTS, 'skipped': skipped}
 
 
-def search_all(values, query):
+def search_all(values, query, *, include_open=False):
     terms, extension = search_terms(query)
     if not isinstance(values, (list, tuple)) or not 1 <= len(values) <= SEARCH_ROOTS:
         raise FolderError('등록된 검색 폴더를 확인하세요.')
@@ -265,6 +290,7 @@ def search_all(values, query):
         if str(checked_path(value)) != value or value in roots:
             raise FolderError('등록된 검색 폴더를 확인하세요.')
         roots.append(value)
+    policy = document_open_policy() if include_open else None
     deadline = time.monotonic() + SEARCH_SECONDS
     # Each suspended scan holds a pinned root, a directory FD and a
     # scandir FD. Reserve room for transient ancestor opens and other FDs.
@@ -299,7 +325,7 @@ def search_all(values, query):
                     limited = True
                     break
                 try:
-                    scan = stack.enter_context(FolderScan(root, terms, extension, deadline))
+                    scan = stack.enter_context(FolderScan(root, terms, extension, deadline, policy))
                 except FolderError:
                     failed += 1
                     limited = True
@@ -347,15 +373,20 @@ def search_all(values, query):
             failed += 1
             limited = True
             continue
-        for rank, name, path, kind in scan.matches:
+        for rank, name, path, kind, *details in scan.matches:
             # Keep the best actual match and its originating registered root.
             # On equal relevance prefer the narrower explicitly saved scope.
             candidate = (rank, name, path, kind, -len(root), root)
-            if path not in best or candidate < best[path]:
-                best[path] = candidate
-    matches = sorted(best.values())
-    return {'rows': [{'path': path, 'kind': kind, 'root': root}
-                     for _, _, path, kind, _, root in matches[:SEARCH_RESULTS]],
+            if path not in best or candidate < best[path][0]:
+                best[path] = (candidate, details[0] if details else None)
+    matches = sorted(best.values(), key=lambda match: match[0])
+    rows = []
+    for (_, _, path, kind, _, root), token in matches[:SEARCH_RESULTS]:
+        row = {'path': path, 'kind': kind, 'root': root}
+        if include_open and token is not None:
+            row['openToken'] = token
+        rows.append(row)
+    return {'rows': rows,
             'limited': limited or len(matches) > SEARCH_RESULTS,
             'skipped': skipped, 'failedRoots': failed}
 
@@ -416,6 +447,74 @@ def copy_result(value, path, kind):
     # Revalidate the selected object without opening or reading its contents.
     resolve_result(value, path, kind)
     return {'path': path, 'kind': kind}
+
+
+def document_open_policy():
+    # The standalone bundle contains the native app modules next to the shell.
+    # Do not duplicate the file manager's allowlist or content policy.
+    root = str(Path(__file__).resolve().parents[1])
+    if root not in sys.path:
+        sys.path.insert(0, root)
+    try:
+        from apps.native import files_open
+        return files_open
+    except ImportError:
+        return None
+
+
+def open_token(policy, root, root_info, chain, target, info):
+    if policy is None or not policy.open_candidate(str(target), info.st_mode):
+        return None
+    import hashlib
+    identity = (str(root), root_info.st_dev, root_info.st_ino, tuple(chain), str(target),
+                info.st_mode, policy.file_identity(info))
+    return hashlib.sha256(repr(identity).encode('utf-8')).hexdigest()
+
+
+def open_result(value, path, token):
+    policy = document_open_policy()
+    if policy is None or not isinstance(token, str) or not re.fullmatch(r'[0-9a-f]{64}', token):
+        raise FolderError('기본 앱으로 열 수 없습니다. 다시 검색하세요.')
+    target = checked_path(path)
+    if str(target) != path:
+        raise FolderError('검색 결과를 다시 선택하세요.')
+    try:
+        with scope_fd(value) as (root, root_fd, device):
+            parts = target.relative_to(root).parts
+            if not parts or len(parts) > SEARCH_DEPTH + 1 or any(part.startswith('.') for part in parts):
+                raise FolderError('검색 결과를 다시 선택하세요.')
+            root_info = os.fstat(root_fd)
+            chain = []
+            parent_fd = os.dup(root_fd)
+            try:
+                for part in parts[:-1]:
+                    child = os.open(part, DIRECTORY_FLAGS, dir_fd=parent_fd)
+                    os.close(parent_fd)
+                    parent_fd = child
+                    info = os.fstat(parent_fd)
+                    if info.st_dev != device:
+                        raise FolderError('검색 폴더의 파일 시스템이 변경되었습니다.')
+                    chain.append((part, info.st_dev, info.st_ino))
+                info = os.stat(parts[-1], dir_fd=parent_fd, follow_symlinks=False)
+                if info.st_dev != device or open_token(policy, root, root_info, chain, target, info) != token:
+                    raise FolderError('파일이 변경되었거나 지원하지 않는 형식입니다. 다시 검색하세요.')
+                expected = policy.file_identity(info)
+                policy.validate_open(path, expected, dir_fd=parent_fd)
+                with scope_fd(value) as (_, current_root, _):
+                    current = os.fstat(current_root)
+                    if (current.st_dev, current.st_ino) != (root_info.st_dev, root_info.st_ino):
+                        raise FolderError('검색 폴더가 변경되었습니다. 다시 검색하세요.')
+                    with search_directory_fd(current_root, chain) as current_parent:
+                        current_file = os.stat(parts[-1], dir_fd=current_parent, follow_symlinks=False)
+                        if open_token(policy, root, current, chain, target, current_file) != token:
+                            raise FolderError('파일이 변경되었습니다. 다시 검색하세요.')
+                return {'path': path, 'uri': target.as_uri(), 'openToken': token}
+            finally:
+                os.close(parent_fd)
+    except FolderError:
+        raise
+    except (OSError, ValueError, UnicodeError) as error:
+        raise FolderError('파일 형식 또는 상태를 확인하지 못했습니다. 다시 검색하세요.') from error
 
 
 def preview_result(value, path):
@@ -497,6 +596,10 @@ def preview_result(value, path):
 
 
 def main(args):
+    if len(args) == 4 and args[0] == 'open-result':
+        return open_result(args[1], args[2], args[3])
+    if len(args) >= 3 and args[0] == 'search-all-open':
+        return search_all(args[2:], args[1], include_open=True)
     if len(args) == 4 and args[0] == 'copy-result':
         return copy_result(args[1], args[2], args[3])
     if len(args) == 3 and args[0] == 'preview-result':

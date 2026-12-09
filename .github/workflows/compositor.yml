@@ -3,6 +3,7 @@ on:
   push:
     paths:
       - 'protocols/marshmallow-window-workspace-v1.xml'
+      - 'protocols/marshmallow-group-control-v1.xml'
       - 'companion-shell/snap_zone_profile.py'
       - 'compositor/**'
       - 'data/kwin/tabbox/org.marshmallow.switcher/contents/fonts/**'
@@ -10,6 +11,7 @@ on:
   pull_request:
     paths:
       - 'protocols/marshmallow-window-workspace-v1.xml'
+      - 'protocols/marshmallow-group-control-v1.xml'
       - 'companion-shell/snap_zone_profile.py'
       - 'compositor/**'
       - 'data/kwin/tabbox/org.marshmallow.switcher/contents/fonts/**'
@@ -33,12 +35,22 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             pkg-config libwayland-dev libxkbcommon-dev libpixman-1-dev libegl-dev xkb-data \
-            libegl-mesa0 libgl1-mesa-dri libxkbcommon-x11-0 xvfb xauth xdotool x11-utils wev imagemagick
+            libegl-mesa0 libgl1-mesa-dri libxkbcommon-x11-0 xvfb xauth xdotool x11-utils wev imagemagick \
+            ffmpeg libseat-dev libinput-dev libudev-dev libgbm-dev
       - run: cargo build --locked --manifest-path compositor/Cargo.toml
+      - run: cargo build --locked --features native-session --manifest-path compositor/Cargo.toml
       # Unit tests plus the headless protocol tests (pixman rendering, no GPU or session).
       - run: cargo test --locked --manifest-path compositor/Cargo.toml
       - name: Compare overview glyph raster work (debug)
         run: cargo test --locked --manifest-path compositor/Cargo.toml compare_overview_glyph_cost -- --ignored --nocapture
+      - name: Verify Mesa software GLES rendering
+        run: |
+          LIBGL_ALWAYS_SOFTWARE=1 EGL_PLATFORM=surfaceless \
+            cargo test --locked --manifest-path compositor/Cargo.toml --test multi_output \
+              gles_screenshot_shows_window_contents -- --ignored --exact
+          LIBGL_ALWAYS_SOFTWARE=1 EGL_PLATFORM=surfaceless \
+            cargo test --locked --manifest-path compositor/Cargo.toml --test headless \
+              gles_close_snapshot_null_commit_and_remap_use_the_active_renderer -- --ignored --exact
       - name: Verify keyboard recovery on nested focus loss
         run: bash compositor/tests/winit-focus.sh compositor/target/debug/marshmallow-compositor
       - name: Verify Snap Assist cards and nested pointer input
@@ -68,6 +80,12 @@ jobs:
             xvfb-run -a -s "-screen 0 1600x1000x24" \
             cargo test --locked --manifest-path compositor/Cargo.toml --test headless \
               nested_overview_ -- --ignored --test-threads=1 --nocapture
+      - name: Verify nested callback pacing and unchanged-frame damage
+        run: |
+          env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET LIBGL_ALWAYS_SOFTWARE=1 WINIT_X11_SCALE_FACTOR=1 MM_NESTED_TEST=1 \
+            xvfb-run -a -s "-screen 0 1600x1000x24" \
+            cargo test --locked --manifest-path compositor/Cargo.toml --test headless \
+              nested_render_callback_ -- --ignored --test-threads=1 --nocapture
   msrv:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -77,6 +95,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            pkg-config libwayland-dev libxkbcommon-dev libpixman-1-dev libegl-dev xkb-data
+            pkg-config libwayland-dev libxkbcommon-dev libpixman-1-dev libegl-dev xkb-data \
+            libseat-dev libinput-dev libudev-dev libgbm-dev
       - run: rustup toolchain install 1.80.1 --profile minimal
       - run: cargo +1.80.1 build --locked --manifest-path compositor/Cargo.toml
+      - run: cargo +1.80.1 build --locked --features native-session --manifest-path compositor/Cargo.toml

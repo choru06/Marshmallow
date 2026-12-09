@@ -51,3 +51,52 @@ test('invalid geometry and out-of-range positions are bounded', () => {
         assert.ok(p.center >= 10 && p.center <= 90);
     }
 });
+
+test("short clips fill the exact duration and duration revisions revoke a seek", () => {
+    for (const duration of [0.001,0.125,0.5,0.99,1,240,86400]) {
+        assert.equal(timeline.sliderEnd(duration), duration);
+        for (let i=0;i<=1000;i++) {
+            const target=duration*i/1000;
+            assert.equal(timeline.validDestination(duration,duration,Math.min(target,duration)),true);
+            assert.equal(timeline.validDestination(duration,duration*2,target),false);
+        }
+        for (const target of [-1,duration+1,NaN,Infinity,undefined])
+            assert.equal(timeline.validDestination(duration,duration,target),false);
+    }
+    for (const duration of [0,-1,NaN,Infinity,undefined]) {
+        assert.equal(timeline.sliderEnd(duration),1);
+        assert.equal(timeline.validDestination(duration,duration,0),false);
+    }
+});
+
+test('a preview ribbon spans the actual and draft centers, not the whole played range', () => {
+    for (const width of [0, 1, 20, 21, 48, 160, 320, 1920]) {
+        for (const actual of [0, .1, .25, .5, .75, 1]) {
+            for (const draft of [0, .1, .25, .5, .75, 1]) {
+                for (const mirrored of [false, true]) {
+                    const a = timeline.geometry(width, 20, actual, mirrored);
+                    const b = timeline.geometry(width, 20, draft, mirrored);
+                    const p = timeline.previewRibbon(true, a, b, true);
+                    assert.equal(p.visible, timeline.showOrigin(true, a, b));
+                    if (!p.visible) {
+                        assert.equal(p.width, 0);
+                        continue;
+                    }
+                    assert.equal(p.x, Math.min(a.center, b.center));
+                    assert.equal(p.width, Math.abs(a.center - b.center));
+                    assert.ok(p.x >= a.railX && p.x + p.width <= a.railX + a.railWidth + 1e-9);
+                    assert.ok(p.height >= 8 && p.height <= 14);
+                    assert.equal(timeline.previewRibbon(true, a, b, false).height, 8);
+                    assert.equal(timeline.previewRibbon(false, a, b, true).visible, false);
+                    const reverse = timeline.previewRibbon(true,
+                        timeline.geometry(width, 20, actual, !mirrored),
+                        timeline.geometry(width, 20, draft, !mirrored), true);
+                    assert.ok(Math.abs(p.x + reverse.x + p.width - width) < 1e-9);
+                }
+            }
+        }
+    }
+    for (const bad of [null, {}, {center: NaN, railWidth: 100}]) {
+        assert.equal(timeline.previewRibbon(true, bad, timeline.geometry(320,20,.75,false), true).visible, false);
+    }
+});
