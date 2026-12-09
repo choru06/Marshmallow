@@ -5,6 +5,8 @@ name: Sugar Type Fit paired QML evidence
       - 'companion-shell/ToolField.qml'
       - 'companion-shell/ToolChoice.qml'
       - 'tests/render_sugar_type_fit.py'
+      - 'tests/sugar_evidence.py'
+      - 'tests/test_sugar_evidence.py'
       - '.github/workflows/sugar-type-fit-evidence.yml'
 permissions:
   contents: read
@@ -25,6 +27,8 @@ jobs:
           ref: ${{ github.event.pull_request.base.sha }}
           path: baseline
           persist-credentials: false
+      - name: Validate fixture templates before installing Qt
+        run: python3 -B candidate/tests/test_sugar_evidence.py
       - name: Install fixture runtime
         run: |
           sudo apt-get update -qq

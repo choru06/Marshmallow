@@ -219,6 +219,30 @@ Item {
             compare(toggleRow.current, true, "Tab leaves the group in one step");
         }
 
+        function test_segment_choice_rejects_retired_model_and_presentation() {
+            failOnWarning(/.?/);
+            const original = choices.options;
+            choices.current = "light";
+            const middle = findChild(choices, "segmentOption_1");
+            verify(middle);
+            const intent = choices.captureChoice(middle);
+            verify(intent !== null);
+            choices.options = [["light", "낮"], ["new", "새 항목"], ["system", "시스템"]];
+            verify(!choices.acceptChoice(findChild(choices, "segmentOption_1"), intent));
+            compare(choices.current, "light");
+            choices.options = original;
+            const fresh = findChild(choices, "segmentOption_1");
+            const observed = choices.captureChoice(fresh);
+            verify(observed !== null);
+            choices.visible = false;
+            choices.visible = true;
+            verify(!choices.acceptChoice(fresh, observed));
+            compare(choices.current, "light");
+            verify(choices.acceptChoice(fresh, choices.captureChoice(fresh)));
+            compare(choices.current, "dark");
+            choices.current = "light";
+        }
+
         function test_selection_mark_tracks_actual_choice_without_waiting_for_the_pill() {
             const first = findChild(choices, "segmentSelectionMark_0");
             const middle = findChild(choices, "segmentSelectionMark_1");
