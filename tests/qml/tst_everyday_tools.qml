@@ -1286,6 +1286,43 @@ Item {
             typeInto("discountSale", "40000");
             compare(resultText("discountResult").text, "판매가가 정가보다 큽니다.");
         }
+        function test_tool_tabs_keep_large_names_and_physical_rtl_navigation() {
+            const original = sampleTheme.typeScale;
+            try {
+                create(toolsComponent, {width: 310, height: 620});
+                const strip = child("toolTabStrip");
+                const search = child("toolTab_window-search");
+                const oldWidth = search.width;
+                sampleTheme.typeScale = Object.assign({}, original, {control: 36});
+                tryVerify(() => search.width > oldWidth);
+                verify(search.width >= search.implicitWidth - 1);
+                verify(search.height >= 48);
+                widget.LayoutMirroring.enabled = true;
+                widget.LayoutMirroring.childrenInherit = true;
+                sampleState.toolTab = "color";
+                const color = child("toolTab_color");
+                color.forceActiveFocus(Qt.TabFocusReason);
+                tryVerify(() => strip.mirroredTabs && fullyVisible(color));
+                const before = color.x;
+                keyClick(Qt.Key_Left);
+                compare(widget.currentTool, "date");
+                const date = child("toolTab_date");
+                tryVerify(() => date.activeFocus && fullyVisible(date));
+                verify(date.x < before);
+                keyClick(Qt.Key_Right);
+                compare(widget.currentTool, "color");
+                keyClick(Qt.Key_Home);
+                compare(widget.currentTool, "units");
+                tryVerify(() => fullyVisible(child("toolTab_units")));
+                keyClick(Qt.Key_End);
+                compare(widget.currentTool, "random");
+                tryVerify(() => fullyVisible(child("toolTab_random")));
+            } finally {
+                widget.LayoutMirroring.enabled = false;
+                widget.LayoutMirroring.childrenInherit = false;
+                sampleTheme.typeScale = original;
+            }
+        }
         function test_tool_tabs_scroll_sideways_to_the_chosen_tab() {
             create(toolsComponent, {width: 240, height: 500});
             const strip = child("toolTabStrip");
