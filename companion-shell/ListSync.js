@@ -9,6 +9,10 @@
 function keyedPatch(current, next) {
     let rows = Array.from(current);
     const wanted = Array.from(new Set(next));
+    // Status-only updates are common. The deduplicated target already
+    // proves uniqueness when its length and order equal the original.
+    if (rows.length === wanted.length && rows.every((key, index) => key === wanted[index]))
+        return [];
     const wantedKeys = new Set(wanted);
     const steps = [];
     // Recover a model containing duplicate keys, retaining the first
@@ -28,8 +32,24 @@ function keyedPatch(current, next) {
             if (first.get(rows[index]) === index) rows[write++] = rows[index];
         rows.length = write;
     }
-    if (rows.length === wanted.length && rows.every((key, index) => key === wanted[index]))
+    // An order-preserving edit needs only removals and insertions.
+    // Avoid the LIS, position map and simulated array shifts entirely.
+    // The backward traversal gives exactly the old insertion indices:
+    // inserts to the right cannot shift an earlier surviving anchor.
+    let survivor = 0;
+    for (const key of wanted) {
+        if (!first.has(key)) continue;
+        if (rows[survivor] !== key) break;
+        ++survivor;
+    }
+    if (survivor === rows.length) {
+        let anchor = rows.length;
+        for (let i = wanted.length - 1; i >= 0; --i) {
+            if (first.has(wanted[i])) --anchor;
+            else steps.push({op: "insert", index: anchor, key: wanted[i]});
+        }
         return steps;
+    }
 
     // With unique keys, a longest increasing subsequence of old positions
     // is a longest common subsequence of the surviving rows. Leave those
