@@ -400,6 +400,45 @@ Item {
             compare(config.surfaceMaterials.dock, "glass");
             compare(config.surfaceMaterials.widget, "pearl");
         }
+        function test_draft_manual_recipe_history_and_conflict_resolution_share_one_transaction() {
+            config.applyOptions(config.normalized({material:"porcelain",customAccent:"#426B80",
+                animationsEnabled:false,reducedMotion:true,memo:"개인"}));
+            activate("themeDraftStart");
+            activate("recipeScope_material");
+            activate("themeRecipe_grape-jelly");
+            studio.mode = "mix";
+            verify(control("themeDraftBoard").visible);
+            activate("material_pudding");
+            activate("effect_prism");
+            verify(studio.editOption("surfaceRadius",34));
+            verify(studio.editRole("dock","paper"));
+            verify(studio.editAppearance({colorMode:"accent",customAccent:"#AABBCC"}));
+            compare(store.writeCount,0);
+            compare(config.material,"porcelain");
+            compare(control("themeDraftPreview").sampleTheme.material,"pudding");
+            compare(control("themeDraftPreview").sampleTheme.materialForRole("dock"),"paper");
+            compare(studio.detailOptions.effectLayers.includes("prism"),true);
+            activate("themeDraftUndo");
+            compare(studio.detailOptions.customAccent,"#426B80");
+            activate("themeDraftRedo");
+            compare(studio.detailOptions.customAccent,"#AABBCC");
+            config.setSurfaceMaterial("dock","glass"); flush();
+            verify(studio.recipeDraftPlan.conflicts.includes("surface:dock"));
+            activate("themeDraftKeepCurrent");
+            compare(studio.recipeDraftPlan.conflicts.length,0);
+            compare(studio.detailOptions.surfaceMaterials.dock,"glass");
+            compare(studio.detailOptions.material,"pudding");
+            compare(studio.draftUndoStack.length,0);
+            const writes = store.writeCount;
+            activate("themeDraftApply"); flush();
+            compare(store.writeCount,writes+1);
+            compare(config.material,"pudding");
+            compare(config.surfaceMaterials.dock,"glass");
+            compare(config.surfaceRoundness,34);
+            compare(config.customAccent,"#AABBCC");
+            compare(config.memo,"개인");
+            compare(studio.recipeDraft,null);
+        }
         function test_recipe_draft_cancel_never_writes() {
             activate("themeDraftStart");
             activate("themeRecipe_custard-pudding");

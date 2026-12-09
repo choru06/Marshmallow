@@ -2,6 +2,7 @@
 const assert = require("node:assert/strict");
 const {test} = require("node:test");
 const load=require("./qml_js_loader"), C=load("ThemeCatalog.js"), S=load("SettingsSchema.js");
+const D=load("ThemeDraft.js");
 const plain=v=>JSON.parse(JSON.stringify(v));
 const baseline=S.normalize({material:"porcelain",surfaceMaterials:{panel:"inherit",dock:"paper",widget:"knit",control:"honey"},
     colorMode:"custom",customAccent:"#426B80",customTint:"#D7D4EA",motionDessert:"mochi",highContrast:true,
@@ -56,4 +57,59 @@ test("conflict checks use first touched baselines; explicit rebase preserves sta
     assert.equal(C.draftPlan(rebased,applied).count,0);
     assert.equal(applied.highContrast,true); assert.equal(applied.reducedMotion,true);
     assert.equal(applied.memo,"private"); assert.equal(applied.motionDessert,"mochi");
+});
+
+test("manual editing normalizes aliases and limits without persisting private state",()=>{
+    let draft=C.startDraft(baseline);
+    const actions=[{colorMode:"accent",customAccent:"#aabbcc"},{surfaceRadius:34},
+        {effectLayers:["prism","sugar","foil"]},{glossStrength:200},{textureStrength:-20},
+        {surfaceMaterials:{...baseline.surfaceMaterials,dock:"jelly"}},{pressColorMode:"custom",customPressColor:"#123456"}];
+    let direct=baseline;
+    for(const patch of actions) {
+        draft=D.stage(draft,baseline,patch);
+        direct=S.normalize({...direct,...S.normalizePatch(patch)});
+        const plan=C.draftPlan(draft,baseline);
+        assert.equal(plan.conflicts.length,0);
+        assert.deepEqual(plain(S.normalize({...baseline,...plan.patch})),plain(direct));
+        assert.equal(Object.hasOwn(plan.patch,"memo"),false);
+    }
+    assert.equal(D.stage(draft,baseline,{memo:"leak"}),null);
+    assert.equal(D.stage(draft,baseline,{glossStrength:10,motionDessert:"mochi"}),null);
+    assert.equal(D.stage(draft,baseline,{}),null);
+});
+test("drop only conflicting role and color groups; keep independent manual edits",()=>{
+    let draft=C.startDraft(baseline);
+    draft=D.stage(draft,baseline,{colorMode:"accent",customAccent:"#aabbcc"});
+    draft=D.stage(draft,baseline,{surfaceMaterials:{...baseline.surfaceMaterials,dock:"jelly"}});
+    draft=D.stage(draft,baseline,{glossStrength:20});
+    draft=D.stage(draft,baseline,{surfaceRadius:36});
+    const current=S.normalize({...baseline,customAccent:"#224466",
+        surfaceMaterials:{...baseline.surfaceMaterials,dock:"glass",widget:"pearl"}});
+    assert.deepEqual(plain(C.draftPlan(draft,current).conflicts),["flavour","surface:dock"]);
+    const clean=D.keepCurrentOnConflicts(draft,current);
+    const plan=C.draftPlan(clean,current);
+    assert.equal(plan.conflicts.length,0);
+    assert.equal(plan.patch.customAccent,undefined);
+    assert.equal(plan.patch.surfaceMaterials,undefined);
+    assert.equal(plan.patch.surfaceRoundness,36);
+    assert.equal(plan.patch.glossStrength,20);
+    const applied=S.normalize({...current,...plan.patch});
+    assert.equal(applied.surfaceMaterials.widget,"pearl");
+    assert.equal(applied.surfaceMaterials.dock,"glass");
+    assert.equal(applied.customAccent,"#224466");
+});
+test("history records effective changes only, retains immutable snapshots, and caps at 20",()=>{
+    let draft=C.startDraft(baseline), history=[];
+    assert.equal(D.record(draft,D.stage(draft,baseline,{glossStrength:baseline.glossStrength}),baseline),false);
+    for(let i=0;i<30;i++){
+        const next=D.stage(draft,baseline,{glossStrength:i});
+        assert.equal(D.record(draft,next,baseline),true);
+        history=D.pushHistory(history,draft);
+        draft=next;
+    }
+    assert.equal(history.length,20);
+    assert.equal(history[0].values.glossStrength,9);
+    assert.equal(history[19].values.glossStrength,28);
+    assert.equal(draft.values.glossStrength,29);
+    assert.equal(C.draftPlan(history[19],baseline).patch.glossStrength,28);
 });

@@ -5,6 +5,7 @@ import QtQuick.Layouts
 import "AppearanceColors.js" as AppearanceColors
 import "ThemeCatalog.js" as ThemeCatalog
 import "SettingsSchema.js" as SettingsSchema
+import "ThemeDraft.js" as ThemeDraft
 import "motion.js" as Motion
 
 ColumnLayout {
@@ -20,6 +21,11 @@ ColumnLayout {
     readonly property string recipeTarget: recipeScope === "material" ? recipeMaterialTarget : "global"
     property var recipeDraft: null
     property var draftApplying: null
+    property var draftUndoStack: []
+    property var draftRedoStack: []
+    readonly property bool composing: recipeDraft !== null
+    readonly property var detailOptions: composing ? recipeOptions : options
+    readonly property var editingPreview: composing && draftPreviewLoader.item ? draftPreviewLoader.item : livePreview
     // Private edits do not propagate into gallery matching or draft planning.
     readonly property string recipeSourceKey: JSON.stringify(ThemeCatalog.previewContext(options))
     readonly property var recipeSource: JSON.parse(recipeSourceKey)
@@ -49,7 +55,7 @@ ColumnLayout {
     }
     readonly property var filteredRecipes: ThemeCatalog.searchRecipes(categoryRecipes, recipeQuery)
     readonly property var displayedRecipes: filteredRecipes.length > galleryLimit ? filteredRecipes.slice(0, galleryLimit) : filteredRecipes
-    readonly property bool hasTranslucentSurface: !options.reduceTransparency && [options.material].concat(Object.values(options.surfaceMaterials || {}))
+    readonly property bool hasTranslucentSurface: !detailOptions.reduceTransparency && [detailOptions.material].concat(Object.values(detailOptions.surfaceMaterials || {}))
         .some(material => material === "glass" || material === "translucent")
     property bool pairingOpen: false
     property string pairingPreview: "recommended"
@@ -77,20 +83,21 @@ ColumnLayout {
     }
     property string observedAccent: ""
     property string observedTint: ""
+    property string observedPress: ""
     property bool colorComparisonOpen: false
-    readonly property string colorMode: ["palette", "accent", "custom"].includes(options.colorMode) ? options.colorMode
-        : options.customColorsEnabled ? "custom" : options.accentMode === "custom" ? "accent" : "palette"
+    readonly property string colorMode: ["palette", "accent", "custom"].includes(detailOptions.colorMode) ? detailOptions.colorMode
+        : detailOptions.customColorsEnabled ? "custom" : detailOptions.accentMode === "custom" ? "accent" : "palette"
     readonly property string draftAccent: AppearanceColors.normalizeHex(accentField.text)
     readonly property string draftTint: AppearanceColors.normalizeHex(tintField.text)
     readonly property bool validColorDraft: !!draftAccent && (colorMode === "accent" || !!draftTint)
     readonly property var draftColorOptions: {
-        const edited = draftAccent && (draftAccent !== AppearanceColors.normalizeHex(options.customAccent)
-            || draftTint && draftTint !== AppearanceColors.normalizeHex(options.customTint));
+        const edited = draftAccent && (draftAccent !== AppearanceColors.normalizeHex(detailOptions.customAccent)
+            || draftTint && draftTint !== AppearanceColors.normalizeHex(detailOptions.customTint));
         const mode = colorMode === "palette" && !!edited ? "custom" : colorMode;
-        return Object.assign({}, options, {
+        return Object.assign({}, detailOptions, {
             colorMode: mode,
-            customAccent: draftAccent || options.customAccent,
-            customTint: draftTint || options.customTint,
+            customAccent: draftAccent || detailOptions.customAccent,
+            customTint: draftTint || detailOptions.customTint,
             customColorsEnabled: mode === "custom",
             accentMode: mode === "palette" ? "palette" : "custom"
         });
@@ -102,13 +109,71 @@ ColumnLayout {
     function beginRecipeDraft() {
         if (recipeDraft !== null || draftApplying !== null) return false;
         recipeDraft = ThemeCatalog.startDraft(options);
+        draftUndoStack = [];
+        draftRedoStack = [];
         return true;
     }
     function discardRecipeDraft() {
         if (draftApplying !== null) return false;
         recipeDraft = null;
+        draftUndoStack = [];
+        draftRedoStack = [];
+        syncColorFields(true);
         Qt.callLater(() => { if (draftStart.visible) draftStart.forceActiveFocus(Qt.OtherFocusReason); });
         return true;
+    }
+    function recordDraft(next) {
+        if (!next || draftApplying !== null) return false;
+        if (!ThemeDraft.record(recipeDraft,next,options)) return true;
+        draftUndoStack = ThemeDraft.pushHistory(draftUndoStack,recipeDraft);
+        draftRedoStack = [];
+        recipeDraft = next;
+        syncColorFields(true);
+        return true;
+    }
+    function stepDraft(redo) {
+        if (!composing || draftApplying !== null) return false;
+        const stack = redo ? draftRedoStack : draftUndoStack;
+        if (!stack.length) return false;
+        const previous = recipeDraft;
+        recipeDraft = stack[stack.length-1];
+        if (redo) {
+            draftRedoStack = stack.slice(0,-1);
+            draftUndoStack = ThemeDraft.pushHistory(draftUndoStack,previous);
+        } else {
+            draftUndoStack = stack.slice(0,-1);
+            draftRedoStack = ThemeDraft.pushHistory(draftRedoStack,previous);
+        }
+        syncColorFields(true);
+        return true;
+    }
+    function resolveDraftConflicts(keepStaged) {
+        if (!composing || draftApplying !== null) return false;
+        const next = keepStaged ? ThemeCatalog.rebaseDraft(recipeDraft,options)
+            : ThemeDraft.keepCurrentOnConflicts(recipeDraft,options);
+        if (!next) return false;
+        recipeDraft = next;
+        draftUndoStack = [];
+        draftRedoStack = [];
+        syncColorFields(true);
+        return true;
+    }
+    function editAppearance(values) {
+        if (draftApplying !== null) return false;
+        if (!composing) return theme.setOptions(values);
+        return recordDraft(ThemeDraft.stage(recipeDraft,options,values));
+    }
+    function editOption(key,value) {
+        const patch = {};
+        patch[key] = value;
+        return editAppearance(patch);
+    }
+    function editRole(role,value) {
+        if (!ThemeCatalog.surfaceRoles.includes(role)) return false;
+        if (!composing) return theme.setSurfaceMaterial(role,value);
+        const materials = Object.assign({},detailOptions.surfaceMaterials);
+        materials[role] = value;
+        return editOption("surfaceMaterials",materials);
     }
     function pickRecipe(id, scope, role) {
         if (draftApplying !== null) return false;
@@ -117,10 +182,7 @@ ColumnLayout {
             if (accepted) syncColorFields(true);
             return accepted;
         }
-        const next = ThemeCatalog.stageRecipe(recipeDraft, options, id, scope, role);
-        if (!next) return false;
-        recipeDraft = next;
-        return true;
+        return recordDraft(ThemeCatalog.stageRecipe(recipeDraft, options, id, scope, role));
     }
     function shuffleRecipe(keepColors) {
         if (draftApplying !== null) return false;
@@ -130,10 +192,7 @@ ColumnLayout {
             return accepted;
         }
         const patch = ThemeCatalog.surprise(recipeOptions, Math.floor(Math.random() * 4294967296), keepColors);
-        const next = ThemeCatalog.stageAppearance(recipeDraft, options, patch);
-        if (!next) return false;
-        recipeDraft = next;
-        return true;
+        return recordDraft(ThemeCatalog.stageAppearance(recipeDraft, options, patch));
     }
     function applyRecipeDraft() {
         if (recipeDraft === null || draftApplying !== null || !recipeDraftPlan.count
@@ -186,32 +245,36 @@ ColumnLayout {
     // Keep unsaved input while moving between fields and the apply button.
     // External recipes/imports and failed writes synchronize the fields again.
     function syncColorFields(force) {
-        if (!accentField || !tintField || !options) return;
-        if (force || observedAccent !== options.customAccent) {
-            observedAccent = options.customAccent;
+        if (!accentField || !tintField || !detailOptions) return;
+        if (force || observedAccent !== detailOptions.customAccent) {
+            observedAccent = detailOptions.customAccent;
             accentField.text = observedAccent;
         }
-        if (force || observedTint !== options.customTint) {
-            observedTint = options.customTint;
+        if (force || observedTint !== detailOptions.customTint) {
+            observedTint = detailOptions.customTint;
             tintField.text = observedTint;
         }
+        if (pressField && (force || observedPress !== detailOptions.customPressColor)) {
+            observedPress = detailOptions.customPressColor;
+            pressField.text = observedPress;
+        }
     }
-    onOptionsChanged: syncColorFields(false)
+    onDetailOptionsChanged: syncColorFields(false)
     Component.onCompleted: syncColorFields(true)
     function applyColors() {
         if (!validColorDraft) return false;
         return colorMode === "accent"
-            ? theme.setOptions({colorMode: "accent", customAccent: draftAccent})
-            : theme.setOptions({colorMode: "custom", customAccent: draftAccent, customTint: draftTint});
+            ? editAppearance({colorMode: "accent", customAccent: draftAccent})
+            : editAppearance({colorMode: "custom", customAccent: draftAccent, customTint: draftTint});
     }
     function chooseColorMode(value) {
-        return theme.setOption("colorMode", value);
+        return editOption("colorMode", value);
     }
     function chooseAccent(value) {
         const color = AppearanceColors.normalizeHex(value);
         if (!color) return false;
         accentField.text = color.toUpperCase();
-        return theme.setOptions({colorMode: colorMode === "custom" ? "custom" : "accent", customAccent: color});
+        return editAppearance({colorMode: colorMode === "custom" ? "custom" : "accent", customAccent: color});
     }
     function focusCurrentFilter() {
         const index = galleryCategories.findIndex(category => category.id === recipeFilter);
@@ -319,8 +382,8 @@ ColumnLayout {
             Button {
                 id: accentSwatch
                 required property var modelData
-                readonly property bool selected: swatches.press ? studio.options.customPressColor === modelData.color : studio.colorMode !== "palette"
-                    && AppearanceColors.normalizeHex(swatches.tint ? studio.options.customTint : studio.options.customAccent)
+                readonly property bool selected: swatches.press ? studio.detailOptions.customPressColor === modelData.color : studio.colorMode !== "palette"
+                    && AppearanceColors.normalizeHex(swatches.tint ? studio.detailOptions.customTint : studio.detailOptions.customAccent)
                         === AppearanceColors.normalizeHex(modelData.color)
                 objectName: (swatches.press ? "themePressSwatch_" : swatches.tint ? "themeTintSwatch_" : "themeAccentSwatch_") + modelData.name
                 Layout.fillWidth: true
@@ -332,10 +395,10 @@ ColumnLayout {
                 Accessible.checkable: true
                 Accessible.checked: selected
                 onClicked: {
-                    if (swatches.press) studio.theme.setOption("customPressColor", modelData.color);
+                    if (swatches.press) studio.editOption("customPressColor", modelData.color);
                     else if (swatches.tint) {
                         tintField.text = modelData.color;
-                        studio.theme.setOptions({colorMode: "custom", customTint: modelData.color});
+                        studio.editAppearance({colorMode: "custom", customTint: modelData.color});
                     } else studio.chooseAccent(modelData.color);
                 }
                 ToolTip.visible: hovered || visualFocus
@@ -464,7 +527,7 @@ ColumnLayout {
                         Layout.preferredWidth: 1
                         text: studio.theme.themeUndoLabel === "직전 설정" ? "직전 설정으로 되돌리기" : "‘" + studio.theme.themeUndoLabel + "’로 되돌리기"
                         label: text
-                        enabled: studio.theme.canUndoTheme === true
+                        enabled: !studio.composing && studio.theme.canUndoTheme === true
                         onClicked: if (studio.theme.undoThemeChange()) studio.syncColorFields(true)
                     }
                     TouchButton {
@@ -473,7 +536,7 @@ ColumnLayout {
                         theme: studio.theme
                         Layout.fillWidth: true
                         Layout.preferredWidth: 1
-                        text: "이 모습 저장"
+                        text: studio.composing ? "현재 적용된 모습 저장" : "이 모습 저장"
                         Accessible.checkable: true
                         Accessible.checked: studio.saveOpen
                         onClicked: {
@@ -606,6 +669,125 @@ ColumnLayout {
         onChosen: value => studio.mode = value
     }
 
+    TouchButton {
+        id: draftStart
+        objectName: "themeDraftStart"
+        theme: studio.theme
+        Layout.fillWidth: true
+        visible: studio.recipeDraft === null
+        text: "조합판 열기"
+        label: "설정을 저장하지 않고 여러 요소 미리 조합하기"
+        onClicked: {
+            if (studio.beginRecipeDraft()) draftDiscard.forceActiveFocus(Qt.OtherFocusReason);
+        }
+    }
+    Rectangle {
+        objectName: "themeDraftBoard"
+        visible: studio.recipeDraft !== null
+        enabled: visible
+        Layout.fillWidth: true
+        implicitHeight: draftContent.implicitHeight + 24
+        radius: studio.corner(20)
+        color: studio.theme.card
+        border.width: 1
+        border.color: studio.theme.stroke
+        ColumnLayout {
+            id: draftContent
+            anchors.fill: parent
+            anchors.margins: 12
+            spacing: 10
+            Heading { text: "조합판 · 적용 전" }
+            Caption {
+                objectName: "themeDraftStatus"
+                text: studio.draftApplying !== null ? "조합 저장 중…"
+                    : studio.recipeDraftPlan.conflicts.length ? "다른 설정에서 같은 요소를 변경했습니다. 현재 설정을 기준으로 다시 조합하거나 취소하세요."
+                    : studio.recipeDraftPlan.count ? "변경 " + studio.recipeDraftPlan.count + "개 · 아직 저장되지 않음"
+                    : "카드를 선택하여 재료를 모아 보세요."
+            }
+            Loader {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 172
+                id: draftPreviewLoader
+                active: studio.composing
+                sourceComponent: ThemePreview {
+                    objectName: "themeDraftPreview"
+                    theme: studio.theme
+                    values: studio.recipeOptions
+                }
+            }
+            Caption {
+                text: "위쪽 현재 모습은 그대로입니다. 테마 카드와 직접 조합에서 바꾼 색·재질·효과는 여기에만 반영됩니다. 화면 모드와 움직임은 별도 설정입니다."
+            }
+            TouchButton {
+                objectName: "themeDraftRebase"
+                theme: studio.theme
+                Layout.fillWidth: true
+                visible: studio.recipeDraftPlan.conflicts.length > 0
+                enabled: visible && studio.draftApplying === null
+                text: "내 조합 유지 · 새 기준 사용"
+                label: "충돌한 요소에는 조합판의 값을 유지하고 새 기준을 사용"
+                onClicked: studio.resolveDraftConflicts(true)
+            }
+            TouchButton {
+                objectName: "themeDraftKeepCurrent"
+                theme: studio.theme
+                Layout.fillWidth: true
+                visible: studio.recipeDraftPlan.conflicts.length > 0
+                enabled: visible && studio.draftApplying === null
+                text: "충돌한 요소만 현재 설정 유지"
+                label: "충돌한 조합 요소만 버리고 다른 편집은 보존"
+                onClicked: studio.resolveDraftConflicts(false)
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+                TouchButton {
+                    objectName: "themeDraftUndo"
+                    theme: studio.theme
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: 1
+                    text: "조합 되돌리기"
+                    enabled: studio.draftUndoStack.length > 0 && studio.draftApplying === null
+                    onClicked: studio.stepDraft(false)
+                }
+                TouchButton {
+                    objectName: "themeDraftRedo"
+                    theme: studio.theme
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: 1
+                    text: "다시 실행"
+                    enabled: studio.draftRedoStack.length > 0 && studio.draftApplying === null
+                    onClicked: studio.stepDraft(true)
+                }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+                TouchButton {
+                    id: draftDiscard
+                    objectName: "themeDraftDiscard"
+                    theme: studio.theme
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: 1
+                    text: "취소"
+                    enabled: studio.draftApplying === null
+                    onClicked: studio.discardRecipeDraft()
+                }
+                TouchButton {
+                    objectName: "themeDraftApply"
+                    theme: studio.theme
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: 1
+                    text: "한 번에 적용"
+                    strong: true
+                    enabled: studio.recipeDraftPlan.count > 0 && studio.recipeDraftPlan.conflicts.length === 0
+                        && studio.draftApplying === null && studio.theme.settingsWritable && !studio.theme.savingSettings
+                    onClicked: studio.applyRecipeDraft()
+                }
+            }
+        }
+    }
+
     ColumnLayout {
         visible: studio.mode === "recipes"
         Layout.fillWidth: true
@@ -615,91 +797,6 @@ ColumnLayout {
         }
         Caption {
             text: "전체 테마를 쓰거나 원하는 요소만 골라 지금 모습과 조합하세요."
-        }
-        TouchButton {
-            id: draftStart
-            objectName: "themeDraftStart"
-            theme: studio.theme
-            Layout.fillWidth: true
-            visible: studio.recipeDraft === null
-            text: "조합판 열기"
-            label: "설정을 저장하지 않고 여러 요소 미리 조합하기"
-            onClicked: {
-                if (studio.beginRecipeDraft()) draftDiscard.forceActiveFocus(Qt.OtherFocusReason);
-            }
-        }
-        Rectangle {
-            objectName: "themeDraftBoard"
-            visible: studio.recipeDraft !== null
-            enabled: visible
-            Layout.fillWidth: true
-            implicitHeight: draftContent.implicitHeight + 24
-            radius: studio.corner(20)
-            color: studio.theme.card
-            border.width: 1
-            border.color: studio.theme.stroke
-            ColumnLayout {
-                id: draftContent
-                anchors.fill: parent
-                anchors.margins: 12
-                spacing: 10
-                Heading { text: "조합판 · 적용 전" }
-                Caption {
-                    objectName: "themeDraftStatus"
-                    text: studio.draftApplying !== null ? "조합 저장 중…"
-                        : studio.recipeDraftPlan.conflicts.length ? "다른 설정에서 같은 요소를 변경했습니다. 현재 설정을 기준으로 다시 조합하거나 취소하세요."
-                        : studio.recipeDraftPlan.count ? "변경 " + studio.recipeDraftPlan.count + "개 · 아직 저장되지 않음"
-                        : "카드를 선택하여 재료를 모아 보세요."
-                }
-                Loader {
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: 172
-                    active: studio.recipeDraft !== null && studio.mode === "recipes"
-                    sourceComponent: ThemePreview {
-                        objectName: "themeDraftPreview"
-                        theme: studio.theme
-                        values: studio.recipeOptions
-                    }
-                }
-                Caption {
-                    text: "위쪽 현재 모습은 그대로입니다. 카드 선택과 무작위 조합은 여기에만 반영됩니다."
-                }
-                TouchButton {
-                    objectName: "themeDraftRebase"
-                    theme: studio.theme
-                    Layout.fillWidth: true
-                    visible: studio.recipeDraftPlan.conflicts.length > 0
-                    enabled: visible && studio.draftApplying === null
-                    text: "현재 설정 기준으로 다시 조합"
-                    label: "충돌한 요소에는 조합판의 값을 유지하고 새 기준을 사용"
-                    onClicked: studio.recipeDraft = ThemeCatalog.rebaseDraft(studio.recipeDraft, studio.options)
-                }
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: 8
-                    TouchButton {
-                        id: draftDiscard
-                        objectName: "themeDraftDiscard"
-                        theme: studio.theme
-                        Layout.fillWidth: true
-                        Layout.preferredWidth: 1
-                        text: "취소"
-                        enabled: studio.draftApplying === null
-                        onClicked: studio.discardRecipeDraft()
-                    }
-                    TouchButton {
-                        objectName: "themeDraftApply"
-                        theme: studio.theme
-                        Layout.fillWidth: true
-                        Layout.preferredWidth: 1
-                        text: "한 번에 적용"
-                        strong: true
-                        enabled: studio.recipeDraftPlan.count > 0 && studio.recipeDraftPlan.conflicts.length === 0
-                            && studio.draftApplying === null && studio.theme.settingsWritable && !studio.theme.savingSettings
-                        onClicked: studio.applyRecipeDraft()
-                    }
-                }
-            }
         }
         GridLayout {
             objectName: "recipeScopeSelector"
@@ -925,6 +1022,7 @@ ColumnLayout {
 
     GridLayout {
         visible: studio.mode === "mix"
+        enabled: studio.draftApplying === null
         Layout.fillWidth: true
         columns: width >= 620 ? 2 : 1
         columnSpacing: 24
@@ -943,7 +1041,7 @@ ColumnLayout {
                         id: swatch
                         required property string modelData
                         readonly property var sample: studio.theme.palettes[modelData]
-                        readonly property bool chosen: studio.options.flavour === modelData
+                        readonly property bool chosen: studio.detailOptions.flavour === modelData
                         objectName: "colour" + modelData
                         Layout.fillWidth: true
                         Layout.preferredWidth: 1
@@ -953,7 +1051,7 @@ ColumnLayout {
                         Accessible.role: Accessible.RadioButton
                         Accessible.checkable: true
                         Accessible.checked: chosen
-                        onClicked: studio.theme.setOption("flavour", modelData)
+                        onClicked: studio.editOption("flavour", modelData)
                         background: Rectangle {
                             radius: studio.corner(18)
                             color: swatch.down ? studio.theme.pressed : swatch.sample.card
@@ -1044,18 +1142,18 @@ ColumnLayout {
                     theme: studio.theme
                     label: "눌림 색"
                     options: [["auto", "자동"], ["custom", "직접 선택"]]
-                    current: studio.options.pressColorMode || "auto"
-                    onChosen: value => studio.theme.setOption("pressColorMode", value)
+                    current: studio.detailOptions.pressColorMode || "auto"
+                    onChosen: value => studio.editOption("pressColorMode", value)
                 }
                 TouchButton {
                     objectName: "pressColorSample"
-                    theme: studio.theme
+                    theme: studio.editingPreview.sampleTheme
                     text: "눌러 보기"
                     label: "눌림 색 눌러 보기"
                     strong: true
                 }
             }
-            ColorSwatches { press: true; visible: studio.options.pressColorMode === "custom" }
+            ColorSwatches { press: true; visible: studio.detailOptions.pressColorMode === "custom" }
             TouchButton {
                 objectName: "themeHexToggle"
                 theme: studio.theme
@@ -1072,16 +1170,16 @@ ColumnLayout {
                 spacing: 8
                 RowLayout {
                     Layout.fillWidth: true
-                    visible: studio.options.pressColorMode === "custom"
+                    visible: studio.detailOptions.pressColorMode === "custom"
                     StudioField {
                         id: pressField
                         objectName: "customPressColorField"
                         placeholderText: "#3978BA"
                         Accessible.name: "눌림 색 6자리 HEX"
-                        text: studio.options.customPressColor || ""
+                        text: studio.detailOptions.customPressColor || ""
                         submit: () => {
                             const hex = AppearanceColors.normalizeHex(text);
-                            if (hex) studio.theme.setOption("customPressColor", hex);
+                            if (hex) studio.editOption("customPressColor", hex);
                         }
                     }
                     TouchButton {
@@ -1130,7 +1228,7 @@ ColumnLayout {
                         Layout.preferredWidth: 28
                         Layout.preferredHeight: 28
                         radius: 10
-                        color: studio.colorMode === "accent" ? livePreview.sampleTheme.tint : studio.draftTint || studio.theme.card
+                        color: studio.colorMode === "accent" ? studio.editingPreview.sampleTheme.tint : studio.draftTint || studio.theme.card
                         border.width: 1
                         border.color: studio.theme.stroke
                     }
@@ -1153,6 +1251,7 @@ ColumnLayout {
             }
             PalettePicker {
                 theme: studio.theme
+                draftApply: studio.composing ? studio.editAppearance : null
                 Layout.fillWidth: true
             }
             TouchButton {
@@ -1183,13 +1282,13 @@ ColumnLayout {
                         Layout.fillHeight: true
                         Layout.preferredWidth: 1
                         theme: studio.theme
-                        samplePalette: studio.theme.lightPalettes[studio.options.flavour]
+                        samplePalette: studio.theme.lightPalettes[studio.detailOptions.flavour]
                         themeOptions: studio.draftColorOptions
                         title: "밝은 화면"
                         dark: false
-                        seed: studio.draftAccent || studio.options.customAccent
+                        seed: studio.draftAccent || studio.detailOptions.customAccent
                         custom: studio.draftColorOptions.colorMode !== "palette"
-                        cornerRadius: studio.options.surfaceRoundness
+                        cornerRadius: studio.detailOptions.surfaceRoundness
                     }
                     AccentPreview {
                         id: darkSample
@@ -1200,13 +1299,13 @@ ColumnLayout {
                         Layout.fillHeight: true
                         Layout.preferredWidth: 1
                         theme: studio.theme
-                        samplePalette: (studio.theme.darkPalettes || studio.theme.lightPalettes)[studio.options.flavour]
+                        samplePalette: (studio.theme.darkPalettes || studio.theme.lightPalettes)[studio.detailOptions.flavour]
                         themeOptions: studio.draftColorOptions
                         title: "어두운 화면"
                         dark: true
-                        seed: studio.draftAccent || studio.options.customAccent
+                        seed: studio.draftAccent || studio.detailOptions.customAccent
                         custom: studio.draftColorOptions.colorMode !== "palette"
-                        cornerRadius: studio.options.surfaceRoundness
+                        cornerRadius: studio.detailOptions.surfaceRoundness
                     }
                 }
             }
@@ -1225,7 +1324,7 @@ ColumnLayout {
                     Button {
                         id: materialButton
                         required property var modelData
-                        readonly property bool chosen: studio.options.material === modelData.id
+                        readonly property bool chosen: studio.detailOptions.material === modelData.id
                         objectName: "material_" + modelData.id
                         Layout.fillWidth: true
                         Layout.preferredWidth: 1
@@ -1237,7 +1336,7 @@ ColumnLayout {
                         Accessible.description: modelData.note
                         Accessible.checkable: true
                         Accessible.checked: chosen
-                        onClicked: studio.theme.setOption("material", modelData.id)
+                        onClicked: studio.editOption("material", modelData.id)
                         background: Rectangle {
                             radius: studio.corner(18)
                             color: materialButton.down ? studio.theme.pressed : studio.theme.card
@@ -1247,11 +1346,11 @@ ColumnLayout {
                         contentItem: ColumnLayout {
                             spacing: 6
                             MaterialSurface {
-                                theme: livePreview.sampleTheme
+                                theme: studio.editingPreview.sampleTheme
                                 materialOverride: materialButton.modelData.id
                                 decorationOverride: "none"
                                 effectLayersOverride: []
-                                color: livePreview.colorForMaterial(materialButton.modelData.id)
+                                color: studio.editingPreview.colorForMaterial(materialButton.modelData.id)
                                 radius: studio.corner(16)
                                 Layout.fillWidth: true
                                 Layout.preferredHeight: 48
@@ -1260,7 +1359,7 @@ ColumnLayout {
                                     width: 18
                                     height: 4
                                     radius: 2
-                                    color: livePreview.sampleTheme.berry
+                                    color: studio.editingPreview.sampleTheme.berry
                                 }
                             }
                             Text {
@@ -1284,13 +1383,13 @@ ColumnLayout {
                     theme: studio.theme
                     title: "불투명도"
                     keyName: "opacityPercent"
-                    value: studio.options.opacityPercent
+                    value: studio.detailOptions.opacityPercent
                     minimum: 82
                     maximum: 96
                     increment: 2
                     unit: "%"
                     divider: false
-                    onSettled: amount => studio.theme.setOption("opacityPercent", amount)
+                    onSettled: amount => studio.editOption("opacityPercent", amount)
                 }
             }
             Caption {
@@ -1311,7 +1410,7 @@ ColumnLayout {
                     Button {
                         id: decorationButton
                         required property var modelData
-                        readonly property bool chosen: studio.options.decoration === modelData.id
+                        readonly property bool chosen: studio.detailOptions.decoration === modelData.id
                         objectName: "decoration_" + modelData.id
                         Layout.fillWidth: true
                         Layout.preferredWidth: 1
@@ -1323,7 +1422,7 @@ ColumnLayout {
                         Accessible.description: modelData.note
                         Accessible.checkable: true
                         Accessible.checked: chosen
-                        onClicked: studio.theme.setOption("decoration", modelData.id)
+                        onClicked: studio.editOption("decoration", modelData.id)
                         background: Rectangle {
                             radius: studio.corner(18)
                             color: decorationButton.down ? studio.theme.pressed : studio.theme.card
@@ -1343,12 +1442,12 @@ ColumnLayout {
                                     anchors.bottom: parent.bottom
                                     width: Math.max(100, parent.width)
                                     height: 72
-                                    theme: livePreview.sampleTheme
+                                    theme: studio.editingPreview.sampleTheme
                                     materialOverride: "milk"
                                     decorationOverride: decorationButton.modelData.id
                                     decorationStrengthOverride: 100
                                     effectLayersOverride: []
-                                    color: livePreview.colorForMaterial("milk")
+                                    color: studio.editingPreview.colorForMaterial("milk")
                                     radius: studio.corner(16)
                                 }
                             }
@@ -1371,21 +1470,23 @@ ColumnLayout {
                     theme: studio.theme
                     title: "장식 농도"
                     keyName: "decorationStrength"
-                    value: studio.options.decorationStrength
+                    value: studio.detailOptions.decorationStrength
                     minimum: 0
                     maximum: 100
                     increment: 5
                     unit: "%"
-                    enabled: studio.options.decoration !== "none"
+                    enabled: studio.detailOptions.decoration !== "none"
                     divider: false
-                    onSettled: amount => studio.theme.setOption("decorationStrength", amount)
+                    onSettled: amount => studio.editOption("decorationStrength", amount)
                 }
             }
         }
 
         ThemeEffectsSettings {
             theme: studio.theme
-            previewTheme: livePreview.sampleTheme
+            previewTheme: studio.editingPreview.sampleTheme
+            options: studio.detailOptions
+            editOption: studio.editOption
             Layout.fillWidth: true
             Layout.alignment: Qt.AlignTop
         }
@@ -1398,50 +1499,53 @@ ColumnLayout {
                     theme: studio.theme
                     title: "둥글기"
                     keyName: "surfaceRoundness"
-                    value: studio.options.surfaceRoundness
+                    value: studio.detailOptions.surfaceRoundness
                     minimum: 8
                     maximum: 40
                     increment: 2
-                    onSettled: amount => studio.theme.setOption("surfaceRoundness", amount)
+                    onSettled: amount => studio.editOption("surfaceRoundness", amount)
                 }
                 AdjustRow {
                     theme: studio.theme
                     title: "광택"
                     keyName: "glossStrength"
-                    value: studio.options.glossStrength
+                    value: studio.detailOptions.glossStrength
                     minimum: 0
                     maximum: 100
                     increment: 5
                     unit: "%"
-                    onSettled: amount => studio.theme.setOption("glossStrength", amount)
+                    onSettled: amount => studio.editOption("glossStrength", amount)
                 }
                 AdjustRow {
                     theme: studio.theme
                     title: "결"
                     keyName: "textureStrength"
-                    value: studio.options.textureStrength
+                    value: studio.detailOptions.textureStrength
                     minimum: 0
                     maximum: 100
                     increment: 5
                     unit: "%"
-                    onSettled: amount => studio.theme.setOption("textureStrength", amount)
+                    onSettled: amount => studio.editOption("textureStrength", amount)
                 }
                 AdjustRow {
                     theme: studio.theme
                     title: "그림자"
                     keyName: "shadowStrength"
-                    value: studio.options.shadowStrength
+                    value: studio.detailOptions.shadowStrength
                     minimum: 0
                     maximum: 100
                     increment: 5
                     unit: "%"
                     divider: false
-                    onSettled: amount => studio.theme.setOption("shadowStrength", amount)
+                    onSettled: amount => studio.editOption("shadowStrength", amount)
                 }
             }
         }
         ThemeRoleSettings {
             theme: studio.theme
+            options: studio.detailOptions
+            editOption: studio.editOption
+            editRole: studio.editRole
             Layout.fillWidth: true
             Layout.alignment: Qt.AlignTop
         }
