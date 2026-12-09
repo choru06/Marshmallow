@@ -293,6 +293,31 @@ def atomic_write(path, data, mode=None):
         raise
 
 
+def publish_new_config(path, data):
+    """Publish a complete starter file only if the name is still absent."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix="." + path.name + ".", dir=path.parent)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            fd = None  # handle owns it, including exceptional exit
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(tmp, 0o644)
+        try:
+            # An atomic no-replace publication on the same filesystem.
+            # A concurrent creator or even a dangling symlink wins.
+            os.link(tmp, path)
+        except FileExistsError:
+            return False
+        return True
+    finally:
+        if fd is not None:
+            os.close(fd)
+        os.unlink(tmp)
+
+
 def copy_executable(src, dst):
     atomic_write(dst, Path(src).read_bytes(), 0o755)
 
@@ -495,14 +520,13 @@ def cmd_install(args):
 
     # 사용자 설정: 절대 덮어쓰지 않음. 없을 때만 시작 파일 작성.
     config = config_dir() / "compositor.toml"
-    if config.exists():
-        config_note = "기존 설정 유지: %s" % config
-    else:
-        try:
-            atomic_write(config, STARTER_CONFIG.encode("utf-8"), 0o644)
+    try:
+        if publish_new_config(config, STARTER_CONFIG.encode("utf-8")):
             config_note = "시작 설정 생성: %s" % config
-        except OSError as error:
-            config_note = "시작 설정을 만들지 못했습니다 (%s): %s" % (config, error)
+        else:
+            config_note = "기존 설정 유지: %s" % config
+    except OSError as error:
+        config_note = "시작 설정을 만들지 못했습니다 (%s): %s" % (config, error)
 
     # 포털 설정: 사용자 파일이 없을 때만 복사. 제거 때도 건드리지 않음.
     portal_user = portal_config_dir() / PORTALS_NAME
