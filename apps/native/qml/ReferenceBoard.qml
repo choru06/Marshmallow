@@ -16,6 +16,10 @@ MallowWindow {
     property string selectedId: ""
     property string group: ""
     property string query: ""
+    // A filter is a presentation policy, not deletion or a new board.
+    property double filterRevision: 0
+    onGroupChanged: filterRevision += 1
+    onQueryChanged: filterRevision += 1
     property bool showInspector: true
     property bool moveVisible: false
     property bool dragging: false
@@ -31,16 +35,18 @@ MallowWindow {
 
     ListModel { id: cardModel }
 
-    function syncCards(model, rows) {
+    function syncCards(model, rows, shownRows = rows) {
         const keys = []
         const values = Object.create(null)
+        const shown = new Set(shownRows.map(card => card.id))
         for (const card of rows) {
             keys.push(card.id)
             // Primitive roles compare by value, including the QUrl string.
             // A position-only edit must not assign the image source again.
             values[card.id] = {cardRevision:card.revision, cardName:card.name,
                 cardGroup:card.groupName, cardX:card.x, cardY:card.y,
-                cardSize:card.size, cardSource:String(card.source)}
+                cardSize:card.size, cardSource:String(card.source),
+                cardPresented:shown.has(card.id)}
         }
         ListSync.syncKeyed(model, "cardKey", keys, values)
     }
@@ -137,11 +143,11 @@ MallowWindow {
         layoutDialog.open()
     }
     onVisibleCardsChanged: {
-        if (cardModel) syncCards(cardModel, visibleCards)
+        if (cardModel) syncCards(cardModel, cards, visibleCards)
         if (selectedId && !visibleCards.some(c => c.id === selectedId)) select("")
     }
     Component.onCompleted: {
-        syncCards(cardModel, visibleCards)
+        syncCards(cardModel, cards, visibleCards)
         host.refreshBoard()
     }
     onActiveChanged: if (active && !dragging && !groupField.activeFocus && !importDialog.visible && !createDialog.visible && !removeDialog.visible && !renameDialog.visible && !layoutDialog.visible && !searchField.activeFocus) host.refreshBoard()
@@ -486,22 +492,36 @@ MallowWindow {
                                 required property int cardY
                                 required property int cardSize
                                 required property string cardSource
+                                required property bool cardPresented
                                 required property int index
                                 objectName: "referenceCard" + index
+                                // Up to 64 board-owned delegates are retained
+                                // across search/group changes. Hidden cards
+                                // own neither hit testing nor accessible focus.
+                                visible: cardPresented
+                                enabled: cardPresented
+                                activeFocusOnTab: cardPresented
+                                Accessible.ignored: !cardPresented
+                                property double contactFilterRevision: -1
                                 theme: root.theme
                                 row: ({id:cardKey, revision:cardRevision, name:cardName,
                                     groupName:cardGroup, x:cardX, y:cardY, size:cardSize, source:cardSource})
                                 canvas: boardCanvas
                                 zoom: root.zoom
                                 selected: root.selectedId === cardKey
-                                editable: root.host.boardAvailable && !root.host.boardBusy
-                                onPicked: root.select(cardKey)
-                                onDragChanged: active => root.dragging = active
+                                editable: cardPresented && root.host.boardAvailable && !root.host.boardBusy
+                                onPicked: if (cardPresented) root.select(cardKey)
+                                onDragChanged: active => {
+                                    if (active) contactFilterRevision = root.filterRevision
+                                    root.dragging = active
+                                }
                                 onMoved: (x,y) => {
                                     const snapshot = row
                                     const board = root.host.activeBoard
+                                    const filter = contactFilterRevision
                                     Qt.callLater(() => {
-                                        if (board === root.host.activeBoard)
+                                        if (board === root.host.activeBoard && filter === root.filterRevision
+                                                && root.visibleCards.some(card => card.id === snapshot.id))
                                             root.edit(snapshot,x,y,snapshot.size,snapshot.groupName)
                                     })
                                 }

@@ -311,10 +311,11 @@ class DoctorTests(unittest.TestCase):
     def test_start_check_lists_every_runtime_file_in_the_shell(self):
         listed = set(doctor.required_files(ROOT / "companion-shell"))
         shell = ROOT / "companion-shell"
-        # The update panel is an optional add-on. The normal shell and the
-        # basic recovery window can start without these files.
+        # The update panel is optional. The compositor installer is a
+        # deployment-time CLI, not a dependency of an installed session.
+        # Neither category may silently grow when new runtime files arrive.
         optional = {"standalone/RecoveryUpdateStatus.qml", "standalone/update_recovery_model.py",
-                    "standalone/update_recovery_ui.py"}
+                    "standalone/update_recovery_ui.py", "standalone/install_compositor.py"}
         runtime = {path.relative_to(shell).as_posix() for path in shell.rglob("*")
                    if path.is_file() and "__pycache__" not in path.parts and "tests" not in path.parts
                    and (path.suffix in (".qml", ".js", ".py", ".svg") or path.name == "qmldir")}
