@@ -6,7 +6,7 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True
 from .app_catalog import CATALOG, available_apps
-from .native_package import installed_bundle_guard
+from .bundle_guard import installed_bundle_guard
 
 
 def main(argv=None, *, diagnostic=False):

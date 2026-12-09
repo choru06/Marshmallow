@@ -30,6 +30,7 @@ class NativePackageTests(unittest.TestCase):
         self.write('apps/native/README.ko.md')
         files = native_sources(self.root)
         self.assertIn('source/design.json', files)
+        self.assertIn('apps/native/bundle_guard.py', files)
         self.assertIn('apps/compat/core.py', files)
         self.assertIn('apps/native/files_compat.py', files)
         self.assertIn('apps/native/qml/FilesCompatDialog.qml', files)
@@ -161,7 +162,7 @@ class NativePackageTests(unittest.TestCase):
             bundle.mkdir()
             yield
 
-        with patch('apps.native.native_package.bundle_lock', replaced):
+        with patch('apps.native.bundle_guard.bundle_lock', replaced):
             with self.assertRaises(BlockingIOError), installed_bundle_guard(bundle):
                 self.fail('replacement must not enter runtime')
 
@@ -170,3 +171,39 @@ class NativePackageTests(unittest.TestCase):
         base.mkdir()
         with self.assertRaises(FileNotFoundError), installed_bundle_guard(base / '0.1.0'):
             self.fail('missing bundle must not enter runtime')
+
+    def test_missing_bundle_guard_rejected(self):
+        relative = 'apps/native/bundle_guard.py'
+        self.write(relative).unlink()
+        with self.assertRaisesRegex(ValueError, relative):
+            native_sources(self.root)
+
+    def test_guard_reexport_and_launch_import_boundary(self):
+        from apps.native import bundle_guard
+        self.assertIs(bundle_lock, bundle_guard.bundle_lock)
+        self.assertIs(installed_bundle_guard, bundle_guard.installed_bundle_guard)
+        import subprocess
+        import sys
+        root = Path(__file__).resolve().parents[3]
+        script = """
+import sys
+sys.path.insert(0, sys.argv[1])
+from apps.native import __main__ as launch
+from apps.native import bundle_guard
+assert launch.installed_bundle_guard is bundle_guard.installed_bundle_guard
+assert 'apps.native.native_package' not in sys.modules
+assert 'apps.native.task_launcher' not in sys.modules
+"""
+        result = subprocess.run([sys.executable, '-I', '-B', '-c', script, str(root)],
+                                capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_symlink_bundle_rejected(self):
+        base = self.root / 'marshmallow-standalone'
+        base.mkdir()
+        bundle = base / '0.1.0'
+        bundle.mkdir()
+        link = base / 'link'
+        link.symlink_to(bundle, target_is_directory=True)
+        with self.assertRaises(ValueError), installed_bundle_guard(link):
+            self.fail('symlink must not enter runtime')
