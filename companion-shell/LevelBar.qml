@@ -55,10 +55,16 @@ Slider {
     property string symbol: ""
     // Opt-in for callers that need the HIG's two-row layout on compact widths.
     property bool adaptiveLabel: false
-    readonly property bool stackedLabel: adaptiveLabel && (width < 360
-        || caption.implicitWidth + valueLabel.implicitWidth + 88 > width)
-    readonly property real headerHeight: stackedLabel
-        ? Math.max(32, caption.implicitHeight + 12, valueLabel.implicitHeight + 12) : 0
+    readonly property var readout: Geometry.readout(background ? background.width : width,
+        caption.implicitWidth, Math.max(valueMeasure.implicitWidth, currentValueMeasure.implicitWidth), adaptiveLabel)
+    readonly property bool stackedLabel: readout.stacked
+    readonly property bool separateReadout: readout.separate
+    readonly property real titleHeight: Math.max(22, caption.implicitHeight)
+    readonly property real headerHeight: !stackedLabel ? 0 : separateReadout
+        ? Math.ceil(titleHeight + valueLabel.implicitHeight + 18)
+        : Math.max(32, caption.implicitHeight + 12, valueLabel.implicitHeight + 12)
+    onStackedLabelChanged: cancelGesture()
+    onSeparateReadoutChanged: cancelGesture()
     // The reported level. The handle follows it except while a finger holds it.
     property real level: 0
     // Optional identity of the device whose level this control edits.
@@ -229,7 +235,7 @@ Slider {
         // A mostly vertical movement never changes the level.
         property bool scrolling: false
         preventStealing: pressed
-        readonly property real labelEnd: bar.stackedLabel ? 0 : 14 + 22 + 10 + caption.width + 22
+        readonly property real labelEnd: bar.stackedLabel ? 0 : bar.readout.leading + caption.width + 22
         function levelAt(x) {
             return bar.clamped(bar.from + Geometry.fraction(x, width, bar.mirrored) * (bar.to - bar.from));
         }
@@ -359,21 +365,22 @@ Slider {
             id: glyph
             theme: bar.theme
             tone: bar.theme.berry
-            x: bar.mirrored ? parent.width - width - 14 : 14
-            y: ((bar.stackedLabel ? bar.headerHeight : parent.height) - height) / 2
-            width: 22
+            x: bar.mirrored ? parent.width - width - bar.readout.margin : bar.readout.margin
+            y: bar.separateReadout ? 6 + (bar.titleHeight - height) / 2
+                : ((bar.stackedLabel ? bar.headerHeight : parent.height) - height) / 2
+            width: bar.readout.icon
             height: 22
             source: Fluent.urlFor(bar.symbol)
         }
         Text {
             id: caption
             objectName: "levelCaption"
-            x: bar.mirrored ? parent.width - 46 - width : 46
-            // The leading label and trailing value reserve the same space
-            // in either direction. Position does not depend on elided width.
-            width: Math.min(implicitWidth, Math.max(0, parent.width - 46 - 18 - valueLabel.width - 8))
-            elide: Text.ElideRight
-            y: ((bar.stackedLabel ? bar.headerHeight : parent.height) - height) / 2
+            x: bar.mirrored ? parent.width - bar.readout.leading - width : bar.readout.leading
+            width: Math.min(implicitWidth, bar.readout.captionWidth)
+            wrapMode: bar.stackedLabel ? Text.Wrap : Text.NoWrap
+            elide: bar.stackedLabel ? Text.ElideNone : Text.ElideRight
+            y: bar.separateReadout ? 6 + (bar.titleHeight - height) / 2
+                : ((bar.stackedLabel ? bar.headerHeight : parent.height) - height) / 2
             text: bar.label
             textFormat: Text.PlainText
             font.family: bar.theme.fontFamily
@@ -383,10 +390,27 @@ Slider {
             color: bar.theme.berry
         }
         Text {
+            id: valueMeasure
+            visible: false
+            text: Math.max(Math.abs(bar.from), Math.abs(bar.to),
+                Number.isFinite(bar.level) ? Math.abs(Math.round(bar.level)) : 0) + "%"
+            font: valueLabel.font
+        }
+        Text {
+            id: currentValueMeasure
+            visible: false
+            text: bar.levelText
+            font: valueLabel.font
+        }
+        Text {
             id: valueLabel
             objectName: "levelValueLabel"
-            x: bar.mirrored ? 18 : parent.width - width - 18
-            y: ((bar.stackedLabel ? bar.headerHeight : parent.height) - height) / 2
+            width: bar.readout.valueWidth
+            horizontalAlignment: bar.mirrored ? Text.AlignLeft : Text.AlignRight
+            wrapMode: Text.WrapAnywhere
+            x: bar.mirrored ? bar.readout.trailing : parent.width - width - bar.readout.trailing
+            y: bar.separateReadout ? 12 + bar.titleHeight
+                : ((bar.stackedLabel ? bar.headerHeight : parent.height) - height) / 2
             text: bar.levelText
             textFormat: Text.PlainText
             font.family: bar.theme.fontFamily

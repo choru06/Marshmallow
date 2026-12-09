@@ -81,6 +81,24 @@ Item {
             tryCompare(grip, "visible", true);
             compare(writes.count, 0);
         }
+        function test_large_readout_uses_distinct_header_lines_and_fixed_track() {
+            const caption = findChild(bar, "levelCaption");
+            const reading = findChild(bar, "levelValueLabel");
+            const fill = findChild(bar, "levelFill");
+            bar.label = "아주 긴 오디오 출력 장치 음량";
+            bar.width = 120;
+            for (const mirrored of [false,true]) {
+                host.LayoutMirroring.enabled = mirrored;
+                tryCompare(bar, "separateReadout", true);
+                verify(caption.y + caption.height <= reading.y);
+                verify(reading.y + reading.height <= bar.headerHeight);
+                verify(reading.x >= 0 && reading.x + reading.width <= bar.width);
+                fuzzyCompare(fill.height, 48, 0.01);
+                mouseClick(bar, 60, Math.floor(reading.y + reading.height/2));
+                compare(writes.count,0);
+            }
+            bar.label = "음량";
+        }
         function test_syrup_finish_preserves_accessibility_and_graphics_settings() {
             const fill = findChild(bar, "levelFill");
             bar.level = 50;
