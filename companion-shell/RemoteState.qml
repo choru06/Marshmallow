@@ -119,7 +119,8 @@ Scope {
             attempt.dispatched = true;
             sessionProcess.running = true;
             launched = true;
-            if (phase === "connecting" && snapshot && snapshot.fullscreen !== false) hideRequested();
+            if ((phase === "connecting" || phase === "client-running") && snapshot && snapshot.fullscreen !== false)
+                hideRequested();
             return true;
         } catch (_) {
             if (!attempt.dispatched) errorMessage = "원격 연결 요청을 준비하지 못했습니다. 다시 시도하세요.";
