@@ -29,6 +29,7 @@ impl State {
     pub(crate) fn begin_input_gesture(&mut self, kind: Kind, device: String, fingers: u32, time: u32) {
         self.validate_client_gesture(time);
         if !(1..=10).contains(&fingers) || (kind != Kind::Hold && fingers < 2) { return; }
+        self.super_tap_armed = None;
         if self.viewport_swipe.as_ref().is_some_and(|swipe| !swipe.owns_device(&device))
             || self.client_gesture.as_ref().is_some_and(|gesture| gesture.device != device) {
             return;

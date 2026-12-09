@@ -268,7 +268,6 @@ impl State {
             }
             InputEvent::PointerButton { event } => {
                 if event.state() == ButtonState::Pressed {
-                    self.super_tap_armed = None;
                     self.cancel_client_gesture(event.time_msec());
                     self.abort_viewport_swipe();
                 }
@@ -306,9 +305,18 @@ impl State {
             }
             InputEvent::TabletToolProximity { event } => self.tablet_proximity::<B>(&event),
             InputEvent::TabletToolAxis { event } => self.tablet_axis::<B>(&event),
-            InputEvent::TabletToolTip { event } => self.tablet_tip::<B>(&event),
-            InputEvent::TabletToolButton { event } => self.tablet_button::<B>(&event),
+            InputEvent::TabletToolTip { event } => {
+                self.super_tap_armed = None;
+                self.tablet_tip::<B>(&event);
+            }
+            InputEvent::TabletToolButton { event } => {
+                self.super_tap_armed = None;
+                self.tablet_button::<B>(&event);
+            }
             InputEvent::DeviceRemoved { device } => {
+                if device.has_capability(DeviceCapability::Keyboard) {
+                    self.super_tap_armed = None;
+                }
                 let time = std::time::Duration::from(self.clock.now()).as_millis() as u32;
                 if self.client_gesture.as_ref().is_some_and(|gesture| gesture.device == device.id()) {
                     self.cancel_client_gesture(time);
@@ -461,12 +469,22 @@ impl State {
         let popup_keyboard = keyboard.with_grab(|_, grab| grab.is::<smithay::desktop::PopupKeyboardGrab<Self>>())
             .unwrap_or(false) && self.popup_grab.as_ref().is_some_and(|grab| !grab.has_ended());
         let popup_focus = popup_keyboard.then(|| keyboard.current_focus()).flatten();
+        // The state *before* dispatch distinguishes a lone new Super press
+        // from a chord that began with a normal key, another Super, or repeat.
+        let lone_press = keyboard.pressed_keys().is_empty();
+        let lone_release = keyboard.pressed_keys().len() == 1;
+        let tap_available = !keyboard.is_grabbed()
+            && self.configuration_grabs_idle()
+            && self.client_gesture.is_none() && !self.tablet_contact_active();
+        if key_state == KeyState::Pressed {
+            self.super_tap_armed = None;
+        }
         let mut super_tap_spawn: Option<Vec<String>> = None;
         let action = keyboard.input(self, keycode, key_state, serial, time, |state, modifiers, handle| {
             if key_state == KeyState::Released {
                 if state.super_tap_armed == Some(keycode) {
                     state.super_tap_armed = None;
-                    if !state.lock.is_locked()
+                    if lone_release && tap_available && !state.lock.is_locked()
                         && !state.seat.keyboard_shortcuts_inhibited()
                         && state.overview.is_none()
                     {
@@ -486,7 +504,7 @@ impl State {
             }
             let mut syms = handle.raw_syms();
             syms.extend(handle.raw_latin_sym_or_raw_current_sym());
-            if is_super_keysym(handle.modified_sym().raw())
+            if lone_press && tap_available && is_super_keysym(handle.modified_sym().raw())
                 && !modifiers.ctrl
                 && !modifiers.alt
                 && !modifiers.shift
@@ -709,6 +727,9 @@ impl State {
             if matches!(&binding.action, Action::ToggleAutoLayout | Action::ToggleViewport | Action::ToggleStrip) && !state.can_toggle_auto_layout() {
                 return FilterResult::Forward;
             }
+            // An explicit binding wins over the implicit tap. Its release
+            // remains owned by the binding, never by the launcher.
+            state.super_tap_armed = None;
             state.suppressed_keys.push(keycode);
             FilterResult::Intercept(Some(binding.action.clone()))
         });
@@ -1001,6 +1022,9 @@ impl State {
     }
 
     pub(crate) fn on_pointer_button(&mut self, button: u32, button_state: ButtonState, time: u32) {
+        if button_state == ButtonState::Pressed {
+            self.super_tap_armed = None;
+        }
         let Some(pointer) = self.seat.get_pointer() else {
             return;
         };
@@ -1266,6 +1290,45 @@ mod activation_tests {
     use super::*;
     use crate::test_support::{TestClient, TestServer};
     use wayland_client::protocol::wl_surface::WlSurface;
+
+    #[test]
+    fn super_tap_arms_only_for_an_isolated_new_press() {
+        let mut server = TestServer::new();
+        // Do not launch anything: inspect the pending authorization before
+        // each release, then explicitly retire the positive test case.
+        server.state.config.super_tap_command = Some(vec!["true".into()]);
+        let left = 133u32.into();
+        let right = 134u32.into();
+        let a = 38u32.into();
+        server.state.on_key(left, KeyState::Pressed, 1);
+        assert_eq!(server.state.super_tap_armed, Some(left));
+        server.state.super_tap_armed = None;
+        server.state.on_key(left, KeyState::Released, 2);
+
+        for (first, second) in [(a, left), (left, a), (left, right), (right, left)] {
+            server.state.on_key(first, KeyState::Pressed, 3);
+            server.state.on_key(second, KeyState::Pressed, 4);
+            assert!(server.state.super_tap_armed.is_none());
+            server.state.on_key(first, KeyState::Released, 5);
+            assert!(server.state.super_tap_armed.is_none());
+            server.state.on_key(second, KeyState::Released, 6);
+        }
+
+        // Direct backend-independent button and gesture paths must revoke
+        // the pending tap, even when the rest of the interaction is rejected.
+        server.state.on_key(left, KeyState::Pressed, 7);
+        assert_eq!(server.state.super_tap_armed, Some(left));
+        server.state.on_pointer_button(BTN_LEFT, ButtonState::Pressed, 8);
+        assert!(server.state.super_tap_armed.is_none());
+        server.state.on_pointer_button(BTN_LEFT, ButtonState::Released, 9);
+        server.state.on_key(left, KeyState::Released, 10);
+
+        server.state.on_key(left, KeyState::Pressed, 11);
+        assert_eq!(server.state.super_tap_armed, Some(left));
+        server.state.begin_input_gesture(Kind::Pinch, "test".into(), 2, 12);
+        assert!(server.state.super_tap_armed.is_none());
+        server.state.on_key(left, KeyState::Released, 13);
+    }
 
     #[test]
     fn axis_payload_keeps_high_resolution_motion_stop_and_wire_bounds() {
