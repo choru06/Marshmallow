@@ -661,7 +661,11 @@ Item {
                 theme.typeScale=({caption:32,control:15,body:16});
                 theme.durationLimit=1000;
                 const handle=createTemporaryObject(standaloneHandle,root,
-                    {theme:theme,width:176,height:48,y:200});
+                    {theme:theme,width:176,y:200});
+                // The measured hint must leave exactly one pixel of paint
+                // room; a fixed 48px could instead hide a wrapped large hint.
+                verify(handle.implicitHeight>48);
+                handle.height=handle.implicitHeight-15;
                 waitForRendering(handle);
                 const bar=findChild(handle,"sheetGrip");
                 const hint=findChild(handle,"sheetGestureHint");
@@ -670,6 +674,7 @@ Item {
                     const touch=begin(handle,0,direction*60);
                     verify(handle.gesture.active);
                     verify(handle.hintReveal===1);
+                    verify(bar.height<=1.001,"the measured hint constrains the held foam");
                     const before={x:bar.x,y:bar.y,width:bar.width,height:bar.height};
                     handle.gesture.cancel();
                     verify(!hint.visible);
