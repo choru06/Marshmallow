@@ -20,7 +20,7 @@ ColumnLayout {
     readonly property var keyRows: Logic.keyTargets(keyGroup).map(id => ({id:id,label:card.keyLabel(id)}))
     property var observation: Logic.fresh()
     property int sessionGeneration: 0
-    readonly property var coverage: Logic.coverage(observation)
+    readonly property var coverage: Logic.coverage(observation,keyGroup)
     function newSession() {
         sessionGeneration = sessionGeneration === 2147483647 ? 0 : sessionGeneration + 1;
         observation = Logic.fresh();
@@ -273,7 +273,7 @@ ColumnLayout {
         Accessible.role: Accessible.ProgressBar
         Accessible.name: spoken
         Rectangle {
-            width: parent.width * parent.fraction
+            width: parent.width * Math.max(0,Math.min(1,parent.fraction))
             x: card.LayoutMirroring.enabled ? parent.width - width : 0
             height: parent.height
             radius: Math.min(height, width) / 2
@@ -298,7 +298,7 @@ ColumnLayout {
         objectName: "inputCheckKeyboardCoverage"
         visible: card.testing
         fraction: card.coverage.keys
-        spoken: qsTr("키보드 확인 %1/%2").arg(card.observation.seen.length).arg(Logic.keys.length)
+        spoken: qsTr("선택한 키보드 확인 %1/%2").arg(card.coverage.keySeen).arg(card.coverage.keyTotal)
     }
     GridLayout {
         Layout.fillWidth: true
