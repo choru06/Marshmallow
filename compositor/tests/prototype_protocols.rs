@@ -967,7 +967,7 @@ fn ipc_msg_queries_live_state_and_runs_actions() {
     let qh = queue.handle();
 
     let surface = state.compositor.as_ref().unwrap().create_surface(&qh, ());
-    let xdg_surface = state.xdg_wm_base.as_ref().unwrap().get_xdg_surface(&surface, &qh, ());
+    let xdg_surface = state.wm_base.as_ref().unwrap().get_xdg_surface(&surface, &qh, ());
     let toplevel = xdg_surface.get_toplevel(&qh, ());
     toplevel.set_app_id("org.marshmallow.ipc".into());
     toplevel.set_title("IPC Test Window".into());

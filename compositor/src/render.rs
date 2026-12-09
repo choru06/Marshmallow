@@ -415,7 +415,7 @@ where
     let Some(render_location) = native_root(location, window.geometry().loc, scale) else { return Vec::new(); };
     let inactive_dim = if scene.lock.is_none()
         && scene.overview.is_none()
-        && !scene.fullscreen.contains(window)
+        && !scene.fullscreen.contains(&window)
     {
         scene
             .focus_ring

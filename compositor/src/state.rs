@@ -836,7 +836,7 @@ impl State {
                     workspace: self.stack.active_workspace(),
                     focused_app_id,
                     focused_title,
-                    window_count: self.stack.all_windows().count(),
+                    window_count: self.stack.all().count(),
                     output_count: self.outputs().count(),
                 };
                 snap.to_json()
@@ -870,7 +870,7 @@ impl State {
                 let focused = self.focused_window();
                 let windows: Vec<WindowSnapshot> = self
                     .stack
-                    .all_windows()
+                    .all()
                     .enumerate()
                     .map(|(idx, window)| {
                         let (title, app_id) = crate::shell::window_title_and_app_id(window);
@@ -908,7 +908,7 @@ impl State {
                     .map(|number| {
                         let ws_windows: Vec<&Window> = self
                             .stack
-                            .all_windows()
+                            .all()
                             .filter(|w| self.stack.workspace_of(w) == Some(number))
                             .collect();
                         let focused_app_id = if number == active_ws {
