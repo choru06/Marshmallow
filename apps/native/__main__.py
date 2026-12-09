@@ -111,7 +111,7 @@ def _run(options, **app_options):
         overrides["reduced_motion"] = True
     preferences.update(overrides)
     host = make_host(options.app, ai_demo=options.ai_demo, compat_app_id=options.app_id,
-                     **preferences, **app_options)
+                     prime_shell_snapshot=True, **preferences, **app_options)
     engine = None
     try:
         if options.check_runtime and options.app in ("calendar", "tasks") and not host.planningBackup.available:

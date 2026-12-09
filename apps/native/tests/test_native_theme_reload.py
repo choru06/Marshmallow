@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from apps.native.theme_reload import snapshot_key
+from apps.native.theme_reload import snapshot_key, effective_preferences, initial_snapshot
 
 
 class ThemeReloadTests(unittest.TestCase):
@@ -44,6 +44,51 @@ class ThemeReloadTests(unittest.TestCase):
         self.assertIsNone(self.key({"bad": object()}))
         (self.source / "palettes.json").unlink()
         self.assertIsNone(self.key())
+
+
+class InitialSnapshotTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.source = Path(folder.name)
+        for name in ('design.json', 'palettes.json', 'dark-palettes.json'):
+            (self.source / name).write_text('{}', encoding='utf-8')
+        self.prefs = effective_preferences(appearance_settings={'fontChoice': 'system'})
+        self.theme = dict(paletteSource='shared', motionAvailable=True,
+                          pageMotionSettings={'reducedMotion': False})
+        self.font = 'System'
+
+    def seed(self, build=None):
+        return initial_snapshot(self.prefs, False, lambda: self.font, self.source,
+                                build or (lambda: self.theme))
+
+    def test_equal_effective_inputs_match_and_changed_inputs_do_not(self):
+        theme, key = self.seed()
+        self.assertIs(theme, self.theme)
+        self.assertIsNotNone(key)
+        self.assertEqual(key, snapshot_key(effective_preferences(**{'appearance_settings': {'fontChoice': 'system'}}),
+                                           False, self.font, self.source))
+        for other, battery, font in [(dict(self.prefs, dark=True), False, self.font),
+                                     (self.prefs, True, self.font), (self.prefs, False, 'Other'),
+                                     (dict(self.prefs, radius=20), False, self.font)]:
+            self.assertNotEqual(key, snapshot_key(other, battery, font, self.source))
+
+    def test_resource_and_font_changes_during_build_do_not_seed(self):
+        def replace():
+            (self.source / 'design.json').write_text('{"changed":true}', encoding='utf-8')
+            return self.theme
+        self.assertIsNone(self.seed(replace)[1])
+        def font_change():
+            self.font = 'Other'
+            return self.theme
+        self.assertIsNone(self.seed(font_change)[1])
+        (self.source / 'palettes.json').unlink()
+        self.assertIsNone(self.seed()[1])
+
+    def test_fallback_or_incomplete_resolution_is_retried(self):
+        for patch in [dict(paletteSource='fallback'), dict(motionAvailable=False),
+                      dict(pageMotionSettings={'animationsEnabled': False})]:
+            self.assertIsNone(self.seed(lambda: dict(self.theme, **patch))[1])
 
 
 if __name__ == "__main__":
