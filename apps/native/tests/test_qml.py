@@ -8167,6 +8167,35 @@ class QmlTests(unittest.TestCase):
         self.assertFalse(bg.property("gpuActive"))
         self.assertFalse(self.warnings, self.warnings)
 
+    def test_native_material_only_allocates_contributing_channels(self):
+        self.load("gallery", appearance_settings={"material": "glass", "graphicsQuality": "detail",
+                  "graphicsOnBattery": False, "decoration": "none", "effectLayers": [],
+                  "glossStrength": 0, "textureStrength": 0, "decorationStrength": 0, "effectStrength": 0})
+        bg = self.window.property("background")
+        self.assertTrue(bg.property("supported"))
+        self.assertFalse(bg.property("finishActive"))
+        self.assertFalse(bg.property("gpuActive"))
+        self.host._appearance_settings["textureStrength"] = 45
+        self.assertTrue(self.host.selectTheme("Mint", False, 16, True))
+        QTest.qWait(40)
+        self.assertTrue(bg.property("finishActive"))
+        self.host._appearance_settings["textureStrength"] = 0
+        self.assertTrue(self.host.selectTheme("Mint", False, 16, True))
+        QTest.qWait(40)
+        self.assertFalse(bg.property("finishActive"))
+        self.host._appearance_settings.update(effectLayers=["sugar"], effectStrength=55)
+        self.assertTrue(self.host.selectTheme("Mint", False, 16, True))
+        QTest.qWait(40)
+        self.assertTrue(bg.property("finishActive"))
+        self.window.hide()
+        QTest.qWait(40)
+        self.assertFalse(bg.property("supported"))
+        self.assertFalse(bg.property("finishActive"))
+        self.window.show()
+        QTest.qWait(80)
+        self.assertTrue(bg.property("finishActive"))
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_shared_motion_resolver_and_reduced_motion(self):
         self.load("gallery", reduced_motion=False, motion_settings={
             "motionDessert": "jelly", "speed": 0.5, "motionOverrides": {"curve": "spring", "stretch": 1.5}})
