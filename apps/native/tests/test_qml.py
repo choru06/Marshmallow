@@ -170,6 +170,17 @@ class QmlTests(unittest.TestCase):
         QTest.keyClick(self.window, Qt.Key.Key_Return)
         self.assertEqual(self.window.property("familyB"), expected)
         self.assertEqual(self.window.property("familyA"), original_a)
+        # Arrow selection must use the pending filter and preserve the A target.
+        search.setProperty("text", "")
+        QTest.keyClick(self.window, Qt.Key.Key_Down)
+        all_names = [row["family"] for row in self.host.filterFonts("", False)]
+        next_index = min(len(all_names) - 1, all_names.index(expected) + 1)
+        self.assertEqual(self.window.property("familyB"), all_names[next_index])
+        self.assertEqual(self.window.property("familyA"), original_a)
+        self.assertTrue(search.hasActiveFocus())
+        search.setProperty("text", query)
+        QTest.keyClick(self.window, Qt.Key.Key_Return)
+        self.assertEqual(self.window.property("familyB"), expected)
         self.assertTrue(search.hasActiveFocus())
         search.setProperty("text", "no-such-font-9ac781")
         QTest.keyClick(self.window, Qt.Key.Key_Return)
