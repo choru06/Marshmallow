@@ -138,9 +138,24 @@ Scope {
         }
         Qt.callLater(pruneHistory);
     }
+    // Notify(replaces_id) changes multiple properties on the same QObject.
+    // Defer all popup/expiry decisions until its final observed properties
+    // are available. One batch has at most one delivery per live object.
+    readonly property var updateBatch: ({pending:new Set()})
     function noteUpdated(note) {
         if (!note || !note.tracked || !server.trackedNotifications.values.includes(note)) return;
-        present(note);
+        // Keep the last observed update order when different notes change.
+        updateBatch.pending.delete(note);
+        updateBatch.pending.add(note);
+        Qt.callLater(center.flushNoteUpdates);
+    }
+    function flushNoteUpdates() {
+        const pending = updateBatch.pending;
+        updateBatch.pending = new Set();
+        for (const note of pending) {
+            if (note && note.tracked && server.trackedNotifications.values.includes(note))
+                present(note);
+        }
     }
     function forgetPopup(note) {
         if (popups.indexOf(note) >= 0) popups = popups.filter(item => item !== note);
@@ -177,13 +192,20 @@ Scope {
         persistenceSupported: true
         onNotification: note => {
             note.tracked = true;
-            // An app that updates its notification in place (replaces_id) gets no
-            // new signal from the server: the same object only changes its text.
-            note.summaryChanged.connect(() => center.noteUpdated(note));
-            note.bodyChanged.connect(() => center.noteUpdated(note));
-            // Urgency can change without new text. Defer until the service has
-            // finished updating its properties (expiry can destroy the note).
-            note.urgencyChanged.connect(() => Qt.callLater(() => center.noteUpdated(note)));
+            // A replacement can change urgency, app, actions, or lifetime
+            // without new summary/body text. Observe all displayed fields.
+            const changed = () => center.noteUpdated(note);
+            note.summaryChanged.connect(changed);
+            note.bodyChanged.connect(changed);
+            note.urgencyChanged.connect(changed);
+            note.appNameChanged.connect(changed);
+            note.actionsChanged.connect(changed);
+            note.residentChanged.connect(changed);
+            note.transientChanged.connect(changed);
+            note.expireTimeoutChanged.connect(changed);
+            note.appIconChanged.connect(changed);
+            note.desktopEntryChanged.connect(changed);
+            note.imageChanged.connect(changed);
             center.present(note);
         }
     }
