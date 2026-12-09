@@ -253,14 +253,21 @@ def restore_backup(kind, store, path, *, cancel=None, expected=None):
             raise ValueError('store-limit')
         placeholders = ','.join('?' for _ in FIELDS[kind])
         sql = 'INSERT INTO ' + table + ' (' + ','.join(FIELDS[kind]) + ') VALUES (' + placeholders + ')'
+        # Compare the entire canonical record under the same writer lock.
+        # SQL checks only colliding IDs and returns no large text payload.
+        same_sql = ('SELECT 1 FROM ' + table + ' WHERE id=? AND '
+                    + ' AND '.join(field + ' IS ?' for field in FIELDS[kind][1:]))
         added = 0
         skipped = 0
+        conflicts = 0
         def missing_rows():
-            nonlocal added, skipped
+            nonlocal added, skipped, conflicts
             for row in rows:
                 _cancel(cancel)
                 if row[0] in existing:
                     skipped += 1
+                    if store.db.execute(same_sql, row).fetchone() is None:
+                        conflicts += 1
                     continue
                 if len(existing) >= limit:
                     raise ValueError('store-limit')
@@ -275,7 +282,7 @@ def restore_backup(kind, store, path, *, cancel=None, expected=None):
         if _stamp(os.lstat(path)) != before:
             raise ValueError('source-changed')
         _cancel(cancel)
-    return dict(added=added, skipped=skipped)
+    return dict(added=added, skipped=skipped, conflicts=conflicts)
 
 
 def main(argv=None):
