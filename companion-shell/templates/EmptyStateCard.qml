@@ -54,7 +54,9 @@ Item {
     readonly property real travel: Math.min(Design.travel, motion.travel)
 
     Layout.fillWidth: true
-    implicitWidth: Math.max(76, column.implicitWidth) + 2 * padding
+    // Natural width must not depend on a width-constrained child layout.
+    implicitWidth: Math.max(76, message !== "" ? messageLabel.implicitWidth : 0,
+        actionText !== "" ? recover.implicitWidth : 0) + 2 * padding
     implicitHeight: column.implicitHeight + 2 * compact.padding
     Accessible.role: Accessible.Grouping
     Accessible.name: message
@@ -153,6 +155,7 @@ Item {
             ]
         }
         Text {
+            id: messageLabel
             objectName: "emptyMessage"
             Layout.fillWidth: true
             visible: text !== ""
