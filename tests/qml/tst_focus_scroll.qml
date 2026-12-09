@@ -40,6 +40,22 @@ Item {
         function previous() {}
         function next() {}
     }
+    Shell.ToolPage {
+        id: toolScroll
+        width: 300
+        height: 240
+        visible: root.panel === "tool"
+        Item {
+            width: 280
+            implicitHeight: 700
+            Item {
+                id: toolAncestor
+                width: 280; height: 80
+                y: 20
+                Button { id: toolTarget; width: 120; height: 48; text: "Tool target" }
+            }
+        }
+    }
     Shell.FocusScrollView {
         id: widgetsScroll
         width: 300
@@ -214,6 +230,21 @@ Item {
             heldScroll.scrollToTop();
             wait(30);
             heldClicks.clear();
+        }
+        function test_tool_page_reveals_focus_when_ancestor_moves() {
+            root.panel = "tool";
+            toolAncestor.y = 20;
+            toolScroll.scroller.contentY = 0;
+            toolTarget.forceActiveFocus(Qt.TabFocusReason);
+            tryCompare(toolTarget, "activeFocus", true);
+            toolAncestor.y = 520;
+            tryVerify(() => toolScroll.scroller.contentY > 250);
+            verify(visibleIn(toolTarget, toolScroll.scroller));
+            toolScroll.followFocus = false;
+            toolScroll.scroller.contentY = 0;
+            toolAncestor.y = 580;
+            wait(30);
+            compare(toolScroll.scroller.contentY, 0);
         }
         function test_horizontally_clipped_focus_does_not_pull_viewport() {
             root.panel = "transformed";

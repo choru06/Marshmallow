@@ -3,6 +3,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import QtQml.Models
 import "design.js" as Design
 import "FocusGeometry.js" as Geometry
 
@@ -13,6 +14,9 @@ Item {
     readonly property alias scroller: scroll
     property bool followFocus: true
     property bool alignTallOnReveal: false
+    readonly property var focusPath: Geometry.focusPath(
+        page.Window.window ? page.Window.window.activeFocusItem : null, scroll.contentItem)
+    onFocusPathChanged: revealAfterLayout()
     implicitHeight: Math.min(600, contents.implicitHeight)
     function focusedDescendant() {
         const window = page.Window.window;
@@ -42,6 +46,7 @@ Item {
     onVisibleChanged: {
         if (!focusUpdate) return;
         if (!visible) focusUpdate.stop();
+        else if (focusedDescendant()) resumeFollowingFocus();
         else revealAfterLayout();
     }
     function resumeFollowingFocus() {
@@ -82,6 +87,22 @@ Item {
                 id: contents
                 width: scroll.width
                 spacing: Design.spacing[2]
+            }
+        },
+        Instantiator {
+            model: page.focusPath
+            delegate: Connections {
+                required property var modelData
+                target: modelData
+                function onHeightChanged() { page.revealAfterLayout(); }
+                function onWidthChanged() { page.revealAfterLayout(); }
+                function onYChanged() { page.revealAfterLayout(); }
+                function onXChanged() { page.revealAfterLayout(); }
+                function onScaleChanged() { page.revealAfterLayout(); }
+                function onRotationChanged() { page.revealAfterLayout(); }
+                function onTransformOriginChanged() { page.revealAfterLayout(); }
+                function onClipChanged() { page.revealAfterLayout(); }
+                function onVisibleChanged() { page.revealAfterLayout(); }
             }
         },
         Connections {

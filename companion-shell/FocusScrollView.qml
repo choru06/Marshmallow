@@ -14,17 +14,7 @@ ScrollView {
     // Track only the focused descendant's path. Ancestor layout/transform
     // changes can move the painted target without changing its own geometry.
     // Exclude the content item: its position changes during ordinary scrolling.
-    readonly property var focusPath: {
-        const canvas = flickable ? flickable.contentItem : null;
-        if (!canvas || !focusedItem) return [];
-        const path = [];
-        let item = focusedItem;
-        while (item && item !== canvas) {
-            path.push(item);
-            item = item.parent;
-        }
-        return item === canvas ? path : [];
-    }
+    readonly property var focusPath: Geometry.focusPath(focusedItem, flickable ? flickable.contentItem : null)
     clip: true
     contentWidth: availableWidth
     ScrollBar.horizontal.policy: ScrollBar.AlwaysOff

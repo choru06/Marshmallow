@@ -31,6 +31,27 @@ use crate::{
     wm::geometry::nearest_corner,
 };
 
+/// Preserve continuous pixel motion and discrete v120 independently, while
+/// refusing values outside Wayland's signed fixed-point wire range.
+fn axis_payload(amount: Option<f64>, v120: Option<f64>, source: AxisSource) -> (f64, Option<i32>, bool) {
+    let valid = |v: f64| v.is_finite() && v.abs() <= 8_000_000.0;
+    let wheel = matches!(source, AxisSource::Wheel | AxisSource::WheelTilt);
+    let discrete = v120.filter(|v| wheel && valid(*v) && v.abs() >= 1.0 && v.fract() == 0.0)
+        .map(|v| v as i32);
+    let pixels = amount.filter(|v| valid(*v) && *v != 0.0)
+        .or_else(|| discrete.map(|v| f64::from(v) * 15.0 / 120.0)).unwrap_or(0.0);
+    let stop = source == AxisSource::Finger && amount == Some(0.0);
+    (pixels, discrete, stop)
+}
+
+fn overview_axis(amount: Option<f64>, v120: Option<f64>, source: AxisSource) -> (f64, bool) {
+    let (pixels, discrete, _) = axis_payload(amount, v120, source);
+    match discrete {
+        Some(value) => (f64::from(value) / 120.0, true),
+        None => (pixels / 48.0, false),
+    }
+}
+
 // Keep positions inside the output's half-open logical bounds, including on resize.
 fn clamp_pointer(location: Point<f64, Logical>, output: Rectangle<i32, Logical>) -> Option<Point<f64, Logical>> {
     if !location.x.is_finite() || !location.y.is_finite() || output.size.w <= 0 || output.size.h <= 0 {
@@ -203,6 +224,7 @@ impl State {
                 }
             }
             InputEvent::DeviceRemoved { device } => {
+                self.overview_scroll.remove_device(&device.id());
                 if self.viewport_swipe.as_ref().is_some_and(|swipe| swipe.owns_device(&device.id())) {
                     self.abort_viewport_swipe();
                 }
@@ -987,16 +1009,12 @@ impl State {
     }
 
     fn on_pointer_axis<B: InputBackend>(&mut self, event: &B::PointerAxisEvent) {
+        let source = event.source();
         if self.overview.is_some() {
-            let vertical = event.amount_v120(Axis::Vertical);
-            let horizontal = event.amount_v120(Axis::Horizontal);
-            let discrete = vertical.is_some() || horizontal.is_some();
-            let step = |axis, wheel: Option<f64>| {
-                if discrete { wheel.unwrap_or(0.0) / 120.0 }
-                else { event.amount(axis).unwrap_or(0.0) / 48.0 }
-            };
-            self.scroll_overview(step(Axis::Vertical, vertical), step(Axis::Horizontal, horizontal),
-                discrete, event.time_msec());
+            let step = |axis| overview_axis(event.amount(axis), event.amount_v120(axis), source);
+            let device = event.device().id();
+            self.scroll_overview_axes(step(Axis::Vertical), step(Axis::Horizontal),
+                Some((&device, source)), event.time_msec());
             return;
         }
         // A consumed drag may have closed the modal but still own contacts.
@@ -1009,24 +1027,25 @@ impl State {
         let Some(pointer) = self.seat.get_pointer() else {
             return;
         };
-        let source = event.source();
         let mut frame = AxisFrame::new(event.time_msec()).source(source);
+        let mut nonempty = false;
         for axis in [Axis::Horizontal, Axis::Vertical] {
-            let v120 = event.amount_v120(axis);
-            let amount = event
-                .amount(axis)
-                .unwrap_or_else(|| v120.unwrap_or(0.0) * 15.0 / 120.0);
+            let (amount, v120, stop) = axis_payload(event.amount(axis), event.amount_v120(axis), source);
             if amount != 0.0 {
-                frame = frame.value(axis, amount);
+                nonempty = true;
+                frame = frame.value(axis, amount).relative_direction(axis, event.relative_direction(axis));
                 if let Some(discrete) = v120 {
-                    frame = frame.v120(axis, discrete as i32);
+                    frame = frame.v120(axis, discrete);
                 }
-            } else if source == AxisSource::Finger && event.amount(axis) == Some(0.0) {
+            } else if stop {
+                nonempty = true;
                 frame = frame.stop(axis);
             }
         }
-        pointer.axis(self, frame);
-        pointer.frame(self);
+        if nonempty {
+            pointer.axis(self, frame);
+            pointer.frame(self);
+        }
     }
 
     fn on_touch_down(&mut self, slot: smithay::backend::input::TouchSlot, location: Point<f64, Logical>, time: u32) {
@@ -1090,6 +1109,24 @@ mod activation_tests {
     use super::*;
     use crate::test_support::{TestClient, TestServer};
     use wayland_client::protocol::wl_surface::WlSurface;
+
+    #[test]
+    fn axis_payload_keeps_high_resolution_motion_stop_and_wire_bounds() {
+        assert_eq!(axis_payload(Some(0.5), Some(8.0), AxisSource::Wheel), (0.5, Some(8), false));
+        assert_eq!(axis_payload(None, Some(30.0), AxisSource::Wheel), (3.75, Some(30), false));
+        assert_eq!(axis_payload(Some(0.0), Some(-120.0), AxisSource::WheelTilt), (-15.0, Some(-120), false));
+        assert_eq!(axis_payload(Some(-0.25), None, AxisSource::Finger), (-0.25, None, false));
+        assert_eq!(axis_payload(Some(0.0), None, AxisSource::Finger), (0.0, None, true));
+        assert_eq!(axis_payload(None, None, AxisSource::Finger), (0.0, None, false));
+        for invalid in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 1e30] {
+            assert_eq!(axis_payload(Some(invalid), Some(invalid), AxisSource::Wheel), (0.0, None, false));
+            assert_eq!(axis_payload(Some(invalid), None, AxisSource::Finger), (0.0, None, false));
+        }
+        assert_eq!(axis_payload(Some(2.0), Some(0.5), AxisSource::Wheel), (2.0, None, false));
+        assert_eq!(axis_payload(Some(2.0), Some(120.0), AxisSource::Finger), (2.0, None, false));
+        assert_eq!(overview_axis(None, Some(30.0), AxisSource::Wheel), (0.25, true));
+        assert_eq!(overview_axis(Some(12.0), None, AxisSource::Finger), (0.25, false));
+    }
 
     #[test]
     fn non_finite_touch_down_does_not_create_a_contact() {

@@ -5,6 +5,7 @@
 use std::{collections::HashMap, time::{Duration, Instant}};
 
 use smithay::{
+    backend::input::{Axis, AxisSource},
     desktop::Window,
     input::pointer::{CursorIcon, CursorImageStatus},
     utils::{Logical, Point, Rectangle, SERIAL_COUNTER},
@@ -38,11 +39,24 @@ pub enum ScrollTarget { Workspace, Page, Selection }
 #[derive(Default)]
 pub struct OverviewScroll {
     gesture: Option<(ScrollTarget, bool, u32)>,
+    stream: Option<(String, AxisSource, Axis)>,
     remainder: f64,
 }
 
 impl OverviewScroll {
     pub fn reset(&mut self) { *self = Self::default(); }
+
+    /// Fractional remainders belong to one physical source and axis.
+    pub fn select_stream(&mut self, device: &str, source: AxisSource, axis: Axis) {
+        if !self.stream.as_ref().is_some_and(|(id, s, a)| id == device && *s == source && *a == axis) {
+            self.reset();
+            self.stream = Some((device.to_owned(), source, axis));
+        }
+    }
+
+    pub fn remove_device(&mut self, device: &str) {
+        if self.stream.as_ref().is_some_and(|(id, _, _)| id == device) { self.reset(); }
+    }
 
     pub fn advance(&mut self, target: ScrollTarget, discrete: bool, delta: f64, time: u32) -> i32 {
         if !delta.is_finite() || delta == 0.0 {
@@ -1117,7 +1131,13 @@ impl State {
 
     /// Scroll input is owned by the modal. No wheel event is forwarded to
     /// a client, including when a drag/contact or a search control blocks it.
+    #[cfg(test)]
     pub fn scroll_overview(&mut self, vertical: f64, horizontal: f64, discrete: bool, time: u32) {
+        self.scroll_overview_axes((vertical, discrete), (horizontal, discrete), None, time);
+    }
+
+    pub(crate) fn scroll_overview_axes(&mut self, vertical: (f64, bool), horizontal: (f64, bool),
+        stream: Option<(&str, AxisSource)>, time: u32) {
         if !self.overview_buttons.is_empty() || !self.overview_touches.is_empty() {
             self.overview_scroll.reset();
             return;
@@ -1135,9 +1155,12 @@ impl State {
         };
         // On workspace tabs accept horizontal swipes as well as vertical
         // wheels. In the gallery, a horizontal swipe alone does not page.
-        let delta = if target == ScrollTarget::Workspace && horizontal.abs() > vertical.abs() {
-            horizontal
-        } else { vertical };
+        let (axis, (delta, discrete)) = if target == ScrollTarget::Workspace && horizontal.0.abs() > vertical.0.abs() {
+            (Axis::Horizontal, horizontal)
+        } else { (Axis::Vertical, vertical) };
+        if let Some((device, source)) = stream {
+            self.overview_scroll.select_stream(device, source, axis);
+        }
         let steps = self.overview_scroll.advance(target, discrete, delta, time);
         if steps == 0 { return; }
         self.disarm_overview_close();
@@ -1939,6 +1962,30 @@ mod tests {
         assert_eq!(scroll.advance(page, true, 0.5, 20), 0);
         assert_eq!(scroll.advance(page, true, 0.0, 30), 0);
         assert_eq!(scroll.advance(page, true, 0.5, 40), 0);
+    }
+
+    #[test]
+    fn scroll_remainders_do_not_cross_devices_sources_axes_or_unplug() {
+        let mut scroll = OverviewScroll::default();
+        let target = ScrollTarget::Workspace;
+        for (device, source, axis) in [
+            ("a", AxisSource::Wheel, Axis::Vertical),
+            ("b", AxisSource::Wheel, Axis::Vertical),
+            ("b", AxisSource::WheelTilt, Axis::Vertical),
+            ("b", AxisSource::WheelTilt, Axis::Horizontal),
+        ] {
+            scroll.select_stream(device, source, axis);
+            assert_eq!(scroll.advance(target, true, 0.75, 10), 0);
+        }
+        scroll.select_stream("b", AxisSource::WheelTilt, Axis::Horizontal);
+        assert_eq!(scroll.advance(target, true, 0.25, 11), 1);
+        assert_eq!(scroll.advance(target, true, 0.75, 12), 0);
+        scroll.remove_device("unrelated");
+        assert_eq!(scroll.advance(target, true, 0.25, 13), 1);
+        assert_eq!(scroll.advance(target, true, 0.75, 14), 0);
+        scroll.remove_device("b");
+        scroll.select_stream("b", AxisSource::WheelTilt, Axis::Horizontal);
+        assert_eq!(scroll.advance(target, true, 0.25, 15), 0);
     }
 
     #[test]

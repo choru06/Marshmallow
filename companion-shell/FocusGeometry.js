@@ -1,6 +1,18 @@
 // SPDX-License-Identifier: MIT
 .pragma library
 
+// Observe only ancestors of the active focus, excluding the scrolling
+// canvas itself (its coordinates move during every normal scroll).
+function focusPath(item, canvas) {
+    if (!item || !canvas || item === canvas) return [];
+    const path = [];
+    while (item && item !== canvas) {
+        path.push(item);
+        item = item.parent;
+    }
+    return item === canvas ? path : [];
+}
+
 function clamp(value, low, high) { return Math.max(low, Math.min(high, value)); }
 function range(origin, contentHeight, height) {
     return {low:origin, high:origin+Math.max(0,contentHeight-height)};
