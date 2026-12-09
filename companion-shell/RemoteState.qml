@@ -79,39 +79,78 @@ Scope {
         return !!server && startManagement("clear-secret", ["clear-secret", String(server)], {}, "");
     }
 
+    // Reserve the request before any notifying property or caller-owned
+    // payload accessor is evaluated. Cancel is monotonic until dispatch.
+    readonly property var sessionLaunchGate: ({attempt:null})
     function connect(profile, password, savePassword) {
-        if (active || sessionProcess.running) return false;
+        if (active || sessionProcess.running || sessionLaunchGate.attempt) return false;
         if (!available) {
             errorMessage = "FreeRDP 3(sdl-freerdp3)을 설치한 뒤 다시 시도하세요.";
             return false;
         }
-        errorMessage = "";
-        statusText = "원격 PC에 연결하고 있습니다…";
-        phase = "connecting";
-        activeServer = profile && profile.server ? String(profile.server) : "";
-        activeMonitor = "";
-        activeDpi = 0;
-        activeCodec = profile && profile.codec ? String(profile.codec) : "rfx";
-        activeBrightness = -1;
-        sessionProcess.finishedReported = false;
-        sessionProcess.exitObserved = false;
-        sessionProcess.terminal = null;
-        sessionDrain.stop();
-        sessionProcess.command = ["python3", "-B", helper, "connect"];
-        sessionProcess.environment = ({
-            MARSHMALLOW_RDP_PAYLOAD: JSON.stringify({
-                profile: profile,
-                password: password || "",
-                savePassword: savePassword === true
-            })
-        });
-        sessionProcess.running = true;
-        sessionLaunchCheck.restart();
-        if (profile && profile.fullscreen !== false) hideRequested();
-        return true;
+        const attempt = {cancelled:false, dispatched:false};
+        sessionLaunchGate.attempt = attempt;
+        let launched = false;
+        try {
+            // One owned payload also supplies the visible launch identity.
+            const payload = JSON.stringify({profile:profile,password:password || "",savePassword:savePassword === true});
+            const snapshot = JSON.parse(payload).profile;
+            if (attempt.cancelled || !available) return false;
+            errorMessage = "";
+            statusText = "원격 PC에 연결하고 있습니다…";
+            phase = "connecting";
+            activeServer = snapshot && snapshot.server ? String(snapshot.server) : "";
+            activeMonitor = "";
+            activeDpi = 0;
+            activeCodec = snapshot && snapshot.codec ? String(snapshot.codec) : "rfx";
+            activeBrightness = -1;
+            sessionProcess.finishedReported = false;
+            sessionProcess.exitObserved = false;
+            sessionProcess.terminal = null;
+            sessionDrain.stop();
+            if (attempt.cancelled || phase !== "connecting" || !available) return false;
+            sessionProcess.command = ["python3", "-B", helper, "connect"];
+            sessionProcess.environment = ({MARSHMALLOW_RDP_PAYLOAD:payload});
+            if (attempt.cancelled || phase !== "connecting" || !available) return false;
+            // Arm before dispatch: a synchronous terminal callback can stop
+            // the timer without the old launch rearming it afterward.
+            sessionLaunchCheck.restart();
+            if (attempt.cancelled || phase !== "connecting" || !available) return false;
+            attempt.dispatched = true;
+            sessionProcess.running = true;
+            launched = true;
+            if (phase === "connecting" && snapshot && snapshot.fullscreen !== false) hideRequested();
+            return true;
+        } catch (_) {
+            if (!attempt.dispatched) errorMessage = "원격 연결 요청을 준비하지 못했습니다. 다시 시도하세요.";
+            return false;
+        } finally {
+            if (!launched && !attempt.dispatched) {
+                sessionProcess.environment = {};
+                sessionLaunchCheck.stop();
+                sessionDrain.stop();
+                activeBrightness = -1;
+                if (attempt.cancelled) {
+                    errorMessage = "";
+                    statusText = "원격 연결을 취소했습니다.";
+                } else statusText = "";
+                phase = "idle";
+            }
+            sessionLaunchGate.attempt = null;
+        }
     }
 
     function disconnect() {
+        const attempt = sessionLaunchGate.attempt;
+        if (attempt && !attempt.dispatched) {
+            if (attempt.cancelled) return false;
+            attempt.cancelled = true;
+            if (active) {
+                phase = "disconnecting";
+                statusText = "원격 연결을 종료하고 있습니다…";
+            }
+            return true;
+        }
         if (!active || phase === "disconnecting") return false;
         phase = "disconnecting";
         statusText = "원격 연결을 종료하고 있습니다…";
