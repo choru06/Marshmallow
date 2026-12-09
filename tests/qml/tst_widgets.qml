@@ -834,6 +834,36 @@ Item {
             verify(!pending.visible && !mark.visible);
             compare(theme.habitCount, 1);
         }
+        function test_habit_goal_draft_preserves_saved_ratio_and_separate_mark() {
+            theme.habitCount=4;
+            theme.habitGoal=8;
+            showCards(["habit"]);
+            const card=findChild(board,"widget-habit");
+            const track=findChild(card,"widgetHabitProgress");
+            const solid=findChild(card,"widgetHabitConfirmedFill");
+            const pending=findChild(card,"widgetHabitPendingFill");
+            const countMark=findChild(card,"widgetHabitPendingMark");
+            const goalMark=findChild(card,"widgetHabitPendingGoal");
+            const status=findChild(card,"widgetHabitSaveStatus");
+            verify(track && solid && pending && countMark && goalMark && status);
+            theme.queuedHabitGoal=4;
+            fuzzyCompare(solid.width/track.width,0.5,0.001);
+            fuzzyCompare(pending.width/track.width,0.5,0.001);
+            verify(goalMark.visible && !countMark.visible);
+            compare(status.text,"목표 저장 중…");
+            verify(track.Accessible.description.includes("목표 8"));
+            verify(track.Accessible.description.includes("목표 4"));
+            verify(track.Accessible.description.includes("목표 변경"));
+            theme.queuedHabitCount=2;
+            // Ratio is unchanged, but two values are still being saved.
+            verify(!pending.visible);
+            compare(status.text,"횟수와 목표 저장 중…");
+            theme.queuedHabitCount=-1;
+            theme.queuedHabitGoal=-1;
+            tryCompare(status,"visible",false);
+            verify(!pending.visible && !goalMark.visible);
+            fuzzyCompare(solid.width/track.width,0.5,0.001);
+        }
         function test_habit_count_save_feedback_and_retry() {
             showCards(["habit"]);
             const card = findChild(board, "widget-habit");

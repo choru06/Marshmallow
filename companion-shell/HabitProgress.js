@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 .pragma library
 
-// Compare saved and proposed values using one denominator, with no unbounded
+// Compare saved and proposed values without unbounded
 // geometry and no inferred save success. Saturated values remain saturated.
 function fraction(count, goal) {
     if (!Number.isFinite(count) || !Number.isFinite(goal) || goal <= 0) return 0;
@@ -26,4 +26,14 @@ function countColumns(width,numberWidth) {
 }
 function popScale(value) {
     return Number.isFinite(value)?Math.max(1,Math.min(1.12,value)):1;
+}
+
+// A saved reading always uses the saved goal. If the proposed denominator
+// differs, mark that transaction separately from a pure count increment.
+function reading(savedCount,savedGoal,count,goal) {
+    const goalChanged = goal !== savedGoal;
+    const countChanged = count !== savedCount;
+    return {confirmed:fraction(savedCount,savedGoal),proposed:fraction(count,goal),
+        goalChanged:goalChanged,countChanged:countChanged,pending:goalChanged||countChanged,
+        mark:goalChanged?"goal":countChanged?"count":"none"};
 }
