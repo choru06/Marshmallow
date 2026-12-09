@@ -584,6 +584,45 @@ QtObject {
         self.assertEqual(req["sessionEpoch"],1)
         self.assertEqual(req["targets"],[{"id":"0xabc","appId":"firefox"}])
 
+    def test_window_request_epoch_retires_during_pending_publication(self):
+        self.accept({**SNAPSHOT, "sessionEpoch": 1})
+        invoked = []
+        def replace_epoch():
+            if not prop(self.monitor, "pending") or invoked:
+                return
+            invoked.append(True)
+            self.accept({**SNAPSHOT, "sessionEpoch": 2})
+        self.monitor.pendingChanged.connect(replace_epoch)
+        try:
+            self.assertFalse(self.action())
+            self.assertEqual(prop(self.worker, "writes"), [])
+            self.assertEqual(prop(self.monitor, "pending"), 0)
+            self.assertEqual(prop(self.monitor, "pendingCount"), 0)
+        finally:
+            self.monitor.pendingChanged.disconnect(replace_epoch)
+        self.assertTrue(self.action())
+        self.assertEqual(json.loads(prop(self.worker, "writes")[-1])["sessionEpoch"], 2)
+
+    def test_window_request_retirement_rejects_reentrant_pending_release(self):
+        self.accept({**SNAPSHOT, "sessionEpoch": 1})
+        self.assertTrue(self.action())
+        pending = prop(self.monitor, "pending")
+        nested = []
+        def reenter():
+            if not prop(self.monitor, "pending"):
+                nested.append(self.action())
+        self.monitor.pendingChanged.connect(reenter)
+        try:
+            self.accept({"version":1,"kind":"action","backend":"hyprland","sessionEpoch":1,
+                         "requestId":pending,"ok":True,"completed":1})
+            self.assertEqual(nested, [False])
+            self.assertEqual(len(prop(self.worker, "writes")), 1)
+        finally:
+            self.monitor.pendingChanged.disconnect(reenter)
+        self.assertTrue(self.action())
+        self.assertEqual(prop(self.monitor, "pendingCount"), 1)
+        self.assertEqual(len(prop(self.worker, "writes")), 2)
+
     def test_system_metrics_are_independent_of_diagnostics_and_clear_on_failure(self):
         self.accept(SNAPSHOT)
         reading = {"cpuPercent": 32, "memPercent": 75, "memUsedMb": 6, "memTotalMb": 8}
