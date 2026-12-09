@@ -80,3 +80,58 @@ function contactValid(start, current, testing, sameButton) {
     return testing === true && sameButton === true && Number.isSafeInteger(start)
         && start >= 0 && start === current;
 }
+
+
+// Touch diagnostics: only a fresh down owns a live point. Position and ID
+// exist solely during that contact; the retained result is fixed flags/count.
+var touchTargets = ["contact","motion","release","multi"];
+var penTargets = ["hover","contact","pressure"];
+function freshTouch() { return {contacts:[], seen:[], peak:0}; }
+function clearTouch(state) {
+    return state.contacts.length ? {contacts:[],seen:state.seen,peak:state.peak} : state;
+}
+function fixedFlags(targets, seen, added) {
+    const next=targets.filter(id=>seen.includes(id)||added.includes(id));
+    return next.length===seen.length ? seen : next;
+}
+function touchPhase(state, phase, points) {
+    if (phase==="cancel") return clearTouch(state);
+    if (!["down","move","up"].includes(phase) || !points) return state;
+    let contacts=state.contacts.slice(), seen=state.seen, peak=state.peak;
+    for (const p of points) {
+        if (!p || !Number.isSafeInteger(p.pointId) || p.pointId<0) continue;
+        const index=contacts.findIndex(c=>c.id===p.pointId);
+        if (phase==="up") {
+            if (index<0) continue;
+            contacts.splice(index,1);
+            seen=fixedFlags(touchTargets,seen,["release"]);
+            continue;
+        }
+        if (!Number.isFinite(p.x)||!Number.isFinite(p.y)) continue;
+        if (phase==="down") {
+            if (index>=0 || contacts.length>=10) continue;
+            contacts.push({id:p.pointId,x:p.x,y:p.y,startX:p.x,startY:p.y});
+            peak=Math.max(peak,contacts.length);
+            seen=fixedFlags(touchTargets,seen,peak>=2?["contact","multi"]:["contact"]);
+        } else if (index>=0) {
+            const old=contacts[index];
+            if (old.x===p.x && old.y===p.y) continue;
+            contacts[index]={id:old.id,x:p.x,y:p.y,startX:old.startX,startY:old.startY};
+            if (Math.hypot(p.x-old.startX,p.y-old.startY)>=8)
+                seen=fixedFlags(touchTargets,seen,["motion"]);
+        }
+    }
+    if (contacts.length===state.contacts.length && contacts.every((c,i)=>c===state.contacts[i])
+            && seen===state.seen && peak===state.peak) return state;
+    return {contacts,seen,peak};
+}
+function observePen(seen, kind, pressure) {
+    if (kind==="hover") return fixedFlags(penTargets,seen,["hover"]);
+    if (kind!=="contact") return seen;
+    // A numeric sample, including zero, does not establish sensor support.
+    return fixedFlags(penTargets,seen,penPressure(pressure)===null?["contact"]:["contact","pressure"]);
+}
+function deviceSummary(touch, pen) {
+    return {touch:{seen:touchTargets.filter(id=>touch.seen.includes(id)).length,total:touchTargets.length,
+        peak:touch.peak},pen:{seen:penTargets.filter(id=>pen.includes(id)).length,total:penTargets.length}};
+}
