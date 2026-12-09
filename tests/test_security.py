@@ -70,12 +70,7 @@ class DesktopShortcutTests(unittest.TestCase):
 class DeviceBridgeTests(unittest.TestCase):
     def test_status_commands_use_stable_labels_without_changing_parent_locale(self):
         with patch.dict(os.environ, {"LC_ALL": "ko_KR.UTF-8", "LANG": "ko_KR.UTF-8"}):
-            with patch.object(bridge.subprocess, "run") as run:
-                run.return_value.stdout = "enabled\n"
-                self.assertEqual(bridge.output(["nmcli", "radio"]), "enabled\n")
-            options = run.call_args.kwargs
-            self.assertEqual(options["env"]["LC_ALL"], "C")
-            self.assertEqual(options["encoding"], "utf-8")
+            self.assertEqual(bridge.output([sys.executable, "-c", "import os; print(os.environ['LC_ALL'])"]), "C\n")
             self.assertEqual(os.environ["LC_ALL"], "ko_KR.UTF-8")
 
     def test_machine_locale_keeps_korean_text(self):

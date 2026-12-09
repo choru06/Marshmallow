@@ -44,6 +44,7 @@ jobs:
           python3 -B tests/test_swaylock_suspend.py
           python3 -B tests/test_native_lock.py
           python3 -B tests/test_bridge_helpers.py
+          python3 -B tests/test_bridge_output_bounds.py
           python3 -B tests/test_wifi_nearby.py
           python3 -B tests/test_recent_files.py
           python3 -B tests/test_recent_path_scan.py
