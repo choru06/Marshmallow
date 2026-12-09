@@ -109,6 +109,17 @@ impl LockState {
     }
 }
 
+/// State fields observable through IPC `subscribe` events.
+#[derive(Clone, PartialEq, Eq)]
+struct IpcStateKey {
+    workspace: u8,
+    focused_app_id: Option<String>,
+    focused_title: Option<String>,
+    locked: bool,
+    window_count: usize,
+    output_count: usize,
+}
+
 pub struct State {
     pub display_handle: DisplayHandle,
     pub loop_handle: LoopHandle<'static, State>,
@@ -150,6 +161,8 @@ pub struct State {
     pub vt_switcher: Option<Box<dyn FnMut(i32) -> Result<(), String>>>,
     pub input_reloader: Option<Box<dyn FnMut(&crate::input_config::InputDeviceConfig)>>,
     pub ipc_server: Option<crate::ipc::IpcServer>,
+    /// Last state published to IPC subscribers, so each transition fires once.
+    ipc_last: Option<IpcStateKey>,
     pub xwayland: Option<crate::xwayland::XWaylandSupervisor>,
     /// Toplevels that exist but have not committed a buffer yet (or unmapped).
     pub unmapped: Vec<Window>,
@@ -458,6 +471,7 @@ impl State {
             vt_switcher: None,
             input_reloader: None,
             ipc_server: None,
+            ipc_last: None,
             xwayland: None,
             unmapped: Vec::new(),
             layer_surfaces: Vec::new(),
@@ -642,6 +656,7 @@ impl State {
         self.prune_membership_subscribers();
         self.apply_pending_gamma();
         crate::handlers::output_management::sync_outputs(self);
+        self.sync_ipc_events();
         if let Err(err) = self.display_handle.flush_clients() {
             warn!(%err, "cannot flush clients");
         }
@@ -802,12 +817,68 @@ impl State {
         self.ipc_server = Some(server);
     }
 
+    pub(crate) fn emit_ipc_event(&self, event: crate::ipc::IpcEvent) {
+        if let Some(ref ipc) = self.ipc_server {
+            ipc.broadcast(&event);
+        }
+    }
+
+    /// Diff the IPC-visible state against the last published one and broadcast
+    /// each change exactly once.
+    fn sync_ipc_events(&mut self) {
+        use crate::ipc::IpcEvent;
+        if self.ipc_server.is_none() {
+            return;
+        }
+        let (focused_title, focused_app_id) = self
+            .focused_window()
+            .map(|window| {
+                let (title, app_id) = crate::shell::window_title_and_app_id(&window);
+                ((!title.is_empty()).then_some(title), (!app_id.is_empty()).then_some(app_id))
+            })
+            .unwrap_or((None, None));
+        let current = IpcStateKey {
+            workspace: self.stack.active_workspace(),
+            focused_app_id,
+            focused_title,
+            locked: self.lock.is_locked(),
+            window_count: self.stack.all().count(),
+            output_count: self.outputs().count(),
+        };
+        let previous = self.ipc_last.replace(current.clone());
+        let Some(previous) = previous else {
+            return;
+        };
+        if previous.workspace != current.workspace {
+            self.emit_ipc_event(IpcEvent::Workspace { workspace: current.workspace });
+        }
+        if previous.focused_app_id != current.focused_app_id
+            || previous.focused_title != current.focused_title
+        {
+            self.emit_ipc_event(IpcEvent::Focus {
+                app_id: current.focused_app_id.clone(),
+                title: current.focused_title.clone(),
+            });
+        }
+        if previous.locked != current.locked {
+            self.emit_ipc_event(IpcEvent::Lock { locked: current.locked });
+        }
+        if previous.window_count != current.window_count {
+            self.emit_ipc_event(IpcEvent::WindowsChanged { count: current.window_count });
+        }
+        if previous.output_count != current.output_count {
+            self.emit_ipc_event(IpcEvent::OutputsChanged { count: current.output_count });
+        }
+    }
+
     pub(crate) fn poll_ipc(&mut self) {
         let Some(server) = self.ipc_server.take() else {
             return;
         };
         let _ = server.accept_pending(16, |request| self.handle_ipc_request(request));
         self.ipc_server = Some(server);
+        // Publish what the handled requests changed (and baseline a first subscriber).
+        self.sync_ipc_events();
     }
 
     pub(crate) fn handle_ipc_request(&mut self, request: crate::ipc::IpcRequest) -> String {
@@ -932,6 +1003,8 @@ impl State {
                     .collect();
                 workspaces_to_json(&workspaces)
             }
+            // Normally intercepted by the IPC server; only reached if called directly.
+            IpcRequest::Subscribe => json_ok_message("subscribe requires a streaming connection"),
             IpcRequest::Reload => {
                 self.request_config_reload();
                 json_ok_message("reload requested")

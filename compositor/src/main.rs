@@ -84,6 +84,23 @@ fn main() -> ExitCode {
             println!("{}", group_control_client::run(request));
             return ExitCode::SUCCESS;
         }
+        Ok(Command::Msg { socket, request: ipc::IpcRequest::Subscribe }) => {
+            return match ipc::default_socket_path(socket.as_deref()).and_then(|path| {
+                ipc::subscribe_stream(&path, |line| {
+                    // println! would panic on a closed pipe; stop streaming instead.
+                    let mut out = std::io::stdout().lock();
+                    std::io::Write::write_all(&mut out, format!("{line}\n").as_bytes())
+                        .and_then(|()| std::io::Write::flush(&mut out))
+                        .is_ok()
+                })
+            }) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(err) => {
+                    eprintln!("marshmallow-compositor msg: {err}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
         Ok(Command::Msg { socket, request }) => {
             return match ipc::default_socket_path(socket.as_deref())
                 .and_then(|path| ipc::send_request(&path, &request))
