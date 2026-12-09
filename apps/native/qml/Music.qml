@@ -25,7 +25,7 @@ MallowWindow {
     property string playbackMessage: ""
     property string removeId: ""
     readonly property var playlists: host.musicPlaylists
-    onPlaylistsChanged: if (playlistDialog.visible && playlistDialog.selectedId
+    onPlaylistsChanged: if (playlistDialog && playlistDialog.visible && playlistDialog.selectedId
         && !playlistById(playlists, playlistDialog.selectedId)) playlistDialog.selectedId = ""
     readonly property bool wide: width >= 780
     readonly property var artists: [...new Set(tracks.map(t => t.artist).filter(t => t))]
