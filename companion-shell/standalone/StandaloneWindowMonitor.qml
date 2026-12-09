@@ -76,6 +76,9 @@ QtObject {
     }
     property int serial: 0
     property int pending: 0
+    // A non-notifying reservation protects synchronous property handlers
+    // while a request is being published or its old metadata is retired.
+    readonly property var windowRequestGate: ({launching:false,retiring:false})
     property int pendingCount: 0
     property bool started: false
     property bool terminating: false
@@ -202,19 +205,24 @@ QtObject {
     }
     signal sessionRequested(string request)
     function complete(ok, message) {
-        if (!pending) return;
+        if (!pending || windowRequestGate.retiring) return;
         const owner = pendingOwner, verb = pendingVerb;
-        if (verb === "move-workspace-ref" && workspaceUndoRecord) {
-            const next = Logic.workspaceUndoAck(workspaceUndoRecord,ok);
-            if (next) { workspaceUndoRecord = next; observeWorkspaceUndo(); }
-            else clearWorkspaceUndo();
-        }
-        clearPending();
+        windowRequestGate.retiring = true;
+        try {
+            if (verb === "move-workspace-ref" && workspaceUndoRecord) {
+                const next = Logic.workspaceUndoAck(workspaceUndoRecord,ok);
+                if (next) { workspaceUndoRecord = next; observeWorkspaceUndo(); }
+                else clearWorkspaceUndo();
+            }
+            clearPending();
+        } finally { windowRequestGate.retiring = false; }
         actionFinished(owner, verb, ok, message);
     }
     function clearPending() {
-        pending = 0; pendingCount = 0; pendingOwner = null; pendingVerb = "";
         deadline.stop();
+        pendingCount = 0; pendingOwner = null; pendingVerb = "";
+        // Publish idle only after all previous metadata and timers are gone.
+        pending = 0;
     }
     function completeRadio(service, result) {
         const slot = radioSlots[service];
@@ -524,33 +532,70 @@ QtObject {
             invalidate(connectionDetail);
         } else stopUnresponsive("창 데몬 응답 형식이 올바르지 않습니다.");
     }
+    function windowRequestAvailable() {
+        return ready && helper.running && !actionBusy
+            && !windowRequestGate.launching && !windowRequestGate.retiring;
+    }
+    // The request belongs to the observation used to validate its targets.
+    // Publishing pending/undo properties can synchronously retire it. Never
+    // stamp the newer connection epoch onto a request from the old one.
+    function dispatchWindowRequest(request, owner, resetUndo, undoRecord, errorMessage) {
+        if (!windowRequestAvailable()) return false;
+        const observed = snapshot;
+        windowRequestGate.launching = true;
+        let sent = false;
+        try {
+            const id = nextRequestId();
+            request.requestId = id;
+            if (observed.sessionEpoch) request.sessionEpoch = observed.sessionEpoch;
+            if (resetUndo) {
+                clearWorkspaceUndo();
+                if (undoRecord) {
+                    workspaceUndoRecord = undoRecord;
+                    workspaceUndoExpiry.restart();
+                }
+            }
+            pendingCount = request.targets.length || 1;
+            pendingOwner = owner || null;
+            pendingVerb = request.verb;
+            pending = id;
+            deadline.restart();
+            if (pending !== id || snapshot !== observed || !helper.running || terminating || windowRecoveryPending)
+                return false;
+            try {
+                helper.write(JSON.stringify(request) + "\n");
+                sent = true;
+                return true;
+            } catch (_) {
+                stopUnresponsive(errorMessage);
+                return false;
+            }
+        } finally {
+            if (!sent) {
+                // An invalidation may already have completed this request.
+                // The reservation prevents another request from taking the slot.
+                clearPending();
+                if (resetUndo) clearWorkspaceUndo();
+            }
+            windowRequestGate.launching = false;
+        }
+    }
     function send(verb, rows, owner, workspace) {
-        if (!ready || !helper.running || actionBusy || !rows.length || rows.length > 16) return false;
+        if (!windowRequestAvailable() || !rows.length || rows.length > 16) return false;
         if (!rows.every(row => Logic.canWindowAction(row, verb, capabilities))) return false;
         if (verb === "move-workspace") {
             if (rows.length !== 1 || !Logic.canMoveWorkspace(rows[0], workspace, capabilities)) return false;
-            clearWorkspaceUndo();
         } else if (workspace !== undefined) return false;
-        const requestId = nextRequestId();
-        pending = requestId;
-        pendingCount = rows.length;
-        pendingOwner = owner || null;
-        pendingVerb = verb;
-        const request = {version: 1, requestId: requestId, verb: verb,
-                         targets: rows.map(row => ({id: row.id, appId: row.appId}))};
-        if (snapshot.sessionEpoch) request.sessionEpoch = snapshot.sessionEpoch;
+        const request = {version:1, verb:verb, targets:rows.map(row => ({id:row.id,appId:row.appId}))};
         if (workspace !== undefined) request.workspace = workspace;
-        deadline.restart();
-        try { helper.write(JSON.stringify(request) + "\n"); }
-        catch (_) { stopUnresponsive("창 작업을 전달하지 못했습니다."); return false; }
-        return true;
+        return dispatchWindowRequest(request,owner,verb==="move-workspace",null,"창 작업을 전달하지 못했습니다.");
     }
     function moveToWorkspace(windowId,id,owner,expected) {
         return dispatchWorkspaceMove(windowId,id,owner,false,expected);
     }
     function dispatchWorkspaceMove(windowId,id,owner,undoing,expected) {
         const row = windows.find(w=>w.id===windowId);
-        if (!ready || !helper.running || actionBusy || !Logic.canMoveToWorkspace(row,workspaces,id,capabilities)) return false;
+        if (!windowRequestAvailable() || !Logic.canMoveToWorkspace(row,workspaces,id,capabilities)) return false;
         if (expected !== undefined) {
             if (!expected || expected.sessionEpoch!==snapshot.sessionEpoch || expected.appId!==row.appId
                     || expected.from!==row.workspaceRef
@@ -560,28 +605,15 @@ QtObject {
             if (!from || !to || from.output!==expected.fromOutput || to.output!==expected.output
                     || (expected.destinationActive===true && to.active!==true)) return false;
         }
-        clearWorkspaceUndo();
-        if (undoing !== true) {
-            workspaceUndoRecord = Logic.workspaceUndoStart(snapshot,row,id);
-            if (workspaceUndoRecord) workspaceUndoExpiry.restart();
-        }
-        const requestId = nextRequestId();
-        pendingCount = 1;
-        pendingOwner = owner || null;
-        pendingVerb = "move-workspace-ref";
-        pending = requestId;
-        const request = {version:1,requestId:requestId,verb:"move-workspace-ref",
+        const undoRecord = undoing === true ? null : Logic.workspaceUndoStart(snapshot,row,id);
+        const request = {version:1,verb:"move-workspace-ref",
             targets:[{id:row.id,appId:row.appId}],workspaceRef:id,sourceWorkspaceRef:row.workspaceRef};
         if (expected !== undefined) {
             request.sourceOutput=expected.fromOutput;
             request.destinationOutput=expected.output;
             request.destinationActive=expected.destinationActive===true;
         }
-        if (snapshot.sessionEpoch) request.sessionEpoch = snapshot.sessionEpoch;
-        deadline.restart();
-        try { helper.write(JSON.stringify(request) + "\n"); }
-        catch (_) { stopUnresponsive("작업공간 이동 요청을 전달하지 못했습니다."); return false; }
-        return true;
+        return dispatchWindowRequest(request,owner,true,undoRecord,"작업공간 이동 요청을 전달하지 못했습니다.");
     }
     function moveToOutput(choice, owner) {
         if (!ready || actionBusy || !choice) return false;
@@ -592,18 +624,9 @@ QtObject {
             Object.assign({},choice,{destinationActive:true}));
     }
     function focusWorkspace(id, owner) {
-        if (!ready || !helper.running || actionBusy || !Logic.canFocusWorkspace(workspaces,id,capabilities)) return false;
-        const requestId = nextRequestId();
-        pendingCount = 1;
-        pendingOwner = owner || null;
-        pendingVerb = "focus-workspace";
-        pending = requestId;
-        const request = {version:1,requestId:requestId,verb:"focus-workspace",targets:[],workspaceRef:id};
-        if (snapshot.sessionEpoch) request.sessionEpoch = snapshot.sessionEpoch;
-        deadline.restart();
-        try { helper.write(JSON.stringify(request) + "\n"); }
-        catch (_) { stopUnresponsive("작업공간 전환 요청을 전달하지 못했습니다."); return false; }
-        return true;
+        if (!windowRequestAvailable() || !Logic.canFocusWorkspace(workspaces,id,capabilities)) return false;
+        const request = {version:1,verb:"focus-workspace",targets:[],workspaceRef:id};
+        return dispatchWindowRequest(request,owner,false,null,"작업공간 전환 요청을 전달하지 못했습니다.");
     }
     function windowAction(verb, id, owner, workspace) {
         return send(verb, windows.filter(row => row.id === id), owner, workspace);

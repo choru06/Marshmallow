@@ -258,7 +258,9 @@ ColumnLayout {
                         wrapMode: Text.WrapAnywhere
                         text: "IPv" + addressRow.modelData.family + " · " + addressRow.modelData.address + "/" + addressRow.modelData.prefix
                     }
-                    TouchButton {
+                    NetworkCopyButton {
+                        observation: card.rows
+                        payload: addressRow.modelData.address
                         objectName: "networkAddressCopy_" + deviceRow.modelData.name + "_" + addressRow.index
                         theme: card.theme
                         plain: true
@@ -266,7 +268,7 @@ ColumnLayout {
                         label: qsTr("%1의 IPv%2 주소 %3 복사").arg(deviceRow.modelData.name)
                             .arg(addressRow.modelData.family).arg(addressRow.modelData.address)
                         enabled: card.presentationActive && !request.running
-                        onClicked: card.copyAddress(deviceRow.modelData.name, addressRow.modelData.address,
+                        onObservedCopy: value => card.copyAddress(deviceRow.modelData.name, value,
                             addressRow.modelData.family, addressRow.modelData.prefix)
                     }
                 }
@@ -294,7 +296,9 @@ ColumnLayout {
         theme: card.theme
         text: qsTr("지원 요청에 필요한 상태와 개수만 복사합니다. IP 주소, DNS 주소, 장치 이름은 포함하지 않습니다.")
     }
-    TouchButton {
+    NetworkCopyButton {
+        observation: card.summaryReady ? [card.rows,routing.snapshot,connectivity.snapshot] : null
+        payload: card.summaryPayload
         objectName: "networkSummaryCopy"
         theme: card.theme
         Layout.fillWidth: true
@@ -304,14 +308,7 @@ ColumnLayout {
             : qsTr("주소가 제외된 네트워크 상태 요약 복사")
         enabled: card.summaryReady && card.summaryPayload !== ""
         disabledReason: qsTr("현재 네트워크 조회가 끝나면 사용할 수 있습니다.")
-        property var heldIntent: undefined
-        onPressed: heldIntent = card.summaryIntent()
-        onCanceled: heldIntent = undefined
-        onClicked: {
-            const expected = heldIntent;
-            heldIntent = undefined;
-            card.copySummary(expected);
-        }
+        onObservedCopy: value => card.copySummary({generation: card.summaryGeneration, payload: value})
     }
     ToolLabel {
         theme: card.theme

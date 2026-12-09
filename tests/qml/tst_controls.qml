@@ -13,6 +13,7 @@ Item {
     Shell.TimerState { id: countdown; theme: config }
     Shell.MediaState { id: sharedMedia }
     Standalone.IdleInhibitState { id: idleLease; executable:"fixture-daemon" }
+    Component { id: networkCopyFixture; Shell.NetworkCopyButton {} }
     Component { id: recordingComponent; Shell.RecordingState { allowed: true } }
     Component { id: extrasComponent; Shell.SessionExtras {} }
     Component { id: timedQuietCenterComponent; Shell.NotifyCenter {} }
@@ -378,6 +379,8 @@ Item {
             tryVerify(() => check.snapshot !== null);
             compare(findChild(check, "networkConnectivityStatus").text, "인터넷 검사 · 로그인 필요");
             compare(findChild(check, "networkResolutionStatus").text, "이름 해석 · 확인 실패");
+            compare(findChild(check,"networkConnectivitySeal").kind,"attention");
+            compare(findChild(check,"networkResolutionSeal").kind,"cross");
             verify(findChild(check, "networkConnectivityAdvice").text.includes("로그인"));
             verify(findChild(check, "networkResolutionAdvice").text.includes("DNS"));
             verify(check.connectivityAdvice("full") === "");
@@ -424,6 +427,29 @@ Item {
             tryVerify(()=>addrReq.running&&routeReq.running);
             verify(!checkReq.running && check.snapshot===null);
             verify(!card.summaryReady);
+        }
+        function test_network_copy_contact_cannot_cross_observation_replacement() {
+            const button=createTemporaryObject(networkCopyFixture,root,{theme:config,width:160,height:50,z:1000,
+                observation:{},payload:"192.0.2.1",text:"복사"});
+            verify(button);
+            let values=[];
+            button.observedCopy.connect(value=>values.push(value));
+            const old=button.observation;
+            mousePress(button,80,25);
+            verify(button.pressed);
+            button.observation={};
+            button.observation=old;
+            mouseRelease(button,80,25);
+            compare(values,[]);
+            mouseClick(button,80,25);
+            compare(values,["192.0.2.1"]);
+            mousePress(button,80,25);
+            button.payload="192.0.2.2";
+            mouseRelease(button,80,25);
+            compare(values.length,1);
+            button.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(values,["192.0.2.1","192.0.2.2"]);
         }
         function test_network_summary_copy_excludes_addresses_and_waits_for_current_results() {
             scene.standaloneMode = true;

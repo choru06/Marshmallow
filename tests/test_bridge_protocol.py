@@ -867,6 +867,74 @@ class BridgeProtocolTests(unittest.TestCase):
         self.assertIn("시스템 트레이", reply["message"])
 
 
+    def test_bridge_errors_reach_the_shell_as_json_with_isolated_cli(self):
+        # The production output() now uses bounded Popen, not subprocess.run.
+        # Run the actual CLI against a private executable on PATH, never the
+        # runner's D-Bus or systemd session. No in-process implementation mock.
+        import sys
+        with tempfile.TemporaryDirectory(prefix="mm-notifier-cli-") as directory:
+            root = Path(directory)
+            log = root / "calls.jsonl"
+            helper = root / "helper.py"
+            helper.write_text(
+                'import json, os, sys\n'
+                'from pathlib import Path\n'
+                'args = sys.argv[1:]\n'
+                'with Path(os.environ["MM_FIXTURE_LOG"]).open("a") as out:\n'
+                '    out.write(json.dumps(args) + "\\n")\n'
+                'if args == ["--user", "--auto-start=no", "status", "org.freedesktop.Notifications"]:\n'
+                '    print("Comm=" + os.environ["MM_FIXTURE_OWNER"])\n'
+                'elif args[:8] == ["--user", "--auto-start=no", "--json=short", "call", '
+                '"org.kde.plasmashell", "/PlasmaShell", "org.kde.PlasmaShell", "evaluateScript"]:\n'
+                '    print(os.environ["MM_FIXTURE_REPLY"])\n'
+                'else:\n'
+                '    sys.exit(97)\n', encoding="utf-8")
+            busctl = root / "busctl"
+            busctl.write_text('#!/bin/sh\nexec "$MM_FIXTURE_PYTHON" -B "$MM_FIXTURE_HELPER" "$@"\n',
+                              encoding="utf-8")
+            busctl.chmod(0o700)
+            env = {"PATH": str(root), "HOME": str(root), "MM_FIXTURE_LOG": str(log),
+                   "MM_FIXTURE_PYTHON": sys.executable, "MM_FIXTURE_HELPER": str(helper)}
+            command = [sys.executable, "-B", str(ROOT / "companion-shell/bridge.py"), "notifier", "shell"]
+
+            def invoke(owner, value, standalone=False):
+                log.unlink(missing_ok=True)
+                reply = json.dumps({"type": "s", "data": [value]})
+                result = subprocess.run(command, capture_output=True, text=True, timeout=12,
+                                        env={**env, "MM_FIXTURE_OWNER": owner, "MM_FIXTURE_REPLY": reply,
+                                             "MARSHMALLOW_STANDALONE": "1" if standalone else "0"})
+                self.assertEqual(result.stderr, "")
+                response = json.loads(result.stdout)
+                calls = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+                return result.returncode, response, calls
+
+            status_call = ["--user", "--auto-start=no", "status", "org.freedesktop.Notifications"]
+            drop_call = ["--user", "--auto-start=no", "--json=short", "call",
+                         "org.kde.plasmashell", "/PlasmaShell", "org.kde.PlasmaShell", "evaluateScript",
+                         "s", bridge.DROP_PLASMA_WIDGETS]
+            for value, code, message in (
+                (self.dropped(0, 2), "plasma-panel", "시스템 트레이"),
+                (self.dropped(0, 0, "unmanaged"), "plasma-user-widget", "위젯"),
+                ("not a widget reply", "plasma-widget-unknown", "확인하지 못해"),
+            ):
+                with self.subTest(code=code):
+                    status, reply, calls = invoke("plasmashell", value)
+                    self.assertEqual(status, 1)
+                    self.assertFalse(reply["ok"])
+                    self.assertEqual(reply["error"], code)
+                    self.assertIn(message, reply["message"])
+                    self.assertEqual(calls, [status_call, drop_call])
+            status, reply, calls = invoke("quickshell", self.dropped(0))
+            self.assertEqual(status, 0)
+            self.assertTrue(reply["ok"])
+            self.assertEqual(calls, [status_call, status_call])
+            status, reply, calls = invoke("plasmashell", self.dropped(0), standalone=True)
+            self.assertEqual(status, 1)
+            self.assertEqual(reply["error"], "plasma-action-unsupported")
+            self.assertFalse(reply["ok"])
+            self.assertEqual(calls, [])
+
+
 class AutoLockTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

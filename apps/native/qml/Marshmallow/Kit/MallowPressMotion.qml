@@ -88,6 +88,8 @@ QtObject {
     onPolicySignatureChanged: if (initialized) settle()
     // A colour-only update does not interrupt the current physical pose.
     // The signature and rimAllowed cover changes to all animation inputs.
+    readonly property bool clockRunning: clock.running
+    readonly property bool hoverClockRunning: hoverClock.running
     property NumberAnimation hoverClock: NumberAnimation {
         target: motion; property: "hoverProgress"
         // Light is an effects track: it must not overshoot or flash.

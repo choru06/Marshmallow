@@ -124,6 +124,34 @@ class MusicQmlTests(unittest.TestCase):
                 window.resize(320, 700)
                 QTest.qWait(100)
                 self.assertEqual(item('musicTrackList').property('count'), 2)
+                # The current file may disappear from disk without disappearing
+                # from the library. Next must visit the following available file.
+                third = root / 'third.wav'
+                third.write_bytes(paths[0].read_bytes())
+                self.assertTrue(host.importMusic([QUrl.fromLocalFile(str(third))]))
+                if host.musicBusy:
+                    loop = QEventLoop()
+                    def on_import_idle():
+                        if not host.musicBusy:
+                            loop.quit()
+                    host.musicStateChanged.connect(on_import_idle)
+                    QTimer.singleShot(5000, loop.quit)
+                    loop.exec()
+                    host.musicStateChanged.disconnect(on_import_idle)
+                self.assertFalse(host.musicBusy, host.musicStatus)
+                QTest.qWait(100)
+                ids = [row['id'] for row in host.musicRows]
+                self.assertEqual(len(ids), 3)
+                self.assertTrue(window.startTrack(ids[0], True))
+                paths[1].unlink()
+                window.step(1, False)
+                QTest.qWait(100)
+                self.assertEqual(window.property('currentId'), ids[2])
+                self.assertIn('1곡', window.property('playbackMessage'))
+                queue = window.property('queue')
+                self.assertEqual(queue.toVariant() if hasattr(queue, 'toVariant') else queue, ids)
+                self.assertFalse(window.startTrack(ids[1], False))
+                self.assertEqual(window.property('currentId'), ids[2])
                 self.assertFalse(warnings, warnings)
             finally:
                 window.close()

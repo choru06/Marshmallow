@@ -1481,7 +1481,7 @@ class QmlTests(unittest.TestCase):
             self.host.goUp()
             settled()
 
-            def paused_copy(source, expected, destination, destination_id, cancel, progress):
+            def paused_copy(source, expected, destination, destination_id, cancel, progress, source_directory=None):
                 progress(4)
                 if not cancel.wait(3):
                     raise AssertionError("cancel not requested")
@@ -4525,7 +4525,7 @@ class QmlTests(unittest.TestCase):
             target.unlink()
             self.click("filesRefresh")
             settled()
-            def wait_for_cancel(source, expected, destination, destination_id, cancel, progress=None):
+            def wait_for_cancel(source, expected, destination, destination_id, cancel, progress=None, source_directory=None):
                 progress(4)
                 if not cancel.wait(3):
                     raise AssertionError("cancel not requested")
@@ -8066,10 +8066,10 @@ class QmlTests(unittest.TestCase):
         QTest.mousePress(self.window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, pos)
         QTest.qWait(80)
         QTest.mouseRelease(self.window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, pos)
-        self.assertTrue(motion.property("clock").property("running"))
+        self.assertTrue(motion.property("clockRunning"))
         self.assertTrue(self.host.selectTheme("Mint", False, 16, True))
-        self.assertFalse(motion.property("clock").property("running"))
-        self.assertFalse(motion.property("hoverClock").property("running"))
+        self.assertFalse(motion.property("clockRunning"))
+        self.assertFalse(motion.property("hoverClockRunning"))
         self.assertEqual(motion.property("progress"), 0)
         self.assertTrue(self.host.selectTheme("Mint", False, 16, False))
         self.assertEqual(motion.property("progress"), 0)

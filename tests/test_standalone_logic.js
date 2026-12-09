@@ -1358,3 +1358,55 @@ test("output identity is checked before geometry availability and never retarget
     assert.equal(context.dockOutput([a,b],b,"DP-2"),"DP-2");
     assert.equal(context.outputForGeometry(g,[a,b]),"DP-1");
 });
+
+test("window request registration and retirement own one observation and one slot",()=>{
+    const source=fs.readFileSync(path.join(__dirname,"../companion-shell/standalone/StandaloneWindowMonitor.qml"),"utf8");
+    function fixture(){
+        const timers=()=>({running:false,restart(){this.running=true;},stop(){this.running=false;}});
+        const row={id:"0xabc",appId:"editor",workspaceRef:"hyprland:1"};
+        const workspaces=[{id:"hyprland:1",output:"DP-1",focused:true},{id:"hyprland:2",output:"DP-2",focused:false}];
+        const caps=["window-focus","window-close","workspace-list","workspace-focus","window-move-workspace-ref"];
+        const snapshot={backend:"hyprland",sessionEpoch:1,capabilities:caps,windows:[row],workspaces};
+        const s={Logic:context,snapshot,windows:[row],workspaces,capabilities:caps,ready:true,terminating:false,windowRecoveryPending:false,
+            serial:0,pending:0,pendingCount:0,pendingOwner:null,pendingVerb:"",windowRequestGate:{launching:false,retiring:false},
+            radioSlots:{},workspaceUndoRecord:null,workspaceUndoExpiry:timers(),deadline:timers(),
+            helper:{running:true,writes:[],write(s){this.writes.push(JSON.parse(s));}},events:[],
+            actionFinished(owner,verb,ok,msg){this.events.push({owner,verb,ok,msg});},stopUnresponsive(){this.terminating=true;}};
+        Object.defineProperty(s,"actionBusy",{get:()=>s.pending!==0||s.terminating||s.windowRecoveryPending});
+        const names=["nextRequestId","clearWorkspaceUndo","observeWorkspaceUndo","complete","clearPending","invalidate",
+            "windowRequestAvailable","dispatchWindowRequest","send","dispatchWorkspaceMove","focusWorkspace"].filter(n=>source.includes("    function "+n+"("));
+        const functions=names.map(n=>{const i=source.indexOf("    function "+n+"(");return source.slice(i,source.indexOf("\n    }",i)+6);}).join("\n");
+        Object.assign(s,new Function("s","with(s){"+functions+";return {"+names.join(",")+"}}")(s));
+        return {s,row,snapshot};
+    }
+    const variants=[(s,row)=>s.send("close",[row],"owner"),(s,row)=>s.focusWorkspace("hyprland:2","owner"),
+        (s,row)=>s.dispatchWorkspaceMove(row.id,"hyprland:2","owner",false)];
+    for(const invoke of variants){
+        for(const field of ["serial","pendingCount","pendingOwner","pendingVerb","pending"]){
+            const {s,row,snapshot}=fixture();let value=s[field],once=false;
+            Object.defineProperty(s,field,{get:()=>value,set:v=>{
+                value=v;if(once)return;once=true;
+                s.invalidate("retired");
+                s.snapshot={...snapshot,sessionEpoch:2};
+            }});
+            assert.equal(invoke(s,row),false,field);
+            assert.equal(s.helper.writes.length,0,field);
+            assert.equal(s.pending,0);assert.equal(s.pendingCount,0);assert.equal(s.pendingOwner,null);
+            assert.equal(s.pendingVerb,"");assert.equal(s.deadline.running,false);
+            assert.equal(s.workspaceUndoRecord,null);
+            assert.equal(invoke(s,row),true);
+            assert.equal(s.helper.writes.at(-1)?.sessionEpoch,2);
+        }
+    }
+    const {s,row}=fixture();assert.equal(s.send("close",[row],"first"),true);
+    let pending=s.pending,nested;
+    Object.defineProperty(s,"pending",{get:()=>pending,set:v=>{pending=v;if(v===0)nested=s.send("activate",[row],"nested");}});
+    s.complete(true,"ok");
+    assert.equal(nested,false);
+    assert.equal(s.pending,0);
+    assert.equal(s.events.length,1);assert.equal(s.events[0].owner,"first");
+    assert.equal(s.send("activate",[row],"second"),true);
+    assert.equal(s.pendingCount,1);assert.equal(s.pendingOwner,"second");
+    assert.equal(s.pendingVerb,"activate");assert.equal(s.deadline.running,true);
+    assert.equal(s.helper.writes.length,2);
+});

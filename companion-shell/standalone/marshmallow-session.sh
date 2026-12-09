@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: MIT
 # Prototype login/session launcher for marshmallow-compositor.
-# Display managers run it via data/wayland-sessions/marshmallow.desktop
+# Display managers run it via companion-shell/standalone/marshmallow.desktop
 # (Exec=marshmallow-session, so install it on PATH under that name).
 set -eu
 base=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
