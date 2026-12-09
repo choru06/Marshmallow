@@ -43,6 +43,10 @@ fn vt_switch_from_keysym(raw: u32) -> Option<u8> {
     }
 }
 
+fn is_super_keysym(raw: u32) -> bool {
+    raw == 0xffeb || raw == 0xffec
+}
+
 /// Preserve continuous pixel motion and discrete v120 independently, while
 /// refusing values outside Wayland's signed fixed-point wire range.
 fn axis_payload(amount: Option<f64>, v120: Option<f64>, source: AxisSource) -> (f64, Option<i32>, bool) {
@@ -264,12 +268,14 @@ impl State {
             }
             InputEvent::PointerButton { event } => {
                 if event.state() == ButtonState::Pressed {
+                    self.super_tap_armed = None;
                     self.cancel_client_gesture(event.time_msec());
                     self.abort_viewport_swipe();
                 }
                 self.on_pointer_button(event.button_code(), event.state(), event.time_msec());
             }
             InputEvent::PointerAxis { event } => {
+                self.super_tap_armed = None;
                 self.cancel_client_gesture(event.time_msec());
                 self.abort_viewport_swipe();
                 self.on_pointer_axis::<B>(&event);
@@ -318,6 +324,7 @@ impl State {
                 }
             }
             InputEvent::TouchDown { event } => {
+                self.super_tap_armed = None;
                 self.cancel_client_gesture(event.time_msec());
                 self.abort_viewport_swipe();
                 let location = touch_location.unwrap_or_else(|| self.map_direct_input::<B, _>(&event));
@@ -409,6 +416,7 @@ impl State {
         self.reset_tablet_devices(time);
         self.physical_touches.reset();
         self.overview_scroll.reset();
+        self.super_tap_armed = None;
         self.abort_viewport_swipe();
         self.release_pointer_constraint();
         self.abandon_snap_assist();
@@ -453,8 +461,18 @@ impl State {
         let popup_keyboard = keyboard.with_grab(|_, grab| grab.is::<smithay::desktop::PopupKeyboardGrab<Self>>())
             .unwrap_or(false) && self.popup_grab.as_ref().is_some_and(|grab| !grab.has_ended());
         let popup_focus = popup_keyboard.then(|| keyboard.current_focus()).flatten();
+        let mut super_tap_spawn: Option<Vec<String>> = None;
         let action = keyboard.input(self, keycode, key_state, serial, time, |state, modifiers, handle| {
             if key_state == KeyState::Released {
+                if state.super_tap_armed == Some(keycode) {
+                    state.super_tap_armed = None;
+                    if !state.lock.is_locked()
+                        && !state.seat.keyboard_shortcuts_inhibited()
+                        && state.overview.is_none()
+                    {
+                        super_tap_spawn = state.config.super_tap_command.clone();
+                    }
+                }
                 if let Some(index) = state.suppressed_keys.iter().position(|key| *key == keycode) {
                     state.suppressed_keys.remove(index);
                     return FilterResult::Intercept(None);
@@ -468,6 +486,19 @@ impl State {
             }
             let mut syms = handle.raw_syms();
             syms.extend(handle.raw_latin_sym_or_raw_current_sym());
+            if is_super_keysym(handle.modified_sym().raw())
+                && !modifiers.ctrl
+                && !modifiers.alt
+                && !modifiers.shift
+                && state.config.super_tap_command.is_some()
+                && !state.lock.is_locked()
+                && !state.seat.keyboard_shortcuts_inhibited()
+                && state.overview.is_none()
+            {
+                state.super_tap_armed = Some(keycode);
+            } else {
+                state.super_tap_armed = None;
+            }
             // Standard Linux Ctrl+Alt+F1..F12 (XF86_Switch_VT_1..12) stays
             // reachable even when a client inhibits shortcuts or locks input.
             if let Some(vt) = vt_switch_from_keysym(handle.modified_sym().raw()) {
@@ -544,7 +575,10 @@ impl State {
                 return FilterResult::Forward;
             };
             // Quit always works so a broken client can never trap the user.
+            // Bindings marked `allow_when_locked = true` (e.g. media/brightness)
+            // remain usable on the lock screen unless a client inhibits shortcuts.
             let allowed = matches!(binding.action, Action::Quit | Action::ReleasePointer)
+                || (binding.allow_when_locked && !state.seat.keyboard_shortcuts_inhibited())
                 || !(state.lock.is_locked() || state.seat.keyboard_shortcuts_inhibited());
             if !allowed {
                 return FilterResult::Forward;
@@ -695,6 +729,9 @@ impl State {
             if before != after {
                 self.needs_redraw = true;
             }
+        }
+        if let Some(argv) = super_tap_spawn {
+            spawn::spawn_with_display(&argv, &self.socket_name, self.xwayland_display());
         }
         if let Some(Some(action)) = action {
             self.overview_scroll.reset();

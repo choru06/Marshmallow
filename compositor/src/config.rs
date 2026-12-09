@@ -284,6 +284,7 @@ pub struct KeyCombo {
 pub struct Binding {
     pub combo: KeyCombo,
     pub action: Action,
+    pub allow_when_locked: bool,
 }
 
 /// xkb keymap settings; empty strings mean the libxkbcommon defaults.
@@ -380,6 +381,14 @@ pub struct Config {
     pub output_transform: smithay::utils::Transform,
     /// Opt-in xwayland-satellite supervision settings.
     pub xwayland: crate::xwayland::XWaylandConfig,
+    /// Active/inactive focus border appearance settings.
+    pub appearance: crate::focus_ring::AppearanceConfig,
+    /// Per-window matching rules evaluated on window creation/map.
+    pub window_rules: Vec<crate::window_rules::WindowRule>,
+    /// Per-output persistent configuration (scale, transform, position, mode).
+    pub outputs: Vec<crate::output_config::OutputConfig>,
+    /// Optional command spawned when Super_L/Super_R is tapped alone.
+    pub super_tap_command: Option<Vec<String>>,
 }
 
 impl Default for Config {
@@ -413,6 +422,10 @@ impl Default for Config {
             input: crate::input_config::InputDeviceConfig::default(),
             output_transform: smithay::utils::Transform::Normal,
             xwayland: crate::xwayland::XWaylandConfig::default(),
+            appearance: crate::focus_ring::AppearanceConfig::default(),
+            window_rules: Vec::new(),
+            outputs: Vec::new(),
+            super_tap_command: None,
         }
     }
 }
@@ -499,6 +512,14 @@ struct RawConfig {
     output_transform: Option<String>,
     #[serde(default)]
     xwayland: RawXWaylandConfig,
+    #[serde(default)]
+    appearance: crate::focus_ring::RawAppearanceConfig,
+    #[serde(default)]
+    window_rule: Vec<crate::window_rules::RawWindowRule>,
+    #[serde(default)]
+    output: Vec<crate::output_config::RawOutputConfig>,
+    #[serde(default)]
+    super_tap_command: Option<Vec<String>>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -530,6 +551,8 @@ struct RawBinding {
     action: String,
     #[serde(default)]
     command: Vec<String>,
+    #[serde(default)]
+    allow_when_locked: bool,
 }
 
 fn default_viewport_columns() -> u8 { DEFAULT_VIEWPORT_COLUMNS }
@@ -724,6 +747,12 @@ pub fn parse(text: &str) -> Result<Config, ConfigError> {
         max_restarts: raw.xwayland.max_restarts.unwrap_or(default_xw.max_restarts),
     };
     xwayland.validate().map_err(ConfigError::Toml)?;
+    let appearance = crate::focus_ring::parse_appearance(raw.appearance).map_err(ConfigError::Toml)?;
+    let window_rules = crate::window_rules::parse_window_rules(raw.window_rule).map_err(ConfigError::Toml)?;
+    let outputs = crate::output_config::parse_output_configs(raw.output).map_err(ConfigError::Toml)?;
+    if let Some(ref argv) = raw.super_tap_command {
+        validate_command(argv).map_err(|reason| ConfigError::Toml(format!("super_tap_command: {reason}")))?;
+    }
     Ok(Config {
         keyboard: raw.keyboard,
         bindings,
@@ -753,6 +782,10 @@ pub fn parse(text: &str) -> Result<Config, ConfigError> {
         input,
         output_transform,
         xwayland,
+        appearance,
+        window_rules,
+        outputs,
+        super_tap_command: raw.super_tap_command,
     })
 }
 
@@ -1023,7 +1056,7 @@ fn parse_binding(raw: &RawBinding, zones: &BTreeMap<String, SnapZone>) -> Result
             }
         }
     };
-    Ok(Binding { combo, action })
+    Ok(Binding { combo, action, allow_when_locked: raw.allow_when_locked })
 }
 
 /// Parses `"Super+Shift+Return"` style key combinations.
@@ -1228,7 +1261,7 @@ fn default_bindings() -> Vec<Binding> {
         .filter_map(|(keys, action)| {
             parse_combo(keys)
                 .ok()
-                .map(|combo| Binding { combo, action })
+                .map(|combo| Binding { combo, action, allow_when_locked: false })
         })
         .collect();
     for number in 1..=WORKSPACE_COUNT {
@@ -1242,7 +1275,7 @@ fn default_bindings() -> Vec<Binding> {
             (format!("Super+Ctrl+Shift+{number}"), Action::NavigateWorkspace { target: WorkspaceTarget::Number(number), follow: true }),
         ] {
             if let Ok(combo) = parse_combo(&keys) {
-                bindings.push(Binding { combo, action });
+                bindings.push(Binding { combo, action, allow_when_locked: false });
             }
         }
     }
@@ -1732,6 +1765,7 @@ action = "snap-group-move-to-workspace-3""#,
                 keys: keys.to_owned(),
                 action: name.to_owned(),
                 command: if let Action::Spawn(argv) = &binding.action { argv.clone() } else { Vec::new() },
+                allow_when_locked: binding.allow_when_locked,
             };
             assert_eq!(parse_binding(&raw, &config.snap_zones).unwrap(), *binding);
         }
@@ -2366,6 +2400,7 @@ action = "snap-group-move-to-workspace-3""#,
             input.push(Binding {
                 combo: KeyCombo { modifiers: Modifiers::default(), keysym },
                 action: if i % 2 == 0 { Action::Quit } else { Action::CloseWindow },
+                allow_when_locked: false,
             });
         }
         let mut reference: Vec<Binding> = Vec::new();

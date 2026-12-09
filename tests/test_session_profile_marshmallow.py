@@ -194,8 +194,12 @@ class MarshmallowLauncherTests(unittest.TestCase):
                 spawn = command[command.index("--spawn") + 1]
                 self.assertIn("dbus-update-activation-environment --systemd WAYLAND_DISPLAY", spawn)
                 self.assertIn("XDG_SESSION_TYPE DISPLAY", spawn)
+                self.assertIn("systemctl --user import-environment WAYLAND_DISPLAY", spawn)
                 self.assertIn("--run", spawn)
         self.assertFalse((self.root / "state").exists(), "dry-run must not create logs")
+
+    def test_launcher_script_is_valid_posix_sh(self):
+        subprocess.run([shutil.which("sh"), "-n", str(STANDALONE / "marshmallow-session.sh")], check=True)
 
     def test_installed_launcher_uses_latest_bundle_then_override(self):
         installed = self.root / "local/bin/marshmallow-session"
@@ -219,7 +223,8 @@ class MarshmallowLauncherTests(unittest.TestCase):
         result = self.launch("--check")
         self.assertEqual(result.returncode, 1)
         for tool in ("marshmallow-compositor", "marshmallow-daemon", "qs", "python3", "busctl",
-                     "xwayland-satellite", "wlr-randr", "grim", "slurp", "gammastep", "wlsunset"):
+                     "xwayland-satellite", "xdg-desktop-portal-wlr", "wlr-randr", "grim", "slurp",
+                     "gammastep", "wlsunset"):
             self.assertIn(tool, result.stdout + result.stderr)
         marker = self.root / "started"
         self.tool("marshmallow-compositor", "touch " + shlex.quote(str(marker)) + "\n")

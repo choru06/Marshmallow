@@ -1,0 +1,336 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Marshmallow focus ring: `[appearance]` configuration, non-overlapping
+//! four-bar frame geometry and damage-tracked solid-colour render elements.
+//!
+//! The ring is drawn *outside* the window rectangle and its four bars never
+//! overlap each other, so translucent colours never double-blend at corners
+//! and application content is never covered.
+
+use serde::Deserialize;
+use smithay::{
+    backend::renderer::{
+        element::{solid::SolidColorRenderElement, Id, Kind},
+        utils::CommitCounter,
+        Color32F,
+    },
+    utils::{Logical, Rectangle, Scale},
+};
+
+pub const MAX_RING_WIDTH: i32 = 16;
+pub const MAX_RING_GAP: i32 = 16;
+/// `#F4B6C2` Marshmallow strawberry cream.
+pub const DEFAULT_ACTIVE_COLOR: [f32; 4] = [0.956_862_75, 0.713_725_5, 0.760_784_3, 1.0];
+/// `#4A3B52A6` soft muted plum.
+pub const DEFAULT_INACTIVE_COLOR: [f32; 4] = [0.290_196_1, 0.231_372_55, 0.321_568_64, 166.0 / 255.0];
+/// Number of inactive windows that get a stable ring identity.
+pub const MAX_INACTIVE_SLOTS: usize = 16;
+
+/// Validated `[appearance]` settings.
+#[derive(Debug, Clone)]
+pub struct AppearanceConfig {
+    pub focus_ring_width: i32,
+    pub focus_ring_gap: i32,
+    pub focus_ring_color: [f32; 4],
+    pub inactive_border_color: [f32; 4],
+}
+
+impl Default for AppearanceConfig {
+    fn default() -> Self {
+        Self {
+            focus_ring_width: 2,
+            focus_ring_gap: 0,
+            focus_ring_color: DEFAULT_ACTIVE_COLOR,
+            inactive_border_color: DEFAULT_INACTIVE_COLOR,
+        }
+    }
+}
+
+fn color_bits(c: &[f32; 4]) -> [u32; 4] {
+    [c[0].to_bits(), c[1].to_bits(), c[2].to_bits(), c[3].to_bits()]
+}
+
+impl PartialEq for AppearanceConfig {
+    fn eq(&self, other: &Self) -> bool {
+        self.focus_ring_width == other.focus_ring_width
+            && self.focus_ring_gap == other.focus_ring_gap
+            && color_bits(&self.focus_ring_color) == color_bits(&other.focus_ring_color)
+            && color_bits(&self.inactive_border_color) == color_bits(&other.inactive_border_color)
+    }
+}
+impl Eq for AppearanceConfig {}
+
+/// Raw `[appearance]` table as written in `compositor.toml`.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RawAppearanceConfig {
+    pub focus_ring_width: Option<i32>,
+    pub focus_ring_gap: Option<i32>,
+    pub focus_ring_color: Option<String>,
+    pub inactive_border_color: Option<String>,
+}
+
+/// Parse `#RRGGBB` or `#RRGGBBAA` into straight (non-premultiplied) RGBA.
+pub fn parse_hex_color(input: &str) -> Result<[f32; 4], String> {
+    let digits = input
+        .strip_prefix('#')
+        .ok_or_else(|| format!("color `{input}` must start with `#`"))?;
+    if digits.len() != 6 && digits.len() != 8 {
+        return Err(format!("color `{input}` must be #RRGGBB or #RRGGBBAA"));
+    }
+    if !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(format!("color `{input}` contains a non-hexadecimal digit"));
+    }
+    let channel = |i: usize| -> Result<f32, String> {
+        u8::from_str_radix(&digits[i * 2..i * 2 + 2], 16)
+            .map(|v| f32::from(v) / 255.0)
+            .map_err(|_| format!("color `{input}` is not valid hexadecimal"))
+    };
+    let alpha = if digits.len() == 8 { channel(3)? } else { 1.0 };
+    Ok([channel(0)?, channel(1)?, channel(2)?, alpha])
+}
+
+/// Validate the raw table, filling unspecified keys with defaults.
+pub fn parse_appearance(raw: RawAppearanceConfig) -> Result<AppearanceConfig, String> {
+    let mut config = AppearanceConfig::default();
+    if let Some(width) = raw.focus_ring_width {
+        if !(0..=MAX_RING_WIDTH).contains(&width) {
+            return Err(format!("appearance.focus_ring_width must be 0..={MAX_RING_WIDTH}, got {width}"));
+        }
+        config.focus_ring_width = width;
+    }
+    if let Some(gap) = raw.focus_ring_gap {
+        if !(0..=MAX_RING_GAP).contains(&gap) {
+            return Err(format!("appearance.focus_ring_gap must be 0..={MAX_RING_GAP}, got {gap}"));
+        }
+        config.focus_ring_gap = gap;
+    }
+    if let Some(color) = raw.focus_ring_color {
+        config.focus_ring_color =
+            parse_hex_color(&color).map_err(|e| format!("appearance.focus_ring_color: {e}"))?;
+    }
+    if let Some(color) = raw.inactive_border_color {
+        config.inactive_border_color =
+            parse_hex_color(&color).map_err(|e| format!("appearance.inactive_border_color: {e}"))?;
+    }
+    Ok(config)
+}
+
+/// Four strictly disjoint bars `[top, bottom, left, right]` framing `rect`,
+/// separated from it by `gap` and `width` thick. `None` when nothing should
+/// be drawn (or the coordinates would overflow).
+pub fn ring_bars(rect: Rectangle<i32, Logical>, width: i32, gap: i32) -> Option<[Rectangle<i32, Logical>; 4]> {
+    if width <= 0 || rect.size.w <= 0 || rect.size.h <= 0 {
+        return None;
+    }
+    let gap = gap.max(0);
+    let inset = gap.checked_add(width)?;
+    let side = gap.checked_mul(2)?;
+    let outer_x = rect.loc.x.checked_sub(inset)?;
+    let outer_y = rect.loc.y.checked_sub(inset)?;
+    let outer_w = rect.size.w.checked_add(inset.checked_mul(2)?)?;
+    let side_h = rect.size.h.checked_add(side)?;
+    let bottom_y = rect.loc.y.checked_add(rect.size.h)?.checked_add(gap)?;
+    let right_x = rect.loc.x.checked_add(rect.size.w)?.checked_add(gap)?;
+    let side_y = rect.loc.y.checked_sub(gap)?;
+    // Overflow guard for the far edges of the outer frame.
+    outer_x.checked_add(outer_w)?;
+    bottom_y.checked_add(width)?;
+    Some([
+        Rectangle::new((outer_x, outer_y).into(), (outer_w, width).into()),
+        Rectangle::new((outer_x, bottom_y).into(), (outer_w, width).into()),
+        Rectangle::new((outer_x, side_y).into(), (width, side_h).into()),
+        Rectangle::new((right_x, side_y).into(), (width, side_h).into()),
+    ])
+}
+
+/// Stable render identities so the damage tracker only repaints on change.
+pub struct FocusRingPaint {
+    active_ids: [Id; 4],
+    inactive_ids: [[Id; 4]; MAX_INACTIVE_SLOTS],
+}
+
+impl Default for FocusRingPaint {
+    fn default() -> Self {
+        Self {
+            active_ids: std::array::from_fn(|_| Id::new()),
+            inactive_ids: std::array::from_fn(|_| std::array::from_fn(|_| Id::new())),
+        }
+    }
+}
+
+/// Build the ring's solid-colour elements for one window rectangle.
+pub fn build_ring_elements(
+    paint: &FocusRingPaint,
+    rect: Rectangle<i32, Logical>,
+    scale: Scale<f64>,
+    opacity: f32,
+    config: &AppearanceConfig,
+    active: bool,
+    inactive_slot: usize,
+) -> Vec<SolidColorRenderElement> {
+    if config.focus_ring_width <= 0 || !(opacity > 0.0) || (!active && inactive_slot >= MAX_INACTIVE_SLOTS) {
+        return Vec::new();
+    }
+    let c = if active { config.focus_ring_color } else { config.inactive_border_color };
+    let a = c[3] * opacity.min(1.0);
+    if !(a > 0.0) {
+        return Vec::new();
+    }
+    let Some(bars) = ring_bars(rect, config.focus_ring_width, config.focus_ring_gap) else {
+        return Vec::new();
+    };
+    let ids = if active { &paint.active_ids } else { &paint.inactive_ids[inactive_slot] };
+    let color = Color32F::new(c[0] * a, c[1] * a, c[2] * a, a);
+    bars.iter()
+        .zip(ids.iter())
+        .map(|(bar, id)| {
+            let physical = bar.to_physical_precise_round(scale);
+            SolidColorRenderElement::new(id.clone(), physical, CommitCounter::default(), color, Kind::Unspecified)
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn r(x: i32, y: i32, w: i32, h: i32) -> Rectangle<i32, Logical> {
+        Rectangle::new((x, y).into(), (w, h).into())
+    }
+
+    fn close(a: [f32; 4], b: [f32; 4]) -> bool {
+        a.iter().zip(b.iter()).all(|(x, y)| (x - y).abs() < 1e-6)
+    }
+
+    #[test]
+    fn hex_six_and_eight_digits() {
+        assert!(close(parse_hex_color("#FF0000").unwrap(), [1.0, 0.0, 0.0, 1.0]));
+        assert!(close(parse_hex_color("#00ff0080").unwrap(), [0.0, 1.0, 0.0, 128.0 / 255.0]));
+        assert!(close(parse_hex_color("#aBcDeF").unwrap(), parse_hex_color("#ABCDEF").unwrap()));
+        assert!(close(parse_hex_color("#F4B6C2").unwrap(), DEFAULT_ACTIVE_COLOR));
+        assert!(close(parse_hex_color("#4A3B52A6").unwrap(), DEFAULT_INACTIVE_COLOR));
+    }
+
+    #[test]
+    fn hex_rejects_bad_input() {
+        for bad in ["", "#", "FF0000", "#FFF", "#FF00000", "#FF000000F", "#GG0000", "#ff 000", "#+f0000", "#ééé"] {
+            assert!(parse_hex_color(bad).is_err(), "{bad:?} should be rejected");
+        }
+    }
+
+    #[test]
+    fn appearance_defaults_and_overrides() {
+        assert_eq!(parse_appearance(RawAppearanceConfig::default()).unwrap(), AppearanceConfig::default());
+        let cfg = parse_appearance(RawAppearanceConfig {
+            focus_ring_width: Some(4),
+            focus_ring_gap: Some(3),
+            focus_ring_color: Some("#112233".into()),
+            inactive_border_color: Some("#44556677".into()),
+        })
+        .unwrap();
+        assert_eq!((cfg.focus_ring_width, cfg.focus_ring_gap), (4, 3));
+        assert!(close(cfg.focus_ring_color, parse_hex_color("#112233").unwrap()));
+        assert!(close(cfg.inactive_border_color, parse_hex_color("#44556677").unwrap()));
+    }
+
+    #[test]
+    fn appearance_rejects_out_of_range() {
+        let width = |w| RawAppearanceConfig { focus_ring_width: Some(w), ..Default::default() };
+        let gap = |g| RawAppearanceConfig { focus_ring_gap: Some(g), ..Default::default() };
+        assert!(parse_appearance(width(-1)).is_err());
+        assert!(parse_appearance(width(MAX_RING_WIDTH + 1)).is_err());
+        assert!(parse_appearance(width(0)).is_ok());
+        assert!(parse_appearance(width(MAX_RING_WIDTH)).is_ok());
+        assert!(parse_appearance(gap(-1)).is_err());
+        assert!(parse_appearance(gap(MAX_RING_GAP + 1)).is_err());
+        assert!(parse_appearance(gap(MAX_RING_GAP)).is_ok());
+        let bad_color = RawAppearanceConfig { focus_ring_color: Some("red".into()), ..Default::default() };
+        assert!(parse_appearance(bad_color).is_err());
+    }
+
+    #[test]
+    fn raw_rejects_unknown_fields() {
+        assert!(toml::from_str::<RawAppearanceConfig>("focus_ring_width = 2\nbogus = 1").is_err());
+        assert!(toml::from_str::<RawAppearanceConfig>("focus_ring_width = 2").is_ok());
+    }
+
+    fn assert_disjoint(rect: Rectangle<i32, Logical>, bars: &[Rectangle<i32, Logical>; 4]) {
+        for (i, a) in bars.iter().enumerate() {
+            assert!(!a.overlaps(rect), "bar {i} overlaps window");
+            for (j, b) in bars.iter().enumerate().skip(i + 1) {
+                assert!(!a.overlaps(*b), "bars {i} and {j} overlap");
+            }
+        }
+    }
+
+    #[test]
+    fn bars_exact_bounds_gap_zero() {
+        let rect = r(100, 50, 300, 200);
+        let bars = ring_bars(rect, 2, 0).unwrap();
+        assert_eq!(bars[0], r(98, 48, 304, 2));
+        assert_eq!(bars[1], r(98, 250, 304, 2));
+        assert_eq!(bars[2], r(98, 50, 2, 200));
+        assert_eq!(bars[3], r(400, 50, 2, 200));
+        assert_disjoint(rect, &bars);
+    }
+
+    #[test]
+    fn bars_exact_bounds_gap_four() {
+        let rect = r(100, 50, 300, 200);
+        let bars = ring_bars(rect, 3, 4).unwrap();
+        assert_eq!(bars[0], r(93, 43, 314, 3));
+        assert_eq!(bars[1], r(93, 254, 314, 3));
+        assert_eq!(bars[2], r(93, 46, 3, 208));
+        assert_eq!(bars[3], r(404, 46, 3, 208));
+        assert_disjoint(rect, &bars);
+        // Union area equals outer area minus the inner gap-expanded hole.
+        let area: i32 = bars.iter().map(|b| b.size.w * b.size.h).sum();
+        assert_eq!(area, 314 * 214 - 308 * 208);
+    }
+
+    #[test]
+    fn bars_none_for_empty() {
+        assert!(ring_bars(r(0, 0, 10, 10), 0, 0).is_none());
+        assert!(ring_bars(r(0, 0, 10, 10), -1, 0).is_none());
+        assert!(ring_bars(r(0, 0, 0, 10), 2, 0).is_none());
+        assert!(ring_bars(r(0, 0, 10, 0), 2, 0).is_none());
+        assert!(ring_bars(r(i32::MAX - 1, 0, 10, 10), 2, 0).is_none());
+    }
+
+    #[test]
+    fn appearance_eq_sensitivity() {
+        let base = AppearanceConfig::default();
+        assert_eq!(base, base.clone());
+        let mut w = base.clone();
+        w.focus_ring_width += 1;
+        assert_ne!(base, w);
+        let mut c = base.clone();
+        c.focus_ring_color[1] += 0.01;
+        assert_ne!(base, c);
+        let mut i = base.clone();
+        i.inactive_border_color[3] = 0.5;
+        assert_ne!(base, i);
+        // NaN is reflexively equal under bitwise comparison.
+        let mut n = base.clone();
+        n.focus_ring_color[0] = f32::NAN;
+        assert_eq!(n, n.clone());
+    }
+
+    #[test]
+    fn elements_respect_gates() {
+        let paint = FocusRingPaint::default();
+        let cfg = AppearanceConfig::default();
+        let scale = Scale::from(1.0);
+        let rect = r(10, 10, 100, 100);
+        assert_eq!(build_ring_elements(&paint, rect, scale, 1.0, &cfg, true, 0).len(), 4);
+        assert_eq!(build_ring_elements(&paint, rect, scale, 1.0, &cfg, false, MAX_INACTIVE_SLOTS - 1).len(), 4);
+        assert!(build_ring_elements(&paint, rect, scale, 1.0, &cfg, false, MAX_INACTIVE_SLOTS).is_empty());
+        assert!(build_ring_elements(&paint, rect, scale, 0.0, &cfg, true, 0).is_empty());
+        let mut off = cfg.clone();
+        off.focus_ring_width = 0;
+        assert!(build_ring_elements(&paint, rect, scale, 1.0, &off, true, 0).is_empty());
+        let mut clear = cfg.clone();
+        clear.focus_ring_color[3] = 0.0;
+        assert!(build_ring_elements(&paint, rect, scale, 1.0, &clear, true, 0).is_empty());
+    }
+}
