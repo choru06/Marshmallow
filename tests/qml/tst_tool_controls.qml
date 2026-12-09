@@ -219,6 +219,56 @@ Item {
             compare(inputLip.visible, false);
             field.readOnly = false;
         }
+        function test_well_recovery_stops_at_contact_and_policy_boundaries() {
+            const well = field.background;
+            const lip = findChild(well, "toolWellLip");
+            const oldTravel = sampleTheme.travel;
+            try {
+                sampleTheme.motionEnabled = true;
+                sampleTheme.reducedMotion = false;
+                sampleTheme.travel = 12;
+                root.forceActiveFocus();
+                tryCompare(well, "lipDepth", 1);
+                const bounds = field.mapToItem(root, 0, 0);
+                field.forceActiveFocus(Qt.TabFocusReason);
+                compare(well.border.width, 2);
+                compare(well.lipDepth, 0);
+                compare(lip.visible, false);
+                root.forceActiveFocus();
+                verify(well.finishRunning);
+                tryVerify(() => well.lipDepth > 0 && well.lipDepth < 1);
+                field.forceActiveFocus(Qt.TabFocusReason);
+                compare(well.lipDepth, 0);
+                verify(!well.finishRunning);
+                root.forceActiveFocus();
+                verify(well.finishRunning);
+                sampleTheme.highContrast = true;
+                compare(well.lipDepth, 0);
+                verify(!well.finishRunning);
+                compare(lip.visible, false);
+                sampleTheme.highContrast = false;
+                compare(well.lipDepth, 1);
+                verify(!well.finishRunning);
+                field.forceActiveFocus(Qt.TabFocusReason);
+                root.forceActiveFocus();
+                verify(well.finishRunning);
+                sampleTheme.reducedMotion = true;
+                compare(well.lipDepth, 1);
+                verify(!well.finishRunning);
+                compare(field.mapToItem(root, 0, 0), bounds);
+                field.visible = false;
+                compare(well.lipDepth, 0);
+                field.visible = true;
+                compare(well.lipDepth, 1);
+            } finally {
+                field.visible = true;
+                root.forceActiveFocus();
+                sampleTheme.motionEnabled = false;
+                sampleTheme.reducedMotion = true;
+                sampleTheme.highContrast = false;
+                sampleTheme.travel = oldTravel;
+            }
+        }
         function test_disclosure_and_selection_stamp_follow_committed_state_in_rtl() {
             controls.LayoutMirroring.enabled = true;
             tryCompare(choice, "mirrored", true);
