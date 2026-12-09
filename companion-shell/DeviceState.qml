@@ -111,7 +111,7 @@ Scope {
         if (mutationOwner === owner) finishMutation(mutationToken, null);
         for (const key of Object.keys(scopedMutations)) {
             const lease = scopedMutations[key];
-            if (lease.owner === owner) finishMutation(lease.token, null);
+            if (lease && lease.owner === owner) finishMutation(lease.token, null);
         }
     }
     function object(value) {
@@ -286,7 +286,9 @@ Scope {
             || Object.keys(scopedMutations).some(key => scopedMutations[key].token === token));
     }
     function canBeginScopedMutation(scope) {
-        return !mutationGate.busy && Object.prototype.hasOwnProperty.call(scopedFields, scope)
+        // This is also a QML UI binding predicate. Do not expose the
+        // non-notifying synchronous gate through it; registerMutation checks it.
+        return Object.prototype.hasOwnProperty.call(scopedFields, scope)
             && mutationToken === 0 && !Object.prototype.hasOwnProperty.call(scopedMutations, scope);
     }
     function beginScopedMutation(owner, scope) {
