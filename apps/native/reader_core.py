@@ -19,6 +19,8 @@ MAX_BODY = 8192
 MAX_LIST = 500
 PAGE_SIZE = 100
 ATOM = '{http://www.w3.org/2005/Atom}'
+UNSAFE_URL = re.compile(r'[^!-~]|\\')
+ARTICLE_ID = re.compile(r'[0-9a-f]{64}')
 SCHEMAS = {
     'feeds': 'CREATE TABLE feeds (id TEXT PRIMARY KEY, url TEXT UNIQUE NOT NULL, title TEXT NOT NULL)',
     'articles': '''CREATE TABLE articles (id TEXT PRIMARY KEY, feed TEXT NOT NULL, title TEXT NOT NULL,
@@ -28,7 +30,7 @@ SCHEMAS = {
 
 
 def https_url(value):
-    if type(value) is not str or not 0 < len(value) <= 2048 or any(ord(c) <= 32 or ord(c) >= 127 or c == '\\' for c in value):
+    if type(value) is not str or not 0 < len(value) <= 2048 or UNSAFE_URL.search(value):
         raise ValueError('invalid-url')
     url = urlsplit(value)
     if (url.scheme != 'https' or not url.hostname or url.username is not None or url.password is not None
@@ -62,15 +64,24 @@ class Plain(HTMLParser):
 
 
 def plain(value, limit):
-    parser = Plain()
-    parser.feed(value)
-    parser.close()
-    return '\n'.join(' '.join(line.split()) for line in ''.join(parser.parts).splitlines() if line.strip())[:limit]
+    # XML already decoded its text. With no tag opener or entity marker,
+    # HTMLParser would only emit this same string as ordinary data.
+    if type(value) is not str or '<' in value or '&' in value:
+        parser = Plain()
+        parser.feed(value)
+        parser.close()
+        value = ''.join(parser.parts)
+    lines = value.splitlines()
+    if len(lines) == 1:
+        return ' '.join(lines[0].split())[:limit]
+    return '\n'.join(' '.join(line.split()) for line in lines if line.strip())[:limit]
 
 
 def content(node, tag):
     child = node.find(tag)
-    return ''.join(child.itertext()) if child is not None else ''
+    if child is None:
+        return ''
+    return ''.join(child.itertext()) if len(child) else child.text or ''
 
 
 def parse_feed(raw, url):
@@ -101,13 +112,13 @@ def parse_feed(raw, url):
             link = https_url(urljoin(url, link)) if link else ''
         except ValueError:
             link = ''
-        body = content(entry, tag+'content') or content(entry, tag+'summary') if tag else content(entry, '{http://purl.org/rss/1.0/modules/content/}encoded') or content(entry, 'description')
         date = content(entry, tag+'published') or content(entry, tag+'updated') if tag else content(entry, 'pubDate')
         identity = content(entry, tag+'id' if tag else 'guid') or link or name + '\n' + date
         key = hashlib.sha256(identity.encode('utf-8')).hexdigest()
         if key in used:
             continue
         used.add(key)
+        body = content(entry, tag+'content') or content(entry, tag+'summary') if tag else content(entry, '{http://purl.org/rss/1.0/modules/content/}encoded') or content(entry, 'description')
         items.append(dict(key=key, title=name, link=link, body=plain(body, MAX_BODY), published=plain(date, 128)))
     return title, items, len(entries) > MAX_ITEMS
 
@@ -239,12 +250,24 @@ class ReaderStore:
     def mark_read_batch(self, ids):
         if not isinstance(ids, (list, tuple)) or not 0 < len(ids) <= MAX_LIST:
             raise ValueError('invalid-batch')
-        if any(type(aid) is not str or len(aid) != 64 or any(c not in '0123456789abcdef' for c in aid) for aid in ids):
+        if any(type(aid) is not str or not ARTICLE_ID.fullmatch(aid) for aid in ids):
             raise ValueError('invalid-batch')
+        # All targets are validated before starting the write transaction.
+        # The bounded IN list uses placeholders, not caller-supplied SQL.
+        targets = tuple(dict.fromkeys(ids))
         with self.transaction():
+            if len(targets) == 1:
+                return self.db.execute('UPDATE articles SET unread=0 WHERE id=? AND unread=1', targets).rowcount
+            # MAX_LIST=500 is below SQLite's default variable limit (999 even
+            # on older SQLite). Honor a lower per-connection limit if exposed.
+            limit = min(MAX_LIST, self.db.getlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER)) if hasattr(self.db, 'getlimit') else MAX_LIST
+            if limit < 1:
+                raise sqlite3.OperationalError('SQLite variable limit')
             changed = 0
-            for aid in dict.fromkeys(ids):
-                changed += self.db.execute('UPDATE articles SET unread=0 WHERE id=? AND unread=1', (aid,)).rowcount
+            for start in range(0, len(targets), limit):
+                batch = targets[start:start + limit]
+                placeholders = ','.join('?' for _ in batch)
+                changed += self.db.execute('UPDATE articles SET unread=0 WHERE unread=1 AND id IN (' + placeholders + ')', batch).rowcount
         return changed
 
     def detail(self, aid):
