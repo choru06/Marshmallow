@@ -41,7 +41,7 @@ FocusScope {
     // A cached comfortable measurement belongs to a particular width, font
     // and set of cards. Re-probe even when the board is currently compact.
     readonly property string comfortableMeasureKey: JSON.stringify([comfortableGeometry.width,
-        theme.fontFamily, theme.typeScale, widgetIds.slice().sort()])
+        theme.fontFamily, theme.typeScale, theme.widgetClockFormat, theme.widgetShowMascot, widgetIds.slice().sort()])
     readonly property var cardComponents: ({
         clock: clockCard, timer: timerCard, memo: memoCard, media: mediaCard,
         calendar: calendarCard, tasks: tasksCard, weather: weatherCard,

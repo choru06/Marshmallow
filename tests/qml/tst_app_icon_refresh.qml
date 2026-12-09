@@ -100,6 +100,12 @@ Item {
             finish(scan,'{"ok":true,"theme":"Second","value":{"editor":"file:///second.svg"}}');
             tryCompare(icons,"packState","ready");
             compare(icons.source(entry,"","application-x-executable"),"file:///second.svg");
+            icons.overlayCustom = true;
+            compare(icons.source(entry,"","application-x-executable"),"file:///custom.svg");
+            icons.overlayCustom = false;
+            icons.acceptPack({ok:true,theme:"Second",value:{editor:"https://example.com/bad.svg"}},"Second");
+            compare(icons.packState,"error");
+            compare(icons.source(entry,"","application-x-executable"),"file:///second.svg");
             icons.iconMode = "custom";
             compare(icons.source(entry,"","application-x-executable"),"file:///custom.svg");
             icons.selectedPack = "";

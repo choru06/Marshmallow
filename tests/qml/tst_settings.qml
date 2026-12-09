@@ -632,6 +632,25 @@ TestCase {
         compare(config.flavour, "Strawberry");
         compare(undo.enabled, false, "successful undo no longer needs another write");
     }
+    function test_icon_profile_can_be_layered_without_touching_visual_or_private_state() {
+        config.applyOptions(config.normalized({appIconMode:"pack",appIconTheme:"Dessert",
+            appIconOverlay:true,flavour:"Lavender",memo:"비공개"}));
+        verify(config.saveProfile("아이콘 모듈"));
+        flushAll();
+        config.setOptions({appIconMode:"original",appIconTheme:"Other",appIconOverlay:false,flavour:"Cream"});
+        flushAll();
+        verify(config.applyProfile("아이콘 모듈","icons"));
+        flushAll();
+        compare(config.appIconMode,"pack");
+        compare(config.appIconTheme,"Dessert");
+        verify(config.appIconOverlay);
+        compare(config.flavour,"Cream");
+        compare(config.memo,"비공개");
+        const exported = JSON.parse(config.exportNamedProfile("아이콘 모듈","icons")).settings;
+        compare(Object.keys(exported).sort().join(","),"appIconMode,appIconOverlay,appIconTheme");
+        compare(exported.appIconTheme,"Dessert");
+        compare(exported.memo,undefined);
+    }
     function test_saved_profile_scope_and_conflict_safe_undo() {
         config.applyOptions(config.normalized({flavour:"Lavender", motionDessert:"mochi",
             widgetEnabled:["memo","tasks"], widgetPosition:"bottom-right", fontChoice:"system", memo:"개인 메모"}));

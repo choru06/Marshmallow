@@ -363,6 +363,22 @@ ColumnLayout {
                             }
                         }
                     }
+                    Group {
+                        theme: settings.theme
+                        Layout.fillWidth: true
+                        visible: settings.optionsSnapshot.appIconMode !== "custom"
+                        enabled: visible
+                        ListRow {
+                            objectName: "appIconOverlayToggle"
+                            theme: settings.theme
+                            toggle: true
+                            text: "개별 꾸밈 함께 사용"
+                            note: "선택한 아이콘 위에 직접 만든 앱 아이콘을 우선 표시"
+                            current: settings.optionsSnapshot.appIconOverlay === true
+                            divider: false
+                            onClicked: settings.theme.toggleOption("appIconOverlay")
+                        }
+                    }
                     ComboBox {
                         id: packChoice
                         objectName: "appIconPackChoice"

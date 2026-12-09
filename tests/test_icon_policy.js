@@ -7,8 +7,8 @@ const entry={id:"editor",icon:"text-editor.svg"};
 const original={"text-editor":"file:///original.svg","/local.svg":"file:///local.svg"};
 const override={editor:"file:///custom.svg"};
 const pack={"text-editor":"file:///pack.svg",editor:"file:///by-id.svg"};
-function result(mode,app=entry,orig=original,custom=override,p=pack) {
-    return plain(policy.resolve(app,"","application-x-executable",mode,orig,custom,p));
+function result(mode,app=entry,orig=original,custom=override,p=pack,overlay=false) {
+    return plain(policy.resolve(app,"","application-x-executable",mode,orig,custom,p,overlay));
 }
 test("icon sources are independent and non-destructive",()=>{
     assert.equal(result("custom").file,override.editor);
@@ -32,4 +32,19 @@ test("direct local artwork, branded defaults and prototype names keep safe fallb
     assert.equal(policy.ownPath(Object.create({editor:"inherited"}),"editor"),"");
     assert.equal(policy.ownPath({editor:123},"editor"),"");
     assert.equal(policy.ownPath({},"__proto__"),"");
+});
+test("a pack or system base can independently layer the user's own artwork",()=>{
+    for(const mode of ["pack","original","system"]) {
+        assert.equal(result(mode,entry,original,override,pack,true).file,override.editor);
+        assert.equal(result(mode,entry,original,{},pack,true).file,result(mode,entry,original,{},pack,false).file);
+    }
+    assert.equal(policy.overrideFor("pack",override,"editor",true),override.editor);
+    assert.equal(policy.overrideFor("pack",override,"editor",false),"");
+});
+test("only bounded local file maps can replace the current pack",()=>{
+    assert.equal(policy.validPack(pack),true);
+    assert.equal(policy.validPack({}),true);
+    for(const bad of [null,[],{"":"file:///a.svg"},{"../a":"file:///a.svg"},{editor:"https://example.com/a.svg"},
+        {editor:"file://host/a.svg"},{editor:1},Object.fromEntries(Array.from({length:4097},(_,i)=>["icon"+i,"file:///a.svg"]))])
+        assert.equal(policy.validPack(bad),false);
 });

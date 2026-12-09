@@ -47,6 +47,7 @@ Scope {
     property bool styleApps: false
     property string appIconMode: "custom"
     property string appIconTheme: ""
+    property bool appIconOverlay: false
     // Runtime catalogue, never serialized or included in shared profiles.
     property var iconThemeChoices: []
     property string iconPackState: "idle"

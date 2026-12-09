@@ -20,7 +20,7 @@ var profileKeys = [
     "flavour", "appearanceMode", "nightStartHour", "nightEndHour", "material", "opacityPercent",
     "colorMode", "accentMode", "surfaceRadius", "decoration", "surfaceRoundness", "glossStrength", "textureStrength", "decorationStrength", "shadowStrength",
     "customColorsEnabled", "customAccent", "customTint", "pressColorMode", "customPressColor", "effectLayers", "effectStrength", "surfaceMaterials",
-    "styleApps", "appIconMode", "appIconTheme", "dockAutoHide", "touchGesturesEnabled", "fontChoice", "textScale", "highContrast", "reduceTransparency", "animationsEnabled", "reducedMotion", "pressResponse", "motionStrength",
+    "styleApps", "appIconMode", "appIconTheme", "appIconOverlay", "dockAutoHide", "touchGesturesEnabled", "fontChoice", "textScale", "highContrast", "reduceTransparency", "animationsEnabled", "reducedMotion", "pressResponse", "motionStrength",
     "speed", "motionDistance", "graphicsQuality", "graphicsOnBattery", "motionSchema", "motionBase", "motionDessert", "motionOverrides",
     "roundedEdges", "edgeRadius", "fades", "desktopWidget", "widgetOrder",
     "widgetEnabled", "widgetPosition", "widgetSize", "widgetClockFormat", "widgetShowMascot",
@@ -344,7 +344,8 @@ function normalize(data, design) {
         styleApps: flag(data.styleApps, false),
         appIconMode: choice(data.appIconMode, ["custom","original","system","pack"], "custom"),
         appIconTheme: typeof data.appIconTheme === "string" && /^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$/.test(data.appIconTheme)
-            && data.appIconTheme !== "hicolor" ? data.appIconTheme : "",
+            && data.appIconTheme === data.appIconTheme.trim() && data.appIconTheme !== "hicolor" ? data.appIconTheme : "",
+        appIconOverlay: flag(data.appIconOverlay, false),
         dockAutoHide: flag(data.dockAutoHide, true),
         touchGesturesEnabled: flag(data.touchGesturesEnabled, true),
         shellNotifications: flag(data.shellNotifications, false),
@@ -478,7 +479,7 @@ var profileScopeKeys = {
         "islandEnabled","islandShowMedia","islandShowTimer","islandShowVolume","islandShowNotices","islandAutoCollapseSeconds",
         "islandWidth","islandSize","islandTopMargin","controlCenterShortcuts","controlCenterHidden"],
     font: ["fontChoice"],
-    icons: ["appIconMode","appIconTheme"],
+    icons: ["appIconMode","appIconTheme","appIconOverlay"],
     activity: ["calendarWeekStart","tasksShowCompleted","mediaArtworkMode","mediaSeekStep","weatherSceneMode",
         "weatherAnimations","weatherIntensity","focusMinutes","breakMinutes"]
 };
@@ -496,7 +497,7 @@ function scopedProfile(values, scope, includeBehaviour) {
 var profileAtomicKeys = [
     ["flavour","colorMode","accentMode","customColorsEnabled","customAccent","customTint"],
     ["pressColorMode","customPressColor"], ["surfaceRoundness","surfaceRadius"], ["widgetOrder","widgetEnabled"],
-    ["appIconMode","appIconTheme"]
+    ["appIconMode","appIconTheme","appIconOverlay"]
 ];
 function profileGroups() {
     var grouped = profileAtomicKeys.reduce(function (all, group) { return all.concat(group); }, []);

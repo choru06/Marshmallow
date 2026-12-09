@@ -12,6 +12,7 @@ Scope {
     property var profiles: ({})
     property string iconMode: "custom"
     property string selectedPack: ""
+    property bool overlayCustom: false
     property var installedThemes: []
     property string loadedPack: ""
     property string requestedPack: ""
@@ -44,7 +45,7 @@ Scope {
     function acceptPack(result, requested) {
         // Never show a late reply from a different selection.
         if (iconMode !== "pack" || selectedPack !== requested) return;
-        if (result.ok === true && result.theme === requested && mapValue(result.value)) {
+        if (result.ok === true && result.theme === requested && Policy.validPack(result.value)) {
             packIcons = result.value;
             loadedPack = requested;
             packState = "ready";
@@ -85,13 +86,13 @@ Scope {
 
     function source(entry: var, fallbackIcon: string, generic: string): string {
         const result = Policy.resolve(entry, fallbackIcon, generic, icons.iconMode,
-            icons.originals, icons.overrides, icons.activePackIcons);
+            icons.originals, icons.overrides, icons.activePackIcons, icons.overlayCustom);
         return result.file || Quickshell.iconPath(result.name, generic);
     }
 
     function windowSource(row: var): string {
         const identity = (row.appId || row.icon || "").replace(/\.desktop$/, "");
-        const override = Policy.overrideFor(icons.iconMode, icons.overrides, identity);
+        const override = Policy.overrideFor(icons.iconMode, icons.overrides, identity, icons.overlayCustom);
         if (override) return override;
         return source(icons.exactEntries[identity] || icons.entries[identity.toLowerCase()],
                       row.icon || row.appId || "", "preferences-system-windows");

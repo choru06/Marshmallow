@@ -22,14 +22,15 @@ for (const patch of [{memo: "draft"}, {doNotDisturb: "false"},
 equal(schema.quietOwnershipPatch({timerSession: {...ownedFocus, quietOwned: false}}, {doNotDisturb: true}), {doNotDisturb: true});
 equal(schema.quietOwnershipPatch({timerSession: null}, {doNotDisturb: false}), {doNotDisturb: false});
 const defaults = schema.normalize({});
-const iconPrefs = {appIconMode:"pack",appIconTheme:"Dessert-Dark"};
+const iconPrefs = {appIconMode:"pack",appIconTheme:"Dessert-Dark",appIconOverlay:true};
 equal(schema.importProfile(schema.exportProfile(iconPrefs,false,"icons")),iconPrefs);
-for (const bad of ["../escape","/tmp/pack","https://example.com","hicolor","x".repeat(81),null]) {
+for (const bad of ["../escape","/tmp/pack","https://example.com","hicolor","Dessert\n","x".repeat(81),null]) {
     equal(schema.normalize({appIconTheme:bad}).appIconTheme,"");
     rejects(() => schema.importProfile(JSON.stringify({format:"marshmallow-customization",version:1,
         settings:{appIconTheme:bad}})),/설정|범위/);
 }
 equal(schema.normalize({appIconMode:"unknown"}).appIconMode,"custom");
+equal(schema.normalize({appIconOverlay:"true"}).appIconOverlay,false);
 equal(schema.profileKeys.includes("iconThemeChoices"),false);
 const widgetGeometry = {widgetWidth:"wide",widgetSpacing:"airy",widgetColumnLimit:2,widgetFlow:"edge"};
 for (const key of Object.keys(widgetGeometry)) {
