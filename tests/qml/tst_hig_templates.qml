@@ -425,6 +425,25 @@ Item {
             page.empty = false;
             verify(!viewport.visible && !viewport.enabled);
         }
+        function test_compact_empty_guide_keeps_artwork_and_action_in_bounds() {
+            const empty = createTemporaryObject(emptyFixture, root, {width:80, externalPose:true,
+                externalReveal:0, externalEffect:1});
+            verify(empty !== null);
+            const mascot = findChild(empty,"emptyMascot");
+            const action = empty.actionButton;
+            tryVerify(() => mascot.width <= empty.compact.innerWidth);
+            verify(action.width >= 48);
+            verify(action.x >= -0.01);
+            verify(action.mapToItem(empty,0,0).x + action.width <= empty.width + 0.01);
+            const position=action.mapToItem(empty,0,0);
+            for(const phase of [0,0.25,0.5,1]){
+                empty.externalReveal=phase;
+                verify(empty.pose.mascotY >= -empty.compact.padding);
+                compare(action.mapToItem(empty,0,0),position);
+            }
+            empty.width=420;
+            tryCompare(mascot,"width",76);
+        }
         function test_empty_card_effect_is_independent_of_spatial_track() {
             config.applyOptions(config.normalized({animationsEnabled: true,
                 reducedMotion: true, fades: true, speed: 0.5}));

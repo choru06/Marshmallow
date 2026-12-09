@@ -36,9 +36,11 @@ Item {
     property real externalEffect: 1
     readonly property bool presentationActive: visible && enabled
         && Window.visibility !== Window.Hidden && Window.visibility !== Window.Minimized
-    readonly property var pose: Empty.decorationPose(externalPose ? externalReveal : reveal,
+    readonly property var compact: Empty.layout(width, padding, actionText !== "" ? Design.touchTarget : 0)
+    readonly property var pose: Empty.safePose(externalPose ? externalReveal : reveal,
         externalPose ? externalEffect : effectProgress, motion.spatial && presentationActive,
-        motion.fade && presentationActive, travel)
+        motion.fade && presentationActive, travel, compact.padding,
+        recover.visible ? column.spacing + recover.Layout.topMargin : compact.padding)
     readonly property alias actionButton: recover
     signal action()
 
@@ -52,8 +54,10 @@ Item {
     readonly property real travel: Math.min(Design.travel, motion.travel)
 
     Layout.fillWidth: true
-    implicitWidth: column.implicitWidth + 2 * padding
-    implicitHeight: column.implicitHeight + 2 * padding
+    // Natural width must not depend on a width-constrained child layout.
+    implicitWidth: Math.max(76, message !== "" ? messageLabel.implicitWidth : 0,
+        actionText !== "" ? recover.implicitWidth : 0) + 2 * padding
+    implicitHeight: column.implicitHeight + 2 * compact.padding
     Accessible.role: Accessible.Grouping
     Accessible.name: message
 
@@ -123,20 +127,27 @@ Item {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.verticalCenter: parent.verticalCenter
-        anchors.margins: empty.padding
+        anchors.margins: empty.compact.padding
         spacing: Design.spacing[2]
 
         Mascot {
+            id: illustration
             objectName: "emptyMascot"
             theme: empty.theme
             mood: empty.mood
             presentationActive: empty.presentationActive
             Layout.alignment: Qt.AlignHCenter
+            Layout.minimumWidth: 0
+            Layout.preferredWidth: empty.compact.mascotWidth
+            Layout.maximumWidth: empty.compact.mascotWidth
+            Layout.minimumHeight: 0
+            Layout.preferredHeight: empty.compact.mascotHeight
+            Layout.maximumHeight: empty.compact.mascotHeight
             opacity: empty.pose.mascotOpacity
             transform: [
                 Scale {
-                    origin.x: 38
-                    origin.y: 60
+                    origin.x: illustration.width / 2
+                    origin.y: illustration.height
                     xScale: empty.pose.mascotScale
                     yScale: xScale
                 },
@@ -144,6 +155,7 @@ Item {
             ]
         }
         Text {
+            id: messageLabel
             objectName: "emptyMessage"
             Layout.fillWidth: true
             visible: text !== ""
