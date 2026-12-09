@@ -15,10 +15,11 @@ GZIP_MAGIC = b'\x1f\x8b'
 
 
 class _Input:
-    def __init__(self, read_at, size):
+    def __init__(self, read_at, size, check_cancel=None):
         self.read_at = read_at
         self.limit = min(size, MAX_COMPRESSED)
         self.offset = 0
+        self.check_cancel = check_cancel
 
     def take(self):
         count = min(CHUNK, self.limit - self.offset)
@@ -35,6 +36,8 @@ def _gzip_chunks(source):
     decoder = zlib.decompressobj(16 + zlib.MAX_WBITS)
     pending = b''
     for _ in range(MAX_STEPS):
+        if source.check_cancel is not None:
+            source.check_cancel()
         if decoder.eof:
             decoder = zlib.decompressobj(16 + zlib.MAX_WBITS)
         if not pending:
@@ -90,6 +93,8 @@ def _zstd_chunks(source):
         output = ctypes.create_string_buffer(CHUNK)
         dst = _Buffer(ctypes.addressof(output), CHUNK, 0)
         for _ in range(MAX_STEPS):
+            if source.check_cancel is not None:
+                source.check_cancel()
             if src.pos == src.size:
                 pending = source.take()
                 raw = ctypes.create_string_buffer(pending)
@@ -139,12 +144,12 @@ def validate_compressed_blend(read_at, size, magic):
         parse_header(read)
 
 
-def read_blend_thumbnail(read_at, size):
+def read_blend_thumbnail(read_at, size, *, check_cancel=None):
     """Decode only the bounded prefix needed by the existing thumbnail parser."""
     magic = read_at(0, min(4, size))
-    chunks, compression = _compressed_chunks(magic, _Input(read_at, size))
+    chunks, compression = _compressed_chunks(magic, _Input(read_at, size, check_cancel))
     if chunks is None:
-        return extract_thumbnail(read_at, size)
+        return extract_thumbnail(read_at, size, check_cancel=check_cancel)
     with closing(chunks):
         # extract_thumbnail reads strictly forward, skipping REND payloads.
         # Retain only the current decompressed chunk and requested bytes.
@@ -172,6 +177,6 @@ def read_blend_thumbnail(read_at, size):
                 position += take
             return bytes(result)
 
-        result = extract_thumbnail(decoded, MAX_PREFIX)
+        result = extract_thumbnail(decoded, MAX_PREFIX, check_cancel=check_cancel)
         result['blendCompression'] = compression
         return result

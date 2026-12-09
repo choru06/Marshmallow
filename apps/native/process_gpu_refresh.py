@@ -4,17 +4,28 @@ from concurrent.futures import ThreadPoolExecutor
 from .process_tree import identity_key
 
 
+def unavailable_detail(target):
+    return dict(pid=target['pid'], name=target['name'], status='unavailable', clients=[])
+
+
 def read_process_gpu_detail(target, read_drm, read_nvidia=None):
     """Overlap explicitly requested, independently identity-checked GPU reads."""
     if read_nvidia is None:
         return read_drm(target)
     # DRM fdinfo and NVIDIA pmon use independent read-only interfaces. Keep
-    # DRM on the detail worker; join NVIDIA before returning or propagating
-    # an error. The caller still validates the fresh process snapshot.
+    # DRM on the detail worker; join NVIDIA even on a provider failure.
+    # The caller still validates the fresh process snapshot.
     with ThreadPoolExecutor(max_workers=1, thread_name_prefix='mallow-nvidia-detail') as pool:
         nvidia = pool.submit(read_nvidia, target)
-        detail = read_drm(target)
-        return dict(detail, nvidia=nvidia.result())
+        try:
+            detail = read_drm(target)
+        except (OSError, ValueError, RuntimeError):
+            detail = unavailable_detail(target)
+        try:
+            sample = nvidia.result()
+        except (OSError, ValueError, RuntimeError):
+            sample = {'status': 'unavailable', 'devices': []}
+        return dict(detail, nvidia=sample)
 
 
 def refresh_with_gpu_detail(reader, target, read_detail):
@@ -34,7 +45,9 @@ def refresh_with_gpu_detail(reader, target, read_detail):
     # The reads can observe different process lifetimes. Do not publish GPU
     # counters for a process absent from or replaced in the new snapshot.
     current = result.get('identities', {}).get(target['pid'])
-    if detail is None or expected is None or identity_key(current) != expected:
-        detail = dict(pid=target['pid'], name=target['name'], status='unavailable', clients=[])
+    if (expected is None or identity_key(current) != expected
+            or not isinstance(detail, dict) or type(detail.get('pid')) is not int
+            or detail['pid'] != target['pid'] or detail.get('name') != target['name']):
+        detail = unavailable_detail(target)
     result['resources'] = dict(result.get('resources', {}), processGpu=detail)
     return result

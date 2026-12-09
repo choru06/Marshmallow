@@ -331,6 +331,7 @@ Item {
     property string btForgetName: ""
     readonly property var btPaired: device ? device.btDevices : undefined
     readonly property var btSummary: Standalone.btPairedSummary(btPaired)
+    readonly property var btNameIndex: Standalone.btPairedNameIndex(btPaired)
     readonly property bool btFresh: stateModel.deviceState?.stale !== true
     readonly property bool btRowsEditable: btFresh && stateModel.deviceState?.mutationBusy !== true
         && !btSession
@@ -2491,7 +2492,7 @@ Item {
                                         : current ? "연결됨" : connecting ? "연결 중…" : radioDrawer.isWifi ? "" : "연결"
                                     readonly property var batteryPercent: radioDrawer.isWifi || !controls.btFresh ? null : Standalone.bluetoothBatteryPercent(modelData)
                                     readonly property string deviceKind: radioDrawer.isWifi || !controls.btFresh ? "" : Standalone.btPairedKind(modelData)
-                                    readonly property bool duplicateName: !radioDrawer.isWifi && Standalone.btPairedDuplicateName(controls.btPaired,modelData)
+                                    readonly property bool duplicateName: !radioDrawer.isWifi && Standalone.btPairedDuplicateName(controls.btPaired,modelData,controls.btNameIndex)
                                     symbol: deviceKind ? Standalone.btKindSymbol(deviceKind) : ""
                                     wrapDetail: duplicateName
                                     detail: [deviceKind ? Standalone.btKindLabel(deviceKind) : "",
@@ -3266,9 +3267,9 @@ Item {
                         theme: controls.theme
                         Layout.fillWidth: true
                         text: controls.recording && controls.recording.busy
-                            ? controls.recording.phase === "stopping" ? "종료 중" : controls.recording.phase === "selecting" ? "선택 취소" : "녹화 중지"
+                            ? controls.recording.phase === "stopping" ? "종료 중" : controls.recording.phase === "selecting" ? (controls.recording.nativeMode ? "요청 취소" : "선택 취소") : "녹화 중지"
                             : "녹화 시작"
-                        enabled: !!controls.recording && (controls.recording.busy ? controls.recording.stoppable : controls.recording.allowed)
+                        enabled: !!controls.recording && (controls.recording.busy ? controls.recording.stoppable : controls.recording.allowed && !controls.recording.resultBusy)
                         strong: true
                         property var pressedIntent
                         function intent() {
@@ -3290,33 +3291,14 @@ Item {
                     ToolLabel {
                         theme: controls.theme
                         Layout.fillWidth: true
-                        text: "최대 30분 · 약 2 GiB까지 녹화합니다."
+                        text: controls.recording && controls.recording.nativeMode
+                            ? "자체 화면 · 최대 60초 · 소리 없음" : "최대 30분 · 약 2 GiB까지 녹화합니다."
                         visible: !!controls.recording && !controls.recording.busy
                     }
-                    ToolLabel {
+                    RecordingResults {
                         theme: controls.theme
+                        recording: controls.recording
                         Layout.fillWidth: true
-                        text: "마지막으로 저장한 영상"
-                        visible: !!controls.recording && controls.recording.lastPath !== "" && !controls.recording.busy
-                    }
-                    GridLayout {
-                        Layout.fillWidth: true
-                        visible: !!controls.recording && controls.recording.lastPath !== ""
-                        columns: width >= 260 ? 2 : 1
-                        TouchButton {
-                            theme: controls.theme
-                            Layout.fillWidth: true
-                            text: "저장 폴더"
-                            enabled: !!controls.recording && !controls.recording.busy
-                            onClicked: controls.recording.openFolder()
-                        }
-                        TouchButton {
-                            theme: controls.theme
-                            Layout.fillWidth: true
-                            text: "영상 경로 복사"
-                            enabled: !!controls.recording && !controls.recording.busy
-                            onClicked: controls.recording.copyPath()
-                        }
                     }
                 }
             }

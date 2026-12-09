@@ -2,27 +2,25 @@
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
-from threading import Lock
 
-from PySide6.QtCore import Property, Signal, Slot, QTimer, QUrl, Qt
+from PySide6.QtCore import Property, Signal, Slot, QUrl, Qt
 from PySide6.QtGui import QImage
 from PySide6.QtQuick import QQuickImageProvider
 from pypdfium2 import PdfiumError
 
 from .host import AppHost
+from .future_delivery import FutureDelivery
 from .notes_files import read_regular_file, publish_new_file
 from .notes_store import NotesError
-from .pdf_core import MAX_BYTES, load_document, append_document, render_page, search_pages, export_pdf, page_indices
+from .pdf_core import MAX_BYTES, load_document, append_document, search_pages, export_pdf, page_indices, PdfTextCache
+from .pdf_render_cache import PageRenderCache
 from .photo_history import EditHistory
 
 
 class PageImages(QQuickImageProvider):
     def __init__(self):
         super().__init__(QQuickImageProvider.ImageType.Image)
-        self.lock = Lock()
-        self.documents = ()
-        self.pages = ()
-        self.revision = 0
+        self.cache = PageRenderCache()
 
     def requestImage(self, image_id, size, requested_size):
         image = QImage()
@@ -30,12 +28,8 @@ class PageImages(QQuickImageProvider):
             kind, revision, index = image_id.split('/')
             if kind not in ('page', 'thumb'):
                 raise ValueError('image-kind')
-            with self.lock:
-                if int(revision) != self.revision:
-                    raise ValueError('stale-image')
-                docs = self.documents
-                page = self.pages[int(index)]
-            image = QImage.fromData(render_page(docs, page, 160 if kind == 'thumb' else 1600), 'PNG')
+            image = QImage.fromData(self.cache.render(int(revision), int(index),
+                                                      160 if kind == 'thumb' else 1600), 'PNG')
         except (IndexError, ValueError, OSError, PdfiumError, OverflowError):
             pass
         if image.isNull():
@@ -58,9 +52,7 @@ class PdfHost(AppHost):
         super().__init__(*args, **kwargs)
         self.images = PageImages()
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='mallow-pdf')
-        self._timer = QTimer(self)
-        self._timer.setInterval(35)
-        self._timer.timeout.connect(self._finish)
+        self._completion = FutureDelivery(self, self._finish)
         self._future = None
         self._done = None
         self._documents = ()
@@ -70,6 +62,7 @@ class PdfHost(AppHost):
         self._dirty = False
         self._saved_layout = ((), ())
         self._history = EditHistory(((), (), -1), limit=32)
+        self._search_cache = PdfTextCache()
         self._matches = []
         self._match_cursor = -1
         self._status = 'PDF를 열어 문서를 읽어 보세요.'
@@ -140,13 +133,13 @@ class PdfHost(AppHost):
             # Update selection in the current history snapshot before recording.
             self._history.current = (self._documents, self._pages, self._index)
             self._history.push(snapshot)
+        # Publishing is owner-thread only, with no search worker in flight.
+        if documents is not self._documents:
+            self._search_cache.clear()
         self._documents, self._pages, self._index = snapshot
         self._dirty = (documents, pages) != self._saved_layout
         self._revision += 1
-        with self.images.lock:
-            self.images.documents = documents
-            self.images.pages = pages
-            self.images.revision = self._revision
+        self.images.cache.publish(documents, pages, self._revision)
         self._clear_search()
         self.pagesChanged.emit()
         self.selectedChanged.emit()
@@ -172,15 +165,14 @@ class PdfHost(AppHost):
         self._future = self._pool.submit(work)
         self._done = done
         self._status = status
-        self._timer.start()
         self.changed.emit()
+        self._completion.watch(self._future)
 
     def _finish(self):
         if self._future is None or not self._future.done():
             return
         future, done = self._future, self._done
         self._future = self._done = None
-        self._timer.stop()
         try:
             done(future.result())
         except FileExistsError:
@@ -275,7 +267,7 @@ class PdfHost(AppHost):
                 self.select(result[0])
             self.searchChanged.emit()
 
-        self._start(lambda: search_pages(docs, pages, query), done, '문서를 검색하는 중입니다.')
+        self._start(lambda: search_pages(docs, pages, query, cache=self._search_cache), done, '문서를 검색하는 중입니다.')
 
     @Slot(int)
     def nextMatch(self, offset):
@@ -333,5 +325,7 @@ class PdfHost(AppHost):
         self._start(work, done, 'PDF를 저장하는 중입니다.')
 
     def wait_for_pdf(self):
-        self._timer.stop()
+        self._completion.close()
         self._pool.shutdown(wait=True)
+        self._search_cache.clear()
+        self.images.cache.publish((), (), self._revision + 1)

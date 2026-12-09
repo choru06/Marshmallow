@@ -150,8 +150,12 @@ def inspect_folder(value):
             for index, entry in enumerate(entries):
                 if index >= MAX_FOLDER_ENTRIES:
                     raise ValueError('folder-limit')
-                if Path(entry.name).suffix.lower() in SUFFIXES and entry.is_file(follow_symlinks=False):
-                    paths.append(pinned / entry.name)
+                # A DirEntry name is one component. A leading-only dot
+                # is not a suffix; later dots have the same Path semantics.
+                name = entry.name
+                dot = name.rfind('.')
+                if dot > 0 and name[dot:].lower() in SUFFIXES and entry.is_file(follow_symlinks=False):
+                    paths.append(pinned / name)
                     if len(paths) > MAX_FOLDER_TRACKS:
                         raise ValueError('folder-limit')
         rows, skipped = inspect_batch(sorted(paths, key=lambda p: (p.name.casefold(), p.name)), MAX_FOLDER_TRACKS) if paths else ([], 0)
@@ -171,30 +175,34 @@ class MusicLibrary:
         self.db.row_factory = sqlite3.Row
         try:
             self.db.execute('PRAGMA trusted_schema=OFF')
-            with self.transaction():
-                version = self.db.execute('PRAGMA user_version').fetchone()[0]
-                objects = self.db.execute("SELECT type,name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'").fetchall()
-                def matches(expected):
-                    return len(objects) == len(expected) and all(
-                        obj['type'] == 'table' and obj['name'] in expected
-                        and ' '.join((obj['sql'] or '').split()) == ' '.join(expected[obj['name']].split())
-                        for obj in objects)
-                if version == 0 and not objects:
-                    self.db.execute(SCHEMA)
-                    self.db.execute(PLAYLIST_SCHEMA)
-                    self.db.execute('PRAGMA user_version=2')
-                elif version == 1 and matches({'tracks': SCHEMA}):
-                    self.db.execute(PLAYLIST_SCHEMA)
-                    self.db.execute('PRAGMA user_version=2')
-                elif version != 2 or not matches({'tracks': SCHEMA, 'playlists': PLAYLIST_SCHEMA}):
-                    raise ValueError('unsupported-schema')
+            # Existing libraries need no writer lock. For creation/migration,
+            # release the read snapshot and revalidate under the writer lock.
+            for write in (False, True):
+                with self.transaction(write=write):
+                    version = self.db.execute('PRAGMA user_version').fetchone()[0]
+                    objects = self.db.execute("SELECT type,name,sql FROM sqlite_master WHERE name NOT GLOB 'sqlite_*' LIMIT 3").fetchall()
+                    def matches(expected):
+                        return len(objects) == len(expected) and all(
+                            obj['type'] == 'table' and obj['name'] in expected
+                            and ' '.join((obj['sql'] or '').split()) == ' '.join(expected[obj['name']].split())
+                            for obj in objects)
+                    if version == 2 and matches({'tracks': SCHEMA, 'playlists': PLAYLIST_SCHEMA}):
+                        break
+                    if version == 0 and not objects:
+                        if write:
+                            self.db.execute(SCHEMA)
+                    elif version != 1 or not matches({'tracks': SCHEMA}):
+                        raise ValueError('unsupported-schema')
+                    if write:
+                        self.db.execute(PLAYLIST_SCHEMA)
+                        self.db.execute('PRAGMA user_version=2')
         except BaseException:
             self.db.close()
             raise
 
     @contextmanager
-    def transaction(self):
-        self.db.execute('BEGIN IMMEDIATE')
+    def transaction(self, *, write=True):
+        self.db.execute('BEGIN IMMEDIATE' if write else 'BEGIN')
         try:
             yield
             self.db.execute('COMMIT')
@@ -250,20 +258,36 @@ class MusicLibrary:
 
 
     def playlists(self):
+        return self._playlist_snapshot()[0]
+
+    def _playlist_snapshot(self):
         rows = [dict(row) for row in self.db.execute('SELECT * FROM playlists LIMIT ?', (MAX_PLAYLISTS + 1,))]
         if len(rows) > MAX_PLAYLISTS:
             raise ValueError('playlist-limit')
         existing = {row['id'] for row in self.db.execute('SELECT id FROM tracks LIMIT ?', (MAX_TRACKS + 1,))}
+        # Only validated IDs from this snapshot, capped at the library size.
+        validated = set()
+        valid_id = re.compile(r'[0-9a-f]{32}').fullmatch
         for row in rows:
             if len(row['trackIds']) > MAX_TRACKS * 36 + 2:
                 raise ValueError('invalid-playlist')
             ids = json.loads(row['trackIds'])
-            if (type(ids) is not list or len(ids) > MAX_TRACKS
-                    or any(type(i) is not str or not re.fullmatch(r'[0-9a-f]{32}', i) for i in ids)
-                    or len(set(ids)) != len(ids)):
+            if type(ids) is not list or len(ids) > MAX_TRACKS:
                 raise ValueError('invalid-playlist')
-            row['trackIds'] = [i for i in ids if i in existing]
-        return sorted(rows, key=lambda row: search_key(row['name']))
+            seen, kept = set(), []
+            for i in ids:
+                if type(i) is not str or i in seen:
+                    raise ValueError('invalid-playlist')
+                if i not in validated:
+                    if not valid_id(i):
+                        raise ValueError('invalid-playlist')
+                    if len(validated) < MAX_TRACKS:
+                        validated.add(i)
+                seen.add(i)
+                if i in existing:
+                    kept.append(i)
+            row['trackIds'] = kept
+        return sorted(rows, key=lambda row: search_key(row['name'])), existing
 
     def save_playlist(self, name, ids):
         if (type(name) is not str or not 0 < len(name.strip()) <= 80
@@ -274,12 +298,11 @@ class MusicLibrary:
             raise ValueError('invalid-playlist')
         name = name.strip()
         with self.transaction():
-            existing = self.playlists()
+            existing, known = self._playlist_snapshot()
             if len(existing) >= MAX_PLAYLISTS:
                 raise ValueError('playlist-limit')
             if any(search_key(row['name']) == search_key(name) for row in existing):
                 raise ValueError('duplicate-playlist')
-            known = {row['id'] for row in self.db.execute('SELECT id FROM tracks LIMIT ?', (MAX_TRACKS + 1,))}
             if not set(ids) <= known:
                 raise ValueError('missing-track')
             self.db.execute('INSERT INTO playlists VALUES (?,?,?)', (uuid.uuid4().hex, name, json.dumps(ids)))
@@ -294,7 +317,7 @@ class MusicLibrary:
                 or len(set(ids)) != len(ids)):
             raise ValueError('invalid-playlist')
         with self.transaction():
-            existing = self.playlists()
+            existing, known = self._playlist_snapshot()
             current = next((r for r in existing if r['id'] == playlist_id), None)
             if current is None or current['name'] != expected_name or current['trackIds'] != expected_ids:
                 raise ValueError('conflict')
@@ -303,7 +326,6 @@ class MusicLibrary:
             if ids is None:
                 self.db.execute('UPDATE playlists SET name=? WHERE id=?', (name, playlist_id))
             else:
-                known = {row['id'] for row in self.db.execute('SELECT id FROM tracks LIMIT ?', (MAX_TRACKS + 1,))}
                 if not set(ids) <= known:
                     raise ValueError('missing-track')
                 self.db.execute('UPDATE playlists SET name=?,trackIds=? WHERE id=?', (name, json.dumps(ids), playlist_id))

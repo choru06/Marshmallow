@@ -125,19 +125,22 @@ def read_regular_file(path, max_bytes, invalid_code, limit_code):
             raise NotesError(limit_code)
         # Reopen only the verified inode, never look up the original path again.
         fd = os.open(f'/proc/self/fd/{pinned}', os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
-        with os.fdopen(fd, "rb") as source:
-            opened = os.fstat(source.fileno())
-            if opened.st_size > max_bytes:
-                raise NotesError(limit_code)
-            if not stat.S_ISREG(opened.st_mode) or _read_stamp(info) != _read_stamp(opened):
-                raise NotesError("import-file-changed")
-            # Use the verified size as a read hint, not a new limit. A large
-            # fixed read allocates the full backup allowance even for tiny files.
-            raw = source.read(opened.st_size + 1)
-            if len(raw) > opened.st_size and len(raw) <= max_bytes:
-                # Preserve bounded reads when actual data exceeds the reported size.
-                raw += source.read(max_bytes + 1 - len(raw))
-            after = os.fstat(source.fileno())
+        try:
+            with os.fdopen(fd, "rb", closefd=False) as source:
+                opened = os.fstat(source.fileno())
+                if opened.st_size > max_bytes:
+                    raise NotesError(limit_code)
+                if not stat.S_ISREG(opened.st_mode) or _read_stamp(info) != _read_stamp(opened):
+                    raise NotesError("import-file-changed")
+                # Use the verified size as a read hint, not a new limit. A large
+                # fixed read allocates the full backup allowance even for tiny files.
+                raw = source.read(opened.st_size + 1)
+                if len(raw) > opened.st_size and len(raw) <= max_bytes:
+                    # Preserve bounded reads when actual data exceeds the reported size.
+                    raw += source.read(max_bytes + 1 - len(raw))
+                after = os.fstat(source.fileno())
+        finally:
+            os.close(fd)
         if len(raw) > max_bytes or after.st_size > max_bytes:
             raise NotesError(limit_code)
         if _read_stamp(info) != _read_stamp(after):
@@ -150,6 +153,10 @@ def read_regular_file(path, max_bytes, invalid_code, limit_code):
         except OSError as exc:
             raise NotesError("import-file-changed") from exc
         if not stat.S_ISREG(named.st_mode) or not os.path.samestat(info, named):
+            raise NotesError("import-file-changed")
+        if named.st_size > max_bytes:
+            raise NotesError(limit_code)
+        if _read_stamp(info) != _read_stamp(named) or info.st_mode != named.st_mode:
             raise NotesError("import-file-changed")
         return raw
     finally:

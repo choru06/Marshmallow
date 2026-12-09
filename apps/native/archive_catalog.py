@@ -21,13 +21,14 @@ def inspect_zip(path, expected, cancel):
         raise ValueError('ZIP input limit')
     check_cancel(cancel)
     with _source(path, expected) as pinned, open(f'/proc/self/fd/{pinned}', 'rb') as stream:
-        count = _central(stream, expected[3])
+        count = _central(stream, expected[3], cancel=cancel)
         with zipfile.ZipFile(stream) as archive:
-            entries, directories, total = _extract_plan(archive, count)
+            entries, directories, total = _extract_plan(archive, count, cancel=cancel)
             check_cancel(cancel)
             rows = [dict(name='/'.join(parts), directory=info.is_dir(), size=info.file_size,
                          packed=info.compress_size, method='Stored' if info.compress_type == zipfile.ZIP_STORED else 'Deflate')
                     for parts, info in entries]
+    check_cancel(cancel)
     return dict(rows=rows, total=total, count=count, directories=len(directories), packed=sum(r['packed'] for r in rows))
 
 
@@ -37,9 +38,9 @@ def verify_zip(path, expected, cancel, progress=None):
         raise ValueError('ZIP input limit')
     check_cancel(cancel)
     with _source(path, expected) as pinned, open(f'/proc/self/fd/{pinned}', 'rb') as stream:
-        count = _central(stream, expected[3])
+        count = _central(stream, expected[3], cancel=cancel)
         with zipfile.ZipFile(stream) as archive:
-            entries, _, total = _extract_plan(archive, count)
+            entries, _, total = _extract_plan(archive, count, cancel=cancel)
             done = 0
             if progress:
                 progress(0, total)
@@ -61,6 +62,7 @@ def verify_zip(path, expected, cancel, progress=None):
                     raise ValueError('ZIP size mismatch')
                 done += size
             check_cancel(cancel)
+    check_cancel(cancel)
     return count
 
 
