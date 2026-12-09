@@ -45,16 +45,8 @@ Item {
             ? Math.max(0, Math.min(100, value)) / 100 : fallback;
     }
     readonly property real lift: bodyPose.lift
-    // A stationary contact shadow gets wider and softer as the body rises.
-    function shadowPose(lift, scaleX) {
-        const altitude = Math.max(0, Math.min(1, lift / 12));
-        // Compression broadens the contact patch; airborne elongation must
-        // not narrow a shadow that is supposed to diffuse with altitude.
-        const compression = Math.max(0, Math.min(0.12, scaleX - 1));
-        return {width: 68 * (1 + 0.08 * altitude + 0.5 * compression),
-            opacity: 0.55 - 0.30 * altitude};
-    }
-    readonly property var contactPose: shadowPose(lift, bodyScaleX)
+    // The body can lift, but both optical shadow layers remain on the ground.
+    readonly property var contactPose: Expression.foamOptics(lift, bodyScaleX, bodyScaleY)
     property bool blinking: false
     implicitWidth: 76
     implicitHeight: 60
@@ -159,6 +151,20 @@ Item {
         scale: Math.max(0, Math.min(mascot.width / width, mascot.height / height))
         Accessible.ignored: true
 
+        // Broad, low-density scattered light beneath the contact core. A
+        // single rounded primitive, no blur pass, texture or animation owner.
+        Rectangle {
+            objectName: "mascotPenumbra"
+            anchors.horizontalCenter: parent.horizontalCenter
+            anchors.bottom: parent.bottom
+            width: mascot.contactPose.penumbraWidth
+            height: mascot.contactPose.penumbraHeight
+            radius: height / 2
+            color: "#E7A0AD"
+            opacity: mascot.contactPose.penumbraOpacity * mascot.texture
+            visible: mascot.richFinish && mascot.texture > 0
+            antialiasing: true
+        }
         Rectangle {
             objectName: "mascotContactShadow"
             anchors.horizontalCenter: parent.horizontalCenter
@@ -203,8 +209,17 @@ Item {
                     id: toastedMilk
                     GradientStop { position: 0; color: Qt.tint(bodyShape.color, Qt.rgba(1, 1, 1, 0.8 * mascot.gloss)) }
                     GradientStop { position: 0.48; color: bodyShape.color }
-                    GradientStop { position: 0.76; color: Qt.tint(bodyShape.color, Qt.rgba(0.99, 0.84, 0.80, 0.4 * mascot.texture)) }
-                    GradientStop { position: 1; color: Qt.tint(bodyShape.color, Qt.rgba(0.87, 0.59, 0.60, 0.50 * mascot.texture)) }
+                    // As foam compresses, the toasted lower band grows into
+                    // the body. Extension and rest keep the original palette.
+                    GradientStop {
+                        position: 0.76 - 0.10 * mascot.contactPose.density
+                        color: Qt.tint(bodyShape.color, Qt.rgba(0.99, 0.84, 0.80, 0.4 * mascot.texture))
+                    }
+                    GradientStop {
+                        position: 1
+                        color: Qt.tint(bodyShape.color, Qt.rgba(0.87, 0.59, 0.60,
+                            (0.50 + 0.10 * mascot.contactPose.density) * mascot.texture))
+                    }
                 }
                 antialiasing: true
             }
