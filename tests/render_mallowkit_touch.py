@@ -72,6 +72,8 @@ def main():
         raise RuntimeError("missing control: " + name)
 
     button, switch = item("sampleNormalButton"), item("sampleSwitch")
+    field = item("sampleField")
+    well = field.property("background")
     press_ms = int(host.theme["pressMs"])
     release_ms = int(host.theme["releaseMs"])
     if not host.theme["motionSpatial"] or not press_ms or not release_ms:
@@ -145,6 +147,26 @@ def main():
                         contact_metrics["counts"].append(len(samples))
                 QTest.mouseMove(window, away)
                 QTest.qWait(release_ms + 50)
+        # Same native field on both versions. Keep input readback separate
+        # from image capture and from the existing button/switch metrics.
+        field_metrics = {"dispatch": [], "gaps": [], "counts": []}
+        by_control[field.objectName()] = field_metrics
+        for _ in range(6):
+            button.forceActiveFocus()
+            QTest.qWait(release_ms + 50)
+            first = len(swaps)
+            started = perf_counter_ns()
+            QTest.mouseClick(window, left, modifier, point(field))
+            if not field.property("activeFocus"):
+                raise RuntimeError("field did not receive focus")
+            field_metrics["dispatch"].append((perf_counter_ns() - started) / 1e6)
+            QTest.qWait(press_ms + 50)
+            middle = len(swaps)
+            button.forceActiveFocus()
+            QTest.qWait(release_ms + 50)
+            for samples in (swaps[first:middle], swaps[middle:]):
+                field_metrics["counts"].append(len(samples))
+                field_metrics["gaps"].extend((b-a)/1e6 for a,b in zip(samples,samples[1:]))
     finally:
         window.frameSwapped.disconnect(swapped)
 
@@ -250,6 +272,17 @@ def main():
     switch.setProperty("checked", not switch.property("checked"))
     hold(max(400, release_ms) + 100)
     hold(160)
+    button.forceActiveFocus()
+    QTest.qWait(release_ms + 80)
+    grab(output / "08-well-rest.png")
+    QTest.mouseClick(window, left, modifier, point(field))
+    if not field.property("activeFocus") or well.property("outlineWidth") != 2:
+        raise RuntimeError("semantic focus must be immediate")
+    hold(press_ms + 80)
+    grab(output / "09-well-focus.png")
+    button.forceActiveFocus()
+    hold(release_ms + 100)
+    grab(output / "10-well-recovered.png")
     video = shutil.which("ffmpeg")
     if video:
         subprocess.run([video, "-loglevel", "error", "-y", "-framerate", "25",

@@ -9020,6 +9020,42 @@ class QmlTests(unittest.TestCase):
         self.assertEqual((field.x(), field.y(), field.width(), field.height()), bounds)
         self.assertFalse(self.warnings, self.warnings)
 
+    def test_input_well_side_depth_and_policy_recovery(self):
+        self.load("gallery", reduced_motion=False, motion_settings={"speed": 0.5},
+                  appearance_settings={"graphicsQuality": "detail", "graphicsOnBattery": False,
+                                       "glossStrength": 60, "textureStrength": 45})
+        field = self.item("sampleField")
+        other = self.item("sampleNormalButton")
+        well = field.property("background")
+        from PySide6.QtQuick import QQuickItem
+        side = well.findChild(QQuickItem, "inputWellSideLip")
+        self.assertIsNotNone(side)
+        other.forceActiveFocus()
+        QTest.qWait(self.host.theme["releaseMs"] + 80)
+        self.assertTrue(side.isVisible())
+        field.forceActiveFocus()
+        self.assertTrue(well.property("finishRunning"))
+        self.assertEqual(well.property("outlineWidth"), 2)
+        QTest.qWait(self.host.theme["pressMs"] + 80)
+        self.assertFalse(side.isVisible())
+        other.forceActiveFocus()
+        self.assertTrue(well.property("finishRunning"))
+        # A live duration edit settles the old writer without changing input.
+        field.setProperty("text", "보존할 입력")
+        self.host._motion_settings.update(speed=2)
+        self.assertTrue(self.host.selectTheme("Mint", False, 16, False))
+        self.assertFalse(well.property("finishRunning"))
+        self.assertEqual(well.property("lipDepth"), 1)
+        self.assertTrue(side.isVisible())
+        self.assertEqual(field.property("text"), "보존할 입력")
+        field.setProperty("readOnly", True)
+        self.assertFalse(side.isVisible())
+        self.assertEqual(well.property("lipDepth"), 0)
+        field.setProperty("readOnly", False)
+        self.assertTrue(side.isVisible())
+        self.assertFalse(well.property("finishRunning"))
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_field_selection_visible_across_live_themes(self):
         self.load("gallery")
         field = self.item("sampleField")
