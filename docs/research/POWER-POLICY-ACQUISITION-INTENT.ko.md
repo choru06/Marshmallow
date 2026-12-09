@@ -5,3 +5,5 @@
 구체적인 전환 intent(모니터·device·epoch·plugged·기존 profile·target)를 acquisition 동안 보존하고 동기 입력 변경에서 영구 폐기. 공유 lease 자체의 busy 변경은 무효화 이유가 아니지만 별도 monitor action busy는 최종 확인합니다. 취소 시 정확히 획득한 lease만 null로 해제, 자동 replay 없음. 기존 완료 token·owner 계약 유지. [Qt property binding](https://doc.qt.io/qt-6/qtqml-syntax-propertybinding.html) 및 기존 #1553의 명령 소유권과 별도 전원 정책 경계.
 
 V8에서 실제 QML 함수 추출 및 기존/신규 테스트 콜백 4개, 50 assertions 통과. 실제 Qt Quick regression 추가(미실행), 실제 Node runner 및 전원 프로필 서비스는 아직 미실행.
+
+추가 자체 검토: 실제 non-notifying object gate를 baseline publication 이전부터 sendRadio 직전까지 유지하며, lease/message 신호에서도 재검사. baseline/message reentry 회귀 추가. V8 콜백 5개, 61 assertions 통과.
