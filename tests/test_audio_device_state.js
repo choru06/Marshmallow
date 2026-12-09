@@ -19,7 +19,7 @@ function fixture() {
     const Pipewire = {ready: true, nodes: {values: [speaker, headset, mic, otherMic, stream, capture]},
         defaultAudioSink: speaker, defaultAudioSource: mic,
         preferredDefaultAudioSink: null, preferredDefaultAudioSource: null};
-    const state = {Pipewire, Logic, outputRequest: null, inputRequest: null, outputMessage: "", inputMessage: ""};
+    const state = {Pipewire, Logic, outputRequest: null, inputRequest: null, outputMessage: "", inputMessage: "", selectionGate: {output:null,input:null}};
     for (const name of ["outputVerify", "inputVerify"])
         state[name] = {running: false, restart() { this.running = true; }, stop() { this.running = false; }};
     Object.defineProperties(state, {
@@ -157,4 +157,61 @@ test("deadline uses the latest observed default rather than reporting an already
     f.state.expired(true);
     assert.equal(f.state.outputRequest, null);
     assert.equal(f.state.outputMessage, "");
+});
+
+function onSet(obj,key,callback) {
+    let value=obj[key];
+    Object.defineProperty(obj,key,{configurable:true,get:()=>value,set(next){value=next;callback(next);}});
+}
+test("selection retires on transient removal during pending publication",()=>{
+    const f=fixture();let writes=0;
+    onSet(f.Pipewire,"preferredDefaultAudioSink",()=>writes++);
+    onSet(f.state,"outputRequest",request=>{
+        if(!request)return;
+        const nodes=f.Pipewire.nodes.values;
+        f.Pipewire.nodes.values=nodes.filter(n=>n!==f.headset);
+        f.state.check(true);
+        f.Pipewire.nodes.values=nodes;
+        f.state.check(true);
+    });
+    assert.equal(f.state.select(true,f.headset),false);
+    assert.equal(writes,0);
+    assert.equal(f.state.outputRequest,null);
+    assert.equal(f.state.outputVerify.running,false);
+});
+test("a nested same-direction selection cannot overwrite the outer transaction",()=>{
+    const f=fixture(),other=node(8);f.Pipewire.nodes.values.push(other);
+    let nested;
+    onSet(f.state,"outputRequest",request=>{
+        if(request&&request.node===f.headset)nested=f.state.select(true,other);
+    });
+    assert.equal(f.state.select(true,f.headset),true);
+    assert.equal(nested,false);
+    assert.equal(f.state.outputRequest.node,f.headset);
+    assert.equal(f.Pipewire.preferredDefaultAudioSink,f.headset);
+    assert.equal(f.state.outputVerify.running,true);
+    assert.equal(f.state.select(true,other),true,"later independent replacement still works");
+    assert.equal(f.state.outputRequest.node,other);
+});
+test("retirement cannot clear or stop a reentrant replacement",()=>{
+    const f=fixture(),other=node(8);f.Pipewire.nodes.values.push(other);
+    assert.ok(f.state.select(true,f.headset));
+    let nested;
+    onSet(f.state,"outputRequest",request=>{if(!request)nested=f.state.select(true,other);});
+    f.Pipewire.defaultAudioSink=f.headset;f.state.check(true);
+    assert.equal(nested,false);
+    assert.equal(f.state.outputRequest,null);
+    assert.equal(f.state.outputVerify.running,false);
+    assert.ok(f.state.select(true,other));
+    assert.equal(f.state.outputVerify.running,true);
+});
+test("the other direction remains independent during pending publication",()=>{
+    const f=fixture();let nested;
+    onSet(f.state,"outputRequest",request=>{if(request)nested=f.state.select(false,f.otherMic);});
+    assert.ok(f.state.select(true,f.headset));
+    assert.equal(nested,true);
+    assert.equal(f.state.inputRequest.node,f.otherMic);
+    assert.equal(f.state.outputRequest.node,f.headset);
+    assert.equal(f.Pipewire.preferredDefaultAudioSource,f.otherMic);
+    assert.equal(f.Pipewire.preferredDefaultAudioSink,f.headset);
 });
