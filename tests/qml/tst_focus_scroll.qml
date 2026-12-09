@@ -163,6 +163,8 @@ Item {
             transformedScroll.height = 240;
             transformedParent.y = 0;
             transformedParent.scale = 1;
+            transformedParent.clip = false;
+            transformedButton.x = 10;
             transformedButton.scale = 2;
             transformedButton.rotation = 0;
             transformedScroll.scrollToTop();
@@ -404,6 +406,21 @@ Item {
             transformedButton.scale = 1;
             transformedButton.rotation = 60;
             tryVerify(fullyVisible);
+        }
+        function test_horizontally_clipped_focus_does_not_scroll_until_visible() {
+            root.panel = "transformed";
+            transformedParent.clip = true;
+            transformedButton.x = transformedParent.width + 10;
+            wait(30);
+            transformedAlternate.forceActiveFocus(Qt.TabFocusReason);
+            transformedScroll.scrollToTop();
+            transformedButton.forceActiveFocus(Qt.TabFocusReason);
+            verify(transformedButton.activeFocus);
+            wait(60);
+            compare(transformedScroll.flickable.contentY, transformedScroll.flickable.originY);
+            transformedButton.x = transformedParent.width - 20;
+            tryVerify(() => transformedScroll.flickable.contentY > transformedScroll.flickable.originY);
+            verify(transformedButton.activeFocus);
         }
         function test_ancestor_geometry_reveals_focus_without_moving_the_child() {
             root.panel = "transformed";
