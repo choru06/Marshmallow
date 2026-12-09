@@ -182,6 +182,7 @@ ColumnLayout {
             }
             ColumnLayout {
                 Layout.fillWidth: true
+                Layout.minimumWidth: 0
                 spacing: 1
                 Text {
                     objectName: "audioDeviceName"
@@ -198,6 +199,7 @@ ColumnLayout {
                 }
                 Text {
                     Layout.fillWidth: true
+                    Layout.minimumWidth: 0
                     text: Logic.kindText(row.kind, row.sink)
                     textFormat: Text.PlainText
                     elide: Text.ElideRight
@@ -246,7 +248,9 @@ ColumnLayout {
                             font.family: panel.theme.fontFamily
                             font.pixelSize: 11
                             font.weight: Font.Bold
-                            color: row.current ? row.background.color : panel.theme.secondary
+                            // Use the stable contrasting paper token, not the
+                            // background's animated (possibly transparent) fill.
+                            color: row.current ? panel.theme.paper : panel.theme.secondary
                             Accessible.ignored: true
                         }
                     }
