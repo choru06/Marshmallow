@@ -260,8 +260,13 @@ def qt_controller():
             return [row['label'] for row in self._selection.rows]
 
         def _publish_snapshot_rows(self, rows):
-            self._selection.set_rows(rows)
-            self.snapshotListChanged.emit()
+            try:
+                self._selection.set_rows(rows)
+            except (TypeError, KeyError, ValueError, OverflowError):
+                self._selection.set_rows([])
+                raise ValueError('invalid snapshot catalog') from None
+            finally:
+                self.snapshotListChanged.emit()
 
         @Property(str, notify=snapshotChanged)
         def snapshotSelectionLabel(self):

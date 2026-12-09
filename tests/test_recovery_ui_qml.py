@@ -214,6 +214,13 @@ class RecoveryQmlTests(unittest.TestCase):
         self.assertEqual(catalog.count(), before)
         self.assertEqual(chooser.property('count'), 1)
         self.assertEqual(self.warnings, [])
+        # Invalid rows must not leave a partially published list or stale approval.
+        with self.assertRaises(ValueError):
+            self.host._publish_snapshot_rows([{'id': 'bad'}])
+        self.assertEqual(self.host.snapshotLabels, [])
+        self.assertEqual(self.host.snapshotIndex, -1)
+        self.assertFalse(self.host.canApplySnapshot)
+        self.assertEqual(chooser.property('count'), 0)
 
     def test_collapsing_snapshot_section_retires_confirmation(self):
         toggle = self.item('openSnapshots')

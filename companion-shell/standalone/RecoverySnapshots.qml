@@ -9,14 +9,14 @@ ColumnLayout {
     spacing: 12
     property bool expanded: false
     onExpandedChanged: if (!expanded) {
-        confirm.checked = false;
-        chooser.popup.close();
+        if (confirm) confirm.checked = false;
+        if (chooser && chooser.popup) chooser.popup.close();
     }
 
     Connections {
         target: panel.host
         function onSnapshotChanged() { confirm.checked = false }
-        function onSnapshotListChanged() { chooser.popup.close() }
+        function onSnapshotListChanged() { if (chooser && chooser.popup) chooser.popup.close() }
     }
 
     Button {

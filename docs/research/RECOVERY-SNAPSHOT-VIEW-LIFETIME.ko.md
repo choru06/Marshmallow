@@ -8,3 +8,5 @@ Baseline main a71d92b0f9588771014f91f1316386182dcb86b1. Runtime recovery job 147
 - Tests cover repeated type identity, separate list signal, explicit approval on reopen, existing selection/preview/restore. No diagnostic warning suppression, no forced test skip, no settings mutation outside fixtures.
 
 References: Qt 6.12 ComboBox single-role models (https://doc.qt.io/qt-6/qml-qtquick-controls-combobox.html), QQmlApplicationEngine root ownership (https://doc.qt.io/qt-6/qqmlapplicationengine.html). Actual Qt CI pending; no claim that prior intermittent segmentation fault is solved.
+
+Self-review: guard early QML initialization of the popup and reject an invalid catalog atomically (empty list + invalidated selection), rather than publishing partially parsed rows. Regression checks that an invalid refresh leaves no row or approval. No runtime result claimed before CI.
