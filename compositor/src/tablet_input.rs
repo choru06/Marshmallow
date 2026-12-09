@@ -259,7 +259,10 @@ impl State {
                 tool.tip_down(SERIAL_COUNTER.next_serial(), time);
                 let point = contact.location;
                 // This is a real pen contact, not a synthetic pointer button.
-                if let Some((hit, _, _)) = self.hit_test(point) { self.focus_on_press(&hit); }
+                let owner = contact.focus.as_ref().map(|(surface, _)| surface.clone());
+                if let Some((hit, surface, _)) = self.hit_test(point) {
+                    if owner.as_ref() == Some(&surface) { self.focus_on_press(&hit); }
+                }
                 self.cancel_client_gesture(time);
                 self.abort_viewport_swipe();
             }

@@ -241,10 +241,8 @@ impl State {
                 if self.viewport_swipe.as_ref().is_some_and(|swipe| swipe.owns_device(&device.id())) {
                     self.abort_viewport_swipe();
                 }
-                // The seat currently shares touch slots across devices. End the
-                // physical stream rather than leaving a removed device's slots
-                // or modal presses alive until an Up that can never arrive.
-                if device.has_capability(DeviceCapability::Touch) {
+                if device.has_capability(DeviceCapability::Touch)
+                    && self.physical_touches.cancel_device(&device.id()) {
                     self.cancel_physical_touch();
                 }
             }
@@ -253,7 +251,7 @@ impl State {
                 self.abort_viewport_swipe();
                 let location = touch_location.unwrap_or_else(|| self.map_direct_input::<B, _>(&event));
                 if !location.x.is_finite() || !location.y.is_finite() { return; }
-                let slot = event.slot();
+                let Some(slot) = self.physical_touches.down(&event.device().id(), event.slot()) else { return; };
                 self.assist_touch.forget_orphan(slot);
                 self.discarded_overview_touches.retain(|old| *old != slot);
                 if self.overview.is_some() || !self.overview_touches.is_empty() || !self.overview_buttons.is_empty() {
@@ -273,33 +271,37 @@ impl State {
             InputEvent::TouchMotion { event } => {
                 let location = touch_location.unwrap_or_else(|| self.map_direct_input::<B, _>(&event));
                 if !location.x.is_finite() || !location.y.is_finite() { return; }
-                if self.assist_touch.is_orphaned(event.slot()) || self.discarded_overview_touches.contains(&event.slot()) {
+                let Some(slot) = self.physical_touches.motion(&event.device().id(), event.slot()) else { return; };
+                if self.assist_touch.is_orphaned(slot) || self.discarded_overview_touches.contains(&slot) {
                     return;
                 }
-                if self.overview_touches.contains(&event.slot()) {
-                    if let Some((slot, mut press)) = self.overview_touch_press.filter(|(slot, _)| *slot == event.slot()) {
+                if self.overview_touches.contains(&slot) {
+                    if let Some((slot, mut press)) = self.overview_touch_press.filter(|(contact, _)| *contact == slot) {
                         press.advance(location, self.overview_hit(location));
                         self.overview_touch_press = Some((slot, press));
                         self.set_overview_drag(Some(press));
                     }
                     return;
                 }
-                self.on_touch_motion(event.slot(), location, event.time_msec());
+                self.on_touch_motion(slot, location, event.time_msec());
             }
             InputEvent::TouchUp { event } => {
-                if self.assist_touch.forget_orphan(event.slot()) { return; }
-                if consume_discarded(&mut self.discarded_overview_touches, event.slot(), false) { return; }
-                if self.overview_touches.contains(&event.slot()) {
-                    self.overview_touches.retain(|slot| *slot != event.slot());
-                    if let Some((_, press)) = self.overview_touch_press.take().filter(|(slot, _)| *slot == event.slot()) {
+                let Some(slot) = self.physical_touches.up(&event.device().id(), event.slot()) else { return; };
+                if self.assist_touch.forget_orphan(slot) { return; }
+                if consume_discarded(&mut self.discarded_overview_touches, slot, false) { return; }
+                if self.overview_touches.contains(&slot) {
+                    self.overview_touches.retain(|contact| *contact != slot);
+                    if let Some((_, press)) = self.overview_touch_press.take().filter(|(contact, _)| *contact == slot) {
                         self.release_overview_press(press);
                     }
                     return;
                 }
-                self.on_touch_up(event.slot(), event.time_msec());
+                self.on_touch_up(slot, event.time_msec());
             }
             InputEvent::TouchFrame { .. } => self.on_touch_frame(),
-            InputEvent::TouchCancel { .. } => self.cancel_physical_touch(),
+            InputEvent::TouchCancel { event } => {
+                if self.physical_touches.cancel_device(&event.device().id()) { self.cancel_physical_touch(); }
+            }
             // Switches retain the existing stage-0 routing policy.
             _ => {}
         }
@@ -334,6 +336,7 @@ impl State {
     pub(crate) fn recover_host_input(&mut self, keys: &[smithay::input::keyboard::Keycode], buttons: &[u32], time: u32) {
         self.cancel_client_gesture(time);
         self.reset_tablet_devices(time);
+        self.physical_touches.reset();
         self.overview_scroll.reset();
         self.abort_viewport_swipe();
         self.release_pointer_constraint();
@@ -864,6 +867,21 @@ impl State {
         {
             self.needs_redraw = true;
         }
+    }
+
+    /// A physical unplug is not an intentional release of a shell action.
+    /// Keep ordinary client button balancing, but disarm compositor picks.
+    pub(crate) fn release_removed_buttons(&mut self, buttons: &[u32], time: u32) {
+        if buttons.is_empty() { return; }
+        if self.overview_pointer_press.is_some_and(|(button, _)| buttons.contains(&button)) {
+            self.cancel_overview_press();
+        }
+        if buttons.iter().any(|button| self.assist_pointer.owns(*button)) {
+            self.assist_pointer.cancel();
+        }
+        self.clear_drag_snap();
+        self.invalidate_activation_tokens();
+        for &button in buttons { self.on_pointer_button(button, ButtonState::Released, time); }
     }
 
     fn on_pointer_button(&mut self, button: u32, button_state: ButtonState, time: u32) {

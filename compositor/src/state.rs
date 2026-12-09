@@ -180,6 +180,7 @@ pub struct State {
     pub(crate) touch_input: crate::touch::TouchInputState,
     pub(crate) client_gesture: Option<crate::client_gestures::ClientGesture>,
     pub(crate) tablet_input: crate::tablet_input::TabletInput,
+    pub(crate) physical_touches: crate::physical_touches::PhysicalTouches,
     pub(crate) pointer_constraint_state: crate::pointer_constraints::ConstraintState,
     pub activation_ledger: crate::activation::ActivationLedger<
         ClientId, WlSurface, smithay::wayland::xdg_activation::XdgActivationToken,
@@ -443,6 +444,7 @@ impl State {
             touch_input: crate::touch::TouchInputState::default(),
             client_gesture: None,
             tablet_input: Default::default(),
+            physical_touches: Default::default(),
             pointer_constraint_state: Default::default(),
             activation_ledger: crate::activation::ActivationLedger::default(),
             needs_redraw: true,
