@@ -5,3 +5,5 @@
 non-notifying gate로 시작/종료 publication 직렬화, disable의 영구 폐기, launch timer를 process 요청 이전에 arm, status publication에서 lookupSession 재검증. 중지 후 1초 뒤 여전히 running이면 SIGKILL로 종료를 요청. 다른 세션이나 외부 IME를 종료하지 않으며 기존 opt-in과 revision/owner 계약 유지. #1716 Unicode 경계와 별도.
 
 V8 production 함수 기존 0 pass / 4 fail, 수정 4 pass / 0 fail (65 assertions). Qt 회귀 3개 추가, 실제 Qt/DBus/Fcitx 미실행. 늦은 started fixture는 방어적 모델이며 실제 upstream 프로세스 타이밍 계측이 아닙니다.
+
+추가 리뷰: 중지 deadline은 첫 요청이 소유, 반복 disable/started가 연장하지 않도록 보강. V8 5 tests/67 assertions. API 반환 차이를 제외한 별도 전후 비교: main의 requested=false/running=true 및 retired showStatus=true/revision=1을 재현; 후보는 running=false, status=false/revision=0. 이전의 4개 실패에는 신규 API/fixture 차이도 포함되어 있었으므로 4개 제품 결함 재현으로 해석하지 않습니다.

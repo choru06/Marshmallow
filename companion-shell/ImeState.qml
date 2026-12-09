@@ -36,7 +36,7 @@ Scope {
     function stopWorker() {
         if (worker.running) {
             worker.signal(15);
-            if (worker.running) stopDeadline.restart();
+            if (worker.running && !stopDeadline.running) stopDeadline.restart();
         }
     }
     function retireSession() {

@@ -57,3 +57,11 @@ test("normal session and explicit cancellation retain existing revision contract
     assert.equal(s.setEnabled(true),false);s.worker.running=false;s.workerExited();assert.equal(s.stopDeadline.running,false);
     assert.equal(s.setEnabled(true),true);
 });
+
+test("repeated cancellation never extends the first stop deadline",()=>{
+    const s=fixture(source);s.setEnabled(true);
+    let starts=0;s.stopDeadline.restart=function(){starts++;this.running=true};
+    s.setEnabled(false);s.setEnabled(false);s.stopWorker();
+    assert.equal(starts,1);
+    assert.equal(s.stopDeadline.running,true);
+});
