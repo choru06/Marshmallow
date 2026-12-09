@@ -139,6 +139,7 @@ jobs:
           QT_QUICK_BACKEND: software
         run: |
           "$RUNNER_TEMP/mallowkit-qt/bin/python" -B -m unittest discover -s apps/native/tests -p test_qml.py -v
+          "$RUNNER_TEMP/mallowkit-qt/bin/python" -B -m unittest discover -s apps/native/tests -p test_qt_files_blend_thumbnail_fast.py -v
 
           "$RUNNER_TEMP/mallowkit-qt/bin/python" -B -m unittest discover -s apps/native/tests -p test_photos_qt.py -v
 
