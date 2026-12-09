@@ -2,7 +2,7 @@
 //! Opt-in, one-shot profile control; no caller-supplied argv.
 use std::{sync::atomic::{AtomicBool,Ordering},time::{Duration,Instant}};
 use smithay::reexports::wayland_server::{Client,DataInit,Dispatch,DisplayHandle,GlobalDispatch,New};
-use crate::{group_auto_restore::{Job,Observation},group_inventory::{quoted,read_snapshot},group_session,state::{ClientState,State}};
+use crate::{group_auto_restore::{Job,Observation,RestoreClock},group_inventory::{quoted,read_snapshot},group_session,state::{ClientState,State}};
 mod protocol {
     use wayland_server;
     pub mod __interfaces {
@@ -66,7 +66,7 @@ fn execute(state:&mut State,operation:&str,profile:&str,workspace:u32,target:&st
     let Some(name)=name(profile) else { return error("invalid-profile"); };
     let Some(path)=state.session_path(name) else { return error("unknown-profile"); };
     let now=Instant::now();
-    if state.auto_restore.as_ref().is_some_and(|job| !job.expired(now)) {
+    if state.auto_restore.as_ref().is_some_and(|job| !job.expired(RestoreClock::now())) {
         return error("auto-in-progress");
     }
     state.auto_restore=None;
@@ -81,7 +81,7 @@ fn execute(state:&mut State,operation:&str,profile:&str,workspace:u32,target:&st
         let (Some(name),Some(snapshot))=(name,snapshot) else { return error("missing-profile"); };
         let (ready,_)=match state.auto_restore_readiness(&snapshot) { Ok(value)=>value,Err(code)=>return error(code) };
         let count=match state.control_launch_group(name,snapshot.clone()) { Ok(value)=>value,Err(code)=>return error(code) };
-        let job=Job::new(name,snapshot,revision,count,Instant::now());
+        let job=Job::new(name,snapshot,revision,count,RestoreClock::now());
         let reply=progress(&job,ready,"waiting");
         state.auto_restore=Some(job);
         return reply;
@@ -113,7 +113,7 @@ fn advance(state:&mut State,operation:&str,profile:&str,workspace:u32,target:&st
     if !job.matches(profile,workspace,target,revision) { return error("stale-job"); }
     let Some(mut job)=state.auto_restore.take() else { return error("auto-ended"); };
     if operation=="auto-cancel" { return progress(&job,0,"cancelled"); }
-    let now=Instant::now();
+    let now=RestoreClock::now();
     if job.expired(now) { return error("auto-timeout"); }
     if !state.group_control_safe() { return error("busy"); }
     if workspace!=u32::from(state.stack.active_workspace()) { return error("stale-workspace"); }
@@ -127,7 +127,11 @@ fn advance(state:&mut State,operation:&str,profile:&str,workspace:u32,target:&st
     let (ready,ids)=match state.auto_restore_readiness(&job.snapshot) {
         Ok(value)=>value, Err(code)=>return error(code),
     };
-    match job.observe(now,ids) {
+    // Loading the profile and checking windows may take time. A request
+    // that expired during those reads cannot authorize a restore.
+    let observed=RestoreClock::now();
+    if job.expired(observed) { return error("auto-timeout"); }
+    match job.observe(observed,ids) {
         Observation::Waiting=>{
             let reply=progress(&job,ready,"waiting");
             state.auto_restore=Some(job);
