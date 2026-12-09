@@ -1,6 +1,8 @@
 name: Compositor (stage 0)
 on:
   push:
+    branches: [main]
+    tags: ['**']
     paths:
       - 'protocols/marshmallow-window-workspace-v1.xml'
       - 'protocols/marshmallow-group-control-v1.xml'
@@ -16,8 +18,9 @@ on:
       - 'compositor/**'
       - 'data/kwin/tabbox/org.marshmallow.switcher/contents/fonts/**'
       - '.github/workflows/compositor.yml'
+  workflow_dispatch:
 concurrency:
-  group: compositor-${{ github.workflow }}-${{ github.ref }}
+  group: compositor-${{ github.event_name }}-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 permissions:
   contents: read
