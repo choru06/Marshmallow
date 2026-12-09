@@ -58,6 +58,39 @@ class FontCatalogTests(unittest.TestCase):
         self.assertEqual(FontSearchIndex(names).filter(set(), 'new', False),
                          [{'family': 'New Family', 'favorite': False}])
 
+    def test_narrowing_reuses_only_logically_implied_candidates(self):
+        names = [f'Other {i}' for i in range(4090)] + [
+            'Noto Sans', 'Noto Serif', 'Noto Mono', 'Café', '한글', 'Straße']
+        index = FontSearchIndex(names)
+        for query in ('noto', 'noto s', 's noto', 'noto', 'noto missing',
+                      'noto', 'cafe\u0301', '한글', 'STRASSE', '', 'noto s'):
+            for favorites in ({'Noto Sans'}, {'Noto Serif'}, set()):
+                for only in (False, True):
+                    self.assertEqual(index.filter(favorites, query, only),
+                                     filtered(names, favorites, query, only))
+
+        class Counted(str):
+            reads = 0
+
+            def __contains__(self, term):
+                Counted.reads += 1
+                return super().__contains__(term)
+
+        with patch('apps.native.font_catalog.key', side_effect=lambda value:
+                   Counted(key(value)) if value in names else key(value)):
+            index = FontSearchIndex(names)
+            index.filter(set(), 'noto', False)
+            Counted.reads = 0
+            self.assertEqual(index.filter({'Noto Sans'}, 'noto s', False), [
+                {'family': 'Noto Sans', 'favorite': True},
+                {'family': 'Noto Serif', 'favorite': False}])
+            self.assertLessEqual(Counted.reads, 6)
+            Counted.reads = 0
+            self.assertEqual(index.filter({'Noto Serif'}, 'noto s', False), [
+                {'family': 'Noto Sans', 'favorite': False},
+                {'family': 'Noto Serif', 'favorite': True}])
+            self.assertEqual(Counted.reads, 0)
+
     def test_concurrent_persistence_and_idempotence(self):
         second = Favorites(self.path)
         self.addCleanup(second.close)
