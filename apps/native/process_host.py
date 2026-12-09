@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from PySide6.QtCore import Property, Signal, Slot, QTimer
 
 from .host import AppHost
+from .future_delivery import FutureDelivery
 from .processes import select_processes, MAX_ROWS
 from .process_stop import StopRequest, LEASE_SECONDS
 from .process_view import project_rows, project_selection
@@ -55,9 +56,7 @@ class ProcessHost(AppHost):
         self._collapsed = set()
         self._status = "아직 조회하지 않았습니다."
         self._failed = False
-        self._poll = QTimer(self)
-        self._poll.setInterval(50)
-        self._poll.timeout.connect(self._finish_refresh)
+        self._completion = FutureDelivery(self, self._finish_refresh)
 
     @Property("QVariantMap", notify=resourcesChanged)
     def resources(self):
@@ -331,12 +330,11 @@ class ProcessHost(AppHost):
             return result
         self._future = self._pool.submit(work)
         self.busyChanged.emit()
-        self._poll.start()
+        self._completion.watch(self._future)
 
     def _finish_refresh(self):
         if self._future is None or not self._future.done():
             return
-        self._poll.stop()
         try:
             result = self._future.result()
             self._rows = result["rows"]
@@ -376,9 +374,9 @@ class ProcessHost(AppHost):
         if self._closed:
             return
         self._closed = True
+        self._completion.close()
         self._clear_selection()
         self.cancelStop()
-        self._poll.stop()
         self._pool.shutdown(wait=False, cancel_futures=True)
         self._future = None
         self.busyChanged.emit()

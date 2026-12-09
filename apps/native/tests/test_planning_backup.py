@@ -199,6 +199,39 @@ class PlanningBackupTests(unittest.TestCase):
                 backup.restore_backup('tasks', target, self.path, expected={})
         self.assertEqual(self.records('tasks', target), [])
 
+    def test_cancel_during_executemany_rolls_back_and_stops_next_insert(self):
+        for kind in ('calendar', 'tasks'):
+            with self.subTest(kind=kind):
+                source = self.store(kind, kind + '-source')
+                target = self.store(kind, kind + '-target')
+                path = self.root / (kind + '.jsonl')
+                for title in ('first', 'second', 'third'):
+                    if kind == 'calendar':
+                        source.save('', 0, '2026-12-08', title, True, '', '', '')
+                    else:
+                        source.quick_add(title)
+                backup.export_backup(kind, source, path)
+                before = self.records(kind, target)
+                cancel = Event()
+                inserts = []
+
+                def trace(sql):
+                    if sql.startswith('INSERT'):
+                        inserts.append(sql)
+                        cancel.set()
+
+                target.db.set_trace_callback(trace)
+                try:
+                    with self.assertRaises(backup.PlanningCancelled):
+                        backup.restore_backup(kind, target, path, cancel=cancel)
+                finally:
+                    target.db.set_trace_callback(None)
+                self.assertEqual(len(inserts), 1)
+                self.assertEqual(self.records(kind, target), before)
+                self.assertFalse(target.db.in_transaction)
+                self.assertEqual(backup.restore_backup(kind, target, path), dict(added=3, skipped=0))
+                self.assertEqual(self.records(kind, target), self.records(kind, source))
+
     def test_source_changed_during_insert_still_rolls_back(self):
         source = self.store('tasks', 'source')
         source.quick_add('A')

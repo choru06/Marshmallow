@@ -3,11 +3,13 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import Quickshell
 import Quickshell.Io
+import "CaptureHistory.js" as History
 
 // One recording lease across every output. No restart or automatic retries.
 Scope {
     id: recording
     property bool allowed: false
+    property bool nativeMode: false
     property string phase: "idle"
     readonly property bool busy: phase !== "idle" || worker.running
     readonly property bool stoppable: busy && phase !== "stopping" && !exitSeen && worker.running
@@ -15,6 +17,13 @@ Scope {
         : phase === "stopping" ? "녹화 종료 중" : busy ? "녹화 준비" : ""
     property string message: ""
     property string lastPath: ""
+    property var recentRecordings: []
+    readonly property bool resultBusy: resultWorker.running
+    property var resultTarget: null
+    property string resultKind: ""
+    property var resultInfo: null
+    property int resultEpoch: 0
+    property int resultTicket: 0
     property int elapsed: 0
     property double startedAt: 0
     readonly property string elapsedLabel: String(Math.floor(elapsed / 60)).padStart(2, "0")
@@ -25,30 +34,38 @@ Scope {
         return stopReason === "time-limit" ? "30분 녹화 제한" : stopReason === "size-limit" ? "녹화 용량 제한" : "";
     }
     property bool aborting: false
+    property bool shutdownArmed: false
     property bool exitSeen: false
     property int exitCode: -1
     property int exitStatus: -1
     property int generation: 0
-    onAllowedChanged: if (!allowed && busy) abort("화면이 잠겼거나 녹화 환경이 바뀌었습니다.")
+    onAllowedChanged: if (!allowed) {
+        resultEpoch++;
+        resultInfo=null;
+        if (busy) abort("화면이 잠겼거나 녹화 환경이 바뀌었습니다.");
+    }
+    onNativeModeChanged: if (busy) abort("녹화 환경이 바뀌었습니다.")
 
     function start() {
-        if (!allowed || busy) return false;
+        if (!allowed || busy || resultBusy) return false;
         generation++;
+        resultInfo=null;
         terminal=null;
         stopReason="";
         aborting=false;
         exitSeen=false;
+        shutdownArmed=false;
         exitCode=-1;
         exitStatus=-1;
         elapsed=0;
         startedAt=0;
         phase="selecting";
-        message="녹화할 화면을 선택하세요. 소리는 녹음하지 않습니다.";
-        worker.command=["python3","-B",Quickshell.shellPath("portal_record.py"),"--shell"];
-        worker.running=true;
+        message=nativeMode ? "자체 녹화 요청을 보내고 있습니다." : "녹화할 화면을 선택하세요. 소리는 녹음하지 않습니다.";
+        worker.command=["python3","-B",Quickshell.shellPath(nativeMode ? "native_record.py" : "portal_record.py"),"--shell"];
         startup.restart();
-        preparation.interval=285000;
+        preparation.interval=nativeMode ? 25000 : 285000;
         preparation.restart();
+        worker.running=true;
         return true;
     }
     function stop() {
@@ -56,8 +73,8 @@ Scope {
         phase="stopping";
         message="녹화를 종료하고 있습니다.";
         preparation.stop();
+        armShutdown();
         worker.signal(2);
-        shutdown.restart();
         return true;
     }
     function abort(reason) {
@@ -67,25 +84,37 @@ Scope {
         message=reason;
         preparation.stop();
         if (worker.running) {
+            armShutdown();
             worker.signal(15);
-            shutdown.restart();
         }
         return true;
     }
-    function validPath(path) {
+    function armShutdown() {
+        // The first stop owns the deadline. Progress and terminal lines may
+        // not extend it or recreate it after process exit.
+        if (exitSeen || shutdownArmed) return;
+        shutdownArmed=true;
+        shutdown.start();
+    }
+    function validPath(path, native) {
         if (typeof path!=="string" || path.length>4096 || !path.startsWith("/")
                 || /[\x00-\x1f\x7f]/.test(path)) return false;
         const parts=path.split("/");
-        return parts.length>=3 && parts.slice(1).every(part=>part && part!=="." && part!=="..")
-            && parts[parts.length-2]==="Recordings"
-            && /^marshmallow-\d{8}-\d{6}-[0-9a-f]{32}\.webm$/.test(parts[parts.length-1]);
+        if (parts.length<3 || !parts.slice(1).every(part=>part && part!=="." && part!=="..")
+                || parts[parts.length-2]!=="Recordings") return false;
+        const filename=parts[parts.length-1];
+        const portal=/^marshmallow-\d{8}-\d{6}-[0-9a-f]{32}\.webm$/.test(filename);
+        const local=/^marshmallow-native-[0-9]{1,20}-[0-9]{9}-[0-9]{1,10}-[0-9]{1,20}\.webm$/.test(filename);
+        return native===undefined ? portal || local : native ? local : portal;
     }
     function accept(line) {
         if (!busy || terminal || aborting || typeof line!=="string" || line.length>8192) return;
         let value;
         try { value=JSON.parse(line); } catch (_) { return; }
         if (!value || Array.isArray(value) || typeof value!=="object") return;
-        if (value.phase==="connecting" && phase==="selecting") {
+        if (nativeMode && value.phase==="selecting" && phase==="selecting") {
+            message="20초 안에 Super+Alt+R(기본 단축키)을 눌러 녹화를 승인하세요. 소리는 녹음하지 않습니다.";
+        } else if (value.phase==="connecting" && phase==="selecting") {
             phase="connecting";
             message="녹화 연결 중";
             preparation.interval=30000;
@@ -102,8 +131,8 @@ Scope {
                 stopReason=value.reason;
             const limit=stopLimitLabel();
             message=limit ? limit + "에 도달하여 영상을 저장하고 있습니다." : "녹화 영상을 저장하고 있습니다.";
-            shutdown.restart();
-        } else if (value.phase==="saved" && phase==="stopping" && validPath(value.path)) {
+            armShutdown();
+        } else if (value.phase==="saved" && phase==="stopping" && validPath(value.path,nativeMode)) {
             terminal={phase:"saved",path:value.path};
         } else if (value.phase==="cancelled") {
             terminal={phase:"cancelled"};
@@ -114,7 +143,7 @@ Scope {
         if (terminal) {
             phase="stopping";
             preparation.stop();
-            if (!exitSeen) shutdown.restart();
+            armShutdown();
         }
     }
     function finish(ticket) {
@@ -123,6 +152,7 @@ Scope {
         if (!aborting) {
             if (exitSeen && exitStatus===0 && exitCode===0 && terminal && terminal.phase==="saved") {
                 lastPath=terminal.path;
+                recentRecordings=History.remember(recentRecordings, {path:lastPath, savedAt:Date.now()});
                 const limit=stopLimitLabel();
                 message=limit ? limit + "에 도달하여 녹화 영상을 저장했습니다." : "녹화 영상을 저장했습니다.";
             } else if (exitSeen && exitStatus===0 && exitCode===0 && terminal && terminal.phase==="cancelled") {
@@ -137,16 +167,65 @@ Scope {
         phase="idle";
         startedAt=0;
     }
-    function openFolder() {
-        if (busy || !validPath(lastPath)) return false;
-        Quickshell.execDetached(["xdg-open", lastPath.slice(0,lastPath.lastIndexOf("/"))]);
+    function lookupRecording(path) {
+        return validPath(path) ? History.find(recentRecordings,path) : null;
+    }
+    function canUseResult(path) {
+        return allowed && !busy && !resultBusy && !!lookupRecording(path);
+    }
+    function openFolder(path) {
+        const target=path===undefined ? lastPath : path;
+        if (!canUseResult(target)) return false;
+        Quickshell.execDetached(["xdg-open", target.slice(0,target.lastIndexOf("/"))]);
         return true;
     }
-    function copyPath() {
-        if (busy || !validPath(lastPath)) return false;
-        Quickshell.clipboardText=lastPath;
+    function copyPath(path) {
+        const target=path===undefined ? lastPath : path;
+        if (!canUseResult(target)) return false;
+        Quickshell.clipboardText=target;
         message="영상 경로를 복사했습니다.";
         return true;
+    }
+    function runResult(kind,path) {
+        if (!["inspect","play"].includes(kind) || !canUseResult(path)) return false;
+        resultTarget=lookupRecording(path);
+        resultKind=kind;
+        resultTicket=resultEpoch;
+        if (kind==="inspect") resultInfo=null;
+        if (!resultWorker.start(["python3","-B",Quickshell.shellPath("recording_result.py"),kind,path])) {
+            resultTarget=null;
+            resultKind="";
+            return false;
+        }
+        message=kind==="inspect" ? "영상 정보를 확인하고 있습니다." : "재생기를 열고 있습니다.";
+        return true;
+    }
+    function finishResult(result) {
+        const target=resultTarget, kind=resultKind, ticket=resultTicket;
+        resultTarget=null;
+        resultKind="";
+        if (!allowed || ticket!==resultEpoch || !target || lookupRecording(target.path)!==target) return;
+        const value=result && result.ok===true ? result.value : null;
+        if (value && value.path===target.path) {
+            if (kind==="inspect" && Number.isSafeInteger(value.bytes) && value.bytes>4
+                    && value.bytes<=2147483648 && (value.duration===null
+                        || (Number.isFinite(value.duration) && value.duration>0 && value.duration<=1801))) {
+                resultInfo={target:target,bytes:value.bytes,duration:value.duration};
+                message="영상 정보를 확인했습니다.";
+                return;
+            }
+            if (kind==="play" && value.requested===true) {
+                message="재생 요청을 전달했습니다.";
+                return;
+            }
+        }
+        message="녹화 파일 또는 기본 재생기를 확인하세요.";
+    }
+    BridgeProcess {
+        id: resultWorker
+        objectName: "recordingResultWorker"
+        timeoutMs: 10000
+        onFinished: result => recording.finishResult(result)
     }
     Process {
         id: worker
@@ -154,7 +233,7 @@ Scope {
         stdinEnabled: true
         stdout: SplitParser { onRead: line => recording.accept(line) }
         onExited: (code,status) => {
-            if (recording.phase==="idle") return;
+            if (recording.phase==="idle" || recording.exitSeen) return;
             recording.exitSeen=true;
             recording.exitCode=code;
             recording.exitStatus=status;
@@ -171,12 +250,15 @@ Scope {
     }
     Timer {
         id: preparation
-        onTriggered: recording.abort("녹화 준비 시간이 초과되었습니다.")
+        objectName: "recordingPreparation"
+        onTriggered: if (!recording.exitSeen && ["selecting","connecting"].includes(recording.phase))
+            recording.abort("녹화 준비 시간이 초과되었습니다.")
     }
     Timer {
         id: shutdown
+        objectName: "recordingShutdown"
         interval:35000
-        onTriggered: if (worker.running) {
+        onTriggered: if (worker.running && !recording.exitSeen && recording.phase==="stopping") {
             recording.aborting=true;
             recording.message="녹화 종료 시간이 초과되었습니다. 저장 폴더를 확인하세요.";
             worker.signal(9);
@@ -192,7 +274,7 @@ Scope {
         interval:1000
         repeat:true
         running:recording.phase==="recording"
-        onTriggered: recording.elapsed=Math.min(1800,Math.max(recording.elapsed,
+        onTriggered: recording.elapsed=Math.min(recording.nativeMode ? 60 : 1800,Math.max(recording.elapsed,
             Math.floor((Date.now()-recording.startedAt)/1000)))
     }
     Component.onDestruction: if (worker.running) worker.signal(15)

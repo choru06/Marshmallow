@@ -292,3 +292,37 @@ class CollapseTests(unittest.TestCase):
         self.assertEqual([r['pid'] for r in got], [1, 2, 3, 4])
         self.assertEqual([r['treeChildren'] for r in got], [2, 1019, 2, 0])
         self.assertEqual([r['treeDepth'] for r in got], [0, 1, 1, 2])
+
+
+class ExpandedTreeBudgetTests(unittest.TestCase):
+    def test_deep_expanded_tree_does_not_rank_invisible_descendants(self):
+        from unittest.mock import patch
+        from apps.native import processes
+        rows = [row(i, i-1, 'Ｃａｆｅ\u0301 작업') for i in range(1, 4097)]
+        ids = identities(rows)
+        with patch.object(processes, 'search_text', wraps=processes.search_text) as normalize:
+            got = tree_rows(rows, ids, '', 'name')
+        self.assertEqual([r['pid'] for r in got], list(range(1, 513)))
+        self.assertEqual(got[-1]['treeDepth'], 511)
+        self.assertEqual(got[-1]['treeChildren'], 1)
+        normalize.assert_not_called()
+
+    def test_expanded_budget_preserves_order_and_identity_checks(self):
+        # Small visible budget with a branch whose descendants are not visited.
+        # Invalid foreign/newer parents and duplicate PIDs still become roots
+        # or are excluded exactly as in the old global ranking.
+        rows = [row(1, rss=100), row(2, 1, rss=20), row(3, 1, rss=10)]
+        rows.extend(row(i, i-1, rss=1000) for i in range(4, 4097))
+        ids = identities(rows)
+        for order in ('name', 'memory', 'pid', 'cpu'):
+            # Compare a prefix of a complete shallow-equivalent path, using
+            # the same tree with a limit that changes whether lazy mode runs.
+            small = rows[:120]
+            prefix = tree_rows(small, identities(small), '', order, limit=8)
+            got = tree_rows(rows, ids, '', order, limit=8)
+            self.assertEqual(got, prefix)
+        rows.append(row(2, name='duplicate'))
+        ids[3]['uid'] = 1001
+        got = tree_rows(rows, ids, '', 'pid', limit=8)
+        self.assertNotIn(2, [r['pid'] for r in got])
+        self.assertEqual([(r['pid'], r['treeDepth']) for r in got[:3]], [(1,0),(3,0),(4,0)])

@@ -2,10 +2,12 @@
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import files
 from .files import filter_rows, index_names
 
 MAX_TABS = 8
 MAX_HISTORY = 100
+MAX_CLOSED_TABS = MAX_TABS
 
 
 def empty_snapshot():
@@ -28,6 +30,8 @@ class BrowserTab:
     _cache_rows: list | None = field(default=None, init=False, repr=False, compare=False)
     _ordered_rows: dict = field(default_factory=dict, init=False, repr=False, compare=False)
     _name_keys: dict | None = field(default=None, init=False, repr=False, compare=False)
+    _last_view: tuple | None = field(default=None, init=False, repr=False, compare=False)
+    _last_matches: tuple = field(default=(), init=False, repr=False, compare=False)
 
     @property
     def path(self):
@@ -40,6 +44,8 @@ class BrowserTab:
         if rows is not self._cache_rows:
             self._ordered_rows.clear()
             self._name_keys = None
+            self._last_view = None
+            self._last_matches = ()
             self._cache_rows = rows
         if order != 'name':
             # Sorting is independent of the search and hidden-file filter.
@@ -51,9 +57,25 @@ class BrowserTab:
         # Build only on the first nonempty search, not on ordinary navigation.
         if self.query and self._name_keys is None:
             self._name_keys = index_names(self.snapshot['rows'])
-        # Name mode filters without reordering the supplied rows.
-        return filter_rows(rows, self.query, self.hidden, 'name', name_keys=self._name_keys,
-                           category=self.category)
+        needle = files._key(self.query)
+        view = (order, self.hidden, self.category, needle)
+        previous = self._last_view
+        if needle and previous is not None and previous[:3] == view[:3] and previous[3] in needle:
+            # Literal normalized substring matching is monotonic only when
+            # the previous normalized needle is contained in the new one.
+            # Raw prefixes are unsafe across Unicode composition/casefold.
+            if previous == view:
+                return list(self._last_matches)
+            result = filter_rows(self._last_matches, self.query, True, 'name',
+                                 name_keys=self._name_keys, _needle=needle)
+        else:
+            result = filter_rows(rows, self.query, self.hidden, 'name', name_keys=self._name_keys,
+                                 category=self.category, _needle=needle)
+        # One nonempty search per tab. Never cache write/approval identities;
+        # return a separate list so callers cannot mutate our candidate set.
+        self._last_view = view if needle else None
+        self._last_matches = tuple(result) if needle else ()
+        return result
 
     def commit(self, snapshot, action):
         previous = self.path
@@ -80,16 +102,31 @@ class BrowserTab:
             self._cache_rows = None
             self._ordered_rows.clear()
             self._name_keys = None
+            self._last_view = None
+            self._last_matches = ()
         self.error = ''
         self.refresh_error = ''
         return previous != self.path
+
+
+@dataclass(frozen=True)
+class ClosedTab:
+    # Preserve navigation only; rows and approval identities require a fresh scan.
+    index: int
+    path: str
+    back: tuple
+    forward: tuple
+    query: str
+    hidden: bool
+    grid: bool
+    category: str
 
 
 class BrowserTabs:
     def __init__(self):
         self.tabs = [BrowserTab()]
         self.index = 0
-        self.closed_paths = []
+        self._closed_tabs = []
 
     @property
     def active(self):
@@ -124,32 +161,36 @@ class BrowserTabs:
 
     @property
     def reopen_path(self):
-        if not self.closed_paths or len(self.tabs) >= MAX_TABS:
+        if not self._closed_tabs or len(self.tabs) >= MAX_TABS:
             return ''
-        return self.closed_paths[-1]
+        return self._closed_tabs[-1].path
 
     def discard_closed(self):
-        if not self.closed_paths:
+        if not self._closed_tabs:
             return False
-        self.closed_paths.pop()
+        self._closed_tabs.pop()
         return True
 
     def reopen(self, snapshot):
         path = self.reopen_path
         if not path or snapshot['path'] != path:
             return False
-        self.tabs.append(BrowserTab(snapshot=snapshot))
-        self.index = len(self.tabs) - 1
-        self.closed_paths.pop()
+        closed = self._closed_tabs.pop()
+        self.index = min(closed.index, len(self.tabs))
+        self.tabs.insert(self.index, BrowserTab(
+            snapshot=snapshot, back=list(closed.back), forward=list(closed.forward),
+            query=closed.query, hidden=closed.hidden, grid=closed.grid, category=closed.category))
         return True
 
     def close_current(self):
         if len(self.tabs) == 1:
             return False
-        if self.active.path:
-            self.closed_paths.append(self.active.path)
-            self.closed_paths = self.closed_paths[-MAX_TABS:]
-        self.tabs.pop(self.index)
+        tab = self.tabs.pop(self.index)
+        if tab.path:
+            self._closed_tabs.append(ClosedTab(
+                self.index, tab.path, tuple(tab.back[-MAX_HISTORY:]), tuple(tab.forward[-MAX_HISTORY:]),
+                tab.query, tab.hidden, tab.grid, tab.category))
+            self._closed_tabs = self._closed_tabs[-MAX_CLOSED_TABS:]
         self.index = min(self.index, len(self.tabs) - 1)
         return True
 
