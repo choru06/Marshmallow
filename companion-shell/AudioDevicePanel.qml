@@ -110,11 +110,45 @@ ColumnLayout {
         readonly property var pending: audio.pendingFor(sink)
         readonly property bool waiting: !!pending && pending.node === modelData
         readonly property string status: current ? "사용 중" : waiting ? "바꾸는 중…" : ""
+        readonly property var selectionIntent: visible && enabled && audio.ready
+            ? {node: modelData, sink: sink, current: sink ? audio.defaultSink : audio.defaultSource,
+               pending: pending, label: text, kind: kind} : null
+        property double intentGeneration: 0
+        property var heldIntent: null
+        property double heldGeneration: -1
+        property bool holdingIntent: false
+        onSelectionIntentChanged: intentGeneration += 1
+        function beginIntent() {
+            heldIntent = selectionIntent;
+            heldGeneration = intentGeneration;
+            holdingIntent = true;
+        }
+        function clearIntent() {
+            holdingIntent = false;
+            heldIntent = null;
+            heldGeneration = -1;
+        }
+        function finishIntent() {
+            const expected = holdingIntent ? heldIntent : selectionIntent;
+            const generation = holdingIntent ? heldGeneration : intentGeneration;
+            clearIntent();
+            if (generation !== intentGeneration || !Logic.sameDeviceIntent(expected, selectionIntent)) return false;
+            return audio.select(expected.sink, expected.node);
+        }
+        readonly property var statusSlot: Logic.deviceStatusSlot(availableWidth,
+            Math.ceil(Math.max(statusMetrics.advanceWidth("사용 중"), statusMetrics.advanceWidth("바꾸는 중…"))) + 2,
+            16, 6, Math.max(88, 5 * panel.theme.typeScale.control))
+        FontMetrics {
+            id: statusMetrics
+            font.family: panel.theme.fontFamily
+            font.pixelSize: panel.theme.typeScale.caption
+            font.variableAxes: panel.theme.fontAxes(Font.Normal)
+        }
         objectName: (sink ? "audioDeviceOutput_" : "audioDeviceInput_") + modelData.id
         theme: panel.theme
         plain: !current
         accent: current
-        baseHeight: 56
+        baseHeight: Math.max(56, Math.ceil(panel.theme.typeScale.control + panel.theme.typeScale.caption + 18))
         Layout.fillWidth: true
         leftPadding: 12
         rightPadding: 12
@@ -125,7 +159,9 @@ ColumnLayout {
         Accessible.checkable: true
         Accessible.checked: current
         Accessible.description: status
-        onClicked: audio.select(sink, modelData)
+        onPressed: beginIntent()
+        onCanceled: clearIntent()
+        onClicked: finishIntent()
         Keys.onUpPressed: event => { event.accepted = index > 0 && panel.focusRow(list, index - 1); }
         Keys.onDownPressed: event => { event.accepted = index + 1 < list.count && panel.focusRow(list, index + 1); }
         contentItem: RowLayout {
@@ -142,7 +178,9 @@ ColumnLayout {
                 Layout.fillWidth: true
                 spacing: 1
                 Text {
+                    objectName: "audioDeviceName"
                     Layout.fillWidth: true
+                    Layout.minimumWidth: 0
                     text: row.text
                     textFormat: Text.PlainText
                     elide: Text.ElideRight
@@ -163,14 +201,50 @@ ColumnLayout {
                     color: row.current ? row.background.foreground : panel.theme.secondary
                 }
             }
-            Text {
-                visible: text !== ""
-                text: row.status
-                textFormat: Text.PlainText
-                font.family: panel.theme.fontFamily
-                font.variableAxes: panel.theme.fontAxes(Font.Normal)
-                font.pixelSize: panel.theme.typeScale.caption
-                color: row.current ? row.background.foreground : panel.theme.secondary
+            Item {
+                objectName: "audioDeviceStatusSlot"
+                Layout.preferredWidth: row.statusSlot.width
+                Layout.minimumWidth: row.statusSlot.width
+                Layout.maximumWidth: row.statusSlot.width
+                Layout.preferredHeight: Math.max(16, statusText.implicitHeight)
+                Accessible.ignored: true
+                RowLayout {
+                    anchors.fill: parent
+                    spacing: 6
+                    Text {
+                        id: statusText
+                        visible: row.statusSlot.showText
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        text: row.status
+                        textFormat: Text.PlainText
+                        elide: Text.ElideRight
+                        horizontalAlignment: Text.AlignRight
+                        font: statusMetrics.font
+                        color: row.current ? row.background.foreground : panel.theme.secondary
+                        Accessible.ignored: true
+                    }
+                    Rectangle {
+                        objectName: "audioDeviceStatusSeal"
+                        Layout.preferredWidth: 16
+                        Layout.preferredHeight: 16
+                        radius: 8
+                        visible: row.current || row.waiting
+                        color: row.current ? row.background.foreground : "transparent"
+                        border.width: 1
+                        border.color: row.current ? row.background.foreground : panel.theme.secondary
+                        Accessible.ignored: true
+                        Text {
+                            anchors.centerIn: parent
+                            text: row.current ? "✓" : "…"
+                            font.family: panel.theme.fontFamily
+                            font.pixelSize: 11
+                            font.weight: Font.Bold
+                            color: row.current ? row.background.color : panel.theme.secondary
+                            Accessible.ignored: true
+                        }
+                    }
+                }
             }
         }
     }
