@@ -20,7 +20,7 @@ var profileKeys = [
     "flavour", "appearanceMode", "nightStartHour", "nightEndHour", "material", "opacityPercent",
     "colorMode", "accentMode", "surfaceRadius", "decoration", "surfaceRoundness", "glossStrength", "textureStrength", "decorationStrength", "shadowStrength",
     "customColorsEnabled", "customAccent", "customTint", "pressColorMode", "customPressColor", "effectLayers", "effectStrength", "surfaceMaterials",
-    "styleApps", "dockAutoHide", "touchGesturesEnabled", "fontChoice", "textScale", "highContrast", "reduceTransparency", "animationsEnabled", "reducedMotion", "pressResponse", "motionStrength",
+    "styleApps", "appIconMode", "appIconTheme", "dockAutoHide", "touchGesturesEnabled", "fontChoice", "textScale", "highContrast", "reduceTransparency", "animationsEnabled", "reducedMotion", "pressResponse", "motionStrength",
     "speed", "motionDistance", "graphicsQuality", "graphicsOnBattery", "motionSchema", "motionBase", "motionDessert", "motionOverrides",
     "roundedEdges", "edgeRadius", "fades", "desktopWidget", "widgetOrder",
     "widgetEnabled", "widgetPosition", "widgetSize", "widgetClockFormat", "widgetShowMascot",
@@ -342,6 +342,9 @@ function normalize(data, design) {
         favoriteThemes: favoriteIds(data.favoriteThemes),
         favoriteFolders: Folders.normalizeFolders(data.favoriteFolders),
         styleApps: flag(data.styleApps, false),
+        appIconMode: choice(data.appIconMode, ["custom","original","system","pack"], "custom"),
+        appIconTheme: typeof data.appIconTheme === "string" && /^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$/.test(data.appIconTheme)
+            && data.appIconTheme !== "hicolor" ? data.appIconTheme : "",
         dockAutoHide: flag(data.dockAutoHide, true),
         touchGesturesEnabled: flag(data.touchGesturesEnabled, true),
         shellNotifications: flag(data.shellNotifications, false),
@@ -461,6 +464,7 @@ var profileScopes = [
     {id:"motion", name:"움직임", note:"움직임 스타일·속도·강도·직접 만든 곡선"},
     {id:"layout", name:"배치", note:"위젯·아일랜드·빠른 설정 배치"},
     {id:"font", name:"글꼴", note:"글꼴만, 글자 크기는 유지"},
+    {id:"icons", name:"아이콘", note:"앱 아이콘 방식과 설치된 팩 이름"},
     {id:"activity", name:"생활 도구", note:"타이머·달력·날씨·미디어 표시 설정"}
 ];
 var profileScopeKeys = {
@@ -474,6 +478,7 @@ var profileScopeKeys = {
         "islandEnabled","islandShowMedia","islandShowTimer","islandShowVolume","islandShowNotices","islandAutoCollapseSeconds",
         "islandWidth","islandSize","islandTopMargin","controlCenterShortcuts","controlCenterHidden"],
     font: ["fontChoice"],
+    icons: ["appIconMode","appIconTheme"],
     activity: ["calendarWeekStart","tasksShowCompleted","mediaArtworkMode","mediaSeekStep","weatherSceneMode",
         "weatherAnimations","weatherIntensity","focusMinutes","breakMinutes"]
 };
@@ -490,7 +495,8 @@ function scopedProfile(values, scope, includeBehaviour) {
 // Alias pairs and widget order/membership must be restored atomically.
 var profileAtomicKeys = [
     ["flavour","colorMode","accentMode","customColorsEnabled","customAccent","customTint"],
-    ["pressColorMode","customPressColor"], ["surfaceRoundness","surfaceRadius"], ["widgetOrder","widgetEnabled"]
+    ["pressColorMode","customPressColor"], ["surfaceRoundness","surfaceRadius"], ["widgetOrder","widgetEnabled"],
+    ["appIconMode","appIconTheme"]
 ];
 function profileGroups() {
     var grouped = profileAtomicKeys.reduce(function (all, group) { return all.concat(group); }, []);

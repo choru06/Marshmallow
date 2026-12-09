@@ -45,6 +45,12 @@ Scope {
     // Private local paths, excluded from appearance profiles.
     property var favoriteFolders: []
     property bool styleApps: false
+    property string appIconMode: "custom"
+    property string appIconTheme: ""
+    // Runtime catalogue, never serialized or included in shared profiles.
+    property var iconThemeChoices: []
+    property string iconPackState: "idle"
+    signal refreshIconThemes()
     property bool dockAutoHide: true
     property bool touchGesturesEnabled: true
     property var pinnedApps: defaultPinned

@@ -334,6 +334,87 @@ ColumnLayout {
                     Layout.fillWidth: true
                 }
                 Section {
+                    Caption { text: "앱 아이콘"; Accessible.role: Accessible.Heading }
+                    Caption { text: "앱 바와 실행 목록의 아이콘만 바꿉니다. 직접 만든 아이콘은 삭제하지 않습니다." }
+                    GridLayout {
+                        objectName: "appIconModeSelector"
+                        Layout.fillWidth: true
+                        columns: width >= 500 ? 4 : 2
+                        columnSpacing: 6
+                        rowSpacing: 6
+                        Repeater {
+                            model: [{id:"custom",name:"내 꾸밈"}, {id:"original",name:"앱 원본"},
+                                    {id:"system",name:"시스템"}, {id:"pack",name:"아이콘 팩"}]
+                            TouchButton {
+                                required property var modelData
+                                readonly property bool selected: settings.optionsSnapshot.appIconMode === modelData.id
+                                objectName: "appIconMode_" + modelData.id
+                                theme: settings.theme
+                                Layout.fillWidth: true
+                                Layout.preferredWidth: 1
+                                baseHeight: 48
+                                text: (selected ? "✓ " : "") + modelData.name
+                                label: modelData.name + " 아이콘"
+                                accent: selected
+                                Accessible.role: Accessible.RadioButton
+                                Accessible.checkable: true
+                                Accessible.checked: selected
+                                onClicked: settings.theme.setOption("appIconMode",modelData.id)
+                            }
+                        }
+                    }
+                    ComboBox {
+                        id: packChoice
+                        objectName: "appIconPackChoice"
+                        Layout.fillWidth: true
+                        Layout.minimumHeight: 48
+                        visible: settings.optionsSnapshot.appIconMode === "pack"
+                        enabled: visible && model.length > 0 && settings.theme.settingsWritable !== false
+                        model: settings.theme.iconThemeChoices || []
+                        currentIndex: model.indexOf(settings.optionsSnapshot.appIconTheme)
+                        displayText: currentIndex >= 0 ? currentText
+                            : settings.optionsSnapshot.appIconTheme ? settings.optionsSnapshot.appIconTheme + " · 미확인" : "설치된 팩 선택"
+                        Accessible.name: "설치된 앱 아이콘 팩"
+                        font.family: settings.theme.fontFamily
+                        font.pixelSize: settings.theme.typeScale.control
+                        contentItem: Text {
+                            leftPadding: 12
+                            rightPadding: 32
+                            text: packChoice.displayText
+                            textFormat: Text.PlainText
+                            elide: Text.ElideRight
+                            verticalAlignment: Text.AlignVCenter
+                            font: packChoice.font
+                            color: settings.theme.ink
+                        }
+                        background: Rectangle {
+                            radius: Math.max(4,Math.min(14,settings.theme.radius))
+                            color: settings.theme.card
+                            border.width: packChoice.activeFocus ? 2 : 1
+                            border.color: packChoice.activeFocus ? settings.theme.berry : settings.theme.stroke
+                        }
+                        onActivated: index => settings.theme.setOptions({appIconMode:"pack",appIconTheme:model[index]})
+                    }
+                    Caption {
+                        visible: settings.optionsSnapshot.appIconMode === "pack"
+                        text: settings.theme.iconPackState === "loading" ? "아이콘 팩 읽는 중…"
+                            : settings.theme.iconPackState === "unavailable" ? "이 팩이 설치되어 있지 않습니다. 앱 원본을 표시합니다."
+                            : settings.theme.iconPackState === "error" ? "팩을 읽지 못했습니다. 마지막 확인된 팩 또는 원본을 표시합니다."
+                            : settings.theme.iconPackState === "ready" ? "팩에 없는 아이콘은 앱 원본으로 표시합니다."
+                            : "시스템에 설치한 팩을 선택하세요. 공유 설정은 팩 이름만 포함합니다."
+                    }
+                    TouchButton {
+                        objectName: "refreshAppIconPacks"
+                        theme: settings.theme
+                        Layout.fillWidth: true
+                        visible: settings.optionsSnapshot.appIconMode === "pack"
+                        enabled: visible && settings.theme.iconPackState !== "loading"
+                        text: "설치된 팩 새로고침"
+                        plain: true
+                        onClicked: settings.theme.refreshIconThemes()
+                    }
+                }
+                Section {
                     Caption { text: "글꼴" }
                     Segmented {
                         objectName: "fontChoice"
