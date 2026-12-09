@@ -4,17 +4,20 @@ const test = require("node:test");
 const fs = require("node:fs");
 const path = require("node:path");
 const source = fs.readFileSync(path.join(__dirname, "../companion-shell/SwipeGesture.qml"), "utf8");
+const gestureSource = fs.readFileSync(path.join(__dirname, "../companion-shell/gesture.js"), "utf8");
+const Gesture = new Function(gestureSource.replace(/^\.pragma library\s*/,"")
+    + "\nreturn {commitDirection, releaseVisualVelocity};")();
 
 function setup(callback, presented = true, operation = "finish") {
     const notifications = [];
     const state = {
         tracking: true, rejected: false, claimed: true, terminalRevoked: false, terminalPreparing: false,
         primaryPoint: {}, displacement: 120, speed: 700, visualSpeed: 500,
-        lastMoveTime: Date.now(), holdDuration: 0, direction: 0,
+        lastMoveTime: 1000, holdDuration: 0, direction: 0,
         effectiveCommitDistance: 88, effectiveMinimumFlickDistance: 28,
         effectiveFlickVelocity: 650, holdReadyDirection: 0, pressed: false,
         presented, lostGrabCheck: {stop() {}}, update() {},
-        Gesture: {commitDirection() {return 1;}, releaseVisualVelocity(v) {return v;}},
+        Gesture, Date: {now: () => 1000},
         canPresent() {return this.presented;},
         committed(direction) {notifications.push(["commit",direction,state.visualSpeed]);},
         canceled() {notifications.push(["cancel",0,state.visualSpeed]);},
@@ -51,10 +54,10 @@ function setup(callback, presented = true, operation = "finish") {
     }
     state.canPresent = () => state.presented;
     if (operation === "release-decay") {
-        state.Gesture.releaseVisualVelocity = v => v / 2;
+        state.Date.now = () => 1062; // midpoint of the real decay curve
         state.finish(state.primaryPoint, {});
     } else if (operation === "stale-speed") {
-        state.lastMoveTime = Date.now() - 1000;
+        state.Date.now = () => 2000;
         state.finish(state.primaryPoint, {});
     } else if (operation === "cancel") {
         state.cancel();
@@ -85,8 +88,8 @@ test("loss of presentation without notification is checked at dispatch", () => {
     assert.deepEqual(notifications,[["cancel",0,0]]);
 });
 
-test("velocity publication reentry cannot emit two terminal notifications", () => {
-    for (const [operation,property] of [["release-decay","visualSpeed"],["stale-speed","speed"],["cancel","visualSpeed"]]) {
+for (const [operation,property] of [["release-decay","visualSpeed"],["stale-speed","speed"],["cancel","visualSpeed"]]) {
+    test(operation + ": velocity publication reentry emits one terminal notification", () => {
         let reentered=false;
         const {state, notifications}=setup((s,p)=>{
             if(p===property && !reentered) {
@@ -102,8 +105,8 @@ test("velocity publication reentry cannot emit two terminal notifications", () =
         assert.equal(state.tracking,false);
         assert.equal(state.terminalPreparing,false);
         assert.equal(state.displacement,0);
-    }
-});
+    });
+}
 test("release decay is available on active=false and emits one commit", () => {
     let observed;
     const {notifications}=setup((s,p)=>{
