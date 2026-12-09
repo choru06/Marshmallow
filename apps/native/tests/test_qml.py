@@ -302,7 +302,7 @@ class QmlTests(unittest.TestCase):
                 return self.mime
 
             def image(self):
-                return self.mime.imageData()
+                raise AssertionError('image must come from the checked MIME object')
 
             def setText(self, text):
                 self.written = text
@@ -319,7 +319,7 @@ class QmlTests(unittest.TestCase):
         self.click("clipCapture")
         self.assertEqual(clipboard.reads, 0)
         self.click("confirmButton")
-        self.assertEqual(clipboard.reads, 1)
+        self.assertEqual(clipboard.reads, 2)
         self.assertEqual(self.item("clipRows").property("count"), 1)
         self.assertEqual(self.item("clipTextPreview").property("text"), "<b>한글 ABC</b>")
         self.click("clipPin")
