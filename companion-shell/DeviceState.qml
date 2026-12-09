@@ -85,7 +85,7 @@ Scope {
     property int queuedRead: 0 // 0 = none, 1 = glance, 2 = full
     readonly property bool pending: queuedRead !== 0
     readonly property bool pendingFull: queuedRead === 2
-    readonly property var readGate: ({launching:false})
+    readonly property var readGate: ({launching:false,finishing:false})
     function queueRead(full) {
         queuedRead = Math.max(queuedRead, full === true ? 2 : 1);
     }
@@ -230,7 +230,8 @@ Scope {
         pump();
     }
     function pump() {
-        if (!queuedRead || mutationBusy || mutationGate.busy || activeRead !== 0 || reader.running || readGate.launching) return;
+        if (!queuedRead || mutationBusy || mutationGate.busy || activeRead !== 0 || reader.running
+                || readGate.launching || readGate.finishing) return;
         readGate.launching = true;
         const full = queuedRead === 2, generation = revision, radios = liveRadios.slice();
         let ticket = 0, launched = false, rejected = false;
@@ -245,7 +246,7 @@ Scope {
             activeRead = ticket;
             // A provider change or mutation during publication retires the
             // old read before it starts, even if the service is ready again.
-            if (revision !== generation || mutationBusy || activeRead !== ticket) return;
+            if (revision !== generation || mutationBusy || mutationGate.busy || activeRead !== ticket) return;
             const verb = full ? "status" : "glance";
             launched = reader.start(["python3", helper, radios.length ? verb + "-live" : verb].concat(radios)) === true;
             rejected = !launched;
@@ -261,18 +262,28 @@ Scope {
         }
     }
     function finishRead(ticket, result) {
-        if (activeRead !== ticket || ticket === 0) return;
-        if (reader.generation === revision && !mutationBusy && !mutationGate.busy) {
-            if (object(result) && result.ok === true
-                    && validSnapshot(result.value, reader.full)) {
-                const snapshot = result.value;
-                accept(reader.full ? snapshot : {wifi: snapshot.wifi, dnd: snapshot.dnd}, reader.full);
-                stale = false;
-                message = "";
-            } else failed();
+        if (activeRead !== ticket || ticket === 0 || readGate.finishing) return;
+        readGate.finishing = true;
+        try {
+            const generation = reader.generation;
+            if (generation === revision && !mutationBusy && !mutationGate.busy) {
+                if (object(result) && result.ok === true
+                        && validSnapshot(result.value, reader.full)) {
+                    const snapshot = result.value;
+                    accept(reader.full ? snapshot : {wifi: snapshot.wifi, dnd: snapshot.dnd}, reader.full);
+                    // Publishing the snapshot can reenter a write or provider
+                    // change; only the still-current observation may clear stale.
+                    if (generation === revision && !mutationBusy && !mutationGate.busy) {
+                        stale = false;
+                        message = "";
+                    }
+                } else failed();
+            } else if (mutationGate.busy) queueRead(reader.full);
+        } finally {
+            activeRead = 0;
+            readGate.finishing = false;
+            Qt.callLater(pump);
         }
-        activeRead = 0;
-        Qt.callLater(pump);
     }
     readonly property var scopedFields: ({
         audio: ["sound", "mic"],

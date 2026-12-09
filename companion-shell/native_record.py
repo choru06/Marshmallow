@@ -94,6 +94,7 @@ def proxy(peer, parent_fd, stopped, aborted, emit):
             elif event == "stopping" and phase in ("connecting", "recording"):
                 phase = event
             elif event == "cancelled":
+                current()
                 emit("cancelled")
                 return 0
             elif event == "error":
@@ -104,6 +105,7 @@ def proxy(peer, parent_fd, stopped, aborted, emit):
                 return 0
             else:
                 raise ValueError("Unexpected recording event")
+            current()
             emit(phase)
         if len(buffer) > MAX_LINE:
             raise ValueError("Oversized event")

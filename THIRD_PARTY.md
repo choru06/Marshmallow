@@ -93,3 +93,7 @@ https://github.com/nothings/stb/blob/5c205738c191bcb0abc65c4febfa9bd25ff35234/st
 ## 포커스 사각형 교차 · three.js Box2
 
 `companion-shell/FocusGeometry.js`의 사각형 클리핑 fast path는 [three.js r180 Box2](https://github.com/mrdoob/three.js/blob/0af9729d0c143a86a1d725d6e2c3ad83301f3f34/src/math/Box2.js)의 min/max 교차 및 containment를 QML 스칼라 좌표에 맞게 변형했습니다. Copyright © 2010-2025 three.js authors, MIT 전문은 해당 JS 파일에 포함합니다. 2026-12-09 변경: 정확한 축 정렬 확인, 양의 면적 계약과 기존 polygon fallback. [연구 및 검증](docs/research/MIT-FOCUS-RECT-CLIP.ko.md).
+
+## 리스트 모델 LIS · Vue core
+
+`companion-shell/ListSync.js`의 tail append 경로는 [Vue v3.5.26 getSequence](https://github.com/vuejs/core/blob/c68bebfa6da687c2f734dac1aa2c5b51126c3ff0/packages/runtime-core/src/renderer.ts)의 MIT 구현을 변형합니다. Copyright (c) 2018-present, Yuxi (Evan) You and Vue contributors. MIT 전문은 ListSync.js에 동봉합니다. 2026-12-09 변경: 숫자 tail position, 기존 lower-bound/row identity 유지. [검증 기록](docs/research/MIT-LIST-LIS.ko.md).

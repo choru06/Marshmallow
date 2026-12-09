@@ -9,6 +9,12 @@ function notificationMood(searching, unreadOnly, muted, scopeCount) {
     return muted === true ? 'calm' : 'sleep';
 }
 
+// Optical density follows the actual painted height, independently of
+// how breathing, contact and landing compose the foam pose.
+function compressionDensity(scaleY) {
+    return Number.isFinite(scaleY) ? Math.max(0, Math.min(1, (1 - scaleY) / .3)) : 0;
+}
+
 // Coordinates remain in the original 76 x 60 artwork. The two new moods
 // are static expressions, not additional animation or celebration states.
 function expression(mood, blinking) {

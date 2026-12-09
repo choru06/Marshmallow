@@ -128,7 +128,7 @@ test("quick output choice can retry after a failed preference write", () => {
     const timer = {running: false, restart() { this.running = true; }, stop() { this.running = false; }};
     const state = {Pipewire, sink: speaker, sinkReady: true, outputSelectionAvailable: true,
         outputNodes: [speaker, headset], selectionGate: {source: null, sink: null},
-        sinkSelectionBusy: false, pendingSink: null,
+        sinkSelectionBusy: false, pendingSink: null, sinkEpoch: 0,
         sinkSelectionMessage: "", sinkSelectionDeadline: timer};
     Object.assign(state, new Function("state", "with (state) {\n" + functions.join("\n")
         + "\nreturn {" + names.join(",") + "}; }")(state));
@@ -214,4 +214,54 @@ test("the other direction remains independent during pending publication",()=>{
     assert.equal(f.state.outputRequest.node,f.headset);
     assert.equal(f.Pipewire.preferredDefaultAudioSource,f.otherMic);
     assert.equal(f.Pipewire.preferredDefaultAudioSink,f.headset);
+});
+
+test("detailed audio selection retires transient unplug before writing preference",()=>{
+    for(const sink of [true,false]){
+        const f=fixture(),s=f.state,node=sink?f.headset:f.otherMic;
+        const field=sink?"outputRequest":"inputRequest",other=sink?f.otherMic:f.headset;
+        let value=null,nested=null,opposite=null,armed=true;
+        Object.defineProperty(s,field,{get:()=>value,set:v=>{
+            value=v;
+            if(v&&armed){armed=false;
+                nested=s.select(sink,node);
+                opposite=s.select(!sink,other);
+                const live=f.Pipewire.nodes.values;
+                f.Pipewire.nodes.values=live.filter(n=>n!==node);s.check(sink);
+                f.Pipewire.nodes.values=live;s.check(sink);
+            }
+        }});
+        assert.equal(s.select(sink,node),false);
+        assert.equal(nested,false);assert.equal(opposite,true);
+        assert.equal(s.pendingFor(sink),null);
+        assert.equal(f.Pipewire[sink?"preferredDefaultAudioSink":"preferredDefaultAudioSource"],null);
+        assert.equal(f.Pipewire[sink?"preferredDefaultAudioSource":"preferredDefaultAudioSink"],other);
+        assert.equal(s.timerFor(sink).running,false);
+        assert.equal(s.pendingFor(!sink).node,other);
+        assert.equal(s.select(sink,node),true);
+        assert.equal(s.pendingFor(sink).node,node);
+    }
+});
+test("observed target during publication does not write an obsolete preference",()=>{
+    const f=fixture(),s=f.state;let value=null;
+    Object.defineProperty(s,"outputRequest",{get:()=>value,set:v=>{
+        value=v;if(v){f.Pipewire.defaultAudioSink=f.headset;s.check(true);}
+    }});
+    assert.equal(s.select(true,f.headset),true);
+    assert.equal(f.Pipewire.preferredDefaultAudioSink,null);
+    assert.equal(s.outputRequest,null);
+    assert.equal(s.outputVerify.running,false);
+});
+test("finishing a selection cannot erase a reentrant replacement",()=>{
+    const f=fixture(),s=f.state;assert.equal(s.select(true,f.headset),true);
+    let value=s.outputRequest,nested=null;
+    Object.defineProperty(s,"outputRequest",{get:()=>value,set:v=>{
+        value=v;if(!v)nested=s.select(true,f.speaker);
+    }});
+    f.Pipewire.defaultAudioSink=f.headset;s.check(true);
+    assert.equal(nested,false);
+    assert.equal(s.outputRequest,null);
+    assert.equal(s.outputVerify.running,false);
+    assert.equal(s.select(true,f.speaker),true);
+    assert.equal(s.outputRequest.node,f.speaker);
 });

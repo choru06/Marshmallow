@@ -133,3 +133,39 @@ test('landing intensity is bounded and absent when recipe bounce is zero', () =>
     assert.ok(face.landingPhase(.65)<0);
     assert.equal(face.landingPhase(100),-.4);
 });
+
+test('foam density grows only from actual compression and remains monotonic', () => {
+    assert.equal(face.compressionDensity(1),0);
+    assert.equal(face.compressionDensity(1.35),0);
+    assert.ok(face.compressionDensity(.7)>1-1e-12);
+    for(const bad of [NaN,Infinity,-Infinity,undefined,null,'0.7'])
+        assert.equal(face.compressionDensity(bad),0);
+    let previous=0;
+    for(let i=1000;i>=700;i--) {
+        const d=face.compressionDensity(i/1000);
+        assert.ok(d>=previous && d>=0 && d<=1);
+        previous=d;
+    }
+    for(let i=-120;i<=120;i++)for(let j=0;j<=10;j++){
+        const p=face.bodyPose(i/100,j/10,.25,.08,48,true);
+        const d=face.compressionDensity(p.y);
+        assert.ok(Math.abs(d-Math.max(0,(1-p.y)/.3))<1e-12);
+        if(p.y>=1)assert.equal(d,0);
+    }
+});
+
+test('density follows contact and landing compression while inhalation can remove it', () => {
+    const held = face.bodyPose(0,0,.035,.03,12,true,1);
+    assert.ok(Math.abs(face.compressionDensity(held.y) - 119/300) < 1e-12);
+    const landed = face.bodyPose(face.landingPhase(.65),0,.035,.03,12,true);
+    assert.equal(landed.lift,0);
+    assert.ok(Math.abs(face.compressionDensity(landed.y) - .0212333333333333) < 1e-12);
+    const inhaled = face.bodyPose(-1,1,.035,.08,12,true);
+    const rebound = face.bodyPose(0,0,.035,.03,12,true,-.25);
+    for (const pose of [inhaled,rebound]) {
+        assert.ok(pose.y > 1);
+        assert.equal(face.compressionDensity(pose.y),0);
+    }
+    const still = face.bodyPose(-1,0,.035,.03,12,false,1);
+    assert.equal(face.compressionDensity(still.y),0);
+});

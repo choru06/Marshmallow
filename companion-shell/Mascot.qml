@@ -321,8 +321,19 @@ Item {
                     id: toastedMilk
                     GradientStop { position: 0; color: Qt.tint(bodyShape.color, Qt.rgba(1, 1, 1, 0.8 * mascot.gloss)) }
                     GradientStop { position: 0.48; color: bodyShape.color }
-                    GradientStop { position: 0.76; color: Qt.tint(bodyShape.color, Qt.rgba(0.99, 0.84, 0.80, 0.4 * mascot.texture)) }
-                    GradientStop { position: 1; color: Qt.tint(bodyShape.color, Qt.rgba(0.87, 0.59, 0.60, 0.50 * mascot.texture)) }
+                    // Increase the painted lower-band density only while
+                    // the actual foam is compressed, not during extension.
+                    GradientStop {
+                        objectName: "mascotDensityStop"
+                        position: 0.76 - 0.10 * Expression.compressionDensity(mascot.bodyScaleY) * (mascot.texture > 0 ? 1 : 0)
+                        color: Qt.tint(bodyShape.color, Qt.rgba(0.99, 0.84, 0.80, 0.4 * mascot.texture))
+                    }
+                    GradientStop {
+                        objectName: "mascotDensityBase"
+                        position: 1
+                        color: Qt.tint(bodyShape.color, Qt.rgba(0.87, 0.59, 0.60,
+                            (0.50 + 0.10 * Expression.compressionDensity(mascot.bodyScaleY)) * mascot.texture))
+                    }
                 }
                 antialiasing: true
                 // Broad, low-contrast sheen rather than a glass-like point

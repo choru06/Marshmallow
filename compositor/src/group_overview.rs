@@ -66,6 +66,7 @@ fn observe_group<T>(group:&Group<T>,mut identifier:impl FnMut(&T)->Option<String
     Some(GroupObservation { marker:marker(&(group.workspace,members)),visible })
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn group_marker(state:&State,window:&Window)->Option<String> {
     observe_group(state.snap_groups.group_of(window)?,State::foreign_identifier,
         |w|state.stack.is_minimized(w)).map(|group|group.marker)
@@ -87,6 +88,7 @@ fn group_inventory<'a,T:Clone+Eq+Hash>(groups:&'a Groups<T>,
     (index,observations)
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn window_marker(state:&State,window:&Window)->Option<String> {
     Some(marker(&(State::foreign_identifier(window)?,state.stack.workspace_of(window)?,
         state.stack.is_minimized(window),group_marker(state,window),title_and_app_id(window))))

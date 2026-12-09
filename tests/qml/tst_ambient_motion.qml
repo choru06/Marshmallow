@@ -357,6 +357,54 @@ Item {
             compare(mascot.lift, 0);
             compare(mascot.cheerPhase, 0);
         }
+        function test_mascot_density_follows_painted_compression_not_time() {
+            const mascot=make(mascotComponent);
+            const stop=findChild(mascot,"mascotDensityStop");
+            const base=findChild(mascot,"mascotDensityBase");
+            verify(stop && base);
+            const neutral=base.color;
+            fuzzyCompare(stop.position,0.76,0.001);
+            mascot.cheerPhase=-1;
+            verify(mascot.bodyScaleY<1);
+            verify(stop.position<0.76);
+            verify(base.color!==neutral);
+            mascot.cheerPhase=1;
+            fuzzyCompare(stop.position,0.76,0.001);
+            compare(base.color,neutral);
+            ambientTheme.textureStrength=0;
+            mascot.cheerPhase=-1;
+            fuzzyCompare(stop.position,0.76,0.001);
+            ambientTheme.reducedMotion=true;
+            compare(mascot.bodyScaleY,1);
+        }
+        function test_mascot_density_composes_with_contact_and_landing_light() {
+            const mascot = make(mascotComponent);
+            const stop = findChild(mascot, "mascotDensityStop");
+            const base = findChild(mascot, "mascotDensityBase");
+            const halo = findChild(mascot, "mascotContactPenumbra");
+            const sheen = findChild(mascot, "mascotCrownSheen");
+            verify(stop && base && halo && sheen);
+            const neutral = base.color;
+            const restingSheen = sheen.opacity;
+            mascot.contactPhase = 1;
+            verify(mascot.bodyScaleY < 1);
+            verify(stop.position < 0.76 && base.color !== neutral);
+            verify(halo.visible && sheen.visible);
+            verify(sheen.opacity < restingSheen);
+            mascot.contactPhase = -0.25;
+            verify(mascot.bodyScaleY > 1);
+            fuzzyCompare(stop.position, 0.76, 0.001);
+            compare(base.color, neutral);
+            mascot.contactPhase = 0;
+            mascot.cheerPhase = mascot.landingPhase;
+            verify(mascot.bodyScaleY < 1);
+            compare(mascot.lift, 0);
+            verify(stop.position < 0.76 && base.color !== neutral);
+            ambientTheme.reducedMotion = true;
+            compare(mascot.bodyScaleY, 1);
+            fuzzyCompare(stop.position, 0.76, 0.001);
+            compare(base.color, neutral);
+        }
         function test_mascot_scales_and_obeys_finish_preferences() {
             ambientTheme.reducedMotion = true;
             const mascot = make(mascotComponent, {width: 38, height: 30});
