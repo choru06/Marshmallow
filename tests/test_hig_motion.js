@@ -247,7 +247,7 @@ test("control disclosures settle offscreen and new widgets enter only after init
     assert.match(qml("MotionTransition.qml"), /if \(!style\.enabled \|\| !presentationActive\) \{ settle\(\); return; \}/);
     const controls = qml("Controls.qml");
     assert.match(controls, /presentationActive: controls\.visible/);
-    assert.match(controls, /if \(pose\.running\) return;\s+if \(disclosure\.expanded\) scroller\.revealFocus\(\)/);
+    assert.match(controls, /if \(pose\.running\) return;\s+if \(disclosure\.expanded\) scroller\.scheduleFocusReveal\(\)/);
     const widgets = qml("WidgetBoard.qml");
     assert.match(widgets, /if \(layoutReady && canEnter\) card\.enter\(\)/);
     assert.match(widgets, /presentationActive: board\.canEnter && card\.place !== null/);

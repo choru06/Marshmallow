@@ -6,8 +6,9 @@ const {test}=require('node:test');
 const base = {paper:'#FAE8EF',card:'#FFF3F6',tint:'#EFD1DD',wallpaper:'#F0DDE8',berry:'#A34F70',ink:'#38232C',secondary:'#6C4251'};
 const hard = {colorMode:'custom',customAccent:'#FFFFFF',customTint:'#F5CEDB',highContrast:true,
     material:'glass',opacityPercent:82,surfaceMaterials:{panel:'glass',dock:'honey',widget:'knit',control:'translucent'}};
+const JsonValueEqual = require('./qml_js_loader.js')('JsonValueEqual.js');
 function load(source) {
-    return new Function(source.replace(/^\.pragma library\s*/, '')+'\nreturn {resolvePalette,readable,readableBerry:typeof readableBerry==="function"?readableBerry:null,mix,contrast,staticTextBackgrounds,textBackgroundsWithStatic,materials,recipes,reset:()=>paletteCache.length=0,track:()=>{let n=0;const old=rgb;rgb=x=>{n++;return old(x)};return ()=>n}};')();
+    return new Function('JsonValueEqual', source.replace(/^\.pragma library\s*/, '').replace(/^\.import\s+[^\r\n]+\r?\n/gm, '')+'\nreturn {resolvePalette,readable,readableBerry:typeof readableBerry==="function"?readableBerry:null,mix,contrast,staticTextBackgrounds,textBackgroundsWithStatic,materials,recipes,reset:()=>paletteCache.length=0,track:()=>{let n=0;const old=rgb;rgb=x=>{n++;return old(x)};return ()=>n}};')(JsonValueEqual);
 }
 function fixture(name, api) {
     if(name==='custom-high') return Array.from({length:8},()=>[base,hard,false]);
