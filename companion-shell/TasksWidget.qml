@@ -160,8 +160,10 @@ ColumnLayout {
     property int rowLimit: 0
     property bool searchOpen: false
     readonly property bool searching: searchOpen && Logic.searchTerms(taskSearch.text).length > 0
+    readonly property var taskSearchIndex: rowLimit === 0 && searching
+        ? Logic.buildTaskSearchIndex(tasks.visibleItems) : null
     readonly property var shownItems: rowLimit > 0 ? tasks.visibleItems.slice(0, rowLimit)
-        : searchOpen ? Logic.searchTasks(tasks.visibleItems, taskSearch.text) : tasks.visibleItems
+        : searching ? Logic.searchIndexedTasks(taskSearchIndex, taskSearch.text) : tasks.visibleItems
     readonly property int moreCount: rowLimit > 0 ? tasks.visibleItems.length - shownItems.length : 0
     ListModel { id: taskRows }
     // Shared settings updates and search change the view, not the identity

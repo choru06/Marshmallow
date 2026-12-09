@@ -101,6 +101,36 @@ function searchTasks(items, query) {
     });
 }
 
+// The view owns the current immutable list snapshot only while searching.
+// Normalization is once per row per snapshot; initials are lazy because
+// ordinary literal queries and literal hits never need decomposition.
+function buildTaskSearchIndex(items) {
+    const list = Array.isArray(items) ? items : [];
+    return {items: list, records: list.filter(item => item && typeof item.text === "string")
+        .map(item => ({item: item, text: item.text.normalize("NFKC").toLocaleLowerCase()}))};
+}
+
+function searchIndexedTasks(index, query) {
+    const terms = searchTerms(query);
+    if (!index) return [];
+    if (!terms.length) return index.items;
+    const literal = [], fuzzy = [];
+    for (const term of terms)
+        (term.length >= 2 && Launcher.isInitialsQuery(term) ? fuzzy : literal).push(term);
+    const result = [];
+    for (const record of index.records) {
+        if (!literal.every(term => record.text.includes(term))) continue;
+        let matches = true;
+        for (const term of fuzzy) {
+            if (record.text.includes(term)) continue;
+            if (record.leading === undefined) record.leading = Launcher.initials(record.text);
+            if (!record.leading.includes(term)) { matches = false; break; }
+        }
+        if (matches) result.push(record.item);
+    }
+    return result;
+}
+
 // The displayed adjacent identity must still match the latest queued list.
 // Preserve task objects (including text and completion) and the source list.
 function moveTask(items, id, direction, neighborId) {

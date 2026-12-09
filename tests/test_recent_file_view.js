@@ -233,3 +233,20 @@ test('name and folder sorting use numeric segments without losing recency ties o
     assert.deepEqual(ids(visibleRows(data,'','','recent')),ids(data));
     assert.deepEqual(ids(data),['a','b','c','d','e','f','g']);
 });
+
+test('natural sort keys preserve arbitrary numeric width and stable equal-name order', () => {
+    const names = ['file02', 'file2', 'file0002', 'file10', 'file001a2', 'file1a10',
+        'file1a02', 'file0001a2', 'ＦＩＬＥ2', 'File2', 'file99999999999999999999',
+        'file100000000000000000000', 'Cafe\u0301', 'CAFÉ', '한글２'];
+    const input = names.map((name,i) => ({name,folder:'/tmp/'+(i%2?'Work':'work'),id:String(i)}));
+    const original = input.slice();
+    const view = load('RecentFileView.js');
+    for (const mode of ['name','folder']) {
+        const expected = input.slice().sort((a,b) => mode === 'folder'
+            ? view.comparePath(a.folder,b.folder) || view.compareText(a.name,b.name)
+            : view.compareText(a.name,b.name));
+        assert.deepEqual(ids(visibleRows(input,'','',mode)), ids(expected));
+        assert.ok(visibleRows(input,'','',mode).every(row => input.includes(row)));
+    }
+    assert.deepEqual(input, original);
+});

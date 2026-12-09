@@ -160,3 +160,19 @@ test("task search accepts Hangul initials alongside literal search terms", () =>
     assert.deepEqual(Array.from(logic.searchTasks(items.filter(x=>!x.done),"ㅋㄹㅌ"),x=>x.id),["a","c"]);
     assert.equal(items[0].text,"Blender 캐릭터 리깅");
 });
+
+test("indexed task search matches direct search, retains original objects and drops replaced snapshots", () => {
+    const items = [{id:"a", text:"한글 렌더링"}, {id:"b", text:"캐릭터 모델링"},
+        {id:"c", text:"ㄱㄹ literal"}, {id:"d", text:"ＦＵＬＬ Cafe\u0301"}, null, {text:7}];
+    const index = logic.buildTaskSearchIndex(items);
+    assert.equal(index.items, items);
+    for (const query of ["", " ", "ㅎㄱ", "ㅋㄹㅌ ㅁㄷㄹ", "렌더링 ㅎㄱ", "ㄱ", "ㄱㄹ", "full café", "missing"]) {
+        const direct = logic.searchTasks(items, query);
+        const indexed = logic.searchIndexedTasks(index, query);
+        assert.equal(indexed.length, direct.length);
+        for (let i=0; i<direct.length; i++) assert.equal(indexed[i], direct[i]);
+    }
+    const replacement = [{id:"a", text:"다른 항목"}];
+    assert.equal(logic.searchIndexedTasks(logic.buildTaskSearchIndex(replacement), "ㅎㄱ").length, 0);
+    assert.equal(logic.searchIndexedTasks(null, "ㅎㄱ").length, 0);
+});
