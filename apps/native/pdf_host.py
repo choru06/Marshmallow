@@ -263,9 +263,13 @@ class PdfHost(AppHost):
     def search(self, query):
         if self.busy or not self._pages:
             return
-        self._clear_search()
-        if not query.strip():
+        empty = not query.strip()
+        if empty:
             self._search_cache.clear()
+        self._clear_search()
+        if self.busy:
+            return
+        if empty:
             self._status = '검색을 지웠습니다.'
             self.changed.emit()
             return
