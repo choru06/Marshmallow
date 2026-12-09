@@ -1613,6 +1613,33 @@ Item {
             compare(root.dismissCalls, 0);
         }
 
+        function test_search_cache_refreshes_same_notification_object() {
+            const a = root.note(1), b = root.note(2);
+            a.body = "기존 고유 내용";
+            b.body = "보존된 본문";
+            notificationCenter.list = [a, b];
+            const history = createTemporaryObject(historyComponent, root, {height: 480});
+            verify(history !== null);
+            waitForRendering(history);
+            const list = findChild(history, "notificationHistory");
+            const field = findChild(history, "notificationSearch");
+            mouseClick(findChild(history, "notificationSearchToggle"));
+            field.text = "기존 고유";
+            tryCompare(list, "count", 1);
+            a.body = "교체된 본문";
+            notificationCenter.list = [a, b];
+            tryCompare(list, "count", 0);
+            field.text = "교체된 본문";
+            tryCompare(list, "count", 1);
+            mouseClick(findChild(history, "notificationSearchToggle"));
+            tryCompare(list, "count", 2);
+            mouseClick(findChild(history, "notificationSearchToggle"));
+            field.text = "기존 고유";
+            tryCompare(list, "count", 0);
+            field.text = "보존된 본문";
+            tryCompare(list, "count", 1);
+        }
+
         function test_search_refreshes_after_history_replacement_and_keeps_search_local() {
             const first = root.note(1);
             first.body = "이전 내용";

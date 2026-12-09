@@ -38,9 +38,12 @@ QtObject {
     property string message: ""
     property bool messageIsError: false
     property int failures: 0
-    property double retryAt: 0
-    property int retrySeconds: 0
-    readonly property bool waiting: retrySeconds > 0
+    // The rate limit is an elapsed timer budget, never a wall-clock
+    // deadline. A clock correction cannot skip or extend the cooldown.
+    readonly property int retryIntervalMs: 250
+    property int retryTicksRemaining: 0
+    readonly property int retrySeconds: Math.ceil(retryTicksRemaining * retryIntervalMs / 1000)
+    readonly property bool waiting: retryTicksRemaining > 0
     readonly property bool canSubmit: locked && !authenticating && !waiting
         && (!pam.active || attemptOpen)
     // Bumped after every finished attempt: surfaces clear and refocus fields.
@@ -151,8 +154,7 @@ QtObject {
         closeAttempt();
         const delay = delayed ? Math.max(Logic.lockRetryDelayMs(failures), failures >= 3 ? 2000 : 0) : 0;
         if (delay > 0) {
-            retryAt = Date.now() + delay;
-            retrySeconds = Math.ceil(delay / 1000);
+            retryTicksRemaining = Math.ceil(delay / retryIntervalMs);
             retryTick.restart();
         }
         if (text) showMessage(text, isError);
@@ -169,8 +171,7 @@ QtObject {
         unlockRequested = true;
         message = "";
         failures = 0;
-        retrySeconds = 0;
-        retryTick.stop();
+        clearRetry();
         sessionLock.locked = false;
     }
     // logind's Unlock signal for this session (loginctl unlock-session).
@@ -189,9 +190,7 @@ QtObject {
         wasSecure = false;
         // No conversation, timeout or retry penalty survives a retired lock.
         closeAttempt();
-        retryTick.stop();
-        retryAt = 0;
-        retrySeconds = 0;
+        clearRetry();
         failures = 0;
         message = "";
         messageIsError = false;
@@ -206,16 +205,26 @@ QtObject {
         interval: 60000
         onTriggered: control.finishAttempt("인증 응답이 없습니다. 다시 시도하세요.", true, false)
     }
-    readonly property Timer retryTick: Timer {
-        interval: 250
-        repeat: true
-        onTriggered: {
-            const left = Math.max(0, Math.ceil((control.retryAt - Date.now()) / 1000));
-            control.retrySeconds = left;
-            if (left === 0) {
-                stop();
-                if (control.messageIsError) control.message = "";
-            }
+    function clearRetry() {
+        retryTick.stop();
+        retryTicksRemaining = 0;
+    }
+    function advanceRetry() {
+        if (!locked || retryTicksRemaining <= 0) {
+            clearRetry();
+            return;
         }
+        retryTicksRemaining -= 1;
+        if (!waiting) {
+            retryTick.stop();
+            if (messageIsError) message = "";
+        }
+    }
+    readonly property Timer retryTick: Timer {
+        interval: control.retryIntervalMs
+        repeat: true
+        // A delayed event loop may conservatively extend the delay, but
+        // never remove the rate limit because the wall clock changed.
+        onTriggered: control.advanceRetry()
     }
 }

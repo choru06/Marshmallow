@@ -683,3 +683,67 @@ class MixedVendorResourceTests(unittest.TestCase):
         self.assertIsNone(rows[0]['vramUsedBytes'])
         self.assertIsNone(rows[0]['vramTotalBytes'])
         self.assertEqual(rows[1]['busyPercent'], 52)
+
+
+class FullColdOverlapTests(unittest.TestCase):
+    def test_gpu_starts_before_first_process_scan_and_joins(self):
+        started = threading.Event()
+        second = threading.Event()
+        done = threading.Event()
+        owner = threading.get_ident()
+        scans = []
+        def gpu(**kwargs):
+            self.assertNotEqual(threading.get_ident(), owner)
+            started.set()
+            try:
+                self.assertTrue(second.wait(2))
+                return {'status': 'ok', 'devices': []}
+            finally:
+                done.set()
+        def scan(**kwargs):
+            self.assertEqual(threading.get_ident(), owner)
+            scans.append(kwargs)
+            if len(scans) == 1:
+                self.assertTrue(started.wait(.5), 'GPU did not start before initial CPU scan')
+            else:
+                second.set()
+            return {'rows': [], 'skipped': 0, 'limited': False}
+        def values(cpu, **kwargs):
+            return {'cpuPercent': cpu, 'gpu': kwargs['gpu_future'].result()}
+        with patch.object(resources, 'read_gpus', gpu), \
+             patch.object(resources, '_read_snapshot', scan), \
+             patch.object(resources, 'read_cpu_rows', return_value={}), \
+             patch.object(resources, 'combine_process_samples', return_value={'rows': []}), \
+             patch.object(resources, 'cpu_usage', return_value=None), \
+             patch.object(resources, 'cpu_core_usage', return_value=[]), \
+             patch.object(resources, '_resource_values', values):
+            result = resources.ProcessResourceSampler()(intel=True)
+        self.assertEqual(len(scans), 2)
+        self.assertTrue(done.is_set())
+        self.assertEqual(result['resources']['gpu']['status'], 'ok')
+
+    def test_first_scan_failure_joins_gpu_and_discards_baseline(self):
+        completed = threading.Event()
+        def gpu(**kwargs):
+            completed.set()
+            return {'devices': []}
+        sampler = resources.ProcessResourceSampler()
+        sampler._previous = ({}, {}, resources.resource_clock() - 6)
+        with patch.object(resources, 'read_gpus', gpu), \
+             patch.object(resources, 'read_cpu_rows', return_value={}), \
+             patch.object(resources, '_read_snapshot', side_effect=OSError('first scan failed')):
+            with self.assertRaisesRegex(OSError, 'first scan failed'):
+                sampler(nvidia=True)
+        self.assertTrue(completed.is_set())
+        self.assertIsNone(sampler._previous)
+
+    def test_default_path_has_no_extra_worker(self):
+        sampler = resources.ProcessResourceSampler()
+        with patch.object(resources, 'ThreadPoolExecutor', side_effect=AssertionError('unexpected worker')), \
+             patch.object(resources, 'read_cpu_rows', return_value={}), \
+             patch.object(resources, '_read_snapshot', return_value={}), \
+             patch.object(resources.time, 'sleep') as sleep, \
+             patch.object(sampler, '_finish_sample', return_value={'ok':True}):
+            self.assertEqual(sampler(), {'ok':True})
+        sleep.assert_called_once_with(.35)
+

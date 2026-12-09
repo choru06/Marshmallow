@@ -1257,3 +1257,32 @@ test("paired Bluetooth snapshot indexing does linear name normalization work", (
         vm.runInContext("String.prototype.normalize=btOriginalNormalize",context);
     }
 });
+
+test("workspace undo remains bound to both observed output memberships", () => {
+    const a={id:"niri:50",appId:"blender",workspaceRef:"niri:1"};
+    const spaces=[{id:"niri:1",output:"DP-1",index:1,name:"Work"},
+        {id:"niri:2",output:"HDMI-A-1",index:2,name:"Reference"}];
+    const snap={backend:"niri",sessionEpoch:7,windows:[a],workspaces:spaces,capabilities:["window-move-workspace-ref"]};
+    const start=context.workspaceUndoStart(snap,a,"niri:2");
+    const moved={...snap,windows:[{...a,workspaceRef:"niri:2"}]};
+    const ready=context.workspaceUndoAck(context.workspaceUndoObserve(start,moved),true);
+    assert.equal(context.workspaceUndoReady(ready,moved),true);
+    for(const index of [0,1]) for(const output of ["DP-3",null]) {
+        const workspaces=spaces.map((ws,i)=>i===index?{...ws,output}:ws);
+        assert.equal(context.workspaceUndoObserve(start,{...snap,workspaces}),null);
+        assert.equal(context.workspaceUndoReady(ready,{...moved,workspaces}),false);
+    }
+    // Dynamic Niri numbering and renames do not change endpoint identity.
+    const renamed=spaces.map(ws=>({...ws,name:"새 이름",index:ws.index+2}));
+    assert.equal(context.workspaceUndoReady(ready,{...moved,workspaces:renamed}),true);
+    assert.equal(context.workspaceUndoStart({...snap,windows:[a,{...a,appId:"other"}]},a,"niri:2"),null);
+    assert.equal(context.workspaceUndoObserve(ready,{...moved,windows:[...moved.windows,{...a}]}),null);
+    assert.equal(context.workspaceUndoObserve(ready,{...moved,workspaces:[...spaces,spaces[0]]}),null);
+    assert.equal(context.workspaceUndoObserve(ready,{...moved,capabilities:null}),null);
+    // Native numbered workspace snapshots carry no output affiliation.
+    const local={...snap,backend:"ext-toplevel",windows:[{...a,id:"native",workspaceRef:"marshmallow:1"}],
+        workspaces:[{id:"marshmallow:1",output:null},{id:"marshmallow:2",output:null}]};
+    const localRecord=context.workspaceUndoStart(local,local.windows[0],"marshmallow:2");
+    const localMoved={...local,windows:[{...local.windows[0],workspaceRef:"marshmallow:2"}]};
+    assert.equal(context.workspaceUndoReady(context.workspaceUndoAck(context.workspaceUndoObserve(localRecord,localMoved),true),localMoved),true);
+});
