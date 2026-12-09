@@ -6,7 +6,7 @@ import tempfile
 import uuid
 from PySide6.QtCore import Property, Signal, Slot, QTimer, QUrl
 from .host import AppHost
-from .music_core import MusicLibrary, data_path, inspect_batch, inspect_folder, MAX_BATCH, MAX_FOLDER_TRACKS
+from .music_core import MusicLibrary, data_path, inspect_batch, inspect_folder, MAX_BATCH, MAX_FOLDER_TRACKS, InspectionCache
 
 
 class MusicHost(AppHost):
@@ -21,6 +21,7 @@ class MusicHost(AppHost):
         self._status = ''
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='mallow-music')
         self._future = None
+        self._inspection_cache = InspectionCache()
         self._import_limit = MAX_BATCH
         self._art = tempfile.TemporaryDirectory(prefix='mallow-music-art-')
         self._art_path = None
@@ -89,7 +90,7 @@ class MusicHost(AppHost):
             self._message('로컬 음악 파일을 한 번에 32개까지 선택하세요.')
             return False
         self._import_limit = MAX_BATCH
-        self._future = self._pool.submit(inspect_batch, paths)
+        self._future = self._pool.submit(inspect_batch, paths, cache=self._inspection_cache)
         self._message('음악 정보를 읽는 중…')
         self._poll.start()
         return True
@@ -99,7 +100,7 @@ class MusicHost(AppHost):
         if self._store is None or self.musicBusy or not url.isLocalFile() or url.host() or url.hasQuery() or url.hasFragment():
             return False
         self._import_limit = MAX_FOLDER_TRACKS
-        self._future = self._pool.submit(inspect_folder, url.toLocalFile())
+        self._future = self._pool.submit(inspect_folder, url.toLocalFile(), cache=self._inspection_cache)
         self._message('폴더 음악 정보를 읽는 중…')
         self._poll.start()
         return True
@@ -115,11 +116,13 @@ class MusicHost(AppHost):
             self.refreshMusic()
             self._message(f'{len(rows)}개 추가 또는 갱신 · {skipped}개 건너뜀')
         except ValueError as error:
+            self._inspection_cache.clear()
             messages = {'folder-limit': '폴더는 최대 256곡, 5000개 항목까지 가져올 수 있습니다.',
                         'changed-file': '가져오는 동안 파일이 변경되었습니다. 다시 선택하세요.',
                         'changed-folder': '가져오는 동안 폴더가 변경되었습니다. 다시 선택하세요.'}
             self._message(messages.get(str(error), '라이브러리 한도 또는 파일 형식을 확인하세요.'))
         except Exception:
+            self._inspection_cache.clear()
             # A parser failure or a failed transaction cannot silently appear successful.
             self._message('음악을 가져오지 못했습니다. 라이브러리 한도(1000곡)와 파일을 확인하세요.')
 
@@ -153,6 +156,8 @@ class MusicHost(AppHost):
         except (OSError, ValueError, sqlite3.Error):
             self._message('라이브러리에서 제거하지 못했습니다.')
             return False
+        # A worker cannot be active here; discard cached private metadata.
+        self._inspection_cache.clear()
         self.refreshMusic()
         self._message('라이브러리에서 제거했습니다. 원본 파일은 유지됩니다.')
         return True
@@ -199,6 +204,7 @@ class MusicHost(AppHost):
     def close_music(self):
         self._poll.stop()
         self._pool.shutdown(wait=True, cancel_futures=True)
+        self._inspection_cache.clear()
         self._future = None
         if self._store is not None:
             self._store.close()
