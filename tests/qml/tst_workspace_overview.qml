@@ -48,7 +48,7 @@ Item {
             const worker=findChild(bridge,"bridgeWorker");
             verify(!!worker);
             const spaces=Array.from({length:9},(_,i)=>({number:i+1,windows:i===2?1:0,hidden:0,groups:0}));
-            worker.stdout.text=JSON.stringify({ok:true,epoch:"0123456789abcdef",active:1,selected:3,total:1,page:0,
+            worker.stdout.text=JSON.stringify({ok:true,epoch:"0123456789abcdef",active:3,selected:3,total:1,page:0,
                 canRelocate:true,workspaces:spaces,profiles:[],windows:[{id:"1111111111111111",title:"한글 창",app:"paint",
                     hidden:false,group:"",groupVisible:false,bounds:[0,0,10000,10000]}]});
             worker.stdout.streamFinished(); worker.running=false; worker.exited(0,0);
@@ -83,7 +83,7 @@ Item {
 
         function test_workspace_overview_invalid_inventory_clears_pending() {
             create(overviewComponent);
-            const empty={ok:true,epoch:"0123456789abcdef",active:1,selected:2,page:0,total:0,
+            const empty={ok:true,epoch:"0123456789abcdef",active:2,selected:2,page:0,total:0,
                 workspaces:Array.from({length:9},(_,i)=>({number:i+1,windows:0,hidden:0,groups:0})),windows:[],profiles:[]};
             verify(widget.acceptInventory(empty));
             widget.pendingOperation="workspace";
@@ -91,6 +91,22 @@ Item {
             compare(widget.snapshot,null);
             compare(widget.pendingOperation,"");
             verify(!child("overviewConfirm").visible);
+        }
+        function test_inventory_rejects_wrong_page_and_implicit_workspace() {
+            create(overviewComponent);
+            const spaces=Array.from({length:9},(_,i)=>({number:i+1,windows:i===2?16:0,hidden:0,groups:0}));
+            const windows=Array.from({length:8},(_,i)=>({id:(i+1).toString(16).padStart(16,"0"),
+                title:"Window",app:"app",hidden:false,group:"",groupVisible:false,bounds:null}));
+            const reply={ok:true,epoch:"0123456789abcdef",active:3,selected:3,total:16,page:0,
+                workspaces:spaces,profiles:[],windows:windows};
+            widget.requestedPage=1;
+            verify(!widget.acceptInventory(reply));
+            compare(widget.snapshot,null);
+            verify(widget.acceptInventory(Object.assign({},reply,{page:1})));
+            verify(!widget.acceptInventory(Object.assign({},reply,{page:1,active:2})));
+            compare(widget.snapshot,null);
+            widget.requestedWorkspace=3;
+            verify(widget.acceptInventory(Object.assign({},reply,{page:1,active:2})));
         }
         function test_theme_and_orientation_data() {
             return [{tag:"portrait",width:300,height:620}, {tag:"landscape",width:620,height:300}];

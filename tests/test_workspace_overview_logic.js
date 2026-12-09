@@ -59,3 +59,26 @@ test("drag edge scrolling is bounded and stops outside the viewport",()=>{
     assert.equal(logic.dragScrollDelta(1,0),0);
     assert.equal(logic.dragScrollDelta(NaN,200),0);
 });
+
+test("inventory belongs to the requested workspace and clamped page",()=>{
+    for(let total=0;total<=64;total++) for(let page=0;page<=12;page++) for(const requested of [0,3]) {
+        const active=requested===0?3:1;
+        const expected=Math.min(page,Math.max(0,Math.ceil(total/8)-1));
+        const r=sample();
+        r.active=active; r.total=total; r.page=expected;
+        r.workspaces[2]={number:3,windows:total,hidden:0,groups:0};
+        r.windows=Array.from({length:Math.min(8,total-expected*8)},(_,i)=>({
+            id:(i+1).toString(16).padStart(16,"0"),title:"Window",app:"app",hidden:false,group:"",groupVisible:false,bounds:null}));
+        assert.equal(logic.matchesInventory(r,requested,page),true);
+        if (Math.ceil(total/8)>1) {
+            const other=(expected+1)%Math.ceil(total/8);
+            const stale={...r,page:other,windows:r.windows.slice(0,Math.min(8,total-other*8))};
+            if (stale.windows.length===Math.min(8,total-other*8)) {
+                assert.equal(logic.validReply(stale),true);
+                assert.equal(logic.matchesInventory(stale,requested,page),false);
+            }
+        }
+        assert.equal(logic.matchesInventory(r,2,page),false);
+        assert.equal(logic.matchesInventory({...r,active:2},0,page),false);
+    }
+});

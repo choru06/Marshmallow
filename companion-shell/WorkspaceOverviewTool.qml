@@ -17,6 +17,7 @@ ToolPage {
     property string message: ""
     property string requestKind: ""
     property int requestedWorkspace: 0
+    property int requestedPage: 0
     property string pendingOperation: ""
     property string pendingTarget: ""
     property int generation: 0
@@ -130,6 +131,7 @@ ToolPage {
         requestKind="overview";
         requestGeneration=generation;
         requestedWorkspace=workspace;
+        requestedPage=page;
         message="작업 공간을 확인하고 있어요.";
         if (!bridge.start(["marshmallow-compositor","--group-control","overview",String(workspace),String(page)]))
             message="조회 요청을 시작하지 못했어요.";
@@ -137,7 +139,7 @@ ToolPage {
     function acceptInventory(result) {
         clearPending();
         clearDrag();
-        if (!Logic.validReply(result)||(requestedWorkspace!==0&&result.selected!==requestedWorkspace)) {
+        if (!Logic.matchesInventory(result,requestedWorkspace,requestedPage)) {
             snapshot=null;
             message=Profiles.errorLabel(result?result.error:"invalid-response");
             return false;
