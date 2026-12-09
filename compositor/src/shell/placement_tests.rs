@@ -63,6 +63,24 @@ fn legacy_opt_out_keeps_cascade_for_new_windows() {
 }
 
 #[test]
+fn legacy_cascade_near_full_output_does_not_reuse_origins() {
+    let mut server = TestServer::new();
+    server.state.config.smart_placement = false;
+    let mut client = server.connect();
+    let mut opened = Vec::new();
+    for _ in 0..6 {
+        let mapped = server.window(&mut client, 790, 590);
+        let location = server.state.space.element_location(&mapped.window).unwrap();
+        assert!(location.x >= 0 && location.x <= 10 && location.y >= 0 && location.y <= 10);
+        for (window, previous) in &opened {
+            assert_ne!(location, *previous);
+            assert_eq!(server.state.space.element_location(window), Some(*previous));
+        }
+        opened.push((mapped.window, location));
+    }
+}
+
+#[test]
 fn changing_placement_policy_does_not_move_open_windows() {
     let mut server = TestServer::new();
     let mut client = server.connect();

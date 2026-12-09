@@ -6,21 +6,38 @@ mod activation;
 mod backend;
 mod cli;
 mod config;
+mod drm_lease;
 mod drm_probe;
+#[cfg(feature = "native-session")]
+mod gbm_scanout;
 mod grabs;
 mod handlers;
 mod input;
+#[cfg(feature = "native-session")]
+mod native_session;
 mod overview;
 mod overview_text;
 mod overview_skin;
+mod pointer_constraints;
 mod render;
+mod recording;
+mod recording_control;
+mod recording_lease;
 mod reload;
 mod shell;
+mod snapshot;
 mod spawn;
 mod state;
 mod touch;
 mod wm;
 mod zone_profile;
+mod group_session;
+mod group_inventory;
+mod group_control_client;
+mod group_auto_restore;
+mod group_overview;
+mod window_search;
+mod desktop_catalog;
 
 #[cfg(test)]
 mod test_support;
@@ -39,7 +56,7 @@ use tracing_subscriber::EnvFilter;
 
 use crate::{
     backend::Backend,
-    cli::{BackendKind, Command, Options},
+    cli::{BackendKind, Command, InspectMode, Options},
     state::{InitParams, State},
 };
 
@@ -49,6 +66,32 @@ const DEFAULT_LOG_FILTER: &str = "warn,marshmallow_compositor=info";
 fn main() -> ExitCode {
     let options = match cli::parse(std::env::args_os().skip(1)) {
         Ok(Command::Run(options)) => options,
+        Ok(Command::GroupControl(request)) => {
+            println!("{}", group_control_client::run(request));
+            return ExitCode::SUCCESS;
+        }
+        Ok(Command::GroupProfiles) => {
+            println!("{}", group_inventory::default_inventory());
+            return ExitCode::SUCCESS;
+        }
+        Ok(Command::VerifyVkms(path, connector)) => {
+            return match drm_probe::verify_vkms(&path, &connector) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(err) => { eprintln!("VKMS verification {} {connector}: {err}", path.display()); ExitCode::FAILURE }
+            };
+        }
+        Ok(Command::TestDrmMulti(path, connectors)) => {
+            return match drm_probe::test_multi_atomic(&path, &connectors) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(err) => { eprintln!("multi-output DRM TEST_ONLY {}: {err}", path.display()); ExitCode::FAILURE }
+            };
+        }
+        Ok(Command::VerifyVkmsMulti(path, connectors)) => {
+            return match drm_probe::verify_multi_vkms(&path, &connectors) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(err) => { eprintln!("multi-output VKMS verification {}: {err}", path.display()); ExitCode::FAILURE }
+            };
+        }
         Ok(Command::ProbeDrm(path)) => {
             return match drm_probe::probe(&path) {
                 Ok(()) => ExitCode::SUCCESS,
@@ -64,6 +107,28 @@ fn main() -> ExitCode {
                 Err(err) => {
                     eprintln!("DRM atomic test {} {connector}: {err}", path.display());
                     ExitCode::FAILURE
+                }
+            };
+        }
+        Ok(Command::Inspect { config, mode }) => {
+            let result = match config {
+                Some(path) => std::fs::read_to_string(&path)
+                    .map_err(|err| config::ConfigError::Read(format!("{}: {err}", path.display())))
+                    .and_then(|text| config::parse(&text)),
+                None => config::default_path().map_or_else(
+                    || Ok(config::Config::default()), |path| config::load(&path)),
+            };
+            return match result {
+                Ok(config) => {
+                    match mode {
+                        InspectMode::Check => println!("configuration syntax and bindings OK"),
+                        InspectMode::ListBindings => print!("{}", config::binding_report(&config)),
+                    }
+                    ExitCode::SUCCESS
+                }
+                Err(err) => {
+                    eprintln!("marshmallow-compositor: {err}");
+                    ExitCode::from(2)
                 }
             };
         }
@@ -98,6 +163,8 @@ fn main() -> ExitCode {
 }
 
 fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
+    let mut event_loop: EventLoop<'static, State> = EventLoop::try_new()?;
+    let handle = event_loop.handle();
     let config_path = options.config.clone().or_else(config::default_path);
     // Explicit --config sessions stay isolated from editor profiles.
     let zone_profile_path = config_path.as_deref()
@@ -105,9 +172,13 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
         .and_then(|path| path.parent()?.parent())
         .map(|base| base.join("marshmallow-snap-zones.toml"));
     let mut zone_monitor = None;
+    let mut main_valid = false;
     let config = match &config_path {
         Some(path) => config::load(path).map(|mut loaded| {
-            zone_monitor = zone_profile::Monitor::initialize(zone_profile_path.as_deref(), &mut loaded);
+            main_valid = true;
+            zone_monitor = zone_profile::Monitor::initialize(
+                zone_profile_path.as_deref(), &mut loaded, Some(event_loop.get_signal()),
+            );
             loaded
         }).unwrap_or_else(|err| {
             warn!(path = %path.display(), %err, "using default config");
@@ -116,11 +187,12 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
         None => config::Config::default(),
     };
 
-    let mut event_loop: EventLoop<'static, State> = EventLoop::try_new()?;
-    let handle = event_loop.handle();
     let display: Display<State> = Display::new()?;
 
     let mut winit_events = None;
+    let mut multi_outputs = Vec::new();
+    #[cfg(feature = "native-session")]
+    let mut native_events = None;
     let (backend, output) = match options.backend {
         BackendKind::Winit => {
             let (backend, events, output) = backend::winit::init(options.size)?;
@@ -128,7 +200,41 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
             (Backend::Winit(backend), output)
         }
         BackendKind::Headless => {
-            let (backend, output) = backend::headless::init(options.size, options.headless_refresh.unwrap_or(60_000))?;
+            let (backend, output) = if let Some((path, names)) = &options.vkms_multi_output {
+                let (backend, output, extra) = backend::headless::init_multi_vkms(path, names)?;
+                multi_outputs = extra;
+                (backend, output)
+            } else if let Some((path, connector)) = &options.native_output {
+                #[cfg(not(feature = "native-session"))]
+                { let _ = (path, connector); return Err("native output requires a build with --features native-session".into()); }
+                #[cfg(feature = "native-session")]
+                {
+                    let (session, notifier) = native_session::open()?;
+                    let render = options.render_node.as_deref().ok_or("missing render node")?;
+                    let (path, render, monitor, device_id) = native_session::discover(&session, path, render)?;
+                    let input = native_session::input(&session, &options.input_devices, options.input_auto)?;
+                    let (backend, output) = if options.native_multi_connectors.is_empty() {
+                        backend::headless::init_native(&session, &path, connector, Some(&render), options.native_gbm)?
+                    } else {
+                        let (backend, output, extra) = backend::headless::init_multi_native(&session, &path, &options.native_multi_connectors, &render)?;
+                        multi_outputs = extra;
+                        (backend, output)
+                    };
+                    let resume = options.native_resume.then(|| native_session::ResumeConfig {
+                        primary: path, render, connector: connector.clone(), gbm: options.native_gbm,
+                        input_paths: options.input_devices.clone(), input_auto: options.input_auto,
+                    });
+                    native_events = Some((session, notifier, input, monitor, device_id, resume));
+                    (backend, output)
+                }
+            } else {
+                match (&options.lease_output, &options.vkms_output) {
+                    (Some((socket, connector)), None) => backend::headless::init_leased(socket, connector, options.render_node.as_deref())?,
+                    (None, Some((path, connector))) => backend::headless::init_vkms(path, connector, options.headless_gles, options.render_node.as_deref(), options.vkms_direct)?,
+                    (None, None) => backend::headless::init_with_renderer(options.size, options.headless_refresh.unwrap_or(60_000), options.headless_gles, options.render_node.as_deref())?,
+                    (Some(_), Some(_)) => return Err("conflicting KMS outputs".into()),
+                }
+            };
             (Backend::Headless(backend), output)
         }
     };
@@ -145,18 +251,28 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     state.config_path = config_path;
     state.zone_profile_path = zone_profile_path;
     state.zone_profile_monitor = zone_monitor;
+    // Explicit --config sessions are isolated from the default user's snapshot.
+    if options.config.is_none() && main_valid && state.config.snap_group_session {
+        state.group_session_path = state.config_path.as_deref().and_then(|p| p.parent())
+            .filter(|p| p.is_absolute()).map(|p| p.join("snap-group-session.toml"));
+    }
+    if state.config.snap_group_control && state.group_session_path.is_some() {
+        state.display_handle.create_global::<State, handlers::group_control::Manager, _>(5, ());
+    }
+    if multi_outputs.is_empty() {
+        multi_outputs = backend::headless::virtual_outputs(&state.output, &options.extra_outputs)?;
+    }
+    state.add_extra_outputs(multi_outputs);
 
     match winit_events {
         Some(events) => backend::winit::register(&mut state, events, &handle)?,
         None => backend::headless::register(&mut state)?,
     }
 
-    // A lightweight callback heartbeat, not a redraw timer. Smithay's
-    // per-surface throttle still controls the delivery frequency.
-    handle.insert_source(Timer::from_duration(Duration::from_millis(250)), |_, _, state| {
-        state.service_occluded_frames();
-        TimeoutAction::ToDuration(Duration::from_millis(250))
-    })?;
+    #[cfg(feature = "native-session")]
+    if let Some((session, notifier, input, monitor, device_id, resume)) = native_events {
+        native_session::register(&handle, session, notifier, input, monitor, device_id, resume)?;
+    }
 
     if let Some(after) = options.exit_after {
         handle.insert_source(Timer::from_duration(after), |_, _, state| {
@@ -166,9 +282,33 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
         })?;
     }
     if let Some(path) = options.screenshot.clone() {
+        let output_index = options.screenshot_output;
         handle.insert_source(Timer::from_duration(options.screenshot_after), move |_, _, state| {
-            state.take_screenshot(&path);
+            if output_index == 1 { state.take_screenshot(&path); }
+            else { state.capture_virtual(output_index - 2, &path); }
             TimeoutAction::Drop
+        })?;
+    }
+
+    if options.record_control {
+        state.recording_control = Some(recording_control::Control::bind(&state.socket_name)?);
+        handle.insert_source(Timer::from_duration(Duration::ZERO), |_, _, state| {
+            if let Some(mut control) = state.recording_control.take() {
+                control.poll(state);
+                state.recording_control = Some(control);
+            }
+            TimeoutAction::ToDuration(Duration::from_millis(20))
+        })?;
+    }
+    if let (Some(path), Some(seconds)) = (&options.record, options.record_for) {
+        state.begin_recording(path, seconds, recording_lease::RecordingLease::acquire()?)?;
+        handle.insert_source(Timer::from_duration(Duration::ZERO), |_, _, state| {
+            let _ = state.tick_recording(|| true);
+            if state.recording.is_some() {
+                TimeoutAction::ToDuration(Duration::from_millis(20))
+            } else {
+                TimeoutAction::Drop
+            }
         })?;
     }
 
@@ -186,12 +326,95 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
         socket = ?state.socket_name,
         "compositor running"
     );
-    event_loop.run(Some(Duration::from_millis(16)), &mut state, |state| {
+    // Prime the output before blocking (inside run_event_loop). Backend frame
+    // timers and protocol sources wake the loop on demand; an idle desktop
+    // need not poll at 60 Hz.
+    run_event_loop(&mut event_loop, &mut state, |state| state.service_occluded_frames(), |state| {
+        if state.auto_restore.as_ref().is_some_and(|job| job.expired(std::time::Instant::now())) {
+            state.auto_restore = None;
+        }
         state.refresh();
-        if state.needs_redraw {
+        if matches!(&state.backend, Backend::Headless(_)) {
+            state.fanout_redraw();
+            if let Err(err) = backend::headless::schedule_virtual_frames(state) {
+                state.fail_kms(&err);
+            }
+        }
+        if state.needs_redraw || state.primary_dirty {
             state.backend.schedule_redraw(&state.loop_handle);
         }
     })?;
+    if matches!(&state.backend, Backend::Headless(backend) if backend.failed()) {
+        return Err("KMS scanout failed".into());
+    }
+    state.clear_recording_capture();
+    if let Some(mut recording) = state.recording.take() {
+        recording.discard();
+    }
     info!("compositor stopped");
     Ok(())
+}
+
+/// Keep callback/housekeeping progress bounded without using a display-rate
+/// maintenance loop. Backend deadlines and input sources drive active work.
+fn run_event_loop<Data: 'static>(
+    event_loop: &mut EventLoop<'static, Data>,
+    data: &mut Data,
+    mut maintenance: impl FnMut(&mut Data) + 'static,
+    mut refresh: impl FnMut(&mut Data),
+) -> Result<(), smithay::reexports::calloop::Error> {
+    // A lightweight maintenance heartbeat, not a redraw timer. It also
+    // bounds background config/profile mailbox delivery and close-confirmation
+    // expiry to 250ms when there is no input or client activity. Smithay's
+    // per-surface throttle still controls callback delivery frequency.
+    let interval = Duration::from_millis(250);
+    let timer = event_loop.handle().insert_source(Timer::from_duration(interval), move |_, _, data| {
+        maintenance(data);
+        TimeoutAction::ToDuration(interval)
+    })?;
+    // A dirty initial scene must schedule its first frame before we block on
+    // event sources. Later frames are driven by input, commits and backend timers.
+    refresh(data);
+    let result = event_loop.run(None, data, refresh);
+    event_loop.handle().remove(timer);
+    result
+}
+
+#[cfg(test)]
+mod event_loop_tests {
+    use super::*;
+
+    #[test]
+    fn startup_refresh_precedes_ready_frame_sources() {
+        let mut event_loop = EventLoop::<Vec<&'static str>>::try_new().unwrap();
+        let signal = event_loop.get_signal();
+        event_loop.handle().insert_source(Timer::immediate(), move |_, _, events| {
+            events.push("frame");
+            signal.stop();
+            TimeoutAction::Drop
+        }).unwrap();
+        let mut events = Vec::new();
+        run_event_loop(&mut event_loop, &mut events,
+            |events| events.push("maintenance"),
+            |events| events.push("refresh"),
+        ).unwrap();
+        assert_eq!(events, ["refresh", "frame", "refresh"]);
+    }
+
+    #[test]
+    fn idle_loop_dispatches_only_for_maintenance_deadlines() {
+        #[derive(Default)]
+        struct Counts { maintenance: usize, dispatches: usize }
+        let mut event_loop = EventLoop::<Counts>::try_new().unwrap();
+        let signal = event_loop.get_signal();
+        let mut counts = Counts::default();
+        run_event_loop(&mut event_loop, &mut counts, move |counts| {
+            counts.maintenance += 1;
+            if counts.maintenance == 3 { signal.stop(); }
+        }, |counts| counts.dispatches += 1).unwrap();
+        assert_eq!(counts.maintenance, 3);
+        eprintln!("idle loop: {} dispatches for {} maintenance deadlines", counts.dispatches, counts.maintenance);
+        assert!(counts.dispatches <= 5,
+            "idle loop dispatched {} times for only three maintenance deadlines", counts.dispatches);
+    }
 }

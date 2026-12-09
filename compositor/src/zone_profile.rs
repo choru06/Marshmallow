@@ -12,6 +12,7 @@ use crate::{
     config::{self, Config, ConfigError},
     wm::geometry::SnapZone,
 };
+use smithay::reexports::calloop::LoopSignal;
 use tracing::{info, warn};
 
 type Zones = BTreeMap<String, SnapZone>;
@@ -115,7 +116,7 @@ impl Monitor {
         }
     }
 
-    pub fn initialize(path: Option<&Path>, config: &mut Config) -> Option<Self> {
+    pub fn initialize(path: Option<&Path>, config: &mut Config, wakeup: Option<LoopSignal>) -> Option<Self> {
         let source = Source::for_config(path, config)?;
         // Install the existing layout before opening the socket and launching clients.
         let initial_error = source.load(config).err();
@@ -123,14 +124,14 @@ impl Monitor {
             warn!(path = %source.path.display(), %err, "ignoring invalid editor zone profile; keeping main config");
         }
         if config.drag_snap {
-            Self::start(source, initial_error)
+            Self::start(source, initial_error, wakeup)
         } else {
             None
         }
     }
 
     /// Start a fresh mailbox after publishing the settings that selected this source.
-    pub fn start(source: Source, initial_error: Option<ConfigError>) -> Option<Self> {
+    pub fn start(source: Source, initial_error: Option<ConfigError>, wakeup: Option<LoopSignal>) -> Option<Self> {
         let path = source.path.clone();
         // A one-slot mailbox replaces older observations, rather than
         // accumulating (or applying) a queue of outdated profile changes.
@@ -153,6 +154,11 @@ impl Monitor {
                     Err(_) => break,
                 }
                 drop(mailbox);
+                if let Some(wakeup) = &wakeup {
+                    // Notify only after releasing the mailbox so refresh can
+                    // consume it without blocking on the reader thread.
+                    wakeup.wakeup();
+                }
                 if stopped.recv_timeout(POLL_INTERVAL) != Err(mpsc::RecvTimeoutError::Timeout) {
                     break;
                 }
@@ -238,7 +244,7 @@ mod tests {
 
         let mut config = config::load(&path).unwrap();
         let profile = root.0.join("marshmallow-snap-zones.toml");
-        let _monitor = Monitor::initialize(Some(&profile), &mut config).unwrap();
+        let _monitor = Monitor::initialize(Some(&profile), &mut config, None).unwrap();
 
         assert_eq!(config.snap_zones, zones("main"));
     }
@@ -277,7 +283,7 @@ mod tests {
         )
         .unwrap();
         let mut config = config::parse("drag_snap = false").unwrap();
-        assert!(Monitor::initialize(Some(&profile), &mut config).is_none());
+        assert!(Monitor::initialize(Some(&profile), &mut config, None).is_none());
         assert!(!config.drag_snap);
         assert_eq!(config.snap_zones, zones("main"));
     }
@@ -345,7 +351,7 @@ mod tests {
         let root = TempDir::new();
         let profile = root.0.join("marshmallow-snap-zones.toml");
         let mut config = Config::default();
-        let mut monitor = Monitor::initialize(Some(&profile), &mut config).unwrap();
+        let mut monitor = Monitor::initialize(Some(&profile), &mut config, None).unwrap();
 
         let temporary = root.0.join(".snap-zones-test");
         fs::write(
@@ -376,6 +382,35 @@ mod tests {
             monitor.poll(&mut config, true);
             thread::sleep(Duration::from_millis(10));
         }
+        assert_eq!(config.snap_zones, zones("main"));
+    }
+
+    #[test]
+    fn published_profile_wakes_the_event_loop_without_periodic_polling() {
+        use smithay::reexports::calloop::{timer::{TimeoutAction, Timer}, EventLoop};
+
+        let root = TempDir::new();
+        let profile = root.0.join("marshmallow-snap-zones.toml");
+        fs::write(&profile, "version = 1\n[snap_zones]\nmain = [0,0,7000,10000]\n").unwrap();
+        let mut config = Config::default();
+        let source = Source::for_config(Some(&profile), &config).unwrap();
+        let mut event_loop = EventLoop::<bool>::try_new().unwrap();
+        let mut monitor = Monitor::start(source, None, Some(event_loop.get_signal())).unwrap();
+        // Establish that the real worker has published before measuring its
+        // wakeup, independent of how quickly the file system completes the read.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while monitor.latest.lock().unwrap().is_none() {
+            assert!(Instant::now() < deadline, "profile read did not complete");
+            thread::sleep(Duration::from_millis(1));
+        }
+        event_loop.handle().insert_source(Timer::from_duration(Duration::from_millis(250)), |_, _, expired| {
+            *expired = true;
+            TimeoutAction::Drop
+        }).unwrap();
+        let mut expired = false;
+        event_loop.dispatch(None, &mut expired).unwrap();
+        assert!(!expired, "profile publication did not wake the sleeping compositor");
+        assert!(monitor.poll(&mut config, true));
         assert_eq!(config.snap_zones, zones("main"));
     }
 

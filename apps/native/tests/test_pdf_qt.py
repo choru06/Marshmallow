@@ -67,6 +67,39 @@ class PdfQtTests(unittest.TestCase):
 
                 window.requestActivate()
                 QTest.qWait(50)
+                window.resize(1100, 760)
+                canvas = item_named('pdfCanvas')
+                for _ in range(250):
+                    if canvas.property('pageReady') and canvas.property('paintedPageHeight') > 0:
+                        break
+                    QTest.qWait(20)
+                self.assertTrue(canvas.property('pageReady'))
+                window.setProperty('zoom', 2.0)
+                QTest.qWait(100)
+                h = canvas.property('paintedPageHeight')
+                self.assertGreater(h, canvas.height())
+                # The narrow portrait page needs no horizontal pan at this zoom.
+                self.assertAlmostEqual(canvas.property('contentWidth'), canvas.width(), delta=1)
+                canvas.setProperty('contentY', (h - canvas.height()) * 0.25)
+                before = (canvas.property('contentY') + canvas.height() / 2) / h
+                window.setProperty('zoom', 2.5)
+                QTest.qWait(100)
+                after = (canvas.property('contentY') + canvas.height() / 2) / canvas.property('paintedPageHeight')
+                self.assertAlmostEqual(before, after, delta=0.01)
+                window.resize(1000, 700)
+                QTest.qWait(100)
+                after_resize = (canvas.property('contentY') + canvas.height() / 2) / canvas.property('paintedPageHeight')
+                self.assertAlmostEqual(before, after_resize, delta=0.01)
+                host.select(1)
+                for _ in range(250):
+                    if canvas.property('appliedUrl') == host.pageUrl:
+                        break
+                    QTest.qWait(20)
+                self.assertEqual(canvas.property('appliedUrl'), host.pageUrl)
+                self.assertAlmostEqual(canvas.property('contentY'), 0, delta=1)
+                host.select(0)
+                window.setProperty('zoom', 1.0)
+                QTest.qWait(100)
                 page_jump = item_named('pdfPageJump')
                 page_jump.forceActiveFocus()
                 standard_key(QKeySequence.StandardKey.SelectAll)

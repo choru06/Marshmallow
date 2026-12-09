@@ -342,6 +342,36 @@ Item {
             compare(switcher.commit(), "activated");
             compare(root.activated, ["window-1"]);
         }
+
+        function test_reused_id_loses_recency_and_cannot_commit_old_card() {
+            show();
+            const oldCard = switcher.currentRow;
+            testMonitor.windows = testMonitor.windows.map(row => row.id === oldCard.id
+                ? Object.assign({}, row, {appId:"replacement"}) : row);
+            tryCompare(switcher, "currentIndex", -1);
+            verify(!switcher.selectRow(oldCard));
+            compare(switcher.commit(), "empty");
+            compare(root.activated.length, 0);
+            testMonitor.windows = testMonitor.windows.map(row =>
+                Object.assign({}, row, {active: row.id === "window-3"}));
+            compare(switcher.recent[0], "window-3");
+            testMonitor.windows = testMonitor.windows.map(row => row.id === "window-3"
+                ? Object.assign({}, row, {appId:"another",active:false}) : row);
+            verify(!switcher.recent.includes("window-3"));
+            show();
+            verify(switcher.rows.some(row => row.id === "window-3" && row.appId === "another"));
+        }
+        function test_ambiguous_id_never_dispatches_activation() {
+            show();
+            const selected = switcher.currentRow;
+            testMonitor.windows = testMonitor.windows.concat([{id:selected.id,appId:"other"}]);
+            tryCompare(switcher, "currentIndex", -1);
+            verify(!switcher.selectRow(selected));
+            compare(switcher.commit(), "empty");
+            compare(root.activated.length, 0);
+            show();
+            verify(!switcher.rows.some(row => row.id === selected.id));
+        }
         function test_removed_selection_never_activates_another_window() {
             show();
             testMonitor.windows = testMonitor.windows.filter(row => row.id !== "window-1");

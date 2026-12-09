@@ -145,15 +145,56 @@ class CombinedGpuTests(unittest.TestCase):
         def drm(target):
             raise OSError('DRM failed')
 
-        with self.assertRaisesRegex(OSError, 'DRM failed'):
-            gpu.read_process_gpu_detail(TARGET, drm, nvidia)
+        result = gpu.read_process_gpu_detail(TARGET, drm, nvidia)
+        self.assertEqual(result, dict(pid=42, name='worker', status='unavailable', clients=[], nvidia=NVIDIA))
         self.assertTrue(finished.is_set())
 
-    def test_nvidia_failure_does_not_return_partial_detail(self):
+    def test_nvidia_failure_preserves_drm_detail(self):
         def nvidia(target):
             raise OSError('NVIDIA failed')
-        with self.assertRaisesRegex(OSError, 'NVIDIA failed'):
-            gpu.read_process_gpu_detail(TARGET, lambda target: dict(DRM), nvidia)
+        result = gpu.read_process_gpu_detail(TARGET, lambda target: dict(DRM), nvidia)
+        self.assertEqual(result, dict(DRM, nvidia={'status': 'unavailable', 'devices': []}))
+        self.assertNotIn('nvidia', DRM)
+
+
+    def test_each_expected_provider_failure_preserves_the_other(self):
+        for error in (OSError('read'), ValueError('parse'), RuntimeError('worker')):
+            def fail(_):
+                raise error
+            for drm, nvidia, expected in (
+                (fail, lambda _: NVIDIA, dict(pid=42, name='worker', status='unavailable', clients=[], nvidia=NVIDIA)),
+                (lambda _: DRM, fail, dict(DRM, nvidia={'status': 'unavailable', 'devices': []})),
+                (fail, fail, dict(pid=42, name='worker', status='unavailable', clients=[],
+                                  nvidia={'status': 'unavailable', 'devices': []})),
+            ):
+                with self.subTest(error=type(error).__name__, expected=expected):
+                    result = refresh_with_gpu_detail(snapshot, TARGET,
+                        lambda target: gpu.read_process_gpu_detail(target, drm, nvidia))
+                    self.assertEqual(result['resources'], {'cpuPercent': 15.0, 'processGpu': expected})
+
+    def test_partial_result_dropped_if_process_lifetime_changed(self):
+        def fail(_):
+            raise OSError('DRM failed')
+        for identity in (None, dict(TARGET, startTicks=13)):
+            with self.subTest(identity=identity):
+                result = refresh_with_gpu_detail(lambda: snapshot(identity), TARGET,
+                    lambda target: gpu.read_process_gpu_detail(target, fail, lambda _: NVIDIA))
+                self.assertEqual(result['resources']['processGpu'],
+                                 dict(pid=42, name='worker', status='unavailable', clients=[]))
+
+    def test_wrong_detail_target_is_never_published(self):
+        for detail in (dict(DETAIL, pid=43), dict(DETAIL, name='other'), {}, []):
+            with self.subTest(detail=detail):
+                result = refresh_with_gpu_detail(snapshot, TARGET, lambda _: detail)
+                self.assertEqual(result['resources']['processGpu'],
+                                 dict(pid=42, name='worker', status='unavailable', clients=[]))
+
+    def test_unexpected_provider_programming_error_remains_visible(self):
+        def fail(_):
+            raise TypeError('programming error')
+        for drm, nvidia in ((fail, lambda _: NVIDIA), (lambda _: DRM, fail)):
+            with self.subTest(drm=drm), self.assertRaisesRegex(TypeError, 'programming error'):
+                gpu.read_process_gpu_detail(TARGET, drm, nvidia)
 
 
 if __name__ == '__main__':

@@ -67,7 +67,10 @@ var groups = [
     ]},
     {id: "tools", title: "빠른 도구", entries: [
         {id: "tab", keys: [["←"], ["→"]], label: "도구 탭 이동", needs: "any"},
-        {id: "ends", keys: [["Home"], ["End"]], label: "첫·마지막 도구 탭", needs: "any"}
+        {id: "ends", keys: [["Home"], ["End"]], label: "첫·마지막 도구 탭", needs: "any"},
+        {id: "search-result", keys: [["↑"], ["↓"]], label: "검색창에서 결과 선택", needs: "any"},
+        {id: "search-open", keys: [["Enter"]], label: "검색창에서 고른 결과 열기", needs: "any"},
+        {id: "search-cancel", keys: [["Esc"]], label: "검색 전환 확인 취소", needs: "any"}
     ]},
     {id: "calendar", title: "달력", entries: [
         {id: "day", keys: [["←"], ["→"]], label: "하루씩 이동", needs: "any"},

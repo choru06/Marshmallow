@@ -41,6 +41,8 @@ def checked_status(result):
                       "watchdog", "debug", "save-vm", "restore-vm", "postmigrate",
                       "finish-migrate", "colo"):
         status = "unknown"
+    if (status == "running" and not result["running"]) or (status == "paused" and result["running"]):
+        raise QMPError("QMP 실행 상태와 실행 플래그가 일치하지 않습니다.")
     return {"status": status, "running": result["running"]}
 
 
@@ -121,7 +123,7 @@ class QMPClient:
                     raise QMPError("QMP 응답 크기가 한도를 초과했습니다.")
                 data = bytes(self.buffer[:index])
                 del self.buffer[:index + 1]
-                obj = json.loads(data, object_pairs_hook=unique_object, parse_constant=reject_constant)
+                obj = json.loads(data.decode("utf-8"), object_pairs_hook=unique_object, parse_constant=reject_constant)
                 if not isinstance(obj, dict):
                     raise QMPError("QMP 응답 형식이 올바르지 않습니다.")
                 self.seconds_left(deadline)
@@ -150,7 +152,12 @@ class QMPClient:
                 raise QMPError("QMP 응답 ID가 일치하지 않습니다.")
             if "error" in response or "return" not in response or "QMP" in response:
                 raise QMPError("QEMU가 제어 요청을 거절했습니다.")
-            return response["return"]
+            value = response["return"]
+            # All commands exposed here have object replies (void commands
+            # return {}). Ignore future object members, not a wrong type.
+            if not isinstance(value, dict):
+                raise QMPError("QMP 성공 응답 형식이 올바르지 않습니다. 요청 적용 여부는 알 수 없습니다.")
+            return value
         raise QMPError("QMP 이벤트가 응답 한도를 초과했습니다.")
 
     def action(self, action):

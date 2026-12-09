@@ -126,6 +126,9 @@ Item {
             const fill = findChild(glyph, "batteryLevelFill");
             const plug = findChild(glyph, "batteryPowerPlug");
             const outline = findChild(glyph, "batteryOutline");
+            const warning = findChild(glyph, "batteryWarningMark");
+            const critical = findChild(glyph, "batteryCriticalStroke");
+            verify(warning && critical);
 
             compare(glyph.width, 26);
             compare(glyph.height, 18);
@@ -133,9 +136,11 @@ Item {
             compare(fill.color, config.berry);
             compare(outline.border.width, 1);
             verify(!plug.visible);
+            verify(warning.visible && !critical.visible);
             verify(status.Accessible.name.includes("배터리 80%, 배터리 부족, 약 10분 사용 가능"));
             battery.daemonReading = reading(50, false, "discharging", 180);
             compare(fill.width, 6);
+            verify(warning.visible && critical.visible);
             verify(status.Accessible.name.includes("배터리 50%, 배터리 매우 부족, 약 3분 사용 가능"));
 
             const dayInk = String(config.ink);
@@ -148,6 +153,7 @@ Item {
             compare(fill.width, 6);
             compare(fill.color, config.ink);
             verify(plug.visible);
+            verify(!warning.visible && !critical.visible);
             verify(status.Accessible.name.includes("배터리 50%, 충전 대기"));
             verify(!status.Accessible.name.includes("1분"));
             battery.daemonReading = reading(100, true, "full");

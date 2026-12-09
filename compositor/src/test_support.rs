@@ -5,11 +5,12 @@
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
 use std::{
+    ffi::OsString,
     fs::{self, File},
     io::{self, Write},
     os::{fd::AsFd, unix::{fs::PermissionsExt, net::UnixStream}},
     path::PathBuf,
-    sync::{atomic::{AtomicU32, Ordering}, Arc, OnceLock},
+    sync::{atomic::{AtomicU32, Ordering}, Arc},
     time::{Duration, Instant},
 };
 
@@ -34,6 +35,7 @@ use wayland_client::{
         wl_output::WlOutput,
         wl_pointer::{self, WlPointer},
         wl_registry::{self, WlRegistry},
+        wl_region::WlRegion,
         wl_seat::{self, WlSeat},
         wl_shm::{self, WlShm},
         wl_shm_pool::WlShmPool,
@@ -47,6 +49,11 @@ use wayland_client::{
 use wayland_protocols::wp::relative_pointer::zv1::client::{
     zwp_relative_pointer_manager_v1::ZwpRelativePointerManagerV1,
     zwp_relative_pointer_v1::{self, ZwpRelativePointerV1},
+};
+use wayland_protocols::wp::pointer_constraints::zv1::client::{
+    zwp_confined_pointer_v1::{self, ZwpConfinedPointerV1},
+    zwp_locked_pointer_v1::{self, ZwpLockedPointerV1},
+    zwp_pointer_constraints_v1::ZwpPointerConstraintsV1,
 };
 use wayland_protocols::xdg::shell::client::{
     xdg_popup::{self, XdgPopup},
@@ -82,7 +89,6 @@ mod membership_protocol {
 use membership_protocol::marshmallow_window_workspace_manager_v1 as membership;
 
 static NEXT_ID: AtomicU32 = AtomicU32::new(1);
-static RUNTIME_INITIALIZED: OnceLock<()> = OnceLock::new();
 
 pub(crate) struct TestServer {
     pub state: State,
@@ -92,30 +98,33 @@ pub(crate) struct TestServer {
 
 impl TestServer {
     pub fn new() -> Self {
-        // Smithay's socket helper checks this variable even for absolute socket
-        // names. Initialize once, never change it between parallel fixtures.
-        RUNTIME_INITIALIZED.get_or_init(|| {
-            let valid = std::env::var_os("XDG_RUNTIME_DIR")
-                .is_some_and(|value| PathBuf::from(value).is_absolute());
-            if !valid {
-                std::env::set_var("XDG_RUNTIME_DIR", std::env::temp_dir());
+        // A killed test can leave a directory behind, and later runs can reuse
+        // its process ID. Allocate a fresh path without touching stale fixtures.
+        let directory = loop {
+            let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+            let directory = std::env::temp_dir().join(format!("mm-unit-{}-{id}", std::process::id()));
+            match fs::create_dir(&directory) {
+                Ok(()) => break directory,
+                // An aborted fixture can outlive its process; PID namespaces
+                // may reuse that PID on the next run. Never remove its files.
+                Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(err) => panic!("private test directory: {err}"),
             }
-        });
-        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-        let directory = std::env::temp_dir().join(format!("mm-unit-{}-{id}", std::process::id()));
-        fs::create_dir(&directory).expect("private test directory");
+        };
         fs::set_permissions(&directory, fs::Permissions::from_mode(0o700)).expect("private permissions");
         let event_loop = EventLoop::try_new().expect("event loop");
         let (backend, output) = backend::headless::init((800, 600), 60_000).expect("pixman backend");
-        let state = State::new(InitParams {
+        // Clients connect through private socket pairs below, so this fixture
+        // does not need a filesystem listener or process-global runtime path.
+        let state = State::initialize(InitParams {
             display: Display::new().expect("Wayland display"),
             loop_handle: event_loop.handle(),
             loop_signal: event_loop.get_signal(),
             backend: Backend::Headless(backend),
             output,
             config: Config::default(),
-            socket: Some(directory.join("socket").to_string_lossy().into_owned()),
-        }).expect("compositor state");
+            socket: None,
+        }, OsString::from("private-socketpair")).expect("compositor state");
         Self { state, event_loop, directory }
     }
 
@@ -168,11 +177,16 @@ impl TestServer {
     }
 
     pub fn buffer(&self, client: &TestClient, width: i32, height: i32) -> WlBuffer {
+        self.buffer_color(client, width, height, 0xffff_ffff)
+    }
+
+    /// A native-endian ARGB8888 solid buffer for pixel-order regressions.
+    pub fn buffer_color(&self, client: &TestClient, width: i32, height: i32, argb: u32) -> WlBuffer {
         let path = self.directory.join(format!("buffer-{}", NEXT_ID.fetch_add(1, Ordering::Relaxed)));
         let mut file = File::options().create_new(true).read(true).write(true).open(&path).expect("shm file");
         fs::remove_file(path).expect("unlink shm backing");
         let size = width * height * 4;
-        file.write_all(&vec![255; size as usize]).expect("shm contents");
+        file.write_all(&argb.to_ne_bytes().repeat(size as usize / 4)).expect("shm contents");
         let qh = client.queue.handle();
         let pool = client.data.shm.as_ref().expect("wl_shm").create_pool(file.as_fd(), size, &qh, ());
         let buffer = pool.create_buffer(0, width, height, width * 4, wl_shm::Format::Argb8888, &qh, ());
@@ -253,8 +267,7 @@ impl TestServer {
 
 impl Drop for TestServer {
     fn drop(&mut self) {
-        // All paths belong to this fixture. Unix sockets remain valid until the
-        // event loop closes them even if their names have already been removed.
+        // All paths belong to this fixture; clients use unnamed socket pairs.
         let _ = fs::remove_dir_all(&self.directory);
     }
 }
@@ -302,6 +315,9 @@ pub(crate) struct TestClientState {
     pub pointer: Option<WlPointer>,
     pub relative_pointer: Option<ZwpRelativePointerManagerV1>,
     pub relative_motion: Vec<(f64, f64, f64, f64)>,
+    pub pointer_constraints: Option<ZwpPointerConstraintsV1>,
+    pub locked_events: Vec<(ZwpLockedPointerV1, bool)>,
+    pub confined_events: Vec<(ZwpConfinedPointerV1, bool)>,
     pub keyboard: Option<WlKeyboard>,
     pub touch: Option<WlTouch>,
     pub touch_events: Vec<wl_touch::Event>,
@@ -327,6 +343,8 @@ pub(crate) struct TestClientState {
     pub configures: Vec<(XdgSurface, u32)>,
     pub close_requests: Vec<XdgToplevel>,
     pub dismissed_popups: Vec<XdgPopup>,
+    pub popup_configures: Vec<(XdgPopup, (i32, i32, i32, i32))>,
+    pub popup_repositions: Vec<(XdgPopup, u32)>,
     toplevel_sizes: Vec<(XdgToplevel, (i32, i32))>,
     syncs: usize,
     pub overlay_frames: Vec<u32>,
@@ -341,6 +359,7 @@ impl Dispatch<WlRegistry, ()> for TestClientState {
                 "wl_shm" => state.shm = Some(registry.bind(name, 1, qh, ())),
                 "wl_seat" => state.seat = Some(registry.bind(name, version.min(7), qh, ())),
                 "zwp_relative_pointer_manager_v1" => state.relative_pointer = Some(registry.bind(name, 1, qh, ())),
+                "zwp_pointer_constraints_v1" => state.pointer_constraints = Some(registry.bind(name, 1, qh, ())),
                 "xdg_wm_base" => state.wm_base = Some(registry.bind(name, version.min(5), qh, ())),
                 "xdg_activation_v1" => state.activation = Some(registry.bind(name, 1, qh, ())),
                 "zwlr_layer_shell_v1" => state.layer_shell = Some(registry.bind(name, version.min(4), qh, ())),
@@ -397,6 +416,30 @@ impl Dispatch<WlSeat, ()> for TestClientState {
 }
 
 delegate_noop!(TestClientState: ignore ZwpRelativePointerManagerV1);
+delegate_noop!(TestClientState: ignore ZwpPointerConstraintsV1);
+delegate_noop!(TestClientState: ignore WlRegion);
+
+impl Dispatch<ZwpLockedPointerV1, ()> for TestClientState {
+    fn event(state: &mut Self, object: &ZwpLockedPointerV1, event: zwp_locked_pointer_v1::Event,
+             _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        match event {
+            zwp_locked_pointer_v1::Event::Locked => state.locked_events.push((object.clone(), true)),
+            zwp_locked_pointer_v1::Event::Unlocked => state.locked_events.push((object.clone(), false)),
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<ZwpConfinedPointerV1, ()> for TestClientState {
+    fn event(state: &mut Self, object: &ZwpConfinedPointerV1, event: zwp_confined_pointer_v1::Event,
+             _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        match event {
+            zwp_confined_pointer_v1::Event::Confined => state.confined_events.push((object.clone(), true)),
+            zwp_confined_pointer_v1::Event::Unconfined => state.confined_events.push((object.clone(), false)),
+            _ => {}
+        }
+    }
+}
 
 impl Dispatch<ZwpRelativePointerV1, ()> for TestClientState {
     fn event(state: &mut Self, _: &ZwpRelativePointerV1, event: zwp_relative_pointer_v1::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
@@ -528,8 +571,13 @@ delegate_noop!(TestClientState: ignore XdgPositioner);
 
 impl Dispatch<XdgPopup, ()> for TestClientState {
     fn event(state: &mut Self, popup: &XdgPopup, event: xdg_popup::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
-        if matches!(event, xdg_popup::Event::PopupDone) {
-            state.dismissed_popups.push(popup.clone());
+        match event {
+            xdg_popup::Event::PopupDone => state.dismissed_popups.push(popup.clone()),
+            xdg_popup::Event::Configure { x, y, width, height } => {
+                state.popup_configures.push((popup.clone(), (x, y, width, height)));
+            }
+            xdg_popup::Event::Repositioned { token } => state.popup_repositions.push((popup.clone(), token)),
+            _ => {}
         }
     }
 }

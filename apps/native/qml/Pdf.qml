@@ -19,6 +19,24 @@ MallowWindow {
     property bool extractPage: false
     property string extractRange: ""
 
+    // Keep the same point in the actual painted page, not in its letterbox.
+    function pageAxis(oldPainted, oldViewport, oldPosition, painted, viewport) {
+        const oldExtent = Math.max(oldPainted, oldViewport)
+        const extent = Math.max(painted, viewport)
+        const anchor = oldPainted > 0 && oldViewport > 0
+            ? Math.max(0, Math.min(1, (oldPosition + oldViewport / 2 - (oldExtent - oldPainted) / 2) / oldPainted))
+            : 0.5
+        return Math.max(0, Math.min(extent - viewport,
+            (extent - painted) / 2 + anchor * painted - viewport / 2))
+    }
+
+    function pageSize(width, height, sourceWidth, sourceHeight, zoom) {
+        if (![width, height, sourceWidth, sourceHeight, zoom].every(v => Number.isFinite(v) && v > 0))
+            return [0, 0]
+        const scale = Math.min(width / sourceWidth, height / sourceHeight) * zoom
+        return [sourceWidth * scale, sourceHeight * scale]
+    }
+
     function openDocument(append) {
         appendDocument = append
         if (!append && host.dirty) {
@@ -318,15 +336,56 @@ MallowWindow {
                     anchors.fill: parent
                     anchors.margins: 12
                     clip: true
-                    contentWidth: width * root.zoom
-                    contentHeight: height * root.zoom
-                    onContentWidthChanged: contentX = Math.max(0, (contentWidth - width) / 2)
-                    onContentHeightChanged: contentY = Math.max(0, (contentHeight - height) / 2)
-                    interactive: root.zoom > 1
+                    objectName: "pdfCanvas"
+                    property real paintedPageWidth: 0
+                    property real paintedPageHeight: 0
+                    property real appliedWidth: 0
+                    property real appliedHeight: 0
+                    property string appliedUrl: ""
+                    readonly property real requestedZoom: root.zoom
+                    readonly property bool pageReady: pageImage.status === Image.Ready
+                        && pageImage.sourceSize.width > 0 && pageImage.sourceSize.height > 0
+                    contentWidth: 0
+                    contentHeight: 0
+                    interactive: pageReady && (contentWidth > width + 0.01 || contentHeight > height + 0.01)
                     boundsBehavior: Flickable.StopAtBounds
+                    function syncGeometry() {
+                        // A loading image may temporarily have no source size.
+                        // Do not consume the previous reading anchor until ready.
+                        if (!pageReady || width <= 0 || height <= 0) return
+                        const size = root.pageSize(width, height, pageImage.sourceSize.width,
+                                                   pageImage.sourceSize.height, requestedZoom)
+                        const url = String(pageImage.source)
+                        const samePage = appliedUrl === url
+                        if (samePage && appliedWidth === width && appliedHeight === height
+                                && paintedPageWidth === size[0] && paintedPageHeight === size[1]) return
+                        cancelFlick()
+                        const x = samePage ? root.pageAxis(paintedPageWidth, appliedWidth, contentX, size[0], width)
+                                           : Math.max(0, (size[0] - width) / 2)
+                        const y = samePage ? root.pageAxis(paintedPageHeight, appliedHeight, contentY, size[1], height) : 0
+                        appliedUrl = url
+                        appliedWidth = width
+                        appliedHeight = height
+                        paintedPageWidth = size[0]
+                        paintedPageHeight = size[1]
+                        contentWidth = Math.max(width, size[0])
+                        contentHeight = Math.max(height, size[1])
+                        contentX = x
+                        contentY = y
+                    }
+                    onWidthChanged: Qt.callLater(syncGeometry)
+                    onHeightChanged: Qt.callLater(syncGeometry)
+                    onRequestedZoomChanged: Qt.callLater(syncGeometry)
+                    Component.onCompleted: Qt.callLater(syncGeometry)
                     Image {
-                        width: canvas.contentWidth
-                        height: canvas.contentHeight
+                        id: pageImage
+                        objectName: "pdfPageImage"
+                        width: canvas.paintedPageWidth
+                        height: canvas.paintedPageHeight
+                        x: (canvas.contentWidth - width) / 2
+                        y: (canvas.contentHeight - height) / 2
+                        onStatusChanged: Qt.callLater(canvas.syncGeometry)
+                        onSourceSizeChanged: Qt.callLater(canvas.syncGeometry)
                         source: root.host.pageUrl
                         fillMode: Image.PreserveAspectFit
                         asynchronous: true

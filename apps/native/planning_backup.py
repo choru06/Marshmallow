@@ -255,16 +255,23 @@ def restore_backup(kind, store, path, *, cancel=None, expected=None):
         sql = 'INSERT INTO ' + table + ' (' + ','.join(FIELDS[kind]) + ') VALUES (' + placeholders + ')'
         added = 0
         skipped = 0
-        for row in rows:
-            _cancel(cancel)
-            if row[0] in existing:
-                skipped += 1
-                continue
-            if len(existing) >= limit:
-                raise ValueError('store-limit')
-            store.db.execute(sql, row)
-            existing.add(row[0])
-            added += 1
+        def missing_rows():
+            nonlocal added, skipped
+            for row in rows:
+                _cancel(cancel)
+                if row[0] in existing:
+                    skipped += 1
+                    continue
+                if len(existing) >= limit:
+                    raise ValueError('store-limit')
+                # executemany consumes the next row only after executing
+                # this one. Keep the cancellation/capacity checks per row,
+                # without creating and discarding a Python cursor per INSERT.
+                yield row
+                existing.add(row[0])
+                added += 1
+
+        store.db.executemany(sql, missing_rows())
         if _stamp(os.lstat(path)) != before:
             raise ValueError('source-changed')
         _cancel(cancel)

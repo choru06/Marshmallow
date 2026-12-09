@@ -18,8 +18,11 @@ Scope {
         if (running || (state.complete && !allowCompleted)) return false;
         retry.stop();
         if (state.complete) attempts = 0;
-        if (!request.start(["python3", Quickshell.shellPath("bridge.py"), "capabilities"])) return false;
         attempts++;
+        if (!request.start(["python3", Quickshell.shellPath("bridge.py"), "capabilities"])) {
+            accept({ok: false});
+            return false;
+        }
         return true;
     }
 

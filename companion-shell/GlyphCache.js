@@ -38,3 +38,12 @@ function url(file, tone) {
     tinted.set(key, result);
     return result;
 }
+
+// QML colour strings use ARGB for alpha, while SVG may interpret the
+// eight-digit colour differently. Cache opaque RGB only; the image applies
+// alpha once as a whole, preserving the artwork's own antialiasing/opacity.
+function rgbTone(r,g,b) {
+    if (![r,g,b].every(Number.isFinite)) return "";
+    return "#" + [r,g,b].map(channel => Math.round(Math.max(0,Math.min(1,channel))*255)
+        .toString(16).padStart(2,"0")).join("");
+}
