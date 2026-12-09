@@ -691,6 +691,34 @@ Item {
             verify(!result.visible);
             compare(child("ratioResult").copyValue,"2048 × 2048");
         }
+        function test_ratio_block_texture_mip_tail_and_copy() {
+            create(toolsComponent,{width:600,height:820});
+            click(child("toolTab_ratio"));
+            typeInto("ratioWidth","5"); typeInto("ratioHeight","7"); typeInto("ratioTarget","5");
+            click(child("ratioTextureToggle"));
+            const format=child("textureFormat"), result=child("textureResult");
+            compare(result.copyValue,"140");
+            format.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Down);
+            tryCompare(format,"currentValue","bc1");
+            compare(result.copyValue,"32");
+            verify(!child("textureChannels").visible && !child("textureBits").visible);
+            click(child("textureMipmaps"));
+            compare(result.copyValue,"48");
+            typeInto("textureCount","2");
+            compare(result.copyValue,"96");
+            widget.width=300; widget.height=320;
+            const copy=findChild(result,"copyResult");
+            copy.forceActiveFocus(Qt.TabFocusReason);
+            tryVerify(()=>fullyVisible(copy));
+            keyClick(Qt.Key_Space);
+            compare(Quickshell.clipboardText,"96");
+            format.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Up);
+            tryCompare(format,"currentValue","raw");
+            verify(child("textureChannels").visible && child("textureBits").visible);
+            compare(result.copyValue,"336");
+        }
         function test_ratio_center_crop_exact_bounds_preview_and_copy() {
             create(toolsComponent,{width:600,height:820});
             click(child("toolTab_ratio"));
