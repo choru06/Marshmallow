@@ -74,3 +74,69 @@ function selectionMarker(width, count, index, mirrored) {
     const fraction = (mirrored ? count - 1 - index : index) / (count - 1);
     return {x: (width - markerWidth) * fraction, width: markerWidth};
 }
+
+// Index only unambiguous string identities. A duplicate cannot be safely
+// activated, even if both rows claim the same application.
+function windowIndex(rows) {
+    const index = new Map();
+    for (const row of rows) {
+        if (!row || typeof row.id !== "string" || !row.id) continue;
+        index.set(row.id, index.has(row.id) ? null : row);
+    }
+    for (const [id, row] of index)
+        if (!row) index.delete(id);
+    return index;
+}
+
+function sameWindow(a, b) {
+    return !!a && !!b && a.id === b.id && a.appId === b.appId;
+}
+
+// The monitor publishes immutable snapshots. Keep only compact identities,
+// not full window records, and discard observed replacements and closures.
+function updateRecent(recent, rows) {
+    const index = windowIndex(rows);
+    const active = rows.find(row => row && row.active === true && index.get(row.id) === row);
+    const next = recent.filter(row => sameWindow(row, index.get(row.id))
+        && (!active || row.id !== active.id));
+    if (active) next.unshift({id: active.id, appId: active.appId});
+    return next.length === recent.length && next.every((row, i) => sameWindow(row, recent[i]))
+        ? recent : next;
+}
+
+// MRU IDs are unique. Consume ranked rows directly and append unseen rows
+// in compositor order; no comparison sort or per-window workspace scan.
+function orderedWindows(rows, recentIds) {
+    const index = windowIndex(rows);
+    const ordered = [];
+    for (const id of recentIds) {
+        if (!index.has(id)) continue;
+        ordered.push(index.get(id));
+        index.delete(id);
+    }
+    for (const row of index.values()) ordered.push(row);
+    return ordered;
+}
+
+function workspaceLabels(workspaces) {
+    const labels = new Map();
+    for (const ws of workspaces)
+        if (!labels.has(ws.id)) labels.set(ws.id, ws.name || String(ws.index));
+    return labels;
+}
+
+function liveWindow(rows, target) {
+    if (!target) return null;
+    let match = null;
+    for (const row of rows) {
+        if (!row || row.id !== target.id) continue;
+        if (match || !sameWindow(row, target)) return null;
+        match = row;
+    }
+    return match;
+}
+
+function pruneWindows(frozen, rows) {
+    const index = windowIndex(rows);
+    return frozen.filter(row => sameWindow(row, index.get(row.id)));
+}

@@ -34,6 +34,15 @@ MallowWindow {
     property string pendingArticle: ""
     property string pendingLink: ""
 
+    function toggleFocusReading() {
+        if (focusReading) {
+            focusReading = false
+            return
+        }
+        if (queryPending || pageError || !rows.length) return
+        if (!selectedId) select(rows[0].id)
+        focusReading = !!selectedId
+    }
     readonly property var navigation: articleNavigation(rows, selectedId, pageOffset, pageTotal,
         queryPending || pageError || readerDialogVisible)
     function articleNavigation(rows, selected, offset, total, blocked) {
@@ -60,6 +69,7 @@ MallowWindow {
         pageTotal = page.total
         pageSize = page.pageSize
         select(rows.some(row => row.id === selectedId) ? selectedId : "")
+        if (focusReading && !selectedId) focusReading = false
     }
     function resetPage() {
         if (search.inputMethodComposing) return
@@ -313,7 +323,8 @@ MallowWindow {
         confirmationText: qsTr("제거")
         onAccepted: if (root.pendingFeed === root.feed && root.host.removeReaderFeed(root.pendingFeed)) {
             root.feed = ""
-            root.resetSelection()
+            root.select("")
+            root.resetPage()
         }
     }
     MallowConfirmDialog {
@@ -390,6 +401,7 @@ MallowWindow {
             }
             MallowButton {
                 theme: root.theme
+                objectName: "readerRemoveFeed"
                 text: "×"
                 Accessible.name: qsTr("선택한 구독 제거")
                 enabled: !!root.feed && !root.host.readerBusy
@@ -441,7 +453,14 @@ MallowWindow {
                 enabled: !root.queryPending && !root.pageError && root.pageTotal > 0 && root.unreadTotal > 0
                 onClicked: root.requestMarkUnread(true)
             }
-            MallowButton { theme: root.theme; text: root.focusReading ? qsTr("목록 표시") : qsTr("집중 읽기"); Layout.fillWidth: true; onClicked: root.focusReading = !root.focusReading }
+            MallowButton {
+                theme: root.theme
+                objectName: "readerFocusReading"
+                text: root.focusReading ? qsTr("목록 표시") : qsTr("집중 읽기")
+                Layout.fillWidth: true
+                enabled: root.focusReading || (!root.queryPending && !root.pageError && root.rows.length > 0)
+                onClicked: root.toggleFocusReading()
+            }
         }
         MallowLabel {
             theme: root.theme

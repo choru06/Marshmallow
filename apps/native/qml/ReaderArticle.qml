@@ -58,6 +58,8 @@ MallowCard {
         ScrollView {
             id: articleScroll
             objectName: "readerArticleScroll"
+            property string displayedArticleId: ""
+            Component.onCompleted: displayedArticleId = panel.article.id || ""
             Layout.fillWidth: true
             Layout.fillHeight: true
             contentWidth: availableWidth
@@ -96,6 +98,9 @@ MallowCard {
             Connections {
                 target: panel
                 function onArticleChanged() {
+                    const nextId = panel.article.id || ""
+                    if (nextId === articleScroll.displayedArticleId) return
+                    articleScroll.displayedArticleId = nextId
                     if (articleScroll.contentItem) articleScroll.contentItem.contentY = 0
                 }
             }

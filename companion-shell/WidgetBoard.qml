@@ -51,6 +51,8 @@ FocusScope {
     // with the comfortable heights so it cannot flip back and forth.
     property var comfortableHeights: ({})
     property var compactHeights: ({})
+    property var comfortableFirstHeights: ({})
+    property var compactFirstHeights: ({})
     implicitWidth: fitting ? columnCount * columnWidth + (columnCount - 1) * gap : 0
     implicitHeight: boardHeight
 
@@ -95,12 +97,15 @@ FocusScope {
     }
     Timer { id: layoutTurn; interval: 0; onTriggered: board.relayout() }
     function measuredHeights() {
-        const heights = {};
+        const heights = {}, first = {};
         for (let index = 0; index < cards.count; index++) {
             const card = cards.itemAt(index);
-            if (card && card.item) heights[card.modelData] = card.item.implicitHeight;
+            if (card && card.item) {
+                heights[card.modelData] = card.item.heightWithoutSettings;
+                first[card.modelData] = card.item.heightWithSettings;
+            }
         }
-        return heights;
+        return {base: heights, first: first};
     }
     function relayout() {
         layoutPending = false;
@@ -112,14 +117,20 @@ FocusScope {
                 before[card.modelData] = {x: card.x + card.offsetX, y: card.y + card.offsetY,
                     targetX: card.x, targetY: card.y, scale: card.scale, velocity: card.currentVelocity()};
         }
-        const measured = measuredHeights();
+        const measurement = measuredHeights(), measured = measurement.base;
         const cache = Object.assign({}, compact ? compactHeights : comfortableHeights, measured);
-        if (compact) compactHeights = cache; else comfortableHeights = cache;
+        const firstCache = Object.assign({}, compact ? compactFirstHeights : comfortableFirstHeights, measurement.first);
+        if (compact) { compactHeights = cache; compactFirstHeights = firstCache; }
+        else { comfortableHeights = cache; comfortableFirstHeights = firstCache; }
         if (fitting && !userCompact) {
-            const full = {};
-            for (const id of ids) full[id] = comfortableHeights[id] !== undefined ? comfortableHeights[id] : (measured[id] || 0);
+            const full = {}, fullFirst = {};
+            for (const id of ids) {
+                full[id] = comfortableHeights[id] !== undefined ? comfortableHeights[id] : (measured[id] || 0);
+                fullFirst[id] = comfortableFirstHeights[id] !== undefined
+                    ? comfortableFirstHeights[id] : (measurement.first[id] || 0);
+            }
             const roomy = WidgetLayout.fit(ids, full, heightLimit,
-                WidgetLayout.maxColumns(fitWidth, Math.min(fitWidth, comfortableColumn), gap), gap);
+                WidgetLayout.maxColumns(fitWidth, Math.min(fitWidth, comfortableColumn), gap), gap, fullFirst);
             const needed = roomy.omitted.length > 0;
             if (needed !== autoCompact) {
                 autoCompact = needed;
@@ -131,11 +142,11 @@ FocusScope {
             scheduleLayout();
         }
         const result = fitting
-            ? WidgetLayout.fit(ids, measured, heightLimit, WidgetLayout.maxColumns(fitWidth, columnWidth, gap), gap)
-            : WidgetLayout.fit(ids, measured, Infinity, 1, gap);
+            ? WidgetLayout.fit(ids, measured, heightLimit, WidgetLayout.maxColumns(fitWidth, columnWidth, gap), gap, measurement.first)
+            : WidgetLayout.fit(ids, measured, Infinity, 1, gap, measurement.first);
         const columnHeights = [];
         for (const id of result.shown) {
-            const bottom = result.positions[id].y + (measured[id] || 0);
+            const bottom = result.positions[id].y + result.heights[id];
             const column = result.positions[id].column;
             columnHeights[column] = Math.max(columnHeights[column] || 0, bottom);
         }
@@ -224,6 +235,11 @@ FocusScope {
         default property alias contents: body.data
         readonly property int inset: board.compact ? 12 : 14
         implicitHeight: body.implicitHeight + 2 * inset
+        // Measure both header variants independently of which card currently
+        // owns the settings action. The planner must not feed back on itself.
+        readonly property real heightWithoutSettings: implicitHeight - header.implicitHeight + headerTitle.implicitHeight
+        readonly property real heightWithSettings: implicitHeight - header.implicitHeight
+            + Math.max(headerTitle.implicitHeight, settingsButton.implicitHeight)
         radius: typeof board.theme.surfaceRoundness === "number" ? board.theme.surfaceRoundness : 24
         // DesktopWidgets has no compositor blur region; keep its text bed opaque.
         color: typeof board.theme.surfaceColor === "function"
@@ -238,9 +254,11 @@ FocusScope {
             anchors.margins: frame.inset
             spacing: board.compact ? 8 : 10
             RowLayout {
+                id: header
                 Layout.fillWidth: true
                 spacing: 8
                 Label {
+                    id: headerTitle
                     text: frame.title
                     font.weight: Font.Bold
                     font.variableAxes: board.theme.fontAxes(Font.Bold)
@@ -249,6 +267,7 @@ FocusScope {
                     Accessible.role: Accessible.Heading
                 }
                 TouchButton {
+                    id: settingsButton
                     theme: board.theme
                     objectName: "widgetSettings"
                     visible: frame.showSettings
@@ -370,6 +389,8 @@ FocusScope {
                 Connections {
                     target: card.item
                     function onImplicitHeightChanged() { board.scheduleLayout(); }
+                    function onHeightWithoutSettingsChanged() { board.scheduleLayout(); }
+                    function onHeightWithSettingsChanged() { board.scheduleLayout(); }
                 }
                 sourceComponent: board.cardComponents[modelData] || null
             }

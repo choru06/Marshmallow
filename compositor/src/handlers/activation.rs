@@ -72,6 +72,23 @@ impl State {
         FocusSources { keyboard, pointer, touch }
     }
 
+    pub(crate) fn record_popup_input(&mut self, kind: InputKind, serial: Serial, surface: &WlSurface) {
+        if self.lock.is_locked() { return; }
+        let Some(source) = self.activation_source(surface) else { return; };
+        let Some(client) = surface.client() else { return; };
+        if source.client().map_or(true, |owner| owner.id() != client.id()) { return; }
+        self.activation_ledger.observe_popup(kind, serial.into(), client.id(), source, Instant::now());
+    }
+
+    /// An exact recent press on this root (including one delivered through an
+    /// existing popup grab) authorizes a popup grab; it never mints a token.
+    pub(crate) fn popup_input_authorized(&self, serial: Serial, root: &WlSurface) -> bool {
+        let Some(client) = root.client() else { return false; };
+        self.activation_ledger.authorizes_popup(
+            serial.into(), &client.id(), root, &self.activation_focus_sources(), Instant::now(),
+        )
+    }
+
     /// Revoke pre-lock or pre-host-focus-loss authority immediately. Clearing
     /// both stores also prevents tokens from reappearing after an unlock.
     pub(crate) fn invalidate_activation_tokens(&mut self) {

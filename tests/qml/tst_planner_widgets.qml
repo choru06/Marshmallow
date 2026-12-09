@@ -278,6 +278,24 @@ Item {
                 verify(!cell.enabled);
             }
         }
+        function test_goal_crystal_and_today_survive_clock_ticks_independently() {
+            config.ddayDate = "2024-02-28";
+            calendar.select(new Date(2024, 1, 29, 12), true);
+            const today = findChild(calendar, "calendarDay_" + (calendar.leadingDays + 27));
+            const goal = findChild(today, "calendarGoalDot_" + today.index);
+            const underline = findChild(today, "calendarTodayMark_" + today.index);
+            verify(goal && underline && goal.visible && underline.visible);
+            compare(goal.rotation, 45);
+            compare(calendar.todayIso, "2024-02-28");
+            calendar.today = new Date(2024, 1, 28, 23, 59);
+            compare(calendar.todayIso, "2024-02-28");
+            verify(goal.visible && underline.visible);
+            calendar.today = new Date(2024, 1, 29, 0, 1);
+            compare(calendar.todayIso, "2024-02-29");
+            verify(goal.visible && !underline.visible);
+            verify(selectedDay().currentDay && !selectedDay().goalDay);
+            verify(selectedDay().Accessible.checked);
+        }
         function test_calendar_month_navigation_clamps_leap_and_year_boundaries() {
             calendar.select(new Date(2024, 0, 31, 12), false);
             mouseClick(findChild(calendar, "calendarNext"));
@@ -657,6 +675,42 @@ Item {
             tasks.rowLimit = 2;
             tryCompare(toggle,"visible",false);
             tasks.rowLimit = 0;
+        }
+        function test_task_pressed_actions_do_not_mutate_newer_rows() {
+            config.applyOptions(config.normalized({animationsEnabled:false,tasksShowCompleted:true,
+                tasks:[{id:"a",text:"첫째",done:false},{id:"b",text:"둘째",done:false}]}));
+            root.panel = "tasks";
+            wait(20);
+            const toggle=findChild(tasks,"taskToggle_a");
+            const remove=findChild(tasks,"taskDelete_a");
+            const edit=findChild(tasks,"taskEdit_a");
+            mousePress(toggle);
+            verify(firstScreen.toggle("a"));
+            finishWrites();
+            compare(toggle.Accessible.checked,true);
+            mouseRelease(toggle);
+            compare(tasks.state.items[0].done,true,"stale toggle must not reopen the task");
+            verify(!config.optionsSaving);
+            mousePress(remove);
+            verify(firstScreen.rename("a","첫째","새 제목"));
+            finishWrites();
+            mouseRelease(remove);
+            compare(tasks.state.items.length,2);
+            compare(tasks.state.items[0].text,"새 제목");
+            compare(tasks.undoStack.length,0);
+            verify(!config.optionsSaving);
+            mousePress(edit);
+            verify(firstScreen.rename("a","새 제목","다시 수정"));
+            finishWrites();
+            mouseRelease(edit);
+            compare(tasks.editId,"");
+            mouseClick(edit);
+            compare(tasks.editId,"a");
+            compare(entry.text,"다시 수정");
+            tasks.finishEdit(false,"");
+            mouseClick(toggle);
+            finishWrites();
+            compare(config.tasks[0].done,false);
         }
         function test_task_rows_survive_changes_from_another_screen() {
             config.applyOptions(config.normalized({animationsEnabled: false, tasksShowCompleted: true,

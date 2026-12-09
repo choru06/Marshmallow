@@ -20,6 +20,7 @@ Item {
         property color ink: "#493239"
         property bool isDark: false
         property bool highContrast: false
+        property bool reduceTransparency: false
         property string graphicsQuality: "balanced"
         property int glossStrength: 60
         property bool motionEnabled: false
@@ -88,6 +89,7 @@ Item {
             theme.motionEnabled = false;
             theme.reducedMotion = false;
             theme.highContrast = false;
+            theme.reduceTransparency = false;
             theme.graphicsQuality = "balanced";
             theme.glossStrength = 60;
             theme.fades = false;
@@ -132,6 +134,7 @@ Item {
             card.media = media;
             card.width = 360;
             progress.width = 320;
+            root.forceActiveFocus(Qt.OtherFocusReason);
             mouseMove(root, 700, 780);
             wait(20);
         }
@@ -420,6 +423,40 @@ Item {
             compare(first.positionWrites, 0);
             compare(first.position, 30);
         }
+        function test_sugar_ribbon_tracks_both_directions_and_cancels() {
+            const slider = progress.slider;
+            const ribbon = findChild(progress, "mediaSeekPreviewRibbon");
+            const mark = findChild(progress, "mediaSeekObservedMark");
+            verify(ribbon && mark);
+            first.position = 120;
+            tryCompare(slider, "value", 120);
+            first.positionWrites = 0;
+            verify(!ribbon.visible);
+            mousePress(slider, sliderX(0.5), slider.height / 2);
+            mouseMove(slider, sliderX(0.8), slider.height / 2);
+            tryVerify(() => ribbon.visible && mark.visible);
+            fuzzyCompare(ribbon.x, sliderX(0.5), 1);
+            fuzzyCompare(ribbon.x + ribbon.width, sliderX(0.8), 1);
+            mouseMove(slider, sliderX(0.2), slider.height / 2);
+            tryVerify(() => ribbon.visible && mark.visible);
+            fuzzyCompare(ribbon.x, sliderX(0.2), 1);
+            fuzzyCompare(ribbon.x + ribbon.width, sliderX(0.5), 1);
+            theme.highContrast = true;
+            compare(ribbon.border.width, 2);
+            compare(ribbon.color.a, 0);
+            theme.highContrast = false;
+            theme.reduceTransparency = true;
+            compare(ribbon.color.a, 0);
+            theme.reduceTransparency = false;
+            theme.graphicsQuality = "simple";
+            compare(ribbon.color.a, 0);
+            compare(ribbon.height, 8);
+            progress.cancelEdit();
+            tryCompare(ribbon, "visible", false);
+            mouseRelease(slider, sliderX(0.2), slider.height / 2);
+            compare(first.positionWrites, 0);
+            compare(first.position, 120);
+        }
         function test_mouse_seek_previews_then_commits_once() {
             const slider = progress.slider;
             verify(slider.height >= 48);
@@ -534,6 +571,38 @@ Item {
             }
             verify(progress.jumpTo(0));
             compare(first.position, 0);
+            compare(first.positionWrites, 1);
+        }
+        function test_same_track_duration_change_discards_in_progress_seek() {
+            const slider = progress.slider;
+            const key = media.trackKey;
+            mousePress(slider, sliderX(0.125), slider.height / 2);
+            mouseMove(slider, sliderX(0.75), slider.height / 2);
+            verify(progress.editing && !progress.invalidated);
+            first.length = 120;
+            compare(media.trackKey, key);
+            verify(progress.invalidated);
+            first.length = 240;
+            verify(progress.invalidated, "restoring the old duration does not restore the old intent");
+            mouseRelease(slider, sliderX(0.75), slider.height / 2);
+            compare(first.positionWrites, 0);
+            compare(first.position, 30);
+            tryCompare(slider, "value", 30);
+            verify(progress.jumpTo(120));
+            compare(first.position, 120);
+            compare(first.positionWrites, 1);
+        }
+        function test_subsecond_clip_uses_the_full_rail() {
+            first.length = 0.5;
+            first.position = 0.25;
+            const slider = progress.slider;
+            tryCompare(slider, "to", 0.5);
+            tryCompare(slider, "value", 0.25);
+            fuzzyCompare(progress.paintedPosition, 0.5, 0.001);
+            first.positionWrites = 0;
+            verify(progress.jumpTo(0.5));
+            compare(first.position, 0.5);
+            tryCompare(progress, "paintedPosition", 1);
             compare(first.positionWrites, 1);
         }
         function test_track_change_discards_in_progress_seek() {
