@@ -3,7 +3,7 @@ import sqlite3
 from PySide6.QtCore import Property, Signal, Slot
 from PySide6.QtGui import QFontDatabase, QRawFont
 from .host import AppHost
-from .font_catalog import Favorites, catalog, data_path, filtered, valid_name
+from .font_catalog import Favorites, FontSearchIndex, catalog, data_path, valid_name
 
 
 class FontsHost(AppHost):
@@ -13,6 +13,7 @@ class FontsHost(AppHost):
     def __init__(self, *args, fonts_path=None, **kwargs):
         super().__init__(*args, **kwargs)
         self._families = []
+        self._search = FontSearchIndex(self._families)
         self._writing = {}
         self._limited = False
         self._store = None
@@ -48,6 +49,7 @@ class FontsHost(AppHost):
     def refreshFonts(self):
         self._families, self._limited = catalog(
             name for name in QFontDatabase.families() if not QFontDatabase.isPrivateFamily(name))
+        self._search = FontSearchIndex(self._families)
         self._writing.clear()
         self.fontsChanged.emit()
         self.refreshFontFavorites()
@@ -56,17 +58,21 @@ class FontsHost(AppHost):
     def refreshFontFavorites(self):
         if self._store is None:
             return
+        before = self._favorites, self._status
         try:
             self._favorites = self._store.names()
             self._status = ''
         except (OSError, ValueError, sqlite3.Error):
             self._status = '즐겨찾기를 다시 읽지 못했습니다.'
-        self.favoritesChanged.emit()
+        # A window gaining focus is not a catalog change. Avoid rebuilding
+        # the QML list (and its focused delegate) when nothing changed.
+        if before != (self._favorites, self._status):
+            self.favoritesChanged.emit()
 
     @Slot(str, bool, result='QVariantList')
     def filterFonts(self, query, only_favorites):
         try:
-            return filtered(self._families, self._favorites, query, only_favorites)
+            return self._search.filter(self._favorites, query, only_favorites)
         except ValueError:
             return []
 

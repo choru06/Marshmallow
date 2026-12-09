@@ -11,7 +11,8 @@ import subprocess
 
 from .core import CompatError, command, guarded_plan, validate_plan_identity
 from .inventory import bounded_query
-from .engines import MARKER, read_binding, publish_binding
+from .engines import MARKER, read_binding, publish_binding, capture_bundle
+from .identity import optional_fingerprint
 
 NAME = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}")
 MAX_ENTRIES = 4096
@@ -180,7 +181,28 @@ class PrefixManager:
                 return {"name": name, "path": path, "state": "empty",
                         "verification": "directory-created"}
 
-    def bind(self, name, bin_dir):
+    def plan_bind(self, name, bin_dir):
+        """Read-only preview; a matching snapshot is required by GUI approval."""
+        valid_name(name)
+        with self.open_root() as root_fd:
+            if root_fd is None:
+                raise CompatError("Wine 관리 환경이 없습니다.")
+            with self.open_prefix(root_fd, name) as fd:
+                return self.build_bind_plan(root_fd, fd, name, bin_dir)
+
+    def build_bind_plan(self, root_fd, fd, name, bin_dir):
+        if prefix_state(fd) != "empty":
+            raise CompatError("비어 있는 새 환경에만 엔진을 연결할 수 있습니다.")
+        path = self.checked_path(root_fd, fd, name)
+        if read_binding(root_fd, self.root, name, path, fd) is not None:
+            raise CompatError("Wine 엔진이 이미 연결되어 있습니다.")
+        folder, entries = capture_bundle(bin_dir)
+        identity = optional_fingerprint(path, True)
+        if identity is None:
+            raise CompatError("Wine 환경 식별 정보를 확인하지 못했습니다.")
+        return (path, identity, folder, entries)
+
+    def bind(self, name, bin_dir, *, expected_plan=None):
         valid_name(name)
         if os.geteuid() == 0:
             raise CompatError("관리자(root) 계정에서는 Wine 엔진을 연결하지 않습니다.")
@@ -195,7 +217,12 @@ class PrefixManager:
                 if prefix_state(fd) != "empty":
                     raise CompatError("비어 있는 새 환경에만 엔진을 연결할 수 있습니다.")
                 path = self.checked_path(root_fd, fd, name)
-                binding = publish_binding(root_fd, self.root, name, path, fd, bin_dir)
+                if expected_plan is not None:
+                    current = self.build_bind_plan(root_fd, fd, name, bin_dir)
+                    if current != expected_plan:
+                        raise CompatError("Wine 엔진 연결 계획이 변경되었습니다. 다시 확인해 주세요.")
+                binding = publish_binding(root_fd, self.root, name, path, fd, bin_dir,
+                                          expected_plan=expected_plan)
                 return {"name": name, **binding.public()}
 
     def engine(self, name):
@@ -263,7 +290,7 @@ class PrefixManager:
             with self.open_prefix(root_fd, name) as fd:
                 return self.build_init_plan(root_fd, fd, name)
 
-    def initialize(self, name):
+    def initialize(self, name, *, expected_plan=None):
         valid_name(name)
         if os.geteuid() == 0:
             raise CompatError("관리자(root) 계정에서는 Wine 환경을 초기화하지 않습니다.")
@@ -278,6 +305,8 @@ class PrefixManager:
                 except BlockingIOError as exc:
                     raise CompatError("이 환경의 초기화가 이미 진행 중입니다.") from exc
                 plan = self.build_init_plan(root_fd, fd, name)
+                if expected_plan is not None and plan != expected_plan:
+                    raise CompatError("Wine 초기화 계획이 변경되었습니다. 다시 확인해 주세요.")
                 validate_plan_identity(plan)
                 if prefix_state(fd) != "empty" or self.checked_path(root_fd, fd, name) != dict(plan.environment)["WINEPREFIX"]:
                     raise CompatError("초기화 대상을 다시 확인해 주세요.")

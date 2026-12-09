@@ -894,9 +894,35 @@ async fn join_action_guarded(conn:&Connection,req:&RadioRequest,invalidated:&std
     (value,error)
 }
 
+// Discovery adds many unpaired devices and unrelated profile interfaces.
+// The control-center snapshot only includes paired Device1 objects, Adapter1,
+// AgentManager1 and the optional device-level Battery1. Unknown/malformed
+// observations remain conservative: never suppress a needed refresh.
+fn bluetooth_structure(message: &Message, member: &str) -> bool {
+    let relevant_interface = |name: &str| matches!(name,
+        "org.bluez.Adapter1" | "org.bluez.AgentManager1" | "org.bluez.Device1" | "org.bluez.Battery1");
+    match member {
+        "InterfacesAdded" => {
+            let Ok((_, interfaces)) = message.body().deserialize::<(OwnedObjectPath, HashMap<String, Properties>)>() else { return true; };
+            interfaces.iter().any(|(name, props)| relevant_interface(name) &&
+                (name != "org.bluez.Device1" || boolean(props, "Paired") != Some(false)))
+        }
+        "InterfacesRemoved" => {
+            let Ok((_, interfaces)) = message.body().deserialize::<(OwnedObjectPath, Vec<String>)>() else { return true; };
+            // A removed Device1 could have been paired. Without an authoritative
+            // prior path index we deliberately keep that refresh.
+            interfaces.iter().any(|name| relevant_interface(name))
+        }
+        _ => true,
+    }
+}
+
 fn relevant(service: &str, message: &Message) -> bool {
     let header = message.header();
     let member = header.member().map(|m| m.as_str()).unwrap_or("");
+    if ["InterfacesAdded","InterfacesRemoved"].contains(&member) && service == BLUEZ {
+        return bluetooth_structure(message, member);
+    }
     if ["InterfacesAdded","InterfacesRemoved","DeviceAdded","DeviceRemoved"].contains(&member) {
         return true;
     }
@@ -922,6 +948,34 @@ async fn subscribe(conn: &Connection, service: &str) -> zbus::Result<MessageStre
     MessageStream::for_match_rule(rule,conn,Some(128)).await
 }
 
+// Match the exact five names at the bus, not every process acquiring and
+// releasing a unique name. A noisy unrelated client cannot fill this queue.
+async fn owner_stream(conn: &Connection, service: &str) -> zbus::Result<MessageStream> {
+    let rule = MatchRule::builder().msg_type(Type::Signal).sender(BUS)?
+        .interface(BUS)?.member("NameOwnerChanged")?.arg(0, service)?.build();
+    MessageStream::for_match_rule(rule, conn, Some(128)).await
+}
+
+async fn owner_streams(conn: &Connection) -> zbus::Result<[MessageStream; 5]> {
+    let (nm, bt, power, ppd, login) = tokio::try_join!(
+        owner_stream(conn, NM), owner_stream(conn, BLUEZ), owner_stream(conn, POWER),
+        owner_stream(conn, PPD), owner_stream(conn, LOGIN))?;
+    Ok([nm, bt, power, ppd, login])
+}
+
+async fn next_owner(owners: &mut [MessageStream; 5]) -> Option<zbus::Result<Message>> {
+    let [nm, bt, power, ppd, login] = owners;
+    // Unlike select_all, preserve the old fail-closed behavior if ANY
+    // subscription ends. The caller reconnects the observation session.
+    tokio::select! {
+        m = nm.next() => m,
+        m = bt.next() => m,
+        m = power.next() => m,
+        m = ppd.next() => m,
+        m = login.next() => m,
+    }
+}
+
 async fn execute_action(conn: &Connection, req: RadioRequest, invalidated: std::rc::Rc<std::cell::Cell<bool>>) -> (RadioRequest, Option<Value>, &'static str) {
     // Queued commands retain their original deadline, even for backlight.
     let (value,error) = if invalidated.get() { (None,"unavailable") }
@@ -939,8 +993,7 @@ async fn run_once(publish: fn(&Value) -> io::Result<()>,requests:&mut mpsc::Rece
     let mut up = subscribe(&conn,POWER).await.ok()?;
     let mut ppd = subscribe(&conn,PPD).await.ok()?;
     let mut login = subscribe(&conn,LOGIN).await.ok()?;
-    let rule = MatchRule::builder().msg_type(Type::Signal).sender(BUS).ok()?.interface(BUS).ok()?.member("NameOwnerChanged").ok()?.build();
-    let mut owners = MessageStream::for_match_rule(rule,&conn,Some(128)).await.ok()?;
+    let mut owners = owner_streams(&conn).await.ok()?;
     let mut actions = ServiceActions::new();
     let conn = &conn;
     let outcome: Option<()> = async {
@@ -1070,7 +1123,7 @@ async fn run_once(publish: fn(&Value) -> io::Result<()>,requests:&mut mpsc::Rece
                 }
                 continue;
             }
-            m = owners.next() => {
+            m = next_owner(&mut owners) => {
                 let m = m?.ok()?;
                 let Ok((name,_,_)) = m.body().deserialize::<(String,String,String)>() else {continue};
                 if name == LOGIN {
@@ -1249,6 +1302,37 @@ mod tests {
     }
 
     #[test]
+    fn bluetooth_discovery_structure_ignores_only_proven_irrelevant_additions() {
+        let path = OwnedObjectPath::try_from("/org/bluez/hci0/dev_00_11_22_33_44_55").unwrap();
+        let added = |interfaces: HashMap<String, Properties>| {
+            Message::signal("/", "org.freedesktop.DBus.ObjectManager", "InterfacesAdded").unwrap()
+                .build(&(path.clone(), interfaces)).unwrap()
+        };
+        let device = |paired| HashMap::from([("org.bluez.Device1".into(),
+            HashMap::from([("Paired".into(), OwnedValue::from(paired))]))]);
+        assert!(!relevant(BLUEZ, &added(device(false))));
+        assert!(relevant(BLUEZ, &added(device(true))));
+        assert!(relevant(BLUEZ, &added(HashMap::from([("org.bluez.Device1".into(), HashMap::new())]))));
+        let mut mixed = device(false);
+        mixed.insert("org.bluez.Battery1".into(), HashMap::new());
+        assert!(relevant(BLUEZ, &added(mixed)));
+        for name in ["org.bluez.Adapter1", "org.bluez.AgentManager1"] {
+            assert!(relevant(BLUEZ, &added(HashMap::from([(name.into(), HashMap::new())]))));
+        }
+        assert!(!relevant(BLUEZ, &added(HashMap::from([("org.bluez.MediaTransport1".into(), HashMap::new())]))));
+        let removed = |name: &str| Message::signal("/", "org.freedesktop.DBus.ObjectManager", "InterfacesRemoved").unwrap()
+            .build(&(path.clone(), vec![name.to_string()])).unwrap();
+        assert!(relevant(BLUEZ, &removed("org.bluez.Device1")));
+        assert!(relevant(BLUEZ, &removed("org.bluez.Battery1")));
+        assert!(!relevant(BLUEZ, &removed("org.bluez.MediaTransport1")));
+        let malformed = Message::signal("/", "org.freedesktop.DBus.ObjectManager", "InterfacesAdded").unwrap()
+            .build(&()).unwrap();
+        assert!(relevant(BLUEZ, &malformed));
+        // Other services retain their previous structural signal policy.
+        assert!(relevant(NM, &added(device(false))));
+    }
+
+    #[test]
     fn bluetooth_battery_reads_only_connected_valid_byte_percentages() {
         assert_eq!(bluetooth_battery(None, true), None);
         for percent in [0u8, 1, 75, 100, 101, 255] {
@@ -1387,6 +1471,49 @@ mod tests {
         }
         pub(super) async fn client(&self)->Connection{
             zbus::connection::Builder::address(self.address.as_str()).unwrap().build().await.unwrap()
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    #[ignore = "requires a private dbus-daemon executable; explicitly run in CI"]
+    async fn private_bus_owner_filter_excludes_unrelated_name_churn() {
+        let bus = PrivateBus::start();
+        let client = bus.client().await;
+        let server = bus.client().await;
+        let mut exact = owner_streams(&client).await.unwrap();
+        let rule = MatchRule::builder().msg_type(Type::Signal).sender(BUS).unwrap()
+            .interface(BUS).unwrap().member("NameOwnerChanged").unwrap().build();
+        let mut broad = MessageStream::for_match_rule(rule, &client, Some(128)).await.unwrap();
+        // The old subscription receives every unrelated ownership signal.
+        // Drain it per iteration to keep the fixture independent of backpressure.
+        let start = std::time::Instant::now();
+        let mut before = 0;
+        for _ in 0..128 {
+            let name = "org.marshmallow.Noise";
+            server.request_name(name).await.unwrap();
+            let msg = tokio::time::timeout(Duration::from_secs(1), broad.next()).await.unwrap().unwrap().unwrap();
+            let (observed,_,_) = msg.body().deserialize::<(String,String,String)>().unwrap();
+            assert_eq!(observed, name);
+            before += 1;
+            server.release_name(name).await.unwrap();
+            let msg = tokio::time::timeout(Duration::from_secs(1), broad.next()).await.unwrap().unwrap().unwrap();
+            let (observed,_,_) = msg.body().deserialize::<(String,String,String)>().unwrap();
+            assert_eq!(observed, name);
+            before += 1;
+        }
+        assert_eq!(before, 256);
+        assert!(tokio::time::timeout(Duration::from_millis(50), next_owner(&mut exact)).await.is_err());
+        println!("unrelated owner changes delivered: broad={before}, exact=0, fixture_ms={:.3}", start.elapsed().as_secs_f64()*1000.0);
+        // All five monitored services must still report appearance/removal.
+        for name in SERVICES.into_iter().chain([LOGIN]) {
+            server.request_name(name).await.unwrap();
+            let msg=tokio::time::timeout(Duration::from_secs(1), next_owner(&mut exact)).await.unwrap().unwrap().unwrap();
+            let (observed,old,new)=msg.body().deserialize::<(String,String,String)>().unwrap();
+            assert_eq!(observed,name);assert!(old.is_empty()&&!new.is_empty());
+            server.release_name(name).await.unwrap();
+            let msg=tokio::time::timeout(Duration::from_secs(1), next_owner(&mut exact)).await.unwrap().unwrap().unwrap();
+            let (observed,old,new)=msg.body().deserialize::<(String,String,String)>().unwrap();
+            assert_eq!(observed,name);assert!(!old.is_empty()&&new.is_empty());
         }
     }
 

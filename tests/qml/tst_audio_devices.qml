@@ -140,6 +140,50 @@ Item {
             compare(state.inputRequest, null);
         }
 
+        function test_cancelled_audio_helpers_revoke_late_start_acknowledgement() {
+            live();
+            micAudio.muted = false;
+            const panel = createTemporaryObject(panelComponent,root);
+            const mic = findChild(panel,"microphoneTestCard");
+            const speaker = findChild(panel,"speakerTestCard");
+            const micWorker = findChild(mic,"microphoneTestWorker");
+            const speakerWorker = findChild(speaker,"speakerTestWorker");
+            tryVerify(() => mic.eligible && speaker.eligible);
+            verify(mic.start());
+            micWorker.running = false; // launch pending, no child to signal
+            mic.stop("cancel");
+            verify(!mic.accepting && mic.awaitingExit);
+            compare(micWorker.sentSignals.length,0);
+            micWorker.running = true;
+            micWorker.started();
+            compare(micWorker.sentSignals,[15]);
+            verify(micWorker.writes.includes("STOP\n"));
+            verify(!mic.start());
+            micWorker.stdout.read(JSON.stringify({run:String(mic.runId),event:"level",peak:90}));
+            verify(!mic.hasSample);
+            micWorker.running = false;
+            micWorker.exited(0,0);
+            verify(!mic.measurementReady);
+            verify(mic.start());
+            const run = mic.runId;
+            micWorker.started();
+            compare(micWorker.sentSignals,[15]);
+            compare(mic.runId,run);
+            mic.stop("cancel");
+            micWorker.running = false;
+            micWorker.exited(0,0);
+
+            verify(speaker.start("both"));
+            speaker.stop("cancel"); // running was requested before started
+            const previous = speakerWorker.sentSignals.length;
+            speakerWorker.started();
+            compare(speakerWorker.sentSignals.length,previous+1);
+            compare(speakerWorker.sentSignals[speakerWorker.sentSignals.length-1],15);
+            verify(!speaker.start("both"));
+            speakerWorker.running = false;
+            speakerWorker.exited(0,0);
+            verify(!speaker.feedbackReady);
+        }
         function test_microphone_test_is_explicit_bounded_and_never_switches_target() {
             live();
             const panel = createTemporaryObject(panelComponent,root);

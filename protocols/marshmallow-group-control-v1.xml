@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: MIT -->
+<protocol name="marshmallow_group_control_v1">
+  <interface name="marshmallow_group_control_v1" version="5">
+    <description summary="opt-in one-shot group profile control">
+      Each object accepts one inspect or execute request and emits one JSON
+      reply. Empty profile denotes the original unnamed slot. Execute must
+      echo the session epoch, workspace, target and revision from inspect. Launch requests
+      use only compositor-configured argv; success is a request count, not
+      proof that apps mapped. Auto-start requests launch once, then auto-poll
+      with the returned job marker advances only while the client polls.
+      Auto-cancel abandons a pending job; it never terminates launched apps.
+      No generic shell execution is provided.
+    </description>
+    <request name="destroy" type="destructor"/>
+    <request name="inspect"><arg name="profile" type="string"/></request>
+    <request name="execute">
+      <arg name="operation" type="string"/>
+      <arg name="profile" type="string"/>
+      <arg name="workspace" type="uint"/>
+      <arg name="target" type="string"/>
+      <arg name="revision" type="string"/>
+      <arg name="epoch" type="string"/>
+    </request>
+    <event name="reply"><arg name="json" type="string"/></event>
+    <request name="overview" since="2">
+      <description summary="paged workspace inventory">Workspace zero selects the active workspace. Page is zero based.</description>
+      <arg name="workspace" type="uint"/>
+      <arg name="page" type="uint"/>
+    </request>
+    <request name="navigate" since="2">
+      <description summary="explicit workspace, window or group selection">Echo the active source workspace and session epoch. Window and group selections use the target marker from overview.</description>
+      <arg name="operation" type="string"/>
+      <arg name="source" type="uint"/>
+      <arg name="destination" type="uint"/>
+      <arg name="target" type="string"/>
+      <arg name="epoch" type="string"/>
+    </request>
+    <request name="relocate" since="3">
+      <description summary="move a window or group without changing active workspace">The origin is the selected overview workspace, not necessarily the active workspace. Target is the marker from that inventory.</description>
+      <arg name="operation" type="string"/>
+      <arg name="active" type="uint"/>
+      <arg name="origin" type="uint"/>
+      <arg name="destination" type="uint"/>
+      <arg name="target" type="string"/>
+      <arg name="epoch" type="string"/>
+    </request>
+    <request name="search" since="4">
+      <description summary="bounded live window search">Workspace zero searches all workspaces. Filters are all, visible, minimized, grouped, ungrouped. Results are paged and use existing navigation and relocation markers.</description>
+      <arg name="query" type="string"/>
+      <arg name="workspace" type="uint"/>
+      <arg name="filter" type="string"/>
+      <arg name="page" type="uint"/>
+    </request>
+    <request name="catalog" since="5">
+      <description summary="ranked running apps, snap groups and workspaces">Read-only paged catalog, no disk reads or launches. Kind is all, apps, groups or workspaces. App and group entries use existing representative window navigation markers.</description>
+      <arg name="query" type="string"/><arg name="kind" type="string"/><arg name="page" type="uint"/>
+    </request>
+  </interface>
+</protocol>

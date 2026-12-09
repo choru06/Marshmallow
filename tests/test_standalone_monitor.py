@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from PySide6.QtCore import QObject, QMetaObject, Q_ARG, Q_RETURN_ARG, QUrl, QEvent, QCoreApplication, qInstallMessageHandler
 from PySide6.QtGui import QGuiApplication
-from PySide6.QtQml import QQmlComponent, QQmlEngine
+from PySide6.QtQml import QJSValue, QQmlComponent, QQmlEngine
 from PySide6.QtTest import QTest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -18,6 +18,15 @@ SNAPSHOT = {"version":1,"backend":"hyprland","ok":True,"windows":[ROW],"outputs"
 
 def call(obj, method, *args):
     return QMetaObject.invokeMethod(obj, method, Q_RETURN_ARG("QVariant"), *[Q_ARG("QVariant", arg) for arg in args])
+
+
+def move_to_workspace(monitor, window, workspace):
+    # QML callers may omit trailing optional arguments, invokeMethod may not.
+    # An empty QJSValue is `undefined`, unlike None, which arrives as null.
+    meta = monitor.metaObject()
+    arity = max(meta.method(i).parameterCount() for i in range(meta.methodCount())
+                if bytes(meta.method(i).name()) == b"moveToWorkspace")
+    return call(monitor, "moveToWorkspace", window, workspace, None, *[QJSValue()] * (arity - 3))
 
 
 def prop(obj, name):
@@ -33,7 +42,7 @@ class MonitorTests(unittest.TestCase):
         io = root / "Quickshell/Io"
         io.mkdir(parents=True)
         (root / "Quickshell/qmldir").write_text("module Quickshell\nsingleton Quickshell 1.0 Quickshell.qml\n")
-        (root / "Quickshell/Quickshell.qml").write_text('pragma Singleton\nimport QtQml\nQtObject { property var screens: []; function env(key) { return key === "MARSHMALLOW_COMPOSITOR" ? "hyprland" : ""; } }\n')
+        (root / "Quickshell/Quickshell.qml").write_text('pragma Singleton\nimport QtQml\nQtObject { property var screens: [{name: "DP-1", x: 0, y: 0, width: 1920, height: 1080}]; function env(key) { return key === "MARSHMALLOW_COMPOSITOR" ? "hyprland" : ""; } }\n')
         (io / "qmldir").write_text("module Quickshell.Io\nProcess 1.0 Process.qml\nSplitParser 1.0 SplitParser.qml\n")
         (io / "SplitParser.qml").write_text("import QtQml\nQtObject { signal read(string line) }\n")
         (io / "Process.qml").write_text("""import QtQml
@@ -91,7 +100,7 @@ QtObject {
 
     def test_workspace_undo_waits_for_observation_and_ack_and_is_single_use(self):
         self.accept(self.undo_snapshot())
-        self.assertTrue(call(self.monitor,"moveToWorkspace","0xabc","hyprland:2",None))
+        self.assertTrue(move_to_workspace(self.monitor,"0xabc","hyprland:2"))
         self.assertFalse(prop(self.monitor,"workspaceUndoAvailable"))
         self.acknowledge_move()
         self.assertFalse(prop(self.monitor,"workspaceUndoAvailable"))
@@ -109,7 +118,7 @@ QtObject {
 
     def test_workspace_undo_retires_on_external_move_or_disconnection(self):
         self.accept(self.undo_snapshot())
-        self.assertTrue(call(self.monitor,"moveToWorkspace","0xabc","hyprland:2",None))
+        self.assertTrue(move_to_workspace(self.monitor,"0xabc","hyprland:2"))
         self.accept(self.undo_snapshot(2))
         self.assertFalse(prop(self.monitor,"workspaceUndoAvailable"))
         self.acknowledge_move()
@@ -118,7 +127,7 @@ QtObject {
         self.assertFalse(prop(self.monitor,"workspaceUndoAvailable"))
         self.accept(self.undo_snapshot(2))
         self.assertFalse(prop(self.monitor,"workspaceUndoAvailable"))
-        self.assertTrue(call(self.monitor,"moveToWorkspace","0xabc","hyprland:1",None))
+        self.assertTrue(move_to_workspace(self.monitor,"0xabc","hyprland:1"))
         self.acknowledge_move()
         self.accept(self.undo_snapshot(1))
         self.assertTrue(prop(self.monitor,"workspaceUndoAvailable"))
@@ -248,12 +257,21 @@ QtObject {
         self.worker.setProperty("running",False)
         self.assertEqual(prop(self.monitor,"displays"),[])
 
+    def test_dock_action_rejects_retired_output(self):
+        self.accept(SNAPSHOT)
+        self.assertTrue(prop(self.monitor, "ready"))
+        self.assertFalse(call(self.monitor, "activateApp", "firefox", None, None, "HDMI-retired"))
+        self.assertEqual(prop(self.worker, "writes"), [])
+        # The same observed output still dispatches exactly its own window.
+        self.assertTrue(call(self.monitor, "activateApp", "firefox", None, None, "DP-1"))
+        request = json.loads(prop(self.worker, "writes")[-1])
+        self.assertEqual(request["targets"], [{"id": "0xabc", "appId": "firefox"}])
+
     def test_crash_clears_snapshot_and_never_replays_action(self):
         self.accept(SNAPSHOT)
         self.assertTrue(prop(self.monitor,"ready"))
-        # send() takes undefined workspace; invoke through the real QML method
-        # with a valid explicit request (no workspace field).
-        self.assertTrue(call(self.monitor, "activateApp", "firefox", None, None))
+        # Bind the action to the fixture's observed output, not a stale dock.
+        self.assertTrue(call(self.monitor, "activateApp", "firefox", None, None, "DP-1"))
         self.assertEqual(len(prop(self.worker,"writes")),1)
         self.worker.setProperty("running",False)
         self.assertFalse(prop(self.monitor,"ready"))
@@ -266,14 +284,14 @@ QtObject {
 
     def test_timeout_and_malformed_ack_restart_without_replay(self):
         self.accept(SNAPSHOT)
-        self.assertTrue(call(self.monitor,"activateApp","firefox",None,None))
+        self.assertTrue(call(self.monitor,"activateApp","firefox",None,None,"DP-1"))
         QTest.qWait(70)
         self.assertEqual(prop(self.worker,"kills"),1)
         self.assertFalse(prop(self.monitor,"ready"))
         self.assertEqual(len(self.events),1)
         QTest.qWait(35)
         self.accept(SNAPSHOT)
-        self.assertTrue(call(self.monitor,"activateApp","firefox",None,None))
+        self.assertTrue(call(self.monitor,"activateApp","firefox",None,None,"DP-1"))
         request = json.loads(prop(self.worker,"writes")[-1])
         self.accept({"version":1,"kind":"action","backend":"hyprland","requestId":request["requestId"],"ok":True,"completed":0})
         self.assertEqual(prop(self.worker,"kills"),2)
@@ -421,7 +439,7 @@ QtObject {
 
     def test_backend_mismatch_invalidates_pending_window_action(self):
         self.accept(SNAPSHOT)
-        self.assertTrue(call(self.monitor, "activateApp", "firefox", None, None))
+        self.assertTrue(call(self.monitor, "activateApp", "firefox", None, None, "DP-1"))
         request = json.loads(prop(self.worker, "writes")[-1])
         self.accept({"version":1,"backend":"ext-toplevel","ok":True,
                      "windows":[],"outputs":[],"capabilities":["window-list"]})
@@ -439,14 +457,14 @@ QtObject {
 
     def test_reconnect_epoch_rejects_old_ack(self):
         self.accept({**SNAPSHOT, "sessionEpoch": 1})
-        self.assertTrue(call(self.monitor,"activateApp","firefox",None,None))
+        self.assertTrue(call(self.monitor,"activateApp","firefox",None,None,"DP-1"))
         old = json.loads(prop(self.worker,"writes")[-1])
         self.assertEqual(old["sessionEpoch"],1)
         self.accept({**SNAPSHOT, "sessionEpoch": 2})
         self.assertEqual(len(self.events),1)
         self.assertFalse(self.events[0][1])
         self.assertTrue(prop(self.monitor,"ready"))
-        self.assertTrue(call(self.monitor,"activateApp","firefox",None,None))
+        self.assertTrue(call(self.monitor,"activateApp","firefox",None,None,"DP-1"))
         new = json.loads(prop(self.worker,"writes")[-1])
         self.assertEqual(new["sessionEpoch"],2)
         ack = {"version":1,"kind":"action","backend":"hyprland","requestId":new["requestId"],
@@ -521,8 +539,8 @@ QtObject {
                           {"id":"hyprland:2","index":2,"name":"2","output":"DP-1","active":False,"focused":False}]}
         self.accept(snapshot)
         for window,destination in (("0xabc","hyprland:1"),("0xabc","hyprland:3"),("0xdef","hyprland:2")):
-            self.assertFalse(call(self.monitor,"moveToWorkspace",window,destination,None))
-        self.assertTrue(call(self.monitor,"moveToWorkspace","0xabc","hyprland:2",None))
+            self.assertFalse(move_to_workspace(self.monitor,window,destination))
+        self.assertTrue(move_to_workspace(self.monitor,"0xabc","hyprland:2"))
         req=json.loads(prop(self.worker,"writes")[-1])
         self.assertEqual(req["verb"],"move-workspace-ref")
         self.assertEqual(req["workspaceRef"],"hyprland:2")

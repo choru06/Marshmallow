@@ -18,6 +18,9 @@ Item {
         property color berry: "#934358"
         property color tint: "#f5d1d8"
         property bool isDark: false
+        property bool highContrast: false
+        property bool reduceTransparency: false
+        property int glossStrength: 60
         property string material: "milk"
         property string graphicsQuality: "balanced"
         property bool motionEnabled: false
@@ -151,6 +154,9 @@ Item {
             theme.islandSize = "standard";
             theme.material = "milk";
             theme.graphicsQuality = "balanced";
+            theme.highContrast = false;
+            theme.reduceTransparency = false;
+            theme.glossStrength = 60;
             theme.islandEnabled = true;
             theme.islandShowTimer = true;
             theme.islandShowMedia = true;
@@ -671,6 +677,38 @@ Item {
             compare(progress.progress, 0.5, "running restores the reported sample");
             island.level = -1;
             compare(island.compactSymbol, "timer");
+        }
+        function test_expanded_timer_sugar_track_and_accessibility_fallback() {
+            openTimer();
+            const track = findChild(island, "islandTimerProgress");
+            verify(track);
+            const fill = findChild(track, "islandProgressFill");
+            const glaze = findChild(track, "islandProgressGlaze");
+            verify(fill && glaze);
+            compare(track.height, 8);
+            countdown.progress = 0;
+            compare(fill.width, 0);
+            verify(!fill.visible && !glaze.visible);
+            countdown.progress = 0.5;
+            fuzzyCompare(fill.width, track.width / 2, 0.01);
+            verify(glaze.visible);
+            theme.glossStrength = 0;
+            verify(!glaze.visible);
+            theme.glossStrength = 60;
+            theme.graphicsQuality = "simple";
+            verify(!glaze.visible);
+            theme.graphicsQuality = "balanced";
+            theme.highContrast = true;
+            compare(track.border.width, 1);
+            verify(!glaze.visible);
+            theme.highContrast = false;
+            theme.reduceTransparency = true;
+            compare(track.border.width, 1);
+            verify(!glaze.visible);
+            countdown.progress = NaN;
+            verify(!track.visible);
+            countdown.finished = true;
+            compare(fill.width, track.width);
         }
         function test_timer_pause_add_resume_and_cancel() {
             openTimer();

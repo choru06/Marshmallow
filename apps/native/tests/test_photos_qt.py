@@ -35,6 +35,26 @@ class PhotosTests(unittest.TestCase):
         (self.folder / "notes.txt").touch()
         self.assertEqual(list_photos(self.folder), [self.path])
 
+    def test_scan_suffix_case_hidden_and_multidot_names(self):
+        from unittest.mock import patch
+        from apps.native import photos
+        names = ['A.JPG', 'a..JPEG', 'a.jpg.', '.jpg', '..jpg',
+                 '.hidden.jpg', 'a\\b.PNG', 'x.webp', '한글.BMP', 'noextension']
+        for name in names:
+            (self.folder / name).touch()
+        (self.folder / 'dir.jpg').mkdir()
+        (self.folder / 'link.jpg').symlink_to(self.path)
+        expected = sorted([self.path, *(self.folder / name for name in
+                          ['A.JPG', 'a..JPEG', 'a\\b.PNG', 'x.webp', '한글.BMP'])],
+                          key=lambda p: (p.name.casefold(), p.name))
+        self.assertEqual(list_photos(self.folder), expected)
+        with patch.object(photos, 'MAX_PHOTOS', len(expected) - 1):
+            with self.assertRaisesRegex(ValueError, 'photo-limit'):
+                list_photos(self.folder)
+        with patch.object(photos, 'MAX_ENTRIES', 2):
+            with self.assertRaisesRegex(ValueError, 'folder-limit'):
+                list_photos(self.folder)
+
     def test_edit_dimensions_and_alpha_and_original(self):
         original = read_photo(self.path)
         result = edit_photo(original, 1, "square", 50)
@@ -43,6 +63,45 @@ class PhotosTests(unittest.TestCase):
         self.assertGreater(result.pixelColor(0, 0).red(), original.pixelColor(0, 0).red())
         self.assertEqual((original.width(), original.height()), (120, 80))
         self.assertEqual(edit_photo(original, 1, "original", 0).width(), 80)
+
+    def test_brightness_geometry_cache_and_image_revision(self):
+        from unittest.mock import patch
+        from PySide6.QtCore import QSize
+        from apps.native import photos_host
+        host = make_host("photos", reduced_motion=True)
+        try:
+            source = read_photo(self.path)
+            host._photos = [self.path]
+            host._set_photo(0, source)
+            original = host.originalUrl
+            first_preview = host.previewUrl
+            host.rotate()
+            host.setRatio("square")
+            with patch.object(photos_host, "edit_geometry", wraps=photos_host.edit_geometry) as geometry:
+                host.beginBrightness()
+                for value in range(5, 101, 5):
+                    host.previewBrightness(value)
+                    expected = edit_photo(host._preview, 1, "square", value)
+                    self.assertEqual(host.images.edited, expected)
+                    self.assertEqual(host.originalUrl, original)
+                host.endBrightness()
+                self.assertEqual(geometry.call_count, 0)
+                host.rotate()
+                self.assertEqual(geometry.call_count, 1)
+                host.undo()
+                self.assertEqual(geometry.call_count, 2)
+            stale = host.images.requestImage(first_preview.removeprefix("image://photos/"), None, QSize())
+            self.assertEqual(stale.size(), QSize(1, 1))
+            self.assertEqual(stale.pixelColor(0, 0).alpha(), 0)
+            old_original = original.removeprefix("image://photos/")
+            second = QImage(120, 80, QImage.Format.Format_ARGB32)
+            second.fill(QColor("red"))
+            host._set_photo(0, second)
+            self.assertNotEqual(host.originalUrl, original)
+            self.assertEqual(host.images.requestImage(old_original, None, QSize()).size(), QSize(1, 1))
+            self.assertEqual(host.images.edited, second)
+        finally:
+            host.wait_for_photos()
 
     def test_copy_never_overwrites(self):
         before = self.path.read_bytes()

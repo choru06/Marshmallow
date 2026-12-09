@@ -11,11 +11,15 @@ autostart = [
 # Keep the built-in bindings (Super+Q close, Super+Shift+E quit,
 # Super+Return kitty, Super+M minimize, Super+Shift+M restore,
 # Super+Up maximize, Super+F fullscreen, Alt+Tab/Alt+Shift+Tab cycle windows).
+# Super+Escape releases an application's pointer lock or confinement, even
+# with default_bindings=false or shortcut inhibition. Additional escape keys
+# may use action = "release-pointer"; this reserved chord remains available.
 # Super+Alt+H/J/K/L focus the window to the left/down/up/right, without moving it.
 # Alt+grave / Alt+Shift+grave: cycle visible windows of the focused app.
 # Super+Alt+Tab: switch to the topmost different identified app.
 # Super+Alt+Shift+M: minimize other visible windows of the focused app.
 # Super+Alt+U / Super+Alt+Shift+U: restore recent / all minimized same-app windows.
+# When native recording control is enabled, Super+Ctrl+Alt+R confirms a pending recording request.
 # Super+D show desktop / restore the hidden windows.
 # Super+Alt+M minimize all other visible windows / restore just that batch.
 # Super+Tab window/workspace overview; 1..9 browse, Shift+1..9 move selected window.
@@ -33,6 +37,8 @@ autostart = [
 # Super+Alt+F10: restore only the batch-arranged visible windows.
 # Super+Alt+Up/Down snap to the top/bottom half, on any output.
 # Super+Shift+Left/Right snap to the top corners; Super+Ctrl+Left/Right bottom corners.
+# Super+Alt+1..5 snap to left/center/right third, left/right two thirds.
+# Super+Ctrl+Alt+1..5 snap to top/middle/bottom third, top/bottom two thirds.
 # Super+1..9 switch workspace; Super+Shift+1..9 move focused window without following.
 # Super+Page_Up/Page_Down: previous/next numbered workspace (wrap).
 # Super+Alt+Page_Up/Page_Down: previous/next occupied workspace.
@@ -45,6 +51,19 @@ autostart = [
 # A binding below with the same canonical keys replaces the earlier one.
 # Limits: 1 MiB total, 1024 user bindings and 128 nonempty autostart commands.
 # Commands need a nonempty executable and cannot contain NUL; empty arguments are allowed.
+# Super+Alt+Shift+Page_Up/Page_Down moves to the previous/next workspace without following.
+# Super+Alt+T balances 2–4 visible windows; Super+Ctrl+T main + stack (2–3).
+# Super+Ctrl+Alt+Shift+R restores every snapped window on the active workspace.
+# Super+Shift+T toggles persistent balanced tiling (1–16 windows) on this workspace.
+# Super+Shift+V toggles paged horizontal tiling; Super+Ctrl+bracketleft/bracketright changes focus/page.
+# Super+Ctrl+Page_Up/Page_Down jumps to the previous/next page.
+# Super+Ctrl+V cycles preferred page columns (1–3), per workspace.
+# Super+Ctrl+Alt+L/H grows/shrinks the focused tile's relative width.
+# Super+Ctrl+Alt+Shift+1/2/3 sets viewport width weights to narrow/normal/wide (1/2/4).
+# Super+Ctrl+Shift+V resets the focused tile's width preference.
+# Super+Ctrl+Alt+Shift+H/J/K/L swaps the focused tile left/down/up/right.
+# Super+Ctrl+bracketleft/bracketright focuses previous/next tile in stable layout order.
+# Custom grid action example: snap-grid-2-3-1-2 = column 2 of 3, row 1 of 2.
 default_bindings = true
 # Hold Shift alone during a drag to preview and select a custom zone.
 # drag_snap_zones = true
@@ -61,11 +80,39 @@ overview_animations = true
 # Optional: preview a suggested window immediately after snapping.
 # Super+Alt+A cycles, Super+Alt+Return accepts, Super+Alt+Escape cancels.
 auto_snap_assist = false
+# Opt in to one manually saved snap group (app IDs and relative areas only).
+# Super+Alt+Shift+S saves; Super+Alt+Shift+R restores in the saved workspace.
+snap_group_session = false
+# Explicit opt-in: allow non-sandboxed Wayland clients to control group profiles.
+snap_group_control = false
+# Optional named slots (max 16). Declare before TOML tables.
+# snap_group_profiles = ["creative", "dev"]
 # Accepting a Snap Assist candidate groups it with the snapped window for this session.
 # Super+Alt+G cycles groups; Super+Alt+R restores the latest group batch.
 # Super+Alt+Shift+G dissolves the focused group. Group minimize has no default.
 # Opt in only in a trusted local Wayland session; all connected clients can request moves.
 workspace_window_control = false
+# Explicit startup opt-in; e.g. [1, 3]. Empty preserves floating defaults.
+auto_layout_workspaces = []
+# Alternative paged viewport: one to three columns per page, follows focus.
+# Do not list the same workspace in both options.
+viewport_workspaces = []
+# Initial preferred columns per viewport page (1, 2 or 3; default 2).
+viewport_columns = 2
+# Optional continuous strip workspaces, exclusive with other layout lists.
+# strip_workspaces = [3]
+# Super+Shift+B toggles strip mode; Super+Ctrl+bracketleft/bracketright reveals the previous/next tile.
+# Keyboard page-slide duration in milliseconds (0 disables motion, max 500).
+viewport_animation_ms = 180
+# Map/restore fade-in; floating-workspace minimize/close fade-out and close shrink. 0 disables.
+window_animation_ms = 160
+# Three-finger horizontal swipe in page and continuous strip modes; velocity-based settling.
+viewport_swipe = true
+# Super+right-button drag: page divider or focused strip tile left/right edge (precision widths).
+viewport_boundary_resize = true
+# Super+Shift+left-button drag reorders the focused strip tile on release.
+# Holding near either edge scrolls the strip while dragging.
+strip_pointer_reorder = true
 
 [keyboard]
 layout = "kr"
@@ -129,3 +176,17 @@ action = "quit"
 # [[binding]]
 # keys = "Ctrl+Alt+2"
 # action = "snap-group-move-to-workspace-2"
+
+# Named profile example (uncomment the corresponding top-level profile list):
+# [snap_group_launch.creative]
+# "org.blender.Blender" = ["blender"]
+# "org.kde.krita" = ["krita"]
+# [[binding]]
+# keys = "Super+Ctrl+F1"
+# action = "snap-group-save-profile-creative"
+# [[binding]]
+# keys = "Super+Ctrl+F2"
+# action = "snap-group-launch-profile-creative"
+# [[binding]]
+# keys = "Super+Ctrl+F3"
+# action = "snap-group-restore-profile-creative"

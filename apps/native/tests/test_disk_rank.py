@@ -69,3 +69,30 @@ class DiskRankTests(unittest.TestCase):
         self.assertEqual(categories['models']['logical'], 240)
         self.assertEqual(categories['documents']['logical'], 20)
         self.assertEqual(sum(r['logical'] for r in categories.values()), result['logical'])
+
+    def test_flat_asset_scan_avoids_per_entry_path_objects(self):
+        from apps.native import disk_scan
+        for i in range(512):
+            (self.root / f'asset-{i}.BLEND').write_bytes(b'x')
+        with patch.object(disk_scan, 'Path', wraps=Path) as paths:
+            got = scan(self.root)
+        self.assertTrue(got['complete'])
+        self.assertEqual(got['logical'], 512)
+        self.assertEqual(got['categories'], [dict(name='models', allocated=got['allocated'],
+                                                 logical=512, count=512)])
+        self.assertLess(paths.call_count, 10)
+        self.assertEqual(len(got['logicalFiles']), 100)
+
+    def test_suffix_edge_cases_match_pathlib_and_double_slash_paths(self):
+        from apps.native import disk_scan
+        names = ['.PNG', '..PNG', '...PNG', '.hidden.PNG', '...', 'a.',
+                 'a..png', '한글.BLEND', 'a.tar.gz', 'a.ＰＮＧ', 'a\udcff.png']
+        for name in names:
+            with self.subTest(name=name):
+                self.assertEqual(disk_scan.file_category(name),
+                                 disk_scan.SUFFIX_TYPE.get(Path(name).suffix.lower(), 'other'))
+                (self.root / name).write_bytes(b'x')
+        result = scan('/' + str(self.root))
+        self.assertTrue(result['complete'])
+        self.assertEqual({r['path'] for r in result['files']},
+                         {str(Path('/' + str(self.root)) / name) for name in names})

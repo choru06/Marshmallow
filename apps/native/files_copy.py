@@ -117,8 +117,12 @@ def _copy_payload(src, out, before, cancel, progress):
 
 
 def copy_file(source, expected, destination, destination_id, cancel, progress=None, *,
-              record_published=None, _defer_directory_sync=False):
-    """Copy bytes; report cleanup and sync success (unless caller owns directory sync)."""
+              record_published=None, _defer_directory_sync=False, source_directory=None):
+    """Copy bytes; report cleanup and sync success (unless caller owns directory sync).
+
+    source_directory optionally binds the source parent to its snapshot identity.
+    Cross-pane callers should pass it alongside the existing destination identity.
+    """
     if _defer_directory_sync and record_published is None:
         raise ValueError('deferred sync requires a folder publication receipt')
     if not os.path.isabs(source) or not os.path.isabs(destination):
@@ -133,7 +137,14 @@ def copy_file(source, expected, destination, destination_id, cancel, progress=No
             stack.callback(os.close, fd)
             return fd
 
-        pinned = opened(source, os.O_PATH | os.O_NOFOLLOW)
+        parent = os.path.dirname(source)
+        if source_directory is not None:
+            source_fd = opened(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            if directory_identity(os.fstat(source_fd)) != source_directory:
+                raise ValueError('source directory changed')
+            pinned = opened(name, os.O_PATH | os.O_NOFOLLOW, dir_fd=source_fd)
+        else:
+            pinned = opened(source, os.O_PATH | os.O_NOFOLLOW)
         before = os.fstat(pinned)
         if not stat.S_ISREG(before.st_mode) or file_identity(before) != expected:
             raise ValueError('source changed')
@@ -171,11 +182,15 @@ def copy_file(source, expected, destination, destination_id, cancel, progress=No
             written_info = os.fstat(out)
             written = file_identity(written_info)
             os.fsync(out)
+            check_cancel(cancel)
+            # The final cancellation callback may yield to another actor.
+            # Recheck selected paths before publication, as the move engine does.
             if (file_identity(os.fstat(src)) != expected
                     or file_identity(os.lstat(source)) != expected
-                    or directory_identity(os.lstat(destination)) != destination_id):
+                    or directory_identity(os.lstat(destination)) != destination_id
+                    or (source_directory is not None
+                        and directory_identity(os.lstat(parent)) != source_directory)):
                 raise ValueError('source or destination changed')
-            check_cancel(cancel)
             # Publication must refer to the synced inode, not a replacement
             # at the staging name. Keep both descriptors pinned for cleanup.
             if (directory_identity(os.stat(stage_name, dir_fd=dst, follow_symlinks=False)) != stage_id
