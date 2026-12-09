@@ -40,31 +40,46 @@ def valid_path(value):
             and parts[-2] == "Recordings" and VIDEO.fullmatch(parts[-1]) is not None)
 
 
+def request_clock():
+    # A suspended machine must not extend a recording consent lease.
+    return time.clock_gettime(time.CLOCK_BOOTTIME)
+
+
 def proxy(peer, parent_fd, stopped, aborted, emit):
     """Translate a single connection to the existing shell event contract."""
-    deadline = time.monotonic() + 105
+    deadline = request_clock() + 105
     phase = "request"
     sent_stop = False
     buffer = b""
-    if aborted() or select.select([parent_fd], [], [], 0)[0]:
-        raise ValueError("Shell disconnected")
-    peer.sendall(b"R")
-    while time.monotonic() < deadline:
+    def guard():
         if aborted() or select.select([parent_fd], [], [], 0)[0]:
             raise ValueError("Shell disconnected")
+        remaining = deadline - request_clock()
+        if remaining <= 0:
+            raise ValueError("Recording timed out")
+        return remaining
+
+    guard()
+    peer.sendall(b"R")
+    while True:
+        guard()
         if stopped() and not sent_stop and phase != "request":
+            guard()
             peer.sendall(b"S")
             sent_stop = True
-        readable, _, _ = select.select([parent_fd, peer], [], [], 0.1)
-        if parent_fd in readable or aborted():
+        readable, _, _ = select.select([parent_fd, peer], [], [], min(0.1, guard()))
+        if parent_fd in readable:
             raise ValueError("Shell disconnected")
+        guard()
         if peer not in readable:
             continue
         data = peer.recv(MAX_LINE)
+        guard()
         if not data:
             raise ValueError("Compositor disconnected")
         buffer += data
         while b"\n" in buffer:
+            guard()
             line, buffer = buffer.split(b"\n", 1)
             if len(line) > MAX_LINE:
                 raise ValueError("Oversized event")
@@ -78,21 +93,21 @@ def proxy(peer, parent_fd, stopped, aborted, emit):
             elif event == "stopping" and phase in ("connecting", "recording"):
                 phase = event
             elif event == "cancelled":
+                guard()
                 emit("cancelled")
                 return 0
             elif event == "error":
                 raise ValueError("Compositor rejected recording")
             elif event.startswith("saved\t") and phase == "stopping" and valid_path(event[6:]):
-                if aborted() or select.select([parent_fd], [], [], 0)[0]:
-                    raise ValueError("Shell disconnected")
+                guard()
                 emit("saved", path=event[6:])
                 return 0
             else:
                 raise ValueError("Unexpected recording event")
+            guard()
             emit(phase)
         if len(buffer) > MAX_LINE:
             raise ValueError("Oversized event")
-    raise ValueError("Recording timed out")
 
 
 def main():

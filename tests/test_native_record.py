@@ -6,6 +6,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "companion-shell"))
 import native_record as native
@@ -27,7 +28,8 @@ class NativeRecordTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 native.socket_path(root, "wayland-2")
 
-    def exchange(self, response, *, stopped=lambda: False, aborted=lambda: False, close_parent=False):
+    def exchange(self, response, *, stopped=lambda: False, aborted=lambda: False, close_parent=False,
+                 on_event=lambda phase: None, on_recv=lambda: None):
         read, write = os.pipe()
         client, server = socket.socketpair()
         events, commands = [], []
@@ -51,8 +53,20 @@ class NativeRecordTests(unittest.TestCase):
             if close_parent:
                 os.close(write)
                 write = None
+            class ObservedPeer:
+                def fileno(self):
+                    return client.fileno()
+                def sendall(self, data):
+                    client.sendall(data)
+                def recv(self, size):
+                    data = client.recv(size)
+                    on_recv()
+                    return data
+            def emit(phase, **kw):
+                events.append((phase, kw))
+                on_event(phase)
             with client:
-                result = native.proxy(client, read, stopped, aborted, lambda phase, **kw: events.append((phase, kw)))
+                result = native.proxy(ObservedPeer(), read, stopped, aborted, emit)
             return result, events, commands
         finally:
             os.close(read)
@@ -80,6 +94,39 @@ class NativeRecordTests(unittest.TestCase):
                 self.exchange([data])
         for value in (PATH.replace("/Videos/", "/../"), PATH.replace("Recordings", "Other"), PATH + "\n", "file://" + PATH):
             self.assertFalse(native.valid_path(value))
+
+    def test_elapsed_deadline_is_rechecked_after_socket_read(self):
+        now = [0.0]
+        events = []
+        with patch.object(native.time, 'monotonic', side_effect=lambda: now[0]), \
+                patch.object(native.time, 'clock_gettime', side_effect=lambda clock: now[0]), \
+                self.assertRaisesRegex(ValueError, 'Recording timed out'):
+            self.exchange([b"selecting\n"], on_event=events.append,
+                          on_recv=lambda: now.__setitem__(0, 105.0))
+        self.assertEqual(events, [])
+
+    def test_elapsed_deadline_rejects_saved_in_already_received_batch(self):
+        now = [0.0]
+        events = []
+        def observe(phase):
+            events.append(phase)
+            if phase == "stopping":
+                now[0] = 106.0
+        data = ("selecting\nconnecting\nrecording\nstopping\nsaved\t" + PATH + "\n").encode()
+        with patch.object(native.time, 'monotonic', side_effect=lambda: now[0]), \
+                patch.object(native.time, 'clock_gettime', side_effect=lambda clock: now[0]) as clock, \
+                self.assertRaisesRegex(ValueError, 'Recording timed out'):
+            self.exchange([data], on_event=observe)
+        self.assertEqual(events, ["selecting", "connecting", "recording", "stopping"])
+        self.assertTrue(all(call.args == (native.time.CLOCK_BOOTTIME,) for call in clock.call_args_list))
+        self.assertGreater(clock.call_count, 0)
+
+    def test_abort_during_buffered_batch_retires_all_remaining_events(self):
+        events = []
+        with self.assertRaisesRegex(ValueError, 'Shell disconnected'):
+            self.exchange([b"selecting\nconnecting\ncancelled\n"], on_event=events.append,
+                          aborted=lambda: bool(events))
+        self.assertEqual(events, ["selecting"])
 
     def test_parent_disconnect_or_abort_never_sends_request(self):
         with self.assertRaises(ValueError):
