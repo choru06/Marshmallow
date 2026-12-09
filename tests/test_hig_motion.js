@@ -111,6 +111,56 @@ test("shared press responses are bounded and zero motion has identity paint", ()
     assert.ok(motion.pressResponsePose("tilt", 0.035, 1, 0).rotation < 0);
 });
 
+
+test("motion resolution observes live overrides once per call and retains fallback", () => {
+    let reads = 0;
+    let overrides = {curve: "timeline", timelineCount: 8, timelineXMode: "independent"};
+    const input = {
+        travel: 27,
+        get motionOverrides() { reads++; return overrides; }
+    };
+    for (const channel of motion.channels) {
+        reads = 0;
+        assert.deepEqual(motion.resolve(input, channel),
+                         motion.resolve({travel: 27, motionOverrides: overrides}, channel));
+        assert.equal(reads, 1, channel);
+    }
+    overrides = {curve: "physics", elasticity: 2};
+    assert.deepEqual(motion.resolve(input, "sheet"),
+                     motion.resolve({travel: 27, motionOverrides: overrides}, "sheet"));
+    for (const value of [undefined, null, 0, "bad", [], false])
+        assert.deepEqual(motion.resolve({motionOverrides: value}, "sheet"),
+                         motion.resolve({}, "sheet"));
+});
+
+test("authored geometry is calculated once and role curves remain independently owned", () => {
+    const hooks = {custom: 0, keyframes: 0, timeline: 0};
+    const api = new Function("hooks", source.replace(/^\s*\.pragma library\s*$/m, "") +
+        "\nconst c=customBezier,k=keyframeCurve,t=timelineCurve;" +
+        "customBezier=(...args)=>{hooks.custom++;return c(...args)};" +
+        "keyframeCurve=(...args)=>{hooks.keyframes++;return k(...args)};" +
+        "timelineCurve=(...args)=>{hooks.timeline++;return t(...args)};" +
+        "return {resolve};")(hooks);
+    for (const curve of ["custom", "keyframes", "timeline"]) {
+        const input = {motionOverrides: {curve, timelineCount: 8}};
+        const resolved = api.resolve(input, "controls");
+        assert.equal(hooks[curve], 1, curve);
+        assert.equal(resolved.curves.enter.type, curve);
+        assert.deepEqual(resolved.curves.enter.points, resolved.curves.release.points);
+        assert.deepEqual(resolved.curves.enter.points, resolved.curves.settle.points);
+        assert.notEqual(resolved.curves.enter.points, resolved.curves.release.points);
+        assert.notEqual(resolved.curves.enter.points, resolved.curves.settle.points);
+        const original = resolved.curves.settle.points.slice();
+        resolved.curves.enter.points[0] = 999;
+        assert.deepEqual(resolved.curves.settle.points, original);
+        assert.deepEqual(api.resolve(input, "controls").curves.enter.points, original);
+        const count = hooks[curve];
+        api.resolve({...input, reducedMotion: true}, "controls");
+        api.resolve({...input, animationsEnabled: false}, "controls");
+        assert.equal(hooks[curve], count);
+    }
+});
+
 /* Targeted integration guard, not a general QML parser or a substitute for
  * Qt Quick tests. Keep these previously audited consumers on shared policy. */
 test("audited shell consumers cannot silently restore old HIG bypasses", () => {

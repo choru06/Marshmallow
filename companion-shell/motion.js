@@ -1699,7 +1699,20 @@ function pressResponsePose(mode, stretch, pressure, hover) {
 }
 
 function resolve(settings, channel) {
-    settings = settings || {};
+    // QML var properties may cross the engine boundary on every read.
+    // Capture the current settings for this synchronous resolution only.
+    var input = settings || {};
+    var motionDistance = input.motionDistance;
+    var animationsEnabled = input.animationsEnabled;
+    settings = {
+        motionBase: input.motionBase, motionDessert: input.motionDessert,
+        animationsEnabled: animationsEnabled,
+        motionEnabled: animationsEnabled === false ? undefined : input.motionEnabled,
+        reducedMotion: input.reducedMotion,
+        speed: input.speed, motionStrength: input.motionStrength,
+        motionDistance: motionDistance === undefined ? input.travel : motionDistance,
+        motionOverrides: input.motionOverrides
+    };
     channel = normalizeChannel(channel);
     var baseId = known(bases, settings.motionBase, "house");
     var dessertId = known(desserts, settings.motionDessert, "marshmallow");
@@ -1718,7 +1731,7 @@ function resolve(settings, channel) {
     var elasticity = value(settings, "elasticity");
     var overshoot = spatial ? Math.min(3, base.bounce * dessert.bounce * elasticity * strength * (1 - 0.8 * damping)) : 0;
     var opacity = value(settings, "opacity");
-    var fade = enabled && (spatial || reduced) && settings.fades !== false && opacity > 0;
+    var fade = enabled && (spatial || reduced) && input.fades !== false && opacity > 0;
     var entryStyle = value(settings, "entryStyle");
     var exitStyle = value(settings, "exitStyle");
     if (entryStyle === "auto") entryStyle = channel === "notifications" && dessertId === "marshmallow" ? "slide" : dessert.entry;
@@ -1737,6 +1750,12 @@ function resolve(settings, channel) {
     // recipe. Compute its trigonometric segments once, not once per role.
     var physicalPoints = choice === "physics" && spatial
         ? kineticCurve(0, overshoot, damping, value(settings, "springFrequency")) : null;
+    var authoredPoints = null;
+    if (spatial) {
+        if (choice === "custom") authoredPoints = customBezier(settings);
+        else if (choice === "keyframes") authoredPoints = keyframeCurve(keyframeHandles(settings));
+        else if (choice === "timeline") authoredPoints = timelineCurve(timelineHandles(settings));
+    }
     roles.forEach(function(role) {
         // All curves use BezierSpline. Qt's bezierCurve setter changes the
         // easing type itself, so mixing OutBack with a bezierCurve binding would
@@ -1746,9 +1765,8 @@ function resolve(settings, channel) {
         else if (role === "fade" || !spatial) curves[role] = { type: "cubic", points: [1 / 3, 1, 2 / 3, 1, 1, 1] };
         else if (choice === "smooth") curves[role] = { type: "cubic", points: [1 / 3, 1, 2 / 3, 1, 1, 1] };
         else if (choice === "snappy") curves[role] = { type: "quint", points: [0.16, 1, 0.3, 1, 1, 1] };
-        else if (choice === "custom" && role !== "press" && role !== "exit") curves[role] = {type: "custom", points: customBezier(settings)};
-        else if (choice === "keyframes" && role !== "press" && role !== "exit") curves[role] = {type: "keyframes", points: keyframeCurve(keyframeHandles(settings))};
-        else if (choice === "timeline" && role !== "press" && role !== "exit") curves[role] = {type: "timeline", points: timelineCurve(timelineHandles(settings))};
+        else if (authoredPoints && role !== "press" && role !== "exit")
+            curves[role] = {type: choice, points: authoredPoints.slice()};
         else if (physicalPoints && role !== "press" && role !== "exit") curves[role] = { type: "physics", points: physicalPoints };
         else if (choice === "spring" && role !== "press" && role !== "exit") curves[role] = { type: "back", points: [1 / 3, 1 + overshoot / 3, 2 / 3, 1, 1, 1] };
         else if (role === "press") curves[role] = { type: "bezier", points: [0.2, 0, 0.4, 1, 1, 1] };
