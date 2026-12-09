@@ -72,26 +72,32 @@ function plan(p,s) {
 function restoreQueue(p,s) {
     return planWithLookup(p,s,p && Array.isArray(p.entries) && p.entries.length>=4 ? indexedLookup() : unique,true);
 }
-function restoreStep(entry,s) {
+function restoreStepWithLookup(entry,s,lookup) {
     if (!entry || !supported(s)) return "stale";
-    const row=unique(s.windows,entry.id), dest=unique(s.workspaces,entry.workspaceRef);
+    const row=lookup(s.windows,entry.id), dest=lookup(s.workspaces,entry.workspaceRef);
     if (!row || row.appId!==entry.appId || !dest || dest.output!==entry.output) return "stale";
     if (row.workspaceRef===entry.workspaceRef) return "done";
-    const source=unique(s.workspaces,row.workspaceRef);
+    const source=lookup(s.workspaces,row.workspaceRef);
     return entry.arrived!==true && row.workspaceRef===entry.sourceWorkspaceRef && !!source && source.output===entry.sourceOutput
         ? "move" : "stale";
 }
+function restoreStep(entry,s) {
+    return restoreStepWithLookup(entry,s,unique);
+}
 // Once a queued or in-flight window has reached its destination, never
 // claim the original source again. A subsequent move belongs to the user.
-function observeRestoreEntry(entry,s) {
-    const step=restoreStep(entry,s);
+function observeRestoreEntryWithLookup(entry,s,lookup) {
+    const step=restoreStepWithLookup(entry,s,lookup);
     if (step==="stale") return null;
     return step==="done" && entry.arrived!==true ? Object.assign({},entry,{arrived:true}) : entry;
 }
-function observeRestoreQueue(entries,s) {
+function observeRestoreEntry(entry,s) {
+    return observeRestoreEntryWithLookup(entry,s,unique);
+}
+function observeRestoreQueueWithLookup(entries,s,lookup) {
     let next=entries;
     for (let i=0;i<entries.length;i++) {
-        const entry=observeRestoreEntry(entries[i],s);
+        const entry=observeRestoreEntryWithLookup(entries[i],s,lookup);
         if (!entry) return null;
         if (entry!==entries[i]) {
             if (next===entries) next=entries.slice();
@@ -99,6 +105,18 @@ function observeRestoreQueue(entries,s) {
         }
     }
     return next;
+}
+function observeRestoreQueue(entries,s) {
+    return observeRestoreQueueWithLookup(entries,s,entries.length>=4 ? indexedLookup() : unique);
+}
+// One snapshot, one validation transaction. Share the lazy, duplicate-aware
+// indexes with the pending move; never cache identity across observations.
+function observeRestoreTransaction(entries,pending,s) {
+    const lookup=entries.length+(pending ? 1 : 0)>=4 ? indexedLookup() : unique;
+    const next=observeRestoreQueueWithLookup(entries,s,lookup);
+    if (!next) return null;
+    const current=pending ? observeRestoreEntryWithLookup(pending,s,lookup) : null;
+    return pending && !current ? null : {remaining:next,pending:current};
 }
 function observed(entry,s) {
     if (!entry || !supported(s)) return false;
